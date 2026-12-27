@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v94's block read as v86's", "  if (version >= 94) return sizeof(Shared);\n", ""),
+  ("v102's block read as v94's", "  if (version >= ADDED_CORNERS_VERSION) return sizeof(Shared);\n", ""),
+  ("v94's block read as v86's", "  if (version >= MOVING_VERSION) return offsetof(Shared, rt_added_count);\n", ""),
   ("v91's block read as v90's", "  if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);\n", ""),
   ("the fog march's block read as v89's", "  if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);\n", ""),
   ("v89's block read as v87's", "  if (version >= 89) return offsetof(Shared, rt_fog_march);\n", ""),
@@ -52,6 +53,7 @@ FAULTS = [
   ("a field after v84's without a version", "  RtRefused rt_refused[RT_REFUSED] = {};\n", "  RtRefused rt_refused[RT_REFUSED] = {};\n  uint64_t rt_new = 0;\n"),
   ("padding before v84's entries", "  uint32_t rt_room_back = 0;        // what the traces up to this rt_frame let go of still meshes is back, their structures too\n", ""),
   ("a field after v94's without a version", "  uint64_t rt_moving_values = 0;\n", "  uint64_t rt_moving_values = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v102's without a version", "  RtAddedCorners rt_added_corners[RT_CAPTURES] = {};\n", "  RtAddedCorners rt_added_corners[RT_CAPTURES] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v87's without a version", "  uint64_t rt_volume_torches[2] = {};\n", "  uint64_t rt_volume_torches[2] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v89's without a version", "  float rt_smoke_brightness = 0.f;", "  uint64_t rt_new = 0;\n  float rt_smoke_brightness = 0.f;"),
   ("a field after the fog march's without a version", "  uint32_t rt_air_fill = 0;\n", "  uint32_t rt_air_fill = 0;\n  uint64_t rt_new = 0;\n"),

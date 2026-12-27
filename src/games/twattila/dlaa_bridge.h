@@ -70,7 +70,8 @@ namespace twattila::dlaa_bridge {
 // v91 (R-2412): the Light Bounce's Strength for the helper, at the block's end (rt_bounce_strength).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
-constexpr uint32_t VERSION = 94;
+// v102 (R-2987): the corners' values of meshes that stand in the scene without them, at the block's end (rt_added_corners).
+constexpr uint32_t VERSION = 102;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -80,6 +81,7 @@ constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later
 constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t GROUND_VERSION = 86;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MOVING_VERSION = 94;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t ADDED_CORNERS_VERSION = 102;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_FOG_MARCH_VERSION = 90;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -437,6 +439,12 @@ struct RtMaterial {
   uint32_t form = 0;
   uint32_t textures[38] = {};
   uint32_t padding = 0;
+};
+// A placed mesh that stands without its corners' values gets them now: `triangles` x 3 of rt_vertex_values from `first_corner` on.
+struct RtAddedCorners {
+  uint64_t key = 0;
+  uint32_t first_corner = 0;
+  uint32_t triangles = 0;
 };
 // A placed or a moving draw of this frame: its constants are the RT_SURFACE_REGISTERS registers at its own place in the constants' buffer, where
 // `places_row` says which float is which (rt_material.hpp Map::places).
@@ -1510,6 +1518,11 @@ struct Shared {
   uint32_t rt_moving_surface_count = 0;
   uint32_t rt_moving_padding = 0;
   uint64_t rt_moving_values = 0;
+  // ADDED_CORNERS_VERSION, with the frame's materials (rt_surface_count or rt_moving_surface_count): the meshes that get their corners' values
+  // without a capture. None of them is in rt_captures.
+  uint32_t rt_added_count = 0;
+  uint32_t rt_added_padding = 0;
+  RtAddedCorners rt_added_corners[RT_CAPTURES] = {};
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1592,7 +1605,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 94) return sizeof(Shared);
+  if (version >= ADDED_CORNERS_VERSION) return sizeof(Shared);
+  if (version >= MOVING_VERSION) return offsetof(Shared, rt_added_count);
   if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
   if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);
   if (version >= 89) return offsetof(Shared, rt_fog_march);
@@ -1713,7 +1727,9 @@ static_assert(SharedBytes(RT_FOG_MARCH_VERSION) == offsetof(Shared, rt_air_fill)
               "v91 starts right after v90's block in both builds");
 static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == offsetof(Shared, rt_bounce_strength_fill) + sizeof(uint32_t),
               "v94 starts right after v91's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+static_assert(SharedBytes(MOVING_VERSION) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+              "v102 starts right after v94's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_added_corners) + sizeof(Shared::rt_added_corners),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

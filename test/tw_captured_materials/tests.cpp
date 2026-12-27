@@ -12,7 +12,7 @@
 //        and the house holds both. Faults: order (the two lists stay as they were drawn), corners_before (the second draw asks the record
 //        of the frames before).
 // bare   a new house whose pixel shader no one knows, alone in its frame: the request has no surface, so the helper takes no corners, and its
-//        next draw, with a shader that is known, has none either. CONTROL: another house in that frame has one. Fault: no_request.
+//        next draw, with a shader that is known, brings them beside its rows. CONTROL: another house in that frame needs none. Fault: no_request.
 // again  a house whose buffer the game replaced, captured again and drawn a second time in that frame: its new record holds both materials
 //        and none of its record of before. CONTROL: not captured once more in the next frame. Faults: not_held, untouched.
 // stays  the same house for 1,000 frames more, with one of its two materials alone: the other's texture keeps its id, by the walk every
@@ -33,6 +33,19 @@
 //        join as without the row. With a helper that takes compact draws a flag stays a capture; where the frame's vertices have no room for a
 //        whole one it is a compact draw without a surface. CONTROL: a unit is a compact draw by then. Faults: joins, flag_compact, flag_corners,
 //        cart_corners, cart_rows, flag_limit, flag_share.
+// The materials come while the scene stands (R-2987), by the helper's word:
+// joins  twelve houses, two trees (one stands upright, one along the ground) and a blend stand without them, then they come: no capture goes out,
+//        each mesh gets its own corners' values once, beside its draw, and its material in that frame. Faults: a_triangle_off, wrong_rest.
+// rests  those whose turn it is to rest are placed in that frame, a second draw of a house too, and rest again in the next. Fault: rests_on.
+// twice  a house gets its values, its buffer goes, it is captured in the same frame: only the capture brings them. Fault: twice.
+// lost   a request the helper does not take: the next one brings the values again. Fault: marked_early.
+// whole  grass and a campaign plant, whose vectors an instance's rows turned, are captured whole once more, one in a frame without room for both;
+//        they stand in their place while they wait. Fault: grass_added.
+// share  3 M corners stand: three quarters of the list and 30 M triangles a second at the most go to them, each frame's new mesh comes in, none is
+//        missing in any frame. Faults: no_quarter, no_budget.
+// pause  behind a pause by the player, and with another helper, the scene comes in anew; behind the helper's own word it stays. Faults: not_stale, always_stale.
+// own    the game's own capture versions with values, by two instances turned, scaled and moved otherwise: the words of the five layouts that get
+//        them beside a draw are the same bits. CONTROL: grass's and the campaign plants' are not.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
@@ -46,7 +59,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -99,6 +114,14 @@ constexpr uint32_t KNOWN_WRITER = 0x05EB66BA;    // a rigid one of the game's
 constexpr uint32_t UNKNOWN_WRITER = 0x00000001;  // in no list
 constexpr uint32_t FORM_WRITER = 0x00000002;     // the known one's map with a rigid object's form
 constexpr uint32_t NO_MAP_WRITER = 0x00000003;   // a blend of textures' form without a colour map, drawn with a rigid mesh: the floor
+// The game's own capture versions with values, by numbers no shader has (cell `own`).
+constexpr uint32_t OWN_RIGID = 0x57EA4F01;
+constexpr uint32_t OWN_BLEND = 0x57EA4F02;
+constexpr uint32_t OWN_BRANCH = 0x57EA4F03;
+constexpr uint32_t OWN_LEAF = 0x57EA4F04;
+constexpr uint32_t OWN_CAMPAIGN_TREE = 0x57EA4F05;
+constexpr uint32_t OWN_GRASS = 0x57EA4F06;
+constexpr uint32_t OWN_CAMPAIGN_VEGETATION = 0x57EA4F07;
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
 
 std::string_view asked_cell;
@@ -252,6 +275,15 @@ int main(int argc, char** arguments) {
   const auto corner_values_code = Compile(
       "void main(float4 p : POSITION, uint v : SV_VertexID, uint n : SV_InstanceID, out float4 w : TEXCOORD0, out uint4 low : RT_VALUES0, out uint4 high : RT_VALUES1) {"
       " w = float4(p.xyz, 1.f); low = uint4(asuint(p.w), v, n, 9u); high = asuint(p); }", "vs_5_0");
+  // A tree's still copies: along the ground, upright.
+  const auto ground_values_code = Compile(
+      "void main(float4 p : POSITION, uint v : SV_VertexID, uint n : SV_InstanceID, out float4 w : TEXCOORD0, out uint4 low : RT_VALUES0, out uint4 high : RT_VALUES1) {"
+      " w = float4(p.xyz, 1.f); low = uint4(asuint(p.w), v, n, 10u); high = asuint(p); }", "vs_5_0");
+  const auto upright_values_code = Compile(
+      "void main(float4 p : POSITION, uint v : SV_VertexID, uint n : SV_InstanceID, out float4 w : TEXCOORD0, out uint4 low : RT_VALUES0, out uint4 high : RT_VALUES1) {"
+      " w = float4(p.xyz, 1.f); low = uint4(asuint(p.w), v, n, 11u); high = asuint(p); }", "vs_5_0");
+  // As rt_plant_facts_*: the mesh numbered 41 follows the ground, any other stands upright.
+  const auto facts_code = Compile("void main(float4 p : POSITION, out float4 o : SV_Position, out float4 w : TEXCOORD0) { o = 0.f; w = float4(p.xyz, p.w == 41.f ? 0.f : 4095.f * 4096.f); }", "vs_5_0");
   const auto row_values_code = Compile(
       "void main(float4 p : POSITION, uint n : SV_InstanceID, out float4 r[4] : TEXCOORD0, out uint4 values[4] : RT_VALUES0) {"
       " r[0] = float4(1.f, 0.f, 0.f, 0.f); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = float4(p.w, n, 0.f, 0.f);"
@@ -282,9 +314,10 @@ int main(int argc, char** arguments) {
   bridge.input_width = WIDTH;
   bridge.input_height = HEIGHT;
   bridge.ray_tracing = true;
+  static std::atomic_uint32_t helper_takes = 1;  // 0: a request it answers and does not carry out
   std::thread helper([&] {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0) {
-      shared.evaluated = 1;
+      shared.evaluated = helper_takes;
       shared.done_value = shared.value;
       SetEvent(bridge.done);
     }
@@ -312,15 +345,35 @@ int main(int argc, char** arguments) {
 
   constexpr uint32_t HOUSE_SHADER = 0x57EA4ED0;
   constexpr uint32_t FLAG_SHADER = 0x57EA4ED3;
-  const std::array<core::SceneShader, 4> shaders = {{
+  constexpr uint32_t TREE_SHADER = 0x57EA4ED4;
+  constexpr uint32_t BLEND_SHADER = 0x57EA4ED5;
+  constexpr uint32_t GRASS_SHADER = 0x57EA4ED6;
+  constexpr uint32_t BUSH_SHADER = 0x57EA4ED7;
+  const std::array<core::SceneShader, 8> shaders = {{
       {.hash = HOUSE_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
       {.hash = 0x57EA4ED1, .capture_shader = code_of(capture_code), .dynamic = true, .sun_facing = true},
       {.hash = 0x57EA4ED2, .capture_shader = code_of(capture_code), .dynamic = true},
       {.hash = FLAG_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
+      {.hash = TREE_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .upright_rows_shader = code_of(rows_code),
+       .rest_shaders = {code_of(capture_code), code_of(capture_code)}, .plant_facts_shader = code_of(facts_code), .sways = true},
+      {.hash = BLEND_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
+      {.hash = GRASS_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .foliage = true, .grass = true},
+      {.hash = BUSH_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
   }};
-  const std::array<material::ValuesShaders, 2> values = {{
+  const std::array<material::ValuesShaders, 13> values = {{
       {.hash = HOUSE_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = FLAG_SHADER, .layout = material::Layout::CLOTH, .capture = code_of(corner_values_code)},
+      {.hash = TREE_SHADER, .layout = material::Layout::BRANCH, .rest = {code_of(ground_values_code), code_of(upright_values_code)}, .rows = code_of(row_values_code), .upright_rows = code_of(row_values_code)},
+      {.hash = BLEND_SHADER, .layout = material::Layout::BLEND, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = GRASS_SHADER, .layout = material::Layout::GRASS, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = BUSH_SHADER, .layout = material::Layout::CAMPAIGN_VEGETATION, .capture = code_of(corner_values_code)},
+      {.hash = OWN_RIGID, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_sm3_values},
+      {.hash = OWN_BLEND, .layout = material::Layout::BLEND, .capture = __rt_capture_rigid_blend_sm3_values},
+      {.hash = OWN_BRANCH, .layout = material::Layout::BRANCH, .rest = {__rt_capture_branch_rest_ground_values, __rt_capture_branch_rest_upright_values}},
+      {.hash = OWN_LEAF, .layout = material::Layout::LEAF, .rest = {__rt_capture_leaf_rest_ground_values, __rt_capture_leaf_rest_upright_values}},
+      {.hash = OWN_CAMPAIGN_TREE, .layout = material::Layout::CAMPAIGN_TREE, .capture = __rt_capture_campaign_tree_values},
+      {.hash = OWN_GRASS, .layout = material::Layout::GRASS, .capture = __rt_capture_grass_sm4_values},
+      {.hash = OWN_CAMPAIGN_VEGETATION, .layout = material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
   }};
   material::surfaces.row = 1.f;
   material::surfaces.Install(values, __rt_surface_constants);
@@ -486,8 +539,10 @@ int main(int argc, char** arguments) {
   REQUIRE(draw(second_house, 0, &mirrored) == 0);
   trace();
   REQUIRE(placement_of(bare_key) != nullptr && placement_of(second_key) != nullptr);
-  Bar("its next draw has no surface", placement_of(bare_key)->surface == 0u);
-  Bar("CONTROL: another house's has one", colour_map_of(placement_of(second_key)->surface) == mirrored.Word());
+  Bar("its next draw has its material and brings its values", colour_map_of(placement_of(bare_key)->surface) == wrapped.Word() && shared.rt_added_count == 1
+                                                                 && shared.rt_added_corners[0].key == bare_key
+                                                                 && values_own(bare_house, 0, material::surfaces.VertexValues(), shared.rt_added_corners[0].first_corner, 1));
+  Bar("CONTROL: another house has its own already", colour_map_of(placement_of(second_key)->surface) == mirrored.Word());
 
   cell = "again";
   present();
@@ -715,6 +770,377 @@ int main(int argc, char** arguments) {
   Bar("a flag without room for its whole triangles is a compact draw", shared.rt_compact_count == 2 && shared.rt_capture_count == 0 && shared.rt_moving_surface_count == 0);
   shared.rt_compact_ok = 0;
   bridge.cluster_data = nullptr;
+
+  // The materials come while the scene stands (USFT, R-2987). The helper's word takes them away and gives them back.
+  const auto refuse = [&](bool refused) { shared.rt_room = refused ? bridge_api::RT_ROOM_NO_MATERIALS : 0u; };
+  const auto last_key = [&] {
+    const std::unique_lock lock(runtime.mutex);
+    return runtime.last_key;
+  };
+  const auto added_of = [&](uint64_t key) {
+    const auto end = shared.rt_added_corners + shared.rt_added_count;
+    const auto found = std::ranges::find(shared.rt_added_corners, end, key, &bridge_api::RtAddedCorners::key);
+    return found != end ? found : nullptr;
+  };
+  // `object`'s values came once with the last request, beside its draw, and are its own.
+  const auto added_own = [&](const Object& object, uint64_t key) {
+    const auto* const added = added_of(key);
+    return added != nullptr && std::ranges::count(std::span(shared.rt_added_corners).first(shared.rt_added_count), key, &bridge_api::RtAddedCorners::key) == 1
+           && added->triangles == object.corners / 3 && values_own(object, capture_of(object), material::surfaces.VertexValues(), added->first_corner, 1);
+  };
+  struct Stander {
+    const Object* object = nullptr;
+    size_t shader = 0;
+    uint64_t key = 0;
+  };
+  std::vector<Object> houses;
+  for (uint32_t house = 0; house < 12; ++house) houses.push_back(object_of(20.f + static_cast<float>(house), (house + 1) * 3));
+  const Object upright_tree = object_of(40.f, 18);
+  const Object leaning_tree = object_of(41.f, 21);
+  const Object blended_wall = object_of(42.f, 24);
+  std::vector<Stander> standing;
+  for (const Object& house : houses) standing.push_back({.object = &house, .shader = 0});
+  standing.push_back({.object = &upright_tree, .shader = 4});
+  standing.push_back({.object = &leaning_tree, .shader = 4});
+  standing.push_back({.object = &blended_wall, .shader = 5});
+  // Each once, the first house twice: the captures it added.
+  const auto draw_standing = [&] {
+    size_t captured = 0;
+    for (Stander& stander : standing) {
+      captured += draw(*stander.object, stander.shader, &wrapped);
+      stander.key = last_key();
+    }
+    return captured + draw(houses[0], 0, &mirrored);
+  };
+  const auto in_turn = [&] {
+    uint32_t count = 0;
+    for (const Stander& stander : standing) {
+      count += (stander.key + runtime.frame) % core::internal::PLACE_TURNS == 0 ? (stander.object == houses.data() ? 2u : 1u) : 0u;
+    }
+    return count;
+  };
+
+  cell = "joins";
+  refuse(true);
+  present();
+  REQUIRE(!material::surfaces.On());
+  // The trees' facts are read a few frames on: the leaning one is another mesh from then on.
+  size_t still_captured = 0;
+  for (uint32_t frame = 0; frame < 16; ++frame) {
+    present();
+    still_captured = draw_standing();
+    trace();
+  }
+  REQUIRE(still_captured == 0 && shared.rt_added_count == 0 && shared.rt_surface_count == 0);
+  cell = "rests";
+  Bar("CONTROL: before the materials only those whose turn it is are placed", shared.rt_placement_count == in_turn() && in_turn() < standing.size());
+  cell = "joins";
+  refuse(false);
+  present();
+  REQUIRE(material::surfaces.On());
+  const size_t meshes_before = runtime.known.size();
+  Bar("the scene is not forgotten", !runtime.scene_gone && meshes_before >= standing.size());
+  const size_t captured_on_return = draw_standing();
+  trace();
+  Bar("no capture goes out, and no mesh is new", captured_on_return == 0 && shared.rt_capture_count == 0 && runtime.known.size() == meshes_before);
+  uint32_t joined = 0;
+  uint32_t with_material = 0;
+  for (const Stander& stander : standing) {
+    joined += added_own(*stander.object, stander.key) ? 1u : 0u;
+    const auto* const placed = placement_of(stander.key);
+    with_material += (placed != nullptr && colour_map_of(placed->surface) == wrapped.Word() && held_of(stander.key).corners) ? 1u : 0u;
+  }
+  std::printf("  %u of %zu got their own values, %u their material; %u in the request\n", joined, standing.size(), with_material, shared.rt_added_count);
+  Bar("each gets its own corners' values once", joined == standing.size() && shared.rt_added_count == standing.size());
+  Bar("each is drawn with its material in that frame, and holds its values", with_material == standing.size());
+  const auto stood_by = [&](uint64_t key) {
+    const auto* const added = added_of(key);
+    return added != nullptr ? read_back(material::surfaces.VertexValues(), added->first_corner * 2, 1)[0][3] : 0u;
+  };
+  Bar("a tree's values are those of the copy it stands by", stood_by(standing[12].key) == 11u && stood_by(standing[13].key) == 10u);
+
+  cell = "rests";
+  Bar("all of them are placed in that frame, the first house's second draw too, with its own material",
+      shared.rt_placement_count == standing.size() + 1 && std::ranges::count(std::span(shared.rt_placements).first(shared.rt_placement_count), standing[0].key, &bridge_api::RtPlacement::key) == 2
+          && colour_map_of(shared.rt_placements[shared.rt_placement_count - 1].surface) == mirrored.Word());
+  present();
+  REQUIRE(draw_standing() == 0);
+  trace();
+  Bar("the frame after it they rest again, and nothing is sent once more", shared.rt_placement_count == in_turn() && shared.rt_added_count == 0);
+  Bar("CONTROL: those that are placed have their material", std::ranges::all_of(std::span(shared.rt_placements).first(shared.rt_placement_count),
+                                                                               [](const bridge_api::RtPlacement& placed) { return placed.surface != 0u; }));
+
+  // Nothing but these draws in the frames below: the others stand unseen.
+  const auto come_back = [&] {
+    refuse(true);
+    present();
+    refuse(false);
+    present();
+    REQUIRE(material::surfaces.On());
+  };
+  cell = "twice";
+  come_back();
+  REQUIRE(draw(houses[8], 0, &wrapped) == 0);
+  for (void* listener : event_lists[static_cast<size_t>(api_event::destroy_resource)]) {
+    reinterpret_cast<reshade::addon_event_traits<api_event::destroy_resource>::decl>(listener)(&device_proxy, {reinterpret_cast<uintptr_t>(houses[8].vertices.Get())});
+  }
+  REQUIRE(draw(houses[8], 0, &wrapped) == 1);
+  trace();
+  Bar("one captured behind its added values is sent once, by its capture", shared.rt_capture_count == 1 && shared.rt_added_count == 0 && corners_own(houses[8]) && held_of(standing[8].key).corners);
+
+  cell = "lost";
+  come_back();
+  helper_takes = 0;
+  REQUIRE(draw(houses[9], 0, &wrapped) == 0);
+  runtime.sets_wait = false;
+  core::Trace(context.Get(), nullptr, core::Camera{});
+  REQUIRE(shared.rt_added_count == 1);
+  Bar("a request the helper does not take leaves it without its values", !held_of(standing[9].key).corners);
+  helper_takes = 1;
+  present();
+  REQUIRE(draw(houses[9], 0, &wrapped) == 0);
+  trace();
+  Bar("the next one brings them again", added_own(houses[9], standing[9].key) && held_of(standing[9].key).corners);
+
+  cell = "whole";
+  const Object grass = object_of(43.f, 27);
+  const Object bush = object_of(44.f, 30);
+  refuse(true);
+  for (uint32_t frame = 0; frame < 3; ++frame) {
+    present();
+    draw(grass, 6, &wrapped);
+    draw(bush, 7, &wrapped);
+    trace();
+  }
+  REQUIRE(shared.rt_capture_count == 0);
+  refuse(false);
+  present();
+  {
+    // Room for the grass alone.
+    const std::unique_lock lock(runtime.mutex);
+    material::surfaces.TakeCorners((bridge_api::RT_VERTEX_VALUES / 4 * 3) - 40);
+  }
+  const size_t grass_captured = draw(grass, 6, &wrapped);
+  const size_t bush_captured = draw(bush, 7, &wrapped);
+  const uint64_t bush_key = last_key();
+  trace();
+  Bar("a grass is captured whole once more, over the one that stands", grass_captured == 1 && shared.rt_capture_count == 1 && corners_own(grass)
+                                                                           && (shared.rt_captures[0].flags & bridge_api::RT_NEW_MESH) == 0u);
+  Bar("without room for both the campaign's plant stands in its place, without a material", bush_captured == 0 && shared.rt_added_count == 0 && placement_of(bush_key) != nullptr
+                                                                                               && placement_of(bush_key)->surface == 0u);
+  present();
+  const size_t grass_again = draw(grass, 6, &wrapped);
+  const uint64_t grass_key = last_key();
+  const size_t bush_next = draw(bush, 7, &wrapped);
+  trace();
+  Bar("the plant's turn is the next frame, the grass is not captured again", grass_again == 0 && bush_next == 1 && corners_own(bush) && held_of(grass_key).corners && held_of(bush_key).corners);
+  come_back();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.waiting[1] = {.first_frame = runtime.frame, .last_frame = runtime.frame, .triangles = 1};
+  }
+  const size_t grass_waits = draw(grass, 6, &wrapped);
+  trace();
+  Bar("while others wait for the helper's room it stands in its place", grass_waits == 0 && placement_of(grass_key) != nullptr);
+  present();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.waiting.clear();
+  }
+  const size_t grass_in = draw(grass, 6, &wrapped);
+  trace();
+  Bar("and comes in with its values behind them", grass_in == 1 && corners_own(grass) && held_of(grass_key).corners);
+
+  cell = "share";
+  // 3 M corners that stand, twenty meshes of 150,000, and in each frame one more of 450,000 that is new.
+  constexpr uint32_t WALL_CORNERS = 150000;
+  constexpr uint32_t WALLS = 20;
+  constexpr uint32_t NEW_CORNERS = 450000;
+  std::vector<uint16_t> many_values(NEW_CORNERS);
+  for (size_t index = 0; index < many_values.size(); ++index) many_values[index] = static_cast<uint16_t>(index % MOST_CORNERS);
+  const auto many_indices = buffer_of(D3D11_BIND_INDEX_BUFFER, std::span(reinterpret_cast<const uint8_t*>(many_values.data()), many_values.size() * 2));
+  std::vector<Object> walls;
+  for (uint32_t wall = 0; wall < WALLS; ++wall) {
+    walls.push_back(object_of(50.f + static_cast<float>(wall), MOST_CORNERS));
+    walls.back().corners = WALL_CORNERS;
+  }
+  std::vector<uint64_t> wall_keys(WALLS);
+  const auto draw_walls = [&] {
+    size_t captured = 0;
+    for (uint32_t wall = 0; wall < WALLS; ++wall) {
+      captured += draw(walls[wall], 0, &wrapped, 1, nullptr, 1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, many_indices.Get());
+      wall_keys[wall] = last_key();
+    }
+    return captured;
+  };
+  const auto walls_with_values = [&] {
+    return static_cast<uint32_t>(std::ranges::count_if(wall_keys, [&](uint64_t key) { return held_of(key).corners; }));
+  };
+  const auto walls_drawn = [&] {
+    const std::unique_lock lock(runtime.mutex);
+    return std::ranges::all_of(wall_keys, [&](uint64_t key) { return runtime.known.at(key).frame == runtime.frame && !runtime.known.at(key).gone; });
+  };
+  // The first and the last corners of each that got its values in the last request.
+  const auto walls_own = [&] {
+    for (uint32_t wall = 0; wall < WALLS; ++wall) {
+      const auto* const added = added_of(wall_keys[wall]);
+      if (added == nullptr) continue;
+      for (const uint32_t first : {0u, WALL_CORNERS - 24}) {
+        const auto rows = read_back(material::surfaces.VertexValues(), (added->first_corner + first) * 2, 24 * 2);
+        for (uint32_t corner = 0; corner < 24; ++corner) {
+          if (rows[size_t{corner} * 2][0] != std::bit_cast<uint32_t>(walls[wall].number) || rows[size_t{corner} * 2][1] != (first + corner) % MOST_CORNERS) return false;
+        }
+      }
+    }
+    return true;
+  };
+  refuse(true);
+  present();
+  const size_t walls_captured = draw_walls();
+  trace();
+  REQUIRE(walls_captured == WALLS && shared.rt_capture_count == WALLS);
+  refuse(false);
+  bool new_ones_in = true;
+  bool share_kept = true;
+  bool none_missing = true;
+  bool their_own = true;
+  std::vector<Object> new_ones;
+  uint32_t frames = 0;
+  for (; frames < 8 && (frames == 0 || walls_with_values() < WALLS); ++frames) {
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.values_budget_time = std::chrono::steady_clock::now() - std::chrono::milliseconds(50);  // the budget's longest frame: 1.5 M triangles
+    }
+    present();
+    new_ones.push_back(object_of(80.f + static_cast<float>(frames), MOST_CORNERS));
+    new_ones.back().corners = NEW_CORNERS;
+    const size_t again = draw_walls();
+    new_ones_in = new_ones_in && draw(new_ones.back(), 0, &wrapped, 1, nullptr, 1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, many_indices.Get()) == 1;
+    trace();
+    uint32_t added_corners = 0;
+    for (const auto& added : std::span(shared.rt_added_corners).first(shared.rt_added_count)) added_corners += added.triangles * 3;
+    std::printf("  frame %u: %u meshes with %u corners got their values, %u captures\n", frames, shared.rt_added_count, added_corners, shared.rt_capture_count);
+    new_ones_in = new_ones_in && shared.rt_capture_values[capture_of(new_ones.back())] != bridge_api::RT_NO_CORNERS;
+    share_kept = share_kept && added_corners <= bridge_api::RT_VERTEX_VALUES / 4 * 3;
+    none_missing = none_missing && again == 0 && walls_drawn();
+    their_own = their_own && walls_own();
+  }
+  Bar("the new mesh of each frame comes in with its values", new_ones_in);
+  Bar("at most three quarters of the list go to those that stand", share_kept);
+  Bar("all of them have their values after two frames, their own", frames == 2 && walls_with_values() == WALLS && their_own);
+  Bar("none is missing in any of these frames", none_missing);
+  come_back();
+  bool budget_kept = true;
+  uint32_t budget_frames = 0;
+  for (; budget_frames < 30 && (budget_frames == 0 || walls_with_values() < WALLS); ++budget_frames) {
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.values_budget_time = std::chrono::steady_clock::now() + std::chrono::hours(1);  // the budget's shortest frame: 125,000 triangles
+    }
+    present();
+    draw_walls();
+    trace();
+    budget_kept = budget_kept && shared.rt_added_count == std::min(3u, WALLS - (budget_frames * 3));
+  }
+  Bar("within 30 M triangles a second: three a frame at 240 frames a second", budget_kept && budget_frames == 7 && walls_with_values() == WALLS);
+
+  cell = "pause";
+  come_back();
+  Bar("CONTROL: the helper's word leaves the scene", !runtime.scene_gone && !runtime.known.empty());
+  material::surfaces.row = 0.f;
+  present();
+  REQUIRE(!material::surfaces.On());
+  material::surfaces.row = 1.f;
+  present();
+  Bar("behind the player's pause it comes in anew", material::surfaces.On() && runtime.scene_gone && runtime.known.empty());
+  REQUIRE(draw(houses[0], 0, &wrapped) == 1);
+  trace();
+  REQUIRE(!runtime.scene_gone);
+  ++bridge.restarts;
+  present();
+  Bar("with another helper too", material::surfaces.On() && runtime.scene_gone && runtime.known.empty());
+
+  cell = "own";
+  // The game's own meshes' capture versions with the values, once by one instance and once by another (turned, scaled, moved otherwise).
+  struct Version {
+    const char* name = nullptr;
+    uint32_t hash = 0;
+    int rest = -1;
+    std::span<const uint8_t> code;
+  };
+  const std::array<Version, 9> versions = {{
+      {"a rigid object's", OWN_RIGID, -1, __rt_capture_rigid_sm3_values},
+      {"a blend's", OWN_BLEND, -1, __rt_capture_rigid_blend_sm3_values},
+      {"a branch's along the ground", OWN_BRANCH, 0, __rt_capture_branch_rest_ground_values},
+      {"an upright branch's", OWN_BRANCH, 1, __rt_capture_branch_rest_upright_values},
+      {"a leaf's along the ground", OWN_LEAF, 0, __rt_capture_leaf_rest_ground_values},
+      {"an upright leaf's", OWN_LEAF, 1, __rt_capture_leaf_rest_upright_values},
+      {"a campaign tree's", OWN_CAMPAIGN_TREE, -1, __rt_capture_campaign_tree_values},
+      {"grass's", OWN_GRASS, -1, __rt_capture_grass_sm4_values},
+      {"a campaign plant's", OWN_CAMPAIGN_VEGETATION, -1, __rt_capture_campaign_vegetation_values},
+  }};
+  constexpr UINT OWN_CORNERS = 48;
+  std::vector<float> random_values(size_t{16} * 4 * (OWN_CORNERS + 2));
+  uint32_t random = 12345;
+  for (float& value : random_values) {
+    random = (random * 1664525u) + 1013904223u;
+    value = static_cast<float>(random >> 16) / 65536.f;
+  }
+  const auto own_vertices = buffer_of(D3D11_BIND_VERTEX_BUFFER, std::span(reinterpret_cast<const uint8_t*>(random_values.data()), random_values.size() * 4));
+  const auto ones = buffer_of(D3D11_BIND_CONSTANT_BUFFER, std::span(reinterpret_cast<const uint8_t*>(random_values.data()), 4096));
+  for (const auto& [name, hash, rest, code] : versions) {
+    const auto* const made = material::surfaces.ShadersOf(hash);
+    REQUIRE(made != nullptr);
+    const auto& streamed = (rest >= 0 ? made->rest[static_cast<size_t>(rest)] : made->capture);
+    REQUIRE(streamed.output);
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3D11_SHADER_DESC described = {};
+    REQUIRE(SUCCEEDED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection))) && SUCCEEDED(reflection->GetDesc(&described)));
+    std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
+    uint32_t instance_inputs = 0;
+    for (UINT input = 0; input < described.InputParameters; ++input) {
+      D3D11_SIGNATURE_PARAMETER_DESC parameter = {};
+      REQUIRE(SUCCEEDED(reflection->GetInputParameterDesc(input, &parameter)));
+      if (parameter.SystemValueType != D3D_NAME_UNDEFINED) continue;
+      const std::string_view semantic = parameter.SemanticName;
+      const bool by_instance = (made->layout == material::Layout::BRANCH || made->layout == material::Layout::LEAF)
+                                   ? semantic == "TEXCOORD"
+                                   : ((semantic == "TEXCOORD" || semantic == "POSITION") && parameter.SemanticIndex != 0);
+      instance_inputs += by_instance ? 1u : 0u;
+      elements.push_back({.SemanticName = parameter.SemanticName, .SemanticIndex = parameter.SemanticIndex, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                          .InputSlot = by_instance ? 1u : 0u, .AlignedByteOffset = static_cast<UINT>(elements.size() * 16),
+                          .InputSlotClass = by_instance ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA, .InstanceDataStepRate = by_instance ? 1u : 0u});
+    }
+    REQUIRE(elements.size() <= 16 && instance_inputs != 0);
+    ComPtr<ID3D11InputLayout> own_layout;
+    REQUIRE(SUCCEEDED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), &own_layout)));
+    // The instances' rows behind the vertices'.
+    const std::array<ID3D11Buffer*, 2> sources = {own_vertices.Get(), own_vertices.Get()};
+    constexpr std::array<UINT, 2> STRIDES = {16 * 16, 16 * 16};
+    constexpr std::array<UINT, 2> OFFSETS = {0, OWN_CORNERS * 16 * 16};
+    std::array<std::vector<std::array<uint32_t, 4>>, 2> words;
+    for (UINT instance = 0; instance < 2; ++instance) {
+      const std::array<ID3D11Buffer*, 2> targets = {runtime.objects.captured.Get(), material::surfaces.VertexValues()};
+      const std::array<UINT, 2> places = {0, instance * OWN_CORNERS * bridge_api::RT_VERTEX_VALUE_BYTES};
+      const std::array<ID3D11Buffer*, 4> constants = {ones.Get(), ones.Get(), ones.Get(), ones.Get()};
+      context->IASetInputLayout(own_layout.Get());
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->IASetVertexBuffers(0, 2, sources.data(), STRIDES.data(), OFFSETS.data());
+      context->VSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+      context->VSSetShader(streamed.shader.Get(), nullptr, 0);
+      context->GSSetShader(streamed.output.Get(), nullptr, 0);
+      context->SOSetTargets(2, targets.data(), places.data());
+      context->DrawInstanced(OWN_CORNERS, 1, 0, instance);
+      context->ClearState();
+      words[instance] = read_back(material::surfaces.VertexValues(), instance * OWN_CORNERS * 2, OWN_CORNERS * 2);
+    }
+    const bool written = std::ranges::any_of(words[0], [](const auto& row) { return row != std::array<uint32_t, 4>{}; }) && words[0][0] != words[0][2];
+    if (material::OwnCorners(made->layout)) {
+      Bar(std::format("{} words are the same by either instance", name).c_str(), written && words[0] == words[1]);
+    } else {
+      Bar(std::format("CONTROL: {} are not", name).c_str(), written && words[0] != words[1]);
+    }
+  }
 
   cell = "full";
   if (asked_cell.empty() || asked_cell == cell) {

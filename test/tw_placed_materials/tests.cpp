@@ -76,6 +76,11 @@
 //            tree's by the pattern; with its mask, without the pattern: each ray as the game's own pixel there. Faults: fade_share, fade_opaque,
 //            fade_face, fade_instance, fade_lost, fade_mask. And where its micromaps say opaque, once they are baked (DXR 1.2: the Agility SDK's
 //            D3D12\ beside the helper). Fault: fade_omms.
+// The materials come while the scene stands (R-2987):
+//   added    four meshes captured and 60 frames without them, then they come: each gets its corners' values beside its next draw, in a request without
+//            one capture too, by another of its placements than the captured one; what is not drawn has no surface until then; two of them beside a new
+//            mesh in one request; values of another size under a mesh's key are not taken; every ray meets the record it met first.
+//            Faults (the helper's): added_alone, added_place, added_size.
 // What moves (captured as drawn, every frame, many draws in one BLAS):
 //   moving   a cart of 3 instances of 200 triangles, 60 flags of 2, a blend of textures of 2 x 130 whose constants are others in each frame, their order
 //            turning, one of them left out at times, their places too; at first without one placed thing in the scene, then beside a house: each hit has its
@@ -201,6 +206,7 @@ struct Mesh {
   bool blend = false;
   uint32_t seed = 0;
   bool captured = false;
+  bool has_values = false;  // its corners' values went with it, or beside a draw since (Scene::Trace)
   material::Surfaces::Held held;
   const Given* given = nullptr;
   uint32_t corners = CORNERS;  // more: small triangles beside the squares, that no ray meets
@@ -264,6 +270,9 @@ class Scene {
   bool micromaps = false;                // Opacity Micromaps are on
   bool shows_leaf = false;               // a masked leaf's square at x 904, and mask words with every bit of how a mask is read
   static constexpr float STEEP = 1.7320508f;
+  bool asks_materials = true;            // false: as while the helper lets the materials wait
+  bool soldier = true;                   // false: a frame without one capture where nothing is new
+  const Mesh* without_values = nullptr;  // its draws have no surface at a hit: the caller has seen to it that the helper has no values of it
   std::vector<Moving> moving;            // the next traces'
   std::function<void()> before_request;  // right before each trace's request
 
@@ -362,7 +371,7 @@ class Scene {
     if (!grass_whole) {
       surfaces.grass_fade = grass_fade;
     }
-    if (!surfaces.Begin(device.Get(), true, &fresh)) End("the table does not take the frame");
+    if (surfaces.Begin(device.Get(), asks_materials, &fresh) != asks_materials) End("the table does not take the frame");
     std::vector<std::array<float, 4>> vertices;
     std::vector<bridge_api::RtCapture> captures;
     std::vector<bridge_api::RtPlacement> placements;
@@ -387,9 +396,11 @@ class Scene {
       }
       if (tile < tiles) drawn.push_back(5000 + tile);
     }
-    captures.push_back({.key = 4000, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6, .flags = bridge_api::RT_DYNAMIC});
-    square(900.f, 0.f, 0.f, 2.f);
-    drawn.push_back(4000);
+    if (soldier) {
+      captures.push_back({.key = 4000, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6, .flags = bridge_api::RT_DYNAMIC});
+      square(900.f, 0.f, 0.f, 2.f);
+      drawn.push_back(4000);
+    }
     // The wall names no mask, but its word has the bits: rt_d3d12.hpp RecordWord must leave them out, they are the ground's marks there.
     std::vector<uint32_t> slices(captures.size());
     if (shows_leaf) {
@@ -416,7 +427,9 @@ class Scene {
       Expected expected = (given != nullptr ? Expected{.mesh = draw.mesh} : Bind(draw, program));
       material::Surfaces::Draw taken = {};
       const bool is_rock = given != nullptr && given->is_rock;
-      if (is_rock) {
+      if (!asks_materials) {
+        // Placed as it stands.
+      } else if (is_rock) {
         // As rt_core.hpp's depth draw.
         rock_instances.push_back(static_cast<UINT>(draw.copies.size()));
         taken = surfaces.ReserveRock({.count = 3, .instances = rock_instances.back()}, draw.mesh->key, given->layout);
@@ -425,12 +438,12 @@ class Scene {
       } else {
         taken = surfaces.Take(context.Get(), draw.mesh->blend ? BLEND_WRITER : RIGID_WRITER, draw.mesh->blend ? material::Layout::BLEND : material::Layout::RIGID);
       }
-      if (taken.number == 0) End("a draw got no surface");
+      if (asks_materials && taken.number == 0) End("a draw got no surface");
       taken.first_instance = first_instance;
       first_instance += static_cast<uint32_t>(draw.copies.size());
       expected.ring = taken.number;
-      expected.surface = true;
-      if (!is_rock) {
+      expected.surface = asks_materials && draw.mesh != without_values;
+      if (asks_materials && !is_rock) {
         if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
         surfaces.WriteConstants(context.Get(), taken);
       }
@@ -461,9 +474,21 @@ class Scene {
         }
         return at;
       };
+      const uint32_t corners = (given != nullptr ? 3u : draw.mesh->corners);
+      if (asks_materials && draw.mesh->captured && !draw.mesh->has_values && given == nullptr) {
+        // As rt_core.hpp's draw of a mesh that stands without its corners' values.
+        if (!surfaces.AddedFit(corners)) End("no room for the added corners");
+        surfaces.added_corners.push_back({.key = draw.mesh->key, .first_corner = surfaces.TakeCorners(corners), .triangles = corners / 3});
+        for (uint32_t corner = 0; corner < corners; ++corner) {
+          corner_words.push_back({});
+          for (uint32_t half = 0; half < 2; ++half) corner_words.push_back(CornerWords(*draw.mesh, corner, half));
+        }
+        new_meshes.push_back(draw.mesh);
+        draw.mesh->has_values = true;
+      }
       if (!draw.mesh->captured) {
         draw.mesh->captured = true;
-        const uint32_t corners = (given != nullptr ? 3u : draw.mesh->corners);
+        draw.mesh->has_values = asks_materials;
         if (!surfaces.CornersFit(corners)) End("no room for the corners");
         captures.push_back({.key = draw.mesh->key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = corners,
                             .flags = bridge_api::RT_INSTANCED | (is_masked ? bridge_api::RT_FOLIAGE : 0u), .instances = static_cast<uint32_t>(draw.copies.size())});
@@ -474,7 +499,7 @@ class Scene {
           cutoffs.back() = 0.5f;
         }
         surfaces.capture_surfaces.push_back(taken.Word());
-        surfaces.capture_values.push_back(surfaces.TakeCorners(corners));
+        surfaces.capture_values.push_back(asks_materials ? surfaces.TakeCorners(corners) : bridge_api::RT_NO_CORNERS);
         for (uint32_t corner = 0; corner < corners; ++corner) {
           const std::array<float, 3> place = (given != nullptr ? given->places[corner] : CornerOf(corner));
           std::array<float, 4> world = {};
@@ -488,8 +513,7 @@ class Scene {
           for (uint32_t half = 0; half < 2; ++half) {
             std::array<uint32_t, 4> words = {};
             for (uint32_t word = 0; word < 4 && given != nullptr; ++word) words[word] = given->corners[corner][(half * 4) + word];
-            for (uint32_t word = 0; word < 4 && given == nullptr; ++word) words[word] = Noise((draw.mesh->seed * 4096u) + (corner * 8u) + (half * 4u) + word) | (word == 3 ? 0x7F800001u : 0u);  // some of them NaNs
-            corner_words.push_back(words);
+            corner_words.push_back(given == nullptr ? CornerWords(*draw.mesh, corner, half) : words);
           }
         }
         new_meshes.push_back(draw.mesh);
@@ -550,8 +574,9 @@ class Scene {
       Give(moving_words);
       Stream(surfaces.ShadersOf(VALUES_SHADER)->capture, surfaces.MovingValues(), static_cast<UINT>(moving_words.size() / 3), 16);
     }
-    if (!corner_words.empty()) StreamCorners(corner_words, new_meshes);
-    if (!instance_words.empty()) StreamInstances(instance_words);
+    // Without materials the table has no buffers yet, and nothing asks for the words.
+    if (asks_materials && !corner_words.empty()) StreamCorners(corner_words, new_meshes);
+    if (asks_materials && !instance_words.empty()) StreamInstances(instance_words);
 
     vertices.resize((vertices.size() + bridge_api::RT_TRANSFER_WIDTH - 1) / bridge_api::RT_TRANSFER_WIDTH * bridge_api::RT_TRANSFER_WIDTH);
     const D3D11_BOX box = {0, 0, 0, bridge_api::RT_TRANSFER_WIDTH, static_cast<UINT>(vertices.size() / bridge_api::RT_TRANSFER_WIDTH), 1};
@@ -711,6 +736,12 @@ class Scene {
                                                             0.f, -1.f, 0.f, EYE_HEIGHT};
   const std::wstring READ_NAME = std::format(L"Local\\tw_placed_materials_{}", GetCurrentProcessId());
 
+  // Four of the eight words that a mesh of ours has at a corner, some of them NaNs.
+  static std::array<uint32_t, 4> CornerWords(const Mesh& mesh, uint32_t corner, uint32_t half) {
+    std::array<uint32_t, 4> words = {};
+    for (uint32_t word = 0; word < 4; ++word) words[word] = Noise((mesh.seed * 4096u) + (corner * 8u) + (half * 4u) + word) | (word == 3 ? 0x7F800001u : 0u);
+    return words;
+  }
   static std::array<float, 3> CornerOf(uint32_t corner) {
     constexpr std::array<std::array<float, 2>, 6> SQUARE = {{{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}}};
     if (const uint32_t more = corner / CORNERS; more != 0) {
@@ -2756,14 +2787,100 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
   return passed ? 0 : 1;
 }
 
+// The materials come while the scene stands (R-2987): meshes captured without them get their corners' values beside a draw, by the list of their own in
+// the bridge, and nothing is built again. Written before the first run: every ray is right in every frame, and what a ray meets has the record it had.
+int AddedCell(Scene* scene) {
+  constexpr uint32_t STILL_FRAMES = 60;
+  constexpr uint32_t LAST_FRAMES = 40;
+  uint32_t wrong = 0;
+  bool passed = true;
+  const auto say = [&](bool good, const std::string& what) {
+    std::printf("  %s: %s\n", good ? "ok" : "BAD", what.c_str());
+    passed = passed && good;
+  };
+  Mesh house = {.key = 100, .seed = 1};
+  Mesh barn = {.key = 101, .blend = true, .seed = 2};
+  Mesh tower = {.key = 102, .seed = 3};
+  Mesh shed = {.key = 103, .seed = 4};
+  Mesh later = {.key = 104, .seed = 5};
+  // Each draw has two places. The house's second draw stands turned otherwise: what brings its values is another instance than the first captured one.
+  const auto copies = [](float x, uint32_t seed) { return std::vector{MakeCopy(x, 100.f, seed), MakeCopy(x, 160.f, seed + 1)}; };
+  const std::vector<Draw> all = {{.mesh = &house, .textures = 1, .constants = 3, .copies = copies(300.f, 10)}, {.mesh = &house, .textures = 2, .constants = 17, .copies = copies(400.f, 21)},
+                                 {.mesh = &barn, .textures = 3, .constants = 29, .copies = copies(500.f, 32)}, {.mesh = &tower, .textures = 5, .constants = 31, .copies = copies(600.f, 43)},
+                                 {.mesh = &shed, .textures = 6, .constants = 37, .copies = copies(700.f, 54)}, {.mesh = &later, .textures = 7, .constants = 41, .copies = copies(800.f, 65)}};
+  constexpr size_t LATER = 5;  // of `all`: not in the scene before the materials are
+  Standing standing;
+  std::map<std::pair<uint64_t, std::pair<float, float>>, uint32_t> records;  // what a ray met at each place, the first time
+  // One frame with `drawn` of `all`, then a ray onto each copy that stands.
+  const auto frame = [&](std::initializer_list<size_t> drawn, const char* what) {
+    std::vector<Draw> draws;
+    for (const size_t draw : drawn) draws.push_back(all[draw]);
+    std::vector<helper::HitReadRay> rays;
+    std::vector<std::pair<uint64_t, std::pair<float, float>>> asked;
+    for (const auto& [key, want] : standing.Copies()) {
+      rays.push_back(Scene::RayOnto(want.copy.rows, want.triangle));
+      asked.push_back(key);
+    }
+    if (!rays.empty()) scene->Ask(rays, 0u);
+    if (!scene->Trace(draws, 5)) End(std::format("{}: not traced: {}", what, bridge_api::bridge.status));
+    const auto answers = (rays.empty() ? std::span<const helper::HitReadAnswer>() : scene->Answers(rays.size()));
+    standing.Take(draws, scene->Drawn(), 0u);
+    uint32_t bad = 0;
+    for (size_t ray = 0; ray < rays.size(); ++ray) {
+      const Expected& want = standing.Copies().at(asked[ray]);
+      const std::string differs = scene->Differs(want, answers[ray], false, false);
+      const auto [record, first] = records.try_emplace(asked[ray], answers[ray].hit[2]);
+      if (differs.empty() && record->second == answers[ray].hit[2]) continue;
+      if (bad++ < 4) std::printf("  %s, %s: %s%s\n", what, want.name.c_str(), differs.c_str(), record->second != answers[ray].hit[2] ? ", another record" : "");
+    }
+    ++scene->frame;
+    Sleep(10);
+    wrong += bad;
+    return bad;
+  };
+
+  // The helper says that they wait; the add-on sends none.
+  scene->asks_materials = false;
+  frame({0, 1, 2, 3, 4}, "captured without materials");
+  uint32_t bad = 0;
+  for (uint32_t index = 1; index < STILL_FRAMES; ++index) bad += (index % 4 == 0 ? frame({0, 1, 2, 3, 4}, "without materials") : frame({}, "without materials"));
+  say(bad == 0, "60 frames without materials: every place stands, without a surface");
+
+  scene->asks_materials = true;
+  scene->soldier = false;
+  say(frame({}, "with materials, nothing drawn") == 0, "with materials what is not drawn stands as it did");
+  // The still camera: no capture in the request.
+  say(frame({0}, "the house's first draw alone") == 0, "a request without one capture: the house's first draw has its material and its own corners, its second one, not drawn yet, none");
+  say(frame({1}, "the house's second draw alone") == 0, "its second draw has them too, without values of its own");
+  // A mesh of another size under the key, in a request that is right otherwise: the helper leaves it out.
+  scene->before_request = [&] { scene->surfaces.added_corners.push_back({.key = shed.key, .first_corner = 0, .triangles = (CORNERS / 3) - 4}); };
+  shed.has_values = true;  // no values with this draw
+  scene->without_values = &shed;
+  say(frame({4}, "the shed under another size") == 0, "values of another size under the shed's key are not taken");
+  scene->before_request = nullptr;
+  scene->without_values = nullptr;
+  shed.has_values = false;
+  // Two that stand beside a new one, in one request: one round of copies.
+  scene->soldier = true;
+  say(frame({3, LATER, 2}, "two that stand and a new one") == 0, "two that stand get theirs beside a new mesh's");
+  say(frame({4}, "the shed") == 0, "the shed gets its own at its next draw");
+  bad = 0;
+  for (uint32_t index = 0; index < LAST_FRAMES; ++index) bad += (index % 4 == 0 ? frame({0, 1, 2, 3, 4, LATER}, "behind it") : frame({}, "behind it"));
+  say(bad == 0, "40 frames more: every place has its own draw's material, words, rows and corners");
+  say(std::ranges::all_of(standing.Copies(), [](const auto& copy) { return copy.second.surface; }) && standing.Copies().size() == all.size() * 2, "all twelve places have one");
+  std::printf("  %zu places, %u rays wrong\n", standing.Copies().size(), wrong);
+  std::printf("added: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 22> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps"};
+  constexpr std::array<std::string_view, 23> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
   const bool steps = cell == "refused_steps";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
@@ -2818,6 +2935,12 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
+  if (cell == "added") {
+    const int code = AddedCell(&scene);
+    bridge_api::Shutdown();
+    std::fflush(stdout);
+    std::_Exit(code);
+  }
   if (cell.starts_with("decoded") || cell == "counted" || cell == "ground" || cell == "shroud" || cell == "rock" || cell == "curved" || cell == "fade" || cell.starts_with("moving")) {
     const auto run = (cell.starts_with("decoded") ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "shroud" ? &ShroudCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : cell == "fade" ? &FadeCell : &MovingCell);
     const int code = run(&scene, arguments[1]);

@@ -16069,6 +16069,8 @@ class RtScene12 {
         RefuseHitMaterials("no memory or no pipeline for them");
         return false;
       }
+      // The new buffers hold nobody's values.
+      for (Mesh& mesh : std::views::values(meshes_)) mesh.has_corner_values = false;
       hit_materials_.UseRoom(list, std::move(room), placed_capacity_, placed_last_);
       slow_report_ += std::format("{}[TW ray tracing] Hit materials: made for {} placed instances ({} MB), {} MB an upload.", slow_report_.empty() ? "" : "\n",
                                   placed_capacity_,
@@ -20324,7 +20326,7 @@ class RtScene12 {
 #endif
       hit_materials_.Begin(list, slot_index, shared, brings_materials ? std::exchange(material_tables_, {}) : MaterialTables{});
     }
-    std::vector<std::array<uint32_t, 3>> corner_copies;  // of the new placed meshes: first corner, first triangle, triangles
+    std::vector<std::array<uint32_t, 3>> corner_copies;  // of placed meshes: first corner, first triangle, triangles
     bool no_blend = false;
     // The registers of the request's surfaces into the hits' ring: of what moves, once every capture has its MovingSurface (before the scene data,
     // which reads them), or of the placed draws, once every one has its SurfaceNumber. The slot's table and the scratch are the caller's to bind again.
@@ -23249,10 +23251,6 @@ class RtScene12 {
           to_source.push_back(Transition(uvs_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
         list->ResourceBarrier(static_cast<UINT>(to_source.size()), to_source.data());
-        for (const auto& [first_corner, triangle, corner_triangles] : corner_copies) hit_materials_.CopyCorners(list, first_corner, triangle, corner_triangles);
-        if (!corner_copies.empty()) {
-          hit_materials_.CornersCopied(list);
-        }
         for (const auto& built_rows : built_placed) {
           list->CopyBufferRegion(build_rows_.Get(), uint64_t{meshes_[built_rows.key].record} * 48, vertex_buffer_.Get(),
                                  uint64_t{built_rows.first_vertex} * 16, 48);
@@ -23420,6 +23418,23 @@ class RtScene12 {
       list->CopyBufferRegion(slot->readback.Get(), 0, slot->sizes.Get(), 0, slot->compactions.size() * sizeof(uint64_t));
       const auto back = Transition(slot->sizes.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       list->ResourceBarrier(1, &back);
+    }
+    // The values of meshes that stand already, beside the new ones' [NV: dxvk-remix rtx_scene_manager.cpp:737-748: a vertex attribute that comes
+    // later joins the mesh, nothing is built again].
+    if (brings_materials && version >= dlaa_bridge::ADDED_CORNERS_VERSION) {
+      for (const dlaa_bridge::RtAddedCorners& added : std::span(shared.rt_added_corners).first(std::min(shared.rt_added_count, dlaa_bridge::RT_CAPTURES))) {
+        const auto found = meshes_.find(added.key);
+        if (found == meshes_.end() || !found->second.placed || found->second.triangles != added.triangles
+            || uint64_t{added.first_corner} + (uint64_t{added.triangles} * 3) > dlaa_bridge::RT_VERTEX_VALUES) {
+          continue;
+        }
+        found->second.has_corner_values = true;
+        corner_copies.push_back({added.first_corner, found->second.normal_offset, added.triangles});
+      }
+    }
+    for (const auto& [first_corner, triangle, corner_triangles] : corner_copies) hit_materials_.CopyCorners(list, first_corner, triangle, corner_triangles);
+    if (!corner_copies.empty()) {
+      hit_materials_.CornersCopied(list);
     }
     // R-681 / R-682's sizes (GC: `clusters` 0.65-0.91 ms a trace held them): the CPU's instance descs, then the BLAS
     // table and the place jobs, parts of their own in the profile only.
@@ -27406,8 +27421,11 @@ class RtScene12 {
   }
 
   // Whether a placed alpha-tested mesh's BLAS is built so that an instance may leave its micromaps out: only while the hits read materials, which
-  // say what fades ("may result in some reductions in traversal performance", DirectX-Specs Raytracing.md:4218).
-  [[nodiscard]] bool OmmsOff(bool placed_cut_out) const { return placed_cut_out && dxr12_ && hit_materials_.Made(); }
+  // say what fades ("may result in some reductions in traversal performance", DirectX-Specs Raytracing.md:4218), or are about to: a mesh that
+  // stands gets its values without another build.
+  [[nodiscard]] bool OmmsOff(bool placed_cut_out) const {
+    return placed_cut_out && dxr12_ && (hit_materials_.Made() || (materials_wait_.Began() && !hit_materials_refused_));
+  }
 
   // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid.
   static UINT InstanceMask(const Mesh& mesh) {

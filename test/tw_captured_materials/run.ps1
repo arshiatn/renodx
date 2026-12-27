@@ -30,7 +30,7 @@ $Faults = @(
   @{ Name = 'cart_rows'; Cell = 'moving'; From = '    row_texels = draw_instances * 4;'; To = '' },
   @{ Name = 'cart_corners'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'moving_surfaces_.back().instance_corners = instance_corners;'; To = 'moving_surfaces_.back().instance_corners = corners;' },
   @{ Name = 'flag_corners'; Cell = 'moving'; From = '(moving_values != nullptr ? rt_material::surfaces.FirstValue(surface) : corners_first)'; To = '(moving_values != nullptr ? 0u : corners_first)' },
-  @{ Name = 'flag_limit'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && '; To = '' },
+  @{ Name = 'flag_limit'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && moving_surfaces_.size()'; To = 'moving_surfaces_.size()' },
   # Wiring: a flag for whose whole triangles the frame has no room is left out, not a compact draw.
   @{ Name = 'flag_share'; Cell = 'moving'; From = '&& (runtime.dynamic_vertices + texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES'; To = '&& (false' },
   # Nobody holds the textures of a material whose draw is gone.
@@ -44,6 +44,19 @@ $Faults = @(
   @{ Name = 'address_axes'; Cell = 'full'; File = 'rt_material_table.hpp'; Edits = @(@('static_cast<uint32_t>(sampler.AddressU),', 'static_cast<uint32_t>(sampler.AddressV),'),
       @('static_cast<uint32_t>(sampler.AddressV), layers);', 'static_cast<uint32_t>(sampler.AddressU), layers);')) },
   @{ Name = 'black_floor'; Cell = 'grey'; File = 'rt_material_table.hpp'; From = 'if (floor && slot == NO_SLOT) {'; To = 'if (false) {' },
+  # The materials come while the scene stands. Wiring: the values streamed a triangle behind the place the request names; a tree's other still copy; the
+  # list keeps a mesh captured behind them. Formula: a resting mesh rests on; noted before the helper has taken the request; grass's turned words added
+  # beside a draw; the share for new meshes, the budget and the player's pause left out; the scene forgotten by the helper's own word too.
+  @{ Name = 'a_triangle_off'; Cell = 'joins'; From = '(rows_vertex + row_texels) * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};'; To = '(rows_vertex + row_texels) * 16, (corners_first + 3u) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};' },
+  @{ Name = 'wrong_rest'; Cell = 'joins'; From = 'standing->rest[plant->upright ? 1 : 0]'; To = 'standing->rest[plant->upright ? 0 : 1]' },
+  @{ Name = 'rests_on'; Cell = 'rests'; From = '      in_turn = in_turn || added_values != nullptr || seen.values_frame == runtime.frame;'; To = '      in_turn = in_turn || added_values != nullptr;' },
+  @{ Name = 'twice'; Cell = 'twice'; From = '  std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });'; To = '' },
+  @{ Name = 'marked_early'; Cell = 'lost'; From = '      runtime.known.at(key).values_frame = runtime.frame;'; To = '      runtime.known.at(key).values_frame = runtime.frame; runtime.known.at(key).held.corners = true;' },
+  @{ Name = 'grass_added'; Cell = 'whole'; File = 'rt_material_inputs.hpp'; Edits = @(@('           && (input.turn == Turn::GRASS', '           && (false'), @('static_assert(!OwnCorners(Layout::GRASS) && ', 'static_assert(')) },
+  @{ Name = 'no_quarter'; Cell = 'share'; File = 'rt_material_table.hpp'; From = 'CornersFit(corners) && (corners_ == 0 || corners_ + corners <= dlaa_bridge::RT_VERTEX_VALUES / 4 * 3);'; To = 'CornersFit(corners);' },
+  @{ Name = 'no_budget'; Cell = 'share'; From = 'seen.triangles * 3 == vertex_count && !runtime.values_budget.Full()'; To = 'seen.triangles * 3 == vertex_count' },
+  @{ Name = 'not_stale'; Cell = 'pause'; File = 'rt_material_table.hpp'; From = '    stale_ = stale_ || (on_ && !on && !dlaa_bridge::RefusesHitMaterials());'; To = '' },
+  @{ Name = 'always_stale'; Cell = 'joins'; File = 'rt_material_table.hpp'; From = '(on_ && !on && !dlaa_bridge::RefusesHitMaterials())'; To = '(on_ && !on)' },
   # The packed vectors: a wrong number of one of the game's inputs, a format of the game's missing, the draw's layout not asked.
   @{ Name = 'packed_name'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = '{Layout::LEAF, "POSITION", 7, HALF_FORMATS}'; To = '{Layout::LEAF, "POSITION", 8, HALF_FORMATS}' },
   @{ Name = 'packed_format'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = 'CODE_FORMATS = {28, 87, 88}'; To = 'CODE_FORMATS = {28, 28, 88}' },

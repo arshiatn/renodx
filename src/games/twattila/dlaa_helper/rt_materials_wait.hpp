@@ -53,6 +53,8 @@ class MaterialsWait {
     return waits_;
   }
   [[nodiscard]] bool Waits() const { return waits_; }
+  // They wait, or their wait is over: the scene's materials are on their way or there, unless they are refused.
+  [[nodiscard]] bool Began() const { return waits_ || over_; }
 
  private:
   [[nodiscard]] bool PathsAsked() const { return unasked_ < 2; }  // one trace that does not ask ends nothing

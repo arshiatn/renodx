@@ -9,7 +9,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps')
+      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -110,6 +110,11 @@ $HelperFaults = @(
   @{ Name = 'fade_lost'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('  uint drawn = before.y;', '  uint drawn = before.y & ~FADE_MARK;')) },
   @{ Name = 'fade_mask'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('value * share >= cutoff)', 'value >= cutoff)')) },
   @{ Name = 'fade_omms'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('flags |= INSTANCE_DISABLE_OMMS;', '')) },
+  # Values that come later. Wiring: only a request with a capture brings them; they are taken a triangle behind the place that the request names. Formula: those
+  # of a mesh of another size are taken. (An added mesh among the built ones, whose build rows would then be others': tw_materials_wait's lines.py.)
+  @{ Name = 'added_alone'; Cells = 'added'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('if (brings_materials && version >= dlaa_bridge::ADDED_CORNERS_VERSION) {', 'if (brings_materials && capture_count != 0) {')) },
+  @{ Name = 'added_place'; Cells = 'added'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('corner_copies.push_back({added.first_corner, found->second.normal_offset', 'corner_copies.push_back({added.first_corner + 3, found->second.normal_offset')) },
+  @{ Name = 'added_size'; Cells = 'added'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('|| !found->second.placed || found->second.triangles != added.triangles', '|| !found->second.placed')) },
   # What moves. Formula: the hit's triangle is its number in the BLAS' piece, not from the draw's first corner on; every hit has the draw's first
   # instance. Wiring: the scene data reads the surfaces before this request's are written; the clusters' records have no word, or what is no cluster's
   # has none; an instance has the rows of the one before it; the frame's values stand where they stood before the moving draws' registers; the values
