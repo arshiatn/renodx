@@ -23,7 +23,8 @@ No bar counts from the start: a battle's first set may be begun some 60 traces l
 THE BARS of the starts behind these (12-27, before their first run; brief_K2_K3_K5.md section 7). The view jumps at trace 160, a set stands by then.
  layer    12 traces, the sun and the box as clusters, D3D12's debug layer: no error. The first start of a new helper, alone.
  step     The set wants one step more 20 traces after it stands: "its clusters have more room", no error of the layer, the page silent, the set stays,
-          the step is in at most 5 traces behind its begin.
+          the step is in at most 5 traces behind its begin. The layer does not see NVIDIA's cluster builds (they name addresses, no buffer): its
+          silence says nothing about a tile mapping on another queue beside them. A step is mapped on the queue that builds, by rule.
  commit   The same with committed buffers: no heap is mapped in the whole start.
  less     Every step is refused: tried again after 60, 120, 240 frames, at most 30 later, the page silent, the set stays to the end.
           Fault: the page speaks though the frames fit.

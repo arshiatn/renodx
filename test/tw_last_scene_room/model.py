@@ -211,7 +211,7 @@ class Battle:
                         later(short)
                     self.coming = None
                 else:
-                    # The worker has given each heap its place.
+                    # The worker has given a new set's heaps their places, this trace gives a step's theirs, all at once.
                     placed = c['parts'][:-1] if self.fault == 'a heap comes without its place' else c['parts']
                     self.rule(self.tiled or not placed, 'a heap gets its place that nobody made')
                     have = self.second or {'mapped': 0, 'heaps': 0, 'scene': 0, 'whole': False}

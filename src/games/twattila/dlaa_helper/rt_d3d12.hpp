@@ -15743,8 +15743,8 @@ class RtScene12 {
     uint32_t first = 0;
     uint32_t tiles = 0;
   };
-  // What a worker made for the second set: a new one, or, without a top level, a step of the standing one's clusters. With tiled pools a
-  // step is heaps alone, `parts` theirs in turn, each in its place already.
+  // What a worker made for the second set: a new one, its heaps in their places, or, without a top level, a step of the standing one's
+  // clusters. With tiled pools a step is heaps alone, `parts` theirs in turn: the trace that takes it gives them their places.
   struct LastSceneMade {
     SceneSet set;
     std::vector<HeapPart> parts;
@@ -15860,7 +15860,7 @@ class RtScene12 {
            || std::ranges::any_of(releases_, &Release::last_scene);
   }
   // What came from the worker and no trace used: in no scene. It goes with this request, so that it counts as on its way out
-  // (LastSceneLeaving). A step whose set went before it: that set's buffers, where its heaps have their places, are asked no more either.
+  // (LastSceneLeaving).
   void ThrowLastSceneAway() {
     SceneSet& set = last_scene_coming_->set;
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.tlas), .last_scene = true});
@@ -15880,7 +15880,7 @@ class RtScene12 {
     if (last_scene_coming_ && last_scene_coming_->set.tlas) {
       ThrowLastSceneAway();
     } else if (last_scene_coming_) {
-      // A step's heaps have their places in the set's buffers already: they go with those.
+      // A step's heaps, without a place yet: they go with the set's.
       std::ranges::move(last_scene_coming_->set.heaps, std::back_inserter(second.heaps));
       last_scene_coming_.reset();
     }
@@ -15975,14 +15975,27 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] Last frame's scene: {} at trace {} ({} MB, {} MB free).\n{}", (slow_report_.empty() ? "" : "\n"), what, scene_,
                                   LastSceneBytes() >> 20, room.bytes >> 20, MemoryLine(memory_adapter_.Get(), "last frame's scene"));
     };
+#if defined(RENODX_NVAPI_CLUSTERS)
+    // The heaps `made` brings get their places in the clusters of `buffers`, a call each (G13: about .1 ms).
+    static constexpr auto PLACE_HEAPS = [](ID3D12CommandQueue* queue, const LastSceneMade& made, const SceneSet& buffers) {
+      for (size_t index = 0; index < made.parts.size(); ++index) {
+        const HeapPart& part = made.parts[index];
+        const ComPtr<ID3D12Resource>& buffer = (part.structures ? buffers.cluster_blases : buffers.clas);
+        const D3D12_TILED_RESOURCE_COORDINATE start = {.X = part.first};
+        const D3D12_TILE_REGION_SIZE size = {.NumTiles = part.tiles};
+        constexpr UINT HEAP_START = 0;
+        queue->UpdateTileMappings(buffer.Get(), 1, &start, &size, made.set.heaps[index].Get(), 1, nullptr, &HEAP_START, &part.tiles,
+                                  D3D12_TILE_MAPPING_FLAG_NONE);
+      }
+    };
+#endif
     // On a worker, `parts` a heap each: a new second set with a top level of `top_bytes` and the clusters `sized`, or with 0 a step of the
-    // standing one's to them, whose buffers it holds, for the set may go meanwhile.
+    // standing one's to them.
     const auto make = [&](SceneSet sized, std::vector<HeapPart> parts, uint64_t top_bytes) {
       last_scene_unwanted_ = false;
       last_scene_asked_meanwhile_ = false;
       sized.capacity = ((top_bytes != 0) ? placed_capacity_ : 0);
-      last_scene_making_ = std::async(std::launch::async, [this, sized = std::move(sized), parts = std::move(parts), top_bytes, clas = second.clas,
-                                                           cluster_blases = second.cluster_blases]() mutable -> std::unique_ptr<LastSceneMade> {
+      last_scene_making_ = std::async(std::launch::async, [this, sized = std::move(sized), parts = std::move(parts), top_bytes]() mutable -> std::unique_ptr<LastSceneMade> {
         auto made = std::make_unique<LastSceneMade>(LastSceneMade{.set = std::move(sized), .parts = std::move(parts)});
         SceneSet& set = made->set;
         if (top_bytes != 0) {
@@ -15996,16 +16009,16 @@ class RtScene12 {
           set.clas = PoolBuffer((tiled_pools_ ? set.budget.limit : set.budget.mapped), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, CLUSTER_ROOM_STATES[0]);
           set.cluster_blases = PoolBuffer((tiled_pools_ ? pool_regions_[POOL_ROOM + 4].room : set.blases_bytes), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, CLUSTER_ROOM_STATES[4]);
           if (!set.clas || !set.cluster_blases) return nullptr;
-          clas = set.clas;
-          cluster_blases = set.cluster_blases;
         }
         if (!made->parts.empty()) {
           PoolHeapsMade heaps = PoolHeaps(static_cast<uint32_t>(made->parts.size()));
           if (FAILED(heaps.refused)) return nullptr;
           set.heaps = std::move(heaps.heaps);
-          // Their places as well, on a copy queue of its own [NV: Advanced API Performance, Memory and Resources, reserved resources: the tile
-          // mappings belong on an asynchronous copy queue]: no request is held by them (G13: up to 0.3 ms a heap), and they stand before any
-          // request knows the set. No list reads or writes those tiles until then. Only once every heap is made: none may go while it is mapped.
+        }
+        if (top_bytes != 0 && !made->parts.empty()) {
+          // A new set's get their places as well, on a copy queue of its own [NV: Advanced API Performance, Memory and Resources, reserved
+          // resources: the tile mappings belong on an asynchronous copy queue]: no request is held by them, and no other queue knows its
+          // buffers yet. Only once every heap is made: none may go while it is mapped.
           constexpr D3D12_COMMAND_QUEUE_DESC COPY_QUEUE = {.Type = D3D12_COMMAND_LIST_TYPE_COPY};
           ComPtr<ID3D12CommandQueue> tile_queue;
           ComPtr<ID3D12Fence> tiles_mapped;
@@ -16013,15 +16026,7 @@ class RtScene12 {
               || FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(tiles_mapped.GetAddressOf())))) {
             return nullptr;
           }
-          for (size_t index = 0; index < made->parts.size(); ++index) {
-            const HeapPart& part = made->parts[index];
-            const ComPtr<ID3D12Resource>& buffer = (part.structures ? cluster_blases : clas);
-            const D3D12_TILED_RESOURCE_COORDINATE start = {.X = part.first};
-            const D3D12_TILE_REGION_SIZE size = {.NumTiles = part.tiles};
-            constexpr UINT HEAP_START = 0;
-            tile_queue->UpdateTileMappings(buffer.Get(), 1, &start, &size, set.heaps[index].Get(), 1, nullptr, &HEAP_START, &part.tiles,
-                                           D3D12_TILE_MAPPING_FLAG_NONE);
-          }
+          PLACE_HEAPS(tile_queue.Get(), *made, set);
           // Without an event the call itself waits; a removed device ends it.
           if (FAILED(tile_queue->Signal(tiles_mapped.Get(), 1)) || FAILED(tiles_mapped->SetEventOnCompletion(1, nullptr))) return nullptr;
         }
@@ -16118,6 +16123,11 @@ class RtScene12 {
             HoldByScene("clusters", {.resource = std::move(second.cluster_blases)});
             second.cluster_blases = std::move(set.cluster_blases);
           }
+          // On this queue, before this trace's list, not on the worker's: this queue builds into the standing set's buffers in every second
+          // trace, and only one queue at a time may write a resource, whichever its bytes [Microsoft: Multi-engine synchronization,
+          // "Multi-queue resource access"; its debug layer counts a tile mapping as a write] [NV: vk_lod_clusters 5da505b resources.hpp:530-534
+          // binds a growth of its clusters on the frame's queue too, beside a transfer queue]. A step is two heaps, more only for a crowd's jump.
+          PLACE_HEAPS(queue_.Get(), *last_scene_coming_, second);
           std::ranges::move(set.heaps, std::back_inserter(second.heaps));
           second.budget = set.budget;
           second.blases_bytes = set.blases_bytes;
