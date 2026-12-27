@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -607,12 +608,12 @@ int main(int argc, char** argv) {
     Stop("device");
   }
   const Scene scene = MakeScene();
-  TestNanColours(scene, argv[1]);
-  TestNanDistance(scene, argv[1]);
-  TestShortLists(scene, argv[1]);
-  TestLongLists(scene, argv[1]);
-  TestEveryPlace(scene, argv[1]);
-  TestScore(scene, argv[1]);
+  // Each case's time: a run ended by its time limit shows whether it was slow or stood still.
+  for (const auto test : {TestNanColours, TestNanDistance, TestShortLists, TestLongLists, TestEveryPlace, TestScore}) {
+    const auto start = std::chrono::steady_clock::now();
+    test(scene, argv[1]);
+    std::printf("   %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+  }
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }

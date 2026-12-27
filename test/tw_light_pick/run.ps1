@@ -1,7 +1,8 @@
 # Torch and Fire Shadows' pick and its march's cull on the graphics card (tests.cpp: the cases): Attila's shaders compiled
 # from this tree and from $Base (the commit before the fixes) with the build's fxc flags, and the test exe, in
 # tools\tw\testbin\tw_light_pick\<worktree> (the maintainer's excluded folder) or -OutDir. The run under a shared ticket of tools\tw's
-# GPU lock (-NoLock: the caller holds it); it takes a few seconds and less than 1 GB.
+# GPU lock (-NoLock: the caller holds it); it takes less than 1 GB and about 20 s, on a card and PC full of other jobs over 2 minutes
+# (case 5 alone waits for the card 19,160 times, one pick after the other).
 # RENODX_TW_TEST_STEP=build: built, not run (through tools\tw\lab\build_lock.py). -NoBuild: run what is built.
 param([string]$Base = '68a04d634', [string]$OutDir = '', [switch]$NoLock, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
@@ -84,5 +85,5 @@ if (-not $NoBuild) {
   }
 }
 $ErrorActionPreference = 'Continue'  # the exe's stderr lines are its own report, its exit code the verdict
-Invoke-OnCard (Join-Path $testBuild 'light_pick.exe') @($testBuild) -Minutes 2 -VramGb 1 -RamGb 1 -NoLock:$NoLock
+Invoke-OnCard (Join-Path $testBuild 'light_pick.exe') @($testBuild) -Minutes 10 -VramGb 1 -RamGb 1 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw "tw_light_pick failed (exit $LASTEXITCODE)" }
