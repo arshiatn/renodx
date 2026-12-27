@@ -1805,7 +1805,8 @@ void Sun(gpu::Device* gpu, const Paths& paths) {
   const Vector behind = {0., high_side, low_side};  // the sun ahead of the camera
   const auto over_ground = [&](const Town& town, const Vector& from, const Vector& to) {
     std::vector<Vector> places;
-    while (places.size() < PUFFS) {
+    for (int attempt = 0; places.size() < PUFFS; ++attempt) {
+      if (attempt == 1000000) gpu::Fail("no place for the ground's puffs");
       const Vector place = {between(from[0], to[0]), between(from[1], to[1]), between(from[2], to[2])};
       const Vector seen = town.CameraAt(0.).Seen(place);
       if (seen[0] < 0.05 || seen[0] > 0.95 || seen[1] < 0.05 || seen[1] > 0.95) continue;
@@ -1830,7 +1831,10 @@ void Sun(gpu::Device* gpu, const Paths& paths) {
     Judged judged;
     size_t dark = 0;
     double most = 0.;
-    [[nodiscard]] std::string Words() const { return std::format("at most {:.4f} at the {} puffs without the sun in their cells; against the processor's walk: {}", most, dark, judged.Words()); }
+    double reader = 0.;  // the most the smoke's own reader is off the two averages' quotient, all puffs
+    [[nodiscard]] std::string Words() const {
+      return std::format("at most {:.4f} at the {} puffs without the sun in their cells, the smoke's reader at most {:.6f} off; against the processor's walk: {}", most, dark, reader, judged.Words());
+    }
   };
   const auto over_ridge = [&](uint32_t quality, const std::string& pass_file) {
     Store of(gpu, hill, paths, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM, quality);
@@ -1838,6 +1842,7 @@ void Sun(gpu::Device* gpu, const Paths& paths) {
     const Mixed walk = Expected(hill, bridge::VolumeCells(quality, WIDTH, HEIGHT), hill.shaded, {.moved_read = false});
     Shaded shaded = {.judged = JudgeShares(shares, walk, 0.035)};
     for (size_t puff = 0; puff < PUFFS; ++puff) {
+      for (const std::vector<Vector>& batch : shares) shaded.reader = std::max(shaded.reader, batch[puff][2]);
       if (walk.Arrives(puff) != 0.) continue;
       ++shaded.dark;
       for (const std::vector<Vector>& batch : shares) shaded.most = std::max(shaded.most, batch[puff][0] / batch[puff][1]);
@@ -1850,7 +1855,7 @@ void Sun(gpu::Device* gpu, const Paths& paths) {
     const auto dark = over(house, {-3., 0.3, 143.}, {3., 1., 144.}, quality, "");
     Report(dark[1] <= 0.05, std::format("15 S3 {} in a house's shadow, over the ground: at most {:.4f}", name, dark[1]));
     const Shaded shaded = over_ridge(quality, "");
-    Report(shaded.most <= 0.01 && shaded.dark >= PUFFS / 4 && shaded.judged.outside == 0, std::format("15 S3 {} over a ridge's shaded side: {}", name, shaded.Words()));
+    Report(shaded.most <= 0.01 && shaded.dark >= PUFFS / 4 && shaded.judged.outside == 0 && shaded.reader < 1e-3, std::format("15 S3 {} over a ridge's shaded side: {}", name, shaded.Words()));
     for (const std::string& line : shaded.judged.lines) std::printf("INFO 15 S3 outside: %s\n", line.c_str());
   }
   const auto counted = over(flat, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_MEDIUM, pass_copy("sun_counted", {{no_sample, "? float2(0.f, 1.f) : float2(0.f, 1.f);"}}));
