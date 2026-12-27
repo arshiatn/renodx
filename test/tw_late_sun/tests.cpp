@@ -88,15 +88,18 @@
 //              same light with less noise: in a frame at most 9/10 of what the row picks=rtxdi alone, run before it in the same folder, left in
 //              torches_noise.txt. With bed=1 the ground beside it is another place, so nothing is taken from it: the same light. There, with
 //              water=1 and with sun=1 the truth is the G-buffer surface's light of that row before (torches_truth.bin), in frames of the same
-//              numbers: with the memory one pick stays for many frames and goes to the pixels around, and the bar counts every pixel as a
-//              draw of its own. batches=16 proves that: the G-buffer surface's light with the memory, in batches that each begin with a jump of
-//              the frame's number (no last frame), beside the light without. One batch is over the bar; the mean of 16 is at most half as far
-//              off as one (picks alone: a quarter; a light that is another one: as far). fault=same_batch: the same numbers in each. It must fail. fault=alone:
-//              reuse=1 without any neighbours: as noisy as alone, so it must fail by the noise. A helper that asks a neighbour on the ground
-//              what only a late surface can answer (is the light behind your triangle) must fail reuse=1 by the noise too: noisier than with no
-//              neighbour at all, the mean the same. sun=1 reuse=1: a sun about a hundred times a torch's light in the ground's memory, whose picks
-//              the late surface leaves alone: at most 1.1 times the noise that the row sun=1, run before it, left in torches_noise_sun.txt, and
-//              the light of a G-buffer surface without the sun. fault=sun_picks: it takes them; it must
+//              numbers. Not its light with the memory: there the flicker filter takes the weak torches from a strong one's shine by NVIDIA's own
+//              rule (rt_di_presets.hpp), 5 % of a colour in the worst part, and the late surface's first picks have no filter. The same frames,
+//              for the bar counts every pixel as a draw of its own, but all pixels of a cell pick from the torches that it drew in this frame.
+//              batches=16: the G-buffer surface's light with the memory beside the light without, which the row batches=16 without reuse=1
+//              leaves (torches_truth_batches.bin), each 16 batches of other frames that begin with a jump of the frame's number (no last frame),
+//              both without the filter. The mean of 16 is at most half as far off as one batch (the same light: 0.3; another one: as far; red from
+//              0.2 % of the whole light on, or 0.7 % in 9 parts of 124). fault=filter: with it. fault=same_batch: the same numbers in each. Both
+//              must fail. fault=alone: reuse=1 without any neighbours: as noisy as alone, so it must fail by the noise. A helper that asks a
+//              neighbour on the ground what only a late surface can answer (is the light behind your triangle) must fail reuse=1 by the noise too:
+//              noisier than with no neighbour at all, the mean the same. sun=1 reuse=1: a sun about a hundred times a torch's light in
+//              the ground's memory, whose picks the late surface leaves alone: at most 1.1 times the noise that the row sun=1, run before it, left
+//              in torches_noise_sun.txt, and the light of a G-buffer surface without the sun. fault=sun_picks: it takes them; it must
 //              fail by the noise. reuse=1 water=1: the ground is a bed half a metre under the late surface, a sheet between the two hides every
 //              torch from half of it, and behind the DI request the places are written again with the water's, at the late surface's height, as the
 //              reflections of water do: the same light. A helper that takes the bed's picks for the water's must fail by the light: too dark.
@@ -253,6 +256,8 @@ int main(int argc, char** argv) {
       SetEnvironmentVariableW(L"RENODX_TW_DI_TEST", L"152");  // no last frame's, no neighbour's, no flicker filter
     } else if (HasWord(argc, argv, "fault=alone")) {
       SetEnvironmentVariableW(L"RENODX_TW_DI_TEST", L"16");  // no neighbour's
+    } else if (!ValueOf(argc, argv, "batches=").empty() && !HasWord(argc, argv, "fault=filter")) {
+      SetEnvironmentVariableW(L"RENODX_TW_DI_TEST", L"128");  // no flicker filter
     }
   }
   constexpr uint32_t ROOMLESS_TRACES = 400;  // more than the first answers take
@@ -1022,10 +1027,17 @@ int main(int argc, char** argv) {
     };
     // The G-buffer surface's light without a memory and neighbours, the counted frames' sum: the row picks=rtxdi leaves it.
     constexpr const char* TRUTH_FILE = "torches_truth.bin";
-    const auto read_truth = [&](Lights* truth) {
-      std::ifstream file(TRUTH_FILE, std::ios::binary);
+    constexpr const char* BATCHES_TRUTH_FILE = "torches_truth_batches.bin";  // the mean of the batches' sums
+    const auto keep_truth = [](const char* name, const std::vector<Light>& truth) {
+      std::ofstream file(name, std::ios::binary);
+      file.write(reinterpret_cast<const char*>(truth.data()), static_cast<std::streamsize>(truth.size() * sizeof(Light)));
+      file.close();
+      Check(!file.fail(), "the light without the ground's memory kept");
+    };
+    const auto read_truth = [&](const char* name, Lights* truth) {
+      std::ifstream file(name, std::ios::binary);
       Check(static_cast<bool>(file.read(reinterpret_cast<char*>(truth->sum.data()), static_cast<std::streamsize>(truth->sum.size() * sizeof(Light)))),
-            "the light without the ground's memory, by the row picks=rtxdi before this one");
+            "the light without the ground's memory, by the same row without reuse=1 before this one");
       for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
         for (size_t channel = 0; channel < 3; ++channel) truth->last[pixel][channel] = truth->sum[pixel][channel] / COUNTED_FRAMES;
       }
@@ -1062,28 +1074,34 @@ int main(int argc, char** argv) {
     }
     Lights right;
     if (const uint32_t batches = (lit ? static_cast<uint32_t>(std::atoi(std::string(ValueOf(argc, argv, "batches=")).c_str())) : 0u); batches != 0) {
-      read_truth(&right);
+      if (reused) read_truth(BATCHES_TRUTH_FILE, &right);
       std::vector<Light> all(PIXELS);
       size_t over = 0;
       double squares = 0.0;
       for (uint32_t batch = 0; batch < batches; ++batch) {
         Lights ground;
-        run(HasWord(argc, argv, "fault=same_batch") ? 1000 : 1000 * (batch + 1), PLATE_Y, 0u, &ground, nullptr);
-        const Compared one = compare(right.sum, ground.sum);
-        std::printf("  batch %u: %zu of %zu parts over the bar, at most %.3f %% apart, %.3f %% as a root mean square\n", batch, one.apart, one.parts, 100.0 * one.furthest,
-                    100.0 * std::sqrt(one.squares));
-        over += one.apart;
-        squares += one.squares / batches;
+        run((HasWord(argc, argv, "fault=same_batch") ? 1000 : 1000 * (batch + 1)) + (reused ? 0 : 500), PLATE_Y, 0u, &ground, nullptr);
+        if (reused) {
+          const Compared one = compare(right.sum, ground.sum);
+          std::printf("  batch %u: %zu of %zu parts over the bar, at most %.3f %% apart, %.3f %% as a root mean square\n", batch, one.apart, one.parts, 100.0 * one.furthest,
+                      100.0 * std::sqrt(one.squares));
+          over += one.apart;
+          squares += one.squares / batches;
+        }
         for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
           for (size_t channel = 0; channel < 3; ++channel) all[pixel][channel] += ground.sum[pixel][channel] / static_cast<float>(batches);
         }
       }
-      const Compared whole = compare(right.sum, all);
-      const double left = std::sqrt(whole.squares / squares);
-      std::printf("  all %u: %zu parts over the bar, at most %.3f %% apart, %.4f %% brighter on the mean, %.3f %% as a root mean square: %.3f of one batch's\n", batches, whole.apart,
-                  100.0 * whole.furthest, 100.0 * whole.mean, 100.0 * std::sqrt(whole.squares), left);
-      Check(over != 0, "one batch with the ground's memory is over the bar for picks that do not repeat");
-      Check(left <= 0.5, "with more batches the light with the ground's memory comes to the light without");
+      if (reused) {
+        const Compared whole = compare(right.sum, all);
+        const double left = std::sqrt(whole.squares / squares);
+        std::printf("  all %u: %zu parts over the bar, at most %.3f %% apart, %.4f %% brighter on the mean, %.3f %% as a root mean square: %.3f of one batch's\n", batches, whole.apart,
+                    100.0 * whole.furthest, 100.0 * whole.mean, 100.0 * std::sqrt(whole.squares), left);
+        Check(over != 0, "one batch with the ground's memory is over the bar for pixels that each draw for themselves");
+        Check(left <= 0.5, "with more batches the light with the ground's memory comes to the light without");
+      } else {
+        keep_truth(BATCHES_TRUTH_FILE, all);
+      }
       Shutdown();
       CheckClosed();
       std::printf("PASS\n");
@@ -1103,7 +1121,7 @@ int main(int argc, char** argv) {
       }
       if (lit && reused) {
         Check(!leaning && !behind, "the kept light is this scene's");
-        read_truth(&right);
+        read_truth(TRUTH_FILE, &right);
       } else {
         run(1000, PLATE_Y, 0u, &right, nullptr);
       }
@@ -1253,12 +1271,7 @@ int main(int argc, char** argv) {
     Check(!cleaned || close * 100 >= pixels * 99, "the late surface's cleaned light is the G-buffer surface's own at its place");
     if (noise != 0.0 && !reused) {
       Check(static_cast<bool>(std::ofstream(noise_file) << noise), "the noise kept");
-      if (!in_memory && !filtered) {
-        std::ofstream file(TRUTH_FILE, std::ios::binary);
-        file.write(reinterpret_cast<const char*>(right.sum.data()), static_cast<std::streamsize>(right.sum.size() * sizeof(Light)));
-        file.close();
-        Check(!file.fail(), "the light without the ground's memory kept");
-      }
+      if (!in_memory && !filtered) keep_truth(TRUTH_FILE, right.sum);
     }
     std::printf("PASS\n");
     return 0;
