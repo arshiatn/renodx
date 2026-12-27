@@ -17264,7 +17264,7 @@ class RtScene12 {
   // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed, first_sky, bounce, sun, torches:
   // rt_reference.hlsli REF_*), _NO_END (1: no ray ends, REF_NO_END; with same_route or the break range_half no run),
   // _DRAWN_NORMAL (1: around the drawn normal, REF_DRAWN_NORMAL), _SHEET_SEEN (1: a share of the light goes through the cloth
-  // and sails the camera sees, REF_SHEET_SEEN; with same_route or for reflections no run), _SCALE
+  // and sails the camera sees, REF_SHEET_SEEN; with same_start, same_route, the particles or for reflections no run), _SCALE
   // (the synthetic control: the reference x it), _BREAK (the code-break control: the reference wrong in one known way,
   // REF_BREAKS; a name not there: no run), _INSIDE (count, the default: hits inside a solid counted; dark: they end
   // their paths too, REF_INSIDE_DARK; else no run), _MASK (no_grass; all: every ray meets the grass; all_still: the
@@ -17494,10 +17494,11 @@ class RtScene12 {
       slow_report_ += "\n[TW reference] RENODX_TW_REF_NO_END with the variant same_route or the break range_half: off";
       return;
     }
-    // The share stands in the paths' own loop alone.
-    if (run.sheet_seen && (REF_VARIANTS[run.variant] == "same_route" || run.effect == ReferenceEffect::REFLECT)) {
+    // The share stands in the paths' own loop alone, on the surface the camera's traced ray meets: same_start and the particles trace none.
+    if (run.sheet_seen
+        && (REF_VARIANTS[run.variant].starts_with("same_") || REF_VARIANTS[run.variant].starts_with("particle") || run.effect == ReferenceEffect::REFLECT)) {
       run.phase = ReferencePhase::OFF;
-      slow_report_ += "\n[TW reference] RENODX_TW_REF_SHEET_SEEN with the variant same_route or for reflections: off";
+      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_SHEET_SEEN with the variant '{}' or for reflections: off", REF_VARIANTS[run.variant]);
       return;
     }
     // The grass-set census sums bits under 2^22 x the samples into ref_aux.y (32 bits): past 1024 samples a texel it
