@@ -16787,9 +16787,10 @@ class RtScene12 {
   // The paired-neighbour patterns' tiles (Falcor's neighborCount5-stdev5.3 then neighborCount3-stdev2.7: rt_path.hlsli's
   // PAIRING_TILES) and their view (as RWBuffer<uint> pairing declares it; NumElements 1: without them).
   static constexpr uint32_t PAIRING_TILES = 8;
-  // The blue noise of NRD's rays (rt_sun.hlsli sun_blue_noise: slices 0 to 3 the sun's, 4 to 11 the occlusions').
+  // The blue noise of NRD's rays (rt_scene.hlsli sun_blue_noise: slices 0 to 3 the sun's, 4 to 11 the occlusions'), and behind it FadeNumber's
+  // 64 masks, two in each of 32 slices.
   static constexpr UINT SUN_BLUE_NOISE_SIZE = 128;
-  static constexpr UINT SUN_BLUE_NOISE_SLICES = 12;
+  static constexpr UINT SUN_BLUE_NOISE_SLICES = 12 + 32;
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC SUN_BLUE_NOISE_VIEW = {.Format = DXGI_FORMAT_R8G8_UNORM,
                                                                           .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -24320,7 +24321,7 @@ class RtScene12 {
     };
     if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, hit_read_pipeline)) {
       Mark(list, L"hit read");
-      hit_read_.Read(list, frame, placed_capacity_, hit_materials_.JobConstants(false)[0], ROOT_CAPTURE_TABLE, ROOT_SCRATCH, ROOT_DISPATCH);
+      hit_read_.Read(list, frame, placed_capacity_, hit_materials_.JobConstants(false)[0], ROOT_CAPTURE_TABLE, ROOT_SCRATCH, ROOT_DISPATCH, ROOT_SETTINGS);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, tlas_scratch_->GetGPUVirtualAddress());
     }
