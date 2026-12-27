@@ -1,0 +1,73 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The light a half see-through thing borrows (R-3372): the one of a solid pixel at or near its own [NV: RTX Remix a437ee8
+// composite_alpha_blend.comp.slang:88-276, its starting values rtx_composite.h:105-122]. Never drawn alone: borrowed_light.hpp puts this
+// program into each of the game's shaders of such things, before their ambient light; Shader Model 4.0, the oldest of theirs.
+// - The thing's own pixel first, then up to 6 tries in all, 10 pixels around it, x 1.6 after each miss, within 2 to 200 (:118, :135, :205, :241).
+// - A pixel fits when it is no sky and has light, lies in the thing's plane (within 0.2, and their distances from the eye differ by less than a fifth)
+//   or nearer than BESIDE, and faces its way (above 0.9) (:175-188).
+// - Its light: all of the diffuse without its own colour, and what it reflects, its own reflectivity in it (:49-84).
+// Her two helps over the thing's own pixels are left out, both switches of hers: four neighbours share their finds (:216-237; this is one pixel of a
+// draw, no group), and the same object is asked for behind the first try (:179-187; no picture says yet which pixels a thing covers).
+#include "./noise.hlsli"
+
+Texture2D<float> ground_depth : register(t100);     // the game's depth behind the thing; 1: the sky
+Texture2D<float4> ground_normal : register(t101);   // xyz the normal, of length 1
+Texture2D<float4> ground_diffuse : register(t102);  // rgb the diffuse light on it, w above 0: it has some
+Texture2D<float4> ground_shine : register(t103);    // rgb what it reflects
+
+cbuffer borrowed_light : register(b12)  // borrowed_light.hpp Constants
+{
+  float4 pixel_ways[3];  // dxbc.hpp FACE_ROWS_SLOT's: a pixel's place from the eye is dot(row.xyz, float3(SV_Position.xy, 1)) x its view depth
+  float2 view_depth;     // which is x / (y - SV_Position.z)
+  uint2 view_size;       // pixels; 0: no light to borrow, the thing keeps the game's
+  uint frame;
+}
+
+static const uint TRIES = 6u;
+static const float FIRST_RADIUS = 10.f;
+static const float WIDER = 1.6f;
+static const float IN_PLANE = 0.2f;
+static const float ALIKE = 0.9f;
+static const float BESIDE = 0.001f;  // her 0.1 of a unit that is 1 cm (rtx_options.h:306), here 1 m
+
+float3 PlaceFromEye(float2 position, float depth)
+{
+  const float3 on_pixel = float3(position, 1.f);
+  return float3(dot(pixel_ways[0].xyz, on_pixel), dot(pixel_ways[1].xyz, on_pixel), dot(pixel_ways[2].xyz, on_pixel)) * (view_depth.x / (view_depth.y - depth));
+}
+
+// `diffuse`.w: 1 found, 0 none (the game's light then).
+void main(float4 position : SV_Position, float3 normal : NORMAL, out float4 diffuse : SV_Target0, out float4 shine : SV_Target1)
+{
+  diffuse = 0.f;
+  shine = 0.f;
+  const float3 place = PlaceFromEye(position.xy, position.z);
+  const float distance = length(place);
+  const int2 own = int2(position.xy);
+  const int2 last = int2(view_size) - 1;
+  int2 pixel = own;
+  float radius = FIRST_RADIUS;
+  const uint tries = (view_size.x != 0u) ? TRIES : 0u;
+  [loop]
+  for (uint attempt = 0u; attempt < tries; ++attempt) {
+    const float depth = ground_depth.Load(int3(pixel, 0));
+    const float4 light = ground_diffuse.Load(int3(pixel, 0));
+    const float3 found = PlaceFromEye(float2(pixel) + 0.5f, depth);
+    const float3 apart = found - place;
+    const bool in_plane = abs(dot(normalize(apart), normal)) < IN_PLANE && abs(length(found) - distance) < distance * 0.2f;
+    if (depth < 1.f && light.w > 0.f && (in_plane || length(apart) < BESIDE) && dot(ground_normal.Load(int3(pixel, 0)).xyz, normal) > ALIKE) {
+      diffuse = float4(light.rgb, 1.f);
+      shine = float4(ground_shine.Load(int3(pixel, 0)).rgb, 0.f);
+      break;
+    }
+    radius *= WIDER;
+    // White noise [NV: DLSS-RR Integration Guide 3.5, as our other passes that Ray Reconstruction cleans]; hers is a table of blue noise.
+    const float2 offset = WhiteNoise(uint2(own), (frame * TRIES) + attempt).xy * 2.f - 1.f;
+    pixel = int2(clamp(float2(own) + offset * radius, 0.f, float2(last)));
+    radius = clamp(radius, 2.f, 200.f);
+  }
+}

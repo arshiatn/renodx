@@ -1,7 +1,8 @@
 # Attila's forward shaders whose light is ours to give, each on the card with made-up inputs (tests.cpp's head: bars L0, L3 and L4).
-# -Programs: the folder of the shipped programs, HASH.cso; -Plant 1 to 8, 10 to 19: a planted fault, the run must be red. Needs a twattila
+# -Programs: the folder of the shipped programs, HASH.cso; -Plant 1 to 8, 10 to 19: a planted fault, the run must be red. -Borrowed: bar L6, the half
+# see-through things' borrowed light, alone (its plants: 21, 22, 24 to 28). Needs a twattila
 # build's include folder (the embedded shaders): -Include, by default build\twattila.include.
-param([Parameter(Mandatory)][string]$Programs, [int]$Plant = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [int]$LimitS = 240, [string]$Include = '',
+param([Parameter(Mandatory)][string]$Programs, [int]$Plant = 0, [switch]$Borrowed, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [int]$LimitS = 240, [string]$Include = '',
       [string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_light') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -28,7 +29,7 @@ if ($Step -eq 'build') { exit 0 }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_forward_light (plant $Plant)" -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {
-  $test = Start-Process -FilePath $exe -NoNewWindow -PassThru -ArgumentList "`"$Programs`"", $Plant
+  $test = Start-Process -FilePath $exe -NoNewWindow -PassThru -ArgumentList (@("`"$Programs`"", $Plant) + $(if ($Borrowed) { 'borrowed' } else { @() }))
   $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
   if (-not $test.WaitForExit($LimitS * 1000)) {
     Stop-Process -Id $test.Id -Force -Confirm:$false

@@ -2479,6 +2479,71 @@ Result RopeBounced(const Rope& rope, bool torches = false) {
   late_light::Release();
   return result;
 }
+// R11: what the game lays over its fading things in the same picture (their smoke) goes on their finished light: the picture is that draw
+// over the ropes' own mix, and it ends the group. A draw into another target, one of the depth alone and one that writes no colour end nothing.
+Result RopeOver() {
+  MakeScene(FULL);
+  static const auto smoke = PixelShader("float4 main(float4 position : SV_Position) : SV_Target0 { return float4(0.5, 0.25, 0.75, 0.5); }");
+  constexpr D3D11_BLEND_DESC OVER = {.RenderTarget = {{.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_SRC_ALPHA, .DestBlend = D3D11_BLEND_INV_SRC_ALPHA, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
+                                                       .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL}}};
+  static const Mesh front = Grid({0, 0}, 1.6, 0.0, 5.0, 12.0, 0.2);
+  ComPtr<ID3D11BlendState> blend;
+  ComPtr<ID3D11BlendState> no_colour;
+  auto nothing = OVER;
+  nothing.RenderTarget[0].RenderTargetWriteMask = 0;
+  device->CreateBlendState(&OVER, &blend);
+  device->CreateBlendState(&nothing, &no_colour);
+  const auto bind_smoke = [&] {
+    BindMesh(front);
+    context->PSSetShader(smoke.Get(), nullptr, 0);
+    context->OMSetBlendState(blend.Get(), nullptr, UINT_MAX);
+  };
+  const auto draw_smoke = [] { context->DrawIndexedInstanced(static_cast<UINT>(front.indices.size()), 1, 0, 0, 0); };
+  const auto before = LateRope(ropes[0], 1, Between);
+  // The draw over the finished picture, as the game's own order would have it.
+  BindRope(1, true);
+  bind_smoke();
+  draw_smoke();
+  const auto want = Read<Half4>(rope_scene.light.texture.Get());
+  size_t covered = 0;
+  for (size_t at = 0; at < PIXELS; ++at) covered += want[at] != before[at] ? 1 : 0;
+
+  size_t ended_early = 0;
+  const auto got = LateRope(ropes[0], 1, Between, {}, [&] {
+    bind_smoke();
+    context->OMSetRenderTargets(1, scene.gbuffer[1].rtv.GetAddressOf(), scene.depth.dsv.Get());
+    late_light::internal::OnOtherDraw(context.Get());
+    ended_early += late_light::Waiting() ? 0 : 1;
+    context->OMSetRenderTargets(1, rope_scene.light.rtv.GetAddressOf(), scene.depth.dsv.Get());
+    context->PSSetShader(nullptr, nullptr, 0);
+    late_light::internal::OnOtherDraw(context.Get());
+    ended_early += late_light::Waiting() ? 0 : 1;
+    context->PSSetShader(smoke.Get(), nullptr, 0);
+    context->OMSetBlendState(no_colour.Get(), nullptr, UINT_MAX);
+    late_light::internal::OnOtherDraw(context.Get());
+    ended_early += late_light::Waiting() ? 0 : 1;
+    context->OMSetBlendState(blend.Get(), nullptr, UINT_MAX);
+    late_light::internal::OnOtherDraw(context.Get());
+    draw_smoke();
+  });
+  const auto& report = late_light::LastReport(twattila::dlaa_bridge::RT_LATE_SOLID);
+  auto result = SameRope(got, want, 2);
+  result.pass = result.pass && covered > 100000 && ended_early == 0 && report.trigger == late_light::Trigger::DRAW && report.draws == 1 && host_state.requests == 1;
+  result.text += std::format("; {} pixels covered, ended by trigger {}, {} of 3 draws beside the picture ended it, {} requests", covered, static_cast<int>(report.trigger), ended_early, host_state.requests);
+  return result;
+}
+// R11 too: water that waits is not ended by such a draw, which its game does not have there.
+Result WaterOver() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  bool goes_on = false;
+  Late(draws, Between, {.drawn = [&](size_t) {
+         context->OMSetRenderTargets(1, scene.light.rtv.GetAddressOf(), scene.depth.dsv.Get());
+         late_light::internal::OnOtherDraw(context.Get());
+         goes_on = late_light::Waiting();
+       }});
+  return {goes_on, (goes_on ? "the water waits on" : "the water was ended")};
+}
 void Ropes() {
   late_light::Release();
   for (const auto& rope : ropes) {
@@ -2499,6 +2564,8 @@ void Ropes() {
     Report("R5", std::format("ropes, {}, 1500 m from it", view.name), RopeFaces(view, {1060.66, 1060.66}), false);
   }
   Report("R6", "ropes that blend", RopeBlends(), false);
+  Report("R11", "smoke over the ropes", RopeOver(), false);
+  Report("R11", "a draw over the water", WaterOver(), false);
   Report("R7", "ropes, the first frame", RopeFirst(false), false);
   Report("R7", "ropes, the first frame after a pause", RopeFirst(true), false);
   Report("R8", "ropes and water in one frame", RopesAndWater(true), false);
@@ -2780,6 +2847,11 @@ void Faults() {
   torches("ropes: the torches' last answer not cleared", 52, "the next", "one without the torches");
   torches("ropes: the torches' flag left out", 53, "one without the torches", "the next");
   torches("ropes: the torches' answer not handed to the mix", 54, "one without the torches", "the next");
+  plant("R11", "ropes: what is drawn over them ends nothing", 55, RopeOver);
+  plant("R11", "ropes: a draw into another picture ends them", 56, RopeOver);
+  plant("R11", "ropes: a draw of the depth alone ends them", 57, RopeOver);
+  plant("R11", "ropes: a draw without colour ends them", 58, RopeOver);
+  plant("R11", "a draw over the water ends it", 59, WaterOver);
   plant("R8", "ropes and water as one group", 41, [] { return RopesAndWater(true); });
   plant("R8", "the ropes' picture taken for the ships' bodies", 44, [] { return RopesAndWater(false); });
   for (size_t water = SEA; water < waters.size(); ++water) {

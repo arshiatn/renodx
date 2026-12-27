@@ -8,6 +8,11 @@
 // (d) refused records 0, (e) rows not run 0, each named; a row with under 200 drawn pixels counts as not run;
 // (f) the table is the one TABLE_SUM names: (a) cuts the program at the record's own place, so a wrong place would pass it.
 // The leaves have no target: only their record is held against the program (its checksum).
+// L6 (`borrowed` behind the plant), every BLENDED and LEAF row with borrowed_light.hpp's build: where no pixel fits or none may be asked for the
+// game's own bytes; with a light of 0 the game's picture without sun, cube and environment, with the cube's own light the one with the cube
+// alone, with any light the thing's own colour x it + the shine, each within 1e-5, and in the fog behind the game's own fog; the pixel it borrows
+// from is the one of RTX Remix's search worked out here with the same random numbers. Then the search alone: a coat on a shadow's edge has
+// the ground's light pixel by pixel; a plate 10 m before a wall of its own normal, both nearly edge-on, none of the wall's.
 // L4, every SOLID row, with its fog and without: lit x v + dark x (1 - v) (late_combine.ps_5_0.hlsl) = the game's own program with v of
 // its sun, the fog in front keeping its own, v 0, 1/4, 1/2 and 1, within 1e-5 (of the light, where that is above 1). `dark` is the build
 // late_light.hpp draws with t49 = 1, made by the add-on's own hook while the game creates the shader; the surface it writes is (a)'s.
@@ -29,7 +34,10 @@
 // thing's fog left out of what the mix adds (wiring), 11 the cube's two sides exchanged, 12 the lighting taken from another slot (wiring),
 // 13 the environment left in the pair (wiring), 14 the mix without the game's lighting (wiring), 15 its view's rows of a view half as wide
 // (wiring), 16 an answer without a ray handed on as none (wiring), 17 the game's reflection put back without its grazing part, 18 the
-// torches' answer handed over without their flag (wiring), 19 without its w looked at (as from a texture nobody cleared).
+// torches' answer handed over without their flag (wiring), 19 without its w looked at (as from a texture nobody cleared). For L6: 21 the
+// normal's register one too high, 22 another value for the reflectance, 24 the plane's test without the fifth of the distance, 25 both the plane
+// and the nearness asked, 26 the view's rows of a view half as wide (wiring), 27 the frame's number not handed over (wiring), 28 the ground's
+// shine not bound (wiring).
 
 #include <windows.h>
 
@@ -57,6 +65,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../../src/games/twattila/borrowed_light.hpp"
 #include "../../src/games/twattila/late_light.hpp"
 #include "../../src/games/twattila/screen_space_shadows.hpp"
 #include "../../src/games/twattila/surface_export.hpp"
@@ -75,6 +84,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 namespace se = twattila::surface_export;
 namespace fr = twattila::forward_rows;
+namespace bl = twattila::borrowed_light;
 
 constexpr UINT SIDE = 128;
 constexpr UINT TILES = 8;
@@ -378,16 +388,16 @@ void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, 
       const bool depth = std::string_view(bound.Name).find("shadow") != std::string_view::npos && bound.Dimension == D3D_SRV_DIMENSION_TEXTURE2D;
       const auto view = (depth ? ShadowMap() : Noise(bound.Dimension));
       for (UINT slot = 0; slot < bound.BindCount; ++slot) context->PSSetShaderResources(bound.BindPoint + slot, 1, view.GetAddressOf());
-    } else {
+    } else if (bound.Type != D3D_SIT_UAV_RWTYPED && bound.Type != D3D_SIT_UAV_RWSTRUCTURED && bound.Type != D3D_SIT_UAV_RWBYTEADDRESS && bound.Type != D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER) {  // a leaf's lists (LeafLight)
       Stop(std::format("{} has a kind of input the test does not make ({})", bound.Name, static_cast<int>(bound.Type)));
     }
   }
 }
 
-// The lighting `Bind` made last, as the add-on finds it at a solid draw: by the shader's slot.
-std::vector<float> Lighting(uint32_t shader) {
+// The lighting `Bind` made last, at its slot.
+std::vector<float> BoundLighting(UINT slot) {
   ComPtr<ID3D11Buffer> bound;
-  context->PSGetConstantBuffers(se::LightingSlot(shader), 1, bound.GetAddressOf());
+  context->PSGetConstantBuffers(slot, 1, bound.GetAddressOf());
   if (!bound) return {};
   D3D11_BUFFER_DESC desc = {};
   bound->GetDesc(&desc);
@@ -405,6 +415,9 @@ std::vector<float> Lighting(uint32_t shader) {
   context->Unmap(copy.Get(), 0);
   return values;
 }
+
+// As the add-on finds it at a solid draw: by the shader.
+std::vector<float> Lighting(uint32_t shader) { return BoundLighting(se::LightingSlot(shader)); }
 
 template <typename T>
 ComPtr<ID3D11ShaderResourceView> Texture(DXGI_FORMAT format, UINT width, UINT height, std::span<const T> texels) {
@@ -576,6 +589,416 @@ struct Bar {
   }
 };
 
+// The blended things' borrowed light (borrowed_light.hpp, bar L6), every BLENDED and LEAF row. A leaf's program lays its light into lists; here
+// it ends behind the sum of its light, handed out as a colour, the game's and ours alike.
+struct Ground {
+  std::vector<float> depth;
+  std::vector<Float4> normal;
+  std::vector<Float4> diffuse;
+  std::vector<Float4> shine;
+};
+void BindGround(const Ground& ground, uint32_t frame, bool asked) {
+  const std::array<ComPtr<ID3D11ShaderResourceView>, bl::VIEWS> views = {
+      Texture<float>(DXGI_FORMAT_R32_FLOAT, SIDE, SIDE, ground.depth), Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, ground.normal),
+      Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, ground.diffuse), (plant == 28 ? nullptr : Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, ground.shine))};
+  context->PSSetShaderResources(bl::VIEWS_SLOT, static_cast<UINT>(views.size()), views[0].GetAddressOf());
+  bl::Constants constants = {.view_depth = {NEAR_PLANE, 1.f}, .frame = (plant == 27 ? 0u : frame)};
+  const auto rows = FaceRows(plant == 26 ? SIDE / 2.f : static_cast<float>(SIDE));
+  std::memcpy(constants.pixel_ways.data(), rows.data(), sizeof(rows));
+  if (asked) constants.view_size = {SIDE, SIDE};
+  std::array<float, sizeof(constants) / sizeof(float)> numbers = {};
+  std::memcpy(numbers.data(), &constants, sizeof(constants));
+  context->PSSetConstantBuffers(bl::CONSTANTS_SLOT, 1, MakeBuffer(numbers, D3D11_BIND_CONSTANT_BUFFER).GetAddressOf());
+}
+
+// RTX Remix's search (composite_alpha_blend.comp.slang:114-258) in doubles, with our noise's numbers. `close`: a test so near its limit that the
+// card's floats may answer it the other way.
+struct Choice {
+  int pixel = -1;  // none
+  uint32_t attempt = 0;
+  bool close = false;
+};
+Choice Search(const Ground& ground, size_t own, float own_depth, const Float4& own_normal, uint32_t frame) {
+  using Place = std::array<double, 3>;
+  const auto length = [](const Place& of) { return std::sqrt((of[0] * of[0]) + (of[1] * of[1]) + (of[2] * of[2])); };
+  const auto place_of = [](size_t pixel, double depth) {
+    const double view_depth = NEAR_PLANE / (1. - depth);
+    return Place{((((pixel % SIDE) + 0.5) / SIDE * 2.) - 1.) / FOCAL * view_depth, (1. - (((pixel / SIDE) + 0.5) / SIDE * 2.)) / FOCAL * view_depth, view_depth};
+  };
+  Choice choice;
+  const Place place = place_of(own, own_depth);
+  const double hit_distance = length(place);
+  const std::array<uint32_t, 2> centre = {static_cast<uint32_t>(own % SIDE), static_cast<uint32_t>(own / SIDE)};
+  size_t pixel = own;
+  double radius = 10.;
+  for (; choice.attempt < 6; ++choice.attempt) {
+    if (ground.depth[pixel] < 1.f && ground.diffuse[pixel][3] > 0.f) {
+      const Place found = place_of(pixel, ground.depth[pixel]);
+      const Place apart = {found[0] - place[0], found[1] - place[1], found[2] - place[2]};
+      const double apart_length = length(apart);
+      const double off_plane = std::abs((apart[0] * own_normal[0]) + (apart[1] * own_normal[1]) + (apart[2] * own_normal[2])) / apart_length;  // of 0: no number, not in the plane
+      const double deeper = std::abs(length(found) - hit_distance) - (hit_distance * 0.2);
+      const double alike = (double{ground.normal[pixel][0]} * own_normal[0]) + (double{ground.normal[pixel][1]} * own_normal[1]) + (double{ground.normal[pixel][2]} * own_normal[2]);
+      const bool beside = apart_length < 0.001;
+      choice.close = choice.close || std::abs(alike - 0.9) < 1e-3 || std::abs(apart_length - 0.001) < 1e-4
+                     || (!beside && (std::abs(off_plane - 0.2) < 1e-3 + (5e-5 / apart_length) || std::abs(deeper) < 1e-3 * hit_distance));
+      if (alike > 0.9 && (beside || (off_plane < 0.2 && deeper < 0.))) {
+        choice.pixel = static_cast<int>(pixel);
+        return choice;
+      }
+    }
+    radius *= 1.6;
+    std::array<uint32_t, 3> value = {centre[0], centre[1], (frame * 6u) + choice.attempt};  // noise.hlsli Pcg3d
+    for (auto& part : value) part = (part * 1664525u) + 1013904223u;
+    const auto stir = [&value] {
+      value[0] += value[1] * value[2];
+      value[1] += value[2] * value[0];
+      value[2] += value[0] * value[1];
+    };
+    stir();
+    for (auto& part : value) part ^= part >> 16;
+    stir();
+    std::array<size_t, 2> next = {};
+    for (size_t axis = 0; axis < 2; ++axis) {
+      const double offset = ((value[axis] >> 8) * std::exp2(-24.) * 2.) - 1.;
+      const double to = std::clamp(centre[axis] + (offset * radius), 0., SIDE - 1.);
+      choice.close = choice.close || (std::abs(to - std::round(to)) < 1e-4 && to > 0. && to < SIDE - 1.);
+      next[axis] = static_cast<size_t>(to);
+    }
+    pixel = (next[1] * SIDE) + next[0];
+    radius = std::clamp(radius, 2., 200.);
+  }
+  return choice;
+}
+
+// A leaf's program ended behind the sum of its light, that sum as its colour; its lists gone. `of`: the game's own program.
+std::vector<uint8_t> LeafLight(std::span<const uint8_t> code, std::span<const uint8_t> of, const fr::Row& row) {
+  namespace dx = twattila::dxbc::internal;
+  using twattila::dxbc::Length;
+  dx::OpenShader shader;
+  if (!dx::Open(code, dx::PIXEL_PROGRAM, &shader)) return {};
+  const auto games = twattila::dxbc::Read(of).tokens;
+  const size_t sum = row.sun[1] + Length(games, row.sun[1]);  // the instruction behind the second read of the sun's colour
+  const auto wanted = std::span(games).subspan(sum, Length(games, sum));
+  auto& tokens = shader.program.tokens;
+  const auto place = std::ranges::find_end(tokens, wanted);
+  if (place.empty()) return {};
+  const auto stop = static_cast<size_t>(place.end() - tokens.begin());
+  twattila::dxbc::Operand light;
+  twattila::dxbc::ParseOperand(tokens, dx::FirstOperand(tokens, stop - wanted.size()), stop, &light);
+  std::vector<uint32_t> kept(tokens.begin(), tokens.begin() + 2);
+  size_t branches = 0;
+  for (size_t at = 2; at < stop; at += Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode >= 156 && opcode <= 158) continue;  // its lists' declarations
+    if (at == shader.first_instruction) kept.insert(kept.end(), {twattila::dxbc::OP_DCL_OUTPUT | (3u << 24), dx::MaskedOperand(dx::OPERAND_OUTPUT, 0xF), 0u});
+    if (opcode == 178) {  // imm_atomic_alloc: its number
+      kept.insert(kept.end(), {twattila::dxbc::OP_MOV | (5u << 24), tokens[at + 1], tokens[at + 2], twattila::dxbc::IMMEDIATE_SCALAR, 0u});
+      continue;
+    }
+    if (opcode > 162) return {};
+    branches += (opcode == twattila::dxbc::OP_IF ? 1 : 0);
+    branches -= (opcode == twattila::dxbc::OP_ENDIF ? 1 : 0);
+    kept.insert(kept.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at), tokens.begin() + static_cast<std::ptrdiff_t>(at + Length(tokens, at)));
+  }
+  dx::Instructions out;
+  out.Emit(twattila::dxbc::OP_MOV, {dx::MaskedOperand(dx::OPERAND_OUTPUT, 0xF), 0u}, {dx::Temporary(light.index[0], dx::XYZ)});
+  kept.insert(kept.end(), out.code.begin(), out.code.end());
+  kept.insert(kept.end(), branches, twattila::dxbc::OP_ENDIF | (1u << 24));
+  kept.push_back(twattila::dxbc::OP_RET | (1u << 24));
+  kept[1] = static_cast<uint32_t>(kept.size());
+  tokens = std::move(kept);
+  return dx::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, {{.name = "SV_Target", .component_type = dx::TYPE_FLOAT, .mask = 0xF}});
+}
+
+// borrowed_light.ps_4_0.hlsl alone over the whole picture, on a plane `along` its normal from the eye: SV_Target0.
+std::vector<Float4> Alone(const Target& into, const Plane& plane) {
+  static ComPtr<ID3D11VertexShader> vertex_shader;
+  static ComPtr<ID3D11PixelShader> search;
+  static ComPtr<ID3D11RasterizerState> unclipped;
+  if (!search) {
+    constexpr std::string_view SOURCE = R"(cbuffer plane : register(b0) { float4 corners[3]; float4 normal; }
+void main(uint id : SV_VertexID, out float4 position : SV_Position, out float3 thing : NORMAL) { position = corners[id]; thing = normal.xyz; }
+)";
+    ComPtr<ID3DBlob> compiled;
+    ComPtr<ID3DBlob> errors;
+    Require(D3DCompile(SOURCE.data(), SOURCE.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, compiled.GetAddressOf(), errors.GetAddressOf()), "the plane's vertex shader");
+    Require(device->CreateVertexShader(compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, vertex_shader.GetAddressOf()), "the plane's shader");
+    if (plant == 24 || plant == 25) {
+      const std::string path = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/twattila/borrowed_light.ps_4_0.hlsl").lexically_normal().string();
+      std::ifstream file(path, std::ios::binary);
+      std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      const std::string_view from = (plant == 24 ? " && abs(length(found) - distance) < distance * 0.2f" : "in_plane || length(apart)");
+      const size_t at = text.find(from);
+      if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) Stop("the planted fault's place in the search changed");
+      text.replace(at, from.size(), (plant == 24 ? "" : "in_plane && length(apart)"));
+      Require(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "ps_4_0", 0, 0, compiled.ReleaseAndGetAddressOf(), errors.ReleaseAndGetAddressOf()), "the planted search");
+      search = PixelShader({static_cast<const uint8_t*>(compiled->GetBufferPointer()), compiled->GetBufferSize()});
+    } else {
+      search = PixelShader(__borrowed_light);
+    }
+    if (!search) Stop("the search is no shader of its own");
+    constexpr D3D11_RASTERIZER_DESC RASTERIZER = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = FALSE};
+    Require(device->CreateRasterizerState(&RASTERIZER, unclipped.GetAddressOf()), "a rasterizer");
+  }
+  // 1 / depth is even over the picture, so three corners hold the plane.
+  std::array<float, 16> corners_of = {-1.f, 1.f, 0.f, 1.f, 3.f, 1.f, 0.f, 1.f, -1.f, -3.f, 0.f, 1.f, static_cast<float>(plane.normal[0]), static_cast<float>(plane.normal[1]), static_cast<float>(plane.normal[2]), 0.f};
+  for (size_t corner = 0; corner < 3; ++corner) {
+    const double across = ((plane.normal[0] * corners_of[corner * 4]) + (plane.normal[1] * corners_of[(corner * 4) + 1])) / FOCAL;
+    corners_of[(corner * 4) + 2] = static_cast<float>(1. - (NEAR_PLANE * (across + plane.normal[2]) / plane.along));
+  }
+  ComPtr<ID3D11RasterizerState> before;
+  context->RSGetState(before.GetAddressOf());
+  context->RSSetState(unclipped.Get());
+  context->VSSetConstantBuffers(0, 1, MakeBuffer(corners_of, D3D11_BIND_CONSTANT_BUFFER).GetAddressOf());
+  context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  context->PSSetShader(search.Get(), nullptr, 0);
+  constexpr Float4 MARK = {-7.f, -7.f, -7.f, -7.f};
+  context->ClearRenderTargetView(into.view.Get(), MARK.data());
+  context->OMSetRenderTargets(1, into.view.GetAddressOf(), nullptr);
+  context->Draw(3, 0);
+  context->RSSetState(before.Get());
+  return Read<Float4>(into);
+}
+// A plane's ground: lit but where `shaded`.
+Ground PlaneGround(const Plane& plane, const auto& shaded) {
+  Ground ground = {.shine = std::vector<Float4>(PIXELS)};
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    const double way_x = ((((pixel % SIDE) + 0.5) / SIDE * 2.) - 1.) / FOCAL;
+    const double way_y = (1. - (((pixel / SIDE) + 0.5) / SIDE * 2.)) / FOCAL;
+    const double view_depth = plane.along / ((plane.normal[0] * way_x) + (plane.normal[1] * way_y) + plane.normal[2]);
+    ground.depth.push_back(static_cast<float>(1. - (NEAR_PLANE / view_depth)));
+    ground.normal.push_back({static_cast<float>(plane.normal[0]), static_cast<float>(plane.normal[1]), static_cast<float>(plane.normal[2]), 0.f});
+    const float light = shaded(pixel % SIDE, pixel / SIDE) ? 0.f : 1.f;
+    ground.diffuse.push_back({light, light, light, 1.f});
+  }
+  return ground;
+}
+
+int Borrowed(const char* programs, const Target& target) {
+  UINT failed = 0;
+  // (a) A coat on a shadow's edge: its light is the ground's, pixel by pixel.
+  const double steep = 78. * std::numbers::pi / 180.;
+  const Plane floor = {.normal = {0., std::sin(steep), -std::cos(steep)}, .along = -20. * std::cos(steep)};
+  const auto edge = [](size_t x, size_t y) { return x > 40 + (y / 3); };
+  BindGround(PlaneGround(floor, edge), 5, true);
+  const auto coat = Alone(target, floor);
+  UINT coat_off = 0;
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) coat_off += (coat[pixel][3] != 1.f || coat[pixel][0] != (edge(pixel % SIDE, pixel / SIDE) ? 0.f : 1.f)) ? 1 : 0;
+  // (b) A plate of one normal with the wall 10 m behind it, both nearly edge-on: nothing fits.
+  const Plane wall = {.normal = floor.normal, .along = -30. * std::cos(steep)};
+  BindGround(PlaneGround(wall, edge), 5, true);
+  const auto plate = Alone(target, floor);
+  const auto plate_lit = std::ranges::count_if(plate, [](const Float4& pixel) { return pixel[3] != 0.f; });
+  std::printf("%s a coat on a shadow's edge: %u pixels with other light than the ground's\n%s a plate 10 m before a wall: %lld pixels with the wall's light\n",
+              (coat_off == 0 ? "ok  " : "RED "), coat_off, (plate_lit == 0 ? "ok  " : "RED "), static_cast<long long>(plate_lit));
+  failed += (coat_off != 0 ? 1 : 0) + (plate_lit != 0 ? 1 : 0);
+
+  static const auto own_depth_shader = [] {
+    constexpr std::string_view SOURCE = "float4 main(float4 position : SV_Position) : SV_Target0 { return position.z; }";
+    ComPtr<ID3DBlob> compiled;
+    Require(D3DCompile(SOURCE.data(), SOURCE.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, compiled.GetAddressOf(), nullptr), "the depth's shader");
+    return PixelShader({static_cast<const uint8_t*>(compiled->GetBufferPointer()), compiled->GetBufferSize()});
+  }();
+  std::array<UINT, 3> run = {};
+  UINT wrong = 0;
+  std::map<std::string, double> worst;
+  size_t later_finds = 0;
+  size_t least_judged = PIXELS;
+  for (const fr::Row& row : fr::ROWS) {
+    if (row.row_class == fr::RowClass::SOLID) continue;
+    const bool leaf = row.row_class == fr::RowClass::LEAF;
+    std::ifstream file(std::format("{}/{:08X}.cso", programs, row.hash), std::ios::binary);
+    const std::vector<uint8_t> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    fr::Row used = row;
+    if (plant == 21) ++used.normal.reg;
+    if (plant == 22) used.reflectance = row.roughness;
+    std::vector<uint8_t> ours = bl::AddBorrowedLight(code, used);
+    std::vector<uint8_t> game_code = code;
+    if (leaf) {
+      if (!ours.empty()) ours = LeafLight(ours, code, row);
+      game_code = LeafLight(code, code, row);
+    }
+    ComPtr<ID3D11ShaderReflection> reflection;
+    Require(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())), "a reflection");
+    const auto vertex_shader = VertexShader(reflection.Get(), row);
+    const auto game = PixelShader(game_code);
+    const auto borrowing = PixelShader(ours);
+    if (!vertex_shader || !game || !borrowing) {
+      std::printf("  %08X not run: %s\n", row.hash, (!vertex_shader ? "an input" : (!game ? "the game's shader" : "our build")));
+      continue;
+    }
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+    const auto draw = [&](ID3D11PixelShader* shader) {
+      constexpr Float4 MARK = {-7.f, -7.f, -7.f, -7.f};
+      context->ClearRenderTargetView(target.view.Get(), MARK.data());
+      context->OMSetRenderTargets(1, target.view.GetAddressOf(), nullptr);
+      context->PSSetShader(shader, nullptr, 0);
+      context->Draw(TILES * TILES * 6, 0);
+      return Read<Float4>(target);
+    };
+    const auto cut = [&](const fr::Value& value) {
+      // A leaf's cut goes through LeafLight's outputs: its program has none.
+      std::vector<uint8_t> cut_code = CutAt(code, value);
+      if (leaf) {
+        namespace dx = twattila::dxbc::internal;
+        dx::OpenShader shader;
+        if (!dx::Open(cut_code, dx::PIXEL_PROGRAM, &shader)) Stop("a leaf's cut");
+        auto& tokens = shader.program.tokens;
+        std::vector<uint32_t> kept(tokens.begin(), tokens.begin() + 2);
+        for (size_t token = 2; token < tokens.size(); token += twattila::dxbc::Length(tokens, token)) {
+          if ((tokens[token] & 0x7FF) >= 156 && (tokens[token] & 0x7FF) <= 158) continue;
+          if (token == shader.first_instruction) kept.insert(kept.end(), {twattila::dxbc::OP_DCL_OUTPUT | (3u << 24), dx::MaskedOperand(dx::OPERAND_OUTPUT, 0xF), 0u});
+          kept.insert(kept.end(), tokens.begin() + static_cast<std::ptrdiff_t>(token), tokens.begin() + static_cast<std::ptrdiff_t>(token + twattila::dxbc::Length(tokens, token)));
+        }
+        kept[1] = static_cast<uint32_t>(kept.size());
+        tokens = std::move(kept);
+        cut_code = dx::ReplaceChunks(cut_code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, {{.name = "SV_Target", .component_type = dx::TYPE_FLOAT, .mask = 0xF}});
+      }
+      const auto shader = PixelShader(cut_code);
+      if (!shader) Stop(std::format("{:08X}: the program cut at {} was refused", row.hash, value.token));
+      return draw(shader.Get());
+    };
+    // The game's own pictures: with all its light, and less the sun, the cube, the environment, the fog.
+    Bind(reflection.Get());
+    const auto whole = draw(game.Get());
+    D3D11_SHADER_INPUT_BIND_DESC lighting_at = {};
+    Require(reflection->GetResourceBindingDescByName("lighting_VS_PS", &lighting_at), "its lighting");
+    const auto lighting = BoundLighting(lighting_at.BindPoint);
+    const auto own_depth = draw(own_depth_shader.Get());
+    const auto normal = cut(row.normal);
+    const auto albedo = cut(row.albedo);
+    const auto reflectance = cut(row.reflectance);
+    Ground same = {.depth = std::vector<float>(PIXELS), .normal = normal, .diffuse = std::vector<Float4>(PIXELS, Float4{0.f, 0.f, 0.f, 1.f}), .shine = std::vector<Float4>(PIXELS)};
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) same.depth[pixel] = own_depth[pixel][0];
+    BindGround(same, 0, false);
+    const auto not_asked = draw(borrowing.Get());
+    Ground turned = same;
+    for (auto& way : turned.normal) way = {-way[0], -way[1], -way[2], 0.f};
+    BindGround(turned, 0, true);
+    const auto none_fits = draw(borrowing.Get());
+    Bind(reflection.Get(), 0.f, false, false, false);
+    const auto no_light = draw(game.Get());
+    Bind(reflection.Get(), 0.f, false, true, false);
+    const auto cube_light = draw(game.Get());
+    Bind(reflection.Get(), 1.f, true, true, true);
+    const auto in_fog = draw(game.Get());
+    Bind(reflection.Get(), 1.f, true, false, true);
+    const auto in_fog_no_cube = draw(game.Get());
+    Bind(reflection.Get(), 1.f, false, true, true);
+    const auto no_fog = draw(game.Get());
+    // The borrowed light at its two ends, none and the cube's own, then any, without the fog and in it.
+    BindGround(same, 0, true);
+    const auto dark_end = draw(borrowing.Get());
+    Ground lit = same;
+    const double scale = (lighting[44] > 0.f ? 1.44 : 1.);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      std::array<double, 3> way = {normal[pixel][0], 4. * normal[pixel][1], normal[pixel][2]};
+      const double squared = (way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]);
+      for (size_t channel = 0; channel < 3; ++channel) {
+        double light = 0.;
+        for (size_t axis = 0; axis < 3; ++axis) light += way[axis] * way[axis] / squared * lighting[8 + (((axis * 2) + (way[axis] < 0. ? 1 : 0)) * 4) + channel];
+        lit.diffuse[pixel][channel] = static_cast<float>(light * scale);
+      }
+    }
+    BindGround(lit, 0, true);
+    const auto cube_end = draw(borrowing.Get());
+    Ground any = same;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      for (uint32_t channel = 0; channel < 3; ++channel) {
+        any.diffuse[pixel][channel] = 2.f * Random(static_cast<uint32_t>(pixel * 8) + channel + 5u);
+        any.shine[pixel][channel] = 2.f * Random(static_cast<uint32_t>(pixel * 8) + channel + 13u);
+      }
+    }
+    BindGround(any, 0, true);
+    const auto any_light = draw(borrowing.Get());
+    Bind(reflection.Get(), 1.f, true, true, true);
+    const auto any_in_fog = draw(borrowing.Get());
+    // A ground beside the thing: each tile's a plane of its own, its normal the thing's there, off it by a tile's own way; each pixel's shine its number.
+    constexpr uint32_t FRAME = 41;
+    Ground beside = same;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      const size_t tile = (((pixel / SIDE) / TILE) * TILES) + ((pixel % SIDE) / TILE);
+      const size_t middle = ((((tile / TILES) * TILE) + (TILE / 2)) * SIDE) + ((tile % TILES) * TILE) + (TILE / 2);
+      constexpr std::array<double, 5> OFF = {0.0004, 0.004, 0.03, 0.2, 1.5};
+      const auto way = [](size_t at) { return std::array<double, 3>{((((at % SIDE) + 0.5) / SIDE * 2.) - 1.) / FOCAL, (1. - (((at / SIDE) + 0.5) / SIDE * 2.)) / FOCAL, 1.}; };
+      const auto facing = [&](size_t at) {
+        const auto on = way(at);
+        return (on[0] * normal[middle][0]) + (on[1] * normal[middle][1]) + (on[2] * normal[middle][2]);
+      };
+      const double middle_depth = NEAR_PLANE / (1. - double{own_depth[middle][0]});
+      const double view_depth = ((facing(middle) * middle_depth) + OFF[tile % OFF.size()]) / facing(pixel);
+      beside.depth[pixel] = (view_depth > NEAR_PLANE * 1.01 && view_depth < 1e4 ? static_cast<float>(1. - (NEAR_PLANE / view_depth)) : 1.f);
+      beside.normal[pixel] = normal[middle];
+      beside.diffuse[pixel] = {0.f, 0.f, 0.f, (tile % 7 == 3 ? 0.f : 1.f)};
+      beside.shine[pixel] = {static_cast<float>((pixel % SIDE) + 1), static_cast<float>((pixel / SIDE) + 1), 0.f, 0.f};
+    }
+    BindGround(beside, FRAME, true);
+    Bind(reflection.Get(), 0.f, false, false, false);
+    const auto chosen = draw(borrowing.Get());
+
+    const bool kept = std::memcmp(whole.data(), not_asked.data(), PIXELS * sizeof(Float4)) == 0 && std::memcmp(whole.data(), none_fits.data(), PIXELS * sizeof(Float4)) == 0;
+    std::map<std::string, double> apart;
+    const auto note = [&apart](const char* name, double off, double most) { apart[name] = std::max(apart[name], std::isfinite(off) ? off / most : 1e9); };
+    UINT pixels = 0;
+    size_t judged = 0;
+    size_t other_choice = 0;
+    double brightest = 0.;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (whole[pixel][3] == -7.f) continue;
+      const bool number = std::ranges::all_of(std::span(normal[pixel]).first(3), [](float part) { return std::isfinite(part); })
+                          && std::ranges::all_of(std::span(no_fog[pixel]).first(3), [](float part) { return std::isfinite(part); });
+      if (!number) continue;
+      ++pixels;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double none = no_light[pixel][channel];
+        const double cube = cube_light[pixel][channel];
+        const double colour = double{albedo[pixel][channel]} * (1. - double{reflectance[pixel][0]});
+        const double wanted = none + (colour * any.diffuse[pixel][channel]) + any.shine[pixel][channel];
+        note("no light", std::abs(dark_end[pixel][channel] - none), 1e-5 * std::max(1., std::abs(none)));
+        note("the cube's light", std::abs(cube_end[pixel][channel] - cube), 1e-5 * std::max(1., std::abs(cube)));
+        note("any light", std::abs(any_light[pixel][channel] - wanted), 1e-5 * std::max(1., std::abs(wanted)));
+        brightest = std::max(brightest, cube - none);
+        // What the fog lets through, by what it leaves of the cube's light.
+        const double part = cube - none;
+        if (leaf || part < 0.05) continue;
+        const double share = (double{in_fog[pixel][channel]} - in_fog_no_cube[pixel][channel]) / part;
+        const double fog_light = in_fog[pixel][channel] - (share * no_fog[pixel][channel]);
+        note("any light in the fog", std::abs(any_in_fog[pixel][channel] - ((wanted * share) + fog_light)), 2e-4 * std::max(1., std::abs(wanted)));
+      }
+      const Choice choice = Search(beside, pixel, own_depth[pixel][0], normal[pixel], FRAME);
+      if (choice.close) continue;
+      ++judged;
+      const std::array<float, 2> want = {(choice.pixel < 0 ? 0.f : beside.shine[choice.pixel][0]), (choice.pixel < 0 ? 0.f : beside.shine[choice.pixel][1])};
+      // The game's own picture there holds no light at all, so where none is found the two are 0 too.
+      other_choice += (std::abs(chosen[pixel][0] - no_light[pixel][0] - want[0]) > 0.01f || std::abs(chosen[pixel][1] - no_light[pixel][1] - want[1]) > 0.01f) ? 1 : 0;
+      later_finds += (choice.pixel >= 0 && choice.attempt > 0) ? 1 : 0;
+    }
+    std::string line;
+    for (const auto& [name, off] : apart) {
+      worst[name] = std::max(worst[name], off);
+      if (off > 1.) line += std::format(" {} {:.2f} x its bar;", name, off);
+    }
+    least_judged = std::min(least_judged, judged * PIXELS / std::max(pixels, 1u));
+    if (!kept) line += " the game's own picture is not kept where nothing is borrowed;";
+    if (other_choice != 0) line += std::format(" {} pixels borrow from another pixel than RTX Remix's search;", other_choice);
+    if (pixels < 200) line += std::format(" {} pixels drawn;", pixels);
+    if (brightest < 0.05) line += std::format(" the cube brings {:.3f} at most;", brightest);
+    if (judged * 5 < size_t{pixels} * 4) line += std::format(" only {} pixels judged;", judged);
+    ++run[static_cast<size_t>(row.row_class)];
+    if (!line.empty()) {
+      ++wrong;
+      std::printf("  %08X (%s) wrong:%s\n", row.hash, (leaf ? "leaf" : "blended"), line.c_str());
+    }
+  }
+  for (const auto& [name, off] : worst) std::printf("worst %s: %.4f of its bar\n", name.c_str(), off);
+  std::printf("rows: blended %u of 123, leaves %u of 40, wrong %u; %zu finds behind the first try; at least %.1f %% of a row's pixels judged\n", run[1], run[2], wrong, later_finds,
+              static_cast<double>(least_judged) * 100. / PIXELS);
+  const bool passed = failed == 0 && wrong == 0 && run[1] == 123 && run[2] == 40 && later_finds > 10000;
+  std::printf("%s L6\n", (passed ? "PASS" : "FAIL"));
+  return (passed ? 0 : 1);
+}
+
 }  // namespace
 
 int main(int count, char** words) {
@@ -604,6 +1027,7 @@ int main(int count, char** words) {
   context->RSSetState(rasterizer.Get());
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShaderResources(0, 1, corners.GetAddressOf());
+  if (count > 3 && std::string_view(words[3]) == "borrowed") return Borrowed(words[1], game_target);
 
   uint32_t table_sum = 0x811C9DC5u;  // FNV-1a over each row's numbers
   for (const fr::Row& row : fr::ROWS) {
