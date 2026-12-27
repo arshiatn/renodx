@@ -28,7 +28,7 @@
 //    11 a frame in which nothing was marched (no torch the frame before; the sun's draw missing): every torch has its short shadow.
 //       Control: the list not bound.
 //    12 the game's predicate on at the light draws: the same list and bits as without it, and the predicate on again after them.
-//       Fault Q: it is not put back.
+//       Faults Q: it is not put back; R: it is left on.
 //    13 a man at the picture's right or left edge, his torch 1.5 m farther out of the picture, 10 m under 30 degrees, 100 and 67 %: within
 //       .02 of the reference 98 % of the dark pixels in the 2.5 m beside the edge and in its last four columns, at least 1 % dark. Faults
 //       M: the way not cut at the picture's edge; N: the depth read past the view (67 %, the right edge, the four columns).
@@ -64,7 +64,8 @@
 #include "../tw_device.hpp"
 #include "src/games/twattila/screen_space_lights.hpp"
 
-#include <screen_space_lights_put_back.hpp>  // fault Q (run.ps1)
+#include <screen_space_lights_left_on.hpp>  // faults R and Q (run.ps1)
+#include <screen_space_lights_put_back.hpp>
 
 #include "test/no_dialogs.hpp"
 
@@ -75,6 +76,7 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 using Microsoft::WRL::ComPtr;
 namespace sss = twattila::screen_space_shadows;
 namespace lights = twattila::screen_space_lights;
+namespace left_on_fault = twattila::screen_space_lights_left_on;
 namespace put_back_fault = twattila::screen_space_lights_put_back;
 
 using Vector = std::array<double, 3>;
@@ -905,7 +907,7 @@ struct Ask {
   ID3D11Predicate* predicate = nullptr;
   BOOL predicate_value = FALSE;
   bool* put_back = nullptr;  // made false where the predicate is not on again after the light draw
-  bool leave_off = false;    // fault Q's light draw
+  bool (*draw)(ID3D11DeviceContext*, const lights::Instances&) = lights::OnLightDraw;  // or a fault's
   ID3D11ComputeShader* pick = nullptr;  // in place of the add-on's
   float range = 0.f;                    // metres
 };
@@ -955,12 +957,7 @@ static Bound LightFrame(const Frame& frame, std::span<const Torch> torches, cons
                                    .stride = sizeof(Torch),
                                    .position = offsetof(Torch, light),
                                    .colour = offsetof(Torch, colour)};
-  bool drawn = false;
-  if (ask.leave_off) {
-    drawn = put_back_fault::OnLightDraw(context.Get(), std::bit_cast<put_back_fault::Instances>(given));
-  } else {
-    drawn = lights::OnLightDraw(context.Get(), given);
-  }
+  const bool drawn = ask.draw(context.Get(), given);
   if (ask.put_back != nullptr) {
     ComPtr<ID3D11Predicate> after;
     BOOL after_value = FALSE;
@@ -1167,6 +1164,9 @@ static void TestLists(const std::string& folder) {
     }
   }
   REQUIRE(skipping == 1);
+  // Eight torches' march between: the next objects' memory cannot hold all forty's from the run before.
+  const auto forget = [&] { LightFrames(frame, std::span(torches).first(8), {}); };
+  forget();
   bool put_back = true;
   const Bound skipped = LightFrames(frame, torches, {.predicate = predicate.Get(), .predicate_value = skips, .put_back = &put_back});
   REQUIRE(!skipped.list.empty() && skipped.mask);
@@ -1177,8 +1177,16 @@ static void TestLists(const std::string& folder) {
         Text("the same list (%s) and bits (%zu pixels apart)", (skipped.list == bound.list) ? "yes" : "NO", skipped_apart));
   Judge(put_back, "the predicate is on again after the light draws");
   bool fault_put_back = true;
-  LightFrames(frame, torches, {.predicate = predicate.Get(), .predicate_value = skips, .put_back = &fault_put_back, .leave_off = true});
+  LightFrames(frame, torches, {.predicate = predicate.Get(), .predicate_value = skips, .put_back = &fault_put_back, .draw = [](ID3D11DeviceContext* native, const lights::Instances& given) {
+    return put_back_fault::OnLightDraw(native, std::bit_cast<put_back_fault::Instances>(given));
+  }});
   Judge(!fault_put_back, "fault Q (the predicate not put back) breaks it");
+  forget();
+  const Bound left_on = LightFrames(frame, torches, {.predicate = predicate.Get(), .predicate_value = skips, .draw = [](ID3D11DeviceContext* native, const lights::Instances& given) {
+    return left_on_fault::OnLightDraw(native, std::bit_cast<left_on_fault::Instances>(given));
+  }});
+  REQUIRE(!left_on.list.empty() && left_on.mask);
+  Judge(left_on.list != bound.list || ReadBits(left_on) != bits, "fault R (the predicate left on) breaks it");
 
   std::printf("16. The range the add-on hands over\n");
   const auto unlisted = std::ranges::find_if(torches, [&](const Torch& one) { return Listed(bound, one) == bound.Count(); });

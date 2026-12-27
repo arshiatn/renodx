@@ -77,21 +77,24 @@ if ($Step -ne 'run') {
     if ($name -ne 'H_pick') { $names += $name }
   }
   [IO.File]::WriteAllLines((Join-Path $cso 'pixel_shaders.txt'), [string[]]$names)
-  # Fault Q, in the add-on's own code: the light draw's code once more, in a namespace of its own, the game's predicate not put back.
-  # Its includes left out: tests.cpp has them from the add-on's.
-  $putBack = Join-Path $OutDir 'mut\Q'
-  New-Item -ItemType Directory -Force -Path $putBack | Out-Null
-  $lightDraw = Join-Path $putBack 'screen_space_lights_put_back.hpp'
-  Write-ChangedText (Join-Path $twattila 'screen_space_lights.hpp') $lightDraw 'const PredicateOff predicate_off(native);' 'native->SetPredication(nullptr, FALSE);'
-  Write-ChangedText $lightDraw $lightDraw 'namespace twattila::screen_space_lights {' 'namespace twattila::screen_space_lights_put_back {'
-  [IO.File]::WriteAllText($lightDraw, ([IO.File]::ReadAllText($lightDraw) -replace '(?m)^#include .*$', ''))
+  # Faults Q and R, in the add-on's own code: the light draw's code twice more, in namespaces of their own, the game's predicate not put
+  # back (Q) or left on (R). Their includes left out: tests.cpp has them from the add-on's.
+  $lightDraws = Join-Path $OutDir 'mut\Q'
+  New-Item -ItemType Directory -Force -Path $lightDraws | Out-Null
+  foreach ($form in @(@('put_back', 'native->SetPredication(nullptr, FALSE);'), @('left_on', ''))) {
+    $name = "screen_space_lights_$($form[0])"
+    $lightDraw = Join-Path $lightDraws "$name.hpp"
+    Write-ChangedText (Join-Path $twattila 'screen_space_lights.hpp') $lightDraw 'const PredicateOff predicate_off(native);' $form[1]
+    Write-ChangedText $lightDraw $lightDraw 'namespace twattila::screen_space_lights {' "namespace twattila::$name {"
+    [IO.File]::WriteAllText($lightDraw, ([IO.File]::ReadAllText($lightDraw) -replace '(?m)^#include .*$', ''))
+  }
   $external = Join-Path $repairRoot 'external'
   $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $OutDir
   & python -I -B (Join-Path $tools 'lab\build_lock.py') run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
-    /DWIN32=1 -Wno-deprecated-declarations -Wno-unused-function /I $repairRoot /I $Include /I $putBack /I "$external\reshade" /I "$external\frozen\include" `
+    /DWIN32=1 -Wno-deprecated-declarations -Wno-unused-function /I $repairRoot /I $Include /I $lightDraws /I "$external\reshade" /I "$external\frozen\include" `
     /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF /OPT:ICF `
     advapi32.lib user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'tw_torch_march did not build' }
