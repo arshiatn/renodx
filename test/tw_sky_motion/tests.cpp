@@ -2,9 +2,9 @@
 // card, on recorded frames of Attila at 3840 x 2160 (frames.py): their depth, the draws' own motion, the cameras the add-on uploaded.
 // "Today" = the same files with the switch at 0 (their bytes are the ones before the change: run.ps1). "Doubles" = a pixel's
 // direction (its far point less its near point) through both frames' matrices, in doubles.
-// Bars, written before any data (Z418 A1 - A5, Z431 A6 - A10 and T1); each has a planted fault that must turn it red:
-// S0 (set-up) today's motion at the sky is what the add-on handed on in the recorded frame, within .001 pixel; under .1 % of the sky may
-//    not be: things drawn again (t2) are not in the recordings, so their own motion is missing here.
+// Bars, written before any data (Z418 A1 - A5, Z431 A6 - A10 and T1; A8's form changed after its first run, 12-27: N\z462\review.md 1);
+// each has a planted fault that must turn it red:
+// S0 (set-up) today's motion at the sky is what the add-on handed on in the recorded frame, every sky pixel within .001 pixel.
 // A1 the camera travels: every pixel of depth 1 within .001 pixel of doubles (what an object's own motion covers left out: under .1 %).
 // A2 there, against the clouds' own places: middle at most .04 pixel, most at most .10.
 // A3 the camera turns alone: every sky pixel within .005 pixel of today's.
@@ -12,9 +12,9 @@
 // A5 depth under 1: the motion byte for byte today's; the colour and the depth handed on too, at every pixel.
 // A6 the horizon (3 x 3 pixels hold the sky and land, over 1,000 of them): the sky's side as A1, the land's byte for byte today's.
 // A7 turn and travel in one frame (the turning frames' cameras, last frame's eye moved by p2_sky's step): the sky within .001 pixel of doubles.
-// A8 the second way of CamerasFromEye (the game's matrices, from the map's origin; each frame's own eye): the sky within .01 pixel of the
-//    doubles of the matrices it gets, as A1 and A7; a standing camera exactly 0. Printed beside it, no bar: how far that is from the
-//    matrices from the eye, before the way over the map's origin rounded them, and how far today's is.
+// A8 the second way of CamerasFromEye (the game's matrices, from the map's origin; each frame's own eye and p2_sky's, 1.4 km out): the sky
+//    never farther from the matrices-from-the-eye's doubles than today's by more than .001 pixel (tw_before_tonemap B18's form); a
+//    standing camera exactly 0. Printed beside it, no bar: how far it is from the doubles of the rounded matrices it gets.
 // A9 the campaign map: the motion byte for byte today's, and no pixel of depth 1 in the depth that the pass reads (no fault: nothing happens).
 // A10 render scale 50 and 67 % (a depth drawn at that size, in the corner of the display's texture): every sky pixel within .001 pixel of doubles.
 // T1 our TAA: the full history weight at every pixel whose 3 x 3 is sky and whose history texel was sky; where the 3 x 3 holds land, the
@@ -355,7 +355,7 @@ Verdict Test::Judge(std::string_view bar, const Frame& frame, const Shaders& sha
   if (bar == "S0") {
     const auto today = MotionBy(shaders.today.Get(), frame, recorded, true);
     const auto file = ReadFile(frame.handed_file, pixels * 16);
-    size_t sky = 0, same = 0, redrawn = 0;
+    size_t sky = 0, same = 0;
     double most = 0.0;
     for (size_t index = 0; index < pixels; ++index) {
       Motion handed = {};
@@ -363,14 +363,10 @@ Verdict Test::Judge(std::string_view bar, const Frame& frame, const Shaders& sha
       same += (std::memcmp(handed.data(), today[index].data(), 8) == 0) ? 1 : 0;
       if (frame.depth[index] != SKY || frame.own[index] != 0) continue;
       ++sky;
-      if (const double apart = Apart(today[index], {handed[0], handed[1]}); apart > 0.001) {
-        ++redrawn;
-      } else {
-        most = std::max(most, apart);
-      }
+      most = std::max(most, Apart(today[index], {handed[0], handed[1]}));
     }
-    return {.held = redrawn * 1000 <= sky && (sky != 0 || frame.camera == "campaign"),
-            .numbers = std::format("{} sky pixels at most {:.6f} pixel from the recorded motion but for {} of them; {:.3f} % of the whole picture bit-equal", sky, most, redrawn, 100.0 * static_cast<double>(same) / static_cast<double>(pixels))};
+    return {.held = most <= 0.001 && (sky != 0 || frame.camera == "campaign"),
+            .numbers = std::format("{} sky pixels at most {:.6f} pixel from the recorded motion; {:.3f} % of the whole picture bit-equal", sky, most, 100.0 * static_cast<double>(same) / static_cast<double>(pixels))};
   }
   if (bar == "A1") {
     const auto now = JudgeSky(MotionBy(shaders.now.Get(), frame, recorded, true), frame.depth, &frame.own, recorded, WIDTH, HEIGHT);
@@ -473,28 +469,33 @@ Verdict Test::Judge(std::string_view bar, const Frame& frame, const Shaders& sha
   }
   if (bar == "A8") {
     // p from the map's origin = p from the eye + eye: the rows take the eye off, the inverse puts it on.
-    Cameras origin = recorded;
-    const std::array<double, 3> eye = {frame.taa[TAA_FLOATS], frame.taa[TAA_FLOATS + 1], frame.taa[TAA_FLOATS + 2]};
-    for (size_t row = 0; row < 4; ++row) {
-      double now_shift = recorded.now[row * 4 + 3], before_shift = recorded.before[row * 4 + 3];
-      for (size_t axis = 0; axis < 3; ++axis) {
-        now_shift -= recorded.now[row * 4 + axis] * eye[axis];
-        before_shift -= recorded.before[row * 4 + axis] * eye[axis];
-        origin.uploaded[16 + axis * 4 + row] = static_cast<float>(recorded.inverse[axis * 4 + row] + eye[axis] * recorded.inverse[12 + row]);
+    Verdict verdict = {.held = true};
+    for (const Frame* place : {&frame, &Named("p2_sky")}) {
+      Cameras origin = recorded;
+      const std::array<double, 3> eye = {place->taa[TAA_FLOATS], place->taa[TAA_FLOATS + 1], place->taa[TAA_FLOATS + 2]};
+      for (size_t row = 0; row < 4; ++row) {
+        double now_shift = recorded.now[row * 4 + 3], before_shift = recorded.before[row * 4 + 3];
+        for (size_t axis = 0; axis < 3; ++axis) {
+          now_shift -= recorded.now[row * 4 + axis] * eye[axis];
+          before_shift -= recorded.before[row * 4 + axis] * eye[axis];
+          origin.uploaded[16 + axis * 4 + row] = static_cast<float>(recorded.inverse[axis * 4 + row] + eye[axis] * recorded.inverse[12 + row]);
+        }
+        origin.uploaded[row * 4 + 3] = static_cast<float>(now_shift);
+        origin.uploaded[32 + row * 4 + 3] = static_cast<float>(before_shift);
       }
-      origin.uploaded[row * 4 + 3] = static_cast<float>(now_shift);
-      origin.uploaded[32 + row * 4 + 3] = static_cast<float>(before_shift);
+      origin.now = Doubles(origin.uploaded.data());
+      origin.inverse = Doubles(origin.uploaded.data() + 16);
+      origin.before = Doubles(origin.uploaded.data() + 32);
+      const auto motion_now = MotionBy(shaders.now.Get(), frame, origin, false), motion_today = MotionBy(shaders.today.Get(), frame, origin, false);
+      const auto now = JudgeSky(motion_now, frame.depth, nullptr, origin, WIDTH, HEIGHT);
+      const auto from_eye = JudgeSky(motion_now, frame.depth, nullptr, recorded, WIDTH, HEIGHT), today = JudgeSky(motion_today, frame.depth, nullptr, recorded, WIDTH, HEIGHT);
+      size_t moves = 0;
+      for (size_t index = 0; index < pixels; ++index) moves += (frame.depth[index] == SKY && (motion_now[index][0] != 0.f || motion_now[index][1] != 0.f)) ? 1 : 0;
+      verdict.held = verdict.held && now.pixels > 1000 && from_eye.most <= today.most + 0.001 && (frame.camera != "still" || moves == 0);
+      verdict.numbers += std::format("the eye {:.0f} m from the origin: {} sky pixels at most {:.6f} pixel from the matrices from the eye, today's {:.6f}, {} move (from the rounded matrices' doubles most {:.6f}); ",
+                                     std::hypot(eye[0], eye[1], eye[2]), now.pixels, from_eye.most, today.most, moves, now.most);
     }
-    origin.now = Doubles(origin.uploaded.data());
-    origin.inverse = Doubles(origin.uploaded.data() + 16);
-    origin.before = Doubles(origin.uploaded.data() + 32);
-    const auto motion_now = MotionBy(shaders.now.Get(), frame, origin, false), motion_today = MotionBy(shaders.today.Get(), frame, origin, false);
-    const auto now = JudgeSky(motion_now, frame.depth, nullptr, origin, WIDTH, HEIGHT);
-    const auto from_eye = JudgeSky(motion_now, frame.depth, nullptr, recorded, WIDTH, HEIGHT), today = JudgeSky(motion_today, frame.depth, nullptr, recorded, WIDTH, HEIGHT);
-    size_t moves = 0;
-    for (size_t index = 0; index < pixels; ++index) moves += (frame.depth[index] == SKY && (motion_now[index][0] != 0.f || motion_now[index][1] != 0.f)) ? 1 : 0;
-    return {.held = now.pixels > 1000 && now.most <= 0.01 && (frame.camera != "still" || moves == 0),
-            .numbers = std::format("the eye {:.0f} m from the origin: {} sky pixels, middle {:.6f}, most {:.6f} pixel from doubles, {} move; from the matrices from the eye most {:.6f}, today's {:.6f}", std::hypot(eye[0], eye[1], eye[2]), now.pixels, now.middle, now.most, moves, from_eye.most, today.most)};
+    return verdict;
   }
   if (bar == "A10") {
     Verdict verdict = {.held = true};
