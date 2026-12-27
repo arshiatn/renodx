@@ -1,11 +1,12 @@
 // The campaign map's sky dome (vs 0x347F3DD9, axes 37.5 units long), which the game hangs at a fixed step from the eye: its own motion
 // (motion_past.hlsli MotionPastRigidPlacement) is a direction's. Included by tests.cpp.
 //   T-SKY  (part "sky") the recorded dome (RENODX_TW_SKY_MESH: its 1,632 corners, three floats each; not in the repository) through the add-on's
-//          own draw, with a recording's projection and eye at the campaign's 0.04 units a metre, a new jitter each frame; every pixel the dome covers
-//          (at least 5 % of the picture) against the motion of the pixel's direction in doubles.
+//          own draw and the upscalers' motion pass behind it (aa_dlaa_prepare.cs), with a recording's projection and eye at the campaign's 0.04 units a
+//          metre, a new jitter each frame; that pass's motion in every pixel the dome covers (at least 5 % of the picture) against the motion of
+//          the pixel's direction in doubles.
 //          Bars, written down before the first run. D1: the camera travelling 0.05, 0.16, 0.27 and 0.6 units a frame aside, 0.27 along the view, and
 //          0.16 with a turn of 3 degrees: from the second frame on every pixel known and within 0.01 px (the first: not known). D3: a camera
-//          that stands: every pixel "stands" (no motion of its own: the camera's), the drawn motion exactly 0; one that only turns: "stands", within
+//          that stands: every pixel "stands" (no motion of its own: the camera's), the motion exactly 0; one that only turns: "stands", within
 //          0.01 px. D4: things beside it with axes of 1, 1.5, 37 and 38: motion and word the bytes of the look-up by place alone. D6: a cut:
 //          not known, the frame after it known.
 //          CONTROLS: D1 without the sky's branch (at each speed); D2 the eye's travel with the other sign; D3 without the word's line; D4 the mark
@@ -54,6 +55,54 @@ static Eye Moved(Eye eye, double aside, double ahead, double turn = 0.0) {
   return eye;
 }
 
+// aa_dlaa_prepare.cs behind the frame's draws: the motion the upscalers get, two floats a pixel. Its cameras as the add-on gives them
+// (aa.hlsli aa_taa): both take places from this frame's eye, the inverse is of the jittered one.
+static std::vector<uint8_t> FinalMotion(ID3D11ComputeShader* prepare, const om::Targets& targets) {
+  const auto axes = eye_now.Axes();
+  const auto axes_before = eye_before.Axes();
+  std::array<float, 24> settings = {1.f / WIDTH, 1.f / HEIGHT, WIDTH, HEIGHT};
+  settings[19] = 2.f;  // g_dlaa_debug.w: the scene's own light
+  std::array<float, 60> cameras = {};
+  std::array<double, 4> travel = {};  // last frame's clip position of this frame's eye, but for z's near plane
+  for (size_t axis = 0; axis < 3; ++axis) {
+    for (size_t row = 0; row < 4; ++row) {
+      const size_t of = std::min<size_t>(row, 2);
+      const double scale = (row < 3 ? PROJECTION[row] : 1.0);
+      cameras[(row * 4) + axis] = static_cast<float>(scale * axes[of][axis]);
+      cameras[32 + (row * 4) + axis] = static_cast<float>(scale * axes_before[of][axis]);
+      travel[row] += scale * axes_before[of][axis] * (eye_now.at[axis] - eye_before.at[axis]);
+    }
+    cameras[16 + (axis * 4)] = static_cast<float>(axes[0][axis] / PROJECTION[0]);
+    cameras[16 + (axis * 4) + 1] = static_cast<float>(axes[1][axis] / PROJECTION[1]);
+    cameras[16 + (axis * 4) + 3] = static_cast<float>(axes[2][axis] - (axes[0][axis] * camera_jitter[0] / PROJECTION[0]) - (axes[1][axis] * camera_jitter[1] / PROJECTION[1]));
+  }
+  for (size_t row = 0; row < 4; ++row) cameras[32 + (row * 4) + 3] = static_cast<float>(travel[row] - (row == 2 ? PROJECTION[2] : 0.0));
+  cameras[(2 * 4) + 3] = static_cast<float>(-PROJECTION[2]);
+  cameras[16 + (3 * 4) + 2] = static_cast<float>(-1.0 / PROJECTION[2]);
+  cameras[16 + (3 * 4) + 3] = 1.f;
+  const std::array<ComPtr<ID3D11Buffer>, 2> constants = {MakeBuffer(sizeof(settings), D3D11_BIND_CONSTANT_BUFFER, settings.data()),
+                                                         MakeBuffer(sizeof(cameras), D3D11_BIND_CONSTANT_BUFFER, cameras.data())};
+  constexpr D3D11_SHADER_RESOURCE_VIEW_DESC DEPTH_DESC = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11ShaderResourceView> depth;
+  Require(SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &DEPTH_DESC, depth.GetAddressOf())), "the depth's view");
+  constexpr D3D11_TEXTURE2D_DESC MOTION_DESC = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32_FLOAT,
+                                                .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  ComPtr<ID3D11Texture2D> motion;
+  ComPtr<ID3D11UnorderedAccessView> motion_uav;
+  Require(SUCCEEDED(device->CreateTexture2D(&MOTION_DESC, nullptr, motion.GetAddressOf()))
+              && SUCCEEDED(device->CreateUnorderedAccessView(motion.Get(), nullptr, motion_uav.GetAddressOf())), "the final motion");
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  om::internal::targets_kept.store(false);
+  context->CSSetShader(prepare, nullptr, 0);
+  context->CSSetConstantBuffers(0, 2, std::array{constants[0].Get(), constants[1].Get()}.data());
+  context->CSSetShaderResources(0, 5, std::array<ID3D11ShaderResourceView*, 5>{nullptr, depth.Get(), targets.redrawn.Get(), targets.drawn_motion.Get(), targets.drawn_depth.Get()}.data());
+  context->CSSetUnorderedAccessViews(0, 3, std::array<ID3D11UnorderedAccessView*, 3>{nullptr, nullptr, motion_uav.Get()}.data(), nullptr);
+  context->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
+  context->CSSetShaderResources(0, 5, std::array<ID3D11ShaderResourceView*, 5>{}.data());
+  context->CSSetUnorderedAccessViews(0, 3, std::array<ID3D11UnorderedAccessView*, 3>{}.data(), nullptr);
+  return ReadTexture(motion.Get(), 8);
+}
+
 struct Scene {
   std::string name;
   std::vector<Eye> eyes;
@@ -74,6 +123,9 @@ struct Seen {
 };
 
 static Seen Draw(Host* host, const Row& row, const Scene& scene, const std::vector<float>& mesh) {
+  static const auto PREPARE = CompileFile("aa_dlaa_prepare.cs_5_0");
+  ComPtr<ID3D11ComputeShader> prepare;
+  Require(SUCCEEDED(device->CreateComputeShader(PREPARE.data(), PREPARE.size(), nullptr, prepare.GetAddressOf())), "aa_dlaa_prepare");
   StartScene(host, row);
   const auto corners = static_cast<UINT>(mesh.size() / 3);
   std::vector<float> data(size_t{corners} * host->vertex_stride / 4, 0.5f);
@@ -98,20 +150,17 @@ static Seen Draw(Host* host, const Row& row, const Scene& scene, const std::vect
     Require(om::internal::DrawObjectMotion(command, &draw_again), "the dome's draw");
     context->DrawInstanced(corners, 1, 0, 0);
     EndFrame();
-    const auto read = [](ID3D11ShaderResourceView* view, UINT bytes) {
-      ComPtr<ID3D11Resource> resource;
-      view->GetResource(resource.GetAddressOf());
-      ComPtr<ID3D11Texture2D> texture;
-      Require(SUCCEEDED(resource.As(&texture)), "a target");
-      return ReadTexture(texture.Get(), bytes);
-    };
-    const auto targets = om::Target(frame_number);
+    const auto targets = om::Target(context.Get(), frame_number);
     Require(targets.drawn_motion && targets.drawn_depth, "the dome's targets");
-    D3D11_SHADER_RESOURCE_VIEW_DESC depth_view_desc = {};
-    targets.drawn_depth->GetDesc(&depth_view_desc);
-    const UINT word_bytes = (depth_view_desc.Format == DXGI_FORMAT_R32G32_FLOAT ? 8 : 4);
-    const auto motions = read(targets.drawn_motion.Get(), 8);
-    const auto stored_depths = read(targets.drawn_depth.Get(), word_bytes);
+    const auto motions = FinalMotion(prepare.Get(), targets);
+    ComPtr<ID3D11Resource> stored_resource;
+    targets.drawn_depth->GetResource(stored_resource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> stored_texture;
+    Require(SUCCEEDED(stored_resource.As(&stored_texture)), "the drawn depth");
+    D3D11_TEXTURE2D_DESC stored_desc = {};
+    stored_texture->GetDesc(&stored_desc);
+    const UINT word_bytes = (stored_desc.Format == DXGI_FORMAT_R32G32_FLOAT ? 8 : 4);
+    const auto stored_depths = ReadTexture(stored_texture.Get(), word_bytes);
     const auto depths = ReadTexture(depth_texture.Get(), 4);
 
     const auto axes = eye.Axes();
@@ -125,7 +174,7 @@ static Seen Draw(Host* host, const Row& row, const Scene& scene, const std::vect
     std::array<size_t, 3> words = {};  // not known, known, stands
     double largest = 0.0;
     double sum = 0.0;
-    float drawn_most = 0.f;
+    float motion_most = 0.f;
     for (size_t at = 0; at < size_t{WIDTH} * HEIGHT; ++at) {
       uint32_t depth = 0;
       std::memcpy(&depth, &depths[at * 4], 4);
@@ -144,7 +193,7 @@ static Seen Draw(Host* host, const Row& row, const Scene& scene, const std::vect
                                   std::abs(motion[1] - (((PROJECTION[1] * before(1) / before(2)) - y) * -0.5 * HEIGHT)));
       largest = std::max(largest, (std::isfinite(off) ? off : 1e9));
       sum += off;
-      drawn_most = std::max({drawn_most, std::abs(motion[0]), std::abs(motion[1])});
+      motion_most = std::max({motion_most, std::abs(motion[0]), std::abs(motion[1])});
     }
     const size_t pixels = words[0] + words[1] + words[2];
     const char word = (words[0] == pixels ? '?' : (words[1] == pixels ? 'K' : (words[2] == pixels ? 'S' : 'x')));
@@ -154,7 +203,7 @@ static Seen Draw(Host* host, const Row& row, const Scene& scene, const std::vect
     const bool stands = eye.at == eye_before.at;
     seen.good = seen.good && pixels >= LEAST_PIXELS && word == (unasked ? '?' : (stands ? 'S' : 'K'));
     if (unasked) continue;
-    seen.good = seen.good && largest <= PIXEL_BAR && (!stands || eye.yaw != eye_before.yaw || drawn_most == 0.f);
+    seen.good = seen.good && largest <= PIXEL_BAR && (!stands || eye.yaw != eye_before.yaw || motion_most == 0.f);
     seen.largest = std::max(seen.largest, largest);
     seen.middle = std::max(seen.middle, sum / static_cast<double>(std::max<size_t>(pixels, 1)));
   }
