@@ -36,6 +36,7 @@ struct RAB_Surface {
   uint4 texel;
   uint4 members;
   float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
+  float transmittance;  // the share of its matte light that it lets through (rt_di_surface.hlsli LightSurfaceThrough); 0: a solid
 #endif
 };
 struct RAB_LightInfo {
@@ -140,6 +141,24 @@ RAB_Surface DiMovedSurface(RAB_Surface history) {
   return surface;
 }
 #endif
+// Where a surface's ray toward `direction` leaves from: its origin, and on a sheet the other side of it for a light that stands there. The side
+// by the shading normal, as the target takes the light (rt_scene.hlsli SideCosine); the origin's own is asked too: a drawn cloth's normal can turn
+// away from the camera, and the origin is on the camera's side. RayOrigin's step, not the origin turned round, which may stand past a hidden shape.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerNEE.hlsli:173-189, Surface/ShadingData.hlsli:133-136 (the start on the light's side).
+float3 DiStartToward(RAB_Surface surface, float3 direction) {
+  if (!(surface.transmittance > 0.f)) return surface.origin;
+  const float side = dot(surface.normal, direction);
+  if (side * dot(surface.normal, surface.origin - surface.position) >= 0.f) return surface.origin;
+  return surface.position + surface.normal * (sign(side) * SurfaceOffset(surface.depth));
+}
+// The same toward a light sample (not the sun's), by the direction its target reads: the game's light comes from its centre, a real torch's from
+// the picked point (DiLight).
+float3 DiStart(RAB_Surface surface, RAB_LightSample light_sample) {
+  if (!(surface.transmittance > 0.f)) return surface.origin;
+  if (light_sample.light == SKY_LIGHT) return DiStartToward(surface, light_sample.direction);
+  const DiLocalLight torch = DiLightOf(light_sample.light, light_sample.last);
+  return DiStartToward(surface, (torch.real ? light_sample.position : torch.place.xyz) - surface.position);
+}
 // A point of the light seen from the surface's ray origin, `uv` in 0-1 each: under Ray Reconstruction of a sphere of
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
@@ -172,7 +191,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     if ((di_flags & DI_SKY) != 0u) {
       light_sample.direction = EnvDirection(uv);
       light_sample.solid_angle_pdf = 0.0795774715f;  // 1 / (4 pi)
-      light_sample.position = surface.origin + light_sample.direction * sky_range;
+      light_sample.position = DiStartToward(surface, light_sample.direction) + light_sample.direction * sky_range;
       light_sample.light = light.index;
       light_sample.last = light.last;
     }
@@ -301,7 +320,7 @@ float RAB_EvaluateLocalLightSourcePdf(uint light_index) { return 0.f; }
 // The sun's is the solid ray in every pass: its exact ray is rt_di_shade's own.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(surface.sun_origin, light_sample.direction);
-  return DiVisible(surface.origin, light_sample.position);
+  return DiVisible(DiStart(surface, light_sample), light_sample.position);
 }
 #else
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) { return true; }
@@ -387,6 +406,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   // against a view Z change).
   surface.view_depth = (previous ? ClipOf(position.xyz, previous_view_projection).w : ClipOf(position.xyz, view_projection).w);
   surface.texel = texel;
+  surface.transmittance = LightSurfaceThrough(texel);
   surface.members = di_members[at >> 3u];
   return surface;
 }
@@ -460,15 +480,16 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
-  return DiVisible(current.origin, light_sample.position);
+  return DiVisible(DiStart(current, light_sample), light_sample.position);
 #elif defined(LAST_SCENE_PASS)
   const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
   const bool last_place = !light_sample.moved;
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
-  return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);
+  // (current's own origin, or on a sheet the side the moved history's target took the light from.)
+  return DiVisible(last_place ? DiStart(previous, light_sample) : DiStart(DiMovedSurface(previous), light_sample), light_sample.position, last_scene);
 #else
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
-  return DiVisible(previous.origin, light_sample.position);
+  return DiVisible(DiStart(previous, light_sample), light_sample.position);
 #endif
 }
 

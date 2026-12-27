@@ -15,6 +15,8 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 
 #define TW_POINT_LIGHT_NVIDIA_SHINE  // a real torch's (DI_NVIDIA_SHINE)
+#define TW_POINT_LIGHT_THROUGH       // a sheet's (LightSurfaceThrough)
+#include "../material_id.hlsli"
 #include "../tw_sun_light.hlsli"
 #include "./rt_di_store.hlsli"
 #include "./rt_sky.hlsli"
@@ -25,9 +27,14 @@ RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);
 // The addon's light surface (bridge v32 rt_light_surface, RGBA32_UINT at the render pixels): x, y, z the G-buffer's
 // channels 1-3 as RGBA8 (r in the low byte), w's low byte the pixel's light model (stencil & 3: TW_POINT_LIGHT_SLM or
-// TW_POINT_LIGHT_SKIN; else no point light lights it). Last trace's: the helper's copy.
+// TW_POINT_LIGHT_SKIN; else no point light lights it), above it LIGHT_SURFACE_SHEET. Last trace's: the helper's copy.
 RWTexture2D<uint4> light_surface : register(u78);
 RWTexture2D<uint4> light_surface_previous : register(u79);
+
+// The share of its matte light that the surface of light surface texel `texel` lets through (0: it is no sheet), as the paths' first surface has
+// it (rt_path.hlsli SeenSheetShare). The memory's own lights alone ask it: a light the game draws is the front's, whole.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:80-90 (one material for the seen surface and the later ones).
+float LightSurfaceThrough(uint4 texel) { return ((texel.w & LIGHT_SURFACE_SHEET) != 0u) ? THIN_TRANSMITTANCE : 0.f; }
 
 // The DI passes' constants (b2, rt_d3d12.hpp).
 cbuffer DiPass : register(b2) {
@@ -185,7 +192,7 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
 #else
                            sun[uint2(1, 0)].xyz,
 #endif
-                           diffuse_scale, 1.f, false, light.real && (di_flags & DI_NVIDIA_SHINE) != 0u, 0.f
+                           diffuse_scale, 1.f, false, light.real && (di_flags & DI_NVIDIA_SHINE) != 0u, 0.f, LightSurfaceThrough(texel)
 #if defined(TW_POINT_LIGHT_PARTS)
                            , matte, shine
 #endif

@@ -142,7 +142,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           && RAB_GetConservativeVisibility(surface, light_sample)) {
         // Before the lobes' cut [NV: dxvk-remix integrator_direct.slangh:234, :556-559]; the sun's share (kept_weight, StoreSun) has
         // its own smoke ray.
-        weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));
+        weight *= TorchSmokeLeft(DiStart(surface, light_sample), light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));
         const DiLocalLight torch = DiLightOf(light_sample.light, false);
         // With the fog between the lamp's point and here, before each lobe is cut [NV: dxvk-remix integrator_direct.slangh:234, :557-559].
         const float reaching = weight * TorchFogLeft(torch.real, light_sample.position, surface.position);
