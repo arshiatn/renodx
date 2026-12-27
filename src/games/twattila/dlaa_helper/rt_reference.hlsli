@@ -704,7 +704,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   surface = camera + direction * (distance_to - before + hit_distance);
   normal = hit_normal;
 #if defined(CONTROL_STRANDS_ARE_SHEETS)
-  // tests only: by the pixel's mark, as the bridge's PtSheet. A recording from before the ships' sails were thin has no RECORD_THIN on them.
+  // tests only: by the pixel's mark, as SeenSheet. A recording from before the ships' sails were thin has no RECORD_THIN on them.
   const bool sheet = (path_flags & PATH_GUIDES) != 0u && NrdMaterialId(guide_normals[pixel].a) == 2.f;
 #else
   const bool sheet = ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;

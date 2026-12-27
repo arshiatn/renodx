@@ -231,8 +231,8 @@ float3 ThinFilter(uint record_flags, float3 colour) {
 
 // The cosine of a light in `direction` on a matte surface that lets the share `through` of what falls on it pass to its other side: the share
 // of the side the light stands on x that side's cosine. A surface that lets nothing through (0): its front's.
-// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/Rendering/Materials/BxDF.hlsli:845-848, :884-897 (diffuse reflection x (1 - diffuse
-// transmission), diffuse transmission x it, each by its side's cosine).
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:845-846, :216-221 (diffuse reflection x (1 - diffuse transmission), diffuse
+// transmission x it, each by its side's cosine).
 float SideCosine(float3 normal, float3 direction, float through) {
   const float cosine = dot(normal, direction);
   return (through > 0.f && cosine < 0.f) ? -through * cosine : (1.f - through) * max(cosine, 0.f);
@@ -1695,7 +1695,7 @@ static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light's point of
 static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
 static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)
-                                                     // 18u << 12: free (was the old From ReSTIR GI pick's, R-1629)
+static const uint DIM_SEEN_SHEET = 18u << 12;        // PathTraceTexel: the side of a sheet a path leaves on (path)
 static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
 static const uint DIM_REFLECT_MERGE = 20u << 12;     // a neighbour's reservoir merged (index)
 static const uint DIM_SEEN_LIGHTS = 21u << 12;       // HitLight's SeenDiffuseLight picks (0 / 1): lanes the hit's bits, no frame

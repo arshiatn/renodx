@@ -264,7 +264,8 @@ class Picture {
   bool sun_up = true;
   bool leaf_card = false;  // a card of 10 x 5.8 m at z 4 (picture.hlsl PICTURE_LEAVES): in CreateRoom's room, alone under CreateUnderSky's
   HalfThin half_thin = HalfThin::NONE;  // for CreateRoom and CreateUnderSky
-  bool ground_below = false;            // with half_thin under CreateUnderSky's: the open ground at y 0
+  bool ground_below = false;            // with half_thin under CreateUnderSky's: the open ground at y `ground_height`
+  float ground_height = 0.f;
   std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
@@ -283,6 +284,11 @@ class Picture {
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
   uint32_t path_bounces = 1;  // PathConstants'
   uint32_t smoke_store = 0;   // rt_camera.hlsli's: whether a pass meets PutSmoke's cards, and what lights them
+  // The Light Bounce's own paths and ReSTIR GI's passes (sheet_hybrid.hpp) in ReSTIR PT's place: built without its defines, these flags beside the
+  // rest. And the reaches of the paths (PathConstants').
+  std::optional<uint32_t> hybrid_flags;
+  float bounce_range = 50.f;
+  float sky_range = 6.f;
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -385,7 +391,7 @@ class Picture {
     constexpr float FAR_AWAY = 3000.f;
     if (half_thin != HalfThin::NONE) {
       if (ground_below) {
-        Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
+        Quad({-FAR_AWAY, ground_height, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
       }
       return HangHalves();
     }
@@ -430,7 +436,9 @@ class Picture {
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
     defines.insert(defines.end(), more_defines.begin(), more_defines.end());
-    defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
+    if (file.empty() || !hybrid_flags) {
+      defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
+    }
     if (!file.empty()) {
       defines.insert(defines.end(), module_defines.begin(), module_defines.end());
     }
@@ -471,8 +479,10 @@ class Picture {
     constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u),
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u) | hybrid_flags.value_or(0u),
                                  .path_bounces = path_bounces,
+                                 .bounce_range = bounce_range,
+                                 .sky_range = sky_range,
                                  .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
                                  .probe_mode = probe_mode,
                                  .smoke_store = smoke_store};
@@ -970,7 +980,7 @@ class Picture {
   std::string helper_;
   std::string units_;
   std::string include_;
-  std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
+  std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's but the hybrid's
   Scene last_;
   tw_test::SmokeScene smoke_;
   std::vector<float> corners_;

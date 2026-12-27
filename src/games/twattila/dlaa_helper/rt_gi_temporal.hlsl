@@ -30,12 +30,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   const bool inside = texel.x < bounce_width && texel.y < bounce_height;
   RAB_Surface surface = RAB_EmptySurface();
   if (inside) {
-    const uint2 pixel = min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+    const uint2 pixel = GiShownPixel(texel);
     const bool guides = (path_flags & PATH_GUIDES) != 0u;
     const uint2 packed = PackGiSurface(surface_normal[texel].xyz, guides ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO, guides ? guide_roughness[pixel] : 1.f,
                                        guides ? Luminance(guide_specular_albedo[pixel].rgb) : 0.f);
     gi_surfaces[REUSE_SET][texel] = packed;
-    surface = GiSurface(surface_origins[REUSE_SET][texel], packed, false);
+    surface = GiWithBack(GiSurface(surface_origins[REUSE_SET][texel], packed, false), texel, surface_origins[REUSE_SET][texel], false);
   }
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
@@ -63,7 +63,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   // the filtered one, as NVIDIA's one reservoir lights the reflections too [NV: RTXDI FullSample GI\TemporalResampling.hlsl:58-65,
   // GI\FinalShading.hlsl:78, :122; RTXPT GITemporalResampling.hlsl:101-112, GIFinalShading.hlsl:35].
   Reservoir shown = (Reservoir)0;
-  const float sample_distance = distance(EyePlace(filtered.position), surface.position);
+  const float sample_distance = length(GiToSample(surface, filtered.position));
   if (filtered.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {
     shown.hit = filtered.position;
     shown.hit_normal = filtered.normal;

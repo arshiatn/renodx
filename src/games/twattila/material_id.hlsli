@@ -31,8 +31,8 @@ static const float GUIDE_LIT_BEHIND = 4.f;
 // The sun's highlight does not end at N.L = 0 (Warhammer III, Shogun 2): no ray only where the sun's whole disk is under the surface's own triangle too
 // [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]. Never together with GUIDE_LIT_BEHIND. 8 is NO_SHINE_MARK.
 static const float GUIDE_GLINT = 16.f;
-// Cloth or a sail that light goes through (MaterialIsSheet): the unified paths' first surface passes the share a path's later ones do
-// (dlaa_helper/rt_rtxdi_pt_bridge.hlsli PtSheet). 32 is GUIDE_SKIN.
+// Cloth or a sail that light goes through (MaterialIsSheet): the paths' first surface passes the share their later ones do
+// (dlaa_helper/rt_path.hlsli SeenSheet). 32 is GUIDE_SKIN.
 static const float GUIDE_SHEET = 64.f;
 
 // And this where the material does not shine, whose reflections send no ray (dlaa_helper/rt_path.hlsli ReflectPixel).

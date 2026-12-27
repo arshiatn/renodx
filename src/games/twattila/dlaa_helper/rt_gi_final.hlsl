@@ -36,7 +36,7 @@ float GiInitialShare(RAB_Surface surface, float3 direction) {
 
 // A sample's light at a surface, without its albedo.
 float3 GiArriving(RAB_Surface surface, RTXDI_GIReservoir reservoir, float3 direction, float sample_distance) {
-  return GiLightShown(surface, reservoir.radiance, direction, sample_distance) * (reservoir.weightSum * saturate(dot(surface.normal, direction)) / RTXDI_PI);
+  return GiLightShown(surface, reservoir.radiance, direction, sample_distance) * (reservoir.weightSum * saturate(SideCosine(surface.normal, direction, surface.transmittance)) / RTXDI_PI);
 }
 
 // The bright spots' filter: a texel far over its 8 x 8 group's mean shows that mean, its reservoir stays as it is, so the light
@@ -104,7 +104,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
     }
   }
 #endif
-  const float3 to_sample = EyePlace(reservoir.position) - surface.position;
+  const float3 to_sample = GiToSample(surface, reservoir.position);
   const float sample_distance = length(to_sample);
   const float3 direction = to_sample / sample_distance;
   float3 arriving = 0.f;
@@ -131,11 +131,11 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
   if (!RAB_IsSurfaceValid(surface)) return;  // the paths wrote its 0
   if (RTXDI_IsValidGIReservoir(reservoir)) {
 #if defined(NRD_SH)
-    coming = direction;
+    coming = NrdSide(surface.normal, direction, surface.transmittance);
 #endif
     if ((gi_roles & GI_FINAL_MIS) != 0u) {
       const RTXDI_GIReservoir initial = GiInitialReservoir(texel);
-      const float3 to_initial = EyePlace(initial.position) - surface.position;
+      const float3 to_initial = GiToSample(surface, initial.position);
       const float initial_distance = length(to_initial);
       const float3 initial_direction = to_initial / initial_distance;
       // Each sample weighed by its own direction's rough lobe [REF RTXDI Samples\FullSample\Shaders\LightingPasses\GI\
@@ -144,7 +144,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
 #if defined(NRD_SH)
       const float chosen_light = NrdLuminance(arriving) * (1.f - GiInitialShare(surface, direction));
       const float initial_light = NrdLuminance(GiArriving(surface, initial, initial_direction, initial_distance)) * GiInitialShare(surface, initial_direction);
-      if (chosen_light + initial_light > 0.f) coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);
+      if (chosen_light + initial_light > 0.f) coming = (NrdSide(surface.normal, direction, surface.transmittance) * chosen_light + NrdSide(surface.normal, initial_direction, surface.transmittance) * initial_light) / (chosen_light + initial_light);
 #endif
       arriving = arriving * (1.f - GiInitialShare(surface, direction))
                  + GiArriving(surface, initial, initial_direction, initial_distance) * GiInitialShare(surface, initial_direction);

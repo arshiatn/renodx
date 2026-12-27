@@ -179,7 +179,7 @@ struct RAB_Surface {
   float3 albedo;          // the G-buffer's base colour at the primary surface, HitAlbedo's at a path's
   float3 specular_f0;     // the primary surface's (linear); 0: matte, as every path surface
   float roughness;        // the primary surface's (the G-buffer's guide)
-  float transmittance;    // leaves, cloth and sails pass this share through (at the primary surface cloth and sails alone: PtSheet)
+  float transmittance;    // leaves, cloth and sails pass this share through (at the primary surface cloth and sails alone: rt_path.hlsli SeenSheet)
   float view_depth;       // the primary surface's view Z (RTXDI's linear depth); 0 at a path's surface
 #if defined(PT_BODY_POINTS)
   uint4 body;  // a new path's surface: {body, triangle, barycentrics (rt_body_place.hlsli), PT_BODY_*}; w 0: a place in the world
@@ -326,24 +326,6 @@ bool PtShines(RAB_Surface surface) {
 
 // Whether grass, leaves or cloth is on the pixel, by the add-on's mark (material_id.hlsli: NRD's id 2).
 bool PtStrand(uint2 pixel) { return NrdMaterialId(guide_normals[pixel].a) == 2.f; }
-
-// Whether the pixel shows cloth or a sail that light goes through, by the add-on's mark (material_id.hlsli GUIDE_SHEET): its paths leave
-// from behind it as often as those that meet it on their way.
-// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:80-90 (one material for the seen surface and the later ones);
-// dxvk-remix a437ee8 opaque_surface_material_interaction.slangh:1304-1318, :1408-1411.
-// [OURS OP-061, OP-256]: not leaves and grass, which there pass their share too. The game holds a leaf's normal near up on both its sides, so
-// from below it takes the whole open sky already (1.5 to 1.9 x what RTXPT's split about the card's own plane gives); a share from under
-// that normal would take about a fifth of it away, on both sides.
-// Its sky and bounced light alone, both or neither (RAB_GetGBufferSurface): the sun and the torches on it are the game's own and the direct
-// light's memory's (rt_rtxdi_bridge.hlsli), whole and from in front. When those know both sides, the front keeps 1 - the share there too,
-// or a sheet gives 1.35 of its light, and RAB_GetGBufferSurface asks PT_AMBIENT_SKY.
-bool PtSheet(uint2 pixel) {
-#if defined(CONTROL_STRANDS_ARE_SHEETS)
-  return PtStrand(pixel);  // tests only: a recording from before the mark. Tackle and far trees count as sheets too, in the exact picture alike
-#else
-  return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);
-#endif
-}
 
 // The base colour of the surface's matte lobe: a primary's PtBaseColour, which the final pass divides out again; a shiny one's as it
 // is, for the shine is light of its own and needs no floor.
@@ -839,7 +821,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     surface.normal = PT_KEPT_NORMAL(PixelNormalOf(at, position, GuideNormal(at), neighbours));
     planar = PlanarOf(position, surface.normal, neighbours);
     strand = PtStrand(at);
-    sheet = PtSheet(at);
+    sheet = SeenSheet(at);
 #if defined(MUTANT_GUIDE_COLOUR)
     surface.albedo = guide_albedo[at].rgb;
 #else
@@ -854,6 +836,9 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   const float4 start_place = StartPlaceFrom(position, eye);
   surface.position = start_place.xyz;  // on drawn ground the traced ground's, as NVIDIA's G-buffer holds the traced hit
   surface.view_direction = normalize(eye - position.xyz);
+  // A sheet's sky and bounced light alone, both or neither: the sun and the torches on it are the game's own and the direct light's memory's
+  // (rt_rtxdi_bridge.hlsli), whole and from in front. When those know both sides, the front keeps 1 - the share there too, or a sheet gives 1.35
+  // of its light, and PT_AMBIENT_SKY is asked here.
   // Only while the paths bring the first surface's sky. The direct light's memory (rt_rtxdi_bridge.hlsli) and the game's own ambient (a battle's
   // first frames, beside another mod's sun shader) give the front's, whole, and know no back; the bounced light is what stands in that sky's
   // way, so it is the front's then too: shared alone, a sheet that lies flat between sky and ground gives 1.35 from above and 0.65 from below.

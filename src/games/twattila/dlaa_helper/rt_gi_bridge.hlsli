@@ -92,6 +92,8 @@ struct RAB_Surface {
   float roughness;
   float3 albedo;  // diffuse
   float specular;  // the specular albedo's luminance
+  float transmittance;  // the share of its light that goes through: a sheet's, else 0
+  float3 behind;        // a sheet's alone: where its rays to what lies behind it start
 #if defined(GI_BIAS_RAYTRACED)
   bool moved;  // SurfaceMoved; this frame's surface alone
   float4 place;  // where last frame showed it (its distance in w); last frame's surface alone
@@ -139,13 +141,26 @@ RAB_Surface GiSurface(float4 start, uint2 packed, bool previous) {
   return surface;
 }
 
+// The pixel a texel shows.
+uint2 GiShownPixel(uint2 texel) { return min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u); }
+
+// `surface` with the back a sheet has, by the share its paths wrote beside their start (PathTraceTexel: `start`'s w - 1): last frame's
+// surface has last frame's share. [NV: RTX Remix a437ee8 RtxdiApplicationBridge.slangh:1444-1482, the surface of either frame with its transmission.]
+RAB_Surface GiWithBack(RAB_Surface surface, uint2 texel, float4 start, bool previous) {
+  if (start.w <= 1.f) return surface;
+  surface.transmittance = start.w - 1.f;
+  surface.behind = previous ? StartBehind(KeptPosition(GiShownPixel(texel)), surface.normal, previous_view_projection[1], previous_view_projection[3])
+                            : StartBehind(positions[GiShownPixel(texel)], surface.normal, view_projection[1], view_projection[3]);
+  return surface;
+}
+
 RAB_Surface RAB_GetGBufferSurface(int2 texel, bool previous) {
   if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) return RAB_EmptySurface();
   const uint set = previous ? 1u - REUSE_SET : REUSE_SET;
   const float4 start = surface_origins[set][texel];
-  RAB_Surface surface = GiSurface(previous ? MovedPlace(start, history_step) : start, gi_surfaces[set][texel], previous);
+  RAB_Surface surface = GiWithBack(GiSurface(previous ? MovedPlace(start, history_step) : start, gi_surfaces[set][texel], previous), uint2(texel), start, previous);
 #if defined(GI_BIAS_RAYTRACED)
-  if (previous) surface.place = KeptPosition(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u));
+  if (previous) surface.place = KeptPosition(GiShownPixel(uint2(texel)));
 #endif
   return surface;
 }
@@ -161,10 +176,22 @@ bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
          && abs(Luminance(a.albedo) - Luminance(b.albedo)) <= 0.25f;
 }
 
-// The light a surface's lobes send on from `direction`, its cosine in it: the diffuse one, Lambert's albedo / pi.
+// The light a surface's lobes send on from `direction`, its cosine in it: the diffuse one, Lambert's albedo / pi, a sheet's on both its sides
+// [REF RtxdiApplicationBridge.hlsli:797-805: Eval's diffuse transmission is in the target].
 // [OURS: ATN Q1: the game applies the Light Bounce as diffuse light; the reflections trace the specular lobe.]
 float3 GiLobe(RAB_Surface surface, float3 direction) {
-  return surface.albedo * (saturate(dot(surface.normal, direction)) / RTXDI_PI);
+  return surface.albedo * (saturate(SideCosine(surface.normal, direction, surface.transmittance)) / RTXDI_PI);
+}
+
+// Where a surface's ray toward `way` starts: a sheet's from the side it leaves on [REF RtxdiApplicationBridge.hlsli:572-590].
+float3 GiStart(RAB_Surface surface, float3 way) {
+  return (surface.transmittance > 0.f && dot(way, surface.normal) < 0.f) ? surface.behind : surface.position;
+}
+
+// The way from that start to a sample.
+float3 GiToSample(RAB_Surface surface, float3 sample_position) {
+  const float3 place = EyePlace(sample_position);
+  return place - GiStart(surface, place - surface.behind);
 }
 
 // A sample of the sky, not of a surface: placed kMaxSceneDistance along its ray (rt_path.hlsli GI_SKY_DISTANCE). [OURS: a tenth
@@ -186,9 +213,11 @@ float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
 // of the light on a part stands in the target function, Lin et al. 2021, Volumetric ReSTIR; ReSTIR course 2023, 6.7]. A black sample with
 // haze before it still brings light. Not for rt_gi_temporal.hlsl's copy: the reflections put the haze on that light themselves.
 float3 GiLightShown(RAB_Surface surface, float3 light, float3 direction, float sample_distance) {
+  const float3 start = GiStart(surface, direction);
+  if (surface.transmittance > 0.f && dot(surface.normal, direction) < 0.f) surface.normal = -surface.normal;  // the sky on the side it falls on
   const float3 there = GiLightAt(surface, light, sample_distance);
   if (GiSampleIsSky(sample_distance) || sample_distance > FirstRange()) return there;
-  return ThroughFog(there, surface.position, surface.position + direction * sample_distance);
+  return ThroughFog(there, start, start + direction * sample_distance);
 }
 
 // How far before its sample a visibility ray ends, in metres [REF RTXDI Samples\FullSample\Shaders\LightingPasses\
@@ -200,13 +229,12 @@ static const float GI_VISIBILITY_END = 0.02f;
 // Whether the light of a sample `sample_distance` away reaches a surface: as the paths that found it, no surface before it, for the
 // sky no surface within reach and no grass beside the start.
 bool GiSampleVisible(RAB_Surface surface, float3 direction, float sample_distance) {
-  if (GiSampleIsSky(sample_distance)) {
-    return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
-  }
-  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END * UnitsPerMetre()));
+  const float3 start = GiStart(surface, direction);
+  if (GiSampleIsSky(sample_distance)) return !SURFACE_OCCLUDED(start, direction, FirstRange()) && FirstSkyOpen(start, direction, FirstRange());
+  return !SURFACE_OCCLUDED(start, direction, max(0.f, sample_distance - GI_VISIBILITY_END * UnitsPerMetre()));
 }
 bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
-  const float3 to_sample = EyePlace(sample_position) - surface.position;
+  const float3 to_sample = GiToSample(surface, sample_position);
   const float sample_distance = length(to_sample);
   return GiSampleVisible(surface, to_sample / sample_distance, sample_distance);
 }
@@ -242,11 +270,13 @@ float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_r
     gi_history_moved = gi_today.moved || SurfaceGone(surface.place, surface.position);
     if (gi_history_moved) {  // this frame's place and material, last frame's normal: RTX Remix's
       surface.position = gi_today.position;
+      surface.behind = gi_today.behind;
+      surface.transmittance = gi_today.transmittance;
       surface.albedo = gi_today.albedo;
     }
   }
 #endif
-  const float3 to_sample = EyePlace(sample_position) - surface.position;
+  const float3 to_sample = GiToSample(surface, sample_position);
   const float sample_distance = length(to_sample);
   return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightShown(surface, sample_radiance, to_sample / sample_distance, sample_distance)));
 }

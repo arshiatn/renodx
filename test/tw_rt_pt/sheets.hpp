@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Cloth and sails the camera sees pass the share of the light that they pass where a path meets them (rt_rtxdi_pt_bridge.hlsli PtSheet,
-// PtMatteShare, PtDraw). The part `sheets`: a card, thin on its left half and solid on its right (picture.hlsl PICTURE_SHEETS), alone under
+// Cloth and sails the camera sees pass the share of the light that they pass where a path meets them (rt_path.hlsli SeenSheet,
+// rt_rtxdi_pt_bridge.hlsli PtMatteShare, PtDraw). The part `sheets`: a card, thin on its left half and solid on its right (picture.hlsl PICTURE_SHEETS), alone under
 // Attila's open sky: 1 on what faces up, 0.15 on what faces down, 0.575 to the sides. The paths' sky is calibrated to it, so the right light
 // is t x the far side's + (1 - t) x the near side's, without a sum.
 // C-1 the light, every reuse on: level from below and from above, standing, in the closed room (1 all round), with the shine and without its
@@ -52,7 +52,7 @@
 
 namespace tw_rt_pt {
 
-class SheetTest : private ShineTest {
+class SheetTest : protected ShineTest {
  public:
   // `other_tree`: a repository whose passes know no sheet, or empty.
   SheetTest(Gpu* gpu, std::string repository, std::string include, std::string other_tree) : ShineTest(gpu, std::move(repository), std::move(include), 0), other_tree_(std::move(other_tree)) {}
@@ -203,7 +203,7 @@ class SheetTest : private ShineTest {
   // Before: no share of the sun and the lamps beside the game's own ambient either.
   inline static const Fault EXACT_DIRECT_WITH_THE_SKY = {"FAULT_REF_SHEET_DIRECT_WITH_THE_SKY", {{"rt_reference.hlsli", "(ref_word & REF_SHEET_SEEN) != 0u && sheet", "(ref_word & REF_SHEET_SEEN) != 0u && (path_flags & PATH_AMBIENT) != 0u && sheet"}}};
   inline static const Fault SMOKE_FROM_THE_FRONT = {"FAULT_SHEET_SMOKE_FROM_THE_FRONT", {{"rt_pt_final.hlsl", "ray.Origin = (dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin;", "ray.Origin = start;"}}};
-  inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_SHEET_LAST_SHARE_OF_TODAY", {{BRIDGE, "sheet = (words.x & PT_SHEET) != 0u;", "sheet = PtSheet(at);"}}};
+  inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_SHEET_LAST_SHARE_OF_TODAY", {{BRIDGE, "sheet = (words.x & PT_SHEET) != 0u;", "sheet = SeenSheet(at);"}}};
 
   struct Setup {
     View view = View::BELOW;
@@ -517,7 +517,7 @@ class SheetTest : private ShineTest {
       if (other) {
         pictures[1].TakePassesOf(other_tree_);
       } else {
-        pictures[1].changes = {{BRIDGE, "return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);", "return false;"}};
+        pictures[1].changes = {{"rt_path.hlsli", "return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);", "return false;"}};
       }
       Apart words;  // the stored paths', a half of one a number
       Apart paths;

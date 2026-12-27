@@ -8876,10 +8876,10 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  // The sun's denoiser asks no material. ReSTIR PT's paths ask for the cloth that light goes through, their shine for the plants too
-  // (dlaa_helper rt_rtxdi_pt_bridge.hlsli PtSheet, PtStrand): the whole mode's and the Light Bounce's alone.
+  // The sun's denoiser asks no material. The paths ask for the cloth that light goes through, whatever cleans them (dlaa_helper rt_path.hlsli
+  // SeenSheet), ReSTIR PT's shine for the plants too (rt_rtxdi_pt_bridge.hlsli PtStrand).
   material_id::SetMarks(material_id::MARKS_RAYS, (nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion))
-                                                     || settings.unified || settings.bounce_pt);
+                                                     || (settings.path_tracing && settings.light_bounce));
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
