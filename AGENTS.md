@@ -18,6 +18,7 @@ This file is the root, always-on guidance for AI coding agents. Keep it short. P
 - `src/mods/AGENTS.md` - shared mod feature modules used by game-specific addons.
 - `src/shaders/AGENTS.md` - shared HLSL shader library files.
 - `src/utils/AGENTS.md` - shared C++ utility infrastructure and ReShade wrappers.
+- `test/AGENTS.md` - test programs: rooms, pictures and bars of NVIDIA first.
 
 Nested `AGENTS.md` files require `chat.useNestedAgentsMdFiles` to be enabled in `.vscode/settings.json` for VS Code to load them automatically.
 
