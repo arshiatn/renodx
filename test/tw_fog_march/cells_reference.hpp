@@ -108,17 +108,21 @@ class Passes {
  public:
   explicit Passes(const Frame& frame) : in_(frame) {}
 
-  // Last frame's final picks -> this frame's.
-  std::vector<Pick> Run(const std::vector<Pick>& last) const {
+  // Last frame's final picks -> this frame's. `after`: called with each pass's picks; what it makes of them goes into the next pass.
+  std::vector<Pick> Run(const std::vector<Pick>& last, const std::function<void(std::vector<Pick>*)>& after = [](std::vector<Pick>*) {}) const {
     std::vector<Pick> picks(Count());
     ForEach([&](const Cell& cell) { picks[Index(cell)] = First(cell); });
+    after(&picks);
     std::vector<Pick> walked = picks;
     ForEach([&](const Cell& cell) { Walk(cell, picks, &walked[Index(cell)]); });
+    after(&walked);
     if (!in_.history) return walked;
     std::vector<Pick> kept = walked;
     ForEach([&](const Cell& cell) { kept[Index(cell)] = Last(cell, walked, last); });
+    after(&kept);
     std::vector<Pick> mixed = kept;
     ForEach([&](const Cell& cell) { mixed[Index(cell)] = Neighbours(cell, kept); });
+    after(&mixed);
     return mixed;
   }
 

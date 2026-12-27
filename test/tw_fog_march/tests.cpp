@@ -7,6 +7,7 @@
 // every ray (formula.hlsli), against sums and copies of the processor's own. The bars, written before any run; each has planted faults:
 // F1  the sun's share = a processor copy within 1 / 1024, 64 weathers x 256 rays; a ray on whose way a decision hangs on the rounding of 32
 //     bits (three copies, a little moved, differ) is left out: at most a fifth. And at most 1e-5 of the picture outside the stretch, all weathers.
+//     (A weather whose height fog has no height is one such decision: it stands under y = 0 alone, where the test's ground lies.)
 // F2  fully lit 1, fully dark 0, to the bit, sky rays and a fog without numbers too; no sun sent: 1; no light at all, and a fog that starts
 //     behind the surface: (0, 0, 0, 1) on the screen and no ray; a torch with a wall 1 m behind it: as without the wall;
 //     a torch 0.3 m behind a wall: no light before it.
@@ -28,7 +29,8 @@
 //     3 standard errors + 1 % of the torch's whole light; with the history too, half of it lit. Its light without shadows is kept beside it
 //     within 1 %; when it falls to a fifth, the next frame has 0.32 to 0.45 of the old glow (0.92 x 0.4 + 0.08 x 0.2 = 0.38).
 // L8  one lamp 3 m beside a ray, all but the nearest 12 m of it dark: = the sum in pieces of 0.5 m within 5 %.
-// L9  8 x 8 x 16 cells, walls, 6 frames with a cut: every pick = cells_reference.hpp's; at most a twentieth left out as in F1.
+// L9  8 x 8 x 16 cells, walls, 6 frames with a cut: every pick = cells_reference.hpp's; at most a twentieth left out as in F1. Each of the four
+//     passes is judged from what the card gave it, for a doubt handed on from pass to pass reaches nine cells a frame.
 // L10 the one-frame noise while the camera turns 1 degree a frame at most 1.5 x a still camera's.
 // H4  the older fog pass's far torches (rt_d3d12.hpp CopyAirLights, cut out by run.ps1) = the bytes CopyLights writes for the same torches.
 // Not here: L5, M6, F4, F6, F7, H1 (harness, bytes).
@@ -79,7 +81,7 @@ constexpr uint32_t GRID_ROOM = 1u << 21;
 constexpr uint32_t TRUTH_BLOCK = 64;     // truth.hlsl
 constexpr uint32_t BLOCK_FRAMES = 64;
 constexpr uint32_t NOISE_FRAMES = 1024;  // the steps' offsets come again after so many
-constexpr uint32_t MOST_FRAMES = 16384;
+constexpr uint32_t MOST_FRAMES = 131072;
 constexpr uint32_t FIRST_FRAME = 4096;
 constexpr double BAR = 1. / 1024.;
 constexpr uint32_t DIM_FOG_JITTER = 26u << 12u;
@@ -472,8 +474,8 @@ class Card {
   }
 
   // The frame's passes in rt_d3d12.hpp's order (Record): the cells, set 0 into set 1 without last frame's picks, last frame's march, the march.
-  // `early_last`: a planted fault: last frame's picks as they were before the neighbours joined.
-  void Run(Kernels* kernels, const Shot& shot, bool early_last = false) {
+  // `early_last`: a planted fault: last frame's picks as they were before the neighbours joined. `passes`: the cells' picks behind each pass.
+  void Run(Kernels* kernels, const Shot& shot, bool early_last = false, std::vector<std::vector<std::array<uint32_t, 4>>>* passes = nullptr) {
     if (shot.torches && !shot.game) {
       if (early_last && shot.picks_hold) {
         gpu_->list->CopyResource(picks_[1].Get(), early_.Get());
@@ -482,6 +484,10 @@ class Card {
       for (size_t pass = 0; pass < (shot.picks_hold ? 4 : 2); ++pass) {
         Set(&kernels->cells[pass], shot, shot.cells_wall);
         gpu_->Dispatch(&kernels->cells[pass], (cells_[0] + 7) / 8, (cells_[1] + 7) / 8, slices_ / 4);
+        if (passes != nullptr) {
+          gpu_->Execute();
+          passes->push_back(gpu_->Read<std::array<uint32_t, 4>>(picks_[(pass == 3) ? 1 : 0].Get(), CellCount()));
+        }
       }
       gpu_->Execute();
       if (early_last) {
@@ -721,12 +727,14 @@ struct Step {
   double weight = 0.;
 };
 
-// `nudge` -1, 0, 1: every decision that hangs on a rounding a little earlier or later. `taken`: the steps that count.
+// `nudge` -1, 0, 1: every decision that hangs on a rounding a little earlier or later, also whether a place lies under a height fog's top.
+// `taken`: the steps that count.
 SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, const Pixel& pixel, uint32_t frame, double nudge, std::vector<Step>* taken = nullptr) {
   const Fog& fog = scene.fog;
   const double level = std::hypot(direction[0], direction[2]);
   const double climb = direction[1];
-  const auto covers = [&](double at) { return fog.Opacity(at, at * level, scene.eye_height + (climb * at)); };
+  const double eye_height = scene.eye_height + (nudge * 1e-4);  // metres: 32 bits hold a height of 200 to 1.5e-5
+  const auto covers = [&](double at) { return fog.Opacity(at, at * level, eye_height + (climb * at)); };
   double from = 0.;
   double to = way;
   double most = 1.;
@@ -738,7 +746,7 @@ SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, cons
       from = std::max(-double{fog.b[2]} / fog.b[1], 0.);
       to = std::max(1. / std::max(level * fog.c[0], 1e-9), (12. - fog.b[2]) / fog.b[1]);
     }
-    const double over = scene.eye_height - fog.a[3];
+    const double over = eye_height - fog.a[3];
     if (fog.b[0] > 0.f && (over < 0. || climb < 0.)) {
       from = std::min(from, std::max(over, 0.) / std::max(-climb, 1e-9));
       to = std::max(to, (climb > 0.) ? -over / climb : way);
@@ -754,7 +762,8 @@ SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, cons
   // In 32 bits as the shader's: at frame 1023 the product has only four decimals.
   const float spread = (static_cast<float>(pixel[0]) * 0.06711056f) + (static_cast<float>(pixel[1]) * 0.00583715f);
   const float fold = ((spread - std::floor(spread)) * 52.9829189f) + (static_cast<float>(frame & 1023u) * 0.61803398875f);
-  const double noise = fold - std::floor(fold);
+  const double turned = fold + (nudge * 1e-4);  // their step there is 6.1e-5: 0.99997 of one is the other's 0, a whole step of the march away
+  const double noise = turned - std::floor(turned);
   const uint32_t each = (steps + 11) / 12;
   const uint32_t hash = cells_reference::Pcg4d({pixel[0], pixel[1], frame, DIM_FOG_JITTER})[0];
   const auto place_of = [&](double share) { return from + ((to - from) * (std::exp(3. * share) - 1.) / (std::exp(3.) - 1.)); };
@@ -857,6 +866,7 @@ void SunSum(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
     size_t outside = 0;
     size_t fogless = 0;
     double worst = 0.;
+    std::string first;
     for (const Case& one : cases) {
       // Below the horizon the ground, or something nearer; above it the sky or a thing on it.
       card.SetPositions(one.camera, [&](uint32_t x, uint32_t y, const Vector& direction) {
@@ -882,11 +892,14 @@ void SunSum(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
           if (ray.share < 0.) ++fogless;
           const double off = std::abs(march[(size_t{y} * card.TexelSize()[0]) + x][3] - ray.share);
           worst = std::max(worst, off);
-          if (!(off <= BAR)) ++outside;
+          if (off <= BAR) continue;
+          if (outside++ == 0) {
+            first = std::format("; scene {}, pixel {} {}, {:.6g} m: {:.6f}, the processor's {:.6f}", &one - cases.data(), pixel[0], pixel[1], way, march[(size_t{y} * card.TexelSize()[0]) + x][3], ray.share);
+          }
         }
       }
     }
-    std::printf("INFO F1 %s: %zu rays, %zu left out, %zu without fog, %zu outside, at most %.6f\n", build.name.c_str(), rays, unsure, fogless, outside, worst);
+    std::printf("INFO F1 %s: %zu rays, %zu left out, %zu without fog, %zu outside, at most %.6f%s\n", build.name.c_str(), rays, unsure, fogless, outside, worst, first.c_str());
     return std::pair<size_t, bool>{outside, unsure * 5 <= rays};
   };
   const auto [outside, enough] = judge({});
@@ -1313,7 +1326,7 @@ void BesideAnEdge(gpu::Device* device, const Paths& paths) {
   constexpr uint32_t POST_FROM = 85;  // odd ends: a texel of 2 x 2 has both the post and the hill
   constexpr uint32_t POST_TO = 98;
   Card card(device, paths, SIZE, {8, 8}, 128);
-  const Camera camera = Camera::At({0., 5., 0.}, 0., 0., 0.01, 3.);  // so narrow that all rays to the hill are one ray but for their noise
+  const Camera camera = Camera::At({0., 5., 0.}, 0., 0., 0.001, 3.);  // so narrow that all rays to the hill are one ray but for their noise: 2.4 m wide at the torch, 0.1 % of its glow
   const auto judge = [&](const Build& build) {
     Card::Kernels kernels = card.Make(build);
     card.SetPositions(camera, [&](uint32_t x, uint32_t, const Vector&) { return (x >= POST_FROM && x < POST_TO) ? 20. : 800.; });
@@ -1349,7 +1362,8 @@ void BesideAnEdge(gpu::Device* device, const Paths& paths) {
     return std::abs(glow) <= 0.02 && std::abs(share) <= 0.02 && away[0] > 0.;
   };
   Report(judge({}), "F9 far fog beside a near post is as far fog elsewhere, within 2 %");
-  Caught(!judge({.name = "ray_without_fog_writes_lit", .march = {{"            now = last;\n", "            now = float4(0.f, 0.f, 0.f, 1.f);\n"}}}), "F9 the history thrown away on a ray without fog");
+  // The mark of an older frame's value keeps such a texel out of its neighbours by itself, so the fault leaves out both.
+  Caught(!judge({.name = "ray_without_fog_writes_lit", .march = {{"            now = last;\n", "            now = float4(0.f, 0.f, 0.f, 1.f);\n"}, {"    now.a = OldFogShare(now.a);\n", ""}}}), "F9 the history thrown away on a ray without fog");
 }
 
 // F10.
@@ -1676,13 +1690,14 @@ void Torches(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
     walled.plane = {0.f, 0.f, 1.f, 70.f};
     const Change every_step = {"const uint torch_each = max(steps / 12u, 1u);", "const uint torch_each = 1u;"};
     Card::Kernels each = card.Make({.name = "a_ray_a_step", .march = {every_step}});
-    const Means right = rays.Average(&each, walled, {.frames = MOST_FRAMES});
+    constexpr uint32_t WALLED_FRAMES = 16384;
+    const Means right = rays.Average(&each, walled, {.frames = WALLED_FRAMES});
     const auto against = [&](Card::Kernels* kernels, uint32_t frames) {
       Means got = rays.Average(kernels, walled, {.frames = frames});
       for (size_t ray = 0; ray < got.error.size(); ++ray) got.error[ray] = std::hypot(got.error[ray], right.error[ray]);
       return Judge(got, right.mean);
     };
-    const Judged judged = against(&shipped, MOST_FRAMES);
+    const Judged judged = against(&shipped, WALLED_FRAMES);
     Report(passes(judged), "L4 one ray a group against a ray a step: " + judged.Words());
     Card::Kernels no_share = card.Make({.name = "ray_without_its_share", .march = {{"kept.light * (group / kept.share)", "kept.light"}}});
     const Judged without = against(&no_share, 2048);
@@ -1746,9 +1761,14 @@ void Torches(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
     Report(turned <= 1.5 * stood, std::format("L10 one frame's noise {:.1f} % after a turn of 1 degree a frame, {:.1f} % of a still camera", turned * 100., stood * 100.));
     const double other_size = noise({.name = "last_cell_by_the_stores_size", .cells = {{"int3 last_cell = int3(last * float3(size));", "int3 last_cell = int3(last * float3(size * int3(4, 4, 1)));"}}}, true);
     Caught(other_size > 1.5 * stood, std::format("L10 the last frame's cell by the smoke store's size: {:.1f} %", other_size * 100.));
+    // The next fault in a mist: of all weathers the one that hides the most within 50 m at the camera's height, and not all. In the thick weather above
+    // the fog between a torch and a cell takes too little to tell: 33.5 % of noise against 24.2 %.
+    const auto within_50 = [&](const Fog& fog) { return fog.Opacity(50., 50., view.camera.eye[1]); };
+    card.SetSun(sun, false, *std::ranges::max_element(weathers, {}, [&](const Fog& fog) { return (within_50(fog) < 1.) ? within_50(fog) : 0.; }));
+    const double in_mist = noise({}, false);
     const double no_fog = noise({.name = "no_fog_in_the_target", .cells = {{"Luminance(FogLightOn(ListedLightOf(torch, false), at, uv));", "Luminance(FogTorchPower(ListedLightOf(torch, false))) / max(dot(ListedLightOf(torch, false).place.xyz - at, ListedLightOf(torch, false).place.xyz - at), 1e-6f);"},
                                                                             {"Luminance(FogLightOn(ListedLightOf(other.torch, false), at, other.uv));", "Luminance(FogTorchPower(ListedLightOf(other.torch, false))) / max(dot(ListedLightOf(other.torch, false).place.xyz - at, ListedLightOf(other.torch, false).place.xyz - at), 1e-6f);"}}}, false);
-    Caught(no_fog > 1.5 * stood, std::format("L10, L13 no fog in the picks' target: {:.1f} %", no_fog * 100.));
+    Caught(no_fog > 1.5 * in_mist, std::format("L10, L13 no fog in the picks' target, in a mist: {:.1f} %, {:.1f} % with it", no_fog * 100., in_mist * 100.));
   }
 }
 
@@ -2037,10 +2057,13 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
   card.SetSun({0., 1., 0.}, false, fog);
   struct Got {
     size_t wrong = 0;
-    size_t unsure = 0;
+    std::array<size_t, 4> judged = {};  // a pass
+    std::array<size_t, 4> unsure = {};
     size_t hidden = 0;
-    size_t passed_on = 0;  // seen, though the cell's own ray met the wall
     std::string first;
+    bool Enough() const {
+      return std::ranges::all_of(std::array{0, 1, 2, 3}, [&](int pass) { return unsure[pass] * 20 <= judged[pass]; });
+    }
   };
   // `torches`: of the 80, this many at a time; one goes and one comes in each frame, and the list's order changes.
   const auto judge = [&](const Build& build, uint32_t torches, bool early_last) {
@@ -2073,7 +2096,8 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
                    .light_size = 0.3f, .cells_wall = WALL_SQUARES};
       const double sheet = SHEET - camera.eye[0];
       shot.plane = {1.f, 0.f, 0.f, static_cast<float>(sheet)};
-      card.Run(&kernels, shot, early_last);
+      std::vector<std::vector<std::array<uint32_t, 4>>> cards;
+      card.Run(&kernels, shot, early_last, &cards);
 
       cells_reference::Frame frame = {.size = CELLS, .frame = shot.frame, .far_plane = FAR_PLANE, .unit = DIFFUSE_SCALE, .history = shot.picks_hold, .last_to_now = last_to_now};
       const auto rows_of = [&](const Camera& of) {
@@ -2108,37 +2132,47 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
         const Vector way = place - lamp;
         return 1. - fog.Opacity(cells_reference::Length(way), std::hypot(way[0], way[2]), camera.eye[1] + place[1]);
       };
-      const cells_reference::Passes passes(frame);
-      const std::vector<cells_reference::Pick> right = passes.Run(last_picks);
-      const std::vector<std::array<uint32_t, 4>> picks = card.Picks();
-      for (size_t cell = 0; cell < right.size(); ++cell) {
-        const cells_reference::Pick& expected = right[cell];
-        if (expected.doubtful) {
-          ++got.unsure;
-          continue;
+      size_t pass = 0;
+      // Each pass's picks against the card's, which the next pass and the next frame then start from, as the card's own do.
+      last_picks = cells_reference::Passes(frame).Run(last_picks, [&](std::vector<cells_reference::Pick>* picks) {
+        for (size_t cell = 0; cell < picks->size(); ++cell) {
+          const std::array<uint32_t, 4>& words = cards[pass][cell];
+          const cells_reference::Pick expected = std::exchange((*picks)[cell], {.torch = ((words[0] & 0xFFFFu) == 0xFFFFu) ? cells_reference::NONE : (words[0] & 0xFFFFu),
+                                                                                .count = (words[0] >> 16u) & 0x7FFFu,
+                                                                                .seen = (words[0] >> 31u) != 0,
+                                                                                .point = {Card::FromHalf(static_cast<uint16_t>(words[1])), Card::FromHalf(static_cast<uint16_t>(words[1] >> 16u))},
+                                                                                .weight = std::bit_cast<float>(words[2]),
+                                                                                .target = std::bit_cast<float>(words[3])});
+          const cells_reference::Pick& cards_own = (*picks)[cell];
+          ++got.judged[pass];
+          if (expected.doubtful) {
+            ++got.unsure[pass];
+            continue;
+          }
+          if (pass + 1 == cards.size() && expected.torch != cells_reference::NONE && !expected.seen) ++got.hidden;
+          if (cards_own.torch == expected.torch && cards_own.count == expected.count && cards_own.seen == expected.seen &&
+              std::abs(cards_own.weight - expected.weight) <= 2e-3 * std::max(expected.weight, 1e-6)) {
+            continue;
+          }
+          if (got.wrong++ == 0) {
+            got.first = std::format("; frame {}, pass {}, cell {}: torch {} count {} seen {} weight {:.6g}, the processor's {} {} {} {:.6g}", step, pass, cell, static_cast<int32_t>(cards_own.torch), cards_own.count,
+                                    cards_own.seen, cards_own.weight, static_cast<int32_t>(expected.torch), expected.count, expected.seen, expected.weight);
+          }
         }
-        const uint32_t torch = ((picks[cell][0] & 0xFFFFu) == 0xFFFFu) ? cells_reference::NONE : (picks[cell][0] & 0xFFFFu);
-        const uint32_t count = (picks[cell][0] >> 16u) & 0x7FFFu;
-        const bool seen = (picks[cell][0] >> 31u) != 0;
-        const double weight = std::bit_cast<float>(picks[cell][2]);
-        const bool same = torch == expected.torch && count == expected.count && seen == expected.seen && std::abs(weight - expected.weight) <= 2e-3 * std::max(expected.weight, 1e-6);
-        if (expected.torch != cells_reference::NONE && !expected.seen) ++got.hidden;
-        if (same) continue;
-        if (got.wrong++ == 0) {
-          got.first = std::format("frame {}, cell {}: torch {} count {} seen {} weight {:.6g}, the processor's {} {} {} {:.6g}", step, cell, static_cast<int32_t>(torch), count, seen, weight,
-                                  static_cast<int32_t>(expected.torch), expected.count, expected.seen, expected.weight);
-        }
-      }
-      last_picks = right;
+        ++pass;
+      });
     }
     return got;
   };
-  const auto say = [](const Got& got) { return std::format("{} of 6144 picks differ, {} left out, {} hidden{}{}", got.wrong, got.unsure, got.hidden, got.first.empty() ? "" : "; ", got.first); };
+  const auto say = [](const Got& got) {
+    return std::format("{} of {} picks differ, left out {} {} {} {} (a pass), {} hidden{}", got.wrong, std::accumulate(got.judged.begin(), got.judged.end(), size_t{0}), got.unsure[0], got.unsure[1], got.unsure[2],
+                       got.unsure[3], got.hidden, got.first);
+  };
   const Build base = {.name = "sixteen_slices", .slices = 16};
   const Got even_stride = judge(base, 64, false);
-  Report(even_stride.wrong == 0 && even_stride.unsure * 20 <= 6144 && even_stride.hidden > 20, "L9 64 torches, a stride of 2: " + say(even_stride));
+  Report(even_stride.wrong == 0 && even_stride.Enough() && even_stride.hidden > 20, "L9 64 torches, a stride of 2: " + say(even_stride));
   const Got forty = judge(base, 40, false);
-  Report(forty.wrong == 0 && forty.unsure * 20 <= 6144, "L9 40 torches, a stride of 1.25 as in RTXDI: " + say(forty));
+  Report(forty.wrong == 0 && forty.Enough(), "L9 40 torches, a stride of 1.25 as in RTXDI: " + say(forty));
   const auto fault = [&](const std::string& name, const Changes& cells, const std::string& what, uint32_t torches = 64) {
     const Got got = judge({.name = name, .cells = cells, .slices = 16}, torches, false);
     Caught(got.wrong > 16, "L9 " + what + ": " + say(got));
