@@ -177,12 +177,20 @@ def angle(a, b):
     return np.degrees(np.arccos(np.clip((a * b).sum(-1), -1.0, 1.0)))
 
 
+def depth_colours(depth):
+    """NRD's colours of a view depth: green, the brighter the farther, red beyond its range."""
+    near = 0.1 * depth / (1.0 + 0.1 * depth)
+    return np.where(depth[..., None] >= SKY, np.array([1.0, 0.0, 0.0]), np.stack([np.zeros_like(near), near, np.zeros_like(near)], -1))
+
+
 def nrd_numbers(picture, view_z, normal_roughness, recorded_normals):
-    """What the picture's fields hold. Field pixel p shows the picture's pixel 4 p + 2; the fields' names and scales are left out."""
+    """What the picture's fields hold; the fields' names and scales are left out. Field pixel p shows the picture's pixel 4 p + 2, or 4 p + 1
+    where NRD's division and product of floats fell short before they were cut (REBLUR_Validation.cs.hlsl:49-56), each way for itself."""
     height, width = view_z.shape
     high, wide = height // 4, width // 4
     rows = slice(24, high * 95 // 100)
-    at = np.ix_(np.arange(high)[rows] * 4 + 2, np.arange(wide) * 4 + 2)
+    places = [np.ix_(np.arange(high)[rows] * 4 + down, np.arange(wide) * 4 + across) for down in (2, 1) for across in (2, 1)]
+    at = places[0]
 
     def field(index):
         return picture[index // 4 * high:(index // 4 + 1) * high, index % 4 * wide:(index % 4 + 1) * wide, :3][rows]
@@ -192,26 +200,28 @@ def nrd_numbers(picture, view_z, normal_roughness, recorded_normals):
         return numbers
     depth = view_z[at]
     land = (depth > 0) & (depth < SKY)
-    normal, roughness = normals_of(normal_roughness[at])
+    handed = [normals_of(normal_roughness[place]) for place in places]
+    normal = handed[0][0]
     share = lambda wrong, where=land: float(wrong[where].mean()) if where.any() else 0.0
-    off = lambda index, right: (np.abs(field(index).astype(np.float32) - right * 255.0) > 2.5).any(-1)
+    # Off: like none of the pixels it can show. `rights`: the colours of each of `places`.
+    off = lambda index, rights: np.all([(np.abs(field(index).astype(np.float32) - right * 255.0) > 2.5).any(-1) for right in rights], axis=0)
     numbers["land"] = float(land.mean())
     numbers["fields_that_must_be_empty"] = float(np.mean([(field(index) != 0).any(-1).mean() for index in (5, 6, 9, 10, 13, 14)]))
     box = picture[16:16 + height // 15, :height // 15, :3].astype(int)
     numbers["jitter_gray"] = int((np.abs(box - 168) <= 2).all(-1).sum())
     numbers["jitter_red"] = int(((box[..., 0] > 200) & (box[..., 1] < 50) & (box[..., 2] < 50)).sum())
     numbers["jitter_box_blank"] = bool((box == 0).all())  # NRD clears it every so many frames
-    numbers["roughness_off"] = share(off(1, np.repeat(roughness[..., None], 3, -1)))
-    near = 0.1 * depth / (1.0 + 0.1 * depth)
-    numbers["depth_right"] = share(~off(2, np.stack([np.zeros_like(near), near, np.zeros_like(near)], -1)))
-    numbers["sky_not_red"] = share(off(2, np.array([1.0, 0.0, 0.0])), depth >= SKY)
+    numbers["roughness_off"] = share(off(1, [np.repeat(roughness[..., None], 3, -1) for _, roughness in handed]))
+    depth_off = off(2, [depth_colours(view_z[place]) for place in places])
+    numbers["depth_right"] = share(~depth_off)
+    numbers["sky_not_red"] = share(depth_off, depth >= SKY)
     motion = field(3)
     magenta = (motion[..., 0] > 200) & (motion[..., 1] < 50) & (motion[..., 2] > 200)
     beyond = (motion[..., 0] < 3) & (motion[..., 1] < 3) & (motion[..., 2] > 200)
     numbers["motion_moved"] = share(~magenta & ~beyond & (motion.max(-1) > 26))
     numbers["motion_magenta"] = share(magenta)
     numbers["motion_out_of_the_picture"] = share(beyond)
-    numbers["normals_off"] = share(off(4, normal * 0.5 + 0.5))
+    numbers["normals_off"] = share(off(4, [given * 0.5 + 0.5 for given, _ in handed]))
     if recorded_normals is not None:
         given = recorded_normals[at][..., :3].astype(np.float32)
         length = np.linalg.norm(given, axis=-1)
@@ -269,18 +279,28 @@ def nrd(play, recording, still, keep):
 
 PLANTED = {
     "pair_motion_sign": lambda right, wrong: ("motion_moved", wrong["motion_moved"] >= 0.5),
-    "pair_matrix_jitter": lambda right, wrong: ("motion_magenta, jitter_red", wrong["motion_magenta"] >= 0.5 and wrong["jitter_red"] > 0),
+    "pair_matrix_jitter": lambda right, wrong: ("motion_magenta, jitter_red", wrong["motion_magenta"] >= 0.5 and (wrong["jitter_red"] > 0 or wrong["jitter_box_blank"])),
     "pair_depth_unit": lambda right, wrong: ("depth_right", wrong["depth_right"] < 0.5),
     "pair_no_guides": lambda right, wrong: ("normals_over_5_degrees", wrong["normals_over_5_degrees"] >= 10.0 * max(right["normals_over_5_degrees"], 1e-4)),
     "pair_hit_metres": lambda right, wrong: ("matte_distance_white", wrong["matte_distance_white"] >= 5.0 * max(right["matte_distance_white"], 1e-3)),
     "pair_no_history": lambda right, wrong: ("empty", wrong["empty"]),
 }
+# The fields a fault does not reach: NRD draws them from other inputs alone. (A depth in another unit does reach the motion's, where the camera walks.)
+UNTOUCHED = {"pair_motion_sign": ("roughness_off", "depth_right", "normals_off", "jitter_red"), "pair_matrix_jitter": ("roughness_off", "depth_right", "normals_off"),
+             "pair_depth_unit": ("roughness_off", "normals_off", "jitter_red")}
+
+
+def seen_alone(fault, right, wrong):
+    """(the counts that show the fault, whether they do and no field it does not reach has changed, those that have)."""
+    names, seen = PLANTED[fault](right, wrong)
+    others = [name for name in UNTOUCHED.get(fault, ()) if abs(wrong[name] - right[name]) > 0.001]
+    return names, seen and not others, others
 
 
 def planted(fault, right, wrong):
     right, wrong = (json.loads(pathlib.Path(folder, "numbers.json").read_text()) for folder in (right, wrong))
-    names, seen = PLANTED[fault](right, wrong)
-    say(f"planted {fault}", seen, "; ".join(f"{name} {right.get(name)} right, {wrong.get(name)} planted" for name in names.split(", ")))
+    names, seen, others = seen_alone(fault, right, wrong)
+    say(f"planted {fault}", seen, "; ".join(f"{name} {right.get(name)} right, {wrong.get(name)} planted" for name in names.split(", ") + others))
 
 
 # ---- the half raw picture
@@ -639,10 +659,15 @@ def made_nrd():
     for channel, shift in enumerate((0, 10, 20)):
         words |= np.rint(p[..., channel] * 1023).astype(np.uint32) << shift
     high, wide = height // 4, width // 4
-    at = np.ix_(np.arange(high) * 4 + 2, np.arange(wide) * 4 + 2)
-    given, rough = normals_of(words[at])
-    depth = view_z[at]
-    sky = depth >= SKY
+
+    def shown_pixels(size):
+        """The picture's pixels that the fields along one side show, in 32 bit floats as the shader's."""
+        viewports = (np.arange(size, dtype=np.float32) + np.float32(0.5)) / np.float32(size) / np.float32(0.25)
+        return ((viewports - np.floor(viewports)) * np.float32(size)).astype(int)
+
+    down, across = shown_pixels(height), shown_pixels(width)
+    at = lambda index: np.ix_(down[index // 4 * high:(index // 4 + 1) * high], across[index % 4 * wide:(index % 4 + 1) * wide])
+    land = lambda index: (view_z[at(index)] < SKY)[..., None]
     picture = np.zeros((height, width, 4))
 
     def put(index, field):
@@ -650,21 +675,19 @@ def made_nrd():
         field[5:14, 5:80] = 1.0 - field[5:14, 5:80]  # the field's name
         picture[index // 4 * high:(index // 4 + 1) * high, index % 4 * wide:(index % 4 + 1) * wide, :3] = field
 
-    near = 0.1 * depth / (1 + 0.1 * depth)
-    zero = np.zeros_like(near)
     colours = frames_colours() / 255.0
-    put(0, random.uniform(0, 1, (high, wide, 3)) * ~sky[..., None])
+    put(0, random.uniform(0, 1, (high, wide, 3)) * land(0))
     picture[16:16 + height // 15, :height // 15, :3] = 0
     picture[40:43, 40:43, :3] = 0.66
-    put(1, np.repeat(rough[..., None], 3, -1))
-    put(2, np.where(sky[..., None], np.array([1.0, 0, 0]), np.stack([zero, near, zero], -1)))
+    put(1, np.repeat(normals_of(words[at(1)])[1][..., None], 3, -1))
+    put(2, depth_colours(view_z[at(2)]))
     put(3, np.zeros(3))
-    put(4, given * 0.5 + 0.5)
-    put(7, np.full(3, 0.2) * ~sky[..., None])
+    put(4, normals_of(words[at(4)])[0] * 0.5 + 0.5)
+    put(7, np.full(3, 0.2) * land(7))
     for index in (8, 11):
-        put(index, np.where(sky[..., None], colours[0], colours[50]))
+        put(index, np.where(land(index), colours[50], colours[0]))
     for index in (12, 15):
-        put(index, np.full(3, 0.4) * ~sky[..., None])
+        put(index, np.full(3, 0.4) * land(index))
     return np.clip(np.rint(picture * 255), 0, 255).astype(np.uint8), view_z, words, normals_of(words)[0]
 
 
@@ -718,8 +741,12 @@ def self_test(folder):
         expect(f"NRD's picture, right{', the camera stands' if still else ''}", None, rows_of(lambda: judge_nrd(right, still)))
     for name, (made, given) in nrd_faults(picture, words).items():
         numbers = nrd_numbers(made, view_z, given, normals)
-        seen = PLANTED[name](right, numbers)[1] and not PLANTED[name](right, right)[1]
+        seen = seen_alone(name, right, numbers)[1] and not PLANTED[name](right, right)[1]
         expect(f"NRD's picture, {name}, against the right one", None, [] if seen else [name])
+    spread = nrd_faults(picture, words)["pair_motion_sign"][0]
+    spread[:270, 480:960, :3] = 0  # the roughness wrong too
+    _, seen, others = seen_alone("pair_motion_sign", right, nrd_numbers(spread, view_z, words, normals))
+    expect("NRD's picture, pair_motion_sign in a second field", "roughness_off", [] if seen else others)
     aged = picture.copy()
     aged[540:810, :480, :3] = np.rint(frames_colours()[950])  # the matte light's history lost everywhere
     expect("NRD's picture, no history on the ground", "history_matte", rows_of(lambda: judge_nrd(nrd_numbers(aged, view_z, words, normals), True)))
