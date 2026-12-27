@@ -32,7 +32,8 @@
 //    13 a man at the picture's right or left edge, his torch 1.5 m farther out of the picture, 10 m under 30 degrees, 100 and 67 %: within
 //       .02 of the reference 98 % of the dark pixels in the 2.5 m beside the edge and in its last four columns, at least 1 % dark. Faults
 //       M: the way not cut at the picture's edge; N: the depth read past the view (67 %, the right edge, the four columns).
-//    14 3 at 10 m with the view off the target's corner, half its size: 98 %, at least 1 % dark. Fault P: the view's place left out.
+//    14 3 at 10 m with the view off the target's corner, half its size: 98 %, at least 1 % dark. Fault P: the view's place left out. And 13's
+//       man at that view's left edge, its first four columns: the same bars. Fault N.
 //    15 ground nearer than 1.6 m, the torch behind the camera, 100 and 67 %: of the pixels whose way ends behind the camera 98 % within
 //       .02, at least .3 % dark. Fault O: the way not turned round.
 //    16 the range the add-on hands over: the list's last row its units, with a march and without one, a torch past it as without the march.
@@ -885,6 +886,17 @@ static void TestEdges() {
     Judge(match.within >= LEAST && match.dark >= 1., Text("%d x %d at (%d, %d): %.2f %% dark, %.2f %% within .02", frame.width, frame.height, frame.scene.left, frame.scene.top, match.dark, match.within));
     const Match fault = Compare("P_0", frame, torch, rect);
     Judge(fault.within < LEAST, Text("fault P (the view's place left out) breaks it: %.1f %% within", fault.within));
+  }
+  {
+    // Here the view's left edge is not the target's, where the sampler holds by itself.
+    const Frame frame = MakeFrame({.distance = 10., .pitch = 30., .share = 2. / 3., .view = .75, .left = 640, .top = 360, .crates = {{.right = -11.2, .half_width = .25, .half_depth = .15, .height = 1.8}}});
+    const Torch torch = MakeTorch(frame, frame.Place(-12.7, 0., 2.));
+    const Rect middle = frame.Middle(3.);
+    const Rect first = {0, middle.top, 4, middle.bottom};
+    const Match match = Compare("own_0", frame, torch, first);
+    Judge(match.within >= LEAST && match.dark >= 1., Text("a man at its left edge, its first four columns: %.2f %% dark, %.2f %% within .02", match.dark, match.within));
+    const Match unheld = Compare("N_0", frame, torch, first);
+    Judge(unheld.within < LEAST, Text("fault N (the depth read past the view) breaks it: %.1f %% within", unheld.within));
   }
   std::printf("15. The torch behind the camera\n");
   for (const double share : {1., 2. / 3.}) {
