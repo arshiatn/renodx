@@ -23,7 +23,9 @@
 // K3 (part sky_same), identity: a path that ends at a picked sky, and one whose own ray left to it past its second surface, moved onto the
 //     surface it came from. Planted faults: the pick's point forgotten; K2's. And the second with the first surface's sky from elsewhere and
 //     the light stored with the path doubled, which no shift may take: planted fault, the kept sky worked out anew only with sky_first.
-// K4 (part sky_same): without a map the picture is the one without the pick, and another tree's where one is told.
+// K4 (part sky_same), path by path beside sun and lamps: without a map the picture is the one without the pick, and another tree's where one is
+//     told (one from before the pick). Under both maps CONTROL_SKY_BY_RAYS, the known value of K1 and K2, is that tree's too, whose leaving rays
+//     bring the whole sky. Planted faults there: the sky looked up along x the wrong way round; the receiver's scale of its other side.
 // K5 (part sky_same): at Fast a dark surface keeps its first ray's sky, and where that sky is not the path's, own_sky all the same. Planted
 //     faults: Fast's own cut there; a cut path that ends before its ray.
 // K6 (part sky_same): a map asked for that the card does not have (its record's form 0): Medium's paths past dark second surfaces are those of
@@ -69,10 +71,11 @@ class SkyPickTest {
     for (const bool bright : {false, true}) AtTheFootOfAWall(bright);
     AtTheCorner();
   }
-  // `other_tree`: a repository whose paths are the same where there is no map, or empty.
+  // `other_tree`: a repository whose paths are the same where there is no map and whose leaving rays bring the whole sky where there is one, or
+  // empty.
   void RunSame(const std::string& other_tree) {
     OntoItself();
-    WithoutAMap(other_tree);
+    LikeAnotherTree(other_tree);
     DarkGround();
     AskedWithoutColours();
   }
@@ -401,48 +404,70 @@ class SkyPickTest {
     }
   }
 
-  // Sun, lamps and the six colours without a map: nothing picks the sky, no number is drawn for it.
-  void WithoutAMap(const std::string& other_tree) const {
+  // Sun, lamps and the six colours. Without a map nothing picks the sky and no number is drawn for it; nor in the known value's build.
+  void LikeAnotherTree(const std::string& other_tree) const {
     constexpr uint32_t FRAMES = 32;
+    constexpr const char* TOWARD = "return SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);";
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
-    Picture picture = Under(nullptr);
-    Picture its_picture(gpu_, other_tree, include_);
-    for (Picture* made : {&picture, &its_picture}) {
-      made->lamps_lit = true;
-      made->sun_up = true;
-      made->sky_cube = UNEVEN;
-      if ((made == &picture || !other_tree.empty()) && !made->Create()) return Check(false, "K4: the scene");
-    }
-    struct Other {
+    struct Pair {
       std::string name;
-      Picture* picture;
-      std::vector<std::string> defines;
+      std::vector<std::string> defines;  // this tree's build
+      bool other_tree = true;            // else this tree's without the pick
+      std::vector<TextChange> changes = {};
     };
-    std::vector<Other> others = {{"the build without the pick", &picture, {BY_RAYS}}};
-    if (!other_tree.empty()) {
-      others.push_back({"the other tree's paths", &its_picture, {}});
-    }
-    for (const Other& other : others) {
-      size_t lit = 0;
-      size_t apart = 0;
-      size_t bits = 0;
-      for (uint32_t index = 1; index <= FRAMES; ++index) {
-        PtFrame frame = FrameAt(camera, index);
-        frame.sky_first = true;
-        const auto stored = [&](Picture* of, const std::vector<std::string>& defines) {
-          return of->Run("", {"PICTURE_GBUFFER"}, MakePtConstants(frame), camera, camera) ? Stored(of, camera, frame, defines) : std::vector<double>{};
-        };
-        const std::vector<double> own = stored(&picture, {});
-        const std::vector<double> its = stored(other.picture, other.defines);
-        if (own.empty() || its.empty()) return Check(false, "K4: the passes");
-        for (size_t pixel = 0; pixel < own.size(); ++pixel) {
-          if (!(own[pixel] > 0.) && !(its[pixel] > 0.)) continue;
-          ++lit;
-          bits += (own[pixel] == its[pixel]) ? 1 : 0;
-          apart += (std::abs(own[pixel] - its[pixel]) <= 1e-3 * its[pixel]) ? 0 : 1;
+    const Fault turned = {"the sky looked up the wrong way round", {{BRIDGE, TOWARD, "return SkyLight(PT_SKY_DIRECTION(direction * float3(-1.f, 1.f, 1.f)), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);"}}};
+    const Fault other_side = {"the receiver's scale of its other side", {{BRIDGE, TOWARD, "return SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? surface.normal : -surface.normal);"}}};
+    for (const SkyMap* map : {static_cast<const SkyMap*>(nullptr), &look_, &bright_}) {
+      const std::string sky = (map == nullptr) ? "no map" : (map == &look_) ? "Game's Look" : "a bright side";
+      std::vector<Pair> pairs;
+      if (map == nullptr) {
+        pairs = {{"the pick's build off the build without it", {}, false}, {"the pick's build off the other tree's paths", {}}};
+      } else {
+        pairs = {{"the known value, rays alone, off the other tree's paths", {BY_RAYS}}, {turned.name, {BY_RAYS}, true, turned.changes}};
+        if (map == &look_) {
+          pairs.push_back({other_side.name, {BY_RAYS}, true, other_side.changes});  // the bright map is the same for every receiver
         }
       }
-      Check(lit >= 100'000 && apart * 10'000 <= lit, std::format("K4, no map: {} of {} paths are more than 1e-3 off {}; {} are the same number", apart, lit, other.name, bits));
+      Picture picture = Under(map);
+      Picture its_picture(gpu_, other_tree, include_);
+      its_picture.sky_cube = UNEVEN;
+      if (map != nullptr) {
+        map->HangOver(&its_picture);
+      }
+      for (Picture* made : {&picture, &its_picture}) {
+        made->lamps_lit = true;
+        made->sun_up = true;
+        if ((made == &picture || !other_tree.empty()) && !made->Create()) return Check(false, "K4: the scene");
+      }
+      for (const Pair& pair : pairs) {
+        if (pair.other_tree && other_tree.empty()) {
+          std::printf("     K4, %s: NOT ASKED (%s): no other tree was told\n", sky.c_str(), pair.name.c_str());
+          continue;
+        }
+        size_t lit = 0;
+        size_t apart = 0;
+        size_t bits = 0;
+        for (uint32_t index = 1; index <= FRAMES; ++index) {
+          PtFrame frame = FrameAt(camera, index);
+          frame.sky_first = true;
+          const auto stored = [&](Picture* of, const std::vector<std::string>& defines) {
+            return of->Run("", {"PICTURE_GBUFFER"}, MakePtConstants(frame), camera, camera) ? Stored(of, camera, frame, defines) : std::vector<double>{};
+          };
+          picture.changes = pair.changes;
+          const std::vector<double> own = stored(&picture, pair.defines);
+          picture.changes.clear();
+          const std::vector<double> its = pair.other_tree ? stored(&its_picture, {}) : stored(&picture, {BY_RAYS});
+          if (own.empty() || its.empty()) return Check(false, "K4: the passes");
+          for (size_t pixel = 0; pixel < own.size(); ++pixel) {
+            if (!(own[pixel] > 0.) && !(its[pixel] > 0.)) continue;
+            ++lit;
+            bits += (own[pixel] == its[pixel]) ? 1 : 0;
+            apart += (std::abs(own[pixel] - its[pixel]) <= 1e-3 * its[pixel]) ? 0 : 1;
+          }
+        }
+        const std::string text = std::format("K4{}, {}: {}: {} of {} paths are more than 1e-3 apart; {} are the same number", pair.changes.empty() ? "" : " seen", sky, pair.name, apart, lit, bits);
+        Check(lit >= 100'000 && (pair.changes.empty() ? apart * 10'000 <= lit : apart * 10 >= lit), text);
+      }
     }
   }
 
