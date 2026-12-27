@@ -28814,9 +28814,13 @@ class RtScene12 {
              && SUCCEEDED(device->CreateCommandList(0, DESC.Type, halves[0].allocator.Get(), nullptr, IID_PPV_ARGS(list.GetAddressOf()))) && SUCCEEDED(list->Close());
     }
 
+    // False: the copies up to `value` did not finish. What they read and write goes next, so copies that still run end the
+    // process here (main.cpp's unproven_gpu_completion): the masks' uploads go before the destructor.
     bool Finished(uint64_t value) {
       const LoadTimer timer = {.sum = &(*waits)[LOADING_GPU]};
-      return WaitForGpu(fence.Get(), event.get(), value, FENCE_TIMEOUT);
+      if (WaitForGpu(fence.Get(), event.get(), value, FENCE_TIMEOUT)) return true;
+      WaitForGpuBeforeRelease(fence.Get(), event.get(), value, FENCE_TIMEOUT, "the player's inputs");
+      return false;
     }
 
     // `part`'s rows on their way into `to`. Its bytes stay where they are until the next Send.
