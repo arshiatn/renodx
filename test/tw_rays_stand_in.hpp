@@ -280,17 +280,19 @@ inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& 
     }
     ++test_scene.still_captures;
     if (room.on) {
-      TestRoom::Taken place;
-      const bool in = room.Take(capture, &place);
+      TestRoom::Taken got;
+      const bool in = room.Take(capture, &got);
       if (in || (capture.flags & RT_NEW_MESH) != 0) room.Leave(capture.key, test_scene.frame, request.frame);
       if (!in) {
         // rt_d3d12.hpp RefuseStill: another mesh came under the key, or it stays as it was.
         if ((capture.flags & RT_NEW_MESH) != 0) test_scene.still.erase(capture.key);
         answer.refused.push_back({.key = capture.key, .frame = request.frame, .stands = (test_scene.still.contains(capture.key) ? 1u : 0u)});
         room.refused.push_back({.frame = request.frame, .trace = test_scene.frame, .key = capture.key});
+        // What stays is drawn with the capture's rows [rt_d3d12.hpp stood_placed].
+        if ((capture.flags & RT_INSTANCED) != 0) place(capture.key, capture.first_vertex + capture.vertex_count, capture.instances, 0);
         continue;
       }
-      room.taken[capture.key] = place;
+      room.taken[capture.key] = got;
     }
     const auto [found, first] = test_scene.still.try_emplace(capture.key);
     TestScene::Still& mesh = found->second;
