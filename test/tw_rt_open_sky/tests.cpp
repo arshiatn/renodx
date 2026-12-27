@@ -155,7 +155,9 @@
 //    Lobe, every roughness and view): on seven surfaces' F0 the light is the lobe's sum with each ray's Fresnel at its half vector x the
 //    many bounces, in doubles, within 1 % (exactly 0 at F0 0), marked 2; the water's strip and a request without the bit keep every byte.
 //    Then the built-in filter's pair (divided out before the filter, multiplied in after it) within 2 %, and the specular albedo
-//    Ray Reconstruction gets by the bent normal within 1/255, only where the normal was bent and never on water. Each has planted faults.
+//    Ray Reconstruction gets by the bent normal within 1/255 and a step of the add-on's R11G11B10_FLOAT, only where the normal was bent and
+//    never on water. Each has planted faults. Last of all, behind every other part: each view the helper makes of that guide leaves the
+//    device alive. Planted: the bytes' format of before, which removes it.
 // 27. Smoke on the reflections' own rays: a floor of roughness 0.3 whose rays meet a white wall or, half of them, nothing (the
 //    game's environment, 0.2), one wide card of smoke before all of it (opacity 0.6, light 1, glow 0.5): the shown reflection, in the
 //    share's form and in the whole one, is (0.4 x (1 + 0.2) / 2) + 0.6 + 0.5 = 1.34 within 1 %; through a fog that leaves half of every way's
@@ -2301,19 +2303,21 @@ int main(int argc, char** argv) {
         const char* fault;
         Mutation mutation = {};
       };
-      const std::array<AlbedoArm, 4> albedo_arms = {{
+      const std::array<AlbedoArm, 5> albedo_arms = {{
           {nullptr},
           {"the guide's own normal", {L"rt_reflect_normal.cs_6_5.hlsl", "guide_roughness[id], dot(normal, view)", "guide_roughness[id], dot(normalize(guide.xyz), view)"}},
           {"F0 without its power", {L"rt_reflect_normal.cs_6_5.hlsl", "RrSpecularAlbedo(LobeF0(specular_f0_guide[id].rgb)", "RrSpecularAlbedo((specular_f0_guide[id].rgb)"}},
           {"the water's too", {L"rt_reflect_normal.cs_6_5.hlsl", "if (guide.a >= 0.f && any(", "if (any("}},
+          {"the type of 8 bits a channel", {L"rt_reflect_normal.cs_6_5.hlsl", "RWTexture2D<float4> specular_albedo_written", "RWTexture2D<unorm float4> specular_albedo_written"}},
       }};
-      const std::vector<std::array<uint8_t, 4>> old_albedo(positions.size(), {90, 91, 92, 93});
+      const DirectX::PackedVector::XMFLOAT3PK old_colour(90.f / 255.f, 91.f / 255.f, 92.f / 255.f);
+      const std::vector<uint32_t> old_albedo(positions.size(), old_colour.v);
       for (const AlbedoArm& arm : albedo_arms) {
         Pass mutated;
         if (arm.fault != nullptr) CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &mutated, &arm.mutation));
         Pass* const pass = (arm.fault == nullptr) ? &normals_pass : &mutated;
         ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-        ComPtr<ID3D12Resource> albedo_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+        ComPtr<ID3D12Resource> albedo_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT);  // dlaa_bridge.hpp's
         fill(written_texture.Get(), tilted_away.data(), 16);
         fill(albedo_texture.Get(), old_albedo.data(), 4);
         CHECK(execute());
@@ -2328,6 +2332,10 @@ int main(int argc, char** argv) {
         set_constant(pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
         CHECK(dispatch(pass, WIDTH, HEIGHT));
         const std::vector<uint8_t> written = read(albedo_texture.Get(), 4);
+        // The shader's type is the format's kind: written through another one the value is not defined.
+        D3D12_SHADER_INPUT_BIND_DESC declared = {};
+        CHECK(SUCCEEDED(pass->reflection->GetResourceBindingDescByName("specular_albedo_written", &declared)));
+        const bool floats = declared.ReturnType == D3D_RETURN_TYPE_FLOAT;
         std::array<size_t, 2> pixels = {};  // that keep the guide's, that get their own
         std::array<size_t, 2> off = {};
         double worst = 0.0;
@@ -2341,19 +2349,33 @@ int main(int argc, char** argv) {
             if (std::abs(over) < 1e-3) continue;  // the bend begins here: either is right
             const size_t surface = surface_at(x);
             const size_t kind = (over < 0.0 && surface != WATER) ? 1 : 0;
-            double distance = 0.0;
-            for (size_t channel = 0; channel < 4; ++channel) {
-              const double expected = (kind == 0) ? old_albedo[index][channel] : ((channel == 3) ? 255.0 : (255.0 * albedo(surface, channel, roughness[index], Dot(bend(normal, view), view))));
-              distance = std::max(distance, std::abs(written[index * 4 + channel] - expected));
-            }
+            DirectX::PackedVector::XMFLOAT3PK texel;
+            std::memcpy(&texel.v, &written[index * 4], sizeof(texel.v));
             ++pixels[kind];
-            off[kind] += (distance > ((kind == 0) ? 0.0 : 1.0)) ? 1 : 0;
-            if (kind == 1) worst = std::max(worst, distance);
+            if (kind == 0) {
+              off[0] += (texel.v != old_albedo[index]) ? 1 : 0;
+              continue;
+            }
+            DirectX::XMFLOAT3 colour;
+            DirectX::XMStoreFloat3(&colour, DirectX::PackedVector::XMLoadFloat3PK(&texel));
+            const std::array<double, 3> stored = {colour.x, colour.y, colour.z};
+            double distance = 0.0;
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const double expected = albedo(surface, channel, roughness[index], Dot(bend(normal, view), view));
+              int exponent = 0;
+              std::frexp(expected, &exponent);
+              const double step = std::ldexp(1.0, exponent - ((channel == 2) ? 6 : 7));  // 6 bits behind the leading one, blue 5
+              distance = std::max(distance, (std::abs(stored[channel] - expected) - step) * 255.0);
+            }
+            off[1] += (distance > 1.0) ? 1 : 0;
+            worst = std::max(worst, distance);
           }
         }
-        const bool passed = (off[0] + off[1] == 0) == (arm.fault == nullptr) && pixels[0] > 1000 && pixels[1] > 1000;
-        std::printf("%s 26 Ray Reconstruction's specular albedo about the bent normal%s%s: %zu of %zu bent pixels more than 1/255 off (worst %.2f), %zu of %zu others written\n",
-                    passed ? "PASS" : "FAIL", (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "", off[1], pixels[1], worst, off[0], pixels[0]);
+        const bool passed = (off[0] + off[1] == 0 && floats) == (arm.fault == nullptr) && pixels[0] > 1000 && pixels[1] > 1000;
+        std::printf("%s 26 Ray Reconstruction's specular albedo about the bent normal%s%s: %zu of %zu bent pixels more than 1/255 and a step off (worst %.2f), %zu of %zu others "
+                    "written, the shader's type %s\n",
+                    passed ? "PASS" : "FAIL", (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "", off[1], pixels[1], worst, off[0], pixels[0],
+                    floats ? "float" : "NOT float");
         if (!passed) ++failures;
       }
       // 24. Far Water From Waves: a cell each eye height, azimuth, mean and spread of the waves; the river's two words in water_lobe.
@@ -6267,6 +6289,40 @@ int main(int argc, char** argv) {
       const bool passed = light.count > 0.0 && close == (dark.fault == nullptr);
       std::printf("%s 28 Own ReSTIR under the black half%s%s: %.5f +- %.5f against the rays' alone %.5f +- %.5f\n", passed ? "PASS" : "FAIL", (dark.fault != nullptr) ? ", CONTROL " : "",
                   (dark.fault != nullptr) ? dark.fault : "", light.Mean(), light.Error(), rays_alone.Mean(), rays_alone.Error());
+      if (!passed) ++failures;
+    }
+  }
+
+  // 26, last of all: the helper's views of Ray Reconstruction's specular albedo, each in the format its own line names, on the add-on's
+  // texture. A view the texture can not have is an invalid call: the device is gone, and nothing can run behind the planted one.
+  {
+    std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp");
+    const std::string helper((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::vector<std::string> views;
+    constexpr std::string_view PLACE = ", SPECULAR_ALBEDO_WRITTEN);";
+    for (size_t at = helper.find(PLACE); at != std::string::npos; at = helper.find(PLACE, at + 1)) {
+      const size_t call = helper.rfind("Written(", at);
+      CHECK(call != std::string::npos);
+      views.push_back(helper.substr(call, at - call));
+    }
+    CHECK(views.size() >= 3);
+    const ComPtr<ID3D12Resource> guide = texture(64, 64, DXGI_FORMAT_R11G11B10_FLOAT);
+    CHECK(guide != nullptr);
+    const D3D12_DESCRIPTOR_HEAP_DESC one_view = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    CHECK(SUCCEEDED(device->CreateDescriptorHeap(&one_view, IID_PPV_ARGS(&heap))));
+    for (const bool planted : {false, true}) {
+      size_t of_another_format = 0;
+      for (const std::string& view : views) {
+        const bool own = !planted && view.find("AlbedoFormat(") != std::string::npos;
+        of_another_format += own ? 0 : 1;
+        const D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = own ? guide->GetDesc().Format : DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+        device->CreateUnorderedAccessView(guide.Get(), nullptr, &desc, heap->GetCPUDescriptorHandleForHeapStart());
+      }
+      const HRESULT removed = device->GetDeviceRemovedReason();
+      const bool passed = (removed == S_OK) != planted;
+      std::printf("%s 26 the helper's views of Ray Reconstruction's specular albedo%s: %zu of %zu not in the texture's own format, the device %s (0x%08X)\n", passed ? "PASS" : "FAIL",
+                  planted ? ", CONTROL 8 bits a channel" : "", of_another_format, views.size(), (removed == S_OK) ? "lives" : "is gone", static_cast<unsigned int>(removed));
       if (!passed) ++failures;
     }
   }
