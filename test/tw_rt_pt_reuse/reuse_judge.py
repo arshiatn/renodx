@@ -74,13 +74,20 @@ def samples_of(play, folder):
     else:
         planes = list(np.load(path, mmap_mode="r"))
         frames = frames or list(range(len(planes)))
-    return [((int(play.get("start", 0)), f), p) for f, p in zip(frames, planes, strict=True) if f == int(play.get("only", f))]
+    samples = [((int(play.get("start", 0)), f), p) for f, p in zip(frames, planes, strict=True) if f == int(play.get("only", f))]
+    for (_, frame), plane in samples:
+        # The bars take a NaN as black.
+        if broken := int((~np.isfinite(plane[..., :3])).any(-1).sum()):
+            raise Invalid(f"{play['path']} frame {frame}: {broken} pixels are no numbers")
+    return samples
 
 
 class Truth:
     def __init__(self, sums, paths):
         """sums: h x w x 8, two halves of (sum of rgb, sum of squared luminance); paths: how many frames each half holds."""
         a, b, (n, m) = np.asarray(sums[..., :4], "f8"), np.asarray(sums[..., 4:8], "f8"), paths
+        if not (np.isfinite(a).all() and np.isfinite(b).all()):
+            raise Invalid("the exact picture has values that are no numbers")
         self.halves = a[..., :3] / n, b[..., :3] / m
         self.rgb = (a[..., :3] + b[..., :3]) / (n + m)
         self.y = self.rgb @ LUMA
@@ -1000,9 +1007,17 @@ def selftest():
         after = "judge bar=N view=v setting=s arm=D2 curve=D1"
         expect(write([*shown, after]) == PASS and write([*shown[:3], after]) == INVALID, "the file: bar N over two starts each, and with one start missing")
         expect(write([*shown, after + ",D3"]) == INVALID, "the file: bar N with a point of the curve missing is INVALID")
+        for number, value in enumerate((np.nan, np.inf)):
+            broken = np.load(folder + "/p0.npy")
+            broken[3, 7, 9, 1] = value
+            np.save(f"{folder}/x{number}.npy", broken)
+            expect([write([*plays[:4], plays[4].replace("p0", f"x{number}"), plays[5], ask + more]) for more in ("", " expect=FAIL", " report=1")] == [INVALID] * 3, f"the file: one pixel of {value} in a picture is INVALID, as a control and as a report too")
         expect(write([*plays[:4], plays[4].replace("p0", "gone"), plays[5], ask]) == INVALID, "the file: a picture that is not there is INVALID")
         expect(write([*plays[:4], plays[4].replace(",320", ""), plays[5], ask]) == INVALID, "the file: another number of frames than the pictures' is INVALID")
         expect(write([*(p + " of=2" for p in plays), ask]) == PASS and write([*plays[:4], plays[4] + " of=2", ask]) == INVALID, "the file: one of two starts missing is INVALID")
+        sums[5, 5, 0] = np.nan
+        np.save(folder + "/t.npy", sums.astype("f4"))
+        expect(write([*plays, ask]) == INVALID, "the file: an exact picture with a NaN is INVALID")
     print(f"{bad} FAIL")
     return PASS if bad == 0 else FAIL
 

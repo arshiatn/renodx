@@ -103,7 +103,7 @@ struct View {
   std::function<Moment(uint32_t)> at;  // by the frame's number in its play
   uint32_t bounces = 1;                // PtFrame::bounces
   bool shade = true;                   // the light in shade at a path's hits
-  bool sky_first = false;              // PtFrame::sky_first
+  bool sky_first = false;              // PtFrame::sky_first, and the sky is Picture::sky_cube as it is, not in the shade's colour
   bool one_material = false;           // Chain::one_material
   uint32_t sheet = 0;                  // Picture::HangSheet
   bool from_eye = false;               // Picture::scene_eye: the places stand from the camera
@@ -352,10 +352,11 @@ class Stage {
     if ((bodies != bodies_ || !placed_ || other_scene) && !picture_->PlaceBodies(bodies)) return false;
     clustered_ = moment.cluster.has_value();
     sheet_ = view.sheet;
-    // Picture::Fill's light in shade, its sun's and its mean base colour.
+    // Picture::Fill's light in shade, its sun's, the cube's scale (rt_path.hlsli SkyLight: without one a view without shade has no sky) and
+    // its mean base colour.
     const Row4 shade = view.shade ? Row4{0.10f, 0.12f, 0.16f, 1.f} : Row4{0.f, 0.f, 0.f, 1.f};
     const Row4 sun = moment.sun ? Row4{3.f, 2.8f, 2.4f, 1.f} : Row4{0.f, 0.f, 0.f, 1.f};
-    const std::array<Row4, 4> kept = {{shade, sun, {}, picture_->hit_colour}};
+    const std::array<Row4, 4> kept = {{shade, sun, view.sky_first ? Row4{1.f, 1.f, 1.f, 1.f} : Row4{}, picture_->hit_colour}};
     if (kept != kept_ || !placed_) {
       const ComPtr<ID3D12Resource> upload = gpu_->Upload(kept.data(), sizeof(kept));
       gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, upload.Get(), 0, sizeof(kept));

@@ -82,10 +82,10 @@ inline View Board(const std::string& name, double aside, bool open) {
 }
 
 // A body of 0.5 x 0.5 x 1.8 m (Picture's box, scaled) walks 2.3 cm a frame to the right over open ground, 39 m from the nearest wall. The
-// sky alone shines (Worker::Create gives its cube).
+// sky alone shines (Worker::Create gives its cube). From here every ring's half has over 100 pixels at frame 48.
 inline std::array<double, 2> SkyWalkPlace(uint32_t number) { return {-0.6 + (0.023 * number), -30.}; }
 inline View SkyWalk() {
-  return {.name = "sky_walk", .at = [](uint32_t number) {
+  return {.name = "sky_walk_lit", .at = [](uint32_t number) {
             constexpr double SIDE = 0.5;
             const std::array<double, 2> at = SkyWalkPlace(number);
             BodyPose body;
@@ -96,7 +96,7 @@ inline View SkyWalk() {
                 body.rows[axis][3] = static_cast<float>(at[axis / 2] - (SIDE / 2.) - (BOX_CORNER[axis] * scale));
               }
             }
-            return Moment{.camera = PictureCameraAt({0., 2.6, -33.4}, 0., -0.62), .lamps = {}, .sun = false, .bodies = {body}};
+            return Moment{.camera = PictureCameraAt({0., 3., -33.}, 0., -0.74), .lamps = {}, .sun = false, .bodies = {body}};
           },
           .bounces = 0, .shade = false, .sky_first = true};
 }
@@ -256,7 +256,11 @@ class ReuseTest {
     const auto off = [&](const std::vector<Row4>& sum) {
       double worst = 0.;
       for (size_t entry = 0; entry < sum.size(); ++entry) {
-        for (size_t channel = 0; channel < 4; ++channel) worst = std::max(worst, std::abs(double{card[entry][channel]} - sum[entry][channel]) / std::max(std::abs(double{sum[entry][channel]}), 1e-6));
+        for (size_t channel = 0; channel < 4; ++channel) {
+          const double apart = std::abs(double{card[entry][channel]} - sum[entry][channel]) / std::max(std::abs(double{sum[entry][channel]}), 1e-6);
+          if (!std::isfinite(apart)) return std::nan("");  // neither the bar nor its control passes
+          worst = std::max(worst, apart);
+        }
       }
       return worst;
     };
@@ -436,14 +440,16 @@ class ReuseTest {
       }
     }
     size_t lower = 0;
+    bool numbers = true;
     for (size_t of_age = 1; of_age <= 8; ++of_age) {
       const double four = (noise[0][0][of_age] + noise[0][1][of_age]) / 2.;
       const double eight = (noise[1][0][of_age] + noise[1][1][of_age]) / 2.;
       const double floor = std::max(std::abs(noise[0][0][of_age] - noise[0][1][of_age]), std::abs(noise[1][0][of_age] - noise[1][1][of_age]));
       lower += (four - eight > floor) ? 1 : 0;
+      numbers = numbers && AllNumbers(std::array{four, eight, floor});
       std::printf("     %s, frame %zu after: %zu pixels, %.1f %% picked by the rule, noise with 4 neighbours %.4f, with 8 %.4f (x %.3f), A / A %.4f: %s\n", view.name.c_str(), of_age, pixels[of_age], 100. * picked[of_age], four, eight, eight / four, floor, (four - eight > floor) ? "lower" : "not lower");
     }
-    Check(pixels[1] > 0 && picked[1] > 0., std::format("R-2564 step 0a, raw, {}: with 8 neighbours lower in {} of 8 frames (the bar asks 2)", view.name, lower));
+    Check(numbers && pixels[1] > 0 && picked[1] > 0., std::format("R-2564 step 0a, raw, {}: with 8 neighbours lower in {} of 8 frames (the bar asks 2)", view.name, lower));
   }
 
   // R-2565 step 0: the light of a source that goes off at frame 60, above what stays without it, by frame. NVIDIA's shipped form.
@@ -492,13 +498,14 @@ class ReuseTest {
         }
         left += std::format(" {} frames {:.1f} %", after, 100. * share);
       }
-      Check(lit > dark * 1.02, std::format("R-2565 step 0: {} off ({:.1f} % of the light): left after{}: {}", source, 100. * (lit - dark) / lit, left, after_eight <= 0.05 ? "at most 5 % after 8 frames" : "MORE than 5 % after 8 frames"));
+      Check(lit > dark * 1.02 && AllNumbers(light[0]) && AllNumbers(light[1]), std::format("R-2565 step 0: {} off ({:.1f} % of the light): left after{}: {}", source, 100. * (lit - dark) / lit, left, after_eight <= 0.05 ? "at most 5 % after 8 frames" : "MORE than 5 % after 8 frames"));
     }
   }
 
   // R-2801's H-8: the sky's shade of a walking body, NVIDIA's unbiased form against the exact light of the same frame, in rings of half a
-  // metre on the ground around it, before it and behind it: at most 3 % off and five errors. Its fault: the neighbours' paths join
-  // without their shadow ray. The shipped form is told, not judged.
+  // metre on the ground around it, before it and behind it: at most 3 % off and five errors, and every
+  // share a number (a sky without light: 0 / 0). Its fault: the neighbours' paths join without their shadow ray. The shipped form is told,
+  // not judged.
   void SkyShade() {
     constexpr uint32_t STARTS = 64;
     constexpr uint32_t FRAME = 48;
@@ -538,9 +545,10 @@ class ReuseTest {
           });
         });
       };
-      if (!crew_.Kept(std::format("sky_walk_{}_{}", form.name, static_cast<char>(form.setting)), &light, play)) return Ended(false, "sky_walk: the plays");
+      if (!crew_.Kept(std::format("{}_{}_{}", view.name, form.name, static_cast<char>(form.setting)), &light, play)) return Ended(false, "sky_walk: the plays");
       std::string text;
       size_t off = 0;
+      bool numbers = true;
       for (size_t part = 0; part < PARTS; ++part) {
         double mean = 0.;
         double square = 0.;
@@ -551,11 +559,12 @@ class ReuseTest {
         }
         const double error = std::sqrt(std::max(square - (mean * mean), 0.) / (STARTS - 1));
         off += (std::abs(mean - 1.) > 0.03 + (5. * error)) ? 1 : 0;
+        numbers = numbers && AllNumbers(std::array{mean, error});
         text += std::format("; {:.1f} m {}: {:+.2f} % (error {:.2f} %, {} pixels)", 0.5 * static_cast<double>((part / 2) + 1), (part % 2 == 0) ? "behind" : "before", 100. * (mean - 1.), 100. * error, pixels[part]);
       }
       const bool fault = form.name == unshadowed.name;
-      Check(form.setting == Setting::SHIPPED || (off != 0) == fault,
-            std::format("H-8{}: the sky's shade of a walking body, {} of {} parts over 3 %{}", form.setting == Setting::SHIPPED ? " as shipped (told)" : (fault ? " control, no shadow ray" : ""), off, PARTS, text));
+      Check(numbers && (form.setting == Setting::SHIPPED || (off != 0) == fault),
+            std::format("H-8{}: the sky's shade of a walking body, {}{} of {} parts over 3 %{}", form.setting == Setting::SHIPPED ? " as shipped (told)" : (fault ? " control, no shadow ray" : ""), numbers ? "" : "NOT NUMBERS, ", off, PARTS, text));
     }
     Check(std::ranges::all_of(pixels, [](size_t count) { return count >= 100; }), "H-8: every part has its pixels");
   }
@@ -621,7 +630,7 @@ class ReuseTest {
     Check(std::abs(planted - (5. * BOARD_STEP)) <= 0.03, std::format("R-2565 step 0 control: the truth of five frames before trails by {:.3f} m (planted {:.3f} m)", planted, 5. * BOARD_STEP));
     const std::array<double, 2> trails = {trail(shown[0]), trail(shown[1])};
     const double trailing = (trails[0] + trails[1]) / 2.;
-    Check(true, std::format("R-2565 step 0: the walking board's shadow trails by {:.2f} m (32 starts each: {:.2f} and {:.2f}): {}", trailing, trails[0], trails[1], std::abs(trailing - 0.25) <= std::abs(trails[0] - trails[1]) ? "undecided against 0.25 m" : (trailing < 0.25 ? "less than 0.25 m" : "NOT less than 0.25 m")));
+    Check(AllNumbers(trails), std::format("R-2565 step 0: the walking board's shadow trails by {:.2f} m (32 starts each: {:.2f} and {:.2f}): {}", trailing, trails[0], trails[1], std::abs(trailing - 0.25) <= std::abs(trails[0] - trails[1]) ? "undecided against 0.25 m" : (trailing < 0.25 ? "less than 0.25 m" : "NOT less than 0.25 m")));
   }
 
   static Form Alone(Form form) {

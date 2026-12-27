@@ -380,12 +380,14 @@ class BodyPlays {
         }
         size_t lit = 0;
         size_t other = 0;
+        bool numbers = true;
         for (size_t entry = 0; entry < sums[0].size(); ++entry) {
           const Row4& plain = sums[0][entry];
+          numbers = numbers && AllNumbers(plain) && AllNumbers(sums[1][entry]);
           lit += (plain[0] + plain[1] + plain[2] > 0.f) ? 1 : 0;
           other += (std::memcmp(&plain, &sums[1][entry], sizeof(Row4)) != 0) ? 1 : 0;
         }
-        Check(lit != 0 && ((proof == "PT_POINT_PROOF=0") ? other == 0 : other * 10 >= lit * 9),
+        Check(numbers && lit != 0 && ((proof == "PT_POINT_PROOF=0") ? other == 0 : other * 10 >= lit * 9),
               std::format("the lamps' points from their stored numbers, {} picks, {}: {} sums have other bytes, {} of {} are lit", cells ? "the torch cells'" : "the own", proof, other, lit, sums[0].size()));
       }
     }

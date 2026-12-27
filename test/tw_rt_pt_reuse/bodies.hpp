@@ -615,7 +615,7 @@ class BodyTest {
       }
       const std::string text = std::format("S-2 {}: {} of {} bytes of eight pictures and three arrays of paths differ from the kernels without bodies; pixels in each:{}; the first picture's light x {:.7f}, a pixel's at most {:.2e} apart", row.what, differ, base.size(), apart(other), other_sum / sum, worst);
       if (row.judged) {
-        Check((differ == 0) != row.box_placed, text);
+        Check(std::isfinite(sum) && std::isfinite(other_sum) && (differ == 0) != row.box_placed, text);
       } else {
         std::printf("     %s\n", text.c_str());
       }

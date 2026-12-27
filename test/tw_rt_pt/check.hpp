@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -21,6 +22,11 @@ inline void Check(bool passed, const std::string& what) {
   if (!passed) {
     ++failures;
   }
+}
+
+// Whether every value is a number: a bar that compares a NaN calls it neither over nor under.
+inline bool AllNumbers(const auto& values) {
+  return std::ranges::all_of(values, [](double value) { return std::isfinite(value); });
 }
 
 // The mean of independent values and its standard error.
