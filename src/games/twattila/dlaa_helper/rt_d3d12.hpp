@@ -11558,7 +11558,7 @@ class RtScene12 {
                                 .bounce = {constants.bounce_width, constants.bounce_height}, .settings = &settings, .bounce_constants = &bounce,
                                 .paths = slot.paths->GetGPUVirtualAddress(), .lights = slot.lights->GetGPUVirtualAddress(),
                                 .capture_table = slot.table->GetGPUVirtualAddress(), .path_constants = &constants, .light_data = slot.light_data,
-                                .guides = guides,
+                                .guides = guides, .shine = reflections || lobes_sent,
                                 .fog_lights = fog_ && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0
                                               && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0});
 #endif
@@ -17284,6 +17284,7 @@ class RtScene12 {
     D3D12_GPU_VIRTUAL_ADDRESS instance_descs = 0;  // a trace's
     uint32_t instances = 0;
     bool guides = false;  // the guides in NON_PIXEL_SHADER_RESOURCE
+    bool shine = false;   // the surfaces' F0 and the rivers' waves too: a reflections request's, and a paths request's that brings the shine
     bool fog_lights = false;  // a paths request's: the frame's trace wrote fog_lights_ (left in COMMON)
   };
   Reference reference_;
@@ -17668,9 +17669,10 @@ class RtScene12 {
       constexpr auto SHADER_READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
       constexpr auto WRITTEN = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
       const D3D12_RESOURCE_STATES guide_state = call.guides ? SHADER_READ : D3D12_RESOURCE_STATE_COMMON;
+      const D3D12_RESOURCE_STATES shine_state = (call.shine ? SHADER_READ : D3D12_RESOURCE_STATE_COMMON);
       add({.name = "positions", .source = positions_.Get(), .state = SHADER_READ, .descriptor = POSITIONS, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "geo_normal", .source = geo_normals_.Get(), .state = SHADER_READ, .descriptor = GEO_NORMALS, .format = DXGI_FORMAT_R32_UINT, .written = true});
-      add({.name = "water_lobe", .source = water_lobe_.Get(), .state = (call.kind == ReferenceKind::REFLECTIONS) ? SHADER_READ : D3D12_RESOURCE_STATE_COMMON,
+      add({.name = "water_lobe", .source = water_lobe_.Get(), .state = shine_state,
            .descriptor = WATER_LOBE, .format = (water_lobe_ ? water_lobe_->GetDesc().Format : DXGI_FORMAT_UNKNOWN), .written = true});
       add({.name = "sun", .source = sun_.Get(), .state = SHADER_READ, .descriptor = SUN, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "light", .source = light_.Get(), .state = SHADER_READ, .descriptor = LIGHT, .format = DXGI_FORMAT_R11G11B10_FLOAT, .written = true});
@@ -17684,6 +17686,9 @@ class RtScene12 {
       add({.name = "guide_albedo", .source = guide_albedo_.Get(), .state = guide_state, .descriptor = GUIDE_ALBEDO,
            .format = AlbedoFormat(guide_albedo_.Get()), .written = true});
       add({.name = "guide_roughness", .source = guide_roughness_.Get(), .state = guide_state, .descriptor = GUIDE_ROUGHNESS, .format = DXGI_FORMAT_R8_UNORM,
+           .written = true});
+      // Without it NVIDIA's material reads an F0 of 0: a black picture of the shine.
+      add({.name = "specular_f0", .source = specular_f0_.Get(), .state = shine_state, .descriptor = SPECULAR_F0, .format = DXGI_FORMAT_R8G8B8A8_UNORM,
            .written = true});
       add({.name = "visibility", .source = visibility_.Get(), .state = WRITTEN, .descriptor = VISIBILITY, .view = ReferenceView::TEXTURE_UAV,
            .format = DXGI_FORMAT_R8_UNORM, .written = true});
