@@ -30,12 +30,21 @@
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 
+#if defined(PATH_REORDER)
+// The _ser builds (build.ps1 DxcSorted): the new paths sorted at every surface they meet, as NVIDIA's own ReSTIR PT does by default [NV: Falcor
+// 759aad0 PathTracer.h:181, TracePassMinimalPayload.rt.slang:211-256; its reuse passes do not]. What this pass writes before its paths it does not
+// read or write behind them (hlsl-specs 0027, "Memory coherence and visibility").
+[shader("raygeneration")]
+void SortedRayGen() {
+  const uint2 pixel = DispatchRaysIndex().xy;
+#else
 #if defined(CONTROL_LONE_PIXELS)
 [numthreads(1, 1, 1)]  // tests only: no pixel shares its bundle with another
 #else
 [numthreads(8, 8, 1)]
 #endif
 void main(uint2 pixel : SV_DispatchThreadID) {
+#endif
   fade_pixel = pixel;
   if (any(pixel >= uint2(bounce_width, bounce_height))) return;
   const bool sky_kept = PT_SKY_READ && (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
@@ -50,7 +59,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     }
     return;
   }
-#if defined(PT_PICTURE_KEPT)
+#if defined(PT_PICTURE_KEPT) && !defined(PATH_REORDER)
   if (PT_PSR_ON) pt_psr_picture[pixel] = 0.f;
 #endif
   const RTXDI_PathTracerRandomContext random = RTXDI_InitializePathTracerRandomContext(
@@ -65,6 +74,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   sampling.numInitialSamples = PT_INITIAL_SAMPLES;
   const RTXDI_PTReservoir reservoir =
       GenerateInitialSamples(sampling, parameters, g_Const.restirPT.reconnection, random, surface, user_data);
+#if defined(PT_PICTURE_KEPT) && defined(PATH_REORDER)
+  if (PT_PSR_ON) pt_psr_picture[pixel] = pt_kept_picture;
+#endif
   RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
   if (RTXDI_PTNeedsPreservedInitialSample(g_Const.restirPT.decorrelation)) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
@@ -87,6 +99,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       specular_hit_distance[pixel] = (!reused && user_data.first_matte) ? 0.f : user_data.first_distance;
     }
   }
+  SER_MARK(user_data.sky_sum)
 #if defined(MUTANT_NO_OWN_SKY)
   if (sky_kept) own_sky[sky_set][pixel] = 0.f;
 #else

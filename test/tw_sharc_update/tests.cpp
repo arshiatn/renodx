@@ -784,7 +784,7 @@ int main(int argc, char** argv) {
     const std::string store = "    if (writes) {\n      const float3 handed";
     const std::string through = "      SharcSetThroughput(state, colour);\n";
     const std::string onward = "    throughput *= colour;\n";
-    const std::string last = "    if (vertex > SHARC_BOUNCES) break;\n";
+    const std::string last = "    if (vertex > SHARC_BOUNCES) {\n";
     const auto with = [](Numbers numbers, const std::function<void(Numbers*)>& change) {
       change(&numbers);
       return numbers;
@@ -822,7 +822,7 @@ int main(int argc, char** argv) {
         {"the haze's own light left out", {{"const float3 haze = SharcInput(fog.light);", "const float3 haze = 0.f;"}}, 'H', 0.25},
         {"the haze's dimming left out", {{"SharcSetThroughput(state, fog.left);", "SharcSetThroughput(state, 1.f);"}}, 'H', 1.875},
         {"the haze's own light dimmed by its own part", {{"const float3 haze = SharcInput(fog.light);", "const float3 haze = SharcInput(fog.light) * fog.left;"}}, 'H', 0.625},
-        {"RTXPT's last hit lit and handed back", {{last, "    if (vertex > SHARC_BOUNCES) {\n      SharcUpdateMiss(sharc, state, 1.f);\n      break;\n    }\n"}}, 'F', 0.921 / 0.868, RTXPT},
+        {"RTXPT's last hit lit and handed back", {{last, last + "      SharcUpdateMiss(sharc, state, 1.f);\n"}}, 'F', 0.921 / 0.868, RTXPT},
     };
     for (const Fault& fault : faults) {
       gpu::Pass update = update_of(fault.changes, fault.numbers.depth, true, true);
@@ -1170,7 +1170,7 @@ int main(int argc, char** argv) {
       gpu::Pass reader = reader_of(also(coin, changes), false);
       judge(&open_cache, &reader, read, known_light(read.bounces, read.ambient), 0.005, name, std::format("{} bounces, first colour {}", read.bounces, read.first_colour));
     };
-    coin_fault("the extra hit not lit", {{"if (vertex > PATH_BOUNCES && !known) break;", "if (vertex > PATH_BOUNCES) break;"}}, {});
+    coin_fault("the extra hit not lit", {{"if (vertex > PATH_BOUNCES && !known) {", "if (vertex > PATH_BOUNCES) {"}}, {});
     for (uint32_t bounces = 0; bounces < 3; ++bounces) coin_fault("a cached hit not lit fresh", {{whole, "    if (known) break;\n"}}, {.bounces = bounces});
     const std::string boost = "(roulette_ended ? 1.f : roulette_boost)";
     coin_fault("the boost on the cached light", {{take, "    if (known) radiance += throughput * " + boost + " * light_there;\n"}}, {.first_colour = 0.1f});
