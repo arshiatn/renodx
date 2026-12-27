@@ -6,7 +6,9 @@
  * Unreal's padded buffer, on the graphics card: the game's chain in small (motion blur, tonemapper, upscale: full-screen draws
  * with the buffer's UVs over the view, no game shader) through the add-on's own callbacks. Each pixel of the upscaler's picture
  * holds its own place, so a value's error is an offset in pixels. Bars:
- *  - each pixel of the screen reads its own pixel of the upscaler's picture, to 1/128 of a pixel, after all three draws;
+ *  - each pixel of the screen reads its own pixel of the upscaler's picture, each of the three draws within one step of the linear filter
+ *    (1/256 of a pixel, D3D11_SUBTEXEL_FRACTIONAL_BIT_COUNT [D3D11.3 7.18.8]; how exactly a card makes the UVs is not said [15.16.2]): at
+ *    most 1 step after the motion blur, 2 after the tonemapper and in frame generation's image, a plain copy of it, 3 on the screen;
  *  - it reads the game's motion within half a render pixel of its place;
  *  - the game's viewport, targets, textures and constants are back after each draw;
  *  - a view that fills its buffer: copies of the output's size, as before;
@@ -206,7 +208,8 @@ int main() {
       context->Unmap(readback.Get(), 0);
       return result;
     };
-    constexpr float BAR = 1.f / 128.f;
+    constexpr float STEP = 1.f / static_cast<float>(1u << D3D11_SUBTEXEL_FRACTIONAL_BIT_COUNT);
+    constexpr float BAR = 2.f * STEP;
     const auto own_place = [](float value, uint32_t place, uint32_t) { return std::abs(value - static_cast<float>(place)); };
     const auto copy_of = [&](const Picture& game) {
       const auto found = std::ranges::find_if(post.targets, [&](const PostTarget& target) { return target.game.Get() == game.texture.Get(); });
@@ -331,8 +334,11 @@ int main() {
         }
       }
       context->Unmap(readback.Get(), 0);
-      const bool passed = worst_picture <= 1.f / 128.f && worst_motion <= 0.5f;
-      std::cout << (passed ? "PASS: " : "FAIL: ") << label << "the picture is at most " << worst_picture << " pixels off, the motion " << worst_motion << " render pixels\n";
+      const float blurred_off = worst(copy_of(blurred).Get(), test.output, own_place);
+      const float tonemapped_off = worst(copy_of(tonemapped).Get(), test.output, own_place);
+      const bool passed = blurred_off <= STEP && tonemapped_off <= 2.f * STEP && worst_picture <= 3.f * STEP && worst_motion <= 0.5f;
+      std::cout << (passed ? "PASS: " : "FAIL: ") << label << "the picture is at most " << worst_picture << " pixels off (" << blurred_off << " after the first draw, " << tonemapped_off
+                << " after the second), the motion " << worst_motion << " render pixels\n";
       expect(passed, label + "off its place");
       const float hudless_off = worst(hudless.texture.Get(), test.output, own_place);
       expect(hudless_off <= BAR, label + "frame generation's HUD-less image is off the picture");
