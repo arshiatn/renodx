@@ -7,6 +7,9 @@ The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain prox
 - Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
   next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
   GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+- Fixed: with Ray-Traced Reflections or Specular Occlusion on, path-traced bounce light no longer loses the sun, the sky and surface
+  colours out of view. (Not run in game.)
+- Fixed: with either of them on, Path-Traced Ambient no longer goes black while Steady Bounce Light is off. (Not run in game.)
 
 ## Rendering modes
 
