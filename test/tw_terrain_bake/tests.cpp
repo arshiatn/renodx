@@ -12,9 +12,14 @@
 //   state: everything bound after the redraw is what was bound before it; the game's picture is the same bytes with the bake.
 //   the third target: mean |d| <= 1 / 255, ground and rocks.
 //   the campaign's fog of war (each form of the join, dry and with snow, the custom tile too): the game's picture with it, its map a ramp in
-//        x and z, the four edges of its world in view: (i), and the colour's mean and 95th at most 1.5 times those of the same frame without it.
+//        x and z, the four edges of its world in view (dry): (i); and the join alone, with the game's own sums in the levels' place, so that no error of
+//        the levels stands in the number: tiles, custom tile and rocks each as a twin (below) of the same frame without the fog. Snow lies bright
+//        on the fog's dark ground, so a pixel with a little more or less of it is off by more there than without the fog. Its reflectance says
+//        how much lies on it, and holds no fog: pixels off in it by over the twins' 0.0005 are left out in both, at most 1 in 10 of a part.
+//   the fog of war in the layers' sums (a custom tile's own): the levels' colour against the game's, as a twin of the frame without the fog.
 //   twins: a TDD join's colour (mean and 95th), gloss and reflectance at most 1.5 times those of its vanilla twin in the same frame
-//        (under 0.0005 counts as 0.0005: an eighth of an 8-bit step).
+//        (under 0.0005 counts as 0.0005: an eighth of an 8-bit step). The game's picture is in floats here: its 8 bits alone are off by a
+//        quarter of a step on average, twice as much.
 //   every join: each material a number and its normal's length 1, in view and where nothing was drawn; the pages' join not black there.
 //        Maps that the game's shader does not bind hold no number (NaN) in the probe, so a read of one fails all of it.
 //   16 bits of depth over 512 m, at three heights of the range: at most 1 ground pixel in 1000 whose colour error differs by over
@@ -563,8 +568,9 @@ static void MakeMaterials() {
   SetConstants("rigid_faction_colours", std::vector<Float4>(4, {0.5f, 0.5f, 0.5f, 1.f}));
 }
 
-// The fog of war's: a world whose four edges view_a sees, and how far its map reaches past it.
-constexpr Float4 SHROUD_BOUNDS = {-30.f, -40.f, 45.f, 60.f};
+// The fog of war's: a world whose four edges view_a sees, and how far its map reaches past it. Under snow the far edge lies past the ground: little
+// of it is bare there, and the inset's fault shows only on that.
+static Float4 ShroudBounds(float snow) { return {-30.f, -40.f, 45.f, snow > 0.f ? 60.f : 30.f}; }
 constexpr Float4 SHROUD_INSET = {0.08f, 0.05f, 0.f, 0.f};
 
 static void SetWeather(float snow, bool rain, bool shroud) {
@@ -572,7 +578,7 @@ static void SetWeather(float snow, bool rain, bool shroud) {
   const uint32_t type = (rain ? 1 : 0);
   std::memcpy(&fall[1], &type, 4);
   SetConstants("weather_shared", {{0.3f, 0.2f, 0.f, 0.f}, fall, {0.f, 0.f, 0.4f, 0.2f}, {0.3f, 0.f, 0.f, 0.f}});
-  SetConstants("shroud_PS", {{shroud ? 1.f : 0.f, 0.f, 0.f, 0.f}, SHROUD_BOUNDS, {}, {}, SHROUD_INSET});
+  SetConstants("shroud_PS", {{shroud ? 1.f : 0.f, 0.f, 0.f, 0.f}, ShroudBounds(snow), {}, {}, SHROUD_INSET});
 }
 
 // ---- the camera ----
@@ -772,8 +778,8 @@ static void Print(const char* name, ID3D11Texture2D* texture) {
   std::printf("\n");
 }
 
-// A picture beside the exe: a G-buffer target as it is, or a float target's red times `scale` as grey.
-static void Save(const char* name, ID3D11Texture2D* texture, float scale) {
+// A float target beside the exe as a picture, times `scale`: its colours, or its red as grey.
+static void Save(const char* name, ID3D11Texture2D* texture, bool is_grey, float scale) {
   const auto bytes = ReadTexture(texture);
   std::vector<uint8_t> file(54 + (size_t{WIDTH} * HEIGHT * 3));
   const auto word = [&](size_t at, uint32_t value) { std::memcpy(file.data() + at, &value, 4); };
@@ -785,12 +791,10 @@ static void Save(const char* name, ID3D11Texture2D* texture, float scale) {
   word(18, WIDTH);
   word(22, static_cast<uint32_t>(-static_cast<int32_t>(HEIGHT)));
   word(26, 1 | (24 << 16));
-  const size_t texel = bytes.size() / (size_t{WIDTH} * HEIGHT);
-  for (size_t index = 0; index < size_t{WIDTH} * HEIGHT; ++index) {
+  const std::span values(reinterpret_cast<const Float4*>(bytes.data()), size_t{WIDTH} * HEIGHT);
+  for (size_t index = 0; index < values.size(); ++index) {
     for (size_t channel = 0; channel < 3; ++channel) {
-      file[54 + (index * 3) + channel] =
-          (texel == 4 ? bytes[(index * 4) + channel]
-                      : static_cast<uint8_t>(std::clamp(reinterpret_cast<const float*>(bytes.data() + (index * texel))[0] * scale, 0.f, 1.f) * 255.f));
+      file[54 + (index * 3) + channel] = static_cast<uint8_t>(std::clamp(values[index][is_grey ? 0 : 2 - channel] * scale, 0.f, 1.f) * 255.f);
     }
   }
   std::ofstream(name, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
@@ -850,7 +854,7 @@ static void MakeStates() {
   for (size_t index = 0; index < 3; ++index) {
     frame.sums[index] = MakeTarget(SUM);
     frame.rock_targets[index] = MakeTarget(SUM);
-    frame.gbuffer[index] = MakeTarget(DXGI_FORMAT_B8G8R8A8_UNORM);
+    frame.gbuffer[index] = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);  // (B8G8R8A8_UNORM in the game)
   }
   frame.projected_depth = MakeTarget(DXGI_FORMAT_R32_FLOAT);
   frame.spare = MakeTarget(DXGI_FORMAT_R8_UNORM);
@@ -1191,20 +1195,25 @@ struct ProbeConstants {
 };
 constexpr uint32_t FLAG_ROCK_NORMAL_WEIGHTED = 1;
 constexpr uint32_t FLAG_EMPTY_THROUGH_SUMS = 2;
+constexpr uint32_t FLAG_GAME_SUMS = 8;
+constexpr uint32_t FLAG_SUMS_ALONE = 16;
 
 static ComPtr<ID3D11Buffer> probe_buffer;
 static std::array<Target, 2> probe_outputs;
 static ComPtr<ID3D11ShaderResourceView> no_number;  // what the game's join does not bind
 
+constexpr double LEAST = 0.0005;  // an eighth of an 8-bit step: less counts as this much
+
 struct Share {
   size_t count = 0;
+  size_t left_out = 0;  // with another amount of snow than the game's
   size_t not_numbers = 0;
   double colour_mean = 0., colour_95 = 0., normal_median = 0., gloss_mean = 0., reflectance_mean = 0., specular_mean = 0.;
   [[nodiscard]] bool Passes() const { return count > 0 && colour_mean <= 0.02 && colour_95 <= 0.06 && normal_median <= 5. && gloss_mean <= 0.05; }
   [[nodiscard]] bool ColourPasses() const { return count > 0 && colour_mean <= 0.02 && colour_95 <= 0.06; }
   // Against the vanilla twin's in the same frame.
   [[nodiscard]] bool IsTwinOf(const Share& vanilla) const {
-    const auto is_close = [](double value, double twin) { return value <= std::max(1.5 * twin, 0.0005); };
+    const auto is_close = [](double value, double twin) { return value <= std::max(1.5 * twin, LEAST); };
     return is_close(colour_mean, vanilla.colour_mean) && is_close(colour_95, vanilla.colour_95) && is_close(gloss_mean, vanilla.gloss_mean)
            && is_close(reflectance_mean, vanilla.reflectance_mean);
   }
@@ -1250,6 +1259,8 @@ static void BindHits(const terrain::Bake& bake, uint32_t join, const ProbeConsta
   for (const auto& target : frame.rock_targets) resources.push_back(target.view.Get());
   context->CSSetShaderResources(0, static_cast<UINT>(resources.size()), resources.data());
   context->CSSetShaderResources(33, 1, (handed_inputs != nullptr ? handed_inputs->maps.back() : views.at("s_shroud")).GetAddressOf());
+  const std::array<ID3D11ShaderResourceView*, terrain::SUMS> game_sums = {frame.sums[0].view.Get(), frame.sums[1].view.Get(), frame.sums[2].view.Get()};
+  context->CSSetShaderResources(34, terrain::SUMS, game_sums.data());
   const std::array<ID3D11SamplerState*, 2> samplers = {wrapped.Get(), clamped.Get()};
   context->CSSetSamplers(0, 2, samplers.data());
 }
@@ -1261,7 +1272,8 @@ static ProbeConstants HitConstants(const terrain::Bake& bake, uint32_t join) {
   return constants;
 }
 
-static Result Hits(const terrain::Bake& bake, const ProbeConstants& constants, uint32_t join = 0x4EF8E3EA) {
+// `same_snow`: only the pixels on which as much snow lies as in the game's picture.
+static Result Hits(const terrain::Bake& bake, const ProbeConstants& constants, uint32_t join = 0x4EF8E3EA, bool same_snow = false) {
   BindHits(bake, join, constants);
   const std::array<ID3D11UnorderedAccessView*, 2> outputs = {probe_output_views[0].Get(), probe_output_views[1].Get()};
   context->CSSetUnorderedAccessViews(0, 2, outputs.data(), nullptr);
@@ -1279,6 +1291,10 @@ static Result Hits(const terrain::Bake& bake, const ProbeConstants& constants, u
     std::vector<float> colours, normals;
     for (size_t index = 0; index < notes.size(); ++index) {
       if (std::ranges::find(kinds, notes[index][0]) == kinds.end() || notes[index][2] < 0.2588f) continue;
+      if (same_snow && differences[index][3] > LEAST) {
+        ++values.left_out;
+        continue;
+      }
       // A number that is none counts as the worst.
       const auto whole = [](float value) { return std::isfinite(value) ? value : 180.f; };
       colours.push_back(whole(differences[index][0]));
@@ -1610,8 +1626,8 @@ int main(int count, char** arguments) {
       Print("game G-buffer", frame.gbuffer[index].texture.Get());
     }
     for (size_t index = 0; index < 2; ++index) Print("hits", probe_outputs[index].texture.Get());
-    Save("game_colour.bmp", frame.gbuffer[1].texture.Get(), 1.f);
-    Save("colour_error.bmp", probe_outputs[0].texture.Get(), 5.f);
+    Save("game_colour.bmp", frame.gbuffer[1].texture.Get(), false, 1.f);
+    Save("colour_error.bmp", probe_outputs[0].texture.Get(), true, 5.f);
   }
   messages_left();
   if (debug) return (failures == 0 ? 0 : 1);
@@ -1635,7 +1651,12 @@ int main(int count, char** arguments) {
     // The other joins, dry and in rain and snow; the TDD mod's after their vanilla twins.
     const std::map<uint32_t, uint32_t> twins = {{0x9F311B72u, 0x4EF8E3EAu}, {0x0E413749u, 0x03D1BE47u}, {0x3C8F0186u, 0xC219B2B6u}, {0xDB48F972u, 0xF300474Du}};
     std::map<std::pair<uint32_t, bool>, Share> grounds;
-    std::map<std::pair<uint32_t, bool>, Result> clear;  // each without the fog of war
+    std::map<std::pair<uint32_t, bool>, Result> clear;  // each without the fog of war, at the game's own sums
+    const auto join_alone = [&](uint32_t join) {
+      ProbeConstants constants = HitConstants(bake, join);
+      constants.flags = FLAG_GAME_SUMS;
+      return Hits(bake, constants, join, true);
+    };
     const auto old_join = planted("join_probe_planted.cso");
     const auto old_points = planted("join_probe_points_planted.cso");
     // The join of another commit and this one's, at every pixel and at every place without a layer: the same numbers.
@@ -1689,7 +1710,7 @@ int main(int count, char** arguments) {
         Bar("  each of its materials is whole where nothing was drawn", empty.count > 0 && empty.not_whole == 0 && empty.darkest > 0.05f);
         if (has_pair) compare_pair(join);
         grounds[{join, weather}] = result.all_ground;
-        clear[{join, weather}] = result;
+        clear[{join, weather}] = join_alone(join);
         const auto twin = twins.find(join);
         // The first form: the far maps by the distance, a smooth edge of the snow, no form for the pages' empty places.
         if (join == 0xF300474Du || join == 0xDB48F972u) {
@@ -1726,11 +1747,17 @@ int main(int count, char** arguments) {
       bake_and_draw(view_a, {.join = join, .layer = (join == 0x9F311B72u ? 0x9AE10D4Fu : 0x60A41D54u), .rock = (join == 0x9F311B72u ? 0x41741DC5u : 0x17F0F5DCu)}, weather ? 0.7f : 0.f,
                     weather, true);
       const auto is_near = [&](const char* cell) {
-        const Result result = Hits(bake, HitConstants(bake, join), join);
-        Say(cell, "tiles", result.ground);
-        Say(cell, "custom", result.custom);
-        Say(cell, "rocks", result.rock);
-        return result.all_ground.Passes() && result.rock.Passes() && result.ground.IsTwinOf(without.ground) && result.custom.IsTwinOf(without.custom) && result.rock.IsTwinOf(without.rock);
+        const Result whole = Hits(bake, HitConstants(bake, join), join);
+        Say(cell, "ground", whole.all_ground);
+        Say(cell, "rocks", whole.rock);
+        bool passes = whole.all_ground.Passes() && whole.rock.Passes();
+        const Result alone = join_alone(join);
+        for (const auto& [part, share, twin] : {std::tuple{"tiles", &alone.ground, &without.ground}, std::tuple{"custom", &alone.custom, &without.custom}, std::tuple{"rocks", &alone.rock, &without.rock}}) {
+          Say("    the join alone", part, *share);
+          std::printf("      without the fog: colour %.4f / 95th %.4f; left out for their snow %zu and %zu px\n", twin->colour_mean, twin->colour_95, share->left_out, twin->left_out);
+          passes = passes && share->IsTwinOf(*twin) && share->count >= 9 * share->left_out && twin->count >= 9 * twin->left_out;
+        }
+        return passes;
       };
       Bar(name.data(), is_near(name.data()));
       if (weather && join != 0xC4631712u) {  // (that one has no snow)
@@ -1738,10 +1765,34 @@ int main(int count, char** arguments) {
         Control("the fog of war over the snow", !is_near("  over the snow"));
         probe = kept;
       }
-      SetConstants("shroud_PS", {{1.f, 0.f, 0.f, 0.f}, SHROUD_BOUNDS, {}, {}, {}});
+      SetConstants("shroud_PS", {{1.f, 0.f, 0.f, 0.f}, ShroudBounds(weather ? 0.7f : 0.f), {}, {}, {}});
       Control("the fog of war without its inset", !is_near("  without the inset"));
       SetWeather(weather ? 0.7f : 0.f, weather, false);
       Control("no fog of war at the hits", !is_near("  without it"));
+    }
+    {
+      const auto sums_alone = [&](const char* cell) {
+        ProbeConstants constants = HitConstants(bake, 0x4EF8E3EA);
+        constants.flags = FLAG_SUMS_ALONE;
+        const Result result = Hits(bake, constants);
+        Say(cell, "tiles", result.ground);
+        Say(cell, "custom", result.custom);
+        return result;
+      };
+      bake_and_draw(view_a, {}, 0.f, false);
+      const Result without = sums_alone("the sums");
+      const auto is_near = [&](const char* cell) {
+        const Result result = sums_alone(cell);
+        return result.ground.IsTwinOf(without.ground) && result.custom.IsTwinOf(without.custom);
+      };
+      bake_and_draw(view_a, {}, 0.f, false, true);
+      Bar("the sums in the fog of war", is_near("the sums in the fog of war"));
+      // The levels as they were when the bake took the fog out of its draws.
+      SetWeather(0.f, false, false);
+      DrawGame(view_a, {.bake = &bake});
+      SetWeather(0.f, false, true);
+      DrawGame(view_a, {});
+      Control("a custom tile baked without the fog of war", !is_near("  baked without it"));
     }
     {
       // No layer box in the frame: the infield's join has the game's form for it.
