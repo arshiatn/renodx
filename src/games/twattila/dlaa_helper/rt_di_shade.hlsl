@@ -67,6 +67,32 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
   if ((path_flags & PATH_TINT) != 0u) sun_share_tint[pixel] = float4(1.f - colour, 0.f);
 }
 
+// The sky's light arriving at a pixel (di_sky). `kept`, `weight`: as StoreSun's; a torch or the sun kept: 0. The exact ray is the module's own
+// first one, asked in its order (rt_rtxdi_pt_bridge.hlsli: grass near the start, then the surfaces).
+void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weight) {
+  float3 start = surface.origin;
+  float3 direction = kept.direction;
+  float3 arriving = 0.f;
+  if (RAB_IsSurfaceValid(surface)) {
+    if (kept.light == SKY_LIGHT && weight > 0.f) arriving = SkyArriving(surface, direction) / kept.solid_angle_pdf * weight;
+  } else if (positions[pixel].w > 0.f) {
+    // A surface without a memory takes one ray of its own, as it does for the sun (StoreSun).
+    const float4 position = positions[pixel];
+    const float3 normal = SurfaceNormal(int2(pixel), position);
+    start = position.xyz + DiRayStart(pixel, position, StartPlace(position), normal);
+    direction = CosineDirection(normal, Random(uint4(pixel, frame, DIM_DI_INITIAL + 4u)), Random(uint4(pixel, frame, DIM_DI_INITIAL + 5u)));
+    arriving = SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal);
+  }
+  if (any(arriving > 0.f) && (!FirstSkyOpen(start, direction, sky_range) || SURFACE_OCCLUDED(start, direction, sky_range))) arriving = 0.f;
+  // The smoke on the final ray's way, as on a torch's (TorchSmokeLeft, its number is free here: one pick a pixel), to the paths' own end of the sky
+  // and seen from where theirs is (rt_path.hlsli SMOKE_SKY_WAY, SmokeLeft): in the frames in which the paths bring this sky they dim it by the same
+  // smoke (rt_pt_final.hlsl) [NV: RTXDI fdbd9b3 ShadingHelpers.hlsli:80-96, RAB_VisibilityTest.hlsli:82-139].
+  if (any(arriving > 0.f) && (di_flags & DI_SMOKE) != 0u) {
+    arriving *= SmokeAlong(start, direction, 1.0e4f * 1.001f, start - direction * distance(start, sun[uint2(1, 0)].xyz), SMOKE_FAINT, Random(uint4(pixel, frame, DIM_SMOKE_TORCH)));
+  }
+  di_sky[pixel] = float4(DiRounded(DiKept(arriving), false), 0.f);
+}
+
 // The pixel's DI light into the addon's textures, the one place they are written (DI_PAIR leaves this
 // function out): slm, skinlm: the game's two light models, the other 0; no ambient occlusion on either (R-2412).
 // ours: the one writer of the addon's two DI textures, the pixel's light by its model.
@@ -112,7 +138,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       kept = light_sample;
       kept_weight = weight;
 #endif
-      if (light_sample.light != RTXDI_InvalidLightIndex && light_sample.light != SUN_LIGHT && weight > 0.f
+      if (light_sample.light != RTXDI_InvalidLightIndex && light_sample.light != SUN_LIGHT && light_sample.light != SKY_LIGHT && weight > 0.f
           && RAB_GetConservativeVisibility(surface, light_sample)) {
         // Before the lobes' cut [NV: dxvk-remix integrator_direct.slangh:234, :556-559]; the sun's share (kept_weight, StoreSun) has
         // its own smoke ray.
@@ -144,5 +170,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
   DiStore(id.xy, surface.texel.w & 0xFFu, light);
   if ((di_flags & DI_SUN) != 0u) StoreSun(id.xy, surface, kept, kept_weight);
+  if ((di_flags & DI_SKY) != 0u) StoreSky(id.xy, surface, kept, kept_weight);
 #endif
 }

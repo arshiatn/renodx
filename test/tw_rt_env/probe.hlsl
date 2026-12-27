@@ -4,7 +4,7 @@
  */
 
 // tests.cpp's reads of the helper's own rt_env.hlsli, the sky, the density, the draws and a receiver's factor, into a buffer;
-// and the maps the test makes itself. open_sky.hlsli: rt_path.hlsli's AmbientCube and OpenSky, cut out of it by the test.
+// and the maps the test makes itself. open_sky.hlsli: rt_sky.hlsli's AmbientCube and OpenSky, cut out of it by the test.
 Texture2DArray<float4> packed : register(t1);  // env_map's faces, texel by texel
 Texture2D<float4> sun : register(t2);
 SamplerState alpha_sampler : register(s0);

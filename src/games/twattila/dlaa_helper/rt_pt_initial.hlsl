@@ -138,8 +138,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if !defined(PT_MATTE)
       if (any(shine_weight > 0.f)) reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb * smoke + smoke_light * shine_weight, reflection[pixel].a));
 #endif
-      // None on a way that met nothing where the paths bring no sky: the game's own ambient stands undimmed there (rt_path.hlsli PathTraceTexel).
-      if (user_data.first_distance >= SKY_HIT_DISTANCE && !PT_FIRST_SKY) smoke_light = 0.f;
+      // None on a way that met nothing where the sky is the game's own ambient: that stands undimmed there (rt_path.hlsli PathTraceTexel). The sky
+      // of the torches' memory is dimmed by its own ray (rt_di_shade.hlsl StoreSky).
+      if (user_data.first_distance >= SKY_HIT_DISTANCE && !PT_AMBIENT_SKY) smoke_light = 0.f;
       bounce[pixel] = StoredHalf(float4(bounce[pixel].rgb * smoke + smoke_light * matte_weight, 0.f));
     }
   }

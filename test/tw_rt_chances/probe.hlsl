@@ -39,6 +39,7 @@
 #define PT_MINIMUM_THROUGHPUT 0.f
 #define PT_ROULETTE_CONTINUE 1.f
 #define PT_FIRST_SKY false
+#define PT_AMBIENT_SKY false
 #define PT_SKY_READ false
 #define PT_SHINE_ON false
 #define PT_GUIDE_F0(pixel) float3(0.f, 0.f, 0.f)

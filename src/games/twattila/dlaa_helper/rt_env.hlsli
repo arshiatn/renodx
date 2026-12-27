@@ -74,7 +74,7 @@ float3 EnvPlane(float3 normal) {
 }
 
 // Game's Look: what a surface facing `normal` multiplies its cosine rays' sky by, so that with all of it open it gets the
-// game's ambient there, `open_sky` (rt_path.hlsli's OpenSky(normal)): that over what the map alone brings it (EnvPlane), both
+// game's ambient there, `open_sky` (rt_sky.hlsli's OpenSky(normal)): that over what the map alone brings it (EnvPlane), both
 // with the game's scale. `normal` is the one the rays
 // were drawn around. Never stored with a sample's light: another surface that takes the sample over has its own.
 // [OURS: RTXPT has no such factor. No map alone gives the game's ambient (its squared blend has odd degrees, which a cosine
