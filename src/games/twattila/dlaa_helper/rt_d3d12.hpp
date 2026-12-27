@@ -8571,6 +8571,8 @@ class RtScene12 {
         if (form == 2u && SkyFault() == 6) take_picture();
         sky_form_frame_ = frame;
       } else if (sky_form_frame_ != frame) {
+        // This request's cube first: one of another side is a new texture, the bake would read it before its first copy.
+        if (sky_form_ == 2u && environment_sent) EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
         BakeSky(list, (sky_form_frame_ != UINT32_MAX && frame - sky_form_frame_ <= 1u) ? sky_form_ : 0u, sky_fog_ && SkyFault() != 7);
       }
       BindHeaps(list);
@@ -18465,16 +18467,16 @@ class RtScene12 {
     if (new_cube) {
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = size, .Height = size, .DepthOrArraySize = slices, .MipLevels = 1,
                                         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}};
-      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
-                                                  IID_PPV_ARGS(environment_cube_.ReleaseAndGetAddressOf())))) {
-        return refuse("no memory for its cube");
-      }
+      const bool made = SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                                   IID_PPV_ARGS(environment_cube_.ReleaseAndGetAddressOf())));
       environment_count_ = 0;
+      // Without memory too: the last cube is gone, and the fog on the rays' ways still reads t34. Empty views, never ones onto freed memory.
       for (UINT table = 0; table < TABLES; ++table) {
         device_->CreateShaderResourceView(environment_cube_.Get(), &ENVIRONMENT_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + ENVIRONMENT));
         device_->CreateShaderResourceView(FogSky(), &FOG_SKY_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + FOG_SKY));
       }
       WritePictureViews();
+      if (!made) return refuse("no memory for its cube");
     }
     if (count != environment_count_) {
       std::array<D3D12_RESOURCE_BARRIER, 2> barriers = {

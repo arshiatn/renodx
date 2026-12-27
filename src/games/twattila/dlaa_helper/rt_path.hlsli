@@ -4704,7 +4704,7 @@ float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
   const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);
   if (sky.a == 0.f || (path_flags & PATH_REFLECT_FOG) == 0u || sun[uint2(LEG_FOG_TEXEL, 0)].w != 0.f) return sky.rgb;
   const FogOnWay fog = FogBetween(start, start + direction * SKY_FOG_DISTANCE, seen);
-  return BattleSkyOf(sky, fog.light, fog.left, fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f));
+  return BATTLE_SKY_OF(sky, fog.light, fog.left, fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f));
 }
 
 // The specular occlusion into the output of the texture's own format: R8_UNORM at u21, and in the whole form's builds

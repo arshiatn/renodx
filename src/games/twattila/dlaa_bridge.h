@@ -372,9 +372,10 @@ constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
 // A helper that does not know it runs the request's other bits: today's form.
 constexpr uint32_t RT_RESTIR_PT_BOUNCE = 32768;
 // With RT_PATH_AMBIENT, two bits: the sky the paths' rays bring, baked into a map (rt_env.hlsli). 0: no map, the game's ambient by direction
-// as before; 1: Game's Look, the map fitted to the game's six ambient colours; 2: NVIDIA's, the game's own sky cube as it is, from slices 0
-// to 5 of `rt_environment` (rt_environment_size and _count in the same request; without them the helper takes 1). The frame's reflections
-// follow the Light Bounce's. Older helpers ignore them.
+// as before; 1: Game's Look, the map fitted to the game's six ambient colours; 2: NVIDIA's, the game's own sky cube, from slices 0 to 5 of
+// `rt_environment` (rt_environment_size and _count in the same request; without them the helper takes 1), as it is or, with
+// RT_REFLECTIONS_FOG and the cube the fog reads (slices 6 to 11), through the game's fog. The frame's reflections follow the Light
+// Bounce's. Older helpers ignore them.
 constexpr uint32_t RT_RESTIR_SKY_FORM_SHIFT = 17;
 // With RT_PATH_TRACING: the Rays step's one ray (Attila 64), not Path Tracing at 0 Bounces: neither the firefly filter nor the roulette
 // [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:111-161]. Older helpers ignore it.
@@ -744,8 +745,8 @@ constexpr uint32_t RT_PATH_CACHE_FILL = 65536;
 // The colour (`color`, last frame's when the paths read it) holds the light's square root (DLSS L, M, Ray Reconstruction).
 constexpr uint32_t RT_PATH_COLOR_SQUARE_ROOT = 131072;
 // The game's fog on the rays' ways (a reflections request's; helpers before 97 ignore it; a Light Bounce request's too, on every part of
-// its paths, with the cube below), by the numbers the addon wrote into the sun texture's texels 9-13 (rt_battle_fog.hlsli's head has all
-// their forms).
+// its paths and in the baked map of the sky form 2, with the cube below), by the numbers the addon wrote into the sun texture's texels
+// 9-13 (rt_battle_fog.hlsli's head has all their forms).
 constexpr uint32_t RT_REFLECTIONS_FOG = 262144;
 // Steadier Water Reflections (a reflections request's; helpers before 105 ignore it): a reflection too smooth
 // to be filtered (calm water) within the range its neighbours show (rt_reflect_filter.cs_6_5.hlsl).

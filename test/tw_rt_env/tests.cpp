@@ -1770,7 +1770,7 @@ int main(int argc, char** argv) {
        .caught = [](const Result& result) { return result.picture_missed != 0; }},
       {.name = "M38 the sky's blocks on another face", .file = ENCODER, .text = "OutputTexture[uint3(blockCoord, faceIndex)] = block;", .instead = "OutputTexture[uint3(blockCoord, faceIndex ^ 1)] = block;", .cube = PICTURES,
        .caught = [](const Result& result) { return result.picture_unpacked <= 1.0 && result.picture_off_second > 1.0; }},
-      {.name = "M39 the fog's own light left out", .file = BAKE, .text = "BattleSkyOf(sky, way.rgb, way.www,", .instead = "BattleSkyOf(sky, 0.f, way.www,", .cube = FOGS,
+      {.name = "M39 the fog's own light left out", .file = BAKE, .text = "BATTLE_SKY_OF(sky, way.rgb, way.www,", .instead = "BATTLE_SKY_OF(sky, 0.f, way.www,", .cube = FOGS,
        .caught = [](const Result& result) { return result.fog_flat[0] > 0.015 && result.fog_flat[1] > 0.015; }},
       {.name = "M40 the clouds' cover not asked", .file = FOG, .text = "sky.rgb + sky.a * (light", .instead = "sky.rgb + 1.f * (light", .cube = FOGS,
        .caught = [](const Result& result) { return result.fog_flat[0] <= 0.015 && result.fog_flat[1] > 0.015; }},

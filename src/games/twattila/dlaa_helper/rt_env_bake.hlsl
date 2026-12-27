@@ -320,7 +320,7 @@ void FirstMips(uint3 id, bool from_picture) {
       if (fogged && sky.a > 0.f) {
         const float4 way = BattleFogOnWay(sun[uint2(BATTLE_FOG_TEXEL, 0u)], sun[uint2(BATTLE_FOG_TEXEL + 1u, 0u)], sun[uint2(BATTLE_FOG_TEXEL + 2u, 0u)], 0.f, 0.f,
                                           direction * SKY_FOG_DISTANCE, fog_sky, alpha_sampler);
-        light = BattleSkyOf(sky, way.rgb, way.www, fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f));
+        light = BATTLE_SKY_OF(sky, way.rgb, way.www, fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f));
       }
     } else {
       [unroll]

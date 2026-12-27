@@ -127,11 +127,10 @@ float4 BattleFogOnWay(float4 a, float4 b, float4 c, float3 camera, float3 origin
 static const float SKY_FOG_DISTANCE = 13000.f;
 
 // The game's sky cube through that fog: `sky` its colour with the clouds in it, a how much of the bare sky is seen past them, `bare` the bare
-// sky, `light` and `left` the fog's over SKY_FOG_DISTANCE. For the shine by the ray (rt_path.hlsli SkyThroughFog, which says why the fog lies
-// on the bare sky alone), for the matte light in the map (rt_env_bake.hlsl).
-float3 BattleSkyOf(float4 sky, float3 light, float3 left, float3 bare) {
-  return max(sky.rgb + sky.a * (light - bare * (1.f - left)), 0.f);
-}
+// sky, `light` and `left` the fog's over SKY_FOG_DISTANCE, each one value and no sum. For the shine by the ray (rt_path.hlsli SkyThroughFog,
+// which says why the fog lies on the bare sky alone), for the matte light in the map (rt_env_bake.hlsl). A macro: from a function dxc
+// (1.9.2609.5) puts the same instructions of the paths' kernels in another order.
+#define BATTLE_SKY_OF(sky, light, left, bare) max(sky.rgb + sky.a * (light - bare * (1.f - left)), 0.f)
 
 #endif  // !defined(BATTLE_FOG_CURVE_ONLY)
 

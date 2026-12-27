@@ -2792,7 +2792,7 @@ constexpr auto OnSkyDomeDraw = []<typename Context>(Context& command) -> renodx:
     };
     made = made && SUCCEEDED(cover.device->CreateBlendState(&blend, cover.blend.GetAddressOf()));
     if (!made) {
-      renodx::utils::log::w(std::format("[Total War] Fog in Reflections: no room for the clouds' cover of the sky's cube of {}.", face.side));
+      renodx::utils::log::w(std::format("[Total War] Fog on Reflected and Bounced Light: no room for the clouds' cover of the sky's cube of {}.", face.side));
       cover.faces = {};
     }
   }

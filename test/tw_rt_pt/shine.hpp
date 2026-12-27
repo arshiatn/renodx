@@ -138,7 +138,7 @@ class ShineTest {
     Judge(misty_sky);
     const std::string through = "SkyThroughFog(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface))";
     faulty(sky, "FAULT_SKY_BARE", {{bridge, through, "environment.SampleLevel(alpha_sampler, direction, 0.f).rgb"}});
-    faulty(sky, "FAULT_SKY_HAZE_NOT_ITS_LIGHT", {{"rt_path.hlsli", "BattleSkyOf(sky, fog.light, ", "BattleSkyOf(sky, 0.f, "}});
+    faulty(sky, "FAULT_SKY_HAZE_NOT_ITS_LIGHT", {{"rt_path.hlsli", "BATTLE_SKY_OF(sky, fog.light, ", "BATTLE_SKY_OF(sky, 0.f, "}});
     faulty(misty_sky, "FAULT_SKY_HAZE_NOT_SEEN", {{bridge, through, "SkyThroughFog(PT_LEAVING_PLACE(surface), direction, false)"}});
     faulty(sky, "FAULT_SKY_HAZE_TWICE", {{bridge, "        PtSkies(from, ray.Direction, matte_sky, sky);", R"(        PtSkies(from, ray.Direction, matte_sky, sky);
 #if !defined(PT_MATTE)
