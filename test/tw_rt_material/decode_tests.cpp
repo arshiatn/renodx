@@ -442,6 +442,7 @@ int main(int argc, char** argv) {
         std::printf("  0x%08X reads inputs without words:%s\n", hash, error.c_str());
         break;
       }
+      bench.BindTerrain(shader, made);
       bench.DrawTruth(0, values, shader, constants, 0, 0);
       for (uint32_t i = 0; i < MOVED; ++i) bench.DrawTruth(i + 1, values, shader, constants, (i & 1) == 0 ? 1 : -1, i / 2);
       if (pair[0]) {

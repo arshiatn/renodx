@@ -62,6 +62,7 @@ if ($Step -ne 'run') {
       foreach ($folder in 'src\games\twattila', 'test\tw_rt_material') { New-Item -ItemType Directory -Force -Path (Join-Path $copy $folder) | Out-Null }
       foreach ($file in 'src\games\twattila\rt_material_forms.h', 'test\tw_rt_material\decode.hlsl') { Copy-Item -Force (Join-Path $tree[0] $file) (Join-Path $copy $file) }
       Copy-Item -Recurse -Force (Join-Path $tree[0] 'src\games\twattila\dlaa_helper') (Join-Path $copy 'src\games\twattila')
+      Copy-Item -Force (Join-Path $tree[0] 'src\games\twattila\*.hlsli') (Join-Path $copy 'src\games\twattila')
       # The number of reads, which an older decode.hlsl keeps to itself.
       $kernel = Join-Path $copy 'test\tw_rt_material\decode.hlsl'
       $text = [IO.File]::ReadAllText($kernel).Replace("`r`n", "`n")

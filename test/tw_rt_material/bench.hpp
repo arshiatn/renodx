@@ -464,6 +464,7 @@ struct Shader {
   // s_shroud's slots.
   UINT shroud_texture = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
   UINT shroud_sampler = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
+  UINT terrain_depth = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;  // s_depth_map's
 };
 
 // The texels of a draw as the lights read them (truth.hpp's Texel, without what this test does not use).
@@ -593,7 +594,10 @@ class Bench {
     }
     for (UINT i = 0; i < desc.BoundResources; ++i) {
       D3D11_SHADER_INPUT_BIND_DESC binding = {};
-      if (FAILED(reflection->GetResourceBindingDesc(i, &binding)) || std::string_view(binding.Name) != "s_shroud") continue;
+      if (FAILED(reflection->GetResourceBindingDesc(i, &binding)) || std::string_view(binding.Name) != "s_shroud") {
+        if (binding.Type == D3D_SIT_TEXTURE && std::string_view(binding.Name) == "s_depth_map") shader->terrain_depth = binding.BindPoint;
+        continue;
+      }
       (binding.Type == D3D_SIT_SAMPLER ? shader->shroud_sampler : shader->shroud_texture) = binding.BindPoint;
     }
     for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot) {
@@ -618,6 +622,20 @@ class Bench {
   void BindShroud(const Shader& shader, uint32_t which) {
     if (shader.shroud_texture < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) context_->PSSetShaderResources(shader.shroud_texture, 1, shrouds_[which - 1].GetAddressOf());
     context_->CSSetShaderResources(1, 1, shrouds_[which - 1].GetAddressOf());
+  }
+
+  // Grass: the terrain behind it is the triangle's own plane (MakeConstants has the view). Where the terrain lies more than 15 m behind a
+  // blade the game keeps the whole blade.
+  void BindTerrain(const Shader& shader, const Case& made) {
+    if (shader.layout != material::Layout::GRASS || shader.terrain_depth >= D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) return;
+    const D3D11_TEXTURE2D_DESC desc = {1, 1, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const auto depth = static_cast<float>(made.distance);
+    const D3D11_SUBRESOURCE_DATA init = {&depth, sizeof(depth), 0};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    device_->CreateTexture2D(&desc, &init, texture.GetAddressOf());
+    device_->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf());
+    context_->PSSetShaderResources(shader.terrain_depth, 1, view.GetAddressOf());
   }
 
   // The run's constants, over random ones.
@@ -667,6 +685,9 @@ class Bench {
       // Cloth of one colour on both sides shows its own map. (Whole numbers: moved, they were no longer the same.)
       set("g_fore_colour", {1, 1, 1, 1});
       set("g_back_colour", {1, 1, 1, 1});
+    }
+    if (shader.layout == material::Layout::GRASS) {  // it looks straight at the triangle
+      set("inv_view", {1, 0, -made.facing[0], 0, 0, 1, -made.facing[1], 0, 0, 0, -made.facing[2], 0, 0, 0, 0, 1});
     }
     if (run.shroud != 0) {
       const Floats bounds = ShroudBounds(made);
