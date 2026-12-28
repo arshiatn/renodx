@@ -41,6 +41,9 @@
 // 12. Four materials in squares, each pair apart in one of albedo, roughness and specular albedo at least: no sample of another
 //    material, from the history or a neighbour.
 // 13. A kept sample's age: every one lives to 25 frames, none past 50, between them each texel its own limit.
+// 15. A body that comes toward the camera, by 5, 20 and 100 mm a frame at 10 m, the places from the map's origin (every game but Attila), its
+//    scene the rays' offset under its rays' starts: with the ray-traced bias correction the even sky's light stays 1 and even (deviation at
+//    most 0.01), its way in the shared motion's depth or not. Part 22 asks the same from the eye and can not see a fault of this form alone.
 // 16. A black plate 0.3 m over half the ground under a camera that moves: RTXDI's ray-traced bias correction gives the light its closed form
 //    has within 2 %, at the edge too. The first band, 0.64 to 1.28 m under the plate, is said and not judged: 0.92 of a light that is itself
 //    2 to 4 % of the open sky's. The second band's light is close to the bar, and 24 frames of it have a standard error of 0.008: 6144 are
@@ -1638,17 +1641,19 @@ int main(int argc, char** argv) {
   const auto part_plate_eye = [&]() {
     return plate_right({.sample = Sample::Plate, .ray_traced = true, .from_eye = true, .ceiling = 0.3f}, "the same, the places from the eye", PLATE_FRAMES);
   };
-  const auto body_right = [&](bool two_channels) {
+  const auto body_right = [&](std::initializer_list<float> speeds, bool from_eye, bool two_channels) {
     constexpr int FRAMES = 16;
     constexpr int JUDGED = 4;
-    for (const float speed : {0.004f, 0.005f, 0.02f, 0.1f}) {
+    // rt_scene.hlsli SurfaceOffset at 10 m; from the eye the scene lies where it is drawn, the starts are off it.
+    const float scene_height = (from_eye ? -CAMERA_HEIGHT : -0.013f);
+    for (const float speed : speeds) {
       double light = 0.0;
       double deviation = 0.0;
       for (int index = 0; index < FRAMES; ++index) {
         const float height = index * speed;
-        const Scene scene = level_plane(0.f, height - CAMERA_HEIGHT, 10.f, 60.f);  // where it is drawn, the starts are off it
+        const Scene scene = level_plane(0.f, height + scene_height, 10.f, 60.f);
         bound_scene = nullptr;
-        run_frame(scene, {.moved = true, .body = height, .body_speed = speed, .two_channels = two_channels, .ray_traced = true, .from_eye = true, .history = index > 0});
+        run_frame(scene, {.moved = true, .body = height, .body_speed = speed, .two_channels = two_channels, .ray_traced = true, .from_eye = from_eye, .history = index > 0});
         bound_scene = nullptr;
         if (index < FRAMES - JUDGED) continue;
         std::vector<Float4> texels;
@@ -1668,7 +1673,8 @@ int main(int argc, char** argv) {
     return true;
   };
 
-  const auto part_body_eye = [&]() { return body_right(true) && body_right(false); };
+  const auto part_body = [&]() { return body_right({0.005f, 0.02f, 0.1f}, false, true) && body_right({0.005f, 0.02f, 0.1f}, false, false); };
+  const auto part_body_eye = [&]() { return body_right({0.004f, 0.005f, 0.02f, 0.1f}, true, true) && body_right({0.004f, 0.005f, 0.02f, 0.1f}, true, false); };
 
   const auto part_directions = [&]() {
     // Where the cube's light on a surface facing `normal` comes from: its directions weighed by light x cosine over the half sphere.
@@ -2822,7 +2828,7 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 33> parts = {{{"0 the host's settings", part_settings},
+  const std::array<std::pair<const char*, std::function<bool()>>, 34> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -2836,6 +2842,7 @@ int main(int argc, char** argv) {
                                                                                {"11 a merge's weight", part_weight},
                                                                                {"12 the materials", part_materials},
                                                                                {"13 the age", part_age},
+                                                                               {"15 a body that comes nearer", part_body},
                                                                                {"16 beside a plate, the camera moving", part_plate_drift},
                                                                                {"17 where the light comes from", part_directions},
                                                                                {"18 the shown light's filter", part_shown},
@@ -2908,6 +2915,8 @@ int main(int argc, char** argv) {
       {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli",
        "if (gi_history_moved) return GiSampleVisible(surface, sample_position);", "", 22},
       {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position)", "gi_today.moved", 22},
+      {"2b a body's way seen with places from the eye alone", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position)",
+       "gi_today.moved || (PlacesFromEye() && SurfaceGone(surface.place, surface.position))", 15},
       {"2b a body gone only past half of the old start", "rt_camera.hlsli", "min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));", "SurfaceOffset(place.w);", 22},
       {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(shared_motion.xy - camera_motion) >", "any(abs(shared_motion.xy) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
