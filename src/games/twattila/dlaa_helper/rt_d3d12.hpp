@@ -8341,8 +8341,8 @@ class RtScene12 {
   // hold of the scene, its worker idle.
   [[nodiscard]] bool MakingUnified() const {
 #if defined(RENODX_RECORDER)
-    // RENODX_TW_TEST_UNIFIED_IDLE_GOES=1 (tests only, a planted fault): the idle scene goes all the same.
-    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_IDLE_GOES", nullptr, 0) != 0) return false;
+    // RENODX_TW_TEST_UNIFIED_IDLE_GOES=1 (tests only, a planted fault): the idle scene goes all the same. A sorted twin counts here too.
+    if (const bool goes = GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_IDLE_GOES", nullptr, 0) != 0; goes || MakingSortedTwin()) return !goes;
 #endif
     return std::ranges::any_of(std::initializer_list<const PipelineSet*>{&unified_set_, &pt_set_, &pt_material_set_, &water_set_, &water_material_set_}, [](const PipelineSet* set) {
       return set->making.valid() && set->making.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
@@ -28199,6 +28199,14 @@ class RtScene12 {
     uint32_t raw = 0;
     std::filesystem::path compare;
   };
+  // A recording's lock step waits for a sorted twin as for ReSTIR PT's sets: main.cpp holds the recording's start back meanwhile (MakingUnified).
+  // A function here for the player's line numbers (ReadOutputForm below).
+  [[nodiscard]] bool MakingSortedTwin() const {
+    return std::ranges::any_of(sorted_twins_, [](const auto& entry) {
+      const auto& [own, twin] = entry;
+      return twin.making.valid() && twin.making.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    });
+  }
   // A play's output files: RENODX_TW_PLAY_OUTPUTS=1 raw (~2.5 GB at 4K), =hash the hash form (R-1966's trims), else none
   // (a helper without the hash form reads "hash" as 0: a stale exe writes no outputs, its compare exits 2);
   // RENODX_TW_PLAY_RAW=<groups> (with =hash only, comma-separated): `cache` the own cache's four chunks, `pictures` the four
