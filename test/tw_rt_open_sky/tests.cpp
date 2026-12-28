@@ -176,8 +176,10 @@
 //    not counted beside lit ones, none counted where all are black.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now [ask]]
-// ask: once its sums on the processor are done it prints "the card, please" and waits for a line, so that no ticket is held for them.
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now [part]]
+// part: one part's number; it runs with those that share its block, the others are left out.
+// RENODX_TW_TEST_ASK_CARD (tw_ask_for_card.ps1): once its sums on the processor are done it asks for the card and waits for a line, so that no
+// ticket is held for them.
 // exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
 // now: the old helper's values must hold, and the exact ones must fail somewhere in each part (CONTROL: the bias seen).
 #include <windows.h>
@@ -272,6 +274,7 @@ constexpr uint32_t SO_SAMPLES = 8;    // path_samples of the specular occlusion'
 constexpr uint32_t SO_FRAMES = 16;
 constexpr uint32_t SKY_SAMPLES = 8;   // path_samples of the sky's runs
 constexpr uint32_t SKY_FRAMES = 8;
+constexpr uint64_t CACHE_ROOM_BYTES = 512;  // of cache_owners behind its entries, as rt_d3d12.hpp makes it (rt_path.hlsli CACHE_ROOM)
 constexpr float CAMERA_HEIGHT = 10.f;  // over the ground (part 1 and 2)
 
 // The helper's GGX width of a roughness (rt_path.hlsli ReflectAlpha), for both lobes.
@@ -427,12 +430,19 @@ struct Fault {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now [ask]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now [part]]\n");
     return 2;
   }
   const std::string repository = argv[1];
   const std::string dxc_folder = argv[2];
   const bool expect_exact = argc <= 3 || std::string(argv[3]) != "now";
+  const int only_part = (argc > 4) ? std::atoi(argv[4]) : 0;
+  bool any_asked = false;
+  const auto asked_for = [&](std::initializer_list<int> parts) {
+    const bool here = argc <= 4 || std::ranges::find(parts, only_part) != parts.end();
+    any_asked = any_asked || here;
+    return here;
+  };
   int failures = 0;
 #define CHECK(x)                                                \
   do {                                                          \
@@ -860,8 +870,8 @@ int main(int argc, char** argv) {
     river_expected[index] = {light[0] / shown, light[1] / shown};
   });
 
-  if (argc > 4 && std::string_view(argv[4]) == "ask") {
-    std::printf("the card, please\n");  // run.ps1 waits for this line, takes the ticket and answers with one
+  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_ASK_CARD", nullptr, 0) != 0) {
+    std::printf("-- the card: %s%s | 5 | 2\n", (argc > 4) ? "part " : "every part", (argc > 4) ? argv[4] : "");  // the caller takes the ticket and answers with a line
     std::fflush(stdout);
     if (std::getchar() == EOF) return 1;
   }
@@ -1300,7 +1310,7 @@ int main(int argc, char** argv) {
     if (!holds || (other_must_fail && other)) ++failures;
   };
 
-  {
+  if (asked_for({1, 2, 7, 10, 11, 17, 18, 24, 26})) {
     std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 1.f, 0.f, 0.f});
     std::vector<float> roughness(positions.size());
     for (uint32_t y = 0; y < cell_height * view_cosines.size(); ++y) {
@@ -3027,7 +3037,7 @@ int main(int argc, char** argv) {
 
   // Part 3: PathTraceTexel's sky on open surfaces. A patch a normal, 100 m from the camera against its normal, on its own
   // quad (2 m), the patches apart beyond the 10 m the paths look.
-  {
+  if (asked_for({3})) {
     constexpr uint32_t COLUMNS = 8;
     const uint32_t rows = (static_cast<uint32_t>(surface_normals.size()) + COLUMNS - 1) / COLUMNS;
     const uint32_t cell_width = WIDTH / COLUMNS;
@@ -3451,7 +3461,7 @@ int main(int argc, char** argv) {
   // camera ray, FOG_RANGE 400 m). The same view twice: every pixel the sky, then every pixel a wall 1000 m away (past
   // FOG_RANGE: the same march). A roof 30 m up over the first 300 m shades part of each march from the sun and the two
   // lights. Today: a sky texel sun 1, no glow. Exact: the wall's values (the same rays), within the storage's rounding.
-  {
+  if (asked_for({4})) {
     // The fog a quarter of the view each way (960 x 540).
     constexpr uint32_t FOG_FRAMES = 4;
     const uint32_t fog_width = (WIDTH + 3) / 4;
@@ -3598,7 +3608,7 @@ int main(int argc, char** argv) {
   // distance is the first solid thing's or cloth's; and several rays a pixel over a solid's edge: the blockers' mean distance.
   // CONTROLS CONTROL_BLADE_OVER_CLOTH and CONTROL_BLOCKERS_OF_ALL_RAYS, the rules before, and CONTROL_SMOKE_IS_A_BLOCKER (a ray dimmed
   // by smoke alone counted with the blockers): each fails its own rows alone.
-  {
+  if (asked_for({5, 21})) {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
     constexpr uint32_t REUSE_TEST_JACOBIAN_SATURATE = 4096u;  // rt_reuse_bits.h (X06: today's abs)
@@ -4298,7 +4308,7 @@ int main(int argc, char** argv) {
   }
 
   // 6. AO at a quarter rate: every surface of a block is served in every frame.
-  {
+  if (asked_for({6})) {
     // Odd, in textures of even sides whose texels past the edge hold a surface: only the size tells them from the screen's.
     constexpr uint32_t QUARTER_WIDTH = 259;
     constexpr uint32_t QUARTER_HEIGHT = 67;
@@ -4385,7 +4395,7 @@ int main(int argc, char** argv) {
 
   // 8. The source's constants alone: one bounce texel in eight adds to each 32-bit sum (rt_cache_fill.cs_6_5.hlsl; the 8.0
   // below, not read from it: a fill with another share still passes here). The brightest recording's mean y is 21.
-  {
+  if (asked_for({8})) {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_path.hlsli");
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     const auto constant = [&](const std::string& name) {
@@ -4405,7 +4415,7 @@ int main(int argc, char** argv) {
   }
 
   // 9. White noise under Ray Reconstruction, without it the AO's gradient turn and the torches' white noise too.
-  {
+  if (asked_for({9})) {
     constexpr uint32_t SIDE = 512;
     constexpr uint32_t FRAMES = 8;
     constexpr float PIXEL = 0.001f;    // metres
@@ -4545,7 +4555,7 @@ int main(int argc, char** argv) {
   }
 
   // 12. Rays of ground drawn off the traced one start on the traced one.
-  {
+  if (asked_for({12})) {
     constexpr uint32_t PLACES = 15;
     constexpr uint32_t BLOCK = 8;  // columns a place, the first and the last sky
     constexpr uint32_t ACROSS_ALL = PLACES * BLOCK;
@@ -4771,7 +4781,7 @@ int main(int argc, char** argv) {
   }
 
   // 13. The corners' root descriptor beside the scene's, in the text.
-  {
+  if (asked_for({13})) {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp");
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     const std::string corners = "SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());";
@@ -4825,7 +4835,7 @@ int main(int argc, char** argv) {
   }
 
   // 14. The mark and the starts, in the text; and the host's side of the occlusion round the normal (part 19 sets the bit itself).
-  {
+  if (asked_for({14})) {
     struct Pin {
       const char* file;
       const char* text;
@@ -4881,7 +4891,7 @@ int main(int argc, char** argv) {
   }
 
   // 15 and 16. The learned lighting, and a hit's own pixel.
-  {
+  if (asked_for({15, 16})) {
     using Texels = std::vector<std::array<float, 4>>;
     // The camera 10 m over the ground, looking straight down, a pixel 5 mm: clip = (x, z, -, height) (rt_camera.hlsli ClipOf).
     constexpr float PIXEL = 0.005f;
@@ -4969,7 +4979,7 @@ int main(int argc, char** argv) {
       const auto empty_cells = [&] {
         const auto zeros = [&](uint64_t size) { return buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS); };
         return Cells{.keys = zeros(ENTRIES * 4ull), .radiance = zeros(ENTRIES * 16ull), .sums = zeros(ENTRIES * 16ull), .albedo = zeros(ENTRIES * 8ull),
-                     .owners = zeros(ENTRIES * 4ull), .fit = zeros(12 * 4), .kept = zeros(5 * 16)};
+                     .owners = zeros((ENTRIES * 4ull) + CACHE_ROOM_BYTES), .fit = zeros(12 * 4), .kept = zeros(5 * 16)};
       };
       const auto run_frame = [&](Pass* fill_pass, Pass* resolve_pass, const Cells& cells, uint32_t frame) {
         std::map<std::string, ID3D12Resource*> fill_bound = {{"scene", ground_scene.tlas.Get()}, {"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"light", light_texture.Get()},
@@ -5136,7 +5146,7 @@ int main(int argc, char** argv) {
   }
 
   // 19. The occlusion where no ray draws the reflection.
-  {
+  if (asked_for({19})) {
     constexpr uint32_t CELL = 64;
     constexpr uint32_t SPAN = CELL * 6;  // a column a roughness
     constexpr uint32_t FRAMES = 16;
@@ -5444,7 +5454,7 @@ int main(int argc, char** argv) {
   }
 
   // 20 to 23 and 25. The reflections' light and history, a texel's surface, the torches' kept share, the cache's ambient, the kept sky.
-  {
+  if (asked_for({20, 21, 22, 23, 25})) {
     using Texels = std::vector<std::array<float, 4>>;
     // Part 15's camera, straight over the ground.
     constexpr float PIXEL = 0.005f;
@@ -5866,7 +5876,7 @@ int main(int argc, char** argv) {
           const ComPtr<ID3D12Resource> radiance = zeros(ENTRIES * 16ull);
           const ComPtr<ID3D12Resource> sums = zeros(ENTRIES * 16ull);
           const ComPtr<ID3D12Resource> albedo = zeros(ENTRIES * 8ull);
-          const ComPtr<ID3D12Resource> owners = zeros(ENTRIES * 4ull);
+          const ComPtr<ID3D12Resource> owners = zeros((ENTRIES * 4ull) + CACHE_ROOM_BYTES);
           const ComPtr<ID3D12Resource> fit = zeros(12 * 4);
           const ComPtr<ID3D12Resource> kept = filled({{3.f, 4.f, 6.f, 1.f}, {0.f, 0.f, 0.f, 0.f}, {0.5f, 0.6f, 0.7f, 1.f}, {0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}});
           CHECK(execute());
@@ -6056,7 +6066,7 @@ int main(int argc, char** argv) {
 
   // 27, 28. Smoke on the reflections' rays. The camera far off, so that every pixel sees the floor alike; the floor half a metre a
   // pixel in the picture's lower half, the wall 40 m over it in the upper half, ten times as wide: what the paths look a hit up in.
-  {
+  if (asked_for({27, 28})) {
     constexpr uint32_t PATH_REFLECTIONS = 2u;
     constexpr uint32_t PATH_HISTORY_VALID = 8u;
     constexpr uint32_t PATH_GUIDES = 64u;
@@ -6462,7 +6472,7 @@ int main(int argc, char** argv) {
 
   // 26, last of all: the helper's views of Ray Reconstruction's specular albedo, each in the format its own line names, on the add-on's
   // texture. A view the texture can not have is an invalid call: the device is gone, and nothing can run behind the planted one.
-  {
+  if (asked_for({26})) {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp");
     const std::string helper((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     std::vector<std::string> views;
@@ -6494,6 +6504,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  CHECK(any_asked);  // a number that no part has
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
   return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
 }
