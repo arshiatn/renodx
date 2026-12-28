@@ -2353,6 +2353,21 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && ray_regeneration::Offered(); },
     };
     page.Add(ray_regeneration::row);
+    page.Add(new Setting{
+        .key = "RayTracedNrdExact",
+        .binding = &b.rt->nrd_exact,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "NRD Exact Light (Experimental)",
+        .section = section,
+        .tooltip = "NRD loses a little of the light it cleans (about 2% of the bounced light). On: it keeps it.\n"
+                   "Costs 1 to 2% of the ray tracing time on a fast card and 150 to 860 MB of video memory: more at higher\n"
+                   "resolutions and with torches at night. Leave it off if your card has little memory. Off: as before.",
+        .labels = {"Off", "On"},
+        .is_visible = [more_rt_rows, denoised, denoiser, gi_traced, reflections_are] {
+          return more_rt_rows() && !denoised() && denoiser() == ray_regeneration::DENOISER_NRD && (gi_traced() || reflections_are(REFLECTION_RAYS)());
+        },
+    });
     if (b.river_mirror) {
       page.Add(new Setting{
           .key = "RayTracedRiverMirror",

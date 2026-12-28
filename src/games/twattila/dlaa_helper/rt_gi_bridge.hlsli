@@ -6,7 +6,7 @@
 // ReSTIR GI in RTXDI's own form (R-2377): the bridge between RTXDI-Library's GI passes and the Light Bounce's texels, for
 // rt_gi_temporal, rt_gi_spatial and rt_gi_final. The passes and their settings are RTXPT 1.9.0's, but for the bright spots (RTX
 // Remix's filter in rt_gi_final) [REF Rtxpt\RTXDI\GITemporalResampling.hlsl, GISpatialResampling.hlsl, GIFinalShading.hlsl,
-// RtxdiApplicationSettings.cpp:80-112]:
+// RtxdiApplicationSettings.cpp:80-112], and with GI_EXACT_WEIGHTS for the weights (RAB_GetGISampleTargetPdfForSurface):
 //   paths (rt_path.hlsli PathTraceTexel, GI_RTXDI) -> each texel's initial sample (reuse_samples / reuse_data, set 1 - REUSE_SET)
 //   temporal -> array 0 (with last frame's array 1), and Reflection Reuse's reservoirs (set REUSE_SET)
 //   spatial  -> array 1 (next frame's history)
@@ -51,6 +51,9 @@ RWBuffer<float2> gi_offsets : register(u103);  // GI's own plain low-discrepancy
 static uint gi_own_fade = 0u;     // the pass's input's
 static uint gi_loaded_fade = 0u;  // the reservoir's loaded last
 static uint gi_fade = 0u;         // the chosen sample's
+#if defined(GI_EXACT_WEIGHTS)
+static float3 gi_normal = 0.f;    // the chosen sample's, its lit side
+#endif
 static bool gi_own_next = false;  // the library merges its input next, before any it loaded
 uint GiFadeBits(float number) { return (uint)(number * 65536.f) << 16; }
 float GiFadeOf(uint bits) { return (float)(bits >> 16) / 65536.f; }
@@ -63,6 +66,9 @@ RTXDI_GIReservoir GiLoadReservoir(RTXDI_ReservoirBufferParameters parameters, ui
 bool GiCombineReservoirs(inout RTXDI_GIReservoir reservoir, const RTXDI_GIReservoir added, float random, float target) {
   const bool taken = RTXDI_CombineGIReservoirs(reservoir, added, random, target);
   if (taken) gi_fade = gi_own_next ? gi_own_fade : gi_loaded_fade;
+#if defined(GI_EXACT_WEIGHTS)
+  if (taken) gi_normal = added.normal;
+#endif
   gi_own_next = false;
   return taken;
 }
@@ -73,7 +79,7 @@ cbuffer GiPass : register(b2) {
   RTXDI_GISpatialResamplingParameters gi_spatial;  // samplingRadius in bounce texels
   uint gi_block_row_pitch;
   uint gi_array_pitch;
-  float gi_boil_strength;  // on the bounce's reservoirs; 0: none (the player's; tests alone bring RTXPT's)
+  float gi_boil_strength;  // on the bounce's reservoirs; 0: none, but NRD Exact Light's: RTXDI's .2 (tests alone bring RTXPT's .35)
   uint gi_roles;           // rt_reuse_bits.h GI_*; the neighbour offsets' mask from bit 16
 };
 #define GI_ARRAY(role) (((gi_roles & (role)) != 0u) ? 1u : 0u)
@@ -264,7 +270,20 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface prev
 #endif
 
 // [REF RtxdiApplicationBridge.hlsli:797-803: the luminance of the reflected light.]
+// With GI_EXACT_WEIGHTS (NRD Exact Light, beside the ray-traced bias correction) the chosen sample's weight at another surface than the
+// pass's own is its light there x the Jacobian of the move to it, 0 where the sample turns its back: RTXDI's rule for ReSTIR PT, the merge's
+// Jacobian whole beside it (RAB_ValidateGISampleWithJacobian) [NV: RTXDI-Library Include\Rtxdi\PT\SpatialResampling.hlsli:199-216, :261-284,
+// PT\TemporalResampling.hlsli:342-359; Lin et al. 2022, "Generalized Resampled Importance Sampling", (35), (36)]. RTXDI's GI passes ask for
+// the light alone, and their ray ends just before the sample: a pixel behind a thin sheet then counts as one that could have found the lit
+// side, and beside walls without thickness, leaves, cloth and sails up to a quarter of the light is gone (NVIDIA's plain room with cloth).
+// [OURS: the join. NVIDIA's programs run these GI passes with the plain weight and limits (RTXPT RtxdiApplicationBridge.hlsli:785-795,
+// FullSample RAB_SpatialHelpers.hlsli:37-48, RTX Remix ResamplingFunctions.slangh:1515-1541).]
 float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
+#if defined(GI_EXACT_WEIGHTS)
+  const float jacobian = (any(surface.position != gi_today.position)
+                              ? RTXDI_CalculateJacobian(RAB_GetSurfaceWorldPos(surface), RAB_GetSurfaceWorldPos(gi_today), sample_position, gi_normal)
+                              : 1.f);
+#endif
 #if defined(GI_BIAS_RAYTRACED)
   if (surface.place.w > 0.f) {  // last frame's surface
     gi_history_moved = gi_today.moved || SurfaceGone(surface.place, surface.position);
@@ -278,14 +297,24 @@ float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_r
 #endif
   const float3 to_sample = GiToSample(surface, sample_position);
   const float sample_distance = length(to_sample);
-  return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightShown(surface, sample_radiance, to_sample / sample_distance, sample_distance)));
+  return
+#if defined(GI_EXACT_WEIGHTS)
+      jacobian *  // over the whole target, the haze's own light with it: (35)
+#endif
+      max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightShown(surface, sample_radiance, to_sample / sample_distance, sample_distance)));
 }
 
-// [REF RtxdiApplicationBridge.hlsli:785-795.]
+// RTXPT's limits [REF RtxdiApplicationBridge.hlsli:785-795]. With GI_EXACT_WEIGHTS none, and a neighbour whose sample turns its back stays
+// in the count with light 0, as in ReSTIR PT, whose weights hold the Jacobian [NV: PT\SpatialResampling.hlsli:199-221]; with the Jacobian in
+// the weights and RTXPT's limits together every corner came out 6 to 12 % too bright.
 bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
+#if defined(GI_EXACT_WEIGHTS)
+  return true;
+#else
   if (jacobian > 10.f || jacobian < 0.1f) return false;
   jacobian = clamp(jacobian, 1.f / 3.f, 3.f);
   return true;
+#endif
 }
 
 // RTXPT's motion vector for a texel's surface: xy in texels, without the jitter, z the change of its view depth, 0 behind last frame's

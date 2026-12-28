@@ -201,6 +201,7 @@ struct Sliders {
   float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
   float denoiser = 1.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
   float denoiser_fsr = 0.f;  // the same row where AMD FSR Ray Regeneration can run (ray_regeneration.hpp Denoiser)
+  float nrd_exact = 0.f;  // NRD Exact Light (graphics_page's row)
   float faster_ao = 0.f;  // Faster AO (graphics_page's row): NRD's AO from the share of escaping rays
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
   float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
@@ -477,6 +478,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
       // NRD beside AMD's: it draws until AMD's picture may be shown, and where AMD's can not run.
       .nrd = ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) != ray_regeneration::DENOISER_BUILT_IN,
+      .nrd_exact = sliders.nrd_exact != 0.f && HelperDenoises(sliders, false) && !ray_reconstruction,
       .ray_regeneration = ray_regeneration::row != nullptr && dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == ray_regeneration::AMD_VENDOR
                           && static_cast<int>(sliders.denoiser_fsr) == ray_regeneration::DENOISER_RAY_REGENERATION,
       .faster_ao = sliders.faster_ao != 0.f,

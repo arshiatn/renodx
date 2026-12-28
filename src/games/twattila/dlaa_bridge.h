@@ -944,6 +944,12 @@ constexpr uint32_t RT_SCENE_RESET = 32768;
 // rt_scene_flags (an older helper ignores it): last frame's top level and what moves in it are kept for the shadow rays of the torches
 // and of the sun in their memory.
 constexpr uint32_t RT_SCENE_KEEP_LAST = 65536;
+// NRD Exact Light (off without it; older helpers ignore it): NRD's denoisers that hold light, the Light Bounce's, the torches' and the
+// reflections', keep it in 32 bits [NV: NRDIntegration.h:203-204 promoteFloat16to32; NRD issue 83], and where NRD cleans ReSTIR GI with
+// the ray-traced bias correction, its shares are weighed by RTXDI's ReSTIR PT rule and its bright spots held back by RTXDI's own filter
+// (rt_gi_bridge.hlsli). [OURS: the three as one row; together they bring that light to .2 % of exact.]
+// It holds for every request of the frame: they read their frame's trace's.
+constexpr uint32_t RT_SCENE_NRD_EXACT = 1u << 17;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

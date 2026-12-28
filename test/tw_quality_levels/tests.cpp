@@ -89,6 +89,7 @@ constexpr const char* BOUNCES = "PathTracingBounces";
 constexpr const char* SHADOWS = "RayTracedSunShadows";
 constexpr const char* UPDATES = "RayTracedSharcUpdates";
 constexpr const char* TORCHES = "RayTracedTorchQuality";
+constexpr const char* EXACT = "RayTracedNrdExact";
 constexpr const char* JOINED = "RayTracedSharcDepth";  // the row that joins in the made-up newer table; no shipped table has it
 
 // The page of one start of the game on `vendor`'s card, the saved slot read as settings::Use does.
@@ -211,6 +212,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
     {UPDATES, {0.f, 0.f, 1.f, 2.f}},
     {TORCHES, {0.f, 0.f, 0.f, 2.f}},
+    {EXACT, {0.f, 0.f, 0.f, 0.f}},
 });
 #else
 constexpr std::array WANTED = std::to_array<Wanted>({
@@ -223,6 +225,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
     {UPDATES, {0.f, 0.f, 1.f, 2.f}},
     {TORCHES, {0.f, 0.f, 0.f, 2.f}},
+    {EXACT, {0.f, 0.f, 0.f, 0.f}},
 });
 #endif
 
@@ -563,8 +566,8 @@ static bool SavedLevels() {
       game.Set(UPDATES, 2.f);
       Save();
     }
-    // (Such a build has no Torch Light Quality either.)
-    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, TORCHES}) Forget(key);
+    // (Such a build has neither Torch Light Quality nor NRD Exact Light.)
+    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, TORCHES, EXACT}) Forget(key);
     if (!named) Forget(UPDATES);
     const Game game(NVIDIA);
     page::RunLevelRule();
