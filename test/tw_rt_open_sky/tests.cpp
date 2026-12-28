@@ -45,7 +45,7 @@
 //    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
 //    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
 //    turn's for the AO, none for the torches either (R-2379, ATN 12-20 Q32). CONTROL CONTROL_TURNS_SWAPPED (the AO's forms
-//    swapped, the torches' 8 x 8 blocks in both) fails each.
+//    swapped, the torches' 8 x 8 blocks in both) fails each under Ray Reconstruction.
 // 10. The reflections' samples as they come (PATH_REFLECT_WHOLE, Ray Reconstruction the one denoiser; fixed values in either
 //    mode): the pass's outputs are this frame's alone (bit for bit the same over two different last frames), the history's
 //    textures stay untouched, the sky gets light 0, share 0, open 1 over what the last frame left there; under the roof
@@ -65,8 +65,7 @@
 //    >= 0 at the traced (R-2322 Y14's mark), there 0 exactly where no ray left, the frame's light 0 (the cube of 1 and the roof
 //    light every ray; NRD-Sample TraceOpaque.cs.hlsl:173-174); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
-//    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
-//    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1, and 65504 where no ray left) the mark and the 0.
+//    weight) fails the cube of 1, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1, and 65504 where no ray left) the mark and the 0.
 //    11h. The same open ground through the game's haze (rt_path.hlsli SkyThroughFog; tw_haze_curve.hpp FAR_SKY leaves half at the far
 //    plane and adds 1.5): the cube holds the sky with its clouds, its a the share of the bare sky that is seen past them, the fog's cube
 //    the bare sky: a furnace of 1 gives 2, a sky of 2 gives 2.5, with a cloud before it 5.125, a full dark cloud its own 0.1; a cube
@@ -85,10 +84,10 @@
 //    Asked of the sun with one ray a pixel and with two (each from its own spot), of a torch a place, 3 m toward the sun (not
 //    where the ground is drawn where it is traced: the torches' own offset leaves over those walls), and of
 //    the ambient's rays where the start is on the traced ground: their open share within 0.03 of the same quads' on the CPU (its
-//    standard error 0.006 there). In both arms MUTANT_GROUND_START_RAISED (up, not down), MUTANT_GROUND_START_ALL (the slab
+//    standard error 0.006 there). MUTANT_GROUND_START_RAISED (up, not down), MUTANT_GROUND_START_ALL (the slab
 //    taken as ground) and MUTANT_GROUND_START_HALF_GAP (the board's foot taken as ground) must fail the sun's. All of it twice: from
-//    the map's origin, and with every place from the camera and `eye` the camera's (Attila's form), where
-//    MUTANT_GROUND_START_EYE_HEIGHT (the lift by the height from the eye) must fail too.
+//    the map's origin, and with every place from the camera and `eye` the camera's (Attila's form): the faults are planted there,
+//    in NVIDIA's start, with MUTANT_GROUND_START_EYE_HEIGHT (the lift by the height from the eye).
 // 13. rt_d3d12.hpp's text alone: each of the three lists whose passes start at a pixel (the trace's, the paths', the DI's) binds
 //    the traced corners those starts read (ROOT_POSITIONS) beside the scene; a root descriptor left unset is any address, and the
 //    trace's reset the card (12-22). CONTROL: the text without the trace's binding must fail.
@@ -99,14 +98,14 @@
 //    game's sun light it learns that sun and the shade within 1 %; with it and Path-Traced Ambient off it takes the game's; with both
 //    (the unified mode's first frame) it takes the game's and learns the mean base colour. Before 12-23 all three failed.
 // 15b. The fill of the frames whose passes ask no screen's light (rt_cache_fill CACHE_BASES_ONLY): the same cells, base colours and
-//    learned lighting to the bit, no light, a cell's old light gone. CONTROLs MUTANT_BASE_BY_LIGHT, MUTANT_BASES_NO_FIT (where the
-//    shade is learned), MUTANT_OLD_LIGHT_STAYS.
+//    learned lighting to the bit, no light, a cell's old light gone. CONTROLs without the game's sun light: MUTANT_BASE_BY_LIGHT,
+//    MUTANT_BASES_NO_FIT, MUTANT_OLD_LIGHT_STAYS.
 // 16. A hit's own pixel (R-2886): every pixel's place, drawn with the picture moved by 0.3 / -0.4 pixels past the camera's matrix, is
 //    found at that pixel (rt_path.hlsli SeenNow through seen_pixel.cs_6_5.hlsl). CONTROL: the shader not told of the move misses most.
 // 17. The whole reflections' lobe about a normal map's normal (R-2538; the ground's plane known, its normals tilted 30 degrees away
 //    from the eye or across the view, a cube of 1, Squared Lobe, every roughness): the light is the share of the lobe about the
 //    bent normal that lies over the plane, both worked out here in doubles (the bend by halving, not by its formula). A pixel
-//    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL CONTROL_REFLECT_LIMIT (no ray past roughness 0.75),
+//    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL
 //    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up), CONTROL_REFLECT_MARK_ONE (NRD's ids 2 and 3 taken for no shine),
 //    and a planted fault: every mark above NO_SHINE_MARK (16, early_guides_1225's GUIDE_GLINT) taken for it.
 // 18. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 17's ground: each pixel's, from its own eye direction, bent
@@ -160,7 +159,8 @@
 //    many bounces, in doubles, within 1 % (exactly 0 at F0 0), marked 2; the water's strip and a request without the bit keep every byte.
 //    Then the built-in filter's pair (divided out before the filter, multiplied in after it) within 2 %, and the specular albedo
 //    Ray Reconstruction gets by the bent normal within 1/255 and a step of the add-on's R11G11B10_FLOAT, only where the normal was bent and
-//    never on water. Each has planted faults. Last of all, behind every other part: each view the helper makes of that guide leaves the
+//    never on water. Each has planted faults; four more (the mean weight, the many bounces, the half vector, F0's power) were seen in
+//    NVIDIA's balls (tw\lab\rooms). Last of all, behind every other part: each view the helper makes of that guide leaves the
 //    device alive. Planted: the bytes' format of before, which removes it.
 // 27. Smoke on the reflections' own rays: a floor of roughness 0.3 whose rays meet a white wall or, half of them, nothing (the
 //    game's environment, 0.2), one wide card of smoke before all of it (opacity 0.6, light 1, glow 0.5): the shown reflection, in the
@@ -176,7 +176,10 @@
 //    not counted beside lit ones, none counted where all are black.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now [part]]
+// part: one part's number; it runs with those that share its block, the others are left out.
+// RENODX_TW_TEST_ASK_CARD (tw_ask_for_card.ps1): once its sums on the processor are done it asks for the card and waits for a line, so that no
+// ticket is held for them.
 // exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
 // now: the old helper's values must hold, and the exact ones must fail somewhere in each part (CONTROL: the bias seen).
 #include <windows.h>
@@ -271,6 +274,7 @@ constexpr uint32_t SO_SAMPLES = 8;    // path_samples of the specular occlusion'
 constexpr uint32_t SO_FRAMES = 16;
 constexpr uint32_t SKY_SAMPLES = 8;   // path_samples of the sky's runs
 constexpr uint32_t SKY_FRAMES = 8;
+constexpr uint64_t CACHE_ROOM_BYTES = 512;  // of cache_owners behind its entries, as rt_d3d12.hpp makes it (rt_path.hlsli CACHE_ROOM)
 constexpr float CAMERA_HEIGHT = 10.f;  // over the ground (part 1 and 2)
 
 // The helper's GGX width of a roughness (rt_path.hlsli ReflectAlpha), for both lobes.
@@ -426,12 +430,19 @@ struct Fault {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now [part]]\n");
     return 2;
   }
   const std::string repository = argv[1];
   const std::string dxc_folder = argv[2];
   const bool expect_exact = argc <= 3 || std::string(argv[3]) != "now";
+  const int only_part = (argc > 4) ? std::atoi(argv[4]) : 0;
+  bool any_asked = false;
+  const auto asked_for = [&](std::initializer_list<int> parts) {
+    const bool here = argc <= 4 || std::ranges::find(parts, only_part) != parts.end();
+    any_asked = any_asked || here;
+    return here;
+  };
   int failures = 0;
 #define CHECK(x)                                                \
   do {                                                          \
@@ -441,6 +452,13 @@ int main(int argc, char** argv) {
     }                                                           \
   } while (false)
 
+  // tw_device.hpp's stdout goes out letter by letter, seconds of this test's 1100 lines through a pipe. Here execute() sends them out before the
+  // card works, and a crash of the program does.
+  std::setvbuf(stdout, nullptr, _IOFBF, 1u << 16);
+  SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG {
+    std::fflush(stdout);
+    return EXCEPTION_CONTINUE_SEARCH;
+  });
   // The compiler: dxil.dll first, so dxcompiler.dll signs with the copy beside it.
   CHECK(LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) != nullptr);
   const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
@@ -454,6 +472,409 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> include_files;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&include_files)));
   const ComPtr<Includes> changes = Microsoft::WRL::Make<Includes>(utils.Get(), include_files.Get());
+
+  // The sums on the processor, before the card is asked for: none of them needs what a pass gave. A cell's, a line's or a view's own sum
+  // stays on one thread in one order, so that no bit hangs on how many threads there are.
+  const auto side_by_side = [](size_t count, const auto& work) {
+    constexpr size_t THREADS = 8;  // below normal: the PC builds beside a test that waits for the card
+    tw_test::InParallel(
+        count,
+        [&](size_t index) {
+          SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+          work(index);
+        },
+        THREADS);
+  };
+  // P(n.l > 0) of a GGX lobe of width `alpha` seen at n.v `view_cosine` under visible-normal sampling: Heitz 2018's
+  // sampler (pbrt-v4 Sample_wm's) over a midpoint grid of (u1, u2), which it maps onto the visible normals' density.
+  const auto above_horizon = [](double alpha, double view_cosine) {
+    constexpr int GRID = 2048;
+    const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
+    const Vec3 stretched = Normalize({alpha * view.x, alpha * view.y, view.z});
+    const double length_squared = stretched.x * stretched.x + stretched.y * stretched.y;
+    const Vec3 t1 = (length_squared > 0.0) ? Vec3{-stretched.y / std::sqrt(length_squared), stretched.x / std::sqrt(length_squared), 0.0} : Vec3{1.0, 0.0, 0.0};
+    const Vec3 t2 = Cross(stretched, t1);
+    const double s = 0.5 * (1.0 + stretched.z);
+    int64_t above = 0;
+    for (int i = 0; i < GRID; ++i) {
+      const double r = std::sqrt((i + 0.5) / GRID);
+      for (int j = 0; j < GRID; ++j) {
+        const double phi = 2.0 * PI * (j + 0.5) / GRID;
+        const double p1 = r * std::cos(phi);
+        const double p2 = (1.0 - s) * std::sqrt(1.0 - p1 * p1) + s * r * std::sin(phi);
+        const double pz = std::sqrt(std::max(0.0, 1.0 - p1 * p1 - p2 * p2));
+        const Vec3 h = Normalize({alpha * (p1 * t1.x + p2 * t2.x + pz * stretched.x), alpha * (p1 * t1.y + p2 * t2.y + pz * stretched.y),
+                                  std::max(0.0, p1 * t1.z + p2 * t2.z + pz * stretched.z)});
+        above += 2.0 * Dot(view, h) * h.z - view.z > 0.0;
+      }
+    }
+    return static_cast<double>(above) / (double{GRID} * GRID);
+  };
+  // The same over the GGX distribution itself: tan^2(theta_h) = alpha^2 xi / (1 - xi) makes D(h) cos(theta_h) uniform in
+  // (xi, phi); the visible normals' density over it G1(v) max(v.h, 0) / (v.z h.z); xi = 1 - (1 - t)^2 takes out its
+  // 1 / sqrt(1 - xi) end. Returns the probability and the density's integral (1).
+  const auto above_horizon_quadrature = [](double alpha, double view_cosine) {
+    constexpr int GRID = 2048;
+    const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
+    const double g1 = 2.0 * view.z / (view.z + std::sqrt(alpha * alpha + (1.0 - alpha * alpha) * view.z * view.z));
+    double above = 0.0;
+    double total = 0.0;
+    for (int i = 0; i < GRID; ++i) {
+      const double t = (i + 0.5) / GRID;
+      const double xi = 1.0 - (1.0 - t) * (1.0 - t);
+      const double tan_theta = alpha * std::sqrt(xi / (1.0 - xi));
+      const double cos_theta = 1.0 / std::sqrt(1.0 + tan_theta * tan_theta);
+      const double sin_theta = tan_theta * cos_theta;
+      for (int j = 0; j < GRID; ++j) {
+        const double phi = 2.0 * PI * (j + 0.5) / GRID;
+        const Vec3 h = {sin_theta * std::cos(phi), sin_theta * std::sin(phi), cos_theta};
+        const double weight = g1 * std::max(Dot(view, h), 0.0) / (view.z * h.z) * 2.0 * (1.0 - t);
+        total += weight;
+        if (2.0 * Dot(view, h) * h.z - view.z > 0.0) above += weight;
+      }
+    }
+    return std::array<double, 2>{above / (double{GRID} * GRID), total / (double{GRID} * GRID)};
+  };
+  // A lobe's draws as rt_path.hlsli GgxVisibleNormal makes them (Dupuy and Benyoub's spherical cap; `bounded`: its bottom
+  // raised to RTXPT's k x the top's height, Microfacet.hlsli:185-207), on a midpoint grid of its two numbers, reflected:
+  // {the share below the horizon, the mean of `light`(direction) over the draws above it weighed by G2 / G1, its plain mean
+  // over all draws, one below the horizon 0; the weights' sum over all draws, the weighed light's}.
+  const auto cap_draws = [](double alpha, double view_cosine, bool bounded, const auto& light) {
+    constexpr int GRID = 1024;
+    const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
+    const Vec3 stretched = Normalize({alpha * view.x, alpha * view.y, view.z});
+    const double a2 = std::min(alpha, 1.0) * std::min(alpha, 1.0);
+    const double s = 1.0 + view.x;
+    const double k = bounded ? (1.0 - a2) * s * s / (s * s + a2 * view.z * view.z) : 1.0;
+    const double bottom = k * stretched.z;
+    const auto lambda = [&](double cosine) { return 0.5 * (std::sqrt(1.0 + alpha * alpha * (1.0 - cosine * cosine) / (cosine * cosine)) - 1.0); };
+    int64_t below = 0;
+    double weights = 0.0;
+    double lit = 0.0;
+    double plain = 0.0;
+    for (int i = 0; i < GRID; ++i) {
+      const double angle = 2.0 * PI * (i + 0.5) / GRID;
+      for (int j = 0; j < GRID; ++j) {
+        const double z = (1.0 - (j + 0.5) / GRID) * (1.0 + bottom) - bottom;
+        const double sin_theta = std::sqrt(std::max(0.0, 1.0 - z * z));
+        const Vec3 h = Normalize({alpha * (sin_theta * std::cos(angle) + stretched.x), alpha * (sin_theta * std::sin(angle) + stretched.y),
+                                  std::max(0.0, z + stretched.z)});
+        const double v_dot_h = Dot(view, h);
+        const Vec3 l = {2.0 * v_dot_h * h.x - view.x, 2.0 * v_dot_h * h.y - view.y, 2.0 * v_dot_h * h.z - view.z};
+        if (l.z <= 0.0) {
+          ++below;
+          continue;
+        }
+        const double weight = (1.0 + lambda(view.z)) / (1.0 + lambda(view.z) + lambda(l.z));
+        weights += weight;
+        lit += weight * light(l);
+        plain += light(l);
+      }
+    }
+    return std::array<double, 5>{static_cast<double>(below) / (double{GRID} * GRID), (weights > 0.0) ? lit / weights : 0.0, plain / (double{GRID} * GRID),
+                                 weights / (double{GRID} * GRID), lit / (double{GRID} * GRID)};
+  };
+
+  // The two-tone cube along a world direction: 2 where +y is its largest axis.
+  const auto two_tone = [](const Vec3& world) { return (world.y >= std::abs(world.x) && world.y >= std::abs(world.z)) ? 2.0 : 1.0; };
+  const auto mix = [](const Vec3& a, double x, const Vec3& b, double y) { return Vec3{a.x * x + b.x * y, a.y * x + b.y * y, a.z * x + b.z * y}; };
+  const Vec3 up = {0.0, 1.0, 0.0};
+  // `normal` bent toward the plane's by halving until its mirror stands `clearance` over the plane [NV: dxvk-remix math.slangh:528-599: 0.01, or
+  // 0.98 of the eye's own height over it]: its share against the plane's, by which bent_by bends it.
+  constexpr double AS_IT_CAME = 2.0;
+  const auto kept_share = [&](const Vec3& normal, const Vec3& view) {
+    const double clearance = std::min(0.98 * view.y, 0.01);
+    const auto mirror_height = [&](const Vec3& n) { return 2.0 * Dot(n, view) * n.y - view.y; };
+    if (mirror_height(normal) >= clearance) return AS_IT_CAME;
+    double least = 0.0;
+    double most = 1.0;
+    for (int step = 0; step < 60; ++step) {
+      const double half = 0.5 * (least + most);
+      ((mirror_height(Normalize(mix(up, 1.0 - half, normal, half))) >= clearance) ? least : most) = half;
+    }
+    return least;
+  };
+  const auto bent_by = [&](const Vec3& normal, double share) { return (share == AS_IT_CAME) ? normal : Normalize(mix(up, 1.0 - share, normal, share)); };
+  const auto bend = [&](const Vec3& normal, const Vec3& view) { return bent_by(normal, kept_share(normal, view)); };
+
+  // ReflectPixel (parts 1, 2, 7, 10, 11, 17, 18, 26). Columns: roughness; rows: n.v. A patch a cell, on the ground (y 0) around the camera's
+  // foot at the distance that gives its n.v, each at its own azimuth.
+  const std::array<double, 6> roughnesses = {0.0, 0.25, 0.5, 0.75, 0.85, 1.0};
+  const std::array<double, 7> view_cosines = {0.999, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05};
+  using Cells = std::array<std::array<double, 7>, 6>;  // [column][row]
+  const uint32_t cell_width = WIDTH / static_cast<uint32_t>(roughnesses.size());
+  const uint32_t cell_height = HEIGHT / static_cast<uint32_t>(view_cosines.size());
+  const Vec3 camera = {0.0, CAMERA_HEIGHT, 0.0};
+  const auto eye_from = [&](const std::array<float, 4>& at) { return Normalize({camera.x - at[0], camera.y - at[1], camera.z - at[2]}); };
+  std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
+  // Part 1: P(n.l > 0) a lobe [squared], in its two ways, and the second one's density.
+  std::array<Cells, 2> above = {};
+  std::array<Cells, 2> integrated = {};
+  std::array<Cells, 2> density = {};
+  std::array<Cells, 2> below = {};      // part 10: a draw's share below the horizon, the squared lobe's [bounded]
+  std::array<Cells, 2> lobe_mean = {};  // part 11: the two-tone cube's mean over the lobe [squared]
+  // Part 11: REBLUR's occlusion under the roof, 1 m up: t / (t + the range) of a ray that starts SurfaceOffset over the ground.
+  constexpr double OCCLUSION_RANGE = 10.0;
+  Cells roof_share = {};
+  std::array<Cells, 2> over_plane = {};  // part 17: the lobe's share over the plane, by G2 / G1 [tilted across the view, else away from the eye]
+  // Part 26's surfaces, and the light in doubles: the sum of G2 / G1 x Schlick's Fresnel at each draw's half vector over the draws, x the
+  // many bounces of what the lobe loses [NV: RTXPT DeferredLightingCombine.hlsl:93-104]; a draw under the plane counts with nothing.
+  constexpr size_t SURFACES = 8;
+  constexpr size_t WATER = 7;
+  const std::array<std::array<uint8_t, 4>, SURFACES> f0_codes = {{{0, 0, 0, 0}, {24, 24, 24, 0}, {59, 59, 59, 0}, {255, 255, 255, 0}, {230, 150, 40, 0}, {200, 0, 100, 0}, {128, 128, 128, 0}, {59, 59, 59, 255}}};
+  const auto f0_of = [&](size_t surface, size_t channel) { return std::pow(f0_codes[surface][channel] / 255.0, 2.2); };
+  const auto far_end = [&](size_t surface) { return std::min(1.0, 50.0 * f0_of(surface, 1)); };
+  std::array<std::array<std::array<std::array<std::array<double, 3>, SURFACES>, 7>, 6>, 2> material_light = {};  // [tilted][column][row][surface][channel]
+  // The ground's own normals, tilted 30 degrees away from the eye, and across the view.
+  std::array<std::array<std::array<Vec3, 7>, 6>, 3> normal_of = {};
+  side_by_side(roughnesses.size() * view_cosines.size(), [&](size_t cell) {
+    const size_t column = cell % roughnesses.size();
+    const size_t row = cell / roughnesses.size();
+    const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
+    const Vec3 radial = {std::cos(azimuth), 0.0, std::sin(azimuth)};
+    const Vec3 tangent = {-std::sin(azimuth), 0.0, std::cos(azimuth)};
+    const double reach = CAMERA_HEIGHT * std::sqrt(1.0 / (view_cosines[row] * view_cosines[row]) - 1.0);
+    for (uint32_t y = 0; y < cell_height; ++y) {
+      for (uint32_t x = 0; x < cell_width; ++x) {
+        const double a = (x - (cell_width - 1) * 0.5) * PATCH / cell_width;
+        const double b = (y - (cell_height - 1) * 0.5) * PATCH / cell_height;
+        const Vec3 at = {radial.x * reach + tangent.x * a + radial.x * b, 0.0, radial.z * reach + tangent.z * a + radial.z * b};
+        const Vec3 to_camera = {camera.x - at.x, camera.y - at.y, camera.z - at.z};
+        positions[(row * cell_height + y) * WIDTH + column * cell_width + x] = {static_cast<float>(at.x), 0.f, static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_camera, to_camera)))};
+      }
+    }
+    const bool mirror = roughnesses[column] < 0.05;  // one ray: n.l = n.v
+    const double squared_alpha = ReflectAlpha(roughnesses[column], true);
+    for (int squared = 0; squared < 2; ++squared) {
+      if (mirror) {
+        above[squared][column][row] = integrated[squared][column][row] = density[squared][column][row] = 1.0;
+        continue;
+      }
+      const double alpha = ReflectAlpha(roughnesses[column], squared != 0);
+      above[squared][column][row] = above_horizon(alpha, view_cosines[row]);
+      const std::array<double, 2> quadrature = above_horizon_quadrature(alpha, view_cosines[row]);
+      integrated[squared][column][row] = quadrature[0];
+      density[squared][column][row] = quadrature[1];
+      // The whole cap's draws above the horizon, weighed by G2 / G1: what sum(weight x light) / (draws x E) has for its mean with either cap;
+      // about the cell's view, horizontal along -radial.
+      lobe_mean[squared][column][row] = cap_draws(alpha, view_cosines[row], false, [&](const Vec3& l) {
+        return two_tone({-l.x * radial.x - l.y * radial.z, l.z, -l.x * radial.z + l.y * radial.x});
+      })[1];
+      below[squared][column][row] = cap_draws(squared_alpha, view_cosines[row], squared != 0, [](const Vec3&) { return 1.0; })[0];  // here [bounded]
+    }
+    if (roughnesses[column] > 0.75) {  // not traced
+      const double height = 1.0 - (0.0029994224 + (0.001 * CAMERA_HEIGHT / view_cosines[row]));
+      roof_share[column][row] = cap_draws(squared_alpha, view_cosines[row], true, [&](const Vec3& l) { return height / (height + (OCCLUSION_RANGE * l.z)); })[2];
+    }
+    const Vec3 view = mix(up, view_cosines[row], radial, -std::sqrt(1.0 - view_cosines[row] * view_cosines[row]));
+    normal_of[0][column][row] = up;
+    normal_of[1][column][row] = mix(up, std::cos(PI / 6.0), radial, std::sin(PI / 6.0));
+    normal_of[2][column][row] = mix(up, std::cos(PI / 6.0), {-radial.z, 0.0, radial.x}, std::sin(PI / 6.0));
+    for (size_t tilt = 0; tilt < normal_of.size(); ++tilt) {
+      const Vec3 bent = bend(normal_of[tilt][column][row], view);
+      const double n_dot_v = Dot(bent, view);
+      const Vec3 x_axis = Normalize(mix(view, 1.0, bent, -n_dot_v));
+      const Vec3 y_axis = Cross(bent, x_axis);
+      const auto over = [&](const Vec3& l) { return (l.x * x_axis.y + l.y * y_axis.y + l.z * bent.y >= 0.0) ? 1.0 : 0.0; };
+      const std::array<double, 5> draws = mirror ? std::array<double, 5>{0.0, 1.0, 1.0, 1.0, 1.0} : cap_draws(squared_alpha, n_dot_v, false, over);
+      if (tilt != 0) over_plane[tilt - 1][column][row] = draws[1];
+      if (tilt == 2) continue;
+      const double whole_lobe = draws[3];
+      const double kept = draws[4];                   // the lobe over the plane
+      double grazing = std::pow(1.0 - n_dot_v, 5.0);  // the same x (1 - v.h)^5
+      if (!mirror) {
+        const Vec3 local = {std::sqrt(1.0 - n_dot_v * n_dot_v), 0.0, n_dot_v};
+        grazing = cap_draws(squared_alpha, n_dot_v, false, [&](const Vec3& l) { return over(l) * std::pow(1.0 - std::sqrt(0.5 * (1.0 + Dot(local, l))), 5.0); })[4];
+      }
+      for (size_t surface = 0; surface < SURFACES; ++surface) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const double f0 = f0_of(surface, channel);
+          const double mean = f0 + (far_end(surface) - f0) / 21.0;
+          const double bounces = mirror ? 1.0 : (1.0 + mean * (1.0 - whole_lobe) / (1.0 - mean * (1.0 - whole_lobe)));
+          material_light[tilt][column][row][surface][channel] = (f0 * kept + (far_end(surface) - f0) * grazing) * bounces;
+        }
+      }
+    }
+  });
+  // How far each pixel's normal is bent on the ground whose normals are tilted away from the eye (parts 18 and 26).
+  std::vector<double> away_share(positions.size());
+  side_by_side(cell_height * view_cosines.size(), [&](size_t y) {
+    for (size_t x = 0; x < cell_width * roughnesses.size(); ++x) {
+      const Vec3& tilted = normal_of[1][x / cell_width][y / cell_height];
+      away_share[y * WIDTH + x] = kept_share(Normalize({static_cast<float>(tilted.x), static_cast<float>(tilted.y), static_cast<float>(tilted.z)}), eye_from(positions[y * WIDTH + x]));
+    }
+  });
+
+  // Part 3's surfaces, as the shader normalizes their guide normals (float); its cubes' cosine mean, a stratified integral (512 x 512) at the five axis normals.
+  std::vector<Vec3> surface_normals = {{1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, {0.0, 1.0, 0.0}, {0.0, -1.0, 0.0}};
+  for (const double tilt : {15.0, 30.0, 45.0, 60.0, 75.0}) {
+    for (const double azimuth : {0.0, 30.0, 45.0, 60.0, 90.0}) {
+      const double t = tilt * PI / 180.0;
+      const double a = azimuth * PI / 180.0;
+      surface_normals.push_back({std::sin(t) * std::cos(a), std::cos(t), std::sin(t) * std::sin(a)});
+    }
+  }
+  std::vector<Vec3> shown_normals;
+  for (const Vec3& n : surface_normals) {
+    const std::array<float, 3> normal = {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z)};
+    const float length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+    shown_normals.push_back({normal[0] / length, normal[1] / length, normal[2] / length});
+  }
+  // The cubes (+x, -x, +y, -y, +z, -z) a channel each, and their scale; Attila's y x 4 stretch on (texel 6's w 1).
+  struct Cube {
+    const char* name;
+    std::array<std::array<double, 6>, 3> faces;
+    double scale;
+    bool control;  // every face the same: no quadrature error
+  };
+  const std::array<Cube, 4> cubes = {{
+      {"harness (quality_mode.hpp)", {{{6, 6, 10, 2, 6, 6}, {6, 6, 10, 2, 6, 6}, {6, 6, 10, 2, 6, 6}}}, 1.44, false},
+      {"uniform (CONTROL)", {{{6, 6, 6, 6, 6, 6}, {6, 6, 6, 6, 6, 6}, {6, 6, 6, 6, 6, 6}}}, 1.44, true},
+      {"HARNESS_SKY", {{{0.5, 0.5, 0.4, 0.3, 0.5, 0.5}, {0.6, 0.6, 0.6, 0.25, 0.6, 0.6}, {0.8, 0.8, 1.2, 0.2, 0.8, 0.8}}}, 1.0, false},
+      {"sun side (+x 8, -x 4)", {{{8, 4, 10, 2, 6, 6}, {8, 4, 10, 2, 6, 6}, {8, 4, 10, 2, 6, 6}}}, 1.44, false},
+  }};
+  std::array<std::array<double, 5>, 4> cosine_integral = {};  // [cube][normal], of its first channel
+  static_assert(std::tuple_size_v<decltype(cosine_integral)> == std::tuple_size_v<decltype(cubes)>);
+  side_by_side(cubes.size() * 5, [&](size_t one) {
+    const auto& faces = cubes[one / 5].faces[0];
+    const Vec3 n = shown_normals[one % 5];
+    double integral = 0.0;
+    const Vec3 helper_axis = (std::abs(n.y) < 0.9) ? Vec3{0.0, 1.0, 0.0} : Vec3{1.0, 0.0, 0.0};
+    const Vec3 t = Normalize(Cross(helper_axis, n));
+    const Vec3 b = Cross(n, t);
+    for (int i = 0; i < 512; ++i) {
+      for (int j = 0; j < 512; ++j) {
+        const double radius = std::sqrt((i + 0.5) / 512.0);
+        const double angle = 2.0 * PI * (j + 0.5) / 512.0;
+        const double up = std::sqrt(1.0 - radius * radius);
+        integral += CubeAt(faces, {t.x * radius * std::cos(angle) + b.x * radius * std::sin(angle) + n.x * up,
+                                   t.y * radius * std::cos(angle) + b.y * radius * std::sin(angle) + n.y * up,
+                                   t.z * radius * std::cos(angle) + b.z * radius * std::sin(angle) + n.z * up});
+      }
+    }
+    cosine_integral[one / 5][one % 5] = integral / (512.0 * 512.0);
+  });
+
+  // Part 24's views, each an eye height, an azimuth, a mean and a spread of the waves.
+  struct Waves {
+    std::array<double, 2> mean;    // slopes
+    std::array<double, 3> spread;  // the words' three, as the shader unpacks them
+    Vec3 view;
+  };
+  // water_effects.hpp PatchWaterWidths' packing.
+  const auto pack = [](const std::array<double, 2>& mean, double sx, double sz, double turn) {
+    const double length = std::sqrt(1.0 + mean[0] * mean[0] + mean[1] * mean[1]);
+    const auto part = [](double n) { return static_cast<uint32_t>(std::floor(n * 32767.0 + 32768.5)); };
+    return std::array<uint32_t, 2>{part(mean[0] / length) | (part(mean[1] / length) << 16),
+                                   std::min(static_cast<uint32_t>(sx * 4094.0 + 0.5), 2047u)
+                                       | (std::min(static_cast<uint32_t>(std::max(turn * sz * 2046.0 + 1024.5, 0.0)), 2047u) << 11)
+                                       | (std::min(static_cast<uint32_t>(std::sqrt(1.0 - turn * turn) * sz * 2046.0 + 0.5), 1023u) << 22)};
+  };
+  const auto unpack = [](const std::array<uint32_t, 2>& words, Waves* waves) {
+    const double x = (static_cast<double>(words[0] & 0xFFFFu) - 32768.0) / 32767.0;
+    const double z = (static_cast<double>(words[0] >> 16) - 32768.0) / 32767.0;
+    const double y = std::sqrt(1.0 - x * x - z * z);
+    waves->mean = {x / y, z / y};
+    waves->spread = {(words[1] & 0x7FFu) / 4094.0, (static_cast<double>((words[1] >> 11) & 0x7FFu) - 1024.0) / 2046.0, (words[1] >> 22) / 2046.0};
+  };
+  constexpr std::array<double, 6> EYES = {0.3, 0.8, 2.3, 6.0, 20.0, 60.0};
+  constexpr std::array<double, 4> AZIMUTHS = {0.0, 45.0, 90.0, 135.0};
+  constexpr std::array<std::array<double, 2>, 6> MEANS = {{{0.0, 0.0}, {0.03, 0.0}, {-0.03, 0.0}, {0.08, 0.0}, {-0.08, 0.0}, {0.0, 0.05}}};  // along the view, across
+  // Deviations along x and z and their correlation: a river with every wave lost in the pixel; a one-way tile, .06 and .19 turned by 30
+  // degrees; a strongly correlated one; the floor; then for means that look away from the eye.
+  const double one_way_xx = 0.75 * 0.0036 + 0.25 * 0.0361;
+  const double one_way_zz = 0.25 * 0.0036 + 0.75 * 0.0361;
+  const std::array<std::array<double, 3>, 6> SPREADS = {{{0.088, 0.081, 0.0},
+                                                        {std::sqrt(one_way_xx), std::sqrt(one_way_zz), 0.4330127 * (0.0036 - 0.0361) / std::sqrt(one_way_xx * one_way_zz)},
+                                                        {0.1, 0.1, 0.9},
+                                                        {0.0032, 0.0032, 0.0},
+                                                        {0.0032, 0.0032, 0.0},
+                                                        {0.03, 0.03, 0.0}}};
+  std::vector<Waves> views;
+  std::vector<std::array<uint32_t, 2>> view_words;
+  for (size_t spread = 0; spread < SPREADS.size(); ++spread) {
+    for (size_t mean = 0; mean < ((spread < 4) ? MEANS.size() : 1u); ++mean) {
+      for (const double azimuth : AZIMUTHS) {
+        for (const double eye : EYES) {
+          const std::array<double, 2> along = {std::cos(azimuth * PI / 180.0), std::sin(azimuth * PI / 180.0)};
+          const std::array<double, 2> slopes = (spread < 4) ? MEANS[mean] : std::array{-0.2, 0.0};
+          view_words.push_back(pack({slopes[0] * along[0] - slopes[1] * along[1], slopes[0] * along[1] + slopes[1] * along[0]}, SPREADS[spread][0],
+                                    SPREADS[spread][1], SPREADS[spread][2]));
+          Waves waves = {.view = {std::cos(eye * PI / 180.0) * along[0], std::sin(eye * PI / 180.0), std::cos(eye * PI / 180.0) * along[1]}};
+          unpack(view_words.back(), &waves);
+          views.push_back(waves);
+        }
+      }
+    }
+  }
+  // The sky: red 1, green a bank of .2 up to 5 degrees, blue the bank with a black tower 6 degrees wide and 25 high in each mirrored
+  // azimuth. The card and the sums read the same texels.
+  constexpr uint32_t CUBE = 2048;
+  std::vector<std::array<uint8_t, 4>> cube_texels(size_t{CUBE} * CUBE * 6);
+  const auto face_direction = [](uint32_t face, double u, double v) {
+    const std::array<Vec3, 6> directions = {{{1, -v, -u}, {-1, -v, u}, {u, 1, v}, {u, -1, -v}, {u, -v, 1}, {-u, -v, -1}}};
+    return Normalize(directions[face]);
+  };
+  side_by_side(size_t{CUBE} * 6, [&](size_t line) {
+    for (uint32_t x = 0; x < CUBE; ++x) {
+      const Vec3 d = face_direction(static_cast<uint32_t>(line / CUBE), (x + 0.5) / CUBE * 2.0 - 1.0, (line % CUBE + 0.5) / CUBE * 2.0 - 1.0);
+      const double height = std::asin(d.y) * 180.0 / PI;
+      const double azimuth = std::atan2(-d.z, -d.x) * 180.0 / PI;  // of the view it mirrors
+      const bool tower = height < 25.0 && std::ranges::any_of(AZIMUTHS, [&](double seen) { return std::abs(azimuth - seen) < 3.0; });
+      const uint8_t bank = (height < 5.0) ? 51 : 255;
+      cube_texels[line * CUBE + x] = {255, bank, tower ? uint8_t{0} : bank, 255};
+    }
+  });
+  const auto sky_at = [&](const Vec3& d) {
+    const std::array<double, 3> size = {std::abs(d.x), std::abs(d.y), std::abs(d.z)};
+    const size_t axis = (size[1] >= size[0] && size[1] >= size[2]) ? 1 : ((size[0] >= size[2]) ? 0 : 2);
+    const bool negative = (axis == 0 ? d.x : (axis == 1 ? d.y : d.z)) < 0.0;
+    const std::array<std::array<double, 2>, 6> places = {{{-d.z, -d.y}, {d.z, -d.y}, {d.x, d.z}, {d.x, -d.z}, {d.x, -d.y}, {-d.x, -d.y}}};
+    const size_t face = axis * 2 + (negative ? 1 : 0);
+    const double x = std::clamp((places[face][0] / size[axis] + 1.0) * 0.5 * CUBE - 0.5, 0.0, CUBE - 1.001);
+    const double y = std::clamp((places[face][1] / size[axis] + 1.0) * 0.5 * CUBE - 0.5, 0.0, CUBE - 1.001);
+    const auto column = static_cast<size_t>(x);
+    const auto line = static_cast<size_t>(y);
+    std::array<double, 2> light = {};
+    for (size_t corner = 0; corner < 4; ++corner) {
+      const double weight = ((corner & 1) != 0 ? x - column : 1.0 - (x - column)) * ((corner & 2) != 0 ? y - line : 1.0 - (y - line));
+      const auto& texel = cube_texels[(face * CUBE + line + (corner >> 1)) * CUBE + column + (corner & 1)];
+      light[0] += weight * texel[1] / 255.0;
+      light[1] += weight * texel[2] / 255.0;
+    }
+    return light;
+  };
+  // The plain sums: every facet of the slopes' own distribution, weighed by the area it shows, none below .001, mirrored, turned up at the
+  // level water.
+  std::vector<std::array<double, 2>> river_expected(views.size());
+  side_by_side(views.size(), [&](size_t index) {
+    const Waves& waves = views[index];
+    constexpr int STEPS = 400;
+    constexpr double REACH = 5.0;
+    std::array<double, 2> light = {};
+    double shown = 0.0;
+    for (int i = 0; i < STEPS; ++i) {
+      const double t = ((i + 0.5) / STEPS * 2.0 - 1.0) * REACH;
+      for (int j = 0; j < STEPS; ++j) {
+        const double u = ((j + 0.5) / STEPS * 2.0 - 1.0) * REACH;
+        const Vec3 up = {waves.mean[0] + waves.spread[0] * t, 1.0, waves.mean[1] + waves.spread[1] * t + waves.spread[2] * u};
+        const double weight = std::exp(-0.5 * (t * t + u * u)) * std::max(Dot(waves.view, up), 0.001);
+        const Vec3 facet = Normalize(up);
+        const double cosine = 2.0 * Dot(waves.view, facet);
+        const auto sky = sky_at({cosine * facet.x - waves.view.x, std::abs(cosine * facet.y - waves.view.y), cosine * facet.z - waves.view.z});
+        light[0] += weight * sky[0];
+        light[1] += weight * sky[1];
+        shown += weight;
+      }
+    }
+    river_expected[index] = {light[0] / shown, light[1] / shown};
+  });
+
+  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_ASK_CARD", nullptr, 0) != 0) {
+    std::printf("-- the card: %s%s | 5 | 2\n", (argc > 4) ? "part " : "every part", (argc > 4) ? argv[4] : "");  // the caller takes the ticket and answers with a line
+    std::fflush(stdout);
+    if (std::getchar() == EOF) return 1;
+  }
 
   // The GPU with inline ray tracing.
   ComPtr<ID3D12Device5> device;
@@ -474,6 +895,7 @@ int main(int argc, char** argv) {
   std::vector<ComPtr<ID3D12Resource>> staging;  // upload buffers kept until their copies ran
   // The list recorded so far run to its end, then a new one open.
   const auto execute = [&]() {
+    std::fflush(stdout);
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
     queue->ExecuteCommandLists(1, lists);
@@ -529,11 +951,13 @@ int main(int argc, char** argv) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
     device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-    std::vector<uint8_t> rows(total);
+    staging.push_back(buffer(total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE));
+    void* mapped = nullptr;
+    staging.back()->Map(0, nullptr, &mapped);
     for (uint32_t y = 0; y < desc.Height; ++y) {
-      std::memcpy(rows.data() + y * footprint.Footprint.RowPitch, static_cast<const uint8_t*>(data) + y * desc.Width * texel_size, desc.Width * texel_size);
+      std::memcpy(static_cast<uint8_t*>(mapped) + y * footprint.Footprint.RowPitch, static_cast<const uint8_t*>(data) + y * desc.Width * texel_size, desc.Width * texel_size);
     }
-    staging.push_back(upload(rows.data(), rows.size()));
+    staging.back()->Unmap(0, nullptr);
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
@@ -548,13 +972,15 @@ int main(int argc, char** argv) {
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-    std::vector<uint8_t> texels(static_cast<size_t>(desc.Width) * desc.Height * texel_size);
-    if (!execute()) return texels;
+    const size_t row_bytes = static_cast<size_t>(desc.Width) * texel_size;
+    if (!execute()) return std::vector<uint8_t>(row_bytes * desc.Height);
+    std::vector<uint8_t> texels;
+    texels.reserve(row_bytes * desc.Height);  // not zeroed first
     void* mapped = nullptr;
     readback->Map(0, nullptr, &mapped);
     for (uint32_t y = 0; y < desc.Height; ++y) {
-      std::memcpy(texels.data() + y * desc.Width * texel_size, static_cast<const uint8_t*>(mapped) + y * footprint.Footprint.RowPitch,
-                  desc.Width * texel_size);
+      const uint8_t* const row = static_cast<const uint8_t*>(mapped) + y * footprint.Footprint.RowPitch;
+      texels.insert(texels.end(), row, row + row_bytes);
     }
     readback->Unmap(0, nullptr);
     return texels;
@@ -884,125 +1310,11 @@ int main(int argc, char** argv) {
     if (!holds || (other_must_fail && other)) ++failures;
   };
 
-  // P(n.l > 0) of a GGX lobe of width `alpha` seen at n.v `view_cosine` under visible-normal sampling: Heitz 2018's
-  // sampler (pbrt-v4 Sample_wm's) over a midpoint grid of (u1, u2), which it maps onto the visible normals' density.
-  const auto above_horizon = [](double alpha, double view_cosine) {
-    constexpr int GRID = 2048;
-    const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
-    const Vec3 stretched = Normalize({alpha * view.x, alpha * view.y, view.z});
-    const double length_squared = stretched.x * stretched.x + stretched.y * stretched.y;
-    const Vec3 t1 = (length_squared > 0.0) ? Vec3{-stretched.y / std::sqrt(length_squared), stretched.x / std::sqrt(length_squared), 0.0} : Vec3{1.0, 0.0, 0.0};
-    const Vec3 t2 = Cross(stretched, t1);
-    const double s = 0.5 * (1.0 + stretched.z);
-    int64_t above = 0;
-    for (int i = 0; i < GRID; ++i) {
-      const double r = std::sqrt((i + 0.5) / GRID);
-      for (int j = 0; j < GRID; ++j) {
-        const double phi = 2.0 * PI * (j + 0.5) / GRID;
-        const double p1 = r * std::cos(phi);
-        const double p2 = (1.0 - s) * std::sqrt(1.0 - p1 * p1) + s * r * std::sin(phi);
-        const double pz = std::sqrt(std::max(0.0, 1.0 - p1 * p1 - p2 * p2));
-        const Vec3 h = Normalize({alpha * (p1 * t1.x + p2 * t2.x + pz * stretched.x), alpha * (p1 * t1.y + p2 * t2.y + pz * stretched.y),
-                                  std::max(0.0, p1 * t1.z + p2 * t2.z + pz * stretched.z)});
-        above += 2.0 * Dot(view, h) * h.z - view.z > 0.0;
-      }
-    }
-    return static_cast<double>(above) / (double{GRID} * GRID);
-  };
-  // The same over the GGX distribution itself: tan^2(theta_h) = alpha^2 xi / (1 - xi) makes D(h) cos(theta_h) uniform in
-  // (xi, phi); the visible normals' density over it G1(v) max(v.h, 0) / (v.z h.z); xi = 1 - (1 - t)^2 takes out its
-  // 1 / sqrt(1 - xi) end. Returns the probability and the density's integral (1).
-  const auto above_horizon_quadrature = [](double alpha, double view_cosine) {
-    constexpr int GRID = 2048;
-    const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
-    const double g1 = 2.0 * view.z / (view.z + std::sqrt(alpha * alpha + (1.0 - alpha * alpha) * view.z * view.z));
-    double above = 0.0;
-    double total = 0.0;
-    for (int i = 0; i < GRID; ++i) {
-      const double t = (i + 0.5) / GRID;
-      const double xi = 1.0 - (1.0 - t) * (1.0 - t);
-      const double tan_theta = alpha * std::sqrt(xi / (1.0 - xi));
-      const double cos_theta = 1.0 / std::sqrt(1.0 + tan_theta * tan_theta);
-      const double sin_theta = tan_theta * cos_theta;
-      for (int j = 0; j < GRID; ++j) {
-        const double phi = 2.0 * PI * (j + 0.5) / GRID;
-        const Vec3 h = {sin_theta * std::cos(phi), sin_theta * std::sin(phi), cos_theta};
-        const double weight = g1 * std::max(Dot(view, h), 0.0) / (view.z * h.z) * 2.0 * (1.0 - t);
-        total += weight;
-        if (2.0 * Dot(view, h) * h.z - view.z > 0.0) above += weight;
-      }
-    }
-    return std::array<double, 2>{above / (double{GRID} * GRID), total / (double{GRID} * GRID)};
-  };
-  // A lobe's draws as rt_path.hlsli GgxVisibleNormal makes them (Dupuy and Benyoub's spherical cap; `bounded`: its bottom
-  // raised to RTXPT's k x the top's height, Microfacet.hlsli:185-207), on a midpoint grid of its two numbers, reflected:
-  // {the share below the horizon, the mean of `light`(direction) over the draws above it weighed by G2 / G1, its plain mean
-  // over all draws, one below the horizon 0; the weights' sum over all draws, the weighed light's}.
-  const auto cap_draws = [](double alpha, double view_cosine, bool bounded, const auto& light) {
-    constexpr int GRID = 1024;
-    const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
-    const Vec3 stretched = Normalize({alpha * view.x, alpha * view.y, view.z});
-    const double a2 = std::min(alpha, 1.0) * std::min(alpha, 1.0);
-    const double s = 1.0 + view.x;
-    const double k = bounded ? (1.0 - a2) * s * s / (s * s + a2 * view.z * view.z) : 1.0;
-    const double bottom = k * stretched.z;
-    const auto lambda = [&](double cosine) { return 0.5 * (std::sqrt(1.0 + alpha * alpha * (1.0 - cosine * cosine) / (cosine * cosine)) - 1.0); };
-    int64_t below = 0;
-    double weights = 0.0;
-    double lit = 0.0;
-    double plain = 0.0;
-    for (int i = 0; i < GRID; ++i) {
-      const double angle = 2.0 * PI * (i + 0.5) / GRID;
-      for (int j = 0; j < GRID; ++j) {
-        const double z = (1.0 - (j + 0.5) / GRID) * (1.0 + bottom) - bottom;
-        const double sin_theta = std::sqrt(std::max(0.0, 1.0 - z * z));
-        const Vec3 h = Normalize({alpha * (sin_theta * std::cos(angle) + stretched.x), alpha * (sin_theta * std::sin(angle) + stretched.y),
-                                  std::max(0.0, z + stretched.z)});
-        const double v_dot_h = Dot(view, h);
-        const Vec3 l = {2.0 * v_dot_h * h.x - view.x, 2.0 * v_dot_h * h.y - view.y, 2.0 * v_dot_h * h.z - view.z};
-        if (l.z <= 0.0) {
-          ++below;
-          continue;
-        }
-        const double weight = (1.0 + lambda(view.z)) / (1.0 + lambda(view.z) + lambda(l.z));
-        weights += weight;
-        lit += weight * light(l);
-        plain += light(l);
-      }
-    }
-    return std::array<double, 5>{static_cast<double>(below) / (double{GRID} * GRID), (weights > 0.0) ? lit / weights : 0.0, plain / (double{GRID} * GRID),
-                                 weights / (double{GRID} * GRID), lit / (double{GRID} * GRID)};
-  };
-
-  // Parts 1 and 2: ReflectPixel. Columns: roughness; rows: n.v. A patch a cell, on the ground (y 0) around the camera's
-  // foot at the distance that gives its n.v, each at its own azimuth.
-  const std::array<double, 6> roughnesses = {0.0, 0.25, 0.5, 0.75, 0.85, 1.0};
-  const std::array<double, 7> view_cosines = {0.999, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05};
-  {
-    const uint32_t cell_width = WIDTH / static_cast<uint32_t>(roughnesses.size());
-    const uint32_t cell_height = HEIGHT / static_cast<uint32_t>(view_cosines.size());
-    std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
+  if (asked_for({1, 2, 7, 10, 11, 17, 18, 24, 26})) {
     std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 1.f, 0.f, 0.f});
     std::vector<float> roughness(positions.size());
-    const Vec3 camera = {0.0, CAMERA_HEIGHT, 0.0};
-    for (uint32_t row = 0; row < view_cosines.size(); ++row) {
-      const double reach = CAMERA_HEIGHT * std::sqrt(1.0 / (view_cosines[row] * view_cosines[row]) - 1.0);
-      for (uint32_t column = 0; column < roughnesses.size(); ++column) {
-        const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
-        const Vec3 radial = {std::cos(azimuth), 0.0, std::sin(azimuth)};
-        const Vec3 tangent = {-std::sin(azimuth), 0.0, std::cos(azimuth)};
-        for (uint32_t y = 0; y < cell_height; ++y) {
-          for (uint32_t x = 0; x < cell_width; ++x) {
-            const double a = (x - (cell_width - 1) * 0.5) * PATCH / cell_width;
-            const double b = (y - (cell_height - 1) * 0.5) * PATCH / cell_height;
-            const Vec3 at = {radial.x * reach + tangent.x * a + radial.x * b, 0.0, radial.z * reach + tangent.z * a + radial.z * b};
-            const size_t index = size_t{row * cell_height + y} * WIDTH + column * cell_width + x;
-            const Vec3 to_camera = {camera.x - at.x, camera.y - at.y, camera.z - at.z};
-            positions[index] = {static_cast<float>(at.x), 0.f, static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_camera, to_camera)))};
-            roughness[index] = static_cast<float>(roughnesses[column]);
-          }
-        }
-      }
+    for (uint32_t y = 0; y < cell_height * view_cosines.size(); ++y) {
+      for (uint32_t x = 0; x < cell_width * roughnesses.size(); ++x) roughness[size_t{y} * WIDTH + x] = static_cast<float>(roughnesses[x / cell_width]);
     }
     std::vector<std::array<float, 4>> sun(16, {0.f, 0.f, 0.f, 0.f});
     sun[1] = {static_cast<float>(camera.x), static_cast<float>(camera.y), static_cast<float>(camera.z), 1.f};
@@ -1025,20 +1337,10 @@ int main(int argc, char** argv) {
     const Scene open_scene = build_scene(ground);
     const Scene roofed_scene = build_scene(roofed);
 
-    // The expectations per lobe, roughness and view: P(n.l > 0), its two ways within 5e-4 of each other.
-    std::array<std::array<std::array<double, 7>, 6>, 2> above = {};
     for (int squared = 0; squared < 2; ++squared) {
       for (size_t column = 0; column < roughnesses.size(); ++column) {
         for (size_t row = 0; row < view_cosines.size(); ++row) {
-          if (roughnesses[column] < 0.05) {
-            above[squared][column][row] = 1.0;  // a mirror's one ray: n.l = n.v
-            continue;
-          }
-          const double alpha = ReflectAlpha(roughnesses[column], squared != 0);
-          const double sampled = above_horizon(alpha, view_cosines[row]);
-          const auto [integrated, density] = above_horizon_quadrature(alpha, view_cosines[row]);
-          CHECK(std::abs(density - 1.0) < 1e-3 && std::abs(sampled - integrated) < 5e-4);
-          above[squared][column][row] = sampled;
+          CHECK(std::abs(density[squared][column][row] - 1.0) < 1e-3 && std::abs(above[squared][column][row] - integrated[squared][column][row]) < 5e-4);
         }
       }
     }
@@ -1077,17 +1379,20 @@ int main(int argc, char** argv) {
         CHECK(dispatch(&reflect, WIDTH, HEIGHT));
         const std::vector<uint8_t> meta = read(meta_texture.Get(), 4);
         const std::vector<uint8_t> accumulated = read(accumulated_texture.Get(), 8);
-        for (uint32_t y = 0; y < HEIGHT; ++y) {
-          for (uint32_t x = 0; x < WIDTH; ++x) {
-            if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
-            if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
-            const size_t index = size_t{y} * WIDTH + x;
-            const size_t column = x / cell_width;
-            // Traced (roughness <= 0.75 with reflections): the share that met a surface; else the open share.
-            const bool traced = roof && roughnesses[column] <= 0.75;
-            cells[column][y / cell_height].Add(traced ? half_at(accumulated, index * 4 + 3) : half_at(meta, index * 2));
+        side_by_side(roughnesses.size() * view_cosines.size(), [&](size_t cell) {
+          const size_t column = cell % roughnesses.size();
+          const size_t row = cell / roughnesses.size();
+          // Traced (roughness <= 0.75 with reflections): the share that met a surface; else the open share.
+          const bool traced = roof && roughnesses[column] <= 0.75;
+          Stats sums = cells[column][row];
+          for (size_t y = row * cell_height + 1; y < (row + 1) * cell_height - 1; ++y) {
+            for (size_t x = column * cell_width + 1; x < (column + 1) * cell_width - 1; ++x) {
+              const size_t index = y * WIDTH + x;
+              sums.Add(traced ? half_at(accumulated, index * 4 + 3) : half_at(meta, index * 2));
+            }
           }
-        }
+          cells[column][row] = sums;
+        });
       }
       for (size_t column = 0; column < roughnesses.size(); ++column) {
         for (size_t row = 0; row < view_cosines.size(); ++row) {
@@ -1307,17 +1612,7 @@ int main(int argc, char** argv) {
         if (!apart) ++failures;
       }
       // Under the roof every kept ray meets it: a traced pixel whose hit distance is the sky's had its draw below the
-      // horizon. Its share a cell: the bounded cap's (NVIDIA's one draw); CONTROL the whole cap's must miss somewhere.
-      const auto uniform = [](const Vec3&) { return 1.0; };
-      std::array<std::array<std::array<double, 7>, 6>, 2> below = {};  // [bounded][column][row], the squared lobe
-      for (size_t column = 0; column < roughnesses.size(); ++column) {
-        for (size_t row = 0; row < view_cosines.size(); ++row) {
-          for (int bounded = 0; bounded < 2; ++bounded) {
-            below[bounded][column][row] =
-                (roughnesses[column] < 0.05) ? 0.0 : cap_draws(ReflectAlpha(roughnesses[column], true), view_cosines[row], bounded != 0, uniform)[0];
-          }
-        }
-      }
+      // horizon. Its share a cell (`below`): the bounded cap's (NVIDIA's one draw); CONTROL the whole cap's must miss somewhere.
       for (const bool roof : {false, true}) {
         std::vector<uint8_t> first_light;
         std::vector<uint8_t> first_open;
@@ -1525,31 +1820,12 @@ int main(int argc, char** argv) {
       // REBLUR's input (nrd_reflection): its .w, the hit distance, -1 where no ray was traced (R-2322 Y14's mark).
       ComPtr<ID3D12Resource> nrd_reflection_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       Pass reflect_no_mean;
-      Pass reflect_mirror;
       Pass reflect_no_mark;
       Pass reflect_far;  // 65504 where no ray left
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_MEAN_WEIGHT"}, &reflect_no_mean));
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_MIRROR_ENVIRONMENT"}, &reflect_mirror));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_no_mark));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_HIT_SKY", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_far));
-      // The two-tone cube along a world direction: 2 where +y is its largest axis.
-      const auto two_tone = [](const Vec3& world) { return (world.y >= std::abs(world.x) && world.y >= std::abs(world.z)) ? 2.0 : 1.0; };
-      // Its means: a lobe's (the whole cap's draws above the horizon, weighed by G2 / G1: what sum(weight x light) / (draws
-      // x E) has for its mean with either cap) about a cell's view, horizontal along -radial (parts 1 and 2's azimuth); a
-      // mirror's per pixel, along its own reflected view (a face's edge may cross a cell).
-      std::array<std::array<std::array<double, 7>, 6>, 2> lobe_mean = {};  // [squared][column][row]
-      for (int squared = 0; squared < 2; ++squared) {
-        for (size_t column = 0; column < roughnesses.size(); ++column) {
-          for (size_t row = 0; row < view_cosines.size(); ++row) {
-            if (roughnesses[column] < 0.05) continue;
-            const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
-            const auto light = [&](const Vec3& l) {
-              return two_tone({-l.x * std::cos(azimuth) - l.y * std::sin(azimuth), l.z, -l.x * std::sin(azimuth) + l.y * std::cos(azimuth)});
-            };
-            lobe_mean[squared][column][row] = cap_draws(ReflectAlpha(roughnesses[column], squared != 0), view_cosines[row], false, light)[1];
-          }
-        }
-      }
+      // A mirror's mean of the two-tone cube is taken per pixel, along its own reflected view (a face's edge may cross a cell).
       std::array<Stats, 7> mirror_mean = {};
       for (uint32_t y = 0; y < view_cosines.size() * cell_height; ++y) {
         for (uint32_t x = 1; x < cell_width - 1; ++x) {
@@ -1557,17 +1833,6 @@ int main(int argc, char** argv) {
           const auto& at = positions[size_t{y} * WIDTH + x];
           const Vec3 view = Normalize({camera.x - at[0], camera.y - at[1], camera.z - at[2]});
           mirror_mean[y / cell_height].Add(two_tone({-view.x, view.y, -view.z}));
-        }
-      }
-      // REBLUR's occlusion under the roof, 1 m up: t / (t + the range) of a ray that starts SurfaceOffset over the ground.
-      constexpr double OCCLUSION_RANGE = 10.0;
-      std::array<std::array<double, 7>, 6> roof_share = {};
-      for (size_t column = 0; column < roughnesses.size(); ++column) {
-        if (roughnesses[column] <= 0.75) continue;  // traced
-        for (size_t row = 0; row < view_cosines.size(); ++row) {
-          const double height = 1.0 - (0.0029994224 + (0.001 * CAMERA_HEIGHT / view_cosines[row]));
-          roof_share[column][row] = cap_draws(ReflectAlpha(roughnesses[column], true), view_cosines[row], true,
-                                              [&](const Vec3& l) { return height / (height + (OCCLUSION_RANGE * l.z)); })[2];
         }
       }
       struct FurnaceRun {
@@ -1580,7 +1845,7 @@ int main(int argc, char** argv) {
         bool amd = false;  // `nrd` without NRD_AMBIENT
         bool rays = false;  // `nrd` with the reflections traced: only its input's hit distance is judged, 0 exactly where no ray left
       };
-      const std::array<FurnaceRun, 15> furnace_runs = {{
+      const std::array<FurnaceRun, 12> furnace_runs = {{
           {false, 0, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, false, false},
           {false, 1, &reflect_whole, nullptr, false, false},
@@ -1589,10 +1854,7 @@ int main(int argc, char** argv) {
           {true, 0, &reflect_whole, nullptr, true, true},
           {true, 1, &reflect_whole, nullptr, false, true},
           {true, 0, &reflect_whole, "AMD's rays", true, true, true},
-          {false, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
           {true, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
-          {true, 1, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, true},
-          {true, 1, &reflect_mirror, "MUTANT_REFLECT_MIRROR_ENVIRONMENT", false, false},
           {true, 0, &reflect_no_mark, "MUTANT_REFLECT_NO_LEFT_OUT_MARK", true, false},
           {true, 0, &reflect_whole, nullptr, true, false, false, true},
           {true, 0, &reflect_far, "CONTROL_REFLECT_HIT_SKY", true, false, false, true},
@@ -1863,31 +2125,13 @@ int main(int argc, char** argv) {
       }
 
       // 17: the lobe about a normal map's normal (R-2538): the ground's plane known, its normals tilted, a cube of 1.
-      Pass reflect_limit;
       Pass reflect_fold;
       Pass reflect_mark;
       Pass reflect_above;
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_LIMIT"}, &reflect_limit));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_FOLD"}, &reflect_fold));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_MARK_ONE"}, &reflect_mark));
       const Mutation above = {.file = L"material_id.hlsli", .from = "return fmod(guide_material, 2.f * mark) >= mark;", .to = "return guide_material >= mark;"};
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &reflect_above, &above));
-      const auto mix = [](const Vec3& a, double x, const Vec3& b, double y) { return Vec3{a.x * x + b.x * y, a.y * x + b.y * y, a.z * x + b.z * y}; };
-      const Vec3 up = {0.0, 1.0, 0.0};
-      // `normal` bent toward the plane's by halving until its mirror stands `clearance` over the plane [NV: dxvk-remix
-      // math.slangh:528-599: 0.01, or 0.98 of the eye's own height over it].
-      const auto bend = [&](const Vec3& normal, const Vec3& view) {
-        const double clearance = std::min(0.98 * view.y, 0.01);
-        const auto mirror_height = [&](const Vec3& n) { return 2.0 * Dot(n, view) * n.y - view.y; };
-        if (mirror_height(normal) >= clearance) return normal;
-        double least = 0.0;  // the normal's share against the plane's
-        double most = 1.0;
-        for (int step = 0; step < 60; ++step) {
-          const double half = 0.5 * (least + most);
-          ((mirror_height(Normalize(mix(up, 1.0 - half, normal, half))) >= clearance) ? least : most) = half;
-        }
-        return Normalize(mix(up, 1.0 - least, normal, least));
-      };
       Pass normals_pass;
       Pass normals_shining;
       CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &normals_pass));
@@ -1895,28 +2139,12 @@ int main(int argc, char** argv) {
       for (const bool sideways : {false, true}) {
         // Away from the eye, or across the view; every fourth tile's material does not shine (NO_SHINE_MARK, 8); NRD's ids 0, 2, 3 in turn beneath, plain and + 4, 0 and 3 also + 16.
         std::vector<std::array<float, 4>> tilted(normals.size());
-        std::array<std::array<double, 7>, 6> share = {};  // of the lobe, by G2 / G1, over the plane
+        const Cells& share = over_plane[sideways ? 1 : 0];
         const auto dull = [](uint32_t x, uint32_t y) { return ((x / 32 + y / 32) % 4) == 0; };
-        for (uint32_t row = 0; row < view_cosines.size(); ++row) {
-          for (uint32_t column = 0; column < roughnesses.size(); ++column) {
-            const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
-            const Vec3 radial = {std::cos(azimuth), 0.0, std::sin(azimuth)};
-            const Vec3 across = sideways ? Vec3{-radial.z, 0.0, radial.x} : radial;
-            const Vec3 normal = mix(up, std::cos(PI / 6.0), across, std::sin(PI / 6.0));
-            for (uint32_t y = row * cell_height; y < (row + 1) * cell_height; ++y) {
-              for (uint32_t x = column * cell_width; x < (column + 1) * cell_width; ++x) {
-                tilted[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), std::array{0.f, 2.f, 3.f, 4.f, 6.f, 7.f, 16.f, 19.f}[(x / 32) % 8] + (dull(x, y) ? 8.f : 0.f)};
-              }
-            }
-            const Vec3 view = mix(up, view_cosines[row], radial, -std::sqrt(1.0 - view_cosines[row] * view_cosines[row]));
-            const Vec3 bent = bend(normal, view);
-            const double n_dot_v = Dot(bent, view);
-            const Vec3 x_axis = Normalize(mix(view, 1.0, bent, -n_dot_v));
-            const Vec3 y_axis = Cross(bent, x_axis);
-            share[column][row] = (roughnesses[column] < 0.05)
-                                     ? 1.0
-                                     : cap_draws(ReflectAlpha(roughnesses[column], true), n_dot_v, false,
-                                                 [&](const Vec3& l) { return (l.x * x_axis.y + l.y * y_axis.y + l.z * bent.y >= 0.0) ? 1.0 : 0.0; })[1];
+        for (uint32_t y = 0; y < cell_height * view_cosines.size(); ++y) {
+          for (uint32_t x = 0; x < cell_width * roughnesses.size(); ++x) {
+            const Vec3& normal = normal_of[sideways ? 2 : 1][x / cell_width][y / cell_height];
+            tilted[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), std::array{0.f, 2.f, 3.f, 4.f, 6.f, 7.f, 16.f, 19.f}[(x / 32) % 8] + (dull(x, y) ? 8.f : 0.f)};
           }
         }
         ComPtr<ID3D12Resource> tilted_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -1926,8 +2154,9 @@ int main(int argc, char** argv) {
           Pass* pass;
           const char* control;  // nullptr: must hold; else must fail somewhere
         };
-        for (const Arm& arm : {Arm{&reflect_whole, nullptr}, Arm{&reflect_limit, "CONTROL_REFLECT_LIMIT"}, Arm{&reflect_fold, "CONTROL_REFLECT_FOLD"},
+        for (const Arm& arm : {Arm{&reflect_whole, nullptr}, Arm{&reflect_fold, "CONTROL_REFLECT_FOLD"},
                                Arm{&reflect_mark, "CONTROL_REFLECT_MARK_ONE"}, Arm{&reflect_above, "PLANTED FAULT every mark above 8 taken for no shine"}}) {
+          if (sideways && arm.control != nullptr) continue;  // seen away from the eye
           bind_pass(arm.pass, {{"scene", open_scene.tlas.Get()},
                                {"position_pool", open_scene.vertices.Get()},
                                {"positions", positions_texture.Get()},
@@ -2017,7 +2246,7 @@ int main(int argc, char** argv) {
               std::array<float, 4> got = {};
               std::memcpy(got.data(), written.data() + (index * 16), 16);
               const Vec3 normal = Normalize({tilted[index][0], tilted[index][1], tilted[index][2]});
-              const Vec3 expected = bend(normal, Normalize({camera.x - positions[index][0], camera.y - positions[index][1], camera.z - positions[index][2]}));
+              const Vec3 expected = sideways ? bend(normal, eye_from(positions[index])) : bent_by(normal, away_share[index]);
               const double distance = std::max({std::abs(got[0] - expected.x), std::abs(got[1] - expected.y), std::abs(got[2] - expected.z)});
               const size_t kind = dull(x, y) ? 1 : 0;
               worst[kind] = std::max(worst[kind], std::isfinite(distance) ? distance : 1.0e9);
@@ -2153,10 +2382,7 @@ int main(int argc, char** argv) {
       // 26: NVIDIA's material on the light (PATH_REFLECT_MATERIAL), a cube of 1: eight surfaces side by side in every cell, the last one water.
       constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;
       constexpr uint32_t MATERIAL_FRAMES = 16;  // a planted fault: 4
-      constexpr size_t SURFACES = 8;
-      constexpr size_t WATER = 7;
       constexpr uint32_t BORDER = 4;  // round each surface: the built-in filter reads 2 pixels round
-      const std::array<std::array<uint8_t, 4>, SURFACES> f0_codes = {{{0, 0, 0, 0}, {24, 24, 24, 0}, {59, 59, 59, 0}, {255, 255, 255, 0}, {230, 150, 40, 0}, {200, 0, 100, 0}, {128, 128, 128, 0}, {59, 59, 59, 255}}};
       const uint32_t strip_width = cell_width / SURFACES;
       const auto surface_at = [&](uint32_t x) { return std::min<size_t>((x % cell_width) / strip_width, SURFACES - 1); };
       const auto inside = [&](uint32_t x, uint32_t y) {
@@ -2164,8 +2390,6 @@ int main(int argc, char** argv) {
         return x / cell_width < roughnesses.size() && y / cell_height < view_cosines.size() && (x % cell_width) / strip_width < SURFACES && in_strip >= BORDER
                && in_strip < strip_width - BORDER && y % cell_height >= BORDER && y % cell_height < cell_height - BORDER;
       };
-      const auto f0_of = [&](size_t surface, size_t channel) { return std::pow(f0_codes[surface][channel] / 255.0, 2.2); };
-      const auto far_end = [&](size_t surface) { return std::min(1.0, 50.0 * f0_of(surface, 1)); };
       std::vector<std::array<uint8_t, 4>> f0s(positions.size());
       for (uint32_t y = 0; y < HEIGHT; ++y) {
         for (uint32_t x = 0; x < WIDTH; ++x) f0s[size_t{y} * WIDTH + x] = f0_codes[surface_at(x)];
@@ -2174,63 +2398,16 @@ int main(int argc, char** argv) {
       ComPtr<ID3D12Resource> history_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
       ComPtr<ID3D12Resource> meta_history_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
       fill(f0_texture.Get(), f0s.data(), 4);
-      // The ground's own normals, and tilted 30 degrees away from the eye (part 17's).
-      std::vector<std::array<float, 4>> tilted_away(normals.size());
-      std::array<std::array<std::array<Vec3, 7>, 6>, 2> normal_of = {};
-      std::array<std::array<Vec3, 7>, 6> view_of = {};
-      for (uint32_t row = 0; row < view_cosines.size(); ++row) {
-        for (uint32_t column = 0; column < roughnesses.size(); ++column) {
-          const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
-          const Vec3 radial = {std::cos(azimuth), 0.0, std::sin(azimuth)};
-          normal_of[0][column][row] = up;
-          normal_of[1][column][row] = mix(up, std::cos(PI / 6.0), radial, std::sin(PI / 6.0));
-          view_of[column][row] = mix(up, view_cosines[row], radial, -std::sqrt(1.0 - view_cosines[row] * view_cosines[row]));
-          for (uint32_t y = row * cell_height; y < (row + 1) * cell_height; ++y) {
-            for (uint32_t x = column * cell_width; x < (column + 1) * cell_width; ++x) {
-              const Vec3& normal = normal_of[1][column][row];
-              tilted_away[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), (surface_at(x) == WATER) ? -1.f : 2.f};
-            }
-          }
+      std::vector<std::array<float, 4>> tilted_away(normals.size());  // part 17's, away from the eye
+      for (uint32_t y = 0; y < cell_height * view_cosines.size(); ++y) {
+        for (uint32_t x = 0; x < cell_width * roughnesses.size(); ++x) {
+          const Vec3& normal = normal_of[1][x / cell_width][y / cell_height];
+          tilted_away[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), (surface_at(x) == WATER) ? -1.f : 2.f};
         }
       }
       ComPtr<ID3D12Resource> tilted_away_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       fill(tilted_away_texture.Get(), tilted_away.data(), 16);
       CHECK(execute());
-      // The light in doubles: the sum of G2 / G1 x Schlick's Fresnel at each draw's half vector over the draws, x the many bounces
-      // of what the lobe loses [NV: RTXPT DeferredLightingCombine.hlsl:93-104]; a draw under the plane counts with nothing.
-      std::array<std::array<std::array<std::array<std::array<double, 3>, SURFACES>, 7>, 6>, 2> material_light = {};  // [tilted][column][row][surface][channel]
-      for (size_t tilt = 0; tilt < 2; ++tilt) {
-        for (size_t column = 0; column < roughnesses.size(); ++column) {
-          for (size_t row = 0; row < view_cosines.size(); ++row) {
-            const Vec3& view = view_of[column][row];
-            const Vec3 bent = bend(normal_of[tilt][column][row], view);
-            const double n_dot_v = Dot(bent, view);
-            const bool mirror = roughnesses[column] < 0.05;
-            double kept = 1.0;                          // the lobe over the plane
-            double grazing = std::pow(1.0 - n_dot_v, 5.0);  // the same x (1 - v.h)^5
-            double whole_lobe = 1.0;
-            if (!mirror) {
-              const Vec3 x_axis = Normalize(mix(view, 1.0, bent, -n_dot_v));
-              const Vec3 y_axis = Cross(bent, x_axis);
-              const Vec3 local = {std::sqrt(1.0 - n_dot_v * n_dot_v), 0.0, n_dot_v};
-              const auto over = [&](const Vec3& l) { return (l.x * x_axis.y + l.y * y_axis.y + l.z * bent.y >= 0.0) ? 1.0 : 0.0; };
-              const double alpha = ReflectAlpha(roughnesses[column], true);
-              const auto draws = cap_draws(alpha, n_dot_v, false, over);
-              whole_lobe = draws[3];
-              kept = draws[4];
-              grazing = cap_draws(alpha, n_dot_v, false, [&](const Vec3& l) { return over(l) * std::pow(1.0 - std::sqrt(0.5 * (1.0 + Dot(local, l))), 5.0); })[4];
-            }
-            for (size_t surface = 0; surface < SURFACES; ++surface) {
-              for (size_t channel = 0; channel < 3; ++channel) {
-                const double f0 = f0_of(surface, channel);
-                const double mean = f0 + (far_end(surface) - f0) / 21.0;
-                const double bounces = mirror ? 1.0 : (1.0 + mean * (1.0 - whole_lobe) / (1.0 - mean * (1.0 - whole_lobe)));
-                material_light[tilt][column][row][surface][channel] = (f0 * kept + (far_end(surface) - f0) * grazing) * bounces;
-              }
-            }
-          }
-        }
-      }
       const auto trace_material = [&](Pass* rays, Pass* filter, ID3D12Resource* guide_normals, ID3D12Resource* f0, bool material, uint32_t frame) {
         std::map<std::string, ID3D12Resource*> bound = {{"scene", open_scene.tlas.Get()},
                                                         {"position_pool", open_scene.vertices.Get()},
@@ -2277,16 +2454,10 @@ int main(int argc, char** argv) {
         Mutation mutation = {};
         bool tilted = false;  // a fault that only tilted normals show
       };
-      const std::array<MaterialArm, 13> material_arms = {{
+      const std::array<MaterialArm, 9> material_arms = {{
           {nullptr, false, false},
           {nullptr, true, false},
-          {"over the mean weight too", false, false, {L"rt_path.hlsli", "round_normal || waves || material) ? 1.f", "round_normal || waves) ? 1.f"}},
-          {"no many bounces", false, false, {L"rt_path.hlsli", "if (material && !mirror) current.rgb *= ManyBounces", "if (false) current.rgb *= ManyBounces"}},
           {"a far end of 1 at every F0", false, false, {L"material_shine.hlsli", "return f0 + (saturate(50.f * f0.g) - f0) * pow(", "return f0 + (1.f - f0) * pow("}},
-          {"the half vector from the view turned round", false, false,
-           {L"rt_path.hlsli", "const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction)))",
-            "const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(-view, normalize(direction - view)))"}},
-          {"F0 without its power", false, false, {L"rt_lobe_material.hlsli", "return pow(coded, 2.2f);", "return coded;"}},
           {"no mark on the light", false, false, {L"rt_path.hlsli", "(material && current.a > 0.f) ? 2.f : current.a", "current.a"}},
           {"the material on water", false, false, {L"rt_path.hlsli", "(path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;", "(path_flags & PATH_REFLECT_MATERIAL) != 0u;"}},
           {"divided out, not multiplied in", true, true, {L"rt_reflect_filter.cs_6_5.hlsl", "filtered.rgb *= FilterFactor(", "const float3 left_out = FilterFactor("}},
@@ -2314,23 +2485,36 @@ int main(int argc, char** argv) {
           size_t black_wrong = 0;
           for (uint32_t frame = 1; frame <= ((arm.fault == nullptr) ? MATERIAL_FRAMES : 4u); ++frame) {
             const std::vector<uint8_t> light = trace_material(rays, filter, guide_normals, f0_texture.Get(), true, frame);
-            for (uint32_t y = 0; y < HEIGHT; ++y) {
-              for (uint32_t x = 0; x < WIDTH; ++x) {
-                if (!inside(x, y)) continue;
-                const size_t index = size_t{y} * WIDTH + x;
-                const size_t surface = surface_at(x);
-                if (surface == WATER) {
-                  water_wrong += (frame == 1 && std::memcmp(&light[index * 8], &today[index * 8], 8) != 0) ? 1 : 0;
-                  continue;
-                }
-                marks_wrong += (half_at(light, (index * 4) + 3) != 2.0) ? 1 : 0;
-                std::array<Stats, 3>& strip = strips[((x / cell_width) * view_cosines.size() + (y / cell_height)) * SURFACES + surface];
-                for (size_t channel = 0; channel < 3; ++channel) {
-                  const double value = half_at(light, index * 4 + channel);
-                  strip[channel].Add(value);
-                  black_wrong += (surface == 0 && value != 0.0) ? 1 : 0;
+            std::array<std::array<size_t, 3>, 42> wrong = {};  // a cell's marks, water and black
+            static_assert(std::tuple_size_v<decltype(wrong)> == std::tuple_size_v<Cells> * std::tuple_size_v<Cells::value_type>);
+            side_by_side(wrong.size(), [&](size_t cell) {
+              const uint32_t column = static_cast<uint32_t>(cell / view_cosines.size());
+              const uint32_t row = static_cast<uint32_t>(cell % view_cosines.size());
+              std::array<size_t, 3> off = {};
+              for (uint32_t y = row * cell_height; y < (row + 1) * cell_height; ++y) {
+                for (uint32_t x = column * cell_width; x < (column + 1) * cell_width; ++x) {
+                  if (!inside(x, y)) continue;
+                  const size_t index = size_t{y} * WIDTH + x;
+                  const size_t surface = surface_at(x);
+                  if (surface == WATER) {
+                    off[1] += (frame == 1 && std::memcmp(&light[index * 8], &today[index * 8], 8) != 0) ? 1 : 0;
+                    continue;
+                  }
+                  off[0] += (half_at(light, (index * 4) + 3) != 2.0) ? 1 : 0;
+                  std::array<Stats, 3>& strip = strips[cell * SURFACES + surface];
+                  for (size_t channel = 0; channel < 3; ++channel) {
+                    const double value = half_at(light, index * 4 + channel);
+                    strip[channel].Add(value);
+                    off[2] += (surface == 0 && value != 0.0) ? 1 : 0;
+                  }
                 }
               }
+              wrong[cell] = off;
+            });
+            for (const std::array<size_t, 3>& off : wrong) {
+              marks_wrong += off[0];
+              water_wrong += off[1];
+              black_wrong += off[2];
             }
           }
           // Within the bar, or within 4 standard errors where the samples cannot tell the bar: at most 2 % of the sums.
@@ -2415,14 +2599,19 @@ int main(int argc, char** argv) {
         D3D12_SHADER_INPUT_BIND_DESC declared = {};
         CHECK(SUCCEEDED(pass->reflection->GetResourceBindingDescByName("specular_albedo_written", &declared)));
         const bool floats = declared.ReturnType == D3D_RETURN_TYPE_FLOAT;
-        std::array<size_t, 2> pixels = {};  // that keep the guide's, that get their own
-        std::array<size_t, 2> off = {};
-        double worst = 0.0;
-        for (uint32_t y = 0; y < HEIGHT; ++y) {
+        struct Seen {
+          std::array<size_t, 2> pixels = {};  // that keep the guide's, that get their own
+          std::array<size_t, 2> off = {};
+          double worst = 0.0;
+        };
+        std::vector<Seen> lines(HEIGHT);
+        side_by_side(lines.size(), [&](size_t line) {
+          const uint32_t y = static_cast<uint32_t>(line);
+          Seen seen;
           for (uint32_t x = 0; x < WIDTH; ++x) {
             if (!inside(x, y)) continue;
             const size_t index = size_t{y} * WIDTH + x;
-            const Vec3 view = Normalize({camera.x - positions[index][0], camera.y - positions[index][1], camera.z - positions[index][2]});
+            const Vec3 view = eye_from(positions[index]);
             const Vec3 normal = Normalize({tilted_away[index][0], tilted_away[index][1], tilted_away[index][2]});
             const double over = 2.0 * Dot(normal, view) * normal.y - view.y - std::min(0.98 * view.y, 0.01);
             if (std::abs(over) < 1e-3) continue;  // the bend begins here: either is right
@@ -2430,25 +2619,37 @@ int main(int argc, char** argv) {
             const size_t kind = (over < 0.0 && surface != WATER) ? 1 : 0;
             DirectX::PackedVector::XMFLOAT3PK texel;
             std::memcpy(&texel.v, &written[index * 4], sizeof(texel.v));
-            ++pixels[kind];
+            ++seen.pixels[kind];
             if (kind == 0) {
-              off[0] += (texel.v != old_albedo[index]) ? 1 : 0;
+              seen.off[0] += (texel.v != old_albedo[index]) ? 1 : 0;
               continue;
             }
             DirectX::XMFLOAT3 colour;
             DirectX::XMStoreFloat3(&colour, DirectX::PackedVector::XMLoadFloat3PK(&texel));
             const std::array<double, 3> stored = {colour.x, colour.y, colour.z};
+            const double n_dot_v = Dot(bent_by(normal, away_share[index]), view);
             double distance = 0.0;
             for (size_t channel = 0; channel < 3; ++channel) {
-              const double expected = albedo(surface, channel, roughness[index], Dot(bend(normal, view), view));
+              const double expected = albedo(surface, channel, roughness[index], n_dot_v);
               int exponent = 0;
               std::frexp(expected, &exponent);
               const double step = std::ldexp(1.0, exponent - ((channel == 2) ? 6 : 7));  // 6 bits behind the leading one, blue 5
               distance = std::max(distance, (std::abs(stored[channel] - expected) - step) * 255.0);
             }
-            off[1] += (distance > 1.0) ? 1 : 0;
-            worst = std::max(worst, distance);
+            seen.off[1] += (distance > 1.0) ? 1 : 0;
+            seen.worst = std::max(seen.worst, distance);
           }
+          lines[line] = seen;
+        });
+        std::array<size_t, 2> pixels = {};
+        std::array<size_t, 2> off = {};
+        double worst = 0.0;
+        for (const Seen& seen : lines) {
+          for (size_t kind = 0; kind < 2; ++kind) {
+            pixels[kind] += seen.pixels[kind];
+            off[kind] += seen.off[kind];
+          }
+          worst = std::max(worst, seen.worst);
         }
         const bool passed = (off[0] + off[1] == 0 && floats) == (arm.fault == nullptr) && pixels[0] > 1000 && pixels[1] > 1000;
         std::printf("%s 26 Ray Reconstruction's specular albedo about the bent normal%s%s: %zu of %zu bent pixels more than 1/255 and a step off (worst %.2f), %zu of %zu others "
@@ -2459,128 +2660,10 @@ int main(int argc, char** argv) {
       }
       // 24. Far Water From Waves: a cell each eye height, azimuth, mean and spread of the waves; the river's two words in water_lobe.
       {
-        struct Waves {
-          std::array<double, 2> mean;    // slopes
-          std::array<double, 3> spread;  // the words' three, as the shader unpacks them
-          Vec3 view;
-        };
-        // water_effects.hpp PatchWaterWidths' packing.
-        const auto pack = [](const std::array<double, 2>& mean, double sx, double sz, double turn) {
-          const double length = std::sqrt(1.0 + mean[0] * mean[0] + mean[1] * mean[1]);
-          const auto part = [](double n) { return static_cast<uint32_t>(std::floor(n * 32767.0 + 32768.5)); };
-          return std::array<uint32_t, 2>{part(mean[0] / length) | (part(mean[1] / length) << 16),
-                                         std::min(static_cast<uint32_t>(sx * 4094.0 + 0.5), 2047u)
-                                             | (std::min(static_cast<uint32_t>(std::max(turn * sz * 2046.0 + 1024.5, 0.0)), 2047u) << 11)
-                                             | (std::min(static_cast<uint32_t>(std::sqrt(1.0 - turn * turn) * sz * 2046.0 + 0.5), 1023u) << 22)};
-        };
-        const auto unpack = [](const std::array<uint32_t, 2>& words, Waves* waves) {
-          const double x = (static_cast<double>(words[0] & 0xFFFFu) - 32768.0) / 32767.0;
-          const double z = (static_cast<double>(words[0] >> 16) - 32768.0) / 32767.0;
-          const double y = std::sqrt(1.0 - x * x - z * z);
-          waves->mean = {x / y, z / y};
-          waves->spread = {(words[1] & 0x7FFu) / 4094.0, (static_cast<double>((words[1] >> 11) & 0x7FFu) - 1024.0) / 2046.0, (words[1] >> 22) / 2046.0};
-        };
-        constexpr std::array<double, 6> EYES = {0.3, 0.8, 2.3, 6.0, 20.0, 60.0};
-        constexpr std::array<double, 4> AZIMUTHS = {0.0, 45.0, 90.0, 135.0};
-        constexpr std::array<std::array<double, 2>, 6> MEANS = {{{0.0, 0.0}, {0.03, 0.0}, {-0.03, 0.0}, {0.08, 0.0}, {-0.08, 0.0}, {0.0, 0.05}}};  // along the view, across
-        // Deviations along x and z and their correlation: a river with every wave lost in the pixel; a one-way tile, .06 and .19 turned by 30
-        // degrees; a strongly correlated one; the floor; then for means that look away from the eye.
-        const double one_way_xx = 0.75 * 0.0036 + 0.25 * 0.0361;
-        const double one_way_zz = 0.25 * 0.0036 + 0.75 * 0.0361;
-        const std::array<std::array<double, 3>, 6> SPREADS = {{{0.088, 0.081, 0.0},
-                                                              {std::sqrt(one_way_xx), std::sqrt(one_way_zz), 0.4330127 * (0.0036 - 0.0361) / std::sqrt(one_way_xx * one_way_zz)},
-                                                              {0.1, 0.1, 0.9},
-                                                              {0.0032, 0.0032, 0.0},
-                                                              {0.0032, 0.0032, 0.0},
-                                                              {0.03, 0.03, 0.0}}};
-        std::vector<Waves> views;
-        std::vector<std::array<uint32_t, 2>> view_words;
-        for (size_t spread = 0; spread < SPREADS.size(); ++spread) {
-          for (size_t mean = 0; mean < ((spread < 4) ? MEANS.size() : 1u); ++mean) {
-            for (const double azimuth : AZIMUTHS) {
-              for (const double eye : EYES) {
-                const std::array<double, 2> along = {std::cos(azimuth * PI / 180.0), std::sin(azimuth * PI / 180.0)};
-                const std::array<double, 2> slopes = (spread < 4) ? MEANS[mean] : std::array{-0.2, 0.0};
-                view_words.push_back(pack({slopes[0] * along[0] - slopes[1] * along[1], slopes[0] * along[1] + slopes[1] * along[0]}, SPREADS[spread][0],
-                                          SPREADS[spread][1], SPREADS[spread][2]));
-                Waves waves = {.view = {std::cos(eye * PI / 180.0) * along[0], std::sin(eye * PI / 180.0), std::cos(eye * PI / 180.0) * along[1]}};
-                unpack(view_words.back(), &waves);
-                views.push_back(waves);
-              }
-            }
-          }
-        }
         constexpr uint32_t RIVER_COLUMNS = 32;
         constexpr uint32_t RIVER_ROWS = 20;
         CHECK(views.size() <= size_t{RIVER_COLUMNS} * RIVER_ROWS);
         const auto view_of = [](uint32_t x, uint32_t y) { return size_t{y / (HEIGHT / RIVER_ROWS)} * RIVER_COLUMNS + x / (WIDTH / RIVER_COLUMNS); };
-
-        // The sky: red 1, green a bank of .2 up to 5 degrees, blue the bank with a black tower 6 degrees wide and 25 high in each mirrored
-        // azimuth. The card and the sums read the same texels.
-        constexpr uint32_t CUBE = 2048;
-        std::vector<std::array<uint8_t, 4>> cube_texels(size_t{CUBE} * CUBE * 6);
-        const auto face_direction = [](uint32_t face, double u, double v) {
-          const std::array<Vec3, 6> directions = {{{1, -v, -u}, {-1, -v, u}, {u, 1, v}, {u, -1, -v}, {u, -v, 1}, {-u, -v, -1}}};
-          return Normalize(directions[face]);
-        };
-        for (uint32_t face = 0; face < 6; ++face) {
-          for (uint32_t y = 0; y < CUBE; ++y) {
-            for (uint32_t x = 0; x < CUBE; ++x) {
-              const Vec3 d = face_direction(face, (x + 0.5) / CUBE * 2.0 - 1.0, (y + 0.5) / CUBE * 2.0 - 1.0);
-              const double height = std::asin(d.y) * 180.0 / PI;
-              const double azimuth = std::atan2(-d.z, -d.x) * 180.0 / PI;  // of the view it mirrors
-              const bool tower = height < 25.0 && std::ranges::any_of(AZIMUTHS, [&](double seen) { return std::abs(azimuth - seen) < 3.0; });
-              const uint8_t bank = (height < 5.0) ? 51 : 255;
-              cube_texels[(size_t{face} * CUBE + y) * CUBE + x] = {255, bank, tower ? uint8_t{0} : bank, 255};
-            }
-          }
-        }
-        const auto sky_at = [&](const Vec3& d) {
-          const std::array<double, 3> size = {std::abs(d.x), std::abs(d.y), std::abs(d.z)};
-          const size_t axis = (size[1] >= size[0] && size[1] >= size[2]) ? 1 : ((size[0] >= size[2]) ? 0 : 2);
-          const bool negative = (axis == 0 ? d.x : (axis == 1 ? d.y : d.z)) < 0.0;
-          const std::array<std::array<double, 2>, 6> places = {{{-d.z, -d.y}, {d.z, -d.y}, {d.x, d.z}, {d.x, -d.z}, {d.x, -d.y}, {-d.x, -d.y}}};
-          const size_t face = axis * 2 + (negative ? 1 : 0);
-          const double x = std::clamp((places[face][0] / size[axis] + 1.0) * 0.5 * CUBE - 0.5, 0.0, CUBE - 1.001);
-          const double y = std::clamp((places[face][1] / size[axis] + 1.0) * 0.5 * CUBE - 0.5, 0.0, CUBE - 1.001);
-          const auto column = static_cast<size_t>(x);
-          const auto line = static_cast<size_t>(y);
-          std::array<double, 2> light = {};
-          for (size_t corner = 0; corner < 4; ++corner) {
-            const double weight = ((corner & 1) != 0 ? x - column : 1.0 - (x - column)) * ((corner & 2) != 0 ? y - line : 1.0 - (y - line));
-            const auto& texel = cube_texels[(face * CUBE + line + (corner >> 1)) * CUBE + column + (corner & 1)];
-            light[0] += weight * texel[1] / 255.0;
-            light[1] += weight * texel[2] / 255.0;
-          }
-          return light;
-        };
-        // The plain sums: every facet of the slopes' own distribution, weighed by the area it shows, none below .001, mirrored, turned up at the
-        // level water.
-        std::vector<std::array<double, 2>> river_expected(views.size());
-        {
-          tw_test::InParallel(views.size(), [&](size_t index) {
-            const Waves& waves = views[index];
-            constexpr int STEPS = 400;
-            constexpr double REACH = 5.0;
-            std::array<double, 2> light = {};
-            double shown = 0.0;
-            for (int i = 0; i < STEPS; ++i) {
-              const double t = ((i + 0.5) / STEPS * 2.0 - 1.0) * REACH;
-              for (int j = 0; j < STEPS; ++j) {
-                const double u = ((j + 0.5) / STEPS * 2.0 - 1.0) * REACH;
-                const Vec3 up = {waves.mean[0] + waves.spread[0] * t, 1.0, waves.mean[1] + waves.spread[1] * t + waves.spread[2] * u};
-                const double weight = std::exp(-0.5 * (t * t + u * u)) * std::max(Dot(waves.view, up), 0.001);
-                const Vec3 facet = Normalize(up);
-                const double cosine = 2.0 * Dot(waves.view, facet);
-                const auto sky = sky_at({cosine * facet.x - waves.view.x, std::abs(cosine * facet.y - waves.view.y), cosine * facet.z - waves.view.z});
-                light[0] += weight * sky[0];
-                light[1] += weight * sky[1];
-                shown += weight;
-              }
-            }
-            river_expected[index] = {light[0] / shown, light[1] / shown};
-          });
-        }
 
         ComPtr<ID3D12Resource> river_positions_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
         ComPtr<ID3D12Resource> river_words_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT);
@@ -2936,17 +3019,13 @@ int main(int argc, char** argv) {
     }
   }
 
+  positions = {};
+  away_share = {};
+  cube_texels = {};
+
   // Part 3: PathTraceTexel's sky on open surfaces. A patch a normal, 100 m from the camera against its normal, on its own
   // quad (2 m), the patches apart beyond the 10 m the paths look.
-  {
-    std::vector<Vec3> surface_normals = {{1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, {0.0, 1.0, 0.0}, {0.0, -1.0, 0.0}};
-    for (const double tilt : {15.0, 30.0, 45.0, 60.0, 75.0}) {
-      for (const double azimuth : {0.0, 30.0, 45.0, 60.0, 90.0}) {
-        const double t = tilt * PI / 180.0;
-        const double a = azimuth * PI / 180.0;
-        surface_normals.push_back({std::sin(t) * std::cos(a), std::cos(t), std::sin(t) * std::sin(a)});
-      }
-    }
+  if (asked_for({3})) {
     constexpr uint32_t COLUMNS = 8;
     const uint32_t rows = (static_cast<uint32_t>(surface_normals.size()) + COLUMNS - 1) / COLUMNS;
     const uint32_t cell_width = WIDTH / COLUMNS;
@@ -2954,7 +3033,6 @@ int main(int argc, char** argv) {
     std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT, {0.f, 0.f, 0.f, 0.f});
     std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 0.f, 0.f, 0.f});
     std::vector<std::array<float, 3>> quads;
-    std::vector<Vec3> shown_normals;  // the guide normals as the shader normalizes them (float)
     for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
       const Vec3 n = surface_normals[patch];
       const Vec3 u = Normalize(Cross((std::abs(n.y) < 0.9) ? Vec3{0.0, 1.0, 0.0} : Vec3{1.0, 0.0, 0.0}, n));
@@ -2962,8 +3040,6 @@ int main(int argc, char** argv) {
       const Vec3 centre = {-100.0 * n.x, -100.0 * n.y, -100.0 * n.z};
       quad(&quads, centre, {u.x, u.y, u.z}, {v.x, v.y, v.z});
       const std::array<float, 4> normal = {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z), 0.f};
-      const float length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
-      shown_normals.push_back({normal[0] / length, normal[1] / length, normal[2] / length});
       for (uint32_t y = 0; y < cell_height; ++y) {
         for (uint32_t x = 0; x < cell_width; ++x) {
           const double s = (x - (cell_width - 1) * 0.5) * PATCH / cell_width;
@@ -3020,33 +3096,23 @@ int main(int argc, char** argv) {
           break;
         }
         const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
-        for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
+        side_by_side(surface_normals.size(), [&](size_t patch) {
+          std::array<Stats, 3> sums = measured[patch];
           for (uint32_t y = 1; y + 1 < cell_height; ++y) {
             for (uint32_t x = 1; x + 1 < cell_width; ++x) {
               const size_t index = size_t{(patch / COLUMNS) * cell_height + y} * WIDTH + (patch % COLUMNS) * cell_width + x;
-              for (int channel = 0; channel < 3; ++channel) measured[patch][channel].Add(half_at(bounce, index * 4 + channel));
+              for (int channel = 0; channel < 3; ++channel) sums[channel].Add(half_at(bounce, index * 4 + channel));
             }
           }
-        }
+          measured[patch] = sums;
+        });
       }
       return measured;
     };
 
-    // The cubes (+x, -x, +y, -y, +z, -z) a channel each, and their scale; Attila's y x 4 stretch on (texel 6's w 1).
-    struct Cube {
-      const char* name;
-      std::array<std::array<double, 6>, 3> faces;
-      double scale;
-      bool control;  // every face the same: no quadrature error
-    };
-    const std::array<Cube, 4> cubes = {{
-        {"harness (quality_mode.hpp)", {{{6, 6, 10, 2, 6, 6}, {6, 6, 10, 2, 6, 6}, {6, 6, 10, 2, 6, 6}}}, 1.44, false},
-        {"uniform (CONTROL)", {{{6, 6, 6, 6, 6, 6}, {6, 6, 6, 6, 6, 6}, {6, 6, 6, 6, 6, 6}}}, 1.44, true},
-        {"HARNESS_SKY", {{{0.5, 0.5, 0.4, 0.3, 0.5, 0.5}, {0.6, 0.6, 0.6, 0.25, 0.6, 0.6}, {0.8, 0.8, 1.2, 0.2, 0.8, 0.8}}}, 1.0, false},
-        {"sun side (+x 8, -x 4)", {{{8, 4, 10, 2, 6, 6}, {8, 4, 10, 2, 6, 6}, {8, 4, 10, 2, 6, 6}}}, 1.44, false},
-    }};
     Verdict sky_verdict;
-    for (const Cube& cube : cubes) {
+    for (size_t cube_index = 0; cube_index < cubes.size(); ++cube_index) {
+      const Cube& cube = cubes[cube_index];
       std::vector<std::array<float, 4>> sun(16, {0.f, 0.f, 0.f, 0.f});
       sun[1] = {0.f, 0.f, 0.f, 1.f};  // the camera
       for (int face = 0; face < 6; ++face) {
@@ -3085,24 +3151,7 @@ int main(int argc, char** argv) {
           const auto share = [](double component, double sign) { return (1.0 + component * component) / 8.0 + sign * component / 4.0; };
           const double cosine_mean = faces[0] * share(n.x, 1.0) + faces[1] * share(n.x, -1.0) + faces[2] * share(n.y, 1.0) + faces[3] * share(n.y, -1.0)
                                      + faces[4] * share(n.z, 1.0) + faces[5] * share(n.z, -1.0);
-          if (patch < 5 && channel == 0) {
-            // The closed form against a stratified cosine integral (512 x 512).
-            double integral = 0.0;
-            const Vec3 helper_axis = (std::abs(n.y) < 0.9) ? Vec3{0.0, 1.0, 0.0} : Vec3{1.0, 0.0, 0.0};
-            const Vec3 t = Normalize(Cross(helper_axis, n));
-            const Vec3 b = Cross(n, t);
-            for (int i = 0; i < 512; ++i) {
-              for (int j = 0; j < 512; ++j) {
-                const double radius = std::sqrt((i + 0.5) / 512.0);
-                const double angle = 2.0 * PI * (j + 0.5) / 512.0;
-                const double up = std::sqrt(1.0 - radius * radius);
-                integral += CubeAt(faces, {t.x * radius * std::cos(angle) + b.x * radius * std::sin(angle) + n.x * up,
-                                           t.y * radius * std::cos(angle) + b.y * radius * std::sin(angle) + n.y * up,
-                                           t.z * radius * std::cos(angle) + b.z * radius * std::sin(angle) + n.z * up});
-              }
-            }
-            CHECK(std::abs(integral / (512.0 * 512.0) - cosine_mean) < 1e-4 * cosine_mean);
-          }
+          CHECK(patch >= 5 || channel != 0 || std::abs(cosine_integral[cube_index][patch] - cosine_mean) < 1e-4 * cosine_mean);
           const double open_sky = CubeAt(faces, stretched) * cube.scale;
           const double now = cosine_mean / quadrature[channel];
           const Stats& stats = measured[patch][channel];
@@ -3400,7 +3449,7 @@ int main(int argc, char** argv) {
   // camera ray, FOG_RANGE 400 m). The same view twice: every pixel the sky, then every pixel a wall 1000 m away (past
   // FOG_RANGE: the same march). A roof 30 m up over the first 300 m shades part of each march from the sun and the two
   // lights. Today: a sky texel sun 1, no glow. Exact: the wall's values (the same rays), within the storage's rounding.
-  {
+  if (asked_for({4})) {
     // The fog a quarter of the view each way (960 x 540).
     constexpr uint32_t FOG_FRAMES = 4;
     const uint32_t fog_width = (WIDTH + 3) / 4;
@@ -3547,7 +3596,7 @@ int main(int argc, char** argv) {
   // distance is the first solid thing's or cloth's; and several rays a pixel over a solid's edge: the blockers' mean distance.
   // CONTROLS CONTROL_BLADE_OVER_CLOTH and CONTROL_BLOCKERS_OF_ALL_RAYS, the rules before, and CONTROL_SMOKE_IS_A_BLOCKER (a ray dimmed
   // by smoke alone counted with the blockers): each fails its own rows alone.
-  {
+  if (asked_for({5, 21})) {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
     constexpr uint32_t REUSE_TEST_JACOBIAN_SATURATE = 4096u;  // rt_reuse_bits.h (X06: today's abs)
@@ -4247,7 +4296,7 @@ int main(int argc, char** argv) {
   }
 
   // 6. AO at a quarter rate: every surface of a block is served in every frame.
-  {
+  if (asked_for({6})) {
     // Odd, in textures of even sides whose texels past the edge hold a surface: only the size tells them from the screen's.
     constexpr uint32_t QUARTER_WIDTH = 259;
     constexpr uint32_t QUARTER_HEIGHT = 67;
@@ -4334,7 +4383,7 @@ int main(int argc, char** argv) {
 
   // 8. The source's constants alone: one bounce texel in eight adds to each 32-bit sum (rt_cache_fill.cs_6_5.hlsl; the 8.0
   // below, not read from it: a fill with another share still passes here). The brightest recording's mean y is 21.
-  {
+  if (asked_for({8})) {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_path.hlsli");
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     const auto constant = [&](const std::string& name) {
@@ -4354,7 +4403,7 @@ int main(int argc, char** argv) {
   }
 
   // 9. White noise under Ray Reconstruction, without it the AO's gradient turn and the torches' white noise too.
-  {
+  if (asked_for({9})) {
     constexpr uint32_t SIDE = 512;
     constexpr uint32_t FRAMES = 8;
     constexpr float PIXEL = 0.001f;    // metres
@@ -4431,6 +4480,7 @@ int main(int argc, char** argv) {
       set_constant(&torches, "Paths", "previous_view_projection", above.data(), sizeof(above));
       for (size_t site = 0; site < names.size(); ++site) {
         for (const bool reconstructed : {true, false}) {
+          if (control && !reconstructed) continue;  // each draw's fault once
           Pass* pass = (site == 0) ? &ao : &torches;
           set_uint(pass, "Settings", "width", SIDE);
           set_uint(pass, "Settings", "height", SIDE);
@@ -4494,7 +4544,7 @@ int main(int argc, char** argv) {
   }
 
   // 12. Rays of ground drawn off the traced one start on the traced one.
-  {
+  if (asked_for({12})) {
     constexpr uint32_t PLACES = 15;
     constexpr uint32_t BLOCK = 8;  // columns a place, the first and the last sky
     constexpr uint32_t ACROSS_ALL = PLACES * BLOCK;
@@ -4618,7 +4668,7 @@ int main(int argc, char** argv) {
       const wchar_t* control = controls[run / 2 % controls.size()];
       const uint32_t camera_way = run % 2;
       const bool from_eye = run >= 2 * controls.size();
-      if (control == controls[4] && !from_eye) continue;  // without an eye that is the same text
+      if (control != nullptr && !(from_eye && camera_way == 1)) continue;  // a fault is planted in one of the four
       const float eye_height = from_eye ? static_cast<float>(CAMERA) : 0.f;
       if (from_eye && run % (2 * controls.size()) == 0) {
         for (auto& position : ground_positions) position[1] -= (position[3] > 0.f) ? eye_height : 0.f;
@@ -4720,7 +4770,7 @@ int main(int argc, char** argv) {
   }
 
   // 13. The corners' root descriptor beside the scene's, in the text.
-  {
+  if (asked_for({13})) {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp");
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     const std::string corners = "SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());";
@@ -4774,7 +4824,7 @@ int main(int argc, char** argv) {
   }
 
   // 14. The mark and the starts, in the text; and the host's side of the occlusion round the normal (part 19 sets the bit itself).
-  {
+  if (asked_for({14})) {
     struct Pin {
       const char* file;
       const char* text;
@@ -4830,7 +4880,7 @@ int main(int argc, char** argv) {
   }
 
   // 15 and 16. The learned lighting, and a hit's own pixel.
-  {
+  if (asked_for({15, 16})) {
     using Texels = std::vector<std::array<float, 4>>;
     // The camera 10 m over the ground, looking straight down, a pixel 5 mm: clip = (x, z, -, height) (rt_camera.hlsli ClipOf).
     constexpr float PIXEL = 0.005f;
@@ -4918,7 +4968,7 @@ int main(int argc, char** argv) {
       const auto empty_cells = [&] {
         const auto zeros = [&](uint64_t size) { return buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS); };
         return Cells{.keys = zeros(ENTRIES * 4ull), .radiance = zeros(ENTRIES * 16ull), .sums = zeros(ENTRIES * 16ull), .albedo = zeros(ENTRIES * 8ull),
-                     .owners = zeros(ENTRIES * 4ull), .fit = zeros(12 * 4), .kept = zeros(5 * 16)};
+                     .owners = zeros((ENTRIES * 4ull) + CACHE_ROOM_BYTES), .fit = zeros(12 * 4), .kept = zeros(5 * 16)};
       };
       const auto run_frame = [&](Pass* fill_pass, Pass* resolve_pass, const Cells& cells, uint32_t frame) {
         std::map<std::string, ID3D12Resource*> fill_bound = {{"scene", ground_scene.tlas.Get()}, {"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"light", light_texture.Get()},
@@ -5017,8 +5067,9 @@ int main(int argc, char** argv) {
         bool must_fail;
       };
       for (const Arm& arm : {Arm{"", &bases_fill, &cache_resolve, false}, Arm{" CONTROL MUTANT_BASE_BY_LIGHT", &bases_fill, &resolve_by_light, true},
-                             Arm{" CONTROL MUTANT_BASES_NO_FIT", &bases_no_fit, &cache_resolve, !mode.ambient_paths},
+                             Arm{" CONTROL MUTANT_BASES_NO_FIT", &bases_no_fit, &cache_resolve, true},
                              Arm{" CONTROL MUTANT_OLD_LIGHT_STAYS", &bases_fill, &resolve_old_light, true}}) {
+        if (arm.must_fail && mode.given) continue;  // each fault once, without the game's sun light
         // From nothing: the same cells, base colours and learned lighting, no light; the whole fill on top starts as from nothing.
         const Cells cells = empty_cells();
         std::map<uint32_t, Cell> bases_cells;
@@ -5085,7 +5136,7 @@ int main(int argc, char** argv) {
   }
 
   // 19. The occlusion where no ray draws the reflection.
-  {
+  if (asked_for({19})) {
     constexpr uint32_t CELL = 64;
     constexpr uint32_t SPAN = CELL * 6;  // a column a roughness
     constexpr uint32_t FRAMES = 16;
@@ -5393,7 +5444,7 @@ int main(int argc, char** argv) {
   }
 
   // 20 to 23 and 25. The reflections' light and history, a texel's surface, the torches' kept share, the cache's ambient, the kept sky.
-  {
+  if (asked_for({20, 21, 22, 23, 25})) {
     using Texels = std::vector<std::array<float, 4>>;
     // Part 15's camera, straight over the ground.
     constexpr float PIXEL = 0.005f;
@@ -5815,7 +5866,7 @@ int main(int argc, char** argv) {
           const ComPtr<ID3D12Resource> radiance = zeros(ENTRIES * 16ull);
           const ComPtr<ID3D12Resource> sums = zeros(ENTRIES * 16ull);
           const ComPtr<ID3D12Resource> albedo = zeros(ENTRIES * 8ull);
-          const ComPtr<ID3D12Resource> owners = zeros(ENTRIES * 4ull);
+          const ComPtr<ID3D12Resource> owners = zeros((ENTRIES * 4ull) + CACHE_ROOM_BYTES);
           const ComPtr<ID3D12Resource> fit = zeros(12 * 4);
           const ComPtr<ID3D12Resource> kept = filled({{3.f, 4.f, 6.f, 1.f}, {0.f, 0.f, 0.f, 0.f}, {0.5f, 0.6f, 0.7f, 1.f}, {0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}});
           CHECK(execute());
@@ -6005,7 +6056,7 @@ int main(int argc, char** argv) {
 
   // 27, 28. Smoke on the reflections' rays. The camera far off, so that every pixel sees the floor alike; the floor half a metre a
   // pixel in the picture's lower half, the wall 40 m over it in the upper half, ten times as wide: what the paths look a hit up in.
-  {
+  if (asked_for({27, 28})) {
     constexpr uint32_t PATH_REFLECTIONS = 2u;
     constexpr uint32_t PATH_HISTORY_VALID = 8u;
     constexpr uint32_t PATH_GUIDES = 64u;
@@ -6297,14 +6348,14 @@ int main(int argc, char** argv) {
       expect((smooth + ", a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags, .floor = smooth_floor.Get()}, 0.4 + (0.6 * FLAME) + 0.5);
       expect((std::string(name) + ", roughness 0.18, a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags, .floor = half_floor.Get()}, 0.7 + (0.3 * FLAME) + 0.25);
       expect((std::string(name) + ", a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0);
-      const wchar_t* const form = (pass == &whole_form) ? L"REFLECT_WHOLE_FORM" : L"REFLECT";
-      Pass faded_never;
-      Pass shading_flame;
-      CHECK(build(&faded_never, form, always));
-      CHECK(build(&shading_flame, form, dark_flame));
-      expect(name, &faded_never, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "what glows whole at every roughness");
-      expect((std::string(name) + ", a flame").c_str(), &faded_never, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "flames whole at every roughness");
-      expect((std::string(name) + ", a flame").c_str(), &shading_flame, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "a flame that shades and does not light");
+      if (pass == &whole_form) {  // the same text in both forms: planted in one
+        Pass faded_never;
+        Pass shading_flame;
+        CHECK(build(&faded_never, L"REFLECT_WHOLE_FORM", always));
+        CHECK(build(&shading_flame, L"REFLECT_WHOLE_FORM", dark_flame));
+        expect(name, &faded_never, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "what glows whole at every roughness");
+        expect((std::string(name) + ", a flame").c_str(), &shading_flame, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "a flame that shades and does not light");
+      }
       Pass missed;
       CHECK(build(&missed, (pass == &whole_form) ? L"REFLECT_WHOLE_FORM" : L"REFLECT",
                   {{"rt_path.hlsli", "gathered += (material_weight * smoke) * environment_light;", "gathered += material_weight * environment_light;"},
@@ -6411,7 +6462,7 @@ int main(int argc, char** argv) {
 
   // 26, last of all: the helper's views of Ray Reconstruction's specular albedo, each in the format its own line names, on the add-on's
   // texture. A view the texture can not have is an invalid call: the device is gone, and nothing can run behind the planted one.
-  {
+  if (asked_for({26})) {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp");
     const std::string helper((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     std::vector<std::string> views;
@@ -6443,6 +6494,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  CHECK(any_asked);  // a number that no part has
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
   return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
 }

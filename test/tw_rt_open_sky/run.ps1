@@ -3,10 +3,10 @@
 # rt_fog.cs_6_5.hlsl on the GPU. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Expect exact (default: the helper since its fixes) | now (the old helper's values hold, the exact ones fail: the bias seen).
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -Part: one part's number (tests.cpp's list), with those that share its block; 0 = every part.
 # -NoLock: the caller already holds the GPU lock.
 # -CompileOnly / -NoCompile: the program and its shaders (inside build_lock: tw_translate_ahead.ps1), then the run. -Out: the test program's folder.
-param([string]$Bin = '', [ValidateSet('exact', 'now')][string]$Expect = 'exact', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
+param([string]$Bin = '', [ValidateSet('exact', 'now')][string]$Expect = 'exact', [int]$Part = 0, [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_open_sky'
@@ -38,20 +38,8 @@ if ($CompileOnly) {
   Invoke-TranslateAhead -Folder $testBuild -Runs @{ Exe = (Join-Path $testBuild 'rt_open_sky.exe'); Arguments = $repairRoot, $Bin, $Expect; Note = 'every part' }
   return
 }
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-if ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_open_sky $Expect (GPU)" -Kind shared -SettleS 0 -NeedVramGb 5 -NeedRamGb 2 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
-try {
-  & (Join-Path $testBuild 'rt_open_sky.exe') $repairRoot $Bin $Expect | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Expect.txt")
-  if ($LASTEXITCODE -ne 0) { throw 'Open sky test failed' }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-}
+. (Join-Path $PSScriptRoot '..\tw_ask_for_card.ps1')
+# Its sums on the processor stand before the card is asked for.
+$words = @($repairRoot, $Bin, $Expect) + $(if ($Part) { @([string]$Part) } else { @() })
+Invoke-AskingForCard (Join-Path $testBuild 'rt_open_sky.exe') $words -Note "tw_rt_open_sky $Expect" -Minutes 15 -NoLock:$NoLock | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Expect$(if ($Part) { "_$Part" }).txt")
+if ($LASTEXITCODE -ne 0) { throw 'Open sky test failed' }
