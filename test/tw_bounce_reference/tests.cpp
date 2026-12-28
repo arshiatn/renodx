@@ -82,11 +82,13 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
 #include <numbers>
 #include <random>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -116,7 +118,8 @@ constexpr float SHIPPED_THICKNESS = 0.10f;
 constexpr double G9D_NEAR = 0.1;
 constexpr double G9D_FAR = 1e5;
 // Attila 64's own G9d cell (d_r1959 sec. 5.5's rule): its depth (D24, 1 m / 13000 m) has a quantum of 7.7e-4 x the
-// distance at its far plane; this near gives room x20's far wall (120 m) the same: 120 / (near x 2^24) = 7.7e-4.
+// distance at its far plane; this near gives room x20's far wall (120 m) the same: 120 / (near x 2^24) = 7.7e-4. Harsher than the battle's
+// camera shows: its quantum is 7.7e-4 at 13000 m, where a reach of 20 m is under one trace texel and nothing is traced, and 7.2e-6 at 120 m.
 constexpr double G9D_NEAR_ATTILA = 120.0 / (7.7e-4 * 16777216.0);
 
 ComPtr<ID3D11Device> device;
@@ -3676,13 +3679,70 @@ int main(int argc, char** argv) {
     // prepare, planes, levels and screen reach in the gate's rooms, against the exact light of what the camera shows within the reach.
     // NVIDIA room: none can ask it. Her pictures hold all of the light, also from what the camera does not see, and this pass sees the
     // picture alone (in these rooms the light no radius cuts is 20 to 109 % more). No bar moves. What the pass was seen to miss on 12-28
-    // (R-1959: too dark in every room with a reach of 20 m, by 7 to 48 %, and over a floor in strips) stands as KNOWN MISS; a known miss that
-    // holds its bars and every other miss is INVALID.
+    // (R-1959: too dark in every room with a reach of 20 m, by 7 to 48 %, and over a floor in strips) stands as KNOWN MISS, of the light's
+    // bars alone (G1, G2, G4), with that day's numbers: one more than 0.01 away from them, better or worse, is INVALID, as is a known miss
+    // that holds its bars and every other miss. 0.01: NVIDIA's bar for a mean light (Falcor's HairChiang16Tests.cpp:142-145, the white
+    // furnace), and the gate's own for what a second seed moves a surface. Whoever changes the light on purpose plays it and writes the new numbers.
     //   G1 the light within 10 %, G2 the mean error at most 20 %, G3 finite, G4 each surface (100 texels or more) within 12 %, G6 no texel of any frame over the brightest light
     //   G5 (one surface lit alone) none lights itself by more than 0.2 %; G7 (all white) G1, and no mean over 1.001
     {
       enum class Expect { HOLDS, KNOWN_MISS, CONTROL };
-      const auto cell = [&](const char* what, const Prepared& prepared, const Reference& reference, double radius, const Config& config, bool white, ID3D11PixelShader* shader, Inputs inputs, Expect expect) {
+      constexpr std::array<Config, 4> CONFIGS = {SHIPPED_BACKFACE, OFF_ON, SHIPPED, OFF_OFF};
+      // Each configuration's bias, error, and the bias of the side wall, the floor and the back wall.
+      const std::map<std::string, std::array<std::array<double, 5>, CONFIGS.size()>> known_misses = {
+          {"room x5 r20",
+           {{{-0.1128, 0.1184, -0.086, -0.045, -0.183},
+             {-0.1635, 0.1636, -0.180, -0.119, -0.199},
+             {-0.1113, 0.1173, -0.079, -0.044, -0.183},
+             {-0.1626, 0.1627, -0.176, -0.118, -0.199}}}},
+          {"room+pole x5 r20",
+           {{{-0.0709, 0.0930, -0.088, -0.009, -0.127},
+             {-0.1420, 0.1424, -0.179, -0.093, -0.183},
+             {-0.0691, 0.0917, -0.080, -0.008, -0.127},
+             {-0.1411, 0.1414, -0.174, -0.092, -0.183}}}},
+          {"room r3, floor in strips 0.1 rad",
+           {{{-0.1039, 0.1124, -0.105, -0.016, -0.184},
+             {-0.1080, 0.1114, -0.225, -0.043, -0.127},
+             {-0.0991, 0.1095, -0.096, -0.012, -0.179},
+             {-0.1038, 0.1079, -0.219, -0.040, -0.123}}}},
+          {"room r3, floor in strips 0.2 rad",
+           {{{-0.1061, 0.1138, -0.124, -0.018, -0.184},
+             {-0.1365, 0.1404, -0.363, -0.042, -0.144},
+             {-0.0934, 0.1121, -0.105, -0.011, -0.168},
+             {-0.1274, 0.1379, -0.353, -0.036, -0.133}}}},
+          {"room x5 r20, normals tilted",
+           {{{-0.1148, 0.1198, -0.088, -0.047, -0.185},
+             {-0.1663, 0.1664, -0.181, -0.121, -0.203},
+             {-0.0894, 0.1191, 0.063, -0.039, -0.182},
+             {-0.1418, 0.1504, -0.035, -0.113, -0.200}}}},
+          {"room x5 r20, floor in strips 0.1 rad",
+           {{{-0.1763, 0.1816, -0.166, -0.042, -0.300},
+             {-0.2627, 0.2628, -0.503, -0.110, -0.324},
+             {-0.1715, 0.1779, -0.156, -0.038, -0.295},
+             {-0.2594, 0.2596, -0.498, -0.107, -0.321}}}},
+          {"room x5 r20, floor in strips 0.2 rad",
+           {{{-0.1676, 0.1719, -0.164, -0.047, -0.282},
+             {-0.2644, 0.2645, -0.542, -0.107, -0.320},
+             {-0.1558, 0.1663, -0.144, -0.041, -0.267},
+             {-0.2585, 0.2591, -0.535, -0.102, -0.314}}}},
+          {"room x5 r20, D24 depth",
+           {{{-0.1130, 0.1186, -0.086, -0.045, -0.183},
+             {-0.1636, 0.1637, -0.179, -0.119, -0.200},
+             {-0.1115, 0.1175, -0.079, -0.044, -0.183},
+             {-0.1627, 0.1628, -0.175, -0.118, -0.200}}}},
+          {"room x20 r20, D24 depth",
+           {{{-0.1625, 0.1709, -0.109, -0.099, -0.216},
+             {-0.1879, 0.1950, -0.171, -0.144, -0.221},
+             {-0.1608, 0.1696, -0.093, -0.098, -0.216},
+             {-0.1869, 0.1941, -0.162, -0.144, -0.221}}}},
+          {"room x20 r20, D24 depth as coarse as Attila's far away",
+           {{{-0.4787, 0.4794, -0.177, -0.400, -0.579},
+             {-0.4782, 0.4783, -0.294, -0.488, -0.498},
+             {-0.4678, 0.4735, -0.090, -0.392, -0.577},
+             {-0.4690, 0.4717, -0.226, -0.482, -0.495}}}},
+      };
+      const std::map<std::string, std::array<double, 2>> known_white = {{OFF_ON.name, {-0.1464, 0.1465}}, {OFF_OFF.name, {-0.1458, 0.1458}}};  // room x5 r20
+      const auto cell = [&](const char* what, const Prepared& prepared, const Reference& reference, double radius, const Config& config, bool white, ID3D11PixelShader* shader, Inputs inputs, Expect expect, std::span<const double> stood = {}) {
         WaitQuiet();
         const Traced traced = Trace(prepared, passes, shader, inputs, Settings(radius, config.thickness, 32, config.auto_thickness, config.backface), reference.texels);
         const auto light = Lum(traced.mean);
@@ -3690,8 +3750,10 @@ int main(int argc, char** argv) {
         const Score all = Compare(light, exact, reference.surface);
         std::string missed = (std::abs(all.bias) <= 0.10) ? "" : " G1";
         std::string surfaces;
+        std::vector<double> numbers = {all.bias, all.error};
+        bool light_alone = traced.finite;  // it misses no other bar than the light's
         if (white) {
-          if (traced.largest_mean > 1.001) missed += " G7";
+          if (traced.largest_mean > 1.001) missed += " G7", light_alone = false;
         } else {
           if (all.error > 0.20) missed += " G2";
           bool each = true;
@@ -3699,16 +3761,25 @@ int main(int argc, char** argv) {
             const Score one = Compare(light, exact, reference.surface, surface);
             each = each && (one.texels < 100 || std::abs(one.bias) <= 0.12);
             surfaces += std::format(" {} {:+.3f}", SURFACE_NAMES[surface], one.bias);
+            numbers.push_back(one.bias);
           }
           if (!each) missed += " G4";
           bool under = true;
           for (int c = 0; c < 3; ++c) under = under && traced.peak[c] <= prepared.light_max[c] * 1.001f;
-          if (!under) missed += " G6";
+          if (!under) missed += " G6", light_alone = false;
         }
         if (!traced.finite) missed += " G3";
-        Invalid(missed.empty() == (expect == Expect::HOLDS), "   %s%s, %s: bias %+.4f, error %.4f,%s largest mean %.4f; misses%s",
+        bool right = missed.empty() == (expect == Expect::HOLDS);
+        std::string moved;
+        if (expect == Expect::KNOWN_MISS) {
+          double most = (stood.size() == numbers.size()) ? 0 : std::numeric_limits<double>::infinity();
+          for (size_t i = 0; i < std::min(stood.size(), numbers.size()); ++i) most = std::max(most, std::abs(numbers[i] - stood[i]));
+          right = right && light_alone && most <= 0.01;
+          moved = std::format("; {:.4f} from the known numbers (at most 0.01)", most);
+        }
+        Invalid(right, "   %s%s, %s: bias %+.4f, error %.4f,%s largest mean %.4f; misses%s%s",
                 (expect == Expect::HOLDS) ? "" : ((expect == Expect::CONTROL) ? "CONTROL " : "KNOWN MISS "), what, config.name, all.bias, all.error, surfaces.c_str(),
-                traced.largest_mean, missed.empty() ? " none" : missed.c_str());
+                traced.largest_mean, missed.empty() ? " none" : missed.c_str(), moved.c_str());
       };
       const auto drawn = shipped_published.Get();
       std::vector<Geometry> asked = four;
@@ -3733,8 +3804,12 @@ int main(int argc, char** argv) {
         const Score noise = Compare(Values(MakeReference(room, scene, prepared, 1000003), DISK_VIS, true, NORMAL_LUMINANCE), Values(reference, DISK_VIS, true, NORMAL_LUMINANCE), reference.surface);
         std::printf("\n%s, the shipped pass against the exact light  [%.0f s]\n", room.name.c_str(), elapsed());
         Invalid(noise.error <= 0.05, "   V1 the exact light against its second seed: error %.4f (at most 0.05)", noise.error);
-        const Expect expect = (room.radius > 3 || room.slope > 0) ? Expect::KNOWN_MISS : Expect::HOLDS;
-        for (const Config& config : {SHIPPED_BACKFACE, OFF_ON, SHIPPED, OFF_OFF}) cell("G1 to G6", prepared, reference, room.radius, config, false, drawn, Inputs::SHIPPED_PLANES, expect);
+        const auto known = known_misses.find(room.name);
+        for (size_t i = 0; i < CONFIGS.size(); ++i) {
+          const bool misses = known != known_misses.end();
+          cell("G1 to G6", prepared, reference, room.radius, CONFIGS[i], false, drawn, Inputs::SHIPPED_PLANES, misses ? Expect::KNOWN_MISS : Expect::HOLDS,
+               misses ? std::span<const double>(known->second[i]) : std::span<const double>());
+        }
         if (room.name == four[0].name) {
           for (const auto& [name, shader] : planted) {
             if (!name.starts_with("C5")) cell(name.c_str(), prepared, reference, room.radius, SHIPPED_BACKFACE, false, shader.Get(), Inputs::SHIPPED_PLANES, Expect::CONTROL);
@@ -3747,8 +3822,10 @@ int main(int argc, char** argv) {
         if (room.name != four[0].name && room.name != four[2].name) continue;
         const Prepared white = Prepare(scene, LightSet::WHITE, room, as_drawn);
         const Prepared channels = Prepare(scene, LightSet::CHANNELS, room, as_drawn);
-        for (const Config& config : {SHIPPED_BACKFACE, OFF_ON, SHIPPED, OFF_OFF}) {
-          cell("G7 white", white, reference, room.radius, config, true, drawn, Inputs::SHIPPED_PLANES, config.auto_thickness ? Expect::HOLDS : expect);
+        for (const Config& config : CONFIGS) {
+          const bool misses = known != known_misses.end() && known_white.contains(config.name);
+          cell("G7 white", white, reference, room.radius, config, true, drawn, Inputs::SHIPPED_PLANES, misses ? Expect::KNOWN_MISS : Expect::HOLDS,
+               misses ? std::span<const double>(known_white.at(config.name)) : std::span<const double>());
           for (const bool old : {false, true}) {
             if (old && config.backface) continue;  // its rejection leaves nothing to find in a room that faces itself
             const Traced traced = Trace(channels, passes, old ? shipped_today.Get() : drawn, old ? Inputs::TODAY : Inputs::SHIPPED_PLANES,
