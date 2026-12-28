@@ -64,6 +64,9 @@ PLANTS = {
 STOPS = {
     "new_parameter": ([(BRIDGE, "                    PrepareOptions options = {}) {", "                    PrepareOptions options = {}, [[maybe_unused]] bool planted = false) {")], "Prepare has another parameter"),
     "two_on_a_line": ([(BRIDGE, LAST_OPTION, "  bool planted_a = false, planted_b = false;\n" + LAST_OPTION)], "a line of PrepareOptions is no field"),
+    # 65 handles with the room for 64 that a set had before.
+    "room_for_64": ([(BRIDGE, "  std::array<uint64_t, 96> published_handles = {};\n", "  std::array<uint64_t, 64> published_handles = {};\n"),
+                     (BRIDGE, "  uint64_t rt_tint = 0;\n", "  std::array<uint64_t, 5> planted_handles = {};\n  uint64_t rt_tint = 0;\n")], "has no room for all handles of a SharedSet"),
 }
 
 words = sys.argv[1:]

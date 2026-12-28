@@ -636,7 +636,7 @@ struct Bridge {
   // The last published set's handles in the helper, and whether a request has told it of the set since: it opens a set
   // only within a request, closing the one it opened before, so an unread set's handles (its textures with them) would
   // stay open there until it exits. Closed from here before the next set replaces an unread one.
-  std::array<uint64_t, 64> published_handles = {};
+  std::array<uint64_t, 96> published_handles = {};
   size_t published_count = 0;
   bool published_read = false;
   // Prepare's textures that could not be made: the set they were for, asked for again after a wait counted in the game's presents
@@ -1311,6 +1311,9 @@ struct SharedSet {
   uint64_t fg_motion = 0;
   uint64_t fg_haze = 0;
 };
+// One handle too many and no set at all is made.
+static_assert(sizeof(SharedSet) <= sizeof(Bridge::published_handles),
+              "Bridge::published_handles (and Prepare's `transferred`, of its size) has no room for all handles of a SharedSet: make it bigger");
 
 // Handles duplicated into the helper, closed there (their numbers belong to the helper, never to this process).
 inline void CloseInHelper(std::span<const uint64_t> handles) {
@@ -1882,7 +1885,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   };
   // Staged until all are made: the helper never sees part of a set, and what it got of a failed one is closed there.
   internal::SharedSet shared;
-  std::array<uint64_t, 64> transferred = {};
+  std::array<uint64_t, std::tuple_size_v<decltype(bridge.published_handles)>> transferred = {};
   size_t transferred_count = 0;
   bool published = false;
   const auto rollback = [&](void*) {
