@@ -77,9 +77,6 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if defined(PICTURE_ONE_COLOUR)
   picture_albedo[pixel] = 0.5f;  // with one roughness: NVIDIA's material test keeps no two pixels apart
 #endif
-#if defined(PICTURE_DARK_GROUND)
-  if (position.y < 0.001f) picture_albedo[pixel] = float4((1.f / 255.f).xxx, 1.f);
-#endif
   picture_roughness[pixel] = float(number * 16u + 15u) / 255.f;
 #if defined(PICTURE_ONE_COLOUR)
   picture_roughness[pixel] = 0.5f;

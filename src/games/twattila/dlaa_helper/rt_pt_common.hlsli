@@ -192,7 +192,7 @@ static const uint PT_SHEET = 1u << 26;
 // neighbours. What it does: NVIDIA's minimum throughput (rt_rtxdi_pt_bridge.hlsli) would end every path at a dark surface. The
 // number is RTXPT's for NRD alone (spec:rtxpt@303b408:Rtxpt/ProcessingPasses/PostProcess.hlsl:20-25); its Ray Reconstruction
 // guides have rr_specular.hlsli RrDiffuseAlbedo's.
-// MUTANT_NO_ALBEDO_FLOOR: without it (test\tw_rt_pt, part dark).
+// MUTANT_NO_ALBEDO_FLOOR: without it (NVIDIA's plain room with a board of 1 / 255).
 float3 PtBaseColour(float3 diffuse_albedo) {
 #if defined(MUTANT_ZERO_ALBEDO_FLOOR)
   if (all(diffuse_albedo == 0.f)) return 1.0e-4f;

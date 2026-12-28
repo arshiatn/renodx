@@ -8,9 +8,8 @@
 // PICTURE_SHINE): roughness 0, 0.05, 0.3 and 0.88 with F0 0.04 on a base colour of 0.5 and with F0 1 alone, one with its normal turned
 // by 30 degrees, a dark one. In a closed room whose walls give a light of 1 (rt_path.hlsli's furnace), and on open ground under two
 // skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
-// planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, a replayed sky counted twice, F0 read without
-// its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground, last frame's surface without its F0,
-// a path moved from the surface point instead of its ray's start,
+// planted faults: a sharp draw into the sky left unjoined, a shiny neighbour's sky taken by the matte ground, last frame's
+// surface without its F0, a path moved from the surface point instead of its ray's start, F0 read without its gamma beside the mirrors' records,
 // the hit distance of a pixel's own draw told for the path it took, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
 // also with matched neighbours, and with what the mirrors show recorded: with the preset's neighbours under a moving eye, and with matched
 // ones; the planted fault there: a choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
@@ -19,6 +18,10 @@
 // planted fault: a frame with it runs them. So do the _omm ones (cs_6_9), which a card with DXR 1.2 runs, with their sums done as written
 // (STRICT_DEFINE); as they ship the driver fuses other sums in the one than in the other, and the bar is the one with haze. Planted
 // fault in both: 1 % more light in their PT_MATTE form alone.
+//
+// NVIDIA room: Khronos' MetalRoughSpheresNoTextures against NVIDIA's vk_gltf_renderer (the maintainer's rooms.py) asks for the matte sky given to
+// both lobes, a replayed sky counted twice, F0 without its gamma and the preset's cut on a dark metal. What stands here it can not show: the
+// unjoined draw is gone in a large picture (1.05 here, 1.00 at 1280 x 720), the lost F0 is noise, a surface point's place too small, the rest is what a denoiser is told.
 //
 // The part `haze` (R-2673): the same room through the game's battle fog on every part of a path, every reuse on. Paths of three
 // surfaces of 0.5 with a light of 0.5 under a fog that leaves half of a later part's light and adds 1.5 (tw_haze_curve.hpp HALF): 1.59375
@@ -86,16 +89,8 @@ class ShineTest {
     Judge({.name = "a closed room", .room = true});
     Judge({.name = "a closed room, Game's Look", .room = true, .whole = false});
     Judge({.name = "open ground under two skies"});
-    if (LARGE_PICTURE) {
-      Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
-      Judge({.name = "a closed room", .room = true, .mutant = "CONTROL_SURFACE_PLACE"});
-      return Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
-    }
-    Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_MATTE"});
+    if (LARGE_PICTURE) return Judge({.name = "a closed room", .room = true, .mutant = "CONTROL_SURFACE_PLACE"});
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_APART"});
-    Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
-    Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
-    Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_SHINE_PRESET_CUT"});
     // The same light with what the mirrors show recorded: the reuse then looks where a lone mirror's picture was. The eye moves too, or a
     // picture's place last frame is its mirror's own (a turn moves near and far alike). First without the records. With a place chosen by
     // the pixel's own draw the stone mirror's shine was 0.957 (LooksInOnePlace has that fault planted).
@@ -830,10 +825,7 @@ class ShineTest {
           continue;
         }
         std::printf("     %s\n", text.c_str());
-        if (at.mutant == "MUTANT_SHINE_SKY_MATTE" && shine) {
-          ++looked_at;
-          caught += (std::abs(share - 0.5) <= 0.02 + (3. * error)) ? 1 : 0;
-        } else if ((at.mutant == "MUTANT_SHINE_SKY_APART" || at.mutant == "MUTANT_SHINE_SKY_REPLAY_2") && region == MIRROR + 1) {  // F0 1, roughness 0.05: 1.052 before the cure
+        if (at.mutant == "MUTANT_SHINE_SKY_APART" && region == MIRROR + 1) {  // F0 1, roughness 0.05: 1.052 before the cure
           ++looked_at;
           caught += (share - (3. * error) > 1. + LIMIT) ? 1 : 0;
         } else if (at.mutant == "CONTROL_SURFACE_PLACE" && region == MIRROR + 1) {
@@ -842,9 +834,6 @@ class ShineTest {
         } else if (at.mutant == "MUTANT_F0_NO_GAMMA" && shine && region >= STEEP) {
           ++looked_at;
           caught += (share > 3.) ? 1 : 0;
-        } else if (at.mutant == "MUTANT_SHINE_PRESET_CUT" && region == DARK) {
-          ++looked_at;
-          caught += (share < 0.5) ? 1 : 0;
         } else if (at.mutant == "MUTANT_PSR_CHOICE_BY_DRAW" && shine && (region == 0 || region == STEEP)) {  // 0.903 and 0.908 before the cure
           ++looked_at;
           caught += (share + (3. * error) < 1. - LIMIT) ? 1 : 0;
