@@ -132,12 +132,13 @@ enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
                                 MICROMAPS_SOLID };
 
-// CreateUnderSky's scenes. HOUSE: the corner of two walls 12 m high at
+// CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
 // x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground. GRASS: a mat of it
 // 0.1 m above the ground (x -4 to 0, z 0 to 7), met only by the rays that ask for grass.
-// With `grass` in HOUSE a level plate of GRASS_SIDE from GRASS_CORNER on, which only the rays that ask for grass meet.
+// With `grass` in WALL or HOUSE a level plate of GRASS_SIDE from GRASS_CORNER on, which only the rays that ask for grass meet.
 enum class SkyScene : uint8_t { OPEN,
                                 GRASS,
+                                WALL,
                                 HOUSE,
                                 RIDGE };
 
@@ -428,6 +429,8 @@ class Picture {
       Quad({-4.f, 0.1f, 0.f}, {0.f, 0.f, 7.f}, {4.f, 0.f, 0.f});
       sheet_triangle_ = holed_triangle_ = ClusterTriangle();
       body_mask_ = GRASS_STILL_COPIES;
+    } else if (scene == SkyScene::WALL) {
+      Quad({0.f, 0.f, -FAR_AWAY}, {0.f, 4.f, 0.f}, {0.f, 0.f, 2.f * FAR_AWAY});
     } else if (scene == SkyScene::HOUSE) {
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {0.f, 0.f, 60.f});
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {-60.f, 0.f, 0.f});
