@@ -3149,6 +3149,20 @@ int main(int argc, char** argv) {
         || std::ranges::count(texts_found, false) != 0) {
       return 3;
     }
+    // The gate's bars on the shipped pass itself, below: today's prepare beside today's planes and levels, and the faults planted in the shipped text.
+    Passes as_drawn = passes;
+    as_drawn.prepare = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0"));
+    const Mutation capped = {"light_bounce_trace.hlsli", "const float radius_texels = LB.radius * BouncePixelsPerMetre(abs(center.position.z)) / LB.scale;",
+                             "const float radius_texels = min(LB.radius * BouncePixelsPerMetre(distance) / LB.scale, 0.25f * viewport.y);"};
+    const Mutation thick = {"light_bounce_trace.hlsli", "float body = thickness;", "float body = 30.f * thickness;"};
+    std::map<std::string, ComPtr<ID3D11PixelShader>> planted;
+    for (const auto& [name, change] : {std::pair{"C1 the light at the receiver", EMITTER}, std::pair{"C2 light x 0.8", DARKER}, std::pair{"C5 body x 30", thick},
+                                       std::pair{"C6 the reach at most a quarter of the view", capped}, std::pair{"C8 share x 1.01", BRIGHTER}}) {
+      bool matched = true;
+      planted[name] = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", {change}, &matched));
+      Invalid(planted[name] != nullptr && matched, "source text of %s found and compiled", name);
+    }
+    if (!as_drawn.prepare || invalid != 0) return 3;
     if (compile_only && !radiosity) {
       std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
       return (invalid == 0) ? 0 : 1;
@@ -3804,6 +3818,103 @@ int main(int argc, char** argv) {
                   config.name, entry.shipped.error, entry.shipped.bias, entry.turned.error, entry.turned.bias);
         }
       }
+    }
+    // The bars of R-1959's gate (d_r1959_vbgi_1217 sec. 6, frozen before any data), asked of the pass as Attila draws it: this folder's
+    // prepare, planes, levels and screen reach in the gate's rooms, against the exact light of what the camera shows within the reach.
+    // NVIDIA room: none can ask it. Her pictures hold all of the light, also from what the camera does not see, and this pass sees the
+    // picture alone (in these rooms the light no radius cuts is 20 to 109 % more). A cell that misses a bar is INVALID; no bar moves.
+    //   G1 the light within 10 %, G2 the mean error at most 20 %, G3 finite, G4 each surface (100 texels or more) within 12 %, G6 no texel of any frame over the brightest light
+    //   G5 (one surface lit alone) none lights itself by more than 0.2 %; G7 (all white) G1, and no mean over 1.001
+    {
+      const auto cell = [&](const char* what, const Prepared& prepared, const Reference& reference, double radius, const Config& config, bool white, ID3D11PixelShader* shader, Inputs inputs, bool holds) {
+        WaitQuiet();
+        const Traced traced = Trace(prepared, passes, shader, inputs, Settings(radius, config.thickness, 32, config.auto_thickness, config.backface), reference.texels);
+        const auto light = Lum(traced.mean);
+        const auto exact = Values(reference, DISK_VIS, config.backface, white ? WHITE_LUMINANCE : NORMAL_LUMINANCE);
+        const Score all = Compare(light, exact, reference.surface);
+        std::string missed = (std::abs(all.bias) <= 0.10) ? "" : " G1";
+        std::string surfaces;
+        if (white) {
+          if (traced.largest_mean > 1.001) missed += " G7";
+        } else {
+          if (all.error > 0.20) missed += " G2";
+          bool each = true;
+          for (const int surface : GATED_SURFACES) {
+            const Score one = Compare(light, exact, reference.surface, surface);
+            each = each && (one.texels < 100 || std::abs(one.bias) <= 0.12);
+            surfaces += std::format(" {} {:+.3f}", SURFACE_NAMES[surface], one.bias);
+          }
+          if (!each) missed += " G4";
+          bool under = true;
+          for (int c = 0; c < 3; ++c) under = under && traced.peak[c] <= prepared.light_max[c] * 1.001f;
+          if (!under) missed += " G6";
+        }
+        if (!traced.finite) missed += " G3";
+        Invalid(missed.empty() == holds, "   %s%s, %s: bias %+.4f, error %.4f,%s largest mean %.4f; misses%s", holds ? "" : "CONTROL ", what, config.name, all.bias, all.error, surfaces.c_str(),
+                traced.largest_mean, missed.empty() ? " none" : missed.c_str());
+      };
+      const auto drawn = shipped_published.Get();
+      std::vector<Geometry> asked = four;
+      for (const size_t base : {size_t{0}, size_t{2}}) {
+        asked.push_back(four[base]);
+        asked.back().name += ", normals tilted", asked.back().bump = 0.2;
+        for (const double slope : {0.1, 0.2}) {
+          asked.push_back(four[base]);
+          asked.back().name += std::format(", floor in strips {:.1f} rad", slope), asked.back().slope = slope;
+        }
+        asked.push_back(four[base]);
+        asked.back().name += ", D24 depth", asked.back().near_plane = G9D_NEAR;
+      }
+      for (const auto& [name, near_plane] : {std::pair{"room x20 r20, D24 depth", G9D_NEAR}, std::pair{"room x20 r20, D24 depth as coarse as Attila's far away", G9D_NEAR_ATTILA}}) {
+        asked.push_back(flat(name, 20, false, 20));
+        asked.back().near_plane = near_plane;
+      }
+      for (const Geometry& room : asked) {
+        const Scene scene = Build(room);
+        const Prepared prepared = Prepare(scene, LightSet::NORMAL, room, as_drawn);
+        const Reference reference = MakeReference(room, scene, prepared, 7);
+        const Score noise = Compare(Values(MakeReference(room, scene, prepared, 1000003), DISK_VIS, true, NORMAL_LUMINANCE), Values(reference, DISK_VIS, true, NORMAL_LUMINANCE), reference.surface);
+        std::printf("\n%s, the shipped pass against the exact light  [%.0f s]\n", room.name.c_str(), elapsed());
+        Invalid(noise.error <= 0.05, "   V1 the exact light against its second seed: error %.4f (at most 0.05)", noise.error);
+        for (const Config& config : {SHIPPED_BACKFACE, OFF_ON, SHIPPED, OFF_OFF}) cell("G1 to G6", prepared, reference, room.radius, config, false, drawn, Inputs::SHIPPED_PLANES, true);
+        if (room.name == four[0].name) {
+          for (const auto& [name, shader] : planted) {
+            if (!name.starts_with("C5")) cell(name.c_str(), prepared, reference, room.radius, SHIPPED_BACKFACE, false, shader.Get(), Inputs::SHIPPED_PLANES, false);
+          }
+          cell("C0 the reach other games have", prepared, reference, room.radius, SHIPPED, false, shipped_today.Get(), Inputs::TODAY, false);
+          cell("C4 samples as points", prepared, reference, room.radius, SHIPPED_BACKFACE, false, shipped_points.Get(), Inputs::SHIPPED_PLANES, false);
+        }
+        if (room.name == four[1].name) cell("C5 body x 30", prepared, reference, room.radius, SHIPPED_BACKFACE, false, planted["C5 body x 30"].Get(), Inputs::SHIPPED_PLANES, false);
+        if (room.bump > 0) cell("C7 the G-buffer's normals for the planes", prepared, reference, room.radius, OFF_OFF, false, drawn, Inputs::SHIPPED_LEVELS, false);
+        if (room.name != four[0].name && room.name != four[2].name) continue;
+        const Prepared white = Prepare(scene, LightSet::WHITE, room, as_drawn);
+        const Prepared channels = Prepare(scene, LightSet::CHANNELS, room, as_drawn);
+        for (const Config& config : {SHIPPED_BACKFACE, OFF_ON, SHIPPED, OFF_OFF}) {
+          cell("G7 white", white, reference, room.radius, config, true, drawn, Inputs::SHIPPED_PLANES, true);
+          for (const bool old : {false, true}) {
+            if (old && config.backface) continue;  // its rejection leaves nothing to find in a room that faces itself
+            const Traced traced = Trace(channels, passes, old ? shipped_today.Get() : drawn, old ? Inputs::TODAY : Inputs::SHIPPED_PLANES,
+                                        Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface), reference.texels);
+            std::array<double, SURFACES> own = {};
+            std::array<int, SURFACES> count = {};
+            for (size_t k = 0; k < traced.mean.size(); ++k) {
+              const int surface = reference.surface[k];
+              for (int c = 0; c < 3; ++c) own[surface] += (GATED_SURFACES[c] == surface) ? traced.mean[k][c] : 0;
+              ++count[surface];
+            }
+            double most = 0;
+            for (const int surface : GATED_SURFACES) most = std::max(most, own[surface] / std::max(count[surface], 1));
+            Invalid((most <= 0.002) != old, "   %s, %s: a surface lights itself by %.3f %% at most (bar 0.2 %%)", old ? "CONTROL C0, G5" : "G5", config.name, 100 * most);
+          }
+        }
+        cell("C2 light x 0.8, white", white, reference, room.radius, SHIPPED_BACKFACE, true, planted["C2 light x 0.8"].Get(), Inputs::SHIPPED_PLANES, false);
+      }
+      // C10: a depth of 16 bits holds no plane.
+      Geometry coarse = four[2];
+      coarse.name += ", D16 depth", coarse.near_plane = G9D_NEAR, coarse.d16 = true;
+      const Scene scene = Build(coarse);
+      const Prepared prepared = Prepare(scene, LightSet::NORMAL, coarse, as_drawn);
+      cell("C10 a D16 depth", prepared, MakeReference(coarse, scene, prepared, 7), coarse.radius, OFF_OFF, false, drawn, Inputs::SHIPPED_PLANES, false);
     }
     // The campaign map's scale (R-2707, step B): a room of 1 / 32 unit a metre (exact in floats), its settings by light_bounce.hpp
     // Update's rule, lights as the same room in metres.
