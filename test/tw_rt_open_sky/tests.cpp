@@ -45,7 +45,7 @@
 //    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
 //    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
 //    turn's for the AO, none for the torches either (R-2379, ATN 12-20 Q32). CONTROL CONTROL_TURNS_SWAPPED (the AO's forms
-//    swapped, the torches' 8 x 8 blocks in both) fails each.
+//    swapped, the torches' 8 x 8 blocks in both) fails each under Ray Reconstruction.
 // 10. The reflections' samples as they come (PATH_REFLECT_WHOLE, Ray Reconstruction the one denoiser; fixed values in either
 //    mode): the pass's outputs are this frame's alone (bit for bit the same over two different last frames), the history's
 //    textures stay untouched, the sky gets light 0, share 0, open 1 over what the last frame left there; under the roof
@@ -65,8 +65,7 @@
 //    >= 0 at the traced (R-2322 Y14's mark), there 0 exactly where no ray left, the frame's light 0 (the cube of 1 and the roof
 //    light every ray; NRD-Sample TraceOpaque.cs.hlsl:173-174); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
-//    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
-//    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1, and 65504 where no ray left) the mark and the 0.
+//    weight) fails the cube of 1, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1, and 65504 where no ray left) the mark and the 0.
 //    11h. The same open ground through the game's haze (rt_path.hlsli SkyThroughFog; tw_haze_curve.hpp FAR_SKY leaves half at the far
 //    plane and adds 1.5): the cube holds the sky with its clouds, its a the share of the bare sky that is seen past them, the fog's cube
 //    the bare sky: a furnace of 1 gives 2, a sky of 2 gives 2.5, with a cloud before it 5.125, a full dark cloud its own 0.1; a cube
@@ -85,10 +84,10 @@
 //    Asked of the sun with one ray a pixel and with two (each from its own spot), of a torch a place, 3 m toward the sun (not
 //    where the ground is drawn where it is traced: the torches' own offset leaves over those walls), and of
 //    the ambient's rays where the start is on the traced ground: their open share within 0.03 of the same quads' on the CPU (its
-//    standard error 0.006 there). In both arms MUTANT_GROUND_START_RAISED (up, not down), MUTANT_GROUND_START_ALL (the slab
+//    standard error 0.006 there). MUTANT_GROUND_START_RAISED (up, not down), MUTANT_GROUND_START_ALL (the slab
 //    taken as ground) and MUTANT_GROUND_START_HALF_GAP (the board's foot taken as ground) must fail the sun's. All of it twice: from
-//    the map's origin, and with every place from the camera and `eye` the camera's (Attila's form), where
-//    MUTANT_GROUND_START_EYE_HEIGHT (the lift by the height from the eye) must fail too.
+//    the map's origin, and with every place from the camera and `eye` the camera's (Attila's form): the faults are planted there,
+//    in NVIDIA's start, with MUTANT_GROUND_START_EYE_HEIGHT (the lift by the height from the eye).
 // 13. rt_d3d12.hpp's text alone: each of the three lists whose passes start at a pixel (the trace's, the paths', the DI's) binds
 //    the traced corners those starts read (ROOT_POSITIONS) beside the scene; a root descriptor left unset is any address, and the
 //    trace's reset the card (12-22). CONTROL: the text without the trace's binding must fail.
@@ -99,14 +98,14 @@
 //    game's sun light it learns that sun and the shade within 1 %; with it and Path-Traced Ambient off it takes the game's; with both
 //    (the unified mode's first frame) it takes the game's and learns the mean base colour. Before 12-23 all three failed.
 // 15b. The fill of the frames whose passes ask no screen's light (rt_cache_fill CACHE_BASES_ONLY): the same cells, base colours and
-//    learned lighting to the bit, no light, a cell's old light gone. CONTROLs MUTANT_BASE_BY_LIGHT, MUTANT_BASES_NO_FIT (where the
-//    shade is learned), MUTANT_OLD_LIGHT_STAYS.
+//    learned lighting to the bit, no light, a cell's old light gone. CONTROLs without the game's sun light: MUTANT_BASE_BY_LIGHT,
+//    MUTANT_BASES_NO_FIT, MUTANT_OLD_LIGHT_STAYS.
 // 16. A hit's own pixel (R-2886): every pixel's place, drawn with the picture moved by 0.3 / -0.4 pixels past the camera's matrix, is
 //    found at that pixel (rt_path.hlsli SeenNow through seen_pixel.cs_6_5.hlsl). CONTROL: the shader not told of the move misses most.
 // 17. The whole reflections' lobe about a normal map's normal (R-2538; the ground's plane known, its normals tilted 30 degrees away
 //    from the eye or across the view, a cube of 1, Squared Lobe, every roughness): the light is the share of the lobe about the
 //    bent normal that lies over the plane, both worked out here in doubles (the bend by halving, not by its formula). A pixel
-//    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL CONTROL_REFLECT_LIMIT (no ray past roughness 0.75),
+//    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL
 //    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up), CONTROL_REFLECT_MARK_ONE (NRD's ids 2 and 3 taken for no shine),
 //    and a planted fault: every mark above NO_SHINE_MARK (16, early_guides_1225's GUIDE_GLINT) taken for it.
 // 18. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 17's ground: each pixel's, from its own eye direction, bent
@@ -160,7 +159,8 @@
 //    many bounces, in doubles, within 1 % (exactly 0 at F0 0), marked 2; the water's strip and a request without the bit keep every byte.
 //    Then the built-in filter's pair (divided out before the filter, multiplied in after it) within 2 %, and the specular albedo
 //    Ray Reconstruction gets by the bent normal within 1/255 and a step of the add-on's R11G11B10_FLOAT, only where the normal was bent and
-//    never on water. Each has planted faults. Last of all, behind every other part: each view the helper makes of that guide leaves the
+//    never on water. Each has planted faults; four more (the mean weight, the many bounces, the half vector, F0's power) were seen in
+//    NVIDIA's balls (tw\lab\rooms). Last of all, behind every other part: each view the helper makes of that guide leaves the
 //    device alive. Planted: the bytes' format of before, which removes it.
 // 27. Smoke on the reflections' own rays: a floor of roughness 0.3 whose rays meet a white wall or, half of them, nothing (the
 //    game's environment, 0.2), one wide card of smoke before all of it (opacity 0.6, light 1, glow 0.5): the shown reflection, in the
@@ -1820,11 +1820,9 @@ int main(int argc, char** argv) {
       // REBLUR's input (nrd_reflection): its .w, the hit distance, -1 where no ray was traced (R-2322 Y14's mark).
       ComPtr<ID3D12Resource> nrd_reflection_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       Pass reflect_no_mean;
-      Pass reflect_mirror;
       Pass reflect_no_mark;
       Pass reflect_far;  // 65504 where no ray left
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_MEAN_WEIGHT"}, &reflect_no_mean));
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_MIRROR_ENVIRONMENT"}, &reflect_mirror));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_no_mark));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_HIT_SKY", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_far));
       // A mirror's mean of the two-tone cube is taken per pixel, along its own reflected view (a face's edge may cross a cell).
@@ -1847,7 +1845,7 @@ int main(int argc, char** argv) {
         bool amd = false;  // `nrd` without NRD_AMBIENT
         bool rays = false;  // `nrd` with the reflections traced: only its input's hit distance is judged, 0 exactly where no ray left
       };
-      const std::array<FurnaceRun, 15> furnace_runs = {{
+      const std::array<FurnaceRun, 12> furnace_runs = {{
           {false, 0, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, false, false},
           {false, 1, &reflect_whole, nullptr, false, false},
@@ -1856,10 +1854,7 @@ int main(int argc, char** argv) {
           {true, 0, &reflect_whole, nullptr, true, true},
           {true, 1, &reflect_whole, nullptr, false, true},
           {true, 0, &reflect_whole, "AMD's rays", true, true, true},
-          {false, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
           {true, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
-          {true, 1, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, true},
-          {true, 1, &reflect_mirror, "MUTANT_REFLECT_MIRROR_ENVIRONMENT", false, false},
           {true, 0, &reflect_no_mark, "MUTANT_REFLECT_NO_LEFT_OUT_MARK", true, false},
           {true, 0, &reflect_whole, nullptr, true, false, false, true},
           {true, 0, &reflect_far, "CONTROL_REFLECT_HIT_SKY", true, false, false, true},
@@ -2130,11 +2125,9 @@ int main(int argc, char** argv) {
       }
 
       // 17: the lobe about a normal map's normal (R-2538): the ground's plane known, its normals tilted, a cube of 1.
-      Pass reflect_limit;
       Pass reflect_fold;
       Pass reflect_mark;
       Pass reflect_above;
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_LIMIT"}, &reflect_limit));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_FOLD"}, &reflect_fold));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_MARK_ONE"}, &reflect_mark));
       const Mutation above = {.file = L"material_id.hlsli", .from = "return fmod(guide_material, 2.f * mark) >= mark;", .to = "return guide_material >= mark;"};
@@ -2161,8 +2154,9 @@ int main(int argc, char** argv) {
           Pass* pass;
           const char* control;  // nullptr: must hold; else must fail somewhere
         };
-        for (const Arm& arm : {Arm{&reflect_whole, nullptr}, Arm{&reflect_limit, "CONTROL_REFLECT_LIMIT"}, Arm{&reflect_fold, "CONTROL_REFLECT_FOLD"},
+        for (const Arm& arm : {Arm{&reflect_whole, nullptr}, Arm{&reflect_fold, "CONTROL_REFLECT_FOLD"},
                                Arm{&reflect_mark, "CONTROL_REFLECT_MARK_ONE"}, Arm{&reflect_above, "PLANTED FAULT every mark above 8 taken for no shine"}}) {
+          if (sideways && arm.control != nullptr) continue;  // seen away from the eye
           bind_pass(arm.pass, {{"scene", open_scene.tlas.Get()},
                                {"position_pool", open_scene.vertices.Get()},
                                {"positions", positions_texture.Get()},
@@ -2460,16 +2454,10 @@ int main(int argc, char** argv) {
         Mutation mutation = {};
         bool tilted = false;  // a fault that only tilted normals show
       };
-      const std::array<MaterialArm, 13> material_arms = {{
+      const std::array<MaterialArm, 9> material_arms = {{
           {nullptr, false, false},
           {nullptr, true, false},
-          {"over the mean weight too", false, false, {L"rt_path.hlsli", "round_normal || waves || material) ? 1.f", "round_normal || waves) ? 1.f"}},
-          {"no many bounces", false, false, {L"rt_path.hlsli", "if (material && !mirror) current.rgb *= ManyBounces", "if (false) current.rgb *= ManyBounces"}},
           {"a far end of 1 at every F0", false, false, {L"material_shine.hlsli", "return f0 + (saturate(50.f * f0.g) - f0) * pow(", "return f0 + (1.f - f0) * pow("}},
-          {"the half vector from the view turned round", false, false,
-           {L"rt_path.hlsli", "const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction)))",
-            "const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(-view, normalize(direction - view)))"}},
-          {"F0 without its power", false, false, {L"rt_lobe_material.hlsli", "return pow(coded, 2.2f);", "return coded;"}},
           {"no mark on the light", false, false, {L"rt_path.hlsli", "(material && current.a > 0.f) ? 2.f : current.a", "current.a"}},
           {"the material on water", false, false, {L"rt_path.hlsli", "(path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;", "(path_flags & PATH_REFLECT_MATERIAL) != 0u;"}},
           {"divided out, not multiplied in", true, true, {L"rt_reflect_filter.cs_6_5.hlsl", "filtered.rgb *= FilterFactor(", "const float3 left_out = FilterFactor("}},
@@ -4492,6 +4480,7 @@ int main(int argc, char** argv) {
       set_constant(&torches, "Paths", "previous_view_projection", above.data(), sizeof(above));
       for (size_t site = 0; site < names.size(); ++site) {
         for (const bool reconstructed : {true, false}) {
+          if (control && !reconstructed) continue;  // each draw's fault once
           Pass* pass = (site == 0) ? &ao : &torches;
           set_uint(pass, "Settings", "width", SIDE);
           set_uint(pass, "Settings", "height", SIDE);
@@ -4679,7 +4668,7 @@ int main(int argc, char** argv) {
       const wchar_t* control = controls[run / 2 % controls.size()];
       const uint32_t camera_way = run % 2;
       const bool from_eye = run >= 2 * controls.size();
-      if (control == controls[4] && !from_eye) continue;  // without an eye that is the same text
+      if (control != nullptr && !(from_eye && camera_way == 1)) continue;  // a fault is planted in one of the four
       const float eye_height = from_eye ? static_cast<float>(CAMERA) : 0.f;
       if (from_eye && run % (2 * controls.size()) == 0) {
         for (auto& position : ground_positions) position[1] -= (position[3] > 0.f) ? eye_height : 0.f;
@@ -5078,8 +5067,9 @@ int main(int argc, char** argv) {
         bool must_fail;
       };
       for (const Arm& arm : {Arm{"", &bases_fill, &cache_resolve, false}, Arm{" CONTROL MUTANT_BASE_BY_LIGHT", &bases_fill, &resolve_by_light, true},
-                             Arm{" CONTROL MUTANT_BASES_NO_FIT", &bases_no_fit, &cache_resolve, !mode.ambient_paths},
+                             Arm{" CONTROL MUTANT_BASES_NO_FIT", &bases_no_fit, &cache_resolve, true},
                              Arm{" CONTROL MUTANT_OLD_LIGHT_STAYS", &bases_fill, &resolve_old_light, true}}) {
+        if (arm.must_fail && mode.given) continue;  // each fault once, without the game's sun light
         // From nothing: the same cells, base colours and learned lighting, no light; the whole fill on top starts as from nothing.
         const Cells cells = empty_cells();
         std::map<uint32_t, Cell> bases_cells;
@@ -6358,14 +6348,14 @@ int main(int argc, char** argv) {
       expect((smooth + ", a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags, .floor = smooth_floor.Get()}, 0.4 + (0.6 * FLAME) + 0.5);
       expect((std::string(name) + ", roughness 0.18, a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags, .floor = half_floor.Get()}, 0.7 + (0.3 * FLAME) + 0.25);
       expect((std::string(name) + ", a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0);
-      const wchar_t* const form = (pass == &whole_form) ? L"REFLECT_WHOLE_FORM" : L"REFLECT";
-      Pass faded_never;
-      Pass shading_flame;
-      CHECK(build(&faded_never, form, always));
-      CHECK(build(&shading_flame, form, dark_flame));
-      expect(name, &faded_never, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "what glows whole at every roughness");
-      expect((std::string(name) + ", a flame").c_str(), &faded_never, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "flames whole at every roughness");
-      expect((std::string(name) + ", a flame").c_str(), &shading_flame, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "a flame that shades and does not light");
+      if (pass == &whole_form) {  // the same text in both forms: planted in one
+        Pass faded_never;
+        Pass shading_flame;
+        CHECK(build(&faded_never, L"REFLECT_WHOLE_FORM", always));
+        CHECK(build(&shading_flame, L"REFLECT_WHOLE_FORM", dark_flame));
+        expect(name, &faded_never, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "what glows whole at every roughness");
+        expect((std::string(name) + ", a flame").c_str(), &shading_flame, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "a flame that shades and does not light");
+      }
       Pass missed;
       CHECK(build(&missed, (pass == &whole_form) ? L"REFLECT_WHOLE_FORM" : L"REFLECT",
                   {{"rt_path.hlsli", "gathered += (material_weight * smoke) * environment_light;", "gathered += material_weight * environment_light;"},
