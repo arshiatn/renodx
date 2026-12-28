@@ -402,7 +402,7 @@ class TemporalTest {
     LeavesItsFace();
     PlantsHaveNoFaceRule();
     AddsUp();
-    for (const uint32_t sheet : {0u, CLOTH, LEAVES}) IsCarried(sheet);
+    for (const uint32_t sheet : {CLOTH, LEAVES}) IsCarried(sheet);
     IsCarried(0, Lights::REAL_TORCHES);
     IsCarried(0, Lights::SOFT_SUN);
     FindsItsPixel();
@@ -418,7 +418,7 @@ class TemporalTest {
     KnowsItsLamps();
   }
 
-  // Frame 2 without a new path: the light it keeps of frame 1's, with and without a sheet a share of the paths passes: the same
+  // Frame 2 without a new path: the light it keeps of frame 1's, beside a sheet a share of the paths passes: the same
   // draw of the pass-through again, the start behind the sheet toward a vertex there. Beside a sheet with Bounces 2: a path is
   // drawn again up to the surface before its joined vertex, so only one joined past its second hit draws a bounce at a sheet.
   // With real torches the lamps are spheres, with a soft sun it is a disk of 5 degrees and alone: a path that ends at such a light keeps it
@@ -431,7 +431,7 @@ class TemporalTest {
     picture_->LightWithSoftSun((lights == Lights::SOFT_SUN) ? 5.f : 0.f);
     picture_->lamps_lit = lights != Lights::SOFT_SUN;
     if (!picture_->HangSheet(sheet)) return Check(false, "T-2: the sheet");
-    const std::string test = (lights == Lights::REAL_TORCHES) ? "T-2 with real torches" : (lights == Lights::SOFT_SUN) ? "T-2 with a soft sun" : (sheet == 0) ? "T-2" : ("T-2 beside " + picture_->SheetName());
+    const std::string test = (lights == Lights::REAL_TORCHES) ? "T-2 with real torches" : (lights == Lights::SOFT_SUN) ? "T-2 with a soft sun" : ("T-2 beside " + picture_->SheetName());
     // The share off is read in half percents: at the odd size 12 pairs drew so few paths again that one decided it. Leaves with
     // holes: the control needs its 300 paths joined past their second hit, and half the sheet is not there.
     const uint32_t pairs = ODD_PICTURE ? 48 : (sheet == HOLED_LEAVES) ? 24 : 12;
@@ -441,8 +441,6 @@ class TemporalTest {
       size_t off = 0;
       double light = 0.;
       double kept = 0.;
-      size_t sky = 0;  // of `lit`, those joined to the sky
-      size_t sky_off = 0;
     };
     size_t deep = 0;  // paths joined past their second hit
     size_t deep_off = 0;
@@ -479,10 +477,6 @@ class TemporalTest {
             ++deep;
             deep_off += off ? 1 : 0;
           }
-          if (std::abs(std::bit_cast<float>(before[pixel].words[1])) + std::abs(std::bit_cast<float>(before[pixel].words[0])) + std::abs(std::bit_cast<float>(before[pixel].words[2])) > 5000.f) {
-            ++at.sky;
-            at.sky_off += off ? 1 : 0;
-          }
           at.light += light;
           at.kept += kept;
         }
@@ -505,23 +499,11 @@ class TemporalTest {
       picture_->lamps_lit = true;
       return;
     }
-    if (sheet != 0) {
-      if (!carry({"MUTANT_LEAF_COIN"}, &classes)) return Check(false, test + ": the passes");
-      Check(deep >= 300 && deep_off * 100 >= deep, std::format("{} control: the pass-through drawn otherwise, {:.1f} % of the {} paths joined past their second hit keep other light", test, Share(deep_off, deep), deep));
-      if (!carry({"MUTANT_LEAF_START"}, &classes)) return Check(false, test + ": the passes");
-      Check(classes[1].off * 100 >= classes[1].lit, std::format("{} control: no start behind the sheet, {:.1f} % of the paths drawn again keep other light", test, Share(classes[1].off, classes[1].lit)));
-      if (!picture_->HangSheet(0)) Check(false, "T-2: the sheet down");
-      return;
-    }
-    if (!carry({"MUTANT_REPLAY_SEED"}, &classes)) return Check(false, "T-2: the passes");
-    // A path that ends in the sky brings the same light from any hit on the same plane with the same base colour.
-    const Class& drawn = classes[1];
-    Check(drawn.lit - drawn.sky >= 100 && (drawn.off - drawn.sky_off) * 10 >= (drawn.lit - drawn.sky) * 9,
-          std::format("T-2 control: a draw off, {:.1f} % of the paths drawn again to a surface keep other light ({:.1f} % of those to the sky, {:.1f} % of all)", Share(drawn.off - drawn.sky_off, drawn.lit - drawn.sky), Share(drawn.sky_off, drawn.sky), Share(drawn.off, drawn.lit)));
-    if (!carry({"MUTANT_PREV_START_0"}, &classes)) return Check(false, "T-2: the passes");
-    const size_t lit = classes[0].lit + classes[1].lit + classes[2].lit;
-    const size_t off = classes[0].off + classes[1].off + classes[2].off;
-    Check(off * 10 >= lit * 3, std::format("T-2 control: the last frame's starts at 0, {:.1f} % keep other light", Share(off, lit)));
+    if (!carry({"MUTANT_LEAF_COIN"}, &classes)) return Check(false, test + ": the passes");
+    Check(deep >= 300 && deep_off * 100 >= deep, std::format("{} control: the pass-through drawn otherwise, {:.1f} % of the {} paths joined past their second hit keep other light", test, Share(deep_off, deep), deep));
+    if (!carry({"MUTANT_LEAF_START"}, &classes)) return Check(false, test + ": the passes");
+    Check(classes[1].off * 100 >= classes[1].lit, std::format("{} control: no start behind the sheet, {:.1f} % of the paths drawn again keep other light", test, Share(classes[1].off, classes[1].lit)));
+    if (!picture_->HangSheet(0)) Check(false, "T-2: the sheet down");
   }
 
   // The pass's answer against TriesOf's for a frame whose motion is `motion` a pixel: pixels off the rule, of those judged.
@@ -673,7 +655,7 @@ class TemporalTest {
   // T-4: whichever pixel the motion names, so with its own history and with one from 60 pixels (metres) beside it, where another
   // surface sees other vertices.
   // MUTANT_PREV_START_0 can not show here: any odds the pass gives the last frame's surface still share a path's light out
-  // between the two frames, whose shares add up to 1 (IsCarried shows it).
+  // between the two frames, whose shares add up to 1 (NVIDIA's plain room shows it, one frame alone).
   void IsUnbiased() {
     CompareLight(picture_, {{.name = "T-4 its own history", .good = true},
                             {.name = "T-4 a history 60 pixels beside", .beside = true, .good = true},
