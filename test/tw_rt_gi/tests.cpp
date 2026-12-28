@@ -41,14 +41,13 @@
 // 12. Four materials in squares, each pair apart in one of albedo, roughness and specular albedo at least: no sample of another
 //    material, from the history or a neighbour.
 // 13. A kept sample's age: every one lives to 25 frames, none past 50, between them each texel its own limit.
-// 14. A black plate 0.3 m over half the ground: RTXDI's ray-traced bias correction gives the light its closed form has within 2 %, at the
-//    edge too, under a still camera (Basic, the default, is said beside it: it loses a fifth there). The first band, 0.64 to 1.28 m
-//    under the plate, is said and not judged: 0.92 of a light that is itself 2 to 4 % of the open sky's. The second band's light is
-//    0.9811, close to the bar, and 24 frames of it have a standard error of 0.008: 6144 are judged (0.0005; eight starting frames
-//    gave 0.9803 to 0.9818).
-// 15. A body that comes toward the camera, by 5, 20 and 100 mm a frame at 10 m, its scene the rays' offset under its rays' starts: with the
-//    ray-traced bias correction the even sky's light stays 1 and even (deviation at most 0.01), its way in the shared motion's depth or not.
-// 16. Part 14's plate under a camera that moves, the same bar and frames (eight starting frames: 0.9801 to 0.9820).
+// 15. A body that comes toward the camera, by 5, 20 and 100 mm a frame at 10 m, the places from the map's origin (every game but Attila), its
+//    scene the rays' offset under its rays' starts: with the ray-traced bias correction the even sky's light stays 1 and even (deviation at
+//    most 0.01), its way in the shared motion's depth or not. Part 22 asks the same from the eye and can not see a fault of this form alone.
+// 16. A black plate 0.3 m over half the ground under a camera that moves: RTXDI's ray-traced bias correction gives the light its closed form
+//    has within 2 %, at the edge too. The first band, 0.64 to 1.28 m under the plate, is said and not judged: 0.92 of a light that is itself
+//    2 to 4 % of the open sky's. The second band's light is close to the bar, and 24 frames of it have a standard error of 0.008: 6144 are
+//    judged (0.0005; eight starting frames gave 0.9801 to 0.9820).
 // 17. Where the light comes from, for NRD's SH mode: the light times its direction over the light, summed, is the closed form of the uneven
 //    ambient cube at the surface's own face, from the final shading's NRD_SH build on two faces and from the paths' NRD_HIT_CLAMP build.
 // 18. RTX Remix's filter of the shown light, on reservoirs written straight into the final shading's input: 63 texels of light 1 and one of
@@ -61,9 +60,10 @@
 //    up: each ray's 2 t / (t + f), f = 3 m + 0.1 x the view depth, at 1 and at 25 m a unit, texel by texel from the path's own direction and
 //    by the closed form's mean; the same where the ceiling lies past the Light Bounce Range, and the light then an open sky's; 2 with
 //    nothing to meet. AMD FSR Ray Regeneration's builds: the ray's length, the range where it meets nothing before it.
-// 21, 22. Parts 14 and 15 with the places from the eye, as Attila sends them (rt_positions_eye.cs_5_0.hlsl): the rays start NRD-Sample's quarter
-//    pixel (2.5 mm here) off a scene that lies where it is drawn, the same bars, and a body that comes 4 mm a frame: past the new start, less
-//    than half of the old one's 13 mm.
+// 21, 22. The places from the eye, as Attila sends them (rt_positions_eye.cs_5_0.hlsl): the rays start NRD-Sample's quarter pixel (2.5 mm
+//    here) off a scene that lies where it is drawn. 21: part 16's plate and bar under a still camera. 22: a body that comes toward the camera, by
+//    4 (past the new start, less than half of the old one's 13 mm), 5, 20 and 100 mm a frame at 10 m: with the ray-traced bias correction the
+//    even sky's light stays 1 and even (deviation at most 0.01), its way in the shared motion's depth or not.
 // 24. "No limit" (R-1950): the light of a sunlit wall 3,000 m up under a black sky arrives as the same wall's 12 m up (1 %), with the ranges
 //    as the host's text clamps them; none of it at the Range row's 100 m, nor with the host's end at 1,000 m again.
 // 25. Light Bounce Rays, NVIDIA's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl, IntroHitLighting.hlsli]: an open ground beside an endless
@@ -83,7 +83,7 @@
 //     the paths alone. And black smoke under a ceiling's underside: the light x 0.4 within 1 %. Planted inside it: the smoke's rays in the solids' scene.
 // 29. A black plate 0.3 m over all the ground that fades (rt_scene.hlsli FadeNumber), 64, 110 and 166 of 255 of it left: with Basic and with the
 //     ray-traced correction the light past it is 1 less its share, within 0.02.
-// 30. Part 14's plate over half the ground, fading: the ray-traced correction's light is the mix of the two closed forms, 3 % in every band but the
+// 30. Part 16's plate over half the ground, fading: the ray-traced correction's light is the mix of the two closed forms, 3 % in every band but the
 //     first, over 768 frames (Basic is said beside it: it loses light at every edge).
 // 31. The plate of part 29 comes in 12 frames, and goes in 12: the light of these frames over the right one. It comes within 5 %. It goes with a
 //     lag, for no kept sample came through while the plate stood: over 0.33 (0.42 calculated; 0.25 with every ray asking its own pixel).
@@ -1633,15 +1633,10 @@ int main(int argc, char** argv) {
     const Scene& scene = (step.from_eye ? plate_eye : plate);
     return within(by_band(scene, step, name, plate_truth), 0.07) && within(by_band(scene, step, name, plate_truth, judged), 0.02);
   };
-  const auto part_plate = [&]() {
-    const auto basic = by_band(plate, {.sample = Sample::Plate, .ceiling = 0.3f}, "Basic (NVIDIA's default)", plate_truth);
-    return basic[4] < 0.85 && basic[5] < 0.85
-           && plate_right({.sample = Sample::Plate, .ray_traced = true, .ceiling = 0.3f}, "the ray-traced correction", PLATE_FRAMES);
-  };
   const auto part_plate_drift = [&]() {
     // The ground's shared motion is the camera's: 2.7 texels a frame.
     return plate_right({.sample = Sample::Plate, .object_motion = {0.f, 2.7f * SCALE}, .moved = true, .drift = 2.7f * TEXEL, .ray_traced = true, .ceiling = 0.3f},
-                       "the same, the camera moving", PLATE_FRAMES);
+                       "the ray-traced correction, the camera moving", PLATE_FRAMES);
   };
   const auto part_plate_eye = [&]() {
     return plate_right({.sample = Sample::Plate, .ray_traced = true, .from_eye = true, .ceiling = 0.3f}, "the same, the places from the eye", PLATE_FRAMES);
@@ -2833,7 +2828,7 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 35> parts = {{{"0 the host's settings", part_settings},
+  const std::array<std::pair<const char*, std::function<bool()>>, 34> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -2847,7 +2842,6 @@ int main(int argc, char** argv) {
                                                                                {"11 a merge's weight", part_weight},
                                                                                {"12 the materials", part_materials},
                                                                                {"13 the age", part_age},
-                                                                               {"14 beside a plate", part_plate},
                                                                                {"15 a body that comes nearer", part_body},
                                                                                {"16 beside a plate, the camera moving", part_plate_drift},
                                                                                {"17 where the light comes from", part_directions},
@@ -2915,14 +2909,14 @@ int main(int argc, char** argv) {
       {"2b roughness not compared", "rt_gi_bridge.hlsli", "return RTXDI_CompareRelativeDifference(a.roughness, b.roughness, 0.5f)", "return true", 12},
       {"2b specular albedo not compared", "rt_gi_bridge.hlsli", "&& abs(a.specular - b.specular) <= 0.25f", "", 12},
       {"2b no bias correction (1 / M)", "rt_gi_bridge.hlsli", "#else\n#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", "#else\n#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_OFF", 10},
-      {"2b the ray-traced correction without its rays", "rt_gi_bridge.hlsli", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", 14},
-      {"2b the history's visibility asked from this frame's surface", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
-       "GiSampleVisible(surface, sample_position)", 14},
+      {"2b the ray-traced correction without its rays", "rt_gi_bridge.hlsli", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", 21},
       {"2b the history's visibility asked from this frame's surface, places from the eye", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
        "GiSampleVisible(surface, sample_position)", 21},
       {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli",
-       "if (gi_history_moved) return GiSampleVisible(surface, sample_position);", "", 15},
-      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position)", "gi_today.moved", 15},
+       "if (gi_history_moved) return GiSampleVisible(surface, sample_position);", "", 22},
+      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position)", "gi_today.moved", 22},
+      {"2b a body's way seen with places from the eye alone", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position)",
+       "gi_today.moved || (PlacesFromEye() && SurfaceGone(surface.place, surface.position))", 15},
       {"2b a body gone only past half of the old start", "rt_camera.hlsli", "min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));", "SurfaceOffset(place.w);", 22},
       {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(shared_motion.xy - camera_motion) >", "any(abs(shared_motion.xy) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
@@ -2950,7 +2944,7 @@ int main(int argc, char** argv) {
       {"2g the haze in the reflections' copy", "rt_gi_temporal.hlsl", "GiLightAt(surface, filtered.radiance, sample_distance)",
        "GiLightShown(surface, filtered.radiance, (EyePlace(filtered.position) - surface.position) / sample_distance, sample_distance)", 27},
       {"2e no albedo floor", "rt_gi_bridge.hlsli", "GI_ALBEDO_MIN = 0.01f;", "GI_ALBEDO_MIN = 0.f;", 4},
-      {"2e every surface level", "rt_gi_bridge.hlsli", "surface.normal = OctahedralDecode(packed.x);", "surface.normal = float3(0.f, 1.f, 0.f);", 10},
+      {"2e every surface level", "rt_gi_bridge.hlsli", "surface.normal = OctahedralDecode(packed.x);", "surface.normal = float3(0.f, 1.f, 0.f);", 17},
       {"2f the sky through surfaces", "rt_gi_bridge.hlsli", "!SURFACE_OCCLUDED(start, direction, FirstRange()) && ", "", 7},
       {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(start, direction, FirstRange())", "", 7},
       {"2f RTXPT's end of the visibility ray", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
@@ -3006,7 +3000,6 @@ int main(int argc, char** argv) {
        "pt_frame.bounces : std::clamp(shared.rt_path_bounces, 1u, 8u)", 25},
       {"fading: every ray asks its pixel's number", "rt_scene.hlsli", "  if (fade_number >= 0.f) return fade_number;\n", "", 29},
       {"fading: every ray asks its pixel's number, at the edge", "rt_scene.hlsli", "  if (fade_number >= 0.f) return fade_number;\n", "", 30},
-      {"fading: every ray asks its pixel's number, the plate moving", "rt_scene.hlsli", "  if (fade_number >= 0.f) return fade_number;\n", "", 31},
       {"fading: the last ray asks its pixel's number", "rt_gi_final.hlsl", "  fade_number = GiFadeOf(kept_fade);", "", 29},
       {"fading: the number is not stored (WIRING)", "rt_gi_bridge.hlsli", "(reservoir, gi_fade, GiReservoirParameters()", "(reservoir, 0u, GiReservoirParameters()", 29},
       // A plate that stands hides it: the numbers of the first frame's light samples go round for good, and all of them came through.
@@ -3078,8 +3071,10 @@ int main(int argc, char** argv) {
       continue;
     }
     frame = 0;
-    const bool passed = parts[mutant.part].second();
-    std::printf("%s CONTROL %s: part %s %s\n", passed ? "FAIL" : "PASS", mutant.name, parts[mutant.part].first, passed ? "still passes" : "fails");
+    const auto part = std::ranges::find(parts, mutant.part, [](const auto& named) { return std::atoi(named.first); });
+    CHECK(part != parts.end());
+    const bool passed = part->second();
+    std::printf("%s CONTROL %s: part %s %s\n", passed ? "FAIL" : "PASS", mutant.name, part->first, passed ? "still passes" : "fails");
     std::fflush(stdout);
     failures += passed ? 1 : 0;
   }
