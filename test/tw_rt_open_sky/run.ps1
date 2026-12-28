@@ -3,7 +3,8 @@
 # rt_fog.cs_6_5.hlsl on the GPU. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Expect exact (default: the helper since its fixes) | now (the old helper's values hold, the exact ones fail: the bias seen).
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -Lock: a shared ticket of tools/tw's GPU lock from where the exe asks for the card, its sums on the processor behind it (another lock file;
+# '' = the default gpu_job.lock ticket).
 # -NoLock: the caller already holds the GPU lock.
 # -CompileOnly / -NoCompile: the program and its shaders (inside build_lock: tw_translate_ahead.ps1), then the run. -Out: the test program's folder.
 param([string]$Bin = '', [ValidateSet('exact', 'now')][string]$Expect = 'exact', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
@@ -38,20 +39,35 @@ if ($CompileOnly) {
   Invoke-TranslateAhead -Folder $testBuild -Runs @{ Exe = (Join-Path $testBuild 'rt_open_sky.exe'); Arguments = $repairRoot, $Bin, $Expect; Note = 'every part' }
   return
 }
+$start = New-Object Diagnostics.ProcessStartInfo (Join-Path $testBuild 'rt_open_sky.exe')
+$start.Arguments = "`"$repairRoot`" `"$Bin`" $Expect ask"
+$start.WorkingDirectory = $testBuild
+$start.UseShellExecute = $false
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-if ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_open_sky $Expect (GPU)" -Kind shared -SettleS 0 -NeedVramGb 5 -NeedRamGb 2 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
+$test = [Diagnostics.Process]::Start($start)
 try {
-  & (Join-Path $testBuild 'rt_open_sky.exe') $repairRoot $Bin $Expect | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Expect.txt")
-  if ($LASTEXITCODE -ne 0) { throw 'Open sky test failed' }
+  $before = @(while ($null -ne ($line = $test.StandardOutput.ReadLine()) -and $line -ne 'the card, please') { $line })
+  if ($null -eq $line) {
+    $before
+    throw 'Open sky test failed before it asked for the card'
+  }
+  if ($NoLock) {
+    'The GPU run under the caller''s lock (-NoLock).'
+  } elseif (Test-Path -LiteralPath $lockModule) {
+    Import-Module $lockModule -Force
+    # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+    $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_open_sky $Expect (GPU)" -Kind shared -SettleS 0 -NeedVramGb 5 -NeedRamGb 2 -Lock $Lock
+  } else {
+    "No $lockModule`: the GPU run without the lock."
+  }
+  $test.StandardInput.WriteLine('it is yours')
+  & { $before; while ($null -ne ($line = $test.StandardOutput.ReadLine())) { $line } } | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Expect.txt")
+  $test.WaitForExit()
+  if ($test.ExitCode -ne 0) { throw 'Open sky test failed' }
 } finally {
+  if (-not $test.HasExited) { $test.Kill() }
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
 }
