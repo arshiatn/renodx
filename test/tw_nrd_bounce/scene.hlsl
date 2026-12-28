@@ -14,9 +14,6 @@ cbuffer Scene : register(b0) {
   float4 last_rows[3];  // last frame's
   uint flat_wall;       // 1: a wall 10 m before the camera alone, facing it
   uint own_further;     // 1: the second band also went DRAWN_FURTHER toward the camera; 0: it stood
-  uint walks;           // 1: the box is a soldier who walks, the one thing with a motion of its own (part W)
-  float walked;         // metres the box stands to the right of its place
-  float walk_step;      // of them since the last frame
 }
 
 // Three bands so wide from the left have a motion of their own over the depth they were drawn at (object_motion.hpp Targets): the first drawn
@@ -34,7 +31,6 @@ struct Surface {
   float3 normal;
   float3 light;
   bool sky;
-  bool box;
 };
 
 Surface SurfaceAt(int2 pixel) {
@@ -59,8 +55,8 @@ Surface SurfaceAt(int2 pixel) {
       surface.normal = float3(0.f, 0.f, -1.f);
       surface.light = ((int(floor(wall_place.x)) + int(floor(wall_place.y))) & 1) ? float3(2.f, 1.f, 0.5f) : float3(0.1f, 0.2f, 0.3f);
     }
-    const float3 low = (float3(0.5f + walked, 0.f, 7.f) - camera_position) / way;
-    const float3 high = (float3(2.5f + walked, 2.f, 9.f) - camera_position) / way;
+    const float3 low = (float3(0.5f, 0.f, 7.f) - camera_position) / way;
+    const float3 high = (float3(2.5f, 2.f, 9.f) - camera_position) / way;
     const float3 enters = min(low, high);
     const float3 leaves = max(low, high);
     const float enter = max(max(enters.x, enters.y), enters.z);
@@ -68,7 +64,6 @@ Surface SurfaceAt(int2 pixel) {
       nearest = enter;
       surface.normal = float3(enters.x == enter, enters.y == enter, enters.z == enter) * -sign(way);
       surface.light = float3(0.2f, 0.6f, 0.2f);
-      surface.box = true;
     }
   }
   surface.sky = nearest > 1.e8f;
@@ -110,13 +105,6 @@ Drawn draw(float4 position : SV_Position) {
   drawn.motion = (band == 0) ? MotionTexel(OWN_MOTION, drawn.depth) : 0u;
   drawn.drawn_motion = (band == 1 || band == 2) ? float4(DRAWN_MOTION, own_further ? DRAWN_FURTHER : FurtherBefore(surface.place), 0.f) : 0.f;
   drawn.drawn_depth = (band == 1) ? drawn.depth : ((band == 2) ? -drawn.depth : 0.f);
-  if (walks != 0u) {
-    drawn.stencil = uint2(0u, surface.box ? 0x20u : 0u);
-    drawn.motion = 0u;
-    drawn.drawn_motion = surface.box ? float4(Moved(float4(surface.place, 1.f), float4(surface.place - float3(walk_step, 0.f, 0.f), 1.f)),
-                                              FurtherBefore(surface.place) - (walk_step * last_rows[2].x), 0.f) : 0.f;
-    drawn.drawn_depth = surface.box ? drawn.depth : 0.f;
-  }
   return drawn;
 }
 
@@ -124,7 +112,7 @@ Texture2D<float4> t_taken : register(t3);
 Texture2D<float4> t_given : register(t4);
 Texture2D<float4> t_given_last : register(t5);
 
-// Added up over frames (parts Q and W): NRD's input light and its output, that one's square and its step since the last frame.
+// Added up over frames (part Q): NRD's input light and its output, that one's square and its step since the last frame.
 float4 watch(float4 position : SV_Position) : SV_Target0 {
   const int3 texel = int3(position.xy, 0);
   const float given = t_given.Load(texel).x;
