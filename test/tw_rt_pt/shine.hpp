@@ -1342,7 +1342,7 @@ class ShineTest {
       if (same[0] && same[1] && same[2] && same[3]) continue;
       ++parting.other;
       const double change = std::abs(double{before.bounce[pixel][1]} - now.bounce[pixel][1]);
-      parting.apart += (change > 1e-3 * before.bounce[pixel][1]) ? 1 : 0;
+      parting.apart += (change <= 1e-3 * before.bounce[pixel][1]) ? 0 : 1;  // no number is apart
       parting.most = std::max(parting.most, change);
     }
     return parting;

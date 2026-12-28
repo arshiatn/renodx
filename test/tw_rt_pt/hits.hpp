@@ -568,7 +568,7 @@ class HitsTest : private ShineTest {
             light[form].resize(size_t{PICTURE_PIXELS} * 2);
             std::memcpy(light[form].data(), (form == 0 ? lone : now).data() + (lone.size() / PLAYED * frame), light[form].size() * sizeof(Row4));
           }
-          for (size_t row = 0; row < light[0].size(); ++row) wrong += (std::abs(light[0][row][1] - light[1][row][1]) * 4.f > light[0][row][1]) ? 1 : 0;
+          for (size_t row = 0; row < light[0].size(); ++row) wrong += (std::abs(light[0][row][1] - light[1][row][1]) * 4.f <= light[0][row][1]) ? 0 : 1;  // no number is wrong
         }
         const bool right = !lone.empty() && wrong * 10'000 <= PLAYED * PICTURE_PIXELS;
         Check(right, std::format("{}: {} of {} pixels by more than a quarter of their light; {} of {} bytes differ", title, wrong, PLAYED * PICTURE_PIXELS, others(now), lone.size()));

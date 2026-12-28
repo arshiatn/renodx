@@ -351,7 +351,7 @@ class WaterTest {
         continue;
       }
       const std::vector<Row4> positions = picture.Positions();
-      const auto part = [](float before, float after) { return std::abs(double{before} - after) > 1e-3 * before; };
+      const auto part = [](float before, float after) { return before != after && !(std::abs(double{before} - after) <= 1e-3 * before); };  // no number parts
       size_t water = 0;
       size_t apart = 0;
       for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
