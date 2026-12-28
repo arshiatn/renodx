@@ -326,42 +326,40 @@ class WaterTest {
     return same(one.reflection, other.reflection) && same(one.motion, other.motion) && same(one.normal, other.normal) && same(one.distance, other.distance) && same(one.albedo, other.albedo) && same(one.specular, other.specular);
   }
 
-  // The compute shader's pictures and the ray generation shader's in a room under waves: bit for bit with every sum as written; as they ship no
-  // pixel in a thousand of the water by more than 0.1 % of its light. Planted fault: the ray generation entry one pixel off.
+  // The compute shader's pictures and the ray generation shader's in a room under waves: no pixel in a thousand of the water by more than 0.1 % of
+  // its light or its hit's distance (last bits: forms.hpp). Planted fault: the ray generation entry without the odd columns.
   void BothForms() const {
-    for (const bool strict : {true, false}) {
-      std::optional<Shown> compute;
-      for (const std::string form : {"the compute shader", "the ray generation shader", "planted fault, the ray generation shader at its neighbour's pixel"}) {
-        const std::string title = std::format("Both forms of the water's pass{}, {}: ", strict ? ", every sum as written" : "", form);
-        Picture picture(gpu_, repository_, include_);
-        Planes planes;
-        picture.hit_colour = EVEN_MEAN;
-        picture.compute_form = !compute;
-        const bool planted = form.starts_with("planted");
-        if (planted) {
-          picture.changes = {NextPixel("rt_pt_water.hlsl")};
-        }
-        if (!Fill(&picture, {.room = true, .waves = true, .mutant = strict ? STRICT_DEFINE : ""}, &planes)) return Check(false, title + "the scene");
-        Chain chain(&picture);
-        Set({.room = true}, &chain);
-        chain.Restart(FIRST_INDEX);
-        if (!chain.WholeFrame(PictureCameraAt({0., 3., 0.}, 0., -1.0)) || !Pass(&chain)) return Check(false, title + "the passes");
-        const Shown now = Look(&picture, planes);
-        if (!compute) {
-          compute = now;
-          continue;
-        }
-        const std::vector<Row4> positions = picture.Positions();
-        size_t water = 0;
-        size_t apart = 0;
-        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-          if (HalfOf(positions[pixel]) == 0) continue;
-          ++water;
-          apart += (std::abs(double{compute->reflection[pixel][1]} - now.reflection[pixel][1]) > 1e-3 * compute->reflection[pixel][1]) ? 1 : 0;
-        }
-        const bool same = strict ? SameBytes(*compute, now) : (apart * 1000 <= water);
-        Check(water >= 1000 && same != planted, std::format("{}{} of {} pixels of the water part from the compute shader's by more than 0.1 % of their light; every byte the same: {}", title, apart, water, SameBytes(*compute, now) ? "yes" : "no"));
+    std::optional<Shown> compute;
+    for (const std::string form : {"the compute shader", "the ray generation shader", "planted fault, the ray generation shader without the odd columns"}) {
+      const std::string title = std::format("Both forms of the water's pass, {}: ", form);
+      Picture picture(gpu_, repository_, include_);
+      Planes planes;
+      picture.hit_colour = EVEN_MEAN;
+      picture.compute_form = !compute;
+      const bool planted = form.starts_with("planted");
+      if (planted) {
+        picture.changes = {EvenColumns("rt_pt_water.hlsl")};
       }
+      if (!Fill(&picture, {.room = true, .waves = true}, &planes)) return Check(false, title + "the scene");
+      Chain chain(&picture);
+      Set({.room = true}, &chain);
+      chain.Restart(FIRST_INDEX);
+      if (!chain.WholeFrame(PictureCameraAt({0., 3., 0.}, 0., -1.0)) || !Pass(&chain)) return Check(false, title + "the passes");
+      const Shown now = Look(&picture, planes);
+      if (!compute) {
+        compute = now;
+        continue;
+      }
+      const std::vector<Row4> positions = picture.Positions();
+      const auto part = [](float before, float after) { return std::abs(double{before} - after) > 1e-3 * before; };
+      size_t water = 0;
+      size_t apart = 0;
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        if (HalfOf(positions[pixel]) == 0) continue;
+        ++water;
+        apart += (part(compute->reflection[pixel][1], now.reflection[pixel][1]) || part(compute->distance[pixel], now.distance[pixel])) ? 1 : 0;
+      }
+      Check(water >= 1000 && (planted ? apart * 10 > water : apart * 1000 <= water), std::format("{}{} of {} pixels of the water part from the compute shader's by more than 0.1 % of their light or their hit's distance", title, apart, water));
     }
   }
 

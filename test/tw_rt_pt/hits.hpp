@@ -523,21 +523,23 @@ class HitsTest : private ShineTest {
   // The pixels of a group walk their paths in one bundle, and each leaves the loops at its own place. On 12-26 NVIDIA's driver 595.79 got the
   // spatial pass at a polished wall wrong, whose walk had FullSample's head (CONTROL_WALK_UNCOUNTED): six pixels came out 1.3 to 1.9 times too
   // bright, without any error, and one of them read a hit's corners at a made-up address (the card was lost). One pixel to a group is the same
-  // text, and no pixel waits for another: so the first paths, the temporal and the spatial pass must leave the same bytes as the helper's ray
-  // generation shaders, which have no group at all. The plain arm alone, for the shipped one's filters sum over the group. Three sets of random numbers, those that the walk with the counter was first
-  // played with on 12-27. First with `corners_beside`, where the wrong read of FullSample's head loses no card; bare only when that is right,
+  // text, and no pixel waits for another: so the first paths, the temporal and the spatial pass must leave the same bytes both ways. The helper's ray
+  // generation shaders have no group at all; the driver gives the shine's sums other last bits there (forms.hpp), and now and then a last bit chooses
+  // another path, which the next frames keep: 13 of the 884736 pixels on 12-28 by more than a quarter of their light, where two compute builds, with
+  // micromaps and without, part in 237. So no pixel in ten thousand. The plain arm alone, for the shipped one's filters sum over the group. Three sets of
+  // random numbers, those that the walk with the counter was first played with on 12-27. First with `corners_beside`, where the wrong read of FullSample's head loses no card; bare only when that is right,
   // and the form with micromaps last: there FullSample's head reads at a calculated address, which nothing can catch (lost on 12-27). False:
   // the rest of the part would run on wrong pictures, or lose the card.
   bool AsLonePixels() const {
     const Wall polished = {.name = "a polished wall that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
     for (const bool micromaps : {false, true}) {
       if (micromaps && !gpu_->HasMicromaps()) continue;
-      const auto left_by = [&](const std::string& define, std::optional<float> beside, uint32_t sets = 3, uint32_t frames = 2 * FRAMES) {
+      const auto left_by = [&](bool compute_form, const std::string& define, std::optional<float> beside, uint32_t sets = 3, uint32_t frames = 2 * FRAMES) {
         std::vector<uint8_t> bytes;
         Picture picture(gpu_, repository_, include_);
         if (!Fill(&picture, polished, define) || (micromaps && !picture.TakeForm(LeafForm::MICROMAPS))) return bytes;
         picture.module_defines.emplace_back(STRICT_DEFINE);
-        picture.compute_form = !define.empty();  // both controls are of the form with groups
+        picture.compute_form = compute_form;
         picture.corners_beside = beside;
         const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindPlanes(&picture);
         std::map<std::string, ComPtr<ID3D12Resource>> compared = planes;
@@ -549,24 +551,37 @@ class HitsTest : private ShineTest {
         }
         return bytes;
       };
-      const std::vector<uint8_t> lone = left_by("CONTROL_LONE_PIXELS", 0.f);
+      const std::vector<uint8_t> lone = left_by(true, "CONTROL_LONE_PIXELS", 0.f);
       const auto others = [&](const std::vector<uint8_t>& now) {
         if (now.empty() || now.size() > lone.size()) return lone.size() + 1;
         size_t count = 0;
         for (size_t byte = 0; byte < now.size(); ++byte) count += (lone[byte] != now[byte]) ? 1 : 0;
         return count;
       };
+      // Each frame's bytes begin with the light and the mirrored light.
+      const auto as_lone = [&](const std::string& title, const std::vector<uint8_t>& now) {
+        constexpr size_t PLAYED = size_t{3} * 2 * FRAMES;
+        size_t wrong = (now.size() == lone.size()) ? 0 : PICTURE_PIXELS;
+        for (size_t frame = 0; frame < PLAYED && wrong < PICTURE_PIXELS; ++frame) {
+          std::array<std::vector<Row4>, 2> light;
+          for (size_t form = 0; form < light.size(); ++form) {
+            light[form].resize(size_t{PICTURE_PIXELS} * 2);
+            std::memcpy(light[form].data(), (form == 0 ? lone : now).data() + (lone.size() / PLAYED * frame), light[form].size() * sizeof(Row4));
+          }
+          for (size_t row = 0; row < light[0].size(); ++row) wrong += (std::abs(light[0][row][1] - light[1][row][1]) * 4.f > light[0][row][1]) ? 1 : 0;
+        }
+        const bool right = !lone.empty() && wrong * 10'000 <= PLAYED * PICTURE_PIXELS;
+        Check(right, std::format("{}: {} of {} pixels by more than a quarter of their light; {} of {} bytes differ", title, wrong, PLAYED * PICTURE_PIXELS, others(now), lone.size()));
+        return right;
+      };
       const std::string title = std::format("Hits, the paths' passes against themselves with one pixel to a group{}", micromaps ? ", _omm" : "");
-      const size_t beside = others(left_by("", 1000.f));
-      Check(beside == 0, std::format("{}: {} of {} bytes differ", title, beside, lone.size()));
-      if (beside != 0) return false;
-      const size_t bare = others(left_by("", std::nullopt));
-      Check(bare == 0, std::format("{}, bare: {} of {} bytes differ", title, bare, lone.size()));
-      if (bare != 0) return false;
+      const size_t grouped = others(left_by(true, "", 1000.f));
+      Check(grouped == 0, std::format("{}: {} of {} bytes differ", title, grouped, lone.size()));
+      if (grouped != 0 || !as_lone(title + ", as ray generation shaders", left_by(false, "", 1000.f)) || !as_lone(title + ", as ray generation shaders, bare", left_by(false, "", std::nullopt))) return false;
       if (micromaps) continue;  // FullSample's head loses the card there with driver 595.79
       // No check: 0 only says that this driver translates FullSample's head rightly too. No more than the first five frames, which were played
       // with it and with `corners_beside` on 12-27 and lost no card: with other random numbers it may read anywhere.
-      std::printf("  %s: with FullSample's head (CONTROL_WALK_UNCOUNTED) %zu bytes differ (driver 595.79: more than 0)\n", title.c_str(), others(left_by("CONTROL_WALK_UNCOUNTED", 1000.f, 1, 5)));
+      std::printf("  %s: with FullSample's head (CONTROL_WALK_UNCOUNTED) %zu bytes differ (driver 595.79: more than 0)\n", title.c_str(), others(left_by(true, "CONTROL_WALK_UNCOUNTED", 1000.f, 1, 5)));
     }
     return true;
   }

@@ -77,8 +77,8 @@ struct Kernel {
 
 // The kernels' _omm form (build.ps1): shader model 6.9, rays that read opacity micromaps.
 inline constexpr const char* MICROMAPS_DEFINE = "OPACITY_MICROMAPS";
-// The dispatch on its way, for what is said when the card is lost.
-inline std::string sent_dispatch;
+// The dispatch on its way, for what is said when the card is lost. A thread its own: tw_rt_pt_reuse plays on several.
+inline thread_local std::string sent_dispatch;
 // The passes that walk paths as build.ps1 compiles them for the helper: a library with the ray generation shader RayGen.
 inline constexpr const char* RAY_GENERATION_DEFINE = "PT_RAYGEN";
 // A test's build whose sums and products are done one by one as written (dxc -Gis): the driver fuses none, so two sources that do
