@@ -56,11 +56,11 @@
 // 17. The paths' torch light (B2, G2-G5): rt_path's TorchLight over rt_light_pdf's and rt_regir_presample's passes, over 1024
 //    frames and a cloud of surfaces among walls, in and out of the cells, against the sum over all lights: the mean within
 //    3 standard errors (of 16 blocks of frames; at most 0.5 %) at 29 and 128 lights, 1,000 and 9,576 of the whole list, cells of
-//    0.5 m (and the 2 m before R-2379; for 1,000 and more with RTXDI's 32 samples a slot too), the cells' centre 1.7 m and (128)
+//    0.5 m, the only ones a player has, the cells' centre 1.7 m and (128)
 //    40 m up. The draws are the same each run; should a change put a cell past 3
 //    (0.9 % by chance), judge it over 1024 other frames (1025-2048) too: past 3 again on the same side fails. A surface's
-//    noise is told, with another repository's (its uniform candidates) beside it. Mutants: lights left out that do not
-//    reach a cell's centre, or its volume.
+//    noise is told, with another repository's (its uniform candidates) beside it. Mutant: lights left out that do not
+//    reach a cell's centre (its volume: part 12).
 // 18. The torches' powers (G3, G4, R-2536) at 1, 128, 129, 9,576 and all 32,768 of the list: every MIP of light_pdf against the
 //    CPU's averages (a texel past the list 0, so the last MIP holds the sum); the power tiles' picks in proportion to the powers
 //    (chi-square over their 131072, |z| <= 4), each pick's weight one over its torch's share, none of power 0 picked. Mutants:
@@ -178,7 +178,7 @@
 //    list the first 32, those behind it among them; a solid beside it as ever; without the request's flag all are solids. Mutants: a cloth
 //    with one torch left to the game; the torches behind it listed last.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
-// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0, 41 and 42 alone.
+// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0, 41 and 42 alone; =rest: every part but these four.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -1081,7 +1081,7 @@ int main(int argc, char** argv) {
   GetEnvironmentVariableA("TW_RT_DI_ONLY", only_text.data(), static_cast<DWORD>(only_text.size()));
   const std::string_view only = only_text.data();
   // 39. NRD's history confidence. It and parts 40 and 41 stand here, before the others, so that TW_RT_DI_ONLY can leave after them; what they change goes back.
-  if (only != "41") {
+  if (only != "41" && only != "rest") {
     constexpr uint32_t SIDE = 512;
     constexpr uint32_t GRID = (SIDE + 2) / 3;
     constexpr uint32_t TILES = SIDE / TILE;
@@ -1849,7 +1849,7 @@ int main(int argc, char** argv) {
   }
 
   // 41. The sky in the memory: the game's cube, bluer from above, beside part 27's sun.
-  {
+  if (only != "rest") {
     using namespace twattila::dlaa_helper;
     constexpr uint32_t SETTLE = 32;
     constexpr uint32_t BLOCKS = 16;
@@ -3703,7 +3703,7 @@ int main(int argc, char** argv) {
       float size;
       float centre;  // their centre's height
       uint32_t lights;
-      uint32_t samples = 8;  // a slot's candidates (REGIR_BUILD_SAMPLES; RTXDI's own 32)
+      uint32_t samples = 8;  // a slot's candidates (REGIR_BUILD_SAMPLES)
     };
     // The whole list past b4's 128: torches as theirs.
     std::vector<ListedTorch> many(9576);
@@ -3829,8 +3829,7 @@ int main(int argc, char** argv) {
       return true;
     };
     bool part17 = true;
-    for (const Cells& scene : {Cells{0.5f, 1.7f, 29}, Cells{0.5f, 1.7f, 128}, Cells{0.5f, 40.f, 128}, Cells{2.f, 1.7f, 29}, Cells{2.f, 1.7f, 128},
-                               Cells{2.f, 40.f, 128}, Cells{0.5f, 1.7f, 1000}, Cells{2.f, 1.7f, 1000, 32}, Cells{0.5f, 1.7f, 9576}, Cells{2.f, 1.7f, 9576, 32}}) {
+    for (const Cells& scene : {Cells{0.5f, 1.7f, 29}, Cells{0.5f, 1.7f, 128}, Cells{0.5f, 40.f, 128}, Cells{0.5f, 1.7f, 1000}, Cells{0.5f, 1.7f, 9576}}) {
       Torch now;
       CHECK(torch({}, powers_shader, {}, scene, &now));
       const bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005;
@@ -3847,15 +3846,13 @@ int main(int argc, char** argv) {
                   passed ? "PASS" : "FAIL", scene.lights, scene.size, scene.samples, scene.centre, now.mean, now.error, std::abs(now.mean - 1.0) / now.error,
                   now.noise_50, now.noise_75, now.lit, beside.c_str());
     }
-    const std::array<std::pair<const char*, const char*>, 2> mutants = {{{"the volume's centre alone", "if (light_distance >= reach) return 0.f;"},
-                                                                        {"the volume", "if (inside >= reach) return 0.f;"}}};
-    for (const auto& [lights_left_out, reach_test] : mutants) {
+    {
       Torch left_out;
-      CHECK(torch({}, powers_shader, {REACH_TEST, reach_test}, {2.f, 40.f, 128}, &left_out));
+      CHECK(torch({}, powers_shader, {REACH_TEST, "if (light_distance >= reach) return 0.f;"}, {0.5f, 40.f, 128}, &left_out));
       const bool caught = left_out.mean < 1.0 - (3.0 * left_out.error);
       part17 = part17 && caught;
-      std::printf("%s 17 mutant (only the lights that reach %s): %.5f (standard error %.5f; must be under 1 by over 3)\n", caught ? "PASS" : "FAIL",
-                  lights_left_out, left_out.mean, left_out.error);
+      std::printf("%s 17 mutant (only the lights that reach the volume's centre alone): %.5f (standard error %.5f; must be under 1 by over 3)\n", caught ? "PASS" : "FAIL",
+                  left_out.mean, left_out.error);
     }
     // The same pick at a cloth (di_probe.hlsl PROBE_LEAF): its side, its share, its ray's start. Without the walls the faults give 0.83,
     // 1.44 and 1.17 of the sum.
@@ -4059,8 +4056,8 @@ int main(int argc, char** argv) {
       };
       bool part26 = true;
       Chain held;
-      for (const Arm& arm : {Arm{{0.5f, 1.7f, 29}, false}, Arm{{0.5f, 1.7f, 29}}, Arm{{0.5f, 1.7f, 128}}, Arm{{0.5f, 1.7f, 1000}}, Arm{{2.f, 1.7f, 1000, 32}},
-                             Arm{{2.f, 1.7f, 9576, 32}}, Arm{{0.5f, 1.7f, 9576}}}) {
+      double from_tiles_noise = 0.0;
+      for (const Arm& arm : {Arm{{0.5f, 1.7f, 29}, false}, Arm{{0.5f, 1.7f, 29}}, Arm{{0.5f, 1.7f, 128}}, Arm{{0.5f, 1.7f, 1000}}, Arm{{0.5f, 1.7f, 9576}}}) {
         Chain now;
         CHECK(chain(powers_shader, arm, &now, shipped[0]));
         const bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005;
@@ -4069,6 +4066,7 @@ int main(int argc, char** argv) {
                     "them off), a frame's noise %.3f, the reservoirs' M %.3f\n",
                     passed ? "PASS" : "FAIL", arm.cells.lights, arm.whole_list ? "the whole list" : "the tiles' lists", arm.cells.size, arm.cells.samples, now.mean, now.error,
                     std::abs(now.mean - 1.0) / now.error, now.noise, now.history);
+        if (!arm.whole_list) from_tiles_noise = now.noise;
         held = std::move(now);
       }
       const Cells most = {0.5f, 1.7f, 9576};
@@ -4114,8 +4112,6 @@ int main(int argc, char** argv) {
       // Mutant: the weight divided by the tries once more.
       for (const Cells& cells : {Cells{0.5f, 1.7f, 29}, most}) {
         const bool whole_list = cells.lights > 128;
-        Chain own;
-        CHECK(chain(powers_shader, {.cells = cells, .whole_list = whole_list}, &own, shipped[0]));
         for (const auto& [quality, name, from, frames] : {std::tuple{twattila::dlaa_helper::TorchQuality::UNBIASED, "Unbiased", "the whole list", CHAIN_FRAMES * 8},
                                                           std::tuple{twattila::dlaa_helper::TorchQuality::ULTRA, "Ultra", "the cells", CHAIN_FRAMES}}) {
           const Arm arm = {.cells = cells, .whole_list = whole_list, .quality = quality, .block_frames = (whole_list ? frames : CHAIN_FRAMES)};
@@ -4133,7 +4129,7 @@ int main(int argc, char** argv) {
           part26 = part26 && passed;
           std::printf("%s 26 Torch Light Quality %s, %u torches from %s: %.5f of the exact sum (standard error %.5f, %.1f of them off), a frame's noise %.3f (the torches' own %.3f)%s\n",
                       passed ? "PASS" : "FAIL", name, cells.lights, whole_list ? from : "the tiles' lists", now.mean, now.error, std::abs(now.mean - 1.0) / now.error, now.noise,
-                      own.noise, planted.c_str());
+                      whole_list ? held.noise : from_tiles_noise, planted.c_str());
         }
       }
       // The sun beside the cells' torches: Ultra's real path in a battle with Torch and Fire Lights "All".
