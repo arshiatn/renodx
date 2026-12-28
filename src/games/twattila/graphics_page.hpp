@@ -205,6 +205,8 @@ struct Bindings {
   bool unified = false;
   // The helper gives water at a ray's hit its own mirror (dlaa_bridge.h RT_WATER_HITS): River Mirror in Rays' row.
   bool river_mirror = false;
+  // NRD Exact Light's row: measured in 64-bit Attila alone.
+  bool nrd_exact = false;
   // The host keeps placed meshes (rt_core.hpp Host::keep_placed) and says which move: Keep Buildings and Trees Out of View's row.
   bool keep_seen_casters = false;
   // RT/PT Quality's row (rays_preset.hpp LEVEL_TABLES); the add-on calls RunLevelRule at each present and says when a slot changed.
@@ -474,6 +476,9 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
     return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f;
   }
   if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
+  if (key == "RayTracedNrdExact") {
+    return !reconstructs && rt_scene::HelperDenoises(*b.rt, false) && (gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
+  }
   return key == "PathTracedUnifiedQuality" && restir_pt;
 }
 
@@ -2353,6 +2358,23 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && ray_regeneration::Offered(); },
     };
     page.Add(ray_regeneration::row);
+    if (b.nrd_exact) {
+      page.Add(new Setting{
+          .key = "RayTracedNrdExact",
+          .binding = &b.rt->nrd_exact,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "NRD Exact Light (Experimental)",
+          .section = section,
+          .tooltip = "NRD loses a little of the light it cleans (about 2% of the bounced light). On: it keeps it.\n"
+                     "Costs up to 2% of the ray tracing time on a fast card and video memory: 150 MB at 1080p, 260 MB at 1440p,\n"
+                     "560 MB at 4K, half as much again with ReSTIR PT. Without room for it NRD stays as with Off.",
+          .labels = {"Off", "On"},
+          .is_visible = [more_rt_rows, denoised, denoiser, gi_traced, reflections_are] {
+            return more_rt_rows() && !denoised() && denoiser() == ray_regeneration::DENOISER_NRD && (gi_traced() || reflections_are(REFLECTION_RAYS)());
+          },
+      });
+    }
     if (b.river_mirror) {
       page.Add(new Setting{
           .key = "RayTracedRiverMirror",

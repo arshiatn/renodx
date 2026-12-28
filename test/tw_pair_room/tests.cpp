@@ -18,6 +18,8 @@ using twattila::dlaa_helper::PairRoom;
 
 constexpr int64_t KEPT = 896;  // stays free (VIDEO_ROOM_KEPT)
 constexpr int64_t PAIR = 1004;
+constexpr int64_t EXACT_MORE = 562;                   // NRD Exact Light's 32 bits, beyond PAIR
+constexpr int64_t REFLECTIONS_MORE = 302;             // and those of the reflections, made before the mode was chosen
 constexpr int64_t PATHS = 900;                        // ReSTIR PT
 constexpr int64_t TORCHES = 822;                      // the torches' own memory: made in the trace, before the pair is asked, without a question (EnsureDi)
 constexpr int64_t GI[] = {380, 95};                   // ReSTIR GI at Full and at Half
@@ -40,6 +42,8 @@ struct World {
   int new_scene_at = 0;
   bool last_scene = false;       // last frame's is kept
   bool last_scene_read = false;  // and read in every trace
+  bool exact = false;            // NRD Exact Light on
+  bool exact_before = false;     // and the reflections in 32 bits before the mode is asked
   uint32_t first_frame = 1000;
   int traces = 5000;
 };
@@ -52,6 +56,7 @@ struct Played {
   int looks = 0;         // the card's number read for the pair
   int swings = 0;        // the Light Bounce's resolution changed
   bool too_much = false;  // less than KEPT left free by a making
+  bool wide = false;      // the pair in 32 bits, as last made
 };
 
 struct Words {
@@ -86,13 +91,14 @@ Played Play(const World& world, int late) {
   int torches_used = 0;
   bool scene_kept = world.last_scene;
   int scene_goes = 0;
+  int64_t reflections_more = (world.exact_before ? REFLECTIONS_MORE : 0);
   for (int trace = 1; trace <= world.traces; ++trace) {
     const uint32_t frame = world.first_frame + static_cast<uint32_t>(trace);
     const auto bounce_nrd_bytes = [&] { return (bounce_nrd < 0) ? 0 : BOUNCE_NRD[bounce_nrd]; };
     const auto gi_bytes = [&] { return (gi < 0) ? 0 : GI[gi]; };
     const auto room = [&] {
-      return world.free(trace) - (pair ? PAIR : 0) - bounce_nrd_bytes() - gi_bytes() - (paths ? PATHS : 0) - (scene_kept ? SCENE : 0)
-             - (torches_kept ? TORCHES : 0);
+      return world.free(trace) - (pair ? PAIR + (played.wide ? EXACT_MORE : 0) : 0) - bounce_nrd_bytes() - gi_bytes() - (paths ? PATHS : 0) - (scene_kept ? SCENE : 0)
+             - (torches_kept ? TORCHES : 0) - reflections_more;
     };
     const auto pair_to_come = [&] { return pair ? 0 : PAIR - (tw_pair_mutant == 12 ? 0 : bounce_nrd_bytes()); };
 
@@ -165,15 +171,18 @@ Played Play(const World& world, int late) {
     const auto ensure_pair = [&](bool cleans_bounce) {
       if (!pair && !pair_failed) {
         ++played.looks;
-        if (room() < KEPT + PAIR - (cleans_bounce ? bounce_nrd_bytes() : 0)) {
+        if (room() < KEPT + PAIR + (world.exact && tw_pair_mutant == 20 ? EXACT_MORE : 0) - (cleans_bounce ? bounce_nrd_bytes() : 0)) {
           pair_failed = true;
           pair_off = true;
+          reflections_more = (tw_pair_mutant == 21 ? reflections_more : 0);  // nrd_exact_yields_
           pair_room.Refuse(frame);
           return false;
         }
         if (cleans_bounce) {
           bounce_nrd = -1;
         }
+        // EnsureNrd's look for the 32 bits, beside what ReSTIR PT still takes.
+        played.wide = world.exact && room() >= KEPT + PAIR + EXACT_MORE + (paths || tw_pair_mutant == 19 ? 0 : PATHS - gi_bytes());
         pair = true;
         ++played.pair_made;
         played.pair_at = trace;
@@ -205,6 +214,7 @@ Played Play(const World& world, int late) {
         played.too_much = played.too_much || room() < KEPT;
         return;
       }
+      reflections_more = (tw_pair_mutant == 21 ? reflections_more : 0);
       paths_want_room = !paths_refused;
       paths_refusals = (paths_refused ? paths_refusals + 1 : 0);
       paths_again = trace + (paths_want_room ? static_cast<int>(PairRoom::LEAVING_FRAMES) : (60 << std::min(paths_refusals - 1, 6)));
@@ -236,6 +246,7 @@ struct Want {
   int looks_most = 1;
   int swings_most = 0;
   int pair_by = 1 << 30;  // the last trace in which it may be made, without the words' way
+  bool wide = false;
 };
 
 int failures = 0;
@@ -245,12 +256,13 @@ void Cell(const char* what, const World& world, const Want& want) {
   for (int late = 1; late <= 16; ++late) {
     const Played played = Play(world, late);
     const bool right = played.pair_made == want.pair_made && played.paths_made == want.paths_made && played.looks <= want.looks_most
-                       && played.swings <= want.swings_most && played.pair_at <= want.pair_by + late && !played.too_much
+                       && played.swings <= want.swings_most && played.pair_at <= want.pair_by + late && !played.too_much && played.wide == want.wide
                        && (want.paths_made == 0 || played.paths_at <= played.pair_at + 4);
     if (right) continue;
     if (wrong++ == 0) {
-      std::printf("  %s, words %d late: WRONG: the pair made %d times (last %d), ReSTIR PT %d times (last %d), %d looks, the resolution changed %d times%s\n", what,
-                  late, played.pair_made, played.pair_at, played.paths_made, played.paths_at, played.looks, played.swings, (played.too_much ? ", too little left" : ""));
+      std::printf("  %s, words %d late: WRONG: the pair made %d times (last %d), ReSTIR PT %d times (last %d), %d looks, the resolution changed %d times%s%s\n", what,
+                  late, played.pair_made, played.pair_at, played.paths_made, played.paths_at, played.looks, played.swings, (played.too_much ? ", too little left" : ""),
+                  (played.wide ? ", in 32 bits" : ""));
     }
   }
   failures += (wrong != 0 ? 1 : 0);
@@ -298,6 +310,18 @@ void Cells() {
          {.pair_made = 1, .paths_made = 1, .looks_most = 4, .swings_most = 2 * down, .pair_by = 65});
     Cell(named("it is read in every trace"), {.free = Always(BOTH + TORCHES), .full = full, .last_scene = true, .last_scene_read = true},
          {.looks_most = LOOKS_IN_5000, .swings_most = down});
+    // NRD Exact Light: 32 bits where they fit beside all else, and never no pair, nor no ReSTIR PT, for want of them.
+    Cell(named("NRD Exact Light, room for both and the 32 bits"), {.free = Always(BOTH + EXACT_MORE + TORCHES), .full = full, .exact = true},
+         {.pair_made = 1, .paths_made = 1, .pair_by = 0, .wide = true});
+    Cell(named("NRD Exact Light, room for both but not the 32 bits"), {.free = Always(BOTH + EXACT_MORE + TORCHES - 1), .full = full, .exact = true},
+         {.pair_made = 1, .paths_made = 1, .pair_by = 0});
+    Cell(named("NRD Exact Light, room for both in 16 bits, just"), {.free = Always(BOTH + TORCHES), .full = full, .exact = true},
+         {.pair_made = 1, .paths_made = 1, .pair_by = 0});
+    Cell(named("NRD Exact Light, room for the pair alone, in 16 bits"), {.free = Always(PAIR_ALONE + TORCHES), .full = full, .exact = true},
+         {.pair_made = 1, .swings_most = down, .pair_by = 0});
+    Cell(named("NRD Exact Light, the reflections had their 32 bits before the mode, room for both in 16"),
+         {.free = Always(BOTH + TORCHES), .full = full, .asked = [](int trace) { return trace >= 200; }, .exact = true, .exact_before = true},
+         {.pair_made = 1, .paths_made = 1, .looks_most = 4, .swings_most = 4 * down, .pair_by = 265});
     // Its first no is the first again: refused in trace 2,300 it is looked for after 60 frames, whatever was before it was made.
     Cell(named("the mode off and on again"),
          {.free = [](int trace) { return ((trace >= 500 && trace < 2150) || trace >= 2310) ? BOTH + TORCHES : NEITHER; },
@@ -338,6 +362,9 @@ int main() {
       {16, "WIRING: a scene that is read counts as free"},
       {17, "WIRING: at every pixel the look asks for both too"},
       {18, "WIRING: the look does not count the torches' own memory"},
+      {19, "WIRING: the look for the 32 bits does not count ReSTIR PT"},
+      {20, "WIRING: without room for the 32 bits no pair at all"},
+      {21, "WIRING: the reflections keep their 32 bits"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_pair_mutant = number;

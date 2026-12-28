@@ -7,6 +7,10 @@
   (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
   rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
   (Not run in game.)
+- New (64-bit): **NRD Exact Light (Experimental)** (`RayTracedNrdExact`; Off / On; default Off; Ray Tracing, More Options, with Ray Tracing Denoiser at
+  NRD and Ray Reconstruction off): NRD loses about 2% of the bounced light it cleans; On keeps it. It costs up to 2% of the ray tracing time
+  on a fast card and video memory: 150 MB at 1080p, 260 MB at 1440p, 560 MB at 4K, half as much again with ReSTIR PT. Without room for it NRD stays as
+  with Off. (Not run in game.)
 - New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. It goes up to **4** again: 3 and 4 are
   slower, and seen at most with the Radiance Cache off. A 3 or 4 saved long ago, run as 2 until now, acts again. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,

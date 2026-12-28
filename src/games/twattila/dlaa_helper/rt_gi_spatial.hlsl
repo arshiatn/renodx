@@ -7,7 +7,8 @@
 // bounce texel's temporal reservoir merged with two neighbours' within 32 render pixels; its result is the next frame's
 // history. This software contains source code provided by NVIDIA Corporation.
 // Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_spatial.h -Vn RT_GI_SPATIAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
-// -Vn RT_GI_SPATIAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_SPATIAL_RAYTRACED_OMM.
+// -Vn RT_GI_SPATIAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_SPATIAL_RAYTRACED_OMM; -D GI_EXACT_WEIGHTS beside it
+// -Vn RT_GI_SPATIAL_EXACT, _EXACT_OMM.
 #include "./rt_gi_bridge.hlsli"
 #define RTXDI_LoadGIReservoir     GiLoadReservoir
 #define RTXDI_CombineGIReservoirs GiCombineReservoirs
@@ -22,6 +23,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (texel.x >= bounce_width || texel.y >= bounce_height) return;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(texel), false);
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
+#if defined(GI_EXACT_WEIGHTS)
+  gi_today = surface;
+#endif
   if (RAB_IsSurfaceValid(surface)) {
     reservoir = RTXDI_LoadGIReservoir(GiReservoirParameters(), id.xy, GI_ARRAY(GI_SPATIAL_INPUT), gi_own_fade);
     gi_fade = gi_own_fade;

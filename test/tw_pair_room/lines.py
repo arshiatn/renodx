@@ -56,7 +56,7 @@ CHECKS = (
     ("made, the next no is the first again", SCENE, lambda text: in_order(body(text, PAIR), "if (made) {", "pair_room_.Made();"), ("      pair_room_.Made();\n", "")),
     ("the Light Bounce's own denoiser counts only where the pair takes its place", SCENE, lambda text: OWN_BYTES in body(text, PAIR),
      (OWN_BYTES, "whole - std::min(BounceNrdBytes(), whole);")),
-    ("and goes before the pair is made", SCENE, lambda text: in_order(body(text, PAIR), "if (room < whole) {\n        DropBounceNrd();", "EnsureNrd(&nrd_pair_,"),
+    ("and goes before the pair is made", SCENE, lambda text: in_order(body(text, PAIR), "if (room < whole || (nrd_exact_ && cleans_bounce)) {\n        DropBounceNrd();", "EnsureNrd(&nrd_pair_,"),
      ("        DropBounceNrd();  // the yes counted it", "        // the yes counted it")),
     ("ReSTIR PT looks also while the whole mode with NRD runs below the render size, with the pair beside it", SCENE,
      lambda text: 'words == " scale NRD"' in text and BESIDE in text, (BESIDE, "0u")),

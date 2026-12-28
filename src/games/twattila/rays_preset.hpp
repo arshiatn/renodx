@@ -155,6 +155,7 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     // [NV: RTXDI FullSample UserInterface.cpp:190-327]: Ultra her Ultra. Below it the torches' own set until Fast and Medium are in and High's
     // Unbiased is held against it by picture (R-3267).
     {"RayTracedTorchQuality", {0.f, 0.f, 0.f, 2.f}},
+    {"RayTracedNrdExact", {0.f, 0.f, 0.f, 0.f}},  // who runs NRD in Ray Reconstruction's place has a weak card (ATN 12-28)
 });
 
 // Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp

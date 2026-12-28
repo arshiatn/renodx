@@ -104,7 +104,7 @@ struct Game {
     core::AppendSettings(&settings, &rays, &aa, true, true, feature::AA_SECTION, &strength);
     settings.push_back(new Setting{.key = "light_bounce_denoise", .binding = new float(0.f), .label = "Smoothing", .section = feature::AA_SECTION});
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
-                            .ssr_hierarchical = &hierarchical, .every_row = false});
+                            .ssr_hierarchical = &hierarchical, .nrd_exact = true, .every_row = false});
     renodx::utils::settings::settings = &settings;
     for (const Setting* setting : settings) {
       if (setting->label.starts_with("More Options")) setting->on_draw();
@@ -158,7 +158,8 @@ static bool PageRows() {
   const Setting* grass = game.Row("RayTracedGrassShadowFix");
   const Setting* faster = game.Row("RayTracedFasterAo");
   const Setting* smoothing = game.Row("light_bounce_denoise");
-  EXPECT(grass != nullptr && faster != nullptr && smoothing != nullptr);
+  const Setting* exact = game.Row("RayTracedNrdExact");
+  EXPECT(grass != nullptr && faster != nullptr && smoothing != nullptr && exact != nullptr && exact->default_value == 0.f);
   for (const bool offered : {false, true}) {
     game.block->rt_di_ok = (offered ? bridge_api::RT_DI_OK_RAY_REGENERATION : 0u);
     for (int old = 0; old < 2; ++old) {
@@ -168,6 +169,7 @@ static bool PageRows() {
         const int runs = (offered ? own : old);
         EXPECT(grass->is_enabled());
         EXPECT(faster->is_visible() == (runs != regeneration::DENOISER_BUILT_IN));
+        EXPECT(exact->is_visible() == (runs == regeneration::DENOISER_NRD));
         EXPECT(smoothing->is_visible() == (!twattila::light_bounce::NRD_BUILT || runs == regeneration::DENOISER_BUILT_IN));
       }
     }
@@ -222,6 +224,18 @@ static bool SentSettings() {
           EXPECT(sent.ray_regeneration == (vendor == AMD && own == regeneration::DENOISER_RAY_REGENERATION));
           const int runs = (offered ? own : old);
           EXPECT(sent.nrd == (runs != regeneration::DENOISER_BUILT_IN));
+          EXPECT(!sent.nrd_exact);
+          game.rays.nrd_exact = 1.f;
+          EXPECT(core::SettingsOf(game.rays, game.aa, 1.f).nrd_exact == (runs == regeneration::DENOISER_NRD));
+          feature::AaSliders reconstructs = game.aa;
+          reconstructs.method = 5.f;
+          reconstructs.ray_reconstruction = 1.f;
+          EXPECT(!feature::Reconstructing(reconstructs) || !core::SettingsOf(game.rays, reconstructs, 1.f).nrd_exact);
+          // Refused by the helper, NRD cleans, and the page shows the row.
+          bridge_api::bridge.rr_refused = true;
+          EXPECT(core::SettingsOf(game.rays, reconstructs, 1.f).nrd_exact == (runs == regeneration::DENOISER_NRD));
+          bridge_api::bridge.rr_refused = false;
+          game.rays.nrd_exact = 0.f;
         }
       }
     }

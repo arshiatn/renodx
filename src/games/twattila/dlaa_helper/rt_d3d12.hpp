@@ -316,9 +316,13 @@
 #include "rt_gi_final.h"
 #include "rt_gi_final_omm.h"
 #include "rt_gi_spatial.h"
+#include "rt_gi_spatial_exact.h"
+#include "rt_gi_spatial_exact_omm.h"
 #include "rt_gi_spatial_raytraced.h"
 #include "rt_gi_spatial_raytraced_omm.h"
 #include "rt_gi_temporal.h"
+#include "rt_gi_temporal_exact.h"
+#include "rt_gi_temporal_exact_omm.h"
 #include "rt_gi_temporal_raytraced.h"
 #include "rt_gi_temporal_raytraced_omm.h"
 // Its ReGIR for Torch Light in Path-Traced GI (PT DI step 3, T2; build.ps1 adds the copy's C++ with the build): the lights'
@@ -7688,6 +7692,11 @@ class RtScene12 {
   // fence value and signals the next (also when nothing ran). `cluster_data`: its new cluster sets' data (v16, the
   // second mapping's start). False: nothing traced.
   bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
+#if defined(RENODX_NRD)
+    if (const bool exact = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_NRD_EXACT) != 0; std::exchange(nrd_exact_, exact) != exact) {
+      nrd_exact_yields_ = false;
+    }
+#endif
     // rt_di_ok's clear of the trace request's own values, the frame's first request's; RT_DI_OK_LIGHTS is the last DI
     // request's (Di): kept here, cleared by Record when this trace decides no DI (a trace skipped or failed before it decides
     // keeps it). The Light Bounce and reflections requests (Paths) only OR their values in. Never a store: a steady DI
@@ -7736,6 +7745,14 @@ class RtScene12 {
 #if defined(RENODX_NRD_PAIR)
       if (std::exchange(pair_room_, {}).Refused()) {
         AskPairAgain();
+      }
+#endif
+#if defined(RENODX_NRD)
+      nrd_exact_yields_ = false;
+      for (NrdSignal* signal : EveryNrd()) {
+        if (std::exchange(signal->exact_short, false)) {
+          signal->exact = false;  // made again, in 32 bits where they fit now: its history is the old scene's
+        }
       }
 #endif
       // A set sent again now replaces its last one also where its bytes are the same: its mask may be another texture.
@@ -10280,7 +10297,7 @@ class RtScene12 {
         // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
         // 2 the bright spots' filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation;
         // 64 RTXPT's boiling filter (0.35, on the kept samples) for the filter of the shown light, 128 the own path's sample for it
-        // (a CONTROL_GI_FRESH build alone).
+        // (a CONTROL_GI_FRESH build alone), 256 NRD Exact Light's weights and filter without NRD (a room has no denoiser).
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         static const uint32_t gi_off = [] {
           std::array<wchar_t, 16> value = {};
@@ -10317,10 +10334,26 @@ class RtScene12 {
           }
           gi_ambient_ = gi_ambient;
         }
-        const uint32_t gi_mode = (gi_rtxdi ? (gi_raytraced ? 2u : 1u) : 0u);
+#if defined(RENODX_NRD)
+        // NRD Exact Light: where NRD cleans what these passes make, with the ray-traced bias correction (Basic keeps its weights and filter).
+        // Only with its 32 bits: 16 lose more of the light that these weights make (3.3% of a street's, 2.1% without the three).
+        const bool nrd_in_32_bits = nrd_signal != nullptr && nrd_signal->denoiser && nrd_signal->denoiser->promote_float16_to_32 && !rrg_runs;
+        bool gi_exact = gi_rtxdi && gi_raytraced && path_traced && (nrd_in_32_bits || (gi_off & 256u) != 0);
+        if (gi_exact && !std::exchange(gi_exact_tried_, true)
+            && !((dxr12_ ? MakePso(std::data(RT_GI_TEMPORAL_EXACT_OMM), std::size(RT_GI_TEMPORAL_EXACT_OMM), &gi_temporal_exact_pipeline_)
+                         : MakePso(std::data(RT_GI_TEMPORAL_EXACT), std::size(RT_GI_TEMPORAL_EXACT), &gi_temporal_exact_pipeline_))
+                 && (dxr12_ ? MakePso(std::data(RT_GI_SPATIAL_EXACT_OMM), std::size(RT_GI_SPATIAL_EXACT_OMM), &gi_spatial_exact_pipeline_)
+                            : MakePso(std::data(RT_GI_SPATIAL_EXACT), std::size(RT_GI_SPATIAL_EXACT), &gi_spatial_exact_pipeline_)))) {
+          gi_spatial_exact_pipeline_.Reset();
+        }
+        gi_exact = gi_exact && gi_spatial_exact_pipeline_;
+#else
+        constexpr bool gi_exact = false;
+#endif
+        const uint32_t gi_mode = (gi_rtxdi ? (gi_exact ? 3u : (gi_raytraced ? 2u : 1u)) : 0u);
         if (path_traced && gi_mode != gi_logged_) {
           gi_logged_ = gi_mode;
-          constexpr std::array<const char*, 3> GI_MODES = {"off", "on", "on, ray-traced bias correction"};
+          constexpr std::array<const char*, 4> GI_MODES = {"off", "on", "on, ray-traced bias correction", "on, ray-traced bias correction, exact light for NRD"};
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI in RTXDI's passes: {}.", (slow_report_.empty() ? "" : "\n"), GI_MODES[gi_mode]);
         }
 #if defined(RENODX_NEEAT)
@@ -11173,8 +11206,11 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 1);
         if (gi_rtxdi) {
           // RTXPT's settings [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112], each one set here, whatever the library's own
-          // defaults; the spatial radius, 32 render pixels, in bounce texels. Not its boiling filter: that empties a bright sample's
-          // reservoir, and its light is lost for every later frame and neighbour. RTX Remix's filters the shown light (rt_gi_final.hlsl).
+          // defaults; the spatial radius, 32 render pixels, in bounce texels. Not its boiling filter: at its strength, .35, it
+          // empties a bright sample's reservoir, and its light is lost for every later frame and neighbour. RTX Remix's filters the shown
+          // light (rt_gi_final.hlsl). With NRD Exact Light RTXDI's own .2 in the history pass in its place, by which the bounce stays whole
+          // [NV: RTXDI-Library Source\ReSTIRGI.cpp:42-48, FullSample UserInterface.cpp:146]; FullSample cuts each path's light at 10 before
+          // these passes (ShadeSecondarySurfaces.hlsl:34, :132-135), here RTXPT's filter on the paths stands for that.
           // Ray Traced is RTXDI 3.2's own ray-traced bias correction. [OURS beside Remix's filter: Remix weighs the neighbours in pairs with
           // a ray and asks none for the history (RTXDI's remix branch, ResamplingFunctions.slangh:1199-1345, :1405-1660). Both keep the
           // light, this one is the noisier: a sample last frame's pixel could not see can show at up to 11 times its light (R-2614).]
@@ -11199,7 +11235,7 @@ class RtScene12 {
           const RTXDI_GIBufferIndices indices = gi.GetBufferIndices();
           uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u)
                            | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? (GI_OBJECT_MOTION | (MotionHasDepth(shared) ? GI_OBJECT_DEPTH : 0u)) : 0u)
-                           | (((gi_off & (2u | 64u | 128u)) == 0) ? GI_FILTER_SHOWN : 0u)
+                           | (((gi_off & (2u | 64u | 128u)) == 0 && !gi_exact) ? GI_FILTER_SHOWN : 0u)
                            | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u);
 #if defined(CONTROL_GI_FRESH)
           if ((gi_off & 128u) != 0) {
@@ -11217,11 +11253,13 @@ class RtScene12 {
                                   .spatial = gi.GetSpatialResamplingParameters(),
                                   .block_row_pitch = gi_layout.reservoirBlockRowPitch,
                                   .array_pitch = gi_layout.reservoirArrayPitch,
-                                  .boil_strength = ((gi_off & 64u) != 0) ? 0.35f : 0.f,
+                                  .boil_strength = gi_exact ? 0.2f : (((gi_off & 64u) != 0) ? 0.35f : 0.f),
                                   .roles = roles};
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, sizeof(gi_pass) / sizeof(uint32_t), &gi_pass, 0);
-          const ComPtr<ID3D12PipelineState>& gi_temporal = (gi_raytraced ? gi_temporal_raytraced_pipeline_ : gi_temporal_pipeline_);
-          const ComPtr<ID3D12PipelineState>& gi_spatial = (gi_raytraced ? gi_spatial_raytraced_pipeline_ : gi_spatial_pipeline_);
+          const ComPtr<ID3D12PipelineState>& gi_temporal =
+              (gi_exact ? gi_temporal_exact_pipeline_ : (gi_raytraced ? gi_temporal_raytraced_pipeline_ : gi_temporal_pipeline_));
+          const ComPtr<ID3D12PipelineState>& gi_spatial =
+              (gi_exact ? gi_spatial_exact_pipeline_ : (gi_raytraced ? gi_spatial_raytraced_pipeline_ : gi_spatial_pipeline_));
           ID3D12PipelineState* final_pipeline = gi_final_pipeline_.Get();
 #if defined(RENODX_NRD)
           // SH mode's also writes where its light comes from (rt_gi_final.hlsl NRD_SH).
@@ -13721,6 +13759,8 @@ class RtScene12 {
     std::array<uint32_t, 2> size = {};
     uint32_t used_frame = 0;
     bool failed = false;
+    bool exact = false;        // made with NRD Exact Light asked (nrd_exact_)
+    bool exact_short = false;  // and in 16 bits, for want of memory
 #if defined(NRD_INPUT_HASH)
     ID3D12Resource* hashed_input = nullptr;  // its radiance input, the denoiser's texture (EnsureNrd; CopyNrdInput)
 #endif
@@ -18269,6 +18309,17 @@ class RtScene12 {
            && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
   }
   void Written(ID3D12Resource* resource, DXGI_FORMAT format, UINT descriptor) const {
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    // Test builds end here with the reason: a view of another format removes the device, which does not say why.
+    if (resource != nullptr && resource->GetDesc().Format != format) {
+      const std::string line = std::format("[TW ray tracing] FAILED: view {} is of format {}, its texture of format {}.\n", descriptor, static_cast<int>(format),
+                                           static_cast<int>(resource->GetDesc().Format));
+      std::fputs(line.c_str(), stderr);  // in the game: the log (main.cpp)
+      DWORD written = 0;
+      WriteFile(GetStdHandle(STD_ERROR_HANDLE), line.data(), static_cast<DWORD>(line.size()), &written, nullptr);  // the player's: its caller's
+      std::_Exit(EXIT_FAILURE);
+    }
+#endif
     const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(descriptor));
   }
@@ -18419,13 +18470,49 @@ class RtScene12 {
                  std::span<const NrdTexture> textures, uint32_t frame, UINT runs = 1) {
     signal->used_frame = frame;
     nrd_clock_.Tick(frame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    if (signal->denoiser && signal->size == std::array<uint32_t, 2>{width, height}) return true;
+    // NRD Exact Light: the denoisers that hold light alone. SIGMA's history is 8 bits, and the occlusions' are no light. Their bytes a pixel
+    // in 32 bits, at 1920 x 1080 (at 3840 x 2160 6% fewer).
+    const uint64_t exact_pixel_bytes = [denoiser]() -> uint64_t {
+      switch (denoiser) {
+        case nrd::Denoiser::REBLUR_DIFFUSE:
+          return 99;
+        case nrd::Denoiser::REBLUR_DIFFUSE_SH:
+          return 157;
+        case nrd::Denoiser::REBLUR_SPECULAR:
+          return 114;
+        case nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR:
+          return 192;
+        default:
+          return 0;
+      }
+    }();
+    const bool exact = nrd_exact_ && exact_pixel_bytes != 0;
+    if (signal->denoiser && signal->exact == exact && signal->size == std::array<uint32_t, 2>{width, height}
+        && !(nrd_exact_yields_ && signal->denoiser->promote_float16_to_32)) {
+      return true;
+    }
     if (signal->failed) return false;
     late_views_ = {};  // they name one that goes, or a new one can come to lie at its address
     // The card is done with every list before the views below are written: they read the denoiser that goes, or, a late layer's, the
     // ground's SIGMA until the Denoiser row went from Built-in to NRD [NV: NRDIntegration.hpp:922, :983-985, autoWaitForIdle].
     if (!WaitFor(own_value_)) return false;
+    // Its 32 bits only where the card holds them beside what ReSTIR PT still takes, as the pair (EnsurePair); else 16 bits, as without the row.
+    uint64_t exact_needed = 0;
+    uint64_t exact_room = 0;
+    if (exact) {
+      exact_needed = (uint64_t{width} * height * exact_pixel_bytes) + VIDEO_ROOM_KEPT;
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      if (unified_last_.asked || pt_asked_hybrid_) {
+        const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
+        exact_needed += PtBytesToCome(static_cast<uint32_t>(shown.Width), shown.Height, false);
+      }
+#endif
+      exact_needed -= std::min((signal->denoiser ? signal->denoiser->Bytes() : 0u), exact_needed);
+      exact_room = FreeVideoRoom().bytes;
+    }
     signal->denoiser.reset();
+    signal->exact = exact;
+    signal->exact_short = exact && (nrd_exact_yields_ || exact_room < exact_needed);
     const auto fail = [&](const std::string& why) {
       signal->failed = true;
       // Its inputs' views null: they name what was let go above, or this try's textures, which go now, and passes that do not
@@ -18447,23 +18534,40 @@ class RtScene12 {
       KeepCode(signal->front.Get(), front.pShaderBytecode, front.BytecodeLength);
 #endif
     }
-    auto made = std::make_unique<Nrd12>();
-    std::string error;
+    std::unique_ptr<Nrd12> made;
     Nrd12::Programs& programs = nrd_programs_[{denoiser, finish.pShaderBytecode}];
     const bool programs_kept = programs.finish != nullptr;
-    if (!made->Create(device_.Get(), denoiser, SLOTS * runs, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error, &programs)) return fail(error);
-    // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
-    if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return fail("no memory");
-    for (const NrdTexture& texture : textures) {
-      ID3D12Resource* const resource = made->Add(texture.type, texture.format);
-      if (resource == nullptr) return fail("no memory");
-      if (texture.descriptor != 0) Written(resource, texture.format, texture.descriptor);
+    // Why not (empty: made).
+    const auto make = [&](bool in_32_bits) {
+      made = std::make_unique<Nrd12>();
+      made->promote_float16_to_32 = in_32_bits;
+      std::string error;
+      if (!made->Create(device_.Get(), denoiser, SLOTS * runs, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error, &programs)) return error;
+      // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
+      if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return std::string("no memory");
+      for (const NrdTexture& texture : textures) {
+        ID3D12Resource* const resource = made->Add(texture.type, texture.format);
+        if (resource == nullptr) return std::string("no memory");
+        if (texture.descriptor != 0) Written(resource, resource->GetDesc().Format, texture.descriptor);
 #if defined(NRD_INPUT_HASH)
-      if (texture.type == nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST || texture.type == nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST
-          || texture.type == nrd::ResourceType::IN_DIFF_HITDIST || texture.type == nrd::ResourceType::IN_DIFF_SH0) {
-        signal->hashed_input = resource;
-      }
+        if (texture.type == nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST || texture.type == nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST
+            || texture.type == nrd::ResourceType::IN_DIFF_HITDIST || texture.type == nrd::ResourceType::IN_DIFF_SH0) {
+          signal->hashed_input = resource;
+        }
 #endif
+      }
+      return std::string();
+    };
+    std::string error = make(exact && !signal->exact_short);
+    if (!error.empty() && exact && !signal->exact_short) {
+      signal->exact_short = true;
+      error = make(false);
+    }
+    if (!error.empty()) return fail(error);
+    if (signal->exact_short && !std::exchange(nrd_exact_short_said_, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] NRD Exact Light: not enough free video memory for {} (it needs {} MB with {} MB more left free, {} MB are free): "
+                                  "NRD stays as without it where there is no room.",
+                                  slow_report_.empty() ? "" : "\n", name, (uint64_t{width} * height * exact_pixel_bytes) >> 20, VIDEO_ROOM_KEPT >> 20, exact_room >> 20);
     }
     const auto made_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     if (test_lockstep_) {  // also set under the recorder below (kept apart: that one stays behind the recorder's #if)
@@ -18509,8 +18613,8 @@ class RtScene12 {
       recorded.reset();
     }
 #endif
-    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}, made in {} ms{}.\n{}", slow_report_.empty() ? "" : "\n", name,
-                                made->Bytes() >> 20, width, height, made_ms, programs_kept ? " (its pipelines kept)" : "", MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
+    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}{}, made in {} ms{}.\n{}", slow_report_.empty() ? "" : "\n", name,
+                                made->Bytes() >> 20, width, height, made->promote_float16_to_32 ? " in 32 bits" : "", made_ms, programs_kept ? " (its pipelines kept)" : "", MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
     signal->denoiser = std::move(made);
     signal->size = {width, height};
     return true;
@@ -18527,7 +18631,8 @@ class RtScene12 {
   };
 #if defined(RENODX_NRD_PAIR)
   // The pair's bytes a render pixel: REBLUR_DIFFUSE_SPECULAR's 75 (148 MB at 1920 x 1080 [NV: NRD README.md:1022]), 40 of its textures
-  // (EnsurePair) and 12 of its history confidence (8 of the picks' brightness, 36 a block of 3 x 3).
+  // (EnsurePair) and 12 of its history confidence (8 of the picks' brightness, 36 a block of 3 x 3). With NRD Exact Light
+  // too: its 32 bits are looked for behind this (EnsureNrd), and without room for them the pair stays in 16.
   static constexpr uint64_t PAIR_PIXEL_BYTES = 127;
   // What the Light Bounce's own denoiser holds: where the pair takes that light, it goes for the pair, so it counts as free [NV: dxvk-remix
   // rtx_opacity_micromap_manager.cpp:199-201: the free memory less 896 MiB, plus what it holds itself].
@@ -18582,12 +18687,13 @@ class RtScene12 {
       SayPairLook(frame, room, needed);
       if (room < needed) {
         nrd_pair_.failed = true;
+        nrd_exact_yields_ = true;
         pair_room_.Refuse(frame);
         NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, false);
         slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory (it needs {} MB with {} MB more left free, "
                                     "{} MB are free): the light goes on without it until there is.",
                                     slow_report_.empty() ? "" : "\n", (whole - VIDEO_ROOM_KEPT) >> 20, VIDEO_ROOM_KEPT >> 20, room >> 20);
-      } else if (room < whole) {
+      } else if (room < whole || (nrd_exact_ && cleans_bounce)) {
         DropBounceNrd();  // the yes counted it: before the new one is made [NV: dxvk-remix rtx_resources.cpp:772-800]
       }
     }
@@ -19750,6 +19856,9 @@ class RtScene12 {
       pt_wants_room_ = !again || (waited && (scene_there || pt_scene_was_there_))
                        || (!waited && scene_bytes != 0 && room >= bytes_asked - std::min(scene_bytes + gi_bytes, bytes_asked));
       pt_scene_was_there_ = scene_there;
+#if defined(RENODX_NRD)
+      nrd_exact_yields_ = true;
+#endif
       if (!again) {
         pt_refusals_ = 0;
       } else if (!pt_wants_room_) {
@@ -30993,6 +31102,11 @@ class RtScene12 {
   NrdSignal nrd_reflections_;
   NrdSignal nrd_specular_occlusion_;
   NrdSignal nrd_bounce_sh_;  // the Light Bounce's in SH mode (RT_SCENE_BOUNCE_SH), in nrd_bounce_'s place
+  bool nrd_exact_ = false;   // RT_SCENE_NRD_EXACT of the last trace request
+  bool nrd_exact_short_said_ = false;
+  // The pair or ReSTIR PT found no room: the 32 bits that were there before them go back to 16, until a new scene or the row moves. [OURS: ReSTIR PT's
+  // place comes before the exact light's.]
+  bool nrd_exact_yields_ = false;
   NrdSignal nrd_pair_;       // the torches' light and the paths' together (R-2412; RunPair), in nrd_bounce_'s place at the render size
   ComPtr<ID3D12PipelineState> nrd_gi_final_pipeline_;  // rt_gi_final_nrd (_omm)
   bool nrd_gi_final_tried_ = false;
@@ -31251,6 +31365,9 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> gi_final_pipeline_;
   ComPtr<ID3D12PipelineState> gi_temporal_raytraced_pipeline_;
   ComPtr<ID3D12PipelineState> gi_spatial_raytraced_pipeline_;
+  ComPtr<ID3D12PipelineState> gi_temporal_exact_pipeline_;  // with NRD Exact Light's weights, made at its first use (the spatial one null: not there)
+  ComPtr<ID3D12PipelineState> gi_spatial_exact_pipeline_;
+  bool gi_exact_tried_ = false;
   struct GiPass {
     RTXDI_GITemporalResamplingParameters temporal;
     RTXDI_GISpatialResamplingParameters spatial;

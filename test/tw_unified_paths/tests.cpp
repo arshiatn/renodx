@@ -1240,6 +1240,12 @@ static bool RiverMirror(Scene* scene) {
     }
     EXPECT((frame.trace->scene ^ *without) == (value == 1.f ? bridge_api::RT_SCENE_RIVER_REAL_WATER : 0u));
   }
+  // NRD Exact Light's, off as if it were not there.
+  for (const bool exact : {true, false}) {
+    scene->settings.nrd_exact = exact;
+    const Bounced frame = BounceFrame(scene, {});
+    EXPECT(frame.trace.has_value() && (frame.trace->scene ^ *without) == (exact ? bridge_api::RT_SCENE_NRD_EXACT : 0u));
+  }
   const auto find = [](PageRows* rows) -> renodx::utils::settings::Setting* {
     const auto found = std::ranges::find(rows->settings, std::string("RayTracedRiverMirror"), &renodx::utils::settings::Setting::key);
     return (found == rows->settings.end()) ? nullptr : *found;

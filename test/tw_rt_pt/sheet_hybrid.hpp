@@ -424,7 +424,7 @@ class SheetHybridTest : private SheetTest {
     if (!HangLight(&picture, at)) return Check(false, title + ": the scene");
     // Which of the two shares was last frame's own: gi_surfaces' neighbour in surface_origins, w - 1, before the function changes it.
     picture.changes.push_back({GI, "  if (surface.place.w > 0.f) {  // last frame's surface\n", "  const float own_share = surface.transmittance;\n  const bool last_surface = surface.place.w > 0.f;\n  if (surface.place.w > 0.f) {  // last frame's surface\n"});
-    Record(&picture, GI, "  const float3 to_sample = GiToSample(surface, sample_position);\n  const float sample_distance = length(to_sample);\n  return max(",
+    Record(&picture, GI, "  const float3 to_sample = GiToSample(surface, sample_position);\n  const float sample_distance = length(to_sample);\n  return\n",
            "#if defined(GI_BIAS_RAYTRACED)\n  if (last_surface && gi_history_moved && own_share != gi_today.transmittance) sheet_seen[fade_pixel] = float4(surface.transmittance, gi_today.transmittance, distance(surface.behind, gi_today.behind), 1.f);\n#endif\n");
     const Kept kept = Bind(&picture);
     for (uint32_t number = 0; number < 2; ++number) {

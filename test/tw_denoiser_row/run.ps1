@@ -60,7 +60,15 @@ $mutants = @(
   @{ N = 22; Gate = 7; File = 'dlaa_helper\rrg_marker.hpp'; What = 'another file written into'; Anchor = '&& done == sizeof(marker) && marker.magic == MAGIC) {'
      Edit = '&& done == sizeof(marker) && (marker.magic == MAGIC || tw_row_mutant == 22)) {' },
   @{ N = 23; Gate = 0; File = 'graphics_page.hpp'; What = 'the rows go by what is chosen'; Anchor = 'const auto denoised = [] { return dlaa_bridge::bridge.reconstructing; };'
-     Edit = 'const auto denoised = [b] { return (tw_row_mutant == 23) ? feature_settings::Reconstructing(*b.aa) : dlaa_bridge::bridge.reconstructing; };' }
+     Edit = 'const auto denoised = [b] { return (tw_row_mutant == 23) ? feature_settings::Reconstructing(*b.aa) : dlaa_bridge::bridge.reconstructing; };' },
+  @{ N = 24; Gate = 0; File = 'graphics_page.hpp'; What = 'NRD Exact Light shown beside AMD''s denoiser'; Anchor = 'denoiser() == ray_regeneration::DENOISER_NRD && (gi_traced()'
+     Edit = '(denoiser() == ray_regeneration::DENOISER_NRD || tw_row_mutant == 24) && (gi_traced()' },
+  @{ N = 25; Gate = 3; File = 'rt_scene.hpp'; What = 'NRD Exact Light asked without NRD'; Anchor = '.nrd_exact = sliders.nrd_exact != 0.f && HelperDenoises(sliders, false) &&'
+     Edit = '.nrd_exact = sliders.nrd_exact != 0.f && (HelperDenoises(sliders, false) || tw_row_mutant == 25) &&' },
+  @{ N = 26; Gate = 3; File = 'rt_scene.hpp'; What = 'NRD Exact Light asked under Ray Reconstruction'; Anchor = '(!ray_reconstruction || dlaa_bridge::bridge.rr_refused),'
+     Edit = '(!ray_reconstruction || (dlaa_bridge::bridge.rr_refused && tw_row_mutant != 27) || tw_row_mutant == 26),' },
+  # 27's edit is mutant 26's line.
+  @{ N = 27; Gate = 3; File = 'rt_scene.hpp'; What = 'NRD Exact Light left out where Ray Reconstruction was refused'; Anchor = '.nrd_exact = sliders.nrd_exact'; Edit = '.nrd_exact = sliders.nrd_exact' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $files = @(Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' } | ForEach-Object { $_.Name }) + 'dlaa_helper\rrg_marker.hpp'

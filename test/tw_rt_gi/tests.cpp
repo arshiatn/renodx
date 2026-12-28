@@ -697,7 +697,7 @@ int main(int argc, char** argv) {
                          && in_order({"bool EnsureDi(", "if (!WaitFor(own_value_)) return false;", "failed = \"tile members\"", "failed = \"reservoirs\"", "failed = \"ray origins\"",
                                       "failed = \"light surface's copy\"", "UploadNeighborOffsets(list, di_offsets_.Get()", "DropDi();", "WriteNullDiViews();"});
     std::printf("   the offsets' copies last, the views after the wait: %s\n", ordered ? "yes" : "NO");
-    const bool filtered = in_order({"(((gi_off & (2u | 64u | 128u)) == 0) ? GI_FILTER_SHOWN : 0u)",
+    const bool filtered = in_order({"(((gi_off & (2u | 64u | 128u)) == 0 && !gi_exact) ? GI_FILTER_SHOWN : 0u)",
                                     "(((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u)"});
     std::printf("   the shown light filtered, by Ray Reconstruction's limits with it: %s\n", filtered ? "yes" : "NO");
     std::ifstream row_file(repository + "\\src\\games\\twattila\\rt_scene.hpp", std::ios::binary);

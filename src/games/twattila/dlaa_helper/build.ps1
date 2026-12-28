@@ -416,6 +416,9 @@ if ($rtxdi_found) {
   foreach ($pass in @('temporal', 'spatial')) {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -D GI_BIAS_RAYTRACED -Fh "$out\rt_gi_${pass}_raytraced.h" -Vn "RT_GI_$($pass.ToUpper())_RAYTRACED" "$PSScriptRoot\rt_gi_$pass.hlsl"
     Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D GI_BIAS_RAYTRACED -D OPACITY_MICROMAPS -Fh "$out\rt_gi_${pass}_raytraced_omm.h" -Vn "RT_GI_$($pass.ToUpper())_RAYTRACED_OMM" "$PSScriptRoot\rt_gi_$pass.hlsl"
+    # NRD Exact Light's (dlaa_bridge.h RT_SCENE_NRD_EXACT): the shares weighed by RTXDI's ReSTIR PT rule.
+    Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -D GI_BIAS_RAYTRACED -D GI_EXACT_WEIGHTS -Fh "$out\rt_gi_${pass}_exact.h" -Vn "RT_GI_$($pass.ToUpper())_EXACT" "$PSScriptRoot\rt_gi_$pass.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D GI_BIAS_RAYTRACED -D GI_EXACT_WEIGHTS -D OPACITY_MICROMAPS -Fh "$out\rt_gi_${pass}_exact_omm.h" -Vn "RT_GI_$($pass.ToUpper())_EXACT_OMM" "$PSScriptRoot\rt_gi_$pass.hlsl"
   }
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_light_pdf.h" -Vn RT_LIGHT_PDF "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=0 -Fh "$out\rt_light_power_mips.h" -Vn RT_LIGHT_POWER_MIPS "$PSScriptRoot\rt_light_pdf.hlsl"
