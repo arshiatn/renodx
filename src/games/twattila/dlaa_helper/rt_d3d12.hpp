@@ -7693,7 +7693,9 @@ class RtScene12 {
   // second mapping's start). False: nothing traced.
   bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
 #if defined(RENODX_NRD)
-    nrd_exact_ = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_NRD_EXACT) != 0;
+    if (const bool exact = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_NRD_EXACT) != 0; std::exchange(nrd_exact_, exact) != exact) {
+      nrd_exact_yields_ = false;
+    }
 #endif
     // rt_di_ok's clear of the trace request's own values, the frame's first request's; RT_DI_OK_LIGHTS is the last DI
     // request's (Di): kept here, cleared by Record when this trace decides no DI (a trace skipped or failed before it decides
@@ -7746,6 +7748,7 @@ class RtScene12 {
       }
 #endif
 #if defined(RENODX_NRD)
+      nrd_exact_yields_ = false;
       for (NrdSignal* signal : EveryNrd()) {
         if (std::exchange(signal->exact_short, false)) {
           signal->exact = false;  // made again, in 32 bits where they fit now: its history is the old scene's
@@ -18472,7 +18475,10 @@ class RtScene12 {
       }
     }();
     const bool exact = nrd_exact_ && exact_pixel_bytes != 0;
-    if (signal->denoiser && signal->exact == exact && signal->size == std::array<uint32_t, 2>{width, height}) return true;
+    if (signal->denoiser && signal->exact == exact && signal->size == std::array<uint32_t, 2>{width, height}
+        && !(nrd_exact_yields_ && signal->denoiser->promote_float16_to_32)) {
+      return true;
+    }
     if (signal->failed) return false;
     late_views_ = {};  // they name one that goes, or a new one can come to lie at its address
     // The card is done with every list before the views below are written: they read the denoiser that goes, or, a late layer's, the
@@ -18494,7 +18500,7 @@ class RtScene12 {
     }
     signal->denoiser.reset();
     signal->exact = exact;
-    signal->exact_short = exact && exact_room < exact_needed;
+    signal->exact_short = exact && (nrd_exact_yields_ || exact_room < exact_needed);
     const auto fail = [&](const std::string& why) {
       signal->failed = true;
       // Its inputs' views null: they name what was let go above, or this try's textures, which go now, and passes that do not
@@ -18669,6 +18675,7 @@ class RtScene12 {
       SayPairLook(frame, room, needed);
       if (room < needed) {
         nrd_pair_.failed = true;
+        nrd_exact_yields_ = true;
         pair_room_.Refuse(frame);
         NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, false);
         slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory (it needs {} MB with {} MB more left free, "
@@ -19837,6 +19844,9 @@ class RtScene12 {
       pt_wants_room_ = !again || (waited && (scene_there || pt_scene_was_there_))
                        || (!waited && scene_bytes != 0 && room >= bytes_asked - std::min(scene_bytes + gi_bytes, bytes_asked));
       pt_scene_was_there_ = scene_there;
+#if defined(RENODX_NRD)
+      nrd_exact_yields_ = true;
+#endif
       if (!again) {
         pt_refusals_ = 0;
       } else if (!pt_wants_room_) {
@@ -31082,6 +31092,9 @@ class RtScene12 {
   NrdSignal nrd_bounce_sh_;  // the Light Bounce's in SH mode (RT_SCENE_BOUNCE_SH), in nrd_bounce_'s place
   bool nrd_exact_ = false;   // RT_SCENE_NRD_EXACT of the last trace request
   bool nrd_exact_short_said_ = false;
+  // The pair or ReSTIR PT found no room: the 32 bits that were there before them go back to 16, until a new scene or the row moves. [OURS: ReSTIR PT's
+  // place comes before the exact light's.]
+  bool nrd_exact_yields_ = false;
   NrdSignal nrd_pair_;       // the torches' light and the paths' together (R-2412; RunPair), in nrd_bounce_'s place at the render size
   ComPtr<ID3D12PipelineState> nrd_gi_final_pipeline_;  // rt_gi_final_nrd (_omm)
   bool nrd_gi_final_tried_ = false;
