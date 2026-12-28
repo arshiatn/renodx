@@ -5,6 +5,7 @@
 # trace, read from git, d_r1959_vbgi_1217 sec. 6.3 C0), so the gate does not move when the shipped trace changes.
 # -SkipBuild: run the built exe again; -BuildOnly: build, no run. -TestArgs: passed on (--frames N, --blocks letters,
 # --scene N, --first: a smoke run); gate.py joins the logs of a gate run in parts (--blocks A --scene 0, ...).
+# -Scale 2 or 1 (with a -TestBuild of its own): the trace at Half or Full, for --shipped with --frame alone.
 # -TestBuild: the folder of the exe and the snapshot (default testbin\tw_bounce_reference\<worktree>). The run waits between draws
 # while tools\tw\quiet_run.lock exists (RENODX_TW_QUIET_LOCK).
 param(
@@ -15,6 +16,7 @@ param(
   [double]$LimitMinutes = 10,
   [double]$LockTimeoutS = 7200,
   [string]$TestBuild = '',
+  [ValidateSet(1, 2, 4)][int]$Scale = 4,
   [string[]]$TestArgs = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -59,7 +61,7 @@ if (-not $SkipBuild) {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $TestBuild
   $ErrorActionPreference = 'Continue'
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:bounce_reference.exe /link d3d11.lib d3dcompiler.lib dxguid.lib dxgi.lib 2>&1 | ForEach-Object { "$_" }
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "/DBOUNCE_SCALE=$Scale" "$testRoot\tests.cpp" /Fe:bounce_reference.exe /link d3d11.lib d3dcompiler.lib dxguid.lib dxgi.lib 2>&1 | ForEach-Object { "$_" }
   if ($LASTEXITCODE -ne 0) { throw 'Light Bounce reference test compile failed' }
   $ErrorActionPreference = 'Stop'
 }

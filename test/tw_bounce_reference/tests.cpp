@@ -74,7 +74,8 @@
 // for a second writing of her text (raw_*.bin). `--time N` instead: each form's draw time.
 // `--plants <file>` with `--radiosity`: GT-VBGI's leaf rule instead of the papers' forms (R-2900). The file: one byte a pixel of the frame, 1 =
 // a plant (the game's stencil 0x11 at t48, else 1). Forms: thin (as shipped), no_own (a leaf as deep as a solid), today (no leaf rule), and
-// the planted faults whole, all, up and turned, 64 frames' means each.
+// the planted faults whole, all, up and turned, 64 frames' means each. Beside them the one march for occlusion and bounce (R-745,
+// light_bounce_trace_open: `one`, `one_no_own`, and `one_no_leaf`, without the leaf rule) with its open share too (<form>_open.bin, a double a trace texel).
 // `--dense` with `--shipped <folder>` [`--frame <planes folder>`]: no gate; each reach's 32-step trace against the same
 // integral marched at nearly every texel of the published disk (2048 steps a side; the shipped slab and S's element), which
 // on the rooms of block A is itself held to the exact E_vis (disk) first.
@@ -144,6 +145,7 @@ ComPtr<ID3D11DeviceContext> context;
 std::string shader_folder;
 UINT frames = 64;
 int invalid = 0;
+bool compile_only = false;  // --compile: nothing is drawn
 
 void Invalid(bool valid, const char* format, ...) {
   va_list args;
@@ -428,6 +430,7 @@ using Views = std::vector<std::pair<UINT, ID3D11ShaderResourceView*>>;
 // A full-screen triangle into `targets`, every other view slot empty (tw_bounce_sh's Draw); `blend` for the sums only.
 void Draw(ID3D11PixelShader* shader, const std::vector<ID3D11RenderTargetView*>& targets, const Views& views, UINT width, UINT height,
           ID3D11BlendState* blend = nullptr) {
+  if (compile_only) return;
   std::array<ID3D11ShaderResourceView*, 64> none = {};
   context->PSSetShaderResources(0, static_cast<UINT>(none.size()), none.data());
   context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
@@ -2885,7 +2888,6 @@ int main(int argc, char** argv) {
   bool trim = false;
   std::string own;       // --own: "A", "B" or empty
   std::string pictures;  // --pictures' folder
-  bool compile_only = false;
   bool self_cells = false;
   bool wall_cells = false;
   bool lines = false;
@@ -3302,6 +3304,7 @@ int main(int argc, char** argv) {
           ComPtr<ID3D11PixelShader> shader;
           double radius;
           Views views;
+          bool open = false;  // writes the open share too
         };
         const char* const HERS = "..\\..\\..\\test\\nvidia_deep_gbuffer_radiosity.ps_5_0.hlsl";
         const auto set_to = [](const char* name, int from, int to) {
@@ -3336,6 +3339,13 @@ int main(int argc, char** argv) {
             const auto shader = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", changes, &matched));
             whole = whole && shader != nullptr && matched;
             forms.push_back({name, shader, 20, planes});
+          }
+          const Mutation no_leaf = {"light_bounce_trace.hlsli", "const bool leaf = source.lit_alike;", "const bool leaf = false;"};
+          for (const auto& [name, changes] : {std::pair<const char*, std::vector<Mutation>>{"one", {}}, {"one_no_own", {as_deep}}, {"one_no_leaf", {no_leaf}}}) {
+            bool matched = true;
+            const auto shader = PixelShader(Compile("light_bounce_trace_open.ps_5_0.hlsl", "ps_5_0", changes, &matched));
+            whole = whole && shader != nullptr && matched;
+            forms.push_back({name, shader, 20, planes, true});
           }
         }
         const auto hers = [&](const std::string& name, const std::vector<Mutation>& changes, double radius, Views views) {
@@ -3437,13 +3447,21 @@ int main(int argc, char** argv) {
             write(std::format("raw_hers{}{}", layers, fault ? "_fault" : ""), texels.data(), texels.size() * sizeof(texels[0]));
           }
         }
+        const Texture open_share = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
         for (const Form& form : forms) {
+          std::vector<double> open(form.open ? sky.size() : 0);
           std::vector<std::array<double, 3>> mean(sky.size());
           std::vector<double> squares(sky.size());
           bool finite = true;
           for (UINT frame = 0; frame < frames; ++frame) {
             constants(form.radius, frame);
-            Draw(form.shader.Get(), {prepared.traced.rtvs[0].Get()}, form.views, TRACE_WIDTH, TRACE_HEIGHT);
+            std::vector<ID3D11RenderTargetView*> targets = {prepared.traced.rtvs[0].Get()};
+            if (form.open) targets.insert(targets.end(), {nullptr, nullptr, open_share.rtvs[0].Get()});
+            Draw(form.shader.Get(), targets, form.views, TRACE_WIDTH, TRACE_HEIGHT);
+            if (form.open) {
+              const auto shares = ReadBack(open_share);
+              for (size_t i = 0; i < shares.size(); ++i) open[i] += static_cast<double>(std::bit_cast<float>(shares[i][0])) / frames;
+            }
             const auto texels = ReadBack(prepared.traced);
             for (size_t i = 0; i < texels.size(); ++i) {
               std::array<double, 3> bounce = {};
@@ -3464,6 +3482,7 @@ int main(int argc, char** argv) {
           }
           write(form.name, mean.data(), mean.size() * sizeof(mean[0]));
           write(form.name + "_noise", squares.data(), squares.size() * sizeof(double));
+          if (form.open) write(form.name + "_open", open.data(), open.size() * sizeof(double));
           Invalid(finite, "   %s: mean bounce %.5f, every texel of every frame finite", form.name.c_str(), light_sum / static_cast<double>(mean.size()));
         }
         return 0;
