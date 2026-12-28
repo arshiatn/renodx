@@ -71,8 +71,8 @@
 // T25 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
 //    the first trace of a battle says that ReSTIR PT comes.
-// T26 (Attila 64) It is refused (no room, by time, after a GPU reset): the player's rows and resolution are back, stay, and it is asked again
-//    where it may run now: a new scene, another quality, room again, running after all.
+// T26 (Attila 64) It is refused (no room, by time, after a GPU reset, its pipelines never made): the player's rows and resolution are back, stay, and it is asked again
+//    where it may run now: a new scene, another quality, room again, its pipelines made after all, running after all.
 // T27 (Attila 64) The denoiser and the row changed in a running battle: 12 frames later each state's words are those of a battle that began
 //    in it, and no frame asks the helper for ReSTIR PT where the settings do not.
 // T28 (Attila 64) Shine, mirrors and water in the mode's paths (R-2060), frame after frame through both requests: the bounce asks for them
@@ -206,6 +206,7 @@ static std::atomic_uint32_t refused_kind = 0;  // rt_request it answers without 
 static std::atomic_bool paths_run = false;     // its Light Bounce answers that ReSTIR PT ran
 static std::atomic_bool no_room = false;       // its Light Bounce answers that the card has too little free memory for it
 static std::atomic_bool paused = false;        // every answer of its: off until the game restarts
+static std::atomic_uint32_t pipelines = 0;     // what its Light Bounce answers about ReSTIR PT's: RT_DI_OK_UNIFIED_MADE, _NEVER or neither
 static bool torches = false;                   // the light draws' verdict (Host::torch_di_ask)
 static bool torches_refused = false;           // it refuses them all the same (a low-detail draw)
 
@@ -342,6 +343,7 @@ static void Restart(Scene* scene) {
     runtime.bounce_pt_full_asks = 0;
     runtime.bounce_pt_form = {};
     runtime.bounce_pt_short = false;
+    runtime.bounce_pt_late = false;
     runtime.frame += 1000;
   }
   core::internal::bounce_pt_full.store(true);
@@ -353,6 +355,7 @@ static void Restart(Scene* scene) {
   paths_run.store(false);
   no_room.store(false);
   paused.store(false);
+  pipelines.store(0);
   torches = false;
   scene->settings = {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .local_lights = true, .torch_di = true,
                      .unified = true, .unified_quality = 2, .unified_range = 1};
@@ -775,11 +778,17 @@ static bool State(Scene* scene) {
   BounceFrame(scene, {});
   const core::UnifiedState after_reset = core::UnifiedStateNow();
   paused.store(false);
+  // Its pipelines could not be made: not getting ready either.
+  pipelines.store(bridge_api::RT_DI_OK_UNIFIED_NEVER);
+  BounceFrame(scene, {});
+  BounceFrame(scene, {});
+  const core::UnifiedState never_made = core::UnifiedStateNow();
+  pipelines.store(0);
   {
     const std::unique_lock lock(core::internal::runtime.mutex);
     core::internal::runtime.unified_ready_tick = GetTickCount64();
   }
-  EXPECT(after_reset == PAUSED);
+  EXPECT(after_reset == PAUSED && never_made == FALLS_BACK);
   BounceFrame(scene, {});
   BounceFrame(scene, {});
   EXPECT(core::UnifiedStateNow() == FALLS_BACK);
@@ -2707,7 +2716,22 @@ static bool BouncePtRefused(Scene* scene) {
     runtime.scene_gone = true;
   }
   for (int frame = 0; frame < 30; ++frame) EXPECT(as_rows(player.Frame(scene)));
-  // Its time over without an answer: back, and it stays so while the helper says nothing about room.
+  // They can not be made: back at once, not after its time, and in a new scene too; a new helper makes them.
+  Restart(scene);
+  for (int frame = 0; frame < 4; ++frame) EXPECT(at_every_pixel(player.Frame(scene)));
+  pipelines.store(bridge_api::RT_DI_OK_UNIFIED_NEVER);
+  EXPECT(full_frames() <= 2 && stays(10));
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.scene_gone = true;
+  }
+  for (int frame = 0; frame < 30; ++frame) EXPECT(as_rows(player.Frame(scene)));
+  pipelines.store(0);
+  for (int frame = 0; frame < 30; ++frame) EXPECT(as_rows(player.Frame(scene)));
+  pipelines.store(bridge_api::RT_DI_OK_UNIFIED_MADE);
+  const bool new_helper_not_yet = !at_every_pixel(player.Frame(scene)) && !at_every_pixel(player.Frame(scene));
+  EXPECT(new_helper_not_yet && at_every_pixel(player.Frame(scene)));
+  // Its time over without an answer: back, and it stays so while the helper says nothing about room nor its pipelines.
   Restart(scene);
   for (int frame = 0; frame < 10; ++frame) EXPECT(at_every_pixel(player.Frame(scene)));
   // A menu of 2 s while it is waited for: its time starts again.
@@ -2722,6 +2746,15 @@ static bool BouncePtRefused(Scene* scene) {
     runtime.bounce_pt_until = GetTickCount64();
   }
   EXPECT(full_frames() <= 2 && stays(300));
+  // Its pipelines are there after that time: at every pixel from the third frame on. It does not run all the same: its time once more, then for good.
+  pipelines.store(bridge_api::RT_DI_OK_UNIFIED_MADE);
+  const bool late_not_yet = !at_every_pixel(player.Frame(scene)) && !at_every_pixel(player.Frame(scene));
+  for (int frame = 0; frame < 10; ++frame) EXPECT(at_every_pixel(player.Frame(scene)));
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.bounce_pt_until = GetTickCount64();
+  }
+  EXPECT(late_not_yet && full_frames() <= 2 && stays(300));
   // It runs after all: its words from the third frame on.
   paths_run.store(true);
   player.Frame(scene);
@@ -2988,7 +3021,8 @@ static bool NrdTorches(Scene* scene) {
   const core::UnifiedState waits_state = core::UnifiedStateNow();
   bridge.shared->rt_nrd_off = 0;
   EXPECT(waits.has_value() && (waits->di & TRACE) == 0u && waits_state == core::UnifiedState::NO_ROOM);
-  // ReSTIR PT's own memory refused: the player's resolution until the helper sees room, though the mode is asked on. Its pipelines late: never.
+  // ReSTIR PT's own memory refused: the player's resolution until the helper sees room, though the mode is asked on. Its pipelines late: not
+  // so; they can never be made: so too, until a new helper has them.
   const auto pixels_after = [&](int frames) {
     for (int frame = 0; frame < frames; ++frame) passes(NORMAL);
     return pixels_a_texel();
@@ -3004,7 +3038,14 @@ static bool NrdTorches(Scene* scene) {
     runtime.bounce_pt_until = 1;
   }
   const float late_pixels = pixels_after(12);
-  if (tw_unified_mutant == 0) std::printf("  pixels a texel: no room %g, room again %g, late %g\n", refused_pixels, again_pixels, late_pixels);
+  pipelines.store(bridge_api::RT_DI_OK_UNIFIED_NEVER);
+  const float never_pixels = pixels_after(3);
+  pipelines.store(bridge_api::RT_DI_OK_UNIFIED_MADE);
+  const float made_pixels = pixels_after(12);
+  if (tw_unified_mutant == 0) {
+    std::printf("  pixels a texel: no room %g, room again %g, late %g, never %g, made %g\n", refused_pixels, again_pixels, late_pixels, never_pixels, made_pixels);
+  }
+  EXPECT(never_pixels == 2.f && made_pixels == 1.f);
   EXPECT(refused_trace.has_value() && (refused_trace->di & TRACE) == TRACE && refused_state == core::UnifiedState::NO_ROOM);
   EXPECT(refused_pixels == 2.f && again_pixels == 1.f && late_pixels == 1.f);
   // The last torch gone: one frame more asks for them, without one and before the Light Bounce, and none after it. The game's own torch
@@ -3321,7 +3362,7 @@ int main(int count, char** /*arguments*/) {
                          .cube_count = (kind == 2 || kind == 3) ? shared->rt_environment_count : 0u, .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
-                                            | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);
+                                            | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u) | pipelines.load();
       shared->evaluated = (refused_kind.load() == kind) ? 0 : 1;
       shared->done_value = shared->value;
       SetEvent(bridge.done);

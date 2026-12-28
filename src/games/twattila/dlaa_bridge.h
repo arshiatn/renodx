@@ -329,6 +329,9 @@ constexpr float VolumeFar(const float* view_projection) {
 //   _PATHS is. It is looked at again at a new set, in a new scene and when the mode is chosen again.
 // - RT_DI_OK_UNIFIED_PAUSED: a GPU reset removed ray tracing's device in this game session: ReSTIR PT stays off until the game
 //   restarts. The helper adds it to every request's answer.
+// - RT_DI_OK_UNIFIED_MADE, RT_DI_OK_UNIFIED_NEVER (no version; an older helper says neither): ReSTIR PT's pipelines are there, or it can
+//   never run in this helper (one of them could not be made, or the card lacks its formats). Neither: they are on their way, or nobody
+//   asked yet. Each Light Bounce request that asks it writes both, whatever its resolution; a trace request keeps them.
 // - RT_DI_OK_SUN (v67): the last DI request wrote rt_sun_share; cleared, set and kept as RT_DI_OK_LIGHTS. Only then K may stand in
 //   the game's sun draw.
 // - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
@@ -344,6 +347,8 @@ constexpr uint32_t RT_DI_OK_SUN = 1024;
 constexpr uint32_t RT_DI_OK_VOLUME = 4096;
 constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
 constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
+constexpr uint32_t RT_DI_OK_UNIFIED_MADE = 524288;
+constexpr uint32_t RT_DI_OK_UNIFIED_NEVER = 1048576;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves

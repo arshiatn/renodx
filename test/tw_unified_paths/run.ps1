@@ -378,8 +378,19 @@ $mutants = @(
   @{ N = 199; Gate = 0; File = 'rt_core.hpp'; What = 'announced without path tracing'; Anchor = '|| tw_unified_mutant == 199)'; Edit = '|| tw_unified_mutant == 199)' },
   @{ N = 134; Gate = 31; File = 'rt_scene.hpp'; What = 'no way back'; Anchor = 'bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);'
      Edit = 'bounce_pt && (internal::bounce_pt_full.load(std::memory_order_relaxed) || tw_unified_mutant == 134);' },
-  @{ N = 135; Gate = 31; File = 'rt_core.hpp'; What = 'room again, and nobody asks'; Anchor = '} else if (runtime.bounce_pt_short && !runtime.unified_no_room) {'
-     Edit = '} else if (runtime.bounce_pt_short && !runtime.unified_no_room && tw_unified_mutant != 135) {' },
+  @{ N = 135; Gate = 31; File = 'rt_core.hpp'; What = 'room again, and nobody asks'; Anchor = '(runtime.bounce_pt_short && !runtime.unified_no_room)'
+     Edit = '(runtime.bounce_pt_short && !runtime.unified_no_room && tw_unified_mutant != 135)' },
+  # Its pipelines late, or never (R-3474).
+  @{ N = 217; Gate = 31; File = 'rt_core.hpp'; What = 'its pipelines came late, and nobody asks'; Anchor = '(runtime.bounce_pt_late && made)'
+     Edit = '(runtime.bounce_pt_late && made && tw_unified_mutant != 217)' },
+  @{ N = 218; Gate = 31; File = 'rt_core.hpp'; What = 'refused with its pipelines there, and asked again without end'; Anchor = 'runtime.bounce_pt_late = !runtime.unified_no_room && !made;'
+     Edit = 'runtime.bounce_pt_late = !runtime.unified_no_room && (!made || tw_unified_mutant == 218);' },
+  @{ N = 219; Gate = 29; File = 'rt_core.hpp'; What = 'the whole mode at every pixel though its pipelines never come'; Anchor = 'if (runtime.unified_paused || runtime.unified_never) {'
+     Edit = 'if (runtime.unified_paused || (runtime.unified_never && tw_unified_mutant != 219)) {' },
+  @{ N = 220; Gate = 31; File = 'rt_core.hpp'; What = 'a new helper''s pipelines not heard of'; Anchor = 'runtime.bounce_pt_late = true;'
+     Edit = 'runtime.bounce_pt_late = tw_unified_mutant != 220;' },
+  @{ N = 221; Gate = 5; File = 'rt_core.hpp'; What = 'the page says getting ready though it never will be'; Anchor = '(!runtime.unified_never && GetTickCount64() < runtime.unified_ready_tick)'
+     Edit = '((!runtime.unified_never || tw_unified_mutant == 221) && GetTickCount64() < runtime.unified_ready_tick)' },
   @{ N = 136; Gate = 31; File = 'rt_core.hpp'; What = 'refused by time taken for want of room'; Anchor = 'runtime.bounce_pt_short = runtime.unified_no_room;'
      Edit = 'runtime.bounce_pt_short = runtime.unified_no_room || tw_unified_mutant == 136;' },
   @{ N = 146; Gate = 31; File = 'rt_core.hpp'; What = 'a menu''s time taken for the helper''s'; Anchor = '} else if (now - runtime.bounce_pt_tick > 1000) {'

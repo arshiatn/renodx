@@ -1524,6 +1524,7 @@ struct Runtime {
   bool unified_runs = false;
   bool unified_no_room = false;  // at that answer: too little free video memory for it
   bool unified_paused = false;   // at that answer: off until the game restarts, after a GPU reset
+  bool unified_never = false;    // at that answer: this helper can never run it
   uint64_t unified_ready_tick = 0;
   bool unified_late_logged = false;
   // The frame whose torches NVIDIA's NRD cleans (its trace carried RT_DI_NRD), and the one whose DI request went out (RequestDi).
@@ -1542,6 +1543,7 @@ struct Runtime {
   uint32_t bounce_pt_full_asks = 0;
   std::array<uint32_t, 4> bounce_pt_form = {};
   bool bounce_pt_short = false;  // its rows came back for want of room, not by time
+  bool bounce_pt_late = false;   // or before its pipelines were there
   // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
   uint64_t lights_back_frame = UINT64_MAX;
   // This frame's trace's depth (Trace's view's resource; the row on, null else): at the ambient occlusion pass the
@@ -7281,6 +7283,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool unified_runs = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
   runtime.unified_no_room = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0u;
   runtime.unified_paused = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED) != 0u;
+  runtime.unified_never = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_NEVER) != 0u;
   if (unified_runs != std::exchange(runtime.unified_runs, unified_runs)) {
     renodx::utils::log::i("[Total War] ", pt_name, ": ", (unified_runs ? "running." : "not running."));
     runtime.unified_late_logged = !unified_runs;
@@ -7305,7 +7308,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   } else {
     const uint64_t now = GetTickCount64();
     const std::array<uint32_t, 4> form = {render_size[0], render_size[1], runtime.settings.unified_quality, runtime.settings.ray_reconstruction ? 1u : 0u};
-    if (runtime.unified_paused) {  // in every answer until the game restarts
+    const bool made = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_MADE) != 0u;
+    if (runtime.unified_paused || runtime.unified_never) {  // in every answer until the game restarts, or until a new helper makes them
+      runtime.bounce_pt_late = true;
       runtime.bounce_pt_until = now + UNIFIED_READY_MS;
       bounce_pt_full.store(false, std::memory_order_relaxed);
     } else if (runtime.bounce_pt_until == 0 || runtime.scene_gone || runtime.bounce_pt_form != form) {
@@ -7319,18 +7324,21 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       bounce_pt_full.store(true, std::memory_order_relaxed);
     } else if (now - runtime.bounce_pt_tick > 1000) {  // a menu stood between
       runtime.bounce_pt_until = now + UNIFIED_READY_MS;
-    } else if (runtime.bounce_pt_short && !runtime.unified_no_room) {  // the helper sees room: asked at every pixel once more
+    } else if ((runtime.bounce_pt_short && !runtime.unified_no_room) || (runtime.bounce_pt_late && made)) {
+      // The helper sees room, or its pipelines came after all: asked at every pixel once more.
       runtime.bounce_pt_short = false;
+      runtime.bounce_pt_late = false;
       runtime.bounce_pt_full_asks = 0;
       runtime.bounce_pt_until = now + UNIFIED_READY_MS;
       bounce_pt_full.store(true, std::memory_order_relaxed);
     } else if (runtime.bounce_pt_full_asks >= BOUNCE_PT_ANSWER_FRAMES
                && (runtime.unified_no_room || (runtime.settings.bounce_pt && now >= runtime.bounce_pt_until))) {
-      // The whole mode not by time: its pipelines may still come, and below the render size nobody would ask for it again.
+      // The whole mode not by time: its pipelines may still come, and the helper says when they never will.
       if (bounce_pt_full.exchange(false, std::memory_order_relaxed)) {
         runtime.bounce_pt_short = runtime.unified_no_room;
-        renodx::utils::log::w("[Total War] ", pt_name, ": ", (runtime.unified_no_room ? "too little free video memory" : "it does not run"),
-                              ", the Light Bounce goes on at its own resolution.");
+        runtime.bounce_pt_late = !runtime.unified_no_room && !made;
+        const char* const reason = (runtime.unified_no_room ? "too little free video memory" : (runtime.bounce_pt_late ? "its pipelines are not ready yet" : "it does not run"));
+        renodx::utils::log::w("[Total War] ", pt_name, ": ", reason, ", the Light Bounce goes on at its own resolution.");
       }
     }
     runtime.bounce_pt_tick = now;
@@ -8942,7 +8950,7 @@ inline UnifiedState UnifiedStateNow() {
   if (runtime.unified_runs) return UnifiedState::RUNS;
   if (runtime.unified_paused) return UnifiedState::PAUSED;
   if (runtime.unified_no_room) return UnifiedState::NO_ROOM;
-  return (GetTickCount64() < runtime.unified_ready_tick) ? UnifiedState::GETTING_READY : UnifiedState::FALLS_BACK;
+  return (!runtime.unified_never && GetTickCount64() < runtime.unified_ready_tick) ? UnifiedState::GETTING_READY : UnifiedState::FALLS_BACK;
 }
 
 // Every present: the settings and a new frame; scene keys unseen for RELEASE_FRAMES forgotten (the helper released them).
