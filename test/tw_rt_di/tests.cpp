@@ -6013,6 +6013,6 @@ int main(int argc, char** argv) {
     for (const auto& [text, times] : errors) std::printf("  %u times: %s\n", times, text.c_str());
     failures += errors.empty() ? 0 : 1;
   }
-  std::printf(failures == 0 ? "ALL PASSED\n" : "FAILED\n");
+  std::printf("%s%s\n", failures == 0 ? "ALL PASSED" : "FAILED", only == "rest" ? " (without parts 39 to 42)" : "");
   return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
 }
