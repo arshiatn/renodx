@@ -1,5 +1,6 @@
 """The judge of NVIDIA's own check pictures (R-3741): what a test build of the helper writes, counted. [OURS OP-574: NVIDIA says in words what
-each field should show and leaves the judgement to the eye; what is not a number is RTX Remix's own view]. Bars set before the first run (12-27).
+each field should show and leaves the judgement to the eye; what is not a number is RTX Remix's own view]. Bars set before the first run (12-27). Real ground failed four
+of Ray Reconstruction's (normals, depth, motion, jitter): new ones since 12-28, held against 18 other takes; the normals' last form was chosen with those in sight.
 
 read.py nrd <play> <recording> [--still] [--keep]
     NRD's validation picture of the joined denoiser (NRD README.md:541-578, REBLUR_Validation.cs.hlsl: sixteen fields, each the whole picture
@@ -390,34 +391,53 @@ def rr_numbers(pictures):
     height, width = depth.shape
     length = np.linalg.norm(normals[..., :3], axis=-1)
     sky = depth >= 1.0
+    found["depth_beyond_0_to_1"], found["depth_of_the_land"] = int(((depth < 0) | (depth > 1)).sum()), float(np.median(depth[~sky])) if not sky.all() else 1.0
+    found["sky_and_normals_differ"] = float((sky != (length == 0)).mean())  # our sky has the normal 0 (aa_rr_guides.cs_5_0.hlsl; the guide's 3.4.3)
     land = ~sky & (length > 0) & (normals[..., 3] >= 0)
     share = lambda wrong, where: float(wrong[where].mean()) if where.any() else 0.0
     found["land"], found["sky"] = float(land.mean()), float(sky.mean())
     found["color_highest"], found["color_below_0"] = float(np.nanmax(colour)), int((colour < 0).sum())
     found["color_is_the_matte_colour"] = share((np.abs(colour - matte) <= 1e-3).all(-1), land)
-    found["sky_matte_not_half"] = share((np.abs(matte - 0.5) > 0.005).any(-1), sky)
+    found["sky_matte_not_half"] = share((np.abs(matte - 0.5) > 0.008).any(-1), sky)  # one step below .5 in R11G11B10 (blue .4922): a play's .5 passes through a byte
     found["sky_shine_not_0"] = share((shine != 0).any(-1), sky)
     found["both_colours_0"] = int(((matte == 0).all(-1) & (shine == 0).all(-1)).sum())
-    found["matte_over_shine"] = share(matte.mean(-1) > shine.mean(-1), land)
+    rough = land & (now["roughness"][..., 0] >= 64.5 / 255.0)  # .25 and up, half a byte's step to spare. Water is smoother: nearly black, and what it mirrors is often the sky alone
+    found["rough_land"], found["matte_over_shine"] = float(rough.mean()), share(matte.mean(-1) > shine.mean(-1), rough)
     found["shine_beyond_1"] = int(((shine < 0) | (shine > 1)).any(-1).sum())
     found["normals_not_of_length_1"] = share(np.abs(length - 1.0) > 0.01, land)
 
     x, y, world = places(np.where(sky, 0.5, depth), numbers)
-    # Flat places: view depth straight across the neighbours, both ways.
-    view = 1.0 / (np.concatenate([world, np.ones_like(depth)[..., None]], -1) @ to_clip(numbers))[..., 3]
     inside = np.s_[1:-1, 1:-1]
     all_land = land & ~sky
     around = all_land[inside] & all_land[:-2, 1:-1] & all_land[2:, 1:-1] & all_land[1:-1, :-2] & all_land[1:-1, 2:]
-    bend = np.maximum(np.abs(view[:-2, 1:-1] + view[2:, 1:-1] - 2 * view[inside]), np.abs(view[1:-1, :-2] + view[1:-1, 2:] - 2 * view[inside])) / np.abs(view[inside])
-    found["depth_straight"] = share(bend < 0.005, around)
     # From the picture's directions: right x up looks at the camera; the world's hand is taken from the matrices.
     built = np.cross(world[1:-1, 2:] - world[1:-1, :-2], world[:-2, 1:-1] - world[2:, 1:-1])
     built /= np.maximum(np.linalg.norm(built, axis=-1, keepdims=True), 1e-20)
     eye = np.linalg.inv(np.array(numbers["world_to_view"]).reshape(4, 4))[3, :3]
     built *= np.where((built * (eye - world[inside])).sum(-1, keepdims=True) < 0, -1.0, 1.0)
-    flat = around & (bend < 0.0005)
     given = normals[inside][..., :3] / np.maximum(length[inside], 1e-9)[..., None]
-    found["normals_off_the_depths"] = float(np.median(angle(given, built)[flat])) if flat.any() else 180.0
+    # Real ground is bumpy, the game's normals too: both as means of 16 x 16 pixels, where the depth's own hardly turns.
+    side = 16
+    rows, columns = given.shape[0] // side * side, given.shape[1] // side * side
+    mean = lambda part: part[:rows, :columns].reshape(rows // side, side, columns // side, side, -1).mean((1, 3))
+    given, built, whole = mean(given), mean(built), mean(around[..., None].astype(np.float64))[..., 0] == 1
+    even = whole & (np.linalg.norm(built, axis=-1) > 0.97)
+    unit = lambda part: part / np.maximum(np.linalg.norm(part, axis=-1, keepdims=True), 1e-9)
+    given, built = unit(given)[even], unit(built)[even]
+    # The angle of a block is the ground's bumps (over 11 degrees on grass from above); over the whole land they cancel to under 6. What is left is a
+    # wrong turn: a camera without its own is 20 and more off [OURS: the bar is half of that].
+    found["normals_off_as_a_whole"] = float(angle(unit(given.mean(0)), unit(built.mean(0)))) if len(given) else 180.0
+    # Flat ground looks the same with x or z turned or both swapped, and nearly so in view space with a level camera. Slopes over 30 degrees tell:
+    # there no other reading of the same texture may fit better, nor may the normals be simply "up" (30 and more off there) [OURS].
+    slopes = built[:, 1] < np.cos(np.radians(30.0))
+    turn = np.array(numbers["world_to_view"]).reshape(4, 4)[:3, :3]
+    readings = {f"{name}, {across:+d} {along:+d}": given[:, order] * np.array([across, 1, along])
+                for name, order in (("x z", [0, 1, 2]), ("z x", [2, 1, 0])) for across in (1, -1) for along in (1, -1)}
+    del readings["x z, +1 +1"]  # as given
+    readings |= {"view space": given @ turn.T, "view space turned back": given @ turn}
+    middle = lambda normal: float(np.median(angle(normal, built)[slopes])) if slopes.any() else 180.0
+    found["slopes"], found["normals_off_on_slopes"] = int(slopes.sum()), middle(given)
+    found["normals_better_read_as"], found["normals_off_so_read"] = min(((name, middle(normal)) for name, normal in readings.items()), key=lambda reading: reading[1])
 
     # Where each pixel was in the frame before, by the depth and both cameras, against its motion.
     clip = np.concatenate([world, np.ones_like(depth)[..., None]], -1) @ to_clip(before_numbers)
@@ -434,33 +454,62 @@ def rr_numbers(pictures):
     still_land = land & ~painted
     truth = was - np.stack([x, y], -1)
     found["ground_motion_largest"] = float(np.quantile(np.hypot(*np.moveaxis(truth[still_land], -1, 0)), 0.99)) if still_land.any() else 0.0
-    found["motion_right"] = share(np.hypot(*np.moveaxis(motion - truth, -1, 0)) <= 0.1, still_land)
+    # What a half float can hold: .25 pixel from one number to the next at 300 pixels, and who writes it may cut the rest off.
+    held = np.spacing(np.maximum(np.abs(now["motion"][..., :2]), 1e-3).astype(np.float16)).astype(np.float64) * np.abs(np.array(numbers["mv_scale"]))
+    found["motion_right"] = share(np.hypot(*np.moveaxis(np.maximum(np.abs(motion - truth) - held, 0.0), -1, 0)) <= 0.1, still_land)
 
     # The jitter: what is left between this frame's matte colour and the last one's at the place the motion names.
     change = np.array(before_numbers["jitter"]) - np.array(numbers["jitter"])
     found["jitter"], found["jitter_before"] = numbers["jitter"], before_numbers["jitter"]
-    if np.hypot(*change) >= 0.15:
+    if still_land.any() and float(np.abs(np.diff(matte.mean(-1)[still_land.any(1)], axis=1)).mean()) > 1e-3:  # a plain grey room shows no step
         last = before["diffuse_albedo"].mean(-1).astype(np.float64)
         column, row = np.arange(width)[None, :] + motion[..., 0], np.arange(height)[:, None] + motion[..., 1]
         left, top = np.floor(column).astype(int), np.floor(row).astype(int)
-        good = still_land & (left >= 1) & (top >= 1) & (left < width - 3) & (top < height - 3)
-        left, top, along, down = left[good], top[good], (column - left)[good], (row - top)[good]
+        good = still_land & (left >= 4) & (top >= 4) & (left < width - 6) & (top < height - 6)
+        left = left[good]
 
-        def sampled(picture):
-            return ((picture[top, left] * (1 - along) + picture[top, left + 1] * along) * (1 - down)
-                    + (picture[top + 1, left] * (1 - along) + picture[top + 1, left + 1] * along) * down)
+        every = max(left.size // 700_000, 1)
+        column, row, here = column[good][::every], row[good][::every], matte.mean(-1).astype(np.float64)[good][::every]
 
-        across = sampled(np.pad((last[:, 2:] - last[:, :-2]) / 2, ((0, 0), (1, 1))))
-        updown = sampled(np.pad((last[2:] - last[:-2]) / 2, ((1, 1), (0, 0))))
-        off = matte.mean(-1).astype(np.float64)[good] - sampled(last)
-        weight = np.abs(off) <= 3.0 * np.median(np.abs(off)) + 1e-6  # not what the other frame did not show
-        shift = np.linalg.lstsq(np.stack([across, updown], -1)[weight], off[weight], rcond=None)[0]
-        found["jitter_change"], found["jitter_change_seen"] = change.tolist(), shift.tolist()
+        def off(shift):
+            """The last picture laid on this one, moved by `shift`, against it."""
+            x_at, y_at = column + shift[0], row + shift[1]
+            x_left, y_top = np.floor(x_at).astype(int), np.floor(y_at).astype(int)
+            x_part, y_part = x_at - x_left, y_at - y_top
+            seen = ((last[y_top, x_left] * (1 - x_part) + last[y_top, x_left + 1] * x_part) * (1 - y_part)
+                    + (last[y_top + 1, x_left] * (1 - x_part) + last[y_top + 1, x_left + 1] * x_part) * y_part)
+            return seen - here
+
+        def tried(size_of):
+            """Not solved for: a slope read from a picture as fine as grass makes the step a quarter of its size."""
+            shift, size = np.zeros(2), 0.5
+            while size > 0.02:
+                tries = [(size_of(off(shift + size * np.array(way))), way) for way in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1))]
+                best = min(tries)[1]
+                if best == (0, 0):
+                    size /= 2
+                elif np.abs(shift).max() > 1.5:
+                    break
+                else:
+                    shift = shift + size * np.array(best)
+            return shift.tolist()
+
+        # A place between two pixels is their mean, softer than either: the mean difference leans to whole pixels for it (by .19 on grass from above),
+        # the mean square to halves (by .18 on an olive wood). One of the two must find the step. What the other frame did not show counts .1 at most.
+        difference = lambda apart: float(np.minimum(np.abs(apart), 0.1).mean())
+        found["jitter_change"], found["jitter_change_seen"] = change.tolist(), [tried(difference), tried(lambda apart: float((apart * apart).mean()))]
+        # And no wrong reading of the same two numbers may fit better, where it lies far enough off to be told apart.
+        along, across = change
+        readings = {"no step": (0, 0), "x turned": (-along, across), "y turned": (along, -across), "both turned": (-along, -across), "swapped": (across, along), "swapped and turned": (-across, -along)}
+        fits = {name: difference(off(step)) for name, step in readings.items() if np.hypot(*(np.array(step) - change)) >= 0.2}
+        found["jitter_misses_by"], found["jitter_readings"] = difference(off(change)), fits
 
     distance = now.get("specular_hit_distance")
     if distance is not None:
         found["sky_distance_not_far"] = share(distance[..., 0] < 65504, sky)
         found["land_distance_0"] = share(distance[..., 0] == 0, land)
+        found["land_distance_far"] = share(distance[..., 0] >= 65504, land)
+        found["rough_distance_far"] = share(distance[..., 0] >= 65504, rough)
     found["output_below_0"] = int((now["output"][..., :3] < 0).sum())
     return found
 
@@ -470,26 +519,42 @@ def judge_rr(found):
     say("numbers", not bad, f"not a number: {bad or 'none'}")
     say("color", found["color_below_0"] == 0 and found["color_is_the_matte_colour"] <= 0.01,
         f"{found['color_below_0']} values below 0, {found['color_is_the_matte_colour']:.4f} of the land is the matte colour itself, the highest {found['color_highest']:.3f}")
-    say("diffuse_albedo", found["sky_matte_not_half"] == 0 and found["both_colours_0"] == 0, f"{found['sky_matte_not_half']:.4f} of the sky is not .5, {found['both_colours_0']} pixels have both colours 0")
-    say("albedos", found["matte_over_shine"] >= 0.7, f"the matte colour is over the shine's on {found['matte_over_shine']:.4f} of the land")
-    say("specular_albedo", found["sky_shine_not_0"] == 0 and found["shine_beyond_1"] == 0, f"{found['sky_shine_not_0']:.4f} of the sky is not 0, {found['shine_beyond_1']} pixels beyond 0 to 1")
-    say("normals", found["normals_not_of_length_1"] <= 0.001 and found["normals_off_the_depths"] <= 5.0,
-        f"{found['normals_not_of_length_1']:.4f} of the land has not length 1, the middle angle to the depth's own {found['normals_off_the_depths']:.2f} degrees")
+    say("diffuse_albedo", found["sky_matte_not_half"] == 0 and found["both_colours_0"] == 0, f"{found['sky_matte_not_half']:.2g} of the sky is not .5, {found['both_colours_0']} pixels have both colours 0")
+    say("albedos", found["matte_over_shine"] >= 0.7 or found["rough_land"] < 0.001, f"the matte colour is over the shine's on {found['matte_over_shine']:.4f} of the rough land")
+    say("specular_albedo", found["sky_shine_not_0"] == 0 and found["shine_beyond_1"] == 0, f"{found['sky_shine_not_0']:.2g} of the sky is not 0, {found['shine_beyond_1']} pixels beyond 0 to 1")
+    misread = found["slopes"] >= 30 and (found["normals_off_on_slopes"] >= 30.0 or found["normals_off_so_read"] < 0.8 * found["normals_off_on_slopes"] - 1.0)
+    say("normals", found["normals_not_of_length_1"] <= 0.001 and found["normals_off_as_a_whole"] <= 10.0 and not misread,
+        f"{found['normals_not_of_length_1']:.4f} of the land has not length 1; to the depth's own the whole land is {found['normals_off_as_a_whole']:.2f} degrees off, "
+        f"slopes {found['normals_off_on_slopes']:.2f}, there the best other reading ({found['normals_better_read_as']}) {found['normals_off_so_read']:.2f}")
+    if found["slopes"] < 30:
+        print("NOTE normals: under 30 slopes: this picture says nothing about a turned or swapped x and z")
     say("roughness", found["formats"].get("roughness") == 61, f"format {found['formats'].get('roughness')}, R8_UNORM is 61")
-    say("depth", found["formats"].get("depth") == 41 and found["depth_straight"] >= 0.9, f"format {found['formats'].get('depth')}, R32_FLOAT is 41; straight on {found['depth_straight']:.4f} of the land")
+    say("depth", found["formats"].get("depth") == 41 and found["depth_beyond_0_to_1"] == 0 and found["depth_of_the_land"] > 0.5 and found["sky_and_normals_differ"] <= 0.001,
+        f"format {found['formats'].get('depth')}, R32_FLOAT is 41; {found['depth_beyond_0_to_1']} pixels beyond 0 to 1; "
+        f"the middle of the land at {found['depth_of_the_land']:.4f} (over .5: two near planes away; turned, it is under); on {found['sky_and_normals_differ']:.4f} of the picture depth and normals do not agree what is sky")
     say("motion", found["motion_right"] >= 0.95, f"{found['motion_right']:.4f} of the land moves as its depth and the cameras say, the ground up to {found['ground_motion_largest']:.2f} pixels")
     if found["ground_motion_largest"] < 0.5:
-        print("NOTE motion: the camera stands: this picture says nothing about its sign")
+        print("NOTE motion: the camera stands: this picture says nothing about its sign, nor about the depth's unit")
     if "jitter_change" in found:
-        apart = np.hypot(*(np.array(found["jitter_change"]) - np.array(found["jitter_change_seen"])))
-        say("jitter", apart <= 0.1 and max(map(abs, found["jitter"])) <= 0.5, f"it changed by {np.round(found['jitter_change'], 3).tolist()}, the pictures by {np.round(found['jitter_change_seen'], 3).tolist()} pixels")
+        apart = min(np.hypot(*(np.array(found["jitter_change"]) - np.array(seen))) for seen in found["jitter_change_seen"])
+        better = min(found["jitter_readings"], key=found["jitter_readings"].get, default=None)
+        fits = better is None or found["jitter_misses_by"] < found["jitter_readings"][better]
+        say("jitter", apart <= 0.1 and fits and max(map(abs, found["jitter"])) <= 0.5,
+            f"it changed by {np.round(found['jitter_change'], 3).tolist()}, the pictures by {' or '.join(str(np.round(seen, 3).tolist()) for seen in found['jitter_change_seen'])} pixels; off by {found['jitter_misses_by']:.5f} as told"
+            + (f", {found['jitter_readings'][better]:.5f} the best other reading ({better})" if better else ""))
+        for axis, step in zip("xy", found["jitter_change"]):
+            if abs(step) < 0.1:
+                print(f"NOTE jitter: its {axis} changed by under .1 pixel: this picture says nothing about that sign")
     else:
-        print("NOTE jitter: it changed by under .15 pixel, not judged")
+        print("NOTE jitter: the matte colour has no pattern: not judged")
     if "specular_hit_distance" in found["none"]:
         say("specular_hit_distance", False, "not given")
     else:
-        say("specular_hit_distance", found["formats"]["specular_hit_distance"] == 54 and found["sky_distance_not_far"] == 0,
-            f"format {found['formats']['specular_hit_distance']}, R16_FLOAT is 54; {found['sky_distance_not_far']:.4f} of the sky is not at the far end; none on {found['land_distance_0']:.4f} of the land")
+        say("specular_hit_distance", found["formats"]["specular_hit_distance"] == 54 and found["sky_distance_not_far"] == 0 and found["rough_distance_far"] < 0.999,
+            f"format {found['formats']['specular_hit_distance']}, R16_FLOAT is 54; {found['sky_distance_not_far']:.2g} of the sky is not at the far end; "
+            f"none on {found['land_distance_0']:.4f} of the land, the sky's on {found['land_distance_far']:.4f}, on {found['rough_distance_far']:.4f} of the rough land")
+        if found["rough_land"] < 0.001:
+            print("NOTE specular_hit_distance, albedos: hardly any rough land: this picture cannot tell a mirrored sky from a distance nobody wrote, nor the two colours apart")
     if "mirrors_painted" not in found or found["mirrors_painted"] == 0:
         print(f"NOTE mirrors: none in this picture{', but the paths brought some of another frame' if found.get('mirrors_of_another_frame') else ''}")
     else:
@@ -640,11 +705,21 @@ def rr_faults():
             textures[name] = textures[name].copy()
             textures[name][350, 5] = 0
 
+    def normals(change):
+        def changed(textures, _numbers):
+            textures["normals"] = textures["normals"].copy()
+            textures["normals"][..., :3] = change(textures["normals"][..., :3])
+        return changed
+
     in_sky = lambda textures: textures["depth"][..., 0] >= 1.0
     return {
         "color_albedo": ("color", pointer("color", "diffuse_albedo")), "albedos_swapped": ("albedos", swapped), "view_identity": ("normals", number("world_to_view", lambda _: np.eye(4).reshape(-1).tolist())),
         "roughness_depth": ("roughness", pointer("roughness", "depth")), "depth_roughness": ("depth", pointer("depth", "roughness")),
         "motion_sign": ("motion", number("mv_scale", lambda scale: [-part for part in scale])), "jitter_sign": ("jitter", number("jitter", lambda jitter: [-part for part in jitter])),
+        "jitter not told": ("jitter", number("jitter", lambda _: [0.0, 0.0])), "normals z turned": ("normals", normals(lambda normal: normal * np.array([1, 1, -1], np.float16))),
+        "normals x and z swapped": ("normals", normals(lambda normal: normal[..., ::-1])), "normals all up": ("normals", normals(lambda normal: np.broadcast_to(np.array([0, 1, 0], np.float16), normal.shape))),
+        "depth turned": ("depth", lambda textures, _numbers: textures.update(depth=1.0 - textures["depth"])),
+        "hit distance nobody wrote": ("specular_hit_distance", texel("specular_hit_distance", lambda _: np.s_[:], 65504)),
         "sky colour 0": ("diffuse_albedo", texel("diffuse_albedo", in_sky, 0.0)), "one pixel not a number": ("numbers", texel("color", lambda _: (100, 100), np.nan)),
         "both colours 0": ("diffuse_albedo", both_black), "no hit distance": ("specular_hit_distance", lambda textures, _numbers: textures.update(specular_hit_distance=None)),
         "the mirrors a frame late": ("mirrors", texel("normals", lambda _: np.s_[300:340, 200:260, :3], (0.0, 1.0, 0.0))),  # nothing painted: the mirror's own
