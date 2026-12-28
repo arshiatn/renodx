@@ -31,6 +31,7 @@ namespace twattila::dlaa_helper::uses {
 
 // The logged methods' vtable slots (d3d12.h's ID3D12GraphicsCommandList4 order: COM's binary layout).
 enum Method : size_t {
+  CLOSE = 9,
   RESET = 10,
   DISPATCH = 14,
   COPY_BUFFER_REGION = 15,
@@ -99,6 +100,7 @@ class Log {
       }
     }
     table_.assign(original, original + ((found != newer.end()) ? found->second : 77));
+    table_[CLOSE] = reinterpret_cast<void*>(&Close);
     table_[RESET] = reinterpret_cast<void*>(&Reset);
     table_[DISPATCH] = reinterpret_cast<void*>(&Dispatch);
     table_[COPY_BUFFER_REGION] = reinterpret_cast<void*>(&CopyBufferRegion);
@@ -212,6 +214,15 @@ class Log {
   }
   static ListState& State(ID3D12GraphicsCommandList4* self) { return active_->lists_[self]; }
 
+  // D3D12's Reset puts the list's own vtable pointer back (Windows' runtime and the Agility SDK, DRED on or off), since the
+  // Agility SDK 1.621 its Close too: the copy goes back in, or the log ends at each list's first of them.
+  static HRESULT KeepLogged(ID3D12GraphicsCommandList4* self, HRESULT result) {
+    if (*reinterpret_cast<void***>(self) == original_) {
+      *reinterpret_cast<void***>(self) = active_->table_.data();
+    }
+    return result;
+  }
+  static HRESULT STDMETHODCALLTYPE Close(ID3D12GraphicsCommandList4* self) { return KeepLogged(self, Original<CLOSE>(&Close)(self)); }
   static HRESULT STDMETHODCALLTYPE Reset(ID3D12GraphicsCommandList4* self, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline) {
     {
       const std::lock_guard lock(active_->mutex_);
@@ -219,13 +230,7 @@ class Log {
       state = {.pipeline = pipeline};
       active_->Begin(&state, "(list start)");
     }
-    const HRESULT result = Original<RESET>(&Reset)(self, allocator, pipeline);
-    // D3D12's Reset puts the list's own vtable pointer back (Windows' runtime and the Agility SDK, DRED on or off;
-    // Close keeps it): the copy goes back in, or the log ends at each list's first Reset.
-    if (*reinterpret_cast<void***>(self) == original_) {
-      *reinterpret_cast<void***>(self) = active_->table_.data();
-    }
-    return result;
+    return KeepLogged(self, Original<RESET>(&Reset)(self, allocator, pipeline));
   }
   static void STDMETHODCALLTYPE Dispatch(ID3D12GraphicsCommandList4* self, UINT x, UINT y, UINT z) {
     {
