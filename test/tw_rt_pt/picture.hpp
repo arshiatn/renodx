@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
@@ -280,6 +281,10 @@ class Picture {
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
   std::vector<TextChange> changes;    // and with these planted faults
+  // The passes that walk paths as compute shaders, the reuse passes' tests of a group inside: RTXDI's other form, which the helper does not run
+  // (rt_pt_spatial.hlsl says why). `group_tests`, false a planted fault: the helper's form without its passes behind them.
+  bool compute_form = false;
+  bool group_tests = true;
   bool changed_units = false;         // the picture's own units too
   std::map<std::string, std::vector<uint8_t>> more_constants;  // a pass's own cbuffers by their names
   std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: a black cube is enough)
@@ -462,17 +467,32 @@ class Picture {
     return (half_thin != HalfThin::NONE) ? HangHalves() : Fill();
   }
 
-  // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
+  // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`: as the helper runs it, the
+  // passes that walk paths by ray generation shaders and rt_pt_group_tests.hlsl behind the reuse passes where rt_pt_host.hpp PtPassesOf has it.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
-    defines.insert(defines.end(), more_defines.begin(), more_defines.end());
+    const std::string temporal_pass = "rt_pt_temporal.hlsl";
+    const std::string spatial_pass = "rt_pt_spatial.hlsl";
+    const std::string group_pass = "rt_pt_group_tests.hlsl";
+    // build.ps1 makes the group's tests once for all the forms of the passes before them: they get no define of a scene, a fault or a form, but those
+    // that say how the tests' own sums are done.
+    const bool group_test = file == group_pass;
+    if (!group_test) {
+      defines.insert(defines.end(), more_defines.begin(), more_defines.end());
+    }
     if (file.empty() || !hybrid_flags) {
       defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
     }
-    if (!file.empty()) {
+    if (!file.empty() && !group_test) {
       defines.insert(defines.end(), module_defines.begin(), module_defines.end());
     }
+    const bool ray_generation = !compute_form && (file == "rt_pt_initial.hlsl" || file == temporal_pass || file == spatial_pass || file == "rt_pt_water.hlsl");
+    std::vector<std::string> group_defines;
+    if (ray_generation) {
+      std::ranges::copy_if(defines, std::back_inserter(group_defines), [](const std::string& define) { return define == STRICT_DEFINE || define == "CONTROL_BOIL_NARROW"; });
+      defines.emplace_back(RAY_GENERATION_DEFINE);
+    }
     const bool micromaps = form_ != LeafForm::ALPHA_TESTED;
-    if (micromaps) {
+    if (micromaps && !group_test) {
       defines.emplace_back(MICROMAPS_DEFINE);
     }
     std::string name = file;
@@ -634,15 +654,19 @@ class Picture {
         {"pt_previous_specular_rough", texture(previous_[2])},
         {"picture_rows", {.resource = rows_.Get(), .elements = PICTURE_PIXELS * 6, .stride = 16}}};
     for (const auto& [name, view] : added) bound[name] = view;
-    UINT group_x = 1;
-    UINT group_y = 1;
-    UINT group_z = 1;
-    kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
     sent_dispatch = std::format("{} of frame {}", file.empty() ? "picture.hlsl" : file, constants.runtime.frameIndex);
     std::map<std::string, std::vector<uint8_t>> cbuffers = {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}, {"HitsRoom", hits_room}};
     cbuffers.insert(more_constants.begin(), more_constants.end());
-    return gpu_->Run(kernel->second, bound, cbuffers,
-                     {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
+    // The helper sends the rays of ReSTIR PT's passes for whole blocks of 8 pixels, the water's for the picture's own (rt_d3d12.hpp).
+    const uint32_t block = (ray_generation && file != "rt_pt_water.hlsl") ? 8 : 1;
+    const auto groups = [block](uint32_t pixels, uint32_t group) { return (((pixels + block - 1) / block * block) + group - 1) / group; };
+    if (!gpu_->Run(kernel->second, bound, cbuffers, {groups(PICTURE_WIDTH, kernel->second.group[0]), groups(PICTURE_HEIGHT, kernel->second.group[1]), 1})) return false;
+    const twattila::dlaa_helper::PtPasses passes = twattila::dlaa_helper::PtPassesOf(constants.restirPT);
+    if (!ray_generation || !group_tests || !((file == temporal_pass && passes.boiling_filter) || (file == spatial_pass && passes.firefly_test))) return true;
+    if (file == spatial_pass) {
+      group_defines.emplace_back("PT_FIREFLIES");
+    }
+    return Run(group_pass, group_defines, constants, now, before);
   }
 
   // This frame's positions as the last frame's.

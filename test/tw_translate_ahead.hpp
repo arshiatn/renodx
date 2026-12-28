@@ -106,6 +106,28 @@ class Pipeline final : public Child<ID3D12PipelineState, ID3D12Pageable> {
   TW_REFUSED(GetCachedBlob, ID3DBlob**)
 };
 
+class StateProperties final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ID3D12StateObjectProperties> {
+ public:
+  void* STDMETHODCALLTYPE GetShaderIdentifier(LPCWSTR) override { return identifier_.data(); }
+  TW_NOTHING(UINT64, GetShaderStackSize, LPCWSTR)
+  TW_NOTHING(UINT64, GetPipelineStackSize)
+  TW_NOTHING(void, SetPipelineStackSize, UINT64)
+
+ private:
+  std::array<uint8_t, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES> identifier_ = {};
+};
+
+class StateObject final : public Child<ID3D12StateObject, ID3D12Pageable> {
+ public:
+  using Child::Child;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) noexcept override {
+    return (iid == __uuidof(ID3D12StateObjectProperties)) ? properties_.CopyTo(iid, out) : Child::QueryInterface(iid, out);
+  }
+
+ private:
+  ComPtr<StateProperties> properties_ = Microsoft::WRL::Make<StateProperties>();
+};
+
 class Allocator final : public Child<ID3D12CommandAllocator, ID3D12Pageable> {
  public:
   using Child::Child;
@@ -270,6 +292,7 @@ class Device final : public Object<ID3D12Device5, ID3D12Device4, ID3D12Device3, 
   HRESULT STDMETHODCALLTYPE CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC*, REFIID iid, void** queue) override { return Made<Queue>(iid, queue); }
   HRESULT STDMETHODCALLTYPE CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE, REFIID iid, void** allocator) override { return Made<Allocator>(iid, allocator); }
   HRESULT STDMETHODCALLTYPE CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID iid, void** pipeline) override { return Made<Pipeline>(iid, pipeline); }
+  HRESULT STDMETHODCALLTYPE CreateStateObject(const D3D12_STATE_OBJECT_DESC*, REFIID iid, void** state_object) override { return Made<StateObject>(iid, state_object); }
   HRESULT STDMETHODCALLTYPE CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID iid, void** list) override { return Made<List>(iid, list); }
   HRESULT STDMETHODCALLTYPE CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID iid, void** heap) override { return Made<DescriptorHeap>(iid, heap, *desc); }
   HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID iid, void** root) override { return Made<Child<ID3D12RootSignature>>(iid, root); }
@@ -365,7 +388,6 @@ class Device final : public Object<ID3D12Device5, ID3D12Device4, ID3D12Device3, 
   TW_REFUSED(EnumerateMetaCommands, UINT*, D3D12_META_COMMAND_DESC*)
   TW_REFUSED(EnumerateMetaCommandParameters, REFGUID, D3D12_META_COMMAND_PARAMETER_STAGE, UINT*, UINT*, D3D12_META_COMMAND_PARAMETER_DESC*)
   TW_REFUSED(CreateMetaCommand, REFGUID, UINT, const void*, SIZE_T, REFIID, void**)
-  TW_REFUSED(CreateStateObject, const D3D12_STATE_OBJECT_DESC*, REFIID, void**)
   TW_NOTHING(D3D12_DRIVER_MATCHING_IDENTIFIER_STATUS, CheckDriverMatchingIdentifier, D3D12_SERIALIZED_DATA_TYPE, const D3D12_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER*)
 
  private:

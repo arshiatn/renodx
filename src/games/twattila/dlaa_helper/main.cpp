@@ -1253,6 +1253,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const twattila::dlaa_helper::RtScene12* scene = nullptr;  // the recording's (null: none on its way)
     uint32_t traces = 0;
     uint32_t waits = 0;
+    uint32_t making = 0;  // the last trace that found ReSTIR PT's programs still being made (0: none did)
+    bool held = false;    // the start waits for them (said once)
   };
   const uint32_t record_frames = std::max(record_number(L"RENODX_TW_RECORD_FRAMES", 2), 1u);
   Recorder recorder = {.at = record_number(L"RENODX_TW_RECORD_AT", UINT32_MAX), .frames = record_frames};
@@ -1299,6 +1301,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         recorder.at = std::max(frame, named);
         say(std::format("[TW recorder] renodx_record_now found at frame {}: {} frames from frame {} on.", frame, recorder.frames, recorder.at));
       }
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      // A recorded request waits for ReSTIR PT's programs (rt_d3d12.hpp TakePipelines, the lock step), on a cold driver over a minute: longer
+      // than the add-on's watcher lets the GPU work stand, so it ended the helper (12-27). The sets are asked for one behind the other (the
+      // hits' materials some frames after the first): the start waits until none was being made for this many traces. Not in `waits`.
+      constexpr uint32_t STEADY_TRACES = 120;
+      if (scene->MakingUnified()) {
+        recorder.making = recorder.traces;
+      }
+      if (recorder.making != 0 && recorder.traces - recorder.making < STEADY_TRACES) {
+        if (recorder.at != UINT32_MAX && frame >= recorder.at && !std::exchange(recorder.held, true)) {
+          say(std::format("[TW recorder] Frame {}: ReSTIR PT's programs are still being made; the recording starts {} traces after them.", frame, STEADY_TRACES));
+        }
+        return;
+      }
+      recorder.held = false;
+#endif
       if (recorder.at == UINT32_MAX || frame < recorder.at) return;
       std::string why;
       bool refused = false;
