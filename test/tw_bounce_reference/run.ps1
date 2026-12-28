@@ -1,10 +1,9 @@
-# GT-VBGI's scalar Light Bounce against exact references (tests.cpp, R-977 / R-1959's gate) at 3840 x 2160, on the graphics card
-# only, under a shared, declared GPU ticket. The shaders are compiled into a cache before the ticket. A run is stopped at
-# -LimitMinutes. The gate for the arms in question: -TestArgs '--trim'.
-# C0 and every arm compile from a snapshot of src\games\twattila at $TraceCommit (today's
-# trace, read from git, d_r1959_vbgi_1217 sec. 6.3 C0), so the gate does not move when the shipped trace changes.
-# -SkipBuild: run the built exe again; -BuildOnly: build, no run. -TestArgs: passed on (--frames N, --blocks letters,
-# --scene N, --first: a smoke run); gate.py joins the logs of a gate run in parts (--blocks A --scene 0, ...).
+# The Light Bounce of this tree against exact light (tests.cpp --shipped; -TestArgs: one of its tools instead) at 3840 x 2160, on the
+# graphics card only, under a shared, declared GPU ticket. The shaders are compiled into a cache before the ticket. A run is stopped at
+# -LimitMinutes.
+# The forms it is compared with compile from a snapshot of src\games\twattila at $TraceCommit (read from git), so they do not move
+# when the shipped trace changes.
+# -SkipBuild: run the built exe again; -BuildOnly: build, no run.
 # -Scale 2 or 1 (with a -TestBuild of its own): the trace at Half or Full, for --shipped with --frame alone.
 # -TestBuild: the folder of the exe and the snapshot (default testbin\tw_bounce_reference\<worktree>). The run waits between draws
 # while tools\tw\quiet_run.lock exists (RENODX_TW_QUIET_LOCK).
@@ -40,6 +39,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $snapshot 'src\games\twattila\light_
   Remove-Item -LiteralPath $archive
 }
 $shaders = Join-Path $snapshot 'src\games\twattila'
+if ($TestArgs.Count -eq 0) { $TestArgs = @('--shipped', (Join-Path $repairRoot 'src\games\twattila')) }
 # tests.cpp fills today's LightBounceConstants (--shipped's shaders read it too). The snapshot's shaders find their constants in it while
 # the snapshot's fields stand first in it, in their order; newer ones stand behind them, in place of its paddings, which none of its
 # shaders reads.
@@ -93,4 +93,4 @@ $text = "exe $sha part $($TestArgs -join ' ') $($started.ToString('MM-dd HH:mm:s
 Remove-Item -LiteralPath "$Log.out", "$Log.err"
 Get-Content -LiteralPath $Log -Tail 3
 "$seconds s on the card"
-if ($code -ne 0) { throw "Light Bounce reference test: exit $code (0 VALID, 1 NOT VALID, 2 smoke)" }
+if ($code -ne 0) { throw "Light Bounce reference test: exit $code (0 VALID, 1 NOT VALID, 2 nothing asked)" }
