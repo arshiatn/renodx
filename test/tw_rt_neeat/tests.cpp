@@ -19,7 +19,8 @@
 //    every second torch under it (ours: the mark and the split of the game's light are our wiring).
 // Faults (each must fail the part named) in the bridge, the shaders, the host's steps, constants and maps.
 // A mean whose error is over its limit is UNJUDGED: the run then ends with 3, never in PASS.
-// tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> [parts, all: 12345]
+// 6. rt_path.cs_6_5.hlsl's reflections: the weight of their votes with NVIDIA's material on the light, and that no vote changes the light.
+// tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> [parts, all: 123456]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -46,6 +47,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_neeat_host.hpp"
 #include "../part_names.hpp"
+#include "../tw_ray_scene.hpp"
 
 using namespace twattila::dlaa_helper;
 using twattila::dlaa_bridge::RT_LIGHT_LINEAR;
@@ -1434,6 +1436,126 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   Report(worst <= 1e-5 && std::abs(along - even) < 1e-6 && aside < 1e-6 && centers && chances, std::format("5 LightPoint: at most {:.1e} m off the sphere's near side, mean direction {:.6f} along (even over the cone: {:.6f}), {:.1e} aside; its chance RTXPT's {}; size 0 and from inside: the centre, chance 1 {}", worst, along, even, aside, chances, centers));
 }
 
+// Part 6: what a reflection's path tells the lists. A floor whose rays meet a ceiling lit by 40 torches, one ray and one vote a pixel, with
+// NVIDIA's material on the light (PATH_REFLECT_MATERIAL) and without it, the same draws and lists. At F0 1 the Fresnel is 1 at every angle:
+// the vote's weight is the plain one x her many bounces, a mirror's the plain one. And the light is no matter of the votes: a fault in them
+// leaves every texel's bytes. NVIDIA room: none, her rooms show light and never a vote (RTXPT RegressionTesting, vk_gltf_renderer, Khronos').
+void PartReflectionVotes(gpu::Device* gpu, const Paths& paths) {
+  constexpr uint32_t W = 128;
+  constexpr uint32_t H = 96;
+  constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;
+  // PATH_REFLECTIONS, _GUIDES, _REFLECT_WHOLE, _LOCAL_LIGHTS, _REFLECT_ENVIRONMENT, _SQUARED_LOBE (rt_path.hlsli, rt_camera.hlsli).
+  constexpr uint32_t REFLECTIONS = 2u | 64u | 2048u | 8192u | 65536u | 536870912u;
+  constexpr std::array<float, 4> ROUGHNESSES = {0.f, 0.3f, 0.6f, 1.f};  // by the columns in turn, the first a mirror
+  constexpr std::array<float, 3> EYE = {6.4f, 2.f, 4.8f};
+  const tw_ray_scene::Scene ceiling = tw_ray_scene::BuildScene(gpu, {{{{-50.f, 5.f, -50.f}, {50.f, 5.f, -50.f}, {50.f, 5.f, 50.f}}}, {{{-50.f, 5.f, -50.f}, {50.f, 5.f, 50.f}, {-50.f, 5.f, 50.f}}}});
+  std::vector<std::array<float, 4>> positions;
+  std::vector<float> roughness;
+  std::vector<double> known;  // the many bounces at F0 1 [NV: RTXPT BxDF.hlsli:251-271]
+  for (uint32_t pixel = 0; pixel < W * H; ++pixel) {
+    const float x = (pixel % W + 0.5f) * 0.1f;
+    const float z = (pixel / W + 0.5f) * 0.1f;
+    const double way = std::hypot(double{x} - EYE[0], double{EYE[1]}, double{z} - EYE[2]);
+    positions.push_back({x, 0.f, z, static_cast<float>(way)});
+    roughness.push_back(ROUGHNESSES[pixel % ROUGHNESSES.size()]);
+    const double alpha = double{roughness.back()} * roughness.back();
+    known.push_back(1. + std::lerp(0.2 * alpha, (0.32 * alpha) + (1.94 * alpha * alpha), EYE[1] / way));
+  }
+  std::vector<std::array<float, 4>> sun(16, {0.f, 0.f, 0.f, 0.f});
+  sun[1] = {EYE[0], EYE[1], EYE[2], 1.f};
+  std::mt19937 random(6);
+  const auto number = [&random](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
+  std::vector<Torch> torches;  // over all of the ceiling that a mirror shows here
+  std::vector<std::array<float, 4>> listed;  // rt_scene.hlsli ListedLight: place and reach, colour and falloff (0 smooth)
+  for (uint32_t light = 0; light < 40; ++light) {
+    const Torch& torch = torches.emplace_back(Torch{.light = {.place = {number(-10.f, 23.f), number(1.5f, 4.f), number(-8.f, 18.f)}, .reach = number(8.f, 16.f)}, .colour = {number(10.f, 40.f), number(5.f, 20.f), number(1.f, 8.f)}});
+    listed.push_back({torch.light.place[0], torch.light.place[1], torch.light.place[2], torch.light.reach});
+    listed.push_back({torch.colour[0], torch.colour[1], torch.colour[2], 0.f});
+  }
+  std::vector<gpu::ComPtr<ID3D12Resource>> kept;
+  const auto texture = [&](uint32_t width, uint32_t height, DXGI_FORMAT format, const void* data, uint32_t texel_size) {
+    kept.push_back(gpu->Texture(width, height, format));
+    if (data != nullptr) gpu->WriteTexture(kept.back().Get(), data, texel_size);
+    return gpu::View{kept.back().Get(), format};
+  };
+  const auto buffer = [&](const void* data, size_t size, DXGI_FORMAT format, UINT elements, UINT stride) {
+    kept.push_back(gpu->Buffer(size));
+    gpu->Write(kept.back().Get(), data, size);
+    return gpu::View{kept.back().Get(), format, elements, stride};
+  };
+  const std::array<uint32_t, 4> no_record = {};
+  gpu::Views views = {{"positions", texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, positions.data(), 16)},
+                      {"guide_normals", texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<std::array<float, 4>>(size_t{W} * H, {0.f, 1.f, 0.f, 0.f}).data(), 16)},
+                      {"guide_roughness", texture(W, H, DXGI_FORMAT_R32_FLOAT, roughness.data(), 4)},
+                      {"specular_f0_guide", texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, std::vector<uint32_t>(size_t{W} * H, 0x00FFFFFFu).data(), 4)},
+                      {"sun", texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, sun.data(), 16)},
+                      {"reflection", texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 8)},
+                      {"lights_all", buffer(listed.data(), listed.size() * sizeof(listed[0]), DXGI_FORMAT_UNKNOWN, 40, 32)},
+                      {"records", buffer(no_record.data(), sizeof(no_record), DXGI_FORMAT_R32G32B32A32_UINT, 1, 0)},
+                      {"position_pool", {ceiling.positions.Get(), DXGI_FORMAT_UNKNOWN, ceiling.words}}};
+  gpu->Execute();
+  Lists lists(gpu, paths, W, H);
+  views.merge(lists.BridgeViews());
+  struct Told {
+    std::vector<float> weights;
+    std::vector<uint32_t> torches;
+    std::vector<uint64_t> light;
+  };
+  // build.ps1's rt_reflect_whole_neeat over a file of rt_path.cs_6_5.hlsl's, after a first frame's lists.
+  const auto tell = [&](const std::string& file, bool material) {
+    gpu::Pass pass = gpu->Compile(file, "main", {"-D", "TARGET_D3D12", "-D", "PATH_FIREFLY", "-D", "PATH_NEEAT", "-D", "PATH_REGIR", "-D", "REFLECT", "-D", "REFLECT_WHOLE_FORM", "-I", paths.rtxdi, "-I", paths.rtxpt + "\\Rtxpt\\Shaders"});
+    gpu->Bind(&pass, views, ceiling.tlas->GetGPUVirtualAddress());
+    gpu::Device::Set(&pass, "Settings", "width", W);
+    gpu::Device::Set(&pass, "Settings", "height", H);
+    gpu::Device::Set(&pass, "Settings", "frame", 1u);
+    gpu::Device::Set(&pass, "Settings", "light_size", 0.25f);
+    gpu::Device::Set(&pass, "Lights", "listed_lights", 40u);
+    gpu::Device::Set(&pass, "Paths", "path_flags", REFLECTIONS | (material ? PATH_REFLECT_MATERIAL : 0u));
+    gpu::Device::Set(&pass, "Paths", "path_samples", 1u);
+    gpu::Device::Set(&pass, "Paths", "lights_in_bounce", 128u | (5u << 16) | (1u << 19));  // LIGHTS_IN_PATHS, 5 looked at, 1 ray
+    lists.state.Forget();
+    lists.Trace(1, torches, NO_FILTER);
+    gpu->Dispatch(&pass, W / 8, H / 8, 1);
+    gpu->Execute();
+    return Told{.weights = gpu->ReadTexture<float>(lists.Get("u_feedbackTotalWeight")), .torches = gpu->ReadTexture<uint32_t>(lists.Get("u_feedbackCandidates")), .light = gpu->ReadTexture<uint64_t>(views["reflection"].resource)};
+  };
+  const std::string own_file = paths.Helper("rt_path.cs_6_5.hlsl");
+  const auto planted = [&](const std::string& name, const std::string& from, const std::string& to) {
+    const std::string path_file = Faulty(paths, "rt_path.hlsli", name, {{from, to}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
+    return Faulty(paths, "rt_path.cs_6_5.hlsl", name, {{"\"./rt_path.hlsli\"", "\"" + path_file + "\""}});
+  };
+  const std::string many_bounces = "(mirror ? 1.f : MaterialShineBounces(alpha, n_dot_v, f0))";
+  const Told plain = tell(own_file, false);
+  const Told shipped = tell(own_file, true);
+  const auto judge = [&](const Told& told, const std::string& fault) {
+    std::array<uint32_t, ROUGHNESSES.size()> votes = {};
+    std::array<double, ROUGHNESSES.size()> worst = {};
+    uint32_t none = 0;
+    uint32_t near_an_end = 0;  // of those NVIDIA cuts a vote's weight to
+    uint32_t other_torch = 0;
+    uint32_t lit = 0;
+    uint32_t other_light = 0;
+    for (uint32_t pixel = 0; pixel < W * H; ++pixel) {
+      other_torch += (told.torches[pixel] == plain.torches[pixel] && (told.weights[pixel] > 0.f) == (plain.weights[pixel] > 0.f)) ? 0 : 1;
+      lit += ((told.light[pixel] & 0xFFFFFFFFFFFFu) != 0) ? 1 : 0;  // its red, green and blue
+      other_light += (told.light[pixel] == shipped.light[pixel]) ? 0 : 1;
+      if (plain.weights[pixel] < 1e-3f || plain.weights[pixel] > 1e4f) {
+        ++((plain.weights[pixel] == 0.f) ? none : near_an_end);
+        continue;
+      }
+      const size_t band = pixel % ROUGHNESSES.size();
+      ++votes[band];
+      worst[band] = std::max(worst[band], std::abs((told.weights[pixel] / plain.weights[pixel] / known[pixel]) - 1.));
+    }
+    const bool holds = std::ranges::max(worst) <= 1e-4;
+    Report(holds == fault.empty() && std::ranges::min(votes) >= 1000 && lit >= 4000 && other_torch == 0 && other_light == 0,
+           std::format("6 {}a reflection's votes with NVIDIA's material: x her many bounces but for {:.4f} % (a mirror), {:.4f}, {:.4f}, {:.4f} % at worst (roughness 0.3, 0.6, 1); {} to {} votes each, {} pixels without one, {} left out, {} for another torch; {} of {} lit texels of other light", fault.empty() ? "" : "fault " + fault + ": ", 100. * worst[0], 100. * worst[1], 100. * worst[2], 100. * worst[3], std::ranges::min(votes), std::ranges::max(votes), none, near_an_end, other_torch, other_light, lit));
+  };
+  judge(shipped, "");
+  judge(tell(planted("votes_without_many_bounces", " * " + many_bounces, ""), true), "votes_without_many_bounces");
+  judge(tell(planted("a_mirrors_votes_too", many_bounces, "MaterialShineBounces(alpha, n_dot_v, f0)"), true), "a_mirrors_votes_too");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1443,8 +1565,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]};
-  const std::string parts = (argc > 7) ? argv[7] : "12345";
-  renodx_test::PartNames(parts, {"1", "2", "3", "4", "5"});
+  const std::string parts = (argc > 7) ? argv[7] : "123456";
+  renodx_test::PartNames(parts, {"1", "2", "3", "4", "5", "6"});
   const auto start = std::chrono::steady_clock::now();
   const auto done = [&start](const char* part) { std::printf("-- %s done at %.1f s\n", part, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()); };
   if (Asked(parts, '1')) PartHost(paths);
@@ -1482,6 +1604,10 @@ int main(int argc, char** argv) {
     PartFirstSurface(&gpu, paths);
     done("part 5");
   }
+  if (Asked(parts, '6')) {
+    PartReflectionVotes(&gpu, paths);
+    done("part 6");
+  }
   if (failures != 0) {
     std::printf("FAILED: %d\n", failures);
     return 1;
@@ -1490,6 +1616,6 @@ int main(int argc, char** argv) {
     std::printf("UNJUDGED: %d rows, no PASS\n", unjudged);
     return 3;
   }
-  std::printf("PASS%s\n", (parts == "12345") ? "" : " (not every part)");
+  std::printf("PASS%s\n", (parts == "123456") ? "" : " (not every part)");
   return 0;
 }

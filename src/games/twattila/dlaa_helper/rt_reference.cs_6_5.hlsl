@@ -418,7 +418,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float4 f0_texel = specular_f0_guide[pixel];
     const bool material = whole && (path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;
     const float3 f0 = LobeF0(f0_texel.rgb);
-    const float3 many_bounces = ((material && !mirror) ? ManyBounces(f0, LobeMeanWeight(max(view_local.z, 0.f), alpha)) : 1.f);
+    const float3 many_bounces = ((material && !mirror) ? MaterialShineBounces(alpha, max(view_local.z, 0.f), f0) : 1.f);
 #endif
     // The texel's and group's Sobol seeds. RefRandom hashes (texel, sample, dimension ^ the seed word), so it meets this
     // input only for dimension 0xFFFFFFFF, which none uses.
