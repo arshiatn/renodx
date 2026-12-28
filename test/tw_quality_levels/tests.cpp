@@ -120,7 +120,7 @@ struct Game {
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
                             .ssr_hierarchical = &hierarchical, .has_amd_reflections = true,
                             .lights_in_bounce = &rays.lights_in_bounce, .light_ratio = &rays.light_ratio, .torch_di = true,
-                            .unified = true, .quality_levels = true, .every_row = false});
+                            .unified = true, .nrd_exact = true, .quality_levels = true, .every_row = false});
     renodx::utils::settings::settings = &settings;
     renodx::utils::settings::LoadSettings(renodx::utils::settings::GetCurrentPresetName());
     Set("AntiAliasing", method);
@@ -439,6 +439,20 @@ static bool WhatIsShown() {
     EXPECT(core::SettingsOf(game.rays, game.aa, 1.f).path_bounces == static_cast<uint32_t>(bounces));
     game.Set(BOUNCES, kept);
     EXPECT(game.Shown() == "Low");
+  }
+  // Without a level ever chosen NRD Exact Light says Custom too, where NRD cleans; under Ray Reconstruction it does nothing.
+  {
+    NewFile(NVIDIA);
+    const Game other(NVIDIA);
+    other.Press("RT/PT");
+    other.Set(page::LEVEL_KEY, LEVEL_NONE);
+    EXPECT(other.Shown() == "High");
+    other.Set(EXACT, 1.f);
+    EXPECT(other.Shown() == "High");
+    bridge_api::bridge.rr_refused = true;
+    EXPECT(other.Shown() == "Custom");
+    other.Set(EXACT, 0.f);
+    EXPECT(other.Shown() == "High");
   }
   // From a Low changed by hand up to High: the reflections are rays again, also with a restart between.
   for (const bool restart : {false, true}) {

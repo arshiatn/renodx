@@ -949,7 +949,7 @@ constexpr uint32_t RT_SCENE_KEEP_LAST = 65536;
 // the ray-traced bias correction, its shares are weighed by RTXDI's ReSTIR PT rule and its bright spots held back by RTXDI's own filter
 // (rt_gi_bridge.hlsli). [OURS: the three as one row; together they bring that light to .2 % of exact.]
 // It holds for every request of the frame: they read their frame's trace's.
-constexpr uint32_t RT_SCENE_NRD_EXACT = 1u << 17;
+constexpr uint32_t RT_SCENE_NRD_EXACT = 1u << 30;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

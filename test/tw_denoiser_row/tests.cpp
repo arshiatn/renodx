@@ -104,7 +104,7 @@ struct Game {
     core::AppendSettings(&settings, &rays, &aa, true, true, feature::AA_SECTION, &strength);
     settings.push_back(new Setting{.key = "light_bounce_denoise", .binding = new float(0.f), .label = "Smoothing", .section = feature::AA_SECTION});
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
-                            .ssr_hierarchical = &hierarchical, .every_row = false});
+                            .ssr_hierarchical = &hierarchical, .nrd_exact = true, .every_row = false});
     renodx::utils::settings::settings = &settings;
     for (const Setting* setting : settings) {
       if (setting->label.starts_with("More Options")) setting->on_draw();
@@ -231,6 +231,10 @@ static bool SentSettings() {
           reconstructs.method = 5.f;
           reconstructs.ray_reconstruction = 1.f;
           EXPECT(!feature::Reconstructing(reconstructs) || !core::SettingsOf(game.rays, reconstructs, 1.f).nrd_exact);
+          // Refused by the helper, NRD cleans, and the page shows the row.
+          bridge_api::bridge.rr_refused = true;
+          EXPECT(core::SettingsOf(game.rays, reconstructs, 1.f).nrd_exact == (runs == regeneration::DENOISER_NRD));
+          bridge_api::bridge.rr_refused = false;
           game.rays.nrd_exact = 0.f;
         }
       }

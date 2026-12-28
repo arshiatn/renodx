@@ -4264,6 +4264,7 @@ void ConfigureAddon() {
                                              // The slider's place only with a helper that has ReSTIR PT.
                                              .unified = ATTILA64 && twattila::dlaa_bridge::RT_UNIFIED_PATHS,
                                              .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,
+                                             .nrd_exact = ATTILA64,
                                              .keep_seen_casters = ATTILA64,
                                              .quality_levels = ATTILA64,
                                              .texts = &PAGE_TEXTS,

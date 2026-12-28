@@ -478,7 +478,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
       // NRD beside AMD's: it draws until AMD's picture may be shown, and where AMD's can not run.
       .nrd = ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) != ray_regeneration::DENOISER_BUILT_IN,
-      .nrd_exact = sliders.nrd_exact != 0.f && HelperDenoises(sliders, false) && !ray_reconstruction,
+      // As the page shows it: NRD cleans too where the helper refused the chosen Ray Reconstruction.
+      .nrd_exact = sliders.nrd_exact != 0.f && HelperDenoises(sliders, false) && (!ray_reconstruction || dlaa_bridge::bridge.rr_refused),
       .ray_regeneration = ray_regeneration::row != nullptr && dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == ray_regeneration::AMD_VENDOR
                           && static_cast<int>(sliders.denoiser_fsr) == ray_regeneration::DENOISER_RAY_REGENERATION,
       .faster_ao = sliders.faster_ao != 0.f,

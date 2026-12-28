@@ -115,6 +115,8 @@ $mutants = @(
      Edit = '((runtime.settings.river_real_water || tw_unified_mutant == 35) ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER' },
   @{ N = 272; Gate = 10; File = 'rt_core.hpp'; What = 'NRD Exact Light''s bit sent while it is off'; Anchor = '(runtime.settings.nrd_exact ? dlaa_bridge::RT_SCENE_NRD_EXACT'
      Edit = '((runtime.settings.nrd_exact || tw_unified_mutant == 272) ? dlaa_bridge::RT_SCENE_NRD_EXACT' },
+  @{ N = 273; Gate = 15; File = 'graphics_page.hpp'; What = 'NRD Exact Light''s row in every game'; Anchor = 'if (b.nrd_exact) {'
+     Edit = 'if (b.nrd_exact || tw_unified_mutant == 273) {' },
   @{ N = 36; Gate = 10; File = 'graphics_page.hpp'; What = 'the river row with a helper that does not read it'; Anchor = 'if (b.river_mirror) {'
      Edit = 'if (b.river_mirror || tw_unified_mutant == 36) {' },
   @{ N = 37; Gate = 10; File = 'rt_scene.hpp'; What = 'the river row without effect'; Anchor = '.river_real_water = sliders.river_mirror != 0.f,'
