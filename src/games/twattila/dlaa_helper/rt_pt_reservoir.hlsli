@@ -20,7 +20,7 @@
 // traced anew:
 //   Data0.y     top 4 bits: which of its surface's light points the path's light has (PtLightPoint). The triangle is counted in
 //               its own mesh: under 2^25 (rt_d3d12.hpp asserts that 28 bits hold it)
-//   Data1.y     low half: the light's number in its frame's list, PT_SUN_LIGHT, PT_SKY_LIGHT (high half: M)
+//   Data1.y     low half: the light's number in its frame's list, PT_SUN_LIGHT, PT_PICKED_SKY, PT_SKY_LIGHT (high half: M)
 //   Data1.w     the odds: what sampling divided the light by (PathReservoir.slang:317 lightPdf). Falcor draws its light again from a
 //               stored seed, and leaves that out where its light tiles gave it (HybridShiftTraceRays.slang:318-319, :339); our
 //               picks come from ReGIR's cells, gone by the next frame: the odds are carried with the path and the light is read anew,
@@ -246,7 +246,10 @@ RTXDI_PTReservoir RTXDI_UnpackPTReservoir(const RTXDI_PackedPTReservoir packed) 
 // The point of its light a path ends at, as the new path drew it (PtPointNumbers; every light has one): the same two numbers wherever the path is moved,
 // so a move's factor has no share of them: behind the kept point RTXDI counts a path by its random numbers
 // (PT\InitialSamplingPathTracerContext.hlsli:351-356; the share in PT\HybridShift.hlsli:312 is for a lamp that is the kept point itself).
-float2 PtLightPoint(RTXDI_PTReservoir reservoir) {
+// `odds`: what the light found there is multiplied by, the record's; a picked sky's over the chance its map draws that point with now, which
+// the record leaves out (pt_point_chance). By the direction as drawn: 1.5 % of the packed points lie in the texel beside.
+float2 PtLightPoint(RTXDI_PTReservoir reservoir, out float odds) {
+  odds = reservoir.odds;
 #if defined(CONTROL_POINT_FRONT)
   return float2(0.f, 1.f);  // tests only: the sphere's point toward its centre, whatever the path's own was
 #else
@@ -258,16 +261,25 @@ float2 PtLightPoint(RTXDI_PTReservoir reservoir) {
   RTXDI_RandomSamplerState numbers = PtPointNumbers(RTXDI_GetRngForShading(reservoir), surface);
   numbers.index = 2u * reservoir.draw;
   RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
-  at.uvData = TorchPointWord(numbers);
+  if (reservoir.light == PT_PICKED_SKY) {
+    odds = 0.f;
+    if (PT_SKY_PICKED) {
+      const EnvLightSample drawn = EnvSample(RTXDI_RandomlySelectLocalLightUV(numbers));
+      if (drawn.pdf > 0.f) odds = reservoir.odds / drawn.pdf;
+      RTXDI_SampledLightData_SetUVData(at, EnvSquare(drawn.direction));
+    }
+  } else {
+    at.uvData = TorchPointWord(numbers);
+  }
   return RTXDI_SampledLightData_GetUVDataFloat2(at);
 #endif
 }
 
 // A path that goes on from its triangle to a numbered light seen from the point itself: the light arrives from where the light is
-// now, or was (Falcor's TraceTemporalUpdate, branch 2: HybridShiftTraceRays.slang:205-213). No ray.
-void PtTurnToLight(inout RTXDI_PTReservoir reservoir, RAB_Surface surface) {
+// now, or was (Falcor's TraceTemporalUpdate, branch 2: HybridShiftTraceRays.slang:205-213). No ray. `light_point`: PtLightPoint's.
+void PtTurnToLight(inout RTXDI_PTReservoir reservoir, RAB_Surface surface, float2 light_point) {
   if (reservoir.light >= PT_LIGHT_GONE || reservoir.pathLength != reservoir.rcVertexLength + 1u) return;
-  const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), surface, PtLightPoint(reservoir));
+  const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), surface, light_point);
   if (light_sample.light == RTXDI_InvalidLightIndex) return;
   reservoir.arriving = OctahedralEncode(normalize(light_sample.position - surface.position));
   reservoir.rcWiPdf = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(reservoir.arriving));
@@ -277,10 +289,11 @@ void PtTurnToLight(inout RTXDI_PTReservoir reservoir, RAB_Surface surface) {
 // its light looked up again. What no longer meets a surface, its lamp or the sky where the path did brings none; the path still counts
 // (Shift.slang:179). The path's walk is RAB_PathTrace's: its functions in its order; a kept path has no roulette, whose chance stays
 // in its weight. The first ray's direction is the stored one, never turned with the body; the later ones are drawn by the path's own
-// numbers: RTXDI_GetRngForShading's place (PT\Reservoir.hlsli:196-208), three a surface.
+// numbers: RTXDI_GetRngForShading's place (PT\Reservoir.hlsli:196-208), three a surface. `light_point`, `odds`: PtLightPoint's. The sky comes with the
+// new path's shares: the picked one with the pick's, the one its own ray left to with the ray's.
 // src: Falcor@759aad0:Source/Modules/ReSTIRPathTracing/HybridShiftTraceRays.slang:205-291 TraceTemporalUpdate (Falcor's licence;
 // written for our scene, not copied).
-void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
+void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from, float2 light_point, float odds) {
   reservoir.radiance = 0.f;
   if (reservoir.light == PT_LIGHT_GONE || !(reservoir.rcWiPdf > 0.f)) return;
   from.albedo = HitAlbedo(from.position, from.normal);
@@ -296,11 +309,11 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
   [loop]
   for (uint met = 0u; met <= surfaces; ++met) {
     if (met == surfaces && reservoir.light != PT_SKY_LIGHT) {
-      const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), from, PtLightPoint(reservoir));
-      const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, from);
+      const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), from, light_point);
+      const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, from) * light_sample.share;
       PT_NOTE(last_way, light_sample.position - from.position)
       PT_NOTE(last_normal, from.normal)
-      if (any(light > 0.f) && RAB_GetConservativeVisibility(from, light_sample)) reservoir.radiance = throughput * light * reservoir.odds;
+      if (any(light > 0.f) && RAB_GetConservativeVisibility(from, light_sample)) reservoir.radiance = throughput * light * odds;
       return;
     }
     if (met == 0u) {
@@ -319,10 +332,7 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
     if (met == surfaces) {
-      float3 sky;
-      if (!hit && EscapedSky(throughput, 1u, ray.Origin, PT_SKY_DIRECTION(direction), ray.TMax, 0.f, behind ? -from.normal : from.normal, KeptShade(), sky)) {
-        reservoir.radiance = sky * reservoir.odds;
-      }
+      if (!hit) reservoir.radiance = throughput * PtLeavingSky(from, direction, RAB_SurfaceEvaluateBrdfPdf(from, direction)) * reservoir.odds;
       return;
     }
     if (!hit) return;

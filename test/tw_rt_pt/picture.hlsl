@@ -31,6 +31,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   ray.Direction = normalize(view_projection[3].xyz + right * (clip.x / dot(right, right)) + up * (clip.y / dot(up, up)));
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
+  fade_number = 1.f;  // past all that fades, whatever its share: a view's first surfaces stay the same
   TRACE_SURFACE(query, ray)
   picture_rows[first] = -1.f;
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {

@@ -5,12 +5,12 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Agility: the folder of the Agility SDK's D3D12Core.dll,
 # which the _omm form of the leaves with holes needs (without it Windows' own D3D12, and that form is not run). -Out: the
-# programs' folder. -Hard: the most seconds the card may take for a part. -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs and their shaders (in a build slot: tw_translate_ahead.ps1); -NoBuild: the tests with the programs as they are (so no build
-# slot waits for the card). -Other: another tree whose initial pass gives the same light (part level), or whose passes know no sheet (part sheets; sheets_hybrid: the hybrid's).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
+# programs' folder. -Hard: the most seconds the card may take for a part (hits takes 1,800, sky_kept 900). -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs and their shaders (in a build slot: tw_translate_ahead.ps1); -NoBuild: the tests with the programs as they are (so no build
+# slot waits for the card). -Other: another tree whose initial pass gives the same light (parts level, sky_same and sky_slots: the road before the picked sky), or whose passes know no sheet (part sheets; sheets_hybrid: the hybrid's).
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 3600, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
-$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'plants', 'sheets', 'sheets_hybrid', 'dark', 'hits', 'slots', 'lights', 'level', 'leaf', 'water', 'water_smoke', 'haze', 'smoke', 'two_slots', 'forms', 'odd'
+$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'plants', 'sheets', 'sheets_hybrid', 'dark', 'hits', 'slots', 'lights', 'level', 'leaf', 'water', 'water_smoke', 'haze', 'smoke', 'two_slots', 'forms', 'sky_pick', 'sky_kept', 'sky_same', 'sky_slots', 'sky_slots_kept', 'sky_slots_same', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
 $Parts = @($Parts | ForEach-Object { $_; if ($_ -eq 'shine') { 'shine_large' } })
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -55,7 +55,7 @@ if (-not $NoBuild) {
   }
 }
 $exeOf = { param($part) Join-Path $Out $(switch ($part) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }) }
-$argumentsOf = { param($part) @($repairRoot, $Bin, "$Rtxdi\Include", $part) + @($Other | Where-Object { $_ -and $part -in 'level', 'sheets', 'sheets_hybrid' }) }
+$argumentsOf = { param($part) @($repairRoot, $Bin, "$Rtxdi\Include", $part) + @($Other | Where-Object { $_ -and $part -in 'level', 'sheets', 'sheets_hybrid', 'sky_same', 'sky_slots' }) }
 if ($BuildOnly) {
   . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
   Invoke-TranslateAhead -Folder $Out -Runs @($Parts | ForEach-Object { @{ Exe = & $exeOf $_; Arguments = & $argumentsOf $_; Note = $_ } })

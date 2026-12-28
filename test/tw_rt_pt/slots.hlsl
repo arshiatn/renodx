@@ -6,7 +6,7 @@
 // One unit a build, for slots.hpp. SLOTS_LIGHT: a point of a lone sheet a pixel, met from either side in turn, and what its material sends
 // on the view of the sun and the lamps by the module's bridge, by the helper's own paths and by the exact picture, beside what each light
 // would give a white surface turned to it. SLOTS_DENSITY: what the library is told of a draw's chance beside a polished surface's mirror, a
-// direction a pixel, without a ray. SLOTS_PATH: the light one ray of the helper's paths brings to a pixel's surface. SLOTS_PROBE (with
+// direction a pixel, without a ray; with SLOTS_SKY the picked sky's part, a leaving ray's and a kept path's there (sky_pick.hpp M). SLOTS_PATH: the light one ray of the helper's paths brings to a pixel's surface. SLOTS_PROBE (with
 // PATH_PROBE): the cone's width where the light probe's first ray, 5 cm long, reads its hit's material.
 #define CONTROL_REF_SEEN_TORCH_T2  // of the exact picture only a path's own hit is asked here
 #define SLOT_FORM_ASKED
@@ -67,6 +67,17 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const RAB_Surface surface = RoomSurface(0.f, float3(1.f, 0.f, 0.f), view, slot);
   picture_rows[first] = float4(1.f, RAB_SurfaceEvaluateBrdfPdf(surface, direction), 0.f, 0.f);
   picture_rows[first + 1u] = float4(direction, 0.f);
+#if defined(SLOTS_SKY)
+  const RAB_LightSample picked = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(PT_PICKED_SKY, false), surface, EnvSquare(direction));
+  picture_rows[first + 2u] = float4(Luminance(picked.radiance) * 3.14159265f * picked.share, Luminance(PtLeavingSky(surface, direction, SlotDensity(slot, view, direction))),
+                                    Luminance(EnvEval(direction, 0.f)), EnvPdf(direction));
+  // A kept path that left this way, asked for this surface: its target over the surface's own answer is the light that its ray brings. The map and
+  // the chance by the direction that the kept vertex gives back, which may lie in the texel beside.
+  const float3 vertex = GlobalPlace(EyePlace(RAB_GetSurfaceWorldPos(surface) + RAB_DISTANT_LIGHT_DISTANCE * direction));
+  const float3 again = PtSkyVertexDirection(vertex, surface);
+  picture_rows[first + 3u] = float4(Luminance(RAB_GetPTSampleTargetPdfForSurface(vertex, 0.f, surface)) * 3.14159265f / Luminance(SlotValue(slot, view, again)),
+                                    Luminance(EnvEval(again, 0.f)), EnvPdf(again), 0.f);
+#endif
 #elif defined(SLOTS_LIGHT)
   const float2 at = (float2(pixel) + 0.5f) / float2(width, height);
   const float side = ((pixel.x & 1u) != 0u) ? 1.f : -1.f;

@@ -104,8 +104,9 @@ struct PtFrame {
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
   bool game_depth = false;          // PT_GAME_DEPTH
-  bool sky_first = false;           // PT_SKY_FIRST
+  bool sky_first = false;           // PT_SKY_FIRST; before SetPtQuality, whose cut asks it
   bool sky_direct = false;          // PT_SKY_DIRECT
+  bool sky_picked = false;          // this frame has the sky's map: every path's surface picks the sky too; before SetPtQuality as well
   bool lobes = false;               // PT_LOBES
   bool shine_whole = false;         // PT_SHINE_WHOLE
   bool sky_unread = false;          // PT_SKY_UNREAD
@@ -146,35 +147,48 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->bounces = std::clamp(bounces, 1u, 8u) - 1u;
   frame->lean = false;
   frame->matched = false;
+  frame->minimum_throughput = 0.05f;
   frame->roulette_continue = 0.8f;
   frame->disocclusion_samples = 4;
   frame->torch_tries = 4;
   frame->mirror_bounces = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
+    frame->minimum_throughput = 0.1f;
     frame->disocclusion_samples = 2;
     frame->torch_tries = 2;
     frame->mirror_bounces = 1;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
     frame->matched = true;
+    frame->minimum_throughput = 0.02f;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
     frame->torch_tries = PT_MOST_TORCH_TRIES;
     frame->mirror_bounces = 16;
   }
-  // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.
-  // Here the second surface's sky comes with the second ray, whoever brings the first surface's (its first ray, or the game's own
-  // ambient in the hybrid), and the first surface's colour is in the throughput, as in NVIDIA's: at 0.05 the sky on the ground beside
-  // a wall is lost wherever the two colours' product is under 0.029, most of Attila's walls. So RTXDI's own default, 0.01, which
-  // NVIDIA's path tracer whose rays bring the sky has too, in every preset, until the sky is a light sample at the hits.
-  // [OURS OP-324: her library's default in place of her presets' numbers, while no surface picks the sky; measured, dark walls by day
-  // -1.6 % instead of -7.6 % at 0.05; ends with R-2580's picked sky.] (RTXPT has no such cut, only the weighted roulette.)
-  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:99 (the default), :104 (the sky's
-  // light sample), Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:101-109, :469-472; NVIDIA-RTX
-  // RTXCR@9db7dd3:samples/pathtracer/shaders/PathtracingPass.rgs.hlsl:397-401, src/Ui/PathtracerUi.h:106; RTXPT@303b408:
-  // Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-210.
-  frame->minimum_throughput = 0.01f;
+  // The presets' numbers are for paths whose surfaces take the sky as a light sample (sky_picked): there a cut surface keeps its pick's part
+  // of the sky and loses its own leaving ray's, as in NVIDIA's sample. With her numbers the cut takes more here than there while a path's
+  // surfaces are matte (OP-005): all walls at 0.05 2.5 to 4.5 % against 1.1 to 2.7 %, calculated; gone with the hits' shine (R-2386 S6).
+  // Without the sky's map the second surface's sky comes with the second ray alone, whoever brings the first surface's (its first ray,
+  // or the game's own ambient in the hybrid), and the first surface's colour is in the throughput, as in NVIDIA's: at 0.05 the sky on the
+  // ground beside a wall is lost wherever the two colours' product is under 0.029, most of Attila's walls. So RTXDI's own default then,
+  // 0.01, in every preset, which NVIDIA's path tracer whose rays bring the sky has too.
+  // With the map one sky is still a ray's alone: the first surface's, while its first ray brings it (sky_first). The throughput is that
+  // surface's base colour there, at least 0.04 a channel (PtBaseColour), 0.069 in all: 0.05 and 0.02 never cut it, Fast's 0.1 would on every
+  // surface darker than 0.058. So Fast has 0.05 there, and its own number where something else brings that sky, as NVIDIA's ReSTIR DI does.
+  // (RTXPT has no such cut, only the weighted roulette.)
+  // [OURS OP-324: her library's default where a frame has no map of the sky; measured, dark walls by day -1.6 % instead of -7.6 % at 0.05.
+  // And Fast's 0.05 until the first surface's sky is not the first ray's any more.]
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:368, :386, :404 (the presets), Source/RenderPasses/LightingPasses/
+  // LightingPasses.cpp:99 (the default), :103 (the sky's light sample), Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
+  // RAB_PathTracer.hlsli:101-109, :425-440, :469-472; NVIDIA-RTX RTXCR@9db7dd3:samples/pathtracer/shaders/PathtracingPass.rgs.hlsl:397-401,
+  // src/Ui/PathtracerUi.h:106; RTXPT@303b408:Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-210.
+  if (!frame->sky_picked) {
+    frame->minimum_throughput = 0.01f;
+  } else if (frame->sky_first) {
+    frame->minimum_throughput = std::min(frame->minimum_throughput, 0.05f);
+  }
 }
 
 inline PtConstants MakePtConstants(const PtFrame& frame) {

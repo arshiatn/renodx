@@ -29,22 +29,25 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
              inout RAB_PathTracerUserData user_data) {
   const bool on_triangle = path.body.w != 0u && path.weightSum > 0.f;
   RAB_Surface point_surface = RAB_EmptySurface();
+  float2 light_point = 0.f;
+  float light_odds = 0.f;
   if (on_triangle) {
     PtTakePoint(path, point_surface);
-    PtTurnToLight(path, point_surface);
+    if (path.light < PT_LIGHT_GONE) light_point = PtLightPoint(path, light_odds);
+    PtTurnToLight(path, point_surface, light_point);
   }
   RTXDI_ComputeHybridShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data);
   if (on_triangle) {
     if (jacobian > 0.f && any(target > 0.f)) {
-      PtLightAnew(path, point_surface);
+      PtLightAnew(path, point_surface, light_point, light_odds);
       PT_NOTE(light_anew, path.radiance)
     } else {
       path.radiance = 0.f;
     }
   } else if (path.rcVertexLength == path.pathLength && !RTXDI_ConnectsToNeeLight(path)) {
-    // The sky is the point (HybridShiftTraceRays.slang:301-308, branch 1): read again, EscapedSky's product, no ray.
-    const float3 direction = normalize(EyePlace(path.translatedWorldPosition) - PT_LEAVING_PLACE(surface));
-    path.radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
+    // The sky is the point (HybridShiftTraceRays.slang:301-308, branch 1): read again, as the ray that left brought it, no ray.
+    const float3 direction = PtSkyVertexDirection(path.translatedWorldPosition, surface);
+    path.radiance = RAB_IsSurfaceValid(surface) ? PtSkyToward(surface, direction) : PtLeavingSky(surface, direction, RAB_SurfaceEvaluateBrdfPdf(surface, direction));
   }
 }
 

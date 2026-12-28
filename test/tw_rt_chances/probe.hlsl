@@ -20,8 +20,8 @@
 #if !defined(GI_FILE)
 #define GI_FILE "../../src/games/twattila/dlaa_helper/rt_gi_bridge.hlsli"
 #endif
-#if defined(CASE_BOUNCE)
-#define FADE_NUMBER_KEPT  // as rt_gi_bridge.hlsli, which comes behind the scene here
+#if !defined(CASE_SUN) && !defined(CASE_LAMP)
+#define FADE_NUMBER_KEPT  // as rt_gi_bridge.hlsli and rt_rtxdi_pt_bridge.hlsli, which come behind the scene here
 #endif
 #include SCENE_FILE
 #if defined(CASE_BOUNCE)

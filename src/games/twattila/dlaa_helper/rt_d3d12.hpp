@@ -9376,7 +9376,8 @@ class RtScene12 {
                             .index = frame,
                             .reconstructed = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0,
                             .sky_first = pt_ambient && !sky_brought,
-                            .sky_direct = pt_ambient && sky_brought};
+                            .sky_direct = pt_ambient && sky_brought,
+                            .sky_picked = sky_form_ != 0};  // BakeSky, at the top of this trace
 #if (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)) && defined(RENODX_RTXDI_DI)
         if (TestDiSky() == DiSkyTest::TWICE) {
           pt_frame.sky_first = pt_ambient;
@@ -9396,7 +9397,7 @@ class RtScene12 {
         }();
         std::tie(pt_frame.arm, pt_frame.decorrelation_factor) = pt_arm;
         // RENODX_TW_TEST_PT_CUT=<value> and RENODX_TW_TEST_PT_BOOST=<count> (tests only): the paths' minimum throughput and the
-        // uncovered places' neighbours in place of the preset's.
+        // uncovered places' neighbours in place of the preset's. Without the sky's map no cut is above 0.01 (rt_rtxdi_pt_bridge.hlsli).
         static const auto pt_number = [](const wchar_t* name) {
           std::array<wchar_t, 16> value = {};
           return (GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size())) != 0) ? std::optional(std::wcstof(value.data(), nullptr)) : std::nullopt;
@@ -9488,6 +9489,7 @@ class RtScene12 {
               }
             }
 #endif
+            words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? " sky picked" : "");
           } else {
             words.insert(0, "off:");
           }
