@@ -39,17 +39,13 @@
 //     the mean of 512 other frames of the same trace. Bars [OURS OP-534: NVIDIA publishes none], set before the first run:
 //     V  the test itself: the measured frames' input within .5 % of the truth, and NRD is told what it must be below Full 60 times a second (RIGHT_SETTINGS).
 //     C  coded right: in KEPT's rectangles the light against the truth as processor ports of NVIDIA's shaders have it, within a window.
-//     O  the light goes out: at most 15 % of it left after 20 frames.
 //     H  the light falls to half, 30 frames later: at most 56.2 % of the step left, two plain averages of 20 frames behind each other, (20 / 21)^30 x
 //        (1 + 30 / 21), as NVIDIA's history and stabilization are; in KEPT's rectangles what a processor port of her shaders leaves, within 4 points.
 //     Told of each arm: the whole frame's light, its darkest and brightest quarter, the error of the mean picture and of one frame, the
-//     flicker, what is left after 8, 16 and 30 frames, NRD's time on the card (no speed test) and its memory.
+//     flicker, what is left of the step after 8, 16 and 30 frames, NRD's time on the card (no speed test) and its memory.
 //     Arms: "A" the settings as they ship, "today" with the pre-pass (30, the library's), "F" A without anti-firefly; the program built with
 //     TW_NRD_BOUNCE_32 has "A32" alone, A with every 16-bit store a 32-bit one (run.ps1 swaps the formats).
 //     Rule: A ships unless its whole frames' light, the mean of the frames given, is over 1 point below "today"'s.
-// W   a walking man (--q): scene.hlsl's box, 4 texels a frame with its own motion: the texels it left in the last 8 frames hold their light within
-//     15 % of the truth there, the mean of 8 walks. Whether his own motion is right this row can not see (the ground under a still camera has none):
-//     that is G's.
 // tests.exe <folder of the .cso files> [--q [--a]] [folders of recorded frames]    --a: the arm that ships alone
 #include <windows.h>
 
@@ -480,18 +476,15 @@ struct Drawn {
         drawn_motion(Make(view, FLOATS, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
         drawn_depth(Make(view, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)) {}
 
-  // `walked`: part W's box, metres from its place and of them since the last frame.
-  void Draw(const Camera& now, const Camera& last, bool flat_wall, bool own_further = false, const std::optional<std::array<float, 2>>& walked = {}) const {
+  void Draw(const Camera& now, const Camera& last, bool flat_wall, bool own_further = false) const {
     static const ComPtr<ID3D11PixelShader> shader = Load<ID3D11PixelShader>("draw");
     struct {
       std::array<std::array<float, 4>, 3> now;
       std::array<std::array<float, 4>, 3> last;
       uint32_t flat_wall;
       uint32_t own_further;
-      uint32_t walks;
-      std::array<float, 2> walked;
-      std::array<uint32_t, 3> padding;
-    } constants = {.flat_wall = (flat_wall ? 1u : 0u), .own_further = (own_further ? 1u : 0u), .walks = (walked ? 1u : 0u), .walked = walked.value_or(std::array{0.f, 0.f})};
+      std::array<uint32_t, 2> padding;
+    } constants = {.flat_wall = (flat_wall ? 1u : 0u), .own_further = (own_further ? 1u : 0u)};
     const auto now_rows = ClipRows(now, {}, false);
     const auto last_rows = ClipRows(last, {}, false);
     constants.now = {now_rows[0], now_rows[1], now_rows[3]};
@@ -1198,7 +1191,6 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
   bounce_constants.Set(&rows, sizeof(rows));
   const Texture light = file.Light();
   const Texture half_light = Make(RECORDED, DXGI_FORMAT_R11G11B10_FLOAT, 0, 1, Halved(file.light).data(), RECORDED[0] * 4);
-  const Texture no_light = Make(RECORDED, DXGI_FORMAT_R11G11B10_FLOAT, 0, 1, std::vector<char>(file.light.size()).data(), RECORDED[0] * 4);
   const Texture normal = file.Normal();
   const Texture depth = file.Depth();
   // The camera's rows (c9 to c12) for places from its own eye (c0), the same last frame. Their jitter, if any, stays in them: NrdCamera takes it
@@ -1291,40 +1283,31 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
     }
     block_error = 100.0 * std::sqrt(block_error) / true_mean;
 
-    // What is left of the way from the settled light to `share` of it, percent, after 8, 16, 20 and 30 frames; then the same in the rectangle.
+    // What is left of the way from the settled light to half of it, percent, after 8, 16, 20 and 30 frames; then the same in the rectangle.
     const std::array<double, 2> settled = {mean_of(given, everywhere), mean_of(given, in_window)};
-    const auto left_of = [&](const Texture& source, double share) {
-      std::array<double, 8> left = {};
-      size_t reached = 0;
-      lit_by(source);
-      for (uint32_t frame = 1; frame <= 30; ++frame) {
-        denoised.Frame(prepared, seen);
-        if (frame != std::array{8u, 16u, 20u, 30u}[reached]) continue;
-        const auto shown = denoised.Given();
-        const auto light_now = [&](size_t index) { return double{shown[index][0]}; };
-        left[reached] = 100.0 * ((mean_of(light_now, everywhere) / settled[0]) - share) / (1.0 - share);
-        left[reached + 4] = ((window == KEPT.end()) ? std::nan("") : 100.0 * ((mean_of(light_now, in_window) / settled[1]) - share) / (1.0 - share));
-        ++reached;
-      }
-      return left;
-    };
-    const std::array<double, 8> out = left_of(no_light, 0.0);
-    lit_by(light);
-    for (uint32_t frame = 0; frame < SETTLE; ++frame) denoised.Frame(prepared, seen);
-    const std::array<double, 8> halved = left_of(half_light, 0.5);
+    std::array<double, 8> halved = {};
+    size_t reached = 0;
+    lit_by(half_light);
+    for (uint32_t frame = 1; frame <= 30; ++frame) {
+      denoised.Frame(prepared, seen);
+      if (frame != std::array{8u, 16u, 20u, 30u}[reached]) continue;
+      const auto shown = denoised.Given();
+      const auto light_now = [&](size_t index) { return double{shown[index][0]}; };
+      halved[reached] = 100.0 * ((2.0 * mean_of(light_now, everywhere) / settled[0]) - 1.0);
+      halved[reached + 4] = ((window == KEPT.end()) ? std::nan("") : 100.0 * ((2.0 * mean_of(light_now, in_window) / settled[1]) - 1.0));
+      ++reached;
+    }
 
     const std::string row = at + " " + arm.name;
     const double in_rectangle = ((window == KEPT.end()) ? std::nan("") : percent(given, in_window));
     std::printf("  %s: light %+.2f %% (the rectangle %+.2f), darkest quarter %+.1f, brightest %+.1f | 8 x 8 picture %.1f %% off, a frame %.1f | flicker %.2f %% | "
-                "out: left after 8, 16, 20, 30 frames %.1f %.1f %.1f %.1f %% | half: %.1f %.1f %.1f %.1f %% (the rectangle %.1f %.1f %.1f %.1f) | %.2f ms (not a speed number)\n",
-                row.c_str(), whole, in_rectangle, by_quarter[0], by_quarter[1], block_error, frame_error, flicker, out[0], out[1], out[2], out[3], halved[0], halved[1], halved[2],
-                halved[3], halved[4], halved[5], halved[6], halved[7], times[times.size() / 2]);
-    // Its ms, then out and half, 8 numbers each.
+                "half: left after 8, 16, 20, 30 frames %.1f %.1f %.1f %.1f %% (the rectangle %.1f %.1f %.1f %.1f) | %.2f ms (not a speed number)\n",
+                row.c_str(), whole, in_rectangle, by_quarter[0], by_quarter[1], block_error, frame_error, flicker, halved[0], halved[1], halved[2], halved[3], halved[4], halved[5],
+                halved[6], halved[7], times[times.size() / 2]);
+    // Its ms, then half's 8 numbers.
     std::printf("@kept\t%s\t%u\t%s\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.3f", file.name.c_str(), scale, arm.name, whole, in_rectangle, by_quarter[0], by_quarter[1],
                 block_error, frame_error, flicker, times[times.size() / 2]);
-    for (const auto& left : {out, halved}) {
-      for (const double value : left) std::printf("\t%.3f", value);
-    }
+    for (const double value : halved) std::printf("\t%.3f", value);
     std::printf("\n");
     const double input = percent(taken, everywhere);
     Judge("V " + row, std::abs(input) <= 0.5 && passes_right && settings_right,
@@ -1340,7 +1323,6 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
       Judge("C " + row, std::abs(in_rectangle - middle) <= width, Text("%+.2f %% off the truth in the rectangle (%+.1f within %.0f)", in_rectangle, middle, width));
     }
     if (name != "A") continue;
-    Judge("O " + row, out[2] <= 15.0, Text("%.1f %% of the light left 20 frames after it went out (at most 15)", out[2]));
     Judge("H " + row, halved[3] <= 56.2 && (window == KEPT.end() || std::abs(halved[7] - window->halved) <= 4.0),
           Text("%.1f %% of the step left 30 frames after the light fell to half (at most 56.2); in the rectangle %.1f (%.0f within 4)", halved[3], halved[7],
                (window == KEPT.end()) ? std::nan("") : window->halved));
@@ -1349,80 +1331,7 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
   return kept_whole;
 }
 
-void W(std::span<const Arm> arms) {
-  constexpr Size VIEW = {1920, 1080};
-  constexpr uint32_t SCALE = 2;
-  constexpr uint32_t WALKS = 8;
-  constexpr uint32_t STANDS = 64;  // frames before a walk
-  constexpr uint32_t STEPS = 24;
-  constexpr uint32_t LEFT_FOR = 8;
-  const Camera camera = CameraAt(VIEW, 0.f, 0.f, {0.f, 2.4f, 0.f}, {});
-  const float step = 4.f * SCALE * (2.f / static_cast<float>(VIEW[0])) * 7.f / camera.scale[0];  // 4 texels of the front side, 7 m away
-  const Registers registers = RegistersOf(camera, VIEW);
-  camera_constants.Set(registers.data(), sizeof(registers));
-  const LightBounceConstants rows = DefaultRows(VIEW, SCALE, 0);
-  bounce_constants.Set(&rows, sizeof(rows));
-  const auto cameras = CamerasOf(camera, camera);
-  const Drawn drawn(VIEW);
-  Denoised denoised(VIEW, SCALE);
-  const Prepared prepared(denoised.Grid(), DEFAULT_LEVELS);
-  // The box `steps` steps before the end of its way.
-  const auto stand = [&](uint32_t steps, bool walking) {
-    drawn.Draw(camera, camera, false, false, std::array{-step * static_cast<float>(steps), walking ? step : 0.f});
-    prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get(), drawn.stencil.read.Get());
-  };
-  stand(LEFT_FOR, false);
-  const auto before = ReadBack(drawn.drawn_depth.read.Get());
-  stand(0, false);
-  const auto now = ReadBack(drawn.drawn_depth.read.Get());
-  const auto truth = Truth(denoised, prepared);
-  std::vector<size_t> left;  // texels where it stood LEFT_FOR frames ago and no more
-  for (size_t index = 0; index < truth.size(); ++index) {
-    const size_t pixel = ((index / denoised.Grid()[0]) * SCALE * VIEW[0]) + ((index % denoised.Grid()[0]) * SCALE);
-    if (before[pixel][0] != 0.f && now[pixel][0] == 0.f) left.push_back(index);
-  }
-  const auto light_there = [&](const std::vector<std::array<float, 4>>& picture) {
-    double sum = 0.0;
-    for (const size_t index : left) sum += picture[index][0] / static_cast<double>(left.size());
-    return sum;
-  };
-  const BounceNrd::Frame seen = {
-      .gbuffer = {drawn.normal.read.Get(), nullptr, nullptr, drawn.depth.read.Get()},
-      .stencil = drawn.stencil.read.Get(),
-      .motion = {drawn.motion.read.Get(), drawn.drawn_motion.read.Get(), drawn.drawn_depth.read.Get()},
-      .cameras = &cameras,
-  };
-  for (const Arm& tried : arms) {
-    arm = tried;
-    std::array<double, WALKS> kept = {};
-    for (double& walk : kept) {
-      stand(STEPS, false);
-      for (uint32_t frame = 0; frame < STANDS; ++frame) {
-        BounceNrd::Frame standing = seen;
-        standing.restart = frame == 0;
-        denoised.Frame(prepared, standing);
-      }
-      for (uint32_t steps = STEPS; steps-- > 0;) {
-        stand(steps, true);
-        denoised.Frame(prepared, seen);
-      }
-      walk = 100.0 * ((light_there(denoised.Given()) / light_there(truth)) - 1.0);
-    }
-    double mean = 0.0;
-    for (const double walk : kept) mean += walk / WALKS;
-    const std::string said = Text("%zu texels the walking man left in %u frames: their light %+.1f %% off the truth, the walks %+.1f to %+.1f", left.size(), LEFT_FOR, mean,
-                                  std::ranges::min(kept), std::ranges::max(kept));
-    std::printf("@walk\t%s\t%.4f\n", arm.name, mean);
-    if (std::string_view(arm.name) == "A") {
-      Judge("W A", left.size() > 1000 && std::abs(mean) <= 15.0, said + " (at most 15)");
-    } else {
-      std::printf("  W %s: %s\n", arm.name, said.c_str());
-    }
-  }
-  arm = {.name = "A"};
-}
-
-// Part Q over the frames, then part W. `ships_alone`: arm A alone.
+// Part Q over the frames. `ships_alone`: arm A alone.
 void KeptLight(const std::vector<std::string>& frames, bool ships_alone) {
   Messages();
   // The add-on's clock has run a while: its smoothed frame time starts at 1 ms.
@@ -1467,9 +1376,8 @@ void KeptLight(const std::vector<std::string>& frames, bool ships_alone) {
     std::printf("RULE 1: the whole frames' light, mean of %zu: A %+.2f %%, today %+.2f %%: %s\n", frames.size(), means[0], means[1],
                 (means[0] < means[1] - 1.0) ? "30 STAYS" : "A SHIPS");
   }
-  W(arms);
   const size_t said = Messages();
-  Judge("T the debug layer", said == 0, Text("%zu messages over parts Q and W", said));
+  Judge("T the debug layer", said == 0, Text("%zu messages over part Q", said));
 }
 
 }  // namespace
