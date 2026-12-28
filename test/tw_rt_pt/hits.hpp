@@ -523,8 +523,8 @@ class HitsTest : private ShineTest {
   // The pixels of a group walk their paths in one bundle, and each leaves the loops at its own place. On 12-26 NVIDIA's driver 595.79 got the
   // spatial pass at a polished wall wrong, whose walk had FullSample's head (CONTROL_WALK_UNCOUNTED): six pixels came out 1.3 to 1.9 times too
   // bright, without any error, and one of them read a hit's corners at a made-up address (the card was lost). One pixel to a group is the same
-  // text, and no pixel waits for another: so the first paths, the temporal and the spatial pass must leave the same bytes both ways. The plain
-  // arm alone, for the shipped one's filters sum over the group. Three sets of random numbers, those that the walk with the counter was first
+  // text, and no pixel waits for another: so the first paths, the temporal and the spatial pass must leave the same bytes as the helper's ray
+  // generation shaders, which have no group at all. The plain arm alone, for the shipped one's filters sum over the group. Three sets of random numbers, those that the walk with the counter was first
   // played with on 12-27. First with `corners_beside`, where the wrong read of FullSample's head loses no card; bare only when that is right,
   // and the form with micromaps last: there FullSample's head reads at a calculated address, which nothing can catch (lost on 12-27). False:
   // the rest of the part would run on wrong pictures, or lose the card.
@@ -537,6 +537,7 @@ class HitsTest : private ShineTest {
         Picture picture(gpu_, repository_, include_);
         if (!Fill(&picture, polished, define) || (micromaps && !picture.TakeForm(LeafForm::MICROMAPS))) return bytes;
         picture.module_defines.emplace_back(STRICT_DEFINE);
+        picture.compute_form = !define.empty();  // both controls are of the form with groups
         picture.corners_beside = beside;
         const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindPlanes(&picture);
         std::map<std::string, ComPtr<ID3D12Resource>> compared = planes;

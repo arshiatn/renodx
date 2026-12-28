@@ -44,12 +44,13 @@ enum Method : size_t {
   EXECUTE_INDIRECT = 59,
   BUILD_RAYTRACING_ACCELERATION_STRUCTURE = 72,
   COPY_RAYTRACING_ACCELERATION_STRUCTURE = 74,
+  SET_PIPELINE_STATE1 = 75,
   DISPATCH_RAYS = 76,
 };
 
 // The log of `Scene`'s lists (RtScene12), which names what they use:
 //   bool UseOwnRoot(ID3D12RootSignature*): its root signature (another's bindings are not logged);
-//   std::string UseStem(ID3D12PipelineState*): the stem's name (its DXIL beside the log);
+//   std::string UseStem(ID3D12Pageable*): the name of a pipeline's or state object's stem (its DXIL beside the log);
 //   void UseTable(D3D12_GPU_DESCRIPTOR_HANDLE, emit(kind, slot, resource)): a table's views ("uav" / "srv", "u28:0");
 //   std::string UseRootSlot(UINT): a root SRV's or UAV's register ("t0:0");
 //   std::string UseResource(ID3D12Resource*), UseAddress(D3D12_GPU_VIRTUAL_ADDRESS): a resource's name;
@@ -111,6 +112,7 @@ class Log {
     table_[EXECUTE_INDIRECT] = reinterpret_cast<void*>(&ExecuteIndirect);
     table_[BUILD_RAYTRACING_ACCELERATION_STRUCTURE] = reinterpret_cast<void*>(&BuildRaytracingAccelerationStructure);
     table_[COPY_RAYTRACING_ACCELERATION_STRUCTURE] = reinterpret_cast<void*>(&CopyRaytracingAccelerationStructure);
+    table_[SET_PIPELINE_STATE1] = reinterpret_cast<void*>(&SetPipelineState1);
     table_[DISPATCH_RAYS] = reinterpret_cast<void*>(&DispatchRays);
     original_ = original;
     active_ = this;
@@ -160,7 +162,7 @@ class Log {
   };
   // A list's state as D3D12 keeps it (Reset clears it, a new root signature its arguments) and its span.
   struct ListState {
-    ID3D12PipelineState* pipeline = nullptr;
+    ID3D12Pageable* pipeline = nullptr;  // a compute pipeline or a state object: the one takes the other's place
     ID3D12RootSignature* root = nullptr;
     std::map<UINT, D3D12_GPU_DESCRIPTOR_HANDLE> tables;
     std::map<UINT, RootView> views;
@@ -366,12 +368,18 @@ class Log {
     }
     Original<COPY_RAYTRACING_ACCELERATION_STRUCTURE>(&CopyRaytracingAccelerationStructure)(self, destination, source, mode);
   }
-  // Path Tracing SER's library (a state object): out of v1, its stem has no DXIL beside the log (all it binds counts as
-  // read and written).
+  static void STDMETHODCALLTYPE SetPipelineState1(ID3D12GraphicsCommandList4* self, ID3D12StateObject* state_object) {
+    {
+      const std::lock_guard lock(active_->mutex_);
+      State(self).pipeline = state_object;
+    }
+    Original<SET_PIPELINE_STATE1>(&SetPipelineState1)(self, state_object);
+  }
   static void STDMETHODCALLTYPE DispatchRays(ID3D12GraphicsCommandList4* self, const D3D12_DISPATCH_RAYS_DESC* desc) {
     {
       const std::lock_guard lock(active_->mutex_);
-      active_->Bound(State(self), "ser_library");
+      const ListState& state = State(self);
+      active_->Bound(state, active_->scene_->UseStem(state.pipeline));
     }
     Original<DISPATCH_RAYS>(&DispatchRays)(self, desc);
   }

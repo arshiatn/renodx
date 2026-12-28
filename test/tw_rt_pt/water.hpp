@@ -18,6 +18,7 @@
 // The land keeps every byte of the passes before. Planted faults: Schlick's share and no fog (the formulas), the sky with a layer's
 // colours, without any, and with the share left out (the wiring), the land lit too, no guard against what is no light, and the paths' torches missing in the words the pass runs with or the land's word for
 // grass left in them (the wiring).
+// The part `forms` (BothForms): the pass as the helper runs it, NVIDIA's ray generation shader, against the same file as a compute shader (forms.hpp).
 
 #pragma once
 
@@ -39,6 +40,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../tw_smoke_scene.hpp"
 #include "./check.hpp"
+#include "./forms.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
 #include "./temporal.hpp"
@@ -50,8 +52,8 @@ class WaterTest {
  public:
   WaterTest(Gpu* gpu, std::string repository, std::string include) : gpu_(gpu), repository_(std::move(repository)), include_(std::move(include)) {}
 
-  // `smoke`: the part water_smoke, else the part water.
-  void Run(bool smoke) {
+  // `part`: water, water_smoke or forms.
+  void Run(const std::string& part) {
     environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     three_strengths_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
@@ -64,7 +66,8 @@ class WaterTest {
     lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
     gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
     if (!gpu_->Execute()) return Check(false, "Water: the cube");
-    if (smoke) return ThroughTheSmoke();
+    if (part == "water_smoke") return ThroughTheSmoke();
+    if (part == "forms") return BothForms();
     KnownShares();
     AsPolishedMetal("");
     AsPolishedMetal("no torches");
@@ -321,6 +324,45 @@ class WaterTest {
   static bool SameBytes(const Shown& one, const Shown& other) {
     const auto same = [](const auto& a, const auto& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0; };
     return same(one.reflection, other.reflection) && same(one.motion, other.motion) && same(one.normal, other.normal) && same(one.distance, other.distance) && same(one.albedo, other.albedo) && same(one.specular, other.specular);
+  }
+
+  // The compute shader's pictures and the ray generation shader's in a room under waves: bit for bit with every sum as written; as they ship no
+  // pixel in a thousand of the water by more than 0.1 % of its light. Planted fault: the ray generation entry one pixel off.
+  void BothForms() const {
+    for (const bool strict : {true, false}) {
+      std::optional<Shown> compute;
+      for (const std::string form : {"the compute shader", "the ray generation shader", "planted fault, the ray generation shader at its neighbour's pixel"}) {
+        const std::string title = std::format("Both forms of the water's pass{}, {}: ", strict ? ", every sum as written" : "", form);
+        Picture picture(gpu_, repository_, include_);
+        Planes planes;
+        picture.hit_colour = EVEN_MEAN;
+        picture.compute_form = !compute;
+        const bool planted = form.starts_with("planted");
+        if (planted) {
+          picture.changes = {NextPixel("rt_pt_water.hlsl")};
+        }
+        if (!Fill(&picture, {.room = true, .waves = true, .mutant = strict ? STRICT_DEFINE : ""}, &planes)) return Check(false, title + "the scene");
+        Chain chain(&picture);
+        Set({.room = true}, &chain);
+        chain.Restart(FIRST_INDEX);
+        if (!chain.WholeFrame(PictureCameraAt({0., 3., 0.}, 0., -1.0)) || !Pass(&chain)) return Check(false, title + "the passes");
+        const Shown now = Look(&picture, planes);
+        if (!compute) {
+          compute = now;
+          continue;
+        }
+        const std::vector<Row4> positions = picture.Positions();
+        size_t water = 0;
+        size_t apart = 0;
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (HalfOf(positions[pixel]) == 0) continue;
+          ++water;
+          apart += (std::abs(double{compute->reflection[pixel][1]} - now.reflection[pixel][1]) > 1e-3 * compute->reflection[pixel][1]) ? 1 : 0;
+        }
+        const bool same = strict ? SameBytes(*compute, now) : (apart * 1000 <= water);
+        Check(water >= 1000 && same != planted, std::format("{}{} of {} pixels of the water part from the compute shader's by more than 0.1 % of their light; every byte the same: {}", title, apart, water, SameBytes(*compute, now) ? "yes" : "no"));
+      }
+    }
   }
 
   // What a flat water shows of the room: the wall's place, its colour, no shine of its own; and the land beside it, byte by byte.
