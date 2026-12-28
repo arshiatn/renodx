@@ -1289,6 +1289,65 @@ class ShineTest {
     }
   }
 
+  // What a chain's frames leave with this preset as the helper ships it (PtArm::SHIPPED); nothing where a pass failed.
+  struct Left {
+    std::vector<Row4> bounce;
+    std::vector<Row4> reflection;
+    std::vector<float> distances;
+    std::vector<Stored> stored;
+  };
+  static std::optional<Left> LeftBy(Picture* picture, const Case& at, twattila::dlaa_helper::PtQuality quality, bool shines) {
+    Chain chain(picture);
+    Set(at, &chain);
+    chain.frame.lobes = shines;
+    chain.frame.shine_whole = shines;
+    twattila::dlaa_helper::SetPtQuality(quality, at.surfaces, &chain.frame);
+    chain.frame.arm = PtArm::SHIPPED;
+    chain.Restart(500'000);
+    for (uint32_t number = 0; number < 2 * FRAMES; ++number) {
+      if (!chain.WholeFrame(CameraAt(number))) return std::nullopt;
+    }
+    return Left{.bounce = picture->Bounce(),
+                .reflection = picture->Reflection(),
+                .distances = picture->HitDistance(),
+                .stored = picture->Reservoirs(chain.Constants().restirPT.bufferIndices.finalShadingInputBufferIndex)};
+  }
+  // How far two of them part, a pixel at a time.
+  struct Parting {
+    size_t lit = 0;
+    size_t other = 0;
+    size_t apart = 0;                   // by more than 0.1 % of the light
+    std::array<size_t, 4> differ = {};  // the light, the shine, the distance, the kept path
+    double most = 0.;                   // of the light, the largest change
+    double light = 0.;
+    double light_now = 0.;
+
+    // No pixel in a thousand by more than 0.1 %.
+    bool LastBits() const { return apart * 1000 <= lit; }
+    std::string Told() const {
+      return std::format("(the light in {}, the shine in {}, the distance in {}, the kept path in {}; {} lit, the light by at most {:.2e}, in {} by more than 0.1 %; the mean light is {:.5f} of theirs, more than 0.01 off = light lost or won, not last bits)", differ[0], differ[1], differ[2], differ[3], lit, most, apart, light_now / light);
+    }
+  };
+  static Parting PartingOf(const Left& before, const Left& now) {
+    Parting parting;
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      parting.lit += (before.bounce[pixel][1] > 0.f) ? 1 : 0;
+      parting.light += before.bounce[pixel][1];
+      parting.light_now += now.bounce[pixel][1];
+      const std::array<bool, 4> same = {std::memcmp(&before.bounce[pixel], &now.bounce[pixel], sizeof(Row4)) == 0,
+                                        std::memcmp(&before.reflection[pixel], &now.reflection[pixel], sizeof(Row4)) == 0,
+                                        std::memcmp(&before.distances[pixel], &now.distances[pixel], sizeof(float)) == 0,
+                                        std::memcmp(&before.stored[pixel], &now.stored[pixel], sizeof(Stored)) == 0};
+      for (size_t kind = 0; kind < same.size(); ++kind) parting.differ[kind] += same[kind] ? 0 : 1;
+      if (same[0] && same[1] && same[2] && same[3]) continue;
+      ++parting.other;
+      const double change = std::abs(double{before.bounce[pixel][1]} - now.bounce[pixel][1]);
+      parting.apart += (change > 1e-3 * before.bounce[pixel][1]) ? 1 : 0;
+      parting.most = std::max(parting.most, change);
+    }
+    return parting;
+  }
+
   // A frame without the shine runs kernels without its code (rt_pt_common.hlsli PT_MATTE). The tiles keep their F0, the lamps, the sun and
   // the sky are lit, all presets, the shipped decorrelation: all that a frame leaves must be the whole kernels', bit for bit.
   // With `haze`, in the room and with three surfaces: its sums stand in another order there, so the lights may part by the last bits, and a
@@ -1307,13 +1366,7 @@ class ShineTest {
     for (const bool planted : {false, true}) {  // a frame with the shine runs them too; in the _omm form: 1 % more light in them
       const bool shines = planted && !micromaps;
       for (const auto& [quality, preset] : {std::pair{PtQuality::MEDIUM, "Medium"}, std::pair{PtQuality::FAST, "Fast"}, std::pair{PtQuality::ULTRA, "Ultra"}}) {
-        struct Left {
-          std::vector<Row4> bounce;
-          std::vector<Row4> reflection;
-          std::vector<float> distances;
-          std::vector<Stored> stored;
-        };
-        std::array<Left, 2> left;
+        std::array<std::optional<Left>, 2> left;
         for (const bool matte : {false, true}) {
           Picture picture(gpu_, repository_, include_);
           if (!Fill(&picture, at) || !picture.TakeForm(form)) return Check(false, "Shine, the kernels without its code: the scene");
@@ -1329,47 +1382,13 @@ class ShineTest {
             const std::string draw = "ray_sample.brdfTimesNoL = PtClearOfFace(from, ray_sample.outDirection) ? PtLobeColour(from) * ray_sample.outPdf : 0.f;";
             picture.changes = {{"rt_rtxdi_pt_bridge.hlsli", draw, draw + "\n#if defined(OPACITY_MICROMAPS) && defined(PT_MATTE)\nray_sample.brdfTimesNoL *= 1.01f;\n#endif"}};
           }
-          Chain chain(&picture);
-          Set(at, &chain);
-          chain.frame.lobes = shines;
-          chain.frame.shine_whole = shines;
-          twattila::dlaa_helper::SetPtQuality(quality, at.surfaces, &chain.frame);
-          chain.frame.arm = PtArm::SHIPPED;
-          chain.Restart(500'000);
-          for (uint32_t number = 0; number < 2 * FRAMES; ++number) {
-            if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, the kernels without its code: the passes");
-          }
-          left[matte ? 1 : 0] = {.bounce = picture.Bounce(),
-                                 .reflection = picture.Reflection(),
-                                 .distances = picture.HitDistance(),
-                                 .stored = picture.Reservoirs(chain.Constants().restirPT.bufferIndices.finalShadingInputBufferIndex)};
+          left[matte ? 1 : 0] = LeftBy(&picture, at, quality, shines);
+          if (!left[matte ? 1 : 0]) return Check(false, "Shine, the kernels without its code: the passes");
         }
-        const auto& [whole, without] = left;
-        size_t lit = 0;
-        size_t other = 0;
-        size_t apart = 0;  // by more than 0.1 % of the light
-        std::array<size_t, 4> differ = {};  // the light, the shine, the distance, the kept path
-        double most = 0.;                   // of the light, the largest change
-        double whole_light = 0.;
-        double light_without = 0.;
-        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-          lit += (whole.bounce[pixel][1] > 0.f) ? 1 : 0;
-          whole_light += whole.bounce[pixel][1];
-          light_without += without.bounce[pixel][1];
-          const std::array<bool, 4> same = {std::memcmp(&whole.bounce[pixel], &without.bounce[pixel], sizeof(Row4)) == 0,
-                                            std::memcmp(&whole.reflection[pixel], &without.reflection[pixel], sizeof(Row4)) == 0,
-                                            std::memcmp(&whole.distances[pixel], &without.distances[pixel], sizeof(float)) == 0,
-                                            std::memcmp(&whole.stored[pixel], &without.stored[pixel], sizeof(Stored)) == 0};
-          for (size_t kind = 0; kind < same.size(); ++kind) differ[kind] += same[kind] ? 0 : 1;
-          if (same[0] && same[1] && same[2] && same[3]) continue;
-          ++other;
-          const double change = std::abs(double{whole.bounce[pixel][1]} - without.bounce[pixel][1]);
-          apart += (change > 1e-3 * whole.bounce[pixel][1]) ? 1 : 0;
-          most = std::max(most, change);
-        }
-        const std::string text = std::format("{}, the kernels without the shine's code{}, {}: {} of {} pixels differ from the whole kernels' (the light in {}, the shine in {}, the distance in {}, the kept path in {}; {} lit, the light by at most {:.2e}, in {} by more than 0.1 %; the mean light is {:.5f} of theirs, more than 0.01 off = light lost or won, not last bits)", haze ? "Haze" : "Shine", micromaps ? (strict ? ", _omm, every sum as written" : ", _omm") : "", preset, other, size_t{PICTURE_PIXELS}, differ[0], differ[1], differ[2], differ[3], lit, most, apart, light_without / whole_light);
+        const Parting parting = PartingOf(*left[0], *left[1]);
+        const std::string text = std::format("{}, the kernels without the shine's code{}, {}: {} of {} pixels differ from the whole kernels' {}", haze ? "Haze" : "Shine", micromaps ? (strict ? ", _omm, every sum as written" : ", _omm") : "", preset, parting.other, size_t{PICTURE_PIXELS}, parting.Told());
         const char* const fault = !planted ? "" : (micromaps ? "planted fault, 1 % more light in them: " : "planted fault, they run with the shine on: ");
-        Check(planted ? (last_bits ? apart * 1000 > lit : other >= 10000) : (lit >= 10000 && (last_bits ? apart * 1000 <= lit : other == 0)), fault + text);
+        Check(planted ? (last_bits ? !parting.LastBits() : parting.other >= 10000) : (parting.lit >= 10000 && (last_bits ? parting.LastBits() : parting.other == 0)), fault + text);
       }
     }
   }

@@ -4,7 +4,8 @@
  */
 
 // The ReSTIR PT module tests' D3D12 device: DXC through its API, a kernel's bindings by its reflection (every resource it
-// names bound by name, the rest null, its cbuffers from bytes), uploads and reads back.
+// names bound by name, the rest null, its cbuffers from bytes), uploads and reads back. A kernel is a compute shader or, as the helper runs the
+// passes that walk paths, a ray generation shader by the helper's own code (rt_ray_generation.hpp).
 
 #pragma once
 
@@ -30,6 +31,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_helper/rt_ray_generation.hpp"
 #include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
@@ -62,15 +64,23 @@ struct Bound {
 };
 
 struct Kernel {
-  ComPtr<ID3D12ShaderReflection> reflection;
+  ComPtr<ID3D12ShaderReflection> reflection;  // a compute shader's
+  ComPtr<ID3D12LibraryReflection> library;    // a ray generation shader's
+  std::vector<D3D12_SHADER_INPUT_BIND_DESC> bindings;  // their names are the reflection's
+  std::map<std::string, UINT> constant_bytes;          // its cbuffers' sizes
+  std::array<UINT, 3> group = {1, 1, 1};               // pixels a thread group (a ray generation shader has none)
   ComPtr<ID3D12RootSignature> root;
   ComPtr<ID3D12PipelineState> pipeline;
+  ComPtr<ID3D12StateObject> rays;  // a ray generation shader in the pipeline's place, and its record
+  ComPtr<ID3D12Resource> record;
 };
 
 // The kernels' _omm form (build.ps1): shader model 6.9, rays that read opacity micromaps.
 inline constexpr const char* MICROMAPS_DEFINE = "OPACITY_MICROMAPS";
-// The dispatch on its way, for what is said when the card is lost.
-inline std::string sent_dispatch;
+// The dispatch on its way, for what is said when the card is lost. A thread its own: tw_rt_pt_reuse plays on several.
+inline thread_local std::string sent_dispatch;
+// The passes that walk paths as build.ps1 compiles them for the helper: a library with the ray generation shader RayGen.
+inline constexpr const char* RAY_GENERATION_DEFINE = "PT_RAYGEN";
 // A test's build whose sums and products are done one by one as written (dxc -Gis): the driver fuses none, so two sources that do
 // the same sums give the same bits.
 inline constexpr const char* STRICT_DEFINE = "TEST_STRICT_SUMS";
@@ -312,15 +322,21 @@ class Gpu {
     return bytes;
   }
 
-  // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
-  // what its reflection names. `changes`: planted faults, in the shader's own file or in one it includes.
+  // A shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), a compute shader or with RAY_GENERATION_DEFINE a ray
+  // generation shader, its root signature one table of what its reflection names. `changes`: planted faults, in the shader's own file or in one it includes.
   bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel, const std::vector<TextChange>& changes = {}) {
     const bool micromaps = std::ranges::find(defines, MICROMAPS_DEFINE) != defines.end();
     const std::wstring wide_path(path.begin(), path.end());
     const std::wstring wide_include(include.begin(), include.end());
     std::vector<std::wstring> wide_defines;
     for (const std::string& define : defines) wide_defines.emplace_back(define.begin(), define.end());
-    std::vector<LPCWSTR> arguments = {wide_path.c_str(), L"-T", micromaps ? L"cs_6_9" : (std::ranges::find(defines, "RT_HIT_MATERIALS") != defines.end() ? L"cs_6_6" : L"cs_6_5"), L"-E", L"main", L"-O3", L"-enable-16bit-types", L"-I", wide_include.c_str()};
+    const bool ray_generation = std::ranges::find(defines, RAY_GENERATION_DEFINE) != defines.end();
+    const bool materials = std::ranges::find(defines, "RT_HIT_MATERIALS") != defines.end();
+    const std::wstring target = std::wstring(ray_generation ? L"lib_6_" : L"cs_6_") + (micromaps ? L"9" : (materials ? L"6" : L"5"));
+    std::vector<LPCWSTR> arguments = {wide_path.c_str(), L"-T", target.c_str(), L"-O3", L"-enable-16bit-types", L"-I", wide_include.c_str()};
+    if (!ray_generation) {
+      arguments.insert(arguments.end(), {L"-E", L"main"});
+    }
     const bool strict = std::ranges::find(defines, STRICT_DEFINE) != defines.end();
     if (strict) {
       arguments.push_back(L"-Gis");
@@ -351,11 +367,37 @@ class Gpu {
     ComPtr<IDxcBlob> reflection;
     if (FAILED(result->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&reflection), nullptr)) || FAILED(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr))) return false;
     const DxcBuffer reflection_buffer = {.Ptr = reflection->GetBufferPointer(), .Size = reflection->GetBufferSize()};
-    if (FAILED(utils_->CreateReflection(&reflection_buffer, IID_PPV_ARGS(&kernel->reflection)))) return false;
+    // What the shader names, of a compute shader's or a library function's reflection.
+    const auto read = [&](auto* from, auto desc) {
+      from->GetDesc(&desc);
+      kernel->bindings.resize(desc.BoundResources);
+      for (UINT index = 0; index < desc.BoundResources; ++index) {
+        D3D12_SHADER_INPUT_BIND_DESC& bind = kernel->bindings[index];
+        from->GetResourceBindingDesc(index, &bind);
+        if (bind.Type != D3D_SIT_CBUFFER) continue;
+        D3D12_SHADER_BUFFER_DESC constants = {};
+        from->GetConstantBufferByName(bind.Name)->GetDesc(&constants);
+        kernel->constant_bytes[bind.Name] = constants.Size;
+      }
+    };
+    if (ray_generation) {
+      if (FAILED(utils_->CreateReflection(&reflection_buffer, IID_PPV_ARGS(&kernel->library)))) return false;
+      D3D12_LIBRARY_DESC functions = {};
+      kernel->library->GetDesc(&functions);
+      if (functions.FunctionCount != 1) {
+        std::printf("not one ray generation shader in %s: %u\n", path.c_str(), functions.FunctionCount);
+        return false;
+      }
+      read(kernel->library->GetFunctionByIndex(0), D3D12_FUNCTION_DESC{});
+    } else {
+      if (FAILED(utils_->CreateReflection(&reflection_buffer, IID_PPV_ARGS(&kernel->reflection)))) return false;
+      read(kernel->reflection.Get(), D3D12_SHADER_DESC{});
+      kernel->reflection->GetThreadGroupSize(&kernel->group[0], &kernel->group[1], &kernel->group[2]);
+    }
     std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
     std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
     UINT descriptors = 0;
-    for (const D3D12_SHADER_INPUT_BIND_DESC& bind : Bindings(*kernel)) {
+    for (const D3D12_SHADER_INPUT_BIND_DESC& bind : kernel->bindings) {
       if (bind.Type == D3D_SIT_SAMPLER) {
         samplers.push_back({.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .MaxLOD = D3D12_FLOAT32_MAX, .ShaderRegister = bind.BindPoint});
         continue;
@@ -378,30 +420,41 @@ class Gpu {
         || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&kernel->root)))) {
       return false;
     }
+    if (ray_generation) {
+      kernel->record = Buffer(twattila::dlaa_helper::RAY_RECORD, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+      uint8_t* record = nullptr;
+      if (FAILED(kernel->record->Map(0, nullptr, reinterpret_cast<void**>(&record)))) return false;
+      HRESULT made = E_FAIL;
+      kernel->rays = twattila::dlaa_helper::MakeRayGeneration(device_.Get(), kernel->root.Get(), has_micromaps_,
+                                                              {static_cast<const unsigned char*>(object->GetBufferPointer()), object->GetBufferSize()}, L"RayGen", record, &made);
+      kernel->record->Unmap(0, nullptr);
+      if (kernel->rays == nullptr) {
+        std::printf("no state object of %s: 0x%08X\n", path.c_str(), static_cast<unsigned>(made));
+      }
+      return kernel->rays != nullptr;
+    }
     const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = kernel->root.Get(),
                                                         .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
     return SUCCEEDED(device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&kernel->pipeline)));
   }
 
-  // Dispatches `kernel` with its resources by name (an array's elements as name[i]) and its cbuffers' bytes, and waits.
+  // Dispatches `kernel` with its resources by name (an array's elements as name[i]) and its cbuffers' bytes, and waits. `groups`: thread groups, a
+  // ray generation shader's rays.
   bool Run(const Kernel& kernel, const std::map<std::string, Bound>& bound, const std::map<std::string, std::vector<uint8_t>>& constants,
            const std::vector<UINT>& groups) {
-    const std::vector<D3D12_SHADER_INPUT_BIND_DESC> bindings = Bindings(kernel);
     UINT descriptors = 0;
-    for (const auto& bind : bindings) descriptors += std::max(bind.BindCount, 1u);
+    for (const auto& bind : kernel.bindings) descriptors += std::max(bind.BindCount, 1u);
     ID3D12DescriptorHeap* const heap = pool_.Descriptors(device_.Get(), std::max(descriptors, 1u));
     if (heap == nullptr) return false;
     D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
     const UINT step = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    for (const auto& bind : bindings) {
+    for (const auto& bind : kernel.bindings) {
       if (bind.Type == D3D_SIT_SAMPLER) continue;
       for (UINT element = 0; element < std::max(bind.BindCount, 1u); ++element) {
         const auto found = bound.find((bind.BindCount > 1) ? std::format("{}[{}]", bind.Name, element) : std::string(bind.Name));
         const Bound view = (found != bound.end() ? found->second : Bound{});
         if (bind.Type == D3D_SIT_CBUFFER) {
-          D3D12_SHADER_BUFFER_DESC desc = {};
-          kernel.reflection->GetConstantBufferByName(bind.Name)->GetDesc(&desc);
-          std::vector<uint8_t> bytes((desc.Size + 255u) & ~255u);
+          std::vector<uint8_t> bytes((kernel.constant_bytes.at(bind.Name) + 255u) & ~255u);
           if (const auto given = constants.find(bind.Name); given != constants.end()) {
             std::memcpy(bytes.data(), given->second.data(), std::min(bytes.size(), given->second.size()));
           }
@@ -419,18 +472,14 @@ class Gpu {
     ID3D12DescriptorHeap* heaps[] = {heap, pool_.MaskSamplers(device_.Get())};
     list_->SetDescriptorHeaps(2, heaps);
     list_->SetComputeRootSignature(kernel.root.Get());
-    list_->SetPipelineState(kernel.pipeline.Get());
     list_->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
-    list_->Dispatch(groups[0], groups[1], groups[2]);
+    if (kernel.rays != nullptr) {
+      twattila::dlaa_helper::DispatchRayGeneration(list_.Get(), kernel.rays.Get(), kernel.record.Get(), 0, groups[0], groups[1]);
+    } else {
+      list_->SetPipelineState(kernel.pipeline.Get());
+      list_->Dispatch(groups[0], groups[1], groups[2]);
+    }
     return Execute();
-  }
-
-  static std::vector<D3D12_SHADER_INPUT_BIND_DESC> Bindings(const Kernel& kernel) {
-    D3D12_SHADER_DESC desc = {};
-    kernel.reflection->GetDesc(&desc);
-    std::vector<D3D12_SHADER_INPUT_BIND_DESC> bindings(desc.BoundResources);
-    for (UINT index = 0; index < desc.BoundResources; ++index) kernel.reflection->GetResourceBindingDesc(index, &bindings[index]);
-    return bindings;
   }
 
  private:
