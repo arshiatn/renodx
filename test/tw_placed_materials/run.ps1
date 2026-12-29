@@ -11,7 +11,7 @@
 # -Step build -Fault none: the exe without a fault alone, all that a recording's cells need (takes.hpp has their lines: record, play, resident).
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late,ahead,battles_full,battles_room')
+      [string]$Cells = 'layers,layers_refused,layers_room,layers turned,layers piece,layers order,layers constants,layers values,layers garbage,decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late,ahead,battles_full,battles_room')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 . (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
@@ -262,9 +262,13 @@ if ($Helper) { Copy-Item -Force "$Helper\renodx-tw-dlaa64.exe", "$Helper\*.dll" 
 New-Item -ItemType Directory -Force -Path "$out\D3D12" | Out-Null
 foreach ($dll in 'D3D12Core.dll', 'd3d12SDKLayers.dll') { if (-not (Test-Path -LiteralPath "$out\D3D12\$dll")) { Copy-Item -LiteralPath "$Agility\$dll" "$out\D3D12\$dll" } }
 foreach ($cell in $Cells -split ',') {
-  & "$out\placed_materials.exe" $GameShaders ($cell -split ' ')
+  $lines = @(& "$out\placed_materials.exe" $GameShaders ($cell -split ' '))
+  $code = $LASTEXITCODE
+  $lines
   $planted = $cell -match ' '
-  if (($LASTEXITCODE -ne 0) -ne $planted -or $LASTEXITCODE -gt 1) { "FAILED: $cell"; exit 1 }
+  if (($code -ne 0) -ne $planted -or $code -gt 1) { "FAILED: $cell"; exit 1 }
+  # A fault in the layers' scene shows in the rays' hits, in every answered frame: not in the answers' count or the helper's log.
+  if ($cell -like 'layers *' -and -not ($lines -match ', [1-9]\d* wrong;')) { "FAILED: $cell, not at its own check"; exit 1 }
 }
 foreach ($planted in $Faults) {
   & "$out\placed_materials_$($planted.Name).exe" $GameShaders $planted.Cells

@@ -28,6 +28,9 @@ if ($Step -ne 'run') {
 }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $bad = 0
+# What the FAIL line of a planted fault's own check says ('species' is planted by its cell dump_slot_0): red elsewhere is not caught.
+$says = @{ picture_only = 'the card of tree one from its mip'; last_mod_wins = 'of two mods with one picture the first'; upright_only = "where the game's own shader text puts them"
+           no_seasons = 'trees named ('; no_offset = 'trees named ('; species = 'trees named (' }
 # The cell, the exe, whether it must pass (a planted fault must not).
 $cells = @(, @('species', $true, @('small', "$out\small"))) + @(, @('picture_only', $false, @('small', "$out\small_fault"))) + @(, @('last_mod_wins', $false, @('small', "$out\small_last"))) + @(, @('species', $true, @('hash'))) `
   + @(, @('species', $true, (@('packs') + $Packs))) + @(, @('species', $true, (@('facts') + $Packs))) + @(, @('upright_only', $false, (@('facts') + $Packs)))
@@ -36,8 +39,11 @@ foreach ($dump in $Dumps) {
     + @(, @('species', $false, (@('dump_slot_0', $dump) + $DumpPacks)))
 }
 foreach ($cell in $cells) {
-  Invoke-OnCard -Exe "$out\$($cell[0]).exe" -Arguments $cell[2] -Minutes 3 -VramGb 1 -RamGb 2
-  $right = ($LASTEXITCODE -eq 0) -eq $cell[1] -and $LASTEXITCODE -in 0, 1
+  $lines = @(Invoke-OnCard -Exe "$out\$($cell[0]).exe" -Arguments $cell[2] -Minutes 3 -VramGb 1 -RamGb 2)
+  $code = $LASTEXITCODE
+  $lines
+  $own = @($lines | Where-Object { "$_" -like '*FAIL *' -and "$_".Contains($says[$cell[0]]) }).Count -ne 0
+  $right = $(if ($cell[1]) { $code -eq 0 } else { $code -eq 1 -and $own })
   "ROW $(if ($right) { 'PASS' } else { 'FAIL' }) $($cell[0]) $($cell[2][0]) $(if (-not $cell[1]) { '(planted fault: must fail)' })"
   if (-not $right) { $bad++ }
 }

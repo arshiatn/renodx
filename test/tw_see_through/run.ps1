@@ -72,6 +72,27 @@ $PassFaults = @(
   @{ Name = 'depth_held'; Cell = 'ask'; From = "  ++internal::frame;`n  internal::group = {};"; To = "  ++internal::frame;`n  if (PLANTED(depth_held)) { const auto held = internal::group.depth; internal::group = {}; internal::group.depth = held; } else internal::group = {};" }
 )
 $SidesFaults = @('mirror', 'front', 'cull')
+# What the FAIL line of a fault's own check says: a run that is red elsewhere has not caught it.
+$Says = @{
+  let_through = 'an answer is laid where the rays may'; let_through_intel = 'an answer is laid where the rays may'; no_discard = 'an answer is laid where the rays may'
+  equal_depths = 'an answer is laid where the rays may'; left_out = 'an answer is laid where the rays may'
+  no_bias = 'own pixels and alpha ('; zero_alpha = 'own pixels and alpha ('; no_range = 'own pixels and alpha ('; wrong_samplers = 'own pixels and alpha ('
+  early_depth = 'the one behind is the nearest layer'; zero_alpha_depth = 'the one behind is the nearest layer'
+  grass_bias = 'own pixels and alpha ('; grass_turned = 'own pixels and alpha ('; grass_cut = 'own pixels and alpha ('; grass_burnt = 'own pixels and alpha ('
+  hit_burnt = "at a ray's hit"; hit_finest = "at a ray's hit"; hit_solid_cut = "at a ray's hit"; hit_grass_whole = "at a ray's hit"; hit_grass_finest = "at a ray's hit"; hit_edge_on = "at a ray's hit"
+  count_0 = "the game's lists and their counter"; views_lost = 'back behind every draw'; camera_left = 'back behind every draw'; samplers_left = 'back behind every draw'
+  range_left = 'back behind every draw'; lay_views_left = 'back behind every draw'; compute_left = 'back behind every draw'; too_early = "behind the rays' capture"
+  far_leaf = "the nearest layer's alpha and motion"; old_depth = "the nearest layer's alpha and motion"; no_stencil = "the nearest layer's alpha and motion"
+  left_out_taken = 'the middle one not in the rays'; left_out_hidden = 'the middle one not in the rays'; range_whole = "Days' near distance"
+  laid_twice = 'one group, one lay'; any_target = 'a target without light above 1'; any_size = 'another size'; kept_for_good = '600 frames without a draw'
+  no_wait = 'behind the wait for the last use'; layers_depth = "asked with the game's depth"; laid_unanswered = "no answer: the game's bytes"; depth_held = 'let go at the present'
+  mirror = 'drawn and not met'; front = 'drawn and not met'; cull = 'drawn and not met'
+}
+# '' when the run of the fault `$Name`, whose lines and exit code these are, is red at its own check; else what is wrong.
+function Get-NotCaught([string]$Name, [object[]]$Lines, [int]$Code) {
+  if ($Code -ne 1) { return "$Name (exit $Code)" }
+  if (@($Lines | Where-Object { "$_" -like 'FAIL *' -and "$_".Contains($Says[$Name]) }).Count -eq 0) { return "$Name (not at its own check)" }
+}
 if ($Step -eq 'build' -and $Which -eq 'sides') {
   New-Item -ItemType Directory -Force -Path $out | Out-Null
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -161,8 +182,9 @@ try {
     if ($LASTEXITCODE -ne 0) { $bad += "sides (exit $LASTEXITCODE)" }
     foreach ($fault in $SidesFaults) {
       "FAULT $fault (must fail):"
-      & "$out\sides.exe" (Join-Path $root 'bin') $root --planted $fault | Select-Object -Last 1
-      if ($LASTEXITCODE -ne 1) { $bad += "$fault (exit $LASTEXITCODE)" }
+      $lines = @(& "$out\sides.exe" (Join-Path $root 'bin') $root --planted $fault)
+      $lines | Select-Object -Last 1
+      $bad += @(Get-NotCaught $fault $lines $LASTEXITCODE)
     }
   }
   if ($Which -in 'pass', 'both') {
@@ -172,8 +194,8 @@ try {
     if ($LASTEXITCODE -ne 0) { $bad += "ask (exit $LASTEXITCODE)" }
     foreach ($fault in $PassFaults) {
       "FAULT $($fault.Name) (cell $($fault.Cell) must fail):"
-      & "$out\pass_faults.exe" $fault.Cell $GameShaders $TddShaders --planted $fault.Name | Select-String 'FAIL'
-      if ($LASTEXITCODE -ne 1) { $bad += "$($fault.Name) (exit $LASTEXITCODE)" }
+      & "$out\pass_faults.exe" $fault.Cell $GameShaders $TddShaders --planted $fault.Name | Select-String 'FAIL' | Tee-Object -Variable lines
+      $bad += @(Get-NotCaught $fault.Name $lines $LASTEXITCODE)
     }
   }
   if ($Which -in 'shaders', 'both') {
@@ -181,12 +203,12 @@ try {
   if ($LASTEXITCODE -ne 0) { $bad += "ours (exit $LASTEXITCODE)" }
   foreach ($fault in $Faults) {
     "FAULT $($fault.Name) (cell $($fault.Cell) must fail):"
-    & "$out\see_through.exe" $fault.Cell $GameShaders $TddShaders "$out\$($fault.Name)" | Select-String 'FAIL'
-    if ($LASTEXITCODE -ne 1) { $bad += "$($fault.Name) (exit $LASTEXITCODE)" }
+    & "$out\see_through.exe" $fault.Cell $GameShaders $TddShaders "$out\$($fault.Name)" | Select-String 'FAIL' | Tee-Object -Variable lines
+    $bad += @(Get-NotCaught $fault.Name $lines $LASTEXITCODE)
   }
   "FAULT wrong_samplers (The Dawnless Days' leaves with the game's numbers; cell layer must fail):"
-  & "$out\see_through.exe" 'layer' $GameShaders $TddShaders "$out\ours" 'wrong_samplers' | Select-String 'FAIL'
-  if ($LASTEXITCODE -ne 1) { $bad += "wrong_samplers (exit $LASTEXITCODE)" }
+  & "$out\see_through.exe" 'layer' $GameShaders $TddShaders "$out\ours" 'wrong_samplers' | Select-String 'FAIL' | Tee-Object -Variable lines
+  $bad += @(Get-NotCaught 'wrong_samplers' $lines $LASTEXITCODE)
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
