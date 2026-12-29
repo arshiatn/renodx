@@ -3174,7 +3174,7 @@ struct BounceShine {
   bool asked;    // false: this pixel's shine comes another way
   bool drew;     // the shine draws the ray
 };
-BounceShine BounceShineOf(uint2 pixel, float4 position, float sheet_share);
+BounceShine BounceShineOf(uint2 pixel, float4 position, float3 matte_normal, float sheet_share);
 float GgxReflectionDensity(float n_dot_v, float n_dot_h, float alpha);
 float3 GgxDirection(float3x3 basis, float3 view, float3 view_local, float alpha, float2 random, float cap_k);
 #endif
@@ -3195,9 +3195,9 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin, out DrawnFac
   const float4 start_place = StartPlace(position);
   face = DrawnFaceAt(int2(pixel), start_place);
   if (any(face.normal != 0.f)) {
-    // One sheet seen from behind holds its front's normal: turned before any face rule [NV: RTXPT PathTracerSurfaceBridgeDonut.hlsli:360-366; RTX Remix
-    // surface_interaction.slangh:494-497]. A plant keeps the game's.
-    if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);
+    // Every solid's: one sheet seen from behind turned, then bent until the eye's mirror stays over the triangle, matte or not [NV: RTXDI FullSample
+    // RasterizedGBuffer.hlsl:154, :159; RTX Remix opaque_surface_material_interaction.slangh:1053]. A plant keeps the game's.
+    if (!face.plant) normal = LobeNormal(normal, face.normal, normalize(Camera() - position.xyz));
     origin = PastHidden(start_place);
   } else {
     const bool planar = !PlacesFromEye() && PlanarOf(position, normal, LoadNeighbours(int2(pixel)));  // together: one wait
@@ -3407,7 +3407,7 @@ void PathTraceTexel(uint2 id) {
 #if defined(SHINE_FROM_BOUNCE)
     // One ray for a pixel's matte light and its shine: either lobe draws it, by the same two numbers, and both are lit by it over the two
     // densities mixed. src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/BrdfRayTracing.hlsl:72-137, GI/FinalShading.hlsl:100-124.
-    const BounceShine shine = BounceShineOf(id, position, sheet_share);
+    const BounceShine shine = BounceShineOf(id, position, normal, sheet_share);
     shine_asked = shine.asked;
     float3 shine_direction = 0.f;
     if (shine.drew) {
@@ -5205,11 +5205,12 @@ ShineLobe ShineLobeOf(float3 normal, float3 view, float alpha, bool bounded) {
 }
 
 #if defined(SHINE_FROM_BOUNCE)
-// The shine of `pixel` as its Light Bounce ray serves it (ReflectPixel's lobe: its words, this pass's guides). Not asked: water, mirrors and
+// The shine of `pixel` as its Light Bounce ray serves it (ReflectPixel's lobe: its words, this pass's guides). `matte_normal`: the one the matte
+// light stands about (TexelSurface: a drawn solid's is the shine's own). Not asked: water, mirrors and
 // surfaces that do not shine, a pixel under the limit, and one whose shine's normal the bend took over 45 degrees from the matte light's,
-// whose ray would miss most of the lobe: grass, a leaf from its other side (not a sheet: its light has both sides) [OURS OP-664: NVIDIA has one
-// normal for both lobes]. A river's waves are the reflections' to know: their words are another frame's here.
-BounceShine BounceShineOf(uint2 pixel, float4 position, float sheet_share) {
+// whose ray would miss most of the lobe: grass, a leaf from its other side (not a sheet: its light has both sides) [OURS OP-664: NVIDIA's
+// programs light both lobes on one side: RTXPT, RTXDI and Remix about one normal, NRD-Sample a4f1be9 bends the shine's for itself, RaytracingShared.hlsli:1040-1041]. A river's waves are the reflections' to know: their words are another frame's here.
+BounceShine BounceShineOf(uint2 pixel, float4 position, float3 matte_normal, float sheet_share) {
   BounceShine shine = (BounceShine)0;
   if (shine_kept == 0u) return shine;
   const float4 f0_texel = specular_f0_guide[pixel];
@@ -5222,7 +5223,7 @@ BounceShine BounceShineOf(uint2 pixel, float4 position, float sheet_share) {
   shine.view = normalize(Camera() - position.xyz);
   shine.plane = PlaneKnown(int2(pixel), position, surface_normal, neighbours, true) ? surface_normal : 0.f;
   const float3 normal = LobeNormal(pixel_normal, shine.plane, shine.view);
-  if (sheet_share <= 0.f && dot(normal, pixel_normal) <= 0.70710678f) return shine;
+  if (sheet_share <= 0.f && dot(normal, matte_normal) <= 0.70710678f) return shine;
   shine.asked = true;
   shine.f0 = LobeF0(f0_texel.rgb);
   shine.alpha = ReflectAlphaOf(roughness, true);

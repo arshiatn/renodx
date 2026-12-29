@@ -51,6 +51,11 @@
 //    specular factor, worked out here from the guides' normal (the way to the camera where there is none), the lobe's roughness and F0,
 //    water (the F0's alpha 1) not; the finish over the front's own output (no denoiser between) gives the light back within 0.1 %, its
 //    mark of 2 kept; a mark of 1: what the denoiser gave. With the default lobe behind the G-buffer's roughness and Squared Lobe behind its guide.
+// 12. The normal the paths' light stands about and the one NRD and her finish in SH mode read (R-2749), rows SOLID_SH.*: solids seen from behind and
+//    from their front, leaves, pixels without a drawn triangle, an even sky over each light's normal. rt_reflect_normal.cs_6_5.hlsl (SOLID_NORMALS) writes
+//    the solids' into the guide (tw_drawn_normal.hpp SolidNormal) and nothing else; the front hands that one on; the resolve at Half gives 1 +- 3 %,
+//    0.35 about the front's normal of a solid seen from behind [NV: NRD.hlsli NRD_SG_ResolveDiffuse]. NVIDIA's rooms (RTXPT's, NRD-Sample's) turn the
+//    normal where they make their G-buffer (NRD-Sample RaytracingShared.hlsli:761), so none of them holds a normal of the wrong side.
 // 11. Cloth with light behind it (OP-579), rows SH_SHEET.*, at Half: the finish of the Light Bounce's SH form over light that is worked out here,
 //    a sum over the sphere. NVIDIA's room: none of her scenes has cloth lit through beside an answer that is known (NRD-Sample's Bistro
 //    and Kitchen, RTXPT's Bistro and Convergence Test, Khronos' DiffuseTransmissionTest: looked at), so planes under a sky of two
@@ -94,6 +99,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_nrd_pair.h"
 #include "../tw_big_blocks.hpp"
 #include "../tw_device.hpp"
+#include "../tw_drawn_normal.hpp"
 #include "../tw_end_if_asked.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
@@ -220,6 +226,7 @@ int main(int argc, char** argv) {
     };
     constexpr const wchar_t* FRONT = L"rt_nrd_front.hlsl";
     constexpr const wchar_t* FINISH = L"rt_nrd_finish.hlsl";
+    const Asked solids = {L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM", L"SOLID_NORMALS"}};
     if (!faults.empty()) {
       const std::map<std::string, std::vector<Asked>> passes = {
           {"AMBIENT", {{FRONT, {L"NRD_FRONT_AMBIENT"}}}},
@@ -231,6 +238,7 @@ int main(int argc, char** argv) {
           {"BOUNCE", {{FRONT, {L"NRD_FRONT_BOUNCE"}}}},
           {"BOUNCE_SH", {{FRONT, {L"NRD_FRONT_BOUNCE"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}}},
           {"SH_FINISH", {{FRONT, {L"NRD_FRONT_BOUNCE"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {L"rt_nrd_finish_sh.hlsl", {}}}},
+          {"SOLID_SH", {solids, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {L"rt_nrd_finish_sh.hlsl", {}}}},
           {"SH_SHEET", {{L"rt_nrd_finish_sh.hlsl", {}}}},
           {"REFLECT", {{FRONT, {L"NRD_FRONT_REFLECT"}}}},
           {"PAIR", {{FRONT, {L"NRD_FRONT_PAIR"}}}},
@@ -252,6 +260,7 @@ int main(int argc, char** argv) {
     std::vector<Asked> asked = {{FRONT, {L"NRD_FRONT_PAIR"}}, {FRONT, pair_apart}, {FINISH, {L"NRD_FINISH_PAIR"}}};
     const std::string runs = (argc > 5) ? argv[5] : "";
     if (runs != "pair") {
+      asked.push_back(solids);
       asked.insert(asked.end(), {{FRONT, {L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_SUN"}}, {FRONT, {L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_BOUNCE"}},
                                  {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {FRONT, {L"NRD_FRONT_REFLECT"}}, {L"rt_nrd_finish_sh.hlsl", {}}, {FINISH, {L"NRD_FINISH_BOUNCE"}}, {FINISH, {L"NRD_FINISH_REFLECT"}},
                                  {FRONT, {L"NRD_FRONT_SUN", L"LATE_SURFACE"}}, {FRONT, {L"NRD_FRONT_SUN", L"LATE_SURFACE", L"LATE_SOLID_VIEWS"}},
@@ -1205,6 +1214,109 @@ int main(int argc, char** argv) {
       // NRD keeps the normal's sign on the roughness, so hers is never below this [NV: NRD.hlsli _NRD_EncodeNormalRoughness101010].
       constexpr float LEAST = 1.5f / 512.f;
       return positions[index][3] > 0.f && !(std::abs(decoded(river.normal_roughness[index])[3] - std::max(river_roughness(index), LEAST)) <= 2e-3f);
+    });
+    staging.clear();
+  }
+
+  // 12. One normal for the paths' light and for what cleans it (R-2749).
+  if (!pair_alone && wants("SOLID_SH")) {
+    // By blocks of 64 x 64 pixels: a solid seen from behind (its guide the front's normal, as the game leaves it), a solid from its front, a leaf from
+    // behind, a pixel without a drawn triangle; the normal 0, 20 or 40 degrees off the level triangle's.
+    enum Kind : size_t { BEHIND, FRONT, LEAF, UNKNOWN, KINDS };
+    const auto kind_of = [](size_t index) { return static_cast<Kind>((((index % WIDTH) / 64) + ((index / WIDTH) / 64)) % KINDS); };
+    std::vector<std::array<float, 4>> game(WIDTH * HEIGHT);
+    std::vector<uint32_t> faces(WIDTH * HEIGHT);
+    std::vector<Vec3> lit(WIDTH * HEIGHT);  // the normal the paths' light stands about (rt_path.hlsli TexelSurface); 0: not judged
+    std::vector<std::array<float, 4>> way(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> even(WIDTH * HEIGHT);
+    tw_test::InParallel(HEIGHT, [&](size_t y) {
+      for (size_t index = y * WIDTH; index < (y + 1) * WIDTH; ++index) {
+        const std::array<float, 4>& place = positions[index];
+        if (place[3] <= 0.f || view_z[index] > far_z) continue;
+        const size_t x = index % WIDTH;
+        const Kind kind = kind_of(index);
+        const double lean = static_cast<double>((x / 256) % 3) * 20. * 3.14159265358979 / 180.;
+        const double turn = static_cast<double>(((x / 64) * 7) + ((y / 64) * 13));
+        const double side = (kind == BEHIND || kind == LEAF) ? -1. : 1.;
+        const std::array<double, 3> normal = {side * std::sin(lean) * std::cos(turn), side * std::cos(lean), side * std::sin(lean) * std::sin(turn)};
+        std::array<double, 3> view = {double{camera.x} - place[0], double{camera.y} - place[1], double{camera.z} - place[2]};
+        const double away = std::hypot(view[0], view[1], view[2]);
+        for (double& axis : view) axis /= away;
+        const std::array<double, 3> about = (kind == BEHIND || kind == FRONT) ? tw_test::SolidNormal(normal, view) : normal;
+        const Vec3 light = {static_cast<float>(about[0]), static_cast<float>(about[1]), static_cast<float>(about[2])};
+        game[index] = {static_cast<float>(normal[0]), static_cast<float>(normal[1]), static_cast<float>(normal[2]), (kind == LEAF) ? 2.f : 0.f};
+        faces[index] = (kind == UNKNOWN) ? 0u : tw_test::DrawnNormal({0., 1., 0.}, kind == LEAF);
+        // An even sky over the light's normal: 1, from two thirds of that normal in the mean.
+        even[index] = {1.f, 1.f, 1.f, place[3]};
+        way[index] = {light.x * 2.f / 3.f, light.y * 2.f / 3.f, light.z * 2.f / 3.f, 0.f};
+        // Not judged: the eye under the triangle or almost in it, and a normal across the view, which is turned or not by a rounding.
+        const double toward = (normal[0] * view[0]) + (normal[1] * view[1]) + (normal[2] * view[2]);
+        if (view[1] > 0.05 && std::abs(toward) > 1e-3) lit[index] = light;
+      }
+    }, 8);
+    const auto judged = [&](size_t index) { return Dot(lit[index], lit[index]) > 0.5f; };
+    const ComPtr<ID3D12Resource> guide_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, game.data(), 16);
+    const ComPtr<ID3D12Resource> faces_texture = filled(DXGI_FORMAT_R32_UINT, faces.data(), 4);
+    const ComPtr<ID3D12Resource> way_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, way.data(), 16);
+    const ComPtr<ID3D12Resource> even_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, even.data(), 16);
+    const ComPtr<ID3D12Resource> albedo_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    CHECK(execute());
+    // The paths' request in the host's order (rt_d3d12.hpp): the pass that writes the light's normals into the guide, NRD's front, her finish at Half.
+    CHECK(run({L"REFLECT_WHOLE_FORM", L"SOLID_NORMALS"},
+              {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"geo_normals", faces_texture.Get()}, {"guide_normals", guide_texture.Get()},
+               {"guide_normals_written", guide_texture.Get()}, {"guide_roughness", lane_rough_texture.Get()}, {"specular_albedo_written", albedo_texture.Get()}},
+              Signal::OCCLUSION, true, PATH_GUIDES, L"rt_reflect_normal.cs_6_5.hlsl")
+              .ran);
+    std::vector<std::array<float, 4>> after(WIDTH * HEIGHT);
+    CHECK(copy(guide_texture.Get(), after.data(), 16, false));
+    expect("SOLID_SH.normal", [&](size_t index) {
+      const Kind kind = kind_of(index);
+      if (kind == LEAF || kind == UNKNOWN) return after[index] != game[index];  // every bit as it came
+      return judged(index) && (after[index][3] != game[index][3] || !(Dot({after[index][0], after[index][1], after[index][2]}, lit[index]) >= 0.9999f));
+    });
+    const Result front = run({L"NRD_FRONT_BOUNCE", L"NRD_SH"},
+                             {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", guide_texture.Get()}, {"geo_normals", faces_texture.Get()},
+                              {"hit_distance", hit_texture.Get()}, {"bounce", even_texture.Get()}, {"signal_direction", way_texture.Get()}},
+                             Signal::COLOUR, true, PATH_GUIDES);
+    std::vector<std::array<float, 4>> packed_way(WIDTH * HEIGHT);
+    CHECK(front.ran && copy(way_texture.Get(), packed_way.data(), 16, false));
+    expect("SOLID_SH.guide", [&](size_t index) {
+      const std::array<float, 4> found = decoded(front.normal_roughness[index]);
+      return judged(index) && !(Dot({found[0], found[1], found[2]}, lit[index]) >= 0.9999f);
+    });
+    resolve = {WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT, 2u};
+    std::vector<float> texels_z(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> texels_sh0(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> texels_sh1(WIDTH * HEIGHT);
+    for (size_t v = 0; v < HEIGHT / 2; ++v) {
+      for (size_t u = 0; u < WIDTH / 2; ++u) {
+        const size_t centre = (((v * 2) + 1) * WIDTH) + (u * 2) + 1;
+        const size_t texel = (v * WIDTH) + u;
+        texels_z[texel] = (positions[centre][3] > 0.f) ? view_z[centre] : SKY_VIEW_Z;
+        texels_sh0[texel] = front.signal[centre];
+        texels_sh1[texel] = packed_way[centre];
+      }
+    }
+    const ComPtr<ID3D12Resource> texels_z_texture = filled(DXGI_FORMAT_R32_FLOAT, texels_z.data(), 4);
+    const ComPtr<ID3D12Resource> sh0_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_sh0.data(), 16);
+    const ComPtr<ID3D12Resource> sh1_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_sh1.data(), 16);
+    const ComPtr<ID3D12Resource> shown_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    CHECK(execute());
+    CHECK(run({}, {{"sh0", sh0_texture.Get()}, {"sh1", sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", guide_texture.Get()},
+                   {"texel_view_z", texels_z_texture.Get()}, {"written", shown_texture.Get()}},
+              Signal::OCCLUSION, true, 0u, L"rt_nrd_finish_sh.hlsl")
+              .ran);
+    std::vector<std::array<float, 4>> shown(WIDTH * HEIGHT);
+    CHECK(copy(shown_texture.Get(), shown.data(), 16, false));
+    // Not a pixel whose texels or neighbours are another block's, the sky's or not judged.
+    expect("SOLID_SH.light", [&](size_t index) {
+      const size_t x = index % WIDTH;
+      const size_t y = index / WIDTH;
+      if (!judged(index) || x % 64 < 3 || x % 64 > 60 || y % 64 < 3 || y % 64 > 60 || y + 3 >= HEIGHT) return false;
+      for (const size_t corner : {index - (3 * WIDTH) - 3, index - (3 * WIDTH) + 3, index + (3 * WIDTH) - 3, index + (3 * WIDTH) + 3}) {
+        if (!judged(corner)) return false;
+      }
+      return !(std::abs(shown[index][0] - 1.f) <= 0.03f && std::abs(shown[index][1] - 1.f) <= 0.03f && std::abs(shown[index][2] - 1.f) <= 0.03f);
     });
     staging.clear();
   }

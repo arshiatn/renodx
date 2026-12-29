@@ -8,10 +8,11 @@
 // normal leans as it leans from the triangle; its ground has triangles as small as the game's (picture.hpp SkyScene FIELD).
 //   P7b  one sheet seen from behind, its pixel holding its front's normal, in the exact picture: the whole sky (1 +- 2 %), by its own start and by the helper's;
 //        with the sun on its front the game's sun light by that front's normal (+- 2 %), none with the sun on the side the camera sees.
+//        And an overhang's normal, 115 degrees from its triangle: the open sky's share about it bent (tw_drawn_normal.hpp SolidShare), +- 2 %, by both starts.
 //   P7c  a standing card, the pixel's normal straight up, F0 0.04, roughness 0.5, sky above and below, seen from 20 degrees over the ground: the shine's light the
-//        same with the plant's bit and without it (1 %) in the hybrid's whole reflections and in the module; the matte light 1 +- 2 % with it, 0.5 +- 2 % without,
-//        in the hybrid and in the module's frames without the shine. In a frame with it both of the module's lobes stand about the bent normal (rt_lobe_normal.hlsli):
-//        a solid's matte light is then the sum of shine.hpp over that normal, not 0.5, and a plant's what the shine leaves of 1.
+//        same with the plant's bit and without it (1 %) in the hybrid's whole reflections and in the module; the matte light 1 +- 2 % with it, without it a solid's, about
+//        the bent normal (SolidShare, 0.78; not bent it was 0.5), +- 2 %, in the hybrid and in the module's frames without the shine. In a frame with it a solid's matte
+//        light is the sum of shine.hpp over that normal, and a plant's what the shine leaves of 1.
 //   P8   no first ray of the hybrid's paths ends on its own pixel's triangle or behind it.
 // The planted faults are texts changed in the shaders (gpu.hpp Fault).
 
@@ -50,7 +51,11 @@ class FaceTest {
     const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
     for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(environment_.Get(), side, twos.data(), 8);
     if (!gpu_->Execute()) return Check(false, "Faces: the cube");
-    ExactSheet();
+    ExactSheet({.name = "a sheet seen from behind", .shown = "float3(0.f,-1.f,0.f)", .normal = {0., -1., 0.}, .yaw = 0.3});
+    const double length = std::hypot(0.43, 0.9);
+    ExactSheet({.name = "an overhang's normal over its triangle", .shown = "float3(0.f,-0.43f,0.9f)", .normal = {0., -0.43 / length, 0.9 / length}, .yaw = 0.3 + 3.14159265358979,
+                .own_planted = "if (!primary.face.plant) normal = NrdNormal(normal, primary.face.normal, Camera() - surface);",
+                .helper_planted = "if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);"});
     ExactSun();
     FirstRays();
     HybridCard();
@@ -70,6 +75,7 @@ class FaceTest {
 
   static PtConstants ConstantsAt(uint32_t index, const PictureCamera& camera) { return MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = index, .eye = camera.eye}); }
   static std::vector<uint32_t> LevelTriangle(bool plant) { return std::vector<uint32_t>(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, plant)); }
+  static std::array<double, 3> ToEye(const Row4& at, const Row4& eye) { return {(double{eye[0]} - at[0]) / at[3], (double{eye[1]} - at[1]) / at[3], (double{eye[2]} - at[2]) / at[3]}; }
 
   // Level ground under a sky of 1 from everywhere, every pixel's normal the same.
   Picture Level(const std::string& normal) const {
@@ -81,16 +87,25 @@ class FaceTest {
     return picture;
   }
 
-  void ExactSheet() const {
+  // A solid's normal in the exact picture (REF_PATHS): the open sky's share about it as the light takes it, by the picture's own start and by the helper's. Planted: each start's line.
+  struct Sheet {
+    const char* name;
+    std::string shown;  // the pixels' normal
+    std::array<double, 3> normal;
+    double yaw;
+    const char* own_planted = "";  // not turned at all, or turned and not bent
+    const char* helper_planted = "";
+  };
+  void ExactSheet(const Sheet& sheet) const {
     constexpr uint32_t REF_FULL = 0;  // rt_reference.hlsli's
     constexpr uint32_t REF_SAME_START = 1;
     constexpr uint32_t REF_DRAWN_NORMAL = 1u << 20;
     constexpr uint32_t REF_STATE_WORDS = 260;
     constexpr uint32_t SAMPLES = 16;
-    const Fault own_start = {"rt_reference.cs_6_5.hlsl", "if (!primary.face.plant) normal = NrdNormal(normal, primary.face.normal, Camera() - surface);", ""};
-    const Fault helper_start = {"rt_path.hlsli", "if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);", ""};
-    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
-    Picture picture = Level("float3(0.f,-1.f,0.f)");
+    const Fault own_start = {"rt_reference.cs_6_5.hlsl", "if (!primary.face.plant) normal = LobeNormal(normal, primary.face.normal, normalize(Camera() - surface));", sheet.own_planted};
+    const Fault helper_start = {"rt_path.hlsli", "if (!face.plant) normal = LobeNormal(normal, face.normal, normalize(Camera() - position.xyz));", sheet.helper_planted};
+    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, sheet.yaw, -0.7);
+    Picture picture = Level(sheet.shown);
     if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.SetDrawnNormals(LevelTriangle(false))) return Check(false, "Faces, a sheet in the exact picture: the scene");
     picture.shared_defines = {"PATH_REGIR"};
     const ComPtr<ID3D12Resource> state = gpu_->Writable(uint64_t{REF_STATE_WORDS} * 4);
@@ -107,15 +122,20 @@ class FaceTest {
           picture.fault = fault;
         }
         if (!picture.Run("rt_reference.cs_6_5.hlsl", {"REF_PATHS"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "Faces, a sheet in the exact picture: the kernel");
+        const std::vector<Row4> positions = picture.Positions();
+        const std::vector<Row4> summed = gpu_->ReadTexture<Row4>(sums.Get(), sizeof(Row4));
         double light = 0.;
         double samples = 0.;
-        for (const Row4& sum : gpu_->ReadTexture<Row4>(sums.Get(), sizeof(Row4))) {
-          light += sum[1];
-          samples += sum[3];
+        double expected = 0.;
+        for (size_t pixel = 0; pixel < summed.size(); ++pixel) {
+          if (positions[pixel][3] <= 0.f) continue;
+          light += summed[pixel][1];
+          samples += summed[pixel][3];
+          expected += summed[pixel][3] * tw_test::SolidShare(sheet.normal, ToEye(positions[pixel], camera.eye));
         }
-        const std::string text = std::format("P7b a sheet seen from behind in the exact picture, {}: {:.5f} of the open sky ({:.0f} samples)", name, light / std::max(samples, 1.), samples);
+        const std::string text = std::format("P7b {} in the exact picture, {}: {:.5f} of the open sky for {:.5f} ({:.0f} samples)", sheet.name, name, light / std::max(samples, 1.), expected / std::max(samples, 1.), samples);
         const bool enough = samples >= double{SAMPLES} * PICTURE_PIXELS / 2;
-        Check(enough && (planted ? light < 0.1 * samples : std::abs((light / samples) - 1.) <= MATTE_LIMIT), (planted ? "PLANTED its normal not turned, is found: " : "") + text);
+        Check(enough && (planted ? light < 0.6 * expected : std::abs((light / expected) - 1.) <= MATTE_LIMIT), (planted ? "PLANTED its normal as it came, or turned and not bent, is found: " : "") + text);
       }
     }
   }
@@ -166,6 +186,9 @@ class FaceTest {
   }
 
   void FirstRays() const {
+    // The least share of directions under their triangle, or the picture asks nothing: half of what it holds (0.904 %, 225 of 24898). A bent normal sends fewer there than
+    // an unbent one (252, 1.012 %).
+    constexpr double LEAST_UNDER = 0.0045;
     const Fault no_rule = {"rt_path.hlsli", "if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {\n      // Under a solid's triangle: no ray", "if (false) {\n      // Under a solid's triangle: no ray"};
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
     struct Look {
@@ -213,14 +236,17 @@ class FaceTest {
         if (dark && way[axis] * side <= 0. && std::abs((std::hypot(way[0], way[1], way[2]) / 50000.) - 1.) <= 2e-3) {
           ++none;
         } else {
-          own += ((double{hit[pixel][axis]} - positions[pixel][axis]) * side < 1e-3) ? 1 : 0;
+          const double height = (double{hit[pixel][axis]} - positions[pixel][axis]) * side;
+          if (height >= 1e-3) continue;
+          ++own;
+          if (!look.fault) std::printf("     told: pixel %zu, axis %zu: %.6g m over its triangle, %.6g m long, its start %.6g m over it, light %08X %08X, place %.9g %.9g %.9g\n", pixel, axis, height, std::hypot(way[0], way[1], way[2]), (double{origin[pixel][axis]} - positions[pixel][axis]) * side, light[pixel][0], light[pixel][1], positions[pixel][0], positions[pixel][1], positions[pixel][2]);
         }
       }
       const std::string text = std::format("P8 the hybrid's first rays, {}: {} of {} end on their own triangle or behind it, {} more would have and were not sent", look.name, own, rays, none);
       if (look.fault) {
-        Check(rays >= 10000 && own * 100 > rays && none == 0, text);
+        Check(rays >= 10000 && static_cast<double>(own) > LEAST_UNDER * static_cast<double>(rays) && none == 0, text);
       } else {
-        Check(rays >= 10000 && own == 0 && (!look.picture.empty() || none * 100 > rays), text);
+        Check(rays >= 10000 && own == 0 && (!look.picture.empty() || static_cast<double>(none) > LEAST_UNDER * static_cast<double>(rays)), text);
       }
     }
   }
@@ -243,6 +269,12 @@ class FaceTest {
     }
     return pixels;
   }
+  // What a standing solid's matte light keeps of an even sky.
+  static double SolidMatte(const std::vector<Row4>& positions, const Row4& eye, const std::vector<size_t>& pixels) {
+    double sum = 0.;
+    for (const size_t pixel : pixels) sum += tw_test::SolidShare({0., 0., -1.}, ToEye(positions[pixel], eye));
+    return sum / static_cast<double>(pixels.size());
+  }
   static double MeanAt(const std::vector<Row4>& light, const std::vector<size_t>& pixels) {
     double sum = 0.;
     for (const size_t pixel : pixels) sum += light[pixel][1];
@@ -257,8 +289,10 @@ class FaceTest {
     picture.shared_defines = {"PATH_REGIR"};
     picture.path_samples = 16;
     if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P7c, the hybrid: the scene");
-    const std::vector<size_t> pixels = CardPixels(picture.Positions(), camera.eye);
+    const std::vector<Row4> positions = picture.Positions();
+    const std::vector<size_t> pixels = CardPixels(positions, camera.eye);
     if (pixels.size() < 1000) return Check(false, std::format("P7c, the hybrid: {} pixels", pixels.size()));
+    const double matte = SolidMatte(positions, camera.eye, pixels);
     const auto light = [&](bool shine, bool plant, const std::optional<Fault>& fault) {
       picture.fault = fault;
       picture.more_path_flags = shine ? (PATH_REFLECTIONS | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT) : 0u;
@@ -271,10 +305,12 @@ class FaceTest {
     };
     const double solid = light(false, false, std::nullopt);
     const double plant = light(false, true, std::nullopt);
-    Check(std::abs((solid / 0.5) - 1.) <= MATTE_LIMIT, std::format("P7c a standing solid's matte light, the hybrid: {:.5f} for 0.5 ({} pixels)", solid, pixels.size()));
+    Check(std::abs((solid / matte) - 1.) <= MATTE_LIMIT, std::format("P7c a standing solid's matte light, the hybrid: {:.5f} for {:.5f} ({} pixels)", solid, matte, pixels.size()));
+    const double unbent = light(false, false, Fault{"rt_path.hlsli", "normal = LobeNormal(normal, face.normal, normalize(Camera() - position.xyz));", "normal = NrdNormal(normal, face.normal, Camera() - position.xyz);"});
+    Check(std::abs((unbent / 0.5) - 1.) <= MATTE_LIMIT, std::format("PLANTED a standing solid's normal not bent, is found: its matte light, the hybrid: {:.5f}", unbent));
     Check(std::abs(plant - 1.) <= MATTE_LIMIT, std::format("P7c a standing plant's matte light, the hybrid: {:.5f} for 1", plant));
     const double unread = light(false, true, BitNotRead());
-    Check(std::abs((unread / 0.5) - 1.) <= MATTE_LIMIT, std::format("PLANTED the plant's bit not read, is found: its matte light, the hybrid: {:.5f}", unread));
+    Check(std::abs((unread / matte) - 1.) <= MATTE_LIMIT, std::format("PLANTED the plant's bit not read, is found: its matte light, the hybrid: {:.5f}", unread));
     const double solid_shine = light(true, false, std::nullopt);
     const double plant_shine = light(true, true, std::nullopt);
     const double through = light(true, true, bit_lets_shine_through);
@@ -283,7 +319,7 @@ class FaceTest {
   }
 
   void ModuleCard() const {
-    const Fault shine_from_under = {"rt_rtxdi_pt_bridge.hlsli", "(!lobes.mirror && PtShineClearOfFace(surface, direction))", "(!lobes.mirror)"};
+    const Fault shine_from_under = {"rt_rtxdi_pt_bridge.hlsli", "(!lobes.mirror && PtShineClearOfFace(surface, direction)) ? MaterialShineSplit(", "(!lobes.mirror) ? MaterialShineSplit("};
     const PictureCamera camera = CardCamera();
     Picture picture = Card();
     if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P7c, the module: the scene");
@@ -322,10 +358,14 @@ class FaceTest {
     Shown solid;
     Shown plant;
     Shown unread;
-    if (!show(false, false, std::nullopt, 8, &solid) || !show(false, true, std::nullopt, 8, &plant) || !show(false, true, BitNotRead(), 8, &unread)) return Check(false, "P7c, the module: the passes");
-    judge("P7c a standing solid's matte light, the module", solid.matte, 0.5);
+    Shown unbent;
+    const Fault not_bent = {"rt_rtxdi_pt_bridge.hlsli", "PT_KEPT_NORMAL(LobeNormal(surface.normal, surface.face.normal,", "PT_KEPT_NORMAL(NrdNormal(surface.normal, surface.face.normal,"};
+    if (!show(false, false, std::nullopt, 8, &solid) || !show(false, true, std::nullopt, 8, &plant) || !show(false, true, BitNotRead(), 8, &unread) || !show(false, false, not_bent, 8, &unbent)) return Check(false, "P7c, the module: the passes");
+    const double matte = SolidMatte(positions, camera.eye, pixels);
+    judge("P7c a standing solid's matte light, the module", solid.matte, matte);
     judge("P7c a standing plant's matte light, the module", plant.matte, 1.);
-    judge("PLANTED the plant's bit not read, is found: its matte light, the module", unread.matte, 0.5);
+    judge("PLANTED the plant's bit not read, is found: its matte light, the module", unread.matte, matte);
+    judge("PLANTED a standing solid's normal not bent, is found: its matte light, the module", unbent.matte, 0.5);
 
     solid = {};
     plant = {};

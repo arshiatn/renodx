@@ -108,6 +108,13 @@ $mutants = @(
   @('SH_FINISH.scale2', '(float2(pixel) + 0.5f) / float(scale) - 0.5f', 'float2(pixel) / float(scale)', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale2', 'if (apart) return nearest;', '', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale4', 'if (delta < nearest_delta) {', 'if (index == 0) {', 'rt_nrd_finish_sh.hlsl'),
+  # The paths' light and what cleans it, one normal (part 12). The pass writes back what it found: the fault R-2749 names, .35 of the light.
+  @('SOLID_SH.normal', 'guide_normals_written[id] = float4(normal, guide.a);', 'guide_normals_written[id] = guide;', 'rt_reflect_normal.cs_6_5.hlsl'),
+  @('SOLID_SH.guide', 'guide_normals_written[id] = float4(normal, guide.a);', 'guide_normals_written[id] = guide;', 'rt_reflect_normal.cs_6_5.hlsl'),
+  @('SOLID_SH.light', 'guide_normals_written[id] = float4(normal, guide.a);', 'guide_normals_written[id] = guide;', 'rt_reflect_normal.cs_6_5.hlsl'),
+  @('SOLID_SH.normal', 'any(face.normal != 0.f) && !face.plant;', 'any(face.normal != 0.f);', 'rt_reflect_normal.cs_6_5.hlsl'),  # a leaf turned as a solid
+  @('SOLID_SH.guide', '    normal = normalize(guide);', '    normal = -normalize(guide);'),
+  @('SOLID_SH.light', '  const float3 guide = guide_normals[pixel].xyz;', '  const float3 guide = -guide_normals[pixel].xyz;', 'rt_nrd_finish_sh.hlsl'),  # resolved on the other side
   # Cloth with light behind it (OP-579): her resolve left on; on nothing any more, cloth or not; the mark read without the paths' word; the mark of what does not shine.
   @('SH_SHEET.sail', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
   @('SH_SHEET.awning', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),

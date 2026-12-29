@@ -47,21 +47,22 @@
 // S4 16 roughnesses read the level roughness x 7 within 0.02, in the pass and behind the blurs, both sizes, with a wrapping, biased sampler at s0.
 // S5 with P3, S6 with P9.
 // S7 half size: a pixel at an outline within 1 % of its own occlusion. S9 brightness: a sky of 1 and a map of 1: every pixel of land is its occlusion
-//    within 0.5 %, the game's or a traced one, taken once; 16 roughnesses, both sizes (AMD's method: tw_ssr_amd); nothing where the pass draws nothing.
+//    within 0.5 %, the game's, ours in its place for the draw alone or a traced one, taken once; 16 roughnesses, both sizes (AMD's method: tw_ssr_amd);
+//    nothing where the pass draws nothing. Water at half size: not a bit of it depends on the land's occlusion.
 // S8 the host: made once for a change (a draw into the cube, another cube, GenerateMips, an update of it or a copy into it, by the events that Install asks
 //    for), not again without; the game's bindings back in every draw; refused or no cube: the game's march, one log line, asked again in the 60th frame; a
 //    second view refused: the game's blurs too; no reference on the game's cube left.
 // S10 a cube (256 and 1024 a side) whose own further levels are black: the same bits; one bright texel in each 4 x 4 of 1024: their mean within 2 %.
 // S11 rays on land, water marched: not a bit of the picture depends on the filtered sky.
-// S12 what the half-size blur works out anew, against full size, inside the outlines within 1 %: the place on the sunlit map, the map's level; the occlusion
-//    against NVIDIA's upscale of a half-size one, also with a second surface at half the distance and skin, to the view's last pixel: at 100 %, at
-//    2560 x 1440, at an odd size, with a far plane.
+// S12 what the half-size blur works out anew, against full size, inside the outlines within 1 %: the place on the sunlit map, the map's level, the occlusion;
+//    this also at every drawn pixel to the view's last, each with one of its own, beside skin: at 100 %, at 2560 x 1440, at an odd size, with a far plane;
+//    and an occlusion that is of half size itself.
 // Planted there ("arm"): the limit on the mixed colour, the lobe of a level more and less, the lower half not held, a left at 0 (S2, S3); the game's level
 // 2 copied (S10); the game's sampler, the decoded gloss (at half size in the second blur alone too), roughness x 8 (S4); the occlusion left out and taken
-// twice, undrawn texels in the factor, the half-size blur without its own read, 1 where the first texel is not drawn (S9, S7); nine taps on land (S5); the hit's sky at level 0 (S6); the condition
-// without the rays (S11); the depth of another pixel, the four texels alike, the map at its sharpest, a texel another pixel, of any depth, its depth from
-// another pixel, no occlusion where none is left, the last drawn texel there, the stencil left out, 1 in place of the projection's _m22, the stop at the
-// texture's end (S12). In the host (sky_host --planted <name>): plain_levels (S3),
+// twice, the view held before ours is there, the rays' not asked, undrawn texels in the factor, the half-size blur without its own read, the land's
+// occlusion on water (S9, S7); nine taps on land (S5); the hit's sky at level 0 (S6); the condition
+// without the rays (S11); the depth of another pixel, the map at its sharpest, the occlusion at the middle or the first pixel of its 2 x 2, without the
+// render share, without a sampler (S12). In the host (sky_host --planted <name>): plain_levels (S3),
 // no_build, same_cube, slot_left, update_unasked, built_left (S8), buffers_left (P11).
 // The game's haze between a surface and what its ray met (R-2893: ssr_haze.hlsli, battle_fog.hpp), on a mirror floor before a wall 60 m away in
 // a light of 1, the truth in doubles from the exact mirror (haze.hpp, whose first lines name NVIDIA's rooms looked at):
@@ -557,7 +558,10 @@ void TestBlurs() {
           context->PSGetShader(bound.GetAddressOf(), nullptr, nullptr);
           std::array<ID3D11ShaderResourceView*, 7> left = {};
           context->PSGetShaderResources(47, 7, left.data());
-          const bool clean = std::ranges::all_of(left, [](const auto* view) { return view == nullptr; }) && bound == game_blurs[index];
+          std::array<ComPtr<ID3D11ShaderResourceView>, 2> occlusions;
+          context->PSGetShaderResources(46, 1, occlusions[0].GetAddressOf());
+          context->PSGetShaderResources(55, 1, occlusions[1].GetAddressOf());
+          const bool clean = std::ranges::all_of(left, [](const auto* view) { return view == nullptr; }) && !occlusions[0] && !occlusions[1] && bound == game_blurs[index];
           for (auto* resource : left) {
             if (resource != nullptr) resource->Release();
           }
@@ -957,7 +961,8 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
   nv::Update(drawn, 1.f);
   const Surface light = MakeSurface(8, 8, DXGI_FORMAT_R16G16B16A16_FLOAT, 0);
   const ComPtr<ID3D11Buffer> rays_flags = Constants(std::array<uint32_t, 4>{words[0], 3u, 0u, 0u});
-  const ULONG held_before = References(light.srv.Get());
+  const Surface traced = MakeSurface(8, 8, DXGI_FORMAT_R8_UNORM, 0);  // the rays' occlusion
+  const std::array<ULONG, 2> held_before = {References(light.srv.Get()), References(traced.srv.Get())};
   bool right = nv::PrepareBlurs(context.Get());
   SetRenderSize(scene.shot);
   BindReflectionPass(scene, pass);
@@ -966,6 +971,7 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
     context->PSSetConstantBuffers(10, 1, rays_flags.GetAddressOf());
     if (hold) nv::HoldRays(&commands);
   }
+  context->PSSetShaderResources(46, 1, traced.srv.GetAddressOf());
   if (drawn != nv::Method::GAME) {
     right = nv::OnReflectionDraw(&commands, false, form) && right;
     nv::OnReflectionDrawn(&commands, nullptr, nullptr, false);
@@ -979,6 +985,12 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
   const auto bound = [&] {
     std::array<ComPtr<ID3D11ShaderResourceView>, 7> views;
     for (UINT slot = 0; slot < 7; ++slot) context->PSGetShaderResources(47 + slot, 1, views[slot].GetAddressOf());
+    return views;
+  };
+  const auto occlusions_bound = [&] {
+    std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+    context->PSGetShaderResources(46, 1, views[0].GetAddressOf());
+    context->PSGetShaderResources(55, 1, views[1].GetAddressOf());
     return views;
   };
   const auto buffer_bound = [&](UINT slot) {
@@ -1004,6 +1016,7 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
     for (const size_t index : {size_t{0}, half_size ? size_t{2} : size_t{1}}) {
       context->PSSetShader(game_shader.Get(), nullptr, 0);
       context->PSSetShaderResources(47, 7, own.data());
+      for (const UINT slot : {46u, 55u}) context->PSSetShaderResources(slot, 1, other.srv.GetAddressOf());
       context->PSSetSamplers(8, 1, point_clamp.GetAddressOf());
       for (const UINT slot : {10u, 11u, 12u}) context->PSSetConstantBuffers(slot, 1, games.GetAddressOf());
       BlurContext command = {.cmd_list = &commands, .matched_shader_hash = nv::BLUR_SHADERS[index]};
@@ -1024,12 +1037,13 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
                   && (views[2] != nullptr) == (drawn != nv::Method::GAME)
                   && (views[5] != nullptr && views[5] == twattila::sky_filter::internal::state.filtered.view) == (drawn != nv::Method::GAME)
                   && views[6].Get() == ((drawn != nv::Method::GAME) ? white.Get() : nullptr)
+                  && occlusions_bound() == ((drawn != nv::Method::GAME) ? std::array{traced.srv, white} : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{})
                   && (buffer_bound(11) != nullptr && buffer_bound(11) != games) == (drawn != nv::Method::GAME)
                   && buffer_bound(12) == ((drawn != nv::Method::GAME) ? pass.constants : ComPtr<ID3D11Buffer>{});
         result.finalize_callback(command, nullptr);
       }
       const auto left = bound();
-      as_said = as_said && std::ranges::all_of(left, [&](const auto& view) { return view == other.srv; }) && flags_bound() == games && buffer_bound(11) == games && buffer_bound(12) == games
+      as_said = as_said && std::ranges::all_of(left, [&](const auto& view) { return view == other.srv; }) && occlusions_bound() == std::array{other.srv, other.srv} && flags_bound() == games && buffer_bound(11) == games && buffer_bound(12) == games
                 && shader_bound() == game_shader && sampler_bound() == point_clamp;
     }
     return as_said;
@@ -1039,7 +1053,7 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
   right = blurs(false) && right;
   context->ClearState();
   context->Flush();
-  return References(light.srv.Get()) == held_before && right;
+  return std::array<ULONG, 2>{References(light.srv.Get()), References(traced.srv.Get())} == held_before && right;
 }
 
 void TestBound() {

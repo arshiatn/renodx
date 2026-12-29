@@ -221,7 +221,7 @@ void main(
   const float3 occlusion = (SI.reflection_occlusion == 1.f) ? traced_occlusion
                                                             : (traced_occlusion + (1.f - SI.reflection_occlusion));
 #ifdef RENODX_ATTILA_REFLECT
-  // The second blur reads the filtered sky itself, at its own pixel: the occlusion goes to it in o1.y, below.
+  // The second blur reads the filtered sky itself, at its own pixel, and the occlusion there.
   if (rt_surface && !filtered_sky) r1.xyz *= occlusion;
 #else
   if (rt_surface) r1.xyz *= occlusion;
@@ -404,7 +404,7 @@ void main(
     o1.y = 1;
   }
 #ifdef RENODX_ATTILA_REFLECT
-  if (filtered_sky && occlusion_width != 0u) o1.y = occlusion.x;
+  if (filtered_sky) o1.y = 1.f;  // read by the second blur itself; water beside takes none of the land's, as at full size
 #endif
   r0.z = g_blur_radius_multiplier.x + g_blur_radius_multiplier.y;
   r0.y = r0.y * r0.z;

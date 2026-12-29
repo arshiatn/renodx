@@ -593,6 +593,7 @@ Dxc -nologo -T cs_6_5 -E main -O3 @regir -D CACHE_BASES_ONLY -Fh "$out\rt_cache_
 # add-on whose occlusion is that format (the environment's); the build above keeps the R8_UNORM store alone (R-2322 Y13).
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_filter_whole.h" -Vn RT_REFLECT_FILTER_WHOLE "$PSScriptRoot\rt_reflect_filter.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_normal.h" -Vn RT_REFLECT_NORMAL "$PSScriptRoot\rt_reflect_normal.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -D SOLID_NORMALS -Fh "$out\rt_solid_normal.h" -Vn RT_SOLID_NORMAL "$PSScriptRoot\rt_reflect_normal.cs_6_5.hlsl"
 # The sky's map (rt_env.hlsli, R-2383): its bake's passes and RTXPT's BC6U encoder at its default, "Fast".
 Dxc -nologo -T cs_6_5 -E FitMain -O3 -Fh "$out\rt_env_fit.h" -Vn RT_ENV_FIT "$PSScriptRoot\rt_env_bake.hlsl"
 Dxc -nologo -T cs_6_5 -E PictureHashMain -O3 -Fh "$out\rt_env_picture_hash.h" -Vn RT_ENV_PICTURE_HASH "$PSScriptRoot\rt_env_bake.hlsl"

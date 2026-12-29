@@ -2391,7 +2391,7 @@ int main(int argc, char** argv) {
         CHECK(execute());
         const Mutation plants_pulled = {L"rt_reflect_normal.cs_6_5.hlsl", "LobeNormal(normalize(guide.xyz), PlaneKnown(",
                                         "LobeNormal(normalize(guide.xyz), ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) == 0u || NrdMaterialId(guide.a) != 2.f) && PlaneKnown("};
-        const Mutation matte_bent = {L"rt_reflect_normal.cs_6_5.hlsl", "if ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && !any(specular_f0_guide[id].rgb > 0.f)) return;", ""};
+        const Mutation matte_bent = {L"rt_reflect_normal.cs_6_5.hlsl", "if ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && !solid && !any(specular_f0_guide[id].rgb > 0.f)) return;", ""};
         Pass normals_strand;
         Pass normals_plants_pulled;
         Pass normals_matte_bent;
@@ -2447,6 +2447,102 @@ int main(int argc, char** argv) {
           const bool passed = holds != arm.fault && pixels[0] > 1000 && pixels[1] > 1000 && (pixels[2] > 1000) == arm.told;
           std::printf("%s 18 %s: %zu pixels off the bend, %zu of the marked ones, %zu without shine changed (the bend moves %zu / %zu / %zu), %zu alphas changed\n",
                       passed ? "PASS" : "FAIL", arm.name, off[0], off[1], off[2], pixels[0], pixels[1], pixels[2], alpha_wrong);
+          if (!passed) ++failures;
+        }
+        // The draws' own triangle, level, in turns of four tiles: a solid's; a solid's seen from behind, its normal the front's; a plant's; none. A solid's normal goes to the denoiser as
+        // its light takes it, matte or not: turned, lifted, bent. The paths' own request (SOLID_NORMALS) writes nothing else.
+        constexpr size_t SOLID = 0;
+        constexpr size_t BEHIND = 1;
+        constexpr size_t PLANT = 2;
+        const auto triangle_of = [](uint32_t x, uint32_t y) { return size_t{(((x / 32) + (y / 32)) / 4) % 4}; };
+        std::vector<uint32_t> faces(tilted.size());
+        std::vector<std::array<float, 4>> held = tilted;
+        for (size_t index = 0; index < held.size(); ++index) {
+          const size_t triangle = triangle_of(static_cast<uint32_t>(index % WIDTH), static_cast<uint32_t>(index / WIDTH));
+          if (triangle <= PLANT) faces[index] = tw_test::DrawnNormal({0.0, 1.0, 0.0}, triangle == PLANT);
+          if (triangle == BEHIND) held[index] = {-held[index][0], -held[index][1], -held[index][2], held[index][3]};
+        }
+        ComPtr<ID3D12Resource> faces_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_UINT);
+        fill(faces_texture.Get(), faces.data(), 4);
+        CHECK(execute());
+        const std::vector<std::wstring> whole_form = {L"REFLECT_WHOLE_FORM"};
+        const std::vector<std::wstring> paths_own = {L"REFLECT_WHOLE_FORM", L"SOLID_NORMALS"};
+        const Mutation matte_left = {L"rt_reflect_normal.cs_6_5.hlsl", " && !solid && !any(", " && !any("};
+        const Mutation plants_as_solids = {L"rt_reflect_normal.cs_6_5.hlsl", "any(face.normal != 0.f) && !face.plant;", "any(face.normal != 0.f);"};
+        const Mutation every_pixel = {L"rt_reflect_normal.cs_6_5.hlsl", "if (!solid) return;", ""};
+        const Mutation only_turned = {L"rt_reflect_normal.cs_6_5.hlsl", "LobeNormal(normalize(guide.xyz), PlaneKnown(", "NrdNormal(normalize(guide.xyz), PlaneKnown("};
+        struct FaceArm {
+          const char* name;
+          const std::vector<std::wstring>* defines;
+          uint32_t word;
+          bool own;                           // the paths' own request
+          bool told;                          // the shine is in the paths
+          const Mutation* mutation = nullptr;
+          bool bound = true;
+        };
+        for (const FaceArm& arm : {FaceArm{"the paths' own request, the shine in the paths", &paths_own, shine_word::Shipped(true, true), true, true},
+                                   FaceArm{"the paths' own request, no shine", &paths_own, 0u, true, false},
+                                   FaceArm{"the reflections' request behind the shine of ReSTIR PT", &whole_form, shine_word::Shipped(true, true), false, true},
+                                   FaceArm{"the reflections' own shine", &whole_form, shine_word::Shipped(false, false), false, false},
+                                   FaceArm{"PLANTED FAULT matte solids as they came", &whole_form, shine_word::Shipped(true, true), false, true, &matte_left},
+                                   FaceArm{"PLANTED FAULT plants taken for solids", &paths_own, shine_word::Shipped(true, true), true, true, &plants_as_solids},
+                                   FaceArm{"PLANTED FAULT the paths' request writes every pixel", &paths_own, 0u, true, false, &every_pixel},
+                                   FaceArm{"PLANTED FAULT turned but not bent", &paths_own, shine_word::Shipped(true, true), true, true, &only_turned},
+                                   FaceArm{"PLANTED FAULT in the wiring, the draws' triangles not bound", &paths_own, shine_word::Shipped(true, true), true, true, nullptr, false}}) {
+          Pass pass;
+          CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", *arm.defines, &pass, arm.mutation));
+          ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+          fill(written_texture.Get(), held.data(), 16);
+          CHECK(execute());
+          if (arm.bound) {
+            bind_pass(&pass, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"specular_f0_guide", marked_f0_texture.Get()}, {"geo_normals", faces_texture.Get()}, {"guide_normals_written", written_texture.Get()}});
+          } else {
+            bind_pass(&pass, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"specular_f0_guide", marked_f0_texture.Get()}, {"guide_normals_written", written_texture.Get()}});
+          }
+          set_uint(&pass, "Settings", "width", WIDTH);
+          set_uint(&pass, "Settings", "height", HEIGHT);
+          set_uint(&pass, "Paths", "lights_in_bounce", arm.word);
+          set_constant(&pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+          CHECK(dispatch(&pass, WIDTH, HEIGHT));
+          const std::vector<uint8_t> written = read(written_texture.Get(), 16);
+          std::array<std::array<size_t, 2>, 4> off = {};     // by triangle; without shine, with
+          std::array<std::array<size_t, 2>, 4> judged = {};  // where the right answer is another normal than the one it came with, or must be the same bytes
+          for (uint32_t y = 0; y < HEIGHT; ++y) {
+            for (uint32_t x = 0; x < WIDTH; ++x) {
+              if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+              if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+              const size_t index = size_t{y} * WIDTH + x;
+              const Vec3 normal = Normalize({held[index][0], held[index][1], held[index][2]});
+              const Vec3 view = Normalize({camera.x - positions[index][0], camera.y - positions[index][1], camera.z - positions[index][2]});
+              const size_t triangle = triangle_of(x, y);
+              if (triangle == BEHIND && std::abs(Dot(normal, view)) < 0.01) continue;  // edge on: rounding decides whether it is turned
+              const bool solid = triangle <= BEHIND;
+              const size_t shines = dull(x, y) ? 0 : 1;
+              std::array<float, 4> got = {};
+              std::memcpy(got.data(), written.data() + (index * 16), 16);
+              if (!solid && (arm.own || (arm.told && shines == 0))) {
+                ++judged[triangle][shines];
+                off[triangle][shines] += (std::memcmp(got.data(), held[index].data(), 16) == 0) ? 0 : 1;
+                continue;
+              }
+              const std::array<double, 3> drawn = tw_test::SolidNormal({normal.x, normal.y, normal.z}, {view.x, view.y, view.z});
+              const Vec3 expected = solid ? Vec3{drawn[0], drawn[1], drawn[2]} : bend(normal, view);
+              const bool right = std::max({std::abs(got[0] - expected.x), std::abs(got[1] - expected.y), std::abs(got[2] - expected.z)}) <= 2.0 / 1024.0 && got[3] == held[index][3];
+              judged[triangle][shines] += (Dot(normal, expected) < 0.9999) ? 1 : 0;
+              off[triangle][shines] += right ? 0 : 1;
+            }
+          }
+          bool holds = true;
+          bool enough = true;
+          for (size_t triangle = SOLID; triangle < off.size(); ++triangle) {
+            for (size_t shines = 0; shines < 2; ++shines) {
+              holds = holds && off[triangle][shines] == 0;
+              enough = enough && judged[triangle][shines] > 1000;
+            }
+          }
+          const bool passed = enough && holds == (arm.mutation == nullptr && arm.bound);
+          std::printf("%s 18 the draws' triangles, %s: off, without shine / with it: solids %zu / %zu, seen from behind %zu / %zu, plants %zu / %zu, none %zu / %zu%s\n", passed ? "PASS" : "FAIL", arm.name, off[0][0], off[0][1],
+                      off[1][0], off[1][1], off[2][0], off[2][1], off[3][0], off[3][1], enough ? "" : "; TOO FEW PIXELS");
           if (!passed) ++failures;
         }
         Pass normals_gaps;
@@ -7426,6 +7522,7 @@ int main(int argc, char** argv) {
         const Look* look;
         const Surfaces* surfaces;
         ID3D12Resource* normals = nullptr;     // none: the look's
+        ID3D12Resource* faces = nullptr;       // the drawn triangles' normals; none: a host without them
         const Surfaces* later = nullptr;       // what a decal made of them between the two requests
         ID3D12Resource* later_normals = nullptr;
         ID3D12Resource* later_f0 = nullptr;
@@ -7498,6 +7595,7 @@ int main(int argc, char** argv) {
                                                         {"shine_sample", kept_texture.Get()},
                                                         {"bounce", bounce_texture.Get()}};
         if (run.haze) bound["fog_sky"] = fog_cube.Get();
+        if (run.faces != nullptr) bound["geo_normals"] = run.faces;
         if (bounce != nullptr) {
           std::map<std::string, ID3D12Resource*> its = bound;
           its["own_sky"] = own_sky_texture.Get();
@@ -7832,14 +7930,20 @@ int main(int argc, char** argv) {
 
         // E13: a normal map's normal 35 degrees off, away from the eye: the bent shine; and grass 90 degrees off its card that looks to the eye, bent by 23:
         // the shine loses 2.5 % by integration. Then a leaf from its other side and grass that looks away from the eye, bent by 68: the sky's way, whole.
+        // And a solid seen from behind with its drawn triangle: one ray serves both lights.
         // (Grass across the view is bent by 45, the rule's own edge: its pixels go either way.)
         const auto away = tilted(35.0, 0.0, 0.f);
         const auto leaf = tilted(180.0, 0.0, 2.f);
         const auto grass = tilted(90.0, 0.0, 2.f);
         const auto grass_to_eye = tilted(-90.0, 0.0, 2.f);
+        const auto behind = tilted(180.0, 0.0, 0.f);
+        const auto drawn_plants = columns(DXGI_FORMAT_R32_UINT, [](uint32_t) { return tw_test::DrawnNormal({0.0, 1.0, 0.0}, true); });
+        CHECK(execute());
         const Surfaces metals = surfaces_of({{0.3f, STONE, 0.4f}, {0.3f, METAL, 0.02f}, {0.6f, STONE, 0.4f}, {0.6f, METAL, 0.02f}});
         for (const Arm& arm : {Arm{nullptr, {}, {}}, Arm{"the shine about the plain normal", {{"const float3 normal = LobeNormal(pixel_normal, shine.plane, shine.view);", "const float3 normal = pixel_normal;"}}, {}},
-                               Arm{"the angle between the normals not asked", {{"if (sheet_share <= 0.f && dot(normal, pixel_normal) <= 0.70710678f) return shine;", ""}}, {}}}) {
+                               Arm{"the angle between the normals not asked", {{"if (sheet_share <= 0.f && dot(normal, matte_normal) <= 0.70710678f) return shine;", ""}}, {}},
+                               Arm{"the game's normal asked in the matte light's place", {{"dot(normal, matte_normal) <= 0.70710678f", "dot(normal, pixel_normal) <= 0.70710678f"}}, {}},
+                               Arm{"a plant turned as a solid", {{"if (!face.plant) normal = LobeNormal(", "normal = LobeNormal("}}, {}}}) {
           Pair own_pair;
           Pass* bounce = nullptr;
           Pass* reflect = nullptr;
@@ -7849,16 +7953,24 @@ int main(int argc, char** argv) {
           const double shine = shine_of();
           run.normals = grass_to_eye.Get();
           const double of_grass = shine_of();
+          // A solid seen from behind, its triangle drawn: the matte light's normal is turned as the shine's, one ray serves both.
+          run.normals = behind.Get();
+          run.faces = drawn_ground.Get();
+          const double of_solid = shine_of();
+          run.faces = nullptr;
           size_t moved = 0;
-          for (ID3D12Resource* const plant : {leaf.Get(), grass.Get()}) {
-            ShineRun of_plant = run;
-            of_plant.normals = plant;
-            ShineRun sky = of_plant;
-            sky.served = false;
-            moved += same_bits(bring(bounce, reflect, of_plant).shine, bring(nullptr, &reflect_pass, sky).shine);
+          for (ID3D12Resource* const triangles : {static_cast<ID3D12Resource*>(nullptr), drawn_plants.Get()}) {  // the game's near leaves and grass have theirs
+            for (ID3D12Resource* const plant : {leaf.Get(), grass.Get()}) {
+              ShineRun of_plant = run;
+              of_plant.normals = plant;
+              of_plant.faces = triangles;
+              ShineRun sky = of_plant;
+              sky.served = false;
+              moved += same_bits(bring(bounce, reflect, of_plant).shine, bring(nullptr, &reflect_pass, sky).shine);
+            }
           }
-          told((shine <= 0.05 && of_grass <= 0.05 && moved == 0) == (arm.fault == nullptr),
-               "E13 a normal 35 degrees off: the shine at most " + percent(shine) + " off, grass that looks to the eye " + percent(of_grass) + "; a leaf's other side and grass that looks away: " + std::to_string(moved) + " pixels not the sky's way" + control(arm.fault));
+          told((shine <= 0.05 && of_grass <= 0.05 && of_solid <= 0.05 && moved == 0) == (arm.fault == nullptr),
+               "E13 a normal 35 degrees off: the shine at most " + percent(shine) + " off, grass that looks to the eye " + percent(of_grass) + ", a solid seen from behind " + percent(of_solid) + "; a leaf's other side and grass that looks away: " + std::to_string(moved) + " pixels not the sky's way" + control(arm.fault));
         }
       }
 
