@@ -449,10 +449,10 @@ void Cells() {
   Cell("two missed", {.free = ROOM_FOR_ONE, .paths = SMALL, .bounced = [](int trace) { return trace != 20 && trace != 21; }, .made_at = 40}, PATHS_FIRST);
   Cell("the pipelines take 500 frames", {.free = ROOM_FOR_ONE, .paths = SMALL, .made_at = 500}, PATHS_FIRST);
   Cell("the pipelines fail", {.free = ROOM_FOR_ONE, .paths = SMALL, .made_at = 20, .failed_at = 20}, {.materials = true, .returned_most = 1, .materials_by = 22 + LEAVING});
-  // 549 MB are asked for, 500 are there; from trace 1,000 on 2,000 more.
-  Cell("refused in one battle, room in the next", {.free = 500, .more_at = 1000, .more = 2000, .asked = NOT_EVER, .bounced = NOT_EVER, .new_battle_at = 1000},
+  // 549 MB are asked for, 500 are there once the frame's own buffers stand, here from the start; from trace 1,000 on 2,000 more.
+  Cell("refused in one battle, room in the next", {.free = 500, .frame = {{1, 0}}, .more_at = 1000, .more = 2000, .asked = NOT_EVER, .bounced = NOT_EVER, .new_battle_at = 1000},
        {.materials = true, .returned_most = 1, .materials_by = 1000});
-  Cell("CONTROL: room in the same battle: refused stays refused", {.free = 500, .more_at = 1000, .more = 2000, .asked = NOT_EVER, .bounced = NOT_EVER}, {});
+  Cell("CONTROL: room in the same battle: refused stays refused", {.free = 500, .frame = {{1, 0}}, .more_at = 1000, .more = 2000, .asked = NOT_EVER, .bounced = NOT_EVER}, {});
   Cell("whole mode, expected in the first trace, asked from the second on",
        {.free = ROOM_FOR_ONE, .paths = SMALL, .asked = FROM_SECOND, .expected = FIRST}, PATHS_FIRST);
   Cell("Light Bounce alone, first trace", {.free = ROOM_FOR_ONE, .paths = SMALL, .asked = NOT_EVER, .expected = ALWAYS, .alone = ALWAYS}, PATHS_FIRST);
