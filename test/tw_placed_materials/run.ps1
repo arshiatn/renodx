@@ -64,6 +64,9 @@ $HelperFaults = @(
       'return MaterialTexture(hit_materials[material].textures[(map + 1u) % MATERIAL_MAPS], slice);')) },
   # A leaf as thick as the alpha that cuts it, with the fire, the pattern and the fade in it.
   @{ Name = 'opacity'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('result.opacity = decoded.opacity;', 'result.opacity = decoded.alpha;')) },
+  # A leaf's thickness read one pixel wide, not 16; at the path's own cone there, not at the last ray's length.
+  @{ Name = 'leaf_width'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MaterialUnitLevel(16.f * CameraCone().angle * ray_length,', 'MaterialUnitLevel(CameraCone().angle * ray_length,')) },
+  @{ Name = 'leaf_reach'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MaterialUnitLevel(16.f * CameraCone().angle * ray_length,', 'MaterialUnitLevel(16.f * cone_width,')) },
   # Every texture read with wrap; with U's mode for V and V's for U: in the builds with a sampler heap and in those without.
   @{ Name = 'address'; Cells = 'decoded,decoded_dxr11'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(@('NonUniformResourceIndex(MaterialSampler(word))', '0u'),
       @('const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;', 'const uint2 address = 0u;')) },

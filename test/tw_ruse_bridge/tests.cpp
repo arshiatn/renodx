@@ -121,6 +121,7 @@
 // 13. Time Each Pass (bridge.hpp, no helper): a requested frame stamped at its start, the camera pass, the bloom, the
 //    final post and its present, the bounds it didn't reach (the trace point, the anti-aliasing) -1, in order, answered
 //    a few presents on, nothing stamped after.
+#include "test/tw_helper_log.hpp"
 #include "test/tw_ruse_bridge/scene.hpp"
 #include "test/tw_ruse_bridge/vbao_reference.hpp"
 
@@ -1836,6 +1837,7 @@ int main(int argc, char** argv) {
   if (!twattila::dlaa_bridge::HelperInstalled()) {
     std::printf("H2: no renodx-tw-dlaa64.exe beside the test: skipped\n");
   } else {
+    REQUIRE(tw_test::PutHelperLogAway());
     // The helper's lock step where nothing is timed: NRD's frame time 16.66 ms, 20 frames of history, else a PC under load sets it anew in
     // each of 12d's pictures (0 to 30 frames) and their light moves with it.
     if (anti_aliasing_alone) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
@@ -2697,10 +2699,9 @@ int main(int argc, char** argv) {
           std::printf("Path-Traced's reuse asked for: 0x%08X\n", flags);
           CHECK(ray_traced_reuse);
           // And what it runs, in its own log beside this exe: an older helper leaves the request's flag out.
-          const std::vector<uint8_t> helper_log = ReadFile("renodx-tw-dlaa64.log");
-          CHECK(std::string_view(reinterpret_cast<const char*>(helper_log.data()), helper_log.size())
-                    .find("ReSTIR GI in RTXDI's passes: on, ray-traced bias correction.")
-                != std::string_view::npos);
+          const std::string helper_log = tw_test::ReadHelperLog();
+          CHECK(tw_test::IsHelperLogOf(helper_log));
+          CHECK(helper_log.find("ReSTIR GI in RTXDI's passes: on, ray-traced bias correction.") != std::string::npos);
         }
         CHECK(replaced == (mode == 2) && last.ground > 1000 * SCENE_AREA && last.kept_right * 100 >= last.ground * 99);
         CHECK(last.answered * 100 >= last.ground * 99 && (mode == 1 || last.lit * 100 >= last.ground * 99));

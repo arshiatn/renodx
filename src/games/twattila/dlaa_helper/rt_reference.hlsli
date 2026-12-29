@@ -549,12 +549,14 @@ struct RefMet {
   uint primitive_index;
   float2 barycentrics;
   float3x4 object_to_world;
+  float ray_length;
   uint CommittedInstanceID() { return instance_id; }
   uint CommittedInstanceIndex() { return instance_index; }
   uint CommittedGeometryIndex() { return 0u; }
   uint CommittedPrimitiveIndex() { return primitive_index; }
   float2 CommittedTriangleBarycentrics() { return barycentrics; }
   float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
+  float CommittedRayT() { return ray_length; }
 };
 static RefMet ref_met = (RefMet)0;
 #endif
@@ -607,6 +609,7 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   ref_met.primitive_index = query.CommittedPrimitiveIndex();
   ref_met.barycentrics = query.CommittedTriangleBarycentrics();
   ref_met.object_to_world = query.CommittedObjectToWorld3x4();
+  ref_met.ray_length = hit_distance;
 #endif
   inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
   return true;

@@ -4293,7 +4293,7 @@ class RtScene12 {
       *why = "no command list for the recorder";
       return false;
     }
-    const UnsubmittedList unsubmitted = {.scene = this, .list = list, .value = own_value_};
+    const UnsubmittedList unsubmitted = {.scene = this};
     for (const RecordedResource& resource : RecordedResources()) {
       if (*resource.member) {
         CopyToReadback(list, resource.name, resource.member->Get(), resource.state, readbacks.get(), resource.offset, resource.bytes);
@@ -4683,6 +4683,7 @@ class RtScene12 {
     // The GPU resources' contents, then the meshes' BLASes (with their micromaps) and the sets' micromaps, in lists of up to
     // ~512 MB of uploads and scratch each (`more`: a new list after; the last one left closed).
     std::vector<ComPtr<ID3D12Resource>> uploads;
+    const UnsubmittedList unsubmitted = {.scene = this};
     uint64_t batch_bytes = 0;
     const auto flush = [&](bool more = true) {
       const bool done = RunRecorderList(list);
@@ -5364,7 +5365,9 @@ class RtScene12 {
       recording_.shared_limit = shared.CurrentUsage + (uint64_t{std::wcstoul(test_room.data(), nullptr, 10)} << 20);
     }
     // After a disk stop (DiskRoom) the recording's requests copy nothing (RecordRequest) and it is never complete.
-    if (disk_stopped_) recording_.notes += STOPPED_EARLIER;
+    if (disk_stopped_) {
+      Note("{}", STOPPED_EARLIER);
+    }
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
     // An earlier recording's done marker in the folder goes first: a recording that stops or fails never leaves it over
@@ -5586,6 +5589,7 @@ class RtScene12 {
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       std::vector<HitTextures::Played> masks;
+      const UnsubmittedList unsubmitted = {.scene = this};
       const auto atlas = std::ranges::find(first.resources, "atlas", &PlaybackResource::name);
       if (list == nullptr || !LoadMasks(list, first, &uploads, &masks, report)
           || (atlas != first.resources.end()
@@ -5690,6 +5694,7 @@ class RtScene12 {
     ID3D12GraphicsCommandList4* list = RecorderList();
     ComPtr<ID3D12Resource> sun_upload;
     ComPtr<ID3D12Resource> fog_upload;
+    const UnsubmittedList unsubmitted = {.scene = this};
     const auto sun_texture = playback_.textures.find("sun");
     if (list != nullptr) {
       ServeStamp(list, SERVE_INPUTS);
@@ -6619,6 +6624,7 @@ class RtScene12 {
       saved->push_back({.name = std::format("places_{}", index), .resource = places_[index].Get()});
     }
     ID3D12GraphicsCommandList4* list = RecorderList();
+    const UnsubmittedList unsubmitted = {.scene = this};
     if (list == nullptr || !WaitFor(own_value_)) {
       *why = "no command list for the snapshot";
       return false;
@@ -6710,6 +6716,7 @@ class RtScene12 {
     }
     ID3D12GraphicsCommandList4* list = RecorderList();
     std::vector<ComPtr<ID3D12Resource>> uploads;
+    const UnsubmittedList unsubmitted = {.scene = this};
     for (const SavedResource& resource : saved) {
       if (list == nullptr) break;
       if (!resource.copy) {
@@ -7359,6 +7366,7 @@ class RtScene12 {
   // This frame's outputs (the request's GPU work done) into the moments, the k-th frame since StartMoments.
   bool AddMoments(std::string* why) {
     ID3D12GraphicsCommandList4* list = RecorderList();
+    const UnsubmittedList unsubmitted = {.scene = this};
     if (list == nullptr || moments_.outputs.empty()) {
       *why = "the moments have no list or were not started";
       return false;
@@ -24911,6 +24919,11 @@ class RtScene12 {
       return MakePso(std::data(RT_HIT_DECODED), std::size(RT_HIT_DECODED), made);
     };
     if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, hit_read_pipeline)) {
+      // The trace binds its settings and its camera below, and fills slot->paths there, before this list runs. (rt_scene.hlsli's b0: the
+      // frame, the size.)
+      const std::array<uint32_t, 6> read_settings = {frame, 0, 0, 0, shared.rt_width, shared.rt_height};
+      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(read_settings.size()), read_settings.data(), 0);
+      list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
       Mark(list, L"hit read");
       hit_read_.Read(list, frame, placed_capacity_, hit_materials_.JobConstants(false)[0], ROOT_CAPTURE_TABLE, ROOT_SCRATCH, ROOT_DISPATCH, ROOT_SETTINGS);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
@@ -25232,7 +25245,11 @@ class RtScene12 {
     ao_denoising_ = ao_denoising;
     // At a cut (RT_DI_RESET: also the frames whose picture was not used, and the first one after them) the same histories, and the
     // lights' kept bits too [NV: dxvk-remix rtx_context.cpp:423, :1965 -> rtx_nrd_context.cpp:652, :936; NRDSample.cpp:3481].
+#if defined(CONTROL_CUT_KEEPS_HISTORY)  // tests only (test/tw_nrd_camera_cut): a cut the histories are not told of
+    const bool cut = false;
+#else
     const bool cut = version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) != 0;
+#endif
     const bool denoisers_restart = ao_denoiser_changed || cut;
     if (denoisers_restart) {
       denoisers_reset_frame_ = frame;
@@ -29124,6 +29141,7 @@ class RtScene12 {
     const ComPtr<ID3D12Resource> upload = Buffer(uint64_t{pitch} * size.Height, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     void* bytes = nullptr;
     ID3D12GraphicsCommandList4* list = RecorderList();
+    const UnsubmittedList unsubmitted = {.scene = this};
     if (grey > 255 || *texture || list == nullptr || !upload || FAILED(upload->Map(0, nullptr, &bytes))
         || !Texture(DXGI_FORMAT_R8G8B8A8_UNORM, std::addressof(*texture), D3D12_RESOURCE_STATE_COMMON)) {
       *report = std::format("{}: {} is above 255, or the take has the guide, or no memory", name, grey);
@@ -29177,6 +29195,7 @@ class RtScene12 {
     const ComPtr<ID3D12Resource> upload = Buffer(uint64_t{pitch} * side * faces, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     char* bytes = nullptr;
     ID3D12GraphicsCommandList4* list = RecorderList();
+    const UnsubmittedList unsubmitted = {.scene = this};
     specular_.Reset();
     if (list == nullptr || !upload || FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&bytes)))
         || FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(environment_.GetAddressOf())))
@@ -29917,20 +29936,18 @@ class RtScene12 {
       return nullptr;
     }
     if (!WaitFor(recorder_value_) || FAILED(recorder_allocator_->Reset()) || FAILED(recorder_list_->Reset(recorder_allocator_.Get(), nullptr))) return nullptr;
+    recorder_list_open_ = true;
     return recorder_list_.Get();
   }
 
-  // A recorder list a recording's copies go on (RecordRequest, SaveRecordingState): closed unrun when its holder
-  // unwinds before it is submitted (QueueRecordingJob's submit is the only one meanwhile: own_value_ unchanged), so the
-  // next RecorderList can reset it and no copy lands in a read-back let go after it. Made after the read-backs (their
-  // holder keeps them until then), it goes first (R-2222b).
+  // For a holder of recorder lists that can fail or unwind before it submits one (a recording's copies, a play's uploads):
+  // its open list closed unrun, so the next RecorderList can reset it (left open, every later one is refused). Made after
+  // the read-backs and uploads, it goes before them (R-2222b, R-2303c).
   struct UnsubmittedList {
     RtScene12* scene = nullptr;
-    ID3D12GraphicsCommandList4* list = nullptr;
-    uint64_t value = 0;  // own_value_ when it was made
     ~UnsubmittedList() {
-      if (scene->own_value_ == value) {
-        list->Close();
+      if (std::exchange(scene->recorder_list_open_, false)) {
+        scene->recorder_list_->Close();
       }
     }
   };
@@ -29953,6 +29970,7 @@ class RtScene12 {
   // recording that comes or runs (FinishRecording; R-2222); a reader of its work fails at once (RunRecorderList;
   // R-2222d).
   HRESULT SubmitRecorderList(ID3D12GraphicsCommandList4* list) {
+    recorder_list_open_ = false;
     HRESULT closed = list->Close();
     // RENODX_TW_TEST_FAILED_CLOSE's list (CopyToReadback): closed, then taken as a Close that failed.
     if (test_failed_close_ && SUCCEEDED(closed)) {
@@ -30407,7 +30425,7 @@ class RtScene12 {
       Note("{} (no command list); ", stem);
       return;
     }
-    const UnsubmittedList unsubmitted = {.scene = this, .list = list, .value = own_value_};
+    const UnsubmittedList unsubmitted = {.scene = this};
     // A play without its outputs, or any request after a disk stop (DiskRoom: nothing more is written): the list still runs
     // (empty), so the queue's fence values stay as with them, and with them the played picture (Record's micromap builds
     // wait 2 x SLOTS of those values).
@@ -32605,6 +32623,7 @@ class RtScene12 {
   std::unordered_map<uint64_t, Journal> set_journal_;
   ComPtr<ID3D12CommandAllocator> recorder_allocator_;
   ComPtr<ID3D12GraphicsCommandList4> recorder_list_;
+  bool recorder_list_open_ = false;  // handed out by RecorderList, not submitted yet
   uint64_t recorder_value_ = 0;  // own_fence_'s value after its last list
   // RENODX_TW_TEST_FAILED_CLOSE's (tests): its read-backs counted (CopyToReadback), its list's Close to fail
   // (SubmitRecorderList).
