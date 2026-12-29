@@ -618,6 +618,7 @@
 #include "rt_compact_drop.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_drop.h"          // dxc -Fh (build.ps1, recorder builds)
 #include "rt_face_fill.h"     // dxc -Fh (build.ps1, recorder builds)
+#include "rt_face_fill_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_material_draws_check.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_moments.h"       // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_decoded.h"   // dxc -Fh (build.ps1, recorder builds)
@@ -2829,7 +2830,13 @@ class RtScene12 {
       if (!drop_.on) drop_.refused = "not a list of mask:<hex>, box:<6 numbers>, outside:<c>, far:<metres> joined by +, or no room for it";
     }
     // A recording from before the draws gave their triangles' normals takes them from the scene (rt_face_fill.hlsl).
-    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_FACE_FROM_SCENE", nullptr, 0) != 0) MakePso(std::data(RT_FACE_FILL), std::size(RT_FACE_FILL), &face_fill_pipeline_);
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_FACE_FROM_SCENE", nullptr, 0) != 0) {
+      if (dxr12_ && QUERY_TWINS) {
+        MakePso(std::data(RT_FACE_FILL_OMM), std::size(RT_FACE_FILL_OMM), &face_fill_pipeline_);
+      } else {
+        MakePso(std::data(RT_FACE_FILL), std::size(RT_FACE_FILL), &face_fill_pipeline_);
+      }
+    }
     PlayStamp("pipelines");
 #endif
     std::string gpu_baker = "no micromaps";

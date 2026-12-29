@@ -8,7 +8,7 @@
 // ray, window and limit), its three corners each on the raster's grid of 1 / 256 pixel at their own depth [D3D11.3 functional specification: the rasterizer's
 // 16.8 fixed point], as a draw's derivatives of the place see it; packed as rt_positions.cs_5_0.hlsl hands a drawn one on. 0 where nothing lies there: a
 // blade, a body the scene has not.
-// Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_face_fill.h -Vn RT_FACE_FILL.
+// Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_face_fill.h -Vn RT_FACE_FILL; its twin for a scene with micromaps: cs_6_9, OPACITY_MICROMAPS, RT_FACE_FILL_OMM.
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 
