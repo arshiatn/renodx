@@ -8835,8 +8835,8 @@ class RtScene12 {
       bool bounce_sheets = false;   // its paths let light through the cloth a pixel shows (rt_path.hlsli SeenSheetShare)
       bool lights_carried = false;  // Torch and Fire Light in the Light Bounce lately: no SH mode
       // The Light Bounce's denoiser in one of its two forms (they share the inputs' descriptors), made when first asked for;
-      // null: refused (said by EnsureNrd).
-      const auto bounce_denoiser = [&](bool sh) -> NrdSignal* {
+      // null: refused (said by EnsureNrd). `leaving`: what the other form gives back behind this request; it counts as free.
+      const auto bounce_denoiser = [&](bool sh, uint64_t leaving = 0) -> NrdSignal* {
         static constexpr std::array<NrdTexture, 4> TEXTURES = {{
             {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_BOUNCE_VIEW_Z},
             {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_BOUNCE_NORMAL_ROUGHNESS},
@@ -8869,7 +8869,7 @@ class RtScene12 {
         const bool had_sh = nrd_bounce_sh_.denoiser != nullptr;
         const bool made = EnsureNrd(&nrd_bounce_, nrd::Denoiser::REBLUR_DIFFUSE, "NRD REBLUR (Light Bounce)", {std::data(RT_NRD_FRONT_BOUNCE), std::size(RT_NRD_FRONT_BOUNCE)},
                                     {std::data(RT_NRD_FINISH_BOUNCE), std::size(RT_NRD_FINISH_BOUNCE)}, shared.rt_bounce_width, shared.rt_bounce_height, TEXTURES, frame,
-                                    1, &nrd_bounce_sh_);
+                                    1, &nrd_bounce_sh_, leaving);
         if (had_sh && !nrd_bounce_sh_.denoiser) {
           Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
         }
@@ -11129,9 +11129,16 @@ class RtScene12 {
           }
           nrd_direction_written_ = direction_written;
           if (bounce_sh && !direction_written) {
-            // The other form in this same request. SH mode's objects stay till the next one: this list names them already.
+            // The other form in this same request. This list names SH mode's textures already: they go once the card is past it.
             bounce_sh = false;
-            nrd_signal = (WaitFor(own_value_) ? bounce_denoiser(false) : nullptr);
+            nrd_signal = nullptr;
+            if (WaitFor(own_value_)) {
+              std::unique_ptr<Nrd12> leaving = std::move(nrd_bounce_sh_.denoiser);
+              Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
+              nrd_signal = bounce_denoiser(false, leaving->Bytes());
+              // Behind the making: a play's takes its recorded history by a list of its own, and this one's value comes after that one's.
+              releases_.push_back({.value = own_value_ + 1, .denoiser = std::move(leaving)});
+            }
             nrd_light = nrd_signal != nullptr;
             denoised_light = nrd_light;
             if (nrd_light) {
@@ -14997,6 +15004,9 @@ class RtScene12 {
     uint64_t value = 0;
     std::vector<ComPtr<ID3D12Heap>> heaps;  // `resource`'s own, kept as long as it
     ComPtr<ID3D12Resource> resource;
+#if defined(RENODX_NRD)
+    std::unique_ptr<Nrd12> denoiser;  // one of NRD's, with all its textures
+#endif
     uint32_t pool = 0;
     uint32_t chunk = 0;
     uint32_t offset = 0;
@@ -19106,9 +19116,10 @@ class RtScene12 {
   }
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
   // for (its memory back NRD_RELEASE_FRAMES after: Record); false (once said in the log): the built-in ways instead. `runs`: its Runs a frame.
-  // `replaces`: the one whose place it takes, which goes once there is room for this one.
+  // `replaces`: the one whose place it takes, which goes once there is room for this one: no list that is still open may name it.
+  // `leaving`: bytes already on their way out, free for this one.
   bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,
-                 std::span<const NrdTexture> textures, uint32_t frame, UINT runs = 1, NrdSignal* replaces = nullptr) {
+                 std::span<const NrdTexture> textures, uint32_t frame, UINT runs = 1, NrdSignal* replaces = nullptr, uint64_t leaving = 0) {
     signal->used_frame = frame;
     nrd_clock_.Tick(frame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
     // NRD Exact Light: the denoisers that hold light alone. SIGMA's history is 8 bits, and the occlusions' are no light. Their bytes a pixel
@@ -19132,7 +19143,7 @@ class RtScene12 {
         && !(nrd_exact_yields_ && signal->denoiser->promote_float16_to_32)) {
       return true;
     }
-    const uint64_t held = (signal->denoiser ? signal->denoiser->Bytes() : 0u) + ((replaces != nullptr && replaces->denoiser) ? replaces->denoiser->Bytes() : 0u);
+    const uint64_t held = leaving + (signal->denoiser ? signal->denoiser->Bytes() : 0u) + ((replaces != nullptr && replaces->denoiser) ? replaces->denoiser->Bytes() : 0u);
     if (!NrdComesBack(signal, frame, held)) return false;
     // Its memory is looked for before it is made, as the pair's: VIDEO_ROOM_KEPT stays free beside it, what it takes the place of counts as free
     // [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-201], and one that takes no more than that, or is made again in other words at its

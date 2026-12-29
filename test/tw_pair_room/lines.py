@@ -83,6 +83,7 @@ NRD_REPLACED = "    if (replaces != nullptr && !lacks_room) {\n      replaces->d
 NRD_LOST = "    if (error == Nrd12::NO_MEMORY) {\n      signal->room.Refuse(frame);\n    }\n"
 PAIR_LOST = "} else if (std::exchange(nrd_pair_.room, {}).Refused()) {"
 SH_PICK = "nrd_direction_written_ && NrdComesBack(&nrd_bounce_sh_, frame, BounceNrdBytes());"
+SH_LEAVES = "              releases_.push_back({.value = own_value_ + 1, .denoiser = std::move(leaving)});\n"
 SH_SAID = "&& (!nrd_bounce_sh_.failed || nrd_bounce_sh_.room.Due(frame));"
 ANEW = "      for (NrdSignal* signal : EveryNrd()) {\n        AskNrdAgain(signal);\n"
 PLAYED = "    for (NrdSignal* signal : EveryNrd()) AskNrdAgain(signal);\n"
@@ -194,6 +195,9 @@ CHECKS = (
     ("its next looks ask for what stays free", SCENE, lambda text: "const uint64_t needed = signal->needed + VIDEO_ROOM_KEPT;" in body(text, BACK),
      ("const uint64_t needed = signal->needed + VIDEO_ROOM_KEPT;", "const uint64_t needed = signal->needed;")),
     ("SH mode is looked for before the NORMAL form goes", SCENE, lambda text: SH_PICK in text, (SH_PICK, "nrd_direction_written_ && !nrd_bounce_sh_.failed;")),
+    ("changed for it inside a request, SH mode's object goes behind the list that names it", SCENE,
+     lambda text: in_order(text, "if (bounce_sh && !direction_written) {", "leaving = std::move(nrd_bounce_sh_.denoiser);", "nrd_signal = bounce_denoiser(false, leaving->Bytes());", SH_LEAVES),
+     (SH_LEAVES, "")),
     ("the add-on asks for it again when a look is due", SCENE, lambda text: SH_SAID in text, (SH_SAID, "&& !nrd_bounce_sh_.failed;")),
     ("a new scene asks anew", SCENE, lambda text: in_order(text, "if (version >= 24 && shared.rt_kept_frames == 1) {", ANEW), (ANEW, "      for (NrdSignal* signal : EveryNrd()) {\n")),
     ("and a play's restored one", SCENE, lambda text: PLAYED in text, (PLAYED, "")),
