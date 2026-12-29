@@ -3824,6 +3824,7 @@ class RtScene12 {
   // The log's lines since the last call: a slow request's report and a garbage triangle's example.
   [[nodiscard]] std::string TakeReports() {
     std::string reports = std::exchange(slow_report_, {});
+    if (!refused_report_.empty()) reports += (reports.empty() ? "" : "\n") + std::exchange(refused_report_, {});
     if (!garbage_example_.empty()) reports += (reports.empty() ? "" : "\n") + std::exchange(garbage_example_, {});
     if (const std::string messages = DrainMessages(); !messages.empty()) {
       reports += (reports.empty() ? "" : "\n") + messages;
@@ -29423,8 +29424,8 @@ class RtScene12 {
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
   // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_ and material_twins_ for a build
-  // that has a twin, and slow_report_ and sorted_twins_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
-  // (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
+  // that has a twin, and slow_report_, refused_report_ and sorted_twins_ for a caller without `result`: none of the worker's); the RECORDER build keeps its
+  // DXIL. `result` (optional): CreateComputePipelineState's HRESULT, for a caller that names it; without it a refusal stands in the log by its call's line.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr,
                std::source_location where = std::source_location::current()) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
@@ -29488,6 +29489,9 @@ class RtScene12 {
 #endif
     if (made) {
       note_neeat_twin();
+    } else if (result == nullptr) {
+      refused_report_ += std::format("{}[TW ray tracing] The driver refused a program (rt_d3d12.hpp:{}, {} bytes): 0x{:08X}. What needs it stays off or runs another form.",
+                                     (refused_report_.empty() ? "" : "\n"), where.line(), bytes, static_cast<uint32_t>(made_result));
     }
     return made;
   }
@@ -32345,6 +32349,7 @@ class RtScene12 {
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
   // triangle's (one in 10 s).
   std::string slow_report_;
+  std::string refused_report_;  // MakePso's refusals: apart, for Initialize sets slow_report_ anew after its programs
   bool removal_said_ = false;  // RefusedByRemoval's line
   uint32_t slow_reports_ = 0;
   std::string garbage_example_;
