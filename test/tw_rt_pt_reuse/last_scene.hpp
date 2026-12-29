@@ -264,13 +264,15 @@ class LastSceneLight {
   static Moment Lit(uint32_t number, const PictureCamera& camera) {
     return {.camera = camera, .lamps_moved = {static_cast<float>(0.05 * (number - (number >= MISSES_LAST ? 1. : 0.))), 0.f, 0.f}, .lamps_turned = (number & 1u) != 0};
   }
+  // The card stands 4 m wide and high: as small as the others it takes light from a pixel in a thousand, and its planted fault would not show.
   static View Walk(bool from_eye, ClusterLook look = ClusterLook::SOLID) {
     return {.name = (look != ClusterLook::SOLID) ? std::format("last_look_{}", static_cast<uint32_t>(look)) : (from_eye ? "last_eye" : "last_walk"), .at = [from_eye, look](uint32_t number) {
               const double time = Time(number);
               Moment moment = Lit(number, Camera(from_eye ? 0.3 * time : 0.));
               const double along = 0.023 * time * std::sqrt(0.5);
               moment.bodies = {Placed(0, {2. - along, 0., 2. + along}, BOX_SIZE)};
-              moment.cluster = Placed(99, {-5. + (0.05 * time), 0., 1.}, {1.5, 1.5, 1.5});
+              const double size = (look == ClusterLook::CARD) ? 4. : 1.5;
+              moment.cluster = Placed(99, {-5. + (0.05 * time), 0., 1.}, {size, size, size});
               moment.look = look;
               moment.step = static_cast<uint32_t>(time);
               return moment;
@@ -366,7 +368,7 @@ class LastSceneLight {
       }
     };
     bool ran = true;
-    for (uint32_t start = 0; ran && start < (fault.empty() ? 10u : 1u); ++start) ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, start, FRAMES, seen);
+    for (uint32_t start = 0; ran && start < (fault.empty() ? 16u : 1u); ++start) ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, start, FRAMES, seen);
     if (!ran) return false;
     std::string by_frame;
     for (uint32_t number = JUDGED_FROM; number < FRAMES; ++number) by_frame += std::format(" {}", off[number]);
