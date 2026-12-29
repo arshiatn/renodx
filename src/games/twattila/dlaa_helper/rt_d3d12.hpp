@@ -10168,7 +10168,8 @@ class RtScene12 {
         // Radiance Cache Form: the other two programs' numbers whole, over PathConstants' own, which are RTX Remix's. The reflections read by the
         // same ones: the field still holds the Light Bounce's.
         uint32_t sharc_downscale = 4;
-        switch ((restir_flags >> dlaa_bridge::RT_RESTIR_SHARC_FORM_SHIFT) & 3u) {
+        const uint32_t sharc_form = (restir_flags >> dlaa_bridge::RT_RESTIR_SHARC_FORM_SHIFT) & 3u;
+        switch (sharc_form) {
           case dlaa_bridge::RT_SHARC_FORM_GUIDE:  // [NV: SHARC AGENTS.md:309-311, :545; docs\Integration.md:98; no limit]
             constants.sharc_frames = 32;
             sharc_downscale = 5;
@@ -10589,7 +10590,9 @@ class RtScene12 {
         const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));
         // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-159 has none].
         constants.neeat_firefly_threshold = rays_step ? 0.f : firefly.paths;
-        constants.neeat_firefly_training = firefly.training;
+        // The cache's own paths: RTXPT's form alone. RTX Remix limits a cell's sample by its mean (sharc_too_bright), the SHaRC guide has neither
+        // [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:57-58; dxvk-remix rtx_spatially_hashed_radiance_cache.h:138].
+        constants.neeat_firefly_training = (sharc_form == dlaa_bridge::RT_SHARC_FORM_RTXPT) ? firefly.training : 0.f;
 #endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
@@ -15199,7 +15202,8 @@ class RtScene12 {
   }
 
   // The frame's NEE-AT lists from the add-on's whole list, which KeepListedLights kept for this trace, in the trace's list: its
-  // inputs with this list's bindings, then NVIDIA's passes, which leave theirs. Into b3 the firefly filter's thresholds. The
+  // inputs with this list's bindings, then NVIDIA's passes, which leave theirs. Into b3 the firefly filter's threshold (not the
+  // light cache's paths': none run in this list, the Light Bounce's request has theirs). The
   // build that picks with them in the DI request.
   ID3D12PipelineState* RecordNeeat(ID3D12GraphicsCommandList4* list, const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame, Slot* slot) {
     // The torches from this frame's eye, as KeepListedLights sends them.
@@ -15250,8 +15254,7 @@ class RtScene12 {
     view.reversed_depth = (rows[8] * view.camera[0]) + (rows[9] * view.camera[1]) + (rows[10] * view.camera[2]) + rows[11] > 0.f;
     const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize()});
     std::memcpy(slot->neeat_data, &lists.control, sizeof(lists.control));
-    const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};
-    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), thresholds.data(), sizeof(thresholds));
+    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), &lists.firefly_threshold, sizeof(lists.firefly_threshold));
     Mark(list, L"NEE-AT lists");
     ID3D12Resource* const motion = NamedMotion(shared);
     D3D12_RESOURCE_BARRIER motion_read = Transition(motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

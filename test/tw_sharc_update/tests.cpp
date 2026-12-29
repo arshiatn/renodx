@@ -1559,13 +1559,19 @@ int main(int argc, char** argv) {
          "        const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));\n"
          "        // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-159 has none].\n"
          "        constants.neeat_firefly_threshold = rays_step ? 0.f : firefly.paths;\n"
-         "        constants.neeat_firefly_training = firefly.training;\n"
-         "#endif\n",
+         "        // The cache's own paths: RTXPT's form alone.",
          "        const FireflyThresholds firefly = FireflyThresholdsOf(dlaa_bridge::RENDER_SIZES_DLAA, MiddleGrey(shared, version));\n"
          "        if (neeat_paths) {\n"
          "          constants.neeat_firefly_threshold = firefly.training;\n"
          "          constants.neeat_firefly_training = firefly.paths;\n"
          "        }\n"},
+        {"the cache's own paths are cut under RTXPT's form alone",
+         "        constants.neeat_firefly_training = (sharc_form == dlaa_bridge::RT_SHARC_FORM_RTXPT) ? firefly.training : 0.f;\n#endif\n",
+         "        constants.neeat_firefly_training = firefly.training;\n#endif\n"},
+        {"NEE-AT's lists leave their threshold as it is",
+         "    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), &lists.firefly_threshold, sizeof(lists.firefly_threshold));\n",
+         "    const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};\n"
+         "    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), thresholds.data(), sizeof(thresholds));\n"},
         {"no filter for the Rays step alone, not for Path Tracing at 0 Bounces",
          "        const bool rays_step = path_traced && (restir_flags & dlaa_bridge::RT_RESTIR_ONE_RAY) != 0;\n",
          "        const bool rays_step = path_traced && shared.rt_path_bounces == 0;\n"},

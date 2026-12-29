@@ -80,6 +80,9 @@
   Options, with SHaRC): the radiance cache with all numbers of one of NVIDIA's own programs. They average light over 100, 32 and 10 frames;
   fewer are meant to follow changing light faster (not measured). Equally calm and bright in NVIDIA's test room. Detail, Depth, Leaves Share
   Cells and Updates belong to RTX Remix's form and rest under the other two. (Not run in game.)
+- Changed: the radiance cache learns bright lights as RTX Remix does. NVIDIA's path tracer cuts very bright samples while the cache learns; that
+  cut ran with every form, now only with Radiance Cache Form at RTX Path Tracing. Light near very bright torches can come out a little
+  brighter. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
