@@ -645,11 +645,14 @@ int main(int argc, char** arguments) {
   trace();
   // The stand-in helper never answers the textures' lists: the wait for the cut-outs' masks runs out before the first cell
   // (hit_texture_pages.hpp MasksOnTheirWay; test/tw_rt_mesh_reuse M1 has its length).
-  for (uint32_t list = 0; list < twattila::hit_textures::PROBE_LISTS; ++list) {
+  const auto masks_given_up = [&] {
+    for (uint32_t list = 0; list < twattila::hit_textures::PROBE_LISTS; ++list) {
+      present();
+      core::Trace(context.Get(), nullptr, core::Camera{});
+    }
     present();
-    core::Trace(context.Get(), nullptr, core::Camera{});
-  }
-  present();
+  };
+  masks_given_up();
   REQUIRE(material::surfaces.On());
 
   cell = "order";
@@ -1764,6 +1767,7 @@ int main(int argc, char** arguments) {
   const Object swaying = object_of(5005.f, 27);
   const Object losing = object_of(5006.f, 30);
   cell = "blended";
+  masks_given_up();  // `let_go` had a new scene, with which the wait begins again
   for (size_t writer = SOLID_LEAF; writer < BLENDED_OTHER; ++writer) {
     std::vector<uint8_t> code;
     for (const char* model : {"4_0", "5_0"}) {
