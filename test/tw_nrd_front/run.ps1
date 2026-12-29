@@ -108,6 +108,14 @@ $mutants = @(
   @('SH_FINISH.scale2', '(float2(pixel) + 0.5f) / float(scale) - 0.5f', 'float2(pixel) / float(scale)', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale2', 'if (apart) return nearest;', '', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale4', 'if (delta < nearest_delta) {', 'if (index == 0) {', 'rt_nrd_finish_sh.hlsl'),
+  # Cloth with light behind it (OP-579): her resolve left on; on nothing any more, cloth or not; the mark read without the paths' word; the mark of what does not shine.
+  @('SH_SHEET.sail', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_SHEET.awning', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_SHEET.fold', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_SHEET.others', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ' && sheets == 0u;', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.sheets', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.scale1', '!(sheets != 0u && GuideHas(', '!(GuideHas(', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.sheets', '.a, GUIDE_SHEET)', '.a, NO_SHINE_MARK)', 'rt_nrd_finish_sh.hlsl'),
   @('SUN.view_z', "  const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);`n#endif", "  const float depth = position.w;`n#endif"),
   # The pair (R-2412); F<n>: the brief's planted faults.
   @('PAIR.both.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  //', 'const float depth = position.w;  //'),

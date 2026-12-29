@@ -132,7 +132,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
   if (!RAB_IsSurfaceValid(surface)) return;  // the paths wrote its 0
   if (RTXDI_IsValidGIReservoir(reservoir)) {
 #if defined(NRD_SH)
-    coming = NrdSide(surface.normal, direction, surface.transmittance);
+    coming = direction;
 #endif
     if ((gi_roles & GI_FINAL_MIS) != 0u) {
       const RTXDI_GIReservoir initial = GiInitialReservoir(texel);
@@ -145,7 +145,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
 #if defined(NRD_SH)
       const float chosen_light = NrdLuminance(arriving) * (1.f - GiInitialShare(surface, direction));
       const float initial_light = NrdLuminance(GiArriving(surface, initial, initial_direction, initial_distance)) * GiInitialShare(surface, initial_direction);
-      if (chosen_light + initial_light > 0.f) coming = (NrdSide(surface.normal, direction, surface.transmittance) * chosen_light + NrdSide(surface.normal, initial_direction, surface.transmittance) * initial_light) / (chosen_light + initial_light);
+      if (chosen_light + initial_light > 0.f) coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);
 #endif
       arriving = arriving * (1.f - GiInitialShare(surface, direction))
                  + GiArriving(surface, initial, initial_direction, initial_distance) * GiInitialShare(surface, initial_direction);

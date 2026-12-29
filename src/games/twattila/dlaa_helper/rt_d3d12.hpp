@@ -8832,6 +8832,7 @@ class RtScene12 {
       NrdSignal* nrd_signal = nullptr;
       NrdSignal* nrd_occlusion = nullptr;
       bool bounce_sh = false;       // the Light Bounce's in SH mode, resolved at the render pixels
+      bool bounce_sheets = false;   // its paths let light through the cloth a pixel shows (rt_path.hlsli SeenSheetShare)
       bool lights_carried = false;  // Torch and Fire Light in the Light Bounce lately: no SH mode
       // The Light Bounce's denoiser in one of its two forms (they share the inputs' descriptors), made when first asked for;
       // null: refused (said by EnsureNrd).
@@ -10437,6 +10438,9 @@ class RtScene12 {
             constants.flags &= ~PATH_REUSE_HISTORY;
           }
           gi_ambient_ = gi_ambient;
+#if defined(RENODX_NRD)
+          bounce_sheets = gi_ambient && (constants.flags & PATH_GUIDES) != 0;  // no direction for NRD with the older reuse (nrd_direction_written_)
+#endif
         }
 #if defined(RENODX_NRD)
         // NRD Exact Light: where NRD cleans what these passes make, with the ray-traced bias correction (Basic keeps its weights and filter).
@@ -11981,7 +11985,7 @@ class RtScene12 {
         }
         if (nrd_light_ran && bounce_sh) {
           nrd_signal->denoiser->FinishSh(list, positions_.Get(), POSITIONS_VIEW, guide_normals_.Get(), bounce_.Get(), shared.rt_width, shared.rt_height,
-                                         std::max(shared.rt_bounce_scale, 1u));
+                                         std::max(shared.rt_bounce_scale, 1u), bounce_sheets);
         } else if (nrd_light_ran) {
           if (reflections) {
 #if defined(CONTROL_REFLECT_FINISH_NO_F0)  // tests only (test\tw_reflect_material_play): the light not multiplied by its own F0

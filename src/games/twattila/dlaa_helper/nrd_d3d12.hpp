@@ -401,9 +401,10 @@ class Nrd12 {
 
   // The finishing pass of REBLUR_DIFFUSE_SH (rt_nrd_finish_sh.hlsl), at `width` x `height` render pixels, `scale` of them a
   // denoised texel each way: t0 / t2 this object's SH outputs, t1 `positions` (as `positions_view` says) and t3 `normals`,
-  // both readable now, t4 this object's IN_VIEWZ, u0 `written` (R16G16B16A16_FLOAT, a UAV now). By the last Run's camera.
+  // both readable now, t4 this object's IN_VIEWZ, u0 `written` (R16G16B16A16_FLOAT, a UAV now). By the last Run's camera. `sheets`: the light
+  // came through cloth too.
   void FinishSh(ID3D12GraphicsCommandList* list, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* normals,
-                ID3D12Resource* written, uint32_t width, uint32_t height, uint32_t scale) {
+                ID3D12Resource* written, uint32_t width, uint32_t height, uint32_t scale, bool sheets) {
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[nrd::ResourceType::OUT_DIFF_SH0], table, 0, &barriers);
@@ -420,7 +421,8 @@ class Nrd12 {
       uint32_t scale;
       std::array<uint32_t, 2> grid;
       std::array<uint32_t, 2> pixels;
-    } resolve = {.camera = LastCamera(), .scale = scale, .grid = {last_width_, last_height_}, .pixels = {width, height}};
+      uint32_t sheets;
+    } resolve = {.camera = LastCamera(), .scale = scale, .grid = {last_width_, last_height_}, .pixels = {width, height}, .sheets = sheets ? 1u : 0u};
     const std::array<float, 16>& view = last_view_.world_to_view;
     resolve.depth_row = {view[2], view[6], view[10], view[14]};
     const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;

@@ -723,13 +723,6 @@ float3 StartBehind(float4 position, float3 normal, float4 row_y, float4 row_w) {
   return position.xyz - normal * (PlacesFromEye() ? QuarterPixel(position.xyz, row_y, row_w) : SurfaceOffset(position.w));
 }
 
-// The direction of a sheet's light for NRD: light from behind it as if it came from in front, each direction before any mean is made of them.
-// [OURS OP-579: NRD resolves a surface's light about its one normal (NRD.hlsli:1049-1056) and has no word for light from behind; published
-// alike: Epic's MegaLights turns the normal of transmitted light for its denoiser (Unreal Engine 5.8, change 38780529).]
-float3 NrdSide(float3 normal, float3 direction, float through) {
-  return (through > 0.f) ? direction - 2.f * min(dot(normal, direction), 0.f) * normal : direction;
-}
-
 // This frame's pixel of a world position where the camera sees that same surface (false: off screen or hidden), facing the
 // same way as `normal` (0: any). Within 5 cm and 2% of the depth (0.95 m at 45 m) the face beside it is "the same surface"
 // too: a wall's back or a step's face in shade took the light of the sunlit top the camera saw there.
@@ -3387,7 +3380,7 @@ void PathTraceTexel(uint2 id) {
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
-    direction_sum += NrdSide(normal, direction, sheet_share) * first_weight;
+    direction_sum += direction * first_weight;  // a sheet's light from behind too [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:158-170]: rt_nrd_finish_sh.hlsl
 #endif
 #endif
     if (first_distance >= 1e29f) sky += sample_light * first_weight;
@@ -3430,7 +3423,6 @@ void PathTraceTexel(uint2 id) {
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
   direction_sum = ray_direction * first_weight;
-  if (SeenSheetShare(shown_pixel) > 0.f) direction_sum = NrdSide(PixelNormal(shown_pixel, position), direction_sum, SeenSheetShare(shown_pixel));
 #endif
 #endif
 #undef REBLUR_PATH_HIT
