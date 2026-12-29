@@ -5,7 +5,8 @@
 
 // Water Caustics from the waves of the game's own battle waters (water_light.hlsli: the method and its sources). The addon sets
 // water_effects::light_from_waves before the game makes its shaders, registers OnWaterLightDraw at the battle waters behind
-// water_effects::OnWaterDraw and forwards OnPresent and OnDestroyDevice; the row is water_effects::water_caustics. Each water draw is drawn again from
+// water_effects::OnWaterDraw and OnSunDraw at the main view's standard sun draws behind screen_space_shadows::Install (the bed's shade), and
+// forwards OnPresent and OnDestroyDevice; the row is water_effects::water_caustics. Each water draw is drawn again from
 // straight above into the maps of the waves; a frame's first one makes the light of the last frame's maps (all water is needed for it)
 // and lays it on this frame's bed, which every water draw then reads at t51 (water_effects::PatchWaterLight).
 #ifndef SRC_GAMES_TWATTILA_WATER_LIGHT_HPP_
@@ -34,9 +35,11 @@
 #include "./bound_slots.hpp"
 #include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
+#include "./light_bounce.hpp"
 #include "./output_bindings.hpp"
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
+#include "./screen_space_shadows.hpp"
 #include "./water_effects.hpp"
 
 namespace twattila::water_light {
@@ -76,18 +79,13 @@ struct Constants {
 };
 static_assert(sizeof(Constants) == 208 && offsetof(Constants, view_texels) == 160);
 
-// The waters that read the game's sun shadow map themselves.
-struct ShadowReader {
-  uint32_t hash = 0;
-  UINT map_slot = 0;
-  UINT sampler_slot = 0;
-  UINT constants_slot = 0;
+// What shaded the bed at this frame's sun draw: the game's map with its constants, and the mask at t49 (contact shadows, smoke).
+struct SunShade {
+  uint64_t frame = UINT64_MAX;
+  ComPtr<ID3D11ShaderResourceView> map;  // null: the game drew no shadow
+  ComPtr<ID3D11ShaderResourceView> mask;
+  ComPtr<ID3D11Buffer> constants;  // a copy: the game may write its own again before the water
 };
-constexpr std::array<ShadowReader, 3> SHADOW_READERS = {{
-    {.hash = 0x2E9F5935, .map_slot = 5, .sampler_slot = 2, .constants_slot = 1},
-    {.hash = 0x2BD86A89, .map_slot = 8, .sampler_slot = 1, .constants_slot = 1},
-    {.hash = 0xC9FBACCB, .map_slot = 4, .sampler_slot = 1, .constants_slot = 1},
-}};
 
 // A level's map: the square it was drawn over and the eye it was drawn from.
 struct Level {
@@ -113,7 +111,7 @@ struct Objects {
   ComPtr<ID3D11DepthStencilState> highest;
   ComPtr<ID3D11BlendState> add;
   ComPtr<ID3D11SamplerState> anisotropic_clamp;
-  ComPtr<ID3D11SamplerState> compare;  // where the water has no shadow map: the shader names one
+  ComPtr<ID3D11SamplerState> compare;  // the sun draw's map is read with it
   ComPtr<ID3D11Buffer> constants;
   ComPtr<ID3D11Buffer> rows;  // the levels' view_projection
   ComPtr<ID3D11Buffer> arguments;
@@ -146,6 +144,7 @@ struct Objects {
 
 struct Runtime {
   Objects objects;
+  SunShade sun;
   std::array<Level, MAX_LEVELS> levels;  // this frame's, or the last's before its first water draw
   UINT level_count = 0;                  // of them
   uint64_t frame = UINT64_MAX;           // the last with a water draw
@@ -470,19 +469,11 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
         native->ResolveSubresource(objects.normal_resolved.Get(), 0, normal_texture.Get(), 0, target_desc.Format);
       }
       if (objects.bed_light_write && objects.normal) {
-        ComPtr<ID3D11ShaderResourceView> game_map;
-        ComPtr<ID3D11SamplerState> game_sampler;
-        ComPtr<ID3D11Buffer> game_shadow;
-        if (const auto reader = std::ranges::find(SHADOW_READERS, water.hash, &ShadowReader::hash); reader != SHADOW_READERS.end() && sun_occlusion == nullptr) {
-          native->PSGetShaderResources(reader->map_slot, 1, game_map.GetAddressOf());
-          native->PSGetSamplers(reader->sampler_slot, 1, game_sampler.GetAddressOf());
-          native->PSGetConstantBuffers(reader->constants_slot, 1, game_shadow.GetAddressOf());
-        }
-        if (sun_occlusion != nullptr) {
-          constants.sun_visibility = 1;
-        } else if (game_map && game_sampler && game_shadow) {
-          constants.sun_visibility = 2;
-        }
+        const SunShade& sun = runtime.sun;
+        const bool from_sun_draw = sun_occlusion == nullptr && sun.frame == frame;
+        auto* mask = (from_sun_draw ? sun.mask.Get() : sun_occlusion);
+        auto* game_map = ((from_sun_draw && sun.constants) ? sun.map.Get() : nullptr);
+        constants.sun_visibility = ((mask != nullptr) ? 1u : 0u) | ((game_map != nullptr) ? 2u : 0u);
         const auto view_size = frame_history::RenderSize(depth_desc.Width, depth_desc.Height);
         constants.view_texels = {static_cast<float>(view_size[0]), static_cast<float>(view_size[1])};
         constants.inverse_bed_size = {1.f / static_cast<float>(bed_desc.Width), 1.f / static_cast<float>(bed_desc.Height)};
@@ -490,7 +481,7 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
         const auto write_into = [&](const std::array<ID3D11UnorderedAccessView*, 2>& outputs) {
           native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), KEEP_COUNTS.data());
         };
-        const std::array<ID3D11Buffer*, 3> buffers = {objects.constants.Get(), lighting.Get(), game_shadow.Get()};
+        const std::array<ID3D11Buffer*, 3> buffers = {objects.constants.Get(), lighting.Get(), sun.constants.Get()};
         native->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
         {
           const pass_timing::OwnPass mark(native, "water_light_bend", pass_timing::Stage::COMPUTE);
@@ -509,7 +500,7 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
         }
         // What the bed pass reads, for the marks too: the light is drawn between the two.
         std::array<ID3D11ShaderResourceView*, 7> views = {bed_depth.Get(), objects.normal.Get(), objects.waves.Get(), objects.heights.Get(),
-                                                          nullptr,         sun_occlusion,        game_map.Get()};
+                                                          nullptr,         mask,                 game_map};
         {
           const pass_timing::OwnPass mark(native, "water_light_marks", pass_timing::Stage::COMPUTE);
           constexpr std::array<UINT, 4> UNREAD = {};
@@ -565,8 +556,7 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
         }
         {
           const pass_timing::OwnPass mark(native, "water_light_bed", pass_timing::Stage::COMPUTE);
-          const auto& compare = (game_sampler ? game_sampler : objects.compare);
-          const std::array<ID3D11SamplerState*, 2> samplers = {objects.anisotropic_clamp.Get(), compare.Get()};
+          const std::array<ID3D11SamplerState*, 2> samplers = {objects.anisotropic_clamp.Get(), objects.compare.Get()};
           views[4] = objects.light.Get();
           native->CSSetShader(objects.bed.Get(), nullptr, 0);
           native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
@@ -647,6 +637,31 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
   return (runtime.lit ? objects.bed_light.Get() : nullptr);
 }
 
+// Before a standard sun draw of the main view, its bindings on `native`: what shades the bed in this frame.
+inline void KeepSun(ID3D11DeviceContext* native, const light_bounce::SunDraw& draw) {
+  auto& sun = internal::runtime.sun;
+  sun.frame = anti_aliasing::CameraOf(nullptr).frame;
+  native->PSGetShaderResources(screen_space_shadows::internal::MASK_SLOT, 1, sun.mask.ReleaseAndGetAddressOf());
+  sun.map.Reset();
+  if (draw.sun_map_slot == UINT_MAX) return;
+  ComPtr<ID3D11Buffer> constants;
+  native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
+  if (!constants) return;
+  native->PSGetShaderResources(draw.sun_map_slot, 1, sun.map.GetAddressOf());
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  frame_history::KeepCamera(device.Get(), native, constants.Get(), std::addressof(sun.constants));
+}
+
+// At the standard sun draws, behind screen_space_shadows::OnSunDraw, which binds t49.
+constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto* native = anti_aliasing::internal::ImmediateContext(command.cmd_list);
+  if (native != nullptr && water_effects::water_caustics > 0.f && frame_history::MainViewport(native)) {
+    KeepSun(native, command.template GetCallbackData<T>());
+  }
+  return {};
+};
+
 // At the battle waters' draws, behind water_effects::OnWaterDraw.
 constexpr auto OnWaterLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
@@ -672,11 +687,14 @@ constexpr auto OnWaterLightDraw = []<typename Context>(Context& command) -> reno
   }
 };
 
-// At each present: the maps (107 to 134 MB) and the game's own G-buffer normal, held for the light, are let go once no battle water was drawn for
-// 3600 frames: the campaign, a battle on dry land, another size of the picture. The next water draw makes them again.
+// At each present: the game's sun map and the mask, held from the sun draw to the water, are let go. The maps (107 to 134 MB) and the game's own
+// G-buffer normal, held for the light, once no battle water was drawn for 3600 frames: the campaign, a battle on dry land, another size of the
+// picture. The next water draw makes them again.
 inline void OnPresent() {
   constexpr uint64_t UNUSED_FRAMES = 3600;
   auto& runtime = internal::runtime;
+  runtime.sun.map.Reset();
+  runtime.sun.mask.Reset();
   if (runtime.objects.level_count != 0 && runtime.frame + UNUSED_FRAMES < anti_aliasing::CameraOf(nullptr).frame) {
     runtime = {};
   }
@@ -685,7 +703,12 @@ inline void OnPresent() {
 // The game's device is going away: the objects on it with it (the next water draw makes them again).
 inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
-  if (internal::runtime.objects.device.Get() == reinterpret_cast<ID3D11Device*>(device->get_native())) {
+  auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+  ComPtr<ID3D11Device> sun_device;  // the copy is made in battles without water too
+  if (internal::runtime.sun.constants) {
+    internal::runtime.sun.constants->GetDevice(sun_device.GetAddressOf());
+  }
+  if (internal::runtime.objects.device.Get() == native || sun_device.Get() == native) {
     internal::runtime = {};
   }
 }

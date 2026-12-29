@@ -35,7 +35,7 @@ cbuffer WaterLight : register(b0) {
   float strength;             // the row
   uint light_level;           // the level the bend and the footprints are made for
   uint light_slice;           // WATER_LIGHT_ONE_SLICE: the slice
-  uint sun_visibility;        // 0: none known, 1: the rays' occlusion, 2: the game's shadow map
+  uint sun_visibility;        // bits: 1 the picture at t5 (the rays' occlusion, or the sun draw's mask), 2 the game's sun map
 };
 
 // The game's lighting_VS_PS as the water draw has it: sun_direction c0.yzw (the way the light goes), sun_colour c1, ambient cube c2 to c7,

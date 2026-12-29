@@ -211,14 +211,16 @@ struct Scene {
     seen = {.view_projection = rows, .position = eye, .valid = true};
     camera_constants = Constants(camera.data(), sizeof(camera));
   }
-  void SetSun(double elevation, double azimuth) {
+  // `sky`: the ambient cube's six colours; 0: the sun is all of the light.
+  void SetSun(double elevation, double azimuth, float sky = 0.f) {
     const double e = elevation * std::numbers::pi / 180.;
     const double a = azimuth * std::numbers::pi / 180.;
     lighting = {};
     lighting[1] = static_cast<float>(-std::cos(e) * std::cos(a));
     lighting[2] = static_cast<float>(-std::sin(e));
     lighting[3] = static_cast<float>(-std::cos(e) * std::sin(a));
-    lighting[4] = lighting[5] = lighting[6] = 1.f;  // no sky: the sun is all of the light
+    lighting[4] = lighting[5] = lighting[6] = 1.f;
+    for (size_t colour = 8; colour < 32; ++colour) lighting[colour] = ((colour % 4) != 3) ? sky : 0.f;
     std::ranges::copy(std::array{0.91f, 0.9f, 0.87f, 0.4f}, lighting.begin() + 40);  // what a metre of water lets through, a recorded day's
     lighting_constants = Constants(lighting.data(), sizeof(lighting));
   }

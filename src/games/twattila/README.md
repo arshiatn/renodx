@@ -312,7 +312,8 @@
 ## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game; on since 12-26)
 
 - New: **Water Caustics** is the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
-  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed. NVIDIA's photon footprints
+  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed (with the game's own shadows
+  too since 12-29, whichever water is drawn first; in half shade as strong as the sun that is left). NVIDIA's photon footprints
   ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 110 MB of video memory, 135 MB
   near rivers, given back about a minute after the last battle water.
 - The row's default is 1 (the light as it is); a saved 0.5, the old pattern's default, becomes 1 once. RT/PT Quality's Low turns it off,
@@ -634,6 +635,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   glow, like the fog behind it (the glow needs Smoke Light above Simple). (Not run in game.)
 - Fixed: **Fog Strength** also changes the fog in front of smoke and dust. Before, only the fog behind them: at 0 far smoke still turned
   grey. (Not run in game.)
+- Fixed (64-bit): **Fog Strength** also changes the fog on rivers, ropes, nets, sails' edges, ship wakes, dust on ground and water, and the
+  battle's 3D markers. Before, at 0 they stayed hazy and at 2 ropes stood out of the fog. (Not run in game.)
 - Fixed: a hill more than 1 km away before a low sun also shades smoke, dust and the light shafts of **Ray-Traced Fog Shadows**, as it does
   the ground. (Not run in game.)
 - Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.

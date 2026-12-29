@@ -13,8 +13,8 @@ Texture2D<float4> scene_normal : register(t1);         // the G-buffer's, the be
 Texture2DArray<float4> wave_map : register(t2);
 Texture2DArray<float> wave_depth : register(t3);
 Texture2DArray<float> light_slices : register(t4);     // level x 8 + slice, with mips
-Texture2D<float> sun_occlusion : register(t5);         // the rays' (sun_visibility 1)
-Texture2D<float> game_shadow_map : register(t6);       // sun_visibility 2
+Texture2D<float> sun_occlusion : register(t5);         // sun_visibility's bit 1: the rays' occlusion, or the sun draw's mask
+Texture2D<float> game_shadow_map : register(t6);       // its bit 2: the game's sun map
 SamplerState anisotropic_clamp : register(s0);
 SamplerComparisonState game_shadow_sampler : register(s1);
 cbuffer shadowmap_PS : register(b2) {
@@ -60,22 +60,43 @@ float3 Step(float3 before, float3 here, float3 after) {
   return (dot(back, back) < dot(ahead, ahead)) ? back : ahead;
 }
 
+// What the game's cascade leaves of the sun at a place: the sun draw's own filter (C64DB947's four gathers are these 3 x 3 taps, weights
+// 1 2 1 / 2 3 2 / 1 2 1); 1 outside of it.
+float CascadeLight(float4 place, uint cascade) {
+  if (float(cascade) >= game_shadow[34].w) return 1.f;
+  const float4 lit = float4(dot(place, game_shadow[2u + 4u * cascade]), dot(place, game_shadow[3u + 4u * cascade]),
+                            dot(place, game_shadow[4u + 4u * cascade]), dot(place, game_shadow[5u + 4u * cascade]));
+  const float3 at = lit.xyz / lit.w;
+  const float4 bounds = game_shadow[41u + cascade];
+  if (any(at.xy < bounds.xy) || any(at.xy > bounds.zw)) return 1.f;
+  float light = 0.f;
+  [unroll] for (int y = -1; y <= 1; ++y) {
+    [unroll] for (int x = -1; x <= 1; ++x) {
+      light += float(3 - abs(x) - abs(y)) * game_shadow_map.SampleCmpLevelZero(game_shadow_sampler, at.xy, at.z, int2(x, y));
+    }
+  }
+  return light / 15.f;
+}
+
+// What the sun draw left of the sun on the bed: its map (the last tenth of a cascade goes over to the next, the last one's end to full
+// light), times what the mask at its t49 left (contact shadows, smoke). With rays their own picture alone.
+// [OURS OP-647: tested at the bed, on the game's straight line to the sun, not where the light enters the water (Ray Tracing Gems II ch. 30.3.2): our
+// light replaces the one the game laid on the bed.]
 float SunVisibility(int2 texel, float4 bed) {
   float visibility = 1.f;
-  if (sun_visibility == 1u) {
-    visibility = 1.f - sun_occlusion[texel];
-  } else if (sun_visibility == 2u) {
-    // The game's own cascades (2E9F5935 and 2BD86A89 alike), one tap.
+  if ((sun_visibility & 2u) != 0u) {
     const uint cascade = uint(dot(float4(bed.w >= float4(game_shadow[37].x, game_shadow[38].x, game_shadow[39].x, game_shadow[40].x)), 1.f));
     if (float(cascade) < game_shadow[34].w) {
       const float4 place = float4(bed.xyz + eye - game_shadow[35].xyz * game_shadow[34].z, 1.f);
-      const float4 lit = float4(dot(place, game_shadow[2u + 4u * cascade]), dot(place, game_shadow[3u + 4u * cascade]),
-                                dot(place, game_shadow[4u + 4u * cascade]), dot(place, game_shadow[5u + 4u * cascade]));
-      const float2 uv = lit.xy / lit.w;
-      const float4 bounds = game_shadow[41u + cascade];
-      if (all(uv >= bounds.xy) && all(uv <= bounds.zw)) visibility = game_shadow_map.SampleCmpLevelZero(game_shadow_sampler, uv, lit.z / lit.w);
+      const bool last = float(cascade) == game_shadow[34].w - 1.f;
+      const float end = game_shadow[37u + cascade].x;
+      const float fade = (end - game_shadow[36u + cascade].x) * (last ? game_shadow[34].y : game_shadow[34].x);
+      const float over = saturate((bed.w - end + fade) / max(fade, 1e-6f));
+      visibility = CascadeLight(place, cascade);
+      if (over > 0.f) visibility = lerp(visibility, CascadeLight(place, last ? 4u : cascade + 1u), over);  // 4: over every count, so lit
     }
   }
+  if ((sun_visibility & 1u) != 0u) visibility *= 1.f - sun_occlusion[texel];
   return visibility;
 }
 
@@ -138,15 +159,16 @@ void main(uint3 id : SV_DispatchThreadID) {
 #ifndef WATER_LIGHT_MARKS
   caustics += left;  // outside every level: level water
 
-  // The sun's share of the bed's light as the game's sun light draw has it (light_bounce.hlsli BounceDiffuseBound, without the albedo).
+  // The sun's share of the bed's light as the game's sun light draw has it (light_bounce.hlsli BounceDiffuseBound, without the albedo):
+  // its shadow is on that light already, so what the sun keeps stands above and below the line, or the pattern pales in half shade.
   const int2 texel = SceneTexel(pixel);
   const float3 normal = normalize(scene_normal[texel].xyz * 2.f - 1.f);
   const float3 cube_normal = normalize(normal * float3(1.f, 4.f, 1.f));
   const float3 weights = cube_normal * cube_normal;
   const float2 scales = (lighting[11].x > 0.f) ? float2(0.004f, 1.44f) : float2(1.f, 1.f);
-  const float3 sun = lighting[1].xyz * (max(dot(normal, to_sun), 0.f) * scales.x);
+  const float3 sun = lighting[1].xyz * (max(dot(normal, to_sun), 0.f) * scales.x * SunVisibility(texel, bed));
   const float3 sky = scales.y * (weights.x * lighting[(cube_normal.x < 0.f) ? 3 : 2].xyz + weights.y * lighting[(cube_normal.y < 0.f) ? 5 : 4].xyz
                                  + weights.z * lighting[(cube_normal.z < 0.f) ? 7 : 6].xyz);
-  bed_light[id.xy] = float4(max(strength * (caustics - 1.f) * SunVisibility(texel, bed) * sun / max(sun + sky, 1e-6f), -1.f), 0.f);
+  bed_light[id.xy] = float4(max(strength * (caustics - 1.f) * sun / max(sun + sky, 1e-6f), -1.f), 0.f);
 #endif
 }
