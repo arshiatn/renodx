@@ -277,6 +277,10 @@ static const float PT_NRD_FAR = 65504.f;  // no first ray met anything, grass ei
 
 void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, uint path_type) {
   user_data.path_type = path_type;
+#if defined(PT_PSR_LIGHT)
+  // A shift that walks no path records nothing: without this its joint would change what the walk before it left (RAB_ReconnectionDenoiserCallback).
+  user_data.psr.enabled = false;
+#endif
 #if defined(PT_BODY_POINTS)
   pt_way_back = path_type == RTXDI_PTPathTraceInvocationType_TemporalInverse;
 #endif
@@ -1095,8 +1099,21 @@ float RAB_GetMISWeightForNEE(uint light, RAB_LightSample light_sample, float3 li
   return light_sample.share;
 }
 
-// No denoiser guides from the shift: only NRD takes the seen surface's light direction.
-void RAB_LastBounceDenoiserCallback(float3 light_position, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
+#if defined(PT_PSR_LIGHT)
+// The surface that a mirror shows is joined to its light at once: that way is what NRD hears of it.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_DenoiserCallbacks.hlsli:47-61, :75-88.
+void PtPsrJoined(float3 to_light, inout PtPsr psr) {
+  if (!psr.enabled || !psr.active || !psr.recorded) return;
+  psr.light = PtPsrLight(psr, normalize(to_light));
+  if (psr.light_distance == 0.f) psr.light_distance = min(length(to_light), PT_NRD_FAR);
+}
+#endif
+// Only NRD takes the seen surface's light direction.
+void RAB_LastBounceDenoiserCallback(float3 light_position, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {
+#if defined(PT_PSR_LIGHT)
+  PtPsrJoined(light_position - RAB_GetSurfaceWorldPos(surface), user_data.psr);
+#endif
+}
 
 // This trace's light index as the last trace's or back (light_maps); -1: none. The sun is the sun, the sky the sky: without its map a kept
 // pick of it has no light.
@@ -1350,6 +1367,9 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
 // Falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:341-342, :373. The path's own threshold, drawn as the library draws it.
 void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {
   pt_sky_refused = false;
+#if defined(PT_PSR_LIGHT)
+  PtPsrJoined(neighbor_sample.translatedWorldPosition - RAB_GetSurfaceWorldPos(surface), user_data.psr);
+#endif
 #if !defined(MUTANT_SHINE_SKY_APART)
   const float3 to_vertex = EyePlace(neighbor_sample.translatedWorldPosition) - PT_LEAVING_PLACE(surface);
   const float vertex_distance = length(to_vertex);
@@ -1379,6 +1399,9 @@ void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Sur
 #endif
 }
 
+#if defined(PT_PSR_LIGHT)
+static float4 pt_light_taken = 0.f;  // the light the path's last surface gave it: the direction there, metres (0: none was kept)
+#endif
 // The light a path takes at `surface`: `picked`'s, at its own point, over its odds (weightSum), after the one shadow ray. The words of
 // its number and its point go on as they are: a shift reads the same ones and so lands on the same point, and asks the same three
 // functions for the light (HybridShift.hlsli:267-287), so both agree.
@@ -1417,6 +1440,10 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
     pt_named_draw = pt_point_draw;
     pt_named_odds = pt_point_chance * ((ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) ? factor : PtOddsPast(factor));
 #endif
+  }
+#elif defined(PT_PSR_LIGHT)
+  if (ctx.RecordNeeLightSample(light_data, light, 1.f / factor, scatter, light_sample, rng)) {
+    pt_light_taken = float4(direction, min(distance(PT_LIGHT_SHOWN(light_sample), surface.position), PT_NRD_FAR));
   }
 #else
   ctx.RecordNeeLightSample(light_data, light, 1.f / factor, scatter, light_sample, rng);
@@ -1648,6 +1675,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     user_data.psr.mirror = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
     user_data.psr.active = false;
     user_data.psr.recorded = false;
+#if defined(PT_PSR_LIGHT)
+    user_data.psr.light_distance = 0.f;
+    user_data.psr.light = 0u;
+    user_data.psr.main_distance = 0.f;
+    user_data.psr.main_light = 0u;
+#endif
 #if defined(PT_PICTURE_KEPT)
     user_data.psr.sky = 0.f;
 #endif
@@ -1738,6 +1771,17 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     matte_before = matte_before || !ray_sample.properties.IsSpecular() || from.roughness > PT_CAUSTIC_ROUGHNESS;
 #endif
     const bool mirrored = ray_sample.properties.IsDelta();
+#if defined(PT_PSR_LIGHT)
+    // The first draw that is no mirror's leaves the surface the mirrors show [NV: PSRUtils.hlsli:167-170, :183-188].
+    if (user_data.psr.enabled && !mirrored) {
+      if (user_data.psr.main_distance == 0.f) user_data.psr.main_distance = -1.f;
+#if defined(MUTANT_PSR_LIGHT_UNTURNED)
+      if (user_data.psr.active && user_data.psr.recorded) user_data.psr.main_light = max(OctahedralEncode(ray_sample.outDirection), 1u);  // tests only
+#else
+      if (user_data.psr.active && user_data.psr.recorded) user_data.psr.main_light = PtPsrLight(user_data.psr, ray_sample.outDirection);
+#endif
+    }
+#endif
     // From the first draw on, as long as every one is a mirror's: PSRUtils.hlsli:157-191.
     if (user_data.psr.enabled) user_data.psr.active = mirrored && (primary || user_data.psr.active);
 #if defined(PT_PICTURE_KEPT)
@@ -1862,6 +1906,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // A sharp draw's too, whose segment stays the traced ray [NV: RTXDI FullSample PSRUtils.hlsli:167-170, :220-223: the first ray that is no mirror's].
     if (primary && initial && sharp && !mirrored && hit && (user_data.nrd_distance == PT_NRD_FAR || user_data.nrd_distance == 0.f)) user_data.nrd_distance = query.CommittedRayT();
 #endif
+#if defined(PT_PSR_LIGHT)
+    // Without the mirrors' planes (no memory for them) NRD sees the mirror itself: its own ray's.
+    if (primary && initial && mirrored && !PT_PSR_ON && hit) user_data.nrd_distance = query.CommittedRayT();
+#endif
     if (sky_only) break;
 #if defined(PATH_REORDER)
     // The start's sorted builds (rt_pt_initial.hlsl): a hit, before anything of it is read [NV: RTXPT 303b408 PathTracerSample.hlsl:127-156, the
@@ -1882,6 +1930,15 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
                                       query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.Direction, HIT_CARD(query));
       payload.hit_distance = query.CommittedRayT();
     }
+#if defined(PT_PSR_LIGHT)
+    // [NV: PSRUtils.hlsli:220-223]; a miss brings the sky's light, so it is far here [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:662, a miss is INF],
+    // where FullSample leaves 0.
+#if defined(MUTANT_PSR_FROM_THE_MIRROR)
+    if (primary && user_data.psr.enabled) user_data.psr.main_distance = hit ? payload.hit_distance : PT_NRD_FAR;  // tests only: the mirror's own ray
+#else
+    if (user_data.psr.enabled && user_data.psr.main_distance < 0.f) user_data.psr.main_distance = hit ? payload.hit_distance : PT_NRD_FAR;
+#endif
+#endif
     if (primary && !sharp) {
       // The primary's segment runs from the surface's one leaving place (RAB_GetSurfaceWorldPos: where its ray left, but through a shiny
       // leaf; the place the shift's Jacobian and joint start at too:
@@ -2206,7 +2263,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         sharp_colour *= 1.f - min(max(hit_slot.f0.r, max(hit_slot.f0.g, hit_slot.f0.b)), MATERIAL_DIELECTRIC);
 #endif
         user_data.psr.roughness = hit_slot.roughness;
+#if defined(PT_PSR_LIGHT)
+        const uint3 specular = uint3(saturate(hit_slot.f0) * float3(2047.f, 2047.f, 1023.f) + 0.5f);  // [NV: PSRUtils.hlsli:244]
+#else
         const uint3 specular = uint3(saturate(RrSpecularAlbedo(hit_slot.f0, hit_slot.roughness, dot(hit_slot.normal, -ray.Direction))) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
+#endif
         user_data.psr.specular_albedo = specular.r | (specular.g << 11) | (specular.b << 22);
       }
 #endif
@@ -2317,15 +2378,35 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         continue;
       }
 #endif
+#if defined(PT_PSR_LIGHT)
+      pt_light_taken = 0.f;
+#endif
       PtPickLight(ctx, surface, suffix_left,
 #if PT_BODY_POINTS == 3
                   path_numbers,
 #endif
                   random.initialRandomSamplerState, random.initialCoherentRandomSamplerState);
+#if defined(PT_PSR_LIGHT)
+      // The way to that light where the mirrors show this very surface, else the path's own way on from the one they show.
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:248-262, called once the light is taken
+      // (RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:412-416).
+      if (user_data.psr.enabled && pt_light_taken.w > 0.f) {
+        const bool shown = user_data.psr.main_distance == 0.f;
+        user_data.psr.light_distance = shown ? pt_light_taken.w : user_data.psr.main_distance;
+        user_data.psr.light = shown ? PtPsrLight(user_data.psr, pt_light_taken.xyz) : user_data.psr.main_light;
+      }
+#endif
     }
     SER_CHECK(1u)
     ctx.IncreaseBounceDepth();
   }
+#if defined(PT_PSR_LIGHT)
+  // A path walked again: its own way, until the joint says another (PtPsrJoined) [NV: PSRUtils.hlsli:276-289; RAB_PathTracer.hlsli:555].
+  if (user_data.psr.enabled && !initial) {
+    user_data.psr.light_distance = user_data.psr.main_distance;
+    user_data.psr.light = user_data.psr.main_light;
+  }
+#endif
 }
 
 // Whether the path's light is the sky its first ray met: no surface here shines by itself, but the tests' furnace.
@@ -2365,7 +2446,15 @@ void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
   pt_psr_normal[pixel] = float4(psr.normal, psr.roughness);
   pt_psr_albedo[pixel] = psr.albedo;
   pt_psr_specular[pixel] = psr.specular_albedo;
+#if defined(PT_PSR_LIGHT)
+  // The distance by every path that is kept, for it sets how wide NRD blurs; the direction but where a path has none (what glows seen by mirrors
+  // alone) and an earlier pass gave one; the way to the seen surface, NRD's depth, as the motion below [NV: PSRUtils.hlsli:318-346].
+  nrd_hit_distance[pixel] = max(psr.light_distance, 0.f);
+  if (!stands || psr.light_distance > 0.f) pt_psr_light[pixel] = psr.light;
+  if (!stands) specular_hit_distance[pixel] = psr.length;
+#else
   specular_hit_distance[pixel] = psr.length;
+#endif
 #if defined(MUTANT_PSR_STANDS_NEVER)
   stands = false;  // tests only
 #endif

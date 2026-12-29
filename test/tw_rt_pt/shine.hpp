@@ -433,6 +433,7 @@ class ShineTest {
     uint32_t smoke_frames = 0b1111;                   // the frames, from bit 0, that have it
     bool uneven = false;                              // the sky that a shine mirrors: SkyAlong
     bool one_sky = false;                             // the matte light's too: NVIDIA's map
+    bool lamps = false;                               // the room dark but for the picture's lamps
 
     bool Smoky() const { return !cards.empty() && (smoke_frames >> (FRAMES - 1)) != 0; }
     // The haze's light changes with the direction: summed, but for a mirror, whose path goes on.
@@ -593,7 +594,10 @@ class ShineTest {
     picture->sun_up = false;
     picture->sky_cube = std::array<float, 6>{1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
     picture->more_defines = {"PICTURE_FLAT", "PICTURE_SHINE"};
-    if (at.room) {
+    if (at.lamps) {
+      picture->lamps_lit = true;
+      picture->sky_cube = std::array<float, 6>{};
+    } else if (at.room) {
       picture->module_defines = {"PATH_PROBE", "PT_TEST_FURNACE"};
       picture->probe_mode = 19u | (static_cast<uint32_t>(200. * at.Colour()) << 16);  // rt_path.hlsli PROBE_FURNACE, a light and a colour
     }
@@ -1123,6 +1127,10 @@ class ShineTest {
   // no history. Under the open sky no mirror has a record, and Ray Reconstruction's distance is the one for nothing. Planted faults: the
   // record not emptied before the next neighbour's walk (the formula); FullSample's zeros for the pixel's own place in the temporal pass,
   // whose record then has a motion made of them, the mirror's own colour in place of the seen one, and a record of the sky (the wiring).
+  // NRD's build of the passes (PT_NRD) must say all that too, and the way from the seen wall to its light: along it as the mirror shows it the
+  // path meets the room's next surface after that many metres, or a lamp of a room lit by lamps alone. Without the mirrors' planes it tells the
+  // mirror's own ray. Planted faults: the distance of the mirror's ray, the direction not turned by the mirror, a lamp told as the path's next ray,
+  // a new path's next ray told as its lamp, and no distance without the planes.
   void TellsWhatMirrorsShow() const {
     struct Frames {
       std::string name;
@@ -1132,28 +1140,56 @@ class ShineTest {
       bool jittered = false;  // each picture drawn beside its camera's rows, as Attila's are
       std::vector<std::string> mutants;
       size_t seen_in = 0;  // the planted fault's place in `off`
+      bool nrd = false;
+      bool lamps = false;      // the room dark but for its lamps, else every wall shines
+      bool unrecorded = false;  // no planes for the mirrors
+      std::vector<TextChange> changes;  // a planted fault as text, `mutants` its name
     };
+    const std::string bridge = "rt_rtxdi_pt_bridge.hlsli";
     for (const Frames& at : {Frames{.name = "all passes"}, Frames{.name = "four neighbours", .alone = true}, Frames{.name = "the temporal pass", .spatial = false},
                              Frames{.name = "the open sky", .open = true}, Frames{.name = "the jitter beside the rows", .jittered = true},
                              Frames{.name = "the jitter beside the rows", .jittered = true, .mutants = {"MUTANT_MOTION_JITTER_KEPT"}, .seen_in = 0},
                              Frames{.name = "four neighbours", .alone = true, .mutants = {"MUTANT_PSR_NOT_EMPTIED"}, .seen_in = 2},
                              Frames{.name = "the temporal pass", .spatial = false, .mutants = {"MUTANT_PSR_NO_PLACE", "MUTANT_PSR_STANDS_NEVER"}, .seen_in = 0},
                              Frames{.name = "all passes", .mutants = {"MUTANT_PSR_OWN_COLOUR"}, .seen_in = 4},
+                             Frames{.name = "NRD, all passes", .nrd = true}, Frames{.name = "NRD, lamps, all passes", .nrd = true, .lamps = true},
+                             Frames{.name = "NRD, lamps, four neighbours", .alone = true, .nrd = true, .lamps = true},
+                             Frames{.name = "NRD, lamps, the temporal pass", .spatial = false, .nrd = true, .lamps = true},
+                             Frames{.name = "NRD, the new paths", .spatial = false, .alone = true, .nrd = true},
+                             Frames{.name = "NRD, lamps, the new paths", .spatial = false, .alone = true, .nrd = true, .lamps = true},
+                             Frames{.name = "NRD, no planes", .nrd = true, .unrecorded = true},
+                             Frames{.name = "NRD, the new paths", .spatial = false, .alone = true, .mutants = {"MUTANT_PSR_LIGHT_UNTURNED"}, .seen_in = 5, .nrd = true},
+                             Frames{.name = "NRD, the new paths", .spatial = false, .alone = true, .mutants = {"MUTANT_PSR_FROM_THE_MIRROR"}, .seen_in = 5, .nrd = true},
+                             Frames{.name = "NRD, lamps, the new paths", .spatial = false, .alone = true, .mutants = {"a lamp told as the next ray"}, .seen_in = 6, .nrd = true, .lamps = true,
+                                    .changes = {{bridge, "const bool shown = user_data.psr.main_distance == 0.f;", "const bool shown = false;"}}},
+                             Frames{.name = "NRD, lamps, all passes", .mutants = {"a joint that tells nothing"}, .seen_in = 6, .nrd = true, .lamps = true,
+                                    .changes = {{bridge, "if (!psr.enabled || !psr.active || !psr.recorded) return;", "return;"}}},
+                             Frames{.name = "NRD, no planes", .mutants = {"nothing told without them"}, .nrd = true, .unrecorded = true,
+                                    .changes = {{bridge, "initial && mirrored && !PT_PSR_ON && hit", "false"}}},
                              Frames{.name = "the open sky", .open = true, .mutants = {"MUTANT_PSR_SKY_RECORD"}}}) {
       const std::string title = std::format("Shine, what the mirrors show, {}: ", at.name);
       Picture picture(gpu_, repository_, include_);
       picture.hit_colour = EVEN_MEAN;
-      const Case scene = {.room = !at.open};
+      const Case scene = {.room = !at.open, .changes = at.changes, .lamps = at.lamps};
       if (!Fill(&picture, scene)) return Check(false, title + "the scene");
-      picture.module_defines.insert(picture.module_defines.end(), at.mutants.begin(), at.mutants.end());
-      const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(&picture);
+      if (at.changes.empty()) {
+        picture.module_defines.insert(picture.module_defines.end(), at.mutants.begin(), at.mutants.end());
+      }
+      std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(&picture);
+      if (at.nrd) {
+        picture.module_defines.emplace_back("PT_NRD");
+        for (const auto& [name, format] : {std::pair{"nrd_hit_distance", DXGI_FORMAT_R32_FLOAT}, std::pair{"pt_psr_light", DXGI_FORMAT_R32_UINT}}) {
+          planes[name] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, format);
+          picture.added[name] = {.resource = planes[name].Get(), .format = format};
+        }
+      }
       Chain chain(&picture);  // the temporal pass alone: with the slots of a chain without the others, as in KeepsItsHistory
       if (at.spatial) {
         Set(scene, &chain);
       }
       chain.frame.lobes = true;
       chain.frame.shine_whole = true;
-      chain.frame.psr = true;
+      chain.frame.psr = !at.unrecorded;
       chain.even_hits = true;  // a hit off the picture has the mean's colour, one on it the walls' grey
       chain.Restart(500'000);
       for (uint32_t number = 0; number < FRAMES; ++number) {
@@ -1176,7 +1212,21 @@ class ShineTest {
       const std::vector<uint32_t> albedos = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_albedo").Get(), 4);
       const std::vector<uint32_t> speculars = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_specular").Get(), 4);
       const std::vector<float> depths = gpu_->ReadTexture<float>(planes.at("pt_psr_depth").Get(), 4);
+      const std::vector<float> to_light = at.nrd ? gpu_->ReadTexture<float>(planes.at("nrd_hit_distance").Get(), 4) : std::vector<float>(PICTURE_PIXELS);
+      const std::vector<uint32_t> light_ways = at.nrd ? gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_light").Get(), 4) : std::vector<uint32_t>(PICTURE_PIXELS);
       const auto stamp = static_cast<float>((chain.frame.index & 0x7FFFFFu) + 1u);
+      if (at.unrecorded) {
+        size_t mirrors = 0;
+        size_t wrong = 0;
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (RegionOf(positions[pixel]) != MIRROR) continue;
+          ++mirrors;
+          wrong += (motions[pixel][3] != stamp && distances[pixel] > 1.f && std::abs((to_light[pixel] / distances[pixel]) - 1.f) <= 1e-3f) ? 0 : 1;
+        }
+        const std::string text = std::format("{}{} of {} mirror pixels without their own ray's length", title, wrong, mirrors);
+        Check(mirrors >= 200 && (at.mutants.empty() ? wrong * 1000 <= mirrors : wrong * 10 >= mirrors), at.mutants.empty() ? text : std::format("{} is seen: {}", at.mutants[0], text));
+        continue;
+      }
       if (at.open) {
         size_t mirrors = 0;
         size_t wrong = 0;
@@ -1195,7 +1245,10 @@ class ShineTest {
       size_t shown_by_stones = 0;
       size_t stray = 0;    // records of a surface that is no mirror
       size_t records = 0;
-      std::array<size_t, 5> off = {};  // motion, depth, hit distance, normal and roughness, colours
+      std::array<size_t, 7> off = {};  // motion, depth, hit distance, normal and roughness, colours, the way to the light, none told
+      size_t to_walls = 0;             // of the records whose light NRD hears of
+      size_t to_lamps = 0;
+      size_t not_taken = 0;            // ways of a neighbour that was walked last and not taken
       for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
         const size_t region = RegionOf(positions[pixel]);
         const bool recorded = motions[pixel][3] == stamp;
@@ -1237,13 +1290,54 @@ class ShineTest {
         off[3] += (turned <= 1e-3 || sorted[1] < sorted[0] * 1.01) ? 0 : 1;  // within 1 % of an edge: either wall's
         // A hit off the picture has the colour at the picture's edge or the kept mean's (rt_path.hlsli HitAlbedo), here the same.
         off[4] += (IsRoomColour(albedos[pixel]) && speculars[pixel] == 0u) ? 0 : 1;
+        if (to_light[pixel] <= 0.f) {
+          off[6] += at.lamps ? 1 : 0;  // a new path may end by the roulette before that ray; one lit by a lamp has its way
+          continue;
+        }
+        // From the seen wall itself: above the ground, where the mirror's ray meets it, its way turned back. That ray leaves the ground at
+        // rt_scene.hlsli SurfaceOffset's height, 8 mm here
+        // [NV: RTXDI FullSample RAB_PathTracer.hlsli:142-158, :216, PSRUtils.hlsli:220-223: a lifted start, the traced ray's own length].
+        const double lift = 0.0029994224 + (0.001 * std::sqrt(Dot(way, way)));
+        const double reach = std::min({(6. - lift) / way[1], walls[1], walls[2]});
+        const std::array<double, 3> wall_place = {from[0] + (way[0] * reach), lift + (way[1] * reach), from[2] + (way[2] * reach)};
+        const auto part_of = [&](uint32_t shift) { return static_cast<double>(static_cast<int16_t>(light_ways[pixel] >> shift)) / 32767.; };
+        std::array<double, 3> turn = {part_of(0), part_of(16), 0.};
+        turn[2] = 1. - std::abs(turn[0]) - std::abs(turn[1]);
+        if (turn[2] < 0.) turn = {std::copysign(1. - std::abs(turn[1]), turn[0]), std::copysign(1. - std::abs(turn[0]), turn[1]), turn[2]};
+        const double whole = std::sqrt((turn[0] * turn[0]) + (turn[1] * turn[1]) + (turn[2] * turn[2]));
+        const std::array<double, 3> to = {turn[0] / whole, -turn[1] / whole, turn[2] / whole};
+        double next = 1e9;
+        constexpr std::array<std::array<double, 2>, 3> ROOM = {{{-8., 8.}, {0., 6.}, {-4., 10.}}};
+        // Along the seen wall itself, to a kept vertex on that wall: no light comes that way. With four neighbours NVIDIA's pass tells the last one walked,
+        // not the one taken [NV: RTXDI FullSample PT/SpatialResampling.hlsl:70-73], so there it may stand; nowhere else.
+        const size_t own_axis = (reach == walls[1]) ? 0 : (reach == walls[2]) ? 2 : 1;
+        const bool along_wall = std::abs(to[own_axis]) <= 1e-4;
+        for (size_t axis = 0; axis < 3; ++axis) {
+          if (to[axis] == 0. || (axis == own_axis && along_wall)) continue;
+          next = std::min(next, std::max((ROOM[axis][to[axis] > 0. ? 1 : 0] - wall_place[axis]) / to[axis], 0.));
+        }
+        const double told = to_light[pixel];
+        const bool a_lamp = at.lamps && std::ranges::any_of(picture.LampPlaces(), [&](const Row4& lamp) {
+          return std::hypot(wall_place[0] + (to[0] * told) - lamp[0], wall_place[1] + (to[1] * told) - lamp[1], wall_place[2] + (to[2] * told) - lamp[2]) <= 0.25;
+        });
+        if (along_wall && light_ways[pixel] != 0u && told <= next && at.alone && at.spatial) {
+          ++not_taken;
+          continue;
+        }
+        const bool a_wall = light_ways[pixel] != 0u && !along_wall && std::abs((told / next) - 1.) <= 1e-3;
+        to_lamps += a_lamp ? 1 : 0;
+        to_walls += (a_wall && !a_lamp) ? 1 : 0;
+        off[5] += (a_lamp || a_wall) ? 0 : 1;
       }
-      const std::string text = std::format("{}{} records, {} of {} mirror pixels without one, {} elsewhere; more than the limit off: motion {}, depth {}, hit distance {}, normal {}, colours {}", title, records, missed, mirrors, stray, off[0], off[1], off[2], off[3], off[4]);
+      const std::string text = std::format("{}{} records, {} of {} mirror pixels without one, {} elsewhere; more than the limit off: motion {}, depth {}, hit distance {}, normal {}, colours {}{}", title, records, missed, mirrors, stray, off[0], off[1], off[2], off[3], off[4],
+                                           at.nrd ? std::format(", way to the light {}, none told {}; it ends at a wall {} times, at a lamp {}, {} of another neighbour", off[5], off[6], to_walls, to_lamps, not_taken) : std::string());
       if (at.mutants.empty()) {
-        Check(mirrors >= 200 && missed * 100 <= mirrors && stray == 0 && std::ranges::all_of(off, [&](size_t count) { return count * 1000 <= records; }), text);
+        Check(mirrors >= 200 && missed * 100 <= mirrors && stray == 0 && std::ranges::all_of(off, [&](size_t count) { return count * 1000 <= records; })
+                  && (!at.nrd || (not_taken * 50 <= records && to_walls * 10 >= records && (!at.lamps || to_lamps * 10 >= records))),
+              text);
         std::printf("     %s%zu of %zu pixels of the stone mirror with a record\n", title.c_str(), shown_by_stones, stones);
       } else {
-        constexpr std::array<const char*, 5> PLACES = {"motion", "depth", "hit distance", "normal", "colours"};
+        constexpr std::array<const char*, 7> PLACES = {"motion", "depth", "hit distance", "normal", "colours", "way to the light", "ways not told"};
         Check(records >= 200 && off[at.seen_in] * 10 >= records, std::format("{} is seen in the {}: {}", at.mutants[0], PLACES[at.seen_in], text));
       }
     }

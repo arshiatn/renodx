@@ -17,7 +17,9 @@
 // NRD_FRONT_REFLECT_OCCLUSION (REBLUR's specular occlusion, with the game's environment in the rays' light alone): the
 // rays' mean compressed hit distance, half of it left by rt_path.hlsli ReflectPixel in the specular occlusion. NRD_FRONT_PAIR
 // (REBLUR_DIFFUSE_SPECULAR, R-2412): the torches' raw pair (rt_di_shade.hlsl DI_PAIR) and the paths' light and hit distance
-// joined in the denoiser's own two inputs, one denoiser for both [NV: RTXDI FullSample fdbd9b3 ShadingHelpers.hlsli:125-205].
+// joined in the denoiser's own two inputs, one denoiser for both [NV: RTXDI FullSample fdbd9b3 ShadingHelpers.hlsli:125-205]; with
+// PAIR_PATHS_SHINE the paths' shine too, over its colour, both parts of the light at the one distance of the path's first ray [NV: the same,
+// PT/FinalShading.hlsl:176-197].
 // NRD_FRONT_LATE_BOUNCE with LATE_SURFACE (REBLUR on the light that bounces onto the solid late surfaces, rt_late_path.hlsl): their
 // light and hit distance packed in place, sky's depth where none stands [NV: RTXPT 303b408 Sample.cpp:3598-3633 and
 // PostProcess.hlsl:120-236, one denoiser a layer of surfaces, each with that layer's depth and normal].
@@ -55,8 +57,10 @@ static const uint PATH_AO_SIGNAL = 256u;  // rt_trace.cs_6_5.hlsl's: it wrote th
 #elif defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
 bool GuidesHeld() { return true; }  // a reflections request always has them
 #elif defined(NRD_FRONT_PAIR)
+#define TW_POINT_LIGHT_PARTS
 #include "./rt_di_store.hlsli"
 #include "./rt_nrd_pair.h"
+#include "./rt_nrd_pair_colour.hlsli"
 cbuffer Pair : register(b2) {  // behind the request's own words (rt_d3d12.hpp)
   uint pair_width : packoffset(c4.x);
   uint pair_height : packoffset(c4.y);
@@ -127,6 +131,17 @@ RWTexture2D<float4> bounce_motion : register(u89);
 #endif
 #elif defined(NRD_FRONT_PAIR)
 Texture2D<float> guide_roughness : register(t14);  // the G-buffer's linear roughness, as NRD wants it (README IN_NORMAL_ROUGHNESS)
+Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0, read with PAIR_PATHS_SHINE
+RWTexture2D<float4> reflection : register(u20);             // the paths' shine, read with PAIR_PATHS_SHINE: the finish replaces it
+// With PAIR_MIRRORS: rt_pt_psr.hlsli's, and the way to the surface the mirrors show (PtStorePsr).
+Texture2D<float4> guide_albedo : register(t13);
+Texture2D<float4> render_motion : register(t16);
+RWTexture2D<float> mirrored_way : register(u31);    // metres
+RWTexture2D<float4> pt_psr_motion : register(u148);  // out: every pixel's motion, NRD's IN_MV [NV: PT/FinalShading.hlsl:196-209]; w PAIR_MIRRORED or 0
+RWTexture2D<float4> pt_psr_normal : register(u149);
+RWTexture2D<uint> pt_psr_albedo : register(u150);    // out: the colour the matte light was divided by
+RWTexture2D<uint> pt_psr_specular : register(u151);  // out: the shine's
+RWTexture2D<uint> pt_psr_light : register(u196);
 RWTexture2D<float4> bounce : register(u9);
 RWTexture2D<float> hit_distance : register(u44);
 RWTexture2D<uint4> light_surface : register(u78);    // rt_di_surface.hlsli's, read with PAIR_TORCHES: what their light was shaded on
@@ -200,8 +215,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   const bool added = ((pair_flags & (PAIR_TORCHES | PAIR_ADD)) == (PAIR_TORCHES | PAIR_ADD));  // [NV: ShadingHelpers.hlsli:141-156]
-  const float4 torch = added ? pair_diffuse[pixel] : 0.f;
-  const float4 shine = (added || (pair_flags & PAIR_PATHS_SHINE) != 0u) ? pair_specular[pixel] : 0.f;
+  float4 torch = added ? pair_diffuse[pixel] : 0.f;
+  float4 shine = added ? pair_specular[pixel] : 0.f;
   float4 paths = 0.f;
   if ((pair_flags & PAIR_PATHS) != 0u) {
     paths = float4(bounce[pixel].rgb * pair_strength, hit_distance[pixel]);
@@ -210,8 +225,48 @@ void main(uint3 id : SV_DispatchThreadID) {
     paths.rgb = select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f);
     if (!isfinite(paths.w)) paths.w = 0.f;
   }
+  const bool torches = (pair_flags & PAIR_TORCHES) != 0u;
+  TwPointLightSurface surface = (TwPointLightSurface)0;
+  if (torches) surface = DiLightSurface(light_surface[pixel], position.xyz);
+  float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  // "linear view space Z", as the fronts below
+  bool mirrored = false;  // the denoiser gets what a mirror shows here
+  if ((pair_flags & PAIR_PATHS_SHINE) != 0u) {
+    float3 paths_shine = reflection[pixel].rgb;
+    paths_shine = select(isfinite(paths_shine), max(paths_shine, 0.f), 0.f);
+    const float3 shine_colour = PairShineColour(torches, surface, specular_f0_guide[pixel].rgb);
+    if ((pair_flags & PAIR_MIRRORS) != 0u) {
+      const float4 seen_motion = pt_psr_motion[pixel];
+      mirrored = seen_motion.w > 0.f && ((uint)seen_motion.w & 0xFFFFu) == (pair_flags >> PAIR_STAMP_SHIFT);
+      pt_psr_motion[pixel] = mirrored ? float4(seen_motion.xyz, PAIR_MIRRORED) : float4(render_motion[pixel].xyz, 0.f);
+    }
+    [branch] if (mirrored) {
+      // The mirror's own colours beside the seen surface's, by how much of a metal it is [NV: FinalShading.hlsl:133-147, HelperFunctions.hlsli:62-71].
+      const float3 own_matte = round(saturate(guide_albedo[pixel].rgb) * 255.f) / 255.f;  // as the paths took it (rt_rtxdi_pt_bridge.hlsli)
+      const float3 own_f0 = LobeF0(specular_f0_guide[pixel].rgb);
+      const float metalness = any(own_matte > 0.f) ? saturate(1.0417f * (dot(own_f0, float3(0.299f, 0.587f, 0.114f)) - 0.04f)) : 1.f;
+      const uint seen_f0 = pt_psr_specular[pixel];
+      const uint matte_packed = PairPackedColour(lerp(own_matte, PairSeenColour(pt_psr_albedo[pixel]), metalness));
+      const uint f0_packed = PairPackedColour(max((seen_f0 != 0u) ? PairSeenColour(seen_f0) : own_f0, 0.01f));
+      const float3 matte_colour = PairSeenColour(matte_packed);
+      const float3 f0 = PairSeenColour(f0_packed);
+      pt_psr_albedo[pixel] = matte_packed;
+      pt_psr_specular[pixel] = f0_packed;
+      const float3 view = normalize(sun[uint2(1, 0)].xyz - position.xyz);
+      const uint way = pt_psr_light[pixel];
+      float3 matte_share = 0.f;  // no way to a light: something seen by mirrors alone that glows, all shine [NV: FinalShading.hlsl:163-167]
+      if (way != 0u) matte_share = PairMatteShare(normalize(pt_psr_normal[pixel].xyz), pt_psr_normal[pixel].w, matte_colour, f0, view, OctahedralDecode(way));
+      // The light at the mirror itself stays what it was, over these colours. [OURS: the torches' shine too, which FullSample leaves out there
+      // (:183, isFirstPassSpecular): its lights are shapes that the mirror's ray meets, these are points that no ray meets.]
+      const float3 per_matte = select(matte_colour > 0.f, 1.f / max(matte_colour, 1e-4f), 0.f);
+      torch.rgb *= own_matte * per_matte;
+      paths.rgb = ((paths.rgb * own_matte) + (paths_shine * matte_share)) * per_matte;
+      shine.rgb = ((shine.rgb * shine_colour) + (paths_shine * (1.f - matte_share))) / f0;
+      depth = dot(float4(position.xyz - (mirrored_way[pixel] * view), 1.f), view_projection[3]);
+    } else {
+      shine.rgb += paths_shine / shine_colour;
+    }
+  }
   const float3 matte = paths.rgb + torch.rgb;
-  const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  // "linear view space Z", as the fronts below
   // The paths' distance in both forms: their NRD builds store it compressed, the others (the unified mode's) in metres.
   const bool compressed = (pair_flags & PAIR_COMPRESSED) != 0u;
   const float paths_metres = compressed ? REBLUR_DecompressHitDist(paths.w, depth, ReblurHitDistanceParameters(), 1.f) : paths.w;
@@ -222,15 +277,16 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
   if (colourless) guide_texel.a = METAL_MATERIAL;
+  if (mirrored) guide_texel = float4(pt_psr_normal[pixel].xyz, 0.f);
   const float3 guide = guide_texel.xyz;
   // As wide as the torches' shine was shaded, whatever lobe the guides hold for the reflections [NV: NRD 8f54396
   // .agents/skills/nrd-integration-review/SKILL.md:146 "Match NRD guide roughness to the primary/PSR tracing BSDF"], its distance by the
   // same number [NV: :225 there; RTXDI FullSample ShadeSamples.hlsl:87-88, ShadingHelpers.hlsli:195]. Without torches the guides' own, never under the
-  // lobes' narrowest: their 0 marks a mirror for the reflections' rays. Without guides 1: the slot reads 0 then.
+  // lobes' narrowest: their 0 marks a mirror for the reflections' rays. Without guides 1: the slot reads 0 then. The paths' shine left by the
+  // guides' lobe, and is the larger part beside a torch: theirs too [NV: RTXDI FullSample PT/FinalShading.hlsl:187, NrdIntegration.cpp:476-481].
   const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;
-  float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe))) : 1.f;
-  if ((pair_flags & PAIR_TORCHES) != 0u) {
-    const TwPointLightSurface surface = DiLightSurface(light_surface[pixel], position.xyz);
+  float roughness = GuidesHeld() ? max(saturate(mirrored ? pt_psr_normal[pixel].w : guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe))) : 1.f;
+  if ((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == PAIR_TORCHES) {
     const float gloss = surface.channel_1.w;
     if (squared_lobe) {
       roughness = sqrt(ReflectAlphaOf(GlossRoughness(gloss), true));
@@ -283,9 +339,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   // own input says which: rt_path.hlsli ReflectPixel's hit distance -1 at a pixel without traced rays (R-2322 Y14: no
   // second texture read a pixel; the sky's pixels read nothing more).
 #if defined(NRD_FRONT_REFLECT)
+  // ReSTIR PT's paths brought the land's shine and the pair cleaned it: this request's rays never went there (rt_path.hlsli ReflectPixel, the same
+  // question), so an older frame's light lies in `signal`.
+  const bool in_paths = (lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id.xy].a < 0.5f;
   float4 traced = 0.f;
-  if (position.w > 0.f) traced = signal[id.xy];
-  const bool left_out = traced.a < 0.f;
+  if (position.w > 0.f && !in_paths) traced = signal[id.xy];
+  const bool left_out = in_paths || traced.a < 0.f;
 #elif defined(NRD_FRONT_REFLECT_OCCLUSION)
   const bool left_out = reflection[id.xy].a > 0.f;
 #elif defined(NRD_FRONT_BOUNCE) && !defined(CONTROL_PT_NRD_BLACK)  // the control: tests only

@@ -13,7 +13,7 @@
 // PT_NRD (build.ps1): its twin for NRD, which also leaves the distance the light came from (nrd_hit_distance; rt_nrd_front.hlsl reads
 // no texel without a surface). Where no first ray met anything: NVIDIA's 0, "no distance", which REBLUR fills from the neighbours
 // (PSRUtils.hlsli:296, UserInterface.cpp:464), while the game's ambient brings the sky (her split, :359-360); the farthest where the
-// first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses. There a first ray that grass stopped tells that grass's distance. A first direction
+// first ray brings it (PT_SKY_FIRST), or a shiny surface's shine of it, as NRD-Sample's misses. There a first ray that grass stopped tells that grass's distance. A first direction
 // under the drawn triangle has no ray: 0 in both.
 // With PT_LOBES the reflections' texture starts here at no light, its share 1, or 2 with the Fresnel in it (the composite's marks), and
 // the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
@@ -98,6 +98,13 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     // Ray Reconstruction's hit distance is this frame's own first ray's, whatever path the reuse shows; a matte lobe's draw has no reflection
     // to tell of, 0. src: dxvk-remix integrate_nee.comp.slang:118-131, restir_gi_final_shading.comp.slang:406.
     if (PT_PSR_ON && user_data.psr.recorded) {
+#if defined(PT_PSR_LIGHT)
+      // The light that was kept is no picked one: the path's own way on [NV: PSRUtils.hlsli:264-274].
+      if (!RTXDI_ConnectsToNeeLight(reservoir)) {
+        user_data.psr.light_distance = user_data.psr.main_distance;
+        user_data.psr.light = user_data.psr.main_light;
+      }
+#endif
       PtStorePsr(pixel, surface, user_data.psr, false);
     } else {
 #if defined(MUTANT_DISTANCE_OF_MATTE)  // tests only: the matte lobe's ray too
@@ -117,7 +124,15 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if defined(MUTANT_MISS_FAR)  // tests only: the farthest without the first ray's sky too
   nrd_hit_distance[pixel] = user_data.nrd_distance;
 #else
-  nrd_hit_distance[pixel] = (PT_FIRST_SKY || user_data.nrd_distance != PT_NRD_FAR) ? user_data.nrd_distance : 0.f;
+#if defined(PT_MATTE)
+#define PT_MISS_LIGHTS PT_FIRST_SKY
+#else
+#define PT_MISS_LIGHTS PT_FIRST_SKY || (PtShines(surface) && !PT_DIRECT_SKY)  // [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:662, a miss is INF]
+#endif
+#if defined(PT_PSR_LIGHT)
+  if (!(PT_PSR_ON && user_data.psr.recorded))  // else PtStorePsr's: behind a mirror from the surface it shows on
+#endif
+  nrd_hit_distance[pixel] = (PT_MISS_LIGHTS || user_data.nrd_distance != PT_NRD_FAR) ? user_data.nrd_distance : 0.f;
 #endif
 #endif
   // The smoke on this pixel's own new way, over the haze: it dims the haze's light and adds its own, shown with the pixel, never kept

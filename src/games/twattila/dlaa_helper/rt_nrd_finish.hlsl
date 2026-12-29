@@ -16,7 +16,8 @@
 // filter's; 2: a light with its material, which its front divided out and this multiplies in again) kept. NRD_FINISH_REFLECT_OCCLUSION (REBLUR's specular occlusion) into the specular occlusion, 1 where its front
 // left the pixel out (the rays' own light stands there). NRD_FINISH_PAIR (REBLUR_DIFFUSE_SPECULAR, R-2412): the matte light
 // into the bounce, whose composite puts the pixel's colour and the Strength on, the shine with its colour back into the
-// addon's torch light; a frame without paths: both there, finished [NV: RTXDI FullSample CompositingPass.hlsl:98-106]. With NRD_FINISH_PARTS
+// addon's torch light; a frame without paths: both there, finished [NV: RTXDI FullSample CompositingPass.hlsl:98-106]. With the paths' shine in the
+// sum (PAIR_PATHS_SHINE) it goes where that came from, the reflections' texture [OURS: the place alone], and the torch light is 0. With NRD_FINISH_PARTS
 // too (dlaa_bridge.h RT_DI_PARTS, a frame without paths): the matte light without its colour and the shine with it, each in a texture of its own.
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FINISH_<signal> -Vn RT_NRD_FINISH_<signal>.
 #include "NRD.hlsli"
@@ -26,9 +27,10 @@ Texture2D<float4> denoised : register(t0);
 #define TW_POINT_LIGHT_PARTS
 #include "./rt_di_store.hlsli"
 #include "./rt_nrd_pair.h"
+#include "./rt_nrd_pair_colour.hlsli"
 Texture2D<float4> denoised_shine : register(t1);
 Texture2D<float> view_z : register(t2);
-Texture2D<uint4> light_surface : register(t3);  // this frame's: read with PAIR_TORCHES or PAIR_PATHS_SHINE
+Texture2D<uint4> light_surface : register(t3);  // this frame's: read with PAIR_TORCHES
 Texture2D<float4> positions : register(t4);     // w the distance from the camera
 #if defined(NRD_FINISH_PARTS)
 RWTexture2D<float4> torch_matte : register(u0);  // the addon's rt_di_light[0]
@@ -36,6 +38,12 @@ RWTexture2D<float4> torch_shine : register(u1);  // the addon's rt_di_light[1]
 #else
 RWTexture2D<float4> bounce : register(u0);
 RWTexture2D<float4> torch_light : register(u1);  // the addon's rt_di_light[0]
+Texture2D<unorm float4> specular_f0_guide : register(t5);  // as the front's, with PAIR_PATHS_SHINE
+RWTexture2D<float4> reflection : register(u2);             // written with PAIR_PATHS_SHINE: the shine, 2 (it has its colour: RT_REFLECTION_MATERIAL)
+// With PAIR_MIRRORS, as the front left them.
+Texture2D<float4> mirrored_motion : register(t6);
+Texture2D<uint> seen_matte_colour : register(t7);
+Texture2D<uint> seen_shine_colour : register(t8);
 #endif
 cbuffer Pair : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
   uint2 pair_size;
@@ -62,14 +70,27 @@ void main(uint3 id : SV_DispatchThreadID) {
   torch_matte[id.xy] = float4(DiRounded(DiKept(matte), r11g11b10), 0.f);
   torch_shine[id.xy] = float4(DiRounded(DiKept(shine), r11g11b10), 0.f);
 #else
-  const bool torch_light_written = (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u;
+  const bool torches = (pair_flags & PAIR_TORCHES) != 0u;
   if (view_z[id.xy] >= SKY_VIEW_Z) {
-    if (torch_light_written) torch_light[id.xy] = 0.f;
+    if (torches) torch_light[id.xy] = 0.f;  // the sky's `reflection` is the first pass's (rt_pt_initial.hlsl)
     return;
   }
   const float3 matte = REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb;
-  if (torch_light_written) {
-    const TwPointLightSurface surface = DiLightSurface(light_surface[id.xy], positions[id.xy].xyz);
+  TwPointLightSurface surface = (TwPointLightSurface)0;
+  if (torches) surface = DiLightSurface(light_surface[id.xy], positions[id.xy].xyz);
+  if ((pair_flags & PAIR_MIRRORS) != 0u && mirrored_motion[id.xy].w == PAIR_MIRRORED) {
+    // Both parts of what a mirror shows, finished; the bounce would get the mirror's own colour and the Strength, so nothing there.
+    const float3 seen = (matte * PairSeenColour(seen_matte_colour[id.xy])) + (REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * PairSeenColour(seen_shine_colour[id.xy]));
+    reflection[id.xy] = float4(DiRounded(DiKept(seen), false), 2.f);
+    bounce[id.xy] = float4(0.f, 0.f, 0.f, bounce[id.xy].w);
+    if (torches) torch_light[id.xy] = 0.f;
+    return;
+  }
+  if ((pair_flags & PAIR_PATHS_SHINE) != 0u) {
+    const float3 shine = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * PairShineColour(torches, surface, specular_f0_guide[id.xy].rgb);
+    reflection[id.xy] = float4(DiRounded(DiKept(shine), false), 2.f);
+    if (torches) torch_light[id.xy] = 0.f;
+  } else if (torches) {
     float3 light = 0.f;
     // [OURS: 0 at a pixel of neither light model, which the game's torches skip: the blur leaves its neighbours' light there.]
     if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {
