@@ -1242,6 +1242,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.strength = 1.f;
   rows.rays = rays_before;
   core::internal::host.fog_march = fog_march;
+  rows.aa.ray_reconstruction = 0.f;
   rows.rays.torch_di = 1.f;
   // Under Ray Reconstruction NVIDIA's path tracer picks the torches, by Torch Lists, and reads no scene of the last frame, but where it was
   // refused.
