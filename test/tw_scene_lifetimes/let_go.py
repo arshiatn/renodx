@@ -52,7 +52,7 @@ HOLDERS = {
 
 # Close lets last frame's scene go itself, with the card done and said so: these lines of its body, in this order.
 CLOSE = ('  void Close() {', 'WaitForGpuBeforeRelease(', 'std::format("close {} {}"', 'last_scene_coming_ = last_scene_making_.get();', 'GiveLastSceneBack();', 'scene_turn_ = 0;',
-         'std::erase_if(held_by_scene_,', 'std::erase_if(releases_, &Release::last_scene);', 'ForgetLastScene();')
+         'std::erase_if(held_by_scene_,', 'std::erase_if(releases_, [](const Release& release) { return release.last_scene; });', 'ForgetLastScene();')
 
 
 def main() -> int:

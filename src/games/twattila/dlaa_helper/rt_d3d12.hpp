@@ -3286,7 +3286,7 @@ class RtScene12 {
     GiveLastSceneBack();
     scene_turn_ = 0;
     std::erase_if(held_by_scene_, [](const SceneHold& hold) { return hold.release.last_scene; });
-    std::erase_if(releases_, &Release::last_scene);
+    std::erase_if(releases_, [](const Release& release) { return release.last_scene; });
     ForgetLastScene();
 #if defined(RENODX_RRG)
     // Before the shared textures: AMD's contexts and what they read go to its library, which ends them (the card is done with them).
