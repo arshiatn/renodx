@@ -186,6 +186,9 @@ class FaceTest {
   }
 
   void FirstRays() const {
+    // The least share of directions under their triangle, or the picture asks nothing: half of what it holds (0.904 %, 225 of 24898). A bent normal sends fewer there than
+    // an unbent one (252, 1.012 %).
+    constexpr double LEAST_UNDER = 0.0045;
     const Fault no_rule = {"rt_path.hlsli", "if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {\n      // Under a solid's triangle: no ray", "if (false) {\n      // Under a solid's triangle: no ray"};
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
     struct Look {
@@ -233,14 +236,17 @@ class FaceTest {
         if (dark && way[axis] * side <= 0. && std::abs((std::hypot(way[0], way[1], way[2]) / 50000.) - 1.) <= 2e-3) {
           ++none;
         } else {
-          own += ((double{hit[pixel][axis]} - positions[pixel][axis]) * side < 1e-3) ? 1 : 0;
+          const double height = (double{hit[pixel][axis]} - positions[pixel][axis]) * side;
+          if (height >= 1e-3) continue;
+          ++own;
+          if (!look.fault) std::printf("     told: pixel %zu, axis %zu: %.6g m over its triangle, %.6g m long, its start %.6g m over it, light %08X %08X, place %.9g %.9g %.9g\n", pixel, axis, height, std::hypot(way[0], way[1], way[2]), (double{origin[pixel][axis]} - positions[pixel][axis]) * side, light[pixel][0], light[pixel][1], positions[pixel][0], positions[pixel][1], positions[pixel][2]);
         }
       }
       const std::string text = std::format("P8 the hybrid's first rays, {}: {} of {} end on their own triangle or behind it, {} more would have and were not sent", look.name, own, rays, none);
       if (look.fault) {
-        Check(rays >= 10000 && own * 100 > rays && none == 0, text);
+        Check(rays >= 10000 && static_cast<double>(own) > LEAST_UNDER * static_cast<double>(rays) && none == 0, text);
       } else {
-        Check(rays >= 10000 && own == 0 && (!look.picture.empty() || none * 100 > rays), text);
+        Check(rays >= 10000 && own == 0 && (!look.picture.empty() || static_cast<double>(none) > LEAST_UNDER * static_cast<double>(rays)), text);
       }
     }
   }
@@ -313,7 +319,7 @@ class FaceTest {
   }
 
   void ModuleCard() const {
-    const Fault shine_from_under = {"rt_rtxdi_pt_bridge.hlsli", "(!lobes.mirror && PtShineClearOfFace(surface, direction))", "(!lobes.mirror)"};
+    const Fault shine_from_under = {"rt_rtxdi_pt_bridge.hlsli", "(!lobes.mirror && PtShineClearOfFace(surface, direction)) ? MaterialShineSplit(", "(!lobes.mirror) ? MaterialShineSplit("};
     const PictureCamera camera = CardCamera();
     Picture picture = Card();
     if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P7c, the module: the scene");
