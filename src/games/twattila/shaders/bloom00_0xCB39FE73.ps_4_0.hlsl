@@ -84,8 +84,9 @@ void main(
     for (int y = int(low.y); y < past.y; ++y) {
       [loop]
       for (int x = int(low.x); x < past.x; ++x) {
-        // The scene has no luminance in its alpha (the game's shrink writes that), and its twin can hold less than no light.
-        const float3 color = max(t_scene.Load(int3(x, y, 0)).rgb, 0.f);
+        // The scene has no luminance in its alpha (the game's shrink writes that), and its twin can hold less than no light. 65504,
+        // its format's largest number: the bright part of an infinite pixel is not a number. [OURS]
+        const float3 color = clamp(t_scene.Load(int3(x, y, 0)).rgb, 0.f, 65504.f);
         const float2 covered = min(float2(x, y) + 1.f, high) - max(float2(x, y), low);
         sum += covered.x * covered.y * BloomHighPassTap(float4(color, dot(color, float3(0.2126f, 0.7152f, 0.0722f))), r0.x);
       }

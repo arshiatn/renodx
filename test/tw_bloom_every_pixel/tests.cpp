@@ -15,7 +15,8 @@
  *     8K, and at 58% render scale with red light outside the part that is drawn.
  * P   a random coloured picture (light below 0 in it): each of the 65,536 texels = the same sums by hand in double, within 2e-3; not a number and
  *     infinite pixels leave every texel finite.
- * S   Rendering Mode SDR, and a frame whose scene is not known: the shipped shader's bits.
+ * S   Rendering Mode SDR: the shipped shader's bits. A frame whose scene is not known: the shipped shader's picture within 1e-5 (its
+ *     instructions are the same, but the driver compiles the whole shader: today the same bits, 3.9e-5 apart in an earlier form of it).
  * W1  the game's t2 and b12 are back after the draw, t1 is never touched.  W2 the share is the one the shrink was drawn with, whatever was
  *     bound since; at 100% it is 1, whatever the game left at b12.  W3 a bright pass of another picture gets no scene.
  * tests.exe <folder with every_pixel.cso and shipped.cso> <the game's 0x781681E4.ps_4_0.cso>
@@ -42,6 +43,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -254,8 +256,8 @@ std::vector<Texel> BrightPass(const Rig& rig, const Frame& frame, bool* bindings
     view_share::Update(nullptr, frame.share.has_value(), {2227, 1253}, {3840, 2160});
     if (frame.share) view_share::internal::Bind(context.Get(), *frame.share, reshade::api::pipeline_stage::pixel_shader);
     every_pixel::Keep(context.Get(), frame.scene);
-    // Another draw of the frame between them.
-    if (frame.share) view_share::internal::Bind(context.Get(), {0.25f, 0.25f, 0.125f, 0.125f}, reshade::api::pipeline_stage::pixel_shader);
+    // Another draw of the frame between them, with the whole picture for its share: the red light of TestBorder lies there.
+    if (frame.share) view_share::internal::Bind(context.Get(), {1.f, 1.f, 1.f, 1.f}, reshade::api::pipeline_stage::pixel_shader);
   }
   const Target other = MakeTarget();
   if (frame.other_picture) context->CopyResource(other.texture.Get(), rig.shrunk.texture.Get());
@@ -283,6 +285,21 @@ std::vector<Texel> Shipped(const Rig& rig, ID3D11ShaderResourceView* scene, bool
 }
 
 bool SameBits(const std::vector<Texel>& a, const std::vector<Texel>& b) { return std::memcmp(a.data(), b.data(), a.size() * sizeof(Texel)) == 0; }
+
+// The largest difference of a channel, of the shipped value; endless where only one of the two is a number.
+double Apart(const std::vector<Texel>& ours, const std::vector<Texel>& shipped) {
+  double apart = 0.;
+  for (size_t texel = 0; texel < ours.size(); ++texel) {
+    for (size_t channel = 0; channel < 4; ++channel) {
+      const double a = ours[texel][channel];
+      const double b = shipped[texel][channel];
+      if (a == b || (std::isnan(a) && std::isnan(b))) continue;
+      const double difference = std::abs(a - b) / std::max(std::abs(b), 1e-3);
+      apart = std::isfinite(difference) ? std::max(apart, difference) : std::numeric_limits<double>::infinity();
+    }
+  }
+  return apart;
+}
 
 void TestSwitch() {
   const std::vector<uint8_t> shipped = {1};
@@ -368,7 +385,8 @@ void TestPicture(const Rig& rig) {
   }
   std::vector<std::array<double, 3>> bright(picture.texels.size());
   std::ranges::transform(picture.texels, bright.begin(), BrightPart);
-  const auto texels = BrightPass(rig, {.scene = Upload(picture).Get()});
+  const auto clean = Upload(picture);
+  const auto texels = BrightPass(rig, {.scene = clean.Get()});
   double apart = 0.;
   for (UINT row = 0; row < SIDE; ++row) {
     const double top = row * 2160. / SIDE;
@@ -401,15 +419,21 @@ void TestPicture(const Rig& rig) {
   CHECK("P", std::ranges::all_of(holed, [](const Texel& texel) { return std::ranges::all_of(texel, [](float value) { return std::isfinite(value) && value >= 0.f; }); }),
         "3,000 pixels infinite or not a number: every texel finite and not below 0");
 
-  const auto scene = Upload(picture);
-  const auto shipped = Shipped(rig, scene.Get(), false);
-  CHECK("S", SameBits(BrightPass(rig, {.scene = scene.Get(), .sdr = true}), Shipped(rig, scene.Get(), true)), "Rendering Mode SDR: the shipped shader's bits");
-  bool back = false;
-  const auto ours = BrightPass(rig, {.scene = scene.Get()}, &back);
-  CHECK("W1", back, "t0, t1, t2 and b12 after the draw are the game's");
-  CHECK("S", !SameBits(ours, shipped), "CONTROL with the scene the bits are others");
-  CHECK("W3", SameBits(BrightPass(rig, {.scene = scene.Get(), .other_picture = true}), shipped), "another picture's bright pass: no scene, the shipped shader's bits");
-  CHECK("S", SameBits(BrightPass(rig, {.scene = scene.Get(), .known = false}), shipped), "a frame whose shrink was not seen, behind one whose was: the shipped shader's bits");
+  for (const auto& [name, view] : {std::pair{"the random picture", clean}, std::pair{"with the 3,000 pixels", Upload(picture)}}) {
+    ID3D11ShaderResourceView* scene = view.Get();
+    const auto shipped = Shipped(rig, scene, false);
+    CHECK("S", SameBits(BrightPass(rig, {.scene = scene, .sdr = true}), Shipped(rig, scene, true)), "%s, Rendering Mode SDR: the shipped shader's bits", name);
+    bool back = false;
+    const auto ours = BrightPass(rig, {.scene = scene}, &back);
+    CHECK("W1", back, "%s: t0, t1, t2 and b12 after the draw are the game's", name);
+    CHECK("S", !(Apart(ours, shipped) <= 1e-2), "%s: CONTROL with the scene the picture is another", name);
+    const auto stranger = BrightPass(rig, {.scene = scene, .other_picture = true});
+    CHECK("W3", Apart(stranger, shipped) <= 1e-5, "%s, another picture's bright pass: no scene, %.1e of the value from the shipped shader's (%s bits)", name, Apart(stranger, shipped),
+          SameBits(stranger, shipped) ? "the same" : "other");
+    const auto unseen = BrightPass(rig, {.scene = scene, .known = false});
+    CHECK("S", Apart(unseen, shipped) <= 1e-5, "%s, a frame whose shrink was not seen, behind one whose was: %.1e of the value from the shipped shader's (%s bits)", name, Apart(unseen, shipped),
+          SameBits(unseen, shipped) ? "the same" : "other");
+  }
 }
 
 }  // namespace

@@ -53,7 +53,8 @@ $faultList = @(
   @{ Name = 'whole_pixels'; Bars = 'L P'; File = $shader; Old = $covered
      New = '        const float2 from = floor(low + 0.5f * block - 0.5f * min(round(block), 16.f) + 0.5f); const float2 covered = step(from, float2(x, y)) * step(float2(x, y), from + min(round(block), 16.f) - 1.f);' },
   @{ Name = 'alpha_as_luminance'; Bars = 'L E P'; File = $shader; Old = 'dot(color, float3(0.2126f, 0.7152f, 0.0722f))), r0.x);'; New = 't_scene.Load(int3(x, y, 0)).a), r0.x);' },
-  @{ Name = 'below_no_light'; Bars = 'P'; File = $shader; Old = 'max(t_scene.Load(int3(x, y, 0)).rgb, 0.f)'; New = 't_scene.Load(int3(x, y, 0)).rgb' },
+  @{ Name = 'below_no_light'; Bars = 'P'; File = $shader; Old = 'clamp(t_scene.Load(int3(x, y, 0)).rgb, 0.f, 65504.f)'; New = 'min(t_scene.Load(int3(x, y, 0)).rgb, 65504.f)' },
+  @{ Name = 'endless'; Bars = 'P'; File = $shader; Old = 'clamp(t_scene.Load(int3(x, y, 0)).rgb, 0.f, 65504.f)'; New = 'max(t_scene.Load(int3(x, y, 0)).rgb, 0.f)' },
   @{ Name = 'drawn_part_not_read'; Bars = 'E'; File = $shader; Old = 'round(float2(scene_size) * FrameRenderShare())'; New = 'float2(scene_size)' },
   # Wiring: the share of whatever drew last; a stranger's picture taken; the game's view not back; the switch always on.
   @{ Name = 'share_dropped'; Bars = 'E'; File = $header; Old = '    kept.share = view_share::internal::runtime.uploaded;'; New = '' },
