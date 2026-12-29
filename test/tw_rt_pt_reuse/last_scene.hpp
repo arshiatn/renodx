@@ -33,6 +33,7 @@ class LastSceneLight {
   using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
   static constexpr const char* HAZE_FORGOTTEN = "MUTANT_HAZE_NOT_ANEW";  // a planted fault: the light traced anew has no haze on its way
   static constexpr const char* PLACES_TODAY = "MUTANT_PLACES_TODAY";
+  static constexpr const char* LIGHTS_WITH_SCENE = "MUTANT_LIGHTS_WITH_SCENE";  // a planted fault: today's lamps where no scene was built anew
   // T-1's haze takes a fifth of the light on every part past the kept point, from the first nanometre of it on: the kept point's place is
   // off by up to a millimetre on the ground of 120 m (last_scene.hlsl PtNoteStep), as much as tw_haze::HALF's fog needs to come up. A fifth
   // and no half: every part the haze halves leaves half as many long paths to judge.
@@ -171,7 +172,7 @@ class LastSceneLight {
 
   // T-2 on the walking box and the marching unit, T-2c: a view or a wrong build a part, most of a part's time is its build.
   bool WayBack(const std::string& part) {
-    const std::map<std::string, std::string> wrong = {{"body_last_way_today", "MUTANT_LAST_PLACE_TODAY"}, {"body_last_way_number", "MUTANT_LIGHT_NUMBER_KEPT"}, {"body_last_way_new", "MUTANT_NEW_LIGHT_TODAY"}, {"body_last_way_place", "CONTROL_SURFACE_PLACE"}, {"body_last_way_pieces", PLACES_TODAY}};
+    const std::map<std::string, std::string> wrong = {{"body_last_way_today", "MUTANT_LAST_PLACE_TODAY"}, {"body_last_way_number", "MUTANT_LIGHT_NUMBER_KEPT"}, {"body_last_way_new", "MUTANT_NEW_LIGHT_TODAY"}, {"body_last_way_place", "CONTROL_SURFACE_PLACE"}, {"body_last_way_pieces", PLACES_TODAY}, {"body_last_way_lights", LIGHTS_WITH_SCENE}};
     if (part == "body_last_way_unit") return Ways("T-2 a marching unit", Unit(), "");
     if (part == "body_last_way_eye") return Ways("T-2c an eye that moves", Walk(true), "");
     if (part == "body_last_way_step") return Ways("T-2c an eye that moves", Walk(true), "MUTANT_LAST_STEP_0");

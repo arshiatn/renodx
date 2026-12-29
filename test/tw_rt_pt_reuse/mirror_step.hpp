@@ -41,6 +41,7 @@ class MirrorStep {
     std::string fault = "";               // a define, or what `changes` do
     std::vector<TextChange> changes = {};
     bool from_eye = false;                // the places stand from the eye
+    bool records_apart = false;           // Picture::other_record_apart
   };
 
  public:
@@ -67,13 +68,14 @@ class MirrorStep {
                                      {.kind = Kind::SLIDES, .name = "a box slides, places from the eye", .from_eye = true},
                                      {.kind = Kind::RISES, .name = "a box rises"},
                                      {.kind = Kind::CLUSTER, .name = "a cluster slides"},
+                                     {.kind = Kind::CLUSTER, .name = "a cluster slides, the other record's place apart", .records_apart = true},
                                      {.kind = Kind::GOES, .name = "a box slides, the one before it leaves"},
                                      {.kind = Kind::COMES, .name = "a box comes"}};
     const std::vector<Case> wrong = {{.kind = Kind::RISES, .name = "a box rises", .fault = "MUTANT_PSR_STEP_UNTURNED"},
                                      {.kind = Kind::SLIDES, .name = "a box slides, places from the eye", .fault = "MUTANT_PSR_STEP_EYE", .from_eye = true},
                                      {.kind = Kind::SLIDES, .name = "a box slides", .fault = "MUTANT_LAST_PLACE_TODAY"},
                                      {.kind = Kind::CLUSTER, .name = "a cluster slides", .fault = "last frame's records by today's places", .changes = {{"rt_scene.hlsli", "  if (pt_asks_last) return places_last.Load2(index * 8u);\n", ""}}},
-                                     {.kind = Kind::CLUSTER, .name = "a cluster slides", .fault = "last frame's first cluster is today's", .changes = {{place, "(pt_asks_last ? BODY_MAP_FIRST_CLUSTER_RECORD_LAST : BODY_MAP_FIRST_CLUSTER_RECORD)", "BODY_MAP_FIRST_CLUSTER_RECORD"}}},
+                                     {.kind = Kind::CLUSTER, .name = "a cluster slides, the other record's place apart", .fault = "last frame's first cluster is today's", .changes = {{place, "(pt_asks_last ? BODY_MAP_FIRST_CLUSTER_RECORD_LAST : BODY_MAP_FIRST_CLUSTER_RECORD)", "BODY_MAP_FIRST_CLUSTER_RECORD"}}, .records_apart = true},
                                      {.kind = Kind::GOES, .name = "a box slides, the one before it leaves", .fault = "MUTANT_PSR_BODY_TODAY"},
                                      {.kind = Kind::COMES, .name = "a box comes", .fault = "MUTANT_PSR_NEW_STANDS"}};
     for (const Case& at : faults ? wrong : built) {
@@ -155,6 +157,7 @@ class MirrorStep {
     if (at.fault.starts_with("MUTANT")) {
       form.module_defines.push_back(at.fault);
     }
+    stage_->Shown()->other_record_apart = at.records_apart;
     const View view = {.name = "mirror_step", .at = [kind = at.kind](uint32_t number) { return At(kind, number); }, .from_eye = at.from_eye};
     return stage_->Play(view, form, 0, FRAMES, [&](uint32_t number, Chain* chain) {
       if (number == FRAMES - 1) {

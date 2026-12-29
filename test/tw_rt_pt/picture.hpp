@@ -768,6 +768,7 @@ class Picture {
   // The box as `pose` has it (its axes kept) as a compact cluster: its corners written anew at their places in the world, into one of two
   // pieces in turn (rt_scene_pieces.hlsli), under one of two records in turn. The other record's place is today's piece too, so whoever asks
   // last frame's record by today's places gets today's corners. With the next PlaceBodies. `step`: what of its `look` changes.
+  bool other_record_apart = false;  // the other record's place is one triangle on: whoever asks a scene by the other one's record gets another triangle
   uint32_t ClusterTriangle() const { return Triangles(); }
   uint32_t ClusterRecord() const { return CLUSTER_RECORD + cluster_turn_; }
   bool WriteCluster(const BodyPose& pose, ClusterLook look = ClusterLook::SOLID, uint32_t step = 0) {
@@ -794,13 +795,16 @@ class Picture {
       fourth[5] = (step & 7u) << 26;
     }
     for (size_t corner = 0; corner < cluster_corners.size(); corner += 3) piece.push_back({cluster_corners[corner], cluster_corners[corner + 1], cluster_corners[corner + 2], std::bit_cast<float>(fourth[corner / 3])});
+    if (other_record_apart) {
+      piece.insert(piece.end(), 3, Row4{});  // the last triangle's next one
+    }
     cluster_look_ = look;
     cluster_turn_ ^= 1u;
     pieces_[cluster_turn_] = gpu_->Upload(piece.data(), piece.size() * sizeof(Row4));
     added[std::format("scene_pieces[{}]", twattila::dlaa_helper::CORNER_STREAMED_PIECE + cluster_turn_)] = {.resource = pieces_[cluster_turn_].Get(), .elements = static_cast<UINT>(piece.size() * 4)};
     std::array<std::array<uint32_t, 2>, RECORDS> places = {};
     for (uint32_t turn = 0; turn < 2; ++turn) {
-      places[CLUSTER_RECORD + turn] = {((twattila::dlaa_helper::CORNER_STREAMED_PIECE + cluster_turn_) << twattila::dlaa_helper::CORNER_PIECE_SHIFT) + CLUSTER_FIRST_VERTEX, twattila::dlaa_helper::CORNERS_IN_ORDER};
+      places[CLUSTER_RECORD + turn] = {((twattila::dlaa_helper::CORNER_STREAMED_PIECE + cluster_turn_) << twattila::dlaa_helper::CORNER_PIECE_SHIFT) + CLUSTER_FIRST_VERTEX + ((other_record_apart && turn != cluster_turn_) ? 3u : 0u), twattila::dlaa_helper::CORNERS_IN_ORDER};
     }
     places_ = gpu_->Upload(places.data(), sizeof(places));
     if (!MakePositionPool()) return false;

@@ -52,6 +52,9 @@ ByteAddressBuffer places_last : register(t49);
 #error "PT_LAST_SCENE_BUILD: the smoke's address holds last frame's scene"
 #endif
 static float3 pt_last_step = 0.f;  // from the eye that scene stands from to today's
+// Last frame's lights: asked on the whole way back, for the lamps move and change their order also where no scene was built anew.
+static bool pt_last_lights = false;
+static float3 pt_lights_step = 0.f;  // from last frame's eye, which their places stand from, to today's
 #if !defined(PT_NOTE)
 #define PT_NOTE(what, value)  // tests only: test\tw_rt_pt_reuse\last_scene.hlsl keeps `value` as `what`
 #endif
@@ -310,15 +313,15 @@ static const uint NO_LISTED_LIGHT = 0xFFFFFFFFu;
 ListedLight ListedLightOf(uint index, bool last) {
   return lights_all[(last ? LISTED_ROOM - listed_first : listed_first) + index];
 }
-// The torch `index` of the list of the scene a path asks, its place from today's eye.
+// The torch `index` of the list a path asks, today's or while pt_last_lights last frame's, its place from today's eye.
 #if defined(PT_LAST_SCENE_BUILD)
 ListedLight SceneTorch(uint index) {
-  ListedLight torch = ListedLightOf(index, pt_asks_last);
-  if (pt_asks_last) torch.place.xyz += pt_last_step;
+  ListedLight torch = ListedLightOf(index, pt_last_lights);
+  if (pt_last_lights) torch.place.xyz += pt_lights_step;
   return torch;
 }
 #define SCENE_TORCH(index) SceneTorch(index)
-#define SCENE_TORCHES (pt_asks_last ? listed_lights_last : listed_lights)
+#define SCENE_TORCHES (pt_last_lights ? listed_lights_last : listed_lights)
 #else
 #define SCENE_TORCH(index) ListedLightOf(index, false)
 #define SCENE_TORCHES listed_lights
