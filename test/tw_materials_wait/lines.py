@@ -6,8 +6,8 @@ import re
 import sys
 
 code = pathlib.Path(sys.argv[1]) / "src/games/twattila"
-MAIN, SCENE, CORE = "dlaa_helper/main.cpp", "dlaa_helper/rt_d3d12.hpp", "rt_core.hpp"
-sources = {name: (code / name).read_text(encoding="utf-8").replace("\r\n", "\n") for name in (MAIN, SCENE, CORE)}
+MAIN, SCENE, CORE, TABLE = "dlaa_helper/main.cpp", "dlaa_helper/rt_d3d12.hpp", "rt_core.hpp", "rt_material_table.hpp"
+sources = {name: (code / name).read_text(encoding="utf-8").replace("\r\n", "\n") for name in (MAIN, SCENE, CORE, TABLE)}
 
 
 def body(text, head):
@@ -56,6 +56,24 @@ BEGINS = "} else if (!second.tlas && wanted && !asked_back && worker_free && "
 NEW_SCENE = "const bool row = version >= 24 && !new_scene && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0"
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {"
+STALE = "    stale_ = stale_ || (!on && !refused);\n"
+FRESH = "    *fresh = on && (stale_ || helper != helper_);\n"
+ADDED = "      for (const dlaa_bridge::RtAddedCorners& added : std::span(shared.rt_added_corners)"
+COPIES = "    for (const auto& [first_corner, triangle, corner_triangles] : corner_copies) hit_materials_.CopyCorners(list, first_corner, triangle, corner_triangles);\n"
+CLEARED = "      for (Mesh& mesh : std::views::values(meshes_)) mesh.has_corner_values = false;\n"
+ERASED = "  std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });\n"
+MARKED = "    for (const auto& added : request.materials.added_corners) {\n"
+MARK_BACK = "        seen.held.corners = seen.corners_before;\n"
+MAIN_VIEW = "\n          && (host.main_view == nullptr || host.main_view(native))) {\n        known->second.gone = true;\n"
+SAID_OFF = "(hit_materials_.Made() || (materials_wait_.Began() && !hit_materials_refused_))"
+
+
+def added_loop(text):
+    """From the added meshes' loop to its closing brace."""
+    start = text.index(ADDED)
+    return text[start:text.index("\n      }\n", start)]
+
+
 # What, the file, whether it holds, the fault: a line and what stands there instead.
 CHECKS = (
     ("the word for the materials goes out before each new scene's number", MAIN, told_first,
@@ -82,8 +100,28 @@ CHECKS = (
     ("a play's restored scene has no wait of the one before", SCENE, lambda text: text.count("    materials_wait_ = {};\n") == 1,
      ("    materials_wait_ = {};\n", "")),
     ("the add-on sends none while they are refused", CORE,
-     lambda text: "(runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
-     (" && !dlaa_bridge::RefusesHitMaterials(), &fresh)", ", &fresh)")),
+     lambda text: "(runtime.settings.path_tracing || runtime.settings.reflections), dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
+     (", dlaa_bridge::RefusesHitMaterials(), &fresh)", ", false, &fresh)")),
+    ("the helper's own word leaves the scene, a pause by the player does not", TABLE, lambda text: in_order(text, STALE, FRESH, "    stale_ = stale_ && !on;\n    on_ = on;\n"),
+     ("(!on && !refused);\n    *fresh", "(!on);\n    *fresh")),
+    ("a new scene is not stale", TABLE, lambda text: "    stale_ = false;\n" in body(text, "  void ForgetScene() {"), ("    stale_ = false;\n", "")),
+    ("one captured behind its added values leaves the list before the request", CORE,
+     lambda text: in_order(text, ERASED, "  const dlaa_bridge::TraceRequest request = {\n", "  const bool traced = dlaa_bridge::TraceScene(native, request);\n"), (ERASED, "")),
+    ("a mesh holds its added values only once the request went", CORE, lambda text: in_order(text, "  if (traced) {\n    runtime.scene_gone = false;\n", MARKED), (MARKED, "    for (;;) {\n")),
+    ("grass is given up for its values by a draw of the main view alone", CORE, lambda text: MAIN_VIEW in text, (MAIN_VIEW, ") {\n        known->second.gone = true;\n")),
+    ("a refused capture leaves the mark of the mesh that stands", CORE,
+     lambda text: in_order(text, "        const bool corners_before = seen.held.corners;\n", "          seen = {};\n", "        seen.corners_before = corners_before;\n", MARK_BACK),
+     (MARK_BACK, "")),
+    ("the added values are copied before the frame's draws ask for them, whatever was captured", SCENE,
+     lambda text: in_order(text.partition("      list->ResourceBarrier(1, &back);\n    }\n")[2], ADDED, COPIES, '    CpuMark(L"instance descs");\n', "mesh.has_corner_values) ? hit_materials_.SurfaceNumber("),
+     (COPIES, "")),
+    ("all corners go in one round", SCENE, lambda text: text.count("hit_materials_.CornersCopied(list);") == 1 and text.count("hit_materials_.CopyCorners(") == 1,
+     (COPIES, COPIES + COPIES)),
+    ("a mesh with added values is not taken for a built one", SCENE, lambda text: "built_placed" not in added_loop(text),
+     ("        corner_copies.push_back({added.first_corner, found->second.normal_offset, added.triangles});\n",
+      "        corner_copies.push_back({added.first_corner, found->second.normal_offset, added.triangles});\n        built_placed.push_back({.key = added.key});\n")),
+    ("materials made anew hold nobody's corners", SCENE, lambda text: in_order(body(text, "  bool OpenHitMaterials("), "|| !hit_materials_.Make(", CLEARED, "hit_materials_.UseRoom("), (CLEARED, "")),
+    ("a cut-out built in the wait, and until they are there, can fade", SCENE, lambda text: SAID_OFF in body(text, "  [[nodiscard]] bool OmmsOff("), (SAID_OFF, "hit_materials_.Made()")),
     ("the ground's levels and the textures get the budget that leaves ReSTIR PT its room", SCENE,
      lambda text: in_order(text.partition(PATHS_ROOM)[2], ROOM_KEPT, "hit_materials_.OpenGround(", "ReadHitTextures(list"),
      (ROOM_KEPT, "hit_textures_.SetRoomKept(0u, 0u);")),

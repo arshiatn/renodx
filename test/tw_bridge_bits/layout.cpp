@@ -48,6 +48,8 @@ static_assert(SharedBytes(95) == 1183848);
 static_assert(SharedBytes(96) == 1183944 && offsetof(Shared, rr_last_camera) == 1183848 && offsetof(Shared, rr_last_guides) == 1183936);
 static_assert(SharedBytes(FG_HUD_ALPHA_VERSION - 1) == 1183944 && SharedBytes(FG_HUD_ALPHA_VERSION) == 1183960);
 static_assert(offsetof(Shared, fg_hud_alpha) == 1183944 && offsetof(Shared, fg_hud_alpha_written) == 1183952);
+static_assert(SharedBytes(ADDED_CORNERS_VERSION - 1) == 1183960 && SharedBytes(ADDED_CORNERS_VERSION) == 1200352);
+static_assert(offsetof(Shared, rt_added_count) == 1183960 && offsetof(Shared, rt_added_corners) == 1183968 && sizeof(RtAddedCorners) == 16);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

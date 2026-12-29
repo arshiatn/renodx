@@ -102,6 +102,7 @@ struct MaterialRequest {
   std::span<const RtSurface> moving_surfaces;  // RT_SURFACES + 1 on
   std::span<const uint32_t> capture_surfaces;  // as TraceRequest::captures
   std::span<const uint32_t> capture_values;
+  std::span<const RtAddedCorners> added_corners;
   GroundRequest ground;
 };
 
@@ -2797,6 +2798,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     if (materials.vertex_values != 0) {
       bridge.values_frame = request.frame;
     }
+    shared->rt_added_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.added_corners.size(), RT_CAPTURES)) : 0u;
+    std::copy_n(materials.added_corners.begin(), shared->rt_added_count, shared->rt_added_corners);
     std::fill_n(shared->rt_capture_surfaces, shared->rt_capture_count, 0u);
     std::fill_n(shared->rt_capture_values, shared->rt_capture_count, RT_NO_CORNERS);
     if (has_materials) {

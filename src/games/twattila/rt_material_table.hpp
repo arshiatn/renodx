@@ -140,16 +140,24 @@ class Surfaces {
     constants_code_ = constants_shader;
   }
 
-  // Whether this frame's draws carry their materials: `asked`: its request has paths or reflections. True once more after a pause: `*fresh`,
-  // what stands in the scene has no values and must come in again, as at a new battle's start.
-  bool Begin(ID3D11Device* device, bool asked, bool* fresh) {
-    const bool on = asked && row != 0.f && !values_.empty() && dlaa_bridge::bridge.material_data != nullptr && Prepare(device);
+  // Whether this frame's draws carry their materials: `asked`: its request has paths or reflections; `refused`: the helper takes none (dlaa_bridge.hpp
+  // RefusesHitMaterials). What stands in the scene without them stays: each mesh gets its corners' values as it is drawn (rt_core.hpp Capture).
+  // `*fresh`: after a pause by the player, his first asking in the middle of a scene, and with another helper the scene must come in again, as at a
+  // new battle's start [OURS OP-570: what is out of view names materials whose textures were let go].
+  bool Begin(ID3D11Device* device, bool asked, bool refused, bool* fresh) {
+    const bool on = asked && !refused && row != 0.f && !values_.empty() && dlaa_bridge::bridge.material_data != nullptr && Prepare(device);
     const uint32_t helper = dlaa_bridge::bridge.restarts;
-    *fresh = on && (!on_ || helper != helper_);
+    // Off by the helper's own word (its wait, a refusal) it holds none, and what stands gets its values as it is drawn. Off by the player, from the
+    // scene's start on too: its cut-outs were built without the flag that lets a fading one leave its micromaps out (rt_d3d12.hpp OmmsOff). With them
+    // on from the start nothing comes in twice: without a helper, the only other reason, nothing was traced.
+    stale_ = stale_ || (!on && !refused);
+    *fresh = on && (stale_ || helper != helper_);
+    stale_ = stale_ && !on;
     on_ = on;
     helper_ = helper;
     // Off, whatever the reason (no room in the helper, the row): the buffers go once the helper is done with the last request that named them, for it
-    // opens them by their handles [NV: RTXMG rtxmg/cluster_lod/streaming.cpp:911-923: freed when the request that used them is done]. Not by
+    // opens them by their handles [NV: KickstartRT interop_d3d11/src/PersistentWorkingSet.cpp:116-169, :172-203: a D3D11 buffer opened in D3D12 goes
+    // when the last task that named it is done; RTXMG rtxmg/cluster_lod/streaming.cpp:911-923: the same by the request]. Not by
     // Shared::rt_device: it counts on before the same request runs again in a new scene.
     const auto& bridge = dlaa_bridge::bridge;
     if (!on && constants_
@@ -259,6 +267,7 @@ class Surfaces {
 
   // The scene is forgotten: no mesh holds a number any more.
   void ForgetScene() {
+    stale_ = false;
     ground_size_ = 0;
     records_.clear();
     numbers_.clear();
@@ -289,6 +298,7 @@ class Surfaces {
     rocks_.clear();
     capture_surfaces.clear();
     capture_values.clear();
+    added_corners.clear();
     corners_ = 0;
     moving_corners_ = 0;
     instances_ = 0;
@@ -303,6 +313,11 @@ class Surfaces {
   }
 
   [[nodiscard]] bool CornersFit(uint32_t corners) const { return corners_ + corners <= dlaa_bridge::RT_VERTEX_VALUES; }
+  // Whether a mesh that stands may have its values streamed now: a quarter of the frame's list stays free for new ones, which without a place there
+  // are missing from the frame [OURS OP-568: a number, MovingFits' share].
+  [[nodiscard]] bool AddedFit(uint32_t corners) const {
+    return added_corners.size() < dlaa_bridge::RT_CAPTURES && CornersFit(corners) && (corners_ == 0 || corners_ + corners <= dlaa_bridge::RT_VERTEX_VALUES / 4 * 3);
+  }
   [[nodiscard]] bool InstancesFit(uint32_t instances) const { return instances_ + instances <= dlaa_bridge::RT_INSTANCE_VALUES; }
 
   // The first place of `count` more. The caller has asked whether they fit: D3D11 stops every target when one is full.
@@ -375,6 +390,12 @@ class Surfaces {
                                         moving_surfaces_.size(), moving_corners_, captures));
     }
     return false;
+  }
+
+  // Whether a mesh that stands without its values may be captured whole for them: one whose words an instance's rows turned, under a pixel shader
+  // that writes a material (without a surface in the frame its capture would bring none, and it would be asked for again).
+  [[nodiscard]] bool WholeFits(const Shaders& shaders, uint32_t pixel_shader, uint32_t corners, size_t captures) {
+    return !OwnCorners(shaders.layout) && captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && AddedFit(corners) && WriterOf(pixel_shader) != nullptr;
   }
 
   // As Take, of a moving draw that fits: `corners` in the moving values, `instance_corners` of them an instance's. `goes_on`: with the last one's
@@ -550,12 +571,15 @@ class Surfaces {
             .moving_surfaces = moving_surfaces_,
             .capture_surfaces = capture_surfaces,
             .capture_values = capture_values,
+            .added_corners = added_corners,
             .ground = ground_};
   }
 
   // As the frame's captures (Shared::rt_capture_surfaces, rt_capture_values).
   std::vector<uint32_t> capture_surfaces;
   std::vector<uint32_t> capture_values;
+  // The meshes that stand and got their values beside a draw of this frame.
+  std::vector<dlaa_bridge::RtAddedCorners> added_corners;
 
  private:
   struct Rock {
@@ -879,6 +903,7 @@ class Surfaces {
   std::span<const ValuesShaders> values_;
   std::span<const uint8_t> constants_code_;
   bool on_ = false;
+  bool stale_ = false;  // off by the player in this scene: it comes in anew with the materials (Begin)
   uint32_t helper_ = 0;
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext1> context1_;
