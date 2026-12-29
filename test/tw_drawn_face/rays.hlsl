@@ -40,6 +40,9 @@ struct KeptQuery {
 #define PT_VERTEX_DIRECTION(direction) (direction)
 #define PT_REACH 1e7f
 #define PT_FIRST_SKY false
+#define PT_AMBIENT_SKY false
+#define GiStart(surface, way) ((surface).position)  // no sheet here
+#define GiToSample(surface, sample_position) (EyePlace(sample_position) - (surface).position)
 #define RAB_DISTANT_LIGHT_DISTANCE 1.0e7f
 #define RAB_IsSurfaceValid(surface) true
 #define NO_GRASS_SMOKE 0u
