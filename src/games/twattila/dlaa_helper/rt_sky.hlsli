@@ -58,7 +58,8 @@ float3 OpenSky(float3 normal) {
 }
 
 // OpenSky's mean over every side: the sky on what shines the same way to all sides (rt_smoke_lit.hlsli). A side axis has the share
-// (1 - Int 16 y^2 / (1 + 15 y^2)) / 2 over y in [0, 1], without the 4x a third: rt_env_bake.hlsl FitMain's side_mean, whose map has this mean too.
+// (1 - Int 16 y^2 / (1 + 15 y^2)) / 2 over y in [0, 1], without the 4x a third: rt_env_bake.hlsl FitMain's side_mean, whose Game's Look
+// map has this mean too.
 float3 OpenSkyMean() {
   const float side_mean = (sun[uint2(6, 0)].w != 0.f) ? 0.148179257f : 0.333333333f;
   const float3 sides = sun[uint2(3, 0)].rgb + sun[uint2(4, 0)].rgb + sun[uint2(7, 0)].rgb + sun[uint2(8, 0)].rgb;

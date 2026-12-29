@@ -218,7 +218,7 @@ float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
 }
 // `GiLightAt` on the side of a sheet that the light falls on, whose sky it has. Not for rt_gi_temporal.hlsl's copy, which holds no sky.
 float3 GiLightShown(RAB_Surface surface, float3 light, float3 direction, float sample_distance) {
-  if (surface.transmittance > 0.f && dot(surface.normal, direction) < 0.f) surface.normal = -surface.normal;
+  if (surface.transmittance > 0.f && dot(surface.normal, direction) < 0.f) surface.normal = -surface.normal;  // the sky on the side it falls on
   return GiLightAt(surface, light, sample_distance);
 }
 

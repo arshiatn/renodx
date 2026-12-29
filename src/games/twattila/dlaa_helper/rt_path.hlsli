@@ -3307,7 +3307,9 @@ void PathTraceTexel(uint2 id) {
       // On an open way the smoke past the paths' reach too: Remix's ray has no end there (integrator_indirect.slangh:260).
       float way = open_way ? 1.0e4f : first_distance;
       // Grass that kept the sky out (FirstSkyOpen) ends the way for the smoke too, as every hit does [NV: the same line of hers], until every
-      // ray meets grass (OP-267). Such a way brought no light, so only those that brought none ask how far the grass is.
+      // ray meets grass (OP-267). Such a way brought no light, so only those that brought none ask how far the grass is. With ReSTIR GI the last
+      // ray meets that grass again (rt_gi_bridge.hlsli GiSampleVisible): of the light of smoke before it only the own path's share shows,
+      // 1 / 8 [OURS OP-267: Remix's sample stands at the hit].
       if (open_way && (smoke_store & SMOKE_STORE_BOXES) != 0u && all(sample_light == 0.f)) {
         RayDesc grass_ray;
         grass_ray.Origin = start;
@@ -3324,7 +3326,7 @@ void PathTraceTexel(uint2 id) {
     // whether its way is open [NV: restir_gi_final_shading.comp.slang:223-232, :279-285]. The haze's own light with it, which that bounce ray has not
     // [NV: dx12_forest 86e32b7 raytrace_beauty_gi.rgen.hlsl:1191-1206, a path's later parts too; before a particle in view hers has it:
     // composite.comp.slang:597-598, :946; OURS OP-562: that the two are joined]. Each card's light has the haze up to itself already (SmokeLit) [NV:
-    // resolve.slangh:1220, :1277], a sky's light the game's fog.
+    // resolve.slangh:1220, :1277], a sky's light the game's fog where NVIDIA's map brings it (SkyThroughFog; the game's own ambient has none).
     const float3 shown_light = (open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light;
 #if defined(GI_RTXDI)
     // A sky sample waits for its receiver's calibration (rt_gi_bridge.hlsli GiLightAt), which is the sky's behind the smoke but not the

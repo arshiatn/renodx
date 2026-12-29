@@ -8,13 +8,14 @@
 // (../rt_smoke_light.hlsli SMOKE_TORCH_LEVEL), or the particle's own light in their place. The shares of the sun's and the torches'
 // light that arrive at a place: the smoke's store (rt_smoke_light.hlsli), as the smoke in view reads them. rt_path.hlsli includes this
 // after ThroughFog.
-// The sun and the sky light a card the same from every side, by the mean over all of them, so a puff has one light in a mirror, in the Light
-// Bounce and for every receiver of a reservoir's sample [NV: RTX Remix a437ee8 resolve.slangh:158-176 hands over the card's normal, but her light
-// at a place (volume_lighting.slangh:363 getIrradiance, spherical_harmonics.slangh:76-81) asks none; her sky goes into the same store,
-// environment_light.slangh:34-75]. In view the game takes the sky at one axis a draw (vfx00 :611-615), and draws none for a mirrored camera.
-// [OURS OP-639: its strength, its six colours and that nothing shades it, past the store's sides neither, stay those of the smoke in view. RTX
-// Remix sends a ray for her sky (off by default), has nothing past the sides (:364) and would light a card 3.5 times as strongly: 0.282 of the
-// light from all sides, which the torches have here (SMOKE_TORCH_LEVEL), where the mean is 1 / (4 pi) of it.]
+// The sun and the sky light a card the same from every side, so a puff has one light in a mirror, in the Light Bounce and for every receiver of
+// a reservoir's sample [NV: RTX Remix a437ee8 resolve.slangh:158-176 hands over the card's normal, but her light at a place
+// (volume_lighting.slangh:363 getIrradiance, spherical_harmonics.slangh:76-81) asks none; her sky goes into the same store,
+// environment_light.slangh:34-75]. Its strength is the mean over all sides, what evenly scattering smoke sends on [NV: Falcor 2 897e642
+// isotropic_phase_function.slang:7-24, 1 / (4 pi)]; Remix's is 3.5 times that, 0.282 of the light from all sides, which the torches have here
+// (SMOKE_TORCH_LEVEL). In view the game takes the sky at the camera's axis, or by the normals of a picture that has them (vfx00 :247, :611-615).
+// [OURS OP-639: the sky is the game's six colours, and nothing shades it, past the store's sides neither, as on the smoke in view. Remix sends a
+// ray for hers, which is off by default and then holds only what lies above the horizon, and has nothing past the sides (:364).]
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIT_HLSLI_
 
