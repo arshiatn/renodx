@@ -1573,9 +1573,11 @@ static bool Sharing(Scene* scene) {
   EXPECT(!fewer(true));
   scene->settings.preset_paths = true;
   EXPECT(fewer(true) == ATTILA64 && !fewer(false));
-  scene->settings.lights_in_bounce = true;
+  scene->settings.reflection_reuse = true;
+  scene->settings.reflections = true;
   EXPECT(!fewer(true));
-  scene->settings.lights_in_bounce = false;
+  scene->settings.reflections = false;
+  scene->settings.reflection_reuse = false;
   scene->settings.preset_paths = false;
   return true;
 }

@@ -7917,7 +7917,7 @@ int main(int argc, char** argv) {
         };
         const std::array<Way, 5> ways = {{{"a matte wall", &two_walls, 0, 1, 0.0}, {"a mirror", &two_walls, 1, 1, APART}, {"a mirror under the open sky", &near_wall, 1, 1, -1.0},
                                           {"mirrors on both sides, eight bounces", &two_walls, 2, 8, 4.0 * APART}, {"a mirror with a matte coat", &two_walls, 3, 1, 0.0}}};
-        const Edit no_roulette = {"roulette_runs = !reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = false;"};
+        const Edit no_roulette = {"roulette_runs = (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = false;"};
         const std::vector<Arm> arms = {{nullptr, {}, {}},
                                        {"the first ray alone", {}, {{"shine_goes_on = shine_goes_on && slot.mirror", "shine_goes_on = false && slot.mirror"}}},
                                        {"mirrors without an end", {}, {{" && vertex < SHINE_MIRRORS;", ";"}}},
