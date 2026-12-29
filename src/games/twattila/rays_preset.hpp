@@ -177,6 +177,7 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     {"RayTracedNrdExact", {0.f, 0.f, 0.f, 0.f}},  // who runs NRD in Ray Reconstruction's place has a weak card (ATN 12-28)
     // [OURS OP-434: about 1 ms near water that slower cards save (ATN 2026-12-26)] As the reflections: Low takes them, back only where it took them.
     {CAUSTICS_ROW, {0.f, 1.f, 1.f, 1.f}},
+    {"RayTracedPathsByDlss", {1.f, 0.f, 0.f, 0.f}},  // half of the pixels send a path in both Performance modes [NV: RTXPT SampleUI.cpp:54-61]
 });
 
 // Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp

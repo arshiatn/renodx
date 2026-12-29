@@ -367,6 +367,7 @@ struct Settings {
   bool faster_ao = false;
   bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)
   bool guides_rewritten = false;  // its colour guides hold more than the surfaces' colours after it ran (anti_aliasing.hpp LastGuidesAsked)
+  bool preset_paths = false;        // dlaa_bridge.h RT_RESTIR_PRESET_PATHS: where Ray Reconstruction gets the picture before the tone mapper
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
   uint32_t smooth_edges = 0;     // Smooth Shadow Edges: dlaa_bridge.h RT_SMOOTH_EDGES_VALUE
@@ -2504,8 +2505,8 @@ inline bool RequestDi(ID3D11DeviceContext* native, dlaa_bridge::DiRequest reques
 // Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
 // battles (R-2614). ReSTIR PT brings its own reuse (where it can not run the helper leaves the bit out: rt_d3d12.hpp pt_alone), and
 // the Experimental rows that read the shared samples keep them.
-// Not RTXPT whole yet: it traces three quarters of the pixels then (SampleUI.h:165, :231; ours all) and draws its directions from
-// low-discrepancy numbers (SampleUI.h:241; ours are white, R-1819).
+// Its three quarters of the pixels (SampleUI.h:165, :231) and its first directions from low-discrepancy numbers (SampleUI.h:241) are
+// Settings::preset_paths.
 inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
   return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
@@ -8198,6 +8199,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                              // the camera (Warhammer III: a bake every frame) or that hands over finished light (R.U.S.E.).
                              | (runtime.path_ambient_on ? ((sky_picture ? 2u : 1u) << dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) : 0u)
                              | (runtime.settings.path_one_ray ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)
+                             | ((runtime.settings.preset_paths && !shares) ? dlaa_bridge::RT_RESTIR_PRESET_PATHS : 0u)
 #endif
                                  )
                           : 0u,

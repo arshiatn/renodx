@@ -181,6 +181,9 @@
 - New (64-bit, Experimental, off by default): **Bounced Light Distance**: surfaces farther from the camera get no light from other
   surfaces, only sun, torches and sky. Faster on slow cards, but far places look flat and dark; NVIDIA's forest demo uses 50 m. For
   Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
+- New (64-bit, Experimental, off by default): **Fewer Rays by DLSS Mode**: bounced light from half of the pixels in DLSS Performance and
+  Ultra Performance, from three of four in the other modes, as in NVIDIA's path tracer. Faster on slow cards, a little more noise; the
+  level Low turns it on. For Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path Tracing without Caustics**: Path-Traced (ReSTIR PT) leaves out the light that
   shiny things throw onto dull ones, for fewer bright specks. Mirrors, shine and Water Caustics stay. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's

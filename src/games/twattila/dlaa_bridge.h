@@ -425,6 +425,9 @@ constexpr uint32_t RT_RESTIR_ONE_RAY = 2097152;
 // With RT_RESTIR_UNIFIED or RT_RESTIR_PT_BOUNCE: ReSTIR PT without caustics, the light that smooth surfaces throw onto matte ones [NV:
 // Falcor 759aad0 PathTracer.h:177 disableCaustics, off by default]. Older helpers ignore it.
 constexpr uint32_t RT_RESTIR_NO_CAUSTICS = 1u << 26;
+// (Attila 64's, helpers with RTXPT's preset table; older ones ignore it) The Light Bounce's own paths under Ray Reconstruction
+// take the share of the pixels that trace a frame and the first ray's numbers from the DLSS mode, as RTXPT's presets do.
+constexpr uint32_t RT_RESTIR_PRESET_PATHS = 65536;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;

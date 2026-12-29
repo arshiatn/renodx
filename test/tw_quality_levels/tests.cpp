@@ -236,6 +236,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {TORCHES, {0.f, 0.f, 0.f, 2.f}},
     {EXACT, {0.f, 0.f, 0.f, 0.f}},
     {CAUSTICS, {0.f, 1.f, 1.f, 1.f}},
+    {"RayTracedPathsByDlss", {1.f, 0.f, 0.f, 0.f}},
 });
 
 static bool WhatIsWritten() {

@@ -596,6 +596,32 @@ static bool Rows(Scene* /*scene*/) {
   }();
   core::internal::scene_shaders = shaders;
   EXPECT(cloth_right);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Fewer Rays by DLSS Mode: for Path Tracing's own paths under Ray Reconstruction, whose picture comes before the tone mapper.
+  namespace upscaler = twattila::anti_aliasing::internal;
+  static const std::array<twattila::anti_aliasing::SceneReader, 1> READER = {};
+  const auto readers = std::exchange(upscaler::scene_readers.readers, std::span<const twattila::anti_aliasing::SceneReader>());
+  const bool fewer_right = [&] {
+    core::Sliders sliders;
+    sliders.paths_by_dlss = 1.f;
+    sliders.light_bounce = 2.f;
+    EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    upscaler::scene_readers.readers = READER;
+    EXPECT(core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    sliders.light_bounce = 1.f;
+    EXPECT(core::SettingsOf(sliders, aa_sliders, 1.f).path_one_ray && !core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    sliders.light_bounce = 2.f;
+    aa_sliders.ray_reconstruction = 0.f;
+    const bool without = core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths;
+    aa_sliders.ray_reconstruction = 1.f;
+    EXPECT(!without);
+    sliders.paths_by_dlss = 0.f;
+    EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    return true;
+  }();
+  upscaler::scene_readers.readers = readers;
+  EXPECT(fewer_right);
+#endif
   return true;
 }
 
@@ -1504,9 +1530,11 @@ static bool Sharing(Scene* scene) {
   scene->settings.ray_reconstruction = true;
   scene->settings.reuse_balanced = 1;  // Basic: the paths' sky apart from the shared samples
   float sun_softness = -1.f;  // of the last frame's trace
+  uint32_t restir = 0;        // of its bounce
   const auto word = [&](bool reconstructing) {
     const Bounced frame = BounceFrame(scene, {.reconstructing = reconstructing});
     sun_softness = (frame.trace.has_value() ? frame.trace->sun_softness : -1.f);
+    restir = (frame.bounce.has_value() ? frame.bounce->restir : UINT32_MAX);
     return frame.bounce.has_value() ? frame.bounce->paths : UINT32_MAX;
   };
   for (int frame = 0; frame < 160; ++frame) word(true);
@@ -1556,6 +1584,15 @@ static bool Sharing(Scene* scene) {
   EXPECT((word(true) & (REUSE | RECONSTRUCTED)) == (REUSE | RECONSTRUCTED));
   scene->settings.unified = false;
   EXPECT((word(true) & REUSE) == 0u);
+  // Fewer paths than pixels: only where every pixel has its own.
+  const auto fewer = [&](bool reconstructing) { return (word(reconstructing), (restir & bridge_api::RT_RESTIR_PRESET_PATHS) != 0u); };
+  EXPECT(!fewer(true));
+  scene->settings.preset_paths = true;
+  EXPECT(fewer(true) == ATTILA64 && !fewer(false));
+  scene->settings.lights_in_bounce = true;
+  EXPECT(!fewer(true));
+  scene->settings.lights_in_bounce = false;
+  scene->settings.preset_paths = false;
   return true;
 }
 
@@ -2576,6 +2613,7 @@ static bool ShineRows(Scene* /*scene*/) {
   constexpr const char* FAINT = "RayTracedReflectionFaint";
   constexpr const char* CAUSTICS = "PathTracedNoCaustics";
   constexpr const char* DISTANCE = "RayTracedBounceCameraRange";
+  constexpr const char* FEWER = "RayTracedPathsByDlss";
   PageRows& rows = Page();
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& { return **std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
   const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
@@ -2611,7 +2649,7 @@ static bool ShineRows(Scene* /*scene*/) {
     page::ChooseAo(rows.bindings, page::AO_PATHS);
     EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && !shown(TAKEN) && !shown(STEADY));
     EXPECT(row(FAINT).default_value == 0.f && row(FAINT).labels.size() == 3 && !row(FAINT).is_enabled());  // the paths bring the shine
-    EXPECT(row(CAUSTICS).default_value == 0.f && row(DISTANCE).default_value == 0.f && shown(CAUSTICS) && !shown(DISTANCE));
+    EXPECT(row(CAUSTICS).default_value == 0.f && row(DISTANCE).default_value == 0.f && row(FEWER).default_value == 0.f && shown(CAUSTICS) && !shown(DISTANCE) && !shown(FEWER));
     *row(ROW).binding = 1.f;
     EXPECT(shown(ROW) && shown(TAKEN) && row(FAINT).is_enabled());
     *row(ROW).binding = 0.f;
@@ -2626,10 +2664,10 @@ static bool ShineRows(Scene* /*scene*/) {
     core::internal::host.environment_copy = ANY_COPY;
     page::ChooseGi(rows.bindings, page::GI_PATHS);
     EXPECT(!shown(ROW) && shown(TAKEN));
-    // Ray Reconstruction alone takes each pixel's own paths, which the distance is for.
-    EXPECT(!shown(CAUSTICS) && shown(DISTANCE));
+    // Ray Reconstruction alone takes each pixel's own paths, which the distance and Fewer Rays by DLSS Mode are for.
+    EXPECT(!shown(CAUSTICS) && shown(DISTANCE) && shown(FEWER));
     rows.aa.ray_reconstruction = 0.f;
-    EXPECT(!shown(DISTANCE));
+    EXPECT(!shown(DISTANCE) && !shown(FEWER));
     rows.aa.ray_reconstruction = 1.f;
     page::ChooseGi(rows.bindings, page::GI_OFF);
     EXPECT(!shown(CAUSTICS) && !shown(DISTANCE));

@@ -212,12 +212,14 @@ bool K2(Card* card, bool frozen) {
 }
 
 bool K3(Card* card, uint32_t fault) {
-  constexpr std::array<std::array<uint32_t, 2>, 3> BLOCKS = {{{0, 0}, {1, 0}, {0, 1}}};
+  // A digest a share, over the four blocks (0, 0) (1, 0) (0, 1) (1, 1) of a 16 x 16 picture at frame 5: x and y inside the block, in the
+  // threads' order (a line of two blocks, then the next).
+  constexpr std::array<std::array<uint32_t, 2>, 4> BLOCKS = {{{0, 0}, {1, 0}, {0, 1}, {1, 1}}};
   constexpr std::array<std::string_view, 3> TRACED = {"e40e1ae98685d41d", "be646baafaab3649", "5786c83be3835b1e"};
   constexpr std::array<std::string_view, 3> HOLES = {"9c62bdd6119c5963", "527e0adc85481ff5", "e87cdf3f7b03ce02"};
-  const Launch launch = card->Trace(SHARES[0], 16, 16, 5, fault);
   bool good = true;
-  for (size_t block = 0; block < BLOCKS.size(); ++block) {
+  for (size_t share = 0; share < SHARES.size(); ++share) {
+    const Launch launch = card->Trace(SHARES[share], 16, 16, 5, fault);
     std::vector<uint8_t> traced;
     std::vector<uint8_t> holes;
     const auto add = [](std::vector<uint8_t>* bytes, uint32_t pixel) {
@@ -225,17 +227,19 @@ bool K3(Card* card, uint32_t fault) {
       bytes->push_back(static_cast<uint8_t>(pixel & 7u));
       bytes->push_back(static_cast<uint8_t>((pixel >> 16) & 7u));
     };
-    for (uint32_t place = 0; place < SHARES[0].Threads(); ++place) {
-      const uint32_t thread = (BLOCKS[block][1] * launch.threads_wide) + (BLOCKS[block][0] * SHARES[0].Threads()) + place;
-      add(&traced, launch.traced[thread]);
-      for (const uint32_t hole : launch.holes[thread]) {
-        add(&holes, hole);
+    for (const auto& block : BLOCKS) {
+      for (uint32_t place = 0; place < SHARES[share].Threads(); ++place) {
+        const uint32_t thread = (block[1] * launch.threads_wide) + (block[0] * SHARES[share].Threads()) + place;
+        add(&traced, launch.traced[thread]);
+        for (const uint32_t hole : launch.holes[thread]) {
+          add(&holes, hole);
+        }
       }
     }
     const std::string traced_digest = Digest(traced);
     const std::string holes_digest = Digest(holes);
-    good = good && traced_digest == TRACED[block] && holes_digest == HOLES[block];
-    if (fault == 0) std::printf("  block %u, %u: traced %s, holes %s\n", BLOCKS[block][0], BLOCKS[block][1], traced_digest.c_str(), holes_digest.c_str());
+    good = good && traced_digest == TRACED[share] && holes_digest == HOLES[share];
+    if (fault == 0) std::printf("  %s: traced %s, holes %s\n", SHARES[share].name, traced_digest.c_str(), holes_digest.c_str());
   }
   return good;
 }

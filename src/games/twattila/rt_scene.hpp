@@ -226,6 +226,7 @@ struct Sliders {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   float sky_light = 0.f;  // Sky Light (graphics_page.hpp's row): 0 Game's Look, 1 NVIDIA's
   float bounce_camera_range = 0.f;  // Bounced Light Distance (graphics_page.hpp's row): metres, 0 no limit
+  float paths_by_dlss = 0.f;        // Fewer Rays by DLSS Mode (graphics_page.hpp's row)
 #endif
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
@@ -527,6 +528,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .ray_reconstruction = ray_reconstruction,
       .guides_rewritten = ray_reconstruction && !anti_aliasing::last_guides_shader.empty()
                           && (anti_aliasing::LastGuidesAsked().fogged || anti_aliasing::LastGuidesAsked().gray),
+      // Before the tone mapper, RTXPT's place: behind its curve the untraced pixels and the others' scale no longer meet in the mean.
+      .preset_paths = sliders.paths_by_dlss != 0.f && ray_reconstruction && !one_ray && anti_aliasing::internal::BeforeToneMap(feature_settings::AaSettings(aa)),
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .smooth_edges = static_cast<uint32_t>(sliders.smooth_edges),

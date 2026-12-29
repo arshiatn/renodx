@@ -7422,6 +7422,8 @@ int main(int argc, char** argv) {
         bool screen = false;                   // the picture's own light is bound (a kernel that reads it)
         bool open = false;                     // the kept sky wanted
         float camera_range = 0.f;              // Bounced Light Distance
+        std::array<uint32_t, 3> traced = {1, 1, 1};  // Fewer Rays by DLSS Mode (rt_neeat_host.hpp NEEAT_PICKS): of x * y pixels so many
+        bool even_first_ray = false;
       };
       struct Brought {
         std::vector<Texel> matte;
@@ -7486,7 +7488,11 @@ int main(int argc, char** argv) {
           if (run.screen) its["light"] = screen_texture.Get();
           bind(bounce, its);
           common(bounce, PATH_TRACING | (run.ambient ? PATH_AMBIENT : 0u) | (run.screen ? PATH_LIGHT : 0u), run.served);
-          if (!dispatch(bounce, WIDTH, HEIGHT)) return out;
+          const uint32_t block = run.traced[0] * run.traced[1];
+          const bool lines = run.traced[2] != block;
+          if (lines || run.even_first_ray) set_uint(bounce, "Paths", "sub_sampling", (lines ? run.traced[0] | (run.traced[1] << 8) | (run.traced[2] << 16) : 0u) | (run.even_first_ray ? 1u << 24 : 0u));
+          // One line of threads a block of 8 x 8 pixels, as rt_d3d12.hpp's launch; `dispatch` counts in 8 x 8.
+          if (!(lines ? dispatch(bounce, ((((WIDTH + 7) / 8 * (64 * run.traced[2] / block)) + 63) / 64) * 8, (HEIGHT + 7) / 8 * 8) : dispatch(bounce, WIDTH, HEIGHT))) return out;
           const std::vector<uint8_t> halves = read(bounce_texture.Get(), 8);
           out.matte.resize(halves.size() / 8);
           DirectX::PackedVector::XMConvertHalfToFloatStream(out.matte.data()->data(), 4, reinterpret_cast<const DirectX::PackedVector::HALF*>(halves.data()), 2, out.matte.size() * 4);
@@ -7713,6 +7719,54 @@ int main(int argc, char** argv) {
         told((asked && off[0] + off[1] == 0) == (arm.fault == nullptr),
              "L7 Bounced Light Distance: " + std::to_string(off[0]) + " of " + std::to_string(pixels[0]) + " nearer pixels changed, " + std::to_string(off[1]) + " of " + std::to_string(pixels[1])
                  + " farther ones not without the surfaces' light alone (" + std::to_string(changed) + " had such light, " + std::to_string(sky) + " the sky)" + control(arm.fault));
+      }
+
+      // L8, Fewer Rays by DLSS Mode [NV: RTXPT SubSampling.h, SampleUI.cpp:54-88]: the bars F1 and F2 of its brief. At most half or three of four
+      // pixels have light, and as many of those that would have some, within half a point (the roulette lets more of the brighter paths go on); the
+      // mean of the light and of the kept sky is every pixel's within 1 %.
+      {
+        constexpr uint32_t FRAMES = 8;  // two rounds of the pattern
+        // The light's mean, the sky's, and the share of the pixels that had any.
+        const auto means_of = [&](Pass* pass, std::array<uint32_t, 3> traced, bool even) {
+          std::array<double, 3> sums = {};
+          for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+            ShineRun run = alone({.scene = &near_wall, .look = &low_look, .surfaces = &grid, .open = true});
+            run.frame = frame;
+            run.traced = traced;
+            run.even_first_ray = even;
+            const Brought now = bring(pass, nullptr, run);
+            for (size_t index = 0; index < now.matte.size(); ++index) {
+              const double light = double{now.matte[index][0]} + now.matte[index][1] + now.matte[index][2];
+              const double sky = double{now.open[index][0]} + now.open[index][1] + now.open[index][2];
+              sums[0] += light;
+              sums[1] += sky;
+              sums[2] += (light + sky > 0.0) ? 1.0 : 0.0;
+            }
+          }
+          for (double& sum : sums) sum /= static_cast<double>(FRAMES) * WIDTH * HEIGHT;
+          return sums;
+        };
+        const std::array<double, 3> all = means_of(&bounce_pass, {1, 1, 1}, false);
+        for (const Arm& arm : {Arm{nullptr, {}, {}}, Arm{"no scale for the others", {{"(float)SubSamplingCycle() / (float)SubSamplingTraced() : 1.f;", "1.f : 1.f;"}}, {}},
+                               Arm{"the others left as they were", {{"      if (!UntracedPixel(id, place, hole)) continue;\n", "      if (!UntracedPixel(id, place, hole) || frame > 1u) continue;\n"}}, {}},
+                               Arm{"the threads as pixels", {{"    id = traced_pixel;\n", ""}}, {}}}) {
+          Pair own_pair;
+          Pass* bounce = nullptr;
+          Pass* reflect = nullptr;
+          CHECK(planted(arm, &own_pair, &bounce, &reflect));
+          bool right = all[0] > 0.0 && all[1] > 0.0 && all[2] > 0.5;
+          std::string text;
+          for (const auto& [traced, even] : {std::pair{std::array<uint32_t, 3>{2, 1, 1}, false}, std::pair{std::array<uint32_t, 3>{2, 2, 3}, true}, std::pair{std::array<uint32_t, 3>{1, 1, 1}, true}}) {
+            if (arm.fault != nullptr && traced[2] == traced[0] * traced[1]) continue;
+            const std::array<double, 3> now = means_of(bounce, traced, even);
+            const double share = static_cast<double>(traced[2]) / (traced[0] * traced[1]);
+            const std::array<double, 2> off = {(now[0] / all[0]) - 1.0, (now[1] / all[1]) - 1.0};
+            right = right && std::abs(off[0]) <= 0.01 && std::abs(off[1]) <= 0.01 && now[2] <= share + 0.005 && now[2] >= share * all[2] - 0.005;
+            text += (text.empty() ? "" : "; ") + percent(share) + (even ? ", even numbers" : "") + ": light " + percent(off[0]) + " and sky " + percent(off[1]) + " off, " + percent(now[2]) + " of the pixels lit (of all "
+                    + percent(all[2]) + ")";
+          }
+          told(right == (arm.fault == nullptr), "L8 Fewer Rays by DLSS Mode, " + text + control(arm.fault));
+        }
       }
 
       // E5: cloth, from its front and from its other side.
