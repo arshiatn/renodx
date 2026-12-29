@@ -301,6 +301,7 @@ int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out
   const auto start = std::chrono::steady_clock::now();
   const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
   std::map<std::string, Verdict> verdicts;
+  bool read = false;  // the control of the random guide
   std::vector<std::vector<HalfTexel>> pictures;
   std::vector<std::vector<HalfTexel>> gray;
   std::vector<std::vector<std::array<float, 3>>> sheet;
@@ -332,11 +333,10 @@ int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out
       if (!player.Play(cell, {"random", deaf ? 0u : uint32_t{RANDOM_GUIDE}}, &pictures)) return 2;
       const Errors random = Judge(pictures, *truth);
       Hold(cell, "random", random, base, dice, &none);
-      if (random.of[0] < 1.1 * base.of[0]) {
-        std::puts("FAIL control: a random guide does not raise the sky's error by a tenth. NO ANSWER");
-        return 1;
-      }
-      std::puts("ok   controls: gray twice is the same bits, a random guide harms the sky");
+      read = random.of[0] >= 1.1 * base.of[0];
+      std::puts(read ? "ok   controls: gray twice is the same bits, a random guide harms the sky"
+                     : "FAIL control: a random guide does not raise the sky's error by a tenth. NO ANSWER, the rest is told alone");
+      if (deaf) return read ? 0 : 1;
       keep(truth->frames.back());
       keep(gray.back());
     }
@@ -365,8 +365,9 @@ int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out
     std::printf("%s: %s (sky better in %d cells, %d measures worse, %d of them at night)\n", name.c_str(), verdict.Passes() ? "PASSES" : "does not pass", verdict.better, verdict.worse, verdict.worse_at_night);
     if (name.starts_with("planted")) planted_seen = planted_seen && !verdict.Passes();
   }
-  std::puts(planted_seen ? "PASS: the controls hold and no planted fault passes, the answers stand" : "FAIL: a planted fault passes, no answer");
-  return planted_seen ? 0 : 1;
+  std::puts(!read ? "FAIL: the random guide did no harm, no answer" : planted_seen ? "PASS: the controls hold and no planted fault passes, the answers stand"
+                                                                                    : "FAIL: a planted fault passes, no answer");
+  return (read && planted_seen) ? 0 : 1;
 }
 
 // The measures on made-up pictures.

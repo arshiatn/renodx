@@ -112,16 +112,18 @@ class HitsTest : private ShineTest {
     if (!Tables()) return Check(false, "Hits: the cube");
     const Wall smooth = {.name = "a smooth wall", .base = 0.8f, .diffuse = 0.4f, .f0 = 0.5f, .roughness = 0.15f};
     const Wall rough = {.name = "a rougher wall", .base = 0.8f, .diffuse = 0.4f, .f0 = 0.5f, .roughness = 0.4f};
+    // Wide enough that the torch's shine in the mirror tile is no spike.
+    const Wall smooth_enough = {.name = "a wall just smooth enough", .base = 0.8f, .diffuse = 0.4f, .f0 = 0.5f, .roughness = 0.24f};
     const std::string rule = "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;";
     for (const bool torch : {false, true}) {
       Lit(smooth, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
       Lit(rough, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
-      Lit(smooth, {.torch = torch, .no_caustics = true});
+      Lit(torch ? smooth_enough : smooth, {.torch = torch, .no_caustics = true});
     }
     Lit(smooth, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the row does nothing", .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = false;"}}});
     Lit(rough, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the roughness left out",
                 .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before;"}}});
-    Lit(smooth, {.no_caustics = true, .mutant = "the mirror taken for a matte lobe", .plant = {{"rt_rtxdi_pt_bridge.hlsli", "  bool matte_before = false;", "  bool matte_before = true;"}}});
+    Lit(smooth_enough, {.torch = true, .no_caustics = true, .mutant = "the mirror taken for a matte lobe", .plant = {{"rt_rtxdi_pt_bridge.hlsli", "  bool matte_before = false;", "  bool matte_before = true;"}}});
   }
 
   // Part mirror_sky: what the mirror tile leaves for Ray Reconstruction where the polished wall in it shows the sky (PT_PSR_SOLID_SKY): the light the
@@ -358,8 +360,11 @@ class HitsTest : private ShineTest {
         const Vector way = {std::sqrt(share) * std::cos(angle), std::sqrt(1. - share), std::sqrt(share) * std::sin(angle)};
         const double reach = (WALL_AT - position[2]) / way[2];
         if (way[2] <= 0. || way[1] * reach > 40. || std::abs(position[0] + (way[0] * reach)) > 60.) continue;
-        sum += value(wall, lamp, way);
-        whole += value(white, front, way);
+        // A torch lights the wall's places by their distance (tw_point_light.hlsli TwPointLightFalloff), up to its reach (LampPlaces).
+        const double away = std::hypot(-9. - (position[0] + (way[0] * reach)), 8. - (position[1] + (way[1] * reach)), 3.);
+        const double lit = lamp.torch ? std::pow(std::max(1. - (away / 14.), 0.), 2.) : 1.;
+        sum += lit * value(wall, lamp, way);
+        whole += lit * value(white, front, way);
       }
     }
     return sum / whole;
