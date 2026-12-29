@@ -727,7 +727,8 @@ class TreeCards {
       const std::array<float, 3> v = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
       areas[materials[triangle]] += std::hypot((u[1] * v[2]) - (u[2] * v[1]), (u[2] * v[0]) - (u[0] * v[2]), (u[0] * v[1]) - (u[1] * v[0]));
     }
-    // The material of a hit without a record: the leaves' band with the most area; bark 0 for a tree without leaves (no area at all here).
+    // The material of a hit without a record: the leaves' band with the most area; bark 0 for a tree without leaves (no area at all here) [OURS: hers
+    // is the first material, which is bark here, and most of a crown is leaves].
     const auto fall_back = static_cast<uint32_t>(std::ranges::max_element(areas) - areas.begin());
     row.levels |= (head.barks << 12) | (head.bands << 16) | (fall_back << 20);
     row.first_record = tree_blocks + (RECORDS_AT / sizeof(ommlod_GpuOmmSparseData));
@@ -748,7 +749,8 @@ class TreeCards {
     const D3D12_RAYTRACING_GEOMETRY_DESC mesh = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
 #ifndef TEST_TREE_CARDS_MET_TWICE  // tw_tree_cards' planted fault
-        // The kernel adds up the coverage of every triangle a ray meets; without this the card may report one more than once.
+        // The kernel adds up the coverage of every triangle a ray meets; without this the card may report one more than once [OURS: her mesh is opaque
+        // and needs no such flag; our leaves have holes, so the kernel is asked for each].
         .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
 #endif
         .Triangles = {.IndexFormat = DXGI_FORMAT_R32_UINT,

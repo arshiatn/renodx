@@ -98,6 +98,14 @@ constexpr float LIGHT_BOUNCE_RANGE_MAX = 50.f;
 #endif
 constexpr float PATH_BOUNCES_DEFAULT = 1.f;
 constexpr float FAR_TREES_EVERY_RAY = 2.f;  // Far Trees in Ray Tracing, Attila's Far Tree Shadows: Off, Sun Only, this
+#ifdef TWATTILA_HIT_MATERIALS
+// Whether that choice is there: tests alone (RENODX_TW_FAR_TREES_EVERY_RAY) until the hits read the cards' baked colours and a far tree's own rays
+// start on its card; without them mirrors and bounced light show it in wrong colours. A saved one is Sun Only.
+inline bool FarTreesAtEveryRay() {
+  static const bool asked = GetEnvironmentVariableW(L"RENODX_TW_FAR_TREES_EVERY_RAY", nullptr, 0) != 0;
+  return asked;
+}
+#endif
 // Ray-Traced AO Range's default, metres: NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]. Before: 6 m.
 constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -538,7 +546,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sprite_every_ray = sliders.sprite_shadows == 2.f,
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
 #ifdef TWATTILA_HIT_MATERIALS
-      .far_tree_species = sliders.far_tree_shadows == FAR_TREES_EVERY_RAY,
+      .far_tree_species = sliders.far_tree_shadows == FAR_TREES_EVERY_RAY && FarTreesAtEveryRay(),
 #endif
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
@@ -3814,9 +3822,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Far Trees in Ray Tracing",
           .section = section,
-          .tooltip = "Distant trees cast shadows and show up in reflections and bounced light. Sun Only: shadows, faster.\n"
-                     "Every Ray needs an NVIDIA RTX card; without one it works as Sun Only.",
-          .labels = {"Off", "Sun Only", "Every Ray"},
+          .tooltip = "Sun Only: distant trees cast ray-traced sun shadows.",
+          .labels = (FarTreesAtEveryRay() ? std::vector<std::string>{"Off", "Sun Only", "Every Ray"} : std::vector<std::string>{"Off", "Sun Only"}),
           .is_enabled = [sliders, aa] {
             return feature_settings::Upscaling(*aa)
                    && (sliders->sun_shadows != 0.f || sliders->ambient_occlusion != 0.f || sliders->light_bounce != 0.f || sliders->reflections != 0.f);

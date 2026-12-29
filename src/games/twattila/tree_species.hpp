@@ -458,7 +458,8 @@ inline Tree ReadTree(std::span<const uint8_t> file, const Model& model) {
             for (size_t axis = 0; axis < 3; ++axis) key[corner][axis] = std::llround(double{tree.places[corners[corner]][axis]} * 1000.0);
           }
           std::ranges::sort(key);
-          // Two leaf triangles on the same corners (the six beeches: 12.5 % of them): one covers what both do and is met from both sides.
+          // Two leaf triangles on the same corners (the six beeches: 12.5 % of them): one covers what both do and is met from both sides [OURS: her
+          // plants have none; both have the same picture places, and the bake would count their cover twice].
           if (key[0] != key[1] && key[1] != key[2] && !seen.emplace(key, index).second) {
             ++tree.doubled;
             continue;

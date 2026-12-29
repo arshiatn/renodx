@@ -2,8 +2,8 @@
 
 ## Next release: notes draft
 
-- New (64-bit): **Far Trees in Ray Tracing** has three choices: Off (default), Sun Only (their shadows, as before) and Every Ray: distant trees
-  show up in reflections and bounced light too. Every Ray needs an NVIDIA RTX card. (Not run in game.)
+- Changed (64-bit): Far Tree Shadows is now **Far Trees in Ray Tracing**: Off (default) or Sun Only, their ray-traced sun shadows. (Not run in
+  game.)
 - Changed (64-bit, off by default): **Keep Buildings, Trees and Ground Out of View (Experimental)**, the row's new name: in battles the hills
   behind the camera keep their shadows and reflections too. (Not run in game.)
 - New (64-bit, always on with **Hit Materials**): rivers, lakes and seas dim and colour the light that passes through them on its way between
