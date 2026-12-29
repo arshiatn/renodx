@@ -260,7 +260,7 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
 }
 #endif
 #if defined(PATH_DI)
-// RTXDI's target: the light's game light's luminance where the surface's tile lists it (`members`), else 0 (an unlisted
+// RTXDI's target: the light's game light's luminance (on a matte colour of 0.2 at least) where the surface's tile lists it (`members`), else 0 (an unlisted
 // light keeps the game's unshadowed light); NaN and negative 0. With LIGHTS_ALL every torch of the list is the pick's to light.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148 RAB_GetLightSampleTargetPdfForSurface.
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Surface surface) {
@@ -268,12 +268,16 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #if defined(LAST_SCENE_PASS)
   if (light_sample.moved) surface = DiMovedSurface(surface);  // the target
 #endif
-  // The matte colour counts as at least 0.2 a channel, in this target alone, for torches, sun and sky: the shading takes the real one
-  // [NV: RTX Remix RtxdiApplicationBridge.slangh:879]. The reuse weighs each pixel by its target (pi / piSum), so on dark ground the
-  // texture alone made noise out of even light. slm squares its base colour (115 / 255); its 1 - reflectance stays behind the least
-  // value, as the angle factors of Remix's matte lobe do (brdf.slangh:180-198).
-  // Not taken: Remix's least roughness of 0.0009 (:880-881): the game's shine is already spread over a light half a degree wide.
-  const uint least = ((surface.texel.w & 0xFFu) == TW_POINT_LIGHT_SLM) ? 115u : 51u;
+  // The matte colour counts as at least 0.2 a channel, in this target alone: the shading takes the real one [NV: RTX Remix
+  // RtxdiApplicationBridge.slangh:879, for its lamps and its sun]. The reuse weighs each pixel by its target (pi / piSum), so on dark ground
+  // the texture alone made noise out of even light. slm's matte colour is its base colour squared x (1 - reflectance), and Remix's least value
+  // counts behind the metal's part (brdf.slangh:49-52, opaque_surface_material_interaction.slangh:1061): the base colour that gives 0.2 behind it,
+  // up to a reflectance of 0.8; over that a white one, the most the texel holds.
+  // [OURS: the sky too. Remix has none in this memory, RTXDI FullSample has it with the real colour; every light needs one scale (its
+  // RAB_LightSampling.hlsli:76-77). And light through cloth, which has a colour of its own in Remix.]
+  // Not taken: Remix's least roughness of 0.0009 (:880-881): the game's shine is spread over a light half a degree wide, a real torch's has 0.0016.
+  const uint least = ((surface.texel.w & 0xFFu) == TW_POINT_LIGHT_SLM)
+                         ? (uint)ceil(255.f * saturate(sqrt(0.2f / (1.f - (float)(surface.texel.y >> 24u) / 255.f)))) : 51u;
   surface.texel.y = max(surface.texel.y & 0xFFu, least) | max(surface.texel.y & 0xFF00u, least << 8u) | max(surface.texel.y & 0xFF0000u, least << 16u)
                     | (surface.texel.y & 0xFF000000u);
   if (light_sample.light == SUN_LIGHT) {
