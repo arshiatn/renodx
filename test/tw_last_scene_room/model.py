@@ -3,9 +3,10 @@
 set that are refused at once or a few traces later on a worker, clusters without a size, a placed room on its way, committed buffers, a row that
 goes off, a user that leaves; a card that refuses the first set's larger room alone, more repaired clusters, the second buffer of what moves, the
 room at its most; a card that gives the first set's growth past its end, as Windows does. Behind each battle quiet traces in which the card gives
-all: the set must come back (calm). And the sun by day after a refused torches' memory or refused starts of its rays (Day), and the bytes that
-leave with the set, behind the GPU's fence (Leaving). Each trace asks the rules below; each planted fault must break one. A copy of the C++ by hand: change both. Not in the battles: the sun's own bytes in the set's need, the
-GPU's fence, ReSTIR PT, the pools and the placed room asking the set back.
+all: the set must come back (calm). And the sun by day: one question for all its room, a refused torches' memory, refused starts of its rays (Day),
+and the bytes that leave with the set, behind the GPU's fence (Leaving). Each trace asks the rules below; each planted fault must break one. A copy
+of the C++ by hand: change both. Not in the battles: the sun's own bytes in the set's need, the GPU's fence, ReSTIR PT, the pools and the placed
+room asking the set back.
   python -I model.py    0: no rule broken and every fault found
 """
 import random
@@ -21,7 +22,8 @@ FAULTS = ('no choice by bytes', 'no choice by room', 'last scene kept behind the
           'the row chosen again waits on', 'a refusal at the most room is never forgotten', 'a growth of the first set never ends', 'the page is silent for a card with too little room',
           'the row switched off and on counts as a refusal', 'an old refusal of a step is never forgotten', 'the set stays though the card is nearly full',
           'the set leaves only at the last heaps')
-DAY_FAULTS = ('the sun asks no more after a refusal', 'the scene is asked for while the rays\' starts wait')
+DAY_FAULTS = ('the sun asks no more after a refusal', 'a sun left out asks for the scene all the same', 'the torches\' own wait is not in the question',
+              'the rays\' starts are not in the question', 'the sun\'s memory does not wait for the scene')
 LEAVING_FAULTS = ('a step thrown away names its set\'s bytes again', 'a set thrown away names buffers that were never made',
                   'what went in this very trace is not named')
 
@@ -375,47 +377,95 @@ class Battle:
         self.rule(whole == 10, 'the card gives all and the set never comes back')
 
 
+class Refusal:
+    """rt_d3d12.hpp MemoryRefusal: asked again after 60 frames, then after twice as long each time, at once for less."""
+
+    def __init__(self):
+        self.bytes, self.failures, self.next = 10**9, 0, 0
+
+    def waits(self, needed, at):
+        return needed >= self.bytes and at < self.next
+
+    def refused(self, needed, at):
+        self.bytes, self.next, self.failures = needed, at + (60 << min(self.failures, 6)), self.failures + 1
+
+
 class Day:
-    """The sun alone, no torch: RTXDI's memory is refused until trace `free`, then there, and behind it the rays' starts until `starts_free`. It asks
-    for the kept scene (the mark), the scene stands a few traces later, only then EnsureDi is asked, then the starts, and each refusal of either waits
-    twice as long (MemoryRefusal). Nobody reads the scene meanwhile: it goes after 600 traces of such a wait."""
+    """The sun alone, no torch (rt_d3d12.hpp Record, `sun_asked` to `di_sun`). One question comes before anything is made or marked: room for all its
+    memory still lacks (RTXDI's part, 664 MB, and its rays' starts, 126) with 896 MB left free, not asked while a refusal of either waits. Refused, the
+    sun marks no user of the kept scene; passed, it does, the scene stands a few traces later, and only then the memory is made, the starts behind the
+    rest. The driver may refuse RTXDI's part until trace `free` and the starts until `starts_free`, whatever the card's number says. Who marks nothing
+    lets the scene go after 600 traces, and RTXDI's part too. The number never falls so low that the scene goes for its memory: that is Battle's."""
+    RTXDI, STARTS = 664, 126
 
     def __init__(self, seed, fault):
         r = random.Random(seed)
         self.free, first, making = r.choice((40, 200, 700, 2000)), r.randint(5, 30), r.randint(1, 6)
         starts_free = random.Random(seed + 10**6).choice((0, 0, 200, 2500))  # its own numbers: the days above stay what they were
-        failures = until = made = starts_failures = starts_until = idle = self.idle = 0
-        user, stands, self.back, self.due, self.begun = -9, False, None, None, 0
+        more = random.Random(seed + 2 * 10**6)  # the card's room: these too
+        scene = more.choice((500, 900))
+        rooms = [scene + more.choice((700, 1600, 2400, 20000)), scene + more.choice((1600, 2400, 20000)), 20000]  # MB free with nothing of ours
+        turn, room_free = more.choice((30, 300, 800)), more.choice((0, 0, 400, 1500))
+        last_free = max(self.free, starts_free, room_free)
+        rtxdi, starts = Refusal(), Refusal()  # di_refusal_, di_sun_refusal_
+        user, stands, held, lands, used, before = -9, False, False, None, 0, 0
+        self.back = self.due = self.short = self.early = None
+        self.begun = self.failures = self.idle = idle = 0
         for at in range(first, 12000):
-            if at == max(self.free, starts_free):
-                self.due = max(until, starts_until, at) + making + 2
+            if at == max(first, last_free):
+                self.due = max(rtxdi.next, starts.next, at) + making + 2
+            held = held and used + HISTORY >= at  # ExpireHistory
+            missing = (0 if held else self.RTXDI) + self.STARTS
+            room = rooms[2 if at >= room_free else int(at >= turn)] - (self.RTXDI if held else 0)
+            # DecideLastScene, by the smaller of two numbers. What its worker has begun lands, wanted or not.
             stands = stands and user + HISTORY >= at
-            if stands or user != at - 1:
-                made = 0
-            else:
-                made += 1
-                self.begun += made == 1
-                stands = made > making
-            waits = failures != 0 and at < until
-            starts_wait = starts_failures != 0 and at < starts_until
-            if (not waits if fault != DAY_FAULTS[0] else failures == 0) and (not starts_wait or fault == DAY_FAULTS[1]):
+            if lands == at:
+                stands, lands = True, None
+            elif not stands and lands is None and user == at - 1 and min(room, before) >= scene + (0 if starts.waits(missing, at) else missing) + KEPT:
+                self.begun += 1
+                lands = at + making
+            before = room
+            room -= scene if stands or lands is not None else 0
+            # The question, then the mark.
+            question = missing - (self.STARTS if fault == DAY_FAULTS[3] else 0)
+            left_out = ((fault != DAY_FAULTS[2] and rtxdi.waits(0 if held else self.RTXDI, at)) or starts.waits(question, at)
+                        or (fault == DAY_FAULTS[0] and rtxdi.failures + starts.failures != 0))
+            if not left_out and room < question + KEPT:
+                starts.refused(question, at)
+                self.failures += 1
+                left_out = True
+            if not left_out or fault == DAY_FAULTS[1]:
                 user = at
-            idle = idle + 1 if stands and (waits or starts_wait) else 0
+            sun_in = not left_out and (stands or fault == DAY_FAULTS[4])
+            idle = idle + 1 if stands and (not sun_in or rtxdi.waits(0 if held else self.RTXDI, at)) else 0
             self.idle = max(self.idle, idle)
-            if stands and not waits:
-                if at < self.free:
-                    until, failures = at + (60 << min(failures, 6)), failures + 1
-                elif not starts_wait:
-                    if at >= starts_free:
-                        self.back = at
-                        break
-                    starts_until, starts_failures = at + (60 << min(starts_failures, 6)), starts_failures + 1
-        self.free, self.failures = max(self.free, starts_free), failures + starts_failures
+            # EnsureDi, then the starts.
+            if not sun_in or (not held and rtxdi.waits(self.RTXDI, at)):
+                continue
+            if not held and at < self.free:
+                rtxdi.refused(self.RTXDI, at)
+                self.failures += 1
+                continue
+            self.early = at if self.early is None and not stands else self.early
+            self.short = at if self.short is None and room < missing + KEPT else self.short
+            held, used = True, at
+            if starts.waits(self.STARTS, at):
+                continue
+            if at >= starts_free:
+                self.back = at
+                break
+            starts.refused(self.STARTS, at)
+            self.failures += 1
+        self.free = last_free
 
     def broken(self):
+        if self.early is not None:
+            return f'the sun\'s memory is made at trace {self.early} and no scene of last frame stands'
+        if self.short is not None:
+            return f'the sun\'s memory is made at trace {self.short} with less than {KEPT} MB left free'
         if self.back is None:
             return f'the memory is free from trace {self.free} on and the sun never comes back'
-        if self.back > self.due:
+        if self.due is not None and self.back > self.due:  # none: it was back before the last refusal could end
             return f'the sun is back at trace {self.back}, due at {self.due}'
         if self.idle > HISTORY + 1:
             return f'the scene stands {self.idle} traces and nobody reads it'
