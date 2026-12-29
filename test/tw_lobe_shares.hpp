@@ -71,9 +71,9 @@ class Lobe {
     return {.whole = std::lerp(places_[low].whole, places_[low + 1].whole, part), .rise = std::lerp(places_[low].rise, places_[low + 1].rise, part)};
   }
   [[nodiscard]] const Shares& Mean() const { return mean_; }
-  // Made once for each roughness.
+  // Made once for each roughness, by every thread for itself.
   static const Lobe& Of(double roughness) {
-    static std::map<double, Lobe> lobes;
+    thread_local std::map<double, Lobe> lobes;
     return lobes.try_emplace(roughness, roughness).first->second;
   }
 
@@ -107,9 +107,12 @@ struct Split {
 };
 
 // The share of metal of a surface whose matte colour has `matte` and whose F0 has `f0` as brightness: a base colour b with
-// matte = 0.96 b (1 - share) and f0 = 0.04 (1 - share) + b share, found by halving. Under 0.04 none.
+// matte = 0.96 b (1 - share) and f0 = 0.04 (1 - share) + b share, found by halving; the last answer is kept (a sum asks it for every
+// direction). Under 0.04 none.
 inline double MetalOf(double matte, double f0) {
   if (f0 < 0.04) return 0.;
+  thread_local std::array<double, 3> last = {-1., -1., 0.};
+  if (last[0] == matte && last[1] == f0) return last[2];
   double low = 0.;
   double high = 1.;
   for (int halving = 0; halving < 60; ++halving) {
@@ -117,7 +120,8 @@ inline double MetalOf(double matte, double f0) {
     const double base = (f0 - (0.04 * (1. - share))) / share;
     ((0.96 * base * (1. - share) > matte) ? low : high) = share;
   }
-  return (low + high) / 2.;
+  last = {matte, f0, (low + high) / 2.};
+  return last[2];
 }
 
 // The shine's Fresnel x its many bounces, each part's by its own F0. `single`: SharesAt(view).whole.
