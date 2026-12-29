@@ -1613,9 +1613,9 @@ constexpr auto SCENE_LATE_DRAWS = WithTwins<3>(std::array<uint32_t, 12>{
     0xB3283044, 0xD5428B97});
 // Drawn into the lit scene after the fog and no see-through layer over a solid surface, so in Ray Reconstruction's picture
 // before particles too (anti_aliasing.hpp InstallColorBefore): the sky's clouds and sun, and the overlay with what fades
-// [OURS OP-658: their own draw DF98CBDF writes the scene's depth (298 of 298 recorded), so for Ray Reconstruction they are the
-// first surface, and the picture has to be of the surface its depth is of; dxvk-remix's see-through layers leave the depth
-// alone]. One build each in every pack. Left out: the battle's border 12040768, the fire arcs F4604756, the deployment
+// [NV: DLSS-RR Integration Guide 310.9.16 3.4.11: some see-through things may be in it; dxvk-remix leaves out what lies in front of the
+// first surface, which has the depth and the guides] [OURS OP-658: which draws are that surface: what fades writes the scene's depth
+// (298 of 298 recorded)]. One build each in every pack. Left out: the battle's border 12040768, the fire arcs F4604756, the deployment
 // border 2EF41A96 and the particles.
 // RENODX_TW_TEST_COLOR_BEFORE (tests only): A none of them, B the border and the arcs too, O without the overlay.
 std::vector<uint32_t> ColorBeforeDraws() {

@@ -12573,8 +12573,9 @@ class RtScene12 {
         late_torch_passes_.di_pass[2] &= ~(DI_SUN | DI_SKY | DI_SKY_LAST);
         if (with_sun && !SigmaFault(L"late_torch_sun_picks")) {
           // Then none of the ground's picks beside them: those are of the sun and the torches together, these things' of the torches alone.
-          // Reuse between the two would be right on average, but with sparks as bright as the sun [OURS OP-657: NVIDIA's second surface picks among
-          // every kind of light that the first has, RTXDI FullSample ShadeSecondarySurfaces.hlsl:95-103, LightingPasses.cpp:58-62].
+          // Reuse between the two would be right on average, but with sparks as bright as the sun. Own picks alone [NV: RTXDI FullSample
+          // UserInterface.cpp:214, dxvk-remix integrator_direct.slangh:497-520] [OURS OP-657: when: with the reuse on, NVIDIA's second surface picks
+          // among every kind of light that the first has, ShadeSecondarySurfaces.hlsl:95-103, LightingPasses.cpp:58-62].
           late_torch_passes_.di_pass[2] |= DI_NO_SPATIAL;
         }
         if (decided.neeat == nullptr) {
@@ -12737,8 +12738,8 @@ class RtScene12 {
         // keep the game's ambient light: raw, one path a pixel is noise that nothing cleans.
         const D3D12_RESOURCE_DESC size = late_bounce_->GetDesc();
         if (!nrd_late_bounce_.denoiser && !nrd_late_bounce_.failed) {
-          // What the frame's paths still take goes first [OURS OP-655: this light is an extra on few pixels; RTXPT and NRD's sample ask for no
-          // room, RTX Remix has a limit a feature and no order between two (a437ee8 rtx_opacity_micromap_manager.cpp:199-201)].
+          // What the frame's paths still take goes first, as for the hits' materials [NV: dxvk-remix a437ee8 rtx_texture_manager.cpp:1653-1661:
+          // what the renderer's own buffers will take comes off the room of what can do without] [OURS OP-655: counted, and asked for a denoiser].
           const uint64_t needed = (size.Width * size.Height * LATE_BOUNCE_NRD_BYTES) + paths_room_ + VIDEO_ROOM_KEPT;
           const uint64_t room = FreeVideoRoom().bytes;
           const bool said = late_bounce_room_.Refused();

@@ -105,7 +105,8 @@
 //              history, which must fail pixel by pixel.
 //              smoke=1 (route=rr): a sheet of smoke with a light of its own over the surface, before the wall in the sun and the plate, in the game's
 //              haze. The bar above, on the same frames of the ground's own pixel. A helper that lays the whole way's haze over the smoke's light too
-//              must fail (fault=haze, its kernel): too dark. The row first shows that smoke and haze change the light.
+//              must fail (fault=haze, its kernel): too bright, for the haze's colour is brighter than the smoke. The row first shows that the smoke
+//              changes the light, and the haze once more (>= 5 % in one part: our number, set before the first run).
 //   case=reflect (route=rr; R-3372, bridge v113, `rt_late_reflection`): what a solid late surface mirrors, one GGX ray a pixel in twelve frames
 //              with its Fresnel in it, beside the whole reflections' own on a G-buffer surface of the same place, triangle, normal, gloss and F0,
 //              in case=bounce's scene under a cube of the game's whose faces have a colour each. The bar above, and in the last frame the hit
@@ -122,7 +123,7 @@
 //              light that never changes the two are one. Without the wall nothing that the late surface mirrors is in the picture.
 //   case=parts (route=rr | nrd; R-3372, bridge v115, RT_DI_PARTS): case=torches' torches on the G-buffer surface alone, asked in their two parts and
 //              then as the one sum, in frames of the same numbers: matte x the matte colour + shine is the sum, within the three textures'
-//              steps, on >= 99.9 % of the pixels. mode=<RENDER_SIZES_*> chooses NEE-AT's build, picks=rtxdi RTXDI's; nrd: behind NVIDIA's denoiser.
+//              steps, on >= 99.9 % of the pixels, each part at least 2 % of the light (both shares our numbers, set before the first run). mode=<RENDER_SIZES_*> chooses NEE-AT's build, picks=rtxdi RTXDI's; nrd: behind NVIDIA's denoiser.
 //              parts=refused: the program of the parts can not be made: no torches and one line in the log, never the sum (fault=sum: a helper
 //              that falls back to it must fail).
 //   case=torches (route=rr; R-3372, bridge v114, `rt_late_torches`): the path-traced torches' light on a solid late surface, in twelve frames, beside
@@ -366,7 +367,7 @@ int main(int argc, char** argv) {
   // DLSS's set would have the helper make Ray Reconstruction's device and NVIDIA's runtime first: 1.2 GB of the card and most of a short row's time.
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || bounces || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || bounces,
-                   UPSCALER_FSR, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .motion_depth = four_channels, .environment = reflects, .specular_f0 = reflects, .torch_di = with_torches,
+                   UPSCALER_FSR, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .motion_depth = four_channels, .environment = reflects || smoky, .fog_sky = smoky, .specular_f0 = reflects, .torch_di = with_torches,
                                                               .sun_share = in_memory, .late_light = true, .late_bounce = bounces && !reflects && !lit, .late_reflection = reflects,
                                                               .late_torches = lit, .water_lobe = bounces, .places = places});
   };
@@ -1062,16 +1063,16 @@ int main(int argc, char** argv) {
                .materials = {&BLACK, 1}, .places = {&NO_PLACES, 1}, .moving_values = handles[3], .moving_surfaces = BLACK_SURFACES, .capture_surfaces = BLACK_CAPTURES};
     }
     bool dressed = with_materials;  // they are sent
-    bool misty = smoky;             // the smoke and the haze are there
+    bool misty = smoky;             // the haze is there
     const RtCapture sheet = captures.back();
-    const auto weather = [&](bool there) {
-      misty = there;
+    const auto weather = [&](bool there, bool haze) {
+      misty = haze;
       captures.resize((corners.size() / 6) - (there ? 0 : 1), sheet);
       if (there) captures.back() = sheet;
-      std::ranges::copy((there ? tw_haze::MISTY : tw_haze::Fog{}), sun_texels.begin() + tw_haze::FOG_TEXEL);
+      std::ranges::copy((haze ? tw_haze::MISTY_HIGH : tw_haze::Fog{}), sun_texels.begin() + tw_haze::FOG_TEXEL);
       fill(bridge.rt_sun.texture.Get(), sun_texels.data(), sizeof(sun_texels));
     };
-    if (smoky) weather(true);
+    if (smoky) weather(true, true);
     bool by_pt = false;             // the frames' Light Bounce is ReSTIR PT's
     bool camera_cut = false;        // the next trace says so
     bool new_scene = false;         // the next trace says so: the helper lets its radiance cache go
@@ -1124,7 +1125,9 @@ int main(int argc, char** argv) {
                                               .view_projection = view.view_projection, .eye = eye_now(),
                                               .path_flags = RT_PATH_TRACING | path_route | RT_PATH_AMBIENT | RT_PATH_KEPT_CUBE | RT_PATH_SUN_LIGHT | cached | reuse | (burning ? RT_PATH_TORCH_LIGHT : 0u) | (misty ? RT_REFLECTIONS_FOG : 0u),
                                               .path_bounces = (pt_bounce ? 1u : 2u), .path_samples = 1, .guides = true,
-                                              .restir_flags = (1u << RT_RESTIR_SKY_FORM_SHIFT) | (by_pt ? RT_RESTIR_PT_BOUNCE : 0u)});
+                                              .restir_flags = (1u << RT_RESTIR_SKY_FORM_SHIFT) | (by_pt ? RT_RESTIR_PT_BOUNCE : 0u),
+                                              // The haze comes with its cube alone (rt_d3d12.hpp FogSky). Black here: this haze takes no colour from it.
+                                              .environment_size = (smoky ? RT_ENVIRONMENT_SIZE : 0u), .environment_count = (smoky ? 1u : 0u)});
     };
     // case=bounce reflect=1's, or the whole ones as the add-on asks for them under Ray Reconstruction (rt_core.hpp Reflections).
     const auto reflect = [&] {
@@ -1430,6 +1433,7 @@ int main(int argc, char** argv) {
       const std::string_view mode = ValueOf(argc, argv, "mode=");
       Check((log.find("NEE-AT ran: ") != std::string::npos) == !by_rtxdi && (mode.empty() || log.find(mode == "2" ? ": 5 looked at, 1 rays" : (mode == "3" ? ": 3 looked at, 1 rays" : ": 3 looked at, 2 rays")) != std::string::npos),
             "the row's own picker");
+      Check((log.find(": torches alone.") != std::string::npos) == by_nrd, "NVIDIA's denoiser cleaned the torches with route=nrd alone");
       std::printf("PASS\n");
       return 0;
     }
@@ -1520,14 +1524,19 @@ int main(int argc, char** argv) {
     // The G-buffer surface's light without and with the torches or the materials, no late paths beside it: they add to the ground's cache.
     Lights plain;
     Lights changed;
+    Lights unhazed;  // smoke=1: with the smoke alone
     if (torch_hits || with_materials || smoky) {
       burning = false;
       dressed = false;
-      if (smoky) weather(false);
+      if (smoky) weather(false, false);
       run(1000, PLATE_Y, 0u, &plain, nullptr);
       burning = with_torches;
       dressed = with_materials;
-      if (smoky) weather(true);
+      if (smoky) {
+        weather(true, false);
+        run(1000, PLATE_Y, 0u, &unhazed, nullptr);
+        weather(true, true);
+      }
       run(1000, PLATE_Y, 0u, &changed, nullptr);
     }
     if (bed || moving || apart_start || idle || filtered || watered || sunny_reuse || pt_bounce || (lit && leaning) || (cleaned && !by_nrd)) {
@@ -1582,6 +1591,9 @@ int main(int argc, char** argv) {
       const Compared other = compare(plain.sum, changed.sum);
       std::printf("  the G-buffer surface's light against one without smoke and haze: at most %.2f %% apart, %.2f %% on the mean\n", 100.0 * other.furthest, 100.0 * other.mean);
       Check(other.furthest >= 0.1, "smoke and haze change the light on the surface");
+      const Compared hazed = compare(unhazed.sum, changed.sum);
+      std::printf("  with the smoke, the haze alone: at most %.2f %% apart, %.2f %% on the mean\n", 100.0 * hazed.furthest, 100.0 * hazed.mean);
+      Check(hazed.furthest >= 0.05, "the haze alone changes the light on the surface");
     }
     const Compared result = compare(right.sum, shown.sum);
     // The last frame, pixel by pixel.
@@ -1670,7 +1682,7 @@ int main(int argc, char** argv) {
       return count;
     };
     Check(!with_torches || (times("NEE-AT ran: ") != 0) == !by_rtxdi, "the row's own picker");
-    Check(!smoky || times("Smoke in the Light Bounce: ") != 0, "the paths met the smoke's cards");
+    Check(!smoky || times("Smoke in the Light Bounce: on") != 0, "the paths met the smoke's cards");
     Check((times("NEE-AT picks the torches at the paths' hits") != 0) == torch_hits && times("a build of the paths' hits failed") == 0, "NEE-AT's builds of the paths' hits with torches=1 alone");
     Check((times("Hit materials: the paths' hits read them") != 0) == with_materials, "the builds that read materials with materials=1 alone");
     constexpr std::string_view MADE = "NRD REBLUR (late light: solid things): ";

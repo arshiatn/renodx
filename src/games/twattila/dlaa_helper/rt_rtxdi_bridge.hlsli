@@ -391,7 +391,8 @@ RWBuffer<float2> di_offsets : register(u81);
 #define RTXDI_DI_NEIGHBOR_OFFSETS_BUFFER di_offsets
 RWTexture2D<float4> di_light[2] : register(u82);  // slm, skinlm: the game's two light models; no ambient occlusion on either
 // Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other; w: DiSkyStep with DI_SKY,
-// else how far that position is from the camera (a late surface's neighbour asks it, and no late request has DI_SKY: rt_d3d12.hpp Di).
+// else how far that position is from the camera (a late surface's neighbour asks it: never with DI_SKY, for the
+// sky comes with the sun alone, and then the late torches take no neighbours: rt_d3d12.hpp Di).
 RWTexture2D<float4> di_origin[2] : register(u84);
 
 // The DI pixel's surface at `pixel` (this trace's, or the last's: its position and light surface; this trace's camera
