@@ -46,6 +46,7 @@ struct Objects {
   ComPtr<ID3D11UnorderedAccessView> numbers_uav;
   Views views;                                // `sky` null: no fog draw in the last frame, or nobody asked
   ComPtr<ID3D11ShaderResourceView> game_sky;  // what `views.sky` was made from
+  uint64_t refused_sky = 0;                   // the address of the game's cube whose view was refused: compared alone
 };
 
 static struct {
@@ -75,6 +76,10 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
   auto& objects = runtime.objects;
   if (objects.device != device) {
     objects = {.device = device};
+  }
+  const auto sky_address = reinterpret_cast<uint64_t>(game_sky.Get());
+  if (objects.refused_sky != 0 && objects.refused_sky != sky_address) {  // another cube is asked for at once (ask_again.hpp)
+    objects.again = {};
   }
   if (objects.again.Waits(runtime.frame)) return {};
   bool made = objects.made;
@@ -116,6 +121,9 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
            && SUCCEEDED(device->CreateShaderResourceView(cube.Get(), &sky_desc, objects.views.sky.GetAddressOf()));
     if (made) {
       objects.game_sky = game_sky;
+      objects.refused_sky = 0;
+    } else {
+      objects.refused_sky = sky_address;
     }
   }
   if (!made) {

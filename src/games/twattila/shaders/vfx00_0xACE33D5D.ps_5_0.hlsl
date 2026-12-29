@@ -1,6 +1,7 @@
 #include "../shared.h"
 #include "../rt_smoke_light.hlsli"
-#include "../particle_layer.h"
+#include "../vfx_slider.hlsli"
+#include "../particle_small.hlsli"
 
 // ---- Reconstructed from 0xACE33D5D.ps_5_0.cso
 // ---- Total War: Attila VFX pixel shader (Shader Model 5.0)
@@ -125,7 +126,7 @@ Texture2DArray<float4> g_tex_normal : register(t5);
 // Ray-Traced Shadows Only (rt_scene.hpp OnShadowReaderDraw): the rays' sun occlusion at the pixel (of the surface behind
 // the particle), for frames without the sun's share at the particle's own place (../rt_smoke_light.hlsli SmokeSunShare); unbound
 // (reads 0) otherwise. Drawn into Particles at Half Resolution's layer (particle_layer.hpp, b8 bound):
-// at its render pixel (x layer_scale); otherwise b8 reads 0, x 1.
+// at its render pixel (ParticleRenderPixel).
 Texture2D<float> rt_sun_occlusion : register(t49);
 
 
@@ -158,6 +159,10 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
   float3 vfxUnlitColour;
+
+  // Particle Resolution's layer leaves small cards out (../particle_small.hlsli).
+  const float card_level = ParticleCardLevel(v3.xy, g_tex_diffuse);
+  if (ParticleLeftOut((behaviour_mask[v2.x].x & 0x20000u) != 0u, card_level)) discard;
 
   r0.x = v2.x;
   r0.y = (uint)ps_alpha_crush_params[r0.x].x;
@@ -225,17 +230,7 @@ void main(
   // dedicated snow/weather control cannot leak back into fire or other VFX.
   // Apply controls after the stock discard so brightness does not change the
   // particle silhouette or resurrect pixels the original shader discarded.
-  float materialBrightness = VfxBaseBrightness;
-  if ((behaviour_mask[v2.x].x & 0x00020000u) != 0u) {
-    uint diffuseSlice = behaviour_mask[v2.x].y;
-    if (diffuseSlice == 1u) {
-      // Screen/camera-following snowflakes.
-      materialBrightness = VfxSnowBrightness;
-    } else if (diffuseSlice == 7u) {
-      // Camera-local fog, snowstorm haze, and sandstorm haze.
-      materialBrightness = VfxWeatherBrightness;
-    }
-  }
+  const float materialBrightness = VfxSliderOf(behaviour_mask[v2.x]);
   r2.xyz *= materialBrightness;
   r3.xyz *= materialBrightness;
   r4.xyz = r3.xyz + r2.xyz;
@@ -587,7 +582,7 @@ void main(
       r0.y = ps_receive_shadows_high_quality_params[r0.x].x * r0.y;
       r0.y = 0.166666672 * r0.y;
       if (SmokeSunStored()) r0.y = ps_receive_shadows_high_quality_params[r0.x].x;  // as under an empty map
-      r0.y *= SmokeSunShare(v4.xyz, 1.f - rt_sun_occlusion.Load(int3(v0.xy * max(PL.layer_scale, 1.f), 0)));
+      r0.y *= SmokeSunShare(v4.xyz, 1.f - rt_sun_occlusion.Load(int3(ParticleRenderPixel(v0.xy), 0)));
     } else {
       r0.y = SmokeSunWithoutMap(v4.xyz, behaviour_mask[r0.x].x, ps_lighting_legacy_params[r0.x].z);
     }

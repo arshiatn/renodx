@@ -2870,6 +2870,9 @@ constexpr auto OnSkyDomeDraw = []<typename Context>(Context& command) -> renodx:
   native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
   const internal::CubeFace face = internal::CubeFaceOf(target.Get());
   if (!face.cube) return {};
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  sky_filter::sky_draws.fetch_add(1, std::memory_order_relaxed);
+#endif
   const std::unique_lock lock(internal::runtime.mutex);
   auto& cover = internal::runtime.sky_cover;
   if (cover.cube.Get() != face.cube.Get()) {
@@ -2926,8 +2929,16 @@ constexpr auto OnSkyDomeDraw = []<typename Context>(Context& command) -> renodx:
 };
 
 // A cloud layer into such a face: the game's draw again, with its depth, into the cover's slice, which its alpha darkens.
-constexpr auto OnSkyCloudDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+constexpr auto OnSkyCloudDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Here, not behind the draw: another callback's bypass skips the post callbacks.
+  if (auto* native = internal::NativeContext(command.cmd_list); native != nullptr) {
+    ComPtr<ID3D11RenderTargetView> target;
+    native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+    if (internal::CubeFaceOf(target.Get()).cube) sky_filter::sky_draws.fetch_add(1, std::memory_order_relaxed);
+  }
+#endif
   if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
                 || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
     return {.post_callback = [](Context& drawn, const void*) {

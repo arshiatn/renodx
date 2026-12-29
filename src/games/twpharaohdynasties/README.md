@@ -100,6 +100,8 @@ ground past the middle distance is no darker than near the camera.
 
 - Changed: with path tracing on, sunlight that comes through cloth and flags lights what is near them softly; their shadow is darker than
   before. **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
+- Fixed: with **Particle Resolution** at Half or Quarter and DLSS smoke stood up to 1 pixel (Half) or 3 pixels (Quarter) off its place at
+  the right and lower side. (Not run in game.)
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed: greyed-out pictures of the interface were drawn too strong, up to twice. (Not run in game.)
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never

@@ -74,6 +74,7 @@
 #include "./device_loss.hpp"
 #include "./display_peak.hpp"
 #include "./draw_dispatch.hpp"
+#include "./effect_sheets.hpp"
 #include "./effect_update.hpp"
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
@@ -952,7 +953,8 @@ void BuildRuntimeData() {
         .label = "Particle Resolution",
         .section = "Extra (Experimental)",
         .tooltip = "Smoke, fire and dust drawn at half or a quarter of the render's size.\n"
-                   "Much faster in big fires and smoke, softer particles. Does nothing with in-game MSAA.",
+                   "Faster in big fires and smoke, softer smoke. Sparks, rain and snow stay sharp.\n"
+                   "Does nothing with in-game MSAA.",
         .labels = {"Full", "Half", "Quarter"},
     },
     new renodx::utils::settings::Setting{
@@ -5989,6 +5991,10 @@ bool AttachAddon() {
   twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  // Each effect's own VFX Brightness slider, told by its picture.
+  twattila::effect_sheets::Install(std::span(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS), [] {
+    return shader_injection.vfxweather != shader_injection.vfxbasebrightness || shader_injection.vfxsnow != shader_injection.vfxbasebrightness;
+  });
   if constexpr (ATTILA64) {
     // After the readers' own hook, which also serves surface shaders.
     twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_SHADOW_READERS);
@@ -6076,7 +6082,15 @@ bool AttachAddon() {
   twattila::rt_scene::SetFogSmoke(&twattila::smoke_map::MakeForFog);
   twattila::rt_scene::SetSmokeDimmed(&twattila::smoke_map::Dimmed);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
-  twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
+  static constexpr auto PARTICLE_PICTURES = [] {
+    std::array<twattila::particle_layer::PixelShaderSlots, twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS.size()> slots = {};
+    std::ranges::transform(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS, slots.begin(), [](const auto& shader) {
+      return twattila::particle_layer::PixelShaderSlots{.hash = shader.hash, .diffuse = shader.diffuse, .constants = shader.constants};
+    });
+    return slots;
+  }();
+  twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS,
+                                    {.pictures = PARTICLE_PICTURES, .small_shader = __particle_small});
   if constexpr (ATTILA64) {
     // FSR's masks for the lit particles. Not the particles' overlay (B7F72E2D, AC4F3EC6, BEFF28E2), distortion, shadow and wireframe
     // passes, the borders and the fire arcs: they write no cover, and what reaches the lit scene shows in the picture before particles.
@@ -6106,6 +6120,7 @@ bool AttachAddon() {
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
   twattila::device_loss::InstallLast();
 
   attached = true;
@@ -6124,12 +6139,14 @@ void DetachAddon() {
     twattila::late_light::Uninstall();
   }
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   if constexpr (ATTILA64) {
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   twattila::particle_layer::Uninstall();
+  twattila::effect_sheets::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);

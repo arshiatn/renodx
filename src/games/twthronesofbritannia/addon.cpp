@@ -31,6 +31,7 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../twattila/draw_dispatch.hpp"
+#include "../twattila/effect_sheets.hpp"
 #include "../twattila/graphics_hooks.hpp"
 #include "../twattila/anti_aliasing.hpp"
 #include "../twattila/ao_at_sun.hpp"
@@ -987,7 +988,8 @@ void BuildRuntimeData() {
         .is_enabled = [] { return twattila::particle_layer::half_resolution_row != 0.f; },
     },
     // Attila's Extra (Experimental) rows on Attila's shaders, the same bytes here (shaders/vfx00 / vfx01, markersbattle00-02).
-    // Attila's snow and weather rows stay out: its shaders pick them by the particle array's slices 1 and 7, not read here.
+    // The pictures glow_cells_a and flame_cells_v1 (told by their content) keep the game's brightness; Attila has a slider for
+    // each of them.
     new renodx::utils::settings::Setting{
         .key = "vfx_base_brightness",
         .binding = &shader_injection.vfxbasebrightness,
@@ -2655,6 +2657,8 @@ bool AttachAddon() {
   twattila::rt_scene::InstallShadowReaders(SHADOW_READER_SHADERS);
   // The lit particles' other builds (shaders/vfx00<method>_*, vfx01_*: Attila's, the same bytes) read t49 and b9 themselves.
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  // VFX Brightness leaves two pictures at the game's (shaders/vfx_stock.hlsli), told by their content.
+  twattila::effect_sheets::Install(std::span(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS), [] { return shader_injection.vfxbasebrightness != 1.f; });
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -2669,6 +2673,7 @@ bool AttachAddon() {
   twattila::anti_aliasing::InstallSceneReaders(
       {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure, .late_draws = SCENE_LATE_DRAWS});
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
 
   twattila::device_loss::InstallLast();
 
@@ -2719,7 +2724,9 @@ void DetachAddon() {
   twattila::screen_space_shadows::SetSmokeOcclusion(nullptr);
   twattila::smoke_map::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
   twattila::particle_layer::Uninstall();
+  twattila::effect_sheets::Uninstall();
   twattila::graphics_hooks::shadow_map::Uninstall();
 
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);

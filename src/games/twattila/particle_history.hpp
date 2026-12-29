@@ -145,7 +145,8 @@ struct Layer {
   ID3D11ShaderResourceView* depth = nullptr;          // the depth it was drawn against, at its size
   ID3D11Buffer* camera = nullptr;                     // the game's camera (the includer's light_bounce.hlsli layout)
   D3D11_VIEWPORT viewport = {};                       // the layer's part of its textures
-  float scale = LAYER_SCALE;                          // render pixels per layer texel along a side
+  float scale = LAYER_SCALE;                          // render pixels per layer texel along a side, whole
+  std::array<float, 2> ratio = {};                    // the same as the layer lies over the render; 0: scale
 };
 
 // Made on the game's device, again when it changes; the histories again when the layer's size or viewport changes.
@@ -303,7 +304,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Resolve(ID3D11DeviceContext* con
           .camera_cut = camera_cut::move_limit.load(std::memory_order_relaxed),
           .region_width = layer.viewport.Width,
           .region_height = layer.viewport.Height,
-          .layer_scale = layer.scale},
+          .layer_scale = layer.scale,
+          .ratio_x = layer.ratio[0],
+          .ratio_y = layer.ratio[1],
+          .small_level = NO_SMALL_CARDS},
          history);
   const size_t read = history->index;
   const size_t written = read ^ 1;

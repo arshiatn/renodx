@@ -207,7 +207,8 @@
   before. (Not run in game.)
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
-  Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
+  Reflection Denoiser are gone with the method they belonged to. Without rays rough ground, metal and wood now mirror a soft sky too.
+  (Not run in game.)
 - New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
   1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
   Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
@@ -734,6 +735,14 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   grey. (Not run in game.)
 - Fixed (64-bit): **Fog Strength** also changes the fog on rivers, ropes, nets, sails' edges, ship wakes, dust on ground and water, and the
   battle's 3D markers. Before, at 0 they stayed hazy and at 2 ropes stood out of the fog. (Not run in game.)
+- Fixed: **VFX Brightness** on the campaign map: waterfalls follow the slider for fire and smoke, blood mist and sandstorms follow their
+  own. With the three Recommended buttons that brighten fire waterfalls there are about twice as bright as before. Battles are
+  unchanged. (Not run in game.)
+- Fixed: with **Particle Resolution** at Half or Quarter sparks, rain, snow and far flames stay sharp: they are drawn at full size, soft
+  smoke stays at the lower resolution. With **Full-Resolution Particle Edges** off this takes about 33 MB more video memory at 4K
+  (calculated). (Not run in game.)
+- Fixed: with **Particle Resolution** at Half or Quarter and DLSS smoke stood up to 1 pixel (Half) or 3 pixels (Quarter) off its place at
+  the right and lower side. (Not run in game.)
 - Fixed: a hill more than 1 km away before a low sun also shades smoke, dust and the light shafts of **Ray-Traced Fog Shadows**, as it does
   the ground. (Not run in game.)
 - Fixed (32-bit): with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.

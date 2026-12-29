@@ -1,5 +1,7 @@
 #include "../shared.h"
 #include "../rt_smoke_light.hlsli"
+#include "../vfx_slider.hlsli"
+#include "../particle_small.hlsli"
 
 // ---- Reconstructed from vfx01_0xF5379F78.ps_5_0.cso
 // ---- Total War: Attila VFX pixel shader, alternate quality path (SM 5.0)
@@ -138,6 +140,10 @@ void main(
   float4 fDest;
   float3 vfxUnlitColour;
 
+  // Particle Resolution's layer leaves small cards out (../particle_small.hlsli).
+  const float card_level = ParticleCardLevel(v3.xy, g_tex_diffuse);
+  if (ParticleLeftOut((behaviour_mask[v2.x].x & 0x20000u) != 0u, card_level)) discard;
+
   r0.x = v2.x;
   r0.y = (uint)ps_alpha_crush_params[r0.x].x;
   r1.xyzw = int4(0x20000,0x400000,0x80000,0x800000) & (int4)behaviour_mask[r0.x].xxxx;
@@ -205,17 +211,7 @@ void main(
   // dedicated snow/weather control cannot leak back into fire or other VFX.
   // Apply controls after the stock discard so brightness does not change the
   // particle silhouette or resurrect pixels the original shader discarded.
-  float materialBrightness = VfxBaseBrightness;
-  if ((behaviour_mask[v2.x].x & 0x00020000u) != 0u) {
-    uint diffuseSlice = behaviour_mask[v2.x].y;
-    if (diffuseSlice == 1u) {
-      // Screen/camera-following snowflakes.
-      materialBrightness = VfxSnowBrightness;
-    } else if (diffuseSlice == 7u) {
-      // Camera-local fog, snowstorm haze, and sandstorm haze.
-      materialBrightness = VfxWeatherBrightness;
-    }
-  }
+  const float materialBrightness = VfxSliderOf(behaviour_mask[v2.x]);
   r2.xyz *= materialBrightness;
   r3.xyz *= materialBrightness;
   r4.xyz = r3.xyz + r2.xyz;
