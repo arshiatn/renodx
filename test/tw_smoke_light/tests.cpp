@@ -2778,13 +2778,13 @@ class RealStore : public Store {
     views["light_maps"] = {maps_.Get(), DXGI_FORMAT_R32_UINT, static_cast<UINT>(LISTED_ROOM * 2)};
     Kernels kernels;
     kernels.store = gpu_->Compile(build.pass_file.empty() ? paths_.Source("dlaa_helper\\rt_smoke_light.hlsl") : build.pass_file, "main", flags);
-    gpu_->Bind(&kernels.store, views, scene_);
+    gpu_->Bind(&kernels.store, views, scenes_.at(0x01));
     if (!build.cells) return kernels;
     for (const char* const pass : {"FOG_CELLS_PICK", "FOG_CELLS_WALK", "FOG_CELLS_LAST", "FOG_CELLS_NEIGHBOURS"}) {
       std::vector<std::string> with = flags;
       with.insert(with.end(), {"-D", pass});
       kernels.cells.push_back(gpu_->Compile(paths_.Source("dlaa_helper\\rt_fog_cells.hlsl"), "main", with));
-      gpu_->Bind(&kernels.cells.back(), views, scene_);
+      gpu_->Bind(&kernels.cells.back(), views, scenes_.at(0x01));
     }
     return kernels;
   }
