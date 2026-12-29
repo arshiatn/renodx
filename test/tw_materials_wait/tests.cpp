@@ -200,7 +200,7 @@ Played Play(const World& world, int late) {
       scene_comes_at = NEVER;
       played.scene_at = std::min(played.scene_at, trace);
     } else if (world.last_scene != 0 && trace > 1 && !last_scene && scene_comes_at == NEVER && !scene_asked_back && trace >= scene_gone_at + SCENE_LEAVES
-               && (tw_wait_mutant != 47 || !wait.Waits()) && (shown_at == trace - 1 || tw_wait_mutant == 50 || (tw_wait_mutant == 51 && scene_leaves == 0)) && left() >= world.last_scene + (to_come != 0 ? to_come - FLOOR : 0)) {
+               && (tw_wait_mutant != 47 || !wait.Waits()) && ((tw_wait_mutant == 52 ? pt_asked_at : shown_at) == trace - 1 || tw_wait_mutant == 50 || (tw_wait_mutant == 51 && scene_leaves == 0)) && left() >= world.last_scene + (to_come != 0 ? to_come - FLOOR : 0)) {
       scene_comes_at = trace + 2;
     }
     scene_asked_back = false;
@@ -494,6 +494,8 @@ void Cells() {
   Cell("the same room, and the frame takes most of it with its first Light Bounce: that scene does not come before", {.free = SMALL + 1600, .frame = {{12, 1500}}, .paths = SMALL, .bounced = FROM_TWELFTH, .made_at = 300, .last_scene = 200, .row = false},
        {.materials = false, .paths = true, .scenes_most = 0});
   Cell("the same without ReSTIR PT", {.free = 1250, .frame = {{12, 1500}}, .asked = NOT_EVER, .bounced = FROM_TWELFTH, .last_scene = 200, .row = false}, {.scenes_most = 0});
+  Cell("the same without ReSTIR PT, room for all of it: that scene is there three traces behind the first picture",
+       {.free = 2850, .frame = {{12, 1500}}, .asked = NOT_EVER, .bounced = FROM_TWELFTH, .last_scene = 200, .row = false}, {.scenes_most = 0, .scene_by = 15});
   Cell("no picture is shown for 61 traces, longer than ReSTIR PT is waited for: that scene does not come before the first one",
        {.free = SMALL + 1600, .frame = {{62, 1500}}, .paths = SMALL, .bounced = [](int trace) { return trace >= 62; }, .made_at = 300, .last_scene = 200, .row = false},
        {.materials = false, .paths = true, .scenes_most = 0});
@@ -601,6 +603,7 @@ int main() {
       {49, "WIRING: it leaves ReSTIR PT its room only with Hit Materials on"},
       {50, "WIRING: it begins before the first picture that is shown"},
       {51, "WIRING: it waits for that picture only while ReSTIR PT is to come"},
+      {52, "WIRING: it waits for a Light Bounce that asks ReSTIR PT"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_wait_mutant = number;
