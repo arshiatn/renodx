@@ -109,8 +109,14 @@ float PtFadeNumber(RTXDI_RandomSamplerState path_numbers) { return Random(uint4(
 // processor places, which can not move, and clusters without a number keep their place in the world: the same point. =2: every
 // hit, Falcor's letter (tests). =3: Falcor's option for moving scenes: every hit but a cluster's without a number, with the light
 // it was lit by, so that the temporal pass can trace that light anew and ask last frame's scene (PT_LAST_SCENE).
+// With the hits' materials (PT_POINT_VALUES) such a point keeps what arrives there, and every move reads its material again as the
+// surface before it sees it (rt_pt_point_material.hlsli).
 #if defined(PT_BODY_POINTS) && defined(RT_HIT_MATERIALS)
-#error "PT_BODY_POINTS asks a kept point's density as a matte answer: with a hit's material it needs the point's material read again (rt_pt_reservoir.hlsli)"
+#if PT_BODY_POINTS == 3
+#define PT_POINT_VALUES
+#else
+#error "PT_BODY_POINTS 1 and 2 ask a kept point's density as a matte answer: with a hit's material it needs the point's material read again (rt_pt_reservoir.hlsli)"
+#endif
 #endif
 #if defined(PT_BODY_POINTS)
 #define BODIES_SAME_SCENE ((g_Const.flags & PT_BODIES_SAME_SCENE) != 0u)
@@ -119,14 +125,32 @@ float PtFadeNumber(RTXDI_RandomSamplerState path_numbers) { return Random(uint4(
 static const uint PT_BODY_MOVES = 1u;  // RAB_Surface::body.w: the point is a triangle of a body
 static const uint PT_BODY_BACK = 2u;   // its normal is turned against the corners' order
 static const uint PT_BODY_NEW = 4u;    // its body was not in last frame's scene; never stored
+#if defined(PT_POINT_VALUES)
+// RAB_PathTrace's `matte_before` as the path met the point, by which it may answer without its shine (PtShineless). Kept with the path as
+// Falcor keeps its lobes' kinds, none made anew by a move (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:356-359).
+static const uint PT_BODY_AFTER_MATTE = 8u;
+// The draw that left the point took its shine: the kind of its lobe, which a move keeps too. Nothing where the path ends at a light seen from
+// the point.
+static const uint PT_BODY_SHINE_DRAWN = 16u;
+#endif
 // What the library's calls have no room for: the body of the surface it names last (RAB_GetSurfaceWorldPos, for the new path's
 // point: PT\InitialSampling.hlsli:34-49), the direction of the light arriving at the path's point and that surface's odds of it,
 // the same for the new path's kept sample, the kind of the point the resampling took last, and whether last frame's pixel is asked.
 static uint4 pt_named_body;
 static uint pt_main_arriving;
-static float pt_main_share;
 static uint pt_named_arriving;
+#if defined(PT_POINT_VALUES)
+// With materials PtPointValue's in place of the odds, worked out in the loop: the surface itself kept until RTXDI_MakePTReservoir would
+// carry 12 numbers more round it (R-1952). pt_main_chance: the chance of the draw that left the point.
+static float3 pt_main_value;
+static float pt_main_chance;
+static bool pt_main_shine_drawn;
+static float3 pt_named_value;
+static bool pt_named_shine_drawn;
+#else
+static float pt_main_share;
 static float pt_named_share;
+#endif
 static uint pt_chosen_body;
 static bool pt_way_back;
 #if PT_BODY_POINTS == 3
@@ -155,7 +179,11 @@ static const uint PT_SKY_DRAW = 15u;
 static float pt_point_chance = 1.f;
 static const uint PT_BODY_GEOMETRIES = 256u;  // body.w's bits 8 to 15: the triangle's geometry in its instance
 // The chance of the ray that left the point, where the path went on from there (PtSampleLight, the sky).
+#if defined(PT_POINT_VALUES)
+float PtOddsPast(float factor) { return (pt_main_chance > 0.f) ? factor / pt_main_chance : 0.f; }
+#else
 float PtOddsPast(float factor) { return (pt_main_share > 0.f) ? factor / pt_main_share : 0.f; }
+#endif
 #endif
 #if defined(PT_LAST_SCENE_BUILD)
 static bool pt_way_back_known = false;  // the way back of the kept path is its stored target: the library's calls after it change nothing
@@ -451,6 +479,23 @@ MaterialSlot PtSlotOf(RAB_Surface surface) {
 float3 PtSlotSky(MaterialSlot slot, float3 view, float3 start, float3 direction) {
   return SlotSky(slot, view, start, direction, PtDome(slot.normal, direction));
 }
+#if defined(PT_POINT_VALUES)
+// Whether a path that a matte or a rough lobe sent on before (`matte_before`) takes this hit without its shine (PT_NO_CAUSTICS).
+bool PtShineless(MaterialSlot slot, bool matte_before) {
+  return (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !slot.plain && slot.roughness <= PT_CAUSTIC_ROUGHNESS;
+}
+// A hit's material at the barycentrics that a kept point has room for, in every walk: the first reading and all later ones are of one place.
+#define PT_HIT_BARYCENTRICS(query) BodyPoint(BodyBarycentrics((query).CommittedTriangleBarycentrics()))
+#define PT_READ_HIT_MATERIAL(query, surface_point, ray, cone)                                                                                    \
+  ReadHitMaterial((query).CommittedInstanceIndex(), (query).CommittedInstanceID() + (query).CommittedGeometryIndex(),                            \
+                  (query).CommittedPrimitiveIndex(), PT_HIT_BARYCENTRICS(query), (float3x3)(query).CommittedObjectToWorld3x4(), (surface_point), \
+                  (ray), (cone).width, (query).CommittedRayT(), HIT_CARD(query) != NO_CARD)
+#define PT_HIT_FLAGS(query) \
+  FlagsAt((query).CommittedInstanceID() + (query).CommittedGeometryIndex(), (query).CommittedPrimitiveIndex(), PT_HIT_BARYCENTRICS(query))
+#else
+#define PT_READ_HIT_MATERIAL READ_HIT_MATERIAL
+#define PT_HIT_FLAGS         COMMITTED_FLAGS
+#endif
 #else
 #define PT_SIDE_NORMAL(surface) PtSideNormal(surface)
 #endif
@@ -710,6 +755,22 @@ float3 PtLeavingPart(float3 sky, float3 direction, float density) {
   return (density > 0.f) ? sky * (density / (PtSkyChance(direction) + density)) : 0.f;
 }
 float3 PtLeavingSky(RAB_Surface surface, float3 direction, float density) { return PtLeavingPart(PtSkyToward(surface, direction), direction, density); }
+#if defined(PT_POINT_VALUES)
+// What the kept point `surface` sends back of the light that arrives from `direction`, in SlotValue's units: Falcor's f_k by the point's own
+// material and view. `at_point`: the path's light `light` is seen from the point itself. The sky's then has a sky of each lobe and the
+// share between its two ways, both of which hang on the view: they stand here, and what arrives is a number without them.
+// src: Falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:362-379 (the weight of the two ways made anew, then f_k).
+float3 PtPointValue(RAB_Surface surface, float3 direction, uint light, bool at_point) {
+  const MaterialSlot slot = PtSlotOf(surface);
+  const bool picked = light == PT_PICKED_SKY;
+  [branch] if (!at_point || !(picked || light == PT_SKY_LIGHT)) return SlotValue(slot, surface.view_direction, direction);
+  const float density = SlotDensity(slot, surface.view_direction, direction);
+  const float3 sky = PtSlotSky(slot, surface.view_direction, PT_LEAVING_PLACE(surface), direction);
+  if (!picked) return PtLeavingPart(sky, direction, density);
+  const float chance = PtSkyChance(direction);
+  return (chance > 0.f && density > 0.f) ? sky * (chance / (chance + density)) : 0.f;
+}
+#endif
 // The direction of the sky's vertex `vertex` from where the path left `surface`. The new path and every asker of the kept one take it from here,
 // so that they read one texel of the map, whose chance jumps from texel to texel.
 float3 PtSkyVertexDirection(float3 vertex, RAB_Surface surface) {
@@ -1430,10 +1491,20 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
     // The direction in which light arrives at the kept point: this light's where the point is this surface, else the path's way on
     // from its point (Falcor PathReservoir.slang:580). A replay's are read by nobody.
     pt_named_arriving = pt_main_arriving;
+#if defined(PT_POINT_VALUES)
+    pt_named_value = pt_main_value;
+    pt_named_shine_drawn = pt_main_shine_drawn;
+#else
     pt_named_share = pt_main_share;
+#endif
     if (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) {
       pt_named_arriving = OctahedralEncode(direction);
+#if defined(PT_POINT_VALUES)
+      pt_named_value = PtPointValue(surface, OctahedralDecode(pt_named_arriving), index, true);
+      pt_named_shine_drawn = false;
+#else
       pt_named_share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(pt_named_arriving));
+#endif
     }
 #if PT_BODY_POINTS == 3
     pt_named_light = index;
@@ -1638,6 +1709,17 @@ static float4 pt_kept_picture = 0.f;  // pt_psr_picture's, stored once behind th
 #else
 #define PT_PICTURE_STORE pt_psr_picture[fade_pixel]
 #endif
+#if defined(PT_POINT_VALUES)
+// The cone at the surface a move joins the kept point from: a replay leaves its own where it stops (rt_pt_point_material.hlsli).
+static PathCone pt_cone;
+// The cone's start is the pixel's at its own eye: last frame's on the way back, whichever scene the rays ask
+// (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/HybridShiftTraceRays.slang:64-71).
+PathCone PtStartCone(RAB_Surface surface) {
+  PathCone cone = CameraCone();
+  ConeReaches(distance(surface.position, pt_way_back ? EyePlace(PT_PREVIOUS_EYE) : Camera()), cone);
+  return cone;
+}
+#endif
 template <typename PTContextType>
 void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI_PathTracerRandomContext random,
                    inout RAB_PathTracerUserData user_data) {
@@ -1652,8 +1734,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
 #if defined(RT_HIT_MATERIALS)
   // The path's ray cone, for its textures' level: a pixel's at the surface it starts from, wider with each ray and draw.
+#if defined(PT_POINT_VALUES)
+  PathCone cone = PtStartCone(ctx.GetIntersectionSurface());
+#else
   PathCone cone = CameraCone();
   ConeReaches(distance(ctx.GetIntersectionSurface().position, Camera()), cone);
+#endif
 #endif
   // Which walks record what a mirror shows: the pixel's first new path that meets one, and the moved ones, never a way back.
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:104-134; called there from the top of RAB_PathTrace
@@ -1982,7 +2068,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // library keeps its odds: PT\InitialSamplingPathTracerContext.hlsli:95-97).
     if (ctx.GetRcVertexLength() == ctx.GetBounceDepth() - 1u) {
       pt_main_arriving = OctahedralEncode(ray.Direction);
+#if defined(PT_POINT_VALUES)
+      const MaterialSlot point_slot = PtSlotOf(from);
+      pt_main_value = SlotValue(point_slot, from.view_direction, OctahedralDecode(pt_main_arriving));
+      pt_main_chance = SlotDensity(point_slot, from.view_direction, OctahedralDecode(pt_main_arriving));
+      pt_main_shine_drawn = ray_sample.properties.IsSpecular();
+#else
       pt_main_share = RAB_SurfaceEvaluateBrdfPdf(from, OctahedralDecode(pt_main_arriving));
+#endif
     }
 #endif
     ctx.SetTraceResult(payload);
@@ -2088,7 +2181,15 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(PT_BODY_POINTS)
         if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
           pt_named_arriving = pt_main_arriving;
+#if defined(PT_POINT_VALUES)
+          pt_named_value = pt_main_value;
+          pt_named_shine_drawn = pt_main_shine_drawn;
+          if (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) {
+            pt_named_value = PtPointValue(from, OctahedralDecode(pt_main_arriving), PT_SKY_LIGHT, true);
+          }
+#else
           pt_named_share = pt_main_share;
+#endif
 #if PT_BODY_POINTS == 3
           pt_named_light = PT_SKY_LIGHT;
           pt_named_odds = PtOddsPast(1.f);
@@ -2179,9 +2280,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #else
     [branch] if (!LAST_HIT || (user_data.psr.enabled && user_data.psr.active)) {
 #endif
-      material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
+      material = PT_READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
       BendHitNormal(material, -ray.Direction);
-      hit_slot = SlotOf(material, COMMITTED_FLAGS(query), -ray.Direction);
+      hit_slot = SlotOf(material, PT_HIT_FLAGS(query), -ray.Direction);
       shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;
       if (shineless) SlotWithoutShine(hit_slot);
     }
@@ -2362,6 +2463,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
 #if defined(PT_BODY_POINTS)
     if (initial) surface.body = hit_body;
+#if defined(PT_POINT_VALUES)
+    if (initial && hit_body.w != 0u && matte_before) surface.body.w |= PT_BODY_AFTER_MATTE;
+#endif
 #endif
     ctx.RecordPathIntersection(surface);
     if (ctx.IsPathTerminated()) break;
@@ -2406,6 +2510,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     user_data.psr.light_distance = user_data.psr.main_distance;
     user_data.psr.light = user_data.psr.main_light;
   }
+#endif
+#if defined(PT_POINT_VALUES)
+  if (!initial) pt_cone = cone;
 #endif
 }
 

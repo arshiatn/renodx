@@ -28,6 +28,12 @@
 //               The light's point is not carried but drawn again from the stored seed (PtLightPoint).
 //   Data2.xyz   what arrives at the point (:327 reconnectionIncidentRadiance), without the point's own share of that direction
 //   Data2.w     bits 8 to 11 rcVertexLength, 12 to 15 pathLength, 16 to 23 the triangle's geometry
+// And with the hits' materials (PT_POINT_VALUES), which a matte point's words do not tell:
+//   Data0.y     the top bit PT_BODY_AFTER_MATTE; the light point's three: the try, 6 the sun's, 7 the sky's. The rest stands where a build
+//               without materials reads it (rt_pt_final.hlsl)
+//   Data1.w     the sign PT_BODY_SHINE_DRAWN: the odds are never under 0
+//   Data2.xyz   what arrives, without PtPointValue: that is made again by every move (rt_pt_point_material.hlsli). Until then the odds of
+//               the way back from the point (rcWiPdf) are 0: the library's test of them passes, and the move's own stands in its place
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESERVOIR_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESERVOIR_HLSLI_
 
@@ -41,7 +47,11 @@
   maxM = 0xffff; uint4 body; uint arriving; float body_area; PT_LIGHT_MEMBERS static const uint maxM_again
 #if PT_BODY_POINTS == 3
 // light, odds, draw: the words above. kept: last frame's path (the temporal pass; never stored).
+#if defined(PT_POINT_VALUES)
+#define PT_LIGHT_MEMBERS uint light; float odds; uint draw; bool kept; float3 arrives;
+#else
 #define PT_LIGHT_MEMBERS uint light; float odds; uint draw; bool kept;
+#endif
 #else
 #define PT_LIGHT_MEMBERS
 #endif
@@ -78,6 +88,9 @@ bool RTXDI_InternalSimplePTResample(inout RTXDI_PTReservoir reservoir, const RTX
     reservoir.odds = added.odds;
     reservoir.draw = added.draw;
 #endif
+#if defined(PT_POINT_VALUES)
+    reservoir.arrives = added.arrives;
+#endif
 #if defined(PT_LAST_SCENE_BUILD)
     pt_chosen_kept = added.kept;
 #endif
@@ -109,7 +122,12 @@ RTXDI_PTReservoir RTXDI_MakePTReservoir(const float3 target, const uint seed, co
 #endif
       reservoir.body = pt_named_body;
       reservoir.arriving = pt_named_arriving;
+#if defined(PT_POINT_VALUES)
+      if (pt_named_shine_drawn) reservoir.body.w |= PT_BODY_SHINE_DRAWN;
+      reservoir.arrives = select(pt_named_value > 0.f, reservoir.radiance / pt_named_value, 0.f);
+#else
       reservoir.rcWiPdf = pt_named_share;
+#endif
 #if PT_BODY_POINTS == 3
       reservoir.light = pt_named_light;
       reservoir.odds = pt_named_odds;
@@ -130,12 +148,19 @@ RTXDI_PackedPTReservoir RTXDI_PackPTReservoir(RTXDI_PTReservoir reservoir) {
 #if PT_BODY_POINTS == 3
 #if defined(MUTANT_POINT_DRAW_LOST)
     packed.Data0.y |= 13u << 28;  // tests only: a point no light was picked with
+#elif defined(PT_POINT_VALUES)
+    packed.Data0.y |= ((reservoir.draw & 7u) << 28) | (((reservoir.body.w & PT_BODY_AFTER_MATTE) != 0u) ? 0x80000000u : 0u);
 #else
     packed.Data0.y |= reservoir.draw << 28;
 #endif
     packed.Data1.y |= reservoir.light;
     packed.Data1.w = asuint(reservoir.odds);
+#if defined(PT_POINT_VALUES)
+    if ((reservoir.body.w & PT_BODY_SHINE_DRAWN) != 0u) packed.Data1.w |= 0x80000000u;
+    packed.Data2.xyz = asuint(reservoir.arrives);
+#else
     packed.Data2.xyz = asuint((reservoir.rcWiPdf > 0.f) ? reservoir.radiance / reservoir.rcWiPdf : 0.f);
+#endif
     packed.Data2.w = (packed.Data2.w & 0xFF0000FFu) | (reservoir.rcVertexLength << 8) | (reservoir.pathLength << 12) | ((reservoir.body.w & 0xFF00u) << 8);
 #endif
     packed.Data2.w |= (reservoir.body.w & (PT_BODY_MOVES | PT_BODY_BACK)) << 5;
@@ -150,6 +175,9 @@ void PtLoseBody(inout RTXDI_PTReservoir reservoir) {
   reservoir.worldNormal = float3(0.f, 1.f, 0.f);
   reservoir.weightSum = 0.f;
   reservoir.radiance = 0.f;
+#if defined(PT_POINT_VALUES)
+  reservoir.arrives = 0.f;
+#endif
   reservoir.rcVertexLength = 0u;
   reservoir.pathLength = 0u;
   reservoir.body = 0u;
@@ -183,10 +211,16 @@ bool PtTakePoint(inout RTXDI_PTReservoir reservoir, out RAB_Surface surface) {
     return false;
   }
   reservoir.worldNormal = normal;
+#if defined(PT_POINT_VALUES)
+  // Without its material, which only a move that joins the point reads.
+  surface = PtHitSurface(EyePlace(reservoir.translatedWorldPosition), normal, error_scale, 0.f);
+  reservoir.rcWiPdf = 0.f;
+#else
   surface = PtHitSurface(EyePlace(reservoir.translatedWorldPosition), normal, error_scale,
                          SurfaceTransmittance(FlagsAt(record, body_primitive, BodyPoint(reservoir.body.z))));
   precise const float share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(reservoir.arriving));
   reservoir.rcWiPdf = share;
+#endif
   return true;
 }
 #endif
@@ -201,19 +235,35 @@ RTXDI_PTReservoir RTXDI_UnpackPTReservoir(const RTXDI_PackedPTReservoir packed) 
   reservoir.rcVertexLength = (packed.Data2.w >> 8) & 0xFu;
   reservoir.pathLength = (packed.Data2.w >> 12) & 0xFu;
   reservoir.body.w |= (packed.Data2.w >> 8) & 0xFF00u;
+#if defined(PT_POINT_VALUES)
+  reservoir.draw = (reservoir.body.y >> 28) & 7u;
+  if (reservoir.draw >= (PT_SUN_DRAW & 7u)) reservoir.draw |= 8u;
+  if ((reservoir.body.y >> 31) != 0u) reservoir.body.w |= PT_BODY_AFTER_MATTE;
+#else
   reservoir.draw = reservoir.body.y >> 28;
+#endif
   reservoir.body.y &= 0x0FFFFFFFu;
   reservoir.light = packed.Data1.y & 0xFFFFu;
+#if defined(PT_POINT_VALUES)
+  if ((packed.Data1.w >> 31) != 0u) reservoir.body.w |= PT_BODY_SHINE_DRAWN;
+  reservoir.odds = asfloat(packed.Data1.w & 0x7FFFFFFFu);
+#else
   reservoir.odds = asfloat(packed.Data1.w);
+#endif
   RAB_Surface point_surface;
   if (!PtTakePoint(reservoir, point_surface)) {
     PtLoseBody(reservoir);
     return reservoir;
   }
   reservoir.partialJacobian *= reservoir.body_area;
+#if defined(PT_POINT_VALUES)
+  reservoir.arrives = asfloat(packed.Data2.xyz);
+  reservoir.radiance = reservoir.arrives;
+#else
   // The point's response to the light that arrives is today's (Falcor's f_k at load: Shift.slang:379).
   precise const float3 leaving = asfloat(packed.Data2.xyz) * reservoir.rcWiPdf;
   reservoir.radiance = leaving;
+#endif
   return reservoir;
 #else
   uint record;
@@ -282,8 +332,12 @@ void PtTurnToLight(inout RTXDI_PTReservoir reservoir, RAB_Surface surface, float
   if (reservoir.light >= PT_LIGHT_GONE || reservoir.pathLength != reservoir.rcVertexLength + 1u) return;
   const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), surface, light_point);
   if (light_sample.light == RTXDI_InvalidLightIndex) return;
+#if defined(PT_POINT_VALUES)
+  reservoir.arriving = OctahedralEncode(normalize(PT_LIGHT_SHOWN(light_sample) - surface.position));  // as PtSampleLight
+#else
   reservoir.arriving = OctahedralEncode(normalize(light_sample.position - surface.position));
   reservoir.rcWiPdf = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(reservoir.arriving));
+#endif
 }
 
 // The light a kept path's point, the triangle `from`, sends now, or while pt_asks_last sent then: the rest of the path walked again,
@@ -294,6 +348,8 @@ void PtTurnToLight(inout RTXDI_PTReservoir reservoir, RAB_Surface surface, float
 // new path's shares: the picked one with the pick's, the one its own ray left to with the ray's.
 // src: Falcor@759aad0:Source/Modules/ReSTIRPathTracing/HybridShiftTraceRays.slang:205-291 TraceTemporalUpdate (Falcor's licence;
 // written for our scene, not copied).
+// With the hits' materials: the same walk in rt_pt_point_material.hlsli's PtShiftToPoint.
+#if !defined(PT_POINT_VALUES)
 void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from, float2 light_point, float odds) {
   reservoir.radiance = 0.f;
   if (reservoir.light == PT_LIGHT_GONE || !(reservoir.rcWiPdf > 0.f)) return;
@@ -352,6 +408,7 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from, float2 lig
   }
 }
 #endif
+#endif
 
 void RTXDI_StorePTReservoir(const RTXDI_PTReservoir reservoir, RTXDI_ReservoirBufferParameters parameters, uint2 pixel, uint slot) {
   RTXDI_StorePackedPTReservoir(RTXDI_PackPTReservoir(reservoir), parameters, pixel, slot);
@@ -395,6 +452,9 @@ RTXDI_PTReservoir RTXDI_LoadPTReservoir(RTXDI_ReservoirBufferParameters paramete
       const int light = RAB_TranslateLightIndex(reservoir.light, false);
       reservoir.light = (light == -1) ? PT_LIGHT_GONE : (uint)light;
       if (light == -1) reservoir.radiance = 0.f;
+#if defined(PT_POINT_VALUES)
+      if (light == -1) reservoir.arrives = 0.f;
+#endif
     }
   }
 #endif
@@ -409,7 +469,12 @@ RTXDI_PTReservoir RTXDI_LoadPTReservoir(RTXDI_ReservoirBufferParameters paramete
   if (reservoir.body.w != 0u && reservoir.pathLength == reservoir.rcVertexLength + 1u && slot == g_Const.restirPT.bufferIndices.temporalResamplingInputBufferIndex) {
     const float3 direction = OctahedralDecode(reservoir.arriving);
     const float3 leaving = (dot(reservoir.worldNormal, direction) >= 0.f) ? reservoir.worldNormal : -reservoir.worldNormal;
-    if (SURFACE_OCCLUDED(LeavingOrigin(EyePlace(reservoir.translatedWorldPosition), leaving, 64.f), direction, PT_REACH)) reservoir.radiance = 0.f;
+    if (SURFACE_OCCLUDED(LeavingOrigin(EyePlace(reservoir.translatedWorldPosition), leaving, 64.f), direction, PT_REACH)) {
+      reservoir.radiance = 0.f;
+#if defined(PT_POINT_VALUES)
+      reservoir.arrives = 0.f;
+#endif
+    }
   }
 #endif
 #if defined(PT_LAST_NUMBERS) && (defined(MUTANT_BODY_JACOBIAN_1) || defined(MUTANT_BODY_JACOBIAN_TURNED))

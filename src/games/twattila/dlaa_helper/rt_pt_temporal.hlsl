@@ -29,6 +29,7 @@
 #include "Rtxdi/PT/Decorrelation.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"
 #include "Rtxdi/PT/HybridShift.hlsli"  // first: its light sample's question keeps its name
+#include "./rt_pt_point_material.hlsli"
 #if defined(PT_LAST_SCENE_BUILD)
 #include "./rt_pt_last_scene.hlsli"
 #undef RTXDI_ComputeHybridShift  // rt_pt_fade_number.hlsli's: PtTemporalShift's own calls have it

@@ -493,6 +493,7 @@
 #include "rt_body_links.h"
 #include "rt_compact_bodies.h"
 #include "rt_place_bodies.h"
+#include "rt_place_bodies_materials.h"
 #include "rt_pt_final_bodies.h"
 #include "rt_pt_final_bodies_omm.h"
 #include "rt_pt_final_colour.h"
@@ -1942,7 +1943,7 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = LAYER_SCENE},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HIT_MATERIALS - LAYER_LIGHT, .BaseShaderRegister = 0, .RegisterSpace = 12,
          .OffsetInDescriptorsFromTableStart = LAYER_LIGHT},
-        // The draws' materials (rt_hit_materials.hlsli): space 5's t0 to t23, t26 and u0 to u5. t24 and t25 are the far trees' (rt_tree_cards.hpp).
+        // The draws' materials (rt_hit_materials.hlsli): space 5's t0 to t23, t26, t27 and u0 to u5. t24 and t25 are the far trees' (rt_tree_cards.hpp).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 24, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = HitMaterialData::VIEWS_READ - 26, .BaseShaderRegister = 26, .RegisterSpace = 5,
@@ -8771,6 +8772,7 @@ class RtScene12 {
     // request: every request that could ask one was sent before it on the same queue.
     ++scene_;
     pt_last_ready_ = false;
+    pt_last_materials_ = false;
     const bool last_scene_kept_before = scenes_kept_ == 2;
     const bool last_scene_goes = DecideLastScene(shared, version);
     if (last_scene_refused_) {
@@ -10893,7 +10895,8 @@ class RtScene12 {
           pt_frame.history = torches_same && (keep_shine || (pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_)) && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_) && last_faces_fit
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
 #if defined(RENODX_PT_REUSE_TESTS)
-          pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_;  // the kept paths' words are the other form's
+          // The kept paths' words are the other form's; a body's point with the hits' materials keeps other ones too (rt_pt_reservoir.hlsli).
+          pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_ && (!pt_bodies || PtReadsMaterials() == pt_bodies_materials_);
 #endif
           pt_frame.game_motion = gi_motion != nullptr && bounce_motion_views_[0] == gi_motion;
           pt_frame.game_depth = pt_frame.game_motion && MotionHasDepth(shared);
@@ -10925,7 +10928,7 @@ class RtScene12 {
             if ((pt_constants.flags & PT_BODIES) == 0) return "the bodies are not known";
             if (scenes_kept_ != 2) return "no second scene";
             if (!pt_last_ready_) return "it or its corners are gone";
-            if (HitsReadMaterials()) return "Hit Materials are today's alone";
+            if (PtReadsMaterials() && !pt_last_materials_) return "its materials are gone";
             if (last_set.eye != (last_places_ ? last_places_eye_ : kept_eyes_.slices[previous_positions_slice_])) return "another eye";
             return {};
           }();
@@ -11795,6 +11798,7 @@ class RtScene12 {
           // Asked now, filled by the next trace. The pairs' passes and NRD's first one have no form with bodies.
           bodies_asked_ = TestBodies() && pt_frame.reuse.partners == 0 && !for_nrd;
           pt_bodies_ = pt_bodies;
+          pt_bodies_materials_ = PtReadsMaterials();
           pt_scene_ = body_table_.scene;
           if (PathsAskLastScene() && pt_passes.temporal) {
             last_scene_user_frame_ = frame;
@@ -13781,6 +13785,7 @@ class RtScene12 {
   static constexpr UINT STATIC_TRIANGLES = CORNER_STATIC_TRIANGLES;
   static constexpr uint64_t CORNER_PLACES_BYTES = uint64_t{RECORD_COUNT} * 8;
   static constexpr uint64_t LAST_TABLES_BYTES = (uint64_t{RECORD_COUNT} * 16) + CORNER_PLACES_BYTES;  // KeepLastTables
+  static constexpr uint64_t LAST_HITS_BYTES = HitMaterialData::LastBytes(RECORD_COUNT);
   static_assert(STATIC_TRIANGLES <= 1u << 28 && dlaa_bridge::RT_DYNAMIC_TRIANGLES <= 1u << 28);  // a mesh's triangle leaves 4 bits free: rt_pt_reservoir.hlsli Data0.y
   static constexpr UINT STATIC_UVS = 8u << 20;
   // Behind them: the UVs a request's micromap bakes of moving sets read, three in a row a triangle, one set behind the other from the start
@@ -17172,6 +17177,7 @@ class RtScene12 {
     uint64_t own_bytes = 0;
     ComPtr<ID3D12Resource> records_last;
     ComPtr<ID3D12Resource> places_last;
+    ComPtr<ID3D12Resource> hits_last;  // and HitMaterialData::KeepLast, once there are materials
 #if defined(RENODX_NVAPI_CLUSTERS)
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS cluster_blas_inputs = {};
 #endif
@@ -17384,6 +17390,8 @@ class RtScene12 {
     return false;
 #endif
   }
+  // Whether last frame's scene keeps what the hits' materials need of it.
+  [[nodiscard]] bool LastHitsAsked() const { return PathsAskLastScene() && hit_materials_.Made(); }
   // The second set's bytes: its top level and what moves, the size of the first's, for both are made alike; its clusters' memory where it
   // has some, else what they will take; for ReSTIR PT its corners and tables too.
   [[nodiscard]] uint64_t LastSceneBytes() const {
@@ -17396,6 +17404,7 @@ class RtScene12 {
       bytes += ((clusters != 0) ? clusters : LastSceneStepBytes({}, SizeLastScene()));
     }
     if (PathsAskLastScene() || scene_sets_[1].records_last) bytes += LAST_TABLES_BYTES;
+    if (LastHitsAsked() || scene_sets_[1].hits_last) bytes += LAST_HITS_BYTES;
 #endif
     return bytes;
   }
@@ -17453,6 +17462,9 @@ class RtScene12 {
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.records_last), .last_scene = true, .last_scene_bytes = LAST_TABLES_BYTES});
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.places_last), .last_scene = true});
     }
+    if (set.hits_last) {
+      releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.hits_last), .last_scene = true, .last_scene_bytes = LAST_HITS_BYTES});
+    }
     last_scene_coming_.reset();
   }
   // The second set let go, once no request can ask a scene that points at it. What moves keeps the buffer written last.
@@ -17487,6 +17499,9 @@ class RtScene12 {
       HoldByScene(nullptr, {.heaps = std::move(second.heaps), .resource = std::move(second.own_corners), .last_scene = true, .last_scene_bytes = own_bytes});
       HoldByScene(nullptr, {.resource = std::move(second.records_last), .last_scene = true, .last_scene_bytes = LAST_TABLES_BYTES});
       HoldByScene(nullptr, {.resource = std::move(second.places_last), .last_scene = true});
+      if (second.hits_last) {
+        HoldByScene(nullptr, {.resource = std::move(second.hits_last), .last_scene = true, .last_scene_bytes = LAST_HITS_BYTES});
+      }
       own_turn_ = 0;
     }
     second = {};
@@ -17625,8 +17640,9 @@ class RtScene12 {
       sized.capacity = ((top_bytes != 0) ? placed_capacity_ : 0);
       const bool corners_new = sized.own_bytes != 0 && (top_bytes != 0 || !second.own_corners);
       const bool corners_whole = !tiled_pools_ && sized.own_bytes > second.own_bytes;
+      const bool hits_new = LastHitsAsked() && (corners_new || !second.hits_last);
       // To spare: the allowance is the last trace's, this one's look at the card stands above.
-      last_scene_making_ = std::async(std::launch::async, [this, sized = std::move(sized), parts = std::move(parts), top_bytes, corners_new, corners_whole,
+      last_scene_making_ = std::async(std::launch::async, [this, sized = std::move(sized), parts = std::move(parts), top_bytes, corners_new, corners_whole, hits_new,
                                                            allowed = heaps_allowed_.spare]() mutable -> std::unique_ptr<LastSceneMade> {
         auto made = std::make_unique<LastSceneMade>(LastSceneMade{.set = std::move(sized), .parts = std::move(parts)});
         SceneSet& set = made->set;
@@ -17639,6 +17655,10 @@ class RtScene12 {
           set.records_last = Buffer(uint64_t{RECORD_COUNT} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
           set.places_last = Buffer(CORNER_PLACES_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
           if (!set.records_last || !set.places_last) return nullptr;
+        }
+        if (hits_new) {
+          set.hits_last = Buffer(LAST_HITS_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+          if (!set.hits_last) return nullptr;
         }
         if (corners_new || corners_whole) {
           set.own_corners = PoolBuffer((tiled_pools_ ? uint64_t{TRANSFER_VERTICES} * 16 : set.own_bytes), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -17702,8 +17722,11 @@ class RtScene12 {
 #if defined(RENODX_NVAPI_CLUSTERS)
       if (!goes) {
         const SceneSet sized = SizeLastScene();
-        if (worker_free && (sized.budget.mapped > second.budget.mapped || sized.cluster_room > second.cluster_room || sized.own_bytes > second.own_bytes)
-            && room.bytes >= LastSceneStepBytes(second, sized) + kept) {
+        // The materials came behind the set: a step brings what it keeps of them.
+        const uint64_t hits_bytes = ((LastHitsAsked() && second.records_last && !second.hits_last) ? LAST_HITS_BYTES : 0u);
+        if (worker_free
+            && (sized.budget.mapped > second.budget.mapped || sized.cluster_room > second.cluster_room || sized.own_bytes > second.own_bytes || hits_bytes != 0)
+            && room.bytes >= LastSceneStepBytes(second, sized) + hits_bytes + kept) {
           make(sized, HeapParts(second, sized), 0);
         } else if (last_scene_small_ >= 2 && !LastSceneOnItsWay() && clusters_unsized_ == 0 && !cluster_growing_.valid()) {
           // Two traces in a row went into the first set, and neither a step nor a larger room that would bring one is coming.
@@ -17774,6 +17797,13 @@ class RtScene12 {
           if (set.records_last) {
             second.records_last = std::move(set.records_last);
             second.places_last = std::move(set.places_last);
+          }
+          if (set.hits_last) {
+            if (second.hits_last) {
+              HoldByScene(nullptr, {.resource = std::move(second.hits_last)});
+            }
+            second.hits_last = std::move(set.hits_last);
+            views_change = true;
           }
           second.own_bytes = set.own_bytes;
           // On this queue, before this trace's list, not on the worker's: this queue builds into the standing set's buffers in every second
@@ -17904,6 +17934,9 @@ class RtScene12 {
       HitMaterialData::Room room = hit_materials_.Reset();
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(room.entries)});
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(room.surfaces)});
+      if (scene_sets_[1].hits_last) {  // its view went with theirs
+        releases_.push_back({.value = own_value_ + 1, .resource = std::move(scene_sets_[1].hits_last), .last_scene = true, .last_scene_bytes = LAST_HITS_BYTES});
+      }
       if (!tiled_pools_) {  // whole buffers: their memory goes
         material_corners_.Reset();
         material_blends_.Reset();
@@ -17921,13 +17954,6 @@ class RtScene12 {
       RefuseHitMaterials("the graphics card has no shader model 6.6");
       return false;
     }
-#if defined(RENODX_PT_REUSE_TESTS)
-    // Tests: the bodies' form of rt_place takes the jobs' words that name a draw's material, and writes no entries.
-    if (body_pipelines_) {
-      RefuseHitMaterials("the moving bodies' table is asked for");
-      return false;
-    }
-#endif
     if (!hit_materials_.Made()) {
       // The smaller of now and the last frame's end [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-210].
       if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_before_), shared.rt_frame)) {
@@ -17937,6 +17963,9 @@ class RtScene12 {
       bool made = MakePso(std::data(RT_MATERIAL_DRAWS), std::size(RT_MATERIAL_DRAWS), &material_draws_pipeline_)
                   && MakePso(std::data(RT_PLACE_MATERIALS), std::size(RT_PLACE_MATERIALS), &place_materials_pipeline_)
                   && MakePso(std::data(RT_SCENE_DATA_MATERIALS), std::size(RT_SCENE_DATA_MATERIALS), &scene_data_materials_pipeline_);
+#if defined(RENODX_PT_REUSE_TESTS)
+      made = made && (!body_pipelines_ || MakePso(RT_PLACE_BODIES_MATERIALS, sizeof(RT_PLACE_BODIES_MATERIALS), &place_bodies_materials_pipeline_));
+#endif
 #if defined(RENODX_RECORDER)
       // In the first one's place its build that counts the blends that change under their mesh and material.
       material_draws_pipeline_.Reset();
@@ -18932,6 +18961,7 @@ class RtScene12 {
                                                              .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                              .Buffer = {.NumElements = CORNER_PLACES_BYTES / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
     device_->CreateShaderResourceView(scene_sets_[1].places_last.Get(), &PLACES_VIEW, Descriptor(PLACES_LAST));
+    hit_materials_.ReadLast(scene_sets_[1].hits_last.Get());
     for (UINT table = 0; table < TABLES; ++table) WritePieceView(table, 1);
   }
   // scene_pieces' view in `table`, raw as RTXPT's [NV: DonutGeometryHelpers.hlsli:149-150]; without a buffer null. The first two and the last are the helper's own.
@@ -22498,13 +22528,15 @@ class RtScene12 {
         Transition(second.places_last.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
     };
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    for (const auto& [first, count] : {std::array{0u, uint32_t{LISTED_RECORDS}}, cluster_records_used_}) {
+    const std::array<std::array<uint32_t, 2>, 2> ranges = {std::array{0u, uint32_t{LISTED_RECORDS}}, cluster_records_used_};
+    for (const auto& [first, count] : ranges) {
       if (count == 0) continue;
       list->CopyBufferRegion(second.records_last.Get(), uint64_t{first} * 16, records_.Get(), uint64_t{first} * 16, uint64_t{count} * 16);
       list->CopyBufferRegion(second.places_last.Get(), uint64_t{first} * 8, position_pool_.Get(), CORNER_PLACES_OFFSET + (uint64_t{first} * 8), uint64_t{count} * 8);
     }
     for (D3D12_RESOURCE_BARRIER& barrier : barriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    if (pt_last_materials_) hit_materials_.KeepLast(list, second.hits_last.Get(), ranges);
   }
 
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -23224,6 +23256,8 @@ class RtScene12 {
     const bool tables_kept = last_scene_valid_ && PathsAskLastScene() && scene_sets_[1].records_last;
     if (tables_kept) {
       Mark(list, L"last frame's tables");
+      // All of the last trace's materials or none: what moves has every surface of this trace by now.
+      pt_last_materials_ = HitsReadMaterials() && scene_sets_[1].hits_last && hit_materials_.LastStands();
       KeepLastTables(list);
     }
     const uint64_t clusters_last = std::exchange(cluster_records_used_, {})[1];  // in the last scene
@@ -26923,20 +26957,22 @@ class RtScene12 {
         }
         const uint32_t surface = (brings_materials && mesh.has_corner_values) ? hit_materials_.SurfaceNumber(draw.surface, mesh.record, &no_blend) : 0u;
         const auto swaying = (sway_clustered ? swaying_rows.find(draw.first_vertex) : swaying_rows.end());
+        static_assert((UINT32_MAX >> dlaa_bridge::RT_VALUES_FIRST_SHIFT) < (1u << 30));  // the bodies' two bits stand over the values' number
+#if defined(RENODX_PT_REUSE_TESTS)
+        const bool built = bodies && std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end();
+        const uint32_t body_bits = bodies ? ((body_list << 30) | (built ? BODY_RIGID_NEW : 0u)) : 0u;
+        const uint32_t body_first = bodies ? first_body : 0u;
+#else
+        constexpr uint32_t body_bits = 0;
+        constexpr uint32_t body_first = 0;
+#endif
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | (swaying != swaying_rows.end() ? swaying->second : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
                                                  | (mesh.thin ? PLACE_THIN : 0u) | (mesh.table_cloth ? PLACE_TABLE_CLOTH : 0u) | (listed ? PLACE_LISTED : 0u) | (mesh.omms_off ? PLACE_OMMS_OFF : 0u)
                                                  | (mesh.card != 0 ? PLACE_CARD : 0u),
-#if defined(RENODX_PT_REUSE_TESTS)
-                                             mesh.record, bodies ? first_body : surface,
-                                             bodies ? (std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end() ? BODY_RIGID_NEW : 0u)
-                                                    : (draw.surface >> dlaa_bridge::RT_VALUES_FIRST_SHIFT),
-                                             bodies ? body_list : 0u};
-#else
-                                             mesh.record, surface, draw.surface >> dlaa_bridge::RT_VALUES_FIRST_SHIFT, 0u};
-#endif
+                                             mesh.record, surface, (draw.surface >> dlaa_bridge::RT_VALUES_FIRST_SHIFT) | body_bits, body_first};
         std::memcpy(slot->jobs_data + PLACE_TABLE_BYTES + uint64_t{job_count} * 32, job.data(), sizeof(job));
         ++job_count;
         placed_drawn += draw.instances;
@@ -26997,10 +27033,13 @@ class RtScene12 {
       }
       Mark(list, L"place");
 #if defined(RENODX_PT_REUSE_TESTS)
-      list->SetPipelineState((bodies ? place_bodies_pipeline_ : (hit_materials_.Made() ? place_materials_pipeline_ : place_pipeline_)).Get());
+      const auto& place_pipeline = (bodies ? place_bodies_pipeline_ : place_pipeline_);
+      const auto& place_materials_pipeline = (bodies ? place_bodies_materials_pipeline_ : place_materials_pipeline_);
 #else
-      list->SetPipelineState((hit_materials_.Made() ? place_materials_pipeline_ : place_pipeline_).Get());
+      const auto& place_pipeline = place_pipeline_;
+      const auto& place_materials_pipeline = place_materials_pipeline_;
 #endif
+      list->SetPipelineState((hit_materials_.Made() ? place_materials_pipeline : place_pipeline).Get());
       if (hit_materials_.Made()) {
         hit_materials_.EntriesWritten(list, true);
       }
@@ -33055,6 +33094,14 @@ class RtScene12 {
           request.water_places = !std::ranges::equal(places->bytes, traced_places);
         }
       }
+      // RENODX_TW_PLAY_MOVING_HALVES=1 (tests): in every second frame what moves has its corners' values half the buffer further, as the add-on's
+      // ring lays them (rt_moving_values.hpp): in a take from before it each frame's begin at 0 and write over the last one's.
+      constexpr uint32_t MOVING_HALF = dlaa_bridge::RT_MOVING_VALUES / 2;
+      const size_t moving_bytes = BytesOf(file.resources, VALUE_NAMES[3]).size();
+      const uint32_t moving_shift = ((GetEnvironmentVariableW(L"RENODX_TW_PLAY_MOVING_HALVES", nullptr, 0) != 0 && file.header.frame % 2 == 1
+                                      && moving_bytes <= sizeof(recording::BufferHeader) + (size_t{MOVING_HALF} * dlaa_bridge::RT_VERTEX_VALUE_BYTES))
+                                         ? MOVING_HALF
+                                         : 0u);
       for (const auto& [name, bytes, columns, buffer] : file.resources) {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end()) continue;
@@ -33067,6 +33114,9 @@ class RtScene12 {
         std::vector<StagedPart> parts;
         uint64_t total = 0;
         if (!LayOutRecorded(job.name, job.target, job.bytes, job.columns, &job.staged, &parts, &total, why)) return false;
+        if (job.name == VALUE_NAMES[3]) {
+          job.staged.offset += uint64_t{moving_shift} * dlaa_bridge::RT_VERTEX_VALUE_BYTES;
+        }
         {
           const LoadTimer timer = {.sum = &input_waits_[LOADING_KEEP]};
           job.staged.buffer = LoadBuffer(std::max<uint64_t>(total, 256), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, LOAD_KEPT);
@@ -33110,6 +33160,9 @@ class RtScene12 {
         std::memcpy(request.materials.surfaces.data(), BytesOf(file.fields, SENT_SURFACES).data(), std::span(request.materials.surfaces).size_bytes());
         // The placed draws' first, then those of what moves (main.cpp materials_of).
         request.materials.placed = static_cast<uint32_t>(std::min<size_t>(block->rt_surface_count, request.materials.surfaces.size()));
+        for (dlaa_bridge::RtSurface& moving : std::span(request.materials.surfaces).subspan(request.materials.placed)) {
+          moving.first_value += moving_shift;
+        }
         request.materials.places.resize(BytesOf(file.fields, SENT_PLACES).size() / dlaa_bridge::RT_CONSTANT_ROW_BYTES);
         std::memcpy(request.materials.places.data(), BytesOf(file.fields, SENT_PLACES).data(), std::span(request.materials.places).size_bytes());
         // The ground's levels as the masks: textures of this request's own, filled here once (3 GB a frame at 4096: never copied at a
@@ -34257,6 +34310,7 @@ class RtScene12 {
   uint64_t scenes_kept_ = 1;   // traces a scene is asked for: its own and its followers', with the second set the next one's too
   bool last_scene_valid_ = false;
   bool pt_last_ready_ = false;   // ReSTIR PT may ask it in this frame: it, its tables and all its corners stand (the eye apart)
+  bool pt_last_materials_ = false;  // and its hits' materials
   uint32_t own_turn_ = 0;        // which half of the own piece this scene is built from (OwnPiece)
   uint64_t own_end_bytes_ = 0;   // that scene's part of it
   std::future<std::unique_ptr<LastSceneMade>> last_scene_making_;  // the second set or its step on its worker (null: no memory)
@@ -35017,6 +35071,7 @@ class RtScene12 {
   uint32_t pt_smoothed_set_ = 0;            // the smoothed map its next frame writes
 #if defined(RENODX_PT_REUSE_TESTS)
   bool pt_bodies_ = false;                  // its last frame kept its points as triangles of their bodies
+  bool pt_bodies_materials_ = false;        // and with the hits' materials
   uint32_t pt_scene_ = 0;                   // the scene they are of (BodyTable::scene)
   bool bodies_asked_ = false;               // the next trace fills the table for it
   std::string_view pt_without_last_ = "not asked yet";  // why its last frame did not ask last frame's scene (empty: it did)
@@ -35024,6 +35079,7 @@ class RtScene12 {
   std::vector<uint32_t> played_bodies_;     // a recording's records and answers (BodyRecordsOf)
   ComPtr<ID3D12Resource> played_answers_;
   ComPtr<ID3D12PipelineState> place_bodies_pipeline_;
+  ComPtr<ID3D12PipelineState> place_bodies_materials_pipeline_;  // with the hits' materials
   ComPtr<ID3D12PipelineState> compact_bodies_pipeline_;
   ComPtr<ID3D12PipelineState> body_links_pipeline_;
 #endif

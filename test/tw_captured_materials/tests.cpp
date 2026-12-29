@@ -1291,7 +1291,7 @@ int main(int argc, char** arguments) {
     const std::unique_lock lock(runtime.mutex);
     const material::Surfaces::Look look = {.layout = material::Layout::ROPE, .material = material::surfaces.Request().moving_surfaces.back().material};
     const uint32_t corners = (three[0].corners - 2) * 3;
-    const auto goes_on = [&](uint32_t instance_corners) { return material::surfaces.MovingGoesOn(look, *material::surfaces.ShadersOf(ROPE_SHADER), instance_corners, runtime.captures); };
+    const auto goes_on = [&](uint32_t instance_corners) { return material::surfaces.MovingGoesOn(look, *material::surfaces.ShadersOf(ROPE_SHADER), instance_corners, instance_corners, runtime.captures); };
     Bar("a surface is shared by equal lengths alone", goes_on(corners) && !goes_on(corners - 3));
     material::surfaces.TakeInstances(1);
     Bar("and not over instances' values that are another's", !goes_on(corners));

@@ -271,6 +271,8 @@ $module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_sh
 # And its passes that keep a bounce point as a triangle of its body (rt_body_place.hlsli; RENODX_TW_TEST_PT_BODIES).
 foreach ($pass in @(@('rt_pt_initial', '', $true), @('rt_pt_temporal', '', $true), @('rt_pt_spatial', '', $true), @('rt_pt_spatial', 'PT_MATCHED', $true), @('rt_pt_final', '', $true))) {
   $module_tests += , @($pass[0], "PT_BODY_POINTS=$(if ($env:RENODX_TW_TEST_PT_BODY_POINTS) { $env:RENODX_TW_TEST_PT_BODY_POINTS } else { 1 }) $($pass[1])", "$($pass[0])$(if ($pass[1]) { '_matched' })_bodies", $pass[2])
+  # Form 3 alone has the kept point's material (rt_pt_point_material.hlsli); the last pass reads no path's light.
+  if ($env:RENODX_TW_TEST_PT_BODY_POINTS -eq '3' -and $pass[0] -ne 'rt_pt_final') { $module_materials += $module_tests[-1][2] }
 }
 foreach ($module in $module_tests) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($env:RENODX_TW_RECORDER_BUILD) { $module_passes += $module_tests }
@@ -304,7 +306,7 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
   }
 }
 # RENODX_TW_RECORDER_BUILD set: the bridge recorder and its player too (rt_d3d12.hpp RENODX_RECORDER, tests only; a released helper has none).
-Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_face_fill.h", "$out\rt_face_fill_omm.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h", "$out\rt_lift.h", "$out\rt_lift_omm.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_face_fill.h", "$out\rt_face_fill_omm.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_place_bodies_materials.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h", "$out\rt_lift.h", "$out\rt_lift_omm.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
   # RENODX_PT_LAST_SCENE: the bodies' temporal pass asks last frame's scene (rt_pt_last_scene.hlsli), so the helper keeps it.
@@ -330,6 +332,7 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   # The scene passes that also say which body of last frame is which of this one's (rt_body_map.h), and that table's own.
   Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -D COUNT_CUTS -Fh "$out\rt_compact_bodies.h" -Vn RT_COMPACT_BODIES "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -Fh "$out\rt_place_bodies.h" -Vn RT_PLACE_BODIES "$PSScriptRoot\rt_place.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -D RT_HIT_MATERIALS -Fh "$out\rt_place_bodies_materials.h" -Vn RT_PLACE_BODIES_MATERIALS "$PSScriptRoot\rt_place.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_body_links.h" -Vn RT_BODY_LINKS "$PSScriptRoot\rt_body_links.hlsl"
   # The materials' constants with a count of the blends that change under their mesh and material.
   Dxc -nologo -T cs_6_5 -E main -O3 -D MATERIAL_BLEND_CHECK -Fh "$out\rt_material_draws_check.h" -Vn RT_MATERIAL_DRAWS_CHECK "$PSScriptRoot\rt_material_draws.hlsl"

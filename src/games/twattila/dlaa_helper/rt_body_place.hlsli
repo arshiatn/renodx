@@ -57,6 +57,10 @@ float2 BodyPoint(uint barycentrics) { return float2(barycentrics & 0xFFFFu, bary
 
 // The last BodyPlace's triangle, counted from its record's first.
 static uint body_primitive = 0u;
+#if defined(PT_POINT_VALUES)
+static uint body_record;     // its record
+static float3x3 body_rows;   // its instance's turn into the world
+#endif
 
 // The point `hit` {body, triangle, BodyBarycentrics} of this scene, or while pt_asks_last of last frame's: its place from the map's origin, its face's normal (`back`:
 // turned against the corners' order, as the path met it), the triangle's area in the world, its record, with
@@ -94,6 +98,10 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
   float3 v2;
   TriangleCorners(record, primitive, v0, v1, v2);
   body_primitive = primitive;
+#if defined(PT_POINT_VALUES)
+  body_record = record;
+  body_rows = (float3x3)to_world;
+#endif
   const float2 barycentrics = BodyPoint(hit.z);
   precise const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
   precise const float3 place = mul(to_world, float4(object_position, 1.f));

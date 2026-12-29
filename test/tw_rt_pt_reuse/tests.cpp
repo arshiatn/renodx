@@ -121,7 +121,7 @@ struct Worker {
       // hit the eye's step takes off the screen changes its colour, by up to 1.7 %.
       picture->hit_colour = EVEN_MEAN;
     }
-    stage = std::make_unique<Stage>(gpu.get(), picture.get());
+    stage = std::make_unique<Stage>(gpu.get(), picture.get(), repository);
     pairs = std::make_unique<PairTest>(gpu.get(), picture.get(), stage.get(), repository, include, "patterns");
     if (part == "sky_walk" || FadePlays::Has(part)) {
       picture->sky_cube = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};

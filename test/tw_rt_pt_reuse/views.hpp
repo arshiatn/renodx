@@ -27,6 +27,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_body_map.h"
 #include "../tw_rt_pt/sky_map.hpp"
+#include "../tw_rt_pt/slots.hpp"
 #include "../tw_rt_pt/temporal.hpp"
 
 namespace tw_rt_pt {
@@ -115,6 +116,7 @@ struct View {
   float sun_degrees = 0.f;             // Picture::LightWithSoftSun
   std::optional<tw_haze::Fog> haze = std::nullopt;  // Picture::haze
   const SkyMap* sky_map = nullptr;                  // the paths' sky; else the picture's
+  std::optional<SlotsRoom> material = std::nullopt;  // every hit's, in the truth too (GiveMaterial); without: the builds without materials
   // With last frame's scene: the frame that builds none, where nothing may move, and the one that is not given last frame's.
   std::optional<uint32_t> builds_none = std::nullopt;
   std::optional<uint32_t> misses_last = std::nullopt;
@@ -183,7 +185,7 @@ inline std::array<double, 3> ObjectPlace(const BodyPose& pose, const std::array<
 
 class Stage {
  public:
-  Stage(Gpu* gpu, Picture* picture) : gpu_(gpu), picture_(picture), kept_light_(gpu->Writable(64)) {
+  Stage(Gpu* gpu, Picture* picture, std::string repository) : gpu_(gpu), picture_(picture), repository_(std::move(repository)), kept_light_(gpu->Writable(64)) {
     picture_->added["light_kept"] = {.resource = kept_light_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 4};
   }
 
@@ -204,7 +206,7 @@ class Stage {
     chain.even_hits = true;
     chain.object_normals = true;
     chain.one_material = view.one_material;
-    picture_->module_defines = form.module_defines;
+    BuildPasses(view, form.module_defines);
     picture_->changes = form.changes;
     picture_->haze = view.haze;
     if (view.sky_map != nullptr) {
@@ -280,7 +282,7 @@ class Stage {
   // halves of a pixel's sum and of its luminance's squares. `seen` after each frame.
   std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames, const std::function<bool(uint32_t)>& seen = nullptr, uint32_t first = 0) {
     Chain chain(picture_);
-    picture_->module_defines.clear();
+    BuildPasses(view, {});
     chain.frame.arm = PtArm::INITIAL_ONLY;
     chain.frame.minimum_throughput = 0.f;
     chain.frame.lean = false;
@@ -342,6 +344,11 @@ class Stage {
   Gpu* Card() const { return gpu_; }
 
  private:
+  void BuildPasses(const View& view, const std::vector<std::string>& defines) {
+    picture_->module_defines.clear();
+    if (view.material) hit_frame_ = GiveMaterial(gpu_, repository_, *view.material, picture_);
+    picture_->module_defines.insert(picture_->module_defines.end(), defines.begin(), defines.end());
+  }
   bool Place(const Moment& moment, const View& view) {
     picture_->lamp_power = moment.lamps;
     picture_->lamp_shift = moment.lamps_moved;
@@ -479,7 +486,8 @@ class Stage {
 
   Gpu* gpu_;
   Picture* picture_;
-  ComPtr<ID3D12Resource> kept_light_, sum_;
+  std::string repository_;
+  ComPtr<ID3D12Resource> kept_light_, sum_, hit_frame_;
   std::array<Row4, 4> kept_ = {};
   std::vector<BodyPose> bodies_;
   ComPtr<ID3D12Resource> body_map_, body_words_;

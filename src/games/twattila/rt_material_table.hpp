@@ -30,6 +30,7 @@
 #include "./rt_material.hpp"
 #include "./rt_material_forms.h"
 #include "./rt_material_inputs.hpp"
+#include "./rt_moving_values.hpp"
 #include "./rt_rock_key.hpp"
 #include "./vertex_fetch.hpp"
 
@@ -308,7 +309,7 @@ class Surfaces {
     capture_values.clear();
     added_corners.clear();
     corners_ = 0;
-    moving_corners_ = 0;
+    moving_ring_.EndFrame();
     instances_ = 0;
     frame_written_ = 0;
     ground_ = {};
@@ -371,12 +372,12 @@ class Surfaces {
   // Whether a moving draw may share the surface of the one before it, the last of `captures`: nothing that the surface says differs, and its values
   // follow that one's [NV: a surface's material is one record that its instances share, RTXPT Sample.cpp:1486-1515]. Constants of its own belong to
   // one draw alone, and a rigid object's rows stand behind its corners: the next draw's corners do not follow them.
-  [[nodiscard]] bool MovingGoesOn(const Look& look, const Shaders& shaders, uint32_t instance_corners, std::span<const dlaa_bridge::RtCapture> captures) const {
+  [[nodiscard]] bool MovingGoesOn(const Look& look, const Shaders& shaders, uint32_t corners, uint32_t instance_corners, std::span<const dlaa_bridge::RtCapture> captures) const {
     if (moving_surfaces_.empty() || capture_surfaces.size() != captures.size() || capture_surfaces.back() != dlaa_bridge::RT_SURFACES + moving_surfaces_.size()) return false;
     const dlaa_bridge::RtSurface& last = moving_surfaces_.back();
     const uint32_t first_instance = capture_values.back();
     return look.registers == 0 && last.registers == 0 && look.material == last.material && static_cast<uint32_t>(look.layout) == last.layout
-           && look.layout != Layout::RIGID && instance_corners == last.instance_corners
+           && look.layout != Layout::RIGID && instance_corners == last.instance_corners && moving_ring_.GoesOn(corners)
            && (shaders.instances.output ? (first_instance != dlaa_bridge::RT_NO_CORNERS && first_instance + (captures.back().vertex_count / instance_corners) == instances_)
                                         : first_instance == dlaa_bridge::RT_NO_CORNERS);
   }
@@ -415,12 +416,12 @@ class Surfaces {
     // A rock's material comes with a later draw, which looks for a mesh that stays.
     if (shaders.is_depth_draw || corners % instances != 0 || (corners / instances) % 3 != 0 || WriterOf(pixel_shader) == nullptr) return false;
     if ((goes_on || !MovingListsFull(captures))
-        && corners <= dlaa_bridge::RT_MOVING_VALUES - moving_corners_ && (!shaders.instances.output || InstancesFit(instances))) {
+        && moving_ring_.Find(corners) && (!shaders.instances.output || InstancesFit(instances))) {
       return true;
     }
     if (!std::exchange(moving_full_logged_, true)) {
       renodx::utils::log::w(std::format("[Total War] Hit materials: no room for more of what moves ({} draws with {} corners, {} captures in the frame): the others have no material (said once a scene).",
-                                        moving_surfaces_.size(), moving_corners_, captures));
+                                        moving_surfaces_.size(), moving_ring_.Taken(), captures));
     }
     return false;
   }
@@ -434,16 +435,17 @@ class Surfaces {
   // As Take, of a moving draw that fits: `corners` in the moving values, `instance_corners` of them an instance's. `goes_on`: with the last one's
   // surface, which says where the first of its draws has its values.
   Draw TakeMoving(const Look& look, uint32_t corners, uint32_t instance_corners, bool goes_on) {
+    const uint32_t first_value = moving_ring_.Take(corners);
     if (!goes_on) {
       moving_surfaces_.emplace_back();
       FillSurface(look, dlaa_bridge::RT_SURFACES + static_cast<uint32_t>(moving_surfaces_.size()));
-      moving_surfaces_.back().first_value = moving_corners_;
+      moving_surfaces_.back().first_value = first_value;
       moving_surfaces_.back().instance_corners = instance_corners;
     }
     return {.number = dlaa_bridge::RT_SURFACES + static_cast<uint32_t>(moving_surfaces_.size()),
             .material = look.material,
             .writer = look.writer,
-            .first_value = std::exchange(moving_corners_, moving_corners_ + corners)};
+            .first_value = first_value};
   }
 
   // The surface of a rock's depth draw (`key`), for the captured mesh `mesh`: without a material until FillRock.
@@ -991,7 +993,7 @@ class Surfaces {
   std::vector<dlaa_bridge::RtSurface> moving_surfaces_;
   std::vector<Rock> rocks_;  // this frame's, by their depth draws
   uint32_t corners_ = 0;
-  uint32_t moving_corners_ = 0;
+  MovingValueRing moving_ring_;
   uint32_t instances_ = 0;
   uint32_t frame_written_ = 0;
   dlaa_bridge::GroundRequest ground_;  // this frame's

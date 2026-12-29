@@ -162,6 +162,14 @@
 #define GROUND_CONSTANT_REGISTERS 2538u  // of all eight
 #define GROUND_REGISTERS          (GROUND_CONSTANTS + GROUND_CONSTANT_REGISTERS)
 
+// The last trace's of the hits' materials, for the rays in its scene (dlaa_helper/rt_material_hits.hlsli hit_last), in bytes: its HitFrame, the
+// entries of what moved, each record's word.
+#define HIT_LAST_MOVING_FIRST   64u  // behind HitFrame: hit_entries' first of what moves
+#define HIT_LAST_ENTRIES        128u
+#define HIT_LAST_ENTRY_BYTES    128u
+#define HIT_LAST_MOVING_ENTRIES 65536u
+#define HIT_LAST_WORDS          (HIT_LAST_ENTRIES + HIT_LAST_MOVING_ENTRIES * HIT_LAST_ENTRY_BYTES)
+
 #ifdef __cplusplus
 namespace twattila::rt_material {
 
