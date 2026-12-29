@@ -7,6 +7,7 @@
 #if !defined(RT_NO_LIGHT_LIST)
 #define RT_LIGHT_LIST 1  // Torch and Fire Lights "All"
 #define RT_LIGHT_REAL_FORM 1  // Torch Light "Real"
+#define RT_LIGHT_SHORT_SHADOW 1  // Torch and Fire Shadows "All"
 #endif
 #include "../rt_local_lights.hlsli"
 
@@ -64,6 +65,9 @@ Texture2D<float4> gbuffer_channel_1_sampler : register(t0);
 Texture2D<float4> gbuffer_channel_2_sampler : register(t1);
 Texture2D<float4> gbuffer_channel_3_sampler : register(t2);
 Texture2D<float4> gbuffer_channel_4_sampler : register(t3);
+#if defined(RT_LIGHT_SHORT_SHADOW)
+#include "../torch_march.hlsli"
+#endif
 Texture2D<float4> s_ssao : register(t4);
 
 
@@ -225,7 +229,8 @@ void main(
   r0.w = 1;
   o0.xyzw = RtLocalLightOcclusion(r5.x) * r0.xyzw;
 #if defined(RT_LIGHT_REAL_FORM)
-  const float real_visibility = RtLocalLightVisibility(int2(v0.xy), v3);
+  float real_visibility;
+  const bool real_listed = RtLocalLightTraced(int2(v0.xy), v3, real_visibility);
   if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
     o0.xyz = 0;
     // Not worked out in the shadow, which is the whole torch where the helper lights it [NV: RTXPT PathTracerNEE.hlsli:211], nor past
@@ -236,6 +241,8 @@ void main(
     }
   }
   o0.xyz *= real_visibility;
+  [branch]
+  if (!real_listed && any(o0.xyz > 0.f)) o0.xyz *= TorchShortShadow(v0.xy, v3.xyz);
 #else
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
 #endif

@@ -373,7 +373,7 @@ void main(uint thread : SV_GroupThreadID)
   GroupMemoryBarrierWithGroupSync();
 #endif
 
-  // At most two screens' marching in all (a group a wave of 64 pixels): the brightest first, a light past it left lit
+  // At most two screens' marching in all (a group a wave of 64 pixels): the brightest first, a light past it left lit, marked
   // (near the camera each light's reach covers most of the screen, 0.9 ms at 4K on an RTX 5090).
   if (thread == 0u)
   {
@@ -404,7 +404,13 @@ void main(uint thread : SV_GroupThreadID)
         const int3 waves = light_dispatches[light][counted].wave_count;
         light_groups += waves.x * waves.y * waves.z;
       }
-      if (groups + light_groups > budget) continue;
+      if (groups + light_groups > budget)
+      {
+#ifdef SSS_LIGHTS_WHOLE_LIST
+        t_rw_lights[LIST_LIGHTS + 1u + light].w = 1.f;  // no bits: its own light draw makes its shadow (rt_local_lights.hlsli)
+#endif
+        continue;
+      }
       for (int dispatch = 0; dispatch < light_dispatch_counts[light]; ++dispatch)
       {
         const DispatchData data = light_dispatches[light][dispatch];

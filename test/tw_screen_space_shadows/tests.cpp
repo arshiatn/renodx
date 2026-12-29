@@ -1478,6 +1478,8 @@ static void TestBattleLights(const std::string& before) {
   // R-817: the pick is sss_lights_reach (Attila's embedded light forms read its R_j): the z of the header (the session's
   // largest reach) and of each dispatch's second entry (its R_j) is f6408aa1's 0.
   for (size_t index = 0; index < now.dispatches.size(); index += 2) now.dispatches[index][2] = 0;
+  // A listed light past the march's budget carries a mark in its colour's w since Torch and Fire Shadows "All"; f6408aa1 had none.
+  for (size_t rank = 0; rank < lights::internal::LIST_LIGHTS; ++rank) now.list[lights::internal::LIST_LIGHTS + 1 + rank][3] = 0.f;
   const auto old_bytes = ReadFile(before + "\\sss_lights_f6408aa1.cso");
   REQUIRE(!old_bytes.empty());
   REQUIRE(SUCCEEDED(device->CreateComputeShader(old_bytes.data(), old_bytes.size(), nullptr, objects.lights.shader.ReleaseAndGetAddressOf())));

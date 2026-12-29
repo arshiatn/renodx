@@ -20,6 +20,8 @@ Ambient occlusion, light bounce, shadows and reflections on the screen
   [XEGTAO_LICENSE.txt]
 - Screen-space shadows: Bend Studio, Copyright 2023 Sony Interactive Entertainment, Apache License 2.0.
   Changed by this mod. [APACHE_LICENSE-2.0.txt]
+- Short shadows of all the other torches: ray march by Tomasz Stachowiak, Copyright (c) 2023, called as the Bevy engine
+  does, both Apache License 2.0. Changed by this mod. [APACHE_LICENSE-2.0.txt]
 - Joint bilateral upsampling of those shadows: Toru, from a RenoDX mod, Copyright (c) 2025 Carlos Lopez Jr., MIT License.
   [SVGF_LICENSE.txt]
 - The nested maps of the smoke's shadows without rays: after NVIDIA's Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION,

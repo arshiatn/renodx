@@ -1,4 +1,4 @@
-// 0x0D7A1213 (pointlightlinearfalloff skinlm highdef): deferred point lights, instanced (the light's position
+// 0xFD3BF1A8 (pointlightsmoothfalloff skinlm lowdef): deferred point lights, instanced (the light's position
 // and reach per instance: POSITION2, v3). Ray tracing: x the light's traced visibility
 // (twattila/rt_scene.hpp InstallPointLights; rt_local_lights.hlsli).
 // Its temporaries precise and each x * y + z a mad: the game's instructions, bit for bit on WARP
@@ -7,6 +7,7 @@
 #if !defined(RT_NO_LIGHT_LIST)
 #define RT_LIGHT_LIST 1  // Torch and Fire Lights "All"
 #define RT_LIGHT_REAL_FORM 1  // Torch Light "Real"
+#define RT_LIGHT_SHORT_SHADOW 1  // Torch and Fire Shadows "All"
 #endif
 #include "../rt_local_lights.hlsli"
 
@@ -63,6 +64,9 @@ Texture2D<float4> gbuffer_channel_1_sampler : register(t0);
 Texture2D<float4> gbuffer_channel_2_sampler : register(t1);
 Texture2D<float4> gbuffer_channel_3_sampler : register(t2);
 Texture2D<float4> gbuffer_channel_4_sampler : register(t3);
+#if defined(RT_LIGHT_SHORT_SHADOW)
+#include "../torch_march.hlsli"
+#endif
 
 
 // 3Dmigoto declarations
@@ -130,8 +134,9 @@ void main(
   r3.xyzw = real_channel_3.xyzw;
   r0.x = r2.w * r0.w;
   r0.y = max(0, r1.x);
-  r0.x = r0.x * r0.y;
+  r0.xz = r0.xz * r0.yz;
   r0.xyw = v2.xyz * r0.xxx;
+  const float real_facing = r1.x;
   r1.yzw = mad(r1.xxx, float3(0.800000012,0.899999976,0.300000012), float3(0.300000012,0.5,0.300000012));
   r1.yzw = saturate(float3(0.694444418,0.694444418,0.444444448) * r1.yzw);
   r2.w = mad(r1.x, r1.y, 0.300000012);
@@ -155,20 +160,24 @@ void main(
   const float3 real_matte = r1.xyz;
   const float3 real_shine = r0.xyw * r1.www;
   r0.xyw = mad(r0.xyw, r1.www, r1.xyz);
-  o0.xyz = r0.zzz * r0.xyw;
+  o0.xyz = saturate(r0.zzz * r0.xyw);
   o0.w = 1;
 #if defined(RT_LIGHT_REAL_FORM)
-  const float real_visibility = RtLocalLightVisibility(int2(v0.xy), v3);
+  float real_visibility;
+  const bool real_listed = RtLocalLightTraced(int2(v0.xy), v3, real_visibility);
   if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
     o0.xyz = 0;
     // Not worked out in the shadow, which is the whole torch where the helper lights it [NV: RTXPT PathTracerNEE.hlsli:211], nor past
     // the reach [NV: Donut lighting.hlsli:106-107].
     if (real_visibility != 0 && real_distance < v3.w) {
       const TwPointLightSurface real_surface = {real_channel_1, real_channel_2, real_channel_3, real_place, TW_POINT_LIGHT_SKIN};
-      o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, true, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1));
+      o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, false, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1));
     }
   }
   o0.xyz *= real_visibility;
+  // Skin past 90 degrees is lit through itself: no shadow of the surface's own side.
+  [branch]
+  if (!real_listed && real_facing > 0.f && any(o0.xyz > 0.f)) o0.xyz *= TorchShortShadow(v0.xy, v3.xyz);
 #else
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
 #endif

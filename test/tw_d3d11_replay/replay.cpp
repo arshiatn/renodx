@@ -291,7 +291,8 @@ static std::vector<uint8_t> Bytes(const Frame& frame, const json& event, const s
 static bool accept_older = false;
 
 // `bytes` over `settings` (its defaults, or zeros): all of it, or with --older its first part, as the modules' settings only
-// ever grew at their end. False: another size.
+// ever grew at their end (sss::Settings' lights_every fills a byte that was padding, 0 in every recording of D:\Dev\d11_dumps).
+// False: another size.
 template <typename T>
 static bool ReadSettings(std::span<const uint8_t> bytes, T* settings) {
   if (bytes.size() != sizeof(T) && !(accept_older && !bytes.empty() && bytes.size() < sizeof(T))) return false;
@@ -480,7 +481,10 @@ static void Restore(const Frame& frame, ID3D11Resource* resource, const Copy* co
     initial = Make(*copy);
   }
   Crumb(std::format("setup: restore {}", copy->id));
-  if (initial) {
+  if (initial && copy->kind == "buffer") {
+    // A buffer that has grown since the dump (sss.lights_list's last row) keeps its own bytes past the dump's.
+    context->CopySubresourceRegion(resource, 0, 0, 0, 0, initial.Get(), 0, nullptr);
+  } else if (initial) {
     context->CopyResource(resource, initial.Get());
   } else {
     Upload(resource, *copy);
@@ -1251,7 +1255,8 @@ static std::string ApplySettings(const json* values, sss::Settings* settings) {
                                                 {"thin_light", &settings->thin_light}, {"light_range", &settings->light_range}};
   const std::map<std::string, bool*> bools = {{"ignore_edges", &settings->ignore_edges}, {"precision_offset", &settings->precision_offset},
                                               {"sample_along_ray", &settings->sample_along_ray}, {"mirror_edges", &settings->mirror_edges},
-                                              {"auto_thickness", &settings->auto_thickness}, {"coloured", &settings->coloured}};
+                                              {"auto_thickness", &settings->auto_thickness}, {"coloured", &settings->coloured},
+                                              {"lights_every", &settings->lights_every}};
   for (const auto& [key, value] : values->items()) {
     if (const auto found = floats.find(key); found != floats.end()) {
       *found->second = value.get<float>();
@@ -3625,12 +3630,14 @@ static Synthetic MakeSynthetic(uint32_t seed) {
 
 // The module calls one frame makes (sss: plain with Softness in frame 1, extended with Softer and Auto Thickness from
 // frame 2: its penumbra, made in frame 2, is an event input from frame 3 on; two light draws a frame, marched from frame
-// 2 on: last frame's), then the game's AO draw (bitmask at 3/4, Temporal Smoothing and the Denoiser) and its sun draw
-// (Light Bounce at half, the Denoiser; Directional in frame 3) through the callbacks as command_action runs them (RunDraw).
+// 2 on: last frame's, with Torch and Fire Shadows "All" and a range, b9's last row), then the game's AO draw (bitmask at
+// 3/4, Temporal Smoothing and the Denoiser) and its sun draw (Light Bounce at half, the Denoiser; Directional in frame 3)
+// through the callbacks as command_action runs them (RunDraw).
 static void RunSynthetic(const Synthetic& s, int frame) {
   auto& sss_runtime = sss::internal::runtime;
   ++sss_runtime.frame;
-  sss_runtime.settings = {.enabled = true, .samples = 120.f, .softness = ((frame == 1) ? 1.5f : 0.f), .lights = 4};
+  sss_runtime.settings = {.enabled = true, .samples = 120.f, .softness = ((frame == 1) ? 1.5f : 0.f), .lights_every = lights::EVERY_LIGHT,
+                          .lights = 4, .light_range = 1000.f};
   if (frame >= 2) {
     sss_runtime.settings.auto_thickness = true;
     sss_runtime.settings.sun_disk = 2.f;
@@ -4135,6 +4142,23 @@ static bool SelfTest(const fs::path& folder) {
             == std::vector<std::string>{"UNJUDGED: case bounce.apply_per_pixel: branch not reached"});
       only_events.clear();
       settings_override = json();
+    }
+    // Torch and Fire Shadows "All" and its range are in the lights' constants (b9's last row): with either changed they differ
+    // from the dump's; the same case at the dump's own values does not.
+    if (const json* lights_event = FindEvent(frame, "sss.lights"); lights_event != nullptr && lights::EVERY_LIGHT) {
+      const auto constants_equal = [&](const char* what, const json& values) {
+        Kept kept;
+        settings_override = {{"lights", values}};
+        const auto replayed = Replay(frame, *lights_event, &kept, false);
+        settings_override = json();
+        CHECK(replayed.replayed && replayed.unreached.empty());
+        return Check(what, frame, *lights_event, replayed, [&](const std::string& name) {
+          return (name == "sss.lights_constants") ? Find(frame, *lights_event, "after", name) : nullptr;
+        }, nullptr);
+      };
+      CHECK(constants_equal("case lights at the dump's values", {{"lights_every", true}, {"light_range", 1000.f}}));
+      CHECK(!constants_equal("CONTROL case lights.lights_every off", {{"lights_every", false}}));
+      CHECK(!constants_equal("CONTROL case lights.light_range 900", {{"light_range", 900.f}}));
     }
     // --chain 2 (3.5, S10) on the last frame (Directional Light Bounce on there): run 2 twice byte equal, its outputs
     // written, then equal against themselves.

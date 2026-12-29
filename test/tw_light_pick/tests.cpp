@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -253,7 +254,7 @@ std::vector<Light> Listed(const Scene& scene) {
   std::vector<Light> listed(words[LIST_LIGHTS * 4]);
   for (size_t index = 0; index < listed.size(); ++index) {
     std::memcpy(listed[index].place.data(), &words[index * 4], 16);
-    std::memcpy(listed[index].colour.data(), &words[(LIST_LIGHTS + 1 + index) * 4], 16);
+    std::memcpy(listed[index].colour.data(), &words[(LIST_LIGHTS + 1 + index) * 4], 12);  // its w marks a light past the march's budget
   }
   return listed;
 }
@@ -366,7 +367,9 @@ void TestShortLists(const Scene& scene, const std::string& folder) {
         Pick(scene, shader);
         return std::array{Read(scene.dispatches.buffer.Get()), Read(scene.coordinates.buffer.Get()), Read(scene.arguments.Get()), Read(scene.list.buffer.Get())};
       };
-      const auto first = outputs(tree.Get());
+      auto first = outputs(tree.Get());
+      // The shader before marks no light past the march's budget in its colour's w (Torch and Fire Shadows "All").
+      for (size_t rank = 0; rank < first[3][LIST_LIGHTS * 4]; ++rank) first[3][((LIST_LIGHTS + 1 + rank) * 4) + 3] = 0;
       apart += (first == outputs(base.Get())) ? 0 : 1;
       listed += first[3][LIST_LIGHTS * 4];
     }
@@ -605,12 +608,12 @@ int main(int argc, char** argv) {
     Stop("device");
   }
   const Scene scene = MakeScene();
-  TestNanColours(scene, argv[1]);
-  TestNanDistance(scene, argv[1]);
-  TestShortLists(scene, argv[1]);
-  TestLongLists(scene, argv[1]);
-  TestEveryPlace(scene, argv[1]);
-  TestScore(scene, argv[1]);
+  // Each case's time: a run ended by its time limit shows whether it was slow or stood still.
+  for (const auto test : {TestNanColours, TestNanDistance, TestShortLists, TestLongLists, TestEveryPlace, TestScore}) {
+    const auto start = std::chrono::steady_clock::now();
+    test(scene, argv[1]);
+    std::printf("   %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+  }
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }

@@ -660,8 +660,10 @@ int RealLights(const std::filesystem::path& repository) {
   }
   std::map<int, std::array<Shader, 2>> shaders;  // as the add-on's, and without the row's code
   for (const Variant& variant : VARIANTS) {
-    const std::filesystem::path file = repository / "src" / "games" / "twattila" / "shaders" / Format("pointlight%02d_0x%08X.%s.hlsl", variant.index, variant.hash, variant.target);
-    shaders[variant.index] = {CompilePixel(file, variant.target, {}), CompilePixel(file, variant.target, {{"RT_NO_LIGHT_LIST", "1"}})};
+    // Ours of the ps_4_0 ones are ps_4_1 (their Gather, torch_march.hlsli).
+    const std::string target = (std::string_view(variant.target) == "ps_4_0" ? "ps_4_1" : variant.target);
+    const std::filesystem::path file = repository / "src" / "games" / "twattila" / "shaders" / Format("pointlight%02d_0x%08X.%s.hlsl", variant.index, variant.hash, target.c_str());
+    shaders[variant.index] = {CompilePixel(file, target.c_str(), {}), CompilePixel(file, target.c_str(), {{"RT_NO_LIGHT_LIST", "1"}})};
     if (shaders[variant.index][0].made == nullptr || shaders[variant.index][1].made == nullptr) return 1;
   }
   struct Run {

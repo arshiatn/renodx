@@ -47,8 +47,8 @@ def main():
       "asked": cut(compact, r"else if [(]([^\n]+DRAW_UNIT[^\n]+)[)] [{]\n", "the shader's test"),
       "read": cut(compact, r"!InViewRange[(]asfloat[(]place[)], sway_view\[2\], (f16tof32[(][^)]+[)])[)];\n", "the shader's units range"),
       "sea": cut(core, r"runtime[.]positions = [{]\n[^;]+?[.]size = [{]render_size\[0\], render_size\[1\], (.+?),\n", "rt_positions' sea"),
-      "screen": cut(screen, r"settings[.]light_range = ([^;]+);", "the screen-space lights' range").replace(
-          "settings.units_per_metre", f"""({cut(screen, r"settings[.]units_per_metre = ([^;]+);", "the screen-space lights' scale")})"""),
+      "screen": cut(screen, r"const float light_range = ([^;]+);", "the screen-space lights' range").replace(
+          "units_per_metre", f"""({cut(screen, r"const float units_per_metre = ([^;]+);", "the screen-space lights' scale")})"""),
       "eye": cut(helper, r"if [(]eye_\[3\] != 0[.]f[)] constants->eye\[3\] = ([^;]+);", "the scale the shaders get"),
       "shader_units": cut(camera, r"static float UnitsPerMetre[(][)] [{]\n  return ([^;]+);", "the shaders' UnitsPerMetre"),
       "units": cut(helper, r"static float UnitsPerMetre[(][^\n]+\n    return ([^;]+);", "UnitsPerMetre"),
