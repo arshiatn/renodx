@@ -276,7 +276,7 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface prev
 // PT\TemporalResampling.hlsli:342-359; Lin et al. 2022, "Generalized Resampled Importance Sampling", (35), (36)]. RTXDI's GI passes ask for
 // the light alone, and their ray ends just before the sample: a pixel behind a thin sheet then counts as one that could have found the lit
 // side, and beside walls without thickness, leaves, cloth and sails up to a quarter of the light is gone (NVIDIA's plain room with cloth).
-// [OURS: the join. NVIDIA's programs run these GI passes with the plain weight and limits (RTXPT RtxdiApplicationBridge.hlsli:785-795,
+// [OURS OP-644: the join. NVIDIA's programs run these GI passes with the plain weight and limits (RTXPT RtxdiApplicationBridge.hlsli:785-795,
 // FullSample RAB_SpatialHelpers.hlsli:37-48, RTX Remix ResamplingFunctions.slangh:1515-1541).]
 float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
 #if defined(GI_EXACT_WEIGHTS)
