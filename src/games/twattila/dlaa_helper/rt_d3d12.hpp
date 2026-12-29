@@ -570,6 +570,11 @@
 #include "rt_lift.h"          // dxc -Fh (build.ps1, recorder builds)
 #include "rt_lift_omm.h"      // dxc -Fh (build.ps1, recorder builds)
 #define RENODX_RECORDER 1
+#if defined(RENODX_NVAPI_CLUSTERS)
+#include "./rt_validation.hpp"
+#define RENODX_RAY_VALIDATION 1
+#endif
+#include "./rt_viewer.hpp"
 #endif
 
 // The DLAA helper's ray tracing (bridge v4-v6; the addon's rt_scene.hpp): DXR needs a 64-bit process, the Total War
@@ -1027,6 +1032,17 @@ class RtScene12 {
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
+#if defined(RENODX_RAY_VALIDATION)
+    // RENODX_TW_RT_VALIDATION=1 (tests): NVIDIA's ray tracing validation, before the device's first ray tracing question (OPTIONS5 below).
+    // =late (its test): behind all of them, where NVAPI has to refuse it.
+    std::array<wchar_t, 8> validation_asked = {};
+    const DWORD validation_letters = GetEnvironmentVariableW(L"RENODX_TW_RT_VALIDATION", validation_asked.data(), static_cast<DWORD>(validation_asked.size()));
+    const bool validation_late = std::wstring_view(validation_asked.data()) == L"late";
+    const bool validation_first = std::wstring_view(validation_asked.data()) == L"1";
+    if (validation_first) {
+      ray_validation_.Start(device_.Get());
+    }
+#endif
 #if defined(RENODX_AFTERMATH)
     // RENODX_TW_AFTERMATH (R-114): a GPU crash dump of this device also names the resources it touched and the shaders'
     // errors (no event markers: their CPU cost goes into every command list). Said on the ready line.
@@ -1040,6 +1056,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RECORDER)
     PlayStamp("device");
+    StartViewer(device_.Get());
 #endif
     static const long test_removal_at = TestCallAt(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL");
     static std::atomic<long> test_devices = 0;
@@ -2828,6 +2845,16 @@ class RtScene12 {
 #if defined(RENODX_AFTERMATH)
     slow_report_ += aftermath_note;
 #endif
+#if defined(RENODX_RAY_VALIDATION)
+    if (validation_late) {
+      ray_validation_.Start(device_.Get());
+    }
+    slow_report_ += ((validation_letters == 0 || validation_first || validation_late) ? ray_validation_.State()
+                                                                                      : " Ray tracing validation refused: RENODX_TW_RT_VALIDATION is 1 or late.");
+    if (std::array<wchar_t, 8> fault = {}; GetEnvironmentVariableW(L"RENODX_TW_TEST_RT_FAULT", fault.data(), static_cast<DWORD>(fault.size())) != 0) {
+      slow_report_ += PlantRayFault(device_.Get(), queue_.Get(), fault.data(), ray_validation_.On());
+    }
+#endif
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded run whose helper never said so (a helper without the term plays one IGN for all seeds).
     if (noise_seed_ != 0) {
@@ -3282,6 +3309,12 @@ class RtScene12 {
     scenes_kept_ = 1;
     std::erase_if(held_by_scene_, [](const SceneHold& hold) { return hold.release.last_scene; });
     std::erase_if(releases_, [](const Release& release) { return release.last_scene; });
+#if defined(RENODX_RAY_VALIDATION)
+    // The last request's: the next report has them.
+    if (const std::string found = ray_validation_.Take(); !found.empty()) {
+      slow_report_ += (slow_report_.empty() ? "" : "\n") + found;
+    }
+#endif
     ForgetLastScene();
 #if defined(RENODX_RRG)
     // Before the shared textures: AMD's contexts and what they read go to its library, which ends them (the card is done with them).
@@ -3677,6 +3710,11 @@ class RtScene12 {
     for (const auto& [line, count] : lines) {
       text += std::format("{}[TW ray tracing] D3D12: {}{}", (text.empty() ? "" : "\n"), line, (count > 1) ? std::format(" ({} times)", count) : std::string());
     }
+#if defined(RENODX_RAY_VALIDATION)
+    if (const std::string found = ray_validation_.Take(); !found.empty()) {
+      text += (text.empty() ? "" : "\n") + found;
+    }
+#endif
     return text;
   }
 
@@ -12686,6 +12724,13 @@ class RtScene12 {
       ++own_value_;
     }
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
+#if defined(RENODX_RAY_VALIDATION)
+    // What the last report was too early for.
+    if (const std::string messages = ray_validation_.Take(); !messages.empty() && ray_validation_log != nullptr) {
+      ray_validation_log(messages.c_str());
+    }
+    ray_validation_.Stop();
+#endif
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     if (life_) {
       life_->Line(std::format("drop {} {}", own_value_, own_fence_->GetCompletedValue()));
@@ -19734,7 +19779,7 @@ class RtScene12 {
     BindHeaps(list);
     BindTraced(list, slot, call.scene, call.scene, settings, slot.paths->GetGPUVirtualAddress());
     const std::array<uint32_t, 4> pair = {call.size[0], call.size[1], std::bit_cast<uint32_t>(call.strength),
-                                          call.flags | PAIR_ADD | PAIR_PACK | (call.view.guides ? PAIR_GUIDES : 0u)
+                                          call.flags | PAIR_ADD | PAIR_PACK | ((call.view.guides && !SigmaFault(L"pair_no_guides")) ? PAIR_GUIDES : 0u) | (SigmaFault(L"pair_hit_metres") ? PAIR_COMPRESSED : 0u)
                                               | ((torches && pair_.squared_shine) ? PAIR_SQUARED_LOBE : 0u)};
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(pair.size()), pair.data(), 16);
     list->SetPipelineState(nrd_pair_.front.Get());
@@ -32453,7 +32498,7 @@ class RtScene12 {
     }
 #if defined(RENODX_NRD)
     // RENODX_TW_PLAY_NRD_INPUTS=1 (tests): with each kept Light Bounce that NRD took, the distance its passes left, its view depth and
-    // what REBLUR was given.
+    // what REBLUR was given; of the pair NVIDIA's validation picture too (nrd_d3d12.hpp AddTestSettings).
     static const bool nrd_inputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_INPUTS", nullptr, 0) != 0;
     if (nrd_inputs && outputs_kept && request == 2 && nrd_bounce_.denoiser && nrd_bounce_.used_frame == frame && nrd_bounce_hit_distance_) {
       CopyToReadback(list, "nrd_bounce_hit_distance", nrd_bounce_hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
@@ -32464,8 +32509,8 @@ class RtScene12 {
     if (nrd_inputs && outputs_kept && (request == 2 || request == 4) && nrd_pair_.denoiser && pair_.run_frame == frame) {
       for (const auto& [name, type] : {std::pair{"nrd_pair_view_z", nrd::ResourceType::IN_VIEWZ}, std::pair{"nrd_pair_normal_roughness", nrd::ResourceType::IN_NORMAL_ROUGHNESS},
                                        std::pair{"nrd_pair_diffuse", nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST},
-                                       std::pair{"nrd_pair_specular", nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST}}) {
-        CopyToReadback(list, name, nrd_pair_.denoiser->Added(type), nrd_pair_.denoiser->StateOf(type), outputs.get());
+                                       std::pair{"nrd_pair_specular", nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST}, std::pair{"nrd_pair_validation", nrd::ResourceType::OUT_VALIDATION}}) {
+        if (nrd_pair_.denoiser->Added(type) != nullptr) { CopyToReadback(list, name, nrd_pair_.denoiser->Added(type), nrd_pair_.denoiser->StateOf(type), outputs.get()); }
       }
     }
 #endif
@@ -32806,6 +32851,9 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
   bool gpu_validation_reflections_ = false;      // RENODX_TW_D3D12_GBV=reflections
   HRESULT gpu_validation_list_said_ = S_FALSE;  // what the last of their lists answered
+#endif
+#if defined(RENODX_RAY_VALIDATION)
+  mutable RayValidation ray_validation_;  // RENODX_TW_RT_VALIDATION; mutable: DrainMessages'
 #endif
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
   // triangle's (one in 10 s).

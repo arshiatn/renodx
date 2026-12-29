@@ -409,6 +409,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     }
   };
+#if defined(RENODX_RAY_VALIDATION)
+  twattila::dlaa_helper::ray_validation_log = LogWithTime;
+#endif
 #if defined(RENODX_RECORDER)
   if (play || serve) {
     // They share the card with other programs, which can hold it for more than the game's helper's 5 s (FENCE_TIMEOUT);
@@ -472,6 +475,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER,
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
+                                                   if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
                                                  },
                                                  // RENODX_TW_PLAY_FRAME_OFFSET: the resident's shift (a host snapshot, its
                                                  // fallback, then the reset to it `shift` frames later), one log line of
@@ -535,6 +539,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             [](ID3D12CommandQueue* queue) {
               NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = queue};
               NGFX_FrameBoundary_D3D12(&boundary);
+              if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
             },
     };
     if (std::string why; !twattila::dlaa_helper::serve::Resident::ParseFlags(std::span(play_arguments).subspan(5), &options, &why)) {
@@ -1419,6 +1424,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // frame boundary (the helper never presents, its default delimiter).
       NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
       NGFX_FrameBoundary_D3D12(&boundary);
+#if defined(RENODX_RECORDER)
+      if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
+#endif
       ran = scene->Trace(from, version, sets);
     }
     if (!ran && scene_lost != nullptr && scene->Lost()) {
@@ -2047,7 +2055,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           generation_resources = true;
         }
 #endif
-        generation_open = generation->Initialize(adapter.Get(), folder) && generation->Open(*shared, version);
+        generation_open = generation->Initialize(adapter.Get(), folder, (version >= 12 ? shared->fg_preset : 0u)) && generation->Open(*shared, version);
       } else {
         if (proxy_generation->Lost() || proxy_generation->Backend() != backend) {
           if (proxy_generation->Lost()) ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: a new one.");
@@ -2622,7 +2630,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       wait_scene_device();
       const auto started = std::chrono::steady_clock::now();
       streamline_used = true;
-      const bool made = generation->Initialize(adapter.Get(), folder);
+      const bool made = generation->Initialize(adapter.Get(), folder, shared->fg_preset);
       LogWithTime(std::format("[TW DLAA helper] Warmed ahead (the settings): frame generation's Streamline in {} ms{}.", ms_since(started),
                               (made ? std::string() : " (" + generation->Status() + ")"))
                       .c_str());

@@ -1065,7 +1065,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
                .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. Best from 60 rendered frames a second.\n"
                           "V-Sync works with it; off: less lag. Needs a windowed or borderless game.\n"
-                          "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc."});
+                          "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc.\n"
+                          "On RTX 40 Dynamic runs as Auto: 2x, off by itself where the game is faster without.\n"
+                          "DLSS's takes about 270 MB of video memory at 1080p, 490 at 1440p, 725 at 4K."});
     page.Add(new Setting{
         .key = "FrameGenerationMethod",
         .binding = &b.aa->frame_backend,
@@ -1105,6 +1107,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                              const std::string asked = (row >= 6) ? std::string("Dynamic") : std::format("{}x", row + 1);
                              ImGui::TextWrapped("%s presents %u frames per rendered frame at most on this system: %s runs as %ux.",
                                                 dlaa_bridge::FG_BACKEND_NAMES[std::min<uint32_t>(dlaa_bridge::FrameGenerationBackend(), 2u)], most, asked.c_str(), most);
+                           } else if (row >= 6 && ((dlaa_bridge::FrameGenerationPresented() >> 17) & 1u) != 0u) {
+                             ImGui::TextWrapped("This card has no Dynamic: it runs as Auto (2x, off by itself where the game is faster without).");
                            }
                            return false;
                          },

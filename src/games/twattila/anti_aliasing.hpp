@@ -2154,6 +2154,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .depth_format = formats.depth,
        .color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT),
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
+       .fg_preset = settings.frame_preset,
        .fg_haze = frame_generation::HazeInstalled(),
        .fg_hud_alpha = frame_generation::HudLayerWanted(),
        .glow_guide = settings.glow_guide && settings.ray_reconstruction,
@@ -3945,7 +3946,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
               && (settings.frame_backend == dlaa_bridge::FG_BACKEND_DLSS || settings.frame_backend == dlaa_bridge::FG_BACKEND_AUTO)) {
             features |= dlaa_bridge::WARM_FRAME_GENERATION;
           }
-          dlaa_bridge::WarmAhead(device, features, UpscalerOf(settings.method), display_size[0], display_size[1]);
+          dlaa_bridge::WarmAhead(device, features, UpscalerOf(settings.method), display_size[0], display_size[1], settings.frame_preset);
         }
       }
     }
