@@ -31,7 +31,8 @@
 //    rows of a game with render_scale stay the same with and without motion_view.
 // D16 (12-25) DLSS refused in a game that owns its scale (Warhammer III, Rome Remastered): FSR until that scale is another one.
 // D17 (12-29) AMD Anti-Lag 2 on a Radeon, with ReShade's menu open (it pauses frame generation): the row where AMD's driver takes it, in a
-//    game that has it; Frame Rate Limit shown where Anti-Lag 2 holds it in play, not with FSR's Frame Generation chosen, again where that failed.
+//    game that has it, off by default; Frame Rate Limit shown where Anti-Lag 2 holds it in play, not with FSR's Frame Generation chosen,
+//    again where that failed.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -431,6 +432,7 @@ int main() {
     Check(anti_lag_row != nullptr && find(attila, "AntiLag2") == nullptr && !shown(false, 1.f, 0.f, 0) && !anti_lag_row->is_visible()
               && shown(true, 1.f, 0.f, 0) && limit_row->is_enabled() && anti_lag_row->is_visible() && !shown(true, 0.f, 0.f, 0),
           "D17 Anti-Lag 2's row where the driver takes it, Frame Rate Limit with it");
+    Check(anti_lag_row != nullptr && anti_lag_row->default_value == 0.f, "D17 Anti-Lag 2 off by default: no Radeon has played it yet");
     Check(!shown(true, 1.f, 1.f, 0), "D17 Frame Rate Limit hidden with FSR's Frame Generation chosen: nothing holds it in play");
     Check(shown(true, 1.f, 1.f, 1), "D17 Frame Rate Limit shown where Frame Generation failed");
     shown(false, -1.f, 0.f, 0);

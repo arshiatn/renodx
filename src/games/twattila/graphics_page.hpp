@@ -1085,8 +1085,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "AntiLag2",
           .binding = b.anti_lag,
           .value_type = SettingValueType::BOOLEAN,
-          // On where the driver takes it, as in AMD's own sample (FidelityFX SDK 2.4.0 Cauldron2 device_dx12.cpp:281-288).
-          .default_value = 1.f,
+          // Off: it has never run on a real Radeon. Once one has played it, it may go on, as in AMD's own sample where the driver takes it
+          // (FidelityFX SDK 2.4.0 Cauldron2 device_dx12.cpp:281-288).
+          .default_value = 0.f,
           .label = "AMD Anti-Lag 2 (Experimental)",
           .section = section,
           .tooltip = "Less input lag on Radeon RX 5000 and newer, with any anti-aliasing: each frame starts only as the\n"
