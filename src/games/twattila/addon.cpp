@@ -1809,9 +1809,13 @@ float motion_precision_row = 0.f;
 // Fast Soldier Vertices (64-bit only; object_motion.hpp SetFetchVertices): NVIDIA's form (Donut's useInputAssembler = false).
 float fetch_soldier_vertices_row = 1.f;
 
-// DLSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
+// DLSS / XeSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
 void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness) {
-  twattila::nis_sharpen::Sharpen(native, frame, sharpness, shader_injection, {.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr});
+  // NVIDIA's group size for the card: 128 threads on hers, 256 on any other [NV: NIS_Config.h:137-150 GetOptimalThreadGroupSize].
+  twattila::nis_sharpen::Sharpen(native, frame, sharpness, shader_injection,
+                                 twattila::dlaa_bridge::OnNvidia()
+                                     ? twattila::nis_sharpen::Shaders{.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr}
+                                     : twattila::nis_sharpen::Shaders{.linear = __nis_sharpen_256, .encoded = __nis_sharpen_sdr_256});
 }
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
@@ -2745,7 +2749,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   // t00 writes linear in every mode, SDR too (rrbi_ G0): every hdr_to_screen (t01-t08) encodes after it.
   aa_settings.linear_frame = true;
-  if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
+  if (!twattila::anti_aliasing::HostSharpens(aa_settings.method) || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     twattila::object_motion::SetFetchVertices(fetch_soldier_vertices_row != 0.f);
