@@ -125,11 +125,13 @@
 #include <random>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_helper_log.hpp"
 #include "../tw_ssr_shared.hpp"
 
 #include "src/games/twattila/dlaa_bridge.hpp"
@@ -2919,7 +2921,7 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
 
 // The add-on's four shared buffers without materials: it lets them go once the helper is done with the last request that named them
 // (rt_material_table.hpp Begin), the helper lets go of its own hold on them.
-int LetGoCell(Scene* scene, std::string_view cell, const std::filesystem::path& log_path) {
+int LetGoCell(Scene* scene, std::string_view cell) {
   constexpr uint32_t WITH = 20;  // frames with materials
   const bool fails = cell == "told_failed";
   const bool by_row = cell == "row_off";
@@ -3060,7 +3062,9 @@ int LetGoCell(Scene* scene, std::string_view cell, const std::filesystem::path& 
   uint32_t unopened = 0;
   uint32_t layer_errors = 0;
   bool layer = false;
-  std::ifstream log(log_path);
+  const std::string helper_log = tw_test::ReadHelperLog();
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");  // the set-up's end, no bar (main)
+  std::istringstream log(helper_log);
   for (std::string line; std::getline(log, line);) {
     restarted += line.find("Started again after a failed request") != std::string::npos ? 1u : 0u;
     let_go += line.find("no memory for their pools: the rays go on without") != std::string::npos ? 1u : 0u;
@@ -3113,16 +3117,7 @@ int main(int argc, char** arguments) {
   } else if (steps) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", L"+1000,30");
   }
-  std::array<wchar_t, MAX_PATH> own = {};
-  GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
-  const std::filesystem::path log_path = std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log";
-  // The play before may still have its helper ending: it holds the log, and this play would read its lines. Moved away as the helper
-  // itself does it, so that the last play can still be read.
-  const std::filesystem::path old_log_path = log_path.parent_path() / "renodx-tw-dlaa64.old.log";
-  for (const ULONGLONG until = GetTickCount64() + 60000;
-       MoveFileExW(log_path.c_str(), old_log_path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND; Sleep(20)) {
-    if (GetTickCount64() > until) End("the helper of the play before still holds its log");
-  }
+  if (!tw_test::PutHelperLogAway()) End("the helper of the play before still holds its log");
   if (cell == "moving_whole") {
     SetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", L"1");
   }
@@ -3151,7 +3146,7 @@ int main(int argc, char** arguments) {
     std::_Exit(code);
   }
   if (lets_go) {
-    const int code = LetGoCell(&scene, cell, log_path);
+    const int code = LetGoCell(&scene, cell);
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);
@@ -3401,7 +3396,10 @@ int main(int argc, char** arguments) {
   bar("a tile and a soldier have no surface", bars.strange == 0);
   bar("no placed mesh, no entry: every tile without a surface", left == 0);
   // The helper's own lines.
-  std::ifstream log(log_path);
+  const std::string helper_log = tw_test::ReadHelperLog();
+  // The set-up's end (3), no bar: a planted fault must end in 1 by a bar of its own.
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");
+  std::istringstream log(helper_log);
   uint32_t layer_errors = 0;
   uint32_t made = 0;
   uint32_t refused = 0;

@@ -23,8 +23,6 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,6 +31,7 @@
 
 #include "addon_last_guides.h"  // fxc -Fh (run.ps1)
 #include "src/games/twattila/dlaa_bridge.hpp"
+#include "test/tw_helper_log.hpp"
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX fog guides test";
 extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
@@ -103,6 +102,7 @@ int main() {
     Check(false, "a D3D11 device");
     return 1;
   }
+  if (!Check(tw_test::PutHelperLogAway(), "the last run's helper let go of the log")) return 1;
   bridge_api::first_answer_ms = 300000;  // the first answer waits for the helper's warm-ahead
   const auto prepare = [&] {
     return bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, true, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
@@ -260,8 +260,8 @@ int main() {
   same("not told again", frame(1280, 720, 0u, NO_PATHS));
   bridge_api::Shutdown();
   Sleep(500);  // the helper's last lines
-  std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
-  const std::string log = {std::istreambuf_iterator<char>(file), {}};
+  const std::string log = tw_test::ReadHelperLog();
+  Check(tw_test::IsHelperLogOf(log), "the log is this run's own helper's");
   const auto count = [&](std::string_view line) {
     size_t lines = 0;
     for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + 1)) ++lines;

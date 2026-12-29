@@ -7,6 +7,7 @@
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
 #include "src/games/twattila/hit_textures.h"
+#include "test/tw_helper_log.hpp"
 #include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
 #pragma comment(lib, "d3dcompiler.lib")
@@ -33,28 +34,9 @@ void MakeGame(Game* game) {
         "the game's D3D11 device on the GPU");
 }
 
-// The helper's log so far (next to this exe), as it writes it.
-std::string HelperLog() {
-  std::wstring path(MAX_PATH, L'\0');
-  path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
-  path = path.substr(0, path.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
-  std::string log;
-  if (const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                      FILE_ATTRIBUTE_NORMAL, nullptr);
-      file != INVALID_HANDLE_VALUE) {
-    LARGE_INTEGER size = {};
-    DWORD got = 0;
-    GetFileSizeEx(file, &size);
-    log.resize(static_cast<size_t>(size.QuadPart));
-    ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
-    log.resize(got);
-    CloseHandle(file);
-  }
-  return log;
-}
-
+// In the helper's log so far.
 unsigned Lines(std::string_view text) {
-  const std::string log = HelperLog();
+  const std::string log = ReadHelperLog();
   unsigned count = 0;
   for (size_t at = log.find(text); at != std::string::npos; at = log.find(text, at + text.size())) ++count;
   return count;
@@ -87,7 +69,7 @@ constexpr std::string_view RECONSTRUCTION_RELEASED = "NVIDIA's runtime shut down
 // slow set or DLSS start is not in it. Nor is the later request that opens the rays' set once they are made (0.15 s alone, 0.5 to
 // 0.6 s on a PC short of memory): rays_late reports that one and holds every request before it under 500 ms.
 long HeldByRays() {
-  const std::string log = HelperLog();
+  const std::string log = ReadHelperLog();
   constexpr std::string_view AFTER = "ray tracing still being made on its own thread after ";
   const size_t opened = log.find("Opened side by side (a new set)");
   const size_t at = (opened == std::string::npos ? std::string::npos : log.find(AFTER, opened));
@@ -269,6 +251,7 @@ int RunCase(std::string_view name) {
   const auto end = [&] {
     Shutdown();
     CheckClosed();
+    Check(name == "nothing" || tw_test::IsHelperLogOf(ReadHelperLog()), "the log is this run's own helper's");
     std::printf("PASS: case %.*s; the longest present in the bridge %.1f ms, the longest request %.1f ms\n", static_cast<int>(name.size()), name.data(),
                 menus.longest_present, menus.longest_request);
     return 0;
@@ -887,7 +870,7 @@ int RunCase(std::string_view name) {
     // Another preset, behind FSR: asked for again, and FSR's memory goes before DLSS's feature is made.
     choice.preset = 12;
     refused();
-    const std::string log = HelperLog();
+    const std::string log = ReadHelperLog();
     const size_t let_go = log.find("not asked by this set (another upscaler took over): their memory released");
     Check(let_go != std::string::npos && log.find("; created at", let_go) != std::string::npos && log.rfind("; created at", let_go) < log.find("Create DLAA/DLSS, refused twice"),
           "FSR's memory goes before DLSS's feature is made");
@@ -1188,7 +1171,7 @@ int RunCase(std::string_view name) {
     menus.generated = DXGI_FORMAT_R10G10B10A2_UNORM;
     constexpr uint32_t WITH_DLSS = WARM_FRAME_GENERATION | WARM_DLSS | WARM_RECONSTRUCTION;
     menus.Tell(WITH_DLSS, "frame generation and both upscaler runtimes made in the menus");
-    const std::string log = HelperLog();
+    const std::string log = ReadHelperLog();
     const size_t streamline = log.find("frame generation's Streamline in");
     const size_t super_resolution = log.find("DLSS's runtime in");
     const size_t reconstruction = log.find(RECONSTRUCTION_MADE);
@@ -1295,7 +1278,7 @@ int RunCase(std::string_view name) {
       const double opened_ms = MsSince(first_refusal);
       longest[refused ? 1 : 0] = menus.longest_request;
       for (unsigned after = 0; after < 120; ++after) frame();
-      const std::string log = HelperLog();
+      const std::string log = ReadHelperLog();
       long inside = 0;
       for (size_t at = log.find(MADE_INSIDE); at != std::string::npos; at = log.find(MADE_INSIDE, at + 1)) {
         inside = std::max(inside, std::strtol(log.c_str() + at + MADE_INSIDE.size(), nullptr, 10));
@@ -1602,6 +1585,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   bridge_api::first_answer_ms = 0;  // the game's waits, not a harness's
+  Check(tw_test::PutHelperLogAway(END_LIMIT), "the last run's helper let go of the log");
   if (argc == 2 && std::string_view(argv[1]).starts_with("case=")) return RunCase(std::string_view(argv[1]).substr(5));
   // sizes: both | used | none (what the add-on's sizes request asks for); rr: Ray Reconstruction on; rays: the set with ray
   // tracing; trace: with one (empty scene's) trace request a frame before the evaluation; lead=<ms>: frames without a 3D scene
