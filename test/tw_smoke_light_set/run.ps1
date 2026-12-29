@@ -77,8 +77,8 @@ foreach ($fault in $mutants.Keys) {
 if ($Mutant -ne '') { exit 0 }
 $lines = @(& (Join-Path $Out 'mutant_greyed_at_real.exe') rules)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
-if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real')) { $lines; throw "The mutant greyed_at_real: not the row at Real alone (exit $LASTEXITCODE)" }
-"PASS fault, greyed_at_real: $($failed[0])"
+if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 2 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real') -or -not $failed[1].StartsWith('FAIL 1 the row, Real chosen, but no Ray Reconstruction')) { $lines; throw "The mutant greyed_at_real: not the row at Real alone, with Ray Reconstruction and with NRD (exit $LASTEXITCODE)" }
+"PASS fault, greyed_at_real: $($failed -join ' / ')"
 $lines = @(Invoke-OnCard -Exe (Join-Path $Out 'mutant_not_cleared.exe') -Minutes 2 -VramGb 2 -RamGb 1)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 2 video memory')) { $lines; throw "The mutant not_cleared: not the memory's row alone (exit $LASTEXITCODE)" }
