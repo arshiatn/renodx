@@ -1,10 +1,10 @@
 # Our shaders for see-through leaves and grass against the game's (tests.cpp has the cells and the bars). amd64, on the card.
-# -Which shaders: tests.cpp; pass: pass.cpp, the add-on's code around the game's draws; both.
+# -Which shaders: tests.cpp; pass: pass.cpp, the add-on's code around the game's draws; both. sides: sides.cpp alone, the rasterizer's side of a triangle and the rays'.
 # -Step build: the exe, our four shaders, and each planted fault's: one text of one shader changed. -Step run: ours (every bar), then each fault with its
 # cell, which must fail (exit 1). Both folders of the games' shaders are only read. The run holds a shared ticket of tools\tw's GPU lock; -NoLock: the
 # caller already holds it.
 param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [switch]$NoLock,
-      [ValidateSet('shaders', 'pass', 'both')][string]$Which = 'both',
+      [ValidateSet('shaders', 'pass', 'both', 'sides')][string]$Which = 'both',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$TddShaders = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso'))
 $ErrorActionPreference = 'Stop'
@@ -71,6 +71,15 @@ $PassFaults = @(
   @{ Name = 'laid_unanswered'; Cell = 'ask'; From = 'answer = (host.trace(native) ? textures.answer : nullptr);'; To = 'answer = ((host.trace(native) || PLANTED(laid_unanswered)) ? textures.answer : nullptr);' },
   @{ Name = 'depth_held'; Cell = 'ask'; From = "  ++internal::frame;`n  internal::group = {};"; To = "  ++internal::frame;`n  if (PLANTED(depth_held)) { const auto held = internal::group.depth; internal::group = {}; internal::group.depth = held; } else internal::group = {};" }
 )
+$SidesFaults = @('mirror', 'front', 'cull')
+if ($Step -eq 'build' -and $Which -eq 'sides') {
+  New-Item -ItemType Directory -Force -Path $out | Out-Null
+  $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $out
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' '--target=x86_64-pc-windows-msvc' /nologo /std:c++20 /EHsc /MT /O2 /DNOMINMAX "/I$root" "$PSScriptRoot\sides.cpp" '/Fe:sides.exe' /link d3d11.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
+  exit $LASTEXITCODE
+}
 if ($Step -eq 'build') {
   $fxc = Join-Path $root 'bin\fxc.exe'
   foreach ($fault in @(@{ Name = 'ours' }) + @(if ($Which -ne 'pass') { $Faults })) {
@@ -147,7 +156,16 @@ if (-not $NoLock) {
 }
 $bad = @()
 try {
-  if ($Which -ne 'shaders') {
+  if ($Which -eq 'sides') {
+    & "$out\sides.exe" (Join-Path $root 'bin') $root
+    if ($LASTEXITCODE -ne 0) { $bad += "sides (exit $LASTEXITCODE)" }
+    foreach ($fault in $SidesFaults) {
+      "FAULT $fault (must fail):"
+      & "$out\sides.exe" (Join-Path $root 'bin') $root --planted $fault | Select-Object -Last 1
+      if ($LASTEXITCODE -ne 1) { $bad += "$fault (exit $LASTEXITCODE)" }
+    }
+  }
+  if ($Which -in 'pass', 'both') {
     & "$out\pass.exe" 'all' $GameShaders $TddShaders
     if ($LASTEXITCODE -ne 0) { $bad += "pass (exit $LASTEXITCODE)" }
     & "$out\pass.exe" 'ask' $GameShaders $TddShaders
@@ -158,7 +176,7 @@ try {
       if ($LASTEXITCODE -ne 1) { $bad += "$($fault.Name) (exit $LASTEXITCODE)" }
     }
   }
-  if ($Which -ne 'pass') {
+  if ($Which -in 'shaders', 'both') {
   & "$out\see_through.exe" 'all' $GameShaders $TddShaders "$out\ours"
   if ($LASTEXITCODE -ne 0) { $bad += "ours (exit $LASTEXITCODE)" }
   foreach ($fault in $Faults) {
@@ -174,5 +192,5 @@ try {
   if ($record) { Exit-GpuLock -Record $record }
 }
 if ($bad.Count) { "FAILED: $($bad -join ', ')"; exit 1 }
-"ALL PASSED: every bar, and each of the $(@(if ($Which -ne 'pass') { $Faults.Count + 1 }) + @(if ($Which -ne 'shaders') { $PassFaults.Count }) | Measure-Object -Sum | ForEach-Object Sum) planted faults caught"
+"ALL PASSED: every bar, and each of the $(@(if ($Which -in 'shaders', 'both') { $Faults.Count + 1 }) + @(if ($Which -in 'pass', 'both') { $PassFaults.Count }) + @(if ($Which -eq 'sides') { $SidesFaults.Count }) | Measure-Object -Sum | ForEach-Object Sum) planted faults caught"
 exit 0
