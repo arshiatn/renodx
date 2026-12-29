@@ -3931,7 +3931,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Faster ray-traced shadows through leaves: their cut-outs are baked once (NVIDIA Opacity Micro-Map SDK).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] {
-            return feature_settings::Upscaling(*aa) && (sliders->sun_shadows != 0.f || sliders->ambient_occlusion != 0.f || sliders->light_bounce != 0.f);
+            return feature_settings::Upscaling(*aa)
+                   && (sliders->sun_shadows != 0.f || sliders->ambient_occlusion != 0.f || sliders->light_bounce != 0.f || sliders->reflections != 0.f);
           },
           .is_visible = leaves_in_scene,
       },
@@ -4129,8 +4130,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Radiance Cache Depth (Experimental)",
           .section = section,
-          .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
-                     "3: in tests the same at first, mixed once settled; slightly heavier.",
+          .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default. 3: NVIDIA's path tracer's;\n"
+                     "in tests the same at first, mixed once settled, slightly heavier.",
           .labels = {"2", "3"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },

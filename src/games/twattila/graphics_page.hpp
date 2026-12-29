@@ -2296,7 +2296,16 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "light_bounce_backface", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_auto_thickness", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_directional", .section = section, .shown = more_search, .only_some_games = true});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Only where the game's light buffer has samples (not anti_aliasing::GameMsaa, which knows it under a temporal method alone). Added per
+    // draw, nobody notes them: always.
+    page.Take({.match = "light_bounce_msaa_pixel", .section = section, .shown = [more_on] {
+                 return more_on() && (light_bounce::internal::light_with_samples.load(std::memory_order_relaxed) != nullptr
+                                      || light_bounce::internal::composite_form.load(std::memory_order_relaxed) == light_bounce::internal::FORM_PER_DRAW);
+               }, .only_some_games = true});
+#else
     page.Take({.match = "light_bounce_msaa_pixel", .section = section, .shown = more_on, .only_some_games = true});
+#endif
     page.Take({.match = "GlobalIlluminationGameSky", .section = section, .shown = more_on, .only_some_games = true});
     const auto traced_by_paths = [b] { return GiMethodOf(b) >= GI_FIRST_PATHS; };
     const auto more_paths = more(&more_gi, traced_by_paths);

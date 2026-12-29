@@ -266,6 +266,8 @@
 - Changed (64-bit): **Short Ray Light Fix** is gone. SHaRC Radiance Cache, on by default, does this already.
 - Changed (64-bit): **Water Ray Reconstruction Guide** is gone: always NVIDIA's.
 - **Rays a Pixel**: its rows for Ray-Traced AO, Reflections and Global Illumination show only where their number counts.
+- Changed (64-bit): **Fast MSAA** shows only with the game's MSAA on.
+- Fixed: **Opacity Micromaps (Leaves)** was grey with ray-traced reflections alone, which use them too.
 - **Grass Shadow Fix** is gone, in every game: soft grass shadows always take the nearest blade, as with the row off. A saved On is ignored.
 
 ## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)

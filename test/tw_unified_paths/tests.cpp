@@ -849,8 +849,10 @@ static PageRows& Page(bool with_river_mirror = true, bool fresh = false) {
     for (const auto& [key, binding] : {std::pair{"ssao_mode", &rows.ssao_mode}, std::pair{"light_bounce_strength", &rows.strength}}) {
       rows.settings.push_back(new renodx::utils::settings::Setting{.key = key, .binding = binding, .label = key, .section = feature::AA_SECTION});
     }
-    // addon.cpp's own row, in Attila 64 alone.
+    // addon.cpp's own row and lighting_settings.hpp's, in Attila 64 alone.
     if (ATTILA64) {
+      static float msaa_pixel = 1.f;
+      rows.settings.push_back(new renodx::utils::settings::Setting{.key = "light_bounce_msaa_pixel", .binding = &msaa_pixel, .label = "MSAA", .section = feature::AA_SECTION});
       rows.settings.push_back(new renodx::utils::settings::Setting{.key = "RayTracedReflectionFog", .binding = &rows.rays.reflection_fog, .label = "Fog", .section = feature::AA_SECTION});
     }
     auto& bindings = rows.bindings;
@@ -956,6 +958,55 @@ static bool RaysAPixelRows() {
   core::internal::host.environment_copy = copy;
   return as_expected;
 }
+
+// Opacity Micromaps (Leaves) is no grey row while anything traced runs, the reflections alone too.
+static bool LeavesRow() {
+  PageRows& rows = Page();
+  const auto& row = **std::ranges::find(rows.settings, std::string("RayTracedLeafMicromaps"), &renodx::utils::settings::Setting::key);
+  const core::Sliders rays_before = rows.rays;
+  rows.aa.method = 5.f;
+  bool as_expected = true;
+  for (float core::Sliders::* const traced : {&core::Sliders::sun_shadows, &core::Sliders::ambient_occlusion, &core::Sliders::light_bounce, &core::Sliders::reflections}) {
+    rows.rays.sun_shadows = rows.rays.ambient_occlusion = rows.rays.light_bounce = rows.rays.reflections = 0.f;
+    as_expected = as_expected && !row.is_enabled();
+    rows.rays.*traced = 1.f;
+    as_expected = as_expected && row.is_enabled();
+  }
+  rows.rays = rays_before;
+  return as_expected;
+}
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Fast MSAA with every kind of anti-aliasing: only while the game's light buffer has samples, or where nobody notes them.
+static bool MsaaRow() {
+  namespace bounce = twattila::light_bounce::internal;
+  PageRows& rows = Page();
+  const auto& row = **std::ranges::find(rows.settings, std::string("light_bounce_msaa_pixel"), &renodx::utils::settings::Setting::key);
+  const float method_before = rows.aa.method;
+  const auto light_before = bounce::light_with_samples.load();
+  const int form_before = bounce::composite_form.load();
+  page::ChooseGi(rows.bindings, page::GI_GTVBGI);
+  tw_more_options_open = true;
+  bool as_expected = true;
+  for (const float method : {0.f, 5.f}) {
+    rows.aa.method = method;
+    for (const bool samples : {false, true}) {
+      bounce::light_with_samples.store(samples ? reinterpret_cast<const ID3D11Texture2D*>(&rows) : nullptr);  // compared, never read
+      for (const int form : {bounce::FORM_PER_DRAW, bounce::FORM_COMPOSITE}) {
+        bounce::composite_form.store(form);
+        as_expected = as_expected && row.is_visible() == (samples || form == bounce::FORM_PER_DRAW);
+      }
+    }
+  }
+  tw_more_options_open = false;
+  rows.aa.method = method_before;
+  bounce::light_with_samples.store(light_before);
+  bounce::composite_form.store(form_before);
+  return as_expected;
+}
+#else
+static bool MsaaRow() { return true; }
+#endif
 
 static bool PageInTheMode(Scene* /*scene*/) {
   PageRows& rows = Page();
@@ -1097,7 +1148,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   core::internal::unified_installed = false;
   const bool without_helper = as_without();
   core::internal::unified_installed = true;
-  EXPECT(RaysAPixelRows());
+  EXPECT(RaysAPixelRows() && LeavesRow() && MsaaRow());
   return cleaned_by_nrd && without_denoiser && without_helper;
 }
 

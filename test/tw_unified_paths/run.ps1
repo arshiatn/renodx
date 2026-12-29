@@ -488,6 +488,10 @@ $mutants = @(
      Edit = 'return extra_rays() && rays_settings().light_bounce && (!restir_pt_on() || tw_unified_mutant == 302); }' },
   @{ N = 303; Gate = 7; File = 'graphics_page.hpp'; What = 'those rows by a saved method at Strength 0'; Anchor = 'return rt_scene::SettingsOf(*b.rt, *b.aa, *b.light_bounce_strength); }'
      Edit = 'return rt_scene::SettingsOf(*b.rt, *b.aa, (tw_unified_mutant == 303 ? 1.f : *b.light_bounce_strength)); }' },
+  @{ N = 304; Gate = 7; File = 'graphics_page.hpp'; AttilaOnly = $true; What = 'Fast MSAA by the temporal methods'' own look at the game''s MSAA'; Anchor = '(light_bounce::internal::light_with_samples.load(std::memory_order_relaxed) != nullptr'
+     Edit = '(tw_unified_mutant == 304 ? anti_aliasing::GameMsaa() : light_bounce::internal::light_with_samples.load(std::memory_order_relaxed) != nullptr' },
+  @{ N = 305; Gate = 7; File = 'rt_scene.hpp'; What = 'the leaves'' micromaps grey with the reflections alone'; Anchor = 'sliders->light_bounce != 0.f || sliders->reflections != 0.f);'
+     Edit = 'sliders->light_bounce != 0.f || (sliders->reflections != 0.f && tw_unified_mutant != 305));' },
   # 196's edit is mutant 195's line.
   @{ N = 196; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with the reflections off'; Anchor = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)'
      Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' },
@@ -560,7 +564,7 @@ $mutants = @(
      Edit = '|| tw_unified_mutant == 245)' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
-$openedByTest = 'more_shadows', 'more_rt', 'more_aa'
+$openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {
   foreach ($mutant in $mutants) {
