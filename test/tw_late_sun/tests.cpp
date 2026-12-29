@@ -95,7 +95,8 @@
 //              NEE-AT's picks, and on >= 97 % of the late pixels the last frame has the same light within 4/255. A helper whose late paths stay with the
 //              light grid's build must fail. materials=1: the plate and the wall in the sun are black by a material of the game's, so a helper whose
 //              late paths run the build without materials must fail: too bright, by 16 %. Both rows first show that the scene tells the difference.
-//              units=25 roof=1 (route=nrd): the campaign's unit of 25 m, under a roof 7 units up so that nearly every ray hits something. A helper that
+//              units=25 roof=1 (route=nrd): the campaign's unit of 25 m, under a roof 7 units up so that nearly every ray hits something, sun and
+//              sky four times as bright, or the surface is too dark to judge. A helper that
 //              gives the late paths' hit distances the scale of a unit of 1 m must fail pixel by pixel: the filter takes them for four times as near.
 //              cut=1 (route=nrd): the light is four times as bright until the tenth frame, whose trace says that the camera was cut (RT_DI_RESET). A
 //              helper whose late denoiser keeps its history there must fail: too bright, by 25 % or more.
@@ -916,6 +917,11 @@ int main(int argc, char** argv) {
     sun_texels[6] = {0.2f, 0.15f, 0.1f, 1.f};
     sun_texels[7] = {1.6f, 1.2f, 0.8f, 1.f};
     sun_texels[8] = {0.1f, 0.2f, 0.3f, 1.f};
+    if (roofed) {  // little of the light gets under it: 0.042 on the mean by the light above
+      for (size_t texel = 2; texel <= 8; ++texel) {
+        for (size_t channel = 0; channel < 3; ++channel) sun_texels[texel][channel] *= 4.f;
+      }
+    }
     fill(bridge.rt_sun.texture.Get(), sun_texels.data(), sizeof(sun_texels));
     constexpr std::array<float, 4> COLOUR = {static_cast<float>(GREY), static_cast<float>(GREY), static_cast<float>(GREY), 1.f};
     game.context->ClearUnorderedAccessViewFloat(bridge.diffuse_albedo.uav.Get(), COLOUR.data());
