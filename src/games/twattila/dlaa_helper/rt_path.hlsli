@@ -48,6 +48,10 @@ static bool probe_running = false;
 #error SHINE_FROM_BOUNCE needs SMOKE_LIT: without it the haze comes after first_weight
 #endif
 #endif
+// SHINE_DRAWN_LOBE (tests: a helper of its own, build.ps1 RENODX_TW_CONTROL_DEFINES): that ray's light goes to the one lobe that drew it, by the lobe's own
+// weight over its chance, and the other lobe has none this frame. Without it both lobes are lit over their two densities mixed.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:853-916, her paths without a reservoir (SampleUI.h:163, :345: behind Ray
+// Reconstruction); Rtxpt/Shaders/IntroSample/IndirectPathTracer.hlsl:57-87, :197-198, her hybrid; dxvk-remix a437ee8 integrate_nee.comp.slang:120-131.
 #include "../material_id.hlsli"
 #include "./rt_scene.hlsli"
 #include "./rt_env.hlsli"
@@ -98,6 +102,10 @@ Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Sha
 // (OctahedralEncode); y, two halves: the factor that makes the light over the ray's density from what is stored, pi / cosine where it met a
 // surface, -1 / density where it met nothing (the light is then the reflections' own sky); and the length of the shine's ray, 0 where the
 // matte lobe drew it, 65504 into the sky. y 0: no such ray at this pixel.
+// SHINE_DRAWN_LOBE's words: the shine's own light, whole, where its ray met a surface (three halves: x, then y's low one; `bounce` holds the matte lobe's
+// alone), y's high half that ray's length, 0 where the matte lobe drew the ray, its top bit set for every pixel that sent one. Into the open the length is
+// 65504, x the direction and y's low half the shine's chance: that light is the reflections' own sky. [OURS OP-681: 8 bytes, where NVIDIA's hybrid has a
+// texture for each lobe: the game takes the bounce before the reflections run, and the reflections have a sky of their own.]
 #if defined(REFLECT_WHOLE_FORM) || defined(SHINE_FROM_BOUNCE)
 RWTexture2D<uint2> shine_sample : register(u194);
 #endif
@@ -2608,6 +2616,18 @@ float ShineChance(float3 f0, float n_dot_v, float3 albedo) {
   return (both < 1e-7f) ? 0.f : (shine / both);
 #endif
 }
+#if defined(SHINE_CHANCE_WHOLE)
+// Tests only: RTX Remix's chance, by the lobes' whole light at this angle and roughness. A lobe has no ray where its part is at most .01 (the shine's Fresnel
+// too), else a part of .05 at least [NV: dxvk-remix a437ee8 opaque_surface_material_interaction.slangh:1286-1362, surface_material_helper.slangh:104-131,
+// rtx_options.cpp:298-299 behind Ray Reconstruction]. Without F0 no shine, as everywhere here (OP-641).
+float ShineChanceWhole(float3 f0, float alpha, float n_dot_v, float3 albedo) {
+  const float3 whole_shine = RrSpecularAlbedo(f0, sqrt(alpha), n_dot_v);
+  float2 parts = float2(Luminance(albedo * (1.f - whole_shine)), Luminance(whole_shine));
+  const float2 asked = float2(parts.x, max(parts.y, Luminance(MaterialShineFresnel(f0, n_dot_v))));
+  parts = max(parts, 0.05f) * float2(asked.x > 0.01f, asked.y > 0.01f);
+  return (parts.x + parts.y > 0.f) ? (parts.y / (parts.x + parts.y)) : 0.f;
+}
+#endif
 #endif
 
 // A pixel's GGX lobe: its frame (Basis: rows), the view in it, the cap of visible normals its directions are drawn from (GgxVisibleNormal)
@@ -2630,9 +2650,15 @@ struct BounceShine {
   float chance;  // ShineChance
   bool asked;    // false: this pixel's shine comes another way
   bool drew;     // the shine draws the ray
+#if defined(SHINE_DRAWN_LOBE)
+  float3 origin;  // where its ray leaves from: the reflections' own ray's start (ReflectPixel)
+#endif
 };
 BounceShine BounceShineOf(uint2 pixel, float4 position, float3 matte_normal, float sheet_share);
 float GgxReflectionDensity(float n_dot_v, float n_dot_h, float alpha);
+#if defined(SHINE_DRAWN_LOBE)
+float GgxSampleWeight(float n_dot_v, float n_dot_l, float alpha);
+#endif
 float3 GgxDirection(float3x3 basis, float3 view, float3 view_local, float alpha, float2 random, float cap_k);
 #endif
 
@@ -2808,6 +2834,11 @@ void PathTraceTexel(uint2 id) {
 #else
 #define REBLUR_PATH_HIT(distance) min(distance, first_range)
 #endif
+#if defined(SHINE_FROM_BOUNCE) && defined(SHINE_DRAWN_LOBE)
+#define FIRST_RAY_SENT (first_weight > 0.f || any(shine_weight > 0.f))
+#else
+#define FIRST_RAY_SENT (first_weight > 0.f)
+#endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
     // The side of a sheet this ray leaves on, by a number of its own; its sky and its start are that side's.
@@ -2827,7 +2858,11 @@ void PathTraceTexel(uint2 id) {
     }
 #endif
     const float3 leaving_normal = through ? -normal : normal;
+#if defined(SHINE_FROM_BOUNCE) && defined(SHINE_DRAWN_LOBE)
+    const float3 ray_origin = shine.drew ? shine.origin : (through ? StartBehind(position, face, normal, view_projection[1], view_projection[3]) : origin);
+#else
     const float3 ray_origin = through ? StartBehind(position, face, normal, view_projection[1], view_projection[3]) : origin;
+#endif
     const float3 sky_calibration = SkyCalibration(leaving_normal);
 #if defined(NRD_SAMPLER_ARMS)
     // R-1931's Light Bounce site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's.
@@ -2847,11 +2882,30 @@ void PathTraceTexel(uint2 id) {
     path_start = ScreenCone(position.w, side_share * dot(leaving_normal, direction) / 3.14159265f, 1.f, side_share);
 #endif
 #if defined(SHINE_FROM_BOUNCE)
+#if defined(SHINE_DRAWN_LOBE)
+    float3 shine_weight = 0.f;  // the drawn shine's f x cosine / its own density, over its chance
+#else
     float shine_factor = 0.f;  // pi over the cosine: with it the stored light, which has first_weight, is the light over the density
+#endif
     if (shine.asked) {
       if (shine.drew) direction = shine_direction;
       const float matte = SideCosine(normal, direction, sheet_share);
       const float3 light_local = mul(shine.lobe.basis, direction);
+#if defined(SHINE_DRAWN_LOBE)
+      const float drawn_chance = shine.drew ? shine.chance : (1.f - shine.chance);
+      const float3 facet = normalize(shine.lobe.view + light_local);
+      // A draw under the lobe's horizon or the surface's plane brings nothing and is not drawn again; its chance stays in the divide [NV: BxDF.hlsli:340-356].
+      if (shine.drew && light_local.z > 0.f && dot(shine.plane, direction) >= 0.f) {
+        shine_weight = (GgxSampleWeight(shine.lobe.view.z, light_local.z, shine.alpha) * shine.lobe.cap_share / drawn_chance)
+                       * MaterialShineFresnel(shine.f0, dot(shine.lobe.view, facet)) * MaterialShineBounces(shine.alpha, shine.lobe.view.z, shine.f0);
+      }
+      first_weight = (!shine.drew && matte > 0.f) ? (1.f / drawn_chance) : 0.f;
+      // The path goes on with the drawn lobe's weight alone [NV: BxDF.hlsli:883, :909 -> PathTracerHandleHit.hlsli:487-493, PathTracerNEE.hlsli:250-267].
+      roulette_colour = shine.drew ? shine_weight : (guide_albedo[id].rgb / drawn_chance);
+      // The two densities mixed stay for the cone and the firefly filter alone [NV: BxDF.hlsli:885-888, :911-913; PathTracerHandleHit.hlsli:110-116, :147-157].
+      const float density = (1.f - shine.chance) * matte / 3.14159265f
+                            + ((light_local.z > 0.f) ? (shine.chance * GgxReflectionDensity(shine.lobe.view.z, saturate(facet.z), shine.alpha) / shine.lobe.cap_share) : 0.f);
+#else
       // Where the shine's draw is worth anything: over its horizon and the surface's plane, and where the matte light is not 0. One test
       // for the draw and for the density, or the matte light there is dark. [OURS OP-664: `matte` in it, for two normals; NVIDIA has one.]
       const bool shows = light_local.z > 0.f && dot(shine.plane, direction) >= 0.f && matte > 0.f;
@@ -2865,6 +2919,7 @@ void PathTraceTexel(uint2 id) {
       // The way the drawn direction goes on, for the roulette and the lights' picks: both lobes over the mixed density [NV: RTXPT
       // PathTracerHandleHit.hlsli:487-493, PathTracerNEE.hlsli:250-267; :110-116, :147-157 the cone and the firefly filter's part].
       roulette_colour = (guide_albedo[id].rgb * (matte / 3.14159265f) + MaterialShine(shine.lobe.view, light_local, shine.alpha, shine.f0)) / max(density, 1e-30f);
+#endif
 #if defined(PATH_NEEAT)
       path_place.colour = roulette_colour;
 #endif
@@ -2873,11 +2928,16 @@ void PathTraceTexel(uint2 id) {
 #endif
     const float3 start = RayStart(ray_origin, face, direction);
     float3 sample_light = 0.f;
+#if defined(SHINE_FROM_BOUNCE) && defined(SHINE_DRAWN_LOBE)
+    // The shine has asked its plane in its weight. Turned for a cloth's other side by the matte light's normal, the triangle would swallow its flat draws.
+    if (!shine.drew && UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {
+#else
     if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {
       // Under a solid's triangle: no ray, no light, hit distance 0; the sample counts and its random numbers are drawn all the same [NV: NRD-Sample_1222
       // TraceOpaque.cs.hlsl:173 before :188]. Its kept point lies as far along the ray as a miss's, facing back [NV: RTXDI FullSample LightingPasses/
       // BrdfRayTracing.hlsl:134-138 its ray ends at 0 and meets nothing, :260-261]. Nearer, the reuse throws it out at every other pixel for the angle it is
       // seen under there (RTXDI_CalculateJacobian), its count with it, and the light that is left comes out too bright (test/tw_rt_gi part 35).
+#endif
       first_distance = 0.f;
       first_normal = -direction;
 #if defined(GI_RTXDI)
@@ -2898,7 +2958,7 @@ void PathTraceTexel(uint2 id) {
       first_distance = 0.f;
       first_normal = 0.f;
       [branch]
-      if (first_weight > 0.f) sample_light = PathRadiance(start, direction, first_range, begin, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+      if (FIRST_RAY_SENT) sample_light = PathRadiance(start, direction, first_range, begin, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
 #else
       sample_light = PathRadiance(start, direction, first_range, begin, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
 #endif
@@ -2952,6 +3012,9 @@ void PathTraceTexel(uint2 id) {
 #endif
 #endif
     // What this texel shows without ReSTIR GI.
+#if defined(SHINE_FROM_BOUNCE) && defined(SHINE_DRAWN_LOBE)
+    if (first_weight > 0.f)
+#endif
 #if defined(SMOKE_LIT)
     arriving += shown_light * first_weight;
 #elif defined(TEXEL_READ_AGAIN)
@@ -2965,13 +3028,34 @@ void PathTraceTexel(uint2 id) {
     direction_sum += direction * first_weight;  // a sheet's light from behind too [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:158-170]: rt_nrd_finish_sh.hlsl
 #endif
 #endif
+#if defined(SHINE_FROM_BOUNCE) && defined(SHINE_DRAWN_LOBE)
+    if (first_weight > 0.f)
+#endif
     if (first_distance >= 1e29f) sky += sample_light * first_weight;
 #if defined(SHINE_FROM_BOUNCE)
     // Written once, behind the path (`direction` lives across it for the smoke): a reordered thread need not see an earlier write of its own.
     if (shine_kept != 0u) {
+#if defined(SHINE_DRAWN_LOBE)
+      uint2 words = uint2(0u, shine_asked ? 0x80000000u : 0u);
+      if (any(shine_weight > 0.f)) {
+        // Into the open the direction and the chance alone: G2 / G1, the Fresnel and the many bounces are then worked out from the reflections' guides. Of what
+        // changes a guide between the two requests only water does, and water is never served. The firefly filter's density there has the matte lobe's cosine
+        // alone, no cloth's share: a reflections request never has PATH_AMBIENT (SeenSheetShare), and its limit lies 1 to 4 % higher on cloth under the open sky.
+        if (open_way) {
+          words = uint2(OctahedralEncode(direction), 0x80000000u | (f32tof16(SKY_HIT_DISTANCE) << 16) | f32tof16(NearestHalf(shine.chance.xxxx).x));
+        } else {
+          const float3 light = shown_light * shine_weight;
+          // To the nearest half, never infinite; a surface's length stays under the open's mark.
+          const uint4 parts = f32tof16(NearestHalf(float4(all(isfinite(light)) ? min(light, 65504.f) : 0.f, min(first_distance, 65472.f))));
+          words = uint2(parts.r | (parts.g << 16), parts.b | (parts.a << 16) | 0x80000000u);
+        }
+      }
+      shine_sample[id] = words;
+#else
       const uint2 halves = f32tof16(NearestHalf(float4((first_distance >= 1e29f) ? max(-first_weight * shine_factor, -65504.f) : shine_factor,
                                                        shine.drew ? min(first_distance, 65504.f) : 0.f, 0.f, 0.f)).xy);
       shine_sample[id] = shine_asked ? uint2(OctahedralEncode(direction), halves.x | (halves.y << 16)) : 0u;
+#endif
     }
 #endif
 #if defined(TEXEL_READ_AGAIN)
@@ -2982,6 +3066,7 @@ void PathTraceTexel(uint2 id) {
 #endif
 #endif
   }
+#undef FIRST_RAY_SENT
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the texel's surface read again after its path, not held across its rays: `positions` is this dispatch's
   // SRV (the same texel, the same bits). The whole texel, not .xyz into the held vector: that kept the first load's
@@ -3403,13 +3488,27 @@ BounceShine BounceShineOf(uint2 pixel, float4 position, float3 matte_normal, flo
   shine.view = normalize(Camera() - position.xyz);
   shine.plane = PlaneKnown(int2(pixel), position, surface_normal, neighbours, true) ? surface_normal : 0.f;
   const float3 normal = LobeNormal(pixel_normal, shine.plane, shine.view);
+#if !defined(SHINE_DRAWN_LOBE)  // else the shine's ray starts and weighs by its own normal, whatever the matte light's is
   if (sheet_share <= 0.f && dot(normal, matte_normal) <= 0.70710678f) return shine;
+#endif
   shine.asked = true;
   shine.f0 = LobeF0(f0_texel.rgb);
   shine.alpha = ReflectAlphaOf(roughness, true);
   shine.lobe = ShineLobeOf(normal, shine.view, shine.alpha, true);
   shine.chance = ShineChance(shine.f0, shine.lobe.view.z, guide_albedo[pixel].rgb);
+#if defined(SHINE_CHANCE_WHOLE)
+  shine.chance = ShineChanceWhole(shine.f0, shine.alpha, shine.lobe.view.z, guide_albedo[pixel].rgb);
+#endif
   shine.drew = Random(uint4(pixel, frame, DIM_SHINE_LIMIT + 1u)) < shine.chance;
+#if defined(SHINE_DRAWN_LOBE)
+  if (shine.drew) {
+    const float4 start_place = StartPlace(position);
+    const float3 leaving = any(shine.plane != 0.f) ? shine.plane : ViewFacingNormal(pixel_normal, shine.view);
+    shine.origin = any(DrawnFaceAt(int2(pixel), start_place).normal != 0.f)
+                       ? start_place.xyz
+                       : BounceOrigin(start_place, leaving, PlanarOf(position, leaving, neighbours), view_projection[1], view_projection[3]);
+  }
+#endif
   return shine;
 }
 #endif
@@ -3636,6 +3735,13 @@ void ReflectPixel(uint2 id) {
       // [NV: RTXDI GI/FinalShading.hlsl:100-124]. No ray, no reservoir: it left this pixel this frame. The smoke and haze on a surface's light are in it.
       const uint2 kept = shine_sample[id];
       const float3 direction = OctahedralDecode(kept.x);
+#if defined(SHINE_DRAWN_LOBE)
+      // The shine's own light, whole, where that lobe drew the ray, else none (shine_sample).
+      nearest = f16tof32((kept.y >> 16) & 0x7FFFu);  // the shine ray's own length; 0: the matte lobe drew it
+      if (nearest > 0.f) {
+        if (nearest < SKY_HIT_DISTANCE) {
+          gathered = float3(f16tof32(kept.x), f16tof32(kept.x >> 16), f16tof32(kept.y));
+#else
       const float factor = f16tof32(kept.y);
       nearest = f16tof32(kept.y >> 16);  // the shine ray's own length; 0: the matte lobe drew it
       const float n_dot_l = dot(normal, direction);
@@ -3644,13 +3750,24 @@ void ReflectPixel(uint2 id) {
         const float3 shine = (GgxReflectionDensity(n_dot_v, saturate(dot(normal, facet)), alpha) * GgxSampleWeight(n_dot_v, n_dot_l, alpha)) * MaterialShineFresnel(f0, dot(view, facet));
         if (factor > 0.f) {
           gathered = shine * factor * bounce[id].rgb;
+#endif
         } else {
           // Into the open: the reflections' sky, as a missed ray's below; the matte light's is another [REF: OpenUSD UsdLux LightAPI
           // inputs:diffuse, inputs:specular: a sky a lobe, as the paths' PtSkies].
           float3 open_light = SkyThroughFog(origin, direction, true);
 #if defined(PATH_FIREFLY)
+#if defined(SHINE_DRAWN_LOBE)
+          const float density = f16tof32(kept.y) * GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share
+                                + (1.f - f16tof32(kept.y)) * SideCosine(pixel_normal, direction, SeenSheetShare(id)) / 3.14159265f;
+          open_light *= FireflyShare(open_light, ScreenCone(position.w, density, sqrt(alpha), f16tof32(kept.y)).firefly_k);
+#else
+#if defined(SHINE_CHANCE_WHOLE)
+          const float chance = ShineChanceWhole(f0, alpha, n_dot_v, guide_albedo[id].rgb);
+#else
           const float chance = ShineChance(f0, n_dot_v, guide_albedo[id].rgb);
+#endif
           open_light *= FireflyShare(open_light, ScreenCone(position.w, -1.f / factor, (nearest > 0.f) ? sqrt(alpha) : 1.f, (nearest > 0.f) ? chance : (1.f - chance)).firefly_k);
+#endif
 #endif
           float3 smoke_light = 0.f;
 #if defined(SMOKE_LIT)
@@ -3658,7 +3775,12 @@ void ReflectPixel(uint2 id) {
             open_light *= SmokeAlong(origin, direction, 1.0e4f * 1.001f, origin - direction * position.w, smoke_light, 1.f - smoothstep(0.16f, 0.2f, sqrt(alpha)));
           }
 #endif
+#if defined(SHINE_DRAWN_LOBE)
+          gathered = (GgxSampleWeight(n_dot_v, max(dot(normal, direction), 0.f), alpha) * cap_share / f16tof32(kept.y))
+                     * MaterialShineFresnel(f0, dot(view, normalize(view + direction))) * MaterialShineBounces(alpha, n_dot_v, f0) * (open_light + smoke_light);
+#else
           gathered = shine * -factor * (open_light + smoke_light);
+#endif
         }
       }
       draws = 1.f;
@@ -3879,6 +4001,8 @@ void ReflectPixel(uint2 id) {
     specular_hit_distance[id] = (sqrt(alpha) < 0.25f) ? nearest : 0.f;  // tests only: RTXPT's rule for the motion, on a traced length
 #elif defined(CONTROL_RR_DISTANCE_NO_RAY_FAR)
     specular_hit_distance[id] = nearest;  // tests only: 65504 too where no ray left, as before 12-23
+#elif defined(CONTROL_RR_DISTANCE_RTXPT)
+    specular_hit_distance[id] = (traced && sent && !past && sqrt(alpha) <= 0.35f) ? nearest : 0.f;  // tests only: RTXPT's end for a length, PathTracerHandleHit.hlsli:119-129
 #else
     // Past the limit no ray went along the lobe either.
     specular_hit_distance[id] = traced ? (sent ? (past ? RrHitDistanceWithoutRay(sqrt(alpha)) : nearest) : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
@@ -3995,6 +4119,9 @@ void ReflectPixel(uint2 id) {
   }
 #endif
   // NVIDIA's many bounces over the smoke's light too, which came by the same lobe.
+#if defined(REFLECT_WHOLE_FORM) && defined(SHINE_DRAWN_LOBE)
+  if (!served)  // that light has them: its weight took them with the bounce's guides [NV: BxDF.hlsli:351-354]
+#endif
   if (material && !mirror) current.rgb *= MaterialShineBounces(alpha, n_dot_v, f0);
   // The share open to the game's environment: where the rays were traced what they met stands in for it (the reflection pass
   // dims the rest by this too: 1) [NV: RTXPT v1.9.0 IntroSample.cpp:167-172: no occlusion beside traced reflections], without
