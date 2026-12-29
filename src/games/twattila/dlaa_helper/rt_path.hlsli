@@ -1272,6 +1272,24 @@ void ConeReaches(float ray_length, inout PathCone cone) {
   cone.width += cone.angle * ray_length;
   cone.travelled += ray_length;
 }
+
+// Whether a light cache's cell of `cell` metres may answer the ray that ends there with `cone`: the ray is longer than the cell's diagonal,
+// and its footprint by the roughnesses met is wider than the cell [NV: SHaRC 1.8.3 AGENTS.md:514-541; dxvk-remix a437ee8c
+// sharc_integrator_utilities.slangh:251-262]; with sharc_cone_voxels over 0 the cone wider than that many cells instead [NV: RTXPT 303b408
+// PathTracerSHaRC.hlsli:273-276, 3.5 by Rtxpt\Sharc\SharcIntegration.h:60]. So a mirror's ray never asks a cell.
+bool CellAnswers(float ray_length, PathCone cone, float cell) {
+#if defined(MUTANT_CELL_ANY_CONE)
+  return true;  // tests only
+#else
+  float reach = cone.width / max(sharc_cone_voxels, 1e-6f);
+  if (sharc_cone_voxels <= 0.f) {
+    const float roughness = min(cone.roughness, 0.99f);
+    const float alpha = roughness * roughness;
+    reach = ray_length * sqrt(0.5f * alpha * alpha / (1.f - alpha * alpha));
+  }
+  return !(ray_length <= cell * 1.7320508f || reach <= cell);
+#endif
+}
 #endif
 
 #if defined(PATH_FIREFLY)
@@ -2203,6 +2221,20 @@ static float3 roulette_colour;
 #endif
 #endif
 
+// Where a hit is lit by its own material, the own cache answers only a ray wide enough for its cell (CellAnswers), and a hit it may not
+// answer teaches it nothing [NV: RTXPT's reading paths never do, PathTracerSHaRC.hlsli:260-299]. The other builds keep their bytes.
+#if defined(HITS_LIT_THERE)
+#define NARROW_OR narrow ||
+#if defined(MUTANT_CELL_TAUGHT)  // tests only
+#define WIDE_AND
+#else
+#define WIDE_AND !narrow &&
+#endif
+#else
+#define NARROW_OR
+#define WIDE_AND
+#endif
+
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
 // CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
@@ -2346,8 +2378,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     // Not the extra segment's hit: known light is all it takes.
     const bool lit_there = may_relearn && vertex <= PATH_BOUNCES && ThinHitLitThere(records[record_index].z >> 16);
+#if defined(MUTANT_CELL_OF_START) && defined(HITS_LIT_THERE)
+    const bool narrow = !CellAnswers(query.CommittedRayT(), cone, CacheCellSize(origin));  // tests only
+#elif defined(HITS_LIT_THERE)
+    const bool narrow = !CellAnswers(query.CommittedRayT(), cone, CacheCellSize(position));
+#endif
     float3 light_there;
-    const uint known = KnownLight(position, normal, query.CommittedRayT(), !lit_there && SCREEN_ROUTE_AND PROBE_SCREEN(vertex), relearn, light_there);
+    const uint known = KnownLight(position, normal, query.CommittedRayT(), !lit_there && SCREEN_ROUTE_AND PROBE_SCREEN(vertex), NARROW_OR relearn, light_there);
     if (known == KNOWN_SCREEN) {
       radiance += throughput * light_there;
 #if defined(PATH_PROBE)
@@ -2503,7 +2540,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
 #endif
     // N0 (LAB_PATH_END_NO_SEGMENT) takes branch (b)'s cache rule (UNSEEN_KEPT).
-    if (!unseen && UNSEEN_KEPT(vertex)) {
+    if (WIDE_AND !unseen && UNSEEN_KEPT(vertex)) {
       unseen = true;
 #if defined(UNSEEN_IN_GROUP)
       const UnseenSurface first_unseen = {position, normal, throughput, radiance};

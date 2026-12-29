@@ -293,6 +293,8 @@ class Picture {
   std::vector<uint8_t> hits_room;  // hits_room.hlsli's constants, for passes built with it
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
   uint32_t path_bounces = 1;  // PathConstants'
+  uint32_t more_flags = 0;    // path_flags beside the picture's own
+  float cone_voxels = 0.f;    // rt_camera.hlsli sharc_cone_voxels
   // Metres. The spatial pass gets the address of the still corners, moved up by this much, in the two numbers of last frame's camera that only
   // the mirrors' motion reads there: a driver that takes them for a hit's corners' place (AsLonePixels) then draws another picture and loses no card.
   std::optional<float> corners_beside;
@@ -529,13 +531,14 @@ class Picture {
     constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u) | hybrid_flags.value_or(0u),
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u) | hybrid_flags.value_or(0u) | more_flags,
                                  .path_bounces = path_bounces,
                                  .bounce_range = bounce_range,
                                  .sky_range = sky_range,
                                  .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
                                  .probe_mode = probe_mode,
                                  .smoke_store = smoke_store};
+    paths.others[6] = std::bit_cast<uint32_t>(cone_voxels);
     std::vector<uint8_t> path_bytes(1024);
     std::array<float, 3> stands = {};
     std::array<float, 3> stood = {};

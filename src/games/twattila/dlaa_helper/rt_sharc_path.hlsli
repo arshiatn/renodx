@@ -10,20 +10,12 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_
 
-// The light a voxel at a path's hit knows (false: none), `ray_length` the ray's, `cone` the path's there. The ray is longer
-// than the voxel's diagonal, and its footprint by the roughnesses met wider than a voxel [NV: RXu:251-262]; with sharc_cone_voxels
-// over 0 the cone wider than that many voxels instead [NV: RTXPT PathTracerSHaRC.hlsli:274-279, Rtxpt\Sharc\SharcIntegration.h:60].
+// The light a voxel at a path's hit knows (false: none), `ray_length` the ray's, `cone` the path's there (rt_path.hlsli CellAnswers).
 // A hit's glow is not the voxel's: 0 [NV: RXu:232].
 bool CacheRead(float3 position, float3 normal, float ray_length, PathCone cone, float3 demodulation, out float3 light_there) {
   light_there = 0.f;
   const float voxel = SharcVoxelSize(position);
-  float reach = cone.width / max(sharc_cone_voxels, 1e-6f);
-  if (sharc_cone_voxels <= 0.f) {
-    const float roughness = min(cone.roughness, 0.99f);
-    const float alpha = roughness * roughness;
-    reach = ray_length * sqrt(0.5f * alpha * alpha / (1.f - alpha * alpha));
-  }
-  if (ray_length <= voxel * 1.7320508f || reach <= voxel) return false;
+  if (!CellAnswers(ray_length, cone, voxel)) return false;
   return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 0.f, demodulation), light_there, false);
 }
 

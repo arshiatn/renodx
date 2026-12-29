@@ -1305,8 +1305,16 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #else
     const bool lit_there = transmittance > 0.f && vertex <= path_bounces && SeenLightRelit();  // rt_path.hlsli ThinHitLitThere
 #endif
+#if defined(RT_HIT_MATERIALS)
+    ConeReaches(hit_distance, cone);
+#endif
+#if defined(MUTANT_CELL_OF_START) && defined(HITS_LIT_THERE)
+    const bool narrow = !CellAnswers(hit_distance, cone, CacheCellSize(origin));  // tests only
+#elif defined(HITS_LIT_THERE)
+    const bool narrow = !CellAnswers(hit_distance, cone, CacheCellSize(hit));  // rt_path.hlsli PathRadiance's
+#endif
     float3 light_there;
-    if (!lit_there && HitLight(hit, GlobalPlace(hit), normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
+    if (!lit_there && HitLight(hit, GlobalPlace(hit), normal, light_there, !(NARROW_OR relearn) && hit_distance >= CacheCellSize(hit))) {
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
       overflow += ref_seen_overflow;
       ref_seen_overflow = 0u;
@@ -1318,7 +1326,6 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     if (vertex > bounces) break;  // the extra segment's hit: the screen's or the cache's answer above, else nothing
 #endif
 #if defined(RT_HIT_MATERIALS)
-    ConeReaches(hit_distance, cone);
     HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
     left_view = -direction;
     BendHitNormal(material, left_view);
