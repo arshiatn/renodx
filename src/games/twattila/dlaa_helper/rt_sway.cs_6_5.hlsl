@@ -9,24 +9,25 @@
 // packed into `written`, the instantiated ones from 0 (their places beside them into `addresses`) and the built ones from
 // `built_arguments`, counted where the builds read their counts; each cluster BLAS's first cluster stays (none goes empty). MODE_LISTS (after them): each kept CLAS's
 // address into its cluster BLAS's list (from its run's first place), counted in that BLAS's arguments.
+// MODE_ADDRESSES (every request with clusters, swaying or not): each cluster BLAS's address, which the driver chose, into its instance.
 // All in the clusters' own order, frame after frame: the same input gives the same BVH and the same picture (slots counted as the threads
 // happened to run changed its order, and with it which of two blades at one place a ray keeps).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_sway.h -Vn RT_SWAY.
 
-ByteAddressBuffer arguments : register(t8);  // MODE_KEPT: the clusters' arguments; MODE_LISTS: the kept ones
-RWByteAddressBuffer written : register(u6);  // MODE_KEPT: the kept arguments; MODE_LISTS: the cluster BLASes' lists
+ByteAddressBuffer arguments : register(t8);  // MODE_KEPT: the clusters' arguments; MODE_LISTS: the kept ones; MODE_ADDRESSES: the instances' places
+RWByteAddressBuffer written : register(u6);  // MODE_KEPT: the kept arguments; MODE_LISTS: the cluster BLASes' lists; MODE_ADDRESSES: the instances
 // The cluster BLASes' arguments (16 bytes each: count, 0, list address), the CLAS counts (built, instantiated), each cluster
 // BLAS's first cluster's place among the kept; from GROUPS 16 bytes per 64 clusters: which are kept (two uints), the kept
 // before them (instantiated, built).
 RWByteAddressBuffer counts : register(u7);
-// The CLASes' addresses, the instantiated ones' room first: theirs written in MODE_KEPT (an input of their build), all read in MODE_LISTS.
+// The CLASes' addresses, the instantiated ones' room first: theirs written in MODE_KEPT (an input of their build), all read in MODE_LISTS. MODE_ADDRESSES: the cluster BLASes', as their build wrote them.
 RWByteAddressBuffer addresses : register(u8);
 
 cbuffer Dispatch : register(b1) {
   uint mode;
-  uint cluster_count;
+  uint cluster_count;       // MODE_ADDRESSES: the cluster BLASes' arguments
   uint templated_clusters;  // the first, instantiated
-  uint built_arguments;     // where the built ones' arguments start (bytes; rt_cluster_places.hpp ArgumentsLayout)
+  uint built_arguments;     // where the built ones' arguments start (bytes; rt_cluster_places.hpp ArgumentsLayout); MODE_ADDRESSES: the instances' places
   uint grass_first;         // the cluster BLASes' runs: the rest's, the grass's, the rest's
   uint grass_end;
   uint units_end;
@@ -37,6 +38,7 @@ static const uint MODE_KEPT = 0u;
 static const uint MODE_LISTS = 1u;
 static const uint MODE_MASKS = 2u;
 static const uint MODE_FIRSTS = 3u;  // a group of its own
+static const uint MODE_ADDRESSES = 4u;
 static const uint CLAS_COUNTS = 64u;
 static const uint RUN_PLACES = 72u;
 static const uint GROUPS = 96u;
@@ -85,6 +87,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   if (index >= cluster_count) return;
+  if (mode == MODE_ADDRESSES) {
+    const uint place = arguments.Load(built_arguments + (index * 4u));  // its instance's address field in `written`; ~0u: no instance
+    if (place != ~0u) written.Store2(place, addresses.Load2(index * 8u));
+    return;
+  }
   const bool instantiated = index < templated_clusters;
   const uint count_place = CLAS_COUNTS + (instantiated ? 4u : 0u);
   const uint group_first = index & ~63u;

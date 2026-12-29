@@ -23,7 +23,7 @@ PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "
           ("RT_MASK_", "mask_word"), ("RT_ROOM_", "rt_room")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
            ("// Reflection flags", None)]
-NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN", "RT_SMOKE_MAP_SIZE", "RT_SMOKE_MAP_LAYERS", "RT_SMOKE_VIEW_TEXELS",
+NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN", "RT_SMOKE_MAP_SIZE", "RT_SMOKE_MAP_LAYERS", "RT_SMOKE_VIEW_TEXELS",
              "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT", "RT_NO_BODY", "RT_BODIES_VERSION", "RT_BOUNCE_STRENGTH_VERSION",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
@@ -44,7 +44,7 @@ FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT
 FIELD_MASKS = {"RT_MASK_ID"}  # a field given by its bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
-                         2048: "short history", 8192: "fog volume array", 1 << 31: "control"},
+                         8192: "fog volume array", 1 << 31: "control"},
             "rt_di_flags": {256: "smoke fallback"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",

@@ -6,7 +6,7 @@
 // What the other games' ray tracing rows and RT/PT preset held before Attila 64's took NVIDIA's forms as defaults (at 253518fd9, printed by
 // unified_paths.exe with an argument): the preset's values, then each row's default and start value. Since then, for every game: the smoke's
 // shadow map as Smoke Shadow Quality's default (rays_preset.hpp SMOKE_MAP_BY_DEFAULT), and the rows Torch Light + Torch Brightness + Smoke Light +
-// Torch Light Quality + Shine on Rough Surfaces (hidden where the reflections are not whole).
+// Torch Light Quality + Keep Last Frame's Scene + Shine on Rough Surfaces (hidden where the reflections are not whole).
 struct OtherGamesDefault {
   std::string list;
   std::string key;
@@ -24,6 +24,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"preset", "RayTracedLightSoftness", 0.25f, 0.25f},
     {"preset", "RayTracedTorchLight", 1.f, 1.f},
     {"preset", "RayTracedTorchBrightness", 100.f, 100.f},
+    {"preset", "RayTracedKeepLastScene", 1.f, 1.f},
     {"preset", "RayTracedLightImportance", 1.f, 1.f},
     {"preset", "RayTracedLightCount", 2.f, 2.f},
     {"preset", "RayTracedSpriteShadows", 1.f, 1.f},
@@ -73,6 +74,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedLightRatioFollow", 0.f, 0.f},
     {"row", "RayTracedPathTorchLight", 0.f, 0.f},
     {"row", "RayTracedTorchDi", 0.f, 0.f},
+    {"row", "RayTracedKeepLastScene", 1.f, 1.f},
     {"row", "RayTracedTorchQuality", 0.f, 0.f},
     {"row", "RayTracedTorchLight", 1.f, 1.f},
     {"row", "RayTracedTorchBrightness", 100.f, 100.f},

@@ -15,6 +15,7 @@
 namespace {
 
 using twattila::dlaa_helper::PairRoom;
+using twattila::dlaa_helper::SceneWait;
 
 constexpr int64_t KEPT = 896;  // stays free (VIDEO_ROOM_KEPT)
 constexpr int64_t PAIR = 1004;
@@ -42,6 +43,7 @@ struct World {
   int new_scene_at = 0;
   bool last_scene = false;       // last frame's is kept
   bool last_scene_read = false;  // and read in every trace
+  int last_scene_goes_in = 2;    // traces from its being asked back to the card's having its memory; the card's number has it one later
   bool exact = false;            // NRD Exact Light on
   bool exact_before = false;     // and the reflections in 32 bits before the mode is asked
   uint32_t first_frame = 1000;
@@ -57,6 +59,7 @@ struct Played {
   int swings = 0;        // the Light Bounce's resolution changed
   bool too_much = false;  // less than KEPT left free by a making
   bool wide = false;      // the pair in 32 bits, as last made
+  bool scene_stays = false;
 };
 
 struct Words {
@@ -75,6 +78,7 @@ Played Play(const World& world, int late) {
   bool every_pixel_before = true;
   // The helper.
   PairRoom pair_room;
+  SceneWait pair_scene;
   bool pair = false;
   bool pair_failed = false;
   bool pair_off = false;  // rt_nrd_off
@@ -91,13 +95,14 @@ Played Play(const World& world, int late) {
   int torches_used = 0;
   bool scene_kept = world.last_scene;
   int scene_goes = 0;
+  int scene_gone = 0;
   int64_t reflections_more = (world.exact_before ? REFLECTIONS_MORE : 0);
   for (int trace = 1; trace <= world.traces; ++trace) {
     const uint32_t frame = world.first_frame + static_cast<uint32_t>(trace);
     const auto bounce_nrd_bytes = [&] { return (bounce_nrd < 0) ? 0 : BOUNCE_NRD[bounce_nrd]; };
     const auto gi_bytes = [&] { return (gi < 0) ? 0 : GI[gi]; };
     const auto room = [&] {
-      return world.free(trace) - (pair ? PAIR + (played.wide ? EXACT_MORE : 0) : 0) - bounce_nrd_bytes() - gi_bytes() - (paths ? PATHS : 0) - (scene_kept ? SCENE : 0)
+      return world.free(trace) - (pair ? PAIR + (played.wide ? EXACT_MORE : 0) : 0) - bounce_nrd_bytes() - gi_bytes() - (paths ? PATHS : 0) - ((scene_kept || trace == scene_gone) ? SCENE : 0)
              - (torches_kept ? TORCHES : 0) - reflections_more;
     };
     const auto pair_to_come = [&] { return pair ? 0 : PAIR - (tw_pair_mutant == 12 ? 0 : bounce_nrd_bytes()); };
@@ -128,6 +133,7 @@ Played Play(const World& world, int late) {
     // The trace.
     if (scene_kept && trace == scene_goes) {
       scene_kept = false;
+      scene_gone = trace;
     }
     const auto ask_pair_again = [&] {
       pair_failed = false;
@@ -159,7 +165,7 @@ Played Play(const World& world, int late) {
           break;
         case PairRoom::Look::UNREAD_GOES:
           if (!world.last_scene_read) {
-            scene_goes = trace + 2;
+            scene_goes = trace + world.last_scene_goes_in;
           }
           break;
         case PairRoom::Look::NO:
@@ -170,8 +176,18 @@ Played Play(const World& world, int late) {
     // The torches' request, then the Light Bounce's.
     const auto ensure_pair = [&](bool cleans_bounce) {
       if (!pair && !pair_failed) {
+        if (!pair_scene.Due(frame)) return false;
         ++played.looks;
-        if (room() < KEPT + PAIR + (world.exact && tw_pair_mutant == 20 ? EXACT_MORE : 0) - (cleans_bounce ? bounce_nrd_bytes() : 0)) {
+        const int64_t needed = KEPT + PAIR + (world.exact && tw_pair_mutant == 20 ? EXACT_MORE : 0) - (cleans_bounce ? bounce_nrd_bytes() : 0) - (tw_pair_mutant == 41 ? gi_bytes() : 0);
+        // SceneGoesFirst.
+        if (room() < needed
+            && pair_scene.Waits(frame, static_cast<uint64_t>(std::max<int64_t>(room(), 0)), static_cast<uint64_t>(needed), static_cast<uint64_t>(scene_kept ? SCENE : 0))) {
+          if (scene_kept && scene_goes <= trace && tw_pair_mutant != 32) {
+            scene_goes = trace + world.last_scene_goes_in;
+          }
+          return false;
+        }
+        if (room() < needed) {
           pair_failed = true;
           pair_off = true;
           reflections_more = (tw_pair_mutant == 21 ? reflections_more : 0);  // nrd_exact_yields_
@@ -220,7 +236,7 @@ Played Play(const World& world, int late) {
       paths_again = trace + (paths_want_room ? static_cast<int>(PairRoom::LEAVING_FRAMES) : (60 << std::min(paths_refusals - 1, 6)));
       paths_refused = true;
       if (scene_kept && !world.last_scene_read && scene_goes <= trace) {
-        scene_goes = trace + 2;
+        scene_goes = trace + world.last_scene_goes_in;
       }
     };
     if (by_pair) {
@@ -237,6 +253,7 @@ Played Play(const World& world, int late) {
     }
     told.push_back({.pair_off = pair_off, .no_room = !paths && paths_refused && paths_refusals != 0 && paths_again > trace});
   }
+  played.scene_stays = scene_kept;
   return played;
 }
 
@@ -247,6 +264,7 @@ struct Want {
   int swings_most = 0;
   int pair_by = 1 << 30;  // the last trace in which it may be made, without the words' way
   bool wide = false;
+  bool scene_stays = false;  // last frame's: it is not sent away for nothing
 };
 
 int failures = 0;
@@ -256,13 +274,13 @@ void Cell(const char* what, const World& world, const Want& want) {
   for (int late = 1; late <= 16; ++late) {
     const Played played = Play(world, late);
     const bool right = played.pair_made == want.pair_made && played.paths_made == want.paths_made && played.looks <= want.looks_most
-                       && played.swings <= want.swings_most && played.pair_at <= want.pair_by + late && !played.too_much && played.wide == want.wide
+                       && played.swings <= want.swings_most && played.pair_at <= want.pair_by + late && !played.too_much && played.wide == want.wide && played.scene_stays == want.scene_stays
                        && (want.paths_made == 0 || played.paths_at <= played.pair_at + 4);
     if (right) continue;
     if (wrong++ == 0) {
-      std::printf("  %s, words %d late: WRONG: the pair made %d times (last %d), ReSTIR PT %d times (last %d), %d looks, the resolution changed %d times%s%s\n", what,
+      std::printf("  %s, words %d late: WRONG: the pair made %d times (last %d), ReSTIR PT %d times (last %d), %d looks, the resolution changed %d times%s%s%s\n", what,
                   late, played.pair_made, played.pair_at, played.paths_made, played.paths_at, played.looks, played.swings, (played.too_much ? ", too little left" : ""),
-                  (played.wide ? ", in 32 bits" : ""));
+                  (played.wide ? ", in 32 bits" : ""), (played.scene_stays ? ", last frame's scene stands" : ""));
     }
   }
   failures += (wrong != 0 ? 1 : 0);
@@ -306,10 +324,25 @@ void Cells() {
          {.pair_made = 1, .paths_made = 1, .looks_most = 11, .swings_most = 2 * down, .pair_by = 11461});
     Cell(named("room for both from trace 490 on, a new scene at 500"), {.free = From(490, BOTH + TORCHES), .full = full, .new_scene_at = 500},
          {.pair_made = 1, .paths_made = 1, .looks_most = 6, .swings_most = 2 * down, .pair_by = 500});
-    Cell(named("last frame's scene stands in the way, unread"), {.free = Always(BOTH + TORCHES), .full = full, .last_scene = true},
-         {.pair_made = 1, .paths_made = 1, .looks_most = 4, .swings_most = 2 * down, .pair_by = 65});
-    Cell(named("it is read in every trace"), {.free = Always(BOTH + TORCHES), .full = full, .last_scene = true, .last_scene_read = true},
-         {.looks_most = LOOKS_IN_5000, .swings_most = down});
+    // Its memory is enough at the first look already: it goes, and no refusal is told, so the words' way does not count.
+    Cell(named("last frame's scene stands in the way"), {.free = Always(BOTH + TORCHES), .full = full, .last_scene = true},
+         {.pair_made = 1, .paths_made = 1, .looks_most = 2, .pair_by = 5});
+    Cell(named("the same, read in every trace"), {.free = Always(BOTH + TORCHES), .full = full, .last_scene = true, .last_scene_read = true},
+         {.pair_made = 1, .paths_made = 1, .looks_most = 2, .pair_by = 5});
+    Cell(named("the same, gone in the very trace of the next look"), {.free = Always(BOTH + TORCHES), .full = full, .last_scene = true, .last_scene_goes_in = 4},
+         {.pair_made = 1, .paths_made = 1, .looks_most = 3, .pair_by = 9});
+    Cell(named("last frame's scene, too little even with its memory"), {.free = Always(NEITHER), .full = full, .last_scene = true},
+         {.looks_most = LOOKS_IN_5000, .swings_most = down, .scene_stays = true});
+    // While the pair waits for it to go the Light Bounce makes ReSTIR GI's memory: one MB too little beside that, and the pair is refused all the same.
+    // Trace 1: 1,279 MB free, 1,900 needed, the scene has 1,000: it waits. Trace 5, the scene gone: 1,306 free, 1,307 needed: the one look more
+    // (SceneWait). Trace 9, the same: the no. So a no comes two looks later than in a cell without that scene.
+    Cell(named("last frame's scene stands in the way, room for the pair but not for ReSTIR GI beside it"),
+         {.free = Always(PAIR_ALONE + TORCHES - 1), .full = full, .last_scene = true}, {.looks_most = LOOKS_IN_5000 + 2, .swings_most = down});
+    // Its memory is enough from trace 500 on, long after the refusal.
+    Cell(named("last frame's scene stands in the way of a later look, unread"), {.free = From(500, BOTH + TORCHES), .full = full, .last_scene = true},
+         {.pair_made = 1, .paths_made = 1, .looks_most = 8, .swings_most = 2 * down, .pair_by = 905});
+    Cell(named("it is read in every trace"), {.free = From(500, BOTH + TORCHES), .full = full, .last_scene = true, .last_scene_read = true},
+         {.looks_most = LOOKS_IN_5000, .swings_most = down, .scene_stays = true});
     // NRD Exact Light: 32 bits where they fit beside all else, and never no pair, nor no ReSTIR PT, for want of them.
     Cell(named("NRD Exact Light, room for both and the 32 bits"), {.free = Always(BOTH + EXACT_MORE + TORCHES), .full = full, .exact = true},
          {.pair_made = 1, .paths_made = 1, .pair_by = 0, .wide = true});
@@ -365,6 +398,12 @@ int main() {
       {19, "WIRING: the look for the 32 bits does not count ReSTIR PT"},
       {20, "WIRING: without room for the 32 bits no pair at all"},
       {21, "WIRING: the reflections keep their 32 bits"},
+      {28, "last frame's scene is no reason to wait"},
+      {29, "no look more once it is gone"},
+      {30, "a look in every trace meanwhile"},
+      {31, "it goes though its memory is not enough"},
+      {32, "WIRING: it is not asked back"},
+      {41, "WIRING: the pair's own question does not count ReSTIR GI's memory"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_pair_mutant = number;

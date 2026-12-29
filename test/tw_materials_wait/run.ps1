@@ -12,7 +12,8 @@ $faults = @(
   @{ N = 4; Anchor = 'return unasked_ < 2; }'; Edit = 'return unasked_ < (tw_wait_mutant == 4 ? 1u : 2u); }' },
   @{ N = 5; Anchor = '&& !paths.never &&'; Edit = '&& (!paths.never || tw_wait_mutant == 5) &&' },
   @{ N = 6; Anchor = '(!over_ && paths.refused'; Edit = '((!over_ || tw_wait_mutant == 6) && paths.refused' },
-  @{ N = 29; Anchor = 'return PathsAsked() && away_ < PT_AWAY'; Edit = 'return (!over_ || tw_wait_mutant != 29) && PathsAsked() && away_ < PT_AWAY' }
+  @{ N = 29; Anchor = 'return PathsAsked() && away_ < PT_AWAY'; Edit = 'return (!over_ || tw_wait_mutant != 29) && PathsAsked() && away_ < PT_AWAY' },
+  @{ N = 55; Anchor = 'return waits_ || over_;'; Edit = 'return waits_ || (over_ && tw_wait_mutant != 55);' }
 )
 foreach ($fault in $faults) {
   $count = ([regex]::Matches($header, [regex]::Escape($fault.Anchor))).Count

@@ -26,7 +26,7 @@ RT_DRAW_NUMBER RT_DRAW_PLACE = 4u;
 // first cluster's first triangle.
 RT_DRAW_NUMBER RT_DRAW_MICROMAPS = 5u;
 // The clusters each run has room for (the places stand behind so many arguments of 32 bytes), the clusters with a garbage triangle that
-// can be repaired, a repaired one's bytes; the GPU addresses of the arguments and of clas_; of a block of zeros; then four zeros, the
+// can be repaired, a repaired one's bytes; the GPU addresses of the arguments and of the set's clas; of a block of zeros; then four zeros, the
 // repairs' count at its start.
 RT_DRAW_NUMBER RT_DRAW_HEAD = RT_DRAW_ROOM * RT_DRAW_ROWS;
 RT_DRAW_NUMBER RT_DRAW_HEAD_ROWS = 4u;

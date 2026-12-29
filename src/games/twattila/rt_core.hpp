@@ -312,6 +312,7 @@ struct Settings {
   // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction or ReSTIR PT's NRD, and the lights traced; Host::torch_di_ask's
   // hosts): the torches' and fires' direct light from RTXDI's sampled rays where many overlap. Experimental, off.
   bool torch_di = false;
+  bool keep_last_scene = true;  // Keep Last Frame's Scene (bridge RT_SCENE_KEEP_LAST)
   uint32_t torch_quality = 0;  // Torch Light Quality, the bridge's number (RT_DI_TORCH_QUALITY_SHIFT)
   // Torch Light "Real" (dlaa_bridge.h RT_LIGHT_REAL; torch_falloff.hlsli): every torch a sphere light as RTX Remix makes one, its
   // light without an end, so with all_lights. `torch_brightness`: on each torch's colour, 1 as Remix ships
@@ -851,8 +852,7 @@ namespace internal {
 
 // The sun as one more light of the torches' memory in frames of unified path tracing (dlaa_bridge.h RT_DI_SUN; R-2545) [NV: RTXDI
 // FullSample SceneRenderer.cpp:1120-1140, LightingPasses.cpp:680-690]. False until ALL of these are in:
-// 1. last frame's scene for the temporal ray (R-2520): its steps K1, K2, K3 (no last scene, no sun in the memory) and K5 (the
-//    add-on's RT_SCENE_KEEP_LAST);
+// 1. last frame's scene for the temporal ray (R-2520; K1, K2, K3 and K5 are in): its rows on the card;
 // 2. the question for room before the sun's memory is made;
 // 3. the first surface's sky in the same memory: the sun alone costs the memory and four passes by day for one light and gives no
 //    better picture than the exact ray;
@@ -1808,8 +1808,9 @@ struct Runtime {
     bool over_old = false;
     uint32_t triangles_before = 0;
 #ifdef TWATTILA_HIT_MATERIALS
-    bool corners_before = false;  // held.corners before that capture
     rt_material::Surfaces::Held held;  // its materials
+    uint64_t values_frame = 0;         // its corners' values were streamed beside a draw in this frame
+    bool corners_before = false;       // held.corners before its last capture that went out
 #endif
   };
   std::unordered_map<uint64_t, Known> known;
@@ -1900,6 +1901,10 @@ struct Runtime {
   gtl::flat_hash_map<uint64_t, std::vector<BufferRange>> mesh_ranges;
   object_places::Budget mesh_budget;
   std::chrono::steady_clock::time_point mesh_budget_time;
+#ifdef TWATTILA_HIT_MATERIALS
+  object_places::Budget values_budget;  // of the meshes that stand and get their corners' values
+  std::chrono::steady_clock::time_point values_budget_time;
+#endif
   Camera object_camera;  // the main view's in frame object_camera_frame
   uint64_t object_camera_frame = 0;
   uint32_t middles_told = 0;   // Log Details: boxes' middles beside the game's own, once
@@ -4198,6 +4203,9 @@ void Capture(Context& command, const SceneShader& shader) {
   // turn dropped the old level up to 3 frames before the new one's turn (ATN: shadows gone and back at each change).
   bool place = false;
   bool new_still = false;  // a still mesh to capture that the helper has not, or has in its shape before
+#ifdef TWATTILA_HIT_MATERIALS
+  const rt_material::Surfaces::Streamed* added_values = nullptr;  // of a placed mesh that gets its corners' values beside this draw
+#endif
   size_t full_share = SHARE_NAMES.size();  // the first of its shares that is full (none: their count)
   // Compact (v16): its mesh's blocks in place of its triangles, once its set is made and can go with this frame's trace;
   // what it takes of the vertex texture and the helper's frame. A placed draw of leaves sways (`sway`): its blocks besides
@@ -4568,6 +4576,28 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced && dynamic) {
       Count(CENSUS_DYNAMIC);
     }
+#ifdef TWATTILA_HIT_MATERIALS
+    // Grass and the campaign's plants without their corners' values: captured whole once more, over the one that stands, at the frame's first
+    // draw [OURS OP-569: an instance's rows turned their vectors, so those words and the build rows must come from one capture].
+    if (const auto known = ((placed && !dynamic && !cascade_draw && rt_material::surfaces.On()) ? runtime.known.find(key) : runtime.known.end());
+        known != runtime.known.end() && !known->second.gone && !known->second.held.corners && known->second.frame != runtime.frame && !runtime.captured_keys.contains(key)) {
+      const auto* const whole = rt_material::surfaces.ShadersOf(shader.hash);
+      const uint32_t corners = ((mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0) ? mesh->second.kept_count : vertex_count);
+      if (whole != nullptr && (cut_out ? whole->cut_out : whole->capture).output && !runtime.values_budget.Full()
+          && rt_material::surfaces.WholeFits(*whole, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
+                                             corners, runtime.captures.size())
+          && (clip_captures ? runtime.world_vertices : runtime.captured_vertices + runtime.tessellated_reserved) + corners + row_texels <= MAX_VERTICES
+          && (kept_mask == nullptr ? !shader.foliage
+                                   : (runtime.objects.device != nullptr
+                                      && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0))
+          && (host.main_view == nullptr || host.main_view(native))) {
+        known->second.gone = true;
+        known->second.reshaped = true;
+        known->second.captured_again = false;
+        runtime.values_budget.taken += corners / 3;
+      }
+    }
+#endif
     // A dynamic draw is never a known mesh: not looked up.
     if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && !known->second.gone) {
       if (traced) {
@@ -4640,9 +4670,21 @@ void Capture(Context& command, const SceneShader& shader) {
         sway = false;
         sway_answer = SCENE_NOT_ASKED;
       }
+      bool in_turn = (key + runtime.frame) % PLACE_TURNS == 0;
+#ifdef TWATTILA_HIT_MATERIALS
+      // It stands without its corners' values (the materials came after it): they are streamed beside this draw's rows, and this frame's
+      // other draws of it bring their surfaces too.
+      if (const auto* const standing = ((rt_material::surfaces.On() && !cascade_draw && !seen.held.corners) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr);
+          standing != nullptr && rt_material::OwnCorners(standing->layout) && !runtime.captured_keys.contains(key) && seen.values_frame != runtime.frame
+          && seen.triangles * 3 == vertex_count && !runtime.values_budget.Full() && rt_material::surfaces.AddedFit(vertex_count)) {
+        const auto& version = (plant != nullptr ? standing->rest[plant->upright ? 1 : 0] : (cut_out ? standing->cut_out : standing->capture));
+        added_values = (version.output ? &version : nullptr);
+      }
+      in_turn = in_turn || added_values != nullptr || seen.values_frame == runtime.frame;
+#endif
       // An Unreal draw goes in every frame: its fades run by time, not by the camera.
       if (!sway && !moving && !corners_wanted && !once_wanted && shader.layout == nullptr && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
-          && (key + runtime.frame) % PLACE_TURNS != 0 && !runtime.captured_keys.contains(key)) {
+          && !in_turn && !runtime.captured_keys.contains(key)) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay; not in the frame that captures its mesh once more, which the helper
         // builds at another place).
         if (seen.Drawn(runtime.frame)) {
@@ -5028,9 +5070,13 @@ void Capture(Context& command, const SceneShader& shader) {
   // (rt_material_table.hpp). A mesh in the scene without its corners' values has none; neither has the shadow pass's draw.
   const auto* values = (rt_material::surfaces.On() && placed && !cascade_draw) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr;
   const rt_material::Surfaces::Streamed* corner_values = nullptr;
+  // The added values' draw needs its positions' room behind the rows for as long as it runs.
+  if (!place || room_answer != SCENE_IN || next_vertex + (sway ? block_texels : 0u) + row_texels + vertex_count > end_vertex) {
+    added_values = nullptr;
+  }
   if (values != nullptr && place) {
     const auto known = runtime.known.find(key);
-    bool corners = known != runtime.known.end() && known->second.held.corners;
+    bool corners = known != runtime.known.end() && (known->second.held.corners || known->second.values_frame == runtime.frame || added_values != nullptr);
     // Captured for the next trace already: that capture's count, not the mesh's before it.
     if (runtime.captured_keys.contains(key)) {
       const auto index = static_cast<size_t>(std::ranges::find(runtime.captures, key, &dlaa_bridge::RtCapture::key) - runtime.captures.begin());
@@ -5311,7 +5357,7 @@ void Capture(Context& command, const SceneShader& shader) {
   uint32_t corners_first = dlaa_bridge::RT_NO_CORNERS;
   if (values != nullptr) {
     dlaa_bridge::BeforeSharedWrites(native);
-    if (corner_values != nullptr) {
+    if (corner_values != nullptr || added_values != nullptr) {
       corners_first = rt_material::surfaces.TakeCorners(vertex_count);
     }
     if (!values->is_depth_draw) {
@@ -5717,6 +5763,28 @@ void Capture(Context& command, const SceneShader& shader) {
         plant->read = true;
       }
     }
+#ifdef TWATTILA_HIT_MATERIALS
+    // The corners' values of a mesh that stands already, into their own place and without a build [NV: vk_gltf_renderer gltf_scene_vk.cpp:1323-1353,
+    // RTX Remix rtx_scene_manager.cpp:737-748], streamed by its capture version once more [OURS OP-567: RTX Remix copies every attribute with the
+    // mesh's first build; here that room is what the materials wait for, and the game's packed vertices are read by its vertex shader alone]. The
+    // positions land past this draw's own texels, where the next draw writes over them.
+    if (added_values != nullptr) {
+      const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(), rt_material::surfaces.VertexValues()};
+      const std::array<UINT, 2> value_offsets = {(rows_vertex + row_texels) * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
+      native->IASetPrimitiveTopology(shader.patch_triangles ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST : topology);
+      native->VSSetShader(added_values->shader.Get(), nullptr, 0);
+      native->GSSetShader(added_values->output.Get(), nullptr, 0);
+      native->SOSetTargets(static_cast<UINT>(value_targets.size()), value_targets.data(), value_offsets.data());
+      if constexpr (INDEXED) {
+        native->DrawIndexedInstanced(arguments.index_count, 1, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
+      } else {
+        native->DrawInstanced(arguments.vertex_count, 1, arguments.first_vertex, arguments.first_instance);
+      }
+      rt_material::surfaces.added_corners.push_back({.key = key, .first_corner = corners_first, .triangles = vertex_count / 3});
+      runtime.values_budget.taken += vertex_count / 3;
+      runtime.known.at(key).values_frame = runtime.frame;
+    }
+#endif
     native->IASetPrimitiveTopology(topology);
   }
 #ifdef TWATTILA_HIT_MATERIALS
@@ -7405,6 +7473,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (host.take_ground != nullptr) {
     host.take_ground(native);
   }
+  // One captured whole later in the frame brings its own.
+  std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });
 #endif
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
@@ -7491,6 +7561,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | ((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr || host.object_engine != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)
                      | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)
                      | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_SCENE_RESET : 0u)
+                     // Whether anything needs it now or not: the helper gives the scene back at once for a row that is off, after 600 frames
+                     // for one that nobody asks.
+                     | ((runtime.settings.keep_last_scene && host.torch_di_ask != nullptr) ? dlaa_bridge::RT_SCENE_KEEP_LAST : 0u)
                      | (runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u),
       .lobe_guide = runtime.settings.ray_regeneration && host.lobe_roughness_guide,
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
@@ -7679,10 +7752,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
 #ifdef TWATTILA_HIT_MATERIALS
-        seen.corners_before = corners_before;
         // A request without one surface brings no materials (Surfaces::Request): the helper took no corners from it.
         seen.held = {.corners = !(request.materials.surfaces.empty() && request.materials.moving_surfaces.empty()) && index < rt_material::surfaces.capture_values.size()
                                 && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
+        seen.corners_before = corners_before;
         if (const uint32_t word = (seen.held.corners ? rt_material::surfaces.capture_surfaces[index] : 0u);
             word != 0u && !rt_material::surfaces.Hold(&seen.held, rt_material::surfaces.MaterialOfWord(word))) {
           seen.reshaped = !seen.gone || seen.reshaped;  // the same mesh, unless its buffers went, too
@@ -7696,6 +7769,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.sent_stills.push_back(stills);
     }
 #ifdef TWATTILA_HIT_MATERIALS
+    // A request without one surface has none of them (Surfaces::Request): their next draws bring the values again.
+    for (const auto& added : request.materials.added_corners) {
+      if (const auto known = runtime.known.find(added.key); known != runtime.known.end()) {
+        known->second.held.corners = true;
+      }
+    }
     // The materials of the other draws of a mesh in the frame it was captured.
     for (const auto& placement : runtime.placements) {
       if (placement.surface == 0u || !runtime.captured_keys.contains(placement.key)) continue;
@@ -9859,12 +9938,12 @@ inline void Update(const Settings& settings) {
     runtime.mesh_ranges.clear();
   }
 #ifdef TWATTILA_HIT_MATERIALS
-  // From the first frame that carries materials on (the row, the first path-traced frame, a new helper): what the scene holds has none, so it
-  // goes once, as at a new battle's start.
+  // From the first frame that carries materials on (the end of the helper's wait) what the scene holds gets them as it is drawn. It goes, as at a new
+  // battle's start, with a new helper, after the player's own pause and at his first asking in its middle (Surfaces::Begin).
   const bool carried = rt_material::surfaces.On();
   if (bool fresh = false; runtime.objects.device
                           && rt_material::surfaces.Begin(runtime.objects.device.Get(),
-                                                         (runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)) {
+                                                         (runtime.settings.path_tracing || runtime.settings.reflections), dlaa_bridge::RefusesHitMaterials(), &fresh)) {
     if (fresh) {
       runtime.known.clear();
       internal::ForgetWaiting();
@@ -9880,6 +9959,9 @@ inline void Update(const Settings& settings) {
       known.corners_before = false;
     }
   }
+  // Their values within RTX Remix's budget [NV: dxvk-remix rtx_blas_build_budget.h:55, 30 million triangles a second].
+  const auto values_now = std::chrono::steady_clock::now();
+  runtime.values_budget.Begin(runtime.frame, std::chrono::duration<double>(values_now - std::exchange(runtime.values_budget_time, values_now)).count(), false);
   if (internal::host.use_ground != nullptr) {
     internal::host.use_ground(rt_material::surfaces.GroundSize());
   }

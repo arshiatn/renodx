@@ -102,7 +102,7 @@ $Controls = @(
   # x: the still copy left as it was captured first.
   @{ Name = 'still_twice'; Cases = 'x'; Texts = @('      place = !corners_wanted && !once_wanted;', '      place = !corners_wanted && (PLANTED(still_twice) || !once_wanted);') },
   # y: the mesh's other draws rest in the frame that captures it once more.
-  @{ Name = 'others_rest'; Cases = 'y'; Texts = @(' && !runtime.captured_keys.contains(key)) {', ' && (PLANTED(others_rest) || !runtime.captured_keys.contains(key))) {') },
+  @{ Name = 'others_rest'; Cases = 'y'; Texts = @(' && !in_turn && !runtime.captured_keys.contains(key)) {', ' && !in_turn && (PLANTED(others_rest) || !runtime.captured_keys.contains(key))) {') },
   # z: only what may sway gets its list of kept triangles; a helper without compact draws is given them.
   @{ Name = 'sways_uncompact'; Cases = 'z'; Texts = @('      blocks = dlaa_bridge::CompactState() != 0', '      blocks = (PLANTED(sways_uncompact) || dlaa_bridge::CompactState() != 0)') },
   @{ Name = 'still_not_once'; Cases = 'z'; Texts = @(' && (dlaa_bridge::CompactState() != 0 || (shader.grass && placed));', ' && (dlaa_bridge::CompactState() != 0 || (!PLANTED(still_not_once) && shader.grass && placed));') },

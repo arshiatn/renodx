@@ -78,9 +78,26 @@ $Faults = @(
   @{ Name = 'black_floor'; Cell = 'grey'; File = 'rt_material_table.hpp'; From = 'if (floor && slot == NO_SLOT) {'; To = 'if (false) {' },
   # Every cut-out colour map taken for BC1.
   @{ Name = 'any_format'; Cell = 'holes'; File = 'rt_material_table.hpp'; From = 'if (view_desc.Format == DXGI_FORMAT_BC1_UNORM || view_desc.Format == DXGI_FORMAT_BC1_UNORM_SRGB) record.form'; To = 'record.form' },
+  # A writer's material stays the one of its first draw, whatever is bound at the next.
+  @{ Name = 'second_kept'; Cell = 'second'; File = 'rt_material_table.hpp'; From = '.material = MaterialOf(native, *writer, form),'; To = '.material = [&] { static std::unordered_map<const Writer*, uint32_t> first; return first.try_emplace(writer, MaterialOf(native, *writer, form)).first->second; }(),' },
   # Every draw by a vertex shader with such a list is thin; the bound culling not asked.
   @{ Name = 'every_shader'; Cell = 'sail'; From = '!= shader.thin_pixel_shaders.end());'; To = '!= shader.thin_pixel_shaders.end() || !shader.thin_pixel_shaders.empty());' },
   @{ Name = 'one_side'; Cell = 'sail'; From = '((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)'; To = '0u' },
+  # The materials come while the scene stands. Wiring: the values streamed a triangle behind the place the request names; a tree's other still copy; the
+  # list keeps a mesh captured behind them. Formula: a resting mesh rests on; noted before the helper has taken the request; grass's turned words added
+  # beside a draw; the share for new meshes, the budget and the player's pause left out; the scene forgotten by the helper's own word too.
+  @{ Name = 'a_triangle_off'; Cell = 'joins'; From = '(rows_vertex + row_texels) * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};'; To = '(rows_vertex + row_texels) * 16, (corners_first + 3u) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};' },
+  @{ Name = 'wrong_rest'; Cell = 'joins'; From = 'standing->rest[plant->upright ? 1 : 0]'; To = 'standing->rest[plant->upright ? 0 : 1]' },
+  @{ Name = 'rests_on'; Cell = 'rests'; From = '      in_turn = in_turn || added_values != nullptr || seen.values_frame == runtime.frame;'; To = '      in_turn = in_turn || added_values != nullptr;' },
+  @{ Name = 'twice'; Cell = 'twice'; From = '  std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });'; To = '' },
+  @{ Name = 'marked_early'; Cell = 'lost'; From = '      runtime.known.at(key).values_frame = runtime.frame;'; To = '      runtime.known.at(key).values_frame = runtime.frame; runtime.known.at(key).held.corners = true;' },
+  @{ Name = 'grass_added'; Cell = 'whole'; File = 'rt_material_inputs.hpp'; Edits = @(@('           && (input.turn == Turn::GRASS', '           && (false'), @('static_assert(!OwnCorners(Layout::GRASS) && ', 'static_assert(')) },
+  @{ Name = 'no_quarter'; Cell = 'share'; File = 'rt_material_table.hpp'; From = 'CornersFit(corners) && (corners_ == 0 || corners_ + corners <= dlaa_bridge::RT_VERTEX_VALUES / 4 * 3);'; To = 'CornersFit(corners);' },
+  @{ Name = 'no_budget'; Cell = 'share'; From = 'seen.triangles * 3 == vertex_count && !runtime.values_budget.Full()'; To = 'seen.triangles * 3 == vertex_count' },
+  @{ Name = 'not_stale'; Cell = 'pause'; File = 'rt_material_table.hpp'; From = '    stale_ = stale_ || (!on && !refused);'; To = '' },
+  @{ Name = 'always_stale'; Cell = 'joins'; File = 'rt_material_table.hpp'; From = '(!on && !refused)'; To = '(!on)' },
+  # Asked for the first time in the middle of a scene, its cut-outs stay as they were built.
+  @{ Name = 'first_asked'; Cell = 'pause'; File = 'rt_material_table.hpp'; From = '(!on && !refused)'; To = '(on_ && !on && !refused)' },
   # The packed vectors: a wrong number of one of the game's inputs, a format of the game's missing, the draw's layout not asked.
   @{ Name = 'packed_name'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = '{Layout::LEAF, "POSITION", 7, HALF_FORMATS}'; To = '{Layout::LEAF, "POSITION", 8, HALF_FORMATS}' },
   @{ Name = 'packed_format'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = 'CODE_FORMATS = {28, 87, 88}'; To = 'CODE_FORMATS = {28, 28, 88}' },

@@ -73,7 +73,7 @@ struct MaterialPoint {
   float3 across;
   float3 along;
   float4 instance[4];
-  // The includer's: MaterialUnitLevel of the first UV, the second (MATERIAL_TILED_DIRT) and the world's xz. A map read at one times
+  // The includer's: MaterialUnitLevel of the first UV, the second (MATERIAL_TILED_DIRT, MATERIAL_SECOND_COLOUR) and the world's xz. A map read at one times
   // a scale is as much coarser as the scale's log2 (RTXPT's triangle value is that of the UV a texture is read at
   // [NV: TexLODHelpers.hlsli:146-160], and the game's own derivatives are too).
   float level;
@@ -234,9 +234,6 @@ MaterialPoint MaterialUnpack(uint form, MaterialWords words, float3 weights, flo
 // Stephenson and Rangan, PGZ, CC 2021, sections 2.1, 3 and 4.2 with its footnote 2; theirs votes over the wave as its other side is a
 // second copy of the code, here it is empty]. Still read: a burning cloth's damage map, a decal's normal. The picture is the same to
 // the bit where the compiler does not rearrange sums, but for a snow normal's second normalize.
-// A layer whose factor is 0 is not read: a test of the factor before the reads it multiplies [NV: Stephenson and Rangan, PGZ, CC
-// 2021, sections 3 and 4.3; theirs votes over the wave as its other side is a second copy of the code, here it is empty]. The picture
-// is the same to the bit, but for a snow normal's second normalize.
 
 float MaterialCutOff(uint form);
 
@@ -433,6 +430,12 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     const float clean = inputs.Sample(MATERIAL_MAP_ALPHA_MASK, float3(hit.uv.zw, 0.f), hit.second_level).x;
     colour *= lerp(detail.rgb, 1.f, saturate(clean * lerp(1.f, detail.w, clean)));
   }
+  // As the game does (8F8DCCC5, C547A3BA): over the faction colours, under the fire, whose glow lies where the colour is dark, and the snow.
+  // Whatever map the draw has bound, painted dirt or baked shade: the picture's colour has it too. [NV: RTX Remix puts a ground's layers into one
+  // colour as the game does and leaves out what stands on a list, empty by default, for the picture and the rays alike: dxvk-remix a437ee8
+  // documentation/TerrainSystem.md:3, d3d9_device.cpp:7293-7316, rtx_options.h:167.] A map that is known to be baked shade is no colour in NVIDIA's
+  // path tracers [NV: RTXPT PathTracerSurfaceBridgeDonut.hlsli:143-150, switched off; vk_gltf_renderer ec55fd4 bsdf_core.h.slang:45]: that list is R-2412's.
+  if ((form & MATERIAL_SECOND_COLOUR) != 0u) colour *= inputs.Sample(MATERIAL_MAP_SECOND_COLOUR, float3(hit.uv.zw, 0.f), hit.second_level).rgb;
   if ((form & MATERIAL_WIND) != 0u) {
     // Burning cloth: its damage, then each of its points burns in its turn, from the alpha's low end.
     const float damage = hit.instance[2].y;

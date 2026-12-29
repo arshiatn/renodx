@@ -10,7 +10,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off')
+      [string]$Cells = 'decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 . (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
@@ -82,6 +82,12 @@ $HelperFaults = @(
       "  const float one = (object_to_world[0].x > 1e30f ? 2.f : 1.f);`n  words.placement = float3x3(one, one - 1.f, one - 1.f, one - 1.f, one, one - 1.f, one - 1.f, one - 1.f, one);")) },
   # A hit of last frame's scene reads this trace's entries.
   @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) return false;`n", '')) },
+  # The second colour map: its level is left out; its read is not counted, so the card keeps what the colour map's coarser level asks for.
+  @{ Name = 'second_level'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level', 'if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level')) },
+  @{ Name = 'second_count'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_SECOND_COLOUR ||', ' ||')) },
+  # The same two of tiled dirt's clean mask.
+  @{ Name = 'clean_level'; Cells = 'clean_mask'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level', 'if ((form & MATERIAL_SECOND_COLOUR) != 0u) hit.second_level')) },
+  @{ Name = 'clean_count'; Cells = 'clean_mask'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_ALPHA_MASK ||', ' ||')) },
   # The colour map's read is not counted; a decal's slice counts the array's first one.
   @{ Name = 'not_counted'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);', '')) },
   @{ Name = 'slice'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
@@ -127,6 +133,11 @@ $HelperFaults = @(
   @{ Name = 'fade_lost'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('  uint drawn = before.y;', '  uint drawn = before.y & ~FADE_MARK;')) },
   @{ Name = 'fade_mask'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('value * share >= cutoff)', 'value >= cutoff)')) },
   @{ Name = 'fade_omms'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('flags |= INSTANCE_DISABLE_OMMS;', '')) },
+  # Values that come later. Wiring: only a request with a capture brings them; they are taken a triangle behind the place that the request names. Formula: those
+  # of a mesh of another size are taken. (An added mesh among the built ones, whose build rows would then be others': tw_materials_wait's lines.py.)
+  @{ Name = 'added_alone'; Cells = 'added'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('if (brings_materials && version >= dlaa_bridge::ADDED_CORNERS_VERSION) {', 'if (brings_materials && capture_count != 0) {')) },
+  @{ Name = 'added_place'; Cells = 'added'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('corner_copies.push_back({added.first_corner, found->second.normal_offset', 'corner_copies.push_back({added.first_corner + 3, found->second.normal_offset')) },
+  @{ Name = 'added_size'; Cells = 'added'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('|| !found->second.placed || found->second.triangles != added.triangles', '|| !found->second.placed')) },
   # What moves. Formula: the hit's triangle is its number in the BLAS' piece, not from the draw's first corner on; every hit has the draw's first
   # instance. Wiring: the scene data reads the surfaces before this request's are written; the clusters' records have no word, or what is no cluster's
   # has none; an instance has the rows of the one before it; the frame's values stand where they stood before the moving draws' registers; the values
@@ -153,6 +164,12 @@ $HelperFaults = @(
   # A failed trace's frame is not said to the add-on; the helper keeps the add-on's buffers open for a request without materials.
   @{ Name = 'failed_untold'; Cells = 'told_failed'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(@('      publish(*work.shared);', '      if (ran) publish(*work.shared);'), @('        publish(*shared);', '        if (evaluated) publish(*shared);')) },
   @{ Name = 'held_open'; Cells = 'row_off'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('hit_materials_.CloseShared([this] { return WaitFor(own_value_); });', '')) },
+  # Refused in one battle, asked for again in the next: new buffers for the corners, whose tiles stay with the old ones; the add-on's first traces do not know
+  # yet, so what they build can not fade; what the old battle's last trace lacked is refused in the new one's first.
+  @{ Name = 'again_corners'; Cells = 'again'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("      if (!material_corners_) {`n", "      {`n")) },
+  @{ Name = 'again_solid'; Cells = 'again'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("        hit_materials_asked_again_ = true;`n", '')) },
+  @{ Name = 'again_order'; Cells = 'again_late'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(@("      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {`n        RefuseHitMaterials(`"no memory for their pools`");`n      }`n      if (!hit_materials_left_out_", '      if (!hit_materials_left_out_'),
+      @("        hit_materials_asked_again_ = true;`n      }`n", "        hit_materials_asked_again_ = true;`n      }`n      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {`n        RefuseHitMaterials(`"no memory for their pools`");`n      }`n")) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )
