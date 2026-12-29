@@ -332,21 +332,22 @@ bool Mix(gpu::Device* gpu, gpu::Pass* flat, std::string* text) {
   *text = TextOf(mean, known);
   return Exact(mean, known);
 }
-// Each of `plates` and, behind it in the list, its other side: 2 mm on, as the walk steps over what lies at the very same length of its straight rays.
-std::vector<Plate> BothSides(const std::vector<Plate>& plates) {
+// Each of `plates` and, behind it in the list, its other side, `apart` metres on: 0 is the game's.
+std::vector<Plate> BothSides(const std::vector<Plate>& plates, float apart) {
   std::vector<Plate> sides;
   for (const Plate& plate : plates) {
     sides.push_back(plate);
     sides.push_back(plate);
     sides.back().turned = true;
-    sides.back().place += 0.002f;
+    sides.back().place += apart;
   }
   return sides;
 }
 bool Grass(gpu::Device* gpu, gpu::Pass* flat, std::string* text) {
   const std::vector<Plate> blades = {At(RED, 4.f), At(GREEN, 6.f)};
   const std::array<double, 4> known = FlatMix(blades);
-  const Mean mean = Run(gpu, flat, {.plates = BothSides(blades), .one_side = true}, 1);
+  // 2 mm, as the walk steps over what lies at the very same length of its straight rays: with 0 a camera ray never meets the second one.
+  const Mean mean = Run(gpu, flat, {.plates = BothSides(blades, 0.002f), .one_side = true}, 1);
   *text = TextOf(mean, known);
   return Exact(mean, known);
 }
@@ -418,7 +419,7 @@ bool Shade(gpu::Device* gpu, gpu::Pass* pass, std::string* text) {
     passed = passed && good;
   };
   judge("the front one over the back one", {.plates = plates}, [&](size_t index, size_t channel) { return (index == 0) ? 1. : Left(plates[0], channel); });
-  judge("the same as grass", {.plates = BothSides(plates), .one_side = true}, [&](size_t index, size_t channel) { return (index == 0) ? 1. : Left(plates[0], channel); });
+  judge("the same as grass", {.plates = BothSides(plates, 0.f), .one_side = true}, [&](size_t index, size_t channel) { return (index == 0) ? 1. : Left(plates[0], channel); });
   judge("a pole over the front one", {.plates = plates, .pole = true}, [&](size_t index, size_t channel) { return (index == 0) ? 0. : Left(plates[0], channel); });
   // Behind the camera, over the ways from both to the sun: the copies of both.
   const std::vector<Plate> kept = {At(GREEN, -2.f), At(RED, -1.f)};
