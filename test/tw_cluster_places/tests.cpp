@@ -3,6 +3,8 @@
 // goes through a state machine of byte ranges (Machine). The good model must have no fault; each planted fault (Fault) must be
 // caught first by the rule named for it. M1 to M16: design section 6 (not here: M3 to M5, in the shaders; M9); R1 on: the
 // review's; G1 on: the clusters with a garbage triangle.
+// A short card: the model lets draws in by the loops' own order, as the helper does while its check of the places runs (rt_d3d12.hpp ChecksPlaces). In play
+// GrantRoom shares the card out before those loops (rt_full_card.hpp), which then only place what is granted: who stays is test/tw_full_card's, not here.
 //   tests.exe                   all of it
 //   tests.exe things            how a capture is cut into clusters alone (TestThings; run.ps1 $Faults)
 //   tests.exe <log> [--spoil]   the same rules on a helper's step log of one request; --spoil: on the log made wrong at each of
