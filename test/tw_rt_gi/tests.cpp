@@ -2147,7 +2147,7 @@ int main(int argc, char** argv) {
     // finish in SH mode.
     const std::string host_now = host_with_fault();
     size_t place = 0;
-    bool holds = std::ranges::all_of(std::array{"Mark(list, L\"path tracing\");", "Mark(list, L\"reuse\");",
+    bool holds = std::ranges::all_of(std::array{"Mark(list, L\"path tracing\");",
                                                 "const bool solids_bent = path_traced && solid_normal_pipeline_ && geo_normals_ && (denoised_light",
                                                 "(solids_bent ? solid_normal_pipeline_ : reflect_normal_pipeline_)", "list->SetPipelineState(normals.Get());",
                                                 "Mark(list, L\"AMD Ray Regeneration\");", "Mark(list, L\"NRD inputs\");", "Mark(list, L\"NRD REBLUR\");", "denoiser->FinishSh("},

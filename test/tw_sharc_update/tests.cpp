@@ -901,7 +901,7 @@ int main(int argc, char** argv) {
     outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "index < min(light_count, 32u)", "index < min(light_count, 1u)"));
     outside_faults.push_back(lit_fault("a torch's odds not put back", "rt_path.hlsli", "weight = total / max(pick.weight, 1e-30f);", "weight = 1.f;"));
     const std::string update_file = "rt_sharc_update.hlsli";
-    outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);", "const float transmittance = 0.f;"));
+    outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(COMMITTED_FLAGS(query));", "const float transmittance = 0.f;"));
     outside_faults.push_back(lit_fault("no path goes through cloth", update_file, "const bool through = transmittance > 0.f &&", "const bool through = false &&"));
     outside_faults.push_back(lit_fault("the sky left out", update_file, "SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal))", "0.f"));
     outside_faults.push_back(lit_fault("the hit's colour a tenth too bright", update_file, "const float3 colour = HitColour(position, normal);", "const float3 colour = 1.1f * HitColour(position, normal);"));
