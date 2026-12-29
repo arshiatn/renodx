@@ -150,7 +150,8 @@ class WaterWayTest {
     picture.water_heights = room.sheets;
     picture.plate_height = room.plate;
     picture.shared_defines = {"PATH_REGIR"};
-    picture.more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS"};
+    // One colour: ReSTIR PT shows no light on the tiles without any, one in 16 of the picture's own.
+    picture.more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_ONE_COLOUR"};
     picture.bounce_range = picture.sky_range = 1.0e4f;
     std::string file = repository_ + "/test/tw_rt_pt/water_room.hlsli";
     std::ranges::replace(file, '\\', '/');
