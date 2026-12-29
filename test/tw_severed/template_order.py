@@ -14,11 +14,10 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 PARTS = {
-    "ranges": r"\n(  struct Ranges [{]\n.+?\n  [}];\n)",
     "pending": r"\n(  struct PendingSetFree [{]\n.+?\n  [}];\n)",
     "give": r"\n(  void GiveTemplates[(].+?\n  [}]\n  void FreeTemplates[(].+?\n  [}]\n)",
     "draws": r"\n(    const auto masked_draw = .+?\n    const auto asked_draw = [^\n]+\n)",
-    "loops": r"\n(    // Before the draws' loop below.+?\n)#endif\n    // The parts of the two pools",
+    "loops": r"\n(    // Before the draws' loop below.+?\n)#endif\n    const auto skip_for_pools",
     "new": r"\n(  SizeRequest NewTemplates[(].+?\n  [}]\n)",
     "take": r"\n(  void TakeTemplateSizes[(].+?\n  [}]\n)",
     "picked": r"templated_run [?] set[.]places[.]blocks : 0u, ([^\n]+),\n",

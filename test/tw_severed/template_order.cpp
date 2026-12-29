@@ -13,6 +13,7 @@
 #define RENODX_RECORDER  // the counts of the second ones refused
 #include "src/games/twattila/dlaa_bridge.h"
 #include "src/games/twattila/dlaa_helper/rt_cluster_places.hpp"
+#include "src/games/twattila/dlaa_helper/rt_full_card.hpp"
 
 using namespace twattila;
 using namespace twattila::dlaa_helper;
@@ -38,7 +39,6 @@ struct Templates {
 };
 
 struct Helper {
-#include "ranges.inc"
 #include "pending.inc"
 
   static constexpr uint32_t TEMPLATE_BUILDS = 200;
@@ -85,6 +85,8 @@ struct Helper {
       built_kinds.emplace_back(asked, micromaps);
       template_builds += set.clusters;
     };
+    // The helper's, on a card with room for its tiles.
+    const auto take_templates = [&](uint32_t clusters, uint32_t* first) { return free_templates_.Take(clusters, first); };
 #include "draws.inc"
 #include "loops.inc"
     ++own_value_;
