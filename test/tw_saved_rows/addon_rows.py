@@ -50,9 +50,9 @@ def water_guide_faults(source):
 def reflection_occlusion_faults(source):
     """Path-Traced Reflection Occlusion left the 64-bit Attila: its one row stands inside #if !defined(RENODX_TW_TRACED_GI_FORM)."""
     row = source.find('.key = "PathTracedReflectionOcclusion"')
-    start = source.rfind("\n#if", 0, row)
-    fenced = (source.count('.key = "PathTracedReflectionOcclusion"') == 1 and source.startswith("\n#if !defined(RENODX_TW_TRACED_GI_FORM)\n", start)
-              and row < source.index("\n#endif", start))
+    # The last preprocessor line in front of the row is that #if: no #else, no #endif between them.
+    fenced = (source.count('.key = "PathTracedReflectionOcclusion"') == 1
+              and source.startswith("\n#if !defined(RENODX_TW_TRACED_GI_FORM)\n", source.rfind("\n#", 0, row)))
     return [] if fenced else ["Path-Traced Reflection Occlusion is not one row outside the 64-bit game"]
 
 

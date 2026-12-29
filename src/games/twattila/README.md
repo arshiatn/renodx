@@ -14,8 +14,9 @@
 - Changed (64-bit): **Grass Shadow Range** is gone: Grass Ray Tracing Range alone says how far grass counts, for reflections and bounced
   light too. If you had set a Grass Shadow Range, grass casts shadows as far as Grass Ray Tracing Range says again (0 m: at every distance),
   which is slower.
-- Changed: on **Intel Arc B-Series** ray tracing uses newer shader programs, which we could not test on an Arc card. If the picture is wrong or
-  the game got slower, set the environment variable RENODX_TW_NO_DXR12=1 and tell us.
+- Changed: on **Intel Arc B-Series** with a driver that knows shader model 6.9, ray tracing uses newer shader programs, which we could not test
+  on an Arc card. If the picture is wrong or the game got slower, set the Windows environment variable RENODX_TW_NO_DXR12=1, start Steam again
+  and tell us.
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
   cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
   or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
