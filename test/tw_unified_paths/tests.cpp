@@ -2072,6 +2072,7 @@ static bool ShineInPaths(Scene* scene) {
   sliders.water_steady = 1.f;
   sliders.water_soft = 1.f;
   sliders.reflection_graze = 1.f;
+  sliders.torch_di = 0.f;  // its memory asks for the cloth as well
   const auto last = [&](auto&& change) {
     const std::unique_lock lock(runtime.mutex);
     change();
@@ -2236,7 +2237,6 @@ static bool ShineInPaths(Scene* scene) {
   EXPECT(matte(frame({.pass = false}), ALONE));
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u);  // ReSTIR GI's paths too, whatever cleans them
   sliders.light_bounce = 0.f;
-  sliders.torch_di = 0.f;
   EXPECT(!frame({.pass = false}).fog_room);
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) == 0u);
   // Path-Traced Torch Light without paths: its memory asks for the cloth too, and the trace for the guides that hold the mark, also where
