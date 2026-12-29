@@ -89,7 +89,7 @@ if ($Step -eq 'build') {
   & $dxc -nologo -T cs_6_5 -E main -O3 -Fo (Join-Path $Out 'check.cso') (Join-Path $helper 'rt_rrg_check.hlsl')
   if ($LASTEXITCODE -ne 0) { throw 'rt_rrg_check.hlsl did not compile' }
   $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
-  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/D_WINDOWS', "-imsvc$Fsr\api\include", "-imsvc$Fsr\denoisers\include")
+  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/D_WINDOWS', "-imsvc$Fsr\api\include", "-imsvc$Fsr\denoisers\include", "-imsvc$root\external\reshade")
   & $clang @flags /W4 -Wno-missing-designated-field-initializers -Wno-deprecated-declarations -ferror-limit=0 /DRENODX_TW_RRG_TEST "$PSScriptRoot\driver.cpp" "/Fo$Out\driver.obj" "/Fe:$Out\driver.exe" /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'driver.cpp did not compile' }
   # /EHc-: its extern "C" functions may throw, as AMD's do.
