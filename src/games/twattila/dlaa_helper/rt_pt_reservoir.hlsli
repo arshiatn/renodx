@@ -183,7 +183,8 @@ bool PtTakePoint(inout RTXDI_PTReservoir reservoir, out RAB_Surface surface) {
     return false;
   }
   reservoir.worldNormal = normal;
-  surface = PtHitSurface(EyePlace(reservoir.translatedWorldPosition), normal, error_scale, SurfaceTransmittance(SCENE_RECORD(record).z >> 16));
+  surface = PtHitSurface(EyePlace(reservoir.translatedWorldPosition), normal, error_scale,
+                         SurfaceTransmittance(FlagsAt(record, body_primitive, BodyPoint(reservoir.body.z))));
   precise const float share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(reservoir.arriving));
   reservoir.rcWiPdf = share;
   return true;
@@ -229,7 +230,7 @@ RTXDI_PTReservoir RTXDI_UnpackPTReservoir(const RTXDI_PackedPTReservoir packed) 
   // does not turn). Only where it differs, so that a second reader of the same frame changes no bit.
   RAB_Surface surface = RAB_EmptySurface();
   surface.normal = reservoir.worldNormal;
-  surface.transmittance = SurfaceTransmittance(records[record].z >> 16);
+  surface.transmittance = SurfaceTransmittance(FlagsAt(record, body_primitive, BodyPoint(reservoir.body.z)));
   precise const float share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(reservoir.arriving));
   if (share != reservoir.rcWiPdf) {
     reservoir.radiance *= (reservoir.rcWiPdf > 0.f) ? share / reservoir.rcWiPdf : 0.f;
@@ -345,7 +346,7 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from, float2 lig
     // The haze on this part dims all behind it, as in the new path (RAB_PathTrace's `suffix_left`). Its own light is each frame's new
     // path's (rt_pt_initial.hlsl), never the reservoir's.
     throughput *= FogBetween(from.position, surface_point.position, false).left;
-    from = PtHitSurface(surface_point.position, surface_point.face_normal, surface_point.error_scale, SurfaceTransmittance(SCENE_RECORD(record).z >> 16));
+    from = PtHitSurface(surface_point.position, surface_point.face_normal, surface_point.error_scale, SurfaceTransmittance(COMMITTED_FLAGS(query)));
     from.face.soldier = HIT_CARD(query) + 1u;
     from.albedo = HitAlbedo(from.position, from.normal);
   }

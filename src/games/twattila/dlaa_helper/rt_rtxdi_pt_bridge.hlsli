@@ -1985,7 +1985,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
       material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
       BendHitNormal(material, -ray.Direction);
-      hit_slot = SlotOf(material, SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16, -ray.Direction);
+      hit_slot = SlotOf(material, COMMITTED_FLAGS(query), -ray.Direction);
     }
     sharp_colour = hit_slot.base;
 #else
@@ -2111,7 +2111,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.roughness = hit_slot.roughness;
     surface.slot = PtSlotWord(hit_slot, material.opacity);
 #else
-    surface.transmittance = SurfaceTransmittance(SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16);
+    surface.transmittance = SurfaceTransmittance(COMMITTED_FLAGS(query));
     surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
 #endif
 #if defined(PT_BODY_POINTS)

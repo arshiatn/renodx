@@ -81,7 +81,13 @@ static const float SHEET_SELF_REACH = 3.f;
 // sheet have dimmed or stopped it.
 static bool sun_sheet_near = false;
 
-// The cloth or sail a pixel shows (its record), or NO_SHEET: the surface the camera's way meets at the pixel's place.
+// A sail or a flag without an alpha test. `textures`: records[].z.
+bool WholeSheet(uint textures) {
+  return ((textures >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN && !TableCloth(textures);
+}
+
+// The sail or flag a pixel shows (its record), or NO_SHEET: the surface the camera's way meets at the pixel's place. Not table cloth: its mesh is
+// the whole tent, whose other wall shades it.
 uint ShownSheet(float4 position) {
   const float offset = SurfaceOffset(position.w);
   const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
@@ -93,7 +99,7 @@ uint ShownSheet(float4 position) {
   TRACE_SURFACE(query, shown)
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return NO_SHEET;
   const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-  return (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) ? record : NO_SHEET;
+  return WholeSheet(records[record].z) ? record : NO_SHEET;
 }
 
 // The ray toward the sun against `instances`: the share of its light that arrives (x, its brightest channel; the colour in
@@ -114,8 +120,7 @@ uint ShownSheet(float4 position) {
 // turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly shadows on a unit banner).
 #define SUN_SHEET_NEAR(query)                                                                                                   \
   sun_sheet_near = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < SHEET_SELF_REACH                 \
-                   && ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16)                           \
-                       & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
+                   && WholeSheet(records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z);
 float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
@@ -149,8 +154,8 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet, float
     const float met = query.CandidateTriangleRayT();
     if (record == sheet && met < SHEET_SELF_REACH) continue;
     if (!CANDIDATE_PASSES(query)) continue;
-    if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
-      if (sheet == NO_SHEET && met < SHEET_SELF_REACH) sun_sheet_near = true;
+    if ((flags & CLOTH_LIGHT) != 0u && ClothAt(record, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics())) {
+      if (sheet == NO_SHEET && met < SHEET_SELF_REACH && !TableCloth(records[record].z)) sun_sheet_near = true;
       light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
 #if defined(CONTROL_CLOTH_TWICE)  // tests only: a sheet's triangle met twice
       light *= ThinFilter(record_flags, ThinColour(origin + direction * met));

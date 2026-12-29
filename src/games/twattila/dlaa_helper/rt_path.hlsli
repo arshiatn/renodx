@@ -1769,7 +1769,7 @@ float3 HitColour(float3 hit, float3 hit_normal) {
   return HitAlbedo(hit, hit_normal);
 }
 
-// The share of light a surface a ray met passes through, by its record's flags (rt_scene.hlsli records[].z >> 16): leaves
+// The share of light a surface a ray met passes through, by its record's flags at that point (rt_scene.hlsli FlagsAt): leaves
 // LEAF_TRANSMITTANCE, cloth and sails THIN_TRANSMITTANCE (green light under the trees), else 0.
 // MUTANT_BRIDGE_PATHRADIANCE_TRANSMITTANCE: 1 - it (opaque surfaces pass all light).
 float SurfaceTransmittance(uint record_flags) {
@@ -2461,7 +2461,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     const bool screen_route = true;
 #endif
     // Not the extra segment's hit: known light is all it takes.
-    const bool lit_there = may_relearn && vertex <= PATH_BOUNCES && ThinHitLitThere(records[record_index].z >> 16);
+    const uint record_flags = COMMITTED_FLAGS(query);
+    const bool lit_there = may_relearn && vertex <= PATH_BOUNCES && ThinHitLitThere(record_flags);
 #if defined(MUTANT_CELL_OF_START) && defined(HITS_LIT_THERE)
     const bool narrow = !CellAnswers(query.CommittedRayT(), cone, CacheCellSize(origin));  // tests only
 #elif defined(HITS_LIT_THERE)
@@ -2504,7 +2505,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #endif
 #if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
-    const MaterialSlot slot = SlotOf(material, records[record_index].z >> 16, -direction);
+    const MaterialSlot slot = SlotOf(material, record_flags, -direction);
 #else
     const float3 albedo = lit_there ? HitColour(position, normal) : HitAlbedo(position, normal);
 #endif
@@ -2526,7 +2527,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if !defined(RT_HIT_MATERIALS)
     // Leaves, cloth and sails pass their share of light through (the sun's from behind; the path goes on through them
     // as often).
-    const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
+    const float transmittance = SurfaceTransmittance(record_flags);
 #endif
     // The vertex's NEE rays (UnseenLight's sun and torch shadow rays, TMin 0) start at NVIDIA's start on the light's face
     // side: along the face normal, and along its negative toward a light behind a leaf or a sheet (SunLit and LitFrom pick by
