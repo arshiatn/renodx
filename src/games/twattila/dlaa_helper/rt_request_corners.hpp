@@ -77,6 +77,10 @@ class RequestCorners {
       }
       capture.first_vertex = first;
       end = first + capture.vertex_count;
+      // Out of the texture the smoke comes in whole rows: the next capture starts behind them.
+      if (smoke && !pieces.Smoke().buffer) {
+        end = std::min((end + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_WIDTH, OWN_CORNERS);
+      }
       capture_ends[index] = end;
     }
   }

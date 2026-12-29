@@ -406,6 +406,15 @@ void TestGates() {
     opened.smoke = {};
     const Corners texture_smoke(*shared, VERSION, 6, true, opened, 599);
     Check(texture_smoke.captures[5].first_vertex == Corners::NOT_THERE, "smoke that the small texture can not hold is out");
+    // A full card puts who stood in front: the smoke, then a new capture. Its copy out of the texture is whole rows long.
+    const std::unordered_map<uint64_t, uint64_t> stood = {{6, 1}};
+    const Corners new_behind(*shared, VERSION, 6, true, opened, 600, &stood);
+    Check(new_behind.captures[5].first_vertex == 0 && new_behind.captures[0].first_vertex == dlaa_bridge::RT_TRANSFER_WIDTH
+              && new_behind.capture_ends[5] == dlaa_bridge::RT_TRANSFER_WIDTH,
+          "smoke out of the texture: the next capture starts behind its last row");
+    opened.smoke = {.buffer = true, .corners = 600};
+    Check(Corners(*shared, VERSION, 6, true, opened, 0, &stood).captures[0].first_vertex == 600, "smoke out of its own buffer: right behind it");
+    opened.smoke = {};
     shared->rt_captures[0].vertex_count = 0;
     Check(Corners(*shared, VERSION, 1, true, opened, 0).copies.empty(), "nothing is copied for a capture without corners");
   }
