@@ -7523,7 +7523,7 @@ int main(int argc, char** argv) {
       // row at 0, every pixel is as before. The ray is the same one: compared pixel by pixel.
       for (const Arm& arm : {Arm{nullptr, {}, {}}, Arm{"the ray's length taken for the camera's distance", {{"    if (past_bounce_range) {", "    if (bounce_camera_range > 0.f && query.CommittedRayT() > bounce_camera_range) {"}}, {}},
                              Arm{"the sky lost too", {{"if (EscapedSky(throughput,", "if (!past_bounce_range && EscapedSky(throughput,"}}, {}},
-                             Arm{"every pixel past it", {{"&& position.w > bounce_camera_range &&", "&&"}}, {}}}) {
+                             Arm{"every pixel past it", {{" && position.w > bounce_camera_range;", ";"}}, {}}}) {
         Pair own_pair;
         Pass* bounce = nullptr;
         Pass* reflect = nullptr;

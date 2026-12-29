@@ -33,10 +33,8 @@ static const uint PART_SUN = 1u << 30;
 #include "./rt_nrd_normal.hlsli"
 // This request's path_flags for the ambient's rays (rt_path.hlsli's words elsewhere).
 static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: with GUIDE_LIT_BEHIND or GUIDE_GLINT (material_id.hlsli)
 #if defined(NRD_AO_HIT_DISTANCE)
 #include "./rt_nrd_blue_noise.hlsli"
-#include "../material_id.hlsli"
 static const uint PATH_AO_NRD_PARAMETERS = 128u;  // the reach grows with the view depth, NVIDIA's B (without it: a test arm)
 static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the mean itself, not rt_nrd_front its R8 copy
 static const uint PATH_AO_OPEN_SHARE = 512u;      // NRD's AO without its hit distances (Faster AO, older add-ons): rt_trace's own rays

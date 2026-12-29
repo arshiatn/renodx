@@ -22,7 +22,7 @@ WAITS = "    list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);\
 PATHS_PIPELINE = "                        || (PT_SKY_BY_TILES && pt_frame.sky_picked && !(sky_tiles_pipeline_ && regir_pipeline_)),\n"
 PATHS_ROOM = "          if (words.empty() && !EnsurePt("
 PATHS_ASK = "          if (PT_SKY_BY_TILES && words.empty() && pt_frame.sky_picked) {\n            pt_sky_tiles_frame_ = frame;\n"
-PATHS_REFUSED = "            if (!EnsureTorchCells()) {\n              words = \" memory\";\n            }\n"
+PATHS_REFUSED = "            if (!EnsureTorchCells(frame)) {\n              words = \" memory\";\n            }\n"
 PATHS_KEEP = "    bool sky_tiles_used = pt_sky_tiles_frame_ != UINT32_MAX && pt_sky_tiles_frame_ + unused_frames >= frame;\n"
 PATHS_DRAW = "        if (PT_SKY_BY_TILES && pt_module && sky_form_ != 0) {\n          BuildSkyTiles(list);\n        }\n"
 PATHS_PASS = "        if (pt_module) {\n          // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/ReSTIRPTRenderPasses.cpp:84-144.\n"
@@ -58,7 +58,7 @@ CHECKS = (
     ("the paths do not run without the tiles' pass: their pick would bring nothing and the leaving ray less", lambda source: PATHS_PIPELINE in source,
      (PATHS_PIPELINE, "                        ,\n")),
     ("the paths ask for the tiles' buffer behind their own room, and not at all without it",
-     lambda source: -1 < source.find(PATHS_ROOM) < source.find(PATHS_ASK) < source.find(PATHS_REFUSED), (PATHS_REFUSED, "            EnsureTorchCells();\n")),
+     lambda source: -1 < source.find(PATHS_ROOM) < source.find(PATHS_ASK) < source.find(PATHS_REFUSED), (PATHS_REFUSED, "            EnsureTorchCells(frame);\n")),
     ("the buffer stays while the paths alone read it", lambda source: PATHS_KEEP in source, (PATHS_KEEP, "    bool sky_tiles_used = false;\n")),
     ("its bytes are still to come when the paths' own are there", lambda source: PATHS_BYTES in source, (PATHS_BYTES, "    if (pt_reservoirs_) return 0;\n")),
     ("the tiles are drawn before the paths' passes", lambda source: -1 < source.find(PATHS_DRAW) < source.find(PATHS_PASS), (PATHS_DRAW, "")),
