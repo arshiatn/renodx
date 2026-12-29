@@ -8,8 +8,8 @@
   or Intel card.)
   - NRD loses some of that light: about 7% on matte things and almost a quarter (23%) of the torches' shine.
   - Video memory: about 115 MB more at 1440p and 250 MB at 4K (upscaler at Quality) with Ray Reconstruction; 400 and 900 MB without it, and there
-    RT/PT Quality's Low needs more than High. Without that room the mod's older torch shadows stand in, a line on the page says so, and
-    it starts by itself once there is room.
+    RT/PT Quality's Low needs more than High. **Keep Last Frame's Scene** (next entry) takes 0.6 to 3.2 GB more while that
+    much is free. Without room for the torches the mod's older torch shadows stand in, a line on the page says so, and it starts by itself once there is room.
   - Corners near torches are lighter: torch light has no ambient occlusion, as in NVIDIA's.
   - Off now means the game's own torches, without shadows; torch light in fog and smoke stays. For the look of before with shadows: On, with Torch Light
     at Game's Look.
@@ -17,6 +17,9 @@
     **Torch and Fire Shadow Range**.
   - While it is on, Torch and Fire Light from Path Tracing and Torch and Fire Shadows from Path Tracing rest; Smoke Light rests while Torch Light
     is at Real.
+- New (64-bit): **Keep Last Frame's Scene** (Ray Tracing; Off / On; default On): remembers where everything stood one frame ago, as NVIDIA's RTXDI
+  does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory, turns itself off when memory
+  runs low, and makes room for the torches first. It works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
 - Changed: with path tracing on, sunlight that comes through cloth, sails and awnings lights what is near them softly; their shadow is
   darker than before.
   **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
