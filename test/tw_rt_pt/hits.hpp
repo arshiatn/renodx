@@ -132,7 +132,7 @@ class HitsTest : private ShineTest {
     std::array<float, 16> frame = {};  // rt_hit_materials.hlsli HitFrame
     frame[12] = LEAF_LIGHT;
     hit_frame_ = gpu_->Upload(frame.data(), sizeof(frame));
-    picture->added = {{"hit_frame", {.resource = hit_frame_.Get(), .elements = 1, .stride = sizeof(frame)}}, {"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    picture->added = {{"hit_frame", {.resource = hit_frame_.Get(), .elements = 1, .stride = sizeof(frame)}}, {"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     return picture->CreateWallAhead();
   }
   // `matte`: the kernels are those without the shine's code (PT_MATTE).

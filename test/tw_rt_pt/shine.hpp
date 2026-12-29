@@ -4,15 +4,17 @@
  */
 
 // The shine of the first surface in the module's paths (PT_LOBES, R-2059 step S1), every reuse on, the camera turning by 2 pixels a
-// frame, at NVIDIA's Medium preset without its known small errors (PtArm::UNBIASED). Ten tiles on the ground (picture.hlsl
+// frame, at NVIDIA's Medium preset without its known small errors (PtArm::UNBIASED). Twelve tiles on the ground (picture.hlsl
 // PICTURE_SHINE): roughness 0, 0.05, 0.3 and 0.88 with F0 0.04 on a base colour of 0.5 and with F0 1 alone, one with its normal turned
-// by 30 degrees, a dark one. In a closed room whose walls give a light of 1 (rt_path.hlsli's furnace), and on open ground under two
-// skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
+// by 30 degrees, a dark one, and two white ones, polished plastic and a rough half metal: in a white room each gives back all of the light. In a closed room whose walls give a light of 1 (rt_path.hlsli's furnace), and on open ground under two
+// skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles, the matte part
+// less what the shine takes from it on its way in and out (../tw_lobe_shares.hpp). The
 // planted faults: a sharp draw into the sky left unjoined, a shiny neighbour's sky taken by the matte ground, last frame's
 // surface without its F0, a path moved from the surface point instead of its ray's start, F0 read without its gamma beside the mirrors' records,
 // the hit distance of the path the reuse took told for the pixel's own draw's, a matte draw's told too, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
 // also with matched neighbours, and with what the mirrors show recorded: with the preset's neighbours under a moving eye, and with matched
-// ones; the planted fault there: a choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
+// ones; planted faults on the half metal: its matte part shared by its mixed F0, its many bounces by that one's square. And the sky that
+// the direct light's memory brings (PT_SKY_DIRECT), less the same; planted fault: whole. With matched neighbours also a planted choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
 // never by what the mirror shows. Where the reuse looks for a mirror's pixel last frame, without the hits' materials and with them; planted
 // faults in each: by the pixel's own draw, never by what the mirror shows. The kernels without the shine's code (PT_MATTE) give every bit
 // of the whole ones' in a frame without it; planted fault: a frame with it runs them. So do the _omm ones (cs_6_9), which a card with
@@ -66,9 +68,9 @@
 #include <utility>
 #include <vector>
 
-#include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../tw_haze_curve.hpp"
+#include "../tw_lobe_shares.hpp"
 #include "../tw_smoke_scene.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
@@ -102,6 +104,12 @@ class ShineTest {
     Judge({.name = "a closed room, the records on, matched neighbours", .room = true, .psr = true, .matched = true});
     Judge({.name = "a closed room, the records on, matched neighbours", .room = true, .mutant = "MUTANT_PSR_CHOICE_BY_DRAW", .psr = true, .matched = true});
     Judge({.name = "a closed room, the mirrors' records on", .room = true, .mutant = "MUTANT_F0_NO_GAMMA", .psr = true});
+    const std::string split = "material_shine.hlsli";
+    Judge({.name = "a closed room", .room = true, .mutant = "FAULT_SHARED_BY_THE_MIXED_F0", .changes = {{split, "split.f0 = min(max(f0.r, max(f0.g, f0.b)), MATERIAL_DIELECTRIC);", "split.f0 = max(f0.r, max(f0.g, f0.b));"}},
+           .shown_in = {{.region = WHITE_HALF_METAL}}});
+    Judge({.name = "a closed room", .room = true, .mutant = "FAULT_BOUNCES_BY_THE_MIXED_F0", .changes = {{split, "split.f0_square = MaterialF0Square(bright_matte, f0);", "split.f0_square = f0 * f0;"}},
+           .shown_in = {{.region = WHITE_HALF_METAL, .shine = true}}});
+    for (const bool faulty : {false, true}) TakesTheMemorysSky(faulty);
     NothingMet();
     MatteTakesNoShine();
     KeepsItsHistory();
@@ -285,7 +293,7 @@ class ShineTest {
  protected:
   using Vector = std::array<double, 3>;
   static constexpr double SKY = 2.;
-  // The game's reflection cube, SKY from everywhere and no cloud before it (a 1), the one of Case::uneven, and the lobes' mean weight.
+  // The game's reflection cube, SKY from everywhere and no cloud before it (a 1), and the one of Case::uneven.
   bool Tables() {
     environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
@@ -298,9 +306,6 @@ class ShineTest {
       const std::vector<std::array<uint16_t, 4>> texels(size_t{WIDE} * WIDE, {strength, strength, strength, 0x3C00});
       gpu_->Fill(uneven_environment_.Get(), side, texels.data(), 8);
     }
-    namespace table = twattila::dlaa_helper::lobe_weight;
-    lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
-    gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
     // The paths' own map (rt_env.hlsli) in NVIDIA's form, as rt_env_bake.hlsl makes it of that cube under FAR_SKY (test/tw_rt_env F-1).
     const auto light = static_cast<float>(Case{.haze = tw_haze::FAR_SKY}.Sky());
     env_map_ = gpu_->Texture(4, 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 6);
@@ -320,15 +325,18 @@ class ShineTest {
   // The room's light at F0 1, roughness 0.05 (at 1280 x 720; its error there is 0.0001): 0.9944 while a path was moved from the surface
   // point and its ray left millimetres off it, a tenth of this lobe's width (CONTROL_SURFACE_PLACE); 1 from the ray's own start.
   static constexpr double SHARP_LIMIT = 0.002;
-  // The regions: the ten tiles, the matte ground round them, and the first row's four where they are seen steeper than 45 degrees.
-  static constexpr size_t TILES = 10;
+  // The regions: the twelve tiles, the matte ground round them, and the first row's four where they are seen steeper than 45 degrees.
+  static constexpr size_t TILES = 12;
   static constexpr size_t GROUND = TILES;
   static constexpr size_t STEEP = TILES + 1;
   static constexpr size_t REGIONS = STEEP + 4;
   static constexpr size_t DARK = 4;
   static constexpr size_t MIRROR = 5;  // F0 1, roughness 0
+  static constexpr size_t TURNED = 9;  // the last of the second row, the first behind the three without a base colour
+  static constexpr size_t WHITE_PLASTIC = 10;
+  static constexpr size_t WHITE_HALF_METAL = 11;
   // The shine that LIMIT is asked of at 1280 x 720 alone: F0 0.04 at roughness 0 and 0.05, and the turned tile.
-  static constexpr bool Faint(size_t region) { return !LARGE_PICTURE && (region <= 1 || region == TILES - 1 || region == STEEP || region == STEEP + 1); }
+  static constexpr bool Faint(size_t region) { return !LARGE_PICTURE && (region <= 1 || region == TURNED || region == WHITE_PLASTIC || region == STEEP || region == STEEP + 1); }
 
   // The smoke's cards. White is 1 to the last bit in a card's words, this grey's green 15 / 31, 0.625 a half's own number.
   static constexpr uint32_t SMOKE_STORE_BOXES = 32;  // rt_camera.hlsli
@@ -449,6 +457,8 @@ class ShineTest {
   // What a pixel sends of a light of 1 from everywhere above the ground.
   struct Sent {
     double matte = 0.;  // without the base colour
+    double left = 1.;   // of a matte light of 1 all round: what the shine leaves of it, in the game's colour
+    double behind = 1.;  // the same of one that comes through from behind
     double shine = 0.;
     double look = 0.;  // the Game's Look: without the lobe's strength
   };
@@ -483,10 +493,10 @@ class ShineTest {
 
   // STEPS x STEPS half vectors spaced by the facets' own density, closer toward the grazing ones, where the lobe bends most (evenly
   // spaced, 100 x 100 were 0.14 % over at F0 1 and roughness 0.3); the matte part as many directions spaced by the cosine. The ground's
-  // plane lets nothing through from below. RTXPT's lobe (material_shine.hlsli), written again from its papers.
-  // `light`: what arrives from a direction.
+  // plane lets nothing through from below. RTXPT's lobe (material_shine.hlsli), written again from its papers; how the two share the light:
+  // ../tw_lobe_shares.hpp. `colour`: the game's matte one, a grey; `light`: what arrives from a direction.
   template <typename Light>
-  static Sent SentBy(const Vector& drawn, const Vector& view, double roughness, double f0, uint32_t steps, const Light& light) {
+  static Sent SentBy(const Vector& drawn, const Vector& view, double roughness, double f0, double colour, uint32_t steps, const Light& light) {
     const Vector normal = LobeNormalOf(drawn, view);
     const Vector other = (std::abs(normal[0]) < 0.9) ? Vector{1., 0., 0.} : Vector{0., 0., 1.};
     Vector across = {(normal[1] * other[2]) - (normal[2] * other[1]), (normal[2] * other[0]) - (normal[0] * other[2]), (normal[0] * other[1]) - (normal[1] * other[0])};
@@ -499,22 +509,25 @@ class ShineTest {
       for (size_t axis = 0; axis < 3; ++axis) way[axis] = (l[0] * across[axis]) + (l[1] * along[axis]) + (l[2] * normal[axis]);
       return way;
     };
-    const auto fresnel = [&](double cosine) { return f0 + ((std::min(50. * f0, 1.) - f0) * std::pow(1. - cosine, 5.)); };
+    const double metal = tw_lobe::MetalOf(colour, f0);
+    const tw_lobe::Split split(roughness, f0, f0);
+    const double single = split.lobe->At(v[2]).whole;
+    const auto fresnel = [&](double cosine) { return tw_lobe::Fresnel<1>({f0}, f0, metal, single, cosine)[0]; };
     const double alpha = roughness * roughness;
     const bool mirror = roughness < 0.04;
     const auto masking = [&](double cosine) { return 0.5 * (std::sqrt(1. + (alpha * alpha * (1. - (cosine * cosine)) / (cosine * cosine))) - 1.); };
-    const double bounces = 1. + (f0 * std::lerp(0.2 * alpha, (0.32 * alpha) + (1.94 * alpha * alpha), v[2]));
-    Sent sent;
+    Sent sent = {.left = split.FrontWhole(v[2]) * split.GameColour(), .behind = split.Behind(v[2]) * split.GameColour()};
     double whole_lobe = 0.;
     for (uint32_t row = 0; row < steps; ++row) {
       const double rest = 1. - ((row + 0.5) / steps);
       const double share = 1. - (rest * rest);
       const double part = 2. * rest;  // of the shares, this row's
+      const double left = split.Front(v[2], rest) * split.GameColour();
       for (uint32_t column = 0; column < steps; ++column) {
         const double angle = (column + 0.5) * 2. * 3.14159265358979 / steps;
         const double matte_sine = std::sqrt(share);
         const Vector matte_way = in_room({matte_sine * std::cos(angle), matte_sine * std::sin(angle), rest});
-        sent.matte += (matte_way[1] > 0.) ? part * light(matte_way) : 0.;
+        sent.matte += (matte_way[1] > 0.) ? part * left * light(matte_way) : 0.;
         if (mirror) continue;
         const double facet = std::sqrt((1. - share) / (1. + (((alpha * alpha) - 1.) * share)));
         const double sine = std::sqrt(std::max(1. - (facet * facet), 0.));
@@ -527,7 +540,7 @@ class ShineTest {
         const Vector way = in_room(l);
         if (way[1] <= 0.) continue;
         const double arriving = light(way);
-        sent.shine += weight * bounces * fresnel(v_dot_h) * arriving;
+        sent.shine += weight * fresnel(v_dot_h) * arriving;
         sent.look += weight * arriving;
       }
     }
@@ -538,7 +551,7 @@ class ShineTest {
     return sent;
   }
 
-  // The pixels' sums take 100 x 100 steps: the same as 400 x 400.
+  // The pixels' sums take 100 x 100 steps: the same as 400 x 400. And the white tiles send back all the light there is.
   static void SumsAgree() {
     double worst = 0.;
     for (const Vector& normal : {Vector{0., 1., 0.}, Vector{0.5, 0.8660254, 0.}}) {
@@ -546,13 +559,21 @@ class ShineTest {
         for (const double z : {-0.5, -1.2}) {
           const double length = std::sqrt(1.09 + (z * z));
           const Vector view = {0.3 / length, 1. / length, z / length};
-          const Sent few = SentBy(normal, view, roughness, 0.04, 100, [](const Vector&) { return 1.; });
-          const Sent many = SentBy(normal, view, roughness, 0.04, 400, [](const Vector&) { return 1.; });
+          const Sent few = SentBy(normal, view, roughness, 0.04, 0.5, 100, [](const Vector&) { return 1.; });
+          const Sent many = SentBy(normal, view, roughness, 0.04, 0.5, 400, [](const Vector&) { return 1.; });
           for (const auto& [a, b] : {std::pair{few.matte, many.matte}, std::pair{few.shine, many.shine}, std::pair{few.look, many.look}}) worst = std::max(worst, std::abs((a / b) - 1.));
         }
       }
     }
     Check(worst < 1e-3, std::format("Shine, the test's own sums: 100 x 100 steps differ from 400 x 400 by at most {:.2e}", worst));
+    double lost = 0.;
+    for (const auto& [colour, code, roughness] : {std::array{245., 59., 13.}, std::array{122., 189., 224.}}) {
+      for (const double cosine : {0.3, 0.5, 0.7, 0.9}) {
+        const Sent sent = SentBy({0., 1., 0.}, {std::sqrt(1. - (cosine * cosine)), cosine, 0.}, roughness / 255., std::pow(code / 255., 2.2), colour / 255., 400, [](const Vector&) { return 1.; });
+        lost = std::max(lost, std::abs((colour / 255. * sent.matte) + sent.shine - 1.));
+      }
+    }
+    Check(lost <= 0.005, std::format("Shine, the test's own sums: in white light a white plastic and a white half metal are at most {:.4f} off 1 (their 8-bit colours)", lost));
   }
 
   static PictureCamera CameraAt(uint32_t frame, bool moves = false) {
@@ -580,8 +601,7 @@ class ShineTest {
     if (!at.mutant.empty()) {
       picture->module_defines.push_back(at.mutant);
     }
-    picture->added = {{"environment", {.resource = (at.uneven ? uneven_environment_ : environment_).Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}},
-                      {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    picture->added = {{"environment", {.resource = (at.uneven ? uneven_environment_ : environment_).Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     if (at.one_sky) {
       picture->added["env_map"] = {.resource = env_map_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
       picture->added["env_fit"] = {.resource = env_fit_.Get(), .elements = 1, .stride = sizeof(ENV_FIT)};
@@ -623,13 +643,16 @@ class ShineTest {
   static size_t RegionOf(const Row4& position) {
     if (position[3] <= 0.f || std::abs(position[1]) >= 0.001f) return REGIONS;
     const auto column = static_cast<int>(std::floor((position[0] + 3.25f) / 1.3f));
+    if ((column == -1 || column == 5) && position[2] >= 2.f && position[2] < 5.5f) return (column == 5) ? WHITE_HALF_METAL : WHITE_PLASTIC;
     if (column < 0 || column >= 5 || position[2] < 0.3f || position[2] >= 5.5f) return GROUND;
     return static_cast<size_t>(column) + (position[2] >= 2.f ? 5 : 0);
   }
   static std::string NameOf(size_t region) {
     if (region == GROUND) return "the matte ground";
     if (region == DARK) return "the dark tile";
-    if (region == TILES - 1) return "the turned tile";
+    if (region == TURNED) return "the turned tile";
+    if (region == WHITE_PLASTIC) return "the white plastic tile";
+    if (region == WHITE_HALF_METAL) return "the white half metal tile";
     constexpr std::array<const char*, 4> ROUGH = {"0", "0.05", "0.3", "0.88"};
     if (region >= STEEP) return std::format("F0 0.04, roughness {}, from above", ROUGH[region - STEEP]);
     return std::format("F0 {}, roughness {}", region < 5 ? "0.04" : "1", ROUGH[region % 5]);
@@ -658,7 +681,7 @@ class ShineTest {
     size_t bare = 0;     // of them, with 0: the draw fell under the ground, 2 % by the lobe's own numbers (0, 1 and 4 % of the three)
     std::string first_wrong;
     double farthest = 0.;
-    const uint32_t faulty = (at.mutant == "MUTANT_PSR_CHOICE_BY_DRAW") ? 64 : 16;  // a tenth of a faint tile's shine needs more of them
+    const uint32_t faulty = (at.mutant == "MUTANT_PSR_CHOICE_BY_DRAW" || at.mutant == "FAULT_BOUNCES_BY_THE_MIXED_F0") ? 64 : 16;  // a tenth of a shine needs more of them
     const uint32_t most = at.mutant.empty() ? (LARGE_PICTURE ? 2048 : 640) : (at.mutant == "CONTROL_SURFACE_PLACE") ? 128 : faulty;
     uint32_t seeds = 0;
     std::vector<Row4> positions;  // the last camera's, the same for every seed
@@ -685,6 +708,7 @@ class ShineTest {
         const std::vector<Row4> normals = picture.Normals();
         const std::vector<uint8_t> roughness = picture.Roughness();
         const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
+        const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
         const auto view_from = [&](size_t pixel) {
           Vector view;
           for (size_t axis = 0; axis < 3; ++axis) view[axis] = double{last.eye[axis]} - positions[pixel][axis];
@@ -722,7 +746,7 @@ class ShineTest {
           const Vector view = view_from(pixel);
           Sent sent = {.matte = 1.};
           if (region == GROUND && at.Directed()) {
-            sent = SentBy({0., 1., 0.}, view, 1., 0., HAZE_STEPS, arriving(pixel, true, 0.));
+            sent = SentBy({0., 1., 0.}, view, 1., 0., 0.5, HAZE_STEPS, arriving(pixel, true, 0.));
             sent.shine = 0.;
           } else if (region == GROUND) {
             sent.matte = at.Smoked(at.room ? at.Light(at.surfaces) : at.MatteSky(), 0.);
@@ -735,7 +759,7 @@ class ShineTest {
             const size_t middle = (middle_y * PICTURE_WIDTH) + middle_x;
             const size_t summed = (RegionOf(positions[middle]) == region) ? middle : pixel;
             const auto sum = [&](uint32_t steps, const auto& light) {
-              return SentBy({normals[summed][0], normals[summed][1], normals[summed][2]}, view_from(summed), roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), steps, light);
+              return SentBy({normals[summed][0], normals[summed][1], normals[summed][2]}, view_from(summed), roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), albedo[summed][1] / 255., steps, light);
             };
             const double smooth = std::clamp((0.2 - (roughness[pixel] / 255.)) / 0.04, 0., 1.);
             const double flames = smooth * smooth * (3. - (2. * smooth));  // rt_rtxdi_pt_bridge.hlsli PtFlames
@@ -781,7 +805,7 @@ class ShineTest {
           if (first_wrong.empty()) first_wrong = std::format(" (the first {}, tile {}, light {} and {})", distances[pixel], own, bounce[pixel][1], reflection[pixel][1]);
         };
         // The matte rest has no reflection to tell of; a tile has none where its matte lobe drew or no ray left (TellsItsDistance), the mirror always.
-        const bool metal = own > MIRROR && own < TILES - 1;
+        const bool metal = own > MIRROR && own < TURNED;
         metals += metal ? 1 : 0;
         if (positions[pixel][3] > 0.f && own >= GROUND) {
           if (distances[pixel] != 0.f) wrong();
@@ -821,7 +845,7 @@ class ShineTest {
         Check(false, std::format("Shine, {}, {}: {} pixels", at.name, NameOf(region), seen.pixels));
         continue;
       }
-      const bool alone = region >= MIRROR && region < TILES - 1;  // no base colour, no matte light
+      const bool alone = region >= MIRROR && region < TURNED;  // no base colour, no matte light
       for (const bool shine : {false, true}) {
         if (shine ? region == GROUND : alone) continue;
         if (shine && at.Directed() && (region == 0 || region == MIRROR || region == STEEP)) continue;  // no sum for a mirror's second way
@@ -867,6 +891,54 @@ class ShineTest {
     Check(stray == 0, std::format("Shine, {}: {} pixels with a wrong mark, or with shine on the matte ground", at.name, stray));
     // One of the three tiles that always told 0 would make it a third and more.
     Check(lengths == 0 && farthest < 0.01 && bare * 5 <= metals, std::format("Shine, {}: {} wrong hit distances{}, {} pixels of the tiles without a reflection's ray, {} of them of {} on metal; the mirror's off by at most {:.1e} of itself", at.name, lengths, first_wrong, none, bare, metals, farthest));
+  }
+
+  // The sky that the direct light's memory brings (PT_SKY_DIRECT, here 1 at every pixel) goes into the matte light past the paths, a sum over
+  // all directions: what the shine leaves of it is the view's half alone, no noise in it. Planted fault: it comes whole.
+  void TakesTheMemorysSky(bool faulty) const {
+    const std::string title = std::format("{}Shine, the memory's sky", faulty ? "FAULT_MEMORYS_SKY_WHOLE: " : "");
+    Picture picture(gpu_, repository_, include_);
+    const Case at = {.name = "the memory's sky", .changes = faulty ? std::vector<TextChange>{{"rt_pt_final.hlsl", "di_sky[pixel].rgb * sky_left", "di_sky[pixel].rgb"}} : std::vector<TextChange>{}};
+    if (!Fill(&picture, at)) return Check(false, title + ": the scene");
+    const ComPtr<ID3D12Resource> memory = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const std::vector<std::array<uint16_t, 4>> ones(PICTURE_PIXELS, {0x3C00, 0x3C00, 0x3C00, 0});
+    gpu_->Fill(memory.Get(), 0, ones.data(), 8);
+    picture.added["di_sky"] = {.resource = memory.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+    Chain chain(&picture);
+    Set(at, &chain);
+    chain.frame.sky_first = false;
+    chain.frame.sky_direct = true;
+    chain.Restart(500'000);
+    if (!chain.WholeFrame(CameraAt(FRAMES - 1))) return Check(false, title + ": the passes");
+    const PictureCamera camera = CameraAt(FRAMES - 1);
+    const std::vector<Row4> positions = picture.Positions();
+    const std::vector<Row4> normals = picture.Normals();
+    const std::vector<uint8_t> roughness = picture.Roughness();
+    const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
+    const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
+    const std::vector<Row4> bounce = picture.Bounce();
+    std::array<size_t, 2> pixels = {};  // the ground's, the tiles'
+    std::array<size_t, 2> off = {};
+    double least = 1.;
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      const size_t region = RegionOf(positions[pixel]);
+      if (region >= REGIONS || albedo[pixel][1] == 0) continue;
+      const size_t kind = (region == GROUND) ? 0 : 1;
+      double right = 1.;
+      if (kind == 1) {
+        Vector view;
+        for (size_t axis = 0; axis < 3; ++axis) view[axis] = double{camera.eye[axis]} - positions[pixel][axis];
+        view = Normalized(view);
+        const double f0 = std::pow(strength[pixel][0] / 255., 2.2);
+        const tw_lobe::Split split(roughness[pixel] / 255., f0, f0);
+        right = split.FrontWhole(Dot(LobeNormalOf({normals[pixel][0], normals[pixel][1], normals[pixel][2]}, view), view)) * split.GameColour();
+        least = std::min(least, right);
+      }
+      ++pixels[kind];
+      off[kind] += (std::abs(bounce[pixel][1] - right) <= 0.003) ? 0 : 1;
+    }
+    Check(pixels[0] >= 5000 && pixels[1] >= 5000 && off[0] == 0 && (faulty ? off[1] * 2 >= pixels[1] : off[1] == 0),
+          std::format("{}: off by more than 0.003 at {} of {} pixels of the matte ground and {} of {} of the tiles (their least share {:.3f})", title, off[0], pixels[0], off[1], pixels[1], least));
   }
 
   // Where the camera sees the sky: no shine, no mark, and Ray Reconstruction's distance for nothing.
@@ -958,7 +1030,7 @@ class ShineTest {
       std::string text;
       for (size_t region = 0; region < TILES; ++region) {
         right += (pixels[region] >= 100 && kept[region] * 100 >= pixels[region] * 99) ? 1 : 0;
-        lost += (region >= MIRROR && region < TILES - 1 && pixels[region] >= 100 && kept[region] * 100 <= pixels[region]) ? 1 : 0;
+        lost += (region >= MIRROR && region < TURNED && pixels[region] >= 100 && kept[region] * 100 <= pixels[region]) ? 1 : 0;
         text += std::format(" {}/{}", kept[region], pixels[region]);
       }
       if (mutant.empty()) {
@@ -1006,7 +1078,7 @@ class ShineTest {
           ++paths;
           if (distances[pixel] == 0.f) {
             matte += (region < TILES) ? 1 : 0;
-            wrong += (region >= MIRROR && region < TILES - 1) ? 1 : 0;
+            wrong += (region >= MIRROR && region < TURNED) ? 1 : 0;
             continue;
           }
           told += (region < TILES) ? 1 : 0;
@@ -1531,7 +1603,7 @@ class ShineTest {
   std::string include_;
   uint32_t first_index_;
   mutable std::map<std::pair<size_t, size_t>, Sent> sums_;  // SentBy's by pixel and region, the same in every case
-  ComPtr<ID3D12Resource> environment_, uneven_environment_, lobe_weight_, env_map_, env_fit_;
+  ComPtr<ID3D12Resource> environment_, uneven_environment_, env_map_, env_fit_;
 };
 
 }  // namespace tw_rt_pt
