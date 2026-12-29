@@ -12500,7 +12500,7 @@ class RtScene12 {
 #endif
           const std::array<uint32_t, 2> grid = {(decided.size[0] + 2) / 3, (decided.size[1] + 2) / 3};  // rt_di_confidence.hlsli GRADIENT_BLOCK
           const bool last_known = pair_confidence_.luminance[0] && (decided.di_pass[2] & 1u) != 0 && pair_.luminance_frame + 1 == decided.frame
-                                  && pair_.cleaned_frame + 1 == decided.frame && arm != L'0'
+                                  && pair_.cleaned_frame + 1 == decided.frame && decided.change_for_denoiser && arm != L'0'
                                   && di_pages_.held == 3;  // two hold no last trace's picks [NV: RTX Remix a437ee8 rtx_rtxdi_rayquery.cpp:545-549]
           if (last_known && pair_confidence_.grid != grid && WaitFor(own_value_)) {
             // Exactly the blocks' size, for NRD reads them over their whole width. Their views change once the GPU is past the lists that
@@ -12658,6 +12658,7 @@ class RtScene12 {
       // The next trace's DI history (RTXDI's passes ran), and its AO and lights' history (H2's copy made).
       if (passes && decided.neeat == nullptr) {
         di_frame_ = decided.frame;
+        di_answers_kept_ = decided.answers_kept;
         di_pages_.last_output = decided.output_page;
         di_trace_size_ = decided.size;
         if (with_sky) {
@@ -27058,6 +27059,11 @@ class RtScene12 {
       const DiPreset di_preset = di_sun ? (di_sky ? SurfaceRayAlone(FULLSAMPLE_UNBIASED) : WithoutSky(FULLSAMPLE_UNBIASED)) : TorchPreset(torch_quality, false);
       constexpr const char* torch_list = "the tiles' lists";
 #endif
+      // A set that reads the final rays' answers begins its history anew behind one that did not store them: a pick without one reads
+      // "blocked", a few dark frames [NV: FullSample stores them with every preset, ShadingHelpers.hlsli:93-96].
+      if (di_preset.reuse_final_ray && !di_answers_kept_) {
+        di_history = false;
+      }
       D3D12_GPU_VIRTUAL_ADDRESS last_scene = (last_scene_valid_ ? scene_sets_[1 - scene_turn_].tlas->GetGPUVirtualAddress() : 0);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (last_scene != 0) {
@@ -27108,6 +27114,8 @@ class RtScene12 {
                    .sun_left_out = sun_left_out || (sun_asked && !sun_in),
                    .sky_by_map = sky_by_map,
                    .last_scene = last_scene,
+                   .answers_kept = di_preset.reuse_final_ray,
+                   .change_for_denoiser = di_preset.change_for_denoiser,
                    .nrd = di_nrd_asked,
                    // By the list the picks take: real torches light a view without one of them too.
                    .squared_shine = di_shine != 0 && listed_lights_ != 0
@@ -27133,7 +27141,10 @@ class RtScene12 {
         if (!di_sun && std::exchange(torch_quality_said_, torch_quality) != torch_quality) {
           slow_report_ += std::format("{}[TW ray tracing] Torch Light Quality {}: {} tries a pixel from {}, {} neighbours, flicker filter {}.",
                                       slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(torch_quality), di_preset.torch_tries,
-                                      (di_preset.torch_pick == TorchPick::CELLS) ? "the cells" : torch_list, di_preset.neighbours, di_preset.flicker_filter);
+                                      (di_preset.torch_pick == TorchPick::CELLS)   ? "the cells"
+                                      : (di_preset.torch_pick == TorchPick::POWER) ? "the power tiles"
+                                                                                   : torch_list,
+                                      di_preset.neighbours, di_preset.flicker_filter);
         }
       }
     }
@@ -33408,6 +33419,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> sun_share_;
   ComPtr<ID3D12Resource> sun_share_tint_;
   uint32_t di_frame_ = UINT32_MAX;  // the last DI request that ran the passes (the next trace's DI history)
+  bool di_answers_kept_ = false;    // its reservoirs hold their final rays' answers (DiPreset::reuse_final_ray)
   std::array<uint32_t, 2> di_trace_size_ = {};  // di_frame_'s rt_width x rt_height
   uint32_t di_decided_frame_ = UINT32_MAX;  // the last trace that needed and had their memory (its lifetime: ExpireHistory)
   // What a trace that decided DI leaves its frame's DI request (Di, bridge v35): Di replays its states and bindings in a list
@@ -33437,6 +33449,8 @@ class RtScene12 {
     bool sun_left_out = false;    // no room for it, or last frame's scene does not stand: nothing is missing
     bool sky_by_map = false;      // its settings have a try of the sky's map: Di makes the sky's tiles
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
+    bool answers_kept = false;         // its set's DiPreset::reuse_final_ray
+    bool change_for_denoiser = false;  // its set's
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
     bool squared_shine = false;  // its torches shine by NVIDIA's GGX (real ones, DI_NVIDIA_SHINE)
@@ -33903,6 +33917,7 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
     uint32_t di_sky_frame = UINT32_MAX;
+    bool di_answers_kept = false;
     uint32_t listed_frame = UINT32_MAX;
     uint32_t listed_half = 0;
     std::vector<LightPlace> listed_places;
@@ -33943,6 +33958,7 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     objects.di_frame = di_frame_;
     objects.di_sky_frame = di_sky_frame_;
+    objects.di_answers_kept = di_answers_kept_;
     objects.listed_frame = listed_frame_;
     objects.listed_half = listed_half_;
     objects.listed_places = listed_places_;
@@ -34020,6 +34036,7 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
     di_sky_frame_ = shifted(objects.di_sky_frame);
+    di_answers_kept_ = objects.di_answers_kept;
     listed_frame_ = shifted(objects.listed_frame);
     listed_half_ = objects.listed_half;
     listed_places_ = objects.listed_places;
