@@ -152,8 +152,8 @@ class RayReconstruction12 {
     const wchar_t* paths[] = {folder.c_str()};
     const NVSDK_NGX_FeatureCommonInfo common_info = {.PathListInfo = {.Path = paths, .Length = 1}};
     int available = 0;
-    if (const NVSDK_NGX_Result started = NVSDK_NGX_D3D12_Init_with_ProjectID(talesofarise::dlss::PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0",
-                                                                             cache.c_str(), device_.Get(), &common_info);
+    if (const NVSDK_NGX_Result started = NVSDK_NGX_D3D12_Init_with_ProjectID(talesofarise::dlss::PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM,
+                                                                             talesofarise::dlss::ENGINE_VERSION, cache.c_str(), device_.Get(), &common_info);
         NVSDK_NGX_FAILED(started)) {
       return Fail(std::format("Ray Reconstruction: NVIDIA's D3D12 runtime did not start (0x{:08X})", static_cast<uint32_t>(started)));
     }
@@ -272,6 +272,8 @@ class RayReconstruction12 {
   // Initialize has nothing left to try: its device made (it can be lost since: Lost), or refused for good (main.cpp: the
   // side-by-side making then skips it, its render sizes are an answer).
   [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
+  // NVIDIA's runtime runs here and this card and driver have the feature.
+  [[nodiscard]] bool Started() const { return initialized_ && !failed_; }
   // A GPU reset removed its device (the helper makes a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }
@@ -487,6 +489,8 @@ class RayReconstruction12 {
       inputs << "motion " << motion->GetDesc().Format << ", depth " << inputs_[DEPTH]->GetDesc().Format;
       reshade::log::message(reshade::log::level::info,
                             std::format("[TW DLAA helper] Ray Reconstruction created: {}; inputs: {}.", created, inputs.str()).c_str());
+      reshade::log::message(reshade::log::level::info,
+                            ("[TW DLAA helper] Loaded module nvngx_dlssd.dll: " + talesofarise::dlss::LoadedModels(L"nvngx_dlssd.dll", L"dlssd")).c_str());
     }
     for (size_t index = 0; index < MAX_BARRIERS; ++index) {
       ID3D12Resource* resource = hit_distance;

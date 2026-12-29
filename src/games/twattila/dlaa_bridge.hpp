@@ -1488,7 +1488,12 @@ inline bool PollOpening(bool set_follows = false) {
   QueryUnbiasedInterruptTime(&now);
   const uint64_t open_ms = (now - opening.since) / 10000;
   if (answered == internal::Answered::BUSY) {
-    if (open_ms < OPEN_BUDGET_MS) {
+    // Sent into the helper's warm-ahead (Request): that has no limit (WarmAhead), the opening's time starts behind it.
+    const bool held = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) == READY_WARMING;
+    if (held) {
+      opening.since = now;
+    }
+    if (held || open_ms < OPEN_BUDGET_MS) {
       // The watcher's stuck check reads the fence as the helper last read it, which it does not while it opens.
       if (bridge.fence) {
         bridge.shared->fence_completed = bridge.fence->GetCompletedValue();
@@ -2643,10 +2648,14 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
     frame_trace::Mark(std::format("bridge request: {} (value {}, {}), its Signal flushed", KIND_NAMES[kind], bridge.value,
                                   (steady ? "steady: answer read at the next request" : "answer waited for")));
   }
-  if (steady) bridge.watchdog.waited.store(bridge.value + 1);
   SetEvent(bridge.request);
   bridge.published_read = true;
-  if (steady) {
+  // `ready` again, behind the event: the helper says READY_WARMING first and looks for a request then (main.cpp hold_requests), so
+  // either it finds this one and answers it first, or its warm-ahead is seen here, however long the lines above took. The game's GPU
+  // is told to wait for nothing then: an opening, unless the answer comes at once.
+  const bool held = first_answer_ms == 0 && !bridge.open_latch && std::atomic_ref(shared.ready).load() == READY_WARMING;
+  if (steady && !held) {
+    bridge.watchdog.waited.store(bridge.value + 1);
     if (HelperLost()) return false;
     bridge.pending = true;
     bridge.pending_kind = kind;
@@ -2658,7 +2667,8 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   // the budget).
   ULONGLONG asked = 0;
   QueryUnbiasedInterruptTime(&asked);
-  const Answered answered = Answer(may_open ? OPEN_FIRST_MS : 20000, may_open);
+  // [OURS] Held: 100 ms, as the helper looks for a request before its warm-ahead.
+  const Answered answered = Answer(held ? 100 : (may_open ? OPEN_FIRST_MS : 20000), held || may_open);
   if (kind == PRESENT_FRAME) bridge.present_answer_ticks += bridge.answer_ticks - answer_ticks_before;
   if (answered == Answered::BUSY) {
     bridge.opening = {.active = true, .kind = kind, .since = asked};

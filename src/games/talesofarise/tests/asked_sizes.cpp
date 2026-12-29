@@ -61,6 +61,7 @@ int wmain(int argc, wchar_t** argv) {
     warp::ComPtr<ID3D11DeviceContext> context;
     const auto device = warp::Device(&context);
     if (!bridge::HelperInstalled()) throw std::runtime_error("no renodx-tw-dlaa64.exe beside this exe");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", L"1");
     constexpr ULONGLONG LIMIT_MS = 90000;
     for (const Size output : {Size{3840, 2160}, Size{1920, 1080}}) {
       for (const uint32_t ray_reconstruction : {0u, 1u}) {

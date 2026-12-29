@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <format>
 #include <optional>
@@ -24,6 +25,7 @@
 #include <d3d11.h>
 #include <d3d11_4.h>
 #include <dxgi1_3.h>
+#include <psapi.h>
 #include <wrl/client.h>
 
 #include <nvsdk_ngx.h>
@@ -100,6 +102,31 @@ inline DlssLibrary FindDlssLibrary() {
     return {.folder = folder.wstring(), .place = place, .version = FileVersion(file)};
   }
   return {};
+}
+
+// The files of NVIDIA's `library` loaded in this process, for the log: the one under its own name, and one out of NVIDIA's store of newer models
+// (...\NGX\models\<store>\versions\<n>\files\*.bin), which NGX or the NVIDIA app's override runs in place of ours.
+inline std::string LoadedModels(const wchar_t* library, const wchar_t* store) {
+  std::array<HMODULE, 1024> modules = {};
+  DWORD bytes = 0;
+  EnumProcessModules(GetCurrentProcess(), modules.data(), static_cast<DWORD>(sizeof(modules)), &bytes);
+  std::string found;
+  for (size_t index = 0; index < std::min<size_t>(bytes / sizeof(HMODULE), modules.size()); ++index) {
+    const auto path = ModulePath(modules[index]);
+    bool from_store = false;
+    std::filesystem::path folder;
+    for (const auto& part : path) {
+      from_store = from_store
+                   || (_wcsicmp(folder.c_str(), L"models") == 0
+                       && (_wcsicmp(part.c_str(), store) == 0 || _wcsicmp(part.c_str(), (std::wstring(store) + L"_override").c_str()) == 0));
+      folder = part;
+    }
+    if (!from_store && _wcsicmp(path.filename().c_str(), library) != 0) continue;
+    const auto version = FileVersion(path);
+    found += std::format("{}{}.{}.{} from {}{}", (found.empty() ? "" : ", "), version[0], version[1], version[2],
+                         reinterpret_cast<const char*>(path.u8string().c_str()), (from_store ? " (sent by NVIDIA)" : ""));
+  }
+  return found.empty() ? "none found" : found;
 }
 
 enum class Mode : uint8_t {
@@ -181,9 +208,39 @@ inline bool CreatesAtActive(bool inside_range, uint32_t preset, uint32_t active_
 #endif
 }
 
-// The NGX project DLSS (here) and DLSS Frame Generation (Streamline, twattila/dlaa_helper/fg_d3d12.hpp) run under: they
-// must match.
+// The NGX project and engine version DLSS (here), Ray Reconstruction (twattila/dlaa_helper/rr_d3d12.hpp), DLSS Frame Generation (Streamline,
+// twattila/dlaa_helper/fg_d3d12.hpp) and the question for newer models run under: they must match.
 inline constexpr char PROJECT_ID[] = "1a688a59-20b4-48a1-9b9b-fd28bd910ec8";
+inline constexpr char ENGINE_VERSION[] = "1.0";
+
+// Asks NVIDIA over the internet for newer models of what runs here, DLSS and Ray Reconstruction [NV: DLSS Programming Guide 310.9.16
+// 2.4, "We recommend using this API"; Streamline 2.14.16 sl.common commonEntry.cpp:820-854, sl.dlss dlssEntry.cpp:974, sl.dlss_d
+// dlss_dEntry.cpp:1276]; the log's line comes back. On NGX's own thread, behind its start alone, the game's requests passed over (main.cpp
+// ask_for_models): it can last as long as a download (2.4). A newer model counts from NGX's next start on, also in the same session; a preset
+// that the player chose stays (3.12.1).
+// RENODX_TW_TEST_NO_NEWER_MODELS (tests): nothing is asked; a model that came earlier runs all the same (the lines "Loaded module").
+// `update`: NVSDK_NGX_UpdateFeature, or a test's own.
+inline std::string AskForNewerModels(decltype(&NVSDK_NGX_UpdateFeature) update, bool super_resolution, bool ray_reconstruction) {
+  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", nullptr, 0) != 0) {
+    return "Test: NVIDIA is not asked for newer models (RENODX_TW_TEST_NO_NEWER_MODELS).";
+  }
+  const NVSDK_NGX_Application_Identifier identity = {
+      .IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id,
+      .v = {.ProjectDesc = {.ProjectId = PROJECT_ID, .EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM, .EngineVersion = ENGINE_VERSION}},
+  };
+  std::string answers;
+  const auto ask = [&](const char* name, NVSDK_NGX_Feature feature) {
+    answers += std::format("{}{} 0x{:08X}", (answers.empty() ? "" : ", "), name, static_cast<uint32_t>(update(&identity, feature)));
+  };
+  if (super_resolution) {
+    ask("DLSS", NVSDK_NGX_Feature_SuperSampling);
+  }
+  if (ray_reconstruction) {
+    ask("Ray Reconstruction", NVSDK_NGX_Feature_RayReconstruction);
+  }
+  if (answers.empty()) return {};
+  return std::format("NVIDIA asked for newer models: {} (0x00000001: asked; one that comes runs from the next start on).", answers);
+}
 
 // At process exit (addons unload, the game never released its device) NVIDIA's threads and module state are gone:
 // releasing crashes inside NGX. The process frees everything anyway. (Ryse DLSS.)
@@ -332,9 +389,8 @@ class Backend {
         .LoggingInfo = {.LoggingCallback = nullptr, .MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_OFF, .DisableOtherLoggingSinks = false},
     };
     // The injected renderer owns this identity, not the game's UE project or another title's app ID.
-    // OTA updates are opt-in through UpdateFeature; this backend never calls it.
     auto result = NVSDK_NGX_D3D11_Init_with_ProjectID(
-        PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", cache_path_.c_str(), device_.Get(), &common_info);
+        PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, ENGINE_VERSION, cache_path_.c_str(), device_.Get(), &common_info);
     if (NVSDK_NGX_FAILED(result)) {
       return FailStart("Init_with_ProjectID", result, "NGX initialization failed");
     }
@@ -837,15 +893,8 @@ class Backend {
                                         twattila::dlaa_helper::DescribeNgxMode(sizes, choice, preset_, evaluation.width, evaluation.height, output_width_, output_height_),
                                         created_width_, created_height_, inputs.str())
                                 .c_str());
-      // The library NGX loaded, which an override (the NVIDIA app's) can swap for another file or name.
-      std::string loaded_line = "[Tales DLSS] Loaded module nvngx_dlss.dll: none under that name";
-      if (HMODULE loaded = nullptr; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, L"nvngx_dlss.dll", &loaded)) {
-        const auto path = ModulePath(loaded);
-        const auto version = FileVersion(path);
-        loaded_line = std::format("[Tales DLSS] Loaded module nvngx_dlss.dll: {}.{}.{} from {}", version[0], version[1], version[2],
-                                  reinterpret_cast<const char*>(path.u8string().c_str()));
-      }
-      reshade::log::message(reshade::log::level::info, loaded_line.c_str());
+      reshade::log::message(reshade::log::level::info,
+                            ("[Tales DLSS] Loaded module nvngx_dlss.dll: " + LoadedModels(L"nvngx_dlss.dll", L"dlss")).c_str());
     }
     width_ = evaluation.width;
     height_ = evaluation.height;

@@ -1834,7 +1834,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Ray Reconstruction's and ray tracing's devices and pipelines made side by side before their opens (PKG-A M01, r6 H1;
   // one after the other they took ~3.1 s inside the game's first request): ray tracing's on a thread of its own, Ray
   // Reconstruction's here, so NVIDIA's runtime is only ever called from this thread (DLSS Programming Guide 5.2.4: NGX's
-  // API is not thread safe; the DLSS and frame generation calls run here too). Ray Reconstruction's device first, alone:
+  // API is not thread safe; the DLSS and frame generation calls and the question for newer models run here too). Ray
+  // Reconstruction's device first, alone:
   // both makings go through D3D12's process-wide entry points (D3D12GetInterface, D3D12CreateDevice), for which Microsoft
   // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share); a device's own methods, pipelines
   // too, are free-threaded [DirectX-Specs CPUEfficiency.md, Threading Model]. Then the scene's, waited for before NVIDIA's runtime
@@ -2488,6 +2489,45 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       WaitForSingleObject(game, delay_ms);
     }
   };
+  // The game goes on without the helper from here on (READY_WARMING). False: not now, the next idle wake asks again (a request came first and
+  // is answered first, or the GPU is not done with the last one).
+  const auto hold_requests = [&] {
+    // The addon's watcher knows the fence as told here, nothing is told while this thread is busy, and 30 s of that on unfinished work look
+    // like a stuck GPU (dlaa_bridge.hpp Start).
+    if (fence && fence->GetCompletedValue() < shared->done_value) return false;
+    publish_fence();
+    std::atomic_ref ready(shared->ready);
+    const bool answered_before = ready.exchange(twattila::dlaa_bridge::READY_WARMING) == twattila::dlaa_bridge::READY_WARMED;
+    // A request that came as this wait ended goes first (a steady one's GPU wait is queued already); made at the next idle
+    // wake. An add-on that read READY_WARMED just before sends its event a moment later (dlaa_bridge.hpp Request: its trace
+    // motion, a flush, its fields): waited for.
+    if (WaitForSingleObject(request, (answered_before ? 100 : 0)) != WAIT_OBJECT_0) return true;
+    SetEvent(request);
+    ready.store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
+    return false;
+  };
+  // Newer models of DLSS and Ray Reconstruction (R-2554), each asked for once, for players: not from a harness's or a capture's start, nor a
+  // recorder build. On this thread, behind NVIDIA's own start of each and her word that this card and driver run it, as Streamline asks [NV: sl.dlss
+  // dlssEntry.cpp:933-974, sl.dlss_d dlss_dEntry.cpp:1276]: her library is not thread safe (nvsdk_ngx.h:18; DLSS Programming Guide 5.2.4). Her
+  // guide's thread of its own (2.4: a download takes its time) is this program's: the game goes on without it meanwhile (READY_WARMING).
+  uint32_t models_asked = 0;  // dlaa_bridge.h WARM_DLSS, WARM_RECONSTRUCTION
+  const auto ask_for_models = [&] {
+#if !defined(RENODX_RECORDER)
+    if (warm_whole || replayable) return;
+    const uint32_t started = ((backend.Settled() && !backend.Failed()) ? twattila::dlaa_bridge::WARM_DLSS : 0u)
+                             | (reconstruction->Started() ? twattila::dlaa_bridge::WARM_RECONSTRUCTION : 0u);
+    const uint32_t wanted = started & ~models_asked;
+    if (wanted == 0 || !hold_requests()) return;
+    models_asked |= wanted;
+    // Said before it: where NVIDIA's call does not come back, this is the log's last line.
+    LogWithTime("[TW DLAA helper] The question for NVIDIA's newer models begins: DLSS and ray tracing wait for its end.");
+    const auto asked_at = std::chrono::steady_clock::now();
+    const std::string line = talesofarise::dlss::AskForNewerModels(&NVSDK_NGX_UpdateFeature, (wanted & twattila::dlaa_bridge::WARM_DLSS) != 0,
+                                                                   (wanted & twattila::dlaa_bridge::WARM_RECONSTRUCTION) != 0);
+    LogWithTime(std::format("[TW DLAA helper] {} In {} ms.", line, ms_since(asked_at)).c_str());
+    std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
+#endif
+  };
   // What the addon's settings will ask for, made while no request waits (v41, R-2647): at the helper's start, and at an idle
   // wake after a change in a menu. On this thread: NGX's API is not thread safe (DLSS Programming Guide 5.2.4). The game's
   // requests are skipped meanwhile (READY_WARMING), but not for ray tracing's programs: started here, taken by
@@ -2534,17 +2574,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return true;
     };
     const bool rays_left = warm_without_rays == asked;
-    if (low_memory(rays_left ? COMMIT_WITH_RAYS : COMMIT, "what the settings ask for")) return;
-    std::atomic_ref ready(shared->ready);
-    const bool answered_before = ready.exchange(twattila::dlaa_bridge::READY_WARMING) == twattila::dlaa_bridge::READY_WARMED;
-    // A request that came as this wait ended goes first (a steady one's GPU wait is queued already); made at the next idle
-    // wake. An add-on that read READY_WARMED just before sends its event a moment later (dlaa_bridge.hpp Request: its trace
-    // motion, a flush, its fields): waited for.
-    if (WaitForSingleObject(request, (answered_before ? 100 : 0)) == WAIT_OBJECT_0) {
-      SetEvent(request);
-      ready.store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
-      return;
-    }
+    if (low_memory(rays_left ? COMMIT_WITH_RAYS : COMMIT, "what the settings ask for") || !hold_requests()) return;
     test_warm_delay();
     if (!rays_left && (features & twattila::dlaa_bridge::WARM_FRAME_GENERATION) != 0 && !streamline_used
         && adapter_description.VendorId == 0x10DE) {
@@ -2582,7 +2612,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     } else {
       warm_serial = asked;
     }
-    ready.store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
+    ask_for_models();
+    std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
   };
   const HANDLE waits[] = {request, game, scene_lost};
   // With no requests coming (DLSS turned off) the wait still wakes for release_idle, and at once for a lost scene. Without
@@ -2598,6 +2629,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       take_shot();
       if (woken == WAIT_TIMEOUT) {
         warm_for_settings();
+        ask_for_models();
       }
       release_idle(std::chrono::steady_clock::now(), woken == WAIT_TIMEOUT);
       free_parked();
@@ -2636,6 +2668,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       make_side_by_side(reconstruction_asked, scene_asked, "Warmed ahead (the helper's start)", false);
     }
     warm_for_settings();
+    ask_for_models();
   }
   // The game's requests from here on (dlaa_bridge.h READY_WARMED: a cold driver's warm-ahead had turned DLSS and ray
   // tracing off for good).

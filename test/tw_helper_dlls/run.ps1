@@ -14,6 +14,7 @@ param([ValidateSet('files', 'start', 'card')][string]$Step = 'files', [string]$H
   [Parameter(Mandatory)][string]$Out, [string]$Program = '', [ValidateSet('', 'ON', 'OFF')][string]$Policy = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $main = "$root\src\games\twattila\dlaa_helper\main.cpp"
 New-Item -ItemType Directory -Force $Out | Out-Null

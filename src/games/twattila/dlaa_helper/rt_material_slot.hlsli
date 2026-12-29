@@ -16,8 +16,10 @@
 #include "../material_shine.hlsli"
 
 // Whether a hit answers as the unified path tracer's: the matte colour by Frostbite's lobe and the shine beside it. Else plain, as NVIDIA's
-// sample for a game's own picture beside rays: the base colour whole and no shine [NV: RTXPT IntroSample\IntroHitLighting.hlsli:37, :114,
-// :117]: the paths, the light cache and ReSTIR PT's builds without the shine's code. The reference stands for either (SLOT_FORM_ASKED).
+// TEACHING sample for a game's own picture beside rays: the base colour whole and no shine [NV: RTXPT IntroSample\IntroHitLighting.hlsli:37,
+// :114, :117]. For the light cache that is NVIDIA's production text too (path tracing performance paper, Table 3). For the paths, the
+// reflections and ReSTIR PT without the shine's code it is a step: RTXDI FullSample, RTXPT, RTX Remix and NRD-Sample light such a hit with
+// its shine (R-2386). The reference stands for either (SLOT_FORM_ASKED).
 #if defined(SLOT_FORM_ASKED)
 static bool slot_unified = false;
 #elif defined(UNIFIED_PT) && !defined(PT_MATTE)

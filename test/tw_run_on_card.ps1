@@ -1,5 +1,6 @@
 # Dot-sourced by the tests' run.ps1: their programs on the graphics card, under a shared ticket of tools/tw's GPU lock.
 . (Join-Path $PSScriptRoot 'tw_stop_program.ps1')
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'  # a helper that they start asks NVIDIA for nothing: two runs, the same models
 
 # The ticket (give it back with Exit-GpuLock), or nothing: -NoLock, the caller holds it, or a PC without the lock.
 function Enter-CardTicket([string]$Note, [double]$VramGb, [double]$RamGb, [switch]$NoLock) {

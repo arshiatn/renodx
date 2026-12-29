@@ -12,6 +12,7 @@ param([Parameter(Mandatory = $true)][string]$Addon, [Parameter(Mandatory = $true
       [switch]$Build, [switch]$NoBuild, [switch]$Helper)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'EoCApp.exe'
