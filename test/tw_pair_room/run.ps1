@@ -7,6 +7,8 @@ $header = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\src\games\twatt
 $faults = @(
   @{ N = 28; Anchor = '((scene != 0) ? '; Edit = '((scene != 0) ? tw_pair_mutant != 28 && ' },
   @{ N = 29; Anchor = '(waits_ && scene_was_there_)'; Edit = '(waits_ && scene_was_there_ && tw_pair_mutant != 29)' },
+  @{ N = 72; Anchor = 'std::min(refusals_, 6u)'; Edit = 'std::min(refusals_, tw_pair_mutant == 72 ? 0u : 6u)' },
+  @{ N = 73; Anchor = "refused_ = false;`n      return"; Edit = "refused_ = tw_pair_mutant == 73;`n      return" },
   @{ N = 30; Anchor = 'frame - looked_frame_ >= LEAVING_FRAMES'; Edit = 'frame - looked_frame_ >= (tw_pair_mutant == 30 ? 1u : LEAVING_FRAMES)' },
   @{ N = 31; Anchor = '(room + scene >= needed)'; Edit = '(room + scene >= needed || tw_pair_mutant == 31)' }
 )
