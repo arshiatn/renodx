@@ -33,7 +33,13 @@
 //    it and at least 0.88 straight on and at 60 degrees, 0.75 at 80. On paper the light is 0.997 to 1.02, 0.90 to 1.00, 0.81 to 0.99, the peak
 //    0.61 to 1.08; without the step 0.86 at 60 degrees and 0.63 at 80, lowered by the whole lamp 0.71 and 0.48; from the middle alone the peak
 //    is up to 157, 314 and 902 times too bright, and Donut's lowering gives up to 1.9 times the light at 60 degrees, 5 times at 80.
-// Each planted fault must fail part 3, the three of the rays' end part 4, those named fog_ part 5, the shine's part 6, the lamp's part 7.
+// 8. what a surface's shine leaves of a torch's and of the sky's matte light beside unified paths (rt_di_shade.hlsl DiMatteLeft, LOBE_SHARES):
+//    8,192 random surfaces, half of them leaning up to 50 degrees off their triangle, both light models, lights before and behind, against
+//    ../tw_lobe_shares.hpp's sums over the lobe, with NVIDIA's bend (the mirror kept above the triangle) found here by halving. Bars, written before
+//    the code: 0.3 % from a cosine of 0.05 on, the view's and the light's (the table is at most 0.0008 off the integral); under it, the
+//    light's, 0.0015 of the whole light. NVIDIA room: none has a lamp whose matte light stands alone; a polished floor with one far lamp is R-2386's row 8.
+// Each planted fault must fail part 3, the three of the rays' end part 4, those named fog_ part 5, the shine's part 6, the lamp's part 7, those named
+// share_ part 8.
 #include <DirectXPackedVector.h>
 
 #include <algorithm>
@@ -51,6 +57,8 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
+#include "../tw_lobe_shares.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
 namespace {
@@ -106,6 +114,36 @@ struct Paths {
 
 using Vector = std::array<double, 3>;
 double Dot(const Vector& a, const Vector& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+void Unit(Vector* way) {
+  const double size = std::sqrt(Dot(*way, *way));
+  for (double& axis : *way) axis /= size;
+}
+
+// The normal a shine stands about [NV: dxvk-remix math.slangh:528-599 getBentNormal]: the drawn one, or, where the eye's mirror about it would lie
+// less than `clearance` above the triangle, the one between it and the triangle's normal whose mirror lies just that high.
+Vector Bent(const Vector& plane, const Vector& normal, const Vector& view) {
+  const double clearance = std::min(0.98 * Dot(plane, view), 0.01);
+  const auto height = [&](const Vector& about) { return (2. * Dot(about, view) * Dot(about, plane)) - Dot(plane, view); };
+  if (height(normal) >= clearance) return normal;
+  double low = 0.;   // the triangle's
+  double high = 1.;  // the drawn one's
+  Vector between = plane;
+  for (int halving = 0; halving < 60; ++halving) {
+    const double share = (low + high) / 2.;
+    for (int axis = 0; axis < 3; ++axis) between[axis] = std::lerp(plane[axis], normal[axis], share);
+    Unit(&between);
+    ((height(between) >= clearance) ? low : high) = share;
+  }
+  return between;
+}
+
+// A surface of part 8 and what its shine leaves.
+struct ShareCase {
+  std::array<std::array<float, 4>, 3> input = {};
+  std::array<uint32_t, 4> texel = {};
+  double light_cosine = 0.;
+  double expected = 0.;
+};
 
 // One torch, its size, the surface at the origin.
 struct Case {
@@ -632,6 +670,116 @@ class Test {
     return wrong;
   }
 
+  // Part 8; how many of its cases are outside the bar. `fault`: only that number is said.
+  int Share(const std::vector<std::string>& flags = {}, const std::string& fault = "") {
+    constexpr size_t CASES = 8192;
+    constexpr double LEAST_COSINE = 0.05;
+    constexpr double SHARE_BAR = 3e-3;
+    constexpr double RIM_BAR = 1.5e-3;  // of the whole light, where the light comes flatter than that
+    if (cases_of_shares_.empty()) {
+      std::mt19937 random(202);
+      const auto between = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
+      const auto direction = [&] {
+        for (;;) {
+          const Vector way = {between(-1., 1.), between(-1., 1.), between(-1., 1.)};
+          const double size = std::sqrt(Dot(way, way));
+          if (size > 0.1 && size < 1.) return Vector{way[0] / size, way[1] / size, way[2] / size};
+        }
+      };
+      while (cases_of_shares_.size() < CASES) {
+        const size_t index = cases_of_shares_.size();
+        ShareCase one;
+        const Vector place = {between(-20., 20.), between(-2., 6.), between(-20., 20.)};
+        Vector normal = direction();
+        std::array<uint32_t, 3> bytes = {};
+        for (int axis = 0; axis < 3; ++axis) bytes[axis] = static_cast<uint32_t>(std::lround((normal[axis] * 0.5 + 0.5) * 255.));
+        for (int axis = 0; axis < 3; ++axis) normal[axis] = (bytes[axis] / 255. * 2.) - 1.;
+        Vector view = {3. - place[0], 8. - place[1], -2. - place[2]};  // sun_'s texel 1
+        Unit(&normal);
+        Unit(&view);
+        // Its triangle: the normal's own plane, or, on every second one, one that leans off it by up to 50 degrees.
+        Vector plane = normal;
+        if (index % 2 != 0) {
+          const Vector aside = direction();
+          const double lean = std::tan(between(0., 50.) / 180. * PI);
+          const double along = Dot(aside, normal);
+          for (int axis = 0; axis < 3; ++axis) plane[axis] += lean * (aside[axis] - (along * normal[axis]));
+          Unit(&plane);
+        }
+        if (Dot(normal, view) < LEAST_COSINE || Dot(plane, view) < LEAST_COSINE) continue;
+        const Vector shine_normal = Bent(plane, normal, view);
+        const double view_cosine = Dot(shine_normal, view);
+        if (view_cosine < LEAST_COSINE) continue;
+        const Vector way = direction();
+        constexpr std::array<uint32_t, 12> GLOSS = {0, 3, 13, 32, 51, 80, 115, 150, 180, 210, 235, 255};
+        const uint32_t gloss = GLOSS[index % GLOSS.size()];
+        const bool skin = index % 5 == 0;
+        const bool torch = index % 3 != 0;
+        const auto byte = [&] { return static_cast<uint32_t>(random() % 256); };
+        const uint32_t reflectance = ((index % 17 == 5) ? 0u : ((index % 4 == 1) ? byte() % 16 : byte()));
+        const std::array<uint32_t, 3> tint = {byte(), byte(), byte()};
+        one.texel = {bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (gloss << 24), byte() | (byte() << 8) | (byte() << 16) | (reflectance << 24), tint[0] | (tint[1] << 8) | (tint[2] << 16), skin ? 3u : 1u};
+        const auto stored = [](const Vector& vector, float last) { return std::array<float, 4>{static_cast<float>(vector[0]), static_cast<float>(vector[1]), static_cast<float>(vector[2]), last}; };
+        one.input = {stored(place, 0.f), stored(plane, 0.f), stored(way, torch ? 1.f : 0.f)};
+        one.light_cosine = Dot(normal, way);
+        const double held = gloss / 255.;
+        const double roughness = 1. - ((held <= 0.0031308) ? (12.92 * held) : ((1.055 * std::pow(held, 1. / 2.4)) - 0.055));
+        const auto f0 = [&](size_t axis) { return reflectance / 255. * (skin ? 1. : tint[axis] / 255.); };
+        const double largest = std::max({f0(0), f0(1), f0(2)});
+        const tw_lobe::Split split(std::max(roughness, 0.04), largest, f0(1));
+        if (largest == 0.) {
+          one.expected = 1.;
+        } else if (skin && torch) {
+          one.expected = split.FrontWhole(view_cosine);
+        } else {
+          one.expected = ((one.light_cosine >= 0.) ? split.Front(view_cosine, one.light_cosine) : split.Behind(view_cosine)) * (skin ? 1. : split.GameColour());
+        }
+        cases_of_shares_.push_back(one);
+      }
+    }
+    std::vector<std::string> all = {"-D", "PATH_DI", "-D", "PATH_REGIR", "-I", rtxdi_};
+    all.insert(all.end(), flags.begin(), flags.end());
+    gpu::Pass pass = gpu_->Compile(paths_.repository + "\\test\\tw_torch_real\\share_probe.hlsl", "Share", all);
+    std::vector<std::array<float, 4>> inputs;
+    std::vector<std::array<uint32_t, 4>> texels;
+    for (const ShareCase& one : cases_of_shares_) {
+      inputs.insert(inputs.end(), one.input.begin(), one.input.end());
+      texels.push_back(one.texel);
+    }
+    const gpu::ComPtr<ID3D12Resource> input_buffer = gpu_->Upload(inputs.data(), inputs.size() * 16);
+    const gpu::ComPtr<ID3D12Resource> texel_buffer = gpu_->Upload(texels.data(), texels.size() * 16);
+    const gpu::ComPtr<ID3D12Resource> found = gpu_->Buffer(CASES * 16);
+    const gpu::ComPtr<ID3D12Resource> table = gpu_->Texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16G16_UNORM);
+    gpu_->WriteTexture(table.Get(), lobe_weight::TEXELS.data(), 4);
+    gpu_->Execute();
+    gpu_->Bind(&pass, {{"cases", {input_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), 16}},
+                       {"texels", {texel_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(texels.size()), 16}},
+                       {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                       {"reflect_lobe_weight", {table.Get(), DXGI_FORMAT_R16G16_UNORM}},
+                       {"results", {found.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(CASES), 16}}});
+    gpu_->Dispatch(&pass, CASES / 64, 1, 1);
+    gpu_->Execute();
+    const auto got = gpu_->Read<std::array<float, 4>>(found.Get(), CASES);
+    std::array<int, 2> wrong = {};
+    std::array<double, 2> worst = {};
+    std::array<int, 2> count = {};
+    for (size_t index = 0; index < CASES; ++index) {
+      const ShareCase& one = cases_of_shares_[index];
+      const size_t rim = (one.light_cosine >= 0. && one.light_cosine < LEAST_COSINE) ? 1 : 0;
+      double off = 0.;
+      for (int axis = 0; axis < 3; ++axis) off = std::isfinite(got[index][axis]) ? std::max(off, std::abs(got[index][axis] - one.expected)) : 1e9;
+      if (rim == 0) off /= one.expected;
+      ++count[rim];
+      wrong[rim] += (off <= ((rim == 0) ? SHARE_BAR : RIM_BAR)) ? 0 : 1;
+      worst[rim] = std::max(worst[rim], off);
+    }
+    const int all_wrong = wrong[0] + wrong[1];
+    const std::string line = std::format("{} of {} surfaces over {:.1f} % off, {:.3f} % at most; {} of {} with the light at the rim over {} of the whole light, {:.5f} at most", wrong[0], count[0], SHARE_BAR * 100.,
+                                         worst[0] * 100., wrong[1], count[1], RIM_BAR, worst[1]);
+    Report((all_wrong != 0) == !fault.empty(), std::format("{}: {}", fault.empty() ? "8 what the shine leaves of a torch's and of the sky's matte light" : ("fault " + fault), line));
+    return all_wrong;
+  }
+
   // A copy of a source file with a planted fault, to be included in its place.
   std::string Faulty(const std::string& file, const std::string& name, const std::vector<std::pair<std::string, std::string>>& changes) const {
     std::string text = Text(paths_.Source(file));
@@ -679,6 +827,7 @@ class Test {
   Paths paths_;
   std::string rtxdi_;
   std::vector<Case> cases_;
+  std::vector<ShareCase> cases_of_shares_;
   Vector normal_ = {};
   Vector aside_ = {};  // across the normal
   gpu::ComPtr<ID3D12Resource> sun_;
@@ -711,6 +860,7 @@ int main(int argc, char** argv) {
   test.Wall({"-D", "DI_CONSERVATIVE"});
   test.Shine();
   test.Lamp();
+  test.Share();
 
   const std::string smooth_line = "static const float TORCH_FIT_SMOOTH = 0.0131040977f;";
   const std::string linear_line = "static const float TORCH_FIT_LINEAR = 0.0256234743f;";
@@ -778,6 +928,20 @@ int main(int argc, char** argv) {
   lamp_fault("the_lowering_by_the_whole_lamp", "0.25f * lamp_tangent * (3.f * alpha + lamp_tangent)", "0.25f * (lamp_tangent + 0.25f * alpha) * (3.25f * alpha + lamp_tangent)");
   lamp_fault("the_step_left_out", "2.f * slope / max(slope * slope + bend * bend, 1e-36f)", "0.f");
   lamp_fault("the_step_the_other_way_round", "(bend * beside - slope * toward)", "(-bend * beside - slope * toward)");
+
+  const auto share_fault = [&](const std::string& name, const std::string& from, const std::string& to) {
+    test.Share({"-D", "SHADE_FILE=" + test.Faulty("dlaa_helper\\rt_di_shade.hlsl", name, {{from, to}})}, name);
+  };
+  share_fault("share_without_the_division_by_1_minus_f0", "return left * (skin ? 1.f : MaterialMatteWhole(split));", "return left;");
+  share_fault("share_skin_divided", "return left * (skin ? 1.f : MaterialMatteWhole(split));", "return left * MaterialMatteWhole(split);");
+  share_fault("share_the_lights_half_about_the_shines_normal", "const float cosine = dot(surface.normal, toward);", "const float cosine = dot(LobeNormal(surface.normal, plane, eye), toward);");
+  share_fault("share_by_a_half_metals_mixed_f0", "const MaterialSplit split = MaterialSplitOf(MaterialBrightness(colour), f0, roughness, shares);",
+              "MaterialSplit split = MaterialSplitOf(MaterialBrightness(colour), f0, roughness, shares); split.f0 = min(max(f0.r, max(f0.g, f0.b)), 0.9f); "
+              "split.left = MaterialLeftView(split.f0, split.f90, roughness, shares);");
+  share_fault("share_skins_torch_with_the_lights_half", "if (skin && wrapped) {", "if (false) {");
+  share_fault("share_from_behind_as_from_the_front", "if (cosine >= 0.f) {", "if (true) {");
+  share_fault("share_the_specular_colour_left_out", "(skin ? (float3)1.f : lit.channel_3.rgb)", "(float3)1.f");
+  share_fault("share_the_roughness_not_squared", "const float alpha = roughness * roughness;", "const float alpha = roughness;");
 
   std::printf("%s\n", (failures == 0) ? "ALL OK" : std::format("FAILED: {}", failures).c_str());
   return (failures == 0) ? 0 : 1;

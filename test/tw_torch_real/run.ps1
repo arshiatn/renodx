@@ -26,10 +26,10 @@ try {
   $arguments = @($repairRoot, $Bin, "$Rtxdi\Include", $Out) | ForEach-Object { "`"$_`"" }
   $test = Start-Process -FilePath (Join-Path $Out 'torch_real.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
   $null = $test.Handle
-  $stopped = -not $test.WaitForExit(120000)
+  $stopped = -not $test.WaitForExit(240000)
   if ($stopped) { Stop-CardProgram $test }
   Get-Content -LiteralPath $log
-  if ($stopped) { throw 'real light test stopped after 2 minutes' }
+  if ($stopped) { throw 'real light test stopped after 4 minutes' }
   if ($test.ExitCode -ne 0) { throw 'real light test failed' }
 } finally {
   Exit-GpuLock -Record $record
