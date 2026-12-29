@@ -46,6 +46,7 @@ struct View {
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   UINT elements = 1;
   UINT stride = 0;
+  D3D12_GPU_VIRTUAL_ADDRESS scene = 0;  // of a ray structure; 0: Bind's own
 };
 using Views = std::map<std::string, View>;
 
@@ -294,7 +295,7 @@ class Device {
         if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
           const D3D12_SHADER_RESOURCE_VIEW_DESC desc = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                        .RaytracingAccelerationStructure = {.Location = scene}};
+                                                        .RaytracingAccelerationStructure = {.Location = (view.scene != 0) ? view.scene : scene}};
           device->CreateShaderResourceView(nullptr, &desc, handle);
         } else if (IsWritten(bind)) {
           D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = view.format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};

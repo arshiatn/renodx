@@ -622,7 +622,13 @@ bool AlphaPassesAt(uint4 record, HitTextureEntry mask, float2 uv, float share) {
 // read and branches of its own the cut cost every ray, also where no man was cut (R-3475).
 // `instance_word`: its instance's (rt_fade_word.hlsli). A thing that the game fades out is an alpha test against one number a pixel
 // [NV: dxvk-remix a437ee8 rtx_instance_manager.cpp:1001-1007], for every ray alike: what does not meet it goes on by itself.
+#if defined(SEE_THROUGH)
+static bool blended_passed = false;  // a ray that goes through what the game draws blended: another scene answers for it
+#endif
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {
+#if defined(SEE_THROUGH)
+  if (blended_passed && DrawnBlended(instance_word)) return false;
+#endif
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   const bool leaf = ((record.z >> 16) & RECORD_MASKED) != 0u;

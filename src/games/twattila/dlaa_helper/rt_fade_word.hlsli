@@ -17,6 +17,11 @@ static const uint FADE_SHARE_SHIFT = 13u;
 static const uint FADE_WHOLE = 255u;
 static const uint FADE_FRAMES = 0x1FFFu;  // the frame it was drawn in, its low bits
 
+// A leaf or a blade that the game drew blended in its picture (rt_see_through.hlsl, which has a scene of its own for them), fading or not.
+static const uint BLENDED_MARK = 0x400000u;
+static const uint BLENDED_FADING_MARK = 0x1000u;
+bool DrawnBlended(uint word) { return (word & (((word & FADE_MARK) != 0u) ? BLENDED_FADING_MARK : BLENDED_MARK)) != 0u; }
+
 float FadeShare(uint word) { return float((word >> FADE_SHARE_SHIFT) & FADE_WHOLE) / float(FADE_WHOLE); }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FADE_WORD_HLSLI_
