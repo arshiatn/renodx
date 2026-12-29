@@ -7,7 +7,7 @@
  * NVIDIA room: none. nv_rooms has light, mirrors and noise, but neither a bloom nor a bar for one. The form is NVIDIA's forest sample's
  * (compositing.comp.hlsl:629-690): the bright part and the cap of each full-size pixel, then the block's mean.
  * Bars, set before any run:
- * O   off (the variable unset, or 0): the shader handed over is the shipped one, and no draw is hooked.
+ * O   off (the variable unset, or 0): the shader handed over is the shipped one, and `asked`, which Install and Keep's caller ask, is false.
  * L   a lamp of n x n pixels (1 to 16) at 4, 20 and 100 times the cutoff on a dark ground, at 4K, at all its 15 x 68 places over the bloom's
  *     blocks: the glow of all texels together is n x n x the bright pass of one pixel, within 0.2%, at every place.
  *     CONTROL: the game's own shrink and the shipped bright pass: the 2 x 2 lamp at 20 comes and goes (its least place under 1% of its best).
@@ -15,10 +15,10 @@
  *     8K, and at 58% render scale with red light outside the part that is drawn.
  * P   a random coloured picture (light below 0 in it): each of the 65,536 texels = the same sums by hand in double, within 2e-3; not a number and
  *     infinite pixels leave every texel finite.
- * S   Rendering Mode SDR: the shipped shader's bits. A frame whose scene is not known: the shipped shader's picture within 1e-5 (its
- *     instructions are the same, but the driver compiles the whole shader: today the same bits, 3.9e-5 apart in an earlier form of it).
+ * S   Rendering Mode SDR, and a frame whose scene is not known: the shipped shader's bits. (Red once, in the shader's first form: the
+ *     driver may round the same instructions otherwise in another shader. A new red needs a limit worked out before the next run.)
  * W1  the game's t2 and b12 are back after the draw, t1 is never touched.  W2 the share is the one the shrink was drawn with, whatever was
- *     bound since; at 100% it is 1, whatever the game left at b12.  W3 a bright pass of another picture gets no scene.
+ *     bound since; at 100% it is 1, whatever the game left at b12.  W3 a bright pass of another picture gets no scene: the shipped shader's bits.
  * tests.exe <folder with every_pixel.cso and shipped.cso> <the game's 0x781681E4.ps_4_0.cso>
  */
 
@@ -428,11 +428,9 @@ void TestPicture(const Rig& rig) {
     CHECK("W1", back, "%s: t0, t1, t2 and b12 after the draw are the game's", name);
     CHECK("S", !(Apart(ours, shipped) <= 1e-2), "%s: CONTROL with the scene the picture is another", name);
     const auto stranger = BrightPass(rig, {.scene = scene, .other_picture = true});
-    CHECK("W3", Apart(stranger, shipped) <= 1e-5, "%s, another picture's bright pass: no scene, %.1e of the value from the shipped shader's (%s bits)", name, Apart(stranger, shipped),
-          SameBits(stranger, shipped) ? "the same" : "other");
+    CHECK("W3", SameBits(stranger, shipped), "%s, another picture's bright pass: no scene, the shipped shader's bits (%.1e of the value apart)", name, Apart(stranger, shipped));
     const auto unseen = BrightPass(rig, {.scene = scene, .known = false});
-    CHECK("S", Apart(unseen, shipped) <= 1e-5, "%s, a frame whose shrink was not seen, behind one whose was: %.1e of the value from the shipped shader's (%s bits)", name, Apart(unseen, shipped),
-          SameBits(unseen, shipped) ? "the same" : "other");
+    CHECK("S", SameBits(unseen, shipped), "%s, a frame whose shrink was not seen, behind one whose was: the shipped shader's bits (%.1e of the value apart)", name, Apart(unseen, shipped));
   }
 }
 
@@ -440,8 +438,7 @@ void TestPicture(const Rig& rig) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc == 3);
-  UINT flags = 0;
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   mock_device.native = device;
   commands.owner = &mock_device;
   commands.native = context;

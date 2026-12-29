@@ -9,8 +9,8 @@
 #     leaves: screen_space_shadows.hpp says so).
 # F2  the same frames with no house, prop or siege engine in view (the rigid objects' draws taken out): the same bar.
 # F3  the same with one kind of soldier, card or rope left of the list: it is that kind's first draw that makes the copy.
-# CONTROLS, each must be red: the old list of the four rigid objects (F2), the sky's depth alone, which the game draws behind the sun (F2), and
-# the list without each number that a frame draws (F3).
+# CONTROLS, each must be red: the old list of the four rigid objects (F1 as recorded, F2), the sky's depth alone, which the game draws behind the
+# sun (F2), and the list without each number that a frame draws (F3). F2's and F3's controls are red by the way they are made.
 # A number no trace draws is told by name: this proves nothing about it.
 import collections
 import os
@@ -41,9 +41,11 @@ assert len(suns) == 50, 'the sun table is not read'
 
 frames = []  # the vertex shaders of one main view, in order, up to the sun's draw
 sunless = 0
+missing = 0
 for line in open(sys.argv[1], encoding='utf-8'):
     path = line.split('\t')[0].strip()
     if not os.path.isfile(path):
+        missing += 1
         continue
     draws = []
     for text in open(path, encoding='utf-8', errors='replace'):
@@ -91,9 +93,11 @@ def bar(name, good, text):
 
 
 every = set(listed)
-bar('F0', len(frames) > 0, f'{len(frames)} frames with plants, {sunless} more without a sun draw left out')
+bar('F0', len(frames) > 0 and missing <= 5, f'{len(frames)} frames with plants, {sunless} more without a sun draw left out, {missing} traces of the list not there')
 found = count(lambda frame: frame, every)
 bar('F1', not found, f'whole frames: {sum(found.values())} wrong {dict(found.most_common(4))}')
+found = count(lambda frame: frame, RIGID)
+bar('F1 control', found['no copy'] > 0, f'whole frames, the four rigid objects alone: {found["no copy"]} of {len(frames)} without a copy')
 
 
 def no_house(frame):

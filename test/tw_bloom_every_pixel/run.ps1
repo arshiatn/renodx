@@ -56,12 +56,13 @@ $faultList = @(
   @{ Name = 'below_no_light'; Bars = 'P'; File = $shader; Old = 'clamp(t_scene.Load(int3(x, y, 0)).rgb, 0.f, 65504.f)'; New = 'min(t_scene.Load(int3(x, y, 0)).rgb, 65504.f)' },
   @{ Name = 'endless'; Bars = 'P'; File = $shader; Old = 'clamp(t_scene.Load(int3(x, y, 0)).rgb, 0.f, 65504.f)'; New = 'max(t_scene.Load(int3(x, y, 0)).rgb, 0.f)' },
   @{ Name = 'drawn_part_not_read'; Bars = 'E'; File = $shader; Old = 'round(float2(scene_size) * FrameRenderShare())'; New = 'float2(scene_size)' },
-  # Wiring: the share of whatever drew last; a stranger's picture taken; the game's view not back; the switch always on.
+  # Wiring: the share of whatever drew last; a stranger's picture taken; the game's view or constants not back; the switch always on.
   @{ Name = 'share_dropped'; Bars = 'E'; File = $header; Old = '    kept.share = view_share::internal::runtime.uploaded;'; New = '' },
   @{ Name = 'share_of_the_last_draw'; Bars = 'E'; File = $header; Old = '  view_share::internal::Bind(native, scene.share, reshade::api::pipeline_stage::pixel_shader);'
      New = '  view_share::internal::Bind(native, view_share::internal::runtime.uploaded, reshade::api::pipeline_stage::pixel_shader);' },
   @{ Name = 'any_picture'; Bars = 'W3'; File = $header; Old = '  if (read != scene.shrunk) scene.view.Reset();'; New = '' },
   @{ Name = 'view_not_back'; Bars = 'W1'; File = $header; Old = '            context->PSSetShaderResources(SCENE_SLOT, 1, bindings->view.GetAddressOf());'; New = '' },
+  @{ Name = 'constants_not_back'; Bars = 'W1'; File = $header; Old = '            context->PSSetConstantBuffers(view_share::internal::SLOT, 1, bindings->constants.GetAddressOf());'; New = '' },
   @{ Name = 'always_on'; Bars = 'O'; File = $header; Old = "== 1 && value[0] == L'1';"; New = '<= 1;' }
 )
 

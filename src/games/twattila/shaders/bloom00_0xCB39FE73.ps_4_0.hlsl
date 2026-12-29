@@ -73,7 +73,8 @@ void main(
   if (scene_size.x != 0u) {
     // Every pixel of the block this texel covers: its bright part and its cap, then their mean [NV: dx12_forest_ray_tracing
     // shaders/postprocess/compositing.comp.hlsl:629-690]. Hers are whole blocks; at 4K one here is 15 x 8.4375 pixels, so an edge
-    // pixel counts by its covered part. No limit on the block: all texels together read the picture once.
+    // pixel counts by its covered part [NV: Guthe and Heckbert, Non-Power-of-Two Mipmap Creation, TR-01838-001, page 2]. As hers no
+    // limit on the block: all texels together read the picture about once (an edge row twice).
     const float2 drawn_size = round(float2(scene_size) * FrameRenderShare());
     const float2 block = drawn_size * g_render_target_recip_size.xy;
     const float2 low = clamp((g_vpos_texel_offset + v0.xy - 0.5f) * block, 0.f, drawn_size - block);
@@ -85,7 +86,7 @@ void main(
       [loop]
       for (int x = int(low.x); x < past.x; ++x) {
         // The scene has no luminance in its alpha (the game's shrink writes that), and its twin can hold less than no light. 65504,
-        // its format's largest number: the bright part of an infinite pixel is not a number. [OURS]
+        // RGBA16F's largest number: the bright part of an infinite pixel is not a number. [OURS OP-659: NVIDIA's forest has no guard]
         const float3 color = clamp(t_scene.Load(int3(x, y, 0)).rgb, 0.f, 65504.f);
         const float2 covered = min(float2(x, y) + 1.f, high) - max(float2(x, y), low);
         sum += covered.x * covered.y * BloomHighPassTap(float4(color, dot(color, float3(0.2126f, 0.7152f, 0.0722f))), r0.x);

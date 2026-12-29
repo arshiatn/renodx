@@ -83,7 +83,7 @@ constexpr auto OnBrightPassDraw = []<typename Context>(Context& command) -> reno
   // After view_share's own callback on this draw, which knows only the frame's share.
   view_share::internal::Bind(native, scene.share, reshade::api::pipeline_stage::pixel_shader);
   if (scene.view && !std::exchange(state.logged, true)) {
-    renodx::utils::log::i("[Total War] Bloom: the bright pass reads every pixel of the scene (RENODX_TW_TEST_BLOOM_PIXELS).");
+    renodx::utils::log::i("[Total War] Bloom: the bright pass has the whole scene; the HDR modes read every pixel of it (RENODX_TW_TEST_BLOOM_PIXELS).");
   }
   return {.post_data = game.release(), .finalize_callback = [](Context& drawn, const void* data) {
             const std::unique_ptr<const GameBindings> bindings(static_cast<const GameBindings*>(data));
