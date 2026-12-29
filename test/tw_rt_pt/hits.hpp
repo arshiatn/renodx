@@ -119,7 +119,8 @@ class HitsTest : private ShineTest {
       Lit(smooth, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
       Lit(rough, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
     }
-    Lit(smooth, {.no_caustics = true});  // not by the torch too: 640 times leave 3 x .5 % of noise there
+    Lit(smooth, {.no_caustics = true});
+    Lit(smooth_enough, {.torch = true, .no_caustics = true, .most = 2240});  // 640 times leave 3 x .53 % of noise
     Lit(smooth, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the row does nothing", .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = false;"}}});
     Lit(rough, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the roughness left out",
                 .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before;"}}});
@@ -317,7 +318,8 @@ class HitsTest : private ShineTest {
     uint32_t rows = PICTURE_HEIGHT;  // the picture's upper rows that are asked
     uint32_t frames = FRAMES;
     bool no_caustics = false;
-    std::string mutant;  // a define, or what `plant` does
+    uint32_t most = 640;  // times at the most
+    std::string mutant;   // a define, or what `plant` does
     std::vector<Planted> plant;
   };
   static constexpr double WALL_AT = 10.;  // CreateWallAhead's
@@ -401,7 +403,7 @@ class HitsTest : private ShineTest {
     std::array<std::vector<double>, 4> apart;
     Vector known = {};
     std::array<Mean, 4> off;
-    const uint32_t most = (lamp.mutant.empty() || lamp.on_ground) ? 640 : 48;
+    const uint32_t most = (lamp.mutant.empty() || lamp.on_ground) ? lamp.most : 48;
     for (uint32_t seed = 0; seed < most; ++seed) {
       std::array<std::vector<Row4>, 2> light;
       for (size_t which = 0; which < 2; ++which) {

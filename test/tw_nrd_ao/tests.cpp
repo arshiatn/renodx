@@ -1106,6 +1106,8 @@ int main(int argc, char** argv) {
     const uint32_t half_width = WIDTH / 2;
     const uint32_t half_height = HEIGHT / 2;
     const ComPtr<ID3D12Resource> ao_raw = texture(half_width, half_height, DXGI_FORMAT_R16_UNORM);
+    // The rays' own mean: the add-on's R8 shows .4982 for .5 ("nvidia/solid_at_90").
+    const ComPtr<ID3D12Resource> every_ambient = every ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM) : nullptr;
     for (size_t index = 0; index < patches.size(); ++index) {
       const Patch& patch = patches[index];
       if (patch.sun_alone) continue;
@@ -1133,7 +1135,7 @@ int main(int argc, char** argv) {
       const auto every_texels = [&, normals = at_place ? drawn_normals.Get() : nullptr] {
         fill(sun.Get(), camera.data(), 16);
         execute();
-        bind_pass(&every_pixel, {{"scene", half_scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()}, {"geo_normals", normals}});
+        bind_pass(&every_pixel, {{"scene", half_scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ambient", every_ambient.Get()}, {"geo_normals", normals}});
         set_uint(&every_pixel, "Settings", "flags", AMBIENT_OCCLUSION | RECONSTRUCTED | PART_AMBIENT | NRD_AMBIENT);  // the last: no history
         set_uint(&every_pixel, "Settings", "frame", FRAME);
         set_float(&every_pixel, "Settings", "ambient_range", static_cast<float>(HALF_RANGE));
@@ -1143,9 +1145,9 @@ int main(int argc, char** argv) {
         set_constant(&every_pixel, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
         set_uint(&every_pixel, "Paths", "path_flags", PATH_GUIDES);
         dispatch(&every_pixel, WIDTH, HEIGHT);
-        const std::vector<uint8_t> bytes = read(ambient.Get(), 1);
+        const std::vector<uint8_t> bytes = read(every_ambient.Get(), 2);
         std::vector<uint16_t> values(size_t{half_width} * half_height);
-        for (size_t texel = 0; texel < values.size(); ++texel) values[texel] = static_cast<uint16_t>(bytes[((texel / half_width) * 2 * WIDTH) + ((texel % half_width) * 2)] * 257u);
+        for (size_t texel = 0; texel < values.size(); ++texel) std::memcpy(&values[texel], bytes.data() + (2 * (((texel / half_width) * 2 * WIDTH) + ((texel % half_width) * 2))), 2);
         return values;
       };
       const std::vector<uint16_t> shown = every ? every_texels() : texels(&half);
