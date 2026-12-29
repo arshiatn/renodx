@@ -132,6 +132,7 @@ $Faults = @(
   @{ Name = 'layer_mark'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = 'last_taken.store(false, std::memory_order_relaxed);'; To = 'last_taken.store(true, std::memory_order_relaxed);' },
   @{ Name = 'layer_opening'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = 'if (dlaa_bridge::Opening()) return'; To = 'if (false) return' },
   @{ Name = 'layer_always'; Cell = 'layers'; From = 'if (late && see_through_capture::Asked()) {'; To = 'if (late) {' },
+  @{ Name = 'layer_pieces'; Cell = 'layers'; From = 'if (late && see_through_capture::Asked()) {'; To = 'if (late && !InPieces() && see_through_capture::Asked()) {' },
   @{ Name = 'early_return'; Cell = 'blended'; From = '      && (shader.blended_pixel_shaders.empty()'; To = '      && (true || shader.blended_pixel_shaders.empty()' },
   @{ Name = 'target_rule'; Cell = 'blended'; From = '  if (!cascade_draw && !late && (('; To = '  if (!cascade_draw && ((' },
   @{ Name = 'emptied'; Cell = 'blended'; From = '  if (runtime.late_frame + 1 != runtime.frame) {'; To = '  {' },

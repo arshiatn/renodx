@@ -44,6 +44,8 @@
 // layers  the same draws once more for the see-through layers' own rays (see_through_capture.hpp): corners, values, instances' words and constants of a
 //        leaf's draw and a grass one, the request, all bindings back, no room, a helper that opens, the buffers' end; not asked for: nothing.
 //        NVIDIA room: none, it asks for the wiring of Attila's own draws. Faults: layer_place, layer_constants, layer_state, layer_mark, layer_opening, layer_always.
+//        With the corners in the shared pieces (rt_pieces.hpp), as with every player of Attila 64: the layers have the draw, the main scene has it not.
+//        Fault: layer_pieces.
 // The materials come while the scene stands (R-2987), by the helper's word:
 // joins  twelve houses, two trees (one stands upright, one along the ground) and a blend stand without them, then they come: no capture goes out,
 //        each mesh gets its own corners' values once, beside its draw, and its material in that frame. Faults: a_triangle_off, wrong_rest.
@@ -442,6 +444,9 @@ int main(int argc, char** arguments) {
   std::thread helper([&] {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0) {
       shared.evaluated = helper_takes;
+      if (shared.rt_piece_test[0].number != 0) {
+        shared.rt_piece_answer = (shared.rt_piece_test[0].number << bridge_api::RT_PIECE_ANSWER_SHIFT) | bridge_api::RT_PIECE_READS;
+      }
       shared.done_value = shared.value;
       SetEvent(bridge.done);
     }
@@ -2302,6 +2307,15 @@ int main(int argc, char** arguments) {
     Bar("while the helper opens nothing is written", !layers::LastDrawTaken() && scene.draws.empty() && left_out(layers::LeftOut::HELPER_BUSY) == 1);
     for (uint32_t frame = 0; frame <= 601; ++frame) layers::OnPresent();
     Bar("600 frames without a draw: the buffers go", !layers::internal::buffers.corners);
+    core::internal::host.corner_pieces = true;
+    for (uint32_t frame = 0; frame < 8 && !core::internal::InPieces(); ++frame) leaf_frame({}, {});
+    REQUIRE(core::internal::InPieces());
+    leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
+    Bar("with the shared pieces: the layers have the draw", layers::LastDrawTaken() && scene.draws.size() == 1 && taken_whole(0, pair, 2, 0.5f));
+    layers::EndScene();
+    leaf_frame({}, {});
+    Bar("and the main scene's next request has it not", shared.rt_capture_count == 0);
+    core::internal::host.corner_pieces = false;
     layers::Install(false);
     bridge.rt_see_through = {};
   }
