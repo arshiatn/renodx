@@ -1512,7 +1512,7 @@ class RtScene12 {
                          D3D12_RESOURCE_STATE_COMMON);
     kept_boxes_ = Buffer(uint64_t{STATIC_RECORDS} * 32, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     // RENODX_TW_TEST_START_NO_ROOM=<k> (tests): the process's first k starts find no memory for it.
-    static const long test_no_room = TestRemovalAt(L"RENODX_TW_TEST_START_NO_ROOM");
+    static const long test_no_room = TestCallAt(L"RENODX_TW_TEST_START_NO_ROOM");
     static std::atomic_long test_starts = 0;
     if (test_starts.fetch_add(1, std::memory_order_relaxed) < test_no_room) {
       NoteRefusal(E_OUTOFMEMORY);
@@ -3088,7 +3088,7 @@ class RtScene12 {
     uint64_t opened_bytes = 0;
     HRESULT opened = S_OK;  // the first failure
     // RENODX_TW_TEST_OPEN_REFUSED=<n> (tests): the process's n-th opening finds no memory; below 0: the -n-th fails for another reason.
-    static const long test_refused_at = TestRemovalAt(L"RENODX_TW_TEST_OPEN_REFUSED");
+    static const long test_refused_at = TestCallAt(L"RENODX_TW_TEST_OPEN_REFUSED");
     static long test_openings = 0;
     const auto open_as = [&](uint64_t handle, const IID& iid, void** object) {
       HRESULT result = (test_refused_at > 0 ? E_OUTOFMEMORY : E_ACCESSDENIED);
