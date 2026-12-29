@@ -45,10 +45,10 @@ $mutants = @(
      Edit = 'constexpr TorchLight AfterBounce(' },  # 127's edit is mutant 8's line
   @{ N = 9; Gate = 2; File = 'rt_core.hpp'; What = 'the quality left out'; Anchor = '(runtime.settings.unified_quality <<'
      Edit = '((tw_unified_mutant == 9 ? 0u : runtime.settings.unified_quality) <<' },
-  @{ N = 10; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch light left as set'; Anchor = '!TorchDiOn(sliders, ray_reconstruction) && !restir_pt,'
-     Edit = '!TorchDiOn(sliders, ray_reconstruction) && (!restir_pt || tw_unified_mutant == 10),' },
-  @{ N = 11; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch shadows left as set'; Anchor = 'sliders.light_ratio != 0.f && !restir_pt,'
-     Edit = 'sliders.light_ratio != 0.f && (!restir_pt || tw_unified_mutant == 11),' },
+  @{ N = 10; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch light left as set'; Anchor = '!one_ray && sliders.torch_di == 0.f && !restir_pt;'
+     Edit = '!one_ray && sliders.torch_di == 0.f && (!restir_pt || tw_unified_mutant == 10);' },
+  @{ N = 11; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch shadows left as set'; Anchor = 'const bool light_ratio = torches_by_paths &&'
+     Edit = 'const bool light_ratio = (torches_by_paths || (tw_unified_mutant == 11 && !one_ray && sliders.torch_di == 0.f) || (tw_unified_mutant == 296 && !one_ray && !restir_pt)) &&' },
   @{ N = 12; Gate = 1; File = 'rt_scene.hpp'; What = 'Short Ray Light Fix left as set'; Anchor = 'sliders.path_short_range != 0.f && !restir_pt,'
      Edit = 'sliders.path_short_range != 0.f && (!restir_pt || tw_unified_mutant == 12),' },
   @{ N = 13; Gate = 1; File = 'rt_scene.hpp'; What = 'the torches left as set'; Anchor = '.torch_di = sliders.torch_di != 0.f || unified,'
@@ -204,12 +204,27 @@ $mutants = @(
   @{ N = 94; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches in the paths clickable at Real'
      Anchor = 'return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);'
      Edit = 'return not_unified() && (tw_unified_mutant == 94 || !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed));' },
-  @{ N = 95; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' range clickable at Real'
-     Anchor = '!rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range'
-     Edit = '(tw_unified_mutant == 95 || !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed));' },
-  @{ N = 97; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' range greyed in the mode without ray-traced shadows'
-     Anchor = 'return torches_work() && b.rt->light_count != 3.f'
-     Edit = 'return torches_work() && (tw_unified_mutant != 97 || b.rt->sun_shadows != 0.f) && b.rt->light_count != 3.f' },
+  @{ N = 97; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' size greyed in the mode without ray-traced shadows'
+     Anchor = '[torches_work, torch_di_on, torch_size_read] { return torches_work() && (torch_di_on() || torch_size_read()); }'
+     Edit = '[b, torches_work, torch_di_on, torch_size_read] { return torches_work() && (torch_di_on() || torch_size_read()) && (tw_unified_mutant != 97 || b.rt->sun_shadows != 0.f); }'; AttilaOnly = $true },
+  @{ N = 310; Gate = 7; File = 'graphics_page.hpp'; What = 'their size greyed though the paths meet them'; Anchor = '(settings.path_torch_light || ('
+     Edit = '((settings.path_torch_light && tw_unified_mutant != 310) || ('; AttilaOnly = $true },
+  @{ N = 311; Gate = 7; File = 'graphics_page.hpp'; What = 'or the fog takes them'; Anchor = '|| rt_scene::internal::MarchesTorches(settings);'
+     Edit = '|| (rt_scene::internal::MarchesTorches(settings) && tw_unified_mutant != 311);'; AttilaOnly = $true },
+  @{ N = 312; Gate = 7; File = 'graphics_page.hpp'; What = 'or the Light Bounce carries them'; Anchor = 'settings.light_ratio) && ray_reconstruction())'
+     Edit = 'settings.light_ratio) && tw_unified_mutant != 312 && (ray_reconstruction() || tw_unified_mutant == 313))'; AttilaOnly = $true },
+  # 313's edit is mutant 312's line.
+  @{ N = 313; Gate = 7; File = 'graphics_page.hpp'; What = 'their size clickable where the Light Bounce carries points'; Anchor = '(ray_reconstruction() || tw_unified_mutant == 313)'
+     Edit = '(ray_reconstruction() || tw_unified_mutant == 313)'; AttilaOnly = $true },
+  @{ N = 319; Gate = 7; File = 'graphics_page.hpp'; What = 'their size clickable at a Light Bounce of 0 %, where no path meets them'; Anchor = "[ray_reconstruction, settings_now] {`n      const rt_scene::Settings settings = settings_now();"
+     Edit = "[b, ray_reconstruction, settings_now] {`n      const rt_scene::Settings settings = (tw_unified_mutant == 319 ? rt_scene::SettingsOf(*b.rt, *b.aa, 1.f) : settings_now());"; AttilaOnly = $true },
+  @{ N = 314; Gate = 7; File = 'graphics_page.hpp'; What = 'the older torch shadows'' lines in More Options alone'
+     Anchor = "[b, rays, torches_work, unified_on, why] {`n            return rays() && b.rt->local_lights != 0.f &&"
+     Edit = "[b, rays, more_lights, torches_work, unified_on, why] {`n            return (tw_unified_mutant == 314 ? more_lights() : (rays() && b.rt->local_lights != 0.f)) &&"; AttilaOnly = $true },
+  @{ N = 316; Gate = 7; File = 'rt_scene.hpp'; What = 'more rays said for the torches'' own shadows'; Anchor = '"The sun''s shadows take the extra rays with Ray Reconstruction or at Softness 0."'
+     Edit = '(tw_unified_mutant == 316 ? "The torches'' and fires'' shadows take the extra rays, the sun''s too." : "The sun''s shadows take the extra rays with Ray Reconstruction or at Softness 0.")'; AttilaOnly = $true },
+  @{ N = 317; Gate = 7; File = 'rt_scene.hpp'; What = 'Smoke Light said to rest at Real alone'; Anchor = '"Rests while Path-Traced Torch Light or ReSTIR PT runs with Torch Light at Real."'
+     Edit = '"" + std::string(tw_unified_mutant == 317 ? "Rests while Torch Light is at Real." : "Rests while Path-Traced Torch Light or ReSTIR PT runs with Torch Light at Real.")'; AttilaOnly = $true },
   @{ N = 96; Gate = 17; File = 'light_bounce.hpp'; What = 'noise that stands still under Ray Reconstruction'
      Anchor = '(dlaa_bridge::bridge.reconstructing ? -static_cast<float>(1u'; Edit = '((dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96) ? -static_cast<float>(1u' },
   @{ N = 100; Gate = 18; File = 'rt_core.hpp'; What = 'AMD''s denoiser not asked for'; Anchor = '(runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)'
@@ -224,6 +239,22 @@ $mutants = @(
   # 104 is also T17's way to the words before the cure.
   @{ N = 104; Gate = 19; File = 'rt_scene.hpp'; What = 'the torches only with Ray-Traced Shadows'; Anchor = '(PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)'
      Edit = '(tw_unified_mutant != 104 && PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)' },
+  @{ N = 292; Gate = 19; File = 'rt_scene.hpp'; What = 'a saved range row still cuts the torches'; Anchor = '      .light_range = 0.f,'
+     Edit = '      .light_range = (tw_unified_mutant == 292 ? sliders.light_range : 0.f),'; AttilaOnly = $true },
+  @{ N = 293; Gate = 19; File = 'rt_scene.hpp'; What = 'a saved Steady Torch Shadows still sent'; Anchor = "#if !defined(RT_LIGHT_LIST)`n      .light_importance"
+     Edit = "#if defined(RT_LIGHT_LIST)`n      .light_steady = tw_unified_mutant == 293 && sliders.light_steady != 0.f,`n#endif`n#if !defined(RT_LIGHT_LIST)`n      .light_importance"; AttilaOnly = $true },
+  @{ N = 294; Gate = 19; File = 'rt_scene.hpp'; What = 'Off keeps the mod''s own torch shadows'; Anchor = '.torches_on_surfaces = sliders.torch_di != 0.f ||'
+     Edit = '.torches_on_surfaces = tw_unified_mutant == 294 || sliders.torch_di != 0.f ||'; AttilaOnly = $true },
+  @{ N = 295; Gate = 19; File = 'rt_scene.hpp'; What = 'Off takes the torches from fog and smoke too'; Anchor = '.local_lights = (sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa) || unified,'
+     Edit = '.local_lights = (sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa && (sliders.torch_di != 0.f || tw_unified_mutant != 295)) || unified,'; AttilaOnly = $true },
+  @{ N = 296; Gate = 19; File = 'rt_scene.hpp'; What = 'their shadows from the bounce beside NVIDIA''s torch light'; Anchor = '(tw_unified_mutant == 296 &&'
+     Edit = '(tw_unified_mutant == 296 &&'; AttilaOnly = $true },
+  @{ N = 297; Gate = 7; File = 'rt_core.hpp'; What = 'one line for a card without room and one that never can'; Anchor = '!= 0u ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;'
+     Edit = '!= 0u || tw_unified_mutant == 297 ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;'; AttilaOnly = $true },
+  @{ N = 261; Gate = 19; File = 'rt_core.hpp'; What = 'the whole list said to be the smoke''s alone'; Anchor = '.lights_for_smoke = !whole_list,'
+     Edit = '.lights_for_smoke = !whole_list || tw_unified_mutant == 261 || (tw_unified_mutant == 130 && runtime.settings.bounce_pt),'; AttilaOnly = $true },
+  @{ N = 315; Gate = 19; File = 'rt_core.hpp'; What = 'the whole list with Ray Reconstruction alone'; Anchor = 'bool whole_list = ListedWhole(runtime.settings);'
+     Edit = 'bool whole_list = ListedWhole(runtime.settings) && (tw_unified_mutant != 315 || dlaa_bridge::bridge.reconstructing);'; AttilaOnly = $true },
   @{ N = 105; Gate = 19; File = 'rt_core.hpp'; What = 'the torches read, their list thrown away'; Anchor = '(settings.local_lights ? settings.all_lights : settings.lights_collected);'
      Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 105));' },
   @{ N = 106; Gate = 14; File = 'addon.cpp'; What = 'a saved Specular Occlusion left'; Anchor = '{"RayTracedSpecularOcclusion", "PathTracedReflectionOcclusion"}, "ReflectionOcclusionRevision");'
@@ -338,6 +369,22 @@ $mutants = @(
   @{ N = 210; Gate = 29; File = 'rt_core.hpp'; What = 'the whole mode given up by time'; Anchor = '(runtime.settings.bounce_pt && now >= runtime.bounce_pt_until)'
      Edit = '((runtime.settings.bounce_pt || tw_unified_mutant == 210) && now >= runtime.bounce_pt_until)' },
   # The last torch's leaving (R-2760).
+  @{ N = 258; Gate = 14; File = 'addon.cpp'; What = 'a saved Path-Traced Torch Light at On cleared too'; Anchor = '"RayTracedTorchDi", saved) && saved != 0.f;'
+     Edit = '"RayTracedTorchDi", saved) && (saved != 0.f || tw_unified_mutant == 259) && tw_unified_mutant != 258;'; AttilaOnly = $true },
+  @{ N = 259; Gate = 14; File = 'addon.cpp'; What = 'its old default Off left there'; Anchor = '(saved != 0.f || tw_unified_mutant == 259)'
+     Edit = '(saved != 0.f || tw_unified_mutant == 259)'; AttilaOnly = $true },
+  @{ N = 260; Gate = 7; File = 'graphics_page.hpp'; What = 'Path-Traced Torch Light grey without Ray Reconstruction'; Anchor = '[torches_work, unified_on] { return torches_work() && !unified_on(); },'
+     Edit = '[b, torches_work, unified_on] { return torches_work() && !unified_on() && (tw_unified_mutant != 260 || feature_settings::Reconstructing(*b.aa)); },' },
+  @{ N = 253; Gate = 29; File = 'rt_core.hpp'; What = 'the torches without NVIDIA''s NRD at Built-in'; Anchor = 'torch_pair_wanted.store(settings.torch_di && settings.local_lights'
+     Edit = 'torch_pair_wanted.store((settings.nrd || tw_unified_mutant != 253) && settings.torch_di && settings.local_lights' },
+  @{ N = 254; Gate = 29; File = 'rt_core.hpp'; What = 'NRD asked for them before Ray Reconstruction has answered'; Anchor = '&& !internal::ReconstructionExpected(settings) && !internal::PairRefused(),'
+     Edit = '&& (!internal::ReconstructionExpected(settings) || tw_unified_mutant == 254) && (!internal::PairRefused() || tw_unified_mutant == 255),' },
+  @{ N = 255; Gate = 29; File = 'rt_core.hpp'; What = 'asked although the helper has no denoiser for them'; Anchor = '(!internal::PairRefused() || tw_unified_mutant == 255)'
+     Edit = '(!internal::PairRefused() || tw_unified_mutant == 255)' },
+  @{ N = 256; Gate = 29; File = 'rt_core.hpp'; What = 'NRD''s flag in the trace alone'; Anchor = 'request.di_flags |= dlaa_bridge::RT_DI_NRD |'
+     Edit = 'request.di_flags |= (tw_unified_mutant == 256 ? 0u : dlaa_bridge::RT_DI_NRD) |' },
+  @{ N = 257; Gate = 29; File = 'rt_core.hpp'; What = 'the helper told that ReSTIR PT waits where ReSTIR GI is chosen'; Anchor = '(UnifiedWaits() ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)'
+     Edit = '((tw_unified_mutant == 257 ? PairRefused() : UnifiedWaits()) ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)' },
   @{ N = 153; Gate = 29; File = 'rt_core.hpp'; What = 'the last torch''s leaving not told'; Anchor = 'const bool last_torch = !di_ask && !lights && '
      Edit = 'const bool last_torch = tw_unified_mutant != 153 && !di_ask && (!lights || tw_unified_mutant == 155) && ' },
   @{ N = 154; Gate = 29; File = 'rt_core.hpp'; What = 'told in every frame after it'; Anchor = '(last_torch ? UINT64_MAX : runtime.di_nrd_frame)'
@@ -357,14 +404,17 @@ $mutants = @(
   @{ N = 168; Gate = 29; File = 'rt_core.hpp'; What = 'told while real torches light the view from outside'; Anchor = '(torch_real && tw_unified_mutant != 168)'
      Edit = '(torch_real && tw_unified_mutant != 168)' },
   # Gates 30 and 31: Attila 64's program alone. 130: who reads the list (WIRING).
-  @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '.lights_for_smoke = !whole_list,'
-     Edit = '.lights_for_smoke = (tw_unified_mutant == 130 ? !runtime.settings.all_lights : !whole_list),' },
+  # 130's edit is mutant 261's line.
+  @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '(tw_unified_mutant == 130 && runtime.settings.bounce_pt)'
+     Edit = '(tw_unified_mutant == 130 && runtime.settings.bounce_pt)' },
   @{ N = 131; Gate = 30; File = 'rt_scene.hpp'; What = 'the row Half stays Half'; Anchor = ' || settings.bounce_pt_full);'
      Edit = ' || (settings.bounce_pt_full && tw_unified_mutant != 131));' },
   @{ N = 132; Gate = 30; File = 'rt_core.hpp'; What = 'its sky by rays of its own'; Anchor = '&& !bounce_pt && (own_sky_rays'
      Edit = '&& (!bounce_pt || tw_unified_mutant == 132) && (own_sky_rays' },
-  @{ N = 133; Gate = 30; File = 'rt_scene.hpp'; What = 'the row runs under Ray Reconstruction'; Anchor = 'sliders.bounce_pt == 1.f && HelperDenoises(sliders, false) && !ray_reconstruction)'
-     Edit = 'sliders.bounce_pt == 1.f && (tw_unified_mutant == 152 ? sliders.denoiser != 0.f : HelperDenoises(sliders, false)) && (!ray_reconstruction || tw_unified_mutant == 133))' },
+  @{ N = 133; Gate = 30; File = 'rt_scene.hpp'; What = 'the row runs under Ray Reconstruction'; Anchor = 'sliders.bounce_pt == 1.f && NrdChosen(sliders) && !ray_reconstruction)'
+     Edit = 'sliders.bounce_pt == 1.f && (tw_unified_mutant == 152 ? HelperDenoises(sliders, false) : NrdChosen(sliders)) && (!ray_reconstruction || tw_unified_mutant == 133))' },
+  @{ N = 262; Gate = 30; File = 'rt_scene.hpp'; What = 'ReSTIR PT kept from the players of AMD''s denoiser'; Anchor = '!= ray_regeneration::DENOISER_BUILT_IN;'
+     Edit = '!= ray_regeneration::DENOISER_BUILT_IN && (tw_unified_mutant != 262 || NrdChosen(sliders));' },
   # 152's edit is mutant 133's line.
   @{ N = 152; Gate = 30; File = 'rt_scene.hpp'; What = 'the row runs beside AMD''s own denoiser'; Anchor = '(tw_unified_mutant == 152 ? '
      Edit = '(tw_unified_mutant == 152 ? ' },
@@ -582,6 +632,14 @@ $mutants = @(
      Edit = 'tw_unified_mutant == 241 ? false : ' },
   @{ N = 242; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'the last frame''s AO over the pass''s picture'; Anchor = '(!traces_here || internal::TracedAmbient() == nullptr)'
      Edit = '((!traces_here && tw_unified_mutant != 242) || internal::TracedAmbient() == nullptr)' }
+  # Cloth (Coloured Shadows).
+  @{ N = 251; Gate = 1; File = 'rt_scene.hpp'; What = 'the sun straight through cloth beside the paths'' glow'; Anchor = '&& !(PathsTraced(sliders) && bounce),'
+     Edit = '&& (tw_unified_mutant == 251 || !(PathsTraced(sliders) && bounce)),' }
+  @{ N = 252; Gate = 7; File = 'graphics_page.hpp'; What = 'its row clickable where paths run'; Anchor = 'b.rt->sun_shadows != 0.f && !settings_now().path_tracing;'
+     Edit = 'b.rt->sun_shadows != 0.f && (tw_unified_mutant == 252 || !(tw_unified_mutant == 318 ? rt_scene::PathsTraced(*b.rt) : settings_now().path_tracing));' },
+  # 318's edit is mutant 252's line.
+  @{ N = 318; Gate = 7; File = 'graphics_page.hpp'; What = 'its row grey at a Light Bounce of 0 %, where it acts'; Anchor = 'tw_unified_mutant == 318 ? rt_scene::PathsTraced'
+     Edit = 'tw_unified_mutant == 318 ? rt_scene::PathsTraced' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'

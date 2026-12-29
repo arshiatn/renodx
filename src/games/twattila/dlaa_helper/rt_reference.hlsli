@@ -1315,7 +1315,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #if defined(CONTROL_THIN_SEEN)
     const bool lit_there = false;
 #else
-    const bool lit_there = transmittance > 0.f && vertex <= path_bounces && SeenLightRelit();  // rt_path.hlsli ThinHitLitThere
+    const bool lit_there = vertex <= path_bounces && ThinHitRelit(records[record_index].z >> 16);  // rt_path.hlsli ThinHitLitThere
 #endif
 #if defined(RT_HIT_MATERIALS)
     ConeReaches(hit_distance, cone);

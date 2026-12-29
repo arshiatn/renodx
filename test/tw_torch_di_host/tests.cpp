@@ -210,6 +210,7 @@ struct FrameIn {
   float brightness = 1.f;
   float radius = 0.f;             // Torch and Fire Shadow Softness
   bool reconstructing = true;     // Ray Reconstruction this frame
+  bool pair = false;              // without it: NVIDIA's NRD cleans the torches
   bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
   bool traced = true;             // a frame without a trace: false
   bool store = false;             // Smoke Light: its list is taken in where the rows want it, as the game's light draws do
@@ -303,6 +304,8 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   if (!in.none_drawn) {
     for (const core::LocalLight& light : in.lights) core::AddLocalLight(light);
   }
+  // Without Ray Reconstruction NVIDIA's NRD was refused too, unless `pair` says else (tw_unified_paths has more of its frames).
+  bridge.shared->rt_nrd_off = ((bridge.reconstructing || in.pair) ? 0u : bridge_api::RT_NRD_OFF_PAIR);
   core::Update(scene->settings);
   aa::internal::depth_copy.store(0);
   aa::internal::kept_depth.store(reinterpret_cast<uintptr_t>(scene->depth.Get()));
@@ -540,6 +543,7 @@ static void Restart(Scene* scene) {
   bridge.failed = false;
   bridge.pending = false;
   bridge.reconstructing = true;
+  bridge.reconstruction_answered = true;
   bridge.options.torch_di = true;
   scene->settings = {};
   scene->settings.sun_shadows = true;
@@ -564,13 +568,13 @@ static bool AllBound(const FrameOut& frame) {
 static bool NoneBound(const FrameOut& frame) {
   return !frame.seen.empty() && std::ranges::none_of(frame.seen, [](const Seen& seen) { return seen.mask || seen.lights || seen.mask_after; });
 }
-// A frame that asked and got its DI light.
-static bool Lit(const FrameOut& frame) {
+// A frame that asked and got its DI light. `di_flags`: what both its requests carry, that and nothing else.
+static bool Lit(const FrameOut& frame, uint32_t di_flags = bridge_api::RT_DI_LIGHTS) {
   const Request* scene_request = Asked(frame, 1);
   const Request* di_request = Asked(frame, 4);
   const auto now = static_cast<uint32_t>(core::internal::runtime.frame);
-  return frame.words == 2u && frame.lights == LIGHTS && Kinds(frame, 1) == 1 && Kinds(frame, 4) == 1 && scene_request->di_flags == bridge_api::RT_DI_LIGHTS
-         && di_request->di_flags == bridge_api::RT_DI_LIGHTS && di_request->frame == now && di_request->width == WIDTH && di_request->height == HEIGHT
+  return frame.words == 2u && frame.lights == LIGHTS && Kinds(frame, 1) == 1 && Kinds(frame, 4) == 1 && scene_request->di_flags == di_flags
+         && di_request->di_flags == di_flags && di_request->frame == now && di_request->width == WIDTH && di_request->height == HEIGHT
          && frame.composited && AllBound(frame);
 }
 // A frame that did not ask: the lights traced as without the row.
@@ -971,18 +975,20 @@ static bool StacksWhole(Scene* scene) {
   return ok && off.words == 0u && off.lights == 32u && house(off) == 1;
 }
 
-// Torch and Fire Light from Path Tracing gives way to the row, but only with Ray Reconstruction (designs d_s8_1205.md [K M7]).
+// Torch and Fire Light and Shadows from Path Tracing give way to the row, whoever cleans its light.
 static bool Mapping(Scene* /*scene*/) {
   const auto in_bounce = [](float torch_di, float ray_reconstruction) {
     core::Sliders sliders;
     sliders.lights_in_bounce = 1.f;
+    sliders.light_ratio = 1.f;
     sliders.torch_di = torch_di;
     twattila::feature_settings::AaSliders aa_sliders;
     aa_sliders.method = 5.f;
     aa_sliders.ray_reconstruction = ray_reconstruction;
-    return core::SettingsOf(sliders, aa_sliders, 1.f).lights_in_bounce;
+    const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    return (settings.lights_in_bounce ? 1u : 0u) | (settings.light_ratio ? 2u : 0u);
   };
-  return !in_bounce(1.f, 1.f) && in_bounce(1.f, 0.f) && in_bounce(0.f, 1.f);
+  return in_bounce(1.f, 1.f) == 0u && in_bounce(1.f, 0.f) == 0u && in_bounce(0.f, 1.f) == 3u && in_bounce(0.f, 0.f) == 3u;
 }
 
 // A predicate that skips every draw, copy, update and dispatch under SetPredication(it, FALSE); null: none.
@@ -1057,11 +1063,18 @@ static bool WholeList(Scene* scene) {
   const Request* const tableless_request = Asked(tableless, 1);
   const bool nearest = Lit(tableless) && tableless_request->list_flags == bridge_api::RT_LIST_SMOKE && tableless.table.empty()
                        && std::ranges::none_of(tableless.seen, &Seen::table);
+  // The same where NVIDIA's NRD cleans them.
+  RunFrame(scene, {.all = true, .reconstructing = false, .pair = true});
+  const FrameOut by_nrd = RunFrame(scene, {.all = true, .reconstructing = false, .pair = true});
+  bridge_api::bridge.reconstructing = true;
+  const Request* const nrd_request = Asked(by_nrd, 1);
+  const bool nearest_by_nrd = Lit(by_nrd, bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD) && nrd_request->list_flags == bridge_api::RT_LIST_SMOKE && by_nrd.table.empty()
+                              && std::ranges::none_of(by_nrd.seen, &Seen::table);
   core::internal::host.light_table_code = table_code;
   no_table();
   const FrameOut again = RunFrame(scene, {.all = true});
   const Request* const again_request = Asked(again, 1);
-  ok = ok && nearest && again.words == 6u && TableIsTheList(again) && again_request != nullptr && again_request->list_flags == bridge_api::RT_LIST_WHOLE;
+  ok = ok && nearest && nearest_by_nrd && again.words == 6u && TableIsTheList(again) && again_request != nullptr && again_request->list_flags == bridge_api::RT_LIST_WHOLE;
   // The list there for Smoke Light alone: no draw asks a table, and none is made.
   no_table();
   scene->settings.smoke_light = bridge_api::RT_VOLUME_LOW;
@@ -1210,7 +1223,8 @@ static bool RealTorches(Scene* scene) {
   RunFrame(scene, empty);
   const std::array<bool, 6> starts = {starts_over(true, 2.f), starts_over(true, 0.5f), starts_over(false, 0.5f), starts_over(false, 0.5f), starts_over(true, 0.5f), starts_over(true, 4.f)};
   wrong[4] += (starts == std::array<bool, 6>{false, false, true, false, true, false}) ? 0 : 1;
-  // Rule 0: Real brings the whole list, only where the helper lights the torches; its rows' counts stay.
+  // Rule 0: the whole list whatever the look, without a range; Real only where the helper lights the torches; their shadows from the bounce
+  // give way to Path-Traced Torch Light, and take the nearest alone without it.
   const auto settings_of = [](float torch_light, float torch_di, float ray_reconstruction, float ratio) {
     core::Sliders sliders;
     sliders.torch_light = torch_light;
@@ -1224,10 +1238,12 @@ static bool RealTorches(Scene* scene) {
     const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
     return std::tuple{settings.torch_real, settings.all_lights, settings.light_range, settings.light_count};
   };
-  const std::tuple on = {true, true, 0.f, 32u};
-  const std::tuple off = {false, false, 30.f, 32u};
+  constexpr uint32_t NEAREST = bridge_api::RT_ALL_LIGHTS;
+  const std::tuple on = {true, true, 0.f, NEAREST};
+  const std::tuple off = {false, true, 0.f, NEAREST};
+  const std::tuple nearest_alone = {false, false, 0.f, NEAREST};
   wrong[0] += (settings_of(0.f, 1.f, 1.f, 0.f) == on && settings_of(1.f, 1.f, 1.f, 0.f) == off && settings_of(0.f, 0.f, 1.f, 0.f) == off
-               && settings_of(0.f, 1.f, 0.f, 0.f) == off && settings_of(0.f, 1.f, 1.f, 1.f) == off)
+               && settings_of(0.f, 1.f, 0.f, 0.f) == on && settings_of(0.f, 1.f, 1.f, 1.f) == on && settings_of(0.f, 0.f, 1.f, 1.f) == nearest_alone)
                   ? 0
                   : 1;
   // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction and

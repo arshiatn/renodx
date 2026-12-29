@@ -2,6 +2,24 @@
 
 ## Next release: notes draft
 
+- Changed (64-bit): **Path-Traced Torch Light** is on for everybody and works on every card that ray traces: every torch, fire and lamp lights
+  and shadows the world by rays, NVIDIA's way (RTXDI). DLSS Ray Reconstruction cleans it; without it (AMD, Intel, FSR, XeSS, or the row
+  switched off) NVIDIA's NRD does, whatever Ray Tracing Denoiser says. A saved Off is cleared once. (Not run in game; never tested on an AMD
+  or Intel card.)
+  - NRD loses some of that light: about 7% on matte things and almost a quarter (23%) of the torches' shine.
+  - Video memory: about 115 MB more at 1440p and 250 MB at 4K (upscaler at Quality) with Ray Reconstruction; 400 and 900 MB without it, and there
+    RT/PT Quality's Low needs more than High. Without that room the mod's older torch shadows stand in, a line on the page says so, and
+    it starts by itself once there is room.
+  - Corners near torches are lighter: torch light has no ambient occlusion, as in NVIDIA's.
+  - Off now means the game's own torches, without shadows; torch light in fog and smoke stays. For the look of before with shadows: On, with Torch Light
+    at Game's Look.
+  - Gone, for every torch counts now: **Importance-Sampled Torch Shadows**, **Steady Torch Shadows**, **Torch and Fire Shadow Lights** and
+    **Torch and Fire Shadow Range**.
+  - While it is on, Torch and Fire Light from Path Tracing and Torch and Fire Shadows from Path Tracing rest; Smoke Light rests while Torch Light
+    is at Real.
+- Changed: with path tracing on, sunlight that comes through cloth, sails and awnings lights what is near them softly; their shadow is
+  darker than before.
+  **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - New (64-bit, Experimental): **AMD Anti-Lag 2** (Anti-Aliasing; Off / On; default Off): less input lag on Radeon RX 5000 and newer with
   driver 24.6.1 or newer, as NVIDIA Reflex does on GeForce cards. **Frame Rate Limit** works with it too. It rests while Frame Generation
   runs. The row shows only where AMD's driver offers it. We have no Radeon card, so it has never run on one: please report how it feels,
@@ -51,12 +69,13 @@
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Unbiased and
-  Ultra for how many torches each spot tries. For Path-Traced (ReSTIR PT), or Path-Traced Torch Light with Torch Light at Game's Look and
-  Torch and Fire Shadow Lights below All. RT/PT Quality's Ultra takes Ultra. (Not run in game.)
+  Ultra for how many torches each spot tries. It works without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's
+  Ultra takes Ultra. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
-  with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
+  with "AMD FSR Ray Regeneration"). Path-Traced (ReSTIR PT) works beside it: NVIDIA's NRD cleans that light and the torches, AMD's the
+  rest. If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
   back to NRD by itself. Nothing changes on other cards.
 - New: **newer DLSS and Ray Reconstruction models from NVIDIA**: when DLSS has started, the mod's helper asks NVIDIA's server for them over the
   internet, as NVIDIA recommends and as Frame Generation already does. It hands over this mod's number and the feature's name, nothing about you or
@@ -141,11 +160,11 @@
 - Fixed: when there is no room in video memory for the textures of the upscaler and the rays, or the graphics driver refuses one, the
   Graphics page says so under Anti-Aliasing. What the driver refuses is no longer tried again every minute. (Not run in game.)
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
-  (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
+  (ReSTIR GI): they need it. Both also rest while Path-Traced Torch Light is on (64-bit).
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
-  It needs Ray Reconstruction, or Ray Tracing Denoiser at NRD, and up to
+  It needs Ray Reconstruction, or a Ray Tracing Denoiser other than Built-in, and up to
   3 GB more video memory in battles with torches (4K
   DLAA; 1.3 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3. (Not run in game.)
@@ -183,11 +202,11 @@
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100% and in-game Screen Space Reflections at the lower step, reflections had none
   of the add-on's ambient occlusion. (Not run in game.)
 - Changed: **Coloured Shadows** work alone: with ray-traced sun shadows a third of the sunlight passes each layer of cloth, a
-  sail or a banner, in its colour (the colour needs Ray Reconstruction or Path Tracing). Two layers let through less than one, so
+  sail or a banner, in its colour (the colour needs Ray Reconstruction). Two layers let through less than one, so
   a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under
   trees is darker. (Not run in game.)
 - Fixed: **the ships' sails and pennants** let about a third of the sun through in ray-traced shadows, like banners, in their
-  colour with Ray Reconstruction or Path Tracing. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
+  colour with Ray Reconstruction. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
   the game. (Not run in game.)
 - Changed (64-bit): NVIDIA's limit for single bright samples now holds the sun's and the sky's light in bounced light and rough reflections
   too (before: torches alone). Only at Ultra Performance does the light off sunlit white walls get a little darker. (Not run in game.)
@@ -220,7 +239,7 @@
   RTXPT does, instead of 10 m along the reflection. Armour and walls seen from above keep much more of their shine (they lost
   nearly all of it to the ground under them); ground near a wall loses a little. Where rays draw the reflection nothing is
   darkened, as before. (Not run in game.)
-- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
+- Fixed (32-bit): with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
   shadows only. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, as many as Ray-Traced Smoke Shadow Quality has
   room for (they stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade too. One
@@ -334,7 +353,7 @@
 
 - New: **Torch Light** (Ray Tracing, More Options): Real (the default) or Game's Look. Real: torches, fires and lamps light
   like a real flame, very bright close by and fading naturally, also from outside the picture and in reflections. NVIDIA's
-  way (RTX Remix). Needs Path-Traced Torch Light with Ray Reconstruction, or Global Illumination at ReSTIR PT.
+  way (RTX Remix). Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT.
   The weather's fog dims a real torch on its way to a wall (RTX Remix's form, the game's own fog).
 - New (64-bit): **Faster Torch Light (Experimental, off)**, under Graphics (Experimental): torches and fires light only what their
   light can reach, not also what stands in front of it. Same picture, faster with many torches, also without ray tracing. (Not run
@@ -700,7 +719,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   battle's 3D markers. Before, at 0 they stayed hazy and at 2 ropes stood out of the fog. (Not run in game.)
 - Fixed: a hill more than 1 km away before a low sun also shades smoke, dust and the light shafts of **Ray-Traced Fog Shadows**, as it does
   the ground. (Not run in game.)
-- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
+- Fixed (32-bit): with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)
 

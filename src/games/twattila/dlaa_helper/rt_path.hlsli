@@ -2154,20 +2154,33 @@ uint KnownLight(float3 position, float3 normal, float ray_t, bool screen_allowed
   return known;
 }
 
+// Whether a thin surface's hit is lit by itself where the screen shows it too (rt_reference.hlsli's paths ask the same). A leaf's only where
+// the screen's light is relit (SeenLightRelit): the game's own light on leaves holds what comes through them. Cloth and sails always once
+// the sun is known: no game's sun light comes through them, and while paths run no straight ray of the sun does (rt_scene.hpp
+// coloured_shadows) [NV: RTXPT 303b408 IntroSample\IndirectPathTracer.hlsl:106-175, no hit takes the screen's light].
+bool ThinHitRelit(uint record_flags) {
+  return SurfaceTransmittance(record_flags) > 0.f
+         && (SeenLightRelit() || ((record_flags & RECORD_THIN) != 0u && (path_flags & PATH_LIGHT_FINAL) == 0u && light_kept[1].w > 0.f));
+}
+
 // Whether a path of the Light Bounce lights a leaf, cloth or sail it met by that surface's own lights and goes on from it, also where the
 // screen shows it or the own cache holds it. Both know the light of the side they saw, whole (SeenDiffuseLight), not what comes through
 // from the other side nor what the front loses by it [NV: RTXPT 303b408 PathTracer\BSDFs\BxDF.hlsli:845-846, :884, :895, both sides' shares
 // at every hit; no hit takes the screen's light: IntroSample\IndirectPathTracer.hlsl:106-175; RTX Remix a437ee8 integrator.slangh:215-276].
 // Not where the older reuse runs: its Validate reads HitLight again and puts that in the sample's place (`relit`, rt_sharc_path.hlsli).
-// Not where the screen's light is the game's own (SeenLightRelit): it holds what the game lets through.
-// CONTROL_THIN_SEEN (tests): the screen's and the cache's answer, as before.
+// CONTROL_THIN_SEEN (tests): the screen's and the cache's answer, as before. MUTANT_CLOTH_AS_LEAVES (tests): cloth by the rule of leaves.
+// MUTANT_LEAVES_AS_CLOTH (tests): leaves by the rule of cloth.
 bool ThinHitLitThere(uint record_flags) {
 #if defined(CONTROL_THIN_SEEN)
   return false;
+#elif defined(MUTANT_CLOTH_AS_LEAVES)
+  return SeenLightRelit() && ThinHitRelit(record_flags);
+#elif defined(MUTANT_LEAVES_AS_CLOTH)
+  return SurfaceTransmittance(record_flags) > 0.f;
 #elif defined(GI_RTXDI)
-  return SeenLightRelit() && SurfaceTransmittance(record_flags) > 0.f;
+  return ThinHitRelit(record_flags);
 #else
-  return (path_flags & PATH_REUSE) == 0u && SeenLightRelit() && SurfaceTransmittance(record_flags) > 0.f;
+  return (path_flags & PATH_REUSE) == 0u && ThinHitRelit(record_flags);
 #endif
 }
 

@@ -297,8 +297,9 @@ static bool WhatIsOffered() {
       {NVIDIA, FSR, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {NVIDIA, DLSS, NATIVE, Traced::SUN_ALONE, {LEVEL_HIGH}},
       {NVIDIA, DLSS, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_HIGH}},
-      {AMD, FSR, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_HIGH}},
-      {AMD, FSR, NATIVE, Traced::SUN_ALONE, {LEVEL_HIGH}},
+      // The torches come with the ray-traced shadows: without Ray Reconstruction Torch Light Quality parts Ultra from High.
+      {AMD, FSR, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_HIGH, LEVEL_ULTRA}},
+      {AMD, FSR, NATIVE, Traced::SUN_ALONE, {LEVEL_HIGH, LEVEL_ULTRA}},
   });
   for (const State& state : states) {
     NewFile(state.vendor);
@@ -404,6 +405,18 @@ static bool WaysBack() {
       game.Set(RR, model);
       game.Move(level);
       EXPECT(game.Value(RR) == (model == 0.f ? 1.f : model));
+    }
+  }
+  // Path-Traced Torch Light is no part of a level: the player's own Off stays.
+  {
+    NewFile(NVIDIA);
+    const Game game(NVIDIA);
+    game.Press("RT/PT");
+    EXPECT(game.Value("RayTracedTorchDi") == 1.f);
+    game.Set("RayTracedTorchDi", 0.f);
+    for (const int level : {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_ULTRA, LEVEL_HIGH}) {
+      game.Move(level);
+      EXPECT(game.Value("RayTracedTorchDi") == 0.f);
     }
   }
   // Water Caustics: Low takes them, a level above gives back the strength that Low took, also after a restart; off before Low, they stay
@@ -885,17 +898,21 @@ static bool RestirPt() {
   EXPECT(game.Value(RR) == 1.f && game.Value("PathTracedUnifiedQuality") == 0.f && game.Shown() == "Low");
   game.Move(LEVEL_HIGH);
   EXPECT(game.Value(RR) == 1.f && game.Value("PathTracedUnifiedQuality") == 1.f && game.Shown() == "High");
-  // Torch Light Quality: ReSTIR PT's torches are RTXDI's at every light count; in the hybrid only the game's light with a counted list.
+  // Torch Light Quality: ReSTIR PT's torches are RTXDI's always; in the hybrid they are where NVIDIA's NRD cleans them, whatever their look.
   EXPECT(game.Value(TORCHES) == 0.f && game.Row(TORCHES)->is_enabled());
   game.Move(LEVEL_ULTRA);
   EXPECT(game.Value(TORCHES) == 2.f && game.Shown() == "Ultra" && core::SettingsOf(game.rays, game.aa, 1.f).torch_quality == 4u);
   game.Press("RT/PT");
   EXPECT(game.Value(TORCHES) == 0.f && game.Shown() == "High" && !game.Row(TORCHES)->is_enabled());
-  game.Set("RayTracedTorchDi", 1.f);
-  for (const auto& [look, count, works] : {std::tuple{1.f, 2.f, true}, std::tuple{1.f, 3.f, false}, std::tuple{0.f, 2.f, false}}) {
-    game.Set("RayTracedTorchLight", look);
-    game.Set("RayTracedLightCount", count);
-    EXPECT(game.Row(TORCHES)->is_enabled() == works);
+  for (const int gi : {page::GI_PATHS, page::GI_UNIFIED}) {
+    page::ChooseGi(b, gi);
+    for (const float look : {0.f, 1.f}) {
+      for (const float reconstructs : {0.f, 1.f}) {
+        game.Set("RayTracedTorchLight", look);
+        game.Set(RR, reconstructs);
+        EXPECT(game.Row(TORCHES)->is_enabled() == (gi == page::GI_UNIFIED || reconstructs == 0.f));
+      }
+    }
   }
   game.Press("RT/PT");
   // Low first, then ReSTIR PT by hand, or the other way round: the same page.

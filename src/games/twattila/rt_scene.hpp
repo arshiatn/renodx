@@ -102,6 +102,8 @@ constexpr float SHARC_DEFAULT = 1.f;
 // Torch Light in Path-Traced GI: the lights asked at every surface a path meets, the cache's update too [NV: RTXPT 1.9.0
 // PathTracerHandleHit.hlsli:443 HandleNEE, PathTracerSHaRC.hlsli:360; RTXDI FullSample LightingPasses.cpp:58-59].
 constexpr float PATH_TORCH_LIGHT_DEFAULT = 1.f;
+// Path-Traced Torch Light: every light by rays, whichever denoiser runs [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:890-898, :1472-1480].
+constexpr float TORCH_DI_DEFAULT = 1.f;
 // Ray-Traced AO as NVIDIA's: one ray [NV: RTXPT 1.9.0 IntroSample/RTAOTrace.hlsl:88] for every 2 x 2 pixels [NV: AORenderer.cpp:189-190].
 constexpr float AMBIENT_RAYS_DEFAULT = 1.f;
 constexpr float AMBIENT_RATE_DEFAULT = 2.f;
@@ -109,6 +111,7 @@ constexpr float AMBIENT_RATE_DEFAULT = 2.f;
 // The other add-ons keep theirs: several send no G-buffer normal at the trace, and their own ambient filter runs over NVIDIA's.
 constexpr float SHARC_DEFAULT = 0.f;
 constexpr float PATH_TORCH_LIGHT_DEFAULT = 0.f;
+constexpr float TORCH_DI_DEFAULT = 0.f;
 constexpr float AMBIENT_RAYS_DEFAULT = 2.f;
 constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 #endif
@@ -167,7 +170,7 @@ struct Sliders {
   float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
   float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
-  float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
+  float torch_di = TORCH_DI_DEFAULT;  // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float keep_last_scene = 1.f;     // Keep Last Frame's Scene (the same hosts' row after it)
   float torch_quality = 0.f;       // Torch Light Quality (the same hosts' row after it): 0 Standard, 1 Unbiased, 2 Ultra
   float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's
@@ -180,8 +183,8 @@ struct Sliders {
   float unified_reflections = 0.f;  // Reflections in Path Tracing: 0 Shared Paths, 1 Own Pass
   // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
-  float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128; with RT_LIGHT_LIST 3, all
-  float light_range = 0.f;  // metres (0: any distance)
+  float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128 (RT_LIGHT_LIST: no such row, every torch)
+  float light_range = 0.f;  // metres (0: any distance; no row there either)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
   float ambient_occlusion = 0.f;  // off, on (Attila: in place of the game's and GT-VBAO)
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // metres
@@ -268,16 +271,16 @@ inline bool GrassInScene() {
 }
 }  // namespace internal
 
-// A denoiser in the helper takes light as raw as RTXDI's and ReSTIR PT's: Ray Reconstruction, or without it Ray Tracing Denoiser at
-// NRD [NV: RTXDI FullSample SceneRenderer.cpp:890-898]. "Built-in" has none, and AMD's Ray Regeneration takes neither.
-inline bool HelperDenoises(const Sliders& sliders, bool ray_reconstruction) {
-  return ray_reconstruction || ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) == ray_regeneration::DENOISER_NRD;
+// Ray Tracing Denoiser at NRD, for the rows that are NRD's own.
+inline bool NrdChosen(const Sliders& sliders) {
+  return ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) == ray_regeneration::DENOISER_NRD;
 }
 
-// Path-Traced Torch Light on with its denoiser (its gate; ReSTIR PT brings its own torches): it lights the torches then, so Torch and
-// Fire Light from Path Tracing is off (SettingsOf) and greyed (graphics_page.hpp).
-inline bool TorchDiOn(const Sliders& sliders, bool ray_reconstruction) {
-  return sliders.torch_di != 0.f && (ray_reconstruction || (internal::PairOnHybrid() && HelperDenoises(sliders, false)));
+// A denoiser in the helper takes light as raw as ReSTIR PT's: Ray Reconstruction, or without it NRD [NV: RTXDI FullSample
+// SceneRenderer.cpp:890-898], also beside AMD's Ray Regeneration, which gets the rest (dlaa_helper rt_d3d12.hpp: the BOUNCE's `unified`,
+// `rrg_asked`). "Built-in" has none. The torches go to NRD beside all of them (rt_core.hpp torch_pair_wanted).
+inline bool HelperDenoises(const Sliders& sliders, bool ray_reconstruction) {
+  return ray_reconstruction || ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) != ray_regeneration::DENOISER_BUILT_IN;
 }
 
 // The helper's paths make the Light Bounce: Path Tracing, and in Attila 64 the Rays step too [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl].
@@ -323,7 +326,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   const bool ray_reconstruction = feature_settings::Reconstructing(aa);
   const bool unified = sliders.light_bounce == 2.f && UnifiedOn(sliders, path_ambient, ray_reconstruction);
   const bool bounce_pt = internal::unified_installed && !unified && sliders.light_bounce == 2.f && bounce
-                         && (sliders.bounce_pt == 2.f || (sliders.bounce_pt == 1.f && HelperDenoises(sliders, false) && !ray_reconstruction));  // DENOISER_NRD chosen
+                         && (sliders.bounce_pt == 2.f || (sliders.bounce_pt == 1.f && NrdChosen(sliders) && !ray_reconstruction));
   const bool bounce_pt_full = bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);
   const bool restir_pt = unified || bounce_pt_full;  // it makes the bounced light: the rows ReSTIR GI has for it stand still
   // The shine, mirrors and water in ReSTIR PT's paths [NV: RTXDI FullSample: no reflection pass beside them]. Under Ray Reconstruction alone:
@@ -339,10 +342,14 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       (sliders.output_rays == 1.f) ? std::clamp(std::lround(1.f / (render_scale * render_scale)), 1l, 8l)
                                    : std::clamp(std::lround(sliders.output_rays), 1l, 8l));
 #if defined(RT_LIGHT_LIST)
-  // Real torches: where the helper lights them, not where only their shadows come from the paths (light_ratio).
-  const bool torch_real = sliders.torch_light == 0.f && (TorchDiOn(sliders, ray_reconstruction) || unified)
-                          && !(sliders.light_ratio != 0.f && !restir_pt && sliders.light_bounce == 2.f && bounce);
+  // Real torches: where the helper lights them.
+  const bool torch_real = sliders.torch_light == 0.f && (sliders.torch_di != 0.f || unified);
 #endif
+  // Torch and Fire Light / Shadows from Path Tracing: beside Path-Traced Torch Light, which lights and shadows every torch, both rest
+  // (their rows are grey then: graphics_page.hpp); nor in the unified mode, whose torches are ReSTIR DI's alone.
+  const bool torches_by_paths = !one_ray && sliders.torch_di == 0.f && !restir_pt;
+  const bool lights_in_bounce = torches_by_paths && sliders.lights_in_bounce != 0.f;
+  const bool light_ratio = torches_by_paths && sliders.light_ratio != 0.f;
   const auto rays_of = [density](float on) { return (on != 0.f) ? density : 1u; };
   // Smoke Light's step: the row's own, or what the helper calls Auto on this card (0 until its first trace said so).
   uint32_t smoke_light = 0;
@@ -418,15 +425,20 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
       // its paths know no other torch light [NV: RTXDI FullSample App/SceneRenderer.cpp:1476: every light, every frame].
       .local_lights = (sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa) || unified,
-      .light_count = dlaa_bridge::RT_MAX_LIGHTS << std::clamp(static_cast<int>(sliders.light_count), 0, 2),
 #if defined(RT_LIGHT_LIST)
-      // "All": the range row is greyed, so it cuts nothing (the 128 of the lit mask neither). Real torches' light has no end: every one.
-      .light_range = (sliders.light_count == 3.f || torch_real) ? 0.f : sliders.light_range,
-      .all_lights = sliders.light_count == 3.f || torch_real,
+      // Torches on surfaces by rays are NVIDIA's alone here: Path-Traced Torch Light, or ReSTIR PT (or, while they exist, the two rows
+      // from Path Tracing). Off, the game lights them itself; fog and smoke keep theirs.
+      .torches_on_surfaces = sliders.torch_di != 0.f || unified || ((lights_in_bounce || light_ratio) && PathsTraced(sliders) && bounce),
+      .light_count = dlaa_bridge::RT_ALL_LIGHTS,  // the nearest, for the smoke and the stand-in (dlaa_helper rt_d3d12.hpp EnsureDi)
+      .light_range = 0.f,
+      .all_lights = !(light_ratio && PathsTraced(sliders) && bounce),  // [NV: RTXDI FullSample SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame]
 #else
+      .light_count = dlaa_bridge::RT_MAX_LIGHTS << std::clamp(static_cast<int>(sliders.light_count), 0, 2),
       .light_range = sliders.light_range,
 #endif
-      .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene(),
+      // While paths run, the glow of a cloth's far side is all the sun it passes on: a straight ray beside it counts it twice
+      // [NV: RTXPT AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang]. Without paths, RTXDI's straight ray.
+      .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene() && !(PathsTraced(sliders) && bounce),
       .grass_sway = sliders.grass_sway != 0.f,
       .sway_range = sliders.sway_range,
       .sway_off_screen = sliders.sway_off_screen != 0.f,
@@ -453,11 +465,12 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
       .bounce_history = static_cast<uint32_t>(sliders.bounce_history),
+#if !defined(RT_LIGHT_LIST)
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
-      // In the unified mode the torches' light is ReSTIR DI's alone: no second estimate of it from the bounce.
-      .lights_in_bounce = !one_ray && sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, ray_reconstruction) && !restir_pt,
-      .light_ratio = !one_ray && sliders.light_ratio != 0.f && !restir_pt,
+#endif
+      .lights_in_bounce = lights_in_bounce,
+      .light_ratio = light_ratio,
       .light_ratio_follow = sliders.light_ratio_follow != 0.f && !restir_pt,
       // NVIDIA's one ray lights every hit with a lamp, whatever the paths' row says [NV: RTXPT IntroHitLighting.hlsli:53-81]. The row is a
       // part of ReSTIR PT too: of the reflections' own rays beside it, and of the paths that stand in for it until it runs.
@@ -487,7 +500,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // NRD beside AMD's: it draws until AMD's picture may be shown, and where AMD's can not run.
       .nrd = ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) != ray_regeneration::DENOISER_BUILT_IN,
       // As the page shows it: NRD cleans too where the helper refused the chosen Ray Reconstruction.
-      .nrd_exact = sliders.nrd_exact != 0.f && HelperDenoises(sliders, false) && (!ray_reconstruction || dlaa_bridge::bridge.rr_refused),
+      .nrd_exact = sliders.nrd_exact != 0.f && NrdChosen(sliders) && (!ray_reconstruction || dlaa_bridge::bridge.rr_refused),
       .ray_regeneration = ray_regeneration::row != nullptr && dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == ray_regeneration::AMD_VENDOR
                           && static_cast<int>(sliders.denoiser_fsr) == ray_regeneration::DENOISER_RAY_REGENERATION,
       .faster_ao = sliders.faster_ao != 0.f,
@@ -542,8 +555,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
     aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
   }
   const bool unified_nrd = settings.nrd && settings.unified;  // by the rows alone, as trace_guides
-  aa->torch_di = settings.torch_di && settings.local_lights
-                 && (aa->ray_reconstruction || unified_nrd || (settings.nrd && internal::PairOnHybrid()));
+  aa->torch_di = settings.torch_di && settings.local_lights;
   aa->sun_share = aa->torch_di && settings.unified && settings.sun_shadows && internal::SunInMemory();
   aa->sun_share_tint = aa->sun_share && settings.coloured_shadows;
   // With every denoiser [NV: RTXPT 303b408 Rtxpt\Sample.cpp:2271]. Read only where a game hands its tone mapper's points over (anti_aliasing.hpp
@@ -1310,7 +1322,7 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
   }
 }
 
-// Torch and Fire Lights "All": the turn in every frame that draws the scene, also one without a light draw (kept_lights.hpp
+// The whole list asked: the turn in every frame that draws the scene, also one without a light draw (kept_lights.hpp
 // LightHistory), at the pass that traces it. The frame's camera cut first: the turn tells it to the history. The main camera at
 // `camera_slot`. [NV: every frame: RTX Remix's garbageCollection, rtx_scene_manager.cpp:536, :2733. OURS: before the trace, with the
 // camera noted first: Remix has its lights on the processor and reads none back.]
@@ -3486,15 +3498,17 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How big torches and fires are for their soft shadows. 0: sharp.\n"
 #if defined(RT_LIGHT_LIST)
-                     "With Torch Light at Real their highlights on smooth things grow with it.\n"
-#endif
+                     "With Torch Light at Real their highlights on smooth things grow with it.",
+#else
                      "Needs DLSS Ray Reconstruction (NVIDIA only), or Global Illumination at ReSTIR PT.",
+#endif
           .min = 0.f,
           .max = 1.f,
           .format = "%.2f m",
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::point_lights_installed; },
       },
+#if !defined(RT_LIGHT_LIST)  // else every torch, by Path-Traced Torch Light (graphics_page.hpp)
       new renodx::utils::settings::Setting{
           .key = "RayTracedLightImportance",
           .binding = &sliders->light_importance,
@@ -3529,11 +3543,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Torch and Fire Shadow Lights (Experimental)",
           .section = section,
           .tooltip = "How many torches and fires cast ray-traced shadows, the nearest and brightest first. More: heavier in big fires.",
-#if defined(RT_LIGHT_LIST)
-          .labels = {"32", "64", "128", "All"},
-#else
           .labels = {"32", "64", "128"},
-#endif
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::point_lights_installed; },
       },
@@ -3548,9 +3558,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .min = 0.f,
           .max = 500.f,
           .format = "%.0f m",
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_count != 3.f; },
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::point_lights_installed; },
       },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedGamePointShadows",
           .binding = &sliders->game_point_shadows,
@@ -3589,7 +3600,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
                      "Ultra needs up to 1.2 GB of video memory at 4K.\n"
-                     "Rests while Path-Traced Torch Light or ReSTIR PT lights the torches for Real.",
+#if defined(RT_LIGHT_LIST)
+                     "Rests while Path-Traced Torch Light or ReSTIR PT runs with Torch Light at Real.",
+#else
+                     "Rests while Torch Light is at Real.",
+#endif
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
             // As StoresSmokeLight, by the choice; with Fog Light at Fog it sets the step of the march's light cells too.
@@ -3619,8 +3634,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Rays a Pixel: Shadows",
           .section = section,
+#if defined(RT_LIGHT_LIST)
+          .tooltip = "The sun's shadows take the extra rays with Ray Reconstruction or at Softness 0.",
+#else
           .tooltip = "The torches' and fires' shadows take the extra rays, the sun's too\n"
                      "with Ray Reconstruction or at Softness 0.",
+#endif
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },
@@ -3728,9 +3747,14 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Coloured Shadows",
           .section = section,
-          .tooltip = "Some sunlight passes through cloth, sails and banners, in their colour.\nThe colour needs Ray Reconstruction or Path Tracing.",
+          .tooltip = "Some sunlight passes through cloth, sails and banners, in their colour.\nThe colour needs Ray Reconstruction.\n"
+                     "With path-traced light it comes through softly instead, always on.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
+          // Greyed exactly while paths run (SettingsOf coloured_shadows). A host that passes no strength counts the Light Bounce row as on.
+          .is_enabled = [sliders, aa, light_bounce_strength] {
+            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f
+                   && !SettingsOf(*sliders, *aa, (light_bounce_strength != nullptr) ? *light_bounce_strength : 1.f).path_tracing;
+          },
           .is_visible = [] { return internal::ambient_cube != 0 && internal::ThinInScene(); },
       },
       new renodx::utils::settings::Setting{

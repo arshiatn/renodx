@@ -7988,15 +7988,16 @@ class RtScene12 {
                        .route = unified_route_, .stream = stream, .scene = scene};
     }
 #if defined(RENODX_NRD_PAIR)
-    // The pair was refused for want of room: does the card hold it now? Where the Light Bounce runs at every pixel it may come alone, as in a
-    // first frame: it cleans ReSTIR GI's paths until ReSTIR PT finds its own room (EnsurePt). Below that size it would have the torches alone,
-    // go with the last one in view, and be made again for the next (31 to 191 ms): there both find room together, or none comes [OURS OP-294].
+    // The pair was refused for want of room: does the card hold it now? For the torches of a hybrid frame it comes alone. Where ReSTIR PT is
+    // chosen and waits for it (RT_DI_UNIFIED_WAITS), alone only where it cleans ReSTIR GI's paths at every pixel until ReSTIR PT finds its own
+    // room (EnsurePt); elsewhere both find room together, or none comes [OURS OP-294: a yes for it alone would only send the Light Bounce to
+    // every pixel and back]. By this trace's word: the player may choose anew while it is refused.
     // Last frame's scene goes for them where nobody reads it any more.
     if (pair_room_.Due(shared.rt_frame)) {
-      uint64_t needed = PairBytesToCome() + VIDEO_ROOM_KEPT;
+      uint64_t needed = PairBytesToCome(PairTakesBounce(shared)) + VIDEO_ROOM_KEPT;
       needed += TorchBytesToCome(shared, version);  // refused, nobody asked it: gone by now, and back in the frame of the yes
 #if defined(RENODX_UNIFIED_PT_MODULE)
-      if (!nrd_bounce_.denoiser || nrd_bounce_.size != std::array{shared.rt_width, shared.rt_height}) {
+      if ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED_WAITS) != 0 && !BounceNrdAtRenderSize(shared)) {
         needed += PtBytesToCome(shared.rt_width, shared.rt_height, false);
       }
 #endif
@@ -8867,10 +8868,13 @@ class RtScene12 {
       };
 #if defined(RENODX_NRD_PAIR)
       // The pair in its place at the render size: for the unified mode's paths, for any beside torches that wait for them, and for the
-      // hybrid's while its torches are the pair's too. Not where the torches went through it alone in this frame already: one run a frame.
+      // hybrid's while its torches are the pair's too, and HISTORY_FRAMES on, as lights_carried below: a denoiser made anew stops a frame for
+      // 31 to 191 ms [NV: RTXDI FullSample SceneRenderer.cpp:907-911, :1131-1135, one REBLUR for good, with a light in view or without]
+      // [OURS OP-663: gone after HISTORY_FRAMES, for its memory]. Not where the torches went through it alone in this frame already: one
+      // run a frame.
       const auto pair_takes = [&, amd_runs = rrg_runs] {  // as decided before the rays: not where AMD's dispatch failed after them
         if (!path_traced || amd_runs || shared.rt_bounce_scale > 1 || shared.rt_bounce_width != shared.rt_width || shared.rt_bounce_height != shared.rt_height
-            || !((pt_asked && !pt_hybrid) || pair_.waiting_frame == frame || (nrd_pair_.denoiser && pair_.asked_frame == frame))) {
+            || !((pt_asked && !pt_hybrid) || pair_.waiting_frame == frame || (nrd_pair_.denoiser && TorchesAskedLately(frame)))) {
           return false;
         }
         if (pair_.run_frame == frame) {
@@ -9556,7 +9560,7 @@ class RtScene12 {
           } else if ((words == " scale" || words == " scale NRD" || words == " scale lights" || words == " lights") && pt_refused_bytes_ != UINT64_MAX) {
 #if defined(RENODX_NRD_PAIR)
             // Below the render size the whole mode's paths are not the pair's (" NRD"): gone meanwhile, it comes back with them.
-            const uint64_t beside = ((!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0) ? PairBytesToCome() : 0u);
+            const uint64_t beside = ((!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0) ? PairBytesToCome(true) : 0u);
 #else
             constexpr uint64_t beside = 0;
 #endif
@@ -14640,6 +14644,8 @@ class RtScene12 {
   // barrier between the two. In a later list they come from COMMON, where a buffer is promoted to the one and then to the other as well
   // [Microsoft: Using Resource Barriers to Synchronize Resource States in Direct3D 12, Common state promotion].
   static constexpr D3D12_RESOURCE_STATES READ_AND_COPIED = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE;
+  static constexpr uint64_t LIST_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(dlaa_bridge::RtLight);
+  static constexpr uint64_t MAP_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(uint32_t);
   // The frame's torches as RTXDI's picks read them (rt_scene.hlsli lights_all), once a frame: all the add-on sent (`whole`), else
   // b4's 128, into the half the last trace did not use, and each one's place in the other list (MatchLights; after a skipped trace
   // or a restart every torch is new). Then b4's words on them for `slot`'s request. None (listed_lights_ 0): no torch, or no
@@ -14666,8 +14672,6 @@ class RtScene12 {
           behind = {};  // real torches stand in no cell
         }
       }
-      constexpr uint64_t LIST_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(dlaa_bridge::RtLight);
-      constexpr uint64_t MAP_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(uint32_t);
       if ((count != 0 || !behind.empty()) && (!lights_all_ || !light_maps_ || slot->listed_data == nullptr)) {
         if (!lights_all_ || !light_maps_) {
           lights_all_ = Buffer(LIST_BYTES * 2, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
@@ -16206,7 +16210,7 @@ class RtScene12 {
     // NRD's pair is asked for first: by the whole mode, which without it has no ReSTIR PT, and beside the Light Bounce alone by its torches.
     if ((unified_last_.asked && (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0)
         || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {
-      bytes += PairBytesToCome();
+      bytes += PairBytesToCome(PairTakesBounce(shared));
     }
 #endif
 #if defined(RENODX_RTXDI_DI)
@@ -19233,12 +19237,40 @@ class RtScene12 {
       Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
     }
   }
-  // What the pair still takes for the whole mode.
-  [[nodiscard]] uint64_t PairBytesToCome() const {
+  // NVIDIA's NRD on the torches' light was asked within HISTORY_FRAMES: they may come back to it.
+  [[nodiscard]] bool TorchesAskedLately(uint32_t frame) const { return pair_.asked_frame != UINT32_MAX && pair_.asked_frame + HISTORY_FRAMES >= frame; }
+  [[nodiscard]] bool BounceNrdAtRenderSize(const dlaa_bridge::Shared& shared) const {
+    return nrd_bounce_.denoiser && nrd_bounce_.size == std::array{shared.rt_width, shared.rt_height};
+  }
+  // Whether the pair takes the Light Bounce's light, so that this one's own denoiser goes for it: in the whole mode, asked or waiting; else
+  // where it cleans at the render size. At half size both stay. Beside AMD's too the making counts it as free (EnsurePair, by
+  // RT_DI_BEFORE_BOUNCE, which the add-on sets whoever cleans the bounce): the question no less.
+  [[nodiscard]] bool PairTakesBounce(const dlaa_bridge::Shared& shared) const {
+    return (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_WAITS)) != 0 || BounceNrdAtRenderSize(shared);
+  }
+  // What the pair still takes. `takes_bounce`: PairTakesBounce's.
+  [[nodiscard]] uint64_t PairBytesToCome(bool takes_bounce) const {
     if (nrd_pair_.denoiser) return 0;
     const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
     const uint64_t bytes = shown.Width * shown.Height * PAIR_PIXEL_BYTES;
-    return bytes - std::min(BounceNrdBytes(), bytes);
+    return bytes - (takes_bounce ? std::min(BounceNrdBytes(), bytes) : 0u);
+  }
+  // No room for the pair (`needed` bytes, VIDEO_ROOM_KEPT beside them): gone where it lives, and looked for again (Trace). Both bits, for the
+  // add-on asks on until it hears RT_NRD_OFF_PAIR.
+  void RefusePair(uint32_t frame, uint64_t needed, uint64_t room) {
+    if (nrd_pair_.denoiser && WaitFor(own_value_)) {
+      nrd_pair_.denoiser.reset();
+      late_views_ = {};
+      pair_confidence_ = {};
+      WriteNullConfidence();
+    }
+    nrd_pair_.failed = true;
+    nrd_exact_yields_ = true;
+    pair_room_.Refuse(frame);
+    NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR | dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, false);
+    slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory (it needs {} MB with {} MB more left free, "
+                                "{} MB are free): the light goes on without it until there is.",
+                                slow_report_.empty() ? "" : "\n", needed >> 20, VIDEO_ROOM_KEPT >> 20, room >> 20);
   }
   // Its refusal taken back: the add-on asks for it, and for the whole mode, once these bits are gone from rt_nrd_off.
   void AskPairAgain() {
@@ -19276,13 +19308,7 @@ class RtScene12 {
       // Not told while it waits: the add-on asks on, and this frame's light goes without it as after a no.
       if (room < needed && SceneGoesFirst(&pair_scene_, frame, room, needed)) return false;
       if (room < needed) {
-        nrd_pair_.failed = true;
-        nrd_exact_yields_ = true;
-        pair_room_.Refuse(frame);
-        NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, false);
-        slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory (it needs {} MB with {} MB more left free, "
-                                    "{} MB are free): the light goes on without it until there is.",
-                                    slow_report_.empty() ? "" : "\n", (whole - VIDEO_ROOM_KEPT) >> 20, VIDEO_ROOM_KEPT >> 20, room >> 20);
+        RefusePair(frame, whole - VIDEO_ROOM_KEPT, room);
       } else if (room < whole || (nrd_exact_ && cleans_bounce)) {
         DropBounceNrd();  // the yes counted it: before the new one is made [NV: dxvk-remix rtx_resources.cpp:772-800]
       }
@@ -20179,8 +20205,8 @@ class RtScene12 {
     return bytes;
   }
   // What the torches' memory still takes of a frame that sends any, or the sun in it. Record makes it before a denoiser or ReSTIR PT is asked
-  // for, without a question for room (EnsureDi), and it goes HISTORY_FRAMES after the last trace that asked it: who looks for room for those
-  // counts it.
+  // for (EnsureDi; with NRD's pair behind one question for both), and it goes HISTORY_FRAMES after the last trace that asked it: who looks for
+  // room for those counts it.
   [[nodiscard]] uint64_t TorchBytesToCome(const dlaa_bridge::Shared& shared, uint32_t version) const {
     const bool sun = (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0;
     bool sent = sun || SharedLightCount(shared, version) != 0;
@@ -20189,17 +20215,27 @@ class RtScene12 {
 #endif
     if (!sent) return 0;
     const D3D12_RESOURCE_DESC size = positions_->GetDesc();
-    // A page more where NVIDIA's NRD cleans them (Di's gradient): asked for, or to come with the pair, which only a frame without Ray
-    // Reconstruction gets.
+    // Where NVIDIA's NRD cleans them, asked for or to come with the pair, which only a frame without Ray Reconstruction gets.
 #if defined(RENODX_NRD_PAIR)
-    const bool gradient = di_gradient_pipeline_
-                          && ((shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0
-                              || (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0);
+    const bool by_nrd = (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0
+                        || (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0;
+    const bool gradient = by_nrd && di_gradient_pipeline_;  // Di's: a page more
 #else
+    [[maybe_unused]] constexpr bool by_nrd = false;
     constexpr bool gradient = false;
 #endif
-    return DiMissingBytes(true, sun, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off),
-                          DiPages::Asked(gradient));
+    uint64_t bytes = DiMissingBytes(true, sun, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off),
+                                    DiPages::Asked(gradient));
+#if defined(RENODX_REGIR)
+    // Their list (KeepListedLights), and the cells the picks take them from there, where NEE-AT never does (EnsureTorchCells; the powers'
+    // MIP chain: a third more).
+    bytes += ((lights_all_ && light_maps_) ? 0u : (LIST_BYTES + MAP_BYTES) * 2);
+    if (by_nrd && regir_pipeline_ && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty()) {
+      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)
+               + (light_pdf_ ? 0u : uint64_t{LIGHT_PDF_SIZE[0]} * LIGHT_PDF_SIZE[1] * sizeof(float) * 4 / 3);
+    }
+#endif
+    return bytes;
   }
 
   // Path-Traced Torch Light's own memory for `layout`'s pixels, kept until no trace needs it for HISTORY_FRAMES (ExpireHistory); `rtxdi`:
@@ -25753,9 +25789,15 @@ class RtScene12 {
     static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : EveryNrd()) {
-      // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame.
-      const uint32_t kept_frames =
-          (std::ranges::any_of(nrd_late_, [signal](const NrdSignal& late) { return &late == signal; }) ? HISTORY_FRAMES : NRD_RELEASE_FRAMES);
+      // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame. The torches' too, while they may
+      // come back [OURS OP-663]; behind that the last Light Bounce it cleaned counts as any signal's, or it would stay beside that one's new denoiser.
+#if defined(RENODX_NRD_PAIR)
+      const bool torches_may_return = signal == &nrd_pair_ && (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) == 0 && TorchesAskedLately(frame);
+#else
+      constexpr bool torches_may_return = false;
+#endif
+      const bool comes_and_goes = torches_may_return || std::ranges::any_of(nrd_late_, [signal](const NrdSignal& late) { return &late == signal; });
+      const uint32_t kept_frames = (comes_and_goes ? HISTORY_FRAMES : NRD_RELEASE_FRAMES);
       const uint32_t unused_frames = (PtWantsRoom(frame) ? 1u : kept_frames);
       if (signal->denoiser && signal->used_frame + unused_frames < frame) {
         if (!WaitFor(own_value_)) break;
@@ -26111,8 +26153,35 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] Bridge v{} asked Path-Traced Torch Light: it needs v35 (the DI request).",
                                   (slow_report_.empty() ? "" : "\n"), version);
     }
-    const bool di_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && lights_kept
-                          && lights_di_pipelines_[0] && light_surface_ && di_light_[1];
+    bool di_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && lights_kept
+                    && lights_di_pipelines_[0] && light_surface_ && di_light_[1];
+    // RTXDI's reservoir layout at the shared textures' size (one set's: the history keeps it at any render size).
+    const D3D12_RESOURCE_DESC di_size = positions_->GetDesc();
+    const RTXDI_ReservoirBufferParameters di_layout =
+        rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(di_size.Width), di_size.Height, rtxdi::CheckerboardMode::Off);
+#if defined(RENODX_NRD_PAIR)
+    // The torches' memory and the denoiser their light waits for: one question for both, before anything of either is made [NV: dxvk-remix
+    // rtx_opacity_micromap_manager.cpp:199-201, the free memory is looked at before a large block]. The whole mode asks in its own order (EnsurePair,
+    // EnsurePt). Refused, requests still come until the add-on has heard: rt_lights draws their torches.
+    // Last frame's scene goes first here too (SceneGoesFirst): rt_lights draws them until then as well.
+    bool scene_goes_first = false;
+    if (di_asked && di_nrd_asked && !nrd_pair_.failed && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) == 0) {
+      if (const uint64_t needed = PairBytesToCome(PairTakesBounce(shared)) + TorchBytesToCome(shared, version); needed != 0) {
+        scene_goes_first = !pair_scene_.Due(frame);
+        if (!scene_goes_first) {
+          const uint64_t room = FreeVideoRoom().bytes;
+          SayPairLook(frame, room, needed + VIDEO_ROOM_KEPT);
+          if (room < needed + VIDEO_ROOM_KEPT) {
+            scene_goes_first = SceneGoesFirst(&pair_scene_, frame, room, needed + VIDEO_ROOM_KEPT);
+            if (!scene_goes_first) {
+              RefusePair(frame, needed, room);
+            }
+          }
+        }
+      }
+    }
+    di_asked = di_asked && !(di_nrd_asked && (nrd_pair_.failed || scene_goes_first));
+#endif
 #else
     [[maybe_unused]] constexpr bool di_asked = false;
 #endif

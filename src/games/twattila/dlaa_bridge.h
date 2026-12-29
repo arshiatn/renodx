@@ -131,7 +131,7 @@ constexpr uint32_t RT_ENVIRONMENT_SIZE = 1024;
 // 8 x 8 tile of the mask its own RT_MAX_LIGHTS (their list in the mask's rows from rt_light_tile_row on).
 constexpr uint32_t RT_MAX_LIGHTS = 32;
 constexpr uint32_t RT_ALL_LIGHTS = 128;
-// Torch and Fire Lights "All" (v46): every torch the game drew and those it left out behind the camera (kept_lights.hpp), in the
+// The whole list of torches (v46): every torch the game drew and those it left out behind the camera (kept_lights.hpp), in the
 // mapping <name>_lights; `rt_light_flags`: the list is whole (false: the mapping is missing).
 constexpr uint32_t RT_LISTED_LIGHTS = 32768;
 constexpr uint32_t RT_LIST_WHOLE = 1;
@@ -208,6 +208,8 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // - RT_DI_UNIFIED_EXPECTED (the trace request; no version, a helper that does not know it ignores it): this battle's Light Bounces ask
 //   ReSTIR PT (RT_RESTIR_PT_BOUNCE), or the whole mode will be asked once Ray Reconstruction has answered. Said from the very first trace
 //   on, before any request did, so that what else wants the card's last memory waits for ReSTIR PT's (R-2987). Nothing else goes by it.
+// - RT_DI_UNIFIED_WAITS (the trace request; no version, as above): the whole mode is chosen and rests until the helper takes
+//   RT_NRD_OFF_PAIR back. Its look for room then asks for ReSTIR PT's memory beside the denoiser's; without the bit the torches alone wait.
 // Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
 // - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
 //   trace's (every surface pixel gets a memory: RT_SUN_SHADOWS, RT_LOCAL_LIGHTS with the light mask, the light surface and the DI
@@ -230,11 +232,13 @@ constexpr uint32_t RT_DI_SUN = 512;
 //   for it, that request adds its own and cleans the sum. The bounce then holds the torches' matte light over the Strength, and
 //   rt_di_light[0] their shine. A Light Bounce that can not take it cleans the torches alone.
 // - RT_DI_NRD, in the trace request and in the DI request of the same frame: NRD cleans these torches, so every surface pixel gets
-//   a memory. In one of the two alone it does nothing (said once); refused (RT_NRD_OFF_PAIR): the finished light, as without it.
+//   a memory. In one of the two alone it does nothing (said once). Refused (RT_NRD_OFF_PAIR) in the DI request: the finished light, as
+//   without it; from then on, or refused in the trace request already: none of it, RT_DI_OK_LIGHTS clear, until the helper takes that bit back.
 //   Not with RT_DI_SUN: the sun stays out, RT_DI_OK_SUN clear.
 constexpr uint32_t RT_DI_BEFORE_BOUNCE = 2048;
 constexpr uint32_t RT_DI_NRD = 4096;
 constexpr uint32_t RT_DI_UNIFIED_EXPECTED = 16384;
+constexpr uint32_t RT_DI_UNIFIED_WAITS = 1u << 23;
 // Torch light for smoke, the store of light in space (v75, a trace request's; R-2522): the helper writes one of the two sets of
 // Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame when it records the
 // pass. A steady request is recorded after the add-on draws with it, and only once its slot is free: several frames later while the
@@ -698,6 +702,7 @@ constexpr uint32_t RT_SWAY_IN_VIEW = 4096;
 // Fast Leaf Shadows (v18): the rays toward the sun, the ambient's and the lights' take micromapped leaves' unknown states
 // as known (2-state: no alpha tests for them).
 constexpr uint32_t RT_FAST_LEAVES = 8192;
+// 64-bit Attila sends it no more; free for nobody.
 // Importance-Sampled Torch Shadows (v18): two shadow rays a pixel toward the local lights, picked by what they give it
 // (ReSTIR DI's candidates); the others keep their last bits.
 constexpr uint32_t RT_LIGHT_IMPORTANCE = 16384;
@@ -730,6 +735,7 @@ constexpr uint32_t RT_SHEETS_UNSELFED = 1u << 26;
 // One Level of Detail Out of View (helpers before 98 ignore it): a kept placed instance goes when the frame placed another mesh where it
 // stands and not it (rt_place.cs_6_5.hlsl PLACE_ONE_AT_A_PLACE): the game draws another level of detail of the thing, or its ruin.
 constexpr uint32_t RT_ONE_AT_A_PLACE = 1u << 27;
+// 64-bit Attila sends it no more; free for nobody.
 // Steady Torch Shadows (Experimental; helpers before 106 ignore it): rt_lights traces every light a pixel reaches every frame (no
 // turns, Importance-Sampled picks or kept bits: nothing changing frame to frame), hard from helper108 on (106 / 107: each soft ray
 // to the same point of the light's disk, a fixed dither: black dots).
@@ -1399,7 +1405,7 @@ struct Shared {
   float rt_jitter[4] = {};
   // The addon's: the drawn triangles' own normals (R32_UINT, NVIDIA's ndirToOctUnorm32; 0 no normal), or 0: none (step N).
   uint64_t rt_geo_normal = 0;
-  // v46, Torch and Fire Lights "All" (Attila 64): the lights in the mapping <name>_lights (0: only the 128 above), RT_LIST_*,
+  // v46, the whole list (Attila 64): the lights in the mapping <name>_lights (0: only the 128 above), RT_LIST_*,
   // the scene's middle grey (middle_grey.hpp; 0: none).
   uint32_t rt_light_total = 0;
   uint32_t rt_light_flags = 0;

@@ -1,7 +1,7 @@
 // NVIDIA's NRD on the torches' and the paths' light (the pair), refused for the card's free memory, comes once there is room for it (R-2412,
 // R-3474): dlaa_helper\rt_pair_room.hpp, as it ships, over some thousand traces between a stand-in for the add-on (rt_core.hpp Trace: each
 // word comes `late` traces after it was said) and one for the helper around it (rt_d3d12.hpp Trace, EnsurePair, Paths, EnsurePt). The whole
-// path-traced mode with NRD is asked. No card, a second.
+// path-traced mode with NRD is asked, or in the hybrid the torches' light alone. No card, a second.
 // Every cell with words 1 to 16 traces late. MB at 3840 x 2160.
 // tw_pair_mutant: the planted faults, those of the header (run.ps1 edits a copy) and those of the calls around it (here); each must turn a cell red.
 #include <algorithm>
@@ -22,7 +22,7 @@ constexpr int64_t PAIR = 1004;
 constexpr int64_t EXACT_MORE = 562;                   // NRD Exact Light's 32 bits, beyond PAIR
 constexpr int64_t REFLECTIONS_MORE = 302;             // and those of the reflections, made before the mode was chosen
 constexpr int64_t PATHS = 900;                        // ReSTIR PT
-constexpr int64_t TORCHES = 822;                      // the torches' own memory: made in the trace, before the pair is asked, without a question (EnsureDi)
+constexpr int64_t TORCHES = 822;                      // the torches' own memory: made in the trace, before the pair is asked (EnsureDi); in the whole mode without a question
 constexpr int64_t GI[] = {380, 95};                   // ReSTIR GI at Full and at Half
 constexpr int64_t BOUNCE_NRD[] = {593, 148};          // the Light Bounce's own denoiser
 constexpr int64_t SCENE = 1000;                       // last frame's scene
@@ -30,7 +30,7 @@ constexpr int64_t NEITHER = 1500;                     // free, before all that t
 constexpr int64_t PAIR_ALONE = KEPT + PAIR + GI[0];   // just: at every pixel ReSTIR GI is beside it
 constexpr int64_t BOTH = KEPT + PAIR + PATHS;         // just
 constexpr uint32_t GOES_UNUSED = 120;                 // NRD_RELEASE_FRAMES
-constexpr int TORCHES_KEPT = 600;                     // HISTORY_FRAMES
+constexpr int HISTORY_FRAMES = 600;
 constexpr int ANSWER_FRAMES = 8;                      // BOUNCE_PT_ANSWER_FRAMES
 
 using When = std::function<bool(int)>;
@@ -39,7 +39,10 @@ struct World {
   std::function<int64_t(int)> free;
   bool full = true;     // the player's own resolution: Full, or Half
   bool torches = true;  // there are some in view: the pair cleans them also below the render size
+  When in_view = [](int) { return true; };
   When asked = [](int) { return true; };
+  When whole = [](int) { return true; };  // Global Illumination at ReSTIR PT; else at ReSTIR GI, where the pair is asked for torches alone
+  bool bounce_apart = false;              // AMD's or the built-in filter cleans the Light Bounce
   int new_scene_at = 0;
   bool last_scene = false;       // last frame's is kept
   bool last_scene_read = false;  // and read in every trace
@@ -60,6 +63,11 @@ struct Played {
   bool too_much = false;  // less than KEPT left free by a making
   bool wide = false;      // the pair in 32 bits, as last made
   bool scene_stays = false;
+  int torches_made = 0;   // their own memory
+  int asks_refused = 0;   // the torches' requests while the pair is refused
+  int both = 0;           // traces with the pair and the Light Bounce's own denoiser beside it, both at every pixel
+  int bounce_made = 0;    // that denoiser
+  int pair_gone_at = 0;   // last
 };
 
 struct Words {
@@ -93,6 +101,8 @@ Played Play(const World& world, int late) {
   int unasked = 0;
   bool torches_kept = false;
   int torches_used = 0;
+  int torches_asked = -HISTORY_FRAMES - 1;  // pair_.asked_frame
+  bool refused_whole = false;
   bool scene_kept = world.last_scene;
   int scene_goes = 0;
   int scene_gone = 0;
@@ -105,11 +115,16 @@ Played Play(const World& world, int late) {
       return world.free(trace) - (pair ? PAIR + (played.wide ? EXACT_MORE : 0) : 0) - bounce_nrd_bytes() - gi_bytes() - (paths ? PATHS : 0) - ((scene_kept || trace == scene_gone) ? SCENE : 0)
              - (torches_kept ? TORCHES : 0) - reflections_more;
     };
-    const auto pair_to_come = [&] { return pair ? 0 : PAIR - (tw_pair_mutant == 12 ? 0 : bounce_nrd_bytes()); };
 
     // The add-on.
     const Words heard = told[told.size() - static_cast<size_t>(late)];
-    const bool mode = world.asked(trace) && !heard.pair_off;
+    const bool asked = world.asked(trace) && !heard.pair_off;
+    const bool mode = asked && world.whole(trace);
+    const bool waits = (tw_pair_mutant == 35 ? refused_whole : world.asked(trace) && world.whole(trace)) && heard.pair_off;  // RT_DI_UNIFIED_WAITS
+    const auto pair_to_come = [&] {
+      const bool takes_bounce = mode || waits || bounce_nrd == 0 || tw_pair_mutant == 36;
+      return pair ? 0 : PAIR - (takes_bounce && tw_pair_mutant != 12 ? bounce_nrd_bytes() : 0);
+    };
     if (!mode) {
       addon_waits = false;
       addon_full = true;
@@ -153,7 +168,7 @@ Played Play(const World& world, int late) {
     if (pair_room.Due(frame)) {
       ++played.looks;
       int64_t needed = pair_to_come() + (tw_pair_mutant == 11 ? 0 : KEPT);
-      if ((bounce_nrd != 0 && tw_pair_mutant != 10) || tw_pair_mutant == 17) {
+      if (((waits || tw_pair_mutant == 34) && bounce_nrd != 0 && tw_pair_mutant != 10) || (waits && tw_pair_mutant == 17)) {
         needed += PATHS - gi_bytes();
       }
       needed += (world.torches && !torches_kept && tw_pair_mutant != 18) ? TORCHES : 0;
@@ -174,24 +189,30 @@ Played Play(const World& world, int late) {
     }
 
     // The torches' request, then the Light Bounce's.
+    const auto refuse = [&](bool heard_by_addon) {
+      pair = false;
+      pair_failed = true;
+      pair_off = pair_off || heard_by_addon;
+      refused_whole = mode;
+      reflections_more = (tw_pair_mutant == 21 ? reflections_more : 0);  // nrd_exact_yields_
+      pair_room.Refuse(frame);
+    };
+    // SceneGoesFirst.
+    const auto scene_goes_first = [&](int64_t needed) {
+      if (!pair_scene.Waits(frame, static_cast<uint64_t>(std::max<int64_t>(room(), 0)), static_cast<uint64_t>(needed), static_cast<uint64_t>(scene_kept ? SCENE : 0))) return false;
+      if (scene_kept && scene_goes <= trace && tw_pair_mutant != 32) {
+        scene_goes = trace + world.last_scene_goes_in;
+      }
+      return true;
+    };
     const auto ensure_pair = [&](bool cleans_bounce) {
       if (!pair && !pair_failed) {
         if (!pair_scene.Due(frame)) return false;
         ++played.looks;
         const int64_t needed = KEPT + PAIR + (world.exact && tw_pair_mutant == 20 ? EXACT_MORE : 0) - (cleans_bounce ? bounce_nrd_bytes() : 0) - (tw_pair_mutant == 41 ? gi_bytes() : 0);
-        // SceneGoesFirst.
-        if (room() < needed
-            && pair_scene.Waits(frame, static_cast<uint64_t>(std::max<int64_t>(room(), 0)), static_cast<uint64_t>(needed), static_cast<uint64_t>(scene_kept ? SCENE : 0))) {
-          if (scene_kept && scene_goes <= trace && tw_pair_mutant != 32) {
-            scene_goes = trace + world.last_scene_goes_in;
-          }
-          return false;
-        }
+        if (room() < needed && scene_goes_first(needed)) return false;
         if (room() < needed) {
-          pair_failed = true;
-          pair_off = true;
-          reflections_more = (tw_pair_mutant == 21 ? reflections_more : 0);  // nrd_exact_yields_
-          pair_room.Refuse(frame);
+          refuse(true);
           return false;
         }
         if (cleans_bounce) {
@@ -210,14 +231,38 @@ Played Play(const World& world, int late) {
       }
       return pair;
     };
-    torches_kept = torches_kept && torches_used + TORCHES_KEPT >= trace;
-    if (mode && world.torches) {
-      torches_kept = true;
-      torches_used = trace;
-      ensure_pair(every_pixel);
+    torches_kept = torches_kept && torches_used + HISTORY_FRAMES >= trace;
+    const bool torches_ask = asked && world.torches && world.in_view(trace);
+    if (torches_ask) {
+      torches_asked = trace;
+      bool waits_for_scene = false;
+      if (const int64_t needed = KEPT + pair_to_come() + (torches_kept ? 0 : TORCHES) - (tw_pair_mutant == 43 ? gi_bytes() : 0);
+          !mode && !pair_failed && needed != KEPT && (!pair || tw_pair_mutant != 37)) {
+        waits_for_scene = !pair_scene.Due(frame);
+        if (!waits_for_scene) {
+          ++played.looks;
+          if (room() < needed) {
+            waits_for_scene = tw_pair_mutant != 42 && scene_goes_first(needed);
+            if (!waits_for_scene) {
+              refuse(tw_pair_mutant != 38);
+            }
+          }
+        }
+      }
+      played.asks_refused += (pair_failed ? 1 : 0);
+      if (!pair_failed && !waits_for_scene) {
+        played.torches_made += (torches_kept ? 0 : 1);
+        torches_kept = true;
+        torches_used = trace;
+        played.too_much = played.too_much || (!mode && room() < KEPT);
+        ensure_pair(every_pixel && !world.bounce_apart);
+      }
     }
-    const bool by_pair = mode && every_pixel && ensure_pair(true);
-    bounce_nrd = by_pair ? -1 : (every_pixel ? 0 : 1);
+    const bool torches_lately = (tw_pair_mutant == 40 ? torches_ask : torches_asked + HISTORY_FRAMES >= trace);
+    const bool by_pair = every_pixel && !world.bounce_apart && (mode || (torches_ask && !pair_failed) || (pair && torches_lately)) && ensure_pair(true);
+    const int bounce_nrd_before = bounce_nrd;
+    bounce_nrd = (by_pair || world.bounce_apart) ? -1 : (every_pixel ? 0 : 1);
+    played.bounce_made += (bounce_nrd >= 0 && bounce_nrd != bounce_nrd_before) ? 1 : 0;
     const auto ensure_paths = [&](bool look_only, int64_t beside) {
       if (paths || (paths_refused ? paths_again > trace : look_only)) return;
       if (room() >= PATHS + beside + KEPT - gi_bytes()) {
@@ -239,17 +284,20 @@ Played Play(const World& world, int late) {
         scene_goes = trace + world.last_scene_goes_in;
       }
     };
-    if (by_pair) {
+    if (by_pair && mode) {
       ensure_paths(false, 0);
     } else if (mode && !every_pixel && paths_refused) {
       ensure_paths(true, (tw_pair_mutant == 13 ? 0 : pair_to_come()));
     }
-    if (!(paths && by_pair)) {
+    if (!(paths && by_pair && mode)) {
       paths = paths && unasked < static_cast<int>(GOES_UNUSED);
       gi = (paths ? gi : (every_pixel ? 0 : 1));
     }
-    if (pair && pair_used + static_cast<int>(GOES_UNUSED) < trace) {
+    played.both += (pair && bounce_nrd == 0) ? 1 : 0;
+    const bool kept_long = torches_asked + HISTORY_FRAMES >= trace || tw_pair_mutant == 39;
+    if (pair && pair_used + (kept_long ? HISTORY_FRAMES : static_cast<int>(GOES_UNUSED)) < trace) {
       pair = false;
+      played.pair_gone_at = trace;
     }
     told.push_back({.pair_off = pair_off, .no_room = !paths && paths_refused && paths_refusals != 0 && paths_again > trace});
   }
@@ -265,6 +313,11 @@ struct Want {
   int pair_by = 1 << 30;  // the last trace in which it may be made, without the words' way
   bool wide = false;
   bool scene_stays = false;  // last frame's: it is not sent away for nothing
+  // The hybrid's.
+  int torches_made = -1;  // -1: not asked
+  int both_most = 1 << 30;
+  int bounce_made = -1;
+  int pair_gone_by = 0;   // 0: not asked
 };
 
 int failures = 0;
@@ -275,12 +328,16 @@ void Cell(const char* what, const World& world, const Want& want) {
     const Played played = Play(world, late);
     const bool right = played.pair_made == want.pair_made && played.paths_made == want.paths_made && played.looks <= want.looks_most
                        && played.swings <= want.swings_most && played.pair_at <= want.pair_by + late && !played.too_much && played.wide == want.wide && played.scene_stays == want.scene_stays
-                       && (want.paths_made == 0 || played.paths_at <= played.pair_at + 4);
+                       && (want.paths_made == 0 || played.paths_at <= played.pair_at + 4) && (want.torches_made < 0 || played.torches_made == want.torches_made)
+                       && played.asks_refused <= 2 * late && played.both <= want.both_most && (want.bounce_made < 0 || played.bounce_made == want.bounce_made)
+                       && (want.pair_gone_by == 0 || (played.pair_gone_at != 0 && played.pair_gone_at <= want.pair_gone_by));
     if (right) continue;
     if (wrong++ == 0) {
-      std::printf("  %s, words %d late: WRONG: the pair made %d times (last %d), ReSTIR PT %d times (last %d), %d looks, the resolution changed %d times%s%s%s\n", what,
-                  late, played.pair_made, played.pair_at, played.paths_made, played.paths_at, played.looks, played.swings, (played.too_much ? ", too little left" : ""),
-                  (played.wide ? ", in 32 bits" : ""), (played.scene_stays ? ", last frame's scene stands" : ""));
+      std::printf("  %s, words %d late: WRONG: the pair made %d times (last %d, gone %d), ReSTIR PT %d times (last %d), the torches' memory %d times, asked %d times "
+                  "while refused, %d looks, the resolution changed %d times, the Light Bounce's own denoiser made %d times, %d traces beside the pair%s%s%s\n", what,
+                  late, played.pair_made, played.pair_at, played.pair_gone_at, played.paths_made, played.paths_at, played.torches_made, played.asks_refused, played.looks,
+                  played.swings, played.bounce_made, played.both, (played.too_much ? ", too little left" : ""), (played.wide ? ", in 32 bits" : ""),
+                  (played.scene_stays ? ", last frame's scene stands" : ""));
     }
   }
   failures += (wrong != 0 ? 1 : 0);
@@ -355,12 +412,12 @@ void Cells() {
     Cell(named("NRD Exact Light, the reflections had their 32 bits before the mode, room for both in 16"),
          {.free = Always(BOTH + TORCHES), .full = full, .asked = [](int trace) { return trace >= 200; }, .exact = true, .exact_before = true},
          {.pair_made = 1, .paths_made = 1, .looks_most = 4, .swings_most = 4 * down, .pair_by = 265});
-    // Its first no is the first again: refused in trace 2,300 it is looked for after 60 frames, whatever was before it was made.
+    // Its first no is the first again: refused in trace 2,900 it is looked for after 60 frames, whatever was before it was made.
     Cell(named("the mode off and on again"),
-         {.free = [](int trace) { return ((trace >= 500 && trace < 2150) || trace >= 2310) ? BOTH + TORCHES : NEITHER; },
+         {.free = [](int trace) { return ((trace >= 500 && trace < 2750) || trace >= 2910) ? BOTH + TORCHES : NEITHER; },
           .full = full,
-          .asked = [](int trace) { return trace < 2000 || trace >= 2300; }},
-         {.pair_made = 2, .paths_made = 2, .looks_most = 10, .swings_most = 6 * down, .pair_by = 2360});
+          .asked = [](int trace) { return trace < 2000 || trace >= 2900; }},
+         {.pair_made = 2, .paths_made = 2, .looks_most = 10, .swings_most = 6 * down, .pair_by = 2960});
   }
   // At every pixel the pair may come alone, as in a first frame; below that not: it would go again.
   Cell("Full: room for the pair alone from trace 500 on", {.free = From(500, PAIR_ALONE + TORCHES)}, {.pair_made = 1, .looks_most = 7, .pair_by = 901});
@@ -368,6 +425,49 @@ void Cells() {
     Cell((torches ? "Half: room for the pair alone from trace 500 on" : "Half: the same, no torch"), {.free = From(500, PAIR_ALONE + (torches ? TORCHES : 0)), .full = false, .torches = torches},
          {.looks_most = LOOKS_IN_5000, .swings_most = 1});
   }
+  // Global Illumination at ReSTIR GI: the torches' light alone asks for the pair, and one question holds for it and for their own memory.
+  const When never = [](int) { return false; };
+  for (const bool full : {true, false}) {
+    const int down = (full ? 0 : 1);
+    const char* const at = (full ? "Full" : "Half");
+    auto named = [at, text = std::vector<char>(160)](const char* what) mutable {
+      std::snprintf(text.data(), text.size(), "%s, hybrid: %s", at, what);
+      return text.data();
+    };
+    // Where the pair takes the Light Bounce's light the own denoiser's memory is its; else both stand.
+    const int64_t just = KEPT + PAIR + TORCHES + (full ? GI[0] : GI[1] + BOUNCE_NRD[1]);
+    Cell(named("room"), {.free = Always(just), .full = full, .whole = never},
+         {.pair_made = 1, .looks_most = 2, .swings_most = down, .pair_by = 0, .torches_made = 1});
+    // Last frame's scene has to go first for that question too: no refusal is told. One MB too little without it, once ReSTIR GI stands: the no, two
+    // looks later than in a cell without that scene.
+    Cell(named("last frame's scene stands in the way"), {.free = Always(just), .full = full, .whole = never, .last_scene = true},
+         {.pair_made = 1, .looks_most = 3, .swings_most = down, .pair_by = 5, .torches_made = 1});
+    Cell(named("last frame's scene stands in the way, one MB too little beside ReSTIR GI"),
+         {.free = Always(just - 1), .full = full, .whole = never, .last_scene = true}, {.looks_most = LOOKS_IN_5000 + 2, .swings_most = down, .torches_made = 0});
+    Cell(named("refused, room for the pair alone from trace 500 on"), {.free = From(500, just), .full = full, .whole = never},
+         {.pair_made = 1, .looks_most = 8, .swings_most = down, .pair_by = 901, .torches_made = 1});
+    Cell(named("the same, chosen at trace 300, refused at ReSTIR PT"), {.free = From(500, just), .full = full, .whole = [](int trace) { return trace < 300; }},
+         {.pair_made = 1, .looks_most = 8, .swings_most = down, .pair_by = 901});
+    Cell(named("a torch comes at trace 300, room but for the Light Bounce's own denoiser"),
+         {.free = Always(just - (full ? 1 : BOUNCE_NRD[1])), .full = full, .in_view = [](int trace) { return trace >= 300; }, .whole = never},
+         {.looks_most = LOOKS_IN_5000, .swings_most = down, .torches_made = 0});
+    Cell(named("another cleans the bounce"), {.free = Always(KEPT + PAIR + TORCHES + GI[full ? 0 : 1]), .full = full, .whole = never, .bounce_apart = true},
+         {.pair_made = 1, .looks_most = 2, .swings_most = down, .pair_by = 0, .torches_made = 1});
+    // The last torch goes at trace 1,000, for longer than their memory stays; that finds no room again until trace 3,000.
+    Cell(named("a torch back while the pair still lives, their memory gone, no room"),
+         {.free = [just](int trace) { return (trace < 1500 || trace >= 3000) ? just : NEITHER; },
+          .full = full,
+          .in_view = [](int trace) { return trace <= 1000 || trace >= 1610; },
+          .whole = never},
+         {.pair_made = 2, .looks_most = 11, .swings_most = down, .pair_by = 3530, .torches_made = 2});
+    Cell(named("the last torch gone at trace 1,000"), {.free = Always(2 * just), .full = full, .in_view = [](int trace) { return trace <= 1000; }, .whole = never},
+         {.pair_made = 1, .looks_most = 2, .swings_most = down, .pair_by = 0, .torches_made = 1, .both_most = 121, .bounce_made = 1, .pair_gone_by = 1722});
+    Cell(named("a torch back 599 traces later"), {.free = Always(2 * just), .full = full, .in_view = [](int trace) { return trace <= 1000 || trace >= 1599; }, .whole = never},
+         {.pair_made = 1, .looks_most = 3, .swings_most = down, .pair_by = 0, .both_most = 0, .bounce_made = (full ? 0 : 1)});
+  }
+  Cell("Half: refused in the hybrid, ReSTIR PT chosen at trace 300, room for the pair alone",
+       {.free = From(500, KEPT + PAIR + TORCHES + GI[1] + BOUNCE_NRD[1]), .full = false, .whole = [](int trace) { return trace >= 300; }},
+       {.looks_most = LOOKS_IN_5000, .swings_most = 1});
 }
 
 }  // namespace
@@ -403,7 +503,16 @@ int main() {
       {30, "a look in every trace meanwhile"},
       {31, "it goes though its memory is not enough"},
       {32, "WIRING: it is not asked back"},
+      {34, "WIRING: the look asks for ReSTIR PT's memory in the hybrid too"},
+      {35, "WIRING: by the choice at the refusal, not by this trace's"},
+      {36, "WIRING: the Light Bounce's own denoiser counts as free where it stays"},
+      {37, "WIRING: no question for the torches' memory while the pair lives"},
+      {38, "WIRING: the add-on is not told of the refusal"},
+      {39, "WIRING: the pair kept long behind its last torch"},
+      {40, "WIRING: the bounce leaves the pair with the last torch"},
       {41, "WIRING: the pair's own question does not count ReSTIR GI's memory"},
+      {42, "WIRING: the one question for the torches' memory and the pair does not wait for last frame's scene"},
+      {43, "WIRING: that question does not count ReSTIR GI's memory"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_pair_mutant = number;

@@ -30,7 +30,7 @@ def in_order(text, *parts):
     return -1 not in places and places == sorted(places)
 
 
-TRACE_MASK = "~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED)"
+TRACE_MASK = "~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED | twattila::dlaa_bridge::RT_DI_UNIFIED_WAITS)"
 EXPECTED = "(di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0"
 COUNTS = "  [[nodiscard]] uint64_t FrameBytesToCome("
 PATHS_ROOM = "&& !hit_materials_refused_) ? FrameBytesToCome(shared, version) : 0u);"
@@ -133,7 +133,7 @@ CHECKS = (
      lambda text: in_order(text.partition(PATHS_ROOM)[2], ROOM_KEPT, "hit_materials_.OpenGround(", "ReadHitTextures(list"),
      (ROOM_KEPT, "hit_textures_.SetRoomKept(0u, 0u);")),
     ("NRD's for the torches and the paths is in that room, the torches' own ask too", SCENE,
-     lambda text: in_order(body(text, COUNTS), "bytes = PtBytesToCome(", TORCHES_NRD, "      bytes += PairBytesToCome();"), (TORCHES_NRD, ") {")),
+     lambda text: in_order(body(text, COUNTS), "bytes = PtBytesToCome(", TORCHES_NRD, "      bytes += PairBytesToCome(PairTakesBounce(shared));"), (TORCHES_NRD, ") {")),
     ("the torches' memory is in that room, the whole mode's from the first trace on", SCENE,
      lambda text: in_order(body(text, COUNTS), "bytes = PtBytesToCome(", "RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)", TORCHES), (TORCHES, "")),
     ("the first materials are asked for by the smaller of two numbers", SCENE, lambda text: FIRST_ASK in body(text, "  bool OpenHitMaterials("),

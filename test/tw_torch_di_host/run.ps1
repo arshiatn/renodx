@@ -91,8 +91,8 @@ $mutants = @(
   @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty() || (torch_real && listed);'
      Edit = 'di_ask = !picked.empty() || (torch_real && listed) || tw_host_mutant == 32;' },
   @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
-     Anchor = '!TorchDiOn(sliders, ray_reconstruction)'
-     Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, ray_reconstruction))' },
+     Anchor = '!one_ray && sliders.torch_di == 0.f && !restir_pt;'
+     Edit = '!one_ray && (tw_host_mutant == 33 || sliders.torch_di == 0.f) && !restir_pt;' },
   @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u)'
      Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u)' },
   @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not filled'; Anchor = '      objects.light_table.Fill(native, listed_lights);'
@@ -116,8 +116,8 @@ $mutants = @(
      Edit = 'if ((!torch_real || tw_host_mutant == 44) && (state.slm_frame' },
   @{ N = 45; Gate = 19; File = 'rt_core.hpp'; What = 'rule 4: a start-over from the slider'; Anchor = 'if (runtime.settings.torch_real != settings.torch_real) {'
      Edit = 'if (runtime.settings.torch_real != settings.torch_real || (tw_host_mutant == 45 && runtime.settings.torch_brightness != settings.torch_brightness)) {' },
-  @{ N = 46; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 0: Real without the whole list'; Anchor = '.all_lights = sliders.light_count == 3.f || torch_real,'
-     Edit = '.all_lights = sliders.light_count == 3.f || (torch_real && tw_host_mutant != 46),' },
+  @{ N = 46; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 0: Real without the whole list'; Anchor = '.all_lights = !(light_ratio && PathsTraced(sliders) && bounce),'
+     Edit = '.all_lights = !(light_ratio && PathsTraced(sliders) && bounce) && tw_host_mutant != 46,' },
   @{ N = 47; Gate = 19; File = 'torch_di_host.hpp'; What = 'the sun draws'' end at the unlit model''s'; Anchor = 'pixel_shader) != UNLIT_SUN_SHADERS.end() &&'
      Edit = 'pixel_shader) != UNLIT_SUN_SHADERS.end() && tw_host_mutant != 47 &&' },
   @{ N = 48; Gate = 19; File = 'rt_core.hpp'; What = 'a real smooth torch told as a linear one'; Anchor = 'colour[2], static_cast<float>(falloff)};'
@@ -235,7 +235,9 @@ $mutants = @(
   @{ N = 112; Gate = 17; File = 'rt_core.hpp'; What = 'the whole list sent without a place table'; Anchor = '    whole_list = false;'
      Edit = '    if (tw_host_mutant != 112) whole_list = false;' },
   @{ N = 113; Gate = 17; File = 'rt_core.hpp'; What = 'a place table for the smoke''s list'; Anchor = 'const bool listed = whole_list && !listed_lights.empty()'
-     Edit = 'const bool listed = (whole_list || tw_host_mutant == 113) && !listed_lights.empty()' }
+     Edit = 'const bool listed = (whole_list || tw_host_mutant == 113) && !listed_lights.empty()' },
+  @{ N = 118; Gate = 17; File = 'rt_core.hpp'; What = 'with NVIDIA''s NRD the whole list sent without a place table'; Anchor = 'light_data != nullptr && TorchesDenoised() &&'
+     Edit = 'light_data != nullptr && (tw_host_mutant == 118 ? dlaa_bridge::bridge.reconstructing : TorchesDenoised()) &&' }
 )
 # Not mutants: what the tests hold still, off unless a gate says so.
 $switches = @(
