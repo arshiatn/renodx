@@ -10,7 +10,7 @@ if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--De
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
-$flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations', '/I', $repoRoot, '/I', "$repoRoot\external\reshade",
+$flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '/DTWATTILA_ANTI_LAG', '-Wno-deprecated-declarations', '/I', $repoRoot, '/I', "$repoRoot\external\reshade",
            '/I', "$repoRoot\external\frozen\include", '/I', "$repoRoot\external\Detours\include", '/I', "$repoRoot\external\gtl\include")
 $libraries = @('/link', '/OPT:REF', '/OPT:ICF', "$repoRoot\external\Detours\lib.X64\detours.lib", 'user32.lib', 'advapi32.lib', 'd3d11.lib', 'dxgi.lib', 'dxguid.lib')
 $sources = @{}

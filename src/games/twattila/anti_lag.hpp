@@ -19,15 +19,16 @@
 #include "./dlaa_bridge.hpp"
 #include "./frame_generation.hpp"
 
-#if defined(_WIN64)
+#if defined(TWATTILA_ANTI_LAG)
 #include "./ffx_antilag2/ffx_antilag2_dx11.h"
 #endif
 
 // AMD Anti-Lag 2 for the game's own presents, Reflex's counterpart on a Radeon (RX 5000 and newer, driver 24.6.1 and newer), by AMD's own
 // Direct3D 11 header (ffx_antilag2, unchanged), which is for 64-bit alone. [AMD: ffx_antilag2_dx11.h, "call this just before the input
-// to the game is polled"; so does AMD's sample, FidelityFX SDK 2.4.0 Cauldron2 framework_win.cpp:381-384.] Here right after the present
-// (reflex.hpp OnFinishPresent): the game polls its input as soon as it returns. It rests while frame generation presents: Xe Low Latency
-// takes no other beside it, and with FSR's AMD's marks for generated frames exist in Direct3D 12 alone, in another process here.
+// to the game is polled"; so do AMD's samples: AntiLag2-SDK sample_dx11 Sample.cpp PreMessagePump, FidelityFX SDK 2.4.0 Cauldron2
+// framework_win.cpp:381-384.] Here right after the present (reflex.hpp OnFinishPresent): the game polls its input as soon as it returns.
+// It rests while frame generation presents: Xe Low Latency takes no other beside it, and with FSR's AMD's marks for generated frames
+// exist in Direct3D 12 alone, in another process here.
 namespace twattila::anti_lag {
 
 // The row "AMD Anti-Lag 2" (0 off, 1 on) is bound to this; below 0: a game without the row, AMD's driver is never asked there.
@@ -47,7 +48,7 @@ inline bool Available() { return internal::available.load(std::memory_order_rela
 // It delays the game's frames, and holds Frame Rate Limit with them.
 inline bool Paces() { return Available() && row > 0.f && !frame_generation::Presenting(); }
 
-#if defined(_WIN64)
+#if defined(TWATTILA_ANTI_LAG)
 
 namespace internal {
 

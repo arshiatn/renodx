@@ -1,6 +1,7 @@
 // AMD Anti-Lag 2's calls (anti_lag.hpp through reflex.hpp's own present callbacks) against a made driver library that counts them
 // (fake_amdxx64.cpp, loaded before as a Radeon's Direct3D 11 device loads the real one). NVIDIA room: none, there is no picture here.
 // No graphics card, no window, no game: the device is a made one. What AMD's driver does with the calls is not shown: that needs a Radeon.
+// The made library clears the pointer when it refuses; a driver that leaves AMD's request number in it is not shown.
 // Bars (12-29, before any run). A frame: the game polls its input (I), presents (P), and the callbacks run around the present.
 // L1 a game without the row: AMD's driver never asked, on a Radeon either.
 // L2 the row off: the interface made once with its own "off" (AMD's Initialize), then no call in any frame; the row shows.
