@@ -53,8 +53,9 @@ float3 MaterialShine(float3 view, float3 light, float alpha, float3 f0) {
   return MaterialShineBounces(alpha, view.z, f0) * MaterialShineFresnel(f0, dot(view, facet)) * (MaterialFacets(alpha, facet.z) * masked * 0.25f / view.z);
 }
 
-// Not for fxc: no Direct3D 11 shader calls it, and its mere text moved the bytes of one of the game's torches (0xB8F368CF).
-#if defined(__hlsl_dx_compiler)
+// Not for fxc: no Direct3D 11 shader calls it, and its mere text moved the bytes of one of the game's torches (0xB8F368CF). But for
+// rt_material.hlsli, which tw_rt_material compiles with fxc.
+#if defined(__hlsl_dx_compiler) || defined(SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HLSLI_)
 // ---- The unified path tracer's surface: what its shine leaves for the matte light, and the shine's many bounces for the two parts, the one
 // that is no metal and the metal, each with its own F0. vk_gltf_renderer, Copyright (c) 2026 NVIDIA CORPORATION, Apache License 2.0
 // (docs/licenses/APACHE_LICENSE-2.0.txt), changed by this mod [NV: vk_gltf_renderer 2026.12 bsdf_math.h.slang:412-419, :447-474;
@@ -181,7 +182,7 @@ float3 MaterialShineSplit(float3 view, float3 light, float alpha, float3 f0, Mat
   return MaterialShineOwn(f0, split.f0_square, split.lost, dot(view, facet)) * (MaterialFacets(alpha, facet.z) * masked * 0.25f / view.z);
 }
 
-#endif  // defined(__hlsl_dx_compiler)
+#endif  // defined(__hlsl_dx_compiler) || defined(SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HLSLI_)
 
 float MaterialShineDensity(float3 view, float3 light, float alpha) {
   if (min(view.z, light.z) < MATERIAL_SHINE_LEAST_COSINE) return 0.f;
