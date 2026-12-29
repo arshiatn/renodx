@@ -23,7 +23,7 @@ if (-not $NoBuild) {
   $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
   $kits = "$root\build\downloads\fsr\extracted\FidelityFX-SDK-2.4.0\Kits\FidelityFX"
   $nvapi = "$root\build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e"
-  $common = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/O2', '/MT', '/DNOMINMAX', '/DWIN32=1', '-D_ITERATOR_DEBUG_LEVEL=0', '-Wno-deprecated-declarations',
+  $common = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/O2', '/MT', '/DNOMINMAX', '/DWIN32=1', '/D_WINDOWS', '-D_ITERATOR_DEBUG_LEVEL=0', '-Wno-deprecated-declarations',
     "-imsvc$kits\api\include", "-imsvc$kits\upscalers\include", "-imsvc$kits\framegeneration\include", "-imsvc$root\build\downloads\xess\extracted\inc")
   # /EHs: its extern "C" functions throw.
   & $clang @common /EHs /LD "$PSScriptRoot\maker.cpp" "/Fo:$Out\maker.obj" "/Fe:$Out\maker.dll" /link dxgi.lib

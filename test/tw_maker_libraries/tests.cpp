@@ -65,6 +65,15 @@ void Check(bool passed, const std::string& what) {
   if (!passed) ++failures;
 }
 
+// The helper's class starts, or its own words why not.
+#define REQUIRE_START(object, ...)                                                            \
+  do {                                                                                        \
+    if (!(object).Initialize(__VA_ARGS__)) {                                                  \
+      std::printf("SETUP FAIL %d: %s\n", __LINE__, std::string((object).Status()).c_str());   \
+      std::exit(NOT_RUN);                                                                     \
+    }                                                                                         \
+  } while (false)
+
 #define REQUIRE(x)                                      \
   do {                                                  \
     if (!(x)) {                                         \
@@ -249,8 +258,9 @@ void Upscaler() {
     const bool four = version[0] == '4';
     maker->version = version;
     helper::Upscaler12 upscaler;
-    REQUIRE(upscaler.Initialize(addon.adapter.Get(), Folder(), bridge_api::UPSCALER_FSR, four));
-    REQUIRE(upscaler.Open({handles[0], handles[1], handles[2], output}, addon.fence_handle, 0, {handles[3], handles[4]}));
+    REQUIRE_START(upscaler, addon.adapter.Get(), Folder(), bridge_api::UPSCALER_FSR, four);
+    static_assert(bridge_api::FSR_MASK_COMPOSITION == 0 && bridge_api::FSR_MASK_REACTIVE == 1);
+    REQUIRE(upscaler.Open({handles[0], handles[1], handles[2], output}, addon.fence_handle, 0, {handles[4], handles[3]}));
     for (const auto& [width, height] : {std::pair{2560u, 1440u}, std::pair{1920u, 1080u}, std::pair{WIDTH, HEIGHT}}) {
       const uint32_t before = maker->upscales;
       for (int tries = 0; maker->upscales < before + 2 && tries < 500; ++tries) {
@@ -327,7 +337,7 @@ void Xess() {
   const uint64_t exposure = addon.Texture(DXGI_FORMAT_R32_FLOAT, 1, 1, nullptr);
   for (const bool exposure_stays : {false, true}) {
     helper::Upscaler12 upscaler;
-    REQUIRE(upscaler.Initialize(addon.adapter.Get(), Folder(), bridge_api::UPSCALER_XESS));
+    REQUIRE_START(upscaler, addon.adapter.Get(), Folder(), bridge_api::UPSCALER_XESS);
     REQUIRE(upscaler.Open({color, depth, motion, output}, addon.fence_handle, exposure));
     const uint32_t contexts = maker->xess_contexts;
     const uint32_t starts = maker->xess_starts;
@@ -392,7 +402,7 @@ void Generation() {
   std::ranges::copy(VIEW_TO_CLIP, shared->fg_view_to_clip);
   std::ranges::copy(VIEW_TO_CLIP, shared->fg_view_projection);
   auto generation = std::make_unique<helper::ProxyFrameGeneration12>();
-  REQUIRE(generation->Initialize(addon.adapter.Get(), Folder(), bridge_api::FG_BACKEND_FSR, true));
+  REQUIRE_START(*generation, addon.adapter.Get(), Folder(), bridge_api::FG_BACKEND_FSR, true);
   const auto present = [&](int count) {
     bool shown = false;
     for (int presented = 0, tries = 0; presented < count && tries < 1000; ++tries) {

@@ -7,7 +7,8 @@
 #include <wrl/client.h>
 
 #define FFX_API_ENTRY __declspec(dllexport)
-#define XESS_API __declspec(dllexport)
+#define XESS_SHARED_LIB
+#define XESS_EXPORT_API
 #include <dx12/ffx_api_dx12.h>
 #include <dx12/ffx_api_framegeneration_dx12.h>
 #include <ffx_framegeneration.h>
