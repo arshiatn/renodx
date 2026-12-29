@@ -981,6 +981,11 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(!enabled("RayTracedLightShadowRatio") && !enabled("RayTracedLightsInBounce") && !enabled("RayTracedLightRatioFollow"));
   rows.rays.torch_di = 0.f;
   EXPECT(as_without() && enabled("RayTracedTorchDi") && enabled("RayTracedLightShadowRatio") && !enabled("RayTracedColouredShadows"));
+  // With the Light Bounce at 0 % no path runs: Coloured Shadows act.
+  rows.strength = 0.f;
+  const bool coloured_without_paths = enabled("RayTracedColouredShadows");
+  rows.strength = 1.f;
+  EXPECT(coloured_without_paths && !enabled("RayTracedColouredShadows"));
   // Path-Traced Torch Light can be switched whoever cleans its light, only not without rays.
   for (const float chosen : {1.f, 0.f}) {
     for (const bool refused : {false, true}) {

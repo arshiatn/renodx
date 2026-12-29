@@ -597,8 +597,11 @@ $mutants = @(
   # Cloth (Coloured Shadows).
   @{ N = 251; Gate = 1; File = 'rt_scene.hpp'; What = 'the sun straight through cloth beside the paths'' glow'; Anchor = '&& !(PathsTraced(sliders) && bounce),'
      Edit = '&& (tw_unified_mutant == 251 || !(PathsTraced(sliders) && bounce)),' }
-  @{ N = 252; Gate = 7; File = 'rt_scene.hpp'; What = 'its row clickable where paths run'; Anchor = 'sliders->sun_shadows != 0.f && !PathsTraced(*sliders);'
-     Edit = 'sliders->sun_shadows != 0.f && (!PathsTraced(*sliders) || tw_unified_mutant == 252);' }
+  @{ N = 252; Gate = 7; File = 'rt_scene.hpp'; What = 'its row clickable where paths run'; Anchor = "sliders->sun_shadows != 0.f`n                   && !SettingsOf(*sliders, *aa, (light_bounce_strength != nullptr) ? *light_bounce_strength : 1.f).path_tracing;"
+     Edit = "sliders->sun_shadows != 0.f`n                   && (tw_unified_mutant == 252 || !(tw_unified_mutant == 318 ? PathsTraced(*sliders) : SettingsOf(*sliders, *aa, (light_bounce_strength != nullptr) ? *light_bounce_strength : 1.f).path_tracing));" },
+  # 318's edit is mutant 252's line.
+  @{ N = 318; Gate = 7; File = 'rt_scene.hpp'; What = 'its row grey at a Light Bounce of 0 %, where it acts'; Anchor = 'tw_unified_mutant == 318 ? PathsTraced'
+     Edit = 'tw_unified_mutant == 318 ? PathsTraced' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

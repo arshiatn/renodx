@@ -17,7 +17,8 @@
     **Torch and Fire Shadow Range**.
   - While it is on, Torch and Fire Light from Path Tracing and Torch and Fire Shadows from Path Tracing rest; Smoke Light rests while Torch Light
     is at Real.
-- Changed: cloth, sails and awnings glow with the sun behind them when path tracing is on; their shadow is darker than before.
+- Changed: with path tracing on, sunlight that comes through cloth, sails and awnings lights what is near them softly; their shadow is
+  darker than before.
   **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
   cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR

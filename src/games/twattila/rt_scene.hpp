@@ -3714,9 +3714,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Coloured Shadows",
           .section = section,
           .tooltip = "Some sunlight passes through cloth, sails and banners, in their colour.\nThe colour needs Ray Reconstruction.\n"
-                     "With path-traced light, cloth glows with the sun behind it instead.",
+                     "With path-traced light it comes through softly instead, always on.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && !PathsTraced(*sliders); },
+          // Greyed exactly while paths run (SettingsOf coloured_shadows). A host that passes no strength counts the Light Bounce row as on.
+          .is_enabled = [sliders, aa, light_bounce_strength] {
+            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f
+                   && !SettingsOf(*sliders, *aa, (light_bounce_strength != nullptr) ? *light_bounce_strength : 1.f).path_tracing;
+          },
           .is_visible = [] { return internal::ambient_cube != 0 && internal::ThinInScene(); },
       },
       new renodx::utils::settings::Setting{

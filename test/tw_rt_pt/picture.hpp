@@ -240,6 +240,7 @@ class Picture {
   // The player's frame: Path-Traced Ambient with the game's sun light, whose rule in the helper's older light bounce leaves
   // the lamps out of the paths unless Torch Light in Path-Traced GI (the row, off by default) is on.
   bool game_sun_given = false;
+  bool game_ambient_kept = false;  // another ambient occlusion method than the path-traced one: the screen's light is the game's own (none here)
   bool torch_light_in_paths = false;
   bool torch_cells = false;  // the paths pick their lamps as with Torch Light's cells (rt_path.hlsli PickTorchLight), not by their own picks
   uint32_t proof_gain = 0;   // what PT_POINT_PROOF multiplies the light of a wrong point by
@@ -531,7 +532,7 @@ class Picture {
     constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u) | hybrid_flags.value_or(0u) | more_flags,
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | (game_ambient_kept ? 0u : PATH_KEEP_LIGHT) | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u) | hybrid_flags.value_or(0u) | more_flags,
                                  .path_bounces = path_bounces,
                                  .bounce_range = bounce_range,
                                  .sky_range = sky_range,

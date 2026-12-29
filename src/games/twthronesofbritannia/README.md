@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: with path tracing on, sunlight that comes through sails and pennants lights what is near them softly; their shadow is darker than
+  before. **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - Fixed: greyed-out buttons, such as those that add a player or an AI in the multiplayer battle setup, were drawn far too strong, up to
   ten times. (Not run in game.)
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
@@ -61,7 +63,7 @@
 - Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. Seen with
   **Softer Water Reflections** off. (Not run in game.)
 - Fixed: **the ships' sails and pennants** let about a third of the sun through in ray-traced shadows, like banners, in their
-  colour with Ray Reconstruction or Path Tracing. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
+  colour with Ray Reconstruction. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
   the game. (Not run in game.)
 - Changed: **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows say that they need **Light Through All
   Banners**: unit banners are the only cloth they reach in this game. Nothing else about them changed.

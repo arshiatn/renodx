@@ -144,6 +144,8 @@
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
   old default, goes on once; turn it off again if you liked that better. (Not run in game.)
+- Changed: with path tracing on, sunlight that comes through capture flags and banners lights what is near them softly; their shadow is darker than
+  before. **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - Changed: saved values of the denoiser (now NVIDIA's NRD), Light Through Banners, Coloured Shadows, Water Caustics and Sky
   Debanding go back to the standard once.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
