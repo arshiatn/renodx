@@ -6064,6 +6064,10 @@ bool AttachAddon() {
         renodx::utils::command_action::Register(
             twattila::water_light::OnWaterLightDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
       }
+#ifdef TWATTILA_HIT_MATERIALS
+      renodx::utils::command_action::Register(
+          twattila::rt_scene::OnWaterForRays, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &water);
+#endif
     }
   }
   if constexpr (ATTILA64) {
@@ -6248,6 +6252,9 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   if constexpr (ATTILA64) {
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
+#ifdef TWATTILA_HIT_MATERIALS
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_water::OnDestroyDevice);
+#endif
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
@@ -6284,6 +6291,9 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   if constexpr (ATTILA64) {
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
+#ifdef TWATTILA_HIT_MATERIALS
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_water::OnDestroyDevice);
+#endif
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   twattila::particle_layer::Uninstall();
@@ -6381,6 +6391,9 @@ void DetachAddon() {
     renodx::utils::command_action::Unregister(twattila::water_light::OnWaterLightDraw);
     renodx::utils::command_action::Unregister(twattila::water_light::OnSunDraw);
     renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
+#ifdef TWATTILA_HIT_MATERIALS
+    renodx::utils::command_action::Unregister(twattila::rt_scene::OnWaterForRays);
+#endif
     renodx::utils::command_action::Unregister(twattila::anti_aliasing::OnLateDepthDraw);
   }
   renodx::utils::command_action::Unregister(OnExposureMeterDraw);

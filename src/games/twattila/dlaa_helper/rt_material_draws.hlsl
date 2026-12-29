@@ -108,6 +108,19 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
       blends_written[job.blend - 1u] = blend;
     }
+  } else if (kind == MATERIAL_KIND_WATER) {
+    // What the game's water leaves of the bed's light (aa_rr_guides.cs_5_0.hlsl BedShare) as a loss a metre: a river's colour ^ depth x its share ^
+    // way, a sea's by the way alone, there and back in one [FORCED: her sigma is one way, on each part of a path (RTXPT PathTracerHandleHit.hlsli
+    // :239-247); the game's numbers mean both].
+    const uint water_form = hit_materials[job.material].form;
+    const float3 scatter = asfloat(uint3(ReadWord(job, MATERIAL_CONSTANT_SEA_BED_LIGHT_SCATTER, 0u), ReadWord(job, MATERIAL_CONSTANT_SEA_BED_LIGHT_SCATTER, 1u),
+                                         ReadWord(job, MATERIAL_CONSTANT_SEA_BED_LIGHT_SCATTER, 2u)));
+    const float refraction = asfloat(ReadWord(job, MATERIAL_CONSTANT_REFRACTION_LIGHT_SCATTER, 0u));
+    const bool sea = (water_form & MATERIAL_WATER_SEA) != 0u;
+    const float3 loss = sea ? 2.f * asfloat(ReadWord(job, MATERIAL_CONSTANT_TRANSPARENCY_SCALE, 0u)) * (1.f - scatter * refraction) : -log(max(scatter, 1e-4f));
+    surface.constants[HIT_CONSTANT_WATER_F0] = asuint(((water_form & MATERIAL_WATER_GAME_RIVER) != 0u) ? 0.15f : 0.02f);
+    for (i = 0u; i < 3u; ++i) surface.constants[HIT_CONSTANT_WATER_LOSS + i] = asuint(loss[i]);
+    surface.constants[HIT_CONSTANT_WATER_LOSS_WAY] = asuint(sea ? -1.f : max(-log(max(refraction, 1e-4f)), 0.f));
   } else if (kind != MATERIAL_KIND_FLOOR) {
     for (i = 0u; i < 3u; ++i) {
       surface.constants[HIT_CONSTANT_CLOTH_FRONT + i] = ReadWord(job, MATERIAL_CONSTANT_CLOTH_FRONT_COLOUR, i);

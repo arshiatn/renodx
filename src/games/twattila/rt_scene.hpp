@@ -50,6 +50,7 @@
 #include "./ray_regeneration.hpp"
 #include "./light_bounce.hpp"
 #include "./rt_light_match.h"
+#include "./water_effects.hpp"
 #include "./screen_space_lights.hpp"
 #include "./settings_pages.hpp"
 #include "./ssr_hiz.hpp"
@@ -3083,6 +3084,24 @@ constexpr auto OnMainViewShadowReaderDraw = []<typename Context>(Context& comman
   native->PSSetConstantBuffers(9, 1, &no_lights);
   return {};
 };
+
+#ifdef TWATTILA_HIT_MATERIALS
+// The main view's waters (water_effects.hpp WATER_SHADERS), for the next frame's rays (rt_water.hpp). Registered behind Water Clarity's hook: the
+// rays lose the light that the player's water takes.
+constexpr auto OnWaterForRays = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments> || std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>) {
+    auto* native = internal::NativeContext(command.cmd_list);
+    const auto& water = command.template GetCallbackData<water_effects::WaterShader>();
+    if (native == nullptr || !internal::Enabled() || !frame_history::MainViewport(native)) return {};
+    const std::unique_lock lock(internal::runtime.mutex);
+    if (rt_material::surfaces.On() && !rt_material::surfaces.CornersAlone()) {
+      rt_water::Keep(native, command.arguments, water.hash, water.world_input, internal::runtime.frame);
+    }
+  }
+  return {};
+};
+#endif
 
 // The forward passes reading the sun's shadow map (`shader_hashes`), kept while installed: the rays' shadows under
 // Ray-Traced Shadows Only. `main_view_only`: OnMainViewShadowReaderDraw's (Attila 64's G1 readers).

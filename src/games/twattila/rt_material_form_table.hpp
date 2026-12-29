@@ -568,4 +568,27 @@ constexpr std::array<WriterForm, 543> WRITER_FORMS = {{
     {.hash = 0xFF9A9D05, .form = MATERIAL_KIND_UNIT | MATERIAL_FACTION | MATERIAL_DECAL | MATERIAL_DECAL_ARRAY | MATERIAL_DIRT | MATERIAL_BLOOD | MATERIAL_BODY | MATERIAL_CUTS},
 }};
 
+// The waters in the rays' scene (rt_water.hpp), in rising order of the hashes: addon.cpp's WATER_SHADERS. Not the campaign's three rivers, which
+// are painted from the view, nor the builds for its sky cube.
+constexpr std::array<WriterForm, 18> WATER_FORMS = {{
+    {.hash = 0x05A111E1, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x108F6C71, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x197D701E, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x2BD86A89, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x2E69BF8E, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_GAME_RIVER},
+    {.hash = 0x2E9F5935, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_GAME_RIVER},
+    {.hash = 0x301DB1B5, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x333ECE21, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x33758F15, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x370647E9, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x450F6992, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0x52228234, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_GAME_RIVER},
+    {.hash = 0x5CB9A865, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_GAME_RIVER},
+    {.hash = 0x6583F5D8, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0xA140EFBA, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0xBEFDC3F9, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+    {.hash = 0xC9FBACCB, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_GAME_RIVER},
+    {.hash = 0xE928D4B8, .form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA},
+}};
+
 }  // namespace twattila::rt_material

@@ -4201,6 +4201,8 @@ class RtScene12 {
         buffer("smoke_tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_scratch_); }),
         buffer("units_blas", [](RtScene12* scene) { return std::addressof(scene->units_.blas[0]); }),
         buffer("units_blas_second", [](RtScene12* scene) { return std::addressof(scene->units_.blas[1]); }),
+        buffer("water_blas", [](RtScene12* scene) { return std::addressof(scene->water_.blas[0]); }),
+        buffer("water_blas_second", [](RtScene12* scene) { return std::addressof(scene->water_.blas[1]); }),
         buffer("drawn_grass_blas_0", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas[0]); }),
         buffer("drawn_grass_blas_0_second", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas[1]); }),
         buffer("drawn_grass_blas_1", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[1].blas[0]); }),
@@ -13264,7 +13266,8 @@ class RtScene12 {
   // The smoke's place, behind the cluster BLASes', which never enters the partitioned TLAS: the smoke's desc sits past
   // instance_count. R-1867 [OURS: the PTLAS buffers keep their size]: the drawn grass's instance takes it there.
   static constexpr uint32_t SMOKE_PLACE = MAX_INSTANCES + CLUSTER_BLASES;
-  static constexpr uint32_t PTLAS_INSTANCES = SMOKE_PLACE + 1;
+  static constexpr uint32_t WATER_PLACE = SMOKE_PLACE + 1;  // the smoke's is the drawn grass's
+  static constexpr uint32_t PTLAS_INSTANCES = WATER_PLACE + 1;
   static constexpr uint32_t PTLAS_PARTITION_SIZE = 256;
   static constexpr uint64_t PTLAS_WRITES_OFFSET = 0;
   static constexpr uint64_t PTLAS_OPS_OFFSET = uint64_t{PTLAS_INSTANCES} * 104;
@@ -13374,6 +13377,9 @@ class RtScene12 {
   static constexpr UINT SOLID_INSTANCE = 0x01;
   static constexpr UINT SMOKE_INSTANCE = 0x02;
   static constexpr UINT TABLE_CLOTH_INSTANCE = 0x02;  // in the main TLAS, beside a solid's (rt_scene.hlsli TABLE_CLOTH)
+  // Water alone there, always opaque, where table cloth never is: cloth's own ray culls what is opaque [NV: RTXDI fdbd9b3 SampleScene.cpp:328-338,
+  // RAB_VisibilityTest.hlsli:37-39, one bit for both kinds of geometry, parted by the ray's cull flag]. No bit is left for one of its own.
+  static constexpr UINT WATER_INSTANCE = TABLE_CLOTH_INSTANCE;
   static constexpr UINT SUN_CARDS_INSTANCE = 0x01;  // beside it in the smoke's TLAS (rt_scene.hlsli SUN_CARDS)
   static constexpr UINT SMOKE_BOXES_INSTANCE = 0x04;  // there too: the rays that do not go to the sun (rt_smoke_rays.hlsli SMOKE_BOXES)
   static constexpr UINT LEAF_INSTANCE = 0x04;
@@ -16737,6 +16743,7 @@ class RtScene12 {
   [[nodiscard]] uint64_t LastSceneBytes() const {
     uint64_t bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width + units_.bytes[units_.written];
     for (const DynamicBlas& grass : drawn_grass_) bytes += grass.bytes[grass.written];
+    bytes += water_.bytes[water_.written];
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (clusters_) {
       const uint64_t clusters = ClusterBytesOf(scene_sets_[1]) + (last_scene_coming_ ? ClusterBytesOf(last_scene_coming_->set) : 0);
@@ -16820,7 +16827,7 @@ class RtScene12 {
       HoldByScene("clusters", {.heaps = std::move(second.heaps), .resource = std::move(second.cluster_blases), .last_scene = true, .last_scene_bytes = cluster_bytes});
     }
     second = {};
-    for (DynamicBlas* const dynamic : {&units_, &drawn_grass_[0], &drawn_grass_[1]}) {
+    for (DynamicBlas* const dynamic : {&units_, &drawn_grass_[0], &drawn_grass_[1], &water_}) {
       const uint32_t other = 1 - dynamic->written;
       if (dynamic->blas[other]) {
         HoldByScene("units", {.resource = std::move(dynamic->blas[other]), .last_scene = true, .last_scene_bytes = dynamic->bytes[other]});
@@ -22223,6 +22230,10 @@ class RtScene12 {
     const DynamicBlas* drawn_grass_version = nullptr;  // the drawn grass's BLAS version built or refitted (none: null)
     bool drawn_grass_refitted = false;
     uint32_t drawn_grass_record = 0;  // its first capture's record
+    uint64_t water_triangles = 0;
+    uint32_t water_record = 0;  // its first sheet's
+    bool water_built = false;
+    bool water_refitted = false;
     bool smoke_built = false;      // the smoke's BLAS (SMOKE_INSTANCE)
     bool smoke_boxes_built = false;  // its cards as boxes (SMOKE_BOXES_INSTANCE)
     bool sun_cards_built = false;  // the sun's cards' (SUN_CARDS_INSTANCE)
@@ -22980,9 +22991,9 @@ class RtScene12 {
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = captures[index];
         if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) continue;
-        // Smoke, the cards only the sun meets and grass captured as drawn have BLASes of their own (CapturePart).
+        // Smoke, the cards only the sun meets, water and grass captured as drawn have BLASes of their own (CapturePart).
         constexpr uint32_t DRAWN_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
-        if ((capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY)) != 0 || (capture.flags & DRAWN_GRASS) == DRAWN_GRASS) continue;
+        if ((capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY | dlaa_bridge::RT_WATER)) != 0 || (capture.flags & DRAWN_GRASS) == DRAWN_GRASS) continue;
         count.AddCapture(capture.vertex_count / 3, ThingTriangles(capture.flags, capture.instances));
       }
       return count;
@@ -23173,7 +23184,7 @@ class RtScene12 {
       if (capture.vertex_count < 3 || uint64_t{capture.first_vertex} + capture.vertex_count > TRANSFER_VERTICES) continue;  // told where they are built
       const bool dynamic = (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0;
       constexpr uint32_t DRAWN_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
-      const bool clustered = clusters_ && dynamic && (capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY)) == 0 && (capture.flags & DRAWN_GRASS) != DRAWN_GRASS;
+      const bool clustered = clusters_ && dynamic && (capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY | dlaa_bridge::RT_WATER)) == 0 && (capture.flags & DRAWN_GRASS) != DRAWN_GRASS;
       card_captures.push_back(index);
       card_draws.push_back({.key = capture.key, .turn = turn_of(capture.flags), .capture = true, .built = clustered,
                             .clusters = (clustered ? CapturedClusters(capture.vertex_count / 3, ThingTriangles(capture.flags, capture.instances)) : 0),
@@ -24087,9 +24098,9 @@ class RtScene12 {
       const auto drawn_grass = [&](uint32_t record_flags, uint32_t capture_flags) {
         return (record_flags & RECORD_MASKED) != 0 && (capture_flags & dlaa_bridge::RT_GRASS) != 0 && !sun_alone(record_flags, capture_flags);
       };
-      // Each capture's part, taken once, in the captures' order (the rest, the drawn grass, the sun-alone captures).
+      // Each capture's part, taken once, in the captures' order (the rest, the water, the drawn grass, the sun-alone captures).
       // The smoke last, whatever the captures' order: the sun's cards have a BLAS without it (`sun_cards_count` below).
-      enum class CapturePart : uint32_t { REST, DRAWN_GRASS, SUN_CARDS, SMOKE };
+      enum class CapturePart : uint32_t { REST, WATER, DRAWN_GRASS, SUN_CARDS, SMOKE };
       std::vector<CapturePart> capture_part(capture_count, CapturePart::REST);
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = captures[index];
@@ -24099,6 +24110,8 @@ class RtScene12 {
           capture_part[index] = ((record_flags & RECORD_SMOKE) != 0 ? CapturePart::SMOKE : CapturePart::SUN_CARDS);
         } else if (drawn_grass(record_flags, capture.flags)) {
           capture_part[index] = CapturePart::DRAWN_GRASS;
+        } else if ((capture.flags & dlaa_bridge::RT_WATER) != 0) {
+          capture_part[index] = CapturePart::WATER;
         }
       }
       std::vector<uint32_t> capture_order(capture_count);
@@ -24146,7 +24159,7 @@ class RtScene12 {
         const dlaa_bridge::RtCapture& capture = captures[index];
         const auto& placement = placements[index];
         const bool updated = (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0
-                             && (capture_part[index] == CapturePart::DRAWN_GRASS || (capture_part[index] == CapturePart::REST && !clusters_));
+                             && (capture_part[index] == CapturePart::DRAWN_GRASS || capture_part[index] == CapturePart::WATER || (capture_part[index] == CapturePart::REST && !clusters_));
         // Those built from clusters below (`unit_count`).
         const bool clustered = clusters_ && (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0 && capture_part[index] == CapturePart::REST;
         const auto [moving, values] = brings_materials ? moving_draws[index] : std::pair<HitMaterialData::Moving, uint32_t>{};
@@ -24469,6 +24482,7 @@ class RtScene12 {
       // rebuilds, never refits to these (R-1867; the best practices' "Rebuild BLASes after large deformations": other
       // draws with the same counts are one).
       std::vector<uint64_t> drawn_grass_layout;
+      std::vector<uint64_t> water_layout;
       // Each unit draw, for Mega Geometry's clusters.
       struct UnitSource {
         uint32_t first_vertex = 0;
@@ -24583,6 +24597,9 @@ class RtScene12 {
           if (capture_part[index] == CapturePart::DRAWN_GRASS) {
             drawn_grass_layout.insert(drawn_grass_layout.end(), {layout_word, capture.key});
             drawn_grass_triangles += capture.vertex_count / 3;
+          } else if (capture_part[index] == CapturePart::WATER) {
+            water_layout.insert(water_layout.end(), {layout_word, capture.key});
+            water_triangles += capture.vertex_count / 3;
           } else {
             // The drawn grass in its own BLAS leaves the rest forced opaque when nothing else of it is masked (R-1867 N2:
             // only it left out, so frames without drawn grass keep their flags).
@@ -24785,8 +24802,16 @@ class RtScene12 {
       const size_t drawn_grass_count = drawn_grass_end - unit_count;
       // `capture_order` puts every drawn grass capture in this tail: its layout is the tail's.
       assert(drawn_grass_layout.size() == 2 * drawn_grass_count);
-      // The drawn grass's and the smoke's records follow the units' captures' (one each, in capture order).
-      drawn_grass_record = units_record + static_cast<uint32_t>(unit_count);
+      // The water before it, on both paths in a BLAS of its own: only the rays that ask for water meet it.
+      const size_t water_end = unit_count;
+      while (unit_count != 0 && (unit_sources[unit_count - 1].capture_flags & dlaa_bridge::RT_WATER) != 0) {
+        --unit_count;
+      }
+      const size_t water_count = water_end - unit_count;
+      assert(water_layout.size() == 2 * water_count);
+      water_record = units_record + static_cast<uint32_t>(unit_count);
+      // The drawn grass's and the smoke's records follow the units' captures' and the water's (one each, in capture order).
+      drawn_grass_record = water_record + static_cast<uint32_t>(water_count);
       smoke_record = drawn_grass_record + static_cast<uint32_t>(drawn_grass_count);
       unit_layout.resize(unit_count);
       // A BLAS of these draws refitted while they are those of its last build (rebuilt every UNITS_REBUILD_FRAMES), in place or, while
@@ -24846,6 +24871,9 @@ class RtScene12 {
       if (unit_count != 0 && !clusters_) {
         units_built = build_dynamic(&units_, unit_geometries.data(), unit_count, &unit_layout, &units_refitted);
       }
+      if (water_count != 0) {
+        water_built = build_dynamic(&water_, unit_geometries.data() + unit_count, water_count, &water_layout, &water_refitted);
+      }
       if (drawn_grass_count != 0) {
         // The version built for this layout refits; a layout none holds rebuilds an empty one, else the least recently
         // used one (DRAWN_GRASS_VERSIONS).
@@ -24855,7 +24883,7 @@ class RtScene12 {
             return std::pair{held.blas[held.written] != nullptr, held.used_frame};
           });
         }
-        if (build_dynamic(std::to_address(drawn_grass_slot), unit_geometries.data() + unit_count, drawn_grass_count,
+        if (build_dynamic(std::to_address(drawn_grass_slot), unit_geometries.data() + unit_count + water_count, drawn_grass_count,
                           &drawn_grass_layout, &drawn_grass_refitted)) {
           drawn_grass_version = std::to_address(drawn_grass_slot);
         }
@@ -24894,7 +24922,7 @@ class RtScene12 {
         scratch_needed = Align(scratch_needed + info.ScratchDataSizeInBytes, 256);
         return true;
       };
-      const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + drawn_grass_count;
+      const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + water_count + drawn_grass_count;
       sun_cards_built = build_sun_alone(std::addressof(sun_cards_blas_), &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
       // The add-on's one smoke capture (RT_SMOKE), after them.
       const uint32_t smoke_flags = (smoke_count != 0 ? unit_sources[unit_sources.size() - smoke_count].capture_flags : 0u);
@@ -25723,8 +25751,8 @@ class RtScene12 {
                                   (slow_report_.empty() ? "" : "\n"), meshes_.size(), bytes >> 20, chunks, BLAS_CHUNK_BYTES >> 20,
                                   separate_bytes >> 20);
     }
-    // The units' instances hold the frame's dynamic triangles but the drawn grass's (the smoke's counted with them).
-    const uint64_t units_triangles = dynamic_triangles - drawn_grass_triangles;
+    // The units' instances hold the frame's dynamic triangles but the drawn grass's and the water's (the smoke's counted with them).
+    const uint64_t units_triangles = dynamic_triangles - drawn_grass_triangles - water_triangles;
     if (units_clustered) {
       // The rest's cluster BLASes (solid but for swaying leaves) and the grass's.
       for (const size_t blas : {size_t{0}, size_t{1}, size_t{2}}) {
@@ -25748,6 +25776,10 @@ class RtScene12 {
       AddInstance(slot, &instance_count, drawn_grass_version->blas[drawn_grass_version->written]->GetGPUVirtualAddress(), drawn_grass_record, true, nullptr, SMOKE_PLACE,
                   clusters_ ? GRASS_SWAY_INSTANCE : GRASS_INSTANCE);
       triangles += drawn_grass_triangles;
+    }
+    if (water_built && instance_count < CPU_INSTANCES) {
+      AddInstance(slot, &instance_count, water_.blas[water_.written]->GetGPUVirtualAddress(), water_record, false, nullptr, WATER_PLACE, WATER_INSTANCE);
+      triangles += water_triangles;
     }
     // The smoke in a TLAS of its own (built after the scene's), its instance the slot's last desc, the sun's cards' the one
     // before it (the CPU's stay far below):
@@ -28611,6 +28643,14 @@ class RtScene12 {
       }
       idle = {};
     }
+    if (water_.blas[water_.written] && water_.used_frame + RELEASE_FRAMES < scene_frame) {
+      for (auto& blas : water_.blas) {
+        if (blas) {
+          HoldByScene("units", {.resource = std::move(blas)});
+        }
+      }
+      water_ = {};
+    }
 #if defined(RENODX_RECORDER)
     // RENODX_TW_CENSUS_FRAME=<frame>[,<frame>...] (R-1968 3.1 (h), tests): the bake census at the end of those frames' trace
     // requests (the helper log; no line per frame otherwise).
@@ -28640,7 +28680,7 @@ class RtScene12 {
 #endif
     // The drawn grass's word early: the bridge's status line holds 255 characters. In the profile too (R-1867: whether a
     // game's drawn grass keys repeat, so its versions refit).
-    const bool dynamic_built = units_built || units_clustered || drawn_grass_version != nullptr;
+    const bool dynamic_built = units_built || units_clustered || drawn_grass_version != nullptr || water_built;
     const char* drawn_grass_word = (drawn_grass_version != nullptr) ? (drawn_grass_refitted ? "refitted" : "rebuilt") : "none";
     status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (drawn grass {}; terrain {:.2f}, grass and leaves {:.2f}; {}) | {} meshes ({} new, {} "
                           "micromaps, {} MB), {} + {} placed instances ({} with those kept){}, {:.1f} M triangles",
@@ -32987,6 +33027,9 @@ class RtScene12 {
           if (blas) blas_names[blas->GetGPUVirtualAddress()] = 0xD4A3600000000000ull + drawn_grass_slot;
         }
       }
+      for (const auto& blas : water_.blas) {
+        if (blas) blas_names[blas->GetGPUVirtualAddress()] = 0x3A7E200000000000ull;
+      }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
       if (sun_cards_blas_) blas_names[sun_cards_blas_->GetGPUVirtualAddress()] = 0x5303E00000000001ull;
       if (smoke_boxes_blas_) blas_names[smoke_boxes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000002ull;
@@ -33312,6 +33355,7 @@ class RtScene12 {
   };
   DynamicBlas units_;                                          // the units' without Mega Geometry
   std::array<DynamicBlas, DRAWN_GRASS_VERSIONS> drawn_grass_;  // grass captured as drawn, both paths (R-1867), by layout
+  DynamicBlas water_;                                          // the frame's sheets of water (RT_WATER)
   uint32_t drawn_grass_release_frames_ = RELEASE_FRAMES;       // unused frames before a version goes (Initialize)
   // The smoke's BLAS (built each request).
   ComPtr<ID3D12Resource> smoke_blas_;
@@ -35065,6 +35109,8 @@ class RtScene12 {
   void ForgetDynamicBlases() {
     units_.layout.clear();
     units_.refits = 0;
+    water_.layout.clear();
+    water_.refits = 0;
     for (DynamicBlas& held : drawn_grass_) {
       held.layout.clear();
       held.refits = 0;

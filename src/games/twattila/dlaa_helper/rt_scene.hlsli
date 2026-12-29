@@ -874,6 +874,7 @@ static const float SMOKE_FAINT = 0.05f;
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
+static const uint WATER_AT_HITS = 0x02u;  // in the main structure, beside table cloth: the water, for the rays that ask for it by TRACE_SURFACE_OF
 static const uint TABLE_CLOTH = 0x02u;  // in the main structure: awnings, tents and banners (TableCloth), solids besides, for rt_seen_cloth.hlsl's ray
 // In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
 static const uint SUN_CARDS = 0x01u;
@@ -1093,7 +1094,7 @@ bool OccludedSolid(float3 origin, float3 direction, float range, float t_min = 0
 }
 
 // The rays of the Light Bounce, the paths and the reflections: the nearest pass, by the micromaps' four states whatever Fast Leaf Shadows says.
-#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, RAY_FLAG_NONE, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE)
+#define TRACE_SURFACE_TESTED(query, ray, instances) TRACE_TESTED(query, RAY_FLAG_NONE, ray, RAY_FLAG_NONE, instances)
 
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
 // found, the paths' and the reflections' (their validation, reuse, shift and final rays). src: Lin et al. 2022, "Generalized
@@ -1204,21 +1205,21 @@ struct CardAttributes {
 // alpha-tested as TRACE_NEAREST, the nearer kept (X10, critic rt_core B2). CONTROL_SURFACE_CUT_OUTS_CULLED (tests): the culled
 // query alone (and PathRadiance's sky test), today's macro to the byte.
 #if defined(SURFACE_HIT_OBJECT)
-SurfaceHit TraceSurface(RayDesc ray, out dx::HitObject hit_object) {
+SurfaceHit TraceSurface(RayDesc ray, uint instances, out dx::HitObject hit_object) {
   hit_object = dx::HitObject::MakeNop();  // no hit
 #else
-SurfaceHit TraceSurface(RayDesc ray) {
+SurfaceHit TraceSurface(RayDesc ray, uint instances) {
 #endif
   SurfaceHit hit = (SurfaceHit)0;
   hit.card = NO_CARD;
 #if !defined(OPACITY_MICROMAPS) || !defined(CONTROL_SURFACE_LEAVES_CULLED)
-  TRACE_SURFACE_TESTED(tested, ray)
+  TRACE_SURFACE_TESTED(tested, ray, instances)
   if (tested.CommittedStatus() != COMMITTED_NOTHING) {
     SURFACE_TAKE(hit, tested)
   }
 #else
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
-  solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  solid.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
   solid.Proceed();
   if (solid.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, solid)
@@ -1232,18 +1233,19 @@ SurfaceHit TraceSurface(RayDesc ray) {
   return hit;
 }
 #if defined(SURFACE_HIT_OBJECT)
-#define TRACE_SURFACE(query, ray) dx::HitObject query##_object; SurfaceHit query = TraceSurface(ray, query##_object);
+#define TRACE_SURFACE_OF(query, ray, instances) dx::HitObject query##_object; SurfaceHit query = TraceSurface(ray, instances, query##_object);
 #else
-#define TRACE_SURFACE(query, ray) SurfaceHit query = TraceSurface(ray);
+#define TRACE_SURFACE_OF(query, ray, instances) SurfaceHit query = TraceSurface(ray, instances);
 #endif
 #define HIT_CARD(query) query.card
 #else
 #define HIT_CARD(query) NO_CARD  // its query skips the boxes
-#define TRACE_SURFACE(query, ray)                                                    \
+#define TRACE_SURFACE_OF(query, ray, instances)                                      \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query; \
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, (ray));                 \
+  query.TraceRayInline(scene, RAY_FLAG_NONE, instances, (ray));                      \
   query.Proceed();
 #endif
+#define TRACE_SURFACE(query, ray) TRACE_SURFACE_OF(query, ray, NO_GRASS_SMOKE)
 
 // Shader execution reordering at the surface TRACE_SURFACE's `query` met (PATH_REORDER: the builds as ray generation shaders), after
 // a miss was shaded in place [NV: RTXPT 303b408 Rtxpt/Shaders/PathTracerSample.hlsl:127-156]. `ends`: the path stops at this

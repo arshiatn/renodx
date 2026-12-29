@@ -312,7 +312,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   [branch] if (!ground_alone) {
     const uint form = hit_materials[surface.material].form;
     const uint kind = form & MATERIAL_KIND;
-    // Asked before the decode: form 0 decodes too, it is the floor's. rt_material_inputs.hpp Layout NONE: water, decals and particles; grass
+    // Asked before the decode: form 0 decodes too, it is the floor's. rt_material_inputs.hpp Layout NONE: decals and particles; grass
     // without its instance's words has no size to take out of its normal; a rock without the game's join in this frame.
     result.there = entry.surface != 0u && surface.layout != 0u && surface.layout < HIT_LAYOUTS
                    && (kind != MATERIAL_KIND_GRASS || asfloat(entry.instance[0].y) != 0.f) && (kind != MATERIAL_KIND_ROCK || ground.x != 0u);
@@ -321,6 +321,8 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
       return result;
     }
     result.kind = kind;
+    // No colour and no values of its corners: what it mirrors and takes stands in its surface's constants.
+    [branch] if (kind == MATERIAL_KIND_WATER) return result;
 
     const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
     MaterialWords words;

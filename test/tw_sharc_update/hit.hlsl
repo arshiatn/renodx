@@ -21,7 +21,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   ray.Direction = normalize(16.f * (float3(Share(id.x, 4u), Share(id.x, 5u), Share(id.x, 6u)) - 0.5f) - ray.Origin);
   ray.TMin = 0.f;
   ray.TMax = 100.f;
-  TRACE_SURFACE_TESTED(query, ray)
+  TRACE_SURFACE_TESTED(query, ray, NO_GRASS_SMOKE)
   TRACE_SURFACE(carried, ray)
   const bool met = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
   uint differs = (carried.CommittedStatus() != query.CommittedStatus()) ? 1u : 0u;

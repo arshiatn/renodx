@@ -377,6 +377,28 @@ class Surfaces {
                                         : first_instance == dlaa_bridge::RT_NO_CORNERS);
   }
 
+  // The registers of a water's draw that is bound, at `offset` of a buffer of the caller's (rt_water.hpp), its pipeline as for WriteConstants.
+  // False: its shader's constants are not known.
+  bool WriteWaterConstants(ID3D11DeviceContext* native, uint32_t pixel_shader, ID3D11Buffer* target, UINT offset) {
+    const Writer* const writer = WriterOf(pixel_shader);
+    if (writer == nullptr || !IsWater(writer->map.form) || writer->map.registers == 0) return false;
+    StreamRegisters(native, *writer, target, offset);
+    return true;
+  }
+
+  // The surface of a sheet of water with `corners` corners, its registers at `offset` of `constants`; 0: no row is left. `real_water`: the game's
+  // rivers mirror 2 % as well (River Mirror in Rays).
+  uint32_t TakeWater(ID3D11DeviceContext* native, uint32_t pixel_shader, bool real_water, uint32_t corners, ID3D11Buffer* constants, UINT offset) {
+    const Writer* const writer = WriterOf(pixel_shader);
+    if (writer == nullptr || moving_surfaces_.size() >= dlaa_bridge::RT_MOVING_SURFACES) return 0;
+    const uint32_t form = (real_water ? (writer->map.form & ~MATERIAL_WATER_GAME_RIVER) : writer->map.form);
+    const Look look = {.writer = writer, .layout = Layout::WATER, .material = MaterialOf(native, *writer, form), .registers = writer->map.registers};
+    const Draw draw = TakeMoving(look, 0, corners, false);
+    const D3D11_BOX registers = {.left = offset, .top = 0, .front = 0, .right = offset + (look.registers * 16), .bottom = 1, .back = 1};
+    native->CopySubresourceRegion(constants_.Get(), 0, SurfaceOf(draw.number).constants_first * 16, 0, 0, constants, 0, &registers);
+    return draw.number;
+  }
+
   // Whether the lists have no row for one more surface of what moves, with `captures` in the frame's so far. A quarter of the captures' list stays
   // free: a piece of ground or grass that finds no place there has no shadow.
   [[nodiscard]] bool MovingListsFull(size_t captures) const {
@@ -506,27 +528,7 @@ class Surfaces {
     if (draw.writer == nullptr) return;  // none, or a rock's until its material draw
     const Map& map = draw.writer->map;
     if (const auto& surface = SurfaceOf(draw.number); surface.registers != 0) {
-      // [OURS OP-288: D3D11 keeps a draw's constants on the card, and a copy out of them stands between two draws: 140 such copies took
-      // 1.24 ms. Remix has D3D9's in its own memory (dxvk-remix d3d9_state.h:289).]
-      BoundConstants<9> game;
-      GetVertexConstants(native, &game);
-      for (uint32_t index = 0; index < map.range_count; ++index) {
-        BoundConstants<1> range;
-        if (context1_) {
-          context1_->PSGetConstantBuffers1(map.ranges[index].slot, 1, range.buffers.data(), range.first.data(), range.count.data());
-        } else {
-          native->PSGetConstantBuffers(map.ranges[index].slot, 1, range.buffers.data());
-        }
-        SetVertexConstants(native, index, range);
-      }
-      native->VSSetConstantBuffers(8, 1, draw.writer->points.GetAddressOf());
-      ID3D11Buffer* target = constants_.Get();
-      const UINT offset = surface.constants_first * 16;
-      native->VSSetShader(constants_shader_.shader.Get(), nullptr, 0);
-      native->GSSetShader(constants_shader_.output.Get(), nullptr, 0);
-      native->SOSetTargets(1, &target, &offset);
-      native->Draw(surface.registers, 0);
-      SetVertexConstants(native, 0, game);
+      StreamRegisters(native, *draw.writer, constants_.Get(), surface.constants_first * 16);
     }
     if ((frame_written_ & OWN_VALUES_WRITTEN) == 0) {
       frame_written_ |= OWN_VALUES_WRITTEN;
@@ -668,6 +670,31 @@ class Surfaces {
     }
   }
 
+  static bool IsWater(uint32_t form) { return (form & MATERIAL_KIND) == MATERIAL_KIND_WATER; }
+
+  // [OURS OP-288: D3D11 keeps a draw's constants on the card, and a copy out of them stands between two draws: 140 such copies took
+  // 1.24 ms. Remix has D3D9's in its own memory (dxvk-remix d3d9_state.h:289).]
+  void StreamRegisters(ID3D11DeviceContext* native, const Writer& writer, ID3D11Buffer* target, UINT offset) {
+    const Map& map = writer.map;
+    BoundConstants<9> game;
+    GetVertexConstants(native, &game);
+    for (uint32_t index = 0; index < map.range_count; ++index) {
+      BoundConstants<1> range;
+      if (context1_) {
+        context1_->PSGetConstantBuffers1(map.ranges[index].slot, 1, range.buffers.data(), range.first.data(), range.count.data());
+      } else {
+        native->PSGetConstantBuffers(map.ranges[index].slot, 1, range.buffers.data());
+      }
+      SetVertexConstants(native, index, range);
+    }
+    native->VSSetConstantBuffers(8, 1, writer.points.GetAddressOf());
+    native->VSSetShader(constants_shader_.shader.Get(), nullptr, 0);
+    native->GSSetShader(constants_shader_.output.Get(), nullptr, 0);
+    native->SOSetTargets(1, &target, &offset);
+    native->Draw(map.registers, 0);
+    SetVertexConstants(native, 0, game);
+  }
+
   // The four shared buffers.
   void ForgetValues() {
     vertex_values_.Reset();
@@ -773,8 +800,8 @@ class Surfaces {
     if (!added) return entry->second.get();
     const auto listed = FindMap(pixel_shader);
     const auto map = listed ? listed : FindUnlistedMap(pixel_shader);
-    // Water, terrain, sky and decals have no material of their own here (rt_material_form_table.hpp).
-    if (!map || (listed && LayoutOf(map->family) == Layout::NONE)) return nullptr;
+    // Terrain, sky and decals have no material of their own here, nor has a water that is not in the rays' scene (rt_material_form_table.hpp).
+    if (!map || (listed && LayoutOf(map->family) == Layout::NONE && !IsWater(map->form))) return nullptr;
     auto writer = std::make_unique<Writer>(Writer{.map = *map, .listed = listed.has_value()});
     std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES> places;
     places.fill(NO_PLACE);
@@ -840,7 +867,7 @@ class Surfaces {
     if (writer.samplers != 0) native->PSGetSamplers(0, writer.samplers, samplers.data());
     dlaa_bridge::RtMaterial record = {.form = form};
     const bool floor = (form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR;
-    for (size_t index = 0; index < (corners_alone_ ? 0u : (floor ? 1u : MATERIAL_MAPS)); ++index) {
+    for (size_t index = 0; index < ((corners_alone_ || IsWater(form)) ? 0u : (floor ? 1u : MATERIAL_MAPS)); ++index) {
       const auto role = static_cast<size_t>(RoleOf(index));
       const uint8_t slot = writer.map.textures[role];
       if (slot == NO_SLOT || views[slot] == nullptr) {

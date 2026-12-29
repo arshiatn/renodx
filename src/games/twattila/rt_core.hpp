@@ -84,6 +84,7 @@
 #include "./rt_material_forms.h"
 #ifdef TWATTILA_HIT_MATERIALS
 #include "./rt_material_table.hpp"
+#include "./rt_water.hpp"
 #endif
 #include "./soldier_reach.hpp"
 #include "./torch_pair.hpp"
@@ -939,6 +940,8 @@ constexpr UINT TERRAIN_EMPTY_VERTICES = 1u << 19;
 // RENODX_TW_SO_CRUMBS: the event queries a ring holds (two a tessellated draw, frames on their way at once).
 constexpr size_t TERRAIN_CRUMBS = 256;
 constexpr uint64_t TESSELLATED_KEY = 0x54455353ull;
+// The frame's sheets of water (rt_water.hpp), by their number in it.
+constexpr uint64_t WATER_KEY = 0x5741544552000000ull;
 // A placed mesh not seen moving is placed every this many frames, in turn (Capture; the helper keeps its instances).
 constexpr uint64_t PLACE_TURNS = 4;
 static_assert(kept_casters::UNSEEN_FRAMES == PLACE_TURNS * 2);
@@ -7158,6 +7161,53 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       }
     }
   }
+#ifdef TWATTILA_HIT_MATERIALS
+  // The water drawn behind the last trace, a sheet a draw, each with a surface of its own: without one a hit on it would read as solid ground.
+  if (rt_material::surfaces.On() && !rt_material::surfaces.CornersAlone()) {
+    const auto draws = rt_water::DrawsFor(runtime.frame);
+    for (size_t index = 0; index < draws.size(); ++index) {
+      const auto& draw = draws[index];
+      const uint32_t triangles = draw.corners / 3;
+      const uint32_t clusters = (triangles + dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES - 1) / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
+      const UINT room = in_pieces ? pieces.OwnRoom() : ((world_captures ? WORLD_BASE : MAX_VERTICES) - runtime.captured_vertices);
+      const bool fits = draw.corners <= room && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.dynamic_vertices + draw.corners <= MAX_DYNAMIC_VERTICES
+                        && runtime.dynamic_triangles + triangles <= dlaa_bridge::RT_DYNAMIC_TRIANGLES && runtime.dynamic_clusters + clusters <= dlaa_bridge::RT_DYNAMIC_CLUSTERS;
+      uint32_t corners_vertex = (fits ? runtime.captured_vertices : rt_pieces::NO_PLACE);
+      if (fits && in_pieces) {
+        corners_vertex = pieces.TakeCorners(draw.corners);
+      }
+      const uint32_t surface = (corners_vertex != rt_pieces::NO_PLACE)
+                                   ? rt_material::surfaces.TakeWater(native, draw.pixel_shader, runtime.settings.river_real_water, draw.corners,
+                                                                     rt_water::internal::state.constants.Get(), static_cast<UINT>(index) * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES)
+                                   : 0u;
+      if (surface == 0) {
+        rt_water::internal::SayLeftOut(draw.pixel_shader, "the scene has no room for it");
+        continue;
+      }
+      const D3D11_BOX written = {.left = draw.first_corner * rt_water::CORNER_BYTES, .top = 0, .front = 0,
+                                 .right = (draw.first_corner + draw.corners) * rt_water::CORNER_BYTES, .bottom = 1, .back = 1};
+      if (in_pieces) {
+        dlaa_bridge::BeforePieceWrites(native);
+      }
+      native->CopySubresourceRegion(CornersBuffer(corners_vertex), 0, (corners_vertex & dlaa_bridge::RT_PIECE_CORNER) * rt_water::CORNER_BYTES, 0, 0,
+                                    rt_water::internal::state.corners.Get(), 0, &written);
+      runtime.captures.push_back({.key = WATER_KEY + index, .first_vertex = corners_vertex, .vertex_count = draw.corners,
+                                  .flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_WATER});
+      runtime.masks.emplace_back();
+      runtime.capture_rows.push_back(dlaa_bridge::RT_NO_ROWS);
+      rt_material::surfaces.capture_surfaces.resize(runtime.captures.size(), 0u);
+      rt_material::surfaces.capture_values.resize(runtime.captures.size(), dlaa_bridge::RT_NO_CORNERS);
+      rt_material::surfaces.capture_surfaces.back() = surface;
+      runtime.captured_vertices += draw.corners;
+      if (in_pieces) {
+        pieces.TakeOwn(draw.corners);
+      }
+      runtime.dynamic_vertices += draw.corners;
+      runtime.dynamic_triangles += triangles;
+      runtime.dynamic_clusters += clusters;
+    }
+  }
+#endif
   // Batched Unit Capture: the corners still to make, before rt_vertices reads them.
   FlushBatch(native);
   // The world-space part goes after the clip-space vertices in the vertex texture (rt_vertices); what points at it follows.
