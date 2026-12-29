@@ -19,6 +19,10 @@ bool CacheRead(float3 position, float3 normal, uint record_flags, float ray_leng
   return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, record_flags, 0.f, demodulation), light_there, false);
 }
 
+#if defined(PATH_COUNTS_RAYS)
+static uint path_rays = 0u;  // the rays PathRadiance sent (rt_sharc_view.hlsl)
+#endif
+
 // The light arriving along a ray (its first surface's distance, 1e30: none, and normal; `first_t_min`: where it begins (RayBegin); `sky_calibration`: SkyCalibration's,
 // for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `bounce`: the Light Bounce's, not a reflection). At a hit the
 // cache is asked first [NV: RXi:449-457]; it knows the light that came by later bounces, so the hit's own (the sun's and the
@@ -60,6 +64,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     ray.TMax = (vertex == 0u) ? range : SHARC_RAY_LENGTH;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
+#endif
+#if defined(PATH_COUNTS_RAYS)
+    ++path_rays;
 #endif
     if (!hit) {
       SER_CHECK(0u)

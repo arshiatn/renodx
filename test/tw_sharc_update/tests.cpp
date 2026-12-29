@@ -63,6 +63,7 @@
 #include <numbers>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -419,9 +420,10 @@ class Cache {
   }
   // What the shader counted in the last frame.
   uint32_t Counted() { return gpu_->Read<uint32_t>(count_.Get(), 1)[0]; }
+  std::vector<uint64_t> Keys() { return gpu_->Read<uint64_t>(buffers_[0].Get(), ENTRIES); }
   // Every voxel's resolved light and samples.
   Voxels Read() {
-    const std::vector<uint64_t> keys = gpu_->Read<uint64_t>(buffers_[0].Get(), ENTRIES);
+    const std::vector<uint64_t> keys = Keys();
     Voxels voxels;
     const auto add = [&](size_t index, double light, double samples, uint32_t stale) {
       if (keys[index] != 0 && samples > 0.0) voxels[keys[index]] = {.light = light, .samples = samples, .stale = stale};
@@ -559,11 +561,11 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "123456789Sh";
+  const std::string parts = (argc > 7) ? argv[7] : "123456789ShV";
   const std::string rtxpt = (argc > 8) ? argv[8] : "";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "h"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "h", "V"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
@@ -2271,6 +2273,111 @@ int main(int argc, char** argv) {
       Report(planted.which == answer && planted.differ > 0, std::format("fault \"{}\" caught: {} rays differ (answers {:X})", wrong, planted.differ, planted.which));
       answer <<= 1u;
     }
+  }
+  if (parts.find('V') != std::string::npos) {
+    // The Debug View's pictures (rt_sharc_view.hlsl), on the way ahead of the camera in the middle of the ball.
+    const auto view_of = [&](const Changes& changes) {
+      return gpu.Compile(copy_of({{"rt_sharc_view.hlsl", changes}}) + "\\rt_sharc_view.hlsl", "main",
+                         {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", sharc, "-D", "SHARC", "-D", "SHARC_QUERY=1", "-D", "PATH_ONE_SAMPLE"});
+    };
+    using Colour = std::array<float, 4>;
+    std::vector<Colour> places(size_t{WIDTH} * HEIGHT);
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        const Vector way = Sized({((x + 0.5f) / WIDTH * 2.f - 1.f) * LENS_X, (1.f - (y + 0.5f) / HEIGHT * 2.f) * LENS_Y, 1.f}, RADIUS * 0.998f);
+        places[(size_t{y} * WIDTH) + x] = {way[0], way[1], way[2], RADIUS * 0.998f};
+      }
+    }
+    places[0] = {};  // the sky
+    const ComPtr<ID3D12Resource> positions = gpu.Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    gpu.WriteTexture(positions.Get(), places.data(), sizeof(Colour));
+    const ComPtr<ID3D12Resource> picture = gpu.Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto look = [&](Cache* cache, gpu::Pass* view, uint32_t number) {
+      cache->Start(view, view, {}, REMIX);
+      cache->BindMore(view, {{"positions", {.resource = positions.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                             {"bounce", {.resource = picture.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}});
+      gpu.Set(view, "Settings", "frame", frame++);
+      gpu.Set(view, "Paths", "bounce_width", WIDTH);
+      gpu.Set(view, "Paths", "bounce_height", HEIGHT);
+      gpu.Set(view, "Paths", "bounce_scale", 1u);
+      gpu.Set(view, "Paths", "bounce_range", 50.f);
+      gpu.Set(view, "Paths", "path_bounces", 2u);
+      gpu.Set(view, "Paths", "sharc_flags", REMIX.flags | (number << SHARC_VIEW_SHIFT));
+      gpu.Dispatch(view, WIDTH / 8, HEIGHT / 8, 1);
+      return gpu.ReadTexture<Colour>(picture.Get());
+    };
+    const auto share = [](const std::vector<Colour>& seen, const Colour& colour) {
+      return static_cast<double>(std::ranges::count(seen, colour)) / static_cast<double>(seen.size());
+    };
+    constexpr Colour BLACK = {};
+    constexpr Colour RED = {1.f, 0.f, 0.f, 0.f};
+    constexpr Colour GREEN = {0.f, 1.f, 0.f, 0.f};
+    constexpr Colour BLUE = {0.f, 0.f, 1.f, 0.f};
+    const double sky = 1.0 / static_cast<double>(places.size());
+    // How far the cells' light is from the room's (1, shown as 1 / 2), and how much of the wall has none.
+    const auto light_seen = [&](gpu::Pass* view) {
+      double light = 0.0;
+      size_t lit = 0;
+      for (const Colour& texel : look(&closed_cache, view, SHARC_VIEW_LIGHT)) {
+        lit += (texel[0] > 0.f) ? 1 : 0;
+        light += (texel[0] > 0.f) ? texel[0] : 0.0;
+      }
+      return std::pair{light / static_cast<double>(std::max<size_t>(lit, 1)), static_cast<double>(lit) / static_cast<double>(places.size())};
+    };
+    gpu::Pass view = view_of({});
+    closed_cache.Start(&shipped, &resolve, room_a, REMIX);
+    settle(&closed_cache, 200);
+    const auto [light, lit] = light_seen(&view);
+    Report(std::abs(light - 0.5) < 0.01 && lit > 0.98, std::format("the cells' light: {:.4f} on {:.4f} of the wall, known 0.5", light, lit));
+    const std::vector<Colour> searches = look(&closed_cache, &view, SHARC_VIEW_SEARCHES);
+    const std::vector<Colour> cells = look(&closed_cache, &view, SHARC_VIEW_CELLS);
+    Report(share(searches, BLUE) > 0.95 && share(searches, RED) < 0.02, std::format("the searches of a small cache: {:.4f} at the first place, {:.4f} red", share(searches, BLUE), share(searches, RED)));
+    // A cell's colour is its own: as many colours as cells the camera sees, and next to a texel mostly the same.
+    size_t same = 0;
+    for (size_t index = 1; index < cells.size(); ++index) same += (cells[index] == cells[index - 1]) ? 1 : 0;
+    const std::set<Colour> colours(cells.begin(), cells.end());
+    const size_t kept = closed_cache.Read().size();
+    Report(colours.size() > kept / 16 && colours.size() <= kept * 2 && static_cast<double>(same) / static_cast<double>(cells.size()) > 0.95,
+           std::format("the cells: {} colours, {} cells kept, {:.4f} of the texels as the one before", colours.size(), kept, static_cast<double>(same) / static_cast<double>(cells.size())));
+    // The places, by the keys themselves [NV: SHARC include\HashGridCommon.h:360-379: columns of 16 places, 8 texels each].
+    const auto places_wrong = [&](gpu::Pass* pass) {
+      const std::vector<Colour> shown = look(&closed_cache, pass, SHARC_VIEW_PLACES);
+      const std::vector<uint64_t> keys = closed_cache.Keys();
+      size_t wrong = 0;
+      size_t filled = 0;
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+          const size_t place = ((x / 8 / 16) * (HEIGHT / 8) * 16) + (size_t{y} / 8 * 16) + (x / 8 % 16);
+          const bool full = x % 8 < 7 && y % 8 < 7 && place < keys.size() && keys[place] != 0;
+          filled += full ? 1 : 0;
+          wrong += ((shown[(size_t{y} * WIDTH) + x] != BLACK) != full) ? 1 : 0;
+        }
+      }
+      return std::pair{wrong, filled};
+    };
+    const auto [wrong, filled] = places_wrong(&view);
+    Report(wrong == 0 && filled > 0, std::format("the places: {} texels filled, {} not as the keys", filled, wrong));
+    // One ray from the ball's wall lands evenly on the ball: through its hole as often as the hole is large.
+    open_cache.Clear();
+    const std::vector<Colour> empty = look(&open_cache, &view, SHARC_VIEW_HEAT);
+    Report(std::abs(share(empty, GREEN) - s) < 0.003 && std::abs(share(empty, RED) - (1.0 - s)) < 0.003 && share(empty, BLACK) >= sky,
+           std::format("the rays without a cell: {:.4f} one, {:.4f} more, known {:.4f} and {:.4f}", share(empty, GREEN), share(empty, RED), s, 1.0 - s));
+    const std::vector<Colour> known = look(&closed_cache, &view, SHARC_VIEW_HEAT);
+    Report(share(known, GREEN) > 0.8, std::format("the rays with the cells: {:.4f} one", share(known, GREEN)));
+    closed_cache.Clear();
+    Report(share(look(&closed_cache, &view, SHARC_VIEW_SEARCHES), RED) >= 1.0 - (2 * sky), "the searches of an empty cache: all red");
+
+    closed_cache.Start(&shipped, &resolve, room_a, REMIX);
+    settle(&closed_cache, 200);
+    gpu::Pass turned = view_of({{"surface_point.face_normal, records", "-surface_point.face_normal, records"}});
+    const double turned_lit = light_seen(&turned).second;
+    Report(turned_lit < 0.5, std::format("fault \"the cells asked by the other side\" caught: {:.4f} of the wall", turned_lit));
+    gpu::Pass miscounted = view_of({{"path_rays > 1u", "path_rays > 2u"}});
+    const double one = share(look(&open_cache, &miscounted, SHARC_VIEW_HEAT), GREEN);
+    Report(std::abs(one - s) > 0.003, std::format("fault \"two rays shown as one\" caught: {:.4f}, known {:.4f}", one, s));
+    gpu::Pass shifted = view_of({{"HashGridDebugOccupancy(id.xy,", "HashGridDebugOccupancy(id.yx,"}});
+    Report(places_wrong(&shifted).first > 0, "fault \"the places' rows as columns\" caught");
+    std::printf("[%.1f s]\n", seconds());
   }
   std::printf("%d failure(s), %.1f s\n", failures, seconds());
   return (failures == 0) ? 0 : 1;

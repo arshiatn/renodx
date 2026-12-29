@@ -4568,9 +4568,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Ray Tracing Debug View",
           .section = section,
           .tooltip = "A ray-traced effect's raw result as the picture (All: every one tiled), to check they work.\n"
-                     "Screen-Space AO: the game's or GT-VBAO's. Magenta: it made nothing (off or not traced).",
+                     "Screen-Space AO: the game's or GT-VBAO's. Magenta: it made nothing (off or not traced).\n"
+                     "Light Cache (with SHaRC Radiance Cache), NVIDIA's own checks. Cells: each in its colour.\n"
+                     "Places: green is in use, 10-20 % is good. Searches: blue is best, red is slow or not kept.\n"
+                     "Light Bounce Rays: green is one ray, red two or more. Light: what the cells hold.",
           .labels = {"Off", "Sun Shadows", "Ambient Occlusion", "Light Bounce", "Reflections", "Specular Occlusion",
-                     "Point Light Shadows", "Fog Shadows", "Screen-Space AO", "All"},
+                     "Point Light Shadows", "Fog Shadows", "Screen-Space AO", "All", "Light Cache Cells",
+                     "Light Cache Places", "Light Cache Searches", "Light Bounce Rays", "Light Cache Light"},
           .is_enabled = dlaa_on,
           .is_visible = [] { return internal::debug_view_drawn.load(); },
       },
