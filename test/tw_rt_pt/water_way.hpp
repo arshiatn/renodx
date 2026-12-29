@@ -101,6 +101,8 @@ class WaterWayTest {
     for (const Mirror mirror : {Mirror::MODULE, Mirror::HYBRID, Mirror::LATE}) {
       for (const bool bent : {false, true}) MirrorUnder(mirror, bent, std::nullopt);
     }
+    for (const bool bent : {false, true}) MirrorRecord(bent, std::nullopt);
+    MirrorRecord(false, Mutant("MUTANT_MIRROR_PLAYER_RANGE"));
     MirrorUnder(Mirror::MODULE, false, Mutant("MUTANT_MIRROR_PLAYER_RANGE"));
     MirrorUnder(Mirror::HYBRID, false, Fault{PATHS, "water_mirror_start = mirror;", "water_mirror_start = false;"});
     MirrorUnder(Mirror::LATE, false, Fault{LATE, "water_mirror_start = mirror;", "water_mirror_start = false;"});
@@ -683,6 +685,54 @@ class WaterWayTest {
     const double off = std::isfinite(light[0]) ? std::abs((light[0] / light[1] * count / expected) - 1.) : 1e9;
     const bool whole = pixels >= PICTURE_PIXELS / 20 && std::abs((light[1] / count / 2.) - 1.) < 0.02;  // the cube's light without a sheet
     Check(whole && (fault ? off > 3. * LIMIT : off <= LIMIT), std::format("{}: {:.4f} for {:.4f} of the light without the sheet ({:.4f}; {} pixels)", test, light[0] / light[1], expected / count, light[1] / count, pixels));
+  }
+
+  // What the denoiser is told of a mirror under a sheet: the water, at its own distance along the mirrored way and with its own level face, at every level.
+  void MirrorRecord(bool bent, const std::optional<Fault>& fault) {
+    constexpr float SHEET = 20.f;
+    const std::string test = std::format("V-6 the record of a mirror under a sheet, {}{}", bent ? "bent" : "straight", Planted(fault));
+    const std::array<double, 3> eye = {0., 2., -1.};
+    const PictureCamera camera = PictureCameraAt(eye, 0., -0.6);
+    std::optional<Picture> picture = Make({.f0 = 0.02f}, {.sheets = {SHEET}, .land = {0.f, 0.f, 0.5f}});
+    if (!picture) return Check(false, test + ": the scene");
+    picture->more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_WATER=0"};
+    picture->shared_defines = {"UNIFIED_PT", "PATH_REGIR"};
+    picture->bounce_range = SHEET / 2.f;
+    picture->fault = fault;
+    std::map<std::string, ComPtr<ID3D12Resource>> planes;  // rt_pt_psr.hlsli's
+    for (const auto& [name, format] : {std::pair{"pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT}, std::pair{"pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT}, std::pair{"pt_psr_albedo", DXGI_FORMAT_R32_UINT},
+                                       std::pair{"pt_psr_specular", DXGI_FORMAT_R32_UINT}, std::pair{"pt_psr_depth", DXGI_FORMAT_R32_FLOAT}, std::pair{"pt_psr_picture", DXGI_FORMAT_R16G16B16A16_FLOAT}}) {
+      planes[name] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, format);
+      picture->added[name] = {.resource = planes[name].Get(), .format = format};
+    }
+    Chain chain(&*picture);
+    chain.frame.lobes = true;
+    chain.frame.shine_whole = true;
+    chain.frame.sky_first = true;
+    chain.frame.psr = true;
+    twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain.frame);
+    chain.frame.water_bent = bent;
+    chain.Restart(800'000);
+    for (uint32_t number = 0; number < 3; ++number) {
+      if (!chain.WholeFrame(camera)) return Check(false, test + ": the kernels");
+    }
+    const std::vector<Row4> positions = picture->Positions();
+    const std::vector<float> distances = picture->HitDistance();
+    const std::vector<Row4> motions = gpu_->ReadTexture<Row4>(planes.at("pt_psr_motion").Get(), 16);
+    const std::vector<Row4> normals = gpu_->ReadTexture<Row4>(planes.at("pt_psr_normal").Get(), 16);
+    const auto stamp = static_cast<float>((chain.frame.index & 0x7FFFFFu) + 1u);
+    size_t mirrors = 0;
+    size_t wrong = 0;
+    std::string first;
+    for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
+      const Row4& place = positions[pixel];
+      if (!(place[3] > 0.f) || std::abs(place[1]) > 0.001f || std::abs(place[0]) > 3.2f || place[2] < 0.35f || place[2] > 5.4f) continue;
+      ++mirrors;
+      const double expected = SHEET * std::hypot(place[0] - eye[0], eye[1], place[2] - eye[2]) / eye[1];
+      if (motions[pixel][3] == stamp && std::abs((distances[pixel] / expected) - 1.) < 0.002 && std::abs(normals[pixel][1]) > 0.999f) continue;
+      if (++wrong == 1) first = std::format("; pixel {}: {:.3f} m for {:.3f}, normal y {:.4f}, stamp {} for {}", pixel, distances[pixel], expected, normals[pixel][1], motions[pixel][3], stamp);
+    }
+    Check(mirrors >= PICTURE_PIXELS / 20 && (fault ? wrong > mirrors * 9 / 10 : wrong == 0), std::format("{}: {} of {} pixels wrong{}", test, wrong, mirrors, first));
   }
 
   void OwnPixel(const std::optional<Fault>& fault) {

@@ -308,6 +308,9 @@ void CheckPresets() {
           std::format("R-2801: {} with the first ray's sky: flags {}, paths end below {}, shadow check {}, in arm k {}", preset.name, with_sky.flags,
                       with_sky.minimum_throughput, with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine,
                       unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
+    PtFrame other_water = frame;
+    other_water.water_bent = !frame.water_bent;
+    Check(MakePtConstants(other_water).flags == (with_sky.flags ^ PT_WATER_BENT), std::format("R-2386: {}, PLANTED the other form of water: flags {} for {}", preset.name, MakePtConstants(other_water).flags, with_sky.flags));
   }
   // Without caustics no path is joined at a surface that may lose its shine by the path before it (PT_NO_CAUSTICS): the library joins above its
   // threshold, the shine is lost up to PT_CAUSTIC_ROUGHNESS. Nothing else changes.
