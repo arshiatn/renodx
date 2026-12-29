@@ -21,6 +21,18 @@
   which is slower.
 - Changed: on **Intel Arc B-Series** ray tracing uses newer shader programs, which we could not test on an Arc card. If the picture is wrong or
   the game got slower, set the environment variable RENODX_TW_NO_DXR12=1 and tell us.
+- New: **DLSS / XeSS Sharpness** (was DLSS Sharpness): NVIDIA's sharpening works with XeSS too. Off by default. It no longer shows while FSR
+  runs. (Not run in game.)
+- Changed (64-bit): **Ambient Occlusion** (GT-VBAO) no longer darkens open ground and walls that nothing covers. This changes the picture at the
+  standard settings: such places get up to half a percent brighter, hardly visible. With Ray Reconstruction and Resolution Full it is 2 to 7 %.
+  The price: the faint shade 10 to 20 cm in front of very low steps (5 cm) gets about a third weaker, and very flat creases (under about
+  6 degrees) get lighter.
+- Changed (64-bit): **Global Illumination** without ray tracing: far open ground no longer blocks or lights itself. In rooms the bounced light
+  gets up to 0.4 % weaker.
+- Fixed: **Light Through Foliage** now also works when no building, fence or siege engine is in view: leaf shadows no longer jump from
+  half to full strength while you turn the camera.
+- Fixed (64-bit): **ray-traced shadows behind many leaves or blades of grass** no longer let the sun through or turn black where a ray passed more
+  than 64 or 256 holes. (Not run in game.)
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
   cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
   or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
