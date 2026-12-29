@@ -25832,7 +25832,7 @@ class RtScene12 {
         nrd_ambient_.denoiser->ToWritten(list);  // the trace writes REBLUR's input (PATH_AO_SIGNAL)
       }
 #endif
-      // SIGMA takes this build with or without NRD's AO: its grass ray is one nearest-hit ray (rt_sun_pixel.hlsli).
+      // SIGMA takes this build with or without NRD's AO: its noise can stand still here (rt_sun_pixel.hlsli SUN_NOISE_FRAME).
       list->SetPipelineState(((ao_hit_distance || nrd_sun) ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
 #if defined(RENODX_RRG)
       if (rrg_runs) {

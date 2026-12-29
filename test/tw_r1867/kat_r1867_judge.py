@@ -470,7 +470,7 @@ for path in ("P1", "P2"):
         parts.append(("INVALID", f"fog {[short(r['digests']['fog']) for r in fix]} matches no B2a run's {sorted(short(s) for s in fogs)} after {len(fix)} fix default runs" +
                       (" (NEED 1 more)" if more else " (cap reached)")))
     v = overall([p for p, _ in parts])
-    clause["2"] = (v, "; ".join(t for _, t in parts) + ("; candidate cap (MAX_CANDIDATES 64) not readable from digests: see the report" if v == "FAIL" else ""))
+    clause["2"] = (v, "; ".join(t for _, t in parts) + ("; helpers from before 12-29 had a cap of 64 candidates, not readable from digests: see the report" if v == "FAIL" else ""))
     # (3) Validity: the bug is seen in base.
     base_b2a = [r for r in b2a if r["arm"] == "base"]
     same = [f"{o} = {r['name']}" for o in ("bounce", "reflection") for r in base_b2a if base["digests"][o] == r["digests"][o]]
