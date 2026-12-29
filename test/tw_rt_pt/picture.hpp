@@ -695,6 +695,8 @@ class Picture {
     // The helper sends the rays of ReSTIR PT's passes for whole blocks of 8 pixels, the water's for the picture's own (rt_d3d12.hpp).
     const uint32_t block = (ray_generation && file != "rt_pt_water.hlsl") ? 8 : 1;
     const auto groups = [block](uint32_t pixels, uint32_t group) { return (((pixels + block - 1) / block * block) + group - 1) / group; };
+    // The sky's tiles: 128 of 1,024 picks, 256 a group (rt_d3d12.hpp BuildSkyTiles).
+    if (file == "rt_sky_tiles.hlsl") return gpu_->Run(kernel->second, bound, cbuffers, {4, 128, 1});
     if (!gpu_->Run(kernel->second, bound, cbuffers, {groups(PICTURE_WIDTH, kernel->second.group[0]), groups(PICTURE_HEIGHT, kernel->second.group[1]), 1})) return false;
     const twattila::dlaa_helper::PtPasses passes = twattila::dlaa_helper::PtPassesOf(constants.restirPT);
     if (!ray_generation || !group_tests || !((file == temporal_pass && passes.boiling_filter) || (file == spatial_pass && passes.firefly_test))) return true;

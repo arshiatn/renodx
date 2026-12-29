@@ -21,10 +21,12 @@
 
 namespace twattila::dlaa_helper {
 #define RT_PT_BIT    inline constexpr uint32_t
+#define RT_PT_FLOAT  inline constexpr float
 #define RT_PT_FLOAT4 std::array<float, 4>
 #else
 #include "Rtxdi/PT/ReSTIRPTParameters.h"
 #define RT_PT_BIT    static const uint
+#define RT_PT_FLOAT  static const float
 #define RT_PT_FLOAT4 float4
 #endif
 
@@ -66,6 +68,12 @@ RT_PT_BIT PT_LOBES = 128u;
 RT_PT_BIT PT_SHINE_WHOLE = 4096u;
 // PT_SKY_UNREAD: no pass reads own_sky this frame (rt_d3d12.hpp screen_light): neither its first ray's question nor its write.
 RT_PT_BIT PT_SKY_UNREAD = 64u;
+// PT_NO_CAUSTICS: behind a matte lobe a surface of a roughness up to PT_CAUSTIC_ROUGHNESS answers with its matte part alone, and no neighbour's
+// path is joined at such a surface: whether it shines there goes by the path before it, which differs from pixel to pixel.
+// src: Falcor@759aad0:Source/RenderPasses/PathTracer/PathTracer.h:177, PathTracer.slang:879-884, Params.slang:93 (the roughness).
+RT_PT_BIT PT_NO_CAUSTICS = 65536u;
+
+RT_PT_FLOAT PT_CAUSTIC_ROUGHNESS = 0.25f;
 
 // The paths a pixel traces a frame: written into the shader, as NVIDIA's RTXPT writes its counts of samples, so no ray keeps a best path
 // so far for a next one. src: spec:rtxpt@303b408:Rtxpt/Sample.cpp:1321-1326; the count is RTXDI's: rt_pt_host.hpp.
@@ -106,6 +114,7 @@ static_assert(offsetof(PtConstants, extra_mirror_bounces) == offsetof(PtConstant
 #endif
 
 #undef RT_PT_BIT
+#undef RT_PT_FLOAT
 #undef RT_PT_FLOAT4
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_CONSTANTS_H_

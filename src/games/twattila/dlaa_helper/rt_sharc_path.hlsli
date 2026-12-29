@@ -77,6 +77,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
       if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;
       break;
     }
+#if defined(BOUNCE_CAMERA_RANGE)
+    if (past_bounce_range) {
+      SER_CHECK(0u)
+      first_distance = query.CommittedRayT();
+      break;
+    }
+#endif
     PATH_SORT(PATH_ENDS_HERE)
     const float ray_length = query.CommittedRayT();
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();

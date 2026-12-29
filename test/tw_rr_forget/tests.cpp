@@ -33,6 +33,7 @@
 // tests.exe run <folder> <folder for the pictures> [shift | motion | planted | forgetful]: all arms and the verdict; with a word (run.ps1
 // -Fault): one seed at 3840 x 2160, must be red. `shift`: a2 is f1. `motion`: the sign is turned in every arm, so that m1 is the one with the
 // right motion. `planted`: p1 shows no old picture. `forgetful`: the reset flag at S + 1 in every arm but r1, r2 and a6.
+// tests.exe asleep | inputs <folder> <folder> [slow | unwired]: two questions of their own (cells.hpp), each with its planted fault.
 // Exit: 0 all controls hold (the answers are the text), 1 one does not (with a word: the one of that word alone), 2 setup, 3 out of time,
 // 4 with a word: another control.
 #include <algorithm>
@@ -53,6 +54,7 @@
 #include <vector>
 
 #include "../tw_rr_library.hpp"
+#include "cells.hpp"
 #include "pattern.h"
 
 namespace {
@@ -757,12 +759,14 @@ int Layer(const std::filesystem::path& folder) {
 
 int wmain(int argc, wchar_t** argv) {
   const std::wstring_view what = (argc > 1) ? argv[1] : L"";
-  if (what == L"judge") return JudgeTheJudge();
+  if (what == L"judge") return std::max(tw_rr_cells::JudgeCells(), JudgeTheJudge());
+  if (what == L"asleep" && (argc == 4 || (argc == 5 && std::wstring_view(argv[4]) == L"slow"))) return tw_rr_cells::Asleep(argv[2], argc == 5);
+  if (what == L"inputs" && (argc == 4 || (argc == 5 && std::wstring_view(argv[4]) == L"unwired"))) return tw_rr_cells::Inputs(argv[2], argc == 5);
   if (what == L"layer" && argc == 3) return Layer(argv[2]);
   constexpr std::array<std::wstring_view, 4> FAULTS = {L"shift", L"motion", L"planted", L"forgetful"};
   if (what == L"run" && (argc == 4 || (argc == 5 && std::ranges::find(FAULTS, argv[4]) != FAULTS.end()))) {
     return RunAll(argv[2], argv[3], argc == 5 ? argv[4] : L"");
   }
-  std::puts("tests.exe judge | layer <folder of nvngx_dlssd.dll> | run <that folder> <folder for the pictures> [shift | motion | planted | forgetful]");
+  std::puts("tests.exe judge | layer <folder of nvngx_dlssd.dll> | run <that folder> <folder for the pictures> [shift | motion | planted | forgetful] | asleep <the same two> [slow] | inputs <the same two> [unwired]");
   return 2;
 }

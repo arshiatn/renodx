@@ -38,6 +38,13 @@ static bool probe_running = false;
 #define MUTANT_LIVE true
 #endif
 
+// The Light Bounce's builds whose paths are each pixel's own, for a denoiser that takes them as they come (Ray Reconstruction): Bounced Light
+// Distance can end them at the first surface they meet (past_bounce_range). [OURS: not with ReSTIR GI or ReSTIR PT, whose neighbours would
+// carry light over the edge; NVIDIA has no program with both.]
+#if defined(PATH_ROULETTE) && !defined(GI_RTXDI) && !defined(NRD_HIT_CLAMP) && !defined(PATH_TEST_ROWS)
+#define BOUNCE_CAMERA_RANGE
+#endif
+
 // The Light Bounce's builds whose one ray also serves the shine of a pixel past the player's limit for reflection rays (PathTraceTexel, ReflectPixel
 // `served`): one ray a texel, its hits with their own materials and light, nothing between the ray and the picture that is not the shine's too
 // (samples shared with neighbours, NRD's own distances, the test rows).
@@ -1987,6 +1994,15 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 }
 #endif
 
+// Fewer paths than pixels and the even first direction under Ray Reconstruction: in the builds a request of theirs can reach
+// (rt_d3d12.hpp, PathConstants::sub_sampling): one path a pixel, nothing shared, RTXPT's files compiled in.
+#if defined(PATH_ROULETTE) && defined(PATH_FIREFLY) && defined(PATH_ONE_SAMPLE) && !defined(GI_RTXDI) && !defined(NRD_HIT_CLAMP) && !defined(PATH_TEST_ROWS)
+#define PATH_SUB_SAMPLING
+#include "./rt_sub_sampling.hlsli"
+#include "./rt_first_ray.hlsli"
+static const uint SUB_SAMPLING_EVEN_FIRST_RAY = 1u << 24;  // of `sub_sampling`
+#endif
+
 #if defined(PATH_ROULETTE)
 // RTXPT's realtime Russian roulette after a path vertex's scatter (R-1950's; the Light Bounce's paths in RTXDI's ReSTIR GI
 // form and those without reuse, PathTraceTexel's `roulette_runs`; the unified mode and the reflections'
@@ -2048,6 +2064,12 @@ static float nrd_first_hit = 1e30f;
 #define PATH_ENDS_HERE (vertex > PATH_BOUNCES || roulette_ended)
 #else
 #define PATH_ENDS_HERE (vertex > PATH_BOUNCES)
+#endif
+#if defined(BOUNCE_CAMERA_RANGE)
+// The pixel's surface lies past the player's Bounced Light Distance: its rays are sent all the same, and one that meets nothing brings the sky, but
+// what one meets gives no light [NV: dx12_forest_ray_tracing 86e32b7 shaders\renderer\raytrace_beauty_gi.rgen.hlsl:1168-1187 no bounce past
+// giMaxDistance, :1507-1519 the sky of the ray that is left; its default 50 m: renderer_settings.hpp:49].
+static bool past_bounce_range = false;
 #endif
 #if defined(SHARC)
 #include "./rt_sharc_path.hlsli"
@@ -2123,6 +2145,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
       }
       break;
     }
+#if defined(BOUNCE_CAMERA_RANGE)
+    if (past_bounce_range) {
+      SER_CHECK(0u)
+      first_distance = query.CommittedRayT();
+      break;
+    }
+#endif
     PATH_SORT(PATH_ENDS_HERE)
     if (vertex == 0u) first_distance = query.CommittedRayT();
 #if defined(PATH_CONE)
@@ -2679,9 +2708,35 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin, out DrawnFac
   return position;
 }
 
+// With the game's sun light the sky a texel's rays bring is kept for the light this surface sends back as the next frame's
+// paths meet it (ScreenSky), in this set.
+bool SkyKept() { return (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT); }
+uint SkySet() { return ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u; }
+
 // Path tracing: a bounce texel's arriving light (the Light Bounce's trace output); with ReSTIR GI its path's reservoir
 // for RTXDI's passes (GI_RTXDI).
 void PathTraceTexel(uint2 id) {
+#if defined(PATH_SUB_SAMPLING)
+  // `id` is a thread of the launch then. The pixels nobody traces have no light, as RTXPT's build pass leaves them [NV:
+  // StablePlanes, DenoisingLayers.hlsli:175], and the rest a traced one has. Before the thread's own pixel: one outside the picture
+  // still owes them.
+  if (SubSampled()) {
+    for (uint place = FirstUntracedPlace(id); place < SUB_SAMPLING_BLOCK_PIXELS; place += SubSamplingThreads()) {
+      uint2 hole;
+      if (!UntracedPixel(id, place, hole)) continue;
+      const float4 hole_position = positions[hole];  // the bounce is at the render size (rt_d3d12.hpp)
+      const bool hole_seen = hole_position.w > 0.f;
+      bounce[hole] = hole_seen ? float4(0.f, 0.f, 0.f, distance(hole_position.xyz, Camera())) : 0.f;
+      // [OURS OP-329: last frame's kept sky and the lit picture are read with their holes: right in the mean from 4 pixels away (2 at a half); a
+      // path that reads the pixel beside its start gets 1.02 / .98 of it, at a half 1.25.]
+      if (SkyKept()) own_sky[SkySet()][hole] = hole_seen ? float4(0.f, 0.f, 0.f, 1.f) : 0.f;  // w 0: ScreenSky's open-sky fallback
+    }
+    uint2 traced_pixel;
+    if (!TracedPixel(id, traced_pixel)) return;
+    id = traced_pixel;
+    fade_pixel = id;
+  }
+#endif
   // Every second pixel: the threads lie as the reservoirs, half as wide [NV: ReservoirAddressing.hlsli:24-32]; the raw light and its hit
   // distance stay there, at (x >> 1, y), as NRD's checkerboard wants them [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:403-416].
   const uint2 packed_id = id;
@@ -2700,10 +2755,8 @@ void PathTraceTexel(uint2 id) {
     surface_normal[id] = float4(normal, 0.f);
   }
 #endif
-  // With the game's sun light the sky its rays bring is kept for the light this surface sends back as the next frame's
-  // paths meet it (ScreenSky).
-  const bool sky_kept = (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
-  const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
+  const bool sky_kept = SkyKept();
+  const uint sky_set = SkySet();
 #if defined(GI_RTXDI)
   Reservoir reservoir = (Reservoir)0;
 #endif
@@ -2724,38 +2777,9 @@ void PathTraceTexel(uint2 id) {
 #endif
     return;
   }
-#if defined(CONTROL_SUBSAMPLE) && !defined(GI_RTXDI)
-  // U0r's Q2 arm (unified_pt.md A5.3; a control build's define, never a player's): paths at 3 of 4 texels a frame, a
-  // white-noise coin per texel and frame, the traced texels' light x 4 / 3 (the sky they keep too), the others none.
-  // src: RTXPT 1.9.0 Rtxpt\Shaders\Misc\SubSampling.h:14-23 (the traced pixels' throughput scaled by the rate's inverse,
-  // the others left with no radiance), :44 (rate 3 of 2 x 2), :55-60 (SubSampling_IsPixelSelected: STOCHASTIC_COMPACTED's
-  // white-noise coin); the scale as RTXPT applies it: PathTracerSample.hlsli:79-80 (the path's throughput); RTXPT turns
-  // sub-sampling off with ReSTIR DI or GI: SampleUI.h:165. deviation: no compaction (a skipped thread returns here); the
-  // bounce reaches RR through the game's lighting, so the holes are multiplied by its albedo (A5.3's note). Without reuse
-  // only (arm R0, as RTXPT pairs it), never with GI_RTXDI. A skipped texel keeps its
-  // guide (w) as a traced one and its kept-sky mark (own_sky w 1, light 0: w 0 would send the next frame's ScreenSky on
-  // to its next place, a bias). Not REBLUR-correct: its NRD hit distance is a miss (FirstRange), a traced texel's its
-  // rays' mean. Three more deviations, so a "not worth it" Q2 verdict covers this arm only (R-1799 S1 / S2):
-  // (a) the white-noise pattern alone: RTXPT's default is Sobol per 8 x 8 block, exactly 3 of 4 a block
-  // (SampleUI.h:232-233); (b) RTXPT sub-samples at 1 spp only (SubSampling.h:28), this arm skips a texel's whole
-  // path_samples; (c) the kept sky's holes travel: next frame every ScreenSky reader in the same build (the paths' screen
-  // hits, the reflections' HitLight, rt_cache_fill) reads 0 at 1 texel in 4 and 4 / 3 elsewhere: unbiased, but noise
-  // RTXPT's arm has not, so Q2's noise and RR numbers for the reflections and the cache are not the bounce's alone.
-  const float subsample_scale = 4.f / 3.f;
-  if (Random(uint4(id, frame, DIM_SUBSAMPLE)) >= 0.75f) {
-#if defined(NRD_HIT_TRACE)
-    bounce[id] = float4(0.f, 0.f, 0.f, FirstRange());
-#else
-    bounce[id] = float4(0.f, 0.f, 0.f, distance(position.xyz, Camera()));
-#endif
-#if defined(NRD_HIT_CLAMP)
-    if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = 2.f;
-#else
-    if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = FirstRange();
-#endif
-    if (sky_kept) own_sky[sky_set][id] = float4(0.f, 0.f, 0.f, 1.f);  // kept, no light (w 0: ScreenSky goes to the next place)
-    return;
-  }
+#if defined(PATH_SUB_SAMPLING)
+  // A traced pixel's path counts for the ones not traced from its start on, after every clamp of its light [NV: PathTracerSample.hlsl:79-81].
+  const float subsample_scale = SubSampled() ? (float)SubSamplingCycle() / (float)SubSamplingTraced() : 1.f;
 #else
   const float subsample_scale = 1.f;
 #endif
@@ -2768,6 +2792,9 @@ void PathTraceTexel(uint2 id) {
   const uint samples = max(path_samples, 1u);
 #endif
   const float first_range = FirstRange();
+#if defined(BOUNCE_CAMERA_RANGE)
+  past_bounce_range = bounce_camera_range > 0.f && position.w > bounce_camera_range;
+#endif
 #if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
   // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl has none]; Path Tracing at 0 Bounces has it after the
   // screen's surface [NV: PathTracerHandleHit.hlsli:490].
@@ -2775,6 +2802,9 @@ void PathTraceTexel(uint2 id) {
   roulette_colour = ((path_flags & PATH_GUIDES) != 0u)
                         ? guide_albedo[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
                         : UNSEEN_ALBEDO;
+#if defined(PATH_SUB_SAMPLING)
+  roulette_colour *= subsample_scale;  // the roulette and the torch votes see it, as RTXPT's throughput; the cache's `throughput` does not
+#endif
 #endif
 #if defined(PATH_NEEAT)
   path_place.pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
@@ -2860,6 +2890,11 @@ void PathTraceTexel(uint2 id) {
     float3 direction = CosineDirection(leaving_normal, first_pair.x, first_pair.y);
 #else
     float3 direction = CosineDirection(leaving_normal, Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)), Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+#if defined(PATH_SUB_SAMPLING)
+    if ((sub_sampling & SUB_SAMPLING_EVEN_FIRST_RAY) != 0u) {
+      direction = FirstRayDirection(leaving_normal, FirstRayNumbers(id));
+    }
+#endif
 #endif
     float first_distance;
     float3 first_normal;
@@ -3117,7 +3152,7 @@ void PathTraceTexel(uint2 id) {
 #elif defined(SHINE_FROM_BOUNCE)
   // Where the shine reads it back: never infinite (first_weight has no upper end, and black x infinity is no number), and to the nearest half
   // (at the peak of a narrow lobe the stored light is a small part of the ray's). [OURS OP-665: the light is stored without its albedo.]
-  bounce[packed_id] = float4(shine_asked ? StoredHalf(float4(min(arriving, 65504.f), 0.f)).rgb : arriving, distance(position.xyz, Camera()));
+  bounce[packed_id] = float4(shine_asked ? StoredHalf(float4(min(arriving, 65504.f), 0.f)).rgb : arriving * subsample_scale, distance(position.xyz, Camera()));
 #else
   bounce[packed_id] = float4(arriving / samples * subsample_scale, distance(position.xyz, Camera()));
 #endif

@@ -40,6 +40,10 @@
 // one more, a kept leaving sky's share by that lobe (M).
 // M (part sky_slots), a direction a pixel 0.04 to 0.1 radians beside a polished surface's mirror: the pick's part, the leaving ray's and
 //     that of a kept path that left there, each by the chance of the draws that the surface makes, and the first two together the whole sky: 1 %.
+// Part sky_tiles, K1 again where the pick takes an entry of the frame's sky tiles (CONTROL_SKY_TILES, rt_sky_tiles.hlsl): planted faults, the
+//     density of a map of 512 texels a side, the torches' tiles in place of the sky's. And their noise beside the walk's down the map
+//     (GroupsOfOneTile): a pixel's the same, the mean of 16 x 16 pixels, which share a tile, at most 1.30 times (1 + 255 / 1,024 by theory).
+//     Planted fault: the entry too by the group's number. That two frames' tiles differ, and a black map's, tw_rt_di asks.
 // NVIDIA room: none. K1 to K6 and M ask how this module's own shares, flags and cuts are joined. Looked at: RTXPT's convergence-test, RTXDI
 // FullSample's Cornell box and Khronos' MetalRoughSpheresNoTextures: they are drawn by their own programs, never by these passes, so none of the
 // planted faults here could show in them.
@@ -86,6 +90,13 @@ class SkyPickTest {
       for (const uint32_t bounces : {0u, 1u}) MeanOfThePick(bright, bounces, false);
       MeanOfThePick(bright, 1, true);
     }
+  }
+  // K1 and the noise where the paths take the sky from the frame's tiles.
+  void RunTiles() {
+    tiles_ = gpu_->Writable(uint64_t{TILES_PICKS} * 8);
+    for (const bool bright : {false, true}) MeanOfThePick(bright, 1, false, nullptr, true);
+    MeanOfThePick(true, 1, true, nullptr, true);
+    GroupsOfOneTile();
   }
   void RunKept() {
     for (const bool bright : {false, true}) AtTheFootOfAWall(bright);
@@ -140,6 +151,8 @@ class SkyPickTest {
  private:
   static constexpr double BAR = 0.005;
   static constexpr const char* BY_RAYS = "CONTROL_SKY_BY_RAYS";
+  static constexpr const char* BY_TILES = "CONTROL_SKY_TILES";
+  static constexpr uint32_t TILES_PICKS = 2 * 1024 * 128;  // the torches' powers' tiles, here empty, then the sky's (rt_rtxdi_bridge.hlsli SkyTiles)
   static constexpr std::array<float, 6> UNEVEN = {4.f, 1.f, 1.f, 0.25f, 2.f, 0.5f};
   static constexpr const char* BRIDGE = "rt_rtxdi_pt_bridge.hlsli";
 
@@ -202,6 +215,7 @@ class SkyPickTest {
   // What the initial pass stores for a frame, a pixel's brightness; nothing if a pass fails. The G-buffer is there.
   static std::vector<double> Stored(Picture* picture, const PictureCamera& camera, const PtFrame& frame, const std::vector<std::string>& defines) {
     const PtConstants constants = MakePtConstants(frame);
+    if (std::ranges::find(defines, BY_TILES) != defines.end() && !picture->Run("rt_sky_tiles.hlsl", {}, constants, camera, camera)) return {};
     if (!picture->Run("rt_pt_initial.hlsl", defines, constants, camera, camera) || !picture->Run("", {"PICTURE_STORED"}, constants, camera, camera)) return {};
     std::vector<double> light;
     light.reserve(PICTURE_PIXELS);
@@ -213,18 +227,26 @@ class SkyPickTest {
   }
 
   // More frames until three standard errors are under the bar; never another bar.
-  void MeanOfThePick(bool bright, uint32_t bounces, bool three_kinds, const Material* material = nullptr) const {
+  void MeanOfThePick(bool bright, uint32_t bounces, bool three_kinds, const Material* material = nullptr, bool by_tiles = false) const {
     const size_t LEAST = (material == nullptr) ? 256 : 1024;
     constexpr size_t MOST = 8192;
-    const std::string test = std::format("K1{}, {}, Bounces {}{}", On(material), bright ? "a bright side" : "Game's Look", bounces + 1, three_kinds ? ", sun and lamps too" : "");
+    const std::string test = std::format("K1{}, {}, Bounces {}{}{}", On(material), bright ? "a bright side" : "Game's Look", bounces + 1, three_kinds ? ", sun and lamps too" : "", by_tiles ? ", from tiles" : "");
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
     Picture picture = Under(bright ? &bright_ : &look_);
     picture.lamps_lit = three_kinds;
     picture.sun_up = three_kinds;
+    if (by_tiles) {
+      HangTiles(&picture);
+    }
     const ComPtr<ID3D12Resource> worn = Wear(material, &picture);
     if (!picture.Create() || !picture.Run("", {"PICTURE_GBUFFER"}, MakePtConstants(FrameAt(camera, 1)), camera, camera)) return Check(false, test + ": the scene");
     std::vector<Fault> builds = {Fault{}};
-    if (material != nullptr) {
+    if (by_tiles) {
+      if (bright && !three_kinds) {
+        builds.push_back({"the density of a map of 512", {{BRIDGE, "inverse_chance / SKY_TEXEL_DENSITY)", "inverse_chance / (0.25f * SKY_TEXEL_DENSITY))"}}});
+        builds.push_back({"the torches' tiles", {{BRIDGE, "RTXDI_RandomlySelectRISTile(coherent_rng, SkyTiles())", "RTXDI_RandomlySelectRISTile(coherent_rng, RegirLightTiles())"}}});
+      }
+    } else if (material != nullptr) {
       if (!three_kinds) builds.insert(builds.end(), material->faults.begin(), material->faults.end());
     } else if (three_kinds) {
       builds.push_back({"a kept sky weighed as if the other kinds had not been asked", {{BRIDGE, "  joined.M = 1.f;", "  joined.M = 1.f; if (sky_kept) joined.weightSum = sky_pick.weightSum;"}}});
@@ -243,7 +265,7 @@ class SkyPickTest {
         PtFrame frame = FrameAt(camera, static_cast<uint32_t>(apart.size()) + 1);
         frame.bounces = bounces;
         picture.changes = fault.changes;
-        const std::vector<double> picked = Stored(&picture, camera, frame, {});
+        const std::vector<double> picked = Stored(&picture, camera, frame, by_tiles ? std::vector<std::string>{BY_TILES} : std::vector<std::string>{});
         picture.changes.clear();
         const std::vector<double> by_rays = Stored(&picture, camera, frame, {BY_RAYS});
         if (picked.empty() || by_rays.empty()) return Check(false, test + ": the pass");
@@ -273,6 +295,59 @@ class SkyPickTest {
         Check(std::abs(off.value) - (3. * off.error) > 3. * BAR, text);
       }
     }
+  }
+
+  void HangTiles(Picture* picture) const { picture->added["regir_cells"] = {.resource = tiles_.Get(), .format = DXGI_FORMAT_R32G32_UINT, .elements = TILES_PICKS}; }
+
+  // The new paths' noise from frame to frame, of a pixel and of the mean of 16 x 16 of them, from the tiles over that by the walk.
+  void GroupsOfOneTile() const {
+    constexpr uint32_t FRAMES = 256;
+    constexpr uint32_t GROUP = 16;
+    constexpr uint32_t COLUMNS = PICTURE_WIDTH / GROUP;
+    constexpr uint32_t ROWS = PICTURE_HEIGHT / GROUP;
+    const std::string test = "K1, the noise of pixels that share a tile";
+    const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
+    Picture picture = Under(&bright_);
+    HangTiles(&picture);
+    if (!picture.Create() || !picture.Run("", {"PICTURE_GBUFFER"}, MakePtConstants(FrameAt(camera, 1)), camera, camera)) return Check(false, test + ": the scene");
+    // The variance over the frames, summed over the pixels and over the groups; empty: a pass failed.
+    const auto variances_of = [&](uint32_t first, const std::vector<std::string>& defines) {
+      std::array<std::vector<double>, 2> sums = {std::vector<double>(PICTURE_PIXELS), std::vector<double>(size_t{COLUMNS} * ROWS)};
+      std::array<std::vector<double>, 2> squares = sums;
+      std::vector<double> variances;
+      for (uint32_t number = 0; number < FRAMES; ++number) {
+        const std::vector<double> light = Stored(&picture, camera, FrameAt(camera, first + number), defines);
+        if (light.empty()) return variances;
+        std::vector<double> groups(sums[1].size());
+        for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          const uint32_t column = pixel % PICTURE_WIDTH / GROUP;
+          const uint32_t row = pixel / PICTURE_WIDTH / GROUP;
+          if (column < COLUMNS && row < ROWS) groups[(row * COLUMNS) + column] += light[pixel] / (GROUP * GROUP);
+        }
+        for (size_t kind = 0; kind < sums.size(); ++kind) {
+          const std::vector<double>& values = (kind == 0 ? light : groups);
+          for (size_t place = 0; place < values.size(); ++place) {
+            sums[kind][place] += values[place];
+            squares[kind][place] += values[place] * values[place];
+          }
+        }
+      }
+      for (size_t kind = 0; kind < sums.size(); ++kind) {
+        double whole = 0.;
+        for (size_t place = 0; place < sums[kind].size(); ++place) whole += (squares[kind][place] / FRAMES) - std::pow(sums[kind][place] / FRAMES, 2.);
+        variances.push_back(whole);
+      }
+      return variances;
+    };
+    const std::vector<double> walk = variances_of(1, {});
+    const std::vector<double> walk_again = variances_of(1 + FRAMES, {});
+    const std::vector<double> tiles = variances_of(1, {BY_TILES});
+    picture.changes = {{BRIDGE, "RTXDI_RandomlySelectEnvironmentLightUVFromRISTile(rng, tile,", "RTXDI_RandomlySelectEnvironmentLightUVFromRISTile(coherent_rng, tile,"}};
+    const std::vector<double> one_entry = variances_of(1, {BY_TILES});
+    if (walk.empty() || walk_again.empty() || tiles.empty() || one_entry.empty()) return Check(false, test + ": the pass");
+    std::printf("     %s: the walk's other %u frames: a pixel %.3f, a group %.3f of the first's\n", test.c_str(), FRAMES, walk_again[0] / walk[0], walk_again[1] / walk[1]);
+    Check(std::abs((tiles[0] / walk[0]) - 1.) <= 0.03 && tiles[1] / walk[1] <= 1.30, std::format("{}: a pixel's {:.3f} of the walk's (0.97 to 1.03), a group's {:.3f} (at most 1.30)", test, tiles[0] / walk[0], tiles[1] / walk[1]));
+    Check(one_entry[1] / walk[1] > 3., std::format("one entry a group is seen: {}: a group's {:.1f}", test, one_entry[1] / walk[1]));
   }
 
   void AtTheFootOfAWall(bool bright, const Material* material = nullptr) const {
@@ -848,6 +923,7 @@ class SkyPickTest {
   std::string repository_;
   std::string include_;
   ComPtr<ID3D12Resource> cube_;  // the sky of the shine
+  ComPtr<ID3D12Resource> tiles_;
   SkyMap look_;
   SkyMap bright_;
 };

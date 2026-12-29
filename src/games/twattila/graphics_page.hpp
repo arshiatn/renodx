@@ -475,6 +475,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   if (key == REFLECTIONS_ROW) return rays_reflect;
   if (key == "RayTracedReuseBalanced") return gi >= GI_PATHS && !reconstructs && !restir_pt;
   if (key == "PathTracingBounces") return gi >= GI_PATHS && !restir_pt;
+  if (key == "RayTracedPathsByDlss") return gi >= GI_PATHS && reconstructs && !restir_pt;
   if (key == "RayTracedSharcUpdates") {
     // Wherever the cache's update runs [NV: RTXPT 303b408 Rtxpt\AdvancedSample.cpp:262 and its rows AdvancedSampleUI.cpp:508, one question for
     // both], under ReSTIR PT without traced reflections too: there it keeps the colours off the screen (rt_core.hpp, RT_PATH_SHARC).
@@ -2282,6 +2283,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = restir_pt_on,
       });
       page.Add(new Setting{
+          .key = "PathTracedNoCaustics",
+          .binding = &b.rt->no_caustics,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Path Tracing without Caustics (Experimental)",
+          .section = section,
+          .tooltip = "Leaves out the light that shiny things throw onto dull ones: fewer bright specks, a little less light.\n"
+                     "Mirrors, shine and Water Caustics stay as they are.",
+          .labels = {"Off", "On"},
+          .is_visible = restir_pt_on,
+      });
+      page.Add(new Setting{
           .key = "PathTracedUnifiedReflections",
           .binding = &b.rt->unified_reflections,
           .value_type = SettingValueType::INTEGER,
@@ -2335,6 +2348,41 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
 #if defined(RENODX_TW_TRACED_GI_FORM)
+    // Two rows of each pixel's own paths: under Ray Reconstruction, not in ReSTIR PT (dlaa_helper/rt_path.hlsli BOUNCE_CAMERA_RANGE,
+    // PATH_SUB_SAMPLING); grey while another row shares the paths' samples between pixels.
+    const auto own_paths_shown = [path_gi, ray_reconstruction, restir_pt_on] { return path_gi() && ray_reconstruction() && !restir_pt_on(); };
+    const auto own_paths = [b, upscaling] {
+      const rt_scene::Settings settings = rt_scene::SettingsOf(*b.rt, *b.aa, 1.f);
+      return upscaling() && !rt_scene::internal::SharesSamples(settings, settings.ray_reconstruction, settings.unified);
+    };
+    page.Add(new Setting{
+        .key = "RayTracedBounceCameraRange",
+        .binding = &b.rt->bounce_camera_range,
+        .value_type = SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Bounced Light Distance (Experimental)",
+        .section = section,
+        .tooltip = "Surfaces farther from the camera than this get no light from other surfaces, only sun, torches and sky.\n"
+                   "Faster on slow cards, but far places look flat and dark. NVIDIA's forest demo uses 50 m. 0: no limit.",
+        .min = 0.f,
+        .max = 500.f,
+        .format = "%d m",
+        .is_enabled = own_paths,
+        .is_visible = own_paths_shown,
+    });
+    page.Add(new Setting{
+        .key = "RayTracedPathsByDlss",
+        .binding = &b.rt->paths_by_dlss,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Fewer Rays by DLSS Mode (Experimental)",
+        .section = section,
+        .tooltip = "Bounced light from fewer pixels, as in NVIDIA's path tracer: half of them in DLSS Performance and Ultra Performance,\n"
+                   "three of four in the other modes. Faster on slow cards, a little more noise.",
+        .labels = {"Off", "On"},
+        .is_enabled = own_paths,
+        .is_visible = own_paths_shown,
+    });
     page.Add(new Setting{
         .key = "PathTracedSkyLight",
         .binding = &b.rt->sky_light,

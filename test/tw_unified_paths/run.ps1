@@ -38,6 +38,17 @@ $mutants = @(
      Edit = '(runtime.sun_frame == runtime.frame && (shows_last || tw_unified_mutant == 5))' },
   @{ N = 6; Gate = 2; File = 'rt_core.hpp'; What = 'after a gap the sky on top of the game''s'; Anchor = '(runtime.path_ambient_on && runtime.path_frames != 0)'
      Edit = '(runtime.path_ambient_on && (runtime.path_frames != 0 || tw_unified_mutant == 6))' },
+  @{ N = 347; Gate = 2; File = 'rt_core.hpp'; What = 'Path Tracing without Caustics not told'; Anchor = '(runtime.settings.no_caustics ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS'
+     Edit = '((runtime.settings.no_caustics && tw_unified_mutant != 347) ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS' },
+  @{ N = 348; Gate = 2; File = 'rt_core.hpp'; What = 'Bounced Light Distance not told'; Anchor = '.camera_range = runtime.settings.bounce_camera_range * RangeScale(),'
+     Edit = '.camera_range = (tw_unified_mutant == 348 ? 0.f : runtime.settings.bounce_camera_range * RangeScale()),' },
+  @{ N = 351; Gate = 16; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'fewer paths than pixels with shared samples'
+     Anchor = '((runtime.settings.preset_paths && !shares) ?'
+     Edit = '((runtime.settings.preset_paths && (tw_unified_mutant == 351 || !shares)) ?' },
+  @{ N = 352; Gate = 1; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'Fewer Rays by DLSS Mode asked for the Rays step'; Anchor = 'sliders.paths_by_dlss != 0.f && ray_reconstruction && !one_ray &&'
+     Edit = 'sliders.paths_by_dlss != 0.f && ray_reconstruction && (tw_unified_mutant == 352 || !one_ray) &&' },
+  @{ N = 349; Gate = 34; File = 'graphics_page.hpp'; What = 'Bounced Light Distance shown in ReSTIR PT'; Anchor = 'return path_gi() && ray_reconstruction() && !restir_pt_on(); };'
+     Edit = 'return path_gi() && ray_reconstruction() && (tw_unified_mutant == 349 || !restir_pt_on()); };'; AttilaOnly = $true },
   @{ N = 7; Gate = 2; File = 'rt_core.hpp'; What = 'the bounce asks without its frame''s trace'; Anchor = '| ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)'
      Edit = '| ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask || tw_unified_mutant == 7)' },
   @{ N = 8; Gate = 2; File = 'rt_core.hpp'; What = 'asked without a denoiser running'
@@ -617,6 +628,8 @@ $mutants = @(
   # Gate 39: Attila 64's program alone has the lines.
   @{ N = 240; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'the rays before the game''s decals'; Anchor = 'traces_here = !internal::TraceReadsNormals('
      Edit = 'traces_here = tw_unified_mutant == 240 ? true : tw_unified_mutant == 241 ? false : !internal::TraceReadsNormals(' },
+  @{ N = 350; Gate = 39; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'the guides not told for the AO at every pixel'; Anchor = '(((runtime.settings.ambient_half || AoTakesNormal(runtime.settings, reconstructed) ||'
+     Edit = '(((runtime.settings.ambient_half || (tw_unified_mutant != 350 && AoTakesNormal(runtime.settings, reconstructed)) ||' },
   # 241's edit is mutant 240's line.
   @{ N = 241; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'rays that read no normal left to the sun draw too'; Anchor = 'tw_unified_mutant == 241 ? false : '
      Edit = 'tw_unified_mutant == 241 ? false : ' },

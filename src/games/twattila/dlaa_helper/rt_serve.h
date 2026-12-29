@@ -419,7 +419,7 @@ struct SharedField {
   SharedMember member;
   uint32_t version = 0;
 };
-inline constexpr std::array<SharedField, 26> SHARED_FIELDS = {{
+inline constexpr std::array<SharedField, 27> SHARED_FIELDS = {{
     {.name = "rt_shadow_rays", .member = &dlaa_bridge::Shared::rt_shadow_rays},
     {.name = "rt_sun_softness", .member = &dlaa_bridge::Shared::rt_sun_softness},
     {.name = "rt_light_size", .member = &dlaa_bridge::Shared::rt_light_size},
@@ -428,6 +428,7 @@ inline constexpr std::array<SharedField, 26> SHARED_FIELDS = {{
     {.name = "rt_grass_shadow_range", .member = &dlaa_bridge::Shared::rt_grass_shadow_range},
     {.name = "rt_bounce_rays", .member = &dlaa_bridge::Shared::rt_bounce_rays},
     {.name = "rt_bounce_range", .member = &dlaa_bridge::Shared::rt_bounce_range},
+    {.name = "rt_bounce_camera_range", .member = &dlaa_bridge::Shared::rt_bounce_camera_range, .version = dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION},
     {.name = "rt_path_bounces", .member = &dlaa_bridge::Shared::rt_path_bounces},
     {.name = "rt_path_samples", .member = &dlaa_bridge::Shared::rt_path_samples},
     {.name = "rt_reflection_range", .member = &dlaa_bridge::Shared::rt_reflection_range},

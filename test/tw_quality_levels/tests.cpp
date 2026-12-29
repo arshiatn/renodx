@@ -105,6 +105,7 @@ constexpr const char* UPDATES = "RayTracedSharcUpdates";
 constexpr const char* TORCHES = "RayTracedTorchQuality";
 constexpr const char* LISTS = "RayTracedTorchLists";
 constexpr const char* EXACT = "RayTracedNrdExact";
+constexpr const char* FEWER = "RayTracedPathsByDlss";
 constexpr const char* CAUSTICS = "WaterCaustics";
 constexpr const char* JOINED = "RayTracedSharcDepth";  // the row that joins in the made-up newer table; no shipped table has it
 
@@ -239,6 +240,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {TORCHES, {0.f, 0.f, 0.f, 4.f}},
     {EXACT, {0.f, 0.f, 0.f, 0.f}},
     {CAUSTICS, {0.f, 1.f, 1.f, 1.f}},
+    {FEWER, {1.f, 0.f, 0.f, 0.f}},
 });
 
 static bool WhatIsWritten() {
@@ -672,8 +674,8 @@ static bool SavedLevels() {
       game.Set(UPDATES, 2.f);
       Save();
     }
-    // (Such a build has neither Torch Light Quality nor NRD Exact Light.)
-    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, page::LEVEL_CAUSTICS_KEY, TORCHES, EXACT}) Forget(key);
+    // (Such a build has neither Torch Light Quality nor NRD Exact Light nor Fewer Rays by DLSS Mode.)
+    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, page::LEVEL_CAUSTICS_KEY, TORCHES, EXACT, FEWER}) Forget(key);
     if (!named) Forget(UPDATES);
     const Game game(NVIDIA);
     page::RunLevelRule();

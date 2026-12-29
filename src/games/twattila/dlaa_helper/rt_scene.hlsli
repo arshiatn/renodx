@@ -1861,8 +1861,7 @@ static const uint DIM_DI_INITIAL = 37u << 12;   // rt_di_initial: its candidates
 static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
 static const uint DIM_KEPT_SKY_SEARCH = 40u << 12;  // rt_path.hlsli ScreenSky: its search's start (lanes the pixel, frame)
-static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
-// 42u << 12 to 44u << 12: gone.
+// 41u << 12 to 44u << 12: gone.
 // 45u << 12: RT AO at Half Resolution (NVIDIA)'s rays (rt_ao_half.hlsl DIM_AO_HALF, ray x 2 + 0 / 1), declared there.
 // 50u << 12 and 62u << 12: AMD FSR Ray Regeneration's leaves and its shine colour's noise (rt_rrg_pack.hlsl), declared there.
 // ReSTIR GI's passes in RTXDI's form (rt_gi_bridge.hlsli GiSampler; Pcg4d lane .y).

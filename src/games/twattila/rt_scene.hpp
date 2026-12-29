@@ -177,6 +177,7 @@ struct Sliders {
   float unified_bounces = 1.f;  // lit surfaces past the first: 1 (RTXDI's default) to 3
   float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m; Attila 64: both forms' Range (LIGHT_RANGE_METRES)
   float unified_reflections = 0.f;  // Reflections in Path Tracing: 0 Shared Paths, 1 Own Pass
+  float no_caustics = 0.f;          // Path Tracing without Caustics (graphics_page.hpp's row)
   // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128 (RT_LIGHT_LIST: no such row, every torch)
@@ -218,6 +219,8 @@ struct Sliders {
 #endif
 #if defined(RENODX_TW_TRACED_GI_FORM)
   float sky_light = 0.f;  // Sky Light (graphics_page.hpp's row): 0 Game's Look, 1 NVIDIA's
+  float bounce_camera_range = 0.f;  // Bounced Light Distance (graphics_page.hpp's row): metres, 0 no limit
+  float paths_by_dlss = 0.f;        // Fewer Rays by DLSS Mode (graphics_page.hpp's row)
 #endif
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
@@ -383,6 +386,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_bounce_rays = std::min(static_cast<uint32_t>(sliders.light_bounce_rays) * rays_of(sliders.rays_paths), 16u),
 #if defined(RENODX_TW_TRACED_GI_FORM)
       .light_bounce_range = LIGHT_RANGE_METRES[std::clamp(static_cast<int>(sliders.unified_range), 0, 3)],
+      .bounce_camera_range = sliders.bounce_camera_range,
 #else
       .light_bounce_range = sliders.light_bounce_range,
 #endif
@@ -489,6 +493,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .unified = unified,
       .unified_quality = std::array<uint32_t, 3>{1u, 0u, 2u}[std::clamp(static_cast<int>(sliders.unified_quality), 0, 2)],
       .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
+      .no_caustics = sliders.no_caustics != 0.f,
       .reflections_unified = reflections_unified,
       .bounce_pt = bounce_pt,
       .bounce_pt_full = bounce_pt_full,
@@ -510,6 +515,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .ray_reconstruction = ray_reconstruction,
       .guides_rewritten = ray_reconstruction && !anti_aliasing::last_guides_shader.empty()
                           && (anti_aliasing::LastGuidesAsked().fogged || anti_aliasing::LastGuidesAsked().gray),
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      // Before the tone mapper, RTXPT's place: behind its curve the untraced pixels and the others' scale no longer meet in the mean.
+      .preset_paths = sliders.paths_by_dlss != 0.f && ray_reconstruction && !one_ray && anti_aliasing::internal::BeforeToneMap(feature_settings::AaSettings(aa)),
+#endif
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .smooth_edges = static_cast<uint32_t>(sliders.smooth_edges),
@@ -550,9 +559,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // no surface (Settings::cheap_fog_alone).
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
-  // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the Denoiser row alone: whether Ray
-  // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
-  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
+  // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the rows alone: whether Ray Reconstruction denoises is known only
+  // at the trace (NrdAsked), so both ways are asked.
+  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false) || internal::TraceTakesGuides(settings, settings.nrd, settings.ray_reconstruction);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
   aa->sky_picture = settings.sky_picture;
@@ -617,6 +626,11 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // Neither reflections nor real torches: the guides tell Ray Reconstruction the width of the highlight the game's own look gives the
   // torches [NV: DLSS-RR guide 3.4.4: the surface's linear roughness; RTXDI FullSample PT/FinalShading.hlsl:206, the one it shades by].
   aa->game_shine = settings.local_lights && !settings.reflections && !aa->reflection_squared_lobe && dlaa_bridge::bridge.reconstructing;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Nor any light of ours that shines: the surface's own roughness (GlossRoughness). The other lobe is as wide as the rays that are drawn from it
+  // and says 0.32 for all that is rougher [NV: DLSS-RR guide 310.9.16 3.4.4].
+  aa->reflection_squared_lobe = aa->reflection_squared_lobe || (!settings.reflections && !aa->game_shine && dlaa_bridge::bridge.reconstructing);
+#endif
 }
 
 // The TW games' view: DLAA's (anti_aliasing.hpp); a rigid draw DLAA's motion saw moving stays out of the scene.

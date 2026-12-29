@@ -69,7 +69,7 @@ FAULTS = [
   ("a field after v87's without a version", "  uint64_t rt_volume_torches[2] = {};\n", "  uint64_t rt_volume_torches[2] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v89's without a version", "  float rt_smoke_brightness = 0.f;", "  uint64_t rt_new = 0;\n  float rt_smoke_brightness = 0.f;"),
   ("a field after the fog march's without a version", "  uint32_t rt_air_fill = 0;\n", "  uint32_t rt_air_fill = 0;\n  uint64_t rt_new = 0;\n"),
-  ("a field after v99's without a version", "  uint32_t rt_bounce_strength_fill = 0;\n", "  uint32_t rt_bounce_strength_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v99's without a version", "  float rt_bounce_camera_range = 0.f;\n", "  float rt_bounce_camera_range = 0.f;\n  uint64_t rt_new = 0;\n"),
   ("a field after v107's without a version", "  uint32_t rt_smooth_edges_end = 0;  // the block ends on 8 bytes\n", "  uint32_t rt_smooth_edges_end = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v116's without a version", "  uint32_t rt_capture_rows[RT_CAPTURES] = {};\n", "  uint32_t rt_capture_rows[RT_CAPTURES] = {};\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),

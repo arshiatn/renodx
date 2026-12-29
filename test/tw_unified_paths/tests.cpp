@@ -214,6 +214,7 @@ struct Words {
   float ambient_range = 0.f;
   bool operator==(const Words&) const = default;
   float strength = 0.f;
+  float camera_range = 0.f;  // Bounced Light Distance
 };
 static std::mutex words_mutex;
 static std::vector<Words> asked;
@@ -479,9 +480,17 @@ static bool Rows(Scene* /*scene*/) {
     sliders.unified_bounces = 1.f + static_cast<float>((set >> 2) % 3);
     sliders.unified_quality = static_cast<float>(set % 3);
     sliders.unified_range = static_cast<float>(set % 4);
+    sliders.no_caustics = on(3);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    sliders.bounce_camera_range = 50.f * on(4);
+#endif
     sliders.torch_quality = static_cast<float>(set % 5);
     const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
     core::Settings want = map();
+    EXPECT(want.no_caustics == (sliders.no_caustics != 0.f));
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    EXPECT(want.bounce_camera_range == sliders.bounce_camera_range);
+#endif
     EXPECT(!want.unified && want.torch_quality == set % 5);
     // Off: as without the place, whatever keeps it from running.
     sliders.unified = 1.f;
@@ -596,6 +605,33 @@ static bool Rows(Scene* /*scene*/) {
   }();
   core::internal::scene_shaders = shaders;
   EXPECT(cloth_right);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Fewer Rays by DLSS Mode: for Path Tracing's own paths under Ray Reconstruction, whose picture comes before the tone mapper.
+  namespace upscaler = twattila::anti_aliasing::internal;
+  static const std::array<twattila::anti_aliasing::SceneReader, 1> READER = {};
+  const auto readers = std::exchange(upscaler::scene_readers.readers, std::span<const twattila::anti_aliasing::SceneReader>());
+  const bool fewer_right = [&] {
+    core::Sliders sliders;
+    sliders.paths_by_dlss = 1.f;
+    sliders.light_bounce = 2.f;
+    aa_sliders.dlss_input = 0.f;  // before the tone mapper, Attila's own
+    EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    upscaler::scene_readers.readers = READER;
+    EXPECT(core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    sliders.light_bounce = 1.f;
+    EXPECT(core::SettingsOf(sliders, aa_sliders, 1.f).path_one_ray && !core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    sliders.light_bounce = 2.f;
+    aa_sliders.ray_reconstruction = 0.f;
+    const bool without = core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths;
+    aa_sliders.ray_reconstruction = 1.f;
+    EXPECT(!without);
+    sliders.paths_by_dlss = 0.f;
+    EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    return true;
+  }();
+  upscaler::scene_readers.readers = readers;
+  EXPECT(fewer_right);
+#endif
   return true;
 }
 
@@ -614,6 +650,20 @@ static bool BattleStart(Scene* scene) {
   EXPECT(mode(second) && sky(second) == SKY && second.held);
   const Bounced third = BounceFrame(scene, {});
   EXPECT(mode(third) && sky(third) == SKY && !third.held);
+  // Path Tracing without Caustics and Bounced Light Distance (in the game's units on the campaign map), each as its row says.
+  EXPECT(third.bounce->camera_range == 0.f);
+  scene->settings.no_caustics = true;
+  scene->settings.bounce_camera_range = 50.f;
+  const Bounced without_caustics = BounceFrame(scene, {});
+  scene->settings.no_caustics = false;
+  const float metre = std::exchange(core::internal::host.campaign_metre, 0.25f);
+  twattila::frame_history::campaign_frames.store(1);
+  const float on_the_map = 50.f * core::internal::RangeScale();
+  twattila::frame_history::campaign_frames.store(0);
+  core::internal::host.campaign_metre = metre;
+  scene->settings.bounce_camera_range = 0.f;
+  EXPECT(without_caustics.bounce.has_value() && without_caustics.bounce->restir == (ASK | SkyForm(without_caustics.bounce->paths) | bridge_api::RT_RESTIR_NO_CAUSTICS)
+         && without_caustics.bounce->camera_range == 50.f && on_the_map == 12.5f);
   // A refused trace: no bounce asked; the next frame goes on with the sky.
   const Bounced refused = BounceFrame(scene, {.refuse = 1});
   EXPECT(refused.trace.has_value() && !refused.bounce.has_value());
@@ -795,12 +845,13 @@ static bool TracePlace(Scene* scene) {
     bool reconstructing;
     bool reads_normal;
   };
-  const std::array<Cell, 9> cells = {{
+  const std::array<Cell, 10> cells = {{
       {"AO at half resolution, Ray Reconstruction", {.ambient_occlusion = true, .ambient_half = true}, true, true},
       {"AO at half resolution, NRD", {.ambient_occlusion = true, .ambient_half = true, .nrd = true}, false, true},
       {"AO at half resolution, Built-in", {.ambient_occlusion = true, .ambient_half = true}, false, true},
       {"AO at every pixel, NRD", {.ambient_occlusion = true, .nrd = true}, false, true},
-      {"AO at every pixel, Ray Reconstruction", {.ambient_occlusion = true}, true, false},
+      {"AO at every pixel, Ray Reconstruction", {.ambient_occlusion = true}, true, ATTILA64},
+      {"AO at every pixel, Built-in", {.ambient_occlusion = true}, false, false},
       {"the soft sun, Built-in", {.sun_shadows = true, .sun_softness = 0.5f}, false, true},
       {"a hard sun, Built-in", {.sun_shadows = true, .sun_softness = 0.f}, false, false},
       {"the sun and the paths, NRD", {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .nrd = true}, false, true},
@@ -810,6 +861,21 @@ static bool TracePlace(Scene* scene) {
     const std::unique_lock lock(words_mutex);
     return std::ranges::count(asked, 1u, &Words::kind);
   };
+  // The request says that this frame's guides are there wherever its rays read their normal.
+  const bool before = std::exchange(core::internal::host.guides_before_trace, true);
+  const auto written = std::exchange(core::internal::host.guides_written, [] { return true; });
+  bool told = true;
+  for (const Cell& cell : cells) {
+    scene->settings = cell.settings;
+    bridge_api::bridge.reconstructing = cell.reconstructing;
+    Present(scene);
+    TraceAt(scene, Place::SUN);
+    const std::optional<Words> trace = Asked(1);
+    told = told && trace.has_value() && ((trace->scene & bridge_api::RT_SCENE_AO_GUIDES) != 0u) == cell.reads_normal;
+  }
+  core::internal::host.guides_before_trace = before;
+  core::internal::host.guides_written = written;
+  EXPECT(told);
   for (const Cell& cell : cells) {
     scene->settings = cell.settings;
     bridge_api::bridge.reconstructing = cell.reconstructing;
@@ -1452,9 +1518,11 @@ static bool Sharing(Scene* scene) {
   scene->settings.ray_reconstruction = true;
   scene->settings.reuse_balanced = 1;
   float sun_softness = -1.f;  // of the last frame's trace
+  uint32_t restir = 0;        // of its bounce
   const auto word = [&](bool reconstructing) {
     const Bounced frame = BounceFrame(scene, {.reconstructing = reconstructing});
     sun_softness = (frame.trace.has_value() ? frame.trace->sun_softness : -1.f);
+    restir = (frame.bounce.has_value() ? frame.bounce->restir : UINT32_MAX);
     return frame.bounce.has_value() ? frame.bounce->paths : UINT32_MAX;
   };
   for (int frame = 0; frame < 160; ++frame) word(true);
@@ -1496,6 +1564,15 @@ static bool Sharing(Scene* scene) {
   EXPECT((word(true) & (REUSE | RECONSTRUCTED)) == (REUSE | RECONSTRUCTED));
   scene->settings.unified = false;
   EXPECT((word(true) & REUSE) == 0u);
+  // Fewer paths than pixels: only where every pixel has its own.
+  const auto fewer = [&](bool reconstructing) { return (word(reconstructing), (restir & bridge_api::RT_RESTIR_PRESET_PATHS) != 0u); };
+  EXPECT(!fewer(true));
+  scene->settings.preset_paths = true;
+  EXPECT(fewer(true) == ATTILA64 && !fewer(false));
+  scene->settings.lights_in_bounce = true;
+  EXPECT(!fewer(true));
+  scene->settings.lights_in_bounce = false;
+  scene->settings.preset_paths = false;
   return true;
 }
 
@@ -2532,6 +2609,9 @@ static bool ShineRows(Scene* /*scene*/) {
   constexpr const char* ROW = "PathTracedUnifiedReflections";
   constexpr const char* HAZE = "RayTracedReflectionFog";
   constexpr const char* FAINT = "RayTracedReflectionFaint";
+  constexpr const char* CAUSTICS = "PathTracedNoCaustics";
+  constexpr const char* DISTANCE = "RayTracedBounceCameraRange";
+  constexpr const char* FEWER = "RayTracedPathsByDlss";
   PageRows& rows = Page();
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& { return **std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
   const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
@@ -2567,6 +2647,7 @@ static bool ShineRows(Scene* /*scene*/) {
     page::ChooseAo(rows.bindings, page::AO_PATHS);
     EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && !shown(TAKEN) && !shown(STEADY));
     EXPECT(row(FAINT).default_value == 0.f && row(FAINT).labels.size() == 3 && !row(FAINT).is_enabled());  // the paths bring the shine
+    EXPECT(row(CAUSTICS).default_value == 0.f && row(DISTANCE).default_value == 0.f && row(FEWER).default_value == 0.f && shown(CAUSTICS) && !shown(DISTANCE) && !shown(FEWER));
     *row(ROW).binding = 1.f;
     EXPECT(shown(ROW) && shown(TAKEN) && row(FAINT).is_enabled());
     *row(ROW).binding = 0.f;
@@ -2581,6 +2662,14 @@ static bool ShineRows(Scene* /*scene*/) {
     core::internal::host.environment_copy = ANY_COPY;
     page::ChooseGi(rows.bindings, page::GI_PATHS);
     EXPECT(!shown(ROW) && shown(TAKEN));
+    // Ray Reconstruction alone takes each pixel's own paths, which the distance and Fewer Rays by DLSS Mode are for.
+    EXPECT(!shown(CAUSTICS) && shown(DISTANCE) && shown(FEWER));
+    rows.aa.ray_reconstruction = 0.f;
+    EXPECT(!shown(DISTANCE) && !shown(FEWER));
+    rows.aa.ray_reconstruction = 1.f;
+    page::ChooseGi(rows.bindings, page::GI_OFF);
+    EXPECT(!shown(CAUSTICS) && !shown(DISTANCE));
+    page::ChooseGi(rows.bindings, page::GI_PATHS);
     // Steadier Water: under whole reflections with the Built-in denoiser alone, elsewhere always.
     for (const bool whole : {true, false}) {
       core::internal::host.environment_copy = whole ? std::span<const uint8_t>(ANY_COPY) : std::span<const uint8_t>();
@@ -4458,7 +4547,7 @@ int main(int count, char** /*arguments*/) {
                          .scale = (kind == 2) ? shared->rt_bounce_scale : 0u, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
                          .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size,
-                         .cube_count = (kind == 2 || kind == 3) ? shared->rt_environment_count : 0u, .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f});
+                         .cube_count = (kind == 2 || kind == 3) ? shared->rt_environment_count : 0u, .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f, .camera_range = (kind == 2) ? shared->rt_bounce_camera_range : 0.f});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u) | pipelines.load();

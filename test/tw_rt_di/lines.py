@@ -16,7 +16,17 @@ RECORDS = "      if (environment_ && (request != 4 || shared.rt_environment_coun
 SEGMENT = "      segments.AllocateSegment(LIGHT_POWER_TILE_SIZE * LIGHT_POWER_TILES);\n"
 KEEPS = "    if ((regir_cells_ || light_pdf_) && !sky_tiles_used && ("
 DRAWS = "        if (with_sky && decided.sky_by_map) {\n"
-WAITS = "          list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);\n          list->ResourceBarrier(1, &uav_barrier);\n        }\n#endif\n"
+DRAWN = "          BuildSkyTiles(list);\n        }\n#endif\n"
+WAITS = "    list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);\n    const D3D12_RESOURCE_BARRIER written = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};\n    list->ResourceBarrier(1, &written);\n"
+# ReSTIR PT's paths out of the same tiles (CONTROL_SKY_TILES).
+PATHS_PIPELINE = "                        || (PT_SKY_BY_TILES && pt_frame.sky_picked && !(sky_tiles_pipeline_ && regir_pipeline_)),\n"
+PATHS_ROOM = "          if (words.empty() && !EnsurePt("
+PATHS_ASK = "          if (PT_SKY_BY_TILES && words.empty() && pt_frame.sky_picked) {\n            pt_sky_tiles_frame_ = frame;\n"
+PATHS_REFUSED = "            if (!EnsureTorchCells()) {\n              words = \" memory\";\n            }\n"
+PATHS_KEEP = "    bool sky_tiles_used = pt_sky_tiles_frame_ != UINT32_MAX && pt_sky_tiles_frame_ + unused_frames >= frame;\n"
+PATHS_DRAW = "        if (PT_SKY_BY_TILES && pt_module && sky_form_ != 0) {\n          BuildSkyTiles(list);\n        }\n"
+PATHS_PASS = "        if (pt_module) {\n          // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/ReSTIRPTRenderPasses.cpp:84-144.\n"
+PATHS_BYTES = "    if (pt_reservoirs_) return sky_tiles;\n"
 PASSES = "        for (size_t pass = 0; decided.neeat == nullptr && pass < di_passes.size(); ++pass) {\n"
 
 
@@ -44,7 +54,14 @@ CHECKS = (
     ("the sky's tiles have a part of their own in front of the torches' cells", lambda source: SEGMENT * 2 in source, (SEGMENT * 2, SEGMENT)),
     ("their buffer stays while the sky alone reads it", lambda source: KEEPS in source, (KEEPS, KEEPS.replace("!sky_tiles_used && ", ""))),
     ("they are drawn in every frame, and waited for, before the pass that takes them",
-     lambda source: -1 < source.find(DRAWS) < source.find(WAITS) < source.find(PASSES), (WAITS, WAITS.replace("          list->ResourceBarrier(1, &uav_barrier);\n", ""))),
+     lambda source: -1 < source.find(DRAWS) < source.find(DRAWN) < source.find(PASSES) and WAITS in source, (WAITS, WAITS.replace("    list->ResourceBarrier(1, &written);\n", ""))),
+    ("the paths do not run without the tiles' pass: their pick would bring nothing and the leaving ray less", lambda source: PATHS_PIPELINE in source,
+     (PATHS_PIPELINE, "                        ,\n")),
+    ("the paths ask for the tiles' buffer behind their own room, and not at all without it",
+     lambda source: -1 < source.find(PATHS_ROOM) < source.find(PATHS_ASK) < source.find(PATHS_REFUSED), (PATHS_REFUSED, "            EnsureTorchCells();\n")),
+    ("the buffer stays while the paths alone read it", lambda source: PATHS_KEEP in source, (PATHS_KEEP, "    bool sky_tiles_used = false;\n")),
+    ("its bytes are still to come when the paths' own are there", lambda source: PATHS_BYTES in source, (PATHS_BYTES, "    if (pt_reservoirs_) return 0;\n")),
+    ("the tiles are drawn before the paths' passes", lambda source: -1 < source.find(PATHS_DRAW) < source.find(PATHS_PASS), (PATHS_DRAW, "")),
 )
 failures = 0
 for what, holds, (line, fault) in CHECKS:
