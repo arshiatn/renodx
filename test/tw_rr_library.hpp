@@ -188,7 +188,7 @@ class Library {
       feature_ = nullptr;
     }
     const std::array<DXGI_FORMAT, PLANE_COUNT> formats = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT,
-                                                     DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, feature.roughness, DXGI_FORMAT_R16_FLOAT};
+                                                          DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, feature.roughness, DXGI_FORMAT_R16_FLOAT};
     for (size_t plane = 0; plane < PLANE_COUNT; ++plane) {
       if (planes_[plane]) {
         const D3D12_RESOURCE_DESC made = planes_[plane]->GetDesc();

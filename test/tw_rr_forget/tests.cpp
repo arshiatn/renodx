@@ -206,8 +206,7 @@ Verdict Judge(const std::string& title, const Run& run) {
   const auto ghost = [&](const Pictures& arm, size_t square, size_t shot) {
     const Part& now = run.at("r1").parts[shot][square];
     const Part& old = run.at("r2").parts[shot][square];
-    return Sum(INNER, [](double x, double fresh, double gone) { return (x - fresh) * (gone - fresh); }, arm.parts[shot][square], now, old)
-           / Sum(INNER, [](double fresh, double gone) { return (gone - fresh) * (gone - fresh); }, now, old);
+    return Sum(INNER, [](double x, double fresh, double gone) { return (x - fresh) * (gone - fresh); }, arm.parts[shot][square], now, old) / Sum(INNER, [](double fresh, double gone) { return (gone - fresh) * (gone - fresh); }, now, old);
   };
   const auto ghosts = [&](const Pictures& arm, size_t square) {
     std::string text;
@@ -234,7 +233,9 @@ Verdict Judge(const std::string& title, const Run& run) {
   const bool same_everywhere = a2.hashes == a1.hashes;
   size_t inside = 0;
   for (size_t square = 0; square < 5; ++square) inside += OtherPixels(a2.parts[AT_CHANGE][square], a1.parts[AT_CHANGE][square]);
-  say("3 reads the mask", same_everywhere ? "no" : (inside != 0) ? "yes" : "only beside the marks or later", std::format("{} pixels of the marked squares with other bits at the change", inside));
+  say("3 reads the mask", same_everywhere ? "no" : (inside != 0) ? "yes"
+                                                                 : "only beside the marks or later",
+      std::format("{} pixels of the marked squares with other bits at the change", inside));
   if (same_everywhere) {
     std::printf("     %s: a mask that is not read can stand anywhere: the marks' place (control 2) can not be asked\n", title.c_str());
   } else {
@@ -248,14 +249,18 @@ Verdict Judge(const std::string& title, const Run& run) {
   for (const auto& shot : {AT_CHANGE, SHOTS.size() - 1}) {
     for (size_t part = 0; part < PARTS; ++part) zeros = std::max(zeros, Apart(SIDE, a1.parts[shot][part], a0.parts[shot][part]));
   }
-  say("3 a mask of zeros is as none", a1.hashes == a0.hashes ? "yes, every bit" : (zeros <= 0.001) ? "yes, within 0.1 %" : "no", std::format("the farthest part {:.4f} % off", 100. * zeros));
+  say("3 a mask of zeros is as none", a1.hashes == a0.hashes ? "yes, every bit" : (zeros <= 0.001) ? "yes, within 0.1 %"
+                                                                                                   : "no",
+      std::format("the farthest part {:.4f} % off", 100. * zeros));
 
   for (const auto& [name, words] : {std::pair{"a2", "10000"}, std::pair{"a5", "the Responsivity Mask"}}) {
     const Pictures& arm = run.at(name);
     const std::string by = std::format(" [{}]", words);
     const std::array<double, 2> forgotten = {forgets(arm, 2), forgets(arm, 4)};
     const auto [least, most] = std::ranges::minmax(forgotten);
-    say("4 forgets" + by, (least >= 0.9) ? "yes" : (most <= 0.1) ? "no" : "partly", std::format("{:.3f} in {}, {:.3f} in {}", forgotten[0], SQUARES[2], forgotten[1], SQUARES[4]));
+    say("4 forgets" + by, (least >= 0.9) ? "yes" : (most <= 0.1) ? "no"
+                                                                 : "partly",
+        std::format("{:.3f} in {}, {:.3f} in {}", forgotten[0], SQUARES[2], forgotten[1], SQUARES[4]));
     for (const size_t square : {0u, 1u, 3u, 2u}) {
       const bool there = ghost(a0, square, AFTER_2) > 0.10;
       say(std::format("5 ghost in {}{}", SQUARES[square], by), std::string(there ? "there, " : "none two frames on, ") + (gone(arm, square) ? "gone" : "not gone"),
@@ -292,11 +297,11 @@ Verdict Judge(const std::string& title, const Run& run) {
 // A made-up library's pictures.
 struct StandIn {
   std::string name;
-  bool obeys = false;    // the marks
-  double ghost = 0.5;    // of the old picture, in the frame of the change; a fifth of it goes in each later one
-  bool drifts = false;   // the same arm twice is not the same
-  bool shift = false;    // a2's marks stand beside
-  bool controls = true;  // expected
+  bool obeys = false;                               // the marks
+  double ghost = 0.5;                               // of the old picture, in the frame of the change; a fifth of it goes in each later one
+  bool drifts = false;                              // the same arm twice is not the same
+  bool shift = false;                               // a2's marks stand beside
+  bool controls = true;                             // expected
   std::map<std::string, std::string> answers = {};  // expected
 };
 Run Make(const StandIn& library) {
