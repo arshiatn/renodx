@@ -161,10 +161,16 @@ Verdict Check(const std::vector<Event>& events) {
         }
         break;
       }
-      case Word::HELD:
-        if (event.scene != newest) broke(WRONG_SCENE, std::format("{} says {}, the newest is {}", event.thing, event.scene, newest));
-        held[event.thing] = {.scene = newest};
+      case Word::HELD: {
+        // A step of last frame's scene is taken into use as its trace starts, before that trace can say whether it keeps a scene (DecideLastScene):
+        // what it lets go names that trace, whose line comes next.
+        const auto next = std::find_if(events.begin() + (&event - events.data()) + 1, events.end(),
+                                       [](const Event& after) { return after.word != Word::HELD && after.word != Word::BACK; });
+        const bool begins = next != events.end() && next->word == Word::BEGIN && next->scene == newest + 1 && event.scene == next->scene;
+        if (event.scene != newest && !begins) broke(WRONG_SCENE, std::format("{} says {}, the newest is {}", event.thing, event.scene, newest));
+        held[event.thing] = {.scene = (begins ? event.scene : newest)};
         break;
+      }
       case Word::BACK: {
         ++verdict.given_back;
         const auto hold = held.find(event.thing);
@@ -603,6 +609,20 @@ int SelfTest() {
     const bool right = readable && (said ? verdict.Passes() : (verdict.broken[WRITTEN_OVER] == 1));
     failures += right ? 0 : 1;
     std::printf("%s a last scene given up in its trace, %s\n", right ? "PASS" : "FAIL", said ? "said: a right log" : "not said: caught by its rule");
+  }
+  // A step taken in as trace 3 starts, before its line; the same number inside trace 2 is a wrong one.
+  constexpr std::string_view STEP_HELD = "[life 1] held clusters 7 3\n";
+  constexpr std::string_view STEP_TRACE = "[life 1] request 3 torches 2 1\n";
+  for (const bool in_front : {true, false}) {
+    std::string text = std::format("[life 1] begin 1 off 1 0\n[life 1] begin 2 keep 2 1\n{}{}[life 1] begin 3 keep 4 3\n[life 1] begin 4 keep 5 4\n"
+                                   "[life 1] begin 5 keep 6 5\n[life 1] back clusters 7 5\n", (in_front ? STEP_TRACE : STEP_HELD), (in_front ? STEP_HELD : STEP_TRACE));
+    std::stringstream log(text);
+    Objects read;
+    const bool readable = Read(log, &read, &why);
+    const Verdict verdict = Check(read[1]);
+    const bool right = readable && (in_front ? verdict.Passes() : (verdict.broken[WRONG_SCENE] == 1));
+    failures += right ? 0 : 1;
+    std::printf("%s a step's old clusters, %s\n", right ? "PASS" : "FAIL", in_front ? "put away as its trace starts: a right log" : "put away a trace ahead: caught by its rule");
   }
   // The size changes behind trace 2, which kept scene 1: the last trace's top level goes at once, the static thing with the next trace.
   constexpr const char* CLOSE_LOG =

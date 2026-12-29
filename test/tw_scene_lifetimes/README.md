@@ -20,7 +20,7 @@ one buffer among its sets, and they go in the same statement as their array.
 | `unkept <scene>` | trace `<scene>` said `keep` and gives the last trace's scene up after all: once, before it builds into anything of that scene. What it let go by `keep` still goes a trace later ("late" reads the `begin` line) |
 | `unsubmitted <scene>` | that trace's list never ran |
 | `request <request> <name> <scene> <last>` | every other request (torches, late light, bounce light, reflections), with the scenes its list really binds: this trace's and the last trace's, 0 for none. From the addresses bound, not from what was meant |
-| `held <kind> <id> <scene>` | a thing is let go and put away; `scene`: the newest scene that can point at it (inside a trace, that trace's own). `id`: a number used once only, not an address (an address comes back) |
+| `held <kind> <id> <scene>` | a thing is let go and put away; `scene`: the newest scene that can point at it (inside a trace, that trace's own; a step of last frame's scene, taken into use before its trace's `begin` line, names that trace). `id`: a number used once only, not an address (an address comes back) |
 | `back <kind> <id> <done>` | its memory is really gone: written by the thing's own end (below), whatever path let it go. It may stand before the trace's `begin` line |
 | `write <kind> <id>` | this trace builds into a structure or a set that an earlier trace built into too: the cluster set and the top level in turns, the units' structure, a refit |
 | `drop <request> <done>` | the object ends: everything put away goes at once. `request`: its newest one. After the wait for the card; the object writes nothing after it (its last things end now) |

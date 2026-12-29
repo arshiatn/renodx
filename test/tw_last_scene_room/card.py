@@ -14,10 +14,12 @@ C++ counts in frames, are counted in frames; the second frame's repeats are free
          earliest, then 120, 240, 480 (RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-224), at most 30 later than that; the page says so
          in every trace of the wait. With that law 7 sets are begun in 4,000 traces (bar: under 10), 4 to 6 in the 1,060 played.
          Fault: a set given back for its memory waits for nothing.
- limit   Room for 49,152 clusters at most, 45,000 wanted, the first larger room refused once. The room reaches its most a step a frame. Then the set
-         comes within 100 traces, stands to the end, and the page says nothing from there on. It comes whole, so it is kept at most 5 traces behind
-         its begin; with a heap a trace it was the number of its heaps and more, 7 to 11.
+ limit   Room for 49,152 clusters at most. From frame 160 30,000 are there: a larger room ahead of need is refused, once, and the set goes. Ten frames later
+         17,000 more come that nothing stands in for: the room jumps to its most, with none to spare, so that nothing ends the count of that refusal
+         any more. Then the set comes back within 100 traces, stands to the end, and the page says nothing from there on. It comes whole, so it is
+         kept at most 5 traces behind its begin; with a heap a trace it was the number of its heaps and more, 7 to 11.
          Fault: that refusal is never forgotten, though no larger room can be asked for.
+         (Until 12-29 the 45,000 were there from the start: the refused room was given later in the opening and its count ended, the fault had nothing to show.)
  row     Keep Last Frame's Scene Off for 5 traces and On again while the first set is with its worker. The set is thrown away as it comes, the next
          one is begun at most 10 traces later, and the page says nothing in the whole run.
          Fault: thrown away counts as a refusal.
@@ -56,7 +58,8 @@ day_late too.
  neeat    The whole list of torches (NEE-AT): no set, the page silent.
  room_sun, day_room   256 MB free from trace 130 to 169, with torches and by day: the set goes at 130, the sun leaves its memory with it and the
           page speaks until the next set, which comes with the sun at most 30 traces behind the wait. Fault: the torches' request clears the page's bit.
- day_tight  By day, room for the set, not for the torches' memory beside it: neither is made. Fault: the need without that memory.
+ day_tight  By day, room for the set, not for the torches' memory beside it: neither is made while the sun asks, which the harness ends two frames
+          before a run does. Fault: the need without that memory.
  day_none_fault  The same rule with 256 MB free. Fault: only the sun's part of that memory goes by the set.
  day_late The torches' memory is refused until trace 700, then not: the sun is back at most 30 traces behind the wait that runs then.
           Fault (judge only): after a refusal the sun asks for the set no more.
@@ -67,15 +70,18 @@ import re
 import sys
 
 LIMIT, CROWD, SOON = 49152, 45000, 5
+SUN_ENDS = 2  # the last frames in which the harness asks no sun (rt_harness di_mode.hpp On)
 WAIT, SLACK = 60, 30
 REPEATS = 20
 TORCHES = 'HARNESS_DI=1 HARNESS_LIGHT_STRESS=26 HARNESS_SCENE_FLAGS=65536'  # 65536: RT_SCENE_KEEP_LAST
 BASE = f'{TORCHES} RENODX_TW_TEST_TORCH_PICKER=rtxdi'  # with that word NEE-AT never runs
 GRASS = f'{BASE} HARNESS_DRAWN_GRASS=4 RENODX_TW_LAB_LAST=grass'
-CLUSTERS = f'{BASE} HARNESS_QUAD_STRESS={CROWD} RENODX_TW_TEST_CLUSTER_LIMIT={LIMIT} RENODX_TW_TEST_ROOM=32768,1'
+# 1,445,000 triangles in captures: 17,000 clusters of the 45,000.
+CLUSTERS = (f'{BASE} RENODX_TW_TEST_ROOM_OPENING=20 HARNESS_QUAD_STRESS=28000 HARNESS_QUAD_JUMP=160 HARNESS_CAPTURE_RAMP=1445000 HARNESS_CAPTURE_JUMP=170 '
+            f'RENODX_TW_TEST_CLUSTER_LIMIT={LIMIT} RENODX_TW_TEST_ROOM=32768,1')
 ROW = f'{BASE} RENODX_TW_LAB_LAST=row'
 ROWS = (('first', 90, f'{BASE} HARNESS_DRAWN_GRASS=2 RENODX_TW_D3D12_DEBUG=1'),
-        ('limit', 180, CLUSTERS), ('limit_fault', 180, f'{CLUSTERS} RENODX_TW_LAB_LAST_FAULT=limit'),
+        ('limit', 320, CLUSTERS), ('limit_fault', 320, f'{CLUSTERS} RENODX_TW_LAB_LAST_FAULT=limit'),
         ('row', 180, ROW), ('row_fault', 180, f'{ROW} RENODX_TW_LAB_LAST_FAULT=row'),
         ('grass_fault', 300, f'{GRASS} RENODX_TW_LAB_LAST_FAULT=grass'), ('grass', 1060, GRASS))
 
@@ -327,7 +333,8 @@ def judge_limit(log, traces):
     kept = [trace for trace in log.kept if full and trace >= full[0]]
     said = log.pages(kept[0], last).count(1) if kept else 0
     behind = kept[0] - max((trace for trace in log.begun if trace <= kept[0]), default=0) if kept else 0
-    return {'set-up': (refusals == [str(LIMIT)] and bool(full) and bool(crowded) and last in crowded, f'rooms refused {refusals}, at the most from {full[:1]}, crowd at the limit from {crowded[:1]}'),
+    ahead = 'clusters ahead of need' in log.text
+    return {'set-up': (refusals == [str(LIMIT)] and ahead and bool(full) and bool(crowded) and last in crowded, f'rooms refused {refusals}, ahead of need {ahead}, at the most from {full[:1]}, crowd at the limit from {crowded[:1]}'),
             'set': (bool(kept) and kept[0] <= full[0] + 100 and log.traces[last]['kept'] == 2 and not [trace for trace in log.left if trace > kept[0]],
                     f'kept at {log.kept}, given back at {log.left}'),
             'soon': (bool(kept) and behind <= SOON, f'kept {behind} traces behind its begin'),
@@ -496,10 +503,13 @@ def judge_room(log, traces):
 
 
 def judge_none(log, traces):
-    made, sun = [trace for trace, there in log.told('di').items() if there], sum(log.told('sun').values())
+    ends = max((here['frame'] for here in log.traces.values()), default=0) - SUN_ENDS  # the last frame in which the sun asks
+    last = max((trace for trace, here in log.traces.items() if here['frame'] <= ends), default=0)
+    made, sun = [trace for trace, there in log.told('di', 0, last).items() if there], sum(log.told('sun', 0, last).values())
+    begun, silent = [trace for trace in log.begun if trace <= last], log.pages(80, last).count(0)
     asked = sum(here['asked'] for here in log.traces.values())
-    return {'set-up': (asked >= traces // 2, f'the sun asks in {asked} traces'), 'nothing': (not made and not log.begun and not sun, f"the torches' memory made at {made[:1]}, sets begun at {log.begun}"),
-            'page': (bool(log.pages(80, log.last)) and not log.pages(80, log.last).count(0), f'the page is silent in {log.pages(80, log.last).count(0)} traces')}
+    return {'set-up': (asked >= traces // 2, f'the sun asks in {asked} traces'), 'nothing': (not made and not begun and not sun, f"the torches' memory made at {made[:1]}, sets begun at {begun}"),
+            'page': (bool(log.pages(80, last)) and not silent, f'the page is silent in {silent} traces')}
 
 
 def judge_day_late(log, traces):
@@ -554,7 +564,7 @@ def made_up_first(name, fault, worker=4):
         row = not (kind == 'row' and first and first + 3 <= trace <= first + 7)
         if kind == 'limit' and trace in (3, 4, 5):
             if trace == 3:
-                lines.append(f'[TW ray tracing] No memory for a room of {LIMIT} clusters: 32768 stay, asked again in 60 frames.')
+                lines.append(f'[TW ray tracing] No memory for a room of {LIMIT} clusters ahead of need: 32768 stay, asked again in 60 frames.')
             else:
                 room += 8192
         short = kind == 'limit' and trace >= 3 and (room < LIMIT or fault)
@@ -699,6 +709,10 @@ def self_test():
                                               for trace, at in enumerate([*range(100, frame), *[frame] * more, *range(frame, 200)], 1))).steady
     if not (asked(101, 150) and asked(140, REPEATS)) or asked(140, REPEATS + 1):
         bad.append("the harness's repeats are not told apart")
+    # What comes once the harness has ended the sun is not judged, what comes a frame earlier is.
+    for at, right in ((199, True), (198, False)):
+        if judge('day_tight', made_up('day_tight', False) + f'\n[TW ray tracing] Lab: a set begun at trace {at}.')[0] != right:
+            bad.append(f'day_tight: a set begun at trace {at} is judged wrongly')
     # The sun that leaves its memory while the set stays.
     if judge('sun', re.sub(r'sun 1( di \d maps \d+ at trace (?:7[5-9]|8\d|90)\.)', r'sun 0\1', made_up('sun', False)))[0]:
         bad.append('sun: a sun that leaves is not seen')
