@@ -870,7 +870,7 @@ foreach(FILE ${ADDON_FILES})
   target_link_libraries(${ADDON} PRIVATE detours minhook)
   # NVIDIA's NRD (NVIDIA RTX SDKs License) for Attila 64's built-in denoisers: built by hand into build/downloads, nothing of it in
   # the tree. Its x64 release library alone: without it, in a debug build and in 32-bit the add-on has no NRD (nrd_d3d11.hpp).
-  set(NRD_D3D11 "${CMAKE_CURRENT_SOURCE_DIR}/build/downloads/nrd/NRD_d3d11")
+  set(NRD_D3D11 "${CMAKE_CURRENT_SOURCE_DIR}/build/downloads/nrd/NRD_94d2fa2_d3d11")
   set(NRD_MATHLIB "${CMAKE_CURRENT_SOURCE_DIR}/build/downloads/nrd/NRD/_Build/_deps/mathlib-src")
   if(ADDON STREQUAL "twattila" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND EXISTS "${NRD_D3D11}/_Bin/NRD.lib" AND EXISTS "${NRD_MATHLIB}/ml.hlsli")
     set(NRD_SHADER_HEADERS ${CMAKE_CURRENT_BINARY_DIR}/${ADDON}.nrd)

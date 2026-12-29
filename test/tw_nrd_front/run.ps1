@@ -3,7 +3,7 @@
 # must fail in the row it names. The shaders are translated first, without a ticket; then the shader as it is and the mutants, all in one program
 # (one after the other, only the passes each one's row needs), have a ticket each. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_8f54396\Shaders, as build.ps1's).
+# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_94d2fa2\Shaders, as build.ps1's).
 # Each of the two holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock), at most -AtOnce (1: 5 GB of memory; 2: both at once, 10 GB) at a time. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself), and they run one after the other.
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_8f54396\Shaders' }
+if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_94d2fa2\Shaders' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder, one a worktree.

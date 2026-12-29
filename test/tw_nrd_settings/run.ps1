@@ -14,7 +14,7 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sampleCommit = 'a4f1be9'
 $sandboxCommit = '9262280'  # the occlusion signals' settings, which main no longer has
 $header = Join-Path $root 'src\games\twattila\dlaa_helper\nrd_d3d12.hpp'
-if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_8f54396\Include' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2\Include' }
 
 # NVIDIA's lines, so a newer sample that changed one of them is seen.
 $lines = @(

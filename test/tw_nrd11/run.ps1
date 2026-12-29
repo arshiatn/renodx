@@ -1,5 +1,5 @@
-# NVIDIA's NRD inside the add-on (tests.cpp): nrd_d3d11.hpp with its library (build\downloads\nrd\NRD_d3d11) against the helper's
-# nrd_d3d12.hpp with the helper's (NRD_8f54396). The header as it is must pass; each of $mutants, one changed copy, must fail in its row,
+# NVIDIA's NRD inside the add-on (tests.cpp): nrd_d3d11.hpp with its library (build\downloads\nrd\NRD_94d2fa2_d3d11) against the helper's
+# nrd_d3d12.hpp with the helper's (NRD_94d2fa2). The header as it is must pass; each of $mutants, one changed copy, must fail in its row,
 # at 640 x 360. amd64, on the graphics card alone, under a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 # nrd\reblur_temporal*.hlsl are made as CMakeLists.txt makes them; a mutant of reblur_temporal.hlsli has its own, and its own loads.hlsl.
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs. -Small: D2 at 640 x 360 alone. -Time: the report of
@@ -10,8 +10,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $addon = Join-Path $root 'src\games\twattila'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_d3d11' }
-if ($HelperNrd -eq '') { $HelperNrd = Join-Path $root 'build\downloads\nrd\NRD_8f54396' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2_d3d11' }
+if ($HelperNrd -eq '') { $HelperNrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2' }
 if ($MathLib -eq '') { $MathLib = Join-Path $root 'build\downloads\nrd\NRD\_Build\_deps\mathlib-src' }
 if ($External -eq '') { $External = Join-Path $root 'external' }
 $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd11' }

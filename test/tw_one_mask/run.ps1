@@ -28,7 +28,7 @@ if (-not $SkipBuild) {
   $nrd = Join-Path $repairRoot 'build\downloads\nrd'
   $nrdTrace = Join-Path $shaders 'light_bounce_nrd_trace.ps_5_0.cso'
   # As the build's line (CMakeLists.txt).
-  & (Join-Path $repairRoot 'bin\fxc.exe') /nologo /O3 /WX /T ps_5_0 /E main /I "$nrd\NRD_d3d11\Shaders" /I "$nrd\NRD\_Build\_deps\mathlib-src" /Fo $nrdTrace "$games\nrd\light_bounce_nrd_trace.hlsl" 2>&1 | ForEach-Object { "$_" }
+  & (Join-Path $repairRoot 'bin\fxc.exe') /nologo /O3 /WX /T ps_5_0 /E main /I "$nrd\NRD_94d2fa2_d3d11\Shaders" /I "$nrd\NRD\_Build\_deps\mathlib-src" /Fo $nrdTrace "$games\nrd\light_bounce_nrd_trace.hlsl" 2>&1 | ForEach-Object { "$_" }
   if ($LASTEXITCODE -ne 0) { throw 'One mask test: NRD''s trace was not compiled' }
   if ($Faults) {
     foreach ($line in @(& $exe --faults)) {
