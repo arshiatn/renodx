@@ -114,7 +114,7 @@ class HitsTest : private ShineTest {
     const Wall rough = {.name = "a rougher wall", .base = 0.8f, .diffuse = 0.4f, .f0 = 0.5f, .roughness = 0.4f};
     // Wide enough that the torch's shine in the mirror tile is no spike.
     const Wall smooth_enough = {.name = "a wall just smooth enough", .base = 0.8f, .diffuse = 0.4f, .f0 = 0.5f, .roughness = 0.24f};
-    const std::string rule = "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;";
+    const std::string rule = "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && !met_water && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;";
     for (const bool torch : {false, true}) {
       Lit(smooth, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
       Lit(rough, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});

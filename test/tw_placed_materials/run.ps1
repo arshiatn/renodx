@@ -83,10 +83,12 @@ $HelperFaults = @(
       "  const float one = (object_to_world[0].x > 1e30f ? 2.f : 1.f);`n  HIT_CORNER_WORDS(words, i, corners, entry, float3x3(one, one - 1.f, one - 1.f, one - 1.f, one, one - 1.f, one - 1.f, one - 1.f, one))")) },
   # The second colour map: its level is left out; its read is not counted, so the card keeps what the colour map's coarser level asks for.
   @{ Name = 'second_level'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level', 'if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level')) },
-  @{ Name = 'second_count'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_SECOND_COLOUR ||', ' ||')) },
+  @{ Name = 'second_count'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_SECOND_COLOUR || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
+      ' || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);')) },
   # The same two of tiled dirt's clean mask.
   @{ Name = 'clean_level'; Cells = 'clean_mask'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level', 'if ((form & MATERIAL_SECOND_COLOUR) != 0u) hit.second_level')) },
-  @{ Name = 'clean_count'; Cells = 'clean_mask'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_ALPHA_MASK ||', ' ||')) },
+  @{ Name = 'clean_count'; Cells = 'clean_mask'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
+      ' || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);')) },
   # The colour map's read is not counted; a decal's slice counts the array's first one.
   @{ Name = 'not_counted'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);', '')) },
   @{ Name = 'slice'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
@@ -141,8 +143,8 @@ $HelperFaults = @(
   # instance. Wiring: the scene data reads the surfaces before this request's are written; the clusters' records have no word, or what is no cluster's
   # has none; an instance has the rows of the one before it; the frame's values stand where they stood before the moving draws' registers; the values
   # from the first corner of the frame on.
-  @{ Name = 'moving_triangle'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('const uint corner = position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + primitive * 3u - surface.first_vertex;', 'const uint corner = primitive * 3u;')) },
-  @{ Name = 'moving_instance'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];', 'entry = hit_entries[word.y];')) },
+  @{ Name = 'moving_triangle'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("const uint corner = (SCENE_FIRST_PLACE(record_index) & CORNER_IN_PIECE) - (surface.first_vertex & CORNER_IN_PIECE)`n                        + drawn * 3u;", 'const uint corner = primitive * 3u;')) },
+  @{ Name = 'moving_instance'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('entry = SCENE_MOVING_ENTRY(word.y + corner / max(surface.instance_corners, 1u));', 'entry = SCENE_MOVING_ENTRY(word.y);')) },
   @{ Name = 'moving_order'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(
       @("        write_surfaces(true);`n", ''),
       @("      if (has_moving) {`n        hit_materials_.WordsWritten(list, false);`n", "      if (has_moving) {`n        hit_materials_.WordsWritten(list, false);`n        write_surfaces(true);`n        list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());`n        list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());`n")) },

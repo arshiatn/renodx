@@ -25,7 +25,7 @@ PARTS = {
     "take": r"\n(  void TakeTemplateSizes[(].+?\n  [}]\n)",
     "picked": r"templated_run [?] set[.]places[.]blocks : 0u, ([^\n]+),\n",
 }
-OWN = "          add_templates(draw.set, set, first_template, set.template_flags, masked && set.micromaps);\n"
+OWN = "          add_templates(draw.set, set, first_template, set.template_flags, masked && static_cast<bool>(set.micromaps));\n"
 AT_FIRST_DRAW = """          if (Severed(draw.flags) && template_builds + set.clusters <= TEMPLATE_BUILDS && free_templates_.Take(set.clusters, &set.twin_first)) {
             twinned_sets.push_back(&set);
             size_requests.push_back(NewTemplates(draw.set, &set, true));

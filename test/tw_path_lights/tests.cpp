@@ -697,7 +697,7 @@ void Walk(char** argv, gpu::Device* device, Builds* builds) {
   };
   const auto a = [&](gpu::Pass* pass) { return even_sky(pass, &open); };
   const auto s = [&](gpu::Pass* pass) { return disk(pass, cone); };
-  const std::string miss = "      path_place.cone = cone;\n#endif\n      float3 sky";
+  const std::string miss = "      path_place.cone = cone;\n#endif\n#if defined(RT_HIT_MATERIALS)";
   fault("a disk twice as wide", "s", {{"rt_sun_point.hlsli", {{"DiskPoint(centre, sun_cone, uv)", "DiskPoint(centre, 2.f * sun_cone, uv)"}}}}, s, Build::GRID, true);
   fault("the ray goes to the sun's middle", "s", {{"rt_path.hlsli", {{"if (!SunReaches(surface, behind, normal, toward_sun)) return 0.f;", "if (!SunReaches(surface, behind, normal, centre.xyz)) return 0.f;"}}}}, s, Build::GRID, true);
   fault("cut by the luminance", "b", {{"rt_neeat.hlsli", {{"FireflyFilterShort(Average(light), neeat_firefly, path_k)", "FireflyFilterShort(NeeatNvidiaLuminance(light), neeat_firefly, path_k)"}}}},
@@ -711,9 +711,9 @@ void Walk(char** argv, gpu::Device* device, Builds* builds) {
   fault("one share for the sun and the torch together", "e, a torch beside the sun",
         {{"rt_path.hlsli", {{"float3 emitted = HitSunLight(surface, behind, normal, albedo, transmittance, -1.f, light_seed);", "float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f, HitSunDisk(light_seed));"},
                             {"  return emitted;\n", "  return emitted * FireflyShare(emitted, ComputeNewScatterFireflyFilterK((lpfloat)path_place.cone.firefly_k, 1e30f, 1.f));\n"}}}}, beside_a_torch);
-  fault("the cone does not reach the sky's filter", "a", {{"rt_path.hlsli", {{miss, "#endif\n      float3 sky"}}}}, a);
-  fault("the cone does not reach it past SHaRC's reader", "a", {{"rt_sharc_path.hlsli", {{miss, "#endif\n      float3 sky"}}}}, a, Build::READER);
-  fault("only the first ray's cone reaches it", "c2", {{"rt_path.hlsli", {{miss, "      if (vertex == 0u) path_place.cone = cone;\n#endif\n      float3 sky"}}}}, both_rays);
+  fault("the cone does not reach the sky's filter", "a", {{"rt_path.hlsli", {{miss, "#endif\n#if defined(RT_HIT_MATERIALS)"}}}}, a);
+  fault("the cone does not reach it past SHaRC's reader", "a", {{"rt_sharc_path.hlsli", {{miss, "#endif\n#if defined(RT_HIT_MATERIALS)"}}}}, a, Build::READER);
+  fault("only the first ray's cone reaches it", "c2", {{"rt_path.hlsli", {{miss, "      if (vertex == 0u) path_place.cone = cone;\n#endif\n#if defined(RT_HIT_MATERIALS)"}}}}, both_rays);
   fault("a surface the screen shows sends the sun back uncut", "f",
         {{"rt_path.hlsli", {{"HitSunLight(surface, behind, normal, albedo, transmittance, visibility, light_seed) + albedo", "SunLit(surface, behind, normal, albedo, transmittance, visibility, HitSunDisk(light_seed)) + albedo"}}}},
         [&](gpu::Pass* pass) { return by_the_screen(pass, 1.f); });
