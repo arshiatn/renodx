@@ -23,7 +23,7 @@ foreach ($path in @((Join-Path $Include 'embed\ssr_nvidia.h'), (Join-Path $Rtxpt
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'ssr_nvidia.exe'
 $plantedExe = Join-Path $OutDir 'planted.exe'
-# name, file, the text found once there, what stands there instead, the bar that has to fail (H: haze_host, S: sky_host)
+# name, file, the text found once there, what stands there instead, the bar that has to fail (H: haze_host, the others: sky_host)
 $faults = @(
   @('plain_cube', 'battle_fog.hpp', '           && SUCCEEDED(device->CreateShaderResourceView(cube.Get(), &sky_desc, objects.views.sky.GetAddressOf()));',
     '           && SUCCEEDED(device->CreateShaderResourceView(cube.Get(), PLANTED(plain_cube) ? &game_desc : &sky_desc, objects.views.sky.GetAddressOf()));', 'H1 the view'),
@@ -33,6 +33,10 @@ $faults = @(
   @('strength', 'battle_fog.hpp', 'strength = {runtime.strength};', 'strength = {PLANTED(strength) ? 1.f : runtime.strength};', 'H6 '),
   @('asked_always', 'battle_fog.hpp', 'if (objects.again.Waits(runtime.frame)) return {};', 'if (objects.again.Waits(runtime.frame) && !PLANTED(asked_always)) return {};', 'H7 '),
   @('another_waits', 'battle_fog.hpp', 'if (objects.refused_sky != 0 && objects.refused_sky != sky_address) {', 'if (objects.refused_sky != 0 && objects.refused_sky != sky_address && !PLANTED(another_waits)) {', 'H7 another cube'),
+  @('update_unasked', 'sky_filter.hpp', '  reshade::register_event<reshade::addon_event::update_texture_region_command>(internal::OnUpdateTextureCommand);',
+    '  if (!PLANTED(update_unasked)) reshade::register_event<reshade::addon_event::update_texture_region_command>(internal::OnUpdateTextureCommand);', 'S8 a cube filled'),
+  @('built_left', 'ssr_nvidia.hpp', '      runtime.built = false;  // an earlier view''s', '      if (!PLANTED(built_left)) runtime.built = false;  // an earlier view''s', 'S8 a frame''s second view'),
+  @('buffers_left', 'ssr_nvidia.hpp', '      for (UINT index = 0; index < kept.pass_constants.size(); ++index) {', '      for (UINT index = 0; index < kept.pass_constants.size() && !PLANTED(buffers_left); ++index) {', 'P11 '),
   @('plain_levels', 'sky_filter.hpp', 'constexpr UINT PLAIN_LEVELS = 6;', 'static const struct { operator UINT() const { return PLANTED(plain_levels) ? 8u : 6u; } } PLAIN_LEVELS{};', 'S3 the host'),
   @('no_build', 'sky_filter.hpp', '&& state.draws == draws)', '&& (state.draws == draws || PLANTED(no_build)))', 'S8 a sky drawn'),
   @('same_cube', 'sky_filter.hpp', '&& state.cube == resource &&', '&& state.cube && (state.cube == resource || PLANTED(same_cube)) &&', 'S8 a new cube'),
@@ -79,7 +83,7 @@ try {
   $code = $LASTEXITCODE
   if (-not $Time) {
     foreach ($fault in $faults) {
-      $said = @(& $plantedExe $root $OutDir $GameShaders $(if ($fault[4][0] -eq 'S') { 'sky_host' } else { 'haze_host' }) --planted $fault[0])
+      $said = @(& $plantedExe $root $OutDir $GameShaders $(if ($fault[4][0] -eq 'H') { 'haze_host' } else { 'sky_host' }) --planted $fault[0])
       $caught = @($said -match "^FAIL $($fault[4])").Count -gt 0
       if (-not $caught) { ++$code }
       "$(if ($caught) { 'PASS' } else { 'FAIL' }) planted $($fault[0]): $(@($said -match '^FAIL') -join ' | ')" | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt') -Append

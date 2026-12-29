@@ -97,6 +97,9 @@ Filtered8 FilterNow(ID3D11ShaderResourceView* of) {
 
 std::array<double, 4> Wide(const Rgba& texel) { return {texel[0], texel[1], texel[2], texel[3]}; }
 
+// The larger of the two; what is no number is off by more than any bar.
+double Worst(double worst, double off) { return std::max(worst, std::isfinite(off) ? off : 1e9); }
+
 // One of the filter's shaders with something planted, until the next Release (Off).
 ComPtr<ID3D11ComputeShader> PlantedFilter(const char* file, const Changes& change) {
   return Compute(Compile(std::string("src/games/twattila/") + file, "cs_5_0", change));
@@ -158,8 +161,8 @@ void TestSkyFilter(const std::string& folder) {
       for (size_t index = 0; index < levels[level].size(); ++index) {
         const auto truth = (level == 0) ? Wide(held.Texels()[index]) : tw_sky::Draws(source, tw_sky::TexelWay(side, index), level);
         const auto got = Wide(levels[level][index]);
-        for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(got[k] - truth[k]) / std::max(truth[k], 1e-3 * brightest));
-        worst = std::max(worst, std::abs(got[3] - truth[3]));
+        for (int k = 0; k < 3; ++k) worst = Worst(worst, std::abs(got[k] - truth[k]) / std::max(truth[k], 1e-3 * brightest));
+        worst = Worst(worst, std::abs(got[3] - truth[3]));
       }
       Bar(worst <= 0.01, false, std::format("S1 {}, level {}: every texel within {:.3f} % of {} on the processor", name, level, 100. * worst, level == 0 ? "the held copy" : "the 64 draws"));
     }
@@ -417,14 +420,14 @@ void TestSkyLevels() {
           const auto& texel = light[size_t{y} * (W / by) + x];
           if (texel[2] <= 0.f) continue;
           const int band = SkyBand(half_size ? x * 2 + (y & 1u) : x);
-          worst[0] = std::max(worst[0], std::abs(texel[0] / texel[2] - 7. * (1. - StoredGloss(BandGloss(band)))));
+          worst[0] = Worst(worst[0], std::abs(texel[0] / texel[2] - 7. * (1. - StoredGloss(BandGloss(band)))));
           ++judged[band];
         }
       }
       size_t shown = 0;
       for (size_t index = 0; index < blurred.size(); ++index) {
         if (stencil[index][1] != 1u || blurred[index][2] <= 0.f) continue;
-        worst[1] = std::max(worst[1], std::abs(blurred[index][0] / blurred[index][2] - 7. * (1. - StoredGloss(BandGloss(SkyBand(static_cast<UINT>(index % W)))))));
+        worst[1] = Worst(worst[1], std::abs(blurred[index][0] / blurred[index][2] - 7. * (1. - StoredGloss(BandGloss(SkyBand(static_cast<UINT>(index % W)))))));
         ++shown;
       }
       Bar(worst[0] <= 0.02 && worst[1] <= 0.02 && std::ranges::min(judged) > 10000 && shown > 1000000, must_fail,
@@ -438,6 +441,8 @@ void TestSkyLevels() {
     run(", the game's biased sampler", true, &biased);
     run(", the gloss as the G-buffer holds it", true, &decoded);
     run(", roughness x 8", true, &eight);
+    const Plant behind = {.blur = {{"SsrNvidiaRoughness(r1.w, material)", "1.f - r1.w"}}};
+    if (half_size) run(", the gloss as the G-buffer holds it, in the second blur alone", true, &behind);
   }
   sky_sampler.Reset();
   Off();
@@ -486,7 +491,7 @@ void TestSkyBrightness() {
             size_t edge = 0;
             for (const size_t beside : {index - W - 1, index - W, index - W + 1, index - 1, index + 1, index + W - 1, index + W, index + W + 1}) edge = (stencil[beside][1] != 1u) ? 1 : edge;
             ++judged[edge];
-            for (int k = 0; k < 3; ++k) worst[edge] = std::max(worst[edge], std::abs(picture[index][k] / OCCLUSION - 1.));
+            for (int k = 0; k < 3; ++k) worst[edge] = Worst(worst[edge], std::abs(picture[index][k] / OCCLUSION - 1.));
           }
         }
         Bar(drawn && worst[0] <= 0.005 && worst[1] <= 0.01 && judged[0] > 1000000 && judged[1] > 1000 && left_out == 0, must_fail,
@@ -513,6 +518,91 @@ void TestSkyBrightness() {
     game_occlusion.Reset();
   }
   cube = game_cube;
+  sun = {};
+  Off();
+}
+
+// S12: what the half-size blur works out anew, against the full-size pass and its blurs: the place on the sunlit map and the map's level (a sky
+// that is all map; the map a ramp in u and v, its third colour the level's number), and the occlusion (a wave of 16 pixels) between the drawn texels.
+void TestSkyPlace() {
+  Off();
+  method = nv::Method::NVIDIA;
+  const Scene scene = SkyScene();
+  const auto stencil = Read<std::array<uint8_t, 2>>(scene.stencil.srv.Get());
+  const auto normals = Read<Rgba>(scene.normal.srv.Get());
+  constexpr UINT SIDE = 1024;
+  constexpr UINT LEVELS = 11;
+  std::vector<std::vector<Rgba>> levels;
+  std::vector<D3D11_SUBRESOURCE_DATA> data;
+  for (UINT level = 0; level < LEVELS; ++level) {
+    const UINT side = SIDE >> level;
+    std::vector<Rgba> texels(size_t{side} * side);
+    for (size_t index = 0; index < texels.size(); ++index) {
+      texels[index] = {0.3f + 0.7f * (static_cast<float>(index % side) + 0.5f) / static_cast<float>(side), 0.3f + 0.7f * (static_cast<float>(index / side) + 0.5f) / static_cast<float>(side),
+                       (4.f + static_cast<float>(level)) / 14.f, 1.f};
+    }
+    levels.push_back(std::move(texels));
+    data.push_back({.pSysMem = levels.back().data(), .SysMemPitch = static_cast<UINT>(side * sizeof(Rgba))});
+  }
+  const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = LEVELS, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> map;
+  Must(device->CreateTexture2D(&desc, data.data(), texture.GetAddressOf()), "the map");
+  Must(device->CreateShaderResourceView(texture.Get(), nullptr, map.GetAddressOf()), "the map's view");
+  const auto wave = [](UINT at) { return std::abs(std::fmod(static_cast<float>(at) + 0.5f, 16.f) - 8.f) / 8.f; };  // its bends at the multiples of 8
+  std::vector<float> occlusion(size_t{W} * H);
+  for (size_t index = 0; index < occlusion.size(); ++index) occlusion[index] = 0.6f + 0.2f * wave(static_cast<UINT>(index % W)) + 0.2f * wave(static_cast<UINT>(index / W));
+  game_occlusion = MakeSurface(W, H, DXGI_FORMAT_R32_FLOAT, 0, occlusion.data(), sizeof(float)).srv;
+  before_draw = [&map] { context->PSSetShaderResources(5, 1, map.GetAddressOf()); };
+  sun = {1.f, 1.f, 1.f};
+  const auto picture = [&](bool half_size, const Plant* plant) {
+    const UINT by = half_size ? 2 : 1;
+    Pass pass = SkyPass(scene, half_size);
+    pass.parameters = MakeSurface(W / by, H / by, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_RENDER_TARGET);
+    // MakePass's, the map 64 units wide.
+    pass.constants = Constants(std::array<float, 24>{0.f, 1.f, 20.f, 0.f, 0.4f, 1.f, 0.9f, 1.f, 0.1f, 0.996f, 0.99f, 0.f, 2.f, 5.f, 0.06f, 0.f, 0.5f, 0.5f, 64.f, -64.f, 1.f / static_cast<float>(by), 0.f, 0.f, 0.f});
+    NewFrame();
+    DrawReflections(scene, pass, half_size);
+    Unbind();
+    std::optional<PlantedShaders> planted;
+    if (plant != nullptr) planted.emplace(*plant, half_size);
+    Paint(nv::internal::runtime.sky_view.Get(), [](UINT) { return Rgba{0.f, 0.f, 0.f, 1.f}; });
+    DrawReflections(scene, pass, half_size);
+    Unbind();
+    NoPicture();
+    return Blurred(scene, pass, half_size);
+  };
+  const auto truth = picture(false, nullptr);
+  const auto run = [&](const std::string& name, const Plant* plant) {
+    const auto got = picture(true, plant);
+    std::array<double, 3> worst = {};
+    size_t judged = 0;
+    for (UINT y = 2; y + 2 < H; ++y) {
+      for (UINT x = 2; x + 2 < W; ++x) {
+        // Where the wave bends, no four texels hold it; at an outline and where floor and wall meet, a quad's steps are nobody's.
+        if (x % 8 == 0 || x % 8 == 7 || y % 8 == 0 || y % 8 == 7) continue;
+        const size_t index = size_t{y} * W + x;
+        bool inside = stencil[index][1] == 1u;
+        for (const size_t beside : {index - 2 * W - 2, index - 2 * W, index - 2 * W + 2, index - 2, index + 2, index + 2 * W - 2, index + 2 * W, index + 2 * W + 2}) {
+          inside = inside && stencil[beside][1] == 1u && std::memcmp(&normals[beside], &normals[index], 3 * sizeof(float)) == 0;
+        }
+        if (!inside) continue;
+        ++judged;
+        for (int k = 0; k < 3; ++k) worst[k] = Worst(worst[k], std::abs(got[index][k] / static_cast<double>(truth[index][k]) - 1.));
+      }
+    }
+    Bar(std::ranges::max(worst) <= 0.01 && judged > 1000000, plant != nullptr,
+        std::format("S12 half size against full{}: {} pixels off by {:.3f} % (the map's u), {:.3f} % (v), {:.3f} % (its level) at most", name, judged, 100. * worst[0], 100. * worst[1], 100. * worst[2]));
+  };
+  run("", nullptr);
+  const Plant depth = {.blur = {{"gbuffer_channel_4_sampler.Load(int3(v0.xy, 0)).x", "0.5f"}}};
+  const Plant even = {.blur = {{"* (nearness.x * nearness.y)", "* 1.f"}}};
+  const Plant sharpest = {.blur = {{"t_terrain.SampleGrad(s_linear_clamp, map_place, map_across, map_down)", "t_terrain.SampleLevel(s_linear_clamp, map_place, 0.f)"}}};
+  run(", another depth", &depth);
+  run(", the four texels' occlusion alike", &even);
+  run(", the map at its sharpest", &sharpest);
+  before_draw = nullptr;
+  game_occlusion.Reset();
   sun = {};
   Off();
 }
@@ -612,6 +702,49 @@ void TestSkyHost() {
   const bool unknown = frame() && made_anew();
   Bar(!skipped && !skipped_too && other_kept && unknown, false, std::format("S8 GenerateMips on the cube makes it anew {}, on another texture not {}, the game's call goes on {}", unknown, other_kept, !skipped && !skipped_too));
 
+  // A cube that no draw reaches, filled behind its first reflection (the campaign map's may be): each way through the events that Install asked for.
+  {
+    sky::Install();
+    constexpr UINT SIDE = 4;
+    const auto filled = [](float light) { return MakeCube(SIDE, {std::vector<Rgba>(size_t{SIDE} * SIDE * 6, Rgba{light, light, light, 1.f})}); };
+    const auto texture_of = [](ID3D11View* view) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      return TextureOf(view, &desc);
+    };
+    const auto late = filled(0.f);
+    const auto elsewhere = filled(0.f);
+    const auto to = texture_of(late.Get());
+    const auto handle = [](const ComPtr<ID3D11Texture2D>& texture) { return reshade::api::resource{reinterpret_cast<uint64_t>(texture.Get())}; };
+    cube = late;
+    const bool black_first = frame() && made_anew();
+    std::string heard;
+    bool all = black_first;
+    using Event = reshade::addon_event;
+    const auto way = [&](const char* name, float light, const std::function<bool(reshade::api::resource, reshade::api::resource)>& fire) {
+      const auto from = texture_of(filled(light).Get());
+      const bool stopped = fire(handle(from), handle(texture_of(elsewhere.Get()))) || fire(handle(from), handle(to));
+      context->CopyResource(to.Get(), from.Get());
+      const bool drawn = frame();
+      const bool right = std::abs(ReadCube(sky::internal::state.filtered.view.Get(), 0)[0][0] - light) <= 1e-3f;
+      const bool anew = made_anew();
+      // The same event for another texture: nothing.
+      fire(handle(from), handle(texture_of(elsewhere.Get())));
+      const bool other_kept = frame() && !made_anew();
+      all = all && !stopped && drawn && right && anew && other_kept;
+      heard += std::format(" {} {},", name, right && anew && other_kept);
+    };
+    const reshade::api::subresource_data nothing = {};
+    way("UpdateSubresource", 0.25f, [&](auto, auto dest) { return Fire<Event::update_texture_region_command>(&commands, nothing, dest, 0u, nullptr); });
+    way("the device's update", 0.5f, [&](auto, auto dest) { return Fire<Event::update_texture_region>(&mock_device, nothing, dest, 0u, nullptr); });
+    way("CopyResource", 0.75f, [&](auto from, auto dest) { return Fire<Event::copy_resource>(&commands, from, dest); });
+    way("CopySubresourceRegion", 1.f, [&](auto from, auto dest) { return Fire<Event::copy_texture_region>(&commands, from, 0u, nullptr, dest, 0u, nullptr, reshade::api::filter_mode::min_mag_mip_point); });
+    sky::Uninstall();
+    Bar(all && events.empty(), false, std::format("S8 a cube filled behind its first reflection:{} black before {}, no callback left {}", heard, black_first, events.empty()));
+    cube = another;
+    frame();
+    made_anew();
+  }
+
   // The game's own bindings: the draw's t52 and s8 in both draws of a frame, the compute stage's behind a build.
   const auto dummy = Storage(4, 4, DXGI_FORMAT_R32_FLOAT);
   const auto game_view = MakeSurface(4, 4, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
@@ -666,10 +799,21 @@ void TestSkyHost() {
   bool waits = true;
   for (int turn = 0; turn < 58; ++turn) waits = !frame() && waits;
   const bool by_itself = frame();
+  const int said = log_lines - lines;
+  // Another view in that frame, refused: the first one's textures went with it, so no blur may ask for them.
+  refuse_skies = true;
+  sky::sky_draws.fetch_add(1);
+  const Pass twin = MakePass(scene, false);
+  const bool second = DrawReflections(scene, twin, false);
+  Unbind();
+  refuse_skies = false;
+  BlurContext blur = {.cmd_list = &commands, .matched_shader_hash = nv::BLUR_SHADERS[0]};
+  const bool taken = nv::internal::OnBlurDraw(blur).finalize_callback != nullptr;
   table[CREATE_TEXTURE_2D] = reinterpret_cast<void*>(real_create_cube);
   VirtualProtect(&table[CREATE_TEXTURE_2D], sizeof(void*), protection, &protection);
-  Bar(without && refused && waits && by_itself && log_lines - lines == 1, false,
-      std::format("S8 without a cube the game's march {}; its textures refused: the game's march {}, {} log line(s), waits on {}, there by itself in the 60th frame {}", without, refused, log_lines - lines, waits, by_itself));
+  Bar(without && refused && waits && by_itself && said == 1, false,
+      std::format("S8 without a cube the game's march {}; its textures refused: the game's march {}, {} log line(s), waits on {}, there by itself in the 60th frame {}", without, refused, said, waits, by_itself));
+  Bar(!second && !taken, false, std::format("S8 a frame's second view refused behind its first: the game's march {}, the game's blurs {}", !second, !taken));
 
   // Nothing of the game's held behind the method's end.
   cube = another;

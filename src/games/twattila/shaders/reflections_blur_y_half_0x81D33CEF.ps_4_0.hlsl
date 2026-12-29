@@ -103,6 +103,13 @@ void main(
   const float material = gbuffer_channel_3_sampler.Load(int3(v0.xy, 0)).w;
   const bool drawn = (t_ssr_stencil.Load(int3(v0.xy, 0)).y & 15u) == 1u;
   const bool filtered_sky = rt_blur == RT_BLUR_CENTRE && RtFilteredSky((uint)floor(material * 255.f + 0.5f), g_flags);
+  // Where the sunlit map shows this pixel's place, by a read of the depth of its own: with a second use of the game's the driver rounds its
+  // way to the eye otherwise, on water too. Out here for its step to the next pixel: the map's level, as the pass's own Sample takes it.
+  const float2 clip = g_viewport_dimensions.zw * r0.xy * float2(2.f, -2.f) + float2(-1.f, 1.f);
+  const float4 place = mul(float4(clip, gbuffer_channel_4_sampler.Load(int3(v0.xy, 0)).x, 1.f), inv_view_projection);
+  const float2 map_place = MapPlace(place.xyz / place.w);
+  const float2 map_across = ddx(map_place);
+  const float2 map_down = ddy(map_place);
   [branch]
   if (rt_blur == RT_BLUR_MATERIAL) {
     o0.xyz = t_rt_reflection.Load(int3(v0.xy, 0)).rgb;
@@ -201,9 +208,8 @@ void main(
     r3 = 0.f;
     [branch]
     if (drawn) {
-      // The place anew, by a read of its own: with a second use of the game's the driver rounds its way to the eye otherwise, on water too.
-      const float4 place = mul(float4(r4.xy, gbuffer_channel_4_sampler.Load(int3(v0.xy, 0)).x, 1.f), inv_view_projection);
-      r3 = float4(Environment(r1.xyz, place.xyz / place.w, SsrNvidiaRoughness(r1.w, material)), DrawnOcclusion(v0.xy)).xwyz;
+      const float3 map = t_terrain.SampleGrad(s_linear_clamp, map_place, map_across, map_down).rgb;
+      r3 = float4(EnvironmentOverMap(r1.xyz, map, SsrNvidiaRoughness(r1.w, material)), DrawnOcclusion(v0.xy)).xwyz;
     }
   }
 #endif

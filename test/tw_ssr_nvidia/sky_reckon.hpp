@@ -233,7 +233,7 @@ inline std::array<double, 4> Exact(const Level& held, const Vector& normal, uint
 
 inline double Light(const std::array<double, 4>& colour) { return 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]; }
 
-// The exact mean at some texels of each level, their light at least a hundredth of the sky's mean.
+// The exact mean at some texels of each level.
 struct Truth {
   struct Texel {
     size_t index = 0;

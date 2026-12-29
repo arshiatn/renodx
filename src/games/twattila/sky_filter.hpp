@@ -46,15 +46,37 @@ static struct {
   ComPtr<ID3D11Resource> cube;  // the game's, what `filtered` was made from: held, a later one could have its address
   uint32_t draws = 0;           // `sky_draws` then
 } state;
-static std::atomic<uint64_t> held_cube = 0;  // `state.cube`'s address, for the callback below
+static std::atomic<uint64_t> held_cube = 0;  // `state.cube`'s address, for the callbacks below
 
-// The game's cube has all its levels made by the runtime: whatever drew into it, known to us or not, ends with this call.
-inline bool OnGenerateMips(reshade::api::command_list* cmd_list, reshade::api::resource_view view) {
-  const uint64_t held = held_cube.load(std::memory_order_relaxed);
-  if (held != 0 && cmd_list->get_device()->get_resource_from_view(view).handle == held) {
+// The game writes into its cube: false, the game's call goes on.
+inline bool OnWritten(reshade::api::resource resource) {
+  if (const uint64_t held = held_cube.load(std::memory_order_relaxed); held != 0 && resource.handle == held) {
     sky_draws.fetch_add(1, std::memory_order_relaxed);
   }
   return false;
+}
+
+// All the cube's levels made by the runtime: whatever drew into it, known to us or not, ends with this call.
+inline bool OnGenerateMips(reshade::api::command_list* cmd_list, reshade::api::resource_view view) {
+  if (view.handle == 0 || held_cube.load(std::memory_order_relaxed) == 0) return false;
+  return OnWritten(cmd_list->get_device()->get_resource_from_view(view));
+}
+
+// Copies and updates: how the game can fill a cube that no draw reaches (the campaign map's is no render target).
+inline bool OnCopyResource(reshade::api::command_list*, reshade::api::resource, reshade::api::resource dest) {
+  return OnWritten(dest);
+}
+inline bool OnCopyTexture(reshade::api::command_list*, reshade::api::resource, uint32_t, const reshade::api::subresource_box*,
+                          reshade::api::resource dest, uint32_t, const reshade::api::subresource_box*, reshade::api::filter_mode) {
+  return OnWritten(dest);
+}
+inline bool OnUpdateTexture(reshade::api::device*, const reshade::api::subresource_data&, reshade::api::resource dest, uint32_t,
+                            const reshade::api::subresource_box*) {
+  return OnWritten(dest);
+}
+inline bool OnUpdateTextureCommand(reshade::api::command_list*, const reshade::api::subresource_data&, reshade::api::resource dest,
+                                   uint32_t, const reshade::api::subresource_box*) {
+  return OnWritten(dest);
 }
 
 }  // namespace internal
@@ -127,10 +149,18 @@ inline ID3D11ShaderResourceView* Ready(ID3D11DeviceContext* native, ID3D11Device
 
 inline void Install() {
   reshade::register_event<reshade::addon_event::generate_mipmaps>(internal::OnGenerateMips);
+  reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyResource);
+  reshade::register_event<reshade::addon_event::copy_texture_region>(internal::OnCopyTexture);
+  reshade::register_event<reshade::addon_event::update_texture_region>(internal::OnUpdateTexture);
+  reshade::register_event<reshade::addon_event::update_texture_region_command>(internal::OnUpdateTextureCommand);
 }
 
 inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::generate_mipmaps>(internal::OnGenerateMips);
+  reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyResource);
+  reshade::unregister_event<reshade::addon_event::copy_texture_region>(internal::OnCopyTexture);
+  reshade::unregister_event<reshade::addon_event::update_texture_region>(internal::OnUpdateTexture);
+  reshade::unregister_event<reshade::addon_event::update_texture_region_command>(internal::OnUpdateTextureCommand);
 }
 
 }  // namespace twattila::sky_filter

@@ -47,13 +47,26 @@ float3 SunlitMap(float3 map)
   return map * map * sun_colour * (saturate(-sun_direction.y) * ((g_hdr_on > 0.f) ? 0.004f : 1.f));
 }
 
-// The game's environment as a surface of `roughness` at `place` (world) mirrors it along `direction`: the cube above the horizon, the
-// sunlit map's colour the more the ray goes down (ssr01's own mix, in the filtered sky's a).
-float3 Environment(float3 direction, float3 place, float roughness)
+// Where the map shows `place` (world).
+float2 MapPlace(float3 place)
+{
+  return g_terrain_offset_scale.xy + place.xz / g_terrain_offset_scale.wz;
+}
+
+// The game's environment as a surface of `roughness` mirrors it along `direction`: the cube above the horizon, the sunlit map's
+// colour, `map`, the more the ray goes down (ssr01's own mix, in the filtered sky's a).
+float3 EnvironmentOverMap(float3 direction, float3 map, float roughness)
 {
   const float4 sky = FilteredSky(t_environment, s_linear_clamp, direction, roughness);
-  const float2 uv = g_terrain_offset_scale.xy + place.xz / g_terrain_offset_scale.wz;
-  return sky.rgb + sky.a * SunlitMap(t_terrain.SampleLevel(s_linear_clamp, uv, 0.f).rgb);
+  return sky.rgb + sky.a * SunlitMap(map);
 }
+
+#ifndef SSR_ENVIRONMENT_SLOTS
+// The same at `place` (world), for the compute passes: they know no step to the next pixel and read the map's first level.
+float3 Environment(float3 direction, float3 place, float roughness)
+{
+  return EnvironmentOverMap(direction, t_terrain.SampleLevel(s_linear_clamp, MapPlace(place), 0.f).rgb, roughness);
+}
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_SSR_ENVIRONMENT_HLSLI_

@@ -4,7 +4,7 @@
  */
 
 // The next plain level of the sky filter's source: the mean of four texels by the solid angle each covers
-// [NV: RTXPT 1.9.0 Rtxpt/Shaders/Lighting/Distant/EnvMapBaker.hlsl:249-291].
+// [NV: RTXPT 1.9.0 Rtxpt/Lighting/Distant/EnvMapBaker.hlsl:249-291].
 Texture2DArray<float4> t_level : register(t0);
 RWTexture2DArray<float4> t_rw_level : register(u0);
 

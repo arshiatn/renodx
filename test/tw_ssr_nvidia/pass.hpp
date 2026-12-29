@@ -41,12 +41,17 @@
 
 namespace {
 int log_lines = 0;
+std::multimap<reshade::addon_event, void*> events;  // what a header's Install asks ReShade for
 }
 
 extern "C" __declspec(dllexport) const char* const NAME = "Screen-space reflections test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   ++log_lines;
   std::printf("  log: %s\n", message);
+}
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* callback) { events.emplace(event, callback); }
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* callback) {
+  std::erase_if(events, [&](const auto& asked) { return asked.first == event && asked.second == callback; });
 }
 
 namespace {
@@ -461,6 +466,17 @@ twattila::ssr_amd::Settings amd_settings;
 void NewFrame() { nv::Update(method, 1.f, amd_settings); }
 
 void Off() { nv::Update(nv::Method::GAME, 1.f); }
+
+// ReShade's event to all that asked for it. True: one of them keeps the game's call back.
+template <reshade::addon_event EVENT, typename... Arguments>
+bool Fire(Arguments&&... arguments) {
+  bool stopped = false;
+  const auto [first, last] = events.equal_range(EVENT);
+  for (auto asked = first; asked != last; ++asked) {
+    stopped = reinterpret_cast<typename reshade::addon_event_traits<EVENT>::decl>(asked->second)(arguments...) || stopped;
+  }
+  return stopped;
+}
 
 // What command_action gives a blur's callback.
 struct BlurContext {

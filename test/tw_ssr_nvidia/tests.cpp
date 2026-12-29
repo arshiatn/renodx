@@ -30,7 +30,8 @@
 //    guide (1) under it.
 // P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
 // P9 (S6) the shine at a hit, in closed form: the light with it less the light without = the colour of the filtered sky at the hit's own roughness x 7
-//    x the pass's factor x the specular colour within 3e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
+//    x the pass's factor x the specular colour within 3e-3 of its size on 99.9 %; the same bits without it where the stencil is 3. (1e-3 while the sky
+//    was one plain colour. The card's way between two levels has 8 bits [D3D11], here 1 / 256 of a brightness of 1.7 = 2.3e-3, and a half's step 0.5e-3.)
 // P10 the rays' whole reflections with no chain (HoldRays): the first blur gives the rays' own light, every bit, where their mark is 1 and no water is,
 //    and the game's blur elsewhere (water keeps it: ruled 12-25); full and half size.
 // P11 what the three blur draws have bound with whole ray-traced reflections (rt_scene.hpp's calls: HoldRays, then the chain's draw):
@@ -47,14 +48,17 @@
 // S5 with P3, S6 with P9.
 // S7 half size: a pixel at an outline within 1 % of its own occlusion. S9 brightness: a sky of 1 and a map of 1: every pixel of land is its occlusion
 //    within 0.5 %, the game's or a traced one, taken once; 16 roughnesses, both sizes (AMD's method: tw_ssr_amd); nothing where the pass draws nothing.
-// S8 the host: made once for a change (a draw into the cube, another cube, GenerateMips), not again without; the game's bindings back in every draw;
-//    refused or no cube: the game's march, one log line, asked again in the 60th frame; no reference on the game's cube left.
+// S8 the host: made once for a change (a draw into the cube, another cube, GenerateMips, an update of it or a copy into it, by the events that Install asks
+//    for), not again without; the game's bindings back in every draw; refused or no cube: the game's march, one log line, asked again in the 60th frame; a
+//    second view refused: the game's blurs too; no reference on the game's cube left.
 // S10 a cube (256 and 1024 a side) whose own further levels are black: the same bits; one bright texel in each 4 x 4 of 1024: their mean within 2 %.
 // S11 rays on land, water marched: not a bit of the picture depends on the filtered sky.
+// S12 what the half-size blur works out anew, against full size, inside the outlines within 1 %: the place on the sunlit map, the map's level, the occlusion.
 // Planted there ("arm"): the limit on the mixed colour, the lobe of a level more and less, the lower half not held, a left at 0 (S2, S3); the game's level
-// 2 copied (S10); the game's sampler, the decoded gloss, roughness x 8 (S4); the occlusion left out and taken twice, undrawn texels in the factor, the half-size
-// blur without its own read (S9, S7); nine taps on land (S5); the hit's sky at level 0 (S6); the condition without the rays (S11). In the host
-// (sky_host --planted <name>): plain_levels (S3), no_build, same_cube, slot_left (S8).
+// 2 copied (S10); the game's sampler, the decoded gloss (at half size in the second blur alone too), roughness x 8 (S4); the occlusion left out and taken
+// twice, undrawn texels in the factor, the half-size blur without its own read (S9, S7); nine taps on land (S5); the hit's sky at level 0 (S6); the condition
+// without the rays (S11); another depth, the four texels alike, the map at its sharpest (S12). In the host (sky_host --planted <name>): plain_levels (S3),
+// no_build, same_cube, slot_left, update_unasked, built_left (S8), buffers_left (P11).
 // The game's haze between a surface and what its ray met (R-2893: ssr_haze.hlsli, battle_fog.hpp), on a mirror floor before a wall 60 m away in
 // a light of 1, the truth in doubles from the exact mirror (haze.hpp, whose first lines name NVIDIA's rooms looked at):
 // F1 the light with the haze over the light without = what the haze leaves + its own, in every channel within 0.4 % (half size 0.8 %) on
@@ -85,7 +89,7 @@
 // P6 the march's lengths left out from 0.25 on, 65504 without a ray at every roughness; P8 the start on the surface (over 20 %);
 // P9 the specular colour left out; P10 the game's blur alone.
 // tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time | (haze_host | sky_host) [--planted <name>] | skies <folder>]
-// time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs). haze_host: H1 to H7 alone; sky_host: S8 and S3.
+// time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs). haze_host: H1 to H7 alone; sky_host: S8, S3 and P11.
 #include <embed/rt_fog_numbers.h>
 
 #include "./haze.hpp"
@@ -583,7 +587,7 @@ void TestBlurs() {
             if (y * scale >= view[1] * (BANDS - 1) / BANDS + 40u) {
               different += (a[texel] != b[texel]) ? 1 : 0;
               water += (b[texel] != 0u) ? 1 : 0;
-            } else if (index != 2 && (y + 1) * scale < view[1] * (BANDS - 1) / BANDS) {
+            } else if (index != 2 && (y + 1) * scale < view[1] * (BANDS - 1) / BANDS) {  // land: 874480 pixels at half size, the least
               const auto& light = environment[size_t{y} * (W / by) + x];
               const double factor = (index == 0) ? 1. : width_factor[texel][1];
               bool centre = true;
@@ -1734,6 +1738,7 @@ int main(int argc, char** argv) {
   }
   if (argc > 4 && std::string(argv[4]) == "sky_host") {
     TestSkyHost();
+    TestBound();
     std::printf("SKY HOST: %d failed\n", failures);
     return failures;
   }
@@ -1741,6 +1746,7 @@ int main(int argc, char** argv) {
   TestSkyCopy();
   TestSkyLevels();
   TestSkyBrightness();
+  TestSkyPlace();
   TestSkyUnderRays();
   TestSkyHost();
   TestHaze();

@@ -495,6 +495,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
     if (!made) {
       internal::ReleaseTextures();
       runtime.sky_view.Reset();
+      runtime.built = false;  // an earlier view's of this frame: its textures are gone
       if (runtime.again.Failed(runtime.frame)) {
         renodx::utils::log::w("[Total War] Reflections: ", (amd ? "AMD's" : "NVIDIA's"), " could not be made (", view_size[0], " x ",
                               view_size[1], "): the game's march until they can.");
