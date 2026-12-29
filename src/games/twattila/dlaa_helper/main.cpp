@@ -1987,7 +1987,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!proxy_generation->Settled()) {
           wait_scene_device();
         }
-        generation_open = proxy_generation->Initialize(adapter.Get(), folder, backend) && proxy_generation->Open(*shared, version);
+        generation_open = proxy_generation->Initialize(adapter.Get(), folder, backend, (shared->rt_flags & RT_DETAILS) != 0)
+                          && proxy_generation->Open(*shared, version);
       }
       if (!generation_open) {
         // Sticky inside FSR's or XeSS's object, not a new device refused for a while after GPU resets; Streamline's is its own.
@@ -3103,7 +3104,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           wait_scene_device();
         }
         upscaler_live = true;
-        upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
+        upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler, (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
                                           (version >= 36) ? shared->dlss_exposure_texture : 0u,
                                           (version >= 69) ? std::to_array(shared->fsr_masks) : std::array<uint64_t, twattila::dlaa_bridge::FSR_MASKS>{},

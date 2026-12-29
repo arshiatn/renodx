@@ -34,6 +34,7 @@
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
+#include "./xess_runtime.hpp"
 #include "fg_ui_colour.h"  // dxc -Fh (build.ps1)
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, amd_fidelityfx_loader_dx12.dll
 // and amd_fidelityfx_framegeneration_dx12.dll next to the helper. Its Kits\FidelityFX\docs\license.md names these headers
@@ -46,7 +47,7 @@
 #define RENODX_FSR_FG 1
 #endif
 // Intel's XeSS SDK (Intel Simplified Software License; build.ps1 adds it when build\downloads\xess holds it): loaded at run
-// time, libxess_fg.dll and libxell.dll next to the helper, which need the Visual C++ 2015-2022 runtime.
+// time, libxess_fg.dll and libxell.dll next to the helper, which need the Visual C++ runtime (xess_runtime.hpp).
 #if __has_include(<xess_fg/xefg_swapchain_d3d12.h>)
 #include <xell/xell_d3d12.h>
 #include <xess_fg/xefg_swapchain_d3d12.h>
@@ -68,11 +69,12 @@ namespace twattila::dlaa_helper {
 class ProxyFrameGeneration12 {
  public:
   // A D3D12 device on the game's GPU and `backend`'s DLLs (dlaa_bridge::FG_BACKEND_FSR or _XESS) from `folder`; false:
-  // unavailable (the status says why).
-  bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder, uint32_t backend) {
+  // unavailable (the status says why). `details` (Log Details): AMD's checker looks at the inputs, its lines go into the log.
+  bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder, uint32_t backend, bool details = false) {
     if (failed_) return false;
     if (device_) return true;
     backend_ = backend;
+    details_ = details;
     // Not for good: no new device is made in this process while anything holds a removed one (tried again each second
     // and at the next set). A device of its own, not D3D12CreateDevice's process singleton (ray tracing's without the
     // Agility SDK): after a GPU reset that singleton came back removed, its queue failed and Auto refused FSR / XeSS
@@ -114,6 +116,18 @@ class ProxyFrameGeneration12 {
       if (fsr_.CreateContext == nullptr || fsr_.DestroyContext == nullptr || fsr_.Configure == nullptr || fsr_.Query == nullptr || fsr_.Dispatch == nullptr) {
         return Fail("AMD FSR Frame Generation: amd_fidelityfx_loader_dx12.dll is not the expected one");
       }
+      if (details_) {
+        const ffxConfigureDescGlobalDebug debug = {
+            .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG},
+            .effectId = FFX_API_EFFECT_ID_FRAMEGENERATION,
+            .fpMessage = &FfxMessage,
+            .debugLevel = FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE,
+        };
+        if (const ffxReturnCode_t code = FfxCaught([&] { return fsr_.Configure(nullptr, &debug.header); }); code != FFX_API_RETURN_OK) {
+          reshade::log::message(reshade::log::level::info,
+                                std::format("[TW DLAA helper] AMD FSR Frame Generation: its messages are not logged (code {}).", code).c_str());
+        }
+      }
 #else
       return Fail("AMD FSR Frame Generation is not in this helper's build");
 #endif
@@ -125,8 +139,15 @@ class ProxyFrameGeneration12 {
       if (library_ == nullptr || xell_library_ == nullptr) {
         // Its files there, what they import not.
         return Fail(GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW((folder + L"\\libxell.dll").c_str()) != INVALID_FILE_ATTRIBUTES
-                        ? "XeSS Frame Generation: install the Visual C++ 2015-2022 x64 runtime"
-                        : "XeSS Frame Generation: libxess_fg.dll or libxell.dll not found next to the helper");
+                        ? std::format("XeSS Frame Generation: install the {}", XESS_RUNTIME)
+                        : std::string("XeSS Frame Generation: libxess_fg.dll or libxell.dll not found next to the helper"));
+      }
+      runtime_note_ = OldXessRuntime();
+      // [Intel: xess_fg_developer_guide_english.md "Requirements": "Intel GPU with driver version 32.0.101.7029 or later"]
+      DXGI_ADAPTER_DESC1 card = {};
+      adapter->GetDesc1(&card);
+      if (card.VendorId == 0x8086) {
+        intel_driver_ = ", an Intel GPU needs driver 32.0.101.7029 or later";
       }
       const auto load = [](HMODULE module, auto* function, const char* name) {
         *function = reinterpret_cast<std::remove_pointer_t<decltype(function)>>(GetProcAddress(module, name));
@@ -142,12 +163,14 @@ class ProxyFrameGeneration12 {
           || !load(library_, &xefg_.debug, "xefgSwapChainEnableDebugFeature") || !load(library_, &xefg_.destroy, "xefgSwapChainDestroy")
           || !load(xell_library_, &xell_.create, "xellD3D12CreateContext") || !load(xell_library_, &xell_.mode, "xellSetSleepMode")
           || !load(xell_library_, &xell_.sleep, "xellSleep") || !load(xell_library_, &xell_.marker, "xellAddMarkerData")
-          || !load(xell_library_, &xell_.destroy, "xellDestroyContext")) {
+          || !load(xell_library_, &xell_.destroy, "xellDestroyContext") || !load(xell_library_, &xell_.logging, "xellSetLoggingCallback")) {
         return Fail("XeSS Frame Generation: libxess_fg.dll or libxell.dll is not the expected one");
       }
       if (const xell_result_t made = xell_.create(device.Get(), &xell_context_); made != XELL_RESULT_SUCCESS || xell_context_ == nullptr) {
-        return Fail(std::format("XeSS Frame Generation: Xe Low Latency could not start on this GPU or driver (code {})", static_cast<int>(made)));
+        return Fail(std::format("XeSS Frame Generation: Xe Low Latency could not start on this GPU or driver (code {}){}", static_cast<int>(made), intel_driver_));
       }
+      xell_.logging(xell_context_, XELL_LOGGING_LEVEL_ERROR,
+                    [](const char* message, xell_logging_level_t) { reshade::log::message(reshade::log::level::warning, message); });
       const xell_sleep_params_t sleep_mode = {.bLowLatencyMode = 1};
       xell_.mode(xell_context_, &sleep_mode);
       // Test switch: Xe Low Latency's own times of its last 64 frames in the log, once every 64 presents.
@@ -489,16 +512,18 @@ class ProxyFrameGeneration12 {
           .swapChain = chain_.Get(),
           .frameGenerationCallback = [](ffxDispatchDescFrameGeneration* params, void* self) -> ffxReturnCode_t {
             auto* generation = static_cast<ProxyFrameGeneration12*>(self);
-            return generation->fsr_.Dispatch(&generation->fsr_generation_, &params->header);
+            return FfxCaught([&] { return generation->fsr_.Dispatch(&generation->fsr_generation_, &params->header); });
           },
           .frameGenerationCallbackUserContext = this,
+          // allowAsyncWorkloads (the card's second queue) stays off: AMD's open issue 185 is a crash with it on the RX 9000, and nothing of
+          // ours has run on an AMD GPU.
           .frameGenerationEnabled = inputs,
           .HUDLessColor = (hudless_given ? ffxApiGetResourceDX12(hudless_copy_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{}),
           .onlyPresentGenerated = ONLY_GENERATED,
           .generationRect = {.left = 0, .top = 0, .width = static_cast<int32_t>(width_), .height = static_cast<int32_t>(height_)},
           .frameID = frame,
       };
-      if (const ffxReturnCode_t configured = fsr_.Configure(&fsr_generation_, &configure.header); configured != FFX_API_RETURN_OK) {
+      if (const ffxReturnCode_t configured = FfxCaught([&] { return fsr_.Configure(&fsr_generation_, &configure.header); }); configured != FFX_API_RETURN_OK) {
         failure_ = std::format("its settings failed (code {})", configured);
       }
       if (inputs) {
@@ -663,8 +688,9 @@ class ProxyFrameGeneration12 {
             if (presents_ > 1) {
               xefg_restarted_ = false;
             }
-            status_ = std::format("XeSS Frame Generation {}.{}.{}: {} frames presented per rendered frame{}{}{}", version.major, version.minor, version.patch,
-                                  last.framesPresented, no_hudless, (xefg_composed_ ? ", HUD recomposed" : ""), started_);
+            status_ = std::format("XeSS Frame Generation {}.{}.{}: {} frames presented per rendered frame{}{}{}{}{}", version.major, version.minor, version.patch,
+                                  last.framesPresented, no_hudless, (xefg_composed_ ? ", HUD recomposed" : ""), started_,
+                                  (xefg_old_driver_ ? "; a newer graphics driver is recommended for XeSS" + intel_driver_ : std::string()), runtime_note_);
           }
         }
 #endif
@@ -774,7 +800,10 @@ class ProxyFrameGeneration12 {
   };
 
   static constexpr DWORD FENCE_TIMEOUT = 10'000;
-  static constexpr UINT BUFFER_COUNT = 3;
+  // The chain's pictures. FSR waits for the last frame at each present: "sufficient to always specify double buffering", 33 MB less at 4K
+  // [AMD: FidelityFX SDK 2.4.0 frame-interpolation-swap-chain.md "Backbuffer Count"].
+  static constexpr UINT FSR_BUFFER_COUNT = 2;
+  static constexpr UINT XESS_BUFFER_COUNT = 3;
   static constexpr uint32_t FAILED_PRESENTS_LIMIT = 60;
   // Test switch: every Present fails (fg_bridge_test: Auto moves on).
   inline static const bool TEST_PRESENT_FAILS = GetEnvironmentVariableW(L"RENODX_TW_TEST_FG_PROXY_PRESENT_FAILS", nullptr, 0) != 0;
@@ -849,7 +878,7 @@ class ProxyFrameGeneration12 {
             .Format = chain_format_,
             .SampleDesc = {.Count = 1},
             .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            .BufferCount = BUFFER_COUNT,
+            .BufferCount = (backend_ == dlaa_bridge::FG_BACKEND_FSR ? FSR_BUFFER_COUNT : XESS_BUFFER_COUNT),
             .Scaling = DXGI_SCALING_STRETCH,
             .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
             .AlphaMode = DXGI_ALPHA_MODE_IGNORE,
@@ -929,7 +958,8 @@ class ProxyFrameGeneration12 {
                 .header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, .pNext = &version.header},
                 // Depth 0 near (no DEPTH_INVERTED); DEPTH_INFINITE for an infinite far plane (src: ffx_framegeneration.h:46).
                 .flags = (chain_sdr_ ? 0u : static_cast<uint32_t>(FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE))
-                         | (chain_infinite_far_ ? static_cast<uint32_t>(FFX_FRAMEGENERATION_ENABLE_DEPTH_INFINITE) : 0u),
+                         | (chain_infinite_far_ ? static_cast<uint32_t>(FFX_FRAMEGENERATION_ENABLE_DEPTH_INFINITE) : 0u)
+                         | (details_ ? static_cast<uint32_t>(FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING) : 0u),
                 .displaySize = {.width = chain_width_, .height = chain_height_},
                 .maxRenderSize = {.width = chain_width_, .height = chain_height_},
                 .backBufferFormat = ffxApiGetSurfaceFormatDX12(chain_format_),
@@ -945,19 +975,21 @@ class ProxyFrameGeneration12 {
         if (backend_ == dlaa_bridge::FG_BACKEND_XESS) {
           const xefg_swapchain_d3d12_init_params_t init = {.maxInterpolatedFrames = XEFG_SWAPCHAIN_USE_MAX_SUPPORTED_INTERPOLATED_FRAMES, .uiMode = XEFG_SWAPCHAIN_UI_MODE_AUTO};
           xefg_swapchain_properties_t properties = {};
-          if (const xefg_swapchain_result_t made = xefg_.create(device_.Get(), &xefg_context_); made < XEFG_SWAPCHAIN_RESULT_SUCCESS) {
-            make_error_ = std::format("XeSS Frame Generation could not start on this GPU or driver (code {})", static_cast<int>(made));
+          const xefg_swapchain_result_t made = xefg_.create(device_.Get(), &xefg_context_);
+          if (made < XEFG_SWAPCHAIN_RESULT_SUCCESS) {
+            make_error_ = std::format("XeSS Frame Generation could not start on this GPU or driver (code {}){}", static_cast<int>(made), intel_driver_);
           } else if (xefg_.logging(
                          xefg_context_, XEFG_SWAPCHAIN_LOGGING_LEVEL_ERROR,
                          [](const char* message, xefg_swapchain_logging_level_t, void*) { reshade::log::message(reshade::log::level::warning, message); }, nullptr);
                      xefg_.latency(xefg_context_, xell_context_) < XEFG_SWAPCHAIN_RESULT_SUCCESS) {
             make_error_ = "XeSS Frame Generation: Xe Low Latency was not taken";
           } else if (const xefg_swapchain_result_t inited = xefg_.init(xefg_context_, window, &desc, nullptr, queue_.Get(), factory.Get(), &init); inited < XEFG_SWAPCHAIN_RESULT_SUCCESS) {
-            make_error_ = std::format("XeSS Frame Generation: its swap chain could not be made (code {})", static_cast<int>(inited));
+            make_error_ = std::format("XeSS Frame Generation: its swap chain could not be made (code {}){}", static_cast<int>(inited), intel_driver_);
           } else if (FAILED(xefg_.chain(xefg_context_, IID_PPV_ARGS(chain_.GetAddressOf())))) {
             make_error_ = "XeSS Frame Generation: no swap chain";
           } else {
             SetHdr10();
+            xefg_old_driver_ = made == XEFG_SWAPCHAIN_RESULT_WARNING_OLD_DRIVER || inited == XEFG_SWAPCHAIN_RESULT_WARNING_OLD_DRIVER;
             xefg_.properties(xefg_context_, &properties);
             xefg_most_ = std::max(properties.maxSupportedInterpolations, 1u);
             xefg_frames_ = xefg_most_;
@@ -988,12 +1020,12 @@ class ProxyFrameGeneration12 {
 #if defined(RENODX_FSR_FG)
     if (fsr_generation_ != nullptr) {
       const ffxConfigureDescFrameGeneration configure = {.header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION}, .swapChain = chain_.Get()};
-      fsr_.Configure(&fsr_generation_, &configure.header);
-      fsr_.DestroyContext(&fsr_generation_, nullptr);
+      FfxCaught([&] { return fsr_.Configure(&fsr_generation_, &configure.header); });
+      FfxCaught([&] { return fsr_.DestroyContext(&fsr_generation_, nullptr); });
       fsr_generation_ = nullptr;
     }
     if (fsr_chain_ != nullptr) {
-      fsr_.DestroyContext(&fsr_chain_, nullptr);
+      FfxCaught([&] { return fsr_.DestroyContext(&fsr_chain_, nullptr); });
       fsr_chain_ = nullptr;
     }
 #endif
@@ -1022,6 +1054,9 @@ class ProxyFrameGeneration12 {
   std::string status_ = "Frame generation not started";
   std::string failure_;
   std::string started_;  // how long its start took, for the status line
+  std::string runtime_note_;  // XeSS: an old Visual C++ runtime (the status line)
+  std::string intel_driver_;  // XeSS on an Intel GPU: the driver it needs (the status line)
+  bool details_ = false;      // Log Details at its start
   uint64_t presents_ = 0;
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)
   bool synced_ = false;     // the last present went out with V-Sync
@@ -1099,6 +1134,7 @@ class ProxyFrameGeneration12 {
     decltype(&xellSleep) sleep = nullptr;
     decltype(&xellAddMarkerData) marker = nullptr;
     decltype(&xellDestroyContext) destroy = nullptr;
+    decltype(&xellSetLoggingCallback) logging = nullptr;
     decltype(&xellGetFramesReports) reports = nullptr;  // tests only
   } xell_;
   HMODULE xell_library_ = nullptr;
@@ -1106,6 +1142,7 @@ class ProxyFrameGeneration12 {
   xell_context_handle_t xell_context_ = nullptr;
   bool xefg_enabled_ = false;
   bool xefg_composed_ = false;
+  bool xefg_old_driver_ = false;  // Intel's warning at its start; the maker writes it, read after the join
   std::string xefg_error_;       // the refusal that needs a new start (empty: none)
   bool xefg_restarted_ = false;  // started again after one, not generating for long yet
   uint32_t xefg_most_ = 1;    // generated frames per rendered frame: the GPU's most (others than Intel's: 1)

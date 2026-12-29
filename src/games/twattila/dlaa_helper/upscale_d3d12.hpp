@@ -30,6 +30,7 @@
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
+#include "./xess_runtime.hpp"
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, its amd_fidelityfx_loader_dx12.dll
 // and amd_fidelityfx_upscaler_dx12.dll next to the helper. Its Kits\FidelityFX\docs\license.md names these headers and its
 // signedbin DLLs under MIT (the files it does not name: AMD's binary-only licence); it ships with the DLLs.
@@ -40,7 +41,7 @@
 #define RENODX_FSR_SDK 1
 #endif
 // Intel's XeSS SDK (Intel Simplified Software License; build.ps1 adds it when build\downloads\xess holds it): loaded at run
-// time, its libxess.dll next to the helper, which needs the Visual C++ 2015-2022 runtime.
+// time, its libxess.dll next to the helper, which needs the Visual C++ runtime (xess_runtime.hpp).
 #if __has_include(<xess/xess_d3d12.h>)
 #include <xess/xess_d3d12.h>
 #define RENODX_XESS_SDK 1
@@ -60,11 +61,12 @@ static_assert(dlaa_bridge::FSR_INPUT_REACTIVE == FFX_API_QUERY_RESOURCE_INPUT_RE
 class Upscaler12 {
  public:
   // A D3D12 device on the game's GPU and `backend`'s DLL (dlaa_bridge::UPSCALER_*) from `folder`; false: unavailable (the
-  // status says why).
-  bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder, uint32_t backend) {
+  // status says why). `details` (Log Details): AMD's checker looks at the inputs, its lines go into the log.
+  bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder, uint32_t backend, bool details = false) {
     if (failed_) return false;
     if (device_) return true;
     backend_ = backend;
+    details_ = details;
     // Not for good: tried again while it is asked for (MakeOwnDevice).
     // RENODX_TW_TEST_UPSCALER_REFUSED=<k> (tests): the process's first k are refused.
     static std::atomic_long test_refusals = TestCallAt(L"RENODX_TW_TEST_UPSCALER_REFUSED");
@@ -146,9 +148,10 @@ class Upscaler12 {
       library_ = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
       if (library_ == nullptr) {
         // Its file there, what it imports not.
-        return Fail(GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES ? "XeSS-SR: install the Visual C++ 2015-2022 x64 runtime"
-                                                                                : "XeSS-SR: libxess.dll not found next to the helper");
+        return Fail(GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES ? std::format("XeSS-SR: install the {}", XESS_RUNTIME)
+                                                                                : std::string("XeSS-SR: libxess.dll not found next to the helper"));
       }
+      runtime_note_ = OldXessRuntime();
       const auto load = [this](auto* function, const char* name) {
         *function = reinterpret_cast<std::remove_pointer_t<decltype(function)>>(GetProcAddress(library_, name));
         return *function != nullptr;
@@ -156,7 +159,8 @@ class Upscaler12 {
       if (!load(&xess_.create, "xessD3D12CreateContext") || !load(&xess_.build, "xessD3D12BuildPipelines") || !load(&xess_.init, "xessD3D12Init")
           || !load(&xess_.execute, "xessD3D12Execute") || !load(&xess_.destroy, "xessDestroyContext")
           || !load(&xess_.optimal, "xessGetOptimalInputResolution") || !load(&xess_.version, "xessGetVersion")
-          || !load(&xess_.is_optimal_driver, "xessIsOptimalDriver")) {
+          || !load(&xess_.is_optimal_driver, "xessIsOptimalDriver") || !load(&xess_.logging, "xessSetLoggingCallback")
+          || !load(&xess_.driver_version, "xessGetIntelXeFXVersion")) {
         return Fail("XeSS-SR: libxess.dll is not the expected one");
       }
 #else
@@ -253,9 +257,17 @@ class Upscaler12 {
       // projection's [10] is 1; it changes at load only). XeSS: one context, initialized for each output size, exposure kind
       // and the setting that takes the render size (below).
       const bool infinite_far = request.view_to_clip[10] == 1.f;
-      if (made_width_ == 0
-          || (backend_ == dlaa_bridge::UPSCALER_FSR
-              && (made_width_ != request.output_width || made_height_ != request.output_height || made_infinite_far_ != infinite_far))) {
+      bool new_context = made_width_ == 0
+                         || (backend_ == dlaa_bridge::UPSCALER_FSR
+                             && (made_width_ != request.output_width || made_height_ != request.output_height || made_infinite_far_ != infinite_far));
+#if defined(RENODX_XESS_SDK)
+      // The exposure came or went while its kernels were built: their flags "must be identical" to the first start's
+      // [Intel: xess_d3d12.h xessD3D12BuildPipelines]. Tests only: CONTROL_XESS_FLAGS_DIFFER starts it all the same.
+#if !defined(CONTROL_XESS_FLAGS_DIFFER)
+      new_context = new_context || (backend_ == dlaa_bridge::UPSCALER_XESS && inited_width_ == 0 && xess_flags_ != XessFlags(request));
+#endif
+#endif
+      if (new_context) {
         if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) return unfinished();
         DestroyContext();
         made_width_ = request.output_width;
@@ -272,9 +284,12 @@ class Upscaler12 {
           if (backend_ == dlaa_bridge::UPSCALER_XESS) {
             if (const xess_result_t made = xess_.create(device_.Get(), &xess_context_); made < XESS_RESULT_SUCCESS) {
               make_error_ = std::format("XeSS-SR could not start on this GPU or driver (code {})", static_cast<int>(made));
-            } else if (const xess_result_t built = xess_.build(xess_context_, nullptr, true, xess_flags_); built < XESS_RESULT_SUCCESS) {
-              make_error_ = std::format("XeSS-SR could not build its pipelines (code {})", static_cast<int>(built));
             } else {
+              xess_.logging(xess_context_, XESS_LOGGING_LEVEL_ERROR,
+                            [](const char* message, xess_logging_level_t) { reshade::log::message(reshade::log::level::warning, message); });
+              if (const xess_result_t built = xess_.build(xess_context_, nullptr, true, xess_flags_); built < XESS_RESULT_SUCCESS) {
+                make_error_ = std::format("XeSS-SR could not build its pipelines (code {})", static_cast<int>(built));
+              }
               // A notice, no failure [Intel: xess_sr_developer_guide_english.md "Driver Verification"].
               xess_old_driver_ = xess_.is_optimal_driver(xess_context_) == XESS_RESULT_WARNING_OLD_DRIVER;
             }
@@ -292,9 +307,11 @@ class Upscaler12 {
               // 2.4.0). Dynamic resolution: any render size up to the output's.
               .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION
                        | (made_infinite_far_ ? static_cast<uint32_t>(FFX_UPSCALE_ENABLE_DEPTH_INFINITE) : 0u)
-                       | (debug_view_ ? static_cast<uint32_t>(FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION) : 0u),
+                       | (debug_view_ ? static_cast<uint32_t>(FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION) : 0u)
+                       | (details_ ? static_cast<uint32_t>(FFX_UPSCALE_ENABLE_DEBUG_CHECKING) : 0u),
               .maxRenderSize = {.width = made_width_, .height = made_height_},
               .maxUpscaleSize = {.width = made_width_, .height = made_height_},
+              .fpMessage = (details_ ? &FfxMessage : nullptr),
           };
           if (backend_ == dlaa_bridge::UPSCALER_FSR) {
             const std::unique_lock create_lock(rrg_create_lock, RRG_CREATE_WAIT);
@@ -345,9 +362,16 @@ class Upscaler12 {
             first_frame_ = true;
             xess_version_t version = {};
             xess_.version(&version);
-            status_ = std::format("XeSS-SR {}.{}.{} active (quality setting {}, started in {:.1f} s){}", version.major, version.minor, version.patch,
+            status_ = std::format("XeSS-SR {}.{}.{} active (quality setting {}, started in {:.1f} s){}{}", version.major, version.minor, version.patch,
                                   static_cast<int>(quality), make_seconds_,
-                                  (xess_old_driver_ ? "; a newer graphics driver is recommended for XeSS" : ""));
+                                  (xess_old_driver_ ? "; a newer graphics driver is recommended for XeSS" : ""), runtime_note_);
+            // On an Intel GPU the newer of this kit's and the driver's own runs [Intel: xess_sr_developer_guide_english.md:113-124].
+            xess_version_t driver = {};
+            xess_.driver_version(xess_context_, &driver);
+            reshade::log::message(reshade::log::level::info,
+                                  std::format("[TW DLAA helper] XeSS-SR {}.{}.{}; Intel's library that runs: {}.{}.{} (0.0.0: not an Intel GPU).", version.major,
+                                              version.minor, version.patch, driver.major, driver.minor, driver.patch)
+                                      .c_str());
           }
         }
       }
@@ -538,6 +562,7 @@ class Upscaler12 {
   ComPtr<ID3D12Fence> fence_;  // the addon's
   uint32_t backend_ = dlaa_bridge::UPSCALER_DLSS;
   HMODULE library_ = nullptr;
+  bool details_ = false;  // Log Details at its start
 #if defined(RENODX_FSR_SDK)
   ffxFunctions fsr_ = {};
   ffxContext fsr_context_ = nullptr;
@@ -561,6 +586,8 @@ class Upscaler12 {
     decltype(&xessGetOptimalInputResolution) optimal = nullptr;
     decltype(&xessGetVersion) version = nullptr;
     decltype(&xessIsOptimalDriver) is_optimal_driver = nullptr;
+    decltype(&xessSetLoggingCallback) logging = nullptr;
+    decltype(&xessGetIntelXeFXVersion) driver_version = nullptr;
   } xess_;
   xess_context_handle_t xess_context_ = nullptr;
   xess_quality_settings_t quality_ = XESS_QUALITY_SETTING_AA;
@@ -581,7 +608,8 @@ class Upscaler12 {
   bool failed_ = false;
   bool first_frame_ = true;
   std::string status_ = "Upscaling off";
-  std::string runtime_note_;  // FSR 4 on Windows 10: whether `device_` is the Agility SDK's, or why not (the status line)
+  // The status line's: FSR 4 on Windows 10: whether `device_` is the Agility SDK's, or why not; XeSS: an old Visual C++ runtime.
+  std::string runtime_note_;
 };
 
 }  // namespace twattila::dlaa_helper
