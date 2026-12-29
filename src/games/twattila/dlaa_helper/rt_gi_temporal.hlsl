@@ -62,7 +62,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) reads the surfaces' samples here; the sky's are none (their
   // hit's normal 0). Nothing after it holds a bright sample back there [RTX Remix takes those out of its reservoirs too: restir_gi_final_shading.comp.slang:107-111], so its copy is
   // the filtered one, as NVIDIA's one reservoir lights the reflections too [NV: RTXDI FullSample GI\TemporalResampling.hlsl:58-65,
-  // GI\FinalShading.hlsl:78, :122; RTXPT GITemporalResampling.hlsl:101-112, GIFinalShading.hlsl:35].
+  // GI\FinalShading.hlsl:78, :122; RTXPT GITemporalResampling.hlsl:101-112, GIFinalShading.hlsl:35]. The haze and the smoke of its way are in
+  // its light, and the reflections lay them on no second time (PATH_REUSE_HAZE, PATH_REUSE_SMOKE).
   Reservoir shown = (Reservoir)0;
   const float sample_distance = length(GiToSample(surface, filtered.position));
   if (filtered.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {

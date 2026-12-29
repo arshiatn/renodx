@@ -34,7 +34,8 @@ float GiInitialShare(RAB_Surface surface, float3 direction) {
   return share * share * share;
 }
 
-// A sample's light at a surface, without its albedo.
+// A sample's light at a surface, without its albedo. What its way did to it, haze and smoke, is in it (rt_path.hlsli PathTraceTexel): the visibility ray
+// below only asks whether the way is open [NV: RTX Remix restir_gi_final_shading.comp.slang:223-232, :279-285; RTXPT GIFinalShading.hlsl:76-85].
 float3 GiArriving(RAB_Surface surface, RTXDI_GIReservoir reservoir, float3 direction, float sample_distance) {
   return GiLightShown(surface, reservoir.radiance, direction, sample_distance) * (reservoir.weightSum * saturate(SideCosine(surface.normal, direction, surface.transmittance)) / RTXDI_PI);
 }

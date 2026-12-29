@@ -57,6 +57,16 @@ float3 OpenSky(float3 normal) {
   return AmbientCube(cube_normal) * sun[uint2(4, 0)].w;
 }
 
+// OpenSky's mean over every side: the sky on what shines the same way to all sides (rt_smoke_lit.hlsli). A side axis has the share
+// (1 - Int 16 y^2 / (1 + 15 y^2)) / 2 over y in [0, 1], without the 4x a third: rt_env_bake.hlsl FitMain's side_mean, whose Game's Look
+// map has this mean too.
+float3 OpenSkyMean() {
+  const float side_mean = (sun[uint2(6, 0)].w != 0.f) ? 0.148179257f : 0.333333333f;
+  const float3 sides = sun[uint2(3, 0)].rgb + sun[uint2(4, 0)].rgb + sun[uint2(7, 0)].rgb + sun[uint2(8, 0)].rgb;
+  const float3 height = sun[uint2(5, 0)].rgb + sun[uint2(6, 0)].rgb;
+  return (sides * side_mean + height * (1.f - 2.f * side_mean)) * (0.5f * sun[uint2(4, 0)].w);
+}
+
 // The sky's light along a path that escapes: the game's own ambient cube by the direction, scaled so its mean over
 // directions is the learned shade light (`shade`, which stood for the whole sky before: bluer from above, the ground's
 // colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own

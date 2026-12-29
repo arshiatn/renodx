@@ -169,7 +169,10 @@ static const uint PATH_LIGHT_FINAL = 67108864u;         // a reflections request
 static const uint PATH_NRD = 268435456u;                // NVIDIA's REBLUR denoises this request's light (rt_nrd_front.hlsl)
 static const uint PATH_SKY_APART = 134217728u;          // Own Sky Rays: Path-Traced AO's sky past the reservoirs
 static const uint PATH_REFLECT_FOG = 16384u;            // the game's fog on every part of a path but the camera's own (FogBetween)
-static const uint PATH_REUSE_HAZE = 1024u;              // a reflections request's: this frame's reservoirs were chosen through the haze (the Light Bounce's PATH_REUSE: another request's word)
+// A reflections request's: what this frame's reservoirs have in their light already, the smoke and the haze of the way that found it. Neither: the
+// unified mode's; no haze: the Light Bounce had none (its PATH_TRACING and PATH_REUSE: another request's words).
+static const uint PATH_REUSE_SMOKE = 1u;
+static const uint PATH_REUSE_HAZE = 1024u;
 static const uint PATH_REFLECT_STEADY = 32768u;         // Steadier Water Reflections (rt_reflect_filter.cs_6_5.hlsl)
 // A reflections request's outputs are this frame's samples as they come: no history, no filter, no clamp after the pass
 // (RT_REFLECTION_WHOLE under Ray Reconstruction, or with the environment under NRD). The Light Bounce's PATH_REUSE_HISTORY:
@@ -1788,7 +1791,8 @@ FogOnWay FogBetween(float3 start, float3 hit, bool seen) {
   fog.light = leg.source * (1.f - fog.left);
   return fog;
 }
-// The first part of a path, from a point the camera sees. Never on a light that is stored: its share depends on the camera.
+// The first part of a path, from a point the camera sees. Its share depends on the camera, so a reservoir keeps it only as part of the way that found
+// its sample, and nobody lays it on again (PathTraceTexel, ReflectReservoirTexel).
 float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
   const FogOnWay fog = FogBetween(start, hit, true);
   return light_there * fog.left + fog.light;
@@ -1890,6 +1894,9 @@ static const float GI_SKY_DISTANCE = 50000.f;
 #if defined(GI_RTXDI)
 #if !defined(PATH_ONE_SAMPLE) || defined(REUSE) || defined(UNIFIED_PT)
 #error "GI_RTXDI: the paths of one ray a texel alone"
+#endif
+#if !defined(SMOKE_LIT)
+#error "GI_RTXDI: the kept light has its way's haze through SMOKE_LIT, nobody lays it on later"
 #endif
 static float3 first_position;  // the first surface PathRadiance met: its exact point (HitSurfacePoint), not start + t x direction
 #endif
@@ -2912,8 +2919,8 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
 
 // Validation of last frame's reservoir from `origin`: its light now (where the screen or the cache knows it; not with
 // TORCH_REGIR) takes the stored light's place, and a change shortens the history (bright changes dimmed until they
-// settle). The change (0: none, 1: all of the history goes). `bounce`: the Light Bounce's, not the reflections'. With SMOKE_LIT the stored
-// light came through the smoke and, a reflection's, the fog: so does the light now.
+// settle). The change (0: none, 1: all of the history goes). `bounce`: the Light Bounce's, not the reflections'. With SMOKE_LIT the
+// stored light came through the fog and the smoke, so does the light now; without it (the unified mode) both are clear.
 // A sample out of view now keeps its history (X01): the final ray (ReuseTexel's, ReflectPixel's) shades it 0. src: Lin et
 // al. 2022, "Generalized Resampled Importance Sampling" (GRIS), as fidelity restir_gi_sharc_fog.md B1 derives it: dropping
 // a technique by its own sample's visibility biases, E = int f (1 + q m_h), q = P(occluded), m_h ~ 20 / 21. The drop stays
@@ -2921,8 +2928,6 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
 #if defined(SMOKE_LIT)
 // Whether the smoke's light is read without RTX Remix's random move (rt_smoke_lit.hlsli SmokeShares): Validate's test would take it for a change.
 static bool smoke_still = false;
-// Whether that light may go into a reservoir: then without the haze (rt_smoke_lit.hlsli SmokeLit). PathTraceTexel says where it does not.
-static bool smoke_kept = true;
 // What the smoke on a ray's way lets through, its own light toward the ray's start added to `smoke_light`; no flames: the reservoirs' rough
 // reflections show none (ReflectPixel), the Light Bounce neither. The ray a thousandth longer than its hit [NV: RTX Remix a437ee8
 // integrator_indirect.slangh:260, resolve.slangh:916], the viewer the camera unfolded behind its start (Remix's virtualCamera).
@@ -2940,7 +2945,7 @@ float3 ThroughSmoke(float3 light_there, float3 origin, float3 direction, float r
 #if defined(SMOKE_FLAMES)
 static const float SMOKE_SKY_WAY = 1.0e4f;  // the smoke before the open sky: past the paths' reach too
 #if !defined(SMOKE_LIT)
-// What the smoke on a sample's way lets through, for the surface that shows it: the reservoirs hold no smoke [NV: RTXDI FullSample
+// What the smoke on a sample's way lets through, for the surface that shows it: ReSTIR PT's reservoirs hold no smoke [NV: RTXDI FullSample
 // GI/FinalShading.hlsl:84-93, RAB_VisibilityTest.hlsli:79-142]. `range`: to the sample, the sky's SMOKE_SKY_WAY.
 float SmokeLeft(float3 origin, float3 direction, float range, float flames = 0.f) {
   if ((smoke_store & SMOKE_STORE_BOXES) == 0u) return 1.f;
@@ -2990,7 +2995,7 @@ float Validate(inout Reservoir previous, float3 origin, bool bounce) {
   if (!HitLight(hit, previous.hit, hit_normal, light_now, cached)) return 0.f;
 #if defined(SMOKE_LIT)
   smoke_still = true;
-  light_now = ThroughSmoke(bounce ? light_now : ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);
+  light_now = ThroughSmoke(ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);
   smoke_still = false;
 #endif
   const float3 change = abs(previous.light - light_now) / max(previous.light + light_now, 1e-3f);
@@ -3283,12 +3288,8 @@ void PathTraceTexel(uint2 id) {
     const float3 sample_light = PathRadiance(ray_origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
 #endif
 #if defined(SMOKE_LIT)
-    // The smoke on the path's first way: its shade and its own light go into the path's light and so into the sample ReSTIR GI passes
-    // on; no later ray pays for smoke [NV: RTX Remix a437ee8 integrator_indirect.slangh:247-275 (the ray, after the hit is known; the
-    // first one alone, path_state.slangh:572), :418-419 (radiance += its light, throughput x its shade), :1241 (that radiance into
-    // the reservoir); her final ray meets no particle: restir_gi_final_shading.comp.slang:191-232 traces the other TLAS,
-    // rtx_instance_manager.cpp:1484-1495]. None on a ray that met nothing where the paths bring no sky: the game's own ambient stands
-    // undimmed there.
+    // The smoke on the path's first way, asked after its hit is known [NV: RTX Remix a437ee8 integrator_indirect.slangh:247-275; the first way
+    // alone, path_state.slangh:572]. None on a ray that met nothing where the paths bring no sky: the game's own ambient stands undimmed there.
     const bool open_way = first_distance >= 1e29f;
     float3 smoke_light = 0.f;
     float smoke = 1.f;
@@ -3302,30 +3303,43 @@ void PathTraceTexel(uint2 id) {
 #endif
     if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
       // On an open way the smoke past the paths' reach too: Remix's ray has no end there (integrator_indirect.slangh:260).
-      // Shown by this texel alone: without ReSTIR GI, and an open way past its reservoirs (Own Sky Rays).
-      smoke_kept = reuse && !(open_way && sky_apart);
-      smoke = SmokeOnWay(start, direction, open_way ? 1.0e4f : first_distance, smoke_light);
-      smoke_kept = true;
+      float way = open_way ? 1.0e4f : first_distance;
+      // Grass that kept the sky out (FirstSkyOpen) ends the way for the smoke too, as every hit does [NV: the same line of hers], until every
+      // ray meets grass (OP-267). Such a way brought no light, so only those that brought none ask how far the grass is. With ReSTIR GI the last
+      // ray meets that grass again (rt_gi_bridge.hlsli GiSampleVisible): of the light of smoke before it only the own path's share shows,
+      // 1 / 8 [OURS OP-267: Remix's sample stands at the hit].
+      if (open_way && (smoke_store & SMOKE_STORE_BOXES) != 0u && all(sample_light == 0.f)) {
+        RayDesc grass_ray;
+        grass_ray.Origin = start;
+        grass_ray.Direction = direction;
+        grass_ray.TMin = 0.f;
+        grass_ray.TMax = min(first_range, GRASS_AMBIENT_RANGE);
+        TRACE_NEAREST(grass_query, grass_ray, GRASS_STILL)
+        if (grass_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) way = grass_query.CommittedRayT();
+      }
+      smoke = SmokeOnWay(start, direction, way, smoke_light);
     }
-    const float3 shown_light = sample_light * smoke + smoke_light;
+    // All that this way does to the light goes into the path's light, and so into the sample ReSTIR GI passes on: the haze over the hit, the smoke's
+    // shade, its own light [NV: RTX Remix integrator_indirect.slangh:412-419, :1240-1241; resolve.slangh:374-376]. Whoever shows the sample asks only
+    // whether its way is open [NV: restir_gi_final_shading.comp.slang:223-232, :279-285]. The haze's own light with it, which that bounce ray has not
+    // [NV: dx12_forest 86e32b7 raytrace_beauty_gi.rgen.hlsl:1191-1206, a path's later parts too; before a particle in view hers has it:
+    // composite.comp.slang:597-598, :946; OURS OP-562: that the two are joined]. Each card's light has the haze up to itself already (SmokeLit) [NV:
+    // resolve.slangh:1220, :1277], a sky's light the game's fog where NVIDIA's map brings it (SkyThroughFog; the game's own ambient has none).
+    const float3 shown_light = (open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light;
 #if defined(GI_RTXDI)
     // A sky sample waits for its receiver's calibration (rt_gi_bridge.hlsli GiLightAt), which is the sky's behind the smoke but not the
-    // smoke's own light's: that one is divided by this texel's, at most three times the light [the limit RTXPT holds a borrowed
-    // sample's change to: RtxdiApplicationBridge.hlsli:785-795].
-    ray_light = ray_light * smoke + smoke_light / (open_way ? max(sky_calibration, 1.f / 3.f) : 1.f);
+    // smoke's own light's: that one is divided by this texel's, at most three times the light [OURS OP-566: no NVIDIA program scales
+    // its sky by the receiver (OP-004); only the 3 is RTXPT's, her limit on a borrowed sample's Jacobian: RtxdiApplicationBridge.hlsli:794].
+    ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light;
 #endif
     if (open_way) sky_shown += shown_light * first_weight;
 #define SHOWN_LIGHT shown_light
 #else
 #define SHOWN_LIGHT sample_light  // no local for it: it moved the other builds' phi order
 #endif
-    // `arriving` is what this texel shows without ReSTIR GI, never what a reservoir keeps.
+    // What this texel shows without ReSTIR GI.
 #if defined(SMOKE_LIT)
-    // The hit through the whole way's haze, then through the smoke; each card's light has the haze up to itself already (SmokeLit) [NV: RTX Remix
-    // a437ee8 integrate_indirect.slang:533, resolve.slangh:375, :1220, :1277]. Her haze only dims on such a ray; its own light there is the forest's
-    // [NV: dx12_forest 86e32b7 raytrace_beauty_gi.rgen.hlsl:1191-1206; before a particle in view hers has it too: composite.comp.slang:597-598, :946].
-    // The join of the two is OURS. A sky's light has the game's fog in it.
-    arriving += ((open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light) * first_weight;
+    arriving += shown_light * first_weight;
 #elif defined(TEXEL_READ_AGAIN)
     arriving += sample_light * first_weight;  // its haze below, from the surface read again
 #else
@@ -4596,9 +4610,8 @@ void ReuseTexel(uint2 id) {
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
   if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
-    // A sky's sample (no normal) has the game's fog in it already.
-    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
-                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+    // The haze and the smoke of its way are in it (PathTraceTexel).
+    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
   float total = 0.f;  // the lights' unshadowed light here (luminance)
   bool lit = false;
@@ -4678,9 +4691,14 @@ void ReuseTexel(uint2 id) {
   } else
 #endif
   if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
-    // A sky's sample (no normal) has the game's fog in it already.
+#if defined(UNIFIED_PT)
+    // The unified mode's reservoirs hold the light clear: this way's haze. A sky's sample (no normal) has the game's fog in it already.
     arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
                 * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+#else
+    // The light as its way brought it, haze and smoke in it: nothing is laid on again [NV: RTX Remix restir_gi_final_shading.comp.slang:279-285].
+    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+#endif
   }
 #endif
 #if defined(REUSE_CLAMP_TRACE)
@@ -5265,15 +5283,18 @@ void ReflectPixel(uint2 id) {
       const float smoke = 1.f;
 #endif
       if (first_distance < 1e29f) {
+        const float3 shown_light = ThroughFog(sample_light, origin, origin + direction * first_distance) * smoke + smoke_light;
         // Reflection Reuse from ReSTIR GI: a ray the reservoir could have made (its target above 0 at the texel's rays'
         // start: ReuseTarget's, lit, above the texel's surface, within the Light Bounce's reach, which the reflections'
         // request carries in sky_range; RTXDI's Basic support test, GI/SpatialResampling.hlsli:152-170) keeps the rays'
         // share alone; the rest (past the reach, unlit, folded: the reservoir's sample is not the folded integrand's) its
-        // whole weight [G22 Eq. 20: the weights sum to 1 over the techniques that make the sample].
+        // whole weight [G22 Eq. 20: the weights sum to 1 over the techniques that make the sample]. Lit: as that target saw the light, so with the
+        // smoke and the haze only where the reservoirs hold them (behind either a black hit is in them too).
         // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
         float own_share = 1.f;
         if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
-            && (Luminance(sample_light * smoke + smoke_light) > 0.f || (path_flags & PATH_REUSE_HAZE) != 0u) && !FollowsWaves(id, view)) {  // RTXDI's passes with the haze in their target keep a black sample too
+            && Luminance(((path_flags & PATH_REUSE_HAZE) != 0u) ? shown_light : (((path_flags & PATH_REUSE_SMOKE) != 0u) ? sample_light * smoke + smoke_light : sample_light)) > 0.f
+            && !FollowsWaves(id, view)) {
           const uint set = REUSE_SET;
           const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
@@ -5287,7 +5308,7 @@ void ReflectPixel(uint2 id) {
           }
         }
 #if !defined(CONTROL_REFLECT_HORIZON)
-        gathered += (ThroughFog(sample_light, origin, origin + direction * first_distance) * smoke + smoke_light) * (material_weight * own_share);
+        gathered += shown_light * (material_weight * own_share);
 #endif
         weights += weight;
         nearest = (whole && nearest == 0.f) ? first_distance : min(nearest, first_distance);
@@ -5417,6 +5438,7 @@ void ReflectPixel(uint2 id) {
                             : 0.f;
     if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
       float3 reused_light = bounce.light;
+      uint held = path_flags & (PATH_REUSE_SMOKE | PATH_REUSE_HAZE);
 #if !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT) && !defined(HITS_LIT_THERE)  // else both requests light their hits themselves
       // 3a: with PATH_LIGHT_FINAL this request's light is the game's light buffer, the Light Bounce's (stored with its
       // sample) the prepared light: the reused sample's light is read again as this request's rays read theirs (HitLight,
@@ -5427,11 +5449,6 @@ void ReflectPixel(uint2 id) {
       // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
       // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
       // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light alone, as before 3a.
-#if defined(SMOKE_LIT)
-      // The stored light holds the smoke of the way that made it [NV: RTX Remix integrator_indirect.slangh:1241]; the wall's light read
-      // again has none: it takes this way's, as this request's rays do.
-      bool read_again = false;
-#endif
       if ((path_flags & PATH_LIGHT_FINAL) != 0u && any(bounce.hit_normal != 0.f)) {
         float3 light_now;
 #if defined(PATH_FIREFLY)
@@ -5439,15 +5456,16 @@ void ReflectPixel(uint2 id) {
 #endif
         if (HitLight(hit, bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(hit))) {
           reused_light = light_now;
-#if defined(SMOKE_LIT)
-          read_again = true;
-#endif
+          held = 0u;
         }
       }
 #endif
-      reused_light = ThroughFog(reused_light, origin, hit);
-#if defined(SMOKE_LIT) && !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT) && !defined(HITS_LIT_THERE)
-      if (read_again) reused_light = ThroughSmoke(reused_light, origin, to_hit / hit_distance, hit_distance);
+      // What the stored light has of its way stays as it is, as in RTX Remix's one reservoir for both lobes [NV: restir_gi_final_shading.comp.slang:
+      // 279-285]; what it has not, and a light read again, takes this way's, as this request's rays do. The haze over a light with smoke in it, where
+      // the Light Bounce had no haze, lies over both together [OURS OP-514].
+      if ((held & PATH_REUSE_HAZE) == 0u) reused_light = ThroughFog(reused_light, origin, hit);
+#if defined(SMOKE_LIT)
+      if ((held & PATH_REUSE_SMOKE) == 0u) reused_light = ThroughSmoke(reused_light, origin, to_hit / hit_distance, hit_distance);
 #endif
       gathered += reused_light * share;
 #if defined(CONTROL_REFLECT_REUSE_DISTANCE)

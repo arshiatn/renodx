@@ -210,20 +210,16 @@ bool GiSampleIsSky(float sample_distance) {
 // A sample's light as it arrives at `surface`. The sky's, stored by its direction alone [REF RTXPT PathTracer.hlsli:256-275], by the
 // receiver's own SkyCalibration (the game's ambient at its normal). 0 from a surface past the receiver's reach, for its own rays
 // bring the sky from there [OURS: rt_path.hlsli ReuseTarget's rule; NVIDIA's paths have no reach]. Every other sample's arrives
-// whole, also from right beside the receiver, as NVIDIA's.
+// whole, also from right beside the receiver, as NVIDIA's, with the haze and the smoke of the way that found it (rt_path.hlsli PathTraceTexel):
+// the target too asks for the kept light alone [NV: RTX Remix a437ee8 RtxdiApplicationBridge.slangh:914-948].
 float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
   if (GiSampleIsSky(sample_distance)) return light * SkyCalibration(surface.normal);
   return (sample_distance > FirstRange()) ? 0.f : light;
 }
-// `GiLightAt` through the game's haze on the way to this surface, each reader's own: the reservoirs keep the light clear [NV: what is left
-// of the light on a part stands in the target function, Lin et al. 2021, Volumetric ReSTIR; ReSTIR course 2023, 6.7]. A black sample with
-// haze before it still brings light. Not for rt_gi_temporal.hlsl's copy: the reflections put the haze on that light themselves.
+// `GiLightAt` on the side of a sheet that the light falls on, whose sky it has. Not for rt_gi_temporal.hlsl's copy, which holds no sky.
 float3 GiLightShown(RAB_Surface surface, float3 light, float3 direction, float sample_distance) {
-  const float3 start = GiStart(surface, direction);
   if (surface.transmittance > 0.f && dot(surface.normal, direction) < 0.f) surface.normal = -surface.normal;  // the sky on the side it falls on
-  const float3 there = GiLightAt(surface, light, sample_distance);
-  if (GiSampleIsSky(sample_distance) || sample_distance > FirstRange()) return there;
-  return ThroughFog(there, start, start + direction * sample_distance);
+  return GiLightAt(surface, light, sample_distance);
 }
 
 // How far before its sample a visibility ray ends, in metres [REF RTXDI Samples\FullSample\Shaders\LightingPasses\

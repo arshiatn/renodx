@@ -9291,7 +9291,7 @@ class RtScene12 {
         // Reflection Reuse from ReSTIR GI (v19): this frame's reservoirs (the Light Bounce's request before this one used set
         // reuse_parity_ then and turned it).
         if (reflections && version >= 19 && (requested & dlaa_bridge::RT_REFLECTIONS_REUSE) != 0 && reuse_frame_ == frame) {
-          flags |= PATH_REFLECT_REUSE | (reuse_parity_ == 0 ? PATH_REUSE_PARITY : 0u) | ((gi_frame_ == frame && gi_haze_) ? PATH_REUSE_HAZE : 0u);
+          flags |= PATH_REFLECT_REUSE | (reuse_parity_ == 0 ? PATH_REUSE_PARITY : 0u) | reuse_way_;
         }
         // Own ReSTIR (v19, helpers 55 on): the reflections' own reservoirs, made once a frame (set reflect_parity_, then
         // turned; a second request that frame takes them as made); last frame's when made at this size.
@@ -10177,7 +10177,8 @@ class RtScene12 {
         // and the [K6] entry line read this one value).
         const bool unified_gi_entry = unified_gi && (unified_gi_frame_ == UINT32_MAX || unified_gi_frame_ + 1 != frame);
         // Its histories (A10.1): M = 0 (no temporal merge) on its own entry, a cut, a size, a stream or a scene row, a frame
-        // gap or a new scene; kept on a route change. The hybrid's GI keeps its own rule.
+        // gap or a new scene; kept on a route change. The hybrid's GI keeps its own rule,
+        // but takes none from the mode.
         if (unified_gi_entry || (unified_gi && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_STREAM | UNIFIED_EVENT_SCENE
                                                                    | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) != 0)) {
           constants.flags &= ~PATH_REUSE_HISTORY;
@@ -10187,6 +10188,10 @@ class RtScene12 {
         // says why once, R-1796 NIT 10); its entry and kernels after the reuse. No counter: on change only.
         if (!reflections && !unified_gi) {
           const bool left = unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame;
+          // The mode's reservoirs hold the light clear, this GI's with the haze and the smoke of its way (rt_path.hlsli PathTraceTexel).
+          if (left) {
+            constants.flags &= ~PATH_REUSE_HISTORY;
+          }
           if (details_ && GiTwinTest() && (left || (unified_asked && gi_reasons != unified_gi_reasons_))) {
             std::string words;
             for (const auto& [on, word] : gi_terms) {
@@ -11326,7 +11331,6 @@ class RtScene12 {
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(bounce.size()), bounce.data(), 0);
           gi_frame_ = frame;
           gi_field_ = bounce_field;
-          gi_haze_ = (constants.flags & PATH_REFLECT_FOG) != 0;
         } else if (reuse) {
           list->ResourceBarrier(1, &uav_barrier);
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
@@ -11577,6 +11581,7 @@ class RtScene12 {
         }
         if (reuse) {
           reuse_frame_ = frame;
+          reuse_way_ = (unified_gi ? 0u : (PATH_REUSE_SMOKE | (((constants.flags & PATH_REFLECT_FOG) != 0) ? PATH_REUSE_HAZE : 0u)));
           reuse_reach_ = ((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range;
           reuse_lights_mode_ = lights_mode;
           reuse_parity_ ^= 1u;
@@ -13574,7 +13579,8 @@ class RtScene12 {
   static constexpr uint32_t PATH_AO_CHECKERBOARD_ODD = 2048;  // rt_trace.cs_6_5.hlsl, the trace's
   static constexpr uint32_t PATH_LIGHT = 256;
   static constexpr uint32_t PATH_REUSE = 1024;
-  static constexpr uint32_t PATH_REUSE_HAZE = 1024;  // rt_path.hlsli, a reflections request's (PATH_REUSE: another request's word)
+  static constexpr uint32_t PATH_REUSE_SMOKE = 1;    // rt_path.hlsli, a reflections request's (PATH_TRACING: another request's word)
+  static constexpr uint32_t PATH_REUSE_HAZE = 1024;  // the same (PATH_REUSE: another request's word)
   static constexpr uint32_t PATH_REUSE_HISTORY = 2048;
   static constexpr uint32_t PATH_REFLECT_WHOLE = 2048;  // a reflections request's (the Light Bounce's PATH_REUSE_HISTORY: another request's word)
   static constexpr uint32_t PATH_REUSE_PARITY = 4096;
@@ -31514,7 +31520,6 @@ class RtScene12 {
   uint32_t gi_used_ = 0;
   uint32_t gi_frame_ = UINT32_MAX;
   uint32_t gi_field_ = 0;  // its checkerboard field, 0: every pixel
-  bool gi_haze_ = false;   // its targets had the game's haze in them: black samples are kept too
   // ReSTIR PT's (R-1865; EnsurePt), all at the render size: NVIDIA's reservoirs (two or three slices), the neighbour choice of its Ultra
   // preset, the neighbour offsets, the sample ids and duplication maps (Ray Reconstruction's), the last frame's G-buffer.
   ComPtr<ID3D12Resource> pt_reservoirs_;
@@ -32114,6 +32119,7 @@ class RtScene12 {
   // reading it takes this frame's start, rt_path.hlsli; set 0, [0], is recorded and restored).
   std::array<ComPtr<ID3D12Resource>, 3> reuse_surface_;
   uint32_t reuse_frame_ = UINT32_MAX;  // the frame the reservoirs were last made in
+  uint32_t reuse_way_ = 0;             // what their light has of its way (PATH_REUSE_SMOKE, PATH_REUSE_HAZE)
   // Their first rays' reach then (rt_path.hlsli FirstRange): the samples Reflection Reuse from ReSTIR GI can take. Not
   // recorded: read in the frame that set it alone (its flag needs reuse_frame_ == frame).
   float reuse_reach_ = 0.f;
