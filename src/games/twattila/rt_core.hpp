@@ -4024,8 +4024,8 @@ void Capture(Context& command, const SceneShader& shader, std::optional<uint64_t
   }
 #endif
   // Not into the shared pieces: they start again at the front behind the trace, so these corners and rows would lie over those that this frame's
-  // later requests still read. They need the second set (rt_pieces.hpp Turn), which nothing makes yet. The layers' own buffers above need none.
-  // Nor into a recording until then, which has no pieces: its play traces what the game traces.
+  // later requests still read. They need the second set (rt_pieces.hpp Turn), which is made only while the helper keeps last frame's scene. The
+  // layers' own buffers above need none. Nor into a recording, which has no pieces: its play traces what the game traces.
   if (late && (InPieces() || dlaa_bridge::RecorderAsked())) return;
   const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
   // The Debug View's scene test: a part of the scene alone.
@@ -6834,6 +6834,10 @@ void CaptureParticles(Context& command) {
   runtime.costs.particles += count;
 }
 
+// From here on the frame's list of captures takes no new still piece of ground: a battle's first frame can show more of them than the list holds,
+// and what moves needs its places (rt_material_table.hpp MovingListsFull stops at the same count).
+inline constexpr size_t GROUND_CAPTURES = dlaa_bridge::RT_CAPTURES / 4 * 3;
+
 // A draw of the ground whose tiles the game's engine told before it (ground_pieces.hpp). Each mesh of a tile once a frame: one that follows
 // the camera, or that waits for room, is captured as it is drawn, as every ground is without its tiles; one that stands still is captured
 // once, by itself, and known from then on as a house is. false: no tiles are told, or not this draw's.
@@ -6927,6 +6931,8 @@ bool CaptureGround(Context& command, const SceneShader& shader) {
           if (seen->second.Drawn(runtime.frame)) {
             AddDrawn(key);
           }
+        } else if (runtime.captures.size() >= GROUND_CAPTURES) {
+          key = 0;  // as it is drawn, with its neighbours in one capture; asked again at its next draw
         }
       } else {
         key = 0;

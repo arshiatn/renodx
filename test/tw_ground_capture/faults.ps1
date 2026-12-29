@@ -1,5 +1,5 @@
 # The planted faults of tests.cpp's second ride (the ground out of view): each a changed copy of the add-on's source, built and run. A fault
-# that is not found or stays green fails.
+# that is not found, stays green or fails at another check than its own ($own; the others': G6) fails.
 # -Only: these alone (P17). -Step build | run as run.ps1's (build: the build queue's part; run: a shared ticket of tools/tw's GPU lock for all of them).
 param([Parameter(Mandatory = $true)][string]$OutDir, [Parameter(Mandatory = $true)][string]$Include,
       [string]$Code = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [ValidateSet('build', 'run')][string]$Step,
@@ -21,8 +21,10 @@ $faults = @(
   @('P15', 'shipped', 'rt_core.hpp', "    if (known) {`n      const std::unique_lock lock(runtime.mutex);`n      runtime.ground.places", "    if (known || key != 0) {`n      const std::unique_lock lock(runtime.mutex);`n      runtime.ground.places"),
   @('P16', 'off', 'rt_core.hpp', '!ground_pieces::next_tiles.empty() && CaptureGround(command, listed)', '(ground_pieces::next_tiles.empty() || CaptureGround(command, listed))'),
   @('P17', 'off', 'rt_core.hpp', 'if (shader.drawn_in_passes && dynamic && !ground) {', 'if (shader.drawn_in_passes && dynamic && ground) {'),
-  @('P18', 'shipped', 'rt_core.hpp', 'key = *ground;', 'key = *ground; mix(0u);')
+  @('P18', 'shipped', 'rt_core.hpp', 'key = *ground;', 'key = *ground; mix(0u);'),
+  @('P19', 'shipped', 'rt_core.hpp', 'runtime.captures.size() >= GROUND_CAPTURES', 'false')
 )
+$own = @{ P19 = 'taken_full == 0' }
 if ($Only.Count -ne 0) { $faults = @($faults | Where-Object { $_[0] -in $Only }) }
 if ($Step -eq 'build') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -60,7 +62,8 @@ try {
   foreach ($fault in $faults) {
     $exe = Join-Path $OutDir $(if ($fault[2] -eq '') { 'ground_capture.exe' } else { "faults\$($fault[0]).exe" })
     $lines = & $exe $Code $source $fault[1]
-    $caught = $LASTEXITCODE -eq 1 -and ($lines -match 'KEPT FAILED')
+    $line = $(if ($own[$fault[0]]) { $own[$fault[0]] } else { 'missing == 0 && twice_or_strange == 0' })
+    $caught = $LASTEXITCODE -eq 1 -and @($lines | Where-Object { $_ -like 'FAIL*' -and $_.Contains($line) }).Count -ne 0
     if (-not $caught) { $bad++ }
     "$($fault[0]) $(if ($caught) { 'CAUGHT' } else { "NOT CAUGHT, exit $LASTEXITCODE" }): $(($lines -match 'meshes of tiles') -join ' ')"
     $lines -match '^FAIL' | ForEach-Object { "   $_" }

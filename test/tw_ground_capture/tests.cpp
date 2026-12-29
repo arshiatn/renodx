@@ -570,12 +570,14 @@ int main(int argc, char** argv) {
   // In it: a tile without indices between two others; a list with a wrong count (G9); a buffer destroyed (G10); three passes of the custom
   // tiles, and frames that draw them without the sea (G11); several new tiles of one mesh in one draw (G13); the same tiles in another view
   // before the main one (G16); frames in which every new mesh waits for room.
+  //   G19 while the frame's list of captures is three quarters full no piece is taken: a new mesh is captured as drawn (G6 finds it there once) and
+  //      is taken in a later frame.
   // Planted faults, each must turn it red (run.ps1 -Step faults: a changed copy of the add-on's source, or a word for the list here): P6 near =
   // 22 m; P7 the box of the tile before; P8 the tile of an empty mesh told and the check of the counts out; P9 a piece named without being
   // drawn; P10 a piece known although its request was refused; P11 one place for two tiles with the same rows; P12 a tile once a frame, not each of
   // its meshes; P13 the tile's square for its mesh's box; P14 the tiles taken by another view's draw; P15 a mesh that waits for room left out;
   // P16 ground without its tiles left out; P17 its passes captured one by one; P18 a piece's key with the mask's word behind it (12-29's fault: each
-  // piece was captured as drawn too).
+  // piece was captured as drawn too); P19 a full list keeps no piece back.
   const std::string_view tile_fault = (argc > 3 ? argv[3] : "");
   // How a draw reaches the add-on: its tiles told; nothing told, by the draws' callback; Capture alone.
   enum class Way { TOLD, UNTOLD, DIRECT };
@@ -751,6 +753,8 @@ int main(int argc, char** argv) {
     uint64_t as_drawn = 0;
     uint64_t refused_requests = 0;
     uint64_t waited = 0;
+    uint64_t held_back = 0;   // G19: meshes that a full list kept from being pieces
+    uint64_t taken_full = 0;  // and pieces taken all the same
     uint64_t first_bad = UINT64_MAX;
     std::map<uint64_t, std::vector<Texel>> held;  // the helper's meshes
     std::map<uint64_t, uint64_t> held_named;      // and the request each was last in
@@ -774,11 +778,16 @@ int main(int argc, char** argv) {
         for (Instance& one : instances) one.is_changed = one.is_changed || one.mesh.buffer == 1;
       }
       const bool waits = frame >= 50 && frame < 62;
+      const bool full = is_told && frame >= 62 && frame < 70;  // what waited is wanted at once
       {
         const std::unique_lock lock(runtime.mutex);
         runtime.waiting.clear();
         if (waits) {
           runtime.waiting[0x5EEDu] = {.first_frame = runtime.frame, .last_frame = runtime.frame};
+        }
+        if (full) {
+          // Other things' captures, without a corner.
+          runtime.captures.assign(twattila::dlaa_bridge::RT_CAPTURES / 4 * 3, {.key = 0x5EEDu, .flags = twattila::dlaa_bridge::RT_DYNAMIC, .instances = 1});
         }
       }
       const auto still = [](const Instance& one, const std::array<float, 3>& from) {
@@ -932,6 +941,7 @@ int main(int argc, char** argv) {
             continue;
           }
           ++pieces_taken;
+          taken_full += (full ? 1u : 0u);
           held[capture.key].assign(corners.begin(), corners.end());
           held_named[capture.key] = runtime.frame;
           auto& known = runtime.known[capture.key];
@@ -946,7 +956,8 @@ int main(int argc, char** argv) {
             const auto now = std::span(truth).subspan(at, one.mesh.count);
             at += one.mesh.count;
             // Taken with this request, or taken again over a buffer that went.
-            const bool takes = one.drawn && one.still && (!one.taken || one.is_changed) && !waits;
+            const bool takes = one.drawn && one.still && (!one.taken || one.is_changed) && !waits && !full;
+            held_back += (one.drawn && one.still && !one.taken && full ? 1u : 0u);
             waited += (one.drawn && one.still && !one.taken && waits ? 1u : 0u);
             if (takes) {
               one.taken = true;
@@ -995,6 +1006,11 @@ int main(int argc, char** argv) {
     CHECK(missing == 0 && twice_or_strange == 0);  // G6
     CHECK(apart == 0);                             // G7
     CHECK(as_drawn > 1000 && refused_requests != 0 && (!is_told || (pieces_taken > 100 && pieces_named > 1000 && waited != 0)));  // G17
+    if (is_told) {
+      std::printf("  a full list kept %llu meshes back, %llu pieces were taken\n", static_cast<unsigned long long>(held_back), static_cast<unsigned long long>(taken_full));
+      CHECK(held_back != 0);
+      CHECK(taken_full == 0);  // G19
+    }
     return digest;
   };
   if (tile_fault != "off") {
