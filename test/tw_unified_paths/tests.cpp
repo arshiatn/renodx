@@ -2054,15 +2054,10 @@ static bool ShineInPaths(Scene* scene) {
   fog_drawn(SIDE);
   EXPECT(matte(frame({}), SIDE));
 
-  // addon.cpp's own line: under the shared paths' water NVIDIA's guide, else the row's.
-  const auto guide = [&](bool shares, float row) {
-    const core::Settings rt_settings = {.reflections_unified = shares};
-    const float water_guide_row = row;
-    aa::Settings aa_settings;
+  // addon.cpp's own line: NVIDIA's guide, under the shared paths' water and without them.
+  aa::Settings aa_settings;
 #include "attila64_water_guide.hpp"
-    return aa_settings.water_guide;
-  };
-  for (const float row : {0.f, 1.f, 2.f, 3.f}) EXPECT(guide(true, row) == aa::WATER_GUIDE_NVIDIA && guide(false, row) == static_cast<uint32_t>(row));
+  EXPECT(aa_settings.water_guide == aa::WATER_GUIDE_NVIDIA);
   NoFogDrawn();
   return true;
 }

@@ -38,20 +38,11 @@ def least_faults(source):
 
 
 def water_guide_faults(source):
-    """Attila's Water Ray Reconstruction Guide without Faded: three steps, Water Only still WATER_GUIDE_WATER_ONLY, a saved Faded to NVIDIA before
-    the settings are read."""
+    """Water Ray Reconstruction Guide left the 64-bit Attila: no row, no revision of its own, nothing but NVIDIA's guide is sent."""
     code = re.sub(r"(?m)^\s*//.*$\n", "", source)
-    row = code[code.index('.key = "WaterRayReconstructionGuide"'):]
-    row = row[:row.index("\n    });")]
-    found = []
-    if '.labels = {"NVIDIA", "Constant", "Water Only"},' not in row or "Faded" in row:
-        found.append("its steps are not NVIDIA, Constant, Water Only")
-    if "value == 2.f ? static_cast<float>(twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY) : value" not in row:
-        found.append("its last step is not WATER_GUIDE_WATER_ONLY")
-    move = code.find('MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});')
-    configure = code.index("void ConfigureAddon() {")
-    if not configure < move < code.index("\n}\n", configure) or code.index("\n  ConfigureAddon();") > code.index("settings::Use(DLL_PROCESS_ATTACH"):
-        found.append("a saved Faded is not NVIDIA before the settings are read")
+    found = [f"{word} is in addon.cpp" for word in ("WaterRayReconstructionGuide", "WaterGuideRevision") if word in code]
+    if re.findall(r"\baa_settings\.water_guide = (.*?);", code, flags=re.S) != ["twattila::anti_aliasing::WATER_GUIDE_NVIDIA"]:
+        found.append("the water's guide is not NVIDIA's alone")
     return found
 
 
@@ -158,13 +149,14 @@ def main():
     source = (GAMES / "twattila/addon.cpp").read_text(encoding="utf-8")
     found = water_guide_faults(source)
     failed += len(found)
-    print(f"{'FAIL' if found else 'PASS'} twattila: {'; '.join(found) or 'the water guide has three steps, a saved Faded becomes NVIDIA'}")
-    for old, new in (('"Constant", "Water Only"}', '"Constant", "Faded", "Water Only"}'), ("WATER_GUIDE_WATER_ONLY) : value", "WATER_GUIDE_CONSTANT) : value"),
-                     ("{0.f, 1.f, 0.f, 2.f}", "{0.f, 1.f, 1.f, 2.f}"), ("settings::Use(DLL_PROCESS_ATTACH", "")):
-        planted = source.replace(old, new, 1) if new else "settings::Use(DLL_PROCESS_ATTACH);\n" + source
+    print(f"{'FAIL' if found else 'PASS'} twattila: {'; '.join(found) or 'the water guide has no row: always NVIDIA'}")
+    row = '    MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});\n    new Setting{.key = "WaterRayReconstructionGuide"};\n'
+    send = "aa_settings.water_guide = twattila::anti_aliasing::WATER_GUIDE_NVIDIA;"
+    for name, planted in (("the row back", source.replace("void ConfigureAddon() {\n", "void ConfigureAddon() {\n" + row, 1)),
+                          ("the row's place sent", source.replace(send, "aa_settings.water_guide = static_cast<uint32_t>(water_guide_row);", 1))):
         caught = planted != source and len(water_guide_faults(planted)) > len(found)
         failed += not caught
-        print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {old} -> {new or 'read first'}: {'caught' if caught else 'not caught'}")
+        print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {name}: {'caught' if caught else 'not caught'}")
     pages = page_rows_faults(source)
     failed += len(pages)
     print(f"{'FAIL' if pages else 'PASS'} twattila: {'; '.join(pages) or 'the shadow rows are made before the page, Vignette is not shown'}")

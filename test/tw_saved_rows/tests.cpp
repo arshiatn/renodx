@@ -1,5 +1,5 @@
-// settings_pages.hpp MoveSavedRayReconstruction (R-2360: the list lost D and E) and Attila's Water Ray Reconstruction Guide (R-2844: it
-// lost Faded, 0 -> 0, 1 -> 1, 2 -> 0, 3 -> 2; addon_rows.py reads its places in addon.cpp) over a fake ReShade.ini in this process: a
+// settings_pages.hpp MoveSavedRayReconstruction (R-2360: the list lost D and E) and MoveSavedPlaces for a list that lost a place in its
+// middle (a made-up row: 0 -> 0, 1 -> 1, 2 -> 0, 3 -> 2) over a fake ReShade.ini in this process: a
 // value saved in the old order (Off, NVIDIA's, D, E, F) goes to its new place in all three presets, once. Bars set before
 // the first run (12-19): 0 -> 0, 1 -> 1, 2 and 3 -> 1, 4 -> 2 (5, never in the list, -> 2); a preset without the row stays
 // without; a second start, and a choice made after the move, change nothing; no other key is written but the revision.
@@ -57,8 +57,8 @@ int main() {
   const std::array rows = {
       MovedRow{.key = "AntiAliasingRayReconstruction", .revision = "RayReconstructionRevision", .move = twattila::graphics_page::MoveSavedRayReconstruction,
                .places = {{0.f, 0.f}, {1.f, 1.f}, {2.f, 1.f}, {3.f, 1.f}, {4.f, 2.f}, {5.f, 2.f}}},
-      MovedRow{.key = "WaterRayReconstructionGuide", .revision = "WaterGuideRevision",
-               .move = [] { twattila::graphics_page::MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f}); },
+      MovedRow{.key = "MiddlePlaceGone", .revision = "MiddlePlaceRevision",
+               .move = [] { twattila::graphics_page::MoveSavedPlaces("MiddlePlaceGone", "MiddlePlaceRevision", {0.f, 1.f, 0.f, 2.f}); },
                .places = {{0.f, 0.f}, {1.f, 1.f}, {2.f, 0.f}, {3.f, 2.f}}},
   };
   for (const MovedRow& row : rows) {
@@ -79,7 +79,7 @@ int main() {
       row.move();
       check(config == once, name + "a second start changes nothing");
     }
-    // The last place chosen after the move (2, D's or Faded's old one), and a preset that never had the row.
+    // The last place chosen after the move (2, D's or the gone one's old one), and a preset that never had the row.
     config.clear();
     row.move();
     check(config.size() == 1, name + "no row saved: none made");

@@ -260,6 +260,7 @@
 - Changed (64-bit): **Softer Water Reflections** is gone: calm water mirrors exactly, as NVIDIA does it, and costs one ray. (Not run in
   game.)
 - Changed (64-bit): **Short Ray Light Fix** is gone. SHaRC Radiance Cache, on by default, does this already.
+- Changed (64-bit): **Water Ray Reconstruction Guide** is gone: always NVIDIA's.
 
 ## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)
 

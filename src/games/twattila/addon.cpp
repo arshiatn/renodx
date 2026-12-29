@@ -1800,10 +1800,7 @@ float lod_bias_trilinear_row = 0.f;
 // results (test/tw_engine_code). The 64-bit port: the engine plugin's game code row at the next start, through
 // attila64_plugin_link::MirrorRestartValues.
 float engine_code_row = 1.f;
-// Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
-// Settings::water_guide, a WATER_GUIDE_*.
-float water_guide_row = 0.f;
-// Picture Before Particles (64-bit only; the same rows): anti_aliasing.hpp Settings::color_before_transparency.
+// Picture Before Particles (64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp Settings::color_before_transparency.
 float color_before_row = 1.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
@@ -2752,9 +2749,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if constexpr (ATTILA64) {
     twattila::object_motion::SetFetchVertices(fetch_soldier_vertices_row != 0.f);
     // Under water in the shared paths NVIDIA's alone: its share of the guide is taken out again for what the water mirrors (dlaa_helper/rr_psr.hlsl).
-    aa_settings.water_guide = rt_settings.reflections_unified
-                                  ? twattila::anti_aliasing::WATER_GUIDE_NVIDIA
-                                  : std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)), twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
+    aa_settings.water_guide = twattila::anti_aliasing::WATER_GUIDE_NVIDIA;
     aa_settings.color_before_transparency = color_before_row != 0.f;
     // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
     aa_settings.late_guides = true;
@@ -4259,27 +4254,6 @@ void ConfigureAddon() {
   // Ray Reconstruction's rows (shown while it is on, in the anti-aliasing's More Options).
   std::vector<renodx::utils::settings::Setting*> rr_inputs;
   if constexpr (ATTILA64) {
-    // Shown with Ray Reconstruction, as its other rows: only it reads the specular guide (dlaa_helper rr_d3d12's
-    // pInSpecularAlbedo). The helper's paths open the normals, diffuse albedo and roughness guides alone (rt_d3d12); the
-    // NRD and Ray Regeneration routes take no specular albedo.
-    // Its list (NVIDIA, Constant, Faded, Water Only) lost Faded: NVIDIA for it, Water Only one place further up.
-    twattila::graphics_page::MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});
-    rr_inputs.push_back(new renodx::utils::settings::Setting{
-        .key = "WaterRayReconstructionGuide",
-        .binding = &water_guide_row,
-        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 0.f,
-        .label = "Water Ray Reconstruction Guide (Experimental)",
-        .tooltip = "How Ray Reconstruction treats the water, with and without ray-traced reflections.\n"
-                   "NVIDIA: stronger reflections at flat angles, the ground under clear water counted in. Constant: as strong at every angle.\n"
-                   "Water Only: NVIDIA without the ground under the water.",
-        .labels = {"NVIDIA", "Constant", "Water Only"},
-        // WATER_GUIDE_*: 2 was Faded, not used again.
-        .parse = [](float value) { return (value == 2.f ? static_cast<float>(twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY) : value); },
-        .is_visible = [] {
-          return twattila::feature_settings::Reconstructing(aa_sliders) && !twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, 1.f).reflections_unified;
-        },
-    });
     rr_inputs.push_back(new renodx::utils::settings::Setting{
         .key = "RayReconstructionBeforeParticles",
         .binding = &color_before_row,
