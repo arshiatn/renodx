@@ -53,4 +53,25 @@ class PairRoom {
   uint32_t refusals_ = 0;     // in a row
 };
 
+// An asker for video memory beside last frame's scene, which is optional: where that scene's memory would be enough, its no is not said yet. The
+// scene goes, and the card is looked at again LEAVING_FRAMES later, until it is gone and one look more was taken, for the card's number
+// can be a frame old: ReSTIR PT's own rule (rt_d3d12.hpp EnsurePt), for what else asks (rt_d3d12.hpp SceneGoesFirst).
+class SceneWait {
+ public:
+  // Whether to look at `frame`. A frame number that starts again ends the wait.
+  [[nodiscard]] bool Due(uint32_t frame) const { return !waits_ || frame - looked_frame_ >= PairRoom::LEAVING_FRAMES; }
+  // A look found `room` bytes free, fewer than `needed`; `scene`: what that scene gives back, standing or on its way out. False: a no.
+  bool Waits(uint32_t frame, uint64_t room, uint64_t needed, uint64_t scene) {
+    waits_ = ((scene != 0) ? (room + scene >= needed) : (waits_ && scene_was_there_));
+    scene_was_there_ = scene != 0;
+    looked_frame_ = frame;
+    return waits_;
+  }
+
+ private:
+  bool waits_ = false;
+  bool scene_was_there_ = false;  // at the last look
+  uint32_t looked_frame_ = 0;
+};
+
 }  // namespace twattila::dlaa_helper

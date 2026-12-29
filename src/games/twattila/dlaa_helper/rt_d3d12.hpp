@@ -16177,14 +16177,24 @@ class RtScene12 {
     return last_scene_ended_ == scene_ || std::ranges::any_of(held_by_scene_, [](const SceneHold& hold) { return hold.release.last_scene; })
            || std::ranges::any_of(releases_, &Release::last_scene);
   }
-  // Last frame's scene is optional itself, made or on its way: it goes with the next trace, and counts as free until the card's number has it, else
-  // the materials would go for good because of it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:122-141, :246-256: what is on its way out
-  // counts first]. Its bytes; 0: there is none.
-  [[nodiscard]] uint64_t AskLastSceneBack(uint32_t frame) {
-    last_scene_asked_back_frame_ = frame;
+  // What last frame's scene gives back, made, on its way or leaving; 0: there is none.
+  [[nodiscard]] uint64_t LastSceneSpare() const {
     if (scene_sets_[1].tlas) return LastSceneBytes();
     if (LastSceneLeaving()) return last_scene_left_bytes_;  // a new set's would be more
     return (LastSceneOnItsWay() ? LastSceneBytes() : 0u);
+  }
+  // Last frame's scene is optional itself, made or on its way: it goes with the next trace, and counts as free until the card's number has it, else
+  // the materials would go for good because of it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:122-141, :246-256: what is on its way out
+  // counts first]. Its bytes.
+  [[nodiscard]] uint64_t AskLastSceneBack(uint32_t frame) {
+    last_scene_asked_back_frame_ = frame;
+    return LastSceneSpare();
+  }
+  // A look found `room` bytes, fewer than `needed`: whether the asker waits for last frame's scene to go (SceneWait), which is asked back then.
+  [[nodiscard]] bool SceneGoesFirst(SceneWait* wait, uint32_t frame, uint64_t room, uint64_t needed) {
+    if (!wait->Waits(frame, room, needed, LastSceneSpare())) return false;
+    last_scene_asked_back_frame_ = frame;
+    return true;
   }
   // Whether `room` is too little for the first of the hits' materials beside what ReSTIR PT may still take (another mode, a new set) and what stays
   // free. Last frame's scene, which can come between the end of their wait and the add-on's answer, goes first.
@@ -19116,10 +19126,13 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
     // Only where the card holds it, as ReSTIR PT's own memory (EnsurePt); refused, it is looked for again (Trace).
     if (!nrd_pair_.denoiser && !nrd_pair_.failed) {
+      if (!pair_scene_.Due(frame)) return false;
       const uint64_t whole = (shown.Width * shown.Height * PAIR_PIXEL_BYTES) + VIDEO_ROOM_KEPT;
       const uint64_t needed = whole - (cleans_bounce ? std::min(BounceNrdBytes(), whole) : 0u);
       const uint64_t room = FreeVideoRoom().bytes;
       SayPairLook(frame, room, needed);
+      // Not told while it waits: the add-on asks on, and this frame's light goes without it as after a no.
+      if (room < needed && SceneGoesFirst(&pair_scene_, frame, room, needed)) return false;
       if (room < needed) {
         nrd_pair_.failed = true;
         nrd_exact_yields_ = true;
@@ -20181,7 +20194,8 @@ class RtScene12 {
   // more goes (PtWantsRoom) and it is asked again after PT_ROOM_FRAMES; then it is said, and asked again 60 frames later, then after
   // twice as long each time, up to 64 times [NV: dxvk-remix rtx_geometry_initializer.cpp:190-194, :216-219]. At once for less, a new
   // set, a new scene or the mode chosen again. `mirrors`: the planes of what the mirrors show too, kept from then on; without room for
-  // them it runs without (said, tried again with a new set, a new scene or the mode chosen again). `look_only`: the Light Bounce is not
+  // them it runs without: until last frame's scene has gone for them (SceneGoesFirst), else said, and tried again with a new set, a new scene
+  // or the mode chosen again. `look_only`: the Light Bounce is not
   // at every pixel, or its lamps need ReSTIR GI's samples: the look alone where it is due, and nothing is made. `beside`: the bytes that have
   // to find room with it then. The reservoirs' third slot is there while a frame keeps its first samples (PtPasses::preserved) and
   // HISTORY_FRAMES on; another count: made again, without a history [NV: RTX Remix a437ee8 rtx_resources.cpp:407-416, its torches' pages]
@@ -20239,12 +20253,11 @@ class RtScene12 {
     }
     const uint64_t psr_bytes = pixels * (32 + (picture ? 8 : (passes.select ? 2 : 0)));
     const auto psr_lacks = [&] { return !pt_psr_[0] || (depth_kept && !pt_psr_depth_); };
-    bool psr = mirrors && bytes + psr_bytes < pt_psr_refused_bytes_;
+    bool psr = mirrors && bytes + psr_bytes < pt_psr_refused_bytes_ && pt_psr_scene_.Due(frame);
     bool psr_refused = false;
-    if (sized && pt_preserved_ == preserved && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps
-        && !(psr && psr_lacks())) {
-      return true;
-    }
+    bool psr_waits = false;
+    const bool stands = sized && pt_preserved_ == preserved && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps;
+    if (stands && !(psr && psr_lacks())) return true;
     // Made only where the card holds it, else everything on the card would page. RTX Remix's rule for its own optional ray tracing
     // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
     // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
@@ -20276,8 +20289,9 @@ class RtScene12 {
     const auto fits_or_less = [&] {
       if (fits()) return true;
       if (!psr) return false;
+      psr_waits = !look_only && SceneGoesFirst(&pt_psr_scene_, frame, room + gi_bytes, needed() + beside + VIDEO_ROOM_KEPT);
       psr = false;
-      psr_refused = true;
+      psr_refused = !psr_waits;
       return fits();
     };
     const auto refuse = [&] {
@@ -20310,12 +20324,15 @@ class RtScene12 {
             (slow_report_.empty() ? "" : "\n"), needed() >> 20, VIDEO_ROOM_KEPT >> 20, room >> 20);
       }
     };
-    // Asked again: the card's numbers alone, before anything waits or goes.
-    if (again && !fits_or_less()) {
+    // Asked again, or for the mirrors' planes alone: the card's numbers alone, before anything waits or goes.
+    const bool looked = again || stands;
+    bool fitted = looked && fits_or_less();
+    if (again && !fitted) {
       refuse();
       return false;
     }
     if (look_only) return false;  // the look stays due: the add-on asks at every pixel again
+    if (stands && psr_waits && !pt_psr_[0]) return true;
     // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
     if (!WaitFor(own_value_)) return false;
     pt_short_ = again;
@@ -20397,7 +20414,7 @@ class RtScene12 {
 #endif
           ;
     };
-    const bool fitted = again || fits_or_less();
+    fitted = fitted || (!looked && fits_or_less());
     // The planes without room, or without room for their depth: the frames run without them, not with a null view.
     if (!psr && psr_lacks()) DropPsr();
     // The yes counted ReSTIR GI's: that goes before the new is made [NV: dxvk-remix rtx_resources.cpp:772-800]. Refused, it stays: its
@@ -20550,17 +20567,22 @@ class RtScene12 {
     return false;
   }
   // The fog march's light cells (rt_fog_cells.hlsli), `cells` across and down and FOG_CELL_SLICES deep: two sets of picks, two of keys.
-  // Another size: made again. False: no memory or too little of it free, by EnsurePt's rule (said once, tried again for fewer cells, a
-  // new set or a new scene).
-  bool EnsureFogCells(const std::array<uint32_t, 2>& cells) {
+  // Another size: made again. False: no memory or too little of it free, by EnsurePt's rule: until last frame's scene has gone for them
+  // (SceneGoesFirst), else said once, and tried again for fewer cells, a new set or a new scene.
+  bool EnsureFogCells(const std::array<uint32_t, 2>& cells, uint32_t frame) {
     if (fog_cells_ == cells) return true;
     const uint32_t count = cells[0] * cells[1] * FOG_CELL_SLICES;
-    if (count >= fog_cells_refused_) return false;
+    if (count >= fog_cells_refused_ || !fog_cells_scene_.Due(frame)) return false;
     // Their views are written over: no list on the GPU may still read those.
-    if (!WaitFor(own_value_)) return false;
-    DropFogCells();
+    if (fog_picks_[0]) {
+      if (!WaitFor(own_value_)) return false;
+      DropFogCells();
+    }
     const uint64_t bytes = uint64_t{count} * 2 * (16 + 4);
-    bool made = FreeVideoRoom().bytes >= bytes + VIDEO_ROOM_KEPT;
+    const uint64_t room = FreeVideoRoom().bytes;
+    bool made = room >= bytes + VIDEO_ROOM_KEPT;
+    if (!made && SceneGoesFirst(&fog_cells_scene_, frame, room, bytes + VIDEO_ROOM_KEPT)) return false;
+    if (!WaitFor(own_value_)) return false;
     for (size_t set = 0; made && set < 2; ++set) {
       fog_picks_[set] = Buffer(uint64_t{count} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       fog_keys_[set] = Buffer(uint64_t{count} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -25142,7 +25164,7 @@ class RtScene12 {
       march_real = march_torches && ((sent.empty() ? shared.rt_light_kinds[0] : sent[0].kind) & dlaa_bridge::RT_LIGHT_REAL) != 0;
       if (march_real) {
         fog_cells_wanted_ = frame;
-        march = MakeFogCellPasses() && EnsureFogCells(fog_cells);
+        march = MakeFogCellPasses() && EnsureFogCells(fog_cells, frame);
       }
     }
     // After the cells: a march they have no room for must not have it made and given back in every frame.
@@ -31804,7 +31826,8 @@ class RtScene12 {
   };
   PairState pair_;
 #if defined(RENODX_NRD_PAIR)
-  PairRoom pair_room_;  // refused for the card's free memory (EnsurePair): looked for again (Trace), and at once in a new scene
+  PairRoom pair_room_;    // refused for the card's free memory (EnsurePair): looked for again (Trace), and at once in a new scene
+  SceneWait pair_scene_;  // before that: last frame's scene goes first
   // The textures of the pair's history confidence (Di), gone with its denoiser; UNORDERED_ACCESS between requests.
   struct PairConfidence {
     std::array<uint32_t, 2> size = {};  // `luminance` was asked at; 0: not yet
@@ -31873,6 +31896,7 @@ class RtScene12 {
   std::array<uint32_t, 2> fog_cells_ = {};
   uint32_t fog_cells_frame_ = UINT32_MAX;
   uint32_t fog_cells_wanted_ = 0;
+  SceneWait fog_cells_scene_;
   uint32_t fog_cells_refused_ = UINT32_MAX;
   std::array<ComPtr<ID3D12PipelineState>, 4> fog_cells_pipelines_;
   ComPtr<ID3D12PipelineState> lights_pipeline_;
@@ -31991,6 +32015,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> pt_psr_depth_;
   PsrShare mirrors_;
   uint64_t pt_psr_refused_bytes_ = UINT64_MAX;  // as pt_refused_bytes_, for these with the module
+  SceneWait pt_psr_scene_;                      // for these alone
   uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (EnsurePt; UINT64_MAX: none refused)
   uint32_t pt_refusals_ = 0;                // while refused: how often in a row, 0 the first time (not said, not the answer yet)
   bool pt_wants_room_ = false;              // while refused: it waits for what is going (EnsurePt), not for another day

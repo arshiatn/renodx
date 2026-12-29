@@ -114,7 +114,8 @@ CHECKS = (
     ("last frame's scene goes before they do", SCENE, lambda text: GROWS in text, (GROWS, "if (asks && !MaterialsGrow(grows)) {")),
     ("and where a grown room of theirs comes in", SCENE, lambda text: LANDS in text, (LANDS, ") && MakeMaterialRoom(")),
     ("it is asked back, and counts as free while it leaves", SCENE,
-     lambda text: in_order(body(text, "  [[nodiscard]] uint64_t AskLastSceneBack("), "last_scene_asked_back_frame_ = frame;", STANDS, LEAVING, ON_ITS_WAY),
+     lambda text: in_order(body(text, "  [[nodiscard]] uint64_t AskLastSceneBack("), "last_scene_asked_back_frame_ = frame;", "return LastSceneSpare();")
+     and in_order(body(text, "  [[nodiscard]] uint64_t LastSceneSpare() const {"), STANDS, LEAVING, ON_ITS_WAY),
      (LEAVING, "if (LastSceneLeaving()) return 0u;")),
     ("with the bytes that leave, not a new one's", SCENE, lambda text: LEAVING in text, (LEAVING, "if (LastSceneLeaving()) return LastSceneBytes();")),
     ("noted before the set lets go of them", SCENE,
