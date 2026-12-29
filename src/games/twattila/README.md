@@ -110,6 +110,8 @@
 - Fixed (64-bit): when Windows refuses AMD's frame generation memory, the helper keeps running in most cases. (Not run in game.)
 - New (64-bit): with **Frame Generation Method** Auto on an RTX 40 or 50, the menu says what to do when DLSS Frame Generation can't start (GPU
   scheduling off in Windows, old driver, old Windows). (Not run in game.)
+- Changed (64-bit): DLSS **Frame Generation** set to Dynamic on an RTX 40 runs as NVIDIA's Auto: 2x, off by itself where the game is faster
+  without; the menu says so. A newly picked model counts from its first start. The tooltip names the video memory it takes. (Not run in game.)
 - Log: with **Log Details** on, AMD's and Intel's own messages stand in the helper's log; Intel's driver version too.
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.

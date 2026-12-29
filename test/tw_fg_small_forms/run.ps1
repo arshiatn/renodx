@@ -27,7 +27,11 @@ if ($Step -in '', 'build') {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $Out
   $helper = Join-Path $repoRoot 'src\games\twattila\dlaa_helper'
-  # The three passes the class holds, as the helper's build.ps1 makes them.
+  # The passes the class holds and names, as the helper's build.ps1 makes them.
+  & "$repoRoot\bin\dxc.exe" -nologo -T cs_6_0 -E main -O3 -Fh "$Out\rr_psr.h" -Vn RR_PSR "$helper\rr_psr.hlsl"
+  if ($LASTEXITCODE -ne 0) { throw 'rr_psr.hlsl failed' }
+  & "$repoRoot\bin\dxc.exe" -nologo -T cs_6_0 -E main -O3 -D RR_LAST_GUIDES_ROOT -Fh "$Out\rr_last_guides.h" -Vn RR_LAST_GUIDES "$helper\..\aa_rr_guides_last.cs_5_0.hlsl"
+  if ($LASTEXITCODE -ne 0) { throw 'aa_rr_guides_last.cs_5_0.hlsl failed' }
   & "$repoRoot\bin\dxc.exe" -nologo -T cs_6_0 -E main -O3 -Fh "$Out\fg_ui.h" -Vn FG_UI "$helper\fg_ui.cs_6_0.hlsl"
   if ($LASTEXITCODE -ne 0) { throw 'fg_ui.cs_6_0.hlsl failed' }
   & "$repoRoot\bin\dxc.exe" -nologo -T cs_6_0 -E main -O3 -D MOTION_XY_ROOT -Fh "$Out\motion_xy.h" -Vn MOTION_XY "$helper\motion_xy.hlsl"
