@@ -51,6 +51,13 @@
 //    specular factor, worked out here from the guides' normal (the way to the camera where there is none), the lobe's roughness and F0,
 //    water (the F0's alpha 1) not; the finish over the front's own output (no denoiser between) gives the light back within 0.1 %, its
 //    mark of 2 kept; a mark of 1: what the denoiser gave. With the default lobe behind the G-buffer's roughness and Squared Lobe behind its guide.
+// 11. Cloth with light behind it (OP-579), rows SH_SHEET.*, at Half: the finish of the Light Bounce's SH form over light that is worked out here,
+//    a sum over the sphere. NVIDIA's room: none of her scenes has cloth lit through beside an answer that is known (NRD-Sample's Bistro
+//    and Kitchen, RTXPT's Bistro and Convergence Test, Khronos' DiffuseTransmissionTest: looked at), so planes under a sky of two
+//    halves. Flat, a sail and an awning show their light within 3 %, folds of 15 degrees each way that share a texel within 8 % (rms), a pole
+//    before the sail no worse than with the mirrored ways that went before; what is no cloth keeps every bit. With NVIDIA's resolve left on each
+//    must be off by three times that (she resolves for one side of a surface alone, NRD.hlsli:1053-1094).
+//    SH_FINISH.sheets: every fourth pixel cloth: the light as it was denoised there; without `sheets` (SH_FINISH.scale*) the mark is not read.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
@@ -75,6 +82,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -101,6 +109,7 @@ constexpr float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl
 constexpr float GUIDE_LIT_BEHIND = 4.f;  // material_id.hlsli
 constexpr float NO_SHINE_MARK = 8.f;     // reflections_round_1225's
 constexpr float GUIDE_GLINT = 16.f;      // material_id.hlsli
+constexpr float GUIDE_SHEET = 64.f;      // material_id.hlsli
 constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance at every texel
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
 constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;  // rt_camera.hlsli
@@ -222,6 +231,7 @@ int main(int argc, char** argv) {
           {"BOUNCE", {{FRONT, {L"NRD_FRONT_BOUNCE"}}}},
           {"BOUNCE_SH", {{FRONT, {L"NRD_FRONT_BOUNCE"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}}},
           {"SH_FINISH", {{FRONT, {L"NRD_FRONT_BOUNCE"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {L"rt_nrd_finish_sh.hlsl", {}}}},
+          {"SH_SHEET", {{L"rt_nrd_finish_sh.hlsl", {}}}},
           {"REFLECT", {{FRONT, {L"NRD_FRONT_REFLECT"}}}},
           {"PAIR", {{FRONT, {L"NRD_FRONT_PAIR"}}}},
           {"PAIR_FINISH", {{FRONT, {L"NRD_FRONT_PAIR"}}, {FINISH, {L"NRD_FINISH_PAIR"}}}},
@@ -410,6 +420,7 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> normal_roughness;
   };
   std::array<uint32_t, 5> resolve = {WIDTH, HEIGHT, WIDTH, HEIGHT, 1u};  // rt_nrd_finish_sh.hlsl's grid, pixels, scale
+  uint32_t sheets = 0;      // rt_nrd_finish_sh.hlsl's
   uint32_t pair_flags = 0;  // part 7's
   uint32_t bounce_bits = 0;  // bounce_guides' beside the guides' 1
   uint32_t light_packed = 0;  // part 8's
@@ -532,6 +543,7 @@ int main(int argc, char** argv) {
         set("grid", &resolve[0], 8);
         set("pixels", &resolve[2], 8);
         set("scale", &resolve[4], 4);
+        set("sheets", &sheets, 4);
         set("depth_row", &view_projection[12], 16);
         set("camera", &camera, sizeof(camera));
         set("pair_width", &pair_rect[0], 4);
@@ -1053,9 +1065,13 @@ int main(int argc, char** argv) {
         return std::clamp((brdf(normal) + 1e-6f) / (brdf(mean) + 1e-6f), 0.5f, 2.f);
       };
       const ComPtr<ID3D12Resource> resolved_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const auto cloth = [](size_t index) { return (index / 3) % 4 == 1; };
+      std::vector<std::array<float, 4>> marked = lane_normal;
+      for (size_t index = 0; index < marked.size(); ++index) marked[index][3] += cloth(index) ? GUIDE_SHEET : 0.f;
+      const ComPtr<ID3D12Resource> marked_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, marked.data(), 16);
       CHECK(execute());
-      for (const uint32_t scale : {1u, 2u, 4u}) {
-        const std::string row = "SH_FINISH.scale" + std::to_string(scale);
+      for (const auto& [scale, through] : {std::pair{1u, false}, std::pair{2u, false}, std::pair{4u, false}, std::pair{2u, true}}) {
+        const std::string row = through ? "SH_FINISH.sheets" : "SH_FINISH.scale" + std::to_string(scale);
         if (!only_row.empty() && only_row != row && !(scale == 1u && only_row == "SH_FINISH.layout")) continue;
         resolve = {WIDTH / scale, HEIGHT / scale, WIDTH, HEIGHT, scale};
         // The denoised texels' depth, as the front left it: their centre pixel's.
@@ -1081,9 +1097,11 @@ int main(int argc, char** argv) {
         const ComPtr<ID3D12Resource> sh0_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_sh0.data(), 16);
         const ComPtr<ID3D12Resource> texels_sh1_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_sh1.data(), 16);
         CHECK(execute());
-        const Result done = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", texels_sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
+        sheets = through ? 1u : 0u;
+        const Result done = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", texels_sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", marked_texture.Get()},
                                      {"texel_view_z", texels_z_texture.Get()}, {"written", resolved_texture.Get()}},
                                 Signal::OCCLUSION, true, 0u, L"rt_nrd_finish_sh.hlsl");
+        sheets = 0u;
         std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
         CHECK(done.ran && copy(resolved_texture.Get(), light.data(), 16, false));
         // NVIDIA's upsampling [NRD-Sample e63496f Composition.cs.hlsl:34-66]: linear between the four texels round the pixel, the
@@ -1126,7 +1144,7 @@ int main(int argc, char** argv) {
               }
               if (!apart || !nearest_sky) {
                 const std::array<float, 7>& taken = (apart ? nearest : sum);
-                const std::array<float, 4>& lane = lane_normal[index];
+                const std::array<float, 4> lane = (through && cloth(index)) ? std::array<float, 4>{} : lane_normal[index];
                 expected = resolved(taken, lane);
                 if (lane[0] != 0.f || lane[1] != 0.f || lane[2] != 0.f) {
                   const float step = rejitter(taken, static_cast<int>(x), static_cast<int>(y), Normalize(Add(camera, {-here[0], -here[1], -here[2]})));
@@ -1585,6 +1603,168 @@ int main(int argc, char** argv) {
       });
     }
   }
+  // 11: what a player sees of cloth with light behind it. The light on it is worked out here as a sum over the whole sphere.
+  if (!pair_alone && wants("SH_SHEET")) {
+    constexpr double THROUGH = 0.35;  // rt_scene.hlsli THIN_TRANSMITTANCE; the bars hold for any
+    constexpr double PI = 3.14159265358979;
+    using Way = std::array<double, 3>;
+    struct Shown {
+      double light = 0.;
+      Way raw = {};     // the sum of each way x its light: what NRD gets
+      Way turned = {};  // the same with the ways from behind mirrored to the front, as the paths sent them until 12-29
+    };
+    // The light behind the sail: over sunlit ground, its front to ground in shade; the awning's: the ground under it, the sky over it.
+    const auto sail_light = [](const Way& way) { return (way[2] > 0.) ? 1. : (way[0] > 0. ? 0.1 : 1.5); };
+    const auto awning_light = [](const Way& way) { return (way[2] > 0.) ? 1. : 0.15; };
+    const auto shown_by = [&](const Way& normal, double through, const auto& light_from) {
+      constexpr int RINGS = 200;
+      Shown sum;
+      for (int ring = 0; ring < RINGS; ++ring) {
+        const double height = ((ring + 0.5) / RINGS * 2.) - 1.;
+        const double round = std::sqrt(1. - (height * height));
+        for (int step = 0; step < 2 * RINGS; ++step) {
+          const double turn = (step + 0.5) / RINGS * PI;
+          const Way way = {round * std::cos(turn), round * std::sin(turn), height};
+          const double along = (way[0] * normal[0]) + (way[1] * normal[1]) + (way[2] * normal[2]);
+          const double part = std::abs(along) * ((along > 0.) ? 1. - through : through) * light_from(way) * 2. / (RINGS * RINGS);
+          sum.light += part;
+          for (size_t axis = 0; axis < 3; ++axis) {
+            sum.raw[axis] += part * way[axis];
+            sum.turned[axis] += part * (way[axis] - (2. * std::min(along, 0.) * normal[axis]));
+          }
+        }
+      }
+      return sum;
+    };
+    // Four bands: a flat sail, a flat awning from below, a sail's folds of 15 degrees each way, whose texels all hold the folds' mean (NRD's
+    // blur), and the flat sail with a pole of 5 pixels before it, .5 % nearer: within the 1 % the upsampling takes for one surface.
+    constexpr uint32_t BAND = WIDTH / 4;
+    constexpr uint32_t FOLDS = 13;
+    constexpr uint32_t SCALE = 2;
+    const Shown sail = shown_by({1., 0., 0.}, THROUGH, sail_light);
+    const Shown awning = shown_by({0., 0., -1.}, THROUGH, awning_light);
+    const Shown pole = shown_by({1., 0., 0.}, 0., sail_light);
+    std::array<Way, FOLDS> fold_normals = {};
+    std::array<Shown, FOLDS> folds = {};
+    Shown fold_mean;
+    for (uint32_t fold = 0; fold < FOLDS; ++fold) {
+      const double angle = (-15. + (30. * fold / (FOLDS - 1))) * PI / 180.;
+      fold_normals[fold] = {std::cos(angle), 0., -std::sin(angle)};
+      folds[fold] = shown_by(fold_normals[fold], THROUGH, sail_light);
+      fold_mean.light += folds[fold].light / FOLDS;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        fold_mean.raw[axis] += folds[fold].raw[axis] / FOLDS;
+        fold_mean.turned[axis] += folds[fold].turned[axis] / FOLDS;
+      }
+    }
+    const auto band_of = [](uint32_t x) { return x / BAND; };
+    const auto fold_of = [](uint32_t x) { return (x / 2) % FOLDS; };
+    const auto on_pole = [&](uint32_t x) { return band_of(x) == 3 && x % 64 >= 29 && x % 64 < 34; };
+    const auto own = [&](uint32_t x) -> const Shown& { return on_pole(x) ? pole : ((band_of(x) == 1) ? awning : ((band_of(x) == 2) ? folds[fold_of(x)] : sail)); };
+    std::vector<std::array<float, 4>> places(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> marked(WIDTH * HEIGHT);
+    std::vector<float> texels_z(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> texels_sh0(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> texels_raw(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> texels_turned(WIDTH * HEIGHT);
+    const auto depth_of = [&](uint32_t x) { return on_pole(x) ? 19.9f : 20.f; };
+    tw_test::InParallel(HEIGHT, [&](size_t y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        const size_t index = (y * WIDTH) + x;
+        const Vec3 way = Normalize(Add(forward, Add(Scale(right, ((x + 0.5f) / WIDTH * 2.f - 1.f) * tan_x), Scale(up, (1.f - (y + 0.5f) / HEIGHT * 2.f) * tan_y))));
+        const float distance_there = depth_of(x) / Dot(way, forward);
+        const Vec3 place = Add(camera, Scale(way, distance_there));
+        places[index] = {place.x, place.y, place.z, distance_there};
+        const Way normal = (band_of(x) == 1) ? Way{0., 0., -1.} : ((band_of(x) == 2) ? fold_normals[fold_of(x)] : Way{1., 0., 0.});
+        marked[index] = {static_cast<float>(normal[0]), static_cast<float>(normal[1]), static_cast<float>(normal[2]), on_pole(x) ? 0.f : GUIDE_SHEET + 2.f};
+      }
+      if (y >= HEIGHT / SCALE) return;
+      for (uint32_t u = 0; u < WIDTH / SCALE; ++u) {
+        const size_t texel = (y * WIDTH) + u;
+        texels_z[texel] = depth_of((u * SCALE) + (SCALE / 2));
+        Shown mean;
+        for (uint32_t pixel = 0; pixel < SCALE; ++pixel) {
+          const Shown& part = (band_of(u * SCALE) == 2) ? fold_mean : own((u * SCALE) + pixel);
+          mean.light += part.light / SCALE;
+          for (size_t axis = 0; axis < 3; ++axis) {
+            mean.raw[axis] += part.raw[axis] / SCALE;
+            mean.turned[axis] += part.turned[axis] / SCALE;
+          }
+        }
+        texels_sh0[texel] = {static_cast<float>(mean.light), 0.f, 0.f, 0.5f};
+        texels_raw[texel] = {static_cast<float>(mean.raw[0]), static_cast<float>(mean.raw[1]), static_cast<float>(mean.raw[2]), 0.f};
+        texels_turned[texel] = {static_cast<float>(mean.turned[0]), static_cast<float>(mean.turned[1]), static_cast<float>(mean.turned[2]), 0.f};
+      }
+    }, 8);
+    const ComPtr<ID3D12Resource> places_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, places.data(), 16);
+    const ComPtr<ID3D12Resource> marked_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, marked.data(), 16);
+    const ComPtr<ID3D12Resource> texels_z_texture = filled(DXGI_FORMAT_R32_FLOAT, texels_z.data(), 4);
+    const ComPtr<ID3D12Resource> sh0_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_sh0.data(), 16);
+    const ComPtr<ID3D12Resource> raw_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_raw.data(), 16);
+    const ComPtr<ID3D12Resource> turned_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_turned.data(), 16);
+    const ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    CHECK(execute());
+    resolve = {WIDTH / SCALE, HEIGHT / SCALE, WIDTH, HEIGHT, SCALE};
+    const auto finish = [&](ID3D12Resource* ways, uint32_t with_sheets, std::vector<std::array<float, 4>>* light) {
+      sheets = with_sheets;
+      const bool ran = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", ways}, {"positions", places_texture.Get()}, {"guide_normals", marked_texture.Get()},
+                                {"texel_view_z", texels_z_texture.Get()}, {"written", written_texture.Get()}},
+                           Signal::OCCLUSION, true, 0u, L"rt_nrd_finish_sh.hlsl")
+                           .ran;
+      sheets = 0u;
+      light->resize(WIDTH * HEIGHT);
+      return ran && copy(written_texture.Get(), light->data(), 16, false);
+    };
+    std::vector<std::array<float, 4>> ships;
+    std::vector<std::array<float, 4>> resolve_left_on;  // the planted fault
+    std::vector<std::array<float, 4>> before;           // the mirrored ways with the resolve, until 12-29
+    CHECK(finish(raw_texture.Get(), 1u, &ships) && finish(raw_texture.Get(), 0u, &resolve_left_on) && finish(turned_texture.Get(), 0u, &before));
+    struct Error {
+      double rms = 0.;
+      double least = 1e30;  // shown for its own light
+      double most = 0.;
+      double Worst() const { return std::max(most - 1., 1. - least); }
+      double Off() const { return std::max(most, 1. / least); }
+    };
+    const auto error_of = [&](const std::vector<std::array<float, 4>>& light, uint32_t band, bool poles) {
+      Error error;
+      uint64_t pixels = 0;
+      for (uint32_t y = 4; y < HEIGHT - 4; ++y) {
+        for (uint32_t x = (band * BAND) + 4; x < ((band + 1) * BAND) - 4; ++x) {
+          if (on_pole(x) != poles) continue;
+          const double share = light[(size_t{y} * WIDTH) + x][0] / own(x).light;
+          error.least = std::min(error.least, share);
+          error.most = std::max(error.most, share);
+          error.rms += (share - 1.) * (share - 1.);
+          ++pixels;
+        }
+      }
+      error.rms = std::sqrt(error.rms / static_cast<double>(pixels));
+      return error;
+    };
+    const auto say = [&](const std::string& row, bool good, const std::string& numbers) {
+      if (!only_row.empty() && row != only_row) return;
+      std::printf("%s %s: %s\n", good ? "ok  " : "FAIL", row.c_str(), numbers.c_str());
+      failures += good ? 0 : 1;
+      if (!only_row.empty()) throw RowDone();
+    };
+    const auto shares = [](const Error& error) { return std::format("{:.3f} to {:.3f}", error.least, error.most); };
+    constexpr double FLAT = 0.03;
+    constexpr double FOLDED = 0.08;
+    for (const auto& [row, band] : {std::pair{"SH_SHEET.sail", 0u}, std::pair{"SH_SHEET.awning", 1u}}) {
+      const Error now = error_of(ships, band, false);
+      const Error fault = error_of(resolve_left_on, band, false);
+      say(row, now.Worst() <= FLAT && fault.Worst() > 3. * FLAT, std::format("{} of the light that is right (within {}); her resolve left on {}; the ways mirrored {}", shares(now), FLAT, shares(fault), shares(error_of(before, band, false))));
+    }
+    const Error fold = error_of(ships, 2, false);
+    const Error fold_fault = error_of(resolve_left_on, 2, false);
+    say("SH_SHEET.fold", fold.rms <= FOLDED && fold_fault.rms > 3. * FOLDED, std::format("rms {:.1f} % off (at most {:.0f}); her resolve left on {:.1f}; the ways mirrored {:.1f}", 100. * fold.rms, 100. * FOLDED, 100. * fold_fault.rms, 100. * error_of(before, 2, false).rms));
+    const Error rim = error_of(ships, 3, true);
+    const Error rim_before = error_of(before, 3, true);
+    say("SH_SHEET.pole", rim.Off() <= rim_before.Off() && rim_before.Off() > 1.1, std::format("the pole {} of its light, with the ways mirrored {}", shares(rim), shares(rim_before)));
+    expect("SH_SHEET.others", [&](size_t index) { return marked[index][3] == 0.f && std::memcmp(&ships[index], &resolve_left_on[index], 16) != 0; });
+  }
+
   // 10.
   if (!pair_alone && wants("REFLECT_MATERIAL")) {
     std::vector<std::array<uint8_t, 4>> f0(WIDTH * HEIGHT);

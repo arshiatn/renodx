@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <cstring>
 
-// NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 8f54396, its DXIL shaders in a static library;
+// NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 8f54396 with the four lines of 94d2fa2, its DXIL shaders in a static library;
 // build.ps1 adds it when build\downloads\nrd holds it, built by its comment there; without it, the built-in denoisers and hard sun shadows).
 #if __has_include(<NRD.h>)
 #include <NRD.h>

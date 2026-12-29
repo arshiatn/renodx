@@ -3,7 +3,7 @@
 # must fail in the row it names. The shaders are translated first, without a ticket; then the shader as it is and the mutants, all in one program
 # (one after the other, only the passes each one's row needs), have a ticket each. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_8f54396\Shaders, as build.ps1's).
+# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_94d2fa2\Shaders, as build.ps1's).
 # Each of the two holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock), at most -AtOnce (1: 5 GB of memory; 2: both at once, 10 GB) at a time. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself), and they run one after the other.
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_8f54396\Shaders' }
+if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_94d2fa2\Shaders' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder, one a worktree.
@@ -108,6 +108,14 @@ $mutants = @(
   @('SH_FINISH.scale2', '(float2(pixel) + 0.5f) / float(scale) - 0.5f', 'float2(pixel) / float(scale)', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale2', 'if (apart) return nearest;', '', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale4', 'if (delta < nearest_delta) {', 'if (index == 0) {', 'rt_nrd_finish_sh.hlsl'),
+  # Cloth with light behind it (OP-579): her resolve left on; on nothing any more, cloth or not; the mark read without the paths' word; the mark of what does not shine.
+  @('SH_SHEET.sail', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_SHEET.awning', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_SHEET.fold', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_SHEET.others', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ' && sheets == 0u;', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.sheets', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.scale1', '!(sheets != 0u && GuideHas(', '!(GuideHas(', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.sheets', '.a, GUIDE_SHEET)', '.a, NO_SHINE_MARK)', 'rt_nrd_finish_sh.hlsl'),
   @('SUN.view_z', "  const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);`n#endif", "  const float depth = position.w;`n#endif"),
   # The pair (R-2412); F<n>: the brief's planted faults.
   @('PAIR.both.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  //', 'const float depth = position.w;  //'),

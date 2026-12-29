@@ -1411,7 +1411,7 @@ int main(int argc, char** argv) {
       CHECK(execute());
     }
 
-    const std::wstring nrd = std::wstring(repository.begin(), repository.end()) + L"\\build\\downloads\\nrd\\NRD_8f54396\\Shaders";
+    const std::wstring nrd = std::wstring(repository.begin(), repository.end()) + L"\\build\\downloads\\nrd\\NRD_94d2fa2\\Shaders";
     const Shader gradient_shader = {.file = L"rt_di_gradient.hlsl", .defines = {L"PATH_DI", L"DI_PAIR"}};
     const Shader light_shader = {.file = L"rt_di_confidence.hlsl", .defines = {L"CONFIDENCE_LIGHT"}, .include = nrd};
     std::array<Pass, 4> picks;

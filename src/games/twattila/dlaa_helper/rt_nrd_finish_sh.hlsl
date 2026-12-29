@@ -13,6 +13,11 @@
 // between the four, but where one of them lies 1 % or more off the pixel's depth the nearest in depth alone. Both SH textures
 // are linear in the light, so their blend is the blend's SH. NVIDIA's has two render pixels a texel; Quarter's four go the
 // same way here. [OURS OP-074: no light where all four are the sky: NRD writes none there (README.md:880).]
+// Cloth that light goes through (the guides' GUIDE_SHEET, while `sheets` says that the paths let it) shows the light as it was denoised, neither
+// step: NRD gets each ray's own direction, from behind too [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:1189-1195, TraceOpaque.cs.hlsl:158-170],
+// and her resolve, which knows one side of a surface alone, would show .35 of what comes straight from behind (NRD.hlsli:1053-1094). Her
+// unresolved colour is an official output, what the denoiser gives without SH mode [NV: NRD README.md:702, :753-756; NRD-Sample
+// Composition.cs.hlsl:114-117]. [OURS OP-579: by the surface; she switches it for the whole picture. The maintainer's word, 12-29.]
 // The w: minus the pixel's distance from the camera, the sky's a small one, so below 0 at every pixel: the add-on's apply
 // (light_bounce_apply.hlsli) tells this form from the paths' grid by it (dlaa_bridge.h RT_SCENE_BOUNCE_SH).
 // SH_OWN_WINDOW, SH_NO_REJITTER (recorder builds, RENODX_TW_TEST_NRD_SH_ARM): the test arms, the Light Bounce's own window
@@ -20,6 +25,7 @@
 // the resolve without its second step.
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -Vn RT_NRD_FINISH_BOUNCE_SH.
 #include "NRD.hlsli"
+#include "../material_id.hlsli"
 
 Texture2D<float4> sh0 : register(t0);
 Texture2D<float4> positions : register(t1);  // the render pixels', w their distance from the camera (0 the sky)
@@ -33,6 +39,7 @@ cbuffer Resolve : register(b0, space1) {  // NRD's root signature (NRD.hlsli NRD
   uint scale;    // render pixels a texel, each way
   uint2 grid;    // the denoised texels
   uint2 pixels;  // the render pixels
+  uint sheets;   // the paths let light through cloth (rt_path.hlsli SeenSheetShare)
 };
 
 static const float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl's
@@ -146,12 +153,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   const float4 here = NormalAndViewZ(int2(id.xy));
-  const bool held = any(here.xyz != 0.f);
+  const bool resolves = any(here.xyz != 0.f) && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));
   const TexelSum sum = Upsample(id.xy, position, here.xyz);
   float3 light = 0.f;
   if (sum.weight > 0.f) {
     const NRD_SG sg = REBLUR_BackEnd_UnpackSh(sum.sh0, sum.sh1);
-    if (held) {
+    if (resolves) {
       const float3 view = normalize(camera - position.xyz);
       light = NRD_SG_ResolveDiffuse(sg, here.xyz, view, 1.f);
 #if !defined(SH_NO_REJITTER)
@@ -162,7 +169,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       light *= NRD_SG_ReJitter(sg, sg, view, 1.f, here.w, e.w, w.w, n.w, s.w, here.xyz, e.xyz, w.xyz, n.xyz, s.xyz).x;
 #endif
     } else {
-      light = NRD_SG_ExtractColor(sg);  // water, foreign draws: the light as it was denoised, its direction unread
+      light = NRD_SG_ExtractColor(sg);  // cloth, water, foreign draws: the light as it was denoised, its direction unread
     }
   }
   written[id.xy] = float4(light, -position.w);

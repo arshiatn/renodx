@@ -2,6 +2,9 @@
 
 ## Next release: notes draft
 
+- Changed (64-bit): without Ray Reconstruction, at Light Bounce's half size and below, NVIDIA's denoiser (NRD) now gets the true direction of the
+  light that shines through sails, tents and awnings from behind, as in NVIDIA's own sample. Their brightness stays right; small folds are a
+  little softer. (Not run in game.)
 - Changed (64-bit): **Path-Traced Torch Light** is on for everybody and works on every card that ray traces: every torch, fire and lamp lights
   and shadows the world by rays, NVIDIA's way (RTXDI). DLSS Ray Reconstruction cleans it; without it (AMD, Intel, FSR, XeSS, or the row
   switched off) NVIDIA's NRD does, whatever Ray Tracing Denoiser says. A saved Off is cleared once. (Not run in game; never tested on an AMD

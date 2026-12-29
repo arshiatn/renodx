@@ -9,7 +9,7 @@
 # -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for the bars 12 (proxy.cpp) and 27 (samples.cpp), copied
 # beside them as d3d11.dll and as dxgi.dll; without one the two are left out, with a line. The cost of bar 27's pictures, on a quiet PC alone:
 # reshade_run27\twin_samples.exe time.
-# -Nrd: NVIDIA's NRD, built (build\downloads\nrd\NRD_d3d11), its passes' headers beside -Include (twattila.nrd): the module as Attila 64's
+# -Nrd: NVIDIA's NRD, built (build\downloads\nrd\NRD_94d2fa2_d3d11), its passes' headers beside -Include (twattila.nrd): the module as Attila 64's
 # release build has it, for every bar; without them bar 18 is left out, with a line.
 param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
@@ -273,7 +273,7 @@ $faults = @(
   @('M182', 27, $bounce, 'bool gone = true;', 'bool gone = false;'),
   @('M181', 27, '..\..\..\test\tw_bounce_composite\samples.cpp', '.usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::resolve_dest,', '.usage_include = reshade::api::resource_usage::render_target,'),
   @('M179', 27, $bounce, '(sliders.strength > 0.f || light != internal::light_with_samples.load(std::memory_order_relaxed))', 'true'))
-if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_d3d11' }
+if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_94d2fa2_d3d11' }
 $nrdHeaders = Join-Path (Split-Path -Parent $Include) 'twattila.nrd'
 $nrdFlags = @()
 $nrdLibraries = @()

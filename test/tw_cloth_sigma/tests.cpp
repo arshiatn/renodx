@@ -33,9 +33,8 @@
 //    fail it: at least as many as half of the shadow's edge is long lose over 1 %. The lit pixels nearest to it are two from a blocked one,
 //    5 of their 25 are blocked, and SIGMA's 12 more taps fall on the pixel itself at so small a penumbra, with their Gaussians 8.77 in all: 2 %
 //    lost, 249 of 255 [NV: SIGMA_Blur.cs.hlsl:163-206, :252-326]. Where the edge lies on the border of a 16-pixel tile SIGMA skips it: nothing lost.
-//    That holds right of and below the picture's middle alone, where the fault's value is asked (249 +- 1). Elsewhere MirrorUv's 1 - |1 - ..|
-//    rounds the tap's place, `uv != mirrorUv` is true though nothing was mirrored, and most taps weigh 1 [NV: Common.hlsli:314-320,
-//    SIGMA_Blur.cs.hlsl:269]: 1.6 % lost, one step of the 8 bits less, 251 (printed).
+//    It holds on both sides of the picture's middle since NRD 94d2fa2 (our report 119); before, MirrorUv's rounding made most taps weigh 1 on
+//    the other side: 251.
 // S7 a solid and a soldier whose highlight has no end at the horizon (GUIDE_GLINT, R-3049; bars before the first run, 12-25), normals turned from
 //    the sun on ground that faces it: the ray's (1, 0) and the finished visibility 1 at every pixel [NV: RTX Remix a437ee8
 //    sphere_light.slangh:41-47, the light ends by the triangle]; the trace that does not ask for the face must fail it.
@@ -723,13 +722,14 @@ int main(int argc, char** argv) {
       std::printf("\n");
       return static_cast<int>(std::max_element(pixels.begin(), pixels.end() - 1) - pixels.begin());
     };
-    most_left(AROUND, "left of the middle");
+    const int left = most_left(AROUND, "left of the middle");
     const int right = most_left(AROUND_RIGHT, "right of and below the middle");
     const std::array<size_t, 2> dark_right = count(UNLIT_RIGHT, is_dark(now));
     say(all(AROUND, is_lit(now)) && all(UNLIT, is_dark(now)) && all(AROUND_RIGHT, is_lit(now)) && dark_right[0] > 10000 && dark_right[1] == dark_right[0],
         "S6 skin without light gets no ray and takes none from the skin around it");
     say(darker[1] >= edge_length / 2, "S6 PLANTED FAULT the bit on all skin: seen");
     say(std::abs(right - 249) <= 1, "S6 the fault takes what SIGMA's lines say where MirrorUv gives a place back as it was: 249 +- 1 of 255");
+    say(std::abs(left - 249) <= 1, "S6 the same left of and above the middle: NRD's report 119 is cured, 249 +- 1 of 255");
     say(all(GLINT, is_lit(now)) && all(GLINT_ARMOUR, is_lit(now)), "S7 a highlight past the horizon keeps its ray where the face is turned to the sun");
     say(none(GLINT, is_lit(no_face)) && none(GLINT_ARMOUR, is_lit(no_face)), "S7 PLANTED FAULT the trace that does not ask for the face: seen");
     const auto no_ray = [&](const Arm& arm) { return [&](size_t texel) { return ray_of(arm, texel) == NO_RAY; }; };

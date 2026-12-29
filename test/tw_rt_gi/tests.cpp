@@ -702,7 +702,7 @@ int main(int argc, char** argv) {
       return std::ranges::all_of(texts, [&](const char* text) { return (at = host.find(text, at)) != std::string::npos; });
     };
     // The history's flag is taken away, and the ambient's state kept, inside the bounce's own requests.
-    const bool own_requests = in_order({"const bool gi_rtxdi = reuse", "\n        if (path_traced) {", "constants.flags &= ~PATH_REUSE_HISTORY;", "gi_ambient_ = gi_ambient;\r\n        }\r\n"});
+    const bool own_requests = in_order({"const bool gi_rtxdi = reuse", "\n        if (path_traced) {", "constants.flags &= ~PATH_REUSE_HISTORY;", "bounce_sheets = gi_ambient && (constants.flags & PATH_GUIDES) != 0;", "gi_ambient_ = gi_ambient;\r\n        }\r\n"});
     std::printf("   the bounce's requests alone decide on its history: %s\n", own_requests ? "yes" : "NO");
     const bool ordered = in_order({"bool EnsureGi(", "if (!WaitFor(own_value_)) return false;", "gi_reservoirs_.Reset();", "surfaces || Texture(", "UploadNeighborOffsets(list, gi_offsets_.Get()",
                                    "CreateUnorderedAccessView(gi_reservoirs_.Get()"})
@@ -3247,9 +3247,9 @@ int main(int argc, char** argv) {
       {"N2b the kept point of a ray under the triangle left alone", "rt_path.hlsli", "first_position = origin + direction * GI_SKY_DISTANCE;", "", 35},
       {"N2b the kept point of a ray under the triangle a metre off", "rt_path.hlsli", "first_position = origin + direction * GI_SKY_DISTANCE;", "first_position = origin + direction;", 35},
       {"N2b a sheet seen from behind not turned", "rt_path.hlsli", "if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);", "", 36},
-      {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (NrdSide(surface.normal, direction, surface.transmittance) * chosen_light + NrdSide(surface.normal, initial_direction, surface.transmittance) * initial_light) / (chosen_light + initial_light);",
+      {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = initial_direction;", 17},
-      {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (NrdSide(surface.normal, direction, surface.transmittance) * chosen_light + NrdSide(surface.normal, initial_direction, surface.transmittance) * initial_light) / (chosen_light + initial_light);",
+      {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = surface.normal;", 17},
       {"SH: the surface's normal for the path's direction", "rt_path.hlsli", "nrd_direction[id] = float4(direction_sum / samples, 0.f);", "nrd_direction[id] = float4(0.f, 1.f, 0.f, 0.f);", 17},
       {"one ray: NVIDIA's sky at MIP 0", "rt_path.hlsli", "mip = 5.f;", "mip = 0.f;", 25},
