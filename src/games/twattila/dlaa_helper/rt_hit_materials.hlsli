@@ -102,8 +102,9 @@ struct HitFrame {
   float grass_fade;  // 1 / Grass Height Distance - 1
   float leaf_light;  // how strong a leaf's far side is (rt_material_slot.hlsli MakeSlot)
   float level_bias;  // rt_material.hlsli MaterialLevelBias of the frame's display and render sizes
-  uint padding[2];
+  uint2 water_heights;  // rt_water_heights.hlsl: the lowest and the highest place of the frame's water, in WaterHeight's words; y 0: no water
 };
+float WaterHeight(uint word) { return asfloat(((word >> 31u) != 0u) ? (word & 0x7FFFFFFFu) : ~word); }
 static const uint HIT_NO_ENTRIES = 0xFFFFFFFFu;
 
 #if !defined(HIT_MATERIALS_WRITTEN)

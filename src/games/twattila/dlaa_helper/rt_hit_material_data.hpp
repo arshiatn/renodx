@@ -133,9 +133,10 @@ class HitMaterialData {
     materials_ = on_card(uint64_t{dlaa_bridge::RT_MATERIALS} * sizeof(dlaa_bridge::RtMaterial), D3D12_RESOURCE_FLAG_NONE);
     places_ = on_card(PLACES_BYTES, D3D12_RESOURCE_FLAG_NONE);
     frame_ = on_card(sizeof(Frame), D3D12_RESOURCE_FLAG_NONE);
+    water_heights_ = on_card(sizeof(Frame::water_heights), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     ground_ = on_card(GROUND_REGISTERS * 16, D3D12_RESOURCE_FLAG_NONE);
     words_ = on_card(uint64_t{records} * WORD_BYTES, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    bool made = corners_ && blends_ && ring_ && materials_ && places_ && frame_ && ground_ && words_;
+    bool made = corners_ && blends_ && ring_ && materials_ && places_ && frame_ && water_heights_ && ground_ && words_;
     for (Upload& upload : uploads_) {
       upload.buffer = buffer(UPLOAD_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       made = made && upload.buffer && SUCCEEDED(upload.buffer->Map(0, nullptr, reinterpret_cast<void**>(&upload.data)));
@@ -168,6 +169,7 @@ class HitMaterialData {
     materials_.Reset();
     places_.Reset();
     frame_.Reset();
+    water_heights_.Reset();
     ground_.Reset();
     words_.Reset();
     ground_sums_ = {};
@@ -393,15 +395,30 @@ class HitMaterialData {
   }
   void CornersCopied(ID3D12GraphicsCommandList* list) const { Barriers(list, std::array{corners_.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE); }
 
+  // Where rt_water_heights.hlsl writes, at its start again; WriteFrame of the same list, told `water`, takes what it wrote.
+  D3D12_GPU_VIRTUAL_ADDRESS BeginWaterHeights(ID3D12GraphicsCommandList* list, size_t slot) {
+    constexpr Frame NONE;
+    std::memcpy(uploads_[slot].data + offsetof(Frame, water_heights), &NONE.water_heights, sizeof(NONE.water_heights));
+    Barriers(list, std::array{water_heights_.Get()}, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyBufferRegion(water_heights_.Get(), 0, uploads_[slot].buffer.Get(), offsetof(Frame, water_heights), sizeof(NONE.water_heights));
+    Barriers(list, std::array{water_heights_.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    return water_heights_->GetGPUVirtualAddress();
+  }
+
   // The trace's HitFrame. `half`: where rt_place wrote this trace's entries; none: it did not run, no placed instance has one.
   // `level_bias`: rt_material.hlsli MaterialLevelBias. `ground`: the request, if its block has the ground's fields; null: it has no material.
   void WriteFrame(ID3D12GraphicsCommandList* list, size_t slot, std::optional<uint32_t> half, const std::array<float, 3>& camera, float level_bias,
-                  const dlaa_bridge::Shared* ground) {
+                  const dlaa_bridge::Shared* ground, bool water) {
     const Frame frame = {.entries_first = half ? *half * capacity_ : UINT32_MAX, .camera = camera, .level_bias = level_bias};
     std::memcpy(uploads_[slot].data, &frame, sizeof(frame));
     // Around the game's values, which the add-on's buffer has.
     list->CopyBufferRegion(frame_.Get(), 0, uploads_[slot].buffer.Get(), 0, offsetof(Frame, values));
     list->CopyBufferRegion(frame_.Get(), offsetof(Frame, level_bias), uploads_[slot].buffer.Get(), offsetof(Frame, level_bias), sizeof(Frame) - offsetof(Frame, level_bias));
+    if (water) {
+      Barriers(list, std::array{water_heights_.Get()}, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      list->CopyBufferRegion(frame_.Get(), offsetof(Frame, water_heights), water_heights_.Get(), 0, sizeof(Frame::water_heights));
+      Barriers(list, std::array{water_heights_.Get()}, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+    }
     if (shared_[2]) {
       list->CopyBufferRegion(frame_.Get(), offsetof(Frame, values), shared_[2].Get(), dlaa_bridge::RT_FRAME_CONSTANTS_FIRST, sizeof(Frame::values));
     }
@@ -472,7 +489,7 @@ class HitMaterialData {
     std::array<float, 3> camera = {};
     std::array<float, dlaa_bridge::RT_FRAME_VALUES> values = {};
     float level_bias = 0.f;
-    std::array<uint32_t, 2> padding = {};
+    std::array<uint32_t, 2> water_heights = {UINT32_MAX, 0u};  // none
   };
   static_assert(sizeof(Frame) == 64);
   static_assert(GROUND_OFFSET + (GROUND_CONSTANTS * 16) <= JOBS_OFFSET);
@@ -585,6 +602,7 @@ class HitMaterialData {
   ComPtr<ID3D12Resource> materials_;  // t3
   ComPtr<ID3D12Resource> places_;     // t17
   ComPtr<ID3D12Resource> frame_;      // t8
+  ComPtr<ID3D12Resource> water_heights_;
   ComPtr<ID3D12Resource> ground_;     // t12
   ComPtr<ID3D12Resource> words_;      // t1, u2
   std::array<ComPtr<ID3D12Resource>, dlaa_bridge::RT_GROUND_SUMS> ground_sums_;  // t9 to t11, the add-on's

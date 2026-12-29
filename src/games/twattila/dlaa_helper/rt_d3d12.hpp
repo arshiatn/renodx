@@ -169,6 +169,7 @@
 #include "rt_material_draws.h"    // dxc -Fh (build.ps1)
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
 #include "rt_smoke_boxes.h"       // dxc -Fh (build.ps1)
+#include "rt_water_heights.h"     // dxc -Fh (build.ps1)
 #include "rt_own_skies.h"         // dxc -Fh (build.ps1)
 #include "rt_tlas_instances.h"    // dxc -Fh (build.ps1)
 #include "rt_cards.h"             // dxc -Fh (build.ps1)
@@ -2066,7 +2067,7 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SCENE_DATA, RT_SCENE_DATA_MATERIALS, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_OWN_SKIES, RT_SMOKE_BOXES, RT_TLAS_INSTANCES, RT_CACHE_BASES, RT_CARDS, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_SCENE_DATA, RT_SCENE_DATA_MATERIALS, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_OWN_SKIES, RT_SMOKE_BOXES, RT_WATER_HEIGHTS, RT_TLAS_INSTANCES, RT_CACHE_BASES, RT_CARDS, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
                RT_GI_SPATIAL}) {
         add_ahead(code);
       }
@@ -2275,6 +2276,7 @@ class RtScene12 {
         || !MakePso(std::data(RT_SCENE_DATA), std::size(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(std::data(RT_PLACE), std::size(RT_PLACE), &place_pipeline_)
         || !MakePso(std::data(RT_KEPT_BOXES), std::size(RT_KEPT_BOXES), &kept_boxes_pipeline_)
         || !MakePso(std::data(RT_SMOKE_BOXES), std::size(RT_SMOKE_BOXES), &smoke_boxes_pipeline_)
+        || !MakePso(std::data(RT_WATER_HEIGHTS), std::size(RT_WATER_HEIGHTS), &water_heights_pipeline_)
         || !MakePso(std::data(RT_OWN_SKIES), std::size(RT_OWN_SKIES), &own_skies_pipeline_)
         || !MakePso(std::data(RT_TLAS_INSTANCES), std::size(RT_TLAS_INSTANCES), &tlas_instances_pipeline_)
         || !MakePso(std::data(RT_CARDS), std::size(RT_CARDS), &cards_pipeline_)
@@ -22289,6 +22291,7 @@ class RtScene12 {
     uint32_t water_record = 0;  // its first sheet's
     bool water_built = false;
     bool water_refitted = false;
+    bool water_heights_written = false;  // rt_water_heights.hlsl
     bool smoke_built = false;      // the smoke's BLAS (SMOKE_INSTANCE)
     bool smoke_boxes_built = false;  // its cards as boxes (SMOKE_BOXES_INSTANCE)
     bool sun_cards_built = false;  // the sun's cards' (SUN_CARDS_INSTANCE)
@@ -24928,6 +24931,20 @@ class RtScene12 {
       }
       if (water_count != 0) {
         water_built = build_dynamic(&water_, unit_geometries.data() + unit_count, water_count, &water_layout, &water_refitted);
+        if (water_built && hit_materials_.Made()) {
+          // [OURS OP-694: the game's water is an open sheet, no body with an inside: which ways can lie under it.]
+          Mark(list, L"water heights");
+          list->SetPipelineState(water_heights_pipeline_.Get());
+          list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, hit_materials_.BeginWaterHeights(list, slot_index));
+          for (const D3D12_RAYTRACING_GEOMETRY_DESC& sheet : std::span(unit_geometries).subspan(unit_count, water_count)) {
+            list->SetComputeRootShaderResourceView(ROOT_POSITIONS, sheet.Triangles.VertexBuffer.StartAddress);
+            list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 1, &sheet.Triangles.VertexCount, 0);
+            list->Dispatch((sheet.Triangles.VertexCount + 63) / 64, 1, 1);
+          }
+          list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+          list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, tlas_scratch_->GetGPUVirtualAddress());
+          water_heights_written = true;
+        }
       }
       if (drawn_grass_count != 0) {
         // The version built for this layout refits; a layout none holds rebuilds an empty one, else the least recently
@@ -26208,7 +26225,7 @@ class RtScene12 {
                                 // rt_material.hlsli MaterialLevelBias. The output is the last upscaler request's (0: none yet).
                                 -1.f - (0.5f * (std::log2(static_cast<float>(std::max(shared.output_width, shared.rt_width)) / static_cast<float>(std::max(shared.rt_width, 1u)))
                                                 + std::log2(static_cast<float>(std::max(shared.output_height, shared.rt_height)) / static_cast<float>(std::max(shared.rt_height, 1u))))),
-                                version >= dlaa_bridge::GROUND_VERSION ? &shared : nullptr);
+                                version >= dlaa_bridge::GROUND_VERSION ? &shared : nullptr, water_heights_written);
     }
 #if defined(RENODX_RECORDER)
     if (!drop_.asked.empty() && !drop_.applied && !drop_.said) {
@@ -33393,6 +33410,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> place_pipeline_;
   ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
   ComPtr<ID3D12PipelineState> smoke_boxes_pipeline_;
+  ComPtr<ID3D12PipelineState> water_heights_pipeline_;
   ComPtr<ID3D12PipelineState> own_skies_pipeline_;
   ComPtr<ID3D12PipelineState> tlas_instances_pipeline_;
   ComPtr<ID3D12PipelineState> cards_pipeline_;
