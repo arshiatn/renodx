@@ -132,6 +132,7 @@ constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
 
 // Ray-Traced Smoke Shadow Quality's highest step, Rays: Maximum (Settings::smoke_quality).
 constexpr uint32_t SMOKE_QUALITY_MAXIMUM = 5;
+constexpr uint32_t DEBUG_VIEW_ALL = 9;  // Settings.debug_view
 
 struct Settings {
   bool sun_shadows = false;
@@ -263,6 +264,8 @@ struct Settings {
   bool sharc_depth_3 = false;
   // Radiance Cache Detail (Experimental): SHaRC's scene scale, its voxels' 1 / size (bridge rt_sharc_scene_scale).
   float sharc_scene_scale = dlaa_bridge::RT_SHARC_SCENE_SCALE;
+  // Leaves Share Cells (Experimental, with SHaRC; bridge RT_RESTIR_SHARC_LEAVES_ONE_CELL).
+  bool sharc_leaves = false;
   // Radiance Cache Updates (with SHaRC; bridge RT_RESTIR_SHARC_RECORDS_*): the surfaces its update adds a frame, 32,768 or 65,536; 0: a path a
   // 4 x 4 block.
   uint32_t sharc_records = 0;
@@ -342,7 +345,7 @@ struct Settings {
   bool shadows_only = false;
   // The Debug View (DrawDebugView): 0 off, 1 sun shadows, 2 ambient occlusion, 3 Light Bounce, 4 reflections, 5 specular
   // occlusion, 6 point light shadows, 7 fog shadows, 8 the game's AO pass (screen space; a host's hook keeps it), 9 all
-  // eight tiled.
+  // eight tiled (DEBUG_VIEW_ALL), then the light cache's pictures (dlaa_helper/rt_sharc_bits.h SHARC_VIEW_CELLS and on).
   uint32_t debug_view = 0;
   // Its scene test (with the Debug View on): 0 everything, 1 the terrain alone, 2 objects and trees alone, 3 no leaves,
   // 4 none kept off-screen.
@@ -8212,6 +8215,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .guides = host.guides_written(),
       .restir_flags = runtime.settings.path_tracing
                           ? (((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.sharc_leaves) ? dlaa_bridge::RT_RESTIR_SHARC_LEAVES_ONE_CELL : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.debug_view > DEBUG_VIEW_ALL)
+                                    ? ((runtime.settings.debug_view - DEBUG_VIEW_ALL) << dlaa_bridge::RT_RESTIR_SHARC_VIEW_SHIFT)
+                                    : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 65536) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_65536 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 32768) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768 : 0u)
                              | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
@@ -9006,7 +9013,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   return share ? objects.sun_occlusion_srv.Get() : objects.occlusion_srv.Get();
 }
 
-// The Debug View (Settings.debug_view; 9: all eight tiled) over `target`, the tone mapper's output (the bridge
+// The Debug View (Settings.debug_view; DEBUG_VIEW_ALL: the first eight tiled, over it the light cache's pictures) over `target`, the tone mapper's output (the bridge
 // textures' size, or the traced one with Host::depth_at_render_size; RGBA16F): that effect's result this frame as the
 // picture (rt_debug; magenta where it made none).
 inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) {
@@ -9054,6 +9061,8 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
                                     runtime.debug_ambient_frame == runtime.frame && objects.debug_ambient};
   uint32_t made_bits = 0;
   for (size_t index = 0; index < made.size(); ++index) made_bits |= made[index] ? (1u << index) : 0u;
+  // The pictures of the light cache, in the Light Bounce's place (alpha 0; a helper that makes none leaves its light there).
+  if (made[2] && view > DEBUG_VIEW_ALL && runtime.settings.sharc && runtime.settings.path_tracing) made_bits |= 1u << (view - 1);
   struct DebugConstants {
     std::array<uint32_t, 4> view;
     std::array<float, 4> size;

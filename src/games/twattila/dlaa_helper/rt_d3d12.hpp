@@ -287,6 +287,8 @@
 #include "rt_sharc_update_omm.h"
 #include "rt_sharc_update_d3r2.h"
 #include "rt_sharc_update_d3r2_omm.h"
+#include "rt_sharc_view.h"
+#include "rt_sharc_view_omm.h"
 #define RENODX_SHARC 1
 #endif
 // NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License): its ReSTIR GI (R-2377; rt_gi_bridge.hlsli): the temporal, spatial and final passes, and its C++ for their settings.
@@ -3280,6 +3282,7 @@ class RtScene12 {
     nrd_off_ = 0;
     light_.Reset();
     bounce_.Reset();
+    sharc_view_.Reset();
     light_mask_.Reset();
     fog_.Reset();
     fog_lights_.Reset();
@@ -9846,9 +9849,9 @@ class RtScene12 {
         // SHaRC's, from the map's origin: the eye itself where it was sent.
         const std::array<float, 3> camera = (eye_[3] != 0.f) ? std::array{eye_[0], eye_[1], eye_[2]} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
         constants.sharc_last_camera = sharc_camera_.value_or(camera);
-        // The voxels are read at the size the paths filled them with.
-        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {
-          constants.sharc_scene_scale = sharc_fill_.scene_scale;
+        // Leaves Share Cells: a Light Bounce request's bit.
+        if (!reflections && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_LEAVES_ONE_CELL) != 0) {
+          constants.sharc_flags |= SHARC_LEAVES_ONE_CELL;
         }
         // RENODX_TW_SHARC_NUMBERS=<name>=<number>[,...] (tests: the arms of rt_sharc_bits.h's programs, one build): frames, stale,
         // downscale, flags, bright, cone, radiance over PathConstants' own.
@@ -9882,6 +9885,12 @@ class RtScene12 {
         sharc_number("bright", &constants.sharc_too_bright);
         sharc_number("cone", &constants.sharc_cone_voxels);
         sharc_number("radiance", &constants.sharc_radiance_scale);
+        // The voxels are read at the size the paths filled them with, their leaves under the normal they were filled by: the reflections'
+        // request says neither.
+        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {
+          constants.sharc_scene_scale = sharc_fill_.scene_scale;
+          constants.sharc_flags = (constants.sharc_flags & ~SHARC_LEAVES_ONE_CELL) | (sharc_fill_.flags & SHARC_LEAVES_ONE_CELL);
+        }
         sharc_downscale = std::clamp(sharc_downscale, 1u, 10u);  // [NV: SHARC AGENTS.md:309]
         // Radiance Cache Updates: as many paths as make the number of records asked for (SharcTarget), else a path a block of
         // sharc_downscale x sharc_downscale render pixels.
@@ -10697,6 +10706,45 @@ class RtScene12 {
           }
         }
 #endif
+#if defined(RENODX_SHARC)
+        // The Debug View's pictures of the light cache (rt_sharc_view.hlsl), into the bounce before the paths write it and kept for the
+        // frame's end. ReSTIR PT's paths have no heat map: they end by their own rules.
+        uint32_t sharc_view = (restir_flags >> dlaa_bridge::RT_RESTIR_SHARC_VIEW_SHIFT) & 7u;
+#if defined(RENODX_RECORDER)
+        // RENODX_TW_SHARC_VIEW=<1 to 5> (tests): the picture over the request's.
+        static const DWORD sharc_view_test = [] {
+          std::array<char, 8> text = {};
+          GetEnvironmentVariableA("RENODX_TW_SHARC_VIEW", text.data(), static_cast<DWORD>(text.size()));
+          return std::strtoul(text.data(), nullptr, 10) & 7u;
+        }();
+        if (sharc_view_test != 0) {
+          sharc_view = sharc_view_test;
+        }
+#endif
+        if (sharc_view != 0 && sharc && path_traced && !(pt_module && sharc_view == SHARC_VIEW_HEAT)) {
+          if (!std::exchange(sharc_view_tried_, true)
+              && !(dxr12_ ? MakePso(std::data(RT_SHARC_VIEW_OMM), std::size(RT_SHARC_VIEW_OMM), &sharc_view_pipeline_)
+                          : MakePso(std::data(RT_SHARC_VIEW), std::size(RT_SHARC_VIEW), &sharc_view_pipeline_))) {
+            sharc_view_pipeline_.Reset();
+            slow_report_ += std::format("{}[TW ray tracing] sharc: its Debug Views are off, their build failed.", (slow_report_.empty() ? "" : "\n"));
+          }
+          const D3D12_RESOURCE_DESC shown = bounce_->GetDesc();
+          if (sharc_view_pipeline_
+              && (sharc_view_ || Texture(shown.Format, &sharc_view_, D3D12_RESOURCE_STATE_COPY_DEST, 1, 0, {static_cast<UINT>(shown.Width), shown.Height}))) {
+            const uint32_t flags = constants.sharc_flags | (sharc_view << SHARC_VIEW_SHIFT);
+            std::memcpy(slot.paths_data + offsetof(PathConstants, sharc_flags), &flags, sizeof(flags));
+            list->ResourceBarrier(1, &uav_barrier);
+            list->SetPipelineState(WithMaterials(sharc_view_pipeline_.Get()));
+            list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+            D3D12_RESOURCE_BARRIER turn = Transition(bounce_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &turn);
+            list->CopyResource(sharc_view_.Get(), bounce_.Get());
+            turn = Transition(bounce_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->ResourceBarrier(1, &turn);
+            sharc_view_frame_ = frame;
+          }
+        }
+#endif
 #if defined(RENODX_UNIFIED_PT_MODULE)
         // Without the sizes a path asks each light at its middle and nothing else tells: the log names what the passes got.
         const auto tell_lights = [&](std::string_view reader, uint32_t tries) {
@@ -11378,6 +11426,14 @@ class RtScene12 {
 #endif
       }
 #endif
+      if (!reflections && sharc_view_frame_ == frame) {
+        std::array turns = {Transition(bounce_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST),
+                            Transition(sharc_view_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)};
+        list->ResourceBarrier(static_cast<UINT>(turns.size()), turns.data());
+        list->CopyResource(bounce_.Get(), sharc_view_.Get());
+        for (D3D12_RESOURCE_BARRIER& turn : turns) std::swap(turn.Transition.StateBefore, turn.Transition.StateAfter);
+        list->ResourceBarrier(static_cast<UINT>(turns.size()), turns.data());
+      }
       barriers.clear();
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -32537,7 +32593,8 @@ class RtScene12 {
   // A loaded recording's cache not yet asked for: what it says it holds (none inside: a recording from before SHARC_CONTENT).
   std::optional<std::optional<recording::SharcContent>> sharc_recorded_;
   static recording::SharcContent SharcContentOf(const SharcFill& fill) {
-    return {.light = ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? recording::SHARC_LIGHT_WHOLE : recording::SHARC_LIGHT_LATER,
+    return {.normal = ((fill.flags & SHARC_LEAVES_ONE_CELL) != 0) ? recording::SHARC_NORMAL_LEAVES_ONE : recording::SHARC_NORMAL_TRIANGLE,
+            .light = ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? recording::SHARC_LIGHT_WHOLE : recording::SHARC_LIGHT_LATER,
             .demodulated = ((fill.flags & SHARC_DEMODULATED) != 0) ? 1u : 0u,
             .scene_scale = fill.scene_scale,
             .hit_materials = fill.hit_materials ? 1u : 0u};
@@ -32555,6 +32612,11 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> sharc_update_depth_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_update_depth_regir_pipeline_;
   bool sharc_depth_tried_ = false;
+  // The Debug View's pictures of the cache: made at the first request that asks for one.
+  ComPtr<ID3D12PipelineState> sharc_view_pipeline_;
+  bool sharc_view_tried_ = false;
+  ComPtr<ID3D12Resource> sharc_view_;         // as bounce_; a copy's target between two frames
+  uint32_t sharc_view_frame_ = UINT32_MAX;  // the last frame with one
   bool sharc_depth_twin_said_ = false;
 #if defined(TRACE_TEST_SHARC_DIRTY)
   // Not the census's SHARC_SENTINEL: a census that reads this read the buffers, not its own unwritten read-back.

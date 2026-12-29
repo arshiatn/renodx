@@ -157,6 +157,7 @@ struct Sliders {
   float sharc = SHARC_DEFAULT;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
+  float sharc_leaves = 0.f;  // Leaves Share Cells
   float sharc_updates = 2.f;  // Radiance Cache Updates: 32,768 or 65,536 surfaces a frame, or a path a 4 x 4 block
   float reuse_balanced = 2.f;
   float light_importance = 0.f;
@@ -461,6 +462,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sharc = SHARC_READY && sliders.sharc != 0.f,
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
+      .sharc_leaves = sliders.sharc_leaves != 0.f,
       .sharc_records = std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)],
       .reuse_balanced = static_cast<uint32_t>(std::clamp(sliders.reuse_balanced, 1.f, 2.f)),
 #if !defined(RT_LIGHT_LIST)
@@ -4234,6 +4236,20 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"2", "3"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },
+      // NRD-Sample's, on there; the SDK's guide, RTXPT and RTX Remix keep a leaf's own side [NV: SHARC AGENTS.md:502; RTXPT 303b408
+      // PathTracerSHaRC.hlsli:223; dxvk-remix a437ee8 sharc_integrator_utilities.slangh:251, :292].
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcLeaves",
+          .binding = &sliders->sharc_leaves,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Leaves Share Cells (Experimental)",
+          .section = section,
+          .tooltip = "Leaves in one cell of the radiance cache share their light, as in NVIDIA's NRD sample.\n"
+                     "Calmer, less exact between a leaf's two sides.",
+          .labels = {"Off", "On"},
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+      },
       // RTX Remix's three, its default Ultra too [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:49, .cpp:104-131].
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharcUpdates",
@@ -4543,9 +4559,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Ray Tracing Debug View",
           .section = section,
           .tooltip = "A ray-traced effect's raw result as the picture (All: every one tiled), to check they work.\n"
-                     "Screen-Space AO: the game's or GT-VBAO's. Magenta: it made nothing (off or not traced).",
+                     "Screen-Space AO: the game's or GT-VBAO's. Magenta: it made nothing (off or not traced).\n"
+                     "Light Cache (with SHaRC Radiance Cache), NVIDIA's own checks. Cells: each in its colour.\n"
+                     "Places: green is in use, 10-20 % is good. Searches: blue is best, yellow and red are slow or not kept.\n"
+                     "Light Bounce Rays: green is one ray, red two or more. Light: what the cells hold.",
           .labels = {"Off", "Sun Shadows", "Ambient Occlusion", "Light Bounce", "Reflections", "Specular Occlusion",
-                     "Point Light Shadows", "Fog Shadows", "Screen-Space AO", "All"},
+                     "Point Light Shadows", "Fog Shadows", "Screen-Space AO", "All", "Light Cache Cells",
+                     "Light Cache Places", "Light Cache Searches", "Light Bounce Rays", "Light Cache Light"},
           .is_enabled = dlaa_on,
           .is_visible = [] { return internal::debug_view_drawn.load(); },
       },

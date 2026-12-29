@@ -82,12 +82,14 @@ SharcParameters Sharc() {
   return parameters;
 }
 
-// A surface as the update stores it and the paths ask for it: by its triangle's normal turned toward the ray, `emissive`
+// A surface as the update stores it and the paths ask for it: by its triangle's normal turned toward the ray (a leaf, by its record's flags
+// `record_flags` as SurfaceTransmittance's: SHARC_LEAVES_ONE_CELL), `emissive`
 // its glow (never kept in the voxel), `demodulation` the colour factor taken out of the voxel's light and put back at a read.
-SharcHitData MakeSharcHit(float3 position, float3 face_normal, float3 emissive, float3 demodulation) {
+SharcHitData MakeSharcHit(float3 position, float3 face_normal, uint record_flags, float3 emissive, float3 demodulation) {
   SharcHitData hit;
   hit.positionWorld = GlobalPlace(position);
-  hit.normalWorld = face_normal;
+  const bool leaf = (record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED;
+  hit.normalWorld = (leaf && (sharc_flags & SHARC_LEAVES_ONE_CELL) != 0u) ? float3(0.f, 0.f, 1.f) : face_normal;
   hit.materialDemodulation = demodulation;
   hit.emissive = emissive;
 #if defined(CONTROL_SHARC_READ_FACTOR_2) && !SHARC_UPDATE

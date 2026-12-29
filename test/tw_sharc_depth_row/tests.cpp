@@ -54,7 +54,7 @@ bool SceneRules(const std::string& scene) {
   const std::string_view row = std::string_view(scene).substr(key, next - key);
   return row.find(".default_value = 0.f,") != std::string_view::npos && row.find(".labels = {\"2\", \"3\"},") != std::string_view::npos
          && row.find("sliders->sharc != 0.f") != std::string_view::npos && Count(scene, SLIDER) == 1 && Count(scene, INTO_SETTINGS) == 1
-         && Count(scene, READY) == 4;
+         && Count(scene, READY) == 5;
 }
 
 bool CoreRules(const std::string& core) {
@@ -83,7 +83,7 @@ bool TalesHides(const std::string& scene, const std::string& tales) {
     const size_t key = scene.find('"', at);
     if (Count(tales, scene.substr(key, scene.find(',', key) + 1 - key)) != 1) return false;
   }
-  return rows == 4;
+  return rows == 5;
 }
 constexpr std::string_view TALES_BOUNCES = "pt ? std::min(path_bounces.load(std::memory_order_relaxed), 8u) : 0u,";
 
@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
   const std::string tales = ReadFile(repository + "/src/games/talesofarise/dlss_graphics.hpp");
   const std::string tales_rays = ReadFile(repository + "/src/games/talesofarise_dlss/rt_shadows.hpp");
   const bool tales_ok = TalesHides(scene, tales) && Count(tales_rays, TALES_BOUNCES) == 1;
-  std::printf("%s Tales of Arise: the light cache's four rows hidden, 0 bounces taken\n", tales_ok ? "PASS" : "FAIL");
+  std::printf("%s Tales of Arise: the light cache's five rows hidden, 0 bounces taken\n", tales_ok ? "PASS" : "FAIL");
   const bool control_tales = !TalesHides(scene, Replaced(tales, "\"RayTracedSharcUpdates\",", ""))
                              && Count(Replaced(tales_rays, TALES_BOUNCES, "pt ? std::clamp(path_bounces.load(std::memory_order_relaxed), 1u, 8u) : 0u,"), TALES_BOUNCES) != 1;
   std::printf("%s CONTROL: one of them forgotten, 0 read as 1: %s (must fail)\n", control_tales ? "PASS" : "FAIL", control_tales ? "fail" : "PASS");

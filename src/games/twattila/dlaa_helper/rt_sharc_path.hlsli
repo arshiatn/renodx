@@ -10,14 +10,18 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_
 
-// The light a voxel at a path's hit knows (false: none), `ray_length` the ray's, `cone` the path's there (rt_path.hlsli CellAnswers).
+// The light a voxel at a path's hit knows (false: none), `record_flags` the hit's, `ray_length` the ray's, `cone` the path's there (rt_path.hlsli CellAnswers).
 // A hit's glow is not the voxel's: 0 [NV: RXu:232].
-bool CacheRead(float3 position, float3 normal, float ray_length, PathCone cone, float3 demodulation, out float3 light_there) {
+bool CacheRead(float3 position, float3 normal, uint record_flags, float ray_length, PathCone cone, float3 demodulation, out float3 light_there) {
   light_there = 0.f;
   const float voxel = SharcVoxelSize(position);
   if (!CellAnswers(ray_length, cone, voxel)) return false;
-  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 0.f, demodulation), light_there, false);
+  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, record_flags, 0.f, demodulation), light_there, false);
 }
+
+#if defined(PATH_COUNTS_RAYS)
+static uint path_rays = 0u;  // the rays PathRadiance sent (rt_sharc_view.hlsl)
+#endif
 
 // The light arriving along a ray (its first surface's distance, 1e30: none, and normal; `first_t_min`: where it begins (RayBegin); `sky_calibration`: SkyCalibration's,
 // for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `bounce`: the Light Bounce's, not a reflection). At a hit the
@@ -60,6 +64,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     ray.TMax = (vertex == 0u) ? range : SHARC_RAY_LENGTH;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
+#endif
+#if defined(PATH_COUNTS_RAYS)
+    ++path_rays;
 #endif
     if (!hit) {
       SER_CHECK(0u)
@@ -115,7 +122,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #else
     const float3 colour = HitColour(position, normal);
 #endif
-    const bool known = CacheRead(position, normal, ray_length, cone, SharcDemodulation(colour), light_there);
+    const bool known = CacheRead(position, normal, records[record_index].z >> 16, ray_length, cone, SharcDemodulation(colour), light_there);
     if (known) radiance += throughput * light_there;
     if (vertex > PATH_BOUNCES && !known) {
       SER_CHECK(2u)

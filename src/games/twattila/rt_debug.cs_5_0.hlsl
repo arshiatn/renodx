@@ -11,6 +11,8 @@
 // Light Shadows (6): redder the more of the traced lights are blocked (with Torch and Fire Shadows from Path Tracing a
 // word below the top bit is the pixel's shadow ratio: redder the less of their light it lets through). Magenta: the
 // effect made nothing this frame (off, or not traced).
+// Light Cache Cells, Light Cache Places, Light Cache Searches, Light Bounce Rays and Light Cache Light (10 to 14): NVIDIA's own check pictures
+// of SHaRC, which the helper makes in the Light Bounce's texture with alpha 0 (dlaa_helper/rt_sharc_view.hlsl); magenta where it did not.
 Texture2D<float> sun_visibility : register(t0);
 Texture2D<float> ambient : register(t1);
 Texture2D<float4> bounce : register(t2);
@@ -32,13 +34,16 @@ cbuffer rt_debug : register(b0)
 #endif
 }
 
-static const uint VIEWS = 8u;
 static const uint ALL = 9u;
 
 // A view's colour at a render pixel.
 float3 ViewColour(uint view, uint2 render)
 {
   if ((rt_debug.y & (1u << (view - 1u))) == 0u) return float3(0.6f, 0.f, 0.6f);
+  if (view > ALL) {
+    const float4 shown = bounce.Load(int3(render / max(rt_debug.w, 1u), 0));
+    return (shown.a == 0.f) ? shown.rgb : float3(0.6f, 0.f, 0.6f);
+  }
   switch (view) {
     case 1u: return 0.8f * sun_visibility.Load(int3(render, 0));
     case 2u: return 0.8f * ambient.Load(int3(render, 0));
@@ -89,5 +94,5 @@ void main(uint2 pixel : SV_DispatchThreadID)
     local -= float2(tile) * area;
   }
   const uint2 render = min(uint2(local * size.xy / area), uint2(size.xy) - 1u);
-  picture[pixel] = float4((view <= VIEWS) ? ViewColour(view, render) : 0.f, 1.f);
+  picture[pixel] = float4((view != ALL) ? ViewColour(view, render) : 0.f, 1.f);
 }

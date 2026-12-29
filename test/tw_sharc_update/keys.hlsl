@@ -4,12 +4,13 @@
  */
 
 // tests.cpp part 3: the cache's key of one surface point met by two rays, the update's and a reader's, by the functions both
-// use (HitSurfacePoint, MakeSharcHit). WRONG_NORMAL: one of them by a G-buffer's kind of normal, up to 40 degrees off.
+// use (HitSurfacePoint, MakeSharcHit). WRONG_NORMAL: one of them by a G-buffer's kind of normal, up to 40 degrees off. OTHER_SIDE: the
+// reader's ray comes from the triangle's other side. FLAGS_LOST: the update hands over no record flags.
 #include "./rt_path.hlsli"
 
-RWStructuredBuffer<uint> key_counts : register(u0, space7);  // pairs, equal pairs
+RWStructuredBuffer<uint> key_counts : register(u0, space7);  // pairs, equal pairs, readers' keys by their triangle's own normal
 
-uint64_t KeyBy(uint primitive, float3 at, float3 origin, bool wrong) {
+uint64_t KeyBy(uint primitive, float3 at, float3 origin, bool wrong, uint record_flags, out uint64_t plain) {
   const float3 a = asfloat(position_pool.Load3(primitive * 36u));
   const float3 b = asfloat(position_pool.Load3(primitive * 36u + 12u));
   const float3 c = asfloat(position_pool.Load3(primitive * 36u + 24u));
@@ -23,7 +24,8 @@ uint64_t KeyBy(uint primitive, float3 at, float3 origin, bool wrong) {
   const SurfacePoint surface_point = HitSurfacePoint(0u, primitive, barycentrics, same, direction);
   float3 normal = surface_point.face_normal;
   if (wrong) normal = normalize(normal + 0.7f * (float3(Random(uint4(primitive, 1u, 0u, 0u)), Random(uint4(primitive, 2u, 0u, 0u)), Random(uint4(primitive, 3u, 0u, 0u))) * 2.f - 1.f));
-  const SharcHitData hit = MakeSharcHit(surface_point.position, normal, 0.f, 1.f);
+  const SharcHitData hit = MakeSharcHit(surface_point.position, normal, record_flags, 0.f, 1.f);
+  plain = HashGridComputeSpatialHash(GlobalPlace(surface_point.position), normal, Sharc().hashGridParameters);
   return HashGridComputeSpatialHash(hit.positionWorld, hit.normalWorld, Sharc().hashGridParameters);
 }
 
@@ -40,12 +42,27 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (dot(face, face) < 1e-12f) return;
   const float3 normal = normalize(face);
   const float3 from_update = at + CosineDirection(normal, Random(uint4(id.x, 6u, 0u, 0u)), Random(uint4(id.x, 7u, 0u, 0u))) * (1.f + 30.f * Random(uint4(id.x, 8u, 0u, 0u)));
-  const float3 from_reader = at + CosineDirection(normal, Random(uint4(id.x, 9u, 0u, 0u)), Random(uint4(id.x, 10u, 0u, 0u))) * (1.f + 30.f * Random(uint4(id.x, 11u, 0u, 0u)));
+#if defined(OTHER_SIDE)
+  const float3 reader_side = -normal;
+#else
+  const float3 reader_side = normal;
+#endif
+  const float3 from_reader = at + CosineDirection(reader_side, Random(uint4(id.x, 9u, 0u, 0u)), Random(uint4(id.x, 10u, 0u, 0u))) * (1.f + 30.f * Random(uint4(id.x, 11u, 0u, 0u)));
 #if defined(WRONG_NORMAL)
   const bool wrong = true;
 #else
   const bool wrong = false;
 #endif
   InterlockedAdd(key_counts[0], 1u);
-  if (KeyBy(id.x, at, from_update, wrong) == KeyBy(id.x, at, from_reader, false)) InterlockedAdd(key_counts[1], 1u);
+  const uint record_flags = records[0].z >> 16;
+#if defined(FLAGS_LOST)
+  const uint update_flags = 0u;
+#else
+  const uint update_flags = record_flags;
+#endif
+  uint64_t plain;
+  const uint64_t stored = KeyBy(id.x, at, from_update, wrong, update_flags, plain);
+  const uint64_t asked = KeyBy(id.x, at, from_reader, false, record_flags, plain);
+  if (stored == asked) InterlockedAdd(key_counts[1], 1u);
+  if (asked == plain) InterlockedAdd(key_counts[2], 1u);
 }
