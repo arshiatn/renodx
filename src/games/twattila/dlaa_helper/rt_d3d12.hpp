@@ -4836,7 +4836,7 @@ class RtScene12 {
       hit_materials_.Load(kept);
       if (!MapPools(std::array<PoolWant, 2>{{{.region = POOL_STATIC_CORNERS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES},
                                              {.region = POOL_BLENDS, .end = hit_materials_.BlendBytes()}}},
-                    "the hits' materials")) {
+                    "the hits' materials", HeapAllowance{})) {
         *why = "no memory for the hits' materials' pools";
         return false;
       }
@@ -5204,8 +5204,8 @@ class RtScene12 {
               .normal_offset = record.normal_offset, .uv_offset = record.uv_offset, .terrain = (record.flags & MESH_TERRAIN) != 0,
               .foliage = (record.flags & MESH_FOLIAGE) != 0, .grass = (record.flags & MESH_GRASS) != 0, .solid_cut_out = (record.flags & MESH_CUT_OUT) != 0,
               .first_instance = record.first_instance, .placed = (record.flags & MESH_PLACED) != 0, .moved = (record.flags & MESH_MOVED) != 0,
-              .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0, .listed = (record.flags & MESH_LISTED) != 0,
-              .has_corner_values = playback_.materials && (record.flags & MESH_CORNER_VALUES) != 0, .omms_off = (record.flags & MESH_OMMS_OFF) != 0};
+              .has_corner_values = playback_.materials && (record.flags & MESH_CORNER_VALUES) != 0,
+              .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0, .listed = (record.flags & MESH_LISTED) != 0, .omms_off = (record.flags & MESH_OMMS_OFF) != 0};
       if (!mesh.omms_off && fading_records.contains(mesh.record)) {
         *why = std::format("mesh {:016X} was built without ALLOW_DISABLE_OMMS, but a kept instance of it leaves its micromaps out", record.key);
         break;

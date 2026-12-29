@@ -260,7 +260,7 @@ int Arm(const std::string& arm) {
   if (arm == "0") {
     // The driver's own preset is asked for at the first present, as before.
     Check(saves.size() == 1 && saves[0].preset == 0, "T3c the driver's own: asked for at the first present");
-    const auto* callback = sent.back().onErrorCallback;
+    const auto callback = sent.back().onErrorCallback;
     Check(callback != nullptr, "T4a DLSS-G has the call back for errors");
     if (callback != nullptr) {
       const auto fail = [&](HRESULT code) {
