@@ -206,6 +206,7 @@ struct FrameIn {
   std::vector<LightDraw> draws = {{.hash = SLM}, {.hash = SKIN}, {.hash = SLM}};
   bool copies_depth = true;       // the game copies its depth-stencil (its own ambient occlusion on)
   bool copy_overwritten = false;  // something else goes into that copy before the lights
+  bool paths = false;             // the Light Bounce by paths, whose rays meet the smoke
   bool reconstruction_ends = false;  // Ray Reconstruction off between the trace and the lights
   uint32_t refuse = 0;            // the request kind the helper answers without a result
   std::vector<core::LocalLight> lights = {};  // drawn this frame, the next one's list; none: LIGHTS of them, 1 m apart
@@ -279,7 +280,8 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     requests.clear();
   }
   // Between presents only (Update's rows).
-  scene->settings.path_tracing = in.unified;
+  scene->settings.light_bounce = in.paths;
+  scene->settings.path_tracing = in.paths || in.unified;
   scene->settings.unified = in.unified;
   tw_host_masks_wait = in.masks_wait;
   // The helper's last answer on the march stands until its next one.
@@ -739,7 +741,7 @@ static bool SmokeDraw(Scene* scene) {
     scene->settings.sun_shadows = step.shadows;
     scene->settings.smoke_cards = step.cards;
     scene->settings.fog_shadows = step.fog;
-    const FrameOut frame = RunFrame(scene, {.real = step.real, .store = true, .answered = step.answered, .answered_sun = step.sun, .masks_wait = step.waits});
+    const FrameOut frame = RunFrame(scene, {.paths = step.cards, .real = step.real, .store = true, .answered = step.answered, .answered_sun = step.sun, .masks_wait = step.waits});
     const Request* asked = Asked(frame, 1);
     const size_t set = core::internal::runtime.frame & 1u;
     const std::array<const void*, 6> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(), bridge.rt_volume_all[set].srv.Get(),
