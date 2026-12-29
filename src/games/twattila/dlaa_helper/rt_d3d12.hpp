@@ -4281,7 +4281,8 @@ class RtScene12 {
       const SetRecord record = {.key = key, .generation = set.generation, .offset = set.offset, .units = set.units, .vertices = set.vertices,
                                 .clusters = set.clusters, .triangles = set.triangles, .template_first = set.template_first,
                                 .flags = (set.micromaps_tried ? SET_TRIED : 0u) | (micromaps != nullptr ? SET_MICROMAPS : 0u)
-                                         | (set.template_masked ? SET_TEMPLATE_MASKED : 0u),
+                                         | (set.template_flags != D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE ? SET_TEMPLATE_MASKED : 0u)
+                                         | (set.template_flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION ? SET_TEMPLATE_ONCE : 0u),
                                 .positions = (set.positions != UINT64_MAX) ? static_cast<uint32_t>((set.positions / 4) + 1) : 0u};
       AddChunk(&chunks, recording::CHUNK_SET, "set", JoinBytes({std::as_bytes(std::span(&record, 1)), std::as_bytes(std::span(set.descs))}, micromaps));
     }
@@ -5067,7 +5068,7 @@ class RtScene12 {
                                                             .VertexBuffer = {.StartAddress = vertices->GetGPUVirtualAddress(), .StrideInBytes = 16}};
       D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
           .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-          .Flags = (mesh.foliage || mesh.thin) ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+          .Flags = GeometryFlags(mesh.thin ? RECORD_THIN : 0u, mesh.foliage),
           .Triangles = triangles,
       };
       D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {};
@@ -5084,7 +5085,7 @@ class RtScene12 {
         linkage = {.OpacityMicromapIndexBuffer = {.StartAddress = inputs->GetGPUVirtualAddress() + indices_offset, .StrideInBytes = 4},
                    .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT, .OpacityMicromapBaseLocation = 0,
                    .OpacityMicromapArray = mesh.micromaps ? mesh.micromaps->GetGPUVirtualAddress() : 0};
-        geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+        geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,  // never cloth (below)
                     .OmmTriangles = {.pTriangles = &triangles, .pOmmLinkage = &linkage}};
         uploads.push_back(std::move(inputs));
         mesh.baked = true;
@@ -5142,7 +5143,9 @@ class RtScene12 {
       ClusterSet& set = sets_[record.key];
       set = {.offset = record.offset, .units = record.units, .vertices = record.vertices, .clusters = record.clusters, .triangles = record.triangles,
              .positions = (record.positions != 0 && TestTemplateHint() != TemplateHint::OFF) ? (uint64_t{record.positions} - 1) * 4 : UINT64_MAX,
-             .template_first = record.template_first, .template_masked = (record.flags & SET_TEMPLATE_MASKED) != 0, .generation = record.generation,
+             .template_first = record.template_first,
+             .template_flags = GeometryFlags((record.flags & SET_TEMPLATE_ONCE) != 0 ? RECORD_THIN : 0u, (record.flags & SET_TEMPLATE_MASKED) != 0),
+             .generation = record.generation,
              .micromaps_tried = (record.flags & SET_TRIED) != 0};
       if (set.positions != UINT64_MAX && TestTemplateHint() == TemplateHint::CHECK) {
         const uint8_t* pose = buffer_part("set_pool", set.positions, uint64_t{set.vertices} * 12);
@@ -5162,6 +5165,15 @@ class RtScene12 {
         *why = "a cluster set's micromaps could not be built";
       }
       LifeMade("micromaps", set.micromaps.Get());
+    }
+    // A recording from before SET_TEMPLATE_ONCE says of a set's templates only that they ask: which of them are cloth stands in the draws of its
+    // first request. A cloth set drawn later alone is built from triangles then: the same light, other cluster counts.
+    if (const std::unique_ptr<dlaa_bridge::Shared> first = PlaybackBlock(playback_.requests.front(), 0); playback_.version >= 16) {
+      for (const dlaa_bridge::RtCompactDraw& draw : std::span(first->rt_compact).first(std::min(first->rt_compact_count, dlaa_bridge::RT_COMPACT_DRAWS))) {
+        const auto found = sets_.find(draw.set);
+        if (found == sets_.end() || (draw.flags & dlaa_bridge::RT_THIN) == 0 || found->second.template_flags != D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) continue;
+        found->second.template_flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+      }
     }
     // RENODX_TW_PLAY_POSES=<file> (test\tw_recut writes it): the sets' first poses, which a recording older than v70 does not hold: for each its key
     // (8 bytes), its vertices (4), 0 (4) and their places in its block's order (12 each). They go into set_pool_ at units of their own (a
@@ -5276,7 +5288,7 @@ class RtScene12 {
         size_requests.push_back(NewTemplates(key, &set, false));
         for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
           const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg =
-              TemplateArguments(set, cluster, set.template_masked, set.micromaps != nullptr);
+              TemplateArguments(set, cluster, set.template_flags, set.micromaps != nullptr);
           if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
             const auto first_corner = set_poses_.at(key).begin() + set.descs[cluster][0];
             told.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
@@ -13081,9 +13093,15 @@ class RtScene12 {
   static constexpr uint32_t RECORD_SMOKE_CARDS = 128;  // with RECORD_SMOKE, whose record reads no mask: a mask's RECORD_KEPT_BELOW
   static constexpr uint32_t RECORD_THIN_TWICE = 16384;
   static constexpr uint32_t RECORD_SEVERED = 0x80000000u;  // in a record's last word
-  // Records whose triangles the rays ask about: alpha-tested ones, and cloth, which lets light through [NV: Donut builds
-  // every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial].
-  static constexpr uint32_t RECORDS_ASKED = RECORD_MASKED | RECORD_THIN;
+  // A geometry's flags by its record's (RecordFlags; `asks`: a man the game may cut). The rays ask about alpha-tested triangles and about cloth,
+  // which lets light through [NV: Donut builds every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial]. Each hit once only
+  // where light is multiplied at it: smoke and cloth (rt_scene.hlsli SmokeTransmittance, rt_sun.hlsli SunRay). A cut-out is only asked yes or no,
+  // and the flag costs speed there [NV: RTX Remix a437ee8 rtx_instance_manager.cpp:1441-1449; RTXPT AccelerationStructureUtil.h:97; spec:
+  // Raytracing.md D3D12_RAYTRACING_GEOMETRY_FLAGS].
+  static constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS GeometryFlags(uint32_t record_flags, bool asks) {
+    if ((record_flags & (RECORD_SMOKE | RECORD_THIN)) != 0) return D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+    return (asks || (record_flags & RECORD_MASKED) != 0) ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+  }
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
   // own (the frame's last dynamic captures, a BLAS apart), which only the rays toward the sun meet; the leaves' meshes
   // their own group; everything else solid.
@@ -15102,7 +15120,7 @@ class RtScene12 {
   };
   // A compact draws' cluster set (v16): its data's place in set_pool_ (16-byte units), its block's vertices, its clusters
   // (first vertex, vertices, first triangle, triangles each) and triangles; its templates' first place in templates_
-  // (UINT32_MAX: none), a template each cluster, alpha-tested or opaque; `twin_first`: a second template a cluster that asks, without
+  // (UINT32_MAX: none), a template each cluster, built with `template_flags`; `twin_first`: a second template a cluster that asks, without
   // micromaps, for a cut man (RT_SEVERED; UINT32_MAX: none, his cluster stays opaque). [OURS OP-311: the opaque flag is a template's and
   // its instance's arguments have none (nvapi.h MULTI_INDIRECT_INSTANTIATE_TEMPLATE_ARGS); NVIDIA's template samples build opaque ones only.]
   struct ClusterSet {
@@ -15115,7 +15133,7 @@ class RtScene12 {
     uint64_t positions = UINT64_MAX;  // its first pose in set_pool_ (bytes; 12 a vertex in the block's order), UINT64_MAX: none
     uint64_t bytes_hash = 0;  // its sent data's HashBytes (0: loaded from a recording, or the last scene's)
     uint32_t template_first = UINT32_MAX;
-    bool template_masked = false;
+    D3D12_RAYTRACING_GEOMETRY_FLAGS template_flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
     uint32_t twin_first = UINT32_MAX;
     // Its places hold a twin's instance too; until then no cut man takes one, his cluster stays opaque [NV: vk_lod_clusters 5da505b
     // scene_streaming.cpp:2640-2653: a load under way isn't drawn].
@@ -16534,18 +16552,23 @@ class RtScene12 {
     }
     return {.set = key, .template_first = twin ? set->twin_first : set->template_first, .count = set->clusters, .template_request = request};
   }
-  // The template of a set's cluster: `asked`: its rays ask (alpha-tested, or a cut man's twin), with the set's micromaps or not. Built
+  // GeometryFlags' for a cluster: its geometry word's (nvapi.h: 1 << 30 and 1 << 31).
+  static constexpr NvU32 ClusterFlags(D3D12_RAYTRACING_GEOMETRY_FLAGS flags) {
+    return ((flags & D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION) != 0
+                ? static_cast<NvU32>(NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION) : 0u)
+           | ((flags & D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE) != 0 ? static_cast<NvU32>(NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE) : 0u);
+  }
+  // The template of a set's cluster with a geometry's flags (its draw's, or a cut man's twin's), with the set's micromaps or not. Built
   // whole, for the caller to store once: a bitfield store would read the write-combined upload memory, which Microsoft's Map remarks say to
   // avoid (reads work but are prohibitively slow).
-  [[nodiscard]] NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS TemplateArguments(const ClusterSet& set, uint32_t cluster, bool asked,
-                                                                                                                      bool micromaps) const {
+  [[nodiscard]] NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS TemplateArguments(const ClusterSet& set, uint32_t cluster,
+                                                                                                                      D3D12_RAYTRACING_GEOMETRY_FLAGS flags, bool micromaps) const {
     const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
     NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
         .triangleCount = desc_triangles,
         .vertexCount = desc_vertices,
         .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-        .baseGeometryIndexAndFlags = static_cast<NvU32>(asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                              : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+        .baseGeometryIndexAndFlags = ClusterFlags(flags),
         .indexBufferStride = 1,
         .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
         .geometryIndexAndFlagsBufferStride = 4,
@@ -21289,9 +21312,11 @@ class RtScene12 {
     const auto has_still_copy = [&sway_rows](const dlaa_bridge::RtCompactDraw& draw, const ClusterSet& set) {
       return (draw.flags & dlaa_bridge::RT_INSTANCED) != 0 && sway_rows.contains(draw.first_vertex + (set.vertices * draw.instances));
     };
+    // A compact draw's geometry flags by its own: rt_compact IdFlags' for a man without a cut.
+    const auto draw_flags = [version](uint32_t flags) { return GeometryFlags(RecordFlags({.flags = flags}, (flags & dlaa_bridge::RT_FOLIAGE) != 0, version), false); };
     // Which run a draw is in. Templates off (R-058): every draw built from triangles, held templates too (a refused instantiate keeps them).
-    const auto from_templates = [&templates_off](const ClusterSet& set, bool asked) {
-      return !templates_off && set.template_first != UINT32_MAX && set.template_masked == asked;
+    const auto from_templates = [&](const ClusterSet& set, const dlaa_bridge::RtCompactDraw& draw) {
+      return !templates_off && set.template_first != UINT32_MAX && set.template_flags == draw_flags(draw.flags);
     };
     // The clusters' room short, a swaying draw stands still (its still copy shown, swaying_rows without it): nothing leaves the
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
@@ -21355,9 +21380,9 @@ class RtScene12 {
     std::vector<ClusterSet*> new_templated_sets;  // the sets given templates in this request (sets_ is not changed until its end)
     std::vector<ClusterSet*> twinned_sets;        // and those given twins
     // Templates `first` on for this request's build: with the set's micromaps or not (TemplateArguments).
-    const auto add_templates = [&](uint64_t key, const ClusterSet& set, uint32_t first, bool asked, bool micromaps) {
+    const auto add_templates = [&](uint64_t key, const ClusterSet& set, uint32_t first, D3D12_RAYTRACING_GEOMETRY_FLAGS flags, bool micromaps) {
       for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
-        const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = TemplateArguments(set, cluster, asked, micromaps);
+        const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = TemplateArguments(set, cluster, flags, micromaps);
 #if defined(RENODX_RECORDER)
         if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
           const auto first_corner = set_poses_.at(key).begin() + set.descs[cluster][0];
@@ -21395,8 +21420,6 @@ class RtScene12 {
       }
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
-    const auto masked_draw = [&](uint32_t flags) { return (flags & dlaa_bridge::RT_FOLIAGE) != 0; };
-    const auto asked_draw = [&](uint32_t flags) { return masked_draw(flags) || (version >= 11 && (flags & dlaa_bridge::RT_THIN) != 0); };  // RECORDS_ASKED
     // Before the draws' loop below, which adds up the meshes' places: each set's own templates, the grass's last, then the twins, so that
     // no twin takes the room a set's own could have had in the same request.
     bool templates_dropped = false;
@@ -21406,17 +21429,16 @@ class RtScene12 {
         const auto found = sets_.find(draw.set);
         if (found == sets_.end() || draw.instances == 0) continue;
         ClusterSet& set = found->second;
-        const bool masked = masked_draw(draw.flags);
+        const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
         if (set.template_first != UINT32_MAX || template_builds + set.clusters > TEMPLATE_BUILDS) continue;
         uint32_t first_template = 0;
         if (free_templates_.Take(set.clusters, &first_template)) {
-          const bool asked = asked_draw(draw.flags);
           set.template_first = first_template;
-          set.template_masked = asked;
+          set.template_flags = draw_flags(draw.flags);
           new_templated_sets.push_back(&set);
           size_requests.push_back(NewTemplates(draw.set, &set, false));
-          add_templates(draw.set, set, first_template, asked, masked && set.micromaps);
+          add_templates(draw.set, set, first_template, set.template_flags, masked && set.micromaps);
         } else if (!templates_dropped) {
           const std::unordered_set<uint64_t> used = used_sets();
           for (auto& [key, other] : sets_) {
@@ -21427,7 +21449,7 @@ class RtScene12 {
         }
       }
     }
-    // An alpha-tested set without micromaps asks already, so its one template does [NV: vk_lod_clusters 5da505b
+    // An alpha-tested or a cloth set without micromaps asks already, so its one template does [NV: vk_lod_clusters 5da505b
     // stream_update_scene.comp.glsl:198-199, :221]. No room: a cut man's cluster stays opaque, the next request tries again.
     std::unordered_set<uint64_t> twins_tried;
     for (uint32_t index = 0; index < compact_count && !templates_off; ++index) {
@@ -21435,11 +21457,11 @@ class RtScene12 {
       const auto found = sets_.find(draw.set);
       if (found == sets_.end() || draw.instances == 0 || !Severed(draw.flags)) continue;
       ClusterSet& set = found->second;
-      if (set.template_first == UINT32_MAX || set.twin_first != UINT32_MAX || (set.template_masked && !set.micromaps) || !twins_tried.insert(draw.set).second) continue;
+      if (set.template_first == UINT32_MAX || set.twin_first != UINT32_MAX || (set.template_flags != D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE && !set.micromaps) || !twins_tried.insert(draw.set).second) continue;
       if (template_builds + set.clusters <= TEMPLATE_BUILDS && free_templates_.Take(set.clusters, &set.twin_first)) {
         twinned_sets.push_back(&set);
         size_requests.push_back(NewTemplates(draw.set, &set, true));
-        add_templates(draw.set, set, set.twin_first, true, false);
+        add_templates(draw.set, set, set.twin_first, GeometryFlags((draw.flags & dlaa_bridge::RT_THIN) != 0 ? RECORD_THIN : 0u, true), false);
       }
 #if defined(RENODX_RECORDER)
       twins_refused_ += (set.twin_first == UINT32_MAX) ? 1u : 0u;
@@ -21573,9 +21595,7 @@ class RtScene12 {
         const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
         if (draw_sets[index] == nullptr) continue;
         const ClusterSet& set = *draw_sets[index];
-        const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
-        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-        count.AddDraw(set.places, uint64_t{set.clusters} * draw.instances, draw.instances, from_templates(set, asked), has_still_copy(draw, set));
+        count.AddDraw(set.places, uint64_t{set.clusters} * draw.instances, draw.instances, from_templates(set, draw), has_still_copy(draw, set));
       }
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
@@ -21646,8 +21666,7 @@ class RtScene12 {
       const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
       if (draw_sets[index] == nullptr) continue;
       const ClusterSet& set = *draw_sets[index];
-      const bool asked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-      const bool templated = from_templates(set, asked);
+      const bool templated = from_templates(set, draw);
       const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
       const uint64_t blocks = (templated ? uint64_t{set.places.blocks} * draw.instances : 0);
       if (has_still_copy(draw, set)) {
@@ -21712,9 +21731,7 @@ class RtScene12 {
           const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
           if (draw_sets[index] == nullptr) continue;
           const ClusterSet& set = *draw_sets[index];
-          const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
-          const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-          if (turn_of(draw.flags) != turn || !from_templates(set, asked) || !set.places.settled || has_still_copy(draw, set)) continue;
+          if (turn_of(draw.flags) != turn || !from_templates(set, draw) || !set.places.settled || has_still_copy(draw, set)) continue;
           const uint64_t instances = std::min<uint64_t>(draw.instances, (left - in.clusters) / set.clusters);
           in.clusters += instances * set.clusters;
           in.blocks += instances * set.places.blocks;
@@ -21938,9 +21955,8 @@ class RtScene12 {
         ClusterSet& set = *draw_sets[index];
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
-        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);  // RECORDS_ASKED
         const bool severed = Severed(draw.flags);
-        if (from_templates(set, asked) != templated_run) continue;
+        if (from_templates(set, draw) != templated_run) continue;
         const auto need_of = [&set](uint32_t draws, uint64_t instances) {
           return NeedSum{.draws = draws, .triangles = set.triangles * instances, .corners = set.vertices * instances, .clusters = set.clusters * instances};
         };
@@ -22748,7 +22764,8 @@ class RtScene12 {
       std::vector<D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC> triangle_descs(capture_count);
       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries(capture_count);
       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> unit_geometries;
-      std::vector<uint64_t> unit_layout;  // their vertices (bit 31: alpha-tested)
+      // Each one's vertices, in the high half its geometry flags: an update may not change those (DirectX-Specs Raytracing.md:2300-2301).
+      std::vector<uint64_t> unit_layout;
       // The drawn grass's: each draw's vertices word and its key, so a version built for other draws with the same counts
       // rebuilds, never refits to these (R-1867; the best practices' "Rebuild BLASes after large deformations": other
       // draws with the same counts are one).
@@ -22846,17 +22863,17 @@ class RtScene12 {
             .VertexCount = capture.vertex_count / 3 * 3,
             .VertexBuffer = {.StartAddress = vertex_buffer_->GetGPUVirtualAddress() + uint64_t{capture.first_vertex} * 16, .StrideInBytes = 16},
         };
-        const bool asked = (RecordFlags(capture, placement.masked, version) & RECORDS_ASKED) != 0 || severed_solid(capture.flags, placement.masked);
+        const D3D12_RAYTRACING_GEOMETRY_FLAGS geometry_flags =
+            GeometryFlags(RecordFlags(capture, placement.masked, version), severed_solid(capture.flags, placement.masked));
         geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-            // The smoke's product needs one candidate a particle (rt_scene.hlsli SmokeTransmittance).
-            .Flags = asked ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+            .Flags = geometry_flags,
             .Triangles = triangle_descs[index],
         };
         if ((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0) {
           if (units_record == UINT32_MAX) units_record = placement.record;
           unit_geometries.push_back(geometries[index]);
-          const uint64_t layout_word = (capture.vertex_count / 3 * 3) | (asked ? 0x80000000u : 0u);
+          const uint64_t layout_word = (capture.vertex_count / 3 * 3) | (uint64_t{static_cast<uint32_t>(geometry_flags)} << 32);
           unit_layout.push_back(layout_word);
           const HitMaterialData::Moving moving = brings_materials ? moving_draws[index].first : HitMaterialData::Moving{};
           unit_sources.push_back({.first_vertex = capture.first_vertex, .triangles = capture.vertex_count / 3,
@@ -22870,7 +22887,7 @@ class RtScene12 {
           } else {
             // The drawn grass in its own BLAS leaves the rest forced opaque when nothing else of it is masked (R-1867 N2:
             // only it left out, so frames without drawn grass keep their flags).
-            units_masked = units_masked || asked;
+            units_masked = units_masked || geometry_flags != D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
           }
           dynamic_triangles += capture.vertex_count / 3;
           if (placement.masked) grass_triangles += capture.vertex_count / 3;
@@ -22993,7 +23010,7 @@ class RtScene12 {
         };
         micromap_geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES,
-            .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+            .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,  // never cloth: that asks for no bake
             .OmmTriangles = {.pTriangles = &micromap_triangles[index], .pOmmLinkage = &micromap_linkages[index]},
         };
         uint64_t bytes = 0;
@@ -23299,7 +23316,7 @@ class RtScene12 {
           const auto& [first_vertex, unit_triangles, thing_triangles, normal_offset, record_flags, mask, capture_flags, cutoff, word] = unit_sources[source];
           const bool masked = (record_flags & RECORD_MASKED) != 0;
           const bool severs = severed_solid(capture_flags, masked);
-          const bool asked = (record_flags & RECORDS_ASKED) != 0 || severs;
+          const NvU32 cluster_flags = ClusterFlags(GeometryFlags(record_flags, severs));
           const uint32_t source_clusters = cluster_count;
           uint32_t first = 0;
           while (first < unit_triangles && cluster_count - templated_clusters < built_fit) {
@@ -23312,9 +23329,7 @@ class RtScene12 {
                 .triangleCount = count,
                 .vertexCount = count * 3,
                 .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-                .baseGeometryIndexAndFlags = cluster_count
-                                             | (asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                       : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+                .baseGeometryIndexAndFlags = cluster_count | cluster_flags,
                 .indexBufferStride = 1,
                 .vertexBufferStride = 16,
                 .indexBuffer = cluster_indices_->GetGPUVirtualAddress(),
@@ -28166,7 +28181,8 @@ class RtScene12 {
   };
   static constexpr uint32_t SET_TRIED = 1;
   static constexpr uint32_t SET_MICROMAPS = 2;
-  static constexpr uint32_t SET_TEMPLATE_MASKED = 4;
+  static constexpr uint32_t SET_TEMPLATE_MASKED = 4;  // its templates' rays ask
+  static constexpr uint32_t SET_TEMPLATE_ONCE = 8;    // each hit once: cloth (with SET_TEMPLATE_MASKED; no older recording has it)
   // A bake's sizes before its data, descs, indices and histogram in a mesh's or set's chunk.
   struct MicromapBytes {
     uint64_t data = 0;

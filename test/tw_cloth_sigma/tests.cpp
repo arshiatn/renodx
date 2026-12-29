@@ -4,7 +4,7 @@
 // lies partly inside the flag's.
 // Arms: `now` (SIGMA gets the distance of the first thing met, cloth too); `lit`, the planted fault in the wiring (CONTROL_CLOTH_LIT:
 // NRD-Sample's own form, a ray that got through cloth counts as lit); `white`: `now` with rays drawn by chance (CONTROL_SIGMA_WHITE)
-// over 256 frames, for C2 alone.
+// over 256 frames, for C2 alone; `twice`, the planted fault of C2 (CONTROL_CLOTH_TWICE: a sheet's triangle handed to the ray twice).
 // Edges, each a profile across it, the mean over its rows and 64 frames: FLAG the flag's coloured shadow against the open ground,
 // BEHIND the board's shadow inside the flag's, OPEN the board's shadow on open ground.
 // Bars (C2's and C3's first bars from before the first run, 12-23; C1's form, C2b and C4 after it):
@@ -82,6 +82,7 @@
 #include <utility>
 #include <vector>
 
+#include "../dlaa_bridge.h"
 #include "nrd_d3d12.hpp"
 #include "tw_device.hpp"
 
@@ -125,6 +126,11 @@ constexpr float NO_SHINE_MARK = 8.f;     // reflections_round_1225's: beside the
 constexpr float GUIDE_GLINT = 16.f;      // material_id.hlsli
 constexpr uint32_t SUN_NOISE_STILL = 2048u;
 constexpr uint32_t RECORD_THIN = 2u;
+namespace dlaa_bridge = twattila::dlaa_bridge;
+// The product's own (rt_d3d12.hpp), cut out by run.ps1.
+struct Product {
+#include "geometry_flags.inc"
+};
 constexpr float FP16_MAX = 65504.f;  // NRD_FP16_MAX
 constexpr uint32_t MASK = 128;       // the blue noise: 4 frames of 128 x 128
 
@@ -305,7 +311,7 @@ int main(int argc, char** argv) {
     const bool flag = index == 1;
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        .Flags = flag ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        .Flags = Product::GeometryFlags(flag ? Product::RECORD_THIN : 0u, false),
         .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = flag ? 6u : solids,
                       .VertexBuffer = {.StartAddress = vertex_buffer->GetGPUVirtualAddress() + (flag ? solids * 12 : 0), .StrideInBytes = 12}}};
     // The masks: the helper's rays ask for solids and cloth in one (0x01); the truth's for one of them (1, 2).
@@ -1002,7 +1008,7 @@ int main(int argc, char** argv) {
     size_t wrong_sample = 0;  // by NRD-Sample's
     std::array<Measured, 3> measured = {};
   };
-  std::array<Arm, 3> arms = {{{"now", "trace", "front"}, {"lit", "trace_lit", "front"}, {"white", "trace_white", "front", 256}}};
+  std::array<Arm, 4> arms = {{{"now", "trace", "front"}, {"lit", "trace_lit", "front"}, {"white", "trace_white", "front", 256}, {"twice", "trace_cloth_twice", "front"}}};
   using Light = std::function<std::array<float, 3>(size_t)>;
   const auto picture = [&](const std::string& name, const Light& light) {
     if (pictures.empty()) return;
@@ -1122,6 +1128,7 @@ int main(int argc, char** argv) {
   say(arms[1].wrong > 1000, "C1 PLANTED FAULT cloth without a distance: seen");
   say(arms[1].wrong_sample == 0, "C1 the arm lit is NRD-Sample's form");
   say(arms[2].measured[0].raw_largest <= 0.01, "C2 the rays at the flag's coloured edge are the truth's");
+  say(arms[3].measured[0].raw_largest > 0.01, "C2 PLANTED FAULT the cloth's filter taken twice: seen");
   say(now[0].largest <= (now[2].largest * (1.f - FLAG_LIGHT[2]) * 1.25) + 0.01, "C2b the flag's coloured edge");
   say(now[1].largest <= (now[2].largest * FLAG_LIGHT[0] * 1.25) + 0.01, "C3 the board's edge behind the flag");
   say(now[0].error <= (now[2].error * 1.25) + 0.01 && now[0].flicker <= (now[2].flicker * 1.25) + 0.002, "C4 the flag's coloured edge is filtered");

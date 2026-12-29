@@ -1,5 +1,9 @@
 // The bars of template_order.py: the helper's lines that give cluster sets their templates (rt_d3d12.hpp Record), over made draws and a small pool.
 // Exit 0: all hold, 1: not.
+#include <Windows.h>
+
+#include <d3d12.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -23,7 +27,7 @@ namespace {
 struct ClusterSet {
   uint32_t clusters = 0;
   uint32_t template_first = UINT32_MAX;
-  bool template_masked = false;
+  D3D12_RAYTRACING_GEOMETRY_FLAGS template_flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
   uint32_t twin_first = UINT32_MAX;
   bool micromaps = false;
 };
@@ -38,6 +42,8 @@ struct Templates {
 };
 
 struct Helper {
+#include "words.inc"
+#include "record_flags.inc"
 #include "ranges.inc"
 #include "pending.inc"
 
@@ -51,7 +57,7 @@ struct Helper {
   uint64_t twins_refused_ = 0;
   // The last request's.
   std::vector<Templates> built;
-  std::vector<std::pair<bool, bool>> built_kinds;  // asked, with micromaps
+  std::vector<std::pair<D3D12_RAYTRACING_GEOMETRY_FLAGS, bool>> built_kinds;  // their geometry flags, with micromaps
   std::vector<Templates> size_requests;
   uint32_t template_builds = 0;
 
@@ -80,9 +86,9 @@ struct Helper {
       for (const dlaa_bridge::RtCompactDraw& draw : draws) used.insert(draw.set);
       return used;
     };
-    const auto add_templates = [&](uint64_t key, const ClusterSet& set, uint32_t first, bool asked, bool micromaps) {
+    const auto add_templates = [&](uint64_t key, const ClusterSet& set, uint32_t first, D3D12_RAYTRACING_GEOMETRY_FLAGS flags, bool micromaps) {
       built.push_back({.set = key, .first = first, .count = set.clusters});
-      built_kinds.emplace_back(asked, micromaps);
+      built_kinds.emplace_back(flags, micromaps);
       template_builds += set.clusters;
     };
 #include "draws.inc"
@@ -158,6 +164,12 @@ constexpr uint32_t MAN = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_SEVERED;
 constexpr uint32_t HAIR = MAN | dlaa_bridge::RT_FOLIAGE;
 constexpr uint32_t HORSE = dlaa_bridge::RT_UNIT;
 constexpr uint32_t GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
+constexpr uint32_t CAPE = MAN | dlaa_bridge::RT_THIN;
+// A template's geometry flags.
+constexpr auto SOLID = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+constexpr auto ASKS = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+constexpr auto ASKS_ONCE = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+using Kinds = std::vector<std::pair<D3D12_RAYTRACING_GEOMETRY_FLAGS, bool>>;
 
 int failures = 0;
 
@@ -195,7 +207,7 @@ int main() {
     const std::vector<Templates> expected = {{2, 0, 30}, {3, 30, 40}, {1, 70, 30}, {2, 100, 30}};
     Expect(helper.built == expected, "3. with room: the men's, the horses', the grass's, then the men's second ones");
     Expect(helper.size_requests == expected, "3. the sizes asked in the order built");
-    Expect(helper.built_kinds == std::vector<std::pair<bool, bool>>{{false, false}, {false, false}, {true, false}, {true, false}}, "3. only the grass's and the second ones ask");
+    Expect(helper.built_kinds == Kinds{{SOLID, false}, {SOLID, false}, {ASKS, false}, {ASKS, false}}, "3. only the grass's and the second ones ask");
   }
   {
     Helper helper = Made(1000, {{1, 120}, {2, 120}});
@@ -215,7 +227,7 @@ int main() {
     helper.Record({Draw(1, HORSE), Draw(1, MAN), Draw(1, MAN), Draw(2, HAIR), Draw(3, HAIR)});
     Expect(helper.Twin(1) && helper.built.size() == 5, "5. one second set of templates for three draws of a form");
     Expect(helper.Own(2) && !helper.Twin(2), "5. an alpha-tested form without micromaps asks already: none");
-    Expect(helper.Twin(3) && helper.built_kinds[2] == std::pair{true, true} && helper.built_kinds.back() == std::pair{true, false}, "5. one with micromaps: a second one without them");
+    Expect(helper.Twin(3) && helper.built_kinds[2] == std::pair{ASKS, true} && helper.built_kinds.back() == std::pair{ASKS, false}, "5. one with micromaps: a second one without them");
     helper.Record({Draw(1, MAN), Draw(2, HAIR), Draw(3, HAIR)});
     Expect(helper.built.empty(), "5. nothing more in the next request");
   }
@@ -234,6 +246,14 @@ int main() {
     helper.templates_off = true;
     helper.Record({Draw(1, MAN)});
     Expect(helper.built.empty() && !helper.Own(1) && !helper.Twin(1), "7. templates off: none");
+  }
+  {
+    // Cloth's light is multiplied at each hit, so its templates hand a triangle over once; no cloth has micromaps (3 is made for the second one's flags).
+    Helper helper = Made(1000, {{1, 10}, {2, 10}, {3, 10}});
+    helper.sets_[3].micromaps = true;
+    helper.Record({Draw(1, dlaa_bridge::RT_THIN), Draw(2, CAPE), Draw(3, CAPE | dlaa_bridge::RT_FOLIAGE)});
+    Expect(helper.built_kinds == Kinds{{ASKS_ONCE, false}, {ASKS_ONCE, false}, {ASKS_ONCE, true}, {ASKS_ONCE, false}}, "11. cloth, a man's cape and one with a mask: each hit once");
+    Expect(!helper.Twin(2) && helper.Twin(3), "11. a cape asks already: no second one");
   }
   {
     Sizes helper;

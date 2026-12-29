@@ -4103,9 +4103,10 @@ int main(int argc, char** argv) {
       std::vector<Shape> shapes(KINDS);
       for (Shape& shape : shapes) {
         quad(&shape.triangles, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});  // no shape without a triangle
-        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
       }
       shapes[SOLID].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+      shapes[SHEET].flags = shapes[SHEET_TWICE].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;  // the product's: cloth and smoke alone
       for (size_t strip = 0; strip < strips.size(); ++strip) {
         const double middle = ((strip + 0.5) * COLUMNS - across * 0.5) * STEP;
         for (const auto& [kind, height] : strips[strip].hung) {
@@ -4280,9 +4281,10 @@ int main(int argc, char** argv) {
       std::vector<Shape> shapes(KINDS);
       for (Shape& shape : shapes) {
         quad(&shape.triangles, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});  // no shape without a triangle
-        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
       }
       shapes[SOLID].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+      shapes[SHEET].flags = shapes[PUFF].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;  // the product's: cloth and smoke alone
       for (size_t strip = 0; strip < strips.size(); ++strip) {
         const double middle = ((strip + 0.5) * COLUMNS - across * 0.5) * STEP;
         const double left = middle - COLUMNS * 0.5 * STEP;

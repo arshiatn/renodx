@@ -39,6 +39,7 @@ if (-not $NoCompile) {
     @('trace', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE')),
     @('trace_lit', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_CLOTH_LIT')),
     @('trace_white', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_SIGMA_WHITE')),
+    @('trace_cloth_twice', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_SIGMA_WHITE', '-D', 'CONTROL_CLOTH_TWICE')),
     @('trace_skin_fault', "$planted\skin\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_no_face', "$planted\no_face\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_always_lit', "$planted\always_lit\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
@@ -59,10 +60,14 @@ if (-not $NoCompile) {
   $mask = [byte[]]::new(128 * 128 * 4 * 2)
   [Array]::Copy($noise, $mask, $mask.Length)
   [IO.File]::WriteAllBytes("$testBuild\mask.bin", $mask)
+  # The flag's geometry flags are the product's: its own function, cut out.
+  $words = [regex]::Matches([IO.File]::ReadAllText("$helper\rt_d3d12.hpp"), '(?s)\n(  static constexpr uint32_t RECORD_MASKED = 1;.+?\n  static constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS GeometryFlags\(.+?\n  \}\r?\n)')
+  if ($words.Count -ne 1) { throw "rt_d3d12.hpp must say GeometryFlags once, not $($words.Count) times" }
+  [IO.File]::WriteAllText("$testBuild\geometry_flags.inc", $words[0].Groups[1].Value)
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $testBuild
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX -I $helper -I (Split-Path $PSScriptRoot) "-imsvc$Nrd\Include" "$PSScriptRoot\tests.cpp" "/Fe:cloth_sigma.exe" /link d3d12.lib dxgi.lib dxguid.lib "$Nrd\_Bin\NRD.lib" "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib"
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX -I $testBuild -I $helper -I (Split-Path $PSScriptRoot) "-imsvc$Nrd\Include" "$PSScriptRoot\tests.cpp" "/Fe:cloth_sigma.exe" /link d3d12.lib dxgi.lib dxguid.lib "$Nrd\_Bin\NRD.lib" "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib"
   if ($LASTEXITCODE -ne 0) { throw 'Cloth under SIGMA: test compile failed' }
 }
 if ($CompileOnly) { return }

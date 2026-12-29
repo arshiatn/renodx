@@ -33,7 +33,8 @@
 //    behind the pass (SWAY_CUT): the mark is the high half of a 64-bit stride. One with a garbage triangle too is no cluster with nothing
 //    left: it is repaired (part 4), asks, and takes no micromaps. A soldier captured as drawn: a solid part loses the
 //    triangles with nothing left and its record says that the hit is tested (rt_scene.hlsli AlphaPasses), an alpha-tested part every
-//    triangle with a cut corner. Whole men, a draw without the flag and an alpha-tested part taken as solid with the same fourth numbers: as before. COUNT_CUTS' numbers are the model's.
+//    triangle with a cut corner. Whole men, a draw without the flag and an alpha-tested part taken as solid with the same fourth numbers: as before. Cloth keeps the flag that
+//    hands a triangle over once, whole or cut. COUNT_CUTS' numbers are the model's.
 //    PLANTED, each must fail: severed_plants, captured_plants. No ray structure is ever made from these arguments.
 // Cases: captures of 1..200 triangles off the vertex texture's threes, slots adjacent and apart, unplaced and short ones, every
 // kind, far-off and stretched triangles, grass past its range; clusters of 1, 85, 127 and 128 triangles, from templates and
@@ -104,6 +105,7 @@ constexpr uint32_t EMPTY = 0x7FC00000u;       // a left-out vertex's coordinates
 constexpr uint32_t ROW_GROUPS = 65535;        // D3D12's most along x
 constexpr double PUFF_OFF = 1e-3;             // metres, part 9: floats near 1 km
 constexpr uint32_t RECORD_MASKED = 1;         // rt_scene.hlsli
+constexpr uint32_t RECORD_THIN = 2;
 constexpr uint32_t RECORD_SMOKE = 4;
 constexpr uint32_t RECORD_SEVERED = 0x80000000u;  // in a record's last word
 constexpr float RANGE = 500.f;                // the grass's, the units' and the sway's, along z (the views below)
@@ -578,6 +580,9 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
       Draw{.flags = dlaa_bridge::RT_UNIT, .twin = true},  // the same numbers without the flag (a clip-space game's UVs)
       Draw{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED, .rows = true, .twin = true},
       Draw{.flags = dlaa_bridge::RT_SEVERED, .rows = true, .twin = true},  // no game has one: a copy left out by its rows, its arguments behind the barrier
+      // Cloth: a triangle handed over once, whole or cut.
+      Draw{.flags = dlaa_bridge::RT_THIN, .record_flags = RECORD_THIN},
+      Draw{.flags = dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_THIN | dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED | RECORD_THIN, .twin = true},
   };
   constexpr std::array DRAWS = {
       Draw{.flags = 0},
@@ -798,7 +803,8 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
         }
         const uint32_t mark = (made.left_out[instance] || (gone && sway_cut)) ? 1 : 0;
         const uint32_t counts = cluster.desc[3] | (cluster.desc[1] << 9) | (1u << 24);
-        const uint32_t id_flags = cluster_index | ((masked || cut) ? 1u << 30 : 1u << 31);
+        // rt_d3d12.hpp GeometryFlags: cloth each hit once, what a ray asks about none, the rest solid.
+        const uint32_t id_flags = cluster_index | ((made.kind.record_flags & RECORD_THIN) != 0 ? 1u << 30 : ((masked || cut) ? 0u : 1u << 31));
         if (cluster_index < templated) {
           const uint64_t template_at = TEMPLATES_ADDRESS + (uint64_t{((cut && made.kind.twin) ? twin_first : made.template_first) + local} * TEMPLATE_BYTES);
           const std::array<uint32_t, 8> arguments = {cluster_index, cluster_index, static_cast<uint32_t>(template_at), static_cast<uint32_t>(template_at >> 32),
@@ -1261,7 +1267,7 @@ int main(int argc, char** argv) {
   };
   constexpr std::string_view EARLY_LINE = "if (thread.x == 0u && (!severs || !written)) {";
   constexpr std::string_view TEMPLATE_WORDS = "((cut && twin != NO_TWIN) ? twin : kind.w)";
-  std::array<Plant, 10> severed_plants = {{
+  std::array<Plant, 11> severed_plants = {{
       // With rt_sway behind the pass the mark may stand, without it no copy is left out.
       {.name = "marked without SWAY_CUT (the 4 GB stride)",
        .lines = {{.file = COMPACT_FILE, .from = "left_out || (gone && (sway_flags & SWAY_CUT) != 0u));", .to = "left_out || gone);"}},
@@ -1281,6 +1287,8 @@ int main(int argc, char** argv) {
        .shows = Shows::WITH_SWAY_CUT},
       {.name = "a cut man's repaired cluster with micromaps", .lines = {{.file = COMPACT_FILE, .from = "any(micromaps.xy != 0u) && !cut;", .to = "any(micromaps.xy != 0u);"}}},
       {.name = "a cut man's repaired cluster solid", .lines = {{.file = COMPACT_FILE, .from = ": 0u), IdFlags(cluster, kind.x >> 16, cut)", .to = ": 0u), IdFlags(cluster, kind.x >> 16, false)"}}},
+      {.name = "cloth without its flag",
+       .lines = {{.file = COMPACT_FILE, .from = "if ((record_flags & RECORD_THIN) != 0u) return cluster | GEOMETRY_NO_DUPLICATE_ANYHIT;", .to = ""}}},
       {.name = "the cuts counted in the garbage's words",
        .lines = {{.file = COMPACT_FILE, .from = "InterlockedAdd(80u,", .to = "InterlockedAdd(64u,"}, {.file = COMPACT_FILE, .from = "InterlockedAdd(84u,", .to = "InterlockedAdd(68u,"}},
        .counts = true},
