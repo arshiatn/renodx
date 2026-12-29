@@ -10162,9 +10162,9 @@ class RtScene12 {
         // SHaRC's, from the map's origin: the eye itself where it was sent.
         const std::array<float, 3> camera = (eye_[3] != 0.f) ? std::array{eye_[0], eye_[1], eye_[2]} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
         constants.sharc_last_camera = sharc_camera_.value_or(camera);
-        // The voxels are read at the size the paths filled them with.
-        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {
-          constants.sharc_scene_scale = sharc_fill_.scene_scale;
+        // Leaves Share Cells: a Light Bounce request's bit.
+        if (!reflections && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_LEAVES_ONE_CELL) != 0) {
+          constants.sharc_flags |= SHARC_LEAVES_ONE_CELL;
         }
         // RENODX_TW_SHARC_NUMBERS=<name>=<number>[,...] (tests: the arms of rt_sharc_bits.h's programs, one build): frames, stale,
         // downscale, flags, bright, cone, radiance over PathConstants' own.
@@ -10198,6 +10198,12 @@ class RtScene12 {
         sharc_number("bright", &constants.sharc_too_bright);
         sharc_number("cone", &constants.sharc_cone_voxels);
         sharc_number("radiance", &constants.sharc_radiance_scale);
+        // The voxels are read at the size the paths filled them with, their leaves under the normal they were filled by: the reflections'
+        // request says neither.
+        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {
+          constants.sharc_scene_scale = sharc_fill_.scene_scale;
+          constants.sharc_flags = (constants.sharc_flags & ~SHARC_LEAVES_ONE_CELL) | (sharc_fill_.flags & SHARC_LEAVES_ONE_CELL);
+        }
         sharc_downscale = std::clamp(sharc_downscale, 1u, 10u);  // [NV: SHARC AGENTS.md:309]
         // Radiance Cache Updates: as many paths as make the number of records asked for (SharcTarget), else a path a block of
         // sharc_downscale x sharc_downscale render pixels.
@@ -33108,7 +33114,8 @@ class RtScene12 {
   // A loaded recording's cache not yet asked for: what it says it holds (none inside: a recording from before SHARC_CONTENT).
   std::optional<std::optional<recording::SharcContent>> sharc_recorded_;
   static recording::SharcContent SharcContentOf(const SharcFill& fill) {
-    return {.light = ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? recording::SHARC_LIGHT_WHOLE : recording::SHARC_LIGHT_LATER,
+    return {.normal = ((fill.flags & SHARC_LEAVES_ONE_CELL) != 0) ? recording::SHARC_NORMAL_LEAVES_ONE : recording::SHARC_NORMAL_TRIANGLE,
+            .light = ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? recording::SHARC_LIGHT_WHOLE : recording::SHARC_LIGHT_LATER,
             .demodulated = ((fill.flags & SHARC_DEMODULATED) != 0) ? 1u : 0u,
             .scene_scale = fill.scene_scale,
             .hit_materials = fill.hit_materials ? 1u : 0u};

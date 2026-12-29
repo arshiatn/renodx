@@ -105,6 +105,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedSharc", 0.f, 0.f},
     {"row", "RayTracedSharcDepth", 0.f, 0.f},
     {"row", "RayTracedSharcDetail", 2.f, 2.f},
+    {"row", "RayTracedSharcLeaves", 0.f, 0.f},
     {"row", "RayTracedSharcUpdates", 2.f, 2.f},
     {"row", "RayTracedReuseBalanced", 2.f, 2.f},
     {"row", "RayTracedPathShortRange", 0.f, 0.f},

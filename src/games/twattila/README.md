@@ -71,6 +71,8 @@
   with Off. (Not run in game.)
 - New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. It goes up to **4** again: 3 and 4 are
   slower, and seen at most with the Radiance Cache off. A 3 or 4 saved long ago, run as 2 until now, acts again. (Not run in game.)
+- New (Experimental): **Leaves Share Cells** (`RayTracedSharcLeaves`; Off / On; default Off; Global Illumination, More Options, with SHaRC): leaves in
+  one cell of the radiance cache share their light, as in NVIDIA's NRD sample. Calmer, less exact between a leaf's two sides. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)

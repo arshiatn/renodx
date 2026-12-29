@@ -28,6 +28,9 @@ RT_SHARC_BIT SHARC_DEMODULATED = 8u;
 // The paths take the screen's light first at every hit the screen shows [OURS: a test arm; NVIDIA's programs ask the cache first with
 // Ray Reconstruction].
 RT_SHARC_BIT SHARC_SCREEN_FIRST = 16u;
+// Every leaf in a voxel under one normal, whichever way it faces: one entry for all of them (Leaves Share Cells) [NV: NRD-Sample a4f1be9
+// Shaders\Shared.hlsli:23 USE_SHARC_THIN_NORMAL_MERGING, RaytracingShared.hlsli:429]. A row's too, not the tests' alone.
+RT_SHARC_BIT SHARC_LEAVES_ONE_CELL = 32u;
 #undef RT_SHARC_BIT
 #if defined(__cplusplus)
 }  // namespace twattila::dlaa_helper

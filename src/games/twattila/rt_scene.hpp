@@ -157,6 +157,7 @@ struct Sliders {
   float sharc = SHARC_DEFAULT;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
+  float sharc_leaves = 0.f;  // Leaves Share Cells
   float sharc_updates = 2.f;  // Radiance Cache Updates: 32,768 or 65,536 surfaces a frame, or a path a 4 x 4 block
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
@@ -475,6 +476,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sharc = SHARC_READY && sliders.sharc != 0.f,
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
+      .sharc_leaves = sliders.sharc_leaves != 0.f,
       .sharc_records = std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)],
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
@@ -4241,6 +4243,20 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default. 3: NVIDIA's path tracer's;\n"
                      "in tests the same at first, mixed once settled, slightly heavier.",
           .labels = {"2", "3"},
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+      },
+      // NRD-Sample's, on there; the SDK's guide, RTXPT and RTX Remix keep a leaf's own side [NV: SHARC AGENTS.md:502; RTXPT 303b408
+      // PathTracerSHaRC.hlsli:223; dxvk-remix a437ee8 sharc_integrator_utilities.slangh:251, :292].
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcLeaves",
+          .binding = &sliders->sharc_leaves,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Leaves Share Cells (Experimental)",
+          .section = section,
+          .tooltip = "Leaves in one cell of the radiance cache share their light, as in NVIDIA's NRD sample.\n"
+                     "Calmer, less exact between a leaf's two sides.",
+          .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },
       // RTX Remix's three, its default Ultra too [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:49, .cpp:104-131].

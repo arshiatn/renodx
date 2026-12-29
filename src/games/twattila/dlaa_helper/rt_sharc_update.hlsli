@@ -221,7 +221,7 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
     if (vertex != 0u) arriving += throughput * own;
     if (writes) {
       const float3 handed = SharcLimited(state, own);
-      const SharcHitData hit = MakeSharcHit(position, normal, whole ? 0.f : handed, SharcDemodulation(colour));
+      const SharcHitData hit = MakeSharcHit(position, normal, records[record_index].z >> 16, whole ? 0.f : handed, SharcDemodulation(colour));
       if ((sharc_grid >> 31u) != 0u) {
         // Every surface before it is added, one atomic a wave [NV: RXu:143-159, :307-311].
         const uint adding = WaveActiveCountBits(true);
