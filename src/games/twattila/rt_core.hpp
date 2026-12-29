@@ -10028,7 +10028,11 @@ inline void Update(const Settings& settings) {
   if (internal::host.corner_pieces) {
     auto& pieces = dlaa_bridge::bridge.pieces;
     pieces.Sweep(dlaa_bridge::Opening(), dlaa_bridge::bridge.watchdog.freed.load());
-    if (internal::Enabled() && runtime.objects.device && dlaa_bridge::bridge.ray_tracing) pieces.Begin(runtime.objects.device.Get());
+    if (internal::Enabled() && runtime.objects.device && dlaa_bridge::bridge.ray_tracing) {
+      pieces.Begin(runtime.objects.device.Get(),
+                   dlaa_bridge::bridge.shared != nullptr
+                       && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) & dlaa_bridge::RT_DI_OK_LAST_CORNERS) != 0);
+    }
     if (const std::string said = pieces.TakeSaid(); !said.empty()) renodx::utils::log::i("[Total War] Ray tracing: ", said);
   }
   runtime.unit_room.reset();

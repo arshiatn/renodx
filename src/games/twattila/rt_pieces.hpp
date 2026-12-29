@@ -126,11 +126,24 @@ class PieceTable {
     own_used_ = 0;
   }
   // After a scene request that went out, never by the frame: a frame streamed for nothing would write over the set the kept scene was built from
-  // [NV: RTX Remix rtx_scene_manager.cpp:702-730: turned only when written again]. Waits until the other set has a piece.
+  // [NV: RTX Remix rtx_scene_manager.cpp:702-730: turned only when written again]. Waits for the other set: a half made one leaves draws out.
   void Turn() {
-    if (std::ranges::any_of(pieces_, [&](const Piece& piece) { return piece.number != 0 && piece.set != set_; })) set_ ^= 1u;
+    read_set_ = set_;
+    if (OtherSetReady()) set_ ^= 1u;
   }
   [[nodiscard]] uint32_t Set() const { return set_; }
+  // It has as many pieces as this one has in use.
+  [[nodiscard]] bool OtherSetReady() const {
+    const auto made = std::ranges::count_if(pieces_, [&](const Piece& piece) { return piece.number != 0 && piece.set != set_; });
+    return made != 0 && made >= std::ranges::count_if(pieces_, [&](const Piece& piece) { return piece.used != 0 && piece.set == set_; });
+  }
+  // Nobody reads last frame's scene any more: its set goes, never the one that the standing scene's rays read. Before the frame's first draw.
+  void OneSet() {
+    for (size_t place = 0; place < pieces_.size(); ++place) {
+      if (pieces_[place].set != read_set_) LetGo(&pieces_[place], place);
+    }
+    if (std::exchange(set_, read_set_) != read_set_) Rewind();  // its `used` is still that scene's
+  }
 
   // Out of the list from now on; the buffer itself stays until the helper has opened it or never will (Sweep): a handle of this kind holds
   // nothing alive.
@@ -161,6 +174,7 @@ class PieceTable {
     last_reads_ = {};
     writes_wait_ = false;
     set_ = 0;
+    read_set_ = 0;
   }
 
   void Tell(dlaa_bridge::Shared* shared) const {
@@ -209,7 +223,8 @@ class PieceTable {
   ReadEnd<Fence> last_reads_;
   bool writes_wait_ = false;
   uint32_t numbers_ = 0;
-  uint32_t set_ = 0;
+  uint32_t set_ = 0;       // the frame's draws go there
+  uint32_t read_set_ = 0;  // what the last scene request was built from
   uint32_t emptied_ = 0;
   uint32_t own_used_ = 0;
 };
@@ -221,8 +236,9 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
  public:
   enum class Word : uint8_t { NOT_ASKED, ASKED, GOOD, REFUSED };
 
-  // Once a frame before its first draw, on the game's thread.
-  void Begin(ID3D11Device* device) {
+  // Once a frame before its first draw, on the game's thread. `two_sets`: the helper keeps last frame's scene for rays that read its corners too
+  // (RT_DI_OK_LAST_CORNERS), so they stay while this frame's are written.
+  void Begin(ID3D11Device* device, bool two_sets) {
     LeaveOthers(device);
     if (!device_) {
       device_ = device;
@@ -230,6 +246,8 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     }
     ++frame_;
     if (word_ != Word::GOOD) return;
+    two_sets_ = two_sets;
+    if (!two_sets) OneSet();
     Collect();
     LookAhead(0);
   }
@@ -264,13 +282,13 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
   uint32_t TakeCorners(uint32_t count) {
     uint32_t place = Take(count);
     if (place == NO_PLACE && count <= MOST_CORNERS) {
-      if (piece_ahead_.valid()) {
+      if (piece_ahead_.valid() && ahead_set_ == Set()) {
         piece_ahead_.wait();
         Collect();
         place = Take(count);
       }
-      if (place == NO_PLACE && frame_ >= piece_retry_frame_ && HasPlace()) {
-        AddPiece(Make(device_.Get(), std::max(PieceCorners(), count), D3D11_BIND_STREAM_OUTPUT));
+      if (place == NO_PLACE && frame_ >= piece_retry_frames_[Set()] && HasPlace()) {
+        AddPiece(Make(device_.Get(), std::max(PieceCorners(), count), D3D11_BIND_STREAM_OUTPUT), Set());
         place = Take(count);
       }
     }
@@ -322,7 +340,7 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     device_.Reset();
     word_ = Word::NOT_ASKED;
     smoke_good_ = false;
-    piece_retry_frame_ = 0;
+    piece_retry_frames_ = {};
     rows_retry_frame_ = 0;
     smoke_retry_frame_ = 0;
   }
@@ -373,14 +391,23 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     return made;
   }
   [[nodiscard]] bool SingleThreaded() const { return (device_->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0; }
-  // The next piece and larger rows on a worker once the last are over half full (`missing`: rows' texels that found no room). A device made for one
-  // thread makes them there instead (Collect).
+  // The next piece and larger rows on a worker once the last are over half full (`missing`: rows' texels that found no room), then what the other set
+  // lacks. A device made for one thread makes them there instead (Collect).
   void LookAhead(uint32_t missing) {
     const auto make = [&](std::future<Made>* ahead, uint32_t corners) {
       *ahead = std::async(SingleThreaded() ? std::launch::deferred : std::launch::async,
                           [device = device_, corners] { return Make(device.Get(), corners, D3D11_BIND_STREAM_OUTPUT); });
     };
-    if (WantsNext() && HasPlace() && !piece_ahead_.valid() && frame_ >= piece_retry_frame_) make(&piece_ahead_, PieceCorners());
+    if (!piece_ahead_.valid() && HasPlace()) {
+      const uint32_t other = Set() ^ 1u;
+      if (WantsNext() && frame_ >= piece_retry_frames_[Set()]) {
+        ahead_set_ = Set();
+        make(&piece_ahead_, PieceCorners());
+      } else if (two_sets_ && !OtherSetReady() && frame_ >= piece_retry_frames_[other]) {
+        ahead_set_ = other;
+        make(&piece_ahead_, PieceCorners());
+      }
+    }
     if ((missing != 0 || WantsRows()) && !rows_ahead_.valid() && frame_ >= rows_retry_frame_) {
       make(&rows_ahead_, std::min(std::max({RowsTexels(), Rows().corners * 2, missing * 2}), MOST_CORNERS));
     }
@@ -391,7 +418,10 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     const auto ready = [&](const std::future<Made>& ahead) {
       return ahead.valid() && (SingleThreaded() || ahead.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
     };
-    if (ready(piece_ahead_)) AddPiece(piece_ahead_.get());
+    if (ready(piece_ahead_)) {
+      Made made = piece_ahead_.get();
+      if (two_sets_ || ahead_set_ == Set()) AddPiece(std::move(made), ahead_set_);  // else for a set that went meanwhile
+    }
     if (Rows().used == 0 && ready(rows_ahead_)) {  // the frame's rows lie in one buffer
       if (Made made = rows_ahead_.get(); made.buffer) {
         UseRows(std::move(made.buffer), made.handle, made.corners);
@@ -400,9 +430,9 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
       }
     }
   }
-  void AddPiece(Made made) {
-    if (!made.buffer || !Add(std::move(made.buffer), made.handle, made.corners, Set())) {
-      piece_retry_frame_ = frame_ + REFUSED_WAIT_FRAMES;
+  void AddPiece(Made made, uint32_t set) {
+    if (!made.buffer || !Add(std::move(made.buffer), made.handle, made.corners, set)) {
+      piece_retry_frames_[set] = frame_ + REFUSED_WAIT_FRAMES;
     }
   }
 
@@ -442,10 +472,12 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
   std::array<Piece, 2> test_ = {};  // a stream output's, a shader's
   uint32_t tests_ = 0;              // their numbers, apart from the list's
   uint64_t frame_ = 0;
+  bool two_sets_ = false;
   std::future<Made> piece_ahead_;
+  uint32_t ahead_set_ = 0;  // the set it is for
   std::future<Made> rows_ahead_;
   ComPtr<ID3D11UnorderedAccessView> smoke_view_;
-  uint64_t piece_retry_frame_ = 0;
+  std::array<uint64_t, 2> piece_retry_frames_ = {};  // by set
   uint64_t rows_retry_frame_ = 0;
   uint64_t smoke_retry_frame_ = 0;
   std::string said_;
