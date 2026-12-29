@@ -17789,6 +17789,9 @@ class RtScene12 {
         if (run.light && (paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) light_set += REF_LIGHT_SET_ENVIRONMENT;
         if (run.light && (paths.flags & WITH_MATERIAL) == WITH_MATERIAL) light_set += (run.unified_hits ? REF_LIGHT_SET_MATERIAL_UNIFIED : REF_LIGHT_SET_MATERIAL);
       }
+#if defined(MATTE_FORM)  // a test build's form of the matte light (material_shine.hlsli): another light
+      if (run.unified_hits && light_set != "none") light_set += std::format("_matte_form_{}", MATTE_FORM);
+#endif
       if (sky_form_ != 0 && light_set != "none") light_set += std::format("{}{}{}", REF_LIGHT_SET_SKY_MAP, sky_form_, (sky_fog_ ? REF_LIGHT_SET_SKY_FOG : ""));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
