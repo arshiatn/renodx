@@ -325,7 +325,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     hit.world_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, grounds, bias);
     // A leaf's thickness is read where the lobe's author reads it: 16 pixels wide at the last ray's length, without the cone's scatter and
     // the upscaler's bias [NV: dx12_forest_ray_tracing 86e32b7 shaders/renderer/raytrace_utils.h:52-58]. At the cone's own level, mostly the
-    // 16 x 16 mip after a bounce, a leaf and the holes round it are one alpha, and a third more light would pass. [OURS: a read beside the
+    // 16 x 16 mip after a bounce, a leaf and the holes round it are one alpha, and a third more light would pass. [OURS OP-640: a read beside the
     // colour's, hers is one; the slope, the size and the last mip are MaterialUnitLevel's and MaterialLimitLevel's, .02 off hers in the mean.]
     // Not counted: a cut-out's colour map is held whole (rt_material_table.hpp, DEFINE_KEEP_TOP), a finer count would only load its other maps.
     hit.leaf_level = hit.level;
