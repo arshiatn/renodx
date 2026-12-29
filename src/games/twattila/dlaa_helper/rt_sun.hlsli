@@ -68,10 +68,6 @@ static const float GRASS_SHADOW_HEIGHT = 2.5f;  // metres
 static const float GRASS_SHADOW_REACH = 40.f;   // metres
 static const float GRASS_SELF_SURFACE_OFFSETS = 4.f;
 static const float GRASS_SELF_REACH = 0.25f;    // metres
-// TEST_GRASS_BLOCKER_CAP's cap on NearestBlocker over grass (R-876 fix 1a; MAX_CANDIDATES otherwise): each passed blade
-// commits and shortens the ray, so the first few candidates already hold the near ones; 8, not 16, because R-876 needs
-// ~3.6 ms off the grass arm and nrdd_1209's estimate is -3.4 ms at 8, -2.5 ms at 16 [OURS].
-static const uint GRASS_BLOCKER_CANDIDATES = 8u;
 // CONTROL_SUN_START_TWO_STEPS alone: a surface this edge-on to the sun (the cosine; more with distance: the depth's normal
 // gets worse) asks its triangle which way it faces (the shown surface's ray in main).
 static const float EDGE_ON = 0.1f;
@@ -98,20 +94,6 @@ uint ShownSheet(float4 position) {
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return NO_SHEET;
   const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
   return (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) ? record : NO_SHEET;
-}
-
-// For NRD's SIGMA the nearest surface of `instances` along the sun's ray within [t_min, accepted] (an accept-first
-// query's blocker, any one met: SIGMA takes its penumbra's width from the distance); else `accepted`. Past `candidates`
-// alpha-tested surfaces the nearest passed so far.
-float NearestBlocker(float3 origin, float3 direction, uint instances, float t_min, float accepted, uint candidates) {
-  if ((flags & NRD_SUN) == 0u) return accepted;
-  RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = direction;
-  ray.TMin = t_min;
-  ray.TMax = accepted;
-  TRACE_NEAREST_PASSED(query, ray, instances, candidates)
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : accepted;
 }
 
 // The ray toward the sun against `instances`: the share of its light that arrives (x, its brightest channel; the colour in

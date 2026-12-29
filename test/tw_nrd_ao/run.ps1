@@ -40,7 +40,14 @@ $mutants = @(
   @('nvidia/solid_guide_at_130', 'rt_nrd_normal.hlsli', 'GUIDE_BEHIND = -0.5f', 'GUIDE_BEHIND = -0.99f'),  # turned from 172 degrees only
   @('nvidia/solid_with_grass_behind', 'rt_camera.hlsli', 'const float reach = 2.f * SurfaceOffset', 'const float reach = 200.f * SurfaceOffset'),  # a card looked for too wide
   @('nvidia/solid_at_an_outline', 'rt_nrd_normal.hlsli', ' && dot(normal, to_camera) < 0.f', ''),  # turned by the depth's normal alone
-  @('sun/solid_in_grass', 'rt_sun_pixel.hlsli', '(grass_nearest ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH)', 'RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH'),  # the first blade's distance
+  @('sun/solid_in_grass', 'rt_sun_pixel.hlsli', '(((flags & NRD_SUN) != 0u) ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH)', 'RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH'),  # the first blade's distance
+  # A limit put back into the one loop, with the old answers: past 256 holes the light comes through, past 64 too, past 64 it is dark.
+  @('sun/hit_at_10_metres', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  uint query##_met = 0u; while (query.Proceed()) { if (++query##_met > 256u) { query.Abort(); break; } \'),
+  @('open_share/hit_at_10_metres', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  uint query##_met = 0u; while (query.Proceed()) { if (++query##_met > 256u) { query.Abort(); break; } \'),
+  @('sun/solid_at_60', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  uint query##_met = 0u; while (query.Proceed()) { if (++query##_met > 64u) { query.Abort(); break; } \'),
+  @('nvidia/solid_at_60', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  uint query##_met = 0u; while (query.Proceed()) { if (++query##_met > 64u) { query.CommitNonOpaqueTriangleHit(); break; } \'),
+  @('half/solid_at_60', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  uint query##_met = 0u; while (query.Proceed()) { if (++query##_met > 64u) { query.CommitNonOpaqueTriangleHit(); break; } \'),
+  @('sun_cards/solid_at_90', 'rt_scene.hlsli', '    } else if (CANDIDATE_PASSES(query)) {', '    } else {'),  # a clear card blocks
   @('open_share/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', ' && (path_flags & PATH_AO_OPEN_SHARE) == 0u', ''),  # hit distances where the open share is asked
   @('nvidia/sail_from_behind', 'rt_nrd_normal.hlsli', '? -normal : normal', '? normal : normal'),  # the turn left out
   @('nvidia/blade_leaning_over_ground', 'rt_nrd_normal.hlsli', 'GUIDE_BEHIND = -0.5f', 'GUIDE_BEHIND = 0.f'),  # an up normal turned into the ground

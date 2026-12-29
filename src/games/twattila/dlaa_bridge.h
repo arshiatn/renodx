@@ -882,9 +882,7 @@ constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
 // The shared `motion` holds this frame's motion, written before this request (anti_aliasing.hpp WriteTraceMotion; older
 // helpers ignore it): the helper's NRD denoisers reproject by it, not by the camera alone.
 constexpr uint32_t RT_SCENE_TRACE_MOTION = 16;
-// Grass Shadow Fix off (older helpers ignore it: always this way): without Ray Reconstruction the grass's shadow takes its soft edge from the
-// nearest blade toward the sun (a second traversal of the grass), not from the first blade its ray met (R-876 fix 1b, the
-// helper's default: dlaa_helper/rt_trace.cs_6_5.hlsl).
+// Always sent: helpers from before 12-29 end the grass's ray at the first blade without it. Newer ones always take the nearest and read nothing.
 constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
 // NRD hit-distance AO (the add-on's default; Faster AO clears it; older helpers ignore it: the open share): under NRD's AO
 // (RT_NRD, or RT_AO_REBLUR under RT_RECONSTRUCTED) each AO ray's hit distance over the AO range, averaged, as REBLUR's
