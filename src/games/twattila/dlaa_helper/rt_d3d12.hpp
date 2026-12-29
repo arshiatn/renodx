@@ -501,6 +501,7 @@
 // has no words left for their constants.
 #if defined(RENODX_UNIFIED_PT_PRIMARY) && !defined(NRD_SAMPLER_ARMS)
 #if __has_include("rt_recorder_build.h")  // the path reuse forms tests play against NVIDIA's shipped one (rt_pt_host.hpp PtReuse)
+#include "rt_recorder_build.h"  // its words: RENODX_PT_LAST_SCENE
 #include "rt_body_links.h"
 #include "rt_compact_bodies.h"
 #include "rt_place_bodies.h"
