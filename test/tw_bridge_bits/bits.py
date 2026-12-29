@@ -7,7 +7,7 @@
 # Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw) and
 # lights_in_bounce's unnamed literals (rt_d3d12.hpp carried_mode, 16, 32, 64): a new LIGHTS_* constant re-reads those lines.
 # Usage: bits.py <repo root> [git refs...]: the worktree's files, or each ref's (git show). Each tree must PASS and each of
-# the 12 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
+# the 13 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
 import re
 import subprocess
 import sys
@@ -18,7 +18,7 @@ PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
           ("RT_LATE_", "enum:late_layer"), ("RT_VOLUME_", "enum:volume_quality"),
           ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("DLSS_REFUSED_", "enum:dlss_refused"), ("FG_BACKEND_", "enum:fg_backend"),  ("FSR_INPUT_", "fsr_inputs"),
-          ("RR_LAST_FOG", "rr_last_guides"), ("RR_LAST_GRAY", "rr_last_guides"),
+          ("RR_LAST_FOG", "rr_last_guides"), ("RR_LAST_GRAY", "rr_last_guides"), ("RR_LAST_ROUGHNESS", "rr_last_guides"),
           ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features"),
           ("RT_MASK_", "mask_word"), ("RT_ROOM_", "rt_room")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
@@ -163,7 +163,8 @@ def sheets_pair(helper):
     "  static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags")
 
 
-# The 12 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4; k: R-2412's reserved request bits; l: a mask's word): name, edit (bridge, helper) -> (bridge, helper), expected reason.
+# The 13 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4; k: R-2412's reserved request bits; l: a mask's word; m: the
+# last guide pass'): name, edit (bridge, helper) -> (bridge, helper), expected reason.
 CONTROLS = [
   ("a: a second RT_SCENE_* on the last one's value (the merge case, hab's 8 and w1_hcp's 16 moved onto 8)",
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = (?:1u << )?\d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
@@ -208,6 +209,9 @@ CONTROLS = [
   ("l: RT_MASK_NEW at 1u << 22 (the second bit of the V address field)",
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_MASK_REWRITTEN = .*$", "constexpr uint32_t RT_MASK_NEW = 1u << 22;"), he),
    r"mask_word: bit 22 RT_MASK_ADDRESS_V_SHIFT and RT_MASK_NEW"),
+  ("m: RR_LAST_ROUGHNESS = 2 (the gray arm's)",
+   lambda br, he: (re.sub(r"^constexpr uint32_t RR_LAST_ROUGHNESS = \d+;", "constexpr uint32_t RR_LAST_ROUGHNESS = 2;", br, count=1, flags=re.M), he),
+   r"rr_last_guides: bit 1 RR_LAST_GRAY and RR_LAST_ROUGHNESS"),
 ]
 
 

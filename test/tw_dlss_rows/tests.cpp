@@ -35,6 +35,8 @@
 //    again where that failed.
 // D18 (12-29, R-2402) Smooth Battle Behind HUD and See-Through Panels, under More Options: shown with DLSS's and FSR's Frame Generation, not with
 //    XeSS's; to be set with FSR without HUD Recomposition too, with DLSS only with it; the panels' row only while the first is on.
+// D19 (12-29, R-3741) Shine Detail (RTX Remix), addon.cpp's own row: off by default, under More Options while Ray Reconstruction is chosen and only
+//    then, set by no level of RT/PT Quality.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -52,6 +54,9 @@
 
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/graphics_page.hpp"
+
+static float shine_detail_row = 0.f;
+#include "shine_detail_row.inc"  // run.ps1, from addon.cpp
 
 namespace aa = twattila::anti_aliasing;
 namespace bridge_api = twattila::dlaa_bridge;
@@ -432,6 +437,29 @@ int main() {
     sliders.hud_layer = 0.f;
     block->fg_running = bridge_api::FG_BACKEND_DLSS;
     bridge.shared = nullptr;
+  }
+  // D19.
+  const auto with_shine = Rows(&sliders, {.rr_inputs = {ShineDetailRow()}});
+  const Setting* const shine = find(with_shine, "RayReconstructionShineDetail");
+  Check(shine != nullptr && shine->default_value == 0.f && shine->binding == &shine_detail_row && find(attila, "RayReconstructionShineDetail") == nullptr, "D19 Shine Detail: off by default, in a game that has it alone");
+  if (shine != nullptr) {
+    const auto shown = [&](float method, float reconstruction) {
+      sliders.method = method;
+      sliders.ray_reconstruction = reconstruction;
+      return shine->is_visible();
+    };
+    const float chosen = sliders.ray_reconstruction;
+    const bool with = shown(5.f, 1.f) && shown(5.f, 2.f);
+    const bool without = shown(5.f, 0.f) || shown(6.f, 1.f) || shown(7.f, 1.f) || shown(4.f, 1.f);
+    sliders.method = 5.f;
+    sliders.ray_reconstruction = 1.f;
+    draw_more_options(owned, false);
+    const bool closed = !shine->is_visible();
+    draw_more_options(owned, true);
+    sliders.ray_reconstruction = chosen;
+    Check(with && !without && closed, "D19 Shine Detail: shown while Ray Reconstruction is chosen, under More Options, and only then");
+    Check(std::ranges::none_of(page::LEVEL_TABLES, [](const page::LevelTable& table) { return std::ranges::any_of(table.rows, [](const page::LevelRow& row) { return row.key == "RayReconstructionShineDetail"; }); }),
+          "D19 Shine Detail: no level of RT/PT Quality sets it");
   }
   twattila::rt_scene::internal::scene_shaders = {};
   draw_more_options(owned, false);

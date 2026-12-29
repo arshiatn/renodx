@@ -3896,6 +3896,7 @@ void ConfigureAddon() {
                                                      .tooltip = "Smoke and fire are only upscaled, not denoised.\n"
                                                                 "They lose depth of field's blur.",
                                                      .labels = {"Off", "On"},
+                                                     .is_visible = nullptr,  // the page's condition; a setting's own default is shown always
                                                  },
                                                  new renodx::utils::settings::Setting{
                                                      .key = "RayReconstructionColorBefore",
@@ -3907,6 +3908,7 @@ void ConfigureAddon() {
                                                                 "Not needed with Particles Skip the Denoiser.",
                                                      .labels = {"Off", "On"},
                                                      .is_enabled = [] { return twwarhammer3::taa_dlss::rr_particle_layer_row == 0.f; },
+                                                     .is_visible = nullptr,
                                                  },
                                                  new renodx::utils::settings::Setting{
                                                      .key = "RayReconstructionDofGuide",
@@ -3917,6 +3919,7 @@ void ConfigureAddon() {
                                                      .tooltip = "Tells Ray Reconstruction where depth of field blurred the picture: less smearing there.\n"
                                                                 "Below 100% render scale only with DLSS Input on Before Tone Mapping.",
                                                      .labels = {"Off", "On"},
+                                                     .is_visible = nullptr,
                                                  },
                                                  // FSR's (taa_dlss.hpp FsrReactive). Hidden: it does nothing until the helper's 2f-1 rows land
                                                  // (upscale_d3d12.hpp's 5th texture + GenerateReactiveMask, main.cpp's colour-before pass). Then

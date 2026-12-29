@@ -16,12 +16,21 @@
 // own store's step counts at what it stores): the same texels, a mirror on land and bare ground with .8, .5, .2 and .05 of the light left,
 // against NVIDIA's lines in doubles [NV: dx12_forest_ray_tracing fog_apply.comp.hlsl:226-254]: the guide without fog, then what the mirrors show, then the fog. Bar: one step of the format more than without the fog. A frame without
 // paths: the fog alone. The gray arm under the fog. Numbers without the fog's mark, or none: every byte as without the pass.
+// And RTX Remix's roughness factor over the shine guide (Shine Detail; bars written before any number) [NV: dxvk-remix a437ee8
+// prepare_ray_reconstruction.comp.slang:87-92, :281]: over the same texels without fog, without paths and under the fog, by the roughness that the
+// pass before left; and at five roughnesses over a sky, dull things and a metal. Bar: her line in doubles, one step of the format more than
+// without it, and 4e-6 of the value for the card's log2 and exp2 [D3D11.3 functional spec 22.10.7, 22.10.11: 2^-21 each]; it ends at 1; the
+// matte guide, the roughness and everything beside the rect keep every byte.
 // More programs, each with a planted fault that the check it names must see: CONTROL_FOG_FIRST (the fog before what the mirrors show: the
 // water's shine is taken out of a guide that is dimmed already), CONTROL_FOG_TWICE (before and behind it, as the add-on's own pass and the
 // helper's), CONTROL_FOG_NEEDS_PATHS (no fog in a frame without paths), CONTROL_PSR_FRAME_BEFORE (the frame's number of one
 // frame earlier: nothing painted), CONTROL_PSR_NONE_IS_A_FAULT (no planes yet taken for a fault: nothing painted after the ten frames), and
 // the shader's MUTANT_WATER_KEPT (the formula: the water keeps the share its mirrored layer takes), MUTANT_WATER_COLOURS_TURNED (the
 // wiring: that layer's two colours taken for each other) and MUTANT_WATER_SKY_FIRST (the order: the sky mixed in before the sum).
+// The factor's faults (run.ps1 plants them in the shader's text): roughness squared, no end at 1, that end behind the fog, none without fog; and
+// the three CONTROL_FOG_* above, which misplace the whole pass.
+// NVIDIA room: none. Looked at: RTXPT's rooms, Khronos' and RTXDI's (tools\nvsdk\nv_rooms). They end in a picture; these are texels of guides against
+// closed forms, no light and no picture.
 // usage: rr_psr.exe
 
 #include <windows.h>
@@ -360,8 +369,15 @@ enum class Over : uint8_t { NOTHING,
                             UNMARKED,    // the fog asked, no mark in its numbers
                             NO_NUMBERS,  // the fog asked, no numbers
                             FOG,
-                            FOG_ALONE,  // a frame without paths
-                            GRAY };     // the gray arm under the fog
+                            FOG_ALONE,    // a frame without paths
+                            GRAY,         // the gray arm under the fog
+                            SHINE,        // Shine Detail
+                            SHINE_ALONE,  // in a frame without paths
+                            SHINE_FOG };  // under the fog
+// RTX Remix's factor at a perceptual roughness [NV: dxvk-remix a437ee8 prepare_ray_reconstruction.comp.slang:87-92, rtx_ray_reconstruction.h].
+double ShineFactor(double roughness) { return 0.15 * std::pow(1. / (roughness + 0.1), 1.5); }
+constexpr double SHINE_ROUNDING = 4e-6;
+
 Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
   constexpr uint32_t FRAME = 700;
   constexpr float STAMP = 701.f;
@@ -394,8 +410,10 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
   constexpr float PIXEL_ANGLE = 1e-4f;
   constexpr float ACROSS = 0.9f;
   constexpr float UP = 0.5f;
-  const bool paths = over != Over::FOG_ALONE;
-  const bool fogged = over >= Over::FOG;
+  const bool paths = over != Over::FOG_ALONE && over != Over::SHINE_ALONE;
+  const bool fogged = over == Over::FOG || over == Over::FOG_ALONE || over == Over::GRAY || over == Over::SHINE_FOG;
+  const bool shone = over == Over::SHINE || over == Over::SHINE_ALONE || over == Over::SHINE_FOG;
+  std::vector<double> factors(PIXELS, 1.);  // Shine Detail's, by the roughness guide as it was handed on
   const std::array<float, bridge::RR_LAST_CAMERA> camera = {ACROSS, 0.f, -12.f, 12.f, 0.f, UP, -30.f, 30.f, 0.f, 0.f, 7.f, -6.f, 0.f, 0.f, -1.f, 1.f,
                                                             12.f, 30.f, -7.f, (over == Over::GRAY ? PIXEL_ANGLE : 0.f), 1.f / RECT_WIDTH, 1.f / RECT_HEIGHT};
   const auto depth = card->Texture(DXGI_FORMAT_R32_FLOAT, false);
@@ -428,9 +446,9 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
     return std::lerp(std::min(value * 4., 1.), 0.5, 0.5 * ramp * ramp * (3. - (2. * ramp)));
   };
   const auto lay = [&](double value, size_t part, bool specular, size_t pixel) {
+    const double left = fogged ? left_of(pixel) : 1.;
+    if (specular) return (shone ? std::min(value * factors[pixel], 1.) : value) * left;
     if (!fogged) return value;
-    const double left = left_of(pixel);
-    if (specular) return value * left;
     if (over == Over::GRAY) value = grayed(value, pixel);
     const double reflectance = std::clamp(std::lerp(static_cast<double>(FOG_COLOUR[part]), 1., std::min(2. * (1. - left) * FOG_BLEND, 1.)), 1. / 1023., 1.);
     return std::lerp(reflectance, value, left);
@@ -441,8 +459,9 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
   // The bar on a part whose `value` before the fog may be `without` off: a step of the format more. The gray arm makes that four times as
   // much and stores it, a step of what it stores, and the fog lets `left_of` it through.
   const auto bar = [&](double without, double value, double truth, double found, size_t part, bool specular, size_t pixel) {
-    if (!fogged) return without;
+    if (!fogged && !(shone && specular)) return without;
     const double last = step(std::max(truth, found), part);
+    if (shone && specular) return ((fogged ? left_of(pixel) : 1.) * factors[pixel] * without) + last + (SHINE_ROUNDING * truth);
     if (over != Over::GRAY || specular) return without + last;
     return (left_of(pixel) * ((4. * without) + step(grayed(value + without, pixel), part))) + last;
   };
@@ -548,7 +567,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
     ends.mirrors.Open(card->Device(), &share);
     ends.Record(card->Device(), card->List(), round % RrPsr::HEAP_SLOTS, (paths ? FRAME : RrPsr::NO_FRAME), RECT_WIDTH, RECT_HEIGHT,
                 {.motion = guides[0].Get(), .normals = guides[1].Get(), .roughness = guides[2].Get(), .diffuse_albedo = guides[3].Get(), .specular_albedo = guides[4].Get()},
-                {.parts = (over == Over::NOTHING ? 0u : bridge::RR_LAST_FOG) | (over == Over::GRAY ? bridge::RR_LAST_GRAY : 0u),
+                {.parts = ((over == Over::NOTHING || (shone && !fogged)) ? 0u : bridge::RR_LAST_FOG) | (over == Over::GRAY ? bridge::RR_LAST_GRAY : 0u) | (shone ? bridge::RR_LAST_ROUGHNESS : 0u),
                  .camera = camera,
                  .depth = depth.Get(),
                  .sun = (over == Over::NO_NUMBERS ? nullptr : sun.Get())});
@@ -561,6 +580,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       after[guide] = card->Read(guides[guide].Get(), TEXELS[guide]);
       all.insert(all.end(), after[guide].begin(), after[guide].end());
     }
+    for (size_t pixel = 0; shone && pixel < PIXELS; ++pixel) factors[pixel] = ShineFactor(after[2][pixel] / 255.);
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       const size_t kind = (pixel / 3) % 7;
       const bool inside = pixel % WIDTH < RECT_WIDTH && pixel / WIDTH < RECT_HEIGHT;
@@ -580,9 +600,9 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       changed += (kept(0) && kept(1)) ? 0 : 1;
       if (kind > 2 || !inside || !paths) {
         ++others;
-        changed += (kept(2) && ((fogged && inside) || (kept(3) && kept(4)))) ? 0 : 1;
+        changed += (kept(2) && ((fogged && inside) || kept(3)) && (((fogged || shone) && inside) || kept(4))) ? 0 : 1;
         for (const bool specular : {false, true}) {
-          if (!fogged || !inside) break;
+          if ((!fogged && !shone) || !inside) break;
           const std::array<double, 3> given = parts_of(before[specular ? 4 : 3], pixel);
           const std::array<double, 3> found = parts_of(after[specular ? 4 : 3], pixel);
           for (size_t part = 0; part < 3; ++part) {
@@ -626,7 +646,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
           const double whole = specular ? sum(at.water[part], at.bed_specular[part], at.seen_specular[part]) : sum(0., at.bed_diffuse[part], at.seen_diffuse[part]);
           const double truth = lay(whole, part, specular, pixel);
           const double off = std::abs(found[part] - truth);
-          const double without = eight_bits ? 1.25 / 255. : step(given[part], part) + step(fogged ? whole : std::max(truth, found[part]), part) + (0.1 / 255.);
+          const double without = eight_bits ? 1.25 / 255. : step(given[part], part) + step((fogged || shone) ? whole : std::max(truth, found[part]), part) + (0.1 / 255.);
           const bool near_truth = off <= bar(without, whole, truth, found[part], part, specular, pixel);
           right = right && near_truth;
           worst = eight_bits ? std::max(worst, off * 255.) : worst;
@@ -639,8 +659,17 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
   }
   const std::string name = eight_bits ? "R8G8B8A8_UNORM" : "R11G11B10_FLOAT";
   if (over == Over::UNMARKED || over == Over::NO_NUMBERS) return all;
-  if (fogged) {
-    const std::string what = (over == Over::FOG ? "the fog over " : (over == Over::GRAY ? "the gray arm and the fog over " : "a frame without paths, the fog over "));
+  if (fogged || shone) {
+    const std::string what = [&] {
+      switch (over) {
+        case Over::FOG:         return "the fog over ";
+        case Over::GRAY:        return "the gray arm and the fog over ";
+        case Over::SHINE:       return "Shine Detail over ";
+        case Over::SHINE_ALONE: return "a frame without paths, Shine Detail over ";
+        case Over::SHINE_FOG:   return "Shine Detail under the fog over ";
+        default:                return "a frame without paths, the fog over ";
+      }
+    }();
     const auto row = [&](const char* place, const Tally& tally, size_t least) {
       Check(tally.judged >= least && tally.wrong == 0, std::format("{}{}, {}: {} of {} parts off NVIDIA's (the worst by {:.2f} of eight bits' steps)", what, place, name, tally.wrong, tally.judged, tally.worst));
     };
@@ -659,6 +688,77 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
   Check(skies >= 1000 && wrong_skies == 0, std::format("a sky in the water, {}: {} of {} texels off RTXPT's matte colour (the worst by {:.2f} of eight bits' steps{})", name, wrong_skies, skies, worst_sky, eight_bits ? ", limit 0.61" : ""));
   Check(others >= 1000 && changed == 0, std::format("the water's third layer, {}: {} texels changed that keep their guides, of {} and of every motion and normal", name, changed, others));
   return all;
+}
+
+// Shine Detail alone at five roughnesses over a sky (0), a dull thing, a brighter one and a metal, in a frame without paths and without fog.
+void Roughnesses(Card* card, DXGI_FORMAT colours) {
+  constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
+  constexpr std::array<uint8_t, 5> ROUGH = {0, 21, 38, 128, 255};
+  constexpr std::array<float, 4> SHINE = {0.f, 0.04f, 0.3f, 0.95f};
+  constexpr std::array<uint32_t, 3> TEXELS = {1, 4, 4};
+  const std::array<ComPtr<ID3D12Resource>, 3> guides = {card->Texture(DXGI_FORMAT_R8_UNORM, false), card->Texture(colours, false), card->Texture(colours, false)};
+  const auto depth = card->Texture(DXGI_FORMAT_R32_FLOAT, false);
+  const bool eight_bits = colours == DXGI_FORMAT_R8G8B8A8_UNORM;
+  std::array<Bytes, 3> before;
+  for (size_t guide = 0; guide < guides.size(); ++guide) before[guide].resize(PIXELS * TEXELS[guide]);
+  const auto pack = [&](float value, uint8_t* to) {
+    if (eight_bits) {
+      std::fill_n(to, 3, static_cast<uint8_t>((value * 255.f) + 0.5f));
+      to[3] = 255;
+      return;
+    }
+    DirectX::PackedVector::XMFLOAT3PK packed;
+    DirectX::PackedVector::XMStoreFloat3PK(&packed, DirectX::XMVectorReplicate(value));
+    std::memcpy(to, &packed.v, 4);
+  };
+  const auto part_of = [&](const Bytes& bytes, size_t pixel, size_t part) {
+    if (eight_bits) return bytes[(pixel * 4) + part] / 255.;
+    DirectX::PackedVector::XMFLOAT3PK packed;
+    std::memcpy(&packed.v, &bytes[pixel * 4], 4);
+    DirectX::XMFLOAT3 value;
+    DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+    return static_cast<double>(std::array{value.x, value.y, value.z}[part]);
+  };
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    before[0][pixel] = ROUGH[pixel % 5];
+    pack(0.5f, &before[1][pixel * 4]);
+    pack(SHINE[(pixel / WIDTH) % 4], &before[2][pixel * 4]);
+  }
+  for (size_t guide = 0; guide < guides.size(); ++guide) card->Fill(guides[guide].Get(), before[guide], TEXELS[guide]);
+  card->Fill(depth.Get(), Bytes(PIXELS * 4), 4);
+  std::array<float, bridge::RR_LAST_CAMERA> camera = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+  camera[20] = 1.f / RECT_WIDTH;
+  camera[21] = 1.f / RECT_HEIGHT;
+  twattila::dlaa_helper::RrLastGuides last;
+  last.Record(card->Device(), card->List(), 0, RECT_WIDTH, RECT_HEIGHT, {.parts = bridge::RR_LAST_ROUGHNESS, .camera = camera, .depth = depth.Get()}, guides[0].Get(), guides[1].Get(), guides[2].Get());
+  const bool ran = card->Execute();
+  std::array<Bytes, 3> after;
+  for (size_t guide = 0; guide < guides.size(); ++guide) after[guide] = card->Read(guides[guide].Get(), TEXELS[guide]);
+  size_t wrong = 0;
+  size_t ends = 0;  // parts that end at 1
+  size_t skies = 0;
+  size_t changed = 0;
+  std::string shown;
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    const bool inside = pixel % WIDTH < RECT_WIDTH && pixel / WIDTH < RECT_HEIGHT;
+    changed += std::memcmp(&after[2][pixel * 4], &before[2][pixel * 4], 4) != 0 && !inside ? 1 : 0;
+    if (!inside) continue;
+    const double factor = ShineFactor(before[0][pixel] / 255.);
+    for (size_t part = 0; part < 3; ++part) {
+      const double given = part_of(before[2], pixel, part);
+      const double truth = std::min(given * factor, 1.);
+      const double found = part_of(after[2], pixel, part);
+      const double step = eight_bits ? 1. / 255. : std::ldexp(1., std::max(std::ilogb(std::max({truth, found, 1e-9})), -14) - (part == 2 ? 5 : 6));
+      const bool right = given == 0. ? found == 0. : (given * factor > 1.001 ? found == 1. : std::abs(found - truth) <= step + (SHINE_ROUNDING * truth));
+      wrong += right ? 0 : 1;
+      ends += given * factor > 1.001 ? 1 : 0;
+      skies += given == 0. ? 1 : 0;
+    }
+    if (pixel / WIDTH == 1 && pixel % WIDTH < 5) shown += std::format(" {:.3f}", part_of(after[2], pixel, 0) / part_of(before[2], pixel, 0));
+  }
+  const std::string name = eight_bits ? "R8G8B8A8_UNORM" : "R11G11B10_FLOAT";
+  Check(ran && wrong == 0 && ends > 500 && skies > 1000, std::format("Shine Detail at five roughnesses, {}: {} parts off RTX Remix's line, {} must end at 1, {} of a sky stay 0; at .04 it lays{}", name, wrong, ends, skies, shown));
+  Check(after[0] == before[0] && after[1] == before[1] && changed == 0, std::format("Shine Detail, {}: the roughness and the matte guide keep every byte, {} texels changed beside the rect", name, changed));
 }
 
 void Run(Card* card) {
@@ -739,9 +839,13 @@ int main() {
     return 1;
   }
   Run(&card);
+  // The test's own line against the numbers worked out from RTX Remix's source before it was written (.15, .1, 1.5 at five roughnesses).
+  constexpr std::array<std::array<double, 2>, 5> REMIX = {{{0., 4.743}, {0.0842, 1.897}, {0.15, 1.2}, {0.5, 0.323}, {1., 0.13}}};
+  Check(std::ranges::all_of(REMIX, [](const std::array<double, 2>& row) { return std::abs(ShineFactor(row[0]) - row[1]) < 0.0006; }), "RTX Remix's factor: 4.743, 1.897, 1.200, .323 and .130 at roughness 0, .0842, .15, .5 and 1");
   for (const DXGI_FORMAT colours : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R11G11B10_FLOAT}) {
     const Bytes without = Water(&card, colours, Over::NOTHING);
-    for (const Over over : {Over::FOG, Over::FOG_ALONE, Over::GRAY}) Water(&card, colours, over);
+    for (const Over over : {Over::FOG, Over::FOG_ALONE, Over::GRAY, Over::SHINE, Over::SHINE_ALONE, Over::SHINE_FOG}) Water(&card, colours, over);
+    Roughnesses(&card, colours);
     const bool unmarked = Water(&card, colours, Over::UNMARKED) == without;
     const bool none = Water(&card, colours, Over::NO_NUMBERS) == without;
     Check(unmarked && none && !without.empty(), std::format("no fog, {}: the bytes as without the pass with numbers that have no mark ({}) and with none ({})",

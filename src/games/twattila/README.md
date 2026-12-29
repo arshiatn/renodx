@@ -679,6 +679,13 @@
   them. Works with **DLSS Input** Before Tone Mapping, where the game draws its battle fog. Takes up to about 66 MB of video memory at
   4K.
 
+## Dev, RTX Remix's shine factor for Ray Reconstruction (2026-12-29; 64-bit; built only, not installed, not run in game)
+
+- New: **Shine Detail (RTX Remix)**, off by default, in Ray Reconstruction's options: RTX Remix's roughness factor on the shine
+  guide, which NVIDIA's own guide and her other programs leave out. In our test the edge between smooth and rough
+  things got a little cleaner at 4K without upscaling, but fine patterns on metal came out wrong. In no preset.
+- Fixed: Picture Before Particles was shown without Ray Reconstruction too.
+
 ## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.

@@ -1,8 +1,8 @@
 # The hand-over of what the mirrors show to Ray Reconstruction (tests.cpp), on the graphics card under a shared ticket of the maintainer's
-# GPU lock where there is one: the test, then its nine planted faults, each of which must fail at the check it names.
+# GPU lock where there is one: the test, then its thirteen planted faults, each of which must fail at every check it names.
 # -Bin: the folder of dxc.exe (the repository's bin; a worktree without one: the main checkout's). -Out: the programs' folder.
 # -BuildOnly: the programs only; -RunOnly: the tests with the programs as they are (a build slot is not held while the run waits).
-# -Helper <folder>: instead of those the fog through that folder's renodx-tw-dlaa64.exe (helper.cpp), which needs nvngx_dlssd.dll beside it.
+# -Helper <folder>: instead of those the fog and Shine Detail through that folder's renodx-tw-dlaa64.exe (helper.cpp), which needs nvngx_dlssd.dll beside it.
 param([string]$Bin = '', [string]$Out = '', [string]$Helper = '', [switch]$BuildOnly, [switch]$RunOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -18,19 +18,37 @@ $programs = @(@{ Name = 'rr_psr'; Define = @(); Line = '' },
               @{ Name = 'rr_psr_no_floor'; Define = @(); Shader = 'MUTANT_PSR_NO_FLOOR'; Line = 'FAIL the colour guides in R11G11B10_FLOAT' },
               @{ Name = 'rr_psr_frame_before'; Define = @('/DCONTROL_PSR_FRAME_BEFORE'); Line = 'FAIL the planes after them' },
               @{ Name = 'rr_psr_none_is_a_fault'; Define = @('/DCONTROL_PSR_NONE_IS_A_FAULT'); Line = 'FAIL the planes after them' },
-              @{ Name = 'rr_psr_fog_first'; Define = @('/DCONTROL_FOG_FIRST'); Line = "FAIL the fog over the water's shine at .2 left, R11G11B10_FLOAT: " },
-              @{ Name = 'rr_psr_fog_twice'; Define = @('/DCONTROL_FOG_TWICE'); Line = 'FAIL the fog over what nothing is painted on, R11G11B10_FLOAT: ' },
-              @{ Name = 'rr_psr_fog_needs_paths'; Define = @('/DCONTROL_FOG_NEEDS_PATHS'); Line = 'FAIL a frame without paths, the fog over what nothing is painted on, R11G11B10_FLOAT: ' })
+              @{ Name = 'rr_psr_fog_first'; Define = @('/DCONTROL_FOG_FIRST'); Line = "FAIL the fog over the water's shine at .2 left, R11G11B10_FLOAT: ", "FAIL Shine Detail over the water's shine at .2 left, R11G11B10_FLOAT: " },
+              @{ Name = 'rr_psr_fog_twice'; Define = @('/DCONTROL_FOG_TWICE'); Line = 'FAIL the fog over what nothing is painted on, R11G11B10_FLOAT: ', 'FAIL Shine Detail over what nothing is painted on, R11G11B10_FLOAT: ' },
+              @{ Name = 'rr_psr_fog_needs_paths'; Define = @('/DCONTROL_FOG_NEEDS_PATHS'); Line = 'FAIL a frame without paths, the fog over what nothing is painted on, R11G11B10_FLOAT: ',
+                 'FAIL a frame without paths, Shine Detail over what nothing is painted on, R11G11B10_FLOAT: ' },
+              @{ Name = 'rr_psr_shine_alpha'; Define = @(); Line = 'FAIL Shine Detail at five roughnesses, R11G11B10_FLOAT: ', 'FAIL Shine Detail at five roughnesses, R8G8B8A8_UNORM: '
+                 Old = 't_roughness[id.xy] + 0.1f'; New = 't_roughness[id.xy] * t_roughness[id.xy] + 0.1f' },
+              @{ Name = 'rr_psr_shine_no_end'; Define = @(); Line = 'FAIL Shine Detail at five roughnesses, R11G11B10_FLOAT: '
+                 Old = 'shine = saturate(shine * ('; New = 'shine = (shine * (' },
+              @{ Name = 'rr_psr_shine_end_last'; Define = @(); Line = 'FAIL Shine Detail under the fog over what nothing is painted on, R11G11B10_FLOAT: '
+                 Old = 'shine *= left;'; New = 'shine = saturate(specular_albedo[id.xy].rgb * (factored ? 0.15f * pow(1.f / (t_roughness[id.xy] + 0.1f), 1.5f) : 1.f) * left);' },
+              @{ Name = 'rr_psr_shine_needs_fog'; Define = @(); Line = 'FAIL Shine Detail at five roughnesses, R11G11B10_FLOAT: ', 'FAIL Shine Detail over what nothing is painted on, R11G11B10_FLOAT: '
+                 Old = 'roughness_size.x != 0u;'; New = 'roughness_size.x != 0u && t_sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)].w == BATTLE_FOG_MARK;' })
+$last = Join-Path $root 'src\games\twattila\aa_rr_guides_last.cs_5_0.hlsl'
 if (-not $RunOnly) {
   # A program's own shader header, before anything else's.
-  & (Join-Path $Bin 'fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fh (Join-Path $Out 'addon_last_guides.h') /Vn ADDON_LAST_GUIDES (Join-Path $root 'src\games\twattila\aa_rr_guides_last.cs_5_0.hlsl') | Out-Null
+  & (Join-Path $Bin 'fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fh (Join-Path $Out 'addon_last_guides.h') /Vn ADDON_LAST_GUIDES $last | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'aa_rr_guides_last.cs_5_0.hlsl compile failed (cs_5_0)' }
   foreach ($program in $programs) {
     $made = New-Item -ItemType Directory -Force -Path (Join-Path $Out "$($program.Name)_shader")
     $shader = if ($program.Shader) { '-D', $program.Shader } else { @() }
     & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_0 -E main -O3 @shader -Fh (Join-Path $made 'rr_psr.h') -Vn RR_PSR (Join-Path $root 'src\games\twattila\dlaa_helper\rr_psr.hlsl') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "rr_psr.hlsl compile failed ($($program.Name))" }
-    & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_0 -E main -O3 -D RR_LAST_GUIDES_ROOT -Fh (Join-Path $made 'rr_last_guides.h') -Vn RR_LAST_GUIDES (Join-Path $root 'src\games\twattila\aa_rr_guides_last.cs_5_0.hlsl') | Out-Null
+    $source = $last
+    if ($program.Old) {
+      # A fault in that shader's text, there once; its include stands beside the original.
+      $text = [IO.File]::ReadAllText($last)
+      if ($text.Split([string[]]@($program.Old), [StringSplitOptions]::None).Count -ne 2) { throw "$($program.Name): its place is not once in aa_rr_guides_last.cs_5_0.hlsl" }
+      $source = Join-Path $made 'aa_rr_guides_last.cs_5_0.hlsl'
+      [IO.File]::WriteAllText($source, $text.Replace($program.Old, $program.New))
+    }
+    & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_0 -E main -O3 -D RR_LAST_GUIDES_ROOT -I (Split-Path -Parent $last) -Fh (Join-Path $made 'rr_last_guides.h') -Vn RR_LAST_GUIDES $source | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'aa_rr_guides_last.cs_5_0.hlsl compile failed' }
   }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -50,8 +68,8 @@ if ($Helper -ne '') {
   $there = Join-Path (Resolve-Path -LiteralPath $Helper).Path 'fog_guides_helper.exe'
   Copy-Item -LiteralPath (Join-Path $Out 'fog_guides_helper.exe') -Destination $there -Force
   Invoke-OnCard $there -Minutes 6 -VramGb 3 -RamGb 3
-  if ($LASTEXITCODE -ne 0) { throw 'The fog through the helper: failed' }
-  'MIRROR GUIDES: the fog through the helper PASS'
+  if ($LASTEXITCODE -ne 0) { throw 'The fog and Shine Detail through the helper: failed' }
+  'MIRROR GUIDES: the fog and Shine Detail through the helper PASS'
   return
 }
 foreach ($program in $programs) {
@@ -61,9 +79,11 @@ foreach ($program in $programs) {
   $lines
   if ($program.Line -eq '') {
     if ($code -ne 0) { throw 'Mirror guides test failed' }
-  } elseif ($code -eq 0 -or -not @($lines | Where-Object { "$_".StartsWith($program.Line) }).Count) {
-    throw "planted fault not seen: $($program.Name)"
+  } else {
+    foreach ($line in $program.Line) {
+      if ($code -eq 0 -or -not @($lines | Where-Object { "$_".StartsWith($line) }).Count) { throw "planted fault not seen: $($program.Name): $line" }
+    }
   }
 }
-'MIRROR GUIDES: the hand-over and the fog PASS, all nine planted faults seen'
+'MIRROR GUIDES: the hand-over, the fog and Shine Detail PASS, all thirteen planted faults seen'
 $global:LASTEXITCODE = 0  # the last program's was its planted fault's

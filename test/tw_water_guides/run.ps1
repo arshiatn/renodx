@@ -7,7 +7,8 @@
 # (-GameShaders, the pack's .cso dump: B9 draws four of them; never in the repository). Programs and the base's two
 # shaders in -OutDir (by default the maintainer's excluded folder tools\tw\testbin\tw_water_guides\<worktree>). 3840 x 2160; on the
 # card under a shared ticket of tools\tw's GPU lock (about 2 min; never WARP); -NoLock: the caller holds it. -BuildOnly, then -NoBuild: apart.
-# Part F (R-2586, the battle fog over the colour guides) runs behind them, in three starts of the program: its switch is read once.
+# Part F (R-2586, the battle fog over the colour guides) runs behind them, in four starts of the program: its switch is read once. The fourth is
+# part S (R-3741, RTX Remix's factor on the shine guide).
 # -Fog: part F alone (no base build). -Weathers: the table of the game's weathers it takes 64 of (never in the repository).
 # -BuildOnly, then -NoBuild: no place in the build queue is held while the run waits for the card.
 # -Time <rounds>: no bars, the added passes' GPU time, alone (an exclusive ticket). Builds go through tools\tw's build queue. Peak memory: the program's last line.
@@ -40,10 +41,21 @@ function Build-Test([string]$Root, [string]$Exe, [string[]]$Define) {
 }
 $newExe = Join-Path $OutDir 'water_guides.exe'
 $baseExe = Join-Path $OutDir 'water_guides_base.exe'
+$nrdExe = Join-Path $OutDir 'water_guides_shine_under_nrd.exe'
 if (-not $NoBuild) {
   $held = @(Select-String -LiteralPath (Join-Path $repairRoot 'src\games\twattila\anti_aliasing.hpp') -Pattern 'inline void KeepWaterBed\(').Count
   if (-not $held) { throw 'anti_aliasing.hpp has no KeepWaterBed: B3, B6, B9-B11, B14, B15 can not run' }
   Build-Test $repairRoot $newExe @('/DTW_WATER_GUIDES_HELD=1')
+  # Part S's planted fault in the add-on's own code: the factor laid without asking whether Ray Reconstruction was refused.
+  $twattila = 'src\games\twattila'
+  $aa = [IO.File]::ReadAllText((Join-Path $repairRoot "$twattila\anti_aliasing.hpp"))
+  $asked = 'runtime.settings.shine_detail && !dlaa_bridge::bridge.rr_refused;'
+  if (-not $aa.Contains($asked)) { throw 'the question for a refused Ray Reconstruction is not in anti_aliasing.hpp' }
+  $fault = Join-Path $OutDir 'fault'
+  New-Item -ItemType Directory -Force -Path (Join-Path $fault $twattila) | Out-Null
+  Copy-Item -Path (Join-Path $repairRoot "$twattila\*.hpp") -Destination (Join-Path $fault $twattila) -Force
+  [IO.File]::WriteAllText((Join-Path $fault "$twattila\anti_aliasing.hpp"), $aa.Replace($asked, 'runtime.settings.shine_detail;'))
+  Build-Test $fault $nrdExe @('/DTW_WATER_GUIDES_HELD=1', '/I', (Join-Path $repairRoot $twattila))
 }
 if (-not $NoBuild -and -not $Fog) {
   # The base's rt_core names a shader this tree no longer embeds; "off" makes no ray shader, so the name alone is enough.
@@ -74,10 +86,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "tests.exe fog_time: exit $LASTEXITCODE" }
     return
   }
-  foreach ($mode in 'fog', 'fog_gray', 'fog_off') {
+  foreach ($mode in 'fog', 'fog_gray', 'fog_off', 'fog_shine') {
     & $newExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders $mode $Weathers | Tee-Object -FilePath (Join-Path $OutDir "last_$mode.txt")
     if ($LASTEXITCODE -ne 0) { $failed += "tests.exe $mode`: exit $LASTEXITCODE" }
   }
+  $red = @(& $nrdExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders 'fog_shine' $Weathers | Where-Object { "$_" -match '^FAIL' })
+  if ($red.Count -ne 1 -or "$($red[0])" -notmatch 'S4 Ray Reconstruction refused') { $failed += "the factor under NRD too: $($red.Count) red lines, not its own alone" } else { "arm the factor under NRD too: caught at its line (S4)" }
   if (-not $Fog) {
     & $newExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
     if ($LASTEXITCODE -ne 0) { $failed += "tests.exe: exit $LASTEXITCODE" }

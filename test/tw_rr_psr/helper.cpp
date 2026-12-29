@@ -7,7 +7,8 @@
 // at 1920 x 1080: what the add-on tells (RayReconstruction::last_guides, last_camera), the shared depth and the shared fog numbers reach the
 // pass behind what the mirrors show (rr_guides.hpp), and the guides that NVIDIA reads are, within one step of the format, those of the
 // add-on's own pass (aa_rr_guides_last.cs_5_0.hlsl on D3D11) over the same guides. Without the word, or without the fog's mark: every byte
-// stays. The order behind the mirrors' pass itself: tests.cpp. run.ps1 -Helper <folder>. No window.
+// stays. The same for RTX Remix's roughness factor on the shine guide (Shine Detail), alone and under the fog, over 256 roughnesses. The order
+// behind the mirrors' pass itself: tests.cpp. run.ps1 -Helper <folder>. No window.
 
 #include <windows.h>
 
@@ -160,6 +161,8 @@ int main() {
       guide->push_back(packed.v);
     }
   }
+  std::vector<uint8_t> rough(size_t{WIDTH} * HEIGHT);
+  for (size_t pixel = 0; pixel < rough.size(); ++pixel) rough[pixel] = static_cast<uint8_t>((pixel * 37) + (pixel / WIDTH));
   const auto read = [&](ID3D11Texture2D* texture) {
     D3D11_TEXTURE2D_DESC desc = {};
     texture->GetDesc(&desc);
@@ -204,11 +207,13 @@ int main() {
     context->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);
     context->UpdateSubresource(own[0].Get(), 0, nullptr, bare.diffuse.data(), WIDTH * sizeof(uint32_t), 0);
     context->UpdateSubresource(own[1].Get(), 0, nullptr, bare.specular.data(), WIDTH * sizeof(uint32_t), 0);
-    const std::array<ID3D11ShaderResourceView*, 2> views = {depth_view.Get(), sun_view.Get()};
+    context->UpdateSubresource(bridge.roughness.texture.Get(), 0, nullptr, rough.data(), WIDTH, 0);
+    const std::array<ID3D11ShaderResourceView*, 3> views = {depth_view.Get(), ((parts & bridge_api::RR_LAST_FOG) != 0 ? sun_view.Get() : nullptr),
+                                                            ((parts & bridge_api::RR_LAST_ROUGHNESS) != 0 ? bridge.roughness.srv.Get() : nullptr)};
     const std::array<ID3D11UnorderedAccessView*, 2> storage = {own_views[0].Get(), own_views[1].Get()};
     context->CSSetShader(shader.Get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
-    context->CSSetShaderResources(0, 2, views.data());
+    context->CSSetShaderResources(0, 3, views.data());
     context->CSSetUnorderedAccessViews(0, 2, storage.data(), nullptr);
     context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     context->ClearState();
@@ -221,7 +226,7 @@ int main() {
     context->UpdateSubresource(bridge.diffuse_albedo.texture.Get(), 0, nullptr, bare.diffuse.data(), WIDTH * sizeof(uint32_t), 0);
     context->UpdateSubresource(bridge.specular_albedo.texture.Get(), 0, nullptr, bare.specular.data(), WIDTH * sizeof(uint32_t), 0);
     context->ClearUnorderedAccessViewFloat(bridge.normals.uav.Get(), std::array{0.f, 1.f, 0.f, 0.f}.data());
-    context->ClearUnorderedAccessViewFloat(bridge.roughness.uav.Get(), std::array{0.5f, 0.f, 0.f, 0.f}.data());
+    context->UpdateSubresource(bridge.roughness.texture.Get(), 0, nullptr, rough.data(), WIDTH, 0);
     context->ClearUnorderedAccessViewFloat(bridge.motion.uav.Get(), std::array{0.f, 0.f, 0.f, 0.f}.data());
     context->ClearUnorderedAccessViewFloat(bridge.color.uav.Get(), std::array{0.5f, 0.4f, 0.3f, 1.f}.data());
     bridge.unified_frame = paths_frame;
@@ -231,12 +236,14 @@ int main() {
   };
 
   const auto same = [&](const std::string& name, const Guides& found) { Check(found == bare && answered, std::format("{}: the guides' bytes as given{}", name, answered ? "" : " (NOT answered)")); };
-  const auto fogged = [&](const std::string& name, const Guides& found, UINT width, UINT height, uint32_t parts) {
+  const auto laid = [&](const std::string& name, const Guides& found, UINT width, UINT height, uint32_t parts) {
     const Guides wanted = own_pass(width, height, parts);
     const Difference difference = Compare(found, wanted, width, height);
     const Difference changed = Compare(found, bare, width, height);
     const size_t texels = size_t{width} * height * 2;
-    Check(answered && difference.off == 0 && difference.outside == 0 && changed.outside == 0 && changed.off > texels * 9 / 10,
+    // Shine Detail alone leaves the matte guide's bytes, and few of the other's: its factor is 1 at one roughness.
+    const bool shine_alone = parts == bridge_api::RR_LAST_ROUGHNESS;
+    Check(answered && difference.off == 0 && difference.outside == 0 && changed.outside == 0 && changed.off > texels * (shine_alone ? 4 : 9) / 10 && (!shine_alone || found.diffuse == bare.diffuse),
           std::format("{}: {} of {} texels more than a step off the add-on's own pass ({} not its bytes), {} changed, {} beside the render size{}", name, difference.off, texels, difference.other, changed.off,
                       changed.outside + difference.outside, answered ? "" : " (NOT answered)"));
   };
@@ -245,18 +252,25 @@ int main() {
   number(true);
   const Guides untold = frame(WIDTH, HEIGHT, 0u, NO_PATHS);
   same("not told, the fog's numbers there", untold);
-  fogged("the fog, a frame without paths", frame(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG, NO_PATHS), WIDTH, HEIGHT, bridge_api::RR_LAST_FOG);
-  fogged("the fog, a frame whose paths brought what the mirrors show", frame(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG, 7u), WIDTH, HEIGHT, bridge_api::RR_LAST_FOG);
-  fogged("the gray arm under the fog", frame(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG | bridge_api::RR_LAST_GRAY, 8u), WIDTH, HEIGHT, bridge_api::RR_LAST_FOG | bridge_api::RR_LAST_GRAY);
+  laid("the fog, a frame without paths", frame(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG, NO_PATHS), WIDTH, HEIGHT, bridge_api::RR_LAST_FOG);
+  laid("the fog, a frame whose paths brought what the mirrors show", frame(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG, 7u), WIDTH, HEIGHT, bridge_api::RR_LAST_FOG);
+  laid("the gray arm under the fog", frame(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG | bridge_api::RR_LAST_GRAY, 8u), WIDTH, HEIGHT, bridge_api::RR_LAST_FOG | bridge_api::RR_LAST_GRAY);
+  constexpr uint32_t SHINE = bridge_api::RR_LAST_ROUGHNESS;
+  laid("Shine Detail, a frame without paths", frame(WIDTH, HEIGHT, SHINE, NO_PATHS), WIDTH, HEIGHT, SHINE);
+  laid("Shine Detail, a frame whose paths brought what the mirrors show", frame(WIDTH, HEIGHT, SHINE, 11u), WIDTH, HEIGHT, SHINE);
+  laid("Shine Detail under the fog", frame(WIDTH, HEIGHT, SHINE | bridge_api::RR_LAST_FOG, 12u), WIDTH, HEIGHT, SHINE | bridge_api::RR_LAST_FOG);
   // What must be seen: a helper that lays nothing, and one that takes other numbers than these.
   const Difference neither = Compare(untold, own_pass(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG), WIDTH, HEIGHT);
   const Difference turned = Compare(own_pass(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG | bridge_api::RR_LAST_GRAY), own_pass(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG), WIDTH, HEIGHT);
-  Check(neither.off > WIDTH * HEIGHT && turned.off > WIDTH * HEIGHT / 2, std::format("the comparison sees guides without the fog ({} texels off) and the camera's numbers of another arm ({})", neither.off, turned.off));
+  const Difference dull = Compare(own_pass(WIDTH, HEIGHT, SHINE | bridge_api::RR_LAST_FOG), own_pass(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG), WIDTH, HEIGHT);
+  Check(neither.off > WIDTH * HEIGHT && turned.off > WIDTH * HEIGHT / 2 && dull.off > WIDTH * HEIGHT / 2,
+        std::format("the comparison sees guides without the fog ({} texels off), the camera's numbers of another arm ({}) and Shine Detail left out ({})", neither.off, turned.off, dull.off));
   number(false);
   same("told, numbers without the fog's mark", frame(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG, 9u));
   number(true);
   look(1280, 720);
-  fogged("1280 x 720 in the same textures", frame(1280, 720, bridge_api::RR_LAST_FOG, 10u), 1280, 720, bridge_api::RR_LAST_FOG);
+  laid("1280 x 720 in the same textures", frame(1280, 720, bridge_api::RR_LAST_FOG, 10u), 1280, 720, bridge_api::RR_LAST_FOG);
+  laid("Shine Detail under the fog at 1280 x 720", frame(1280, 720, SHINE | bridge_api::RR_LAST_FOG, 13u), 1280, 720, SHINE | bridge_api::RR_LAST_FOG);
   same("not told again", frame(1280, 720, 0u, NO_PATHS));
   bridge_api::Shutdown();
   Sleep(500);  // the helper's last lines
@@ -267,7 +281,7 @@ int main() {
     for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + 1)) ++lines;
     return lines;
   };
-  Check(count("Ray Reconstruction's guides get the fog here") == 1 && count("no fog ") == 0, std::format("the helper's log: the pass made {} times, {} lines on a missing one", count("Ray Reconstruction's guides get the fog here"), count("no fog ")));
+  Check(count("Ray Reconstruction's guides get their last pass here") == 1 && count("no fog ") == 0, std::format("the helper's log: the pass made {} times, {} lines on a missing one", count("Ray Reconstruction's guides get their last pass here"), count("no fog ")));
   std::printf("%d FAIL\n", failures);
   return (failures == 0) ? 0 : 1;
 }
