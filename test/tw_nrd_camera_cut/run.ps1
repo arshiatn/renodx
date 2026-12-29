@@ -12,6 +12,8 @@
 # soft sun (complete.txt in it). -Agility: the folder of the Agility SDK's D3D12Core.dll, laid beside a helper without one: a take
 # recorded with DXR 1.2 is refused on Windows' own D3D12 ("recorded on another device"). -Out: the plays' dumps; -Arm: these plays
 # alone, e.g. test_c. Each play holds its own shared ticket of tools/tw's GPU lock when its module is there.
+# NVIDIA room: none. It asks our wiring alone: does our word for a cut reach every history that NVIDIA's denoisers keep. Her rooms (RTXPT's
+# RegressionTesting, vk_gltf_renderer, Khronos') are judged by their light and none is asked for a cut.
 param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Control, [Parameter(Mandatory)][string]$Take,
       [Parameter(Mandatory)][string]$Out, [string]$Agility = '', [string[]]$Arm = @())
 $ErrorActionPreference = 'Stop'
@@ -53,8 +55,14 @@ try {
   foreach ($build in @(@('test', $Helper), @('control', $Control))) {
     foreach ($play in $plays.GetEnumerator()) {
       $name = "$($build[0])_$($play.Key)"
-      if ($name -eq 'control_cc' -or ($Arm.Count -ne 0 -and $name -notin $Arm)) { continue }  # the control needs no second history
+      if ($name -eq 'control_cc') { continue }  # the control needs no second history
       $dump = Join-Path $Out $name
+      if ($Arm.Count -ne 0 -and $name -notin $Arm) {
+        # read.py judges it too: a play of this helper, not of an older one.
+        $kept = Get-Item -LiteralPath (Join-Path $dump 'complete.txt') -ErrorAction SilentlyContinue
+        if (-not $kept -or $kept.LastWriteTime -lt (Get-Item -LiteralPath (Join-Path $build[1] 'renodx-tw-dlaa64.exe')).LastWriteTime) { throw "$name`: no play of this helper in $Out" }
+        continue
+      }
       if (Test-Path -LiteralPath $dump) { Remove-Item -LiteralPath $dump -Recurse -Force -Confirm:$false }
       New-Item -ItemType Directory -Force $dump | Out-Null
       [Environment]::SetEnvironmentVariable('RENODX_TW_PLAY_STEPS', $play.Value[0])

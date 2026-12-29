@@ -68,6 +68,7 @@ for build in ("test", "control"):
     plays = {name: outputs(root / f"{build}_{name}") for name in (("n", "c", "cc", "d") if build == "test" else ("n", "c", "d"))}
     dark = light(plays["d"])
     left = {name: np.nanmean(np.abs(light(play) - dark)) for name, play in plays.items() if name != "d"}
+    judge(all(np.array_equal(np.isfinite(light(play)), np.isfinite(dark)) for play in plays.values()), f"{build} B0: every play has its light at the same pixels")
     seen = left["n"] / np.nanmean(dark)
     judge(seen >= 0.005, f"{build} B0: without a cut {seen:.4%} of the light is the torches' of the frames before")
     if build == "test":
