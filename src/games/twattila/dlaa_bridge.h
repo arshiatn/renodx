@@ -365,6 +365,8 @@ constexpr float VolumeFar(const float* view_projection) {
 //   neither the trace request's clear nor Close touches them. Sorted rays (Shader Execution Reordering) and opacity micromaps.
 // - RT_DI_OK_SHORT_HISTORY: last frame's scene is asked for (RT_SCENE_KEEP_LAST and lights that need it) and the card has too little free
 //   video memory for it. The trace request alone sets and clears it, where it decides, and keeps it at its start.
+// - RT_DI_OK_BODIES (no version; an older helper never says it): ReSTIR PT keeps its points as triangles of their bodies and reads
+//   rt_bodies_texture and what follows it. The trace request alone sets and clears it, at its start; without it the add-on writes no answers.
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
@@ -379,6 +381,7 @@ constexpr uint32_t RT_DI_OK_UNIFIED_MADE = 524288;
 constexpr uint32_t RT_DI_OK_UNIFIED_NEVER = 1048576;
 constexpr uint32_t RT_DI_OK_NO_SORTING = 8388608;
 constexpr uint32_t RT_DI_OK_NO_MICROMAPS = 16777216;
+constexpr uint32_t RT_DI_OK_BODIES = 33554432;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves

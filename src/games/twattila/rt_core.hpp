@@ -716,6 +716,10 @@ struct Host {
   // Whether a rigid draw's mesh moves, by its bound index buffer and offset and its arguments.
   bool (*moving)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawArguments& arguments) = nullptr;
   bool (*moving_indexed)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawIndexedArguments& arguments) = nullptr;
+  // The records the draw just made took among its frame's soldiers or rigid things (object_motion.hpp TakeBodyRecord: told once), for the
+  // helper's list of which body is which (dlaa_bridge.h rt_bodies_texture).
+  dlaa_bridge::BodyRecord (*body_record)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawArguments& arguments) = nullptr;
+  dlaa_bridge::BodyRecord (*body_record_indexed)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawIndexedArguments& arguments) = nullptr;
   // How the game's vertex shaders take their object's matrix (object_places.hpp): each still draw's mesh is then captured once and what
   // the game draws is one list of things, a mesh and a matrix each, sent whole with every request [NV: dxvk-remix rtx_scene_manager.cpp:
   // 2750-2771]; a shadow map's draws are things too (SceneShader::cascade_keep, not `dynamic` where it is still). One out of view stays
@@ -1743,6 +1747,12 @@ struct Runtime {
   // dynamic triangles and clusters (captures' and compact draws': the helper's RT_DYNAMIC_*), the sets made.
   std::vector<dlaa_bridge::RtCompactDraw> compact;
   std::vector<float> compact_cutoffs;  // as `compact`: their masks'
+  // As `placements`, `captures` and `compact`, each as long as its last entry with one: the first of its instances' records
+  // (Host::body_record; else RT_NO_BODY), all of the frame `bodies_frame`.
+  std::vector<uint32_t> placement_bodies;
+  std::vector<uint32_t> capture_bodies;
+  std::vector<uint32_t> compact_bodies;
+  uint32_t bodies_frame = 0;
   std::vector<uint64_t> new_sets;
   uint32_t new_set_bytes = 0;
   uint32_t dynamic_triangles = 0;
@@ -2174,6 +2184,7 @@ static GrassLayouts grass_layouts;
 static bool grass_layouts_registered = false;  // a listed shader is placed grass (InstallScene)
 // The samplers of each pixel shader (SamplersOf), as pixel_coverage: for MaskAddressModes.
 static std::unordered_map<uint64_t, std::vector<std::array<uint8_t, 2>>> pixel_samplers;
+static std::atomic_bool bodies_wanted = false;  // the last trace's helper asks which body is which (dlaa_bridge.h RT_DI_OK_BODIES)
 static bool clip_captures = false;  // the scene shaders stream out their SV_Position
 static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world, or sun cards): those in world space (WORLD_BASE)
 // The units' part of a frame's vertices (with a world part the clip-space texels end at WORLD_BASE): a quarter stays for the
@@ -3994,6 +4005,18 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   if (moving && !placed) return;
+  dlaa_bridge::BodyRecord body;
+  if ((dynamic || placed) && !cascade_draw && bodies_wanted.load(std::memory_order_relaxed)) {
+    if constexpr (INDEXED) {
+      if (host.body_record_indexed != nullptr) {
+        input.ReadIndexBuffer();
+        body = host.body_record_indexed(input.index_buffer, input.index_offset, arguments);
+      }
+    } else if (host.body_record != nullptr) {
+      input.ReadIndexBuffer();
+      body = host.body_record(input.index_buffer, input.index_offset, arguments);
+    }
+  }
   // The fast path (CPU): a static mesh drawn before, known by its short key while that stood for it alone, is only
   // marked drawn (no camera, depth or full identity check). Units, leaves and placed draws take their own paths.
   const bool short_path = !dynamic && !shader.foliage && !placed && !by_matrix;
@@ -5895,6 +5918,17 @@ void Capture(Context& command, const SceneShader& shader) {
       mesh != runtime.cluster_meshes.end() && mesh->second.staging && !mesh->second.corners) {
     copy_corners(&mesh->second, next_vertex);
   }
+  // The draw's first record beside the list entry just made for it; another frame's numbers say nothing beside this one's.
+  const auto keep_body = [&body](std::vector<uint32_t>* bodies, size_t entries) {
+    if (body.first == dlaa_bridge::RT_NO_BODY) return;
+    if (std::exchange(runtime.bodies_frame, body.frame) != body.frame) {
+      runtime.placement_bodies.clear();
+      runtime.capture_bodies.clear();
+      runtime.compact_bodies.clear();
+    }
+    bodies->resize(entries, dlaa_bridge::RT_NO_BODY);
+    bodies->back() = body.first;
+  };
   // A compact draw's blocks (from the captured vertices' end): after the last compact draw of its mesh (its blocks right
   // after), more of its instances; its set sent with this frame's trace when the helper lacks it.
   const auto add_blocks = [&] {
@@ -5902,15 +5936,23 @@ void Capture(Context& command, const SceneShader& shader) {
     const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT
                                              | dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_SEA_FLOOR))
                                    | (place ? dlaa_bridge::RT_INSTANCED : 0u) | (unit ? dlaa_bridge::RT_UNIT : 0u);
+    // The swaying copy finds itself by its rows (its placement has the records). Two draws are one list entry only if their records
+    // follow each other: the helper counts from the first.
+    const uint32_t first_body = (place ? dlaa_bridge::RT_NO_BODY : body.first);
+    const uint32_t last_body = (runtime.compact_bodies.empty() || runtime.compact_bodies.size() != runtime.compact.size()) ? dlaa_bridge::RT_NO_BODY : runtime.compact_bodies.back();
     if (auto* last = (runtime.compact.empty() ? nullptr : &runtime.compact.back());
         last != nullptr && last->set == set_key && last->flags == compact_flags && last->slice == opacity.word
         && std::bit_cast<uint32_t>(runtime.compact_cutoffs.back()) == std::bit_cast<uint32_t>(opacity.cutoff)
-        && last->first_vertex + (last->instances * (block_texels / draw_instances)) == next_vertex) {
+        && last->first_vertex + (last->instances * (block_texels / draw_instances)) == next_vertex
+        && first_body == (last_body == dlaa_bridge::RT_NO_BODY ? last_body : last_body + last->instances)) {
       last->instances += draw_instances;
     } else {
       runtime.compact.push_back({.set = set_key, .first_vertex = next_vertex, .instances = draw_instances, .flags = compact_flags,
                                  .slice = opacity.word});
       runtime.compact_cutoffs.push_back(opacity.cutoff);
+      if (!place) {
+        keep_body(&runtime.compact_bodies, runtime.compact.size());
+      }
     }
     auto& mesh = runtime.cluster_meshes.at(set_key);
     mesh.mask = opacity.word & dlaa_bridge::RT_MASK_ID;
@@ -5945,6 +5987,7 @@ void Capture(Context& command, const SceneShader& shader) {
     runtime.placements.push_back({.key = key, .first_vertex = rows_vertex, .instances = instances,
                                   .flags = (moving ? dlaa_bridge::RT_PLACE_MOVING : 0u) | (sway ? dlaa_bridge::RT_PLACE_HIDDEN : 0u)
                                            | (cascade_draw ? dlaa_bridge::RT_PLACE_CASCADE : 0u)});
+    keep_body(&runtime.placement_bodies, runtime.placements.size());
 #ifdef TWATTILA_HIT_MATERIALS
     runtime.placements.back().surface = surface.Word();
 #endif
@@ -5982,6 +6025,9 @@ void Capture(Context& command, const SceneShader& shader) {
   } else {
     runtime.captures.push_back({.key = key, .first_vertex = next_vertex, .vertex_count = vertex_count, .flags = flags,
                                 .instances = ((placed && build_texels == 0) ? instances : captured_things)});
+    if (placed) {
+      keep_body(&runtime.capture_bodies, runtime.captures.size());
+    }
     if (opened_by_size) {
       ++runtime.size_captures;
     }
@@ -5996,6 +6042,7 @@ void Capture(Context& command, const SceneShader& shader) {
 #endif
     if (build_texels != 0) {
       runtime.placements.push_back({.key = key, .first_vertex = rows_vertex, .instances = instances});
+      keep_body(&runtime.placement_bodies, runtime.placements.size());
     }
     if (runtime.settings.debug_log) {
       runtime.key_shaders[key] = shader.hash;
@@ -7602,6 +7649,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // rt_smoke_light.hlsli SMOKE_TORCH_LEVEL, or 1 / (4 pi), as the lit particles' own shaders pick it.
       .smoke_torch_light = (runtime.settings.strong_smoke_torches ? 0.886226925f : 0.0795774683f) * runtime.settings.light_glow,
       .smoke_brightness = runtime.settings.smoke_brightness,
+      .placement_bodies = runtime.placement_bodies,
+      .capture_bodies = runtime.capture_bodies,
+      .compact_bodies = runtime.compact_bodies,
+      .bodies_frame = runtime.bodies_frame,
 #ifdef TWATTILA_HIT_MATERIALS
       .materials = rt_material::surfaces.Request(),
       .smooth_edges = runtime.settings.smooth_edges | (rt_material::surfaces.CornersAlone() ? dlaa_bridge::RT_SMOOTH_EDGES_CORNERS_ALONE : 0u),
@@ -7611,6 +7662,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // The frame's first request that traces: the wait its pages need is the one that request makes anyway.
   hit_textures::pages.Write(native);
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  bodies_wanted.store(traced && dlaa_bridge::bridge.rt_bodies.uav && dlaa_bridge::bridge.shared != nullptr
+                          && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) & dlaa_bridge::RT_DI_OK_BODIES) != 0,
+                      std::memory_order_relaxed);
   // The first requests of the helper's scene bring the masks: they are traced (the pages and the scene go with them), the game's own
   // light stays on screen, and every history starts at the first frame that counts [NV: PageWriter::MasksOnTheirWay]. A wait that
   // begins inside a frame starts with the next one: this one's AO and sun shadow maps were left out already (TracedLately).
@@ -7833,6 +7887,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.other_captures = runtime.captures.size() - runtime.size_captures;
   runtime.size_captures = 0;
   runtime.captures.clear();
+  runtime.capture_bodies.clear();
   runtime.captured_keys.clear();
   runtime.build_rows.clear();
   runtime.pass_mesh_captures.clear();
@@ -7845,8 +7900,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.tessellated_draws = 0;
   runtime.drawn.clear();
   runtime.placements.clear();
+  runtime.placement_bodies.clear();
   runtime.compact.clear();
   runtime.compact_cutoffs.clear();
+  runtime.compact_bodies.clear();
   runtime.new_sets.clear();
   runtime.new_set_bytes = 0;
   return counts;
@@ -8531,6 +8588,7 @@ inline void ForgetScene() {
   runtime.new_set_bytes = 0;
   runtime.compact.clear();
   runtime.compact_cutoffs.clear();
+  runtime.compact_bodies.clear();
   runtime.cluster_meshes.clear();
   runtime.picture_sets.clear();
   runtime.plants.clear();
@@ -9818,6 +9876,7 @@ inline void Update(const Settings& settings) {
 #endif
   runtime.size_captures = 0;
   runtime.captures.clear();
+  runtime.capture_bodies.clear();
   runtime.captured_keys.clear();
   runtime.build_rows.clear();
   runtime.pass_mesh_captures.clear();
@@ -9890,8 +9949,10 @@ inline void Update(const Settings& settings) {
   runtime.plant_reads = 0;
   runtime.drawn.clear();
   runtime.placements.clear();
+  runtime.placement_bodies.clear();
   runtime.compact.clear();
   runtime.compact_cutoffs.clear();
+  runtime.compact_bodies.clear();
   runtime.new_sets.clear();
   runtime.new_set_bytes = 0;
   // Batched unit draws of a frame without a trace: nothing reads their corners.

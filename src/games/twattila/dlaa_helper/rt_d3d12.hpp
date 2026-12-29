@@ -7847,10 +7847,17 @@ class RtScene12 {
       fog_march_runs_ = 0;
     }
     di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN | dlaa_bridge::RT_DI_OK_SHORT_HISTORY
-                     | dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER
+                     | dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER | dlaa_bridge::RT_DI_OK_BODIES
                      | ((version >= 32 && pt_answer_stands)
                             ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
                             : 0u));
+#if defined(RENODX_PT_REUSE_TESTS)
+    if (bodies_asked_ && body_pipelines_ && !body_table_.refused) {
+      di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_BODIES);
+    } else {
+      di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_BODIES);
+    }
+#endif
 #if defined(RENODX_RTXDI_DI)
     // A DI record never outlives the next trace (Record writes it again when this one decides DI).
     di_trace_ = {};
@@ -30437,6 +30444,7 @@ class RtScene12 {
     std::ranges::copy(playback_.volume_all, block->rt_volume_all);
     std::ranges::copy(playback_.volume_torches, block->rt_volume_torches);
     block->rt_fog_march = playback_.fog_march_handle;
+    block->rt_bodies_texture = 0;  // the recording process's: a take's own answers are made from its records (MakePlayedAnswers)
     block->rt_frame += frame_offset;
     if (block->version < dlaa_bridge::MASKS_VERSION) {
       // PlaySlices' masks, cut as the helpers before v74 cut them.

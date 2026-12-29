@@ -55,6 +55,9 @@
 //    each a strip, and lists; the largest recorded sea battle's 4,032 in 136 captures; nothing told for sprite soldiers and drawn grass; C. an
 //    instance is a thing; D. men of 193 and 3,667 triangles, and a thing past 16 bits, which is not told; E. 1,000 ropes of three lengths in turn:
 //    832 captures of one length, the rest in one more of any (nothing told), no corner lost, the draws counted; ground after them opens its own.
+//    F. The bodies' records (R-2735; no NVIDIA room: the lists alone, no picture): each soldiers' draw, placement and capture has its first
+//    record beside it, one entry for two draws only where the second's records follow the first's; none for a swaying copy, a draw nobody
+//    follows or a shadow map's; another frame's numbers go, and a frame's end lets go of all; nobody asked while the helper wants none.
 //    CONTROLS (run.ps1): a wrong rt_core.hpp (or dlaa_bridge.hpp) for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
 //    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
@@ -1217,6 +1220,89 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     expect('E', runtime.captures.size() == bridge_api::RT_CAPTURES - OTHERS - (OTHERS / 8) + 2 && runtime.captures.back().instances == 0,
            std::format("1,000 ropes in turn behind a frame of 400 others: {} captures", runtime.captures.size()));
     runtime.other_captures = 0;
+  }
+
+  // F. The bodies' records (R-2735).
+  {
+    static uint32_t bodies_asked = 0;
+    static bridge_api::BodyRecord next_body = {};
+    static constexpr uint32_t NO_BODY = bridge_api::RT_NO_BODY;
+    host.body_record_indexed = [](ID3D11Buffer*, UINT, const action::DrawIndexedArguments&) {
+      ++bodies_asked;
+      return next_body;
+    };
+    using Bodies = std::vector<uint32_t>;
+    const auto text = [](const Bodies& bodies) {
+      std::string line;
+      for (const uint32_t body : bodies) line += (body == NO_BODY ? std::string(" none") : std::format(" {}", body));
+      return line.empty() ? std::string(" nothing") : line;
+    };
+    const auto draw_body = [&](size_t shader, const Mesh& mesh, UINT instances, uint32_t frame, uint32_t first) {
+      next_body = {.frame = frame, .first = first};
+      draw(shader, mesh, instances);
+    };
+    // As the request reads a list: what stands past its end has none.
+    const auto of = [](const Bodies& bodies, size_t entries) {
+      Bodies all = bodies;
+      all.resize(std::max(entries, all.size()), NO_BODY);
+      return all;
+    };
+    fresh();
+    bodies_wanted.store(false);
+    for (int frame = 0; frame < 6; ++frame) {
+      for (const auto& mesh : soldiers) draw(SOLDIERS_AT, mesh, 2);
+      present();
+    }
+    expect('F', bodies_asked == 0 && runtime.compact_bodies.empty(), std::format("nobody wants the bodies: {} draws asked", bodies_asked));
+    bodies_wanted.store(true);
+    // Each its own number of men: the same draw again is another pass's and captured once.
+    draw_body(SOLDIERS_AT, soldiers[0], 3, 5, 0);
+    draw_body(SOLDIERS_AT, soldiers[0], 4, 5, 3);         // goes on: the same entry
+    draw_body(SOLDIERS_AT, soldiers[0], 5, 5, 9);         // does not
+    draw_body(SOLDIERS_AT, soldiers[0], 2, 0, NO_BODY);   // not followed
+    draw_body(SOLDIERS_AT, soldiers[0], 6, 0, NO_BODY);   // nor this one: the same entry
+    draw_body(SOLDIERS_AT, soldiers[0], 1, 5, 500);
+    draw_body(SOLDIERS_AT, soldiers[1], 2, 5, 501);       // another mesh
+    Bodies instances;
+    for (const auto& each : runtime.compact) instances.push_back(each.instances);
+    const Bodies found = of(runtime.compact_bodies, runtime.compact.size());
+    expect('F', instances == Bodies{7, 5, 8, 1, 2} && found == Bodies{0, 9, NO_BODY, 500, 501} && runtime.bodies_frame == 5,
+           std::format("soldiers' draws of{} things have the first records{}", text(instances), text(found)));
+    present();
+    expect('F', runtime.compact_bodies.empty() && runtime.placement_bodies.empty() && runtime.capture_bodies.empty(), "a frame's end lets go of them");
+    draw_body(SOLDIERS_AT, soldiers[0], 3, 6, 10);
+    draw_body(SOLDIERS_AT, soldiers[1], 3, 7, 20);
+    const Bodies later = of(runtime.compact_bodies, runtime.compact.size());
+    expect('F', later == Bodies{NO_BODY, 20} && runtime.bodies_frame == 7, std::format("another frame's numbers go: the first records{}", text(later)));
+    present();
+
+    // Placed: its mesh's capture first, then its rows, with a swaying copy that has none; the same from a shadow map's draw.
+    const Mesh grass = make_mesh(100, 64);
+    draw_body(PLACED_GRASS_AT, grass, 6, 8, 40);
+    const Bodies captured = of(runtime.capture_bodies, runtime.captures.size());
+    expect('F', captured == Bodies{40} && (runtime.captures.empty() ? 0u : runtime.captures[0].instances) == 6, std::format("a placed mesh's capture has the first record{}", text(captured)));
+    for (uint32_t frame = 0; frame < PLACE_TURNS * 8; ++frame) {
+      runtime.known[runtime.last_key].frame = runtime.frame;
+      present();
+      draw_body(PLACED_GRASS_AT, grass, 6, 9 + frame, 50);
+    }
+    const Bodies placed = of(runtime.placement_bodies, runtime.placements.size());
+    const Bodies swaying = of(runtime.compact_bodies, runtime.compact.size());
+    expect('F', placed == Bodies{50} && swaying == Bodies{NO_BODY}, std::format("its rows{}, its swaying copy{}", text(placed), text(swaying)));
+    std::array<core::SceneShader, 1> shadow = {shaders[PLACED_GRASS_AT]};
+    shadow[0].cascade_keep = rows;
+    shadow[0].cascade_world = true;
+    scene_shaders = shadow;
+    runtime.settings.casters_out_of_view = true;
+    const uint32_t asked_before = bodies_asked;
+    draw_body(0, grass, 6, 8 + (PLACE_TURNS * 8), 60);
+    const Bodies behind = of(runtime.placement_bodies, runtime.placements.size());
+    expect('F', bodies_asked == asked_before && std::ranges::find(behind, 60u) == behind.end(), std::format("a shadow map's draw is not asked for one: the placements'{}", text(behind)));
+    runtime.settings.casters_out_of_view = settings.casters_out_of_view;
+    scene_shaders = shaders;
+    bodies_wanted.store(false);
+    host.body_record_indexed = nullptr;
+    present();
   }
 
   // A. The recorded frames' loads (coord_1218/night_1221/branch_motion/loads.txt: a frame's texels, triangles and clusters by kind) put into the
