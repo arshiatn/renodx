@@ -96,7 +96,6 @@ static twattila::rt_scene::Sliders* Start() {
   bindings.light_bounce_strength = &others[1];
   bindings.ssr_hierarchical = &others[2];
   bindings.every_row = false;
-  bindings.rays_sheets_unselfed = &rays.sheets_unselfed;
 #if defined(TRACED_GI_FORM)
   bindings.unified = true;  // as its add-on
 #endif
@@ -129,7 +128,6 @@ int main() {
       {.key = "RayTracedLightBounceRays", .released = {4.f}, .now = 1.f, .own = 2.f},
       {.key = "RayTracedLightBounceResolution", .released = {1.f}, .now = 0.f, .own = 2.f},
       {.key = "PathTracingBounces", .released = {2.f}, .now = 1.f, .own = 1.f},  // the row ends at 4
-      {.key = "RayTracedSheetsUnselfed", .released = {0.f}, .now = 1.f, .own = 1.f},
       {.key = "RayTracedReflectionReuse", .released = {2.f}, .now = 0.f, .own = 1.f, .gone = true},
   };
   const std::string global = settings::global_name;
@@ -261,6 +259,7 @@ int main() {
            GoneRow{"RayTracedReuseLean", 0.f, [] { return false; }},
            GoneRow{"RayTracedReuseNear", 0.f, [] { return false; }},
            GoneRow{"RayTracedBounceHistory", 2.f, [] { return false; }},
+           GoneRow{"RayTracedSheetsUnselfed", 0.f, [] { return false; }},  // Smooth Banner Shadows (R-3599): cloth shades itself as every surface
        }) {
     config.clear();
     save(0, row.key, row.saved);

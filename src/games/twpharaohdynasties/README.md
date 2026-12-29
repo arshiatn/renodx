@@ -120,6 +120,8 @@ ground past the middle distance is no darker than near the camera.
 
 ## Next release: notes draft
 
+- Changed: **Smooth Banner Shadows** is gone: cloth and flags shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Changed: with path tracing on, sunlight that comes through cloth and flags lights what is near them softly; their shadow is darker than
   before. **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - Fixed: with **Particle Resolution** at Half or Quarter and DLSS smoke stood up to 1 pixel (Half) or 3 pixels (Quarter) off its place at

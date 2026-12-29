@@ -809,7 +809,7 @@ constexpr uint32_t RT_NRD = 1u << 21;
 constexpr uint32_t RT_AO_REBLUR = 1u << 24;
 // Rays Start Past Hidden Shapes (v27): a pixel's rays start past what the scene holds between it and the camera (rt_camera.hlsli StartPast).
 constexpr uint32_t RT_START_PAST = 1u << 25;
-// Banners Without Self-Shadows (v29): cloth and sails don't shade themselves in the sun's rays (rt_trace.cs_6_5.hlsl SunRay). Helpers before 88 ignore it.
+// Reserved: Banners Without Self-Shadows (v29). Older add-ons send it; no helper reads it since R-3599.
 constexpr uint32_t RT_SHEETS_UNSELFED = 1u << 26;
 // One Level of Detail Out of View (helpers before 98 ignore it): a kept placed instance goes when the frame placed another mesh where it
 // stands and not it (rt_place.cs_6_5.hlsl PLACE_ONE_AT_A_PLACE): the game draws another level of detail of the thing, or its ruin.

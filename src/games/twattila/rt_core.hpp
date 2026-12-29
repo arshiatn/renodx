@@ -342,7 +342,6 @@ struct Settings {
   bool guides_rewritten = false;  // its colour guides hold more than the surfaces' colours after it ran (anti_aliasing.hpp LastGuidesAsked)
   bool preset_paths = false;        // dlaa_bridge.h RT_RESTIR_PRESET_PATHS: where Ray Reconstruction gets the picture before the tone mapper
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
-  bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
   uint32_t smooth_edges = 0;     // Smooth Shadow Edges: dlaa_bridge.h RT_SMOOTH_EDGES_VALUE
   // The lit particles streamed out with no ray tracing (smoke_map.hpp: any GPU, no helper).
   bool stream_particles = false;
@@ -7831,7 +7830,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_RECONSTRUCTED : 0u)
                | (nrd ? dlaa_bridge::RT_NRD : 0u)
                | (runtime.settings.start_past ? dlaa_bridge::RT_START_PAST : 0u)
-               | (runtime.settings.sheets_unselfed ? dlaa_bridge::RT_SHEETS_UNSELFED : 0u)
                | (runtime.settings.one_at_a_place ? dlaa_bridge::RT_ONE_AT_A_PLACE : 0u)
                | (runtime.settings.scene_test == 4 ? dlaa_bridge::RT_NO_KEPT : 0u) | dlaa_bridge::RT_DRAWN_PLACED
                | (runtime.profile.file.is_open() ? dlaa_bridge::RT_PROFILE : 0u)

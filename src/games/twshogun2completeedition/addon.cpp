@@ -340,7 +340,6 @@ struct RaySliders {
   float units_out_of_view = 1.f;
   float untraced_casters = 1.f;
   float replace_maps = 1.f;
-  float sheets_unselfed = 1.f;
   float smoke_shadows = 0.f;
   float smoke_quality = 1.f;  // Low to Maximum
   float smoke_fast_build = 0.f;
@@ -408,11 +407,9 @@ twattila::rt_scene::Settings RaySettings() {
   rays.sprite_shadows = on(rows.sprite_shadows);
   rays.far_tree_shadows = on(rows.far_tree_shadows);
   rays.casters_out_of_view = rays.sun_shadows && on(rows.units_out_of_view);
-  // Attila's Smooth Banner Shadows (RT_SHEETS_UNSELFED: the cloth the pixel shows doesn't shade itself) and Grass Shadow Range
-  // (rays from pixels farther than it pass the grass), both the helper's.
-  rays.sheets_unselfed = on(rows.sheets_unselfed);
   twshogun2::ray_tracing::untraced_casters.store(on(rows.untraced_casters), std::memory_order_relaxed);
   twshogun2::ray_tracing::sun_replaces_maps.store(rays.sun_shadows && on(rows.replace_maps), std::memory_order_relaxed);
+  // Attila's Grass Shadow Range (rays from pixels farther than it pass the grass), the helper's.
   rays.grass_shadow_range = std::clamp(rows.grass_shadow_range, 0.f, 200.f);
   rays.ambient_occlusion = on(rows.ambient_occlusion);
   rays.ambient_range = std::clamp(rows.ambient_range, 0.25f, 5.f);
@@ -713,7 +710,6 @@ const Values RAYS_RESET = {
     {"RayTracedUnitsOutOfView", 1.f},
     {"RayTracedUntracedCasters", 1.f},
     {"RayTracedReplaceShadowMaps", 1.f},
-    {"RayTracedSheetsUnselfed", 1.f},
     {"RayTracedGrassShadowRange", 0.f},
     {"RayTracedFasterAo", 0.f},
     {"RayTracedLightGlow", 0.f},
@@ -2293,8 +2289,6 @@ void BuildRuntimeData() {
                  "On the campaign map the game's stay too until its ground is in the rays.\n"
                  "Far soldiers and far trees need their shadow rows on.",
                  sun),
-      ray_choice("RayTracedSheetsUnselfed", &rt_sliders.sheets_unselfed, 1.f, "Smooth banner shadows", off_on,
-                 "Banners, sails and other cloth don't shade themselves: no blocky triangles on them. Shadows of other things stay.", sun),
       ray_choice("RayTracedSmokeShadows", &rt_sliders.smoke_shadows, 0.f, "Ray-traced smoke shadows (Experimental)", off_on,
                  "Smoke and dust dim the ray-traced sunlight they drift through (restart the game).", sun),
       ray_choice("RayTracedSmokeQuality", &rt_sliders.smoke_quality, 1.f, "Smoke shadow quality", {"Low", "Medium", "High", "Ultra", "Extreme", "Maximum"},

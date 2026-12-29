@@ -20,8 +20,7 @@
 struct SunPixel {
   float4 position;  // StartPlace's
   float3 normal;  // the depth's, at the pixel's drawn place
-  uint sheet;  // the cloth or sail it shows, with Banners Without Self-Shadows (NO_SHEET)
-  uint card;   // the flat soldier it shows (NO_CARD): his own card of the sun's is passed over
+  uint card;  // the flat soldier it shows (NO_CARD): his own card of the sun's is passed over
   bool near_grass;
 };
 
@@ -29,14 +28,8 @@ SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
   SunPixel result;
   result.position = StartPlace(position);
   result.normal = SurfaceNormal(pixel, position);
-  result.sheet = NO_SHEET;
   result.card = (geo_normals[pixel] == TEXEL_FLAT_SOLDIER) ? SoldierCardAt(position, position.xyz - sun[uint2(1, 0)].xyz) : NO_CARD;
   result.near_grass = near_grass;
-  if ((flags & SHEETS_UNSELFED) != 0u && (flags & SHEETS_MET) != 0u) {
-    sun_cards_only = true;  // the drawn surface itself is looked for
-    result.sheet = ShownSheet(position);
-    sun_cards_only = false;
-  }
   return result;
 }
 
@@ -87,7 +80,7 @@ float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour,
   smoke = 1.f;
   sun_tint = 1.f;
   sun_cards_only = true;  // SmokeTransmittance below asks the flat soldiers' own cards, turned to the sun
-  float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET, t_min).x;
+  float seen = SunRay(start, direction, NO_GRASS_SMOKE, t_min).x;
   sun_cards_only = false;
   colour = sun_tint;
   if (seen > 0.f && pixel.near_grass) {

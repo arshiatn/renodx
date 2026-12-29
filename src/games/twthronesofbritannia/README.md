@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: **Smooth Banner Shadows** is gone: cloth and sails shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Changed: with path tracing on, sunlight that comes through sails and pennants lights what is near them softly; their shadow is darker than
   before. **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - Fixed: **VFX Brightness** follows the effect's picture: on the campaign map shore foam and lightning now follow the slider, sparks, rain

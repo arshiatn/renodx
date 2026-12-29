@@ -205,7 +205,6 @@ struct Sliders {
   float nrd_exact = 0.f;  // NRD Exact Light (graphics_page's row)
   float faster_ao = 0.f;  // Faster AO (graphics_page's row): NRD's AO from the share of escaping rays
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
-  float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
   float smooth_edges = 0.f;     // Smooth Shadow Edges (Bindings::rays_smooth_edges): off, on, NVIDIA's lift alone
   float light_bounce = 0.f;  // the Light Bounce's tracer: 0 its own (screen space), 1 rays, 2 paths
   float light_bounce_rays = LIGHT_BOUNCE_RAYS_DEFAULT;
@@ -520,7 +519,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .preset_paths = sliders.paths_by_dlss != 0.f && ray_reconstruction && !one_ray && anti_aliasing::internal::BeforeToneMap(feature_settings::AaSettings(aa)),
 #endif
       .start_past = sliders.start_past != 0.f,
-      .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .smooth_edges = static_cast<uint32_t>(sliders.smooth_edges),
       .shadows_only = sliders.sun_shadows != 0.f && dlaa,
       .debug_view = static_cast<uint32_t>(sliders.debug_view),
@@ -3516,7 +3514,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       OldDefault{.key = "RayTracedLightBounceResolution", .value = 1.f},
       OldDefault{.key = "RayTracedLightBounceRange", .value = 10.f},  // Attila 64 has no such row any more: its place counts the revisions
       OldDefault{.key = "PathTracingBounces", .value = 2.f},
-      OldDefault{.key = "RayTracedSheetsUnselfed", .value = 0.f},
+      OldDefault{.key = "RayTracedSheetsUnselfed", .value = 0.f},  // the row is gone (R-3599): its place counts the revisions
   };
   for (int revision = 0; const OldDefault& row : OLD_DEFAULTS) {
     ++revision;

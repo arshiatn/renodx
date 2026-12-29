@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: **Smooth Banner Shadows** is gone: banners and other cloth shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Changed (64-bit): without Ray Reconstruction, at Light Bounce's half size and below, NVIDIA's denoiser (NRD) now gets the true direction of the
   light that shines through sails, tents and awnings from behind, as in NVIDIA's own sample. Their brightness stays right; small folds are a
   little softer. (Not run in game.)

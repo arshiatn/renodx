@@ -2116,7 +2116,6 @@ void ConfigureAddon() {
                                              .units_out_of_view_tested = false,
                                              .rays_skip_cascades = &rays_skip_cascades_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row,
-                                             .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .rays_hills_out_of_view = &rays_hills_out_of_view_row,
                                              .hills_keep_far_shadows = true,
                                              .path_torches = true,
@@ -2130,13 +2129,6 @@ void ConfigureAddon() {
                                              .lights_own_row = true,
                                              // Fog Shadows / Specular Occlusion defaulted to 1 here before f41f04fd0.
                                              .fog_shadows_defaulted_on = true});
-  // Smooth Banner Shadows (on, as Attila's): the sails are this game's thin cloth in the
-  // rays (its unit banners are not in them), so the row names them.
-  for (auto* setting : settings) {
-    if (setting->key != "RayTracedSheetsUnselfed") continue;
-    setting->label = "Smooth Sail Shadows";
-    setting->tooltip = "Sails don't shade themselves: no blocky triangles on them. Shadows of other things stay.";
-  }
   twattila::feature_settings::AssignPages(&settings, &current_settings_mode, engine_sections, twattila::graphics_page::Sections());
 
   configured = true;

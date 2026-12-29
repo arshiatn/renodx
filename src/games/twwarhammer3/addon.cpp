@@ -3880,7 +3880,6 @@ void ConfigureAddon() {
                                              .rays_start_past = &rt_sliders.start_past,
                                              .rays_faded_parts = &rays_faded_parts_row,
                                              .rays_trunks_as_drawn = &rays_trunks_as_drawn_row,
-                                             .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .pixel_trace = new renodx::utils::settings::Setting{
                                                  .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
                                                  .label = "Pixel trace",

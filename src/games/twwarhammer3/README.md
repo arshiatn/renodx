@@ -111,6 +111,8 @@
 
 ## Next release: notes draft
 
+- Changed: **Smooth Banner Shadows** is gone: banners and other cloth shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Fixed: some text outlines, drop shadows, smoke and glow pictures of the interface and the burning banner of a battle's reward were
   drawn too strong, and the Winds of Magic globe could show broken pixels. (Not run in game.)
 - Fixed: with **Ray Reconstruction** on and the game's own reflections, it took the ground under water for the water. (Not run in

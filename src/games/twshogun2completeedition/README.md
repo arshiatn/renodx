@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: **Smooth banner shadows** is gone: banners, sails and other cloth shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Fixed: the foam at ships and shores was up to twice as strong as the game's. Greyed-out buttons and sepia pictures stop at the
   interface's white again. (Not run in game.)
 - Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of

@@ -8,7 +8,7 @@
 // shadow map as Smoke Shadow Quality's default (rays_preset.hpp SMOKE_MAP_BY_DEFAULT), and the rows Torch Light + Torch Brightness + Smoke Light +
 // Torch Light Quality + Keep Last Frame's Scene + Shine on Rough Surfaces + Skip Faint Reflections (both hidden where the reflections are not whole) +
 // Reflections on Rough Surfaces + Reflection Ray Limit (hidden there: no ground's colour); gone with the older reuse of shared samples (R-3741): seven rows and
-// Own Sky Rays' value in the preset.
+// Own Sky Rays' value in the preset; gone everywhere (R-3599): Smooth Banner Shadows.
 struct OtherGamesDefault {
   std::string list;
   std::string key;
@@ -32,7 +32,6 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"preset", "RayTracedSpriteShadows", 1.f, 1.f},
     {"preset", "RayTracedFarTreeShadows", 1.f, 1.f},
     {"preset", "RayTracedBannerLight", 1.f, 1.f},
-    {"preset", "RayTracedSheetsUnselfed", 1.f, 1.f},
     {"preset", "RayTracedPathKeptCube", 1.f, 1.f},
     {"preset", "RayTracingDenoiser", 1.f, 1.f},
     {"preset", "RayTracedLightGlow", 1.f, 1.f},
