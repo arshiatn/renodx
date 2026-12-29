@@ -2423,6 +2423,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         // the point stays a place in the world.
         if ((hit_body.y >> 28) != 0u) hit_body = 0u;
       }
+#if defined(RT_HIT_MATERIALS)
+      // Nor is a sheet of water one, nor has a path a body that met one as a surface behind its kept point: the walk that makes a kept light anew
+      // (PtShiftToPoint) goes straight through sheets. Its point stays a place in the world, its light the one it was kept with.
+      [branch] if (met_water) {
+        hit_body = 0u;
+        if (initial) pt_named_body = 0u;
+      }
+#endif
 #else
       } else if (PT_BODY_POINTS == 2 || query.CommittedInstanceIndex() >= body_map.Load(BODY_MAP_FIRST_PLACED)) {
         // The triangle in the whole mesh: the instance's records follow each other, a geometry each.

@@ -151,7 +151,7 @@ void PtShiftToPoint(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTX
       float3 light;
       if (past == 0u) {
         // The point's answer to it is PtPointValue's, with the sky's colours and its share.
-        light = (path.light == PT_PICKED_SKY) ? throughput : light_sample.radiance;
+        light = (path.light == PT_PICKED_SKY) ? throughput * PtWaterLeft(from, OctahedralDecode(path.arriving), PT_REACH) : light_sample.radiance;
       } else {
         light = throughput * RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, from) * light_sample.share;
       }
@@ -183,10 +183,12 @@ void PtShiftToPoint(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTX
     if (hit == (past == surfaces)) break;  // the sky's path ends in the sky, any other goes on
     if (!hit) {
       if (mirrored) {
-        throughput *= PT_SHINE_SKY(PT_LEAVING_PLACE(from), direction, false);
+        throughput *= PT_SHINE_SKY(PT_LEAVING_PLACE(from), direction, false) * PtWaterLeft(from, direction, ray.TMax);
       } else if (past > 0u) {
         precise const float3 vertex = GlobalPlace(EyePlace(RAB_GetSurfaceWorldPos(from) + RAB_DISTANT_LIGHT_DISTANCE * direction));
         throughput *= PtLeavingSky(from, PtSkyVertexDirection(vertex, from), density);
+      } else {
+        throughput *= PtWaterLeft(from, direction, PT_REACH);  // the point's sky without the water is PtPointValue's
       }
       path.arrives = throughput * path.odds;
       break;
@@ -208,6 +210,12 @@ void PtShiftToPoint(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTX
     PT_NOTE(met_cosine, abs(dot(direction, met.place.face_normal)))
     // The haze on this part dims all behind it (RAB_PathTrace's `suffix_left`); its own light is each frame's new path's.
     throughput *= FogBetween(PT_LEAVING_PLACE(from), met.place.position, false).left;
+#if !defined(MUTANT_WATER_NOT_ANEW)  // tests only
+    // The water on it too, on the straight way: a path that met a sheet as a surface behind its point has no body (RAB_PathTrace).
+    const float3 way_on = met.place.position - PT_LEAVING_PLACE(from);
+    const float way_length = max(length(way_on), 1e-6f);
+    throughput *= PtWaterLeft(from, way_on / way_length, way_length);
+#endif
     from = PtHitSurface(met.place.position, met.place.face_normal, met.place.error_scale, 0.f);
     from.face.soldier = HIT_CARD(query) + 1u;
 #else

@@ -30,7 +30,7 @@ struct WaterFace {
   Water water;
 };
 WaterFace WaterFaceOf(uint record_index) {
-  const HitSurface surface = hit_surfaces[hit_words[record_index].x];
+  const HitSurface surface = hit_surfaces[SCENE_HIT_WORD(record_index).x];
   WaterFace face;
   face.f0 = asfloat(surface.constants[HIT_CONSTANT_WATER_F0]);
   face.water.loss = asfloat(uint3(surface.constants[HIT_CONSTANT_WATER_LOSS], surface.constants[HIT_CONSTANT_WATER_LOSS + 1u], surface.constants[HIT_CONSTANT_WATER_LOSS + 2u]));
@@ -65,7 +65,7 @@ Sheet NextSheet(float3 start, float3 direction, float from, float to) {
   ray.TMax = to;
   // Water is always opaque there; cloth, which shares its bit, never is (rt_d3d12.hpp WATER_INSTANCE).
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, WATER_AT_HITS, ray);
+  SCENE_TRACE(query, RAY_FLAG_NONE, WATER_AT_HITS, ray)  // the sheets of the scene the path asks: a kept path loses in last frame's what it lost there
   query.Proceed();
   Sheet sheet = (Sheet)0;
   sheet.met = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -86,8 +86,8 @@ Sheet NextSheet(float3 start, float3 direction, float from, float to) {
 // A second sheet close behind the first (a river over a plane) is no second water [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:252-269, false hits].
 float3 WaterOnWay(float3 start, float3 direction, float length, out bool crossed) {
   crossed = false;
-  const uint2 heights = hit_frame[0].water_heights;
-  [branch] if (heights.y == 0u || !HitSceneIsNow()) return 1.f;  // no water in the scene, or another frame's
+  const uint2 heights = SCENE_HIT_FRAME.water_heights;
+  [branch] if (heights.y == 0u) return 1.f;  // no water in the scene
   const float highest = WaterHeight(heights.y);
   const float start_height = GlobalPlace(start).y;
   const float end_height = start_height + direction.y * length;
@@ -141,7 +141,7 @@ float3 PathWaterLeft(bool first, float3 start, float3 direction, float length) {
 // Whether a path's next ray, `first`: its first, asks for it: where the frame bends (`bent`), and behind mirrors alone at every level [NV: the same,
 // :434: that switch is for her bounce rays]. Not on the first way from the water's own pixel (PathWaterLeft).
 bool WaterIsSurface(bool first, bool bent, bool mirrors_only) {
-  return hit_frame[0].water_heights.y != 0u && HitSceneIsNow() && !(first && water_dry_start) && (bent || mirrors_only);
+  return SCENE_HIT_FRAME.water_heights.y != 0u && !(first && water_dry_start) && (bent || mirrors_only);
 }
 
 // What the water leaves of the light that comes to its sheet along `direction` from `length` metres away. No query: a ray from the sheet itself would meet
