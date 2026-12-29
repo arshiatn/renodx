@@ -355,7 +355,8 @@ constexpr uint32_t RT_DI_OK_UNIFIED_NEVER = 1048576;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
-// Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
+// Shared::rt_restir_flags (v32, a Light Bounce request's; the next trace reads the paths' reach out of it, RT_RESTIR_UNIFIED_RANGE_SHIFT,
+// for the sky in the torches' memory; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
 // compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
 // back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
 constexpr uint32_t RT_RESTIR_COMPATIBLE = 1;
