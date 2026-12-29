@@ -631,7 +631,10 @@ int main(int argc, char** argv) {
         }
         double darkest = 1.0;
         for (size_t i = 0; i < stretches.size(); ++i) {
-          if (pixels[i] < 10000) continue;
+          if (pixels[i] < 10000) {
+            std::printf("  %s, stretch %zu: %llu pixels, not judged\n", size, i + 1, static_cast<unsigned long long>(pixels[i]));
+            continue;
+          }
           const auto count = static_cast<double>(pixels[i]);
           const double open = sums[0][i] / count;
           const double without = sums[1][i] / count;

@@ -3434,12 +3434,13 @@ int main(int argc, char** argv) {
         // Back-Face Rejection's cost: the shipped trace without it, with it by the G-buffer's normals (no other pass) and by the planes,
         // whose pass comes beside it (their levels take the place of the geometry's).
         const auto shipped_trace = [&](const char* name, Inputs inputs, bool backface) {
-          timed.push_back({name, shipped_published.Get(), TraceViews(prepared, inputs), 32, backface, prepared.traced.rtvs[0].Get()});
+          timed.push_back({name, shipped_published.Get(), TraceViews(prepared, inputs), samples, backface, prepared.traced.rtvs[0].Get()});
         };
         shipped_trace("shipped, rejection off", Inputs::SHIPPED_LEVELS, false);
         shipped_trace("shipped, by the G-buffer", Inputs::SHIPPED_LEVELS, true);
         shipped_trace("shipped, by the planes", Inputs::SHIPPED_PLANES, true);
-        timed.push_back({"its samples as points", shipped_points.Get(), TraceViews(prepared, Inputs::SHIPPED_PLANES), 32, true, prepared.traced.rtvs[0].Get()});
+        timed.push_back({"its samples as points", shipped_points.Get(), TraceViews(prepared, Inputs::SHIPPED_PLANES), samples, true, prepared.traced.rtvs[0].Get()});
+        timed.push_back({"its slices ended off the view", shipped_ends.Get(), TraceViews(prepared, Inputs::SHIPPED_PLANES), samples, true, prepared.traced.rtvs[0].Get()});
         const Texture planes_target = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT);
         timed.push_back({"the planes' own pass", passes.shipped_planes.Get(), {{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}}, 32, true, planes_target.rtvs[0].Get()});
         for (int round = -8; round < timed_rounds; ++round) {
@@ -3814,7 +3815,8 @@ int main(int argc, char** argv) {
         bool right = missed.empty() == (expect == Expect::HOLDS);
         std::string moved;
         if (expect == Expect::KNOWN_MISS && samples != 32) {
-          right = missed.empty() || light_alone;
+          // More samples than 32 may not end farther from the exact light than 32 did (0.01 as below).
+          right = missed.empty() || (light_alone && !stood.empty() && std::abs(numbers[0]) <= std::abs(stood[0]) + 0.01);
           moved = std::format("; at {} samples", samples);
         } else if (expect == Expect::KNOWN_MISS) {
           double most = (stood.size() == numbers.size()) ? 0 : std::numeric_limits<double>::infinity();
