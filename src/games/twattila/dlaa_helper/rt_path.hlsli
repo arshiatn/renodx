@@ -1623,7 +1623,7 @@ struct WaterMet {
   float3 position;
   float3 normal;
 };
-// The way goes on behind the sheet at `sheet`, `length` metres from `origin`: mirrored or bent by `pick` (WaterDraw), its weight 1. `haze`: the part to the
+// The way goes on behind the sheet at `sheet`, `length` metres from `origin`: mirrored or bent by `pick` (WaterDraw), its weight 1 but for WaterInSight's. `haze`: the part to the
 // sheet has the haze here, not at the caller.
 void CrossSheet(inout WaterMet met, uint record_index, SurfacePoint sheet, float length, bool haze, bool seen, float pick, inout float3 origin, inout float3 direction,
                 inout float3 radiance, inout float3 throughput) {
@@ -1642,6 +1642,7 @@ void CrossSheet(inout WaterMet met, uint record_index, SurfacePoint sheet, float
     met.length = length;
     met.position = sheet.position;
     met.normal = sheet.face_normal;
+    if (sheet.face_normal.y > 0.f) throughput *= WaterInSight(sheet.position);  // met from above
     direction = WaterDraw(sheet.face_normal, -direction, face.f0, pick);
   }
   origin = LeavingOrigin(sheet.position, (dot(direction, sheet.face_normal) < 0.f) ? -sheet.face_normal : sheet.face_normal, sheet.error_scale);

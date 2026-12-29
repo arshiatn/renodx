@@ -50,6 +50,8 @@
 #include "./sky_map.hpp"
 #include "./temporal.hpp"
 
+#include "../tw_fog_of_war.hpp"
+
 namespace tw_rt_pt {
 
 // rt_hit_materials.hlsli's HIT_CONSTANT_WATER_*.
@@ -58,6 +60,8 @@ struct WayWater {
   float f0 = 0.15f;
   std::array<double, 3> colour = {1., 1., 1.};  // what is left a metre
   double way = -1.;                             // a river's: what a metre of the way leaves; under 0: a sea, whose colour goes by the way
+  bool shroud = false;                          // under the campaign's fog of war (tw_fog_of_war.hpp)
+  double Seen() const { return shroud ? tw_fog_of_war::Left() : 1.; }
 };
 
 class WaterWayTest {
@@ -81,9 +85,12 @@ class WaterWayTest {
       for (const Water& water : {RIVER, SEA}) {
         for (const uint32_t bounces : {1u, 8u}) PlateOverBent(water, by, bounces, std::nullopt);
       }
+      PlateOverBent(DARK_SEA, by, 8, std::nullopt);
     }
     BedUnderBent({.f0 = 0.02f}, By::EXACT, {}, wrong_angle);
     PlateOverBent(RIVER, By::EXACT, 8, exact_no_loss);
+    PlateOverBent(DARK_SEA, By::EXACT, 8, Fault{PATHS, "    if (sheet.face_normal.y > 0.f) throughput *= WaterInSight(sheet.position);  // met from above\n", ""});
+    PlateOverBent(DARK_SEA, By::MODULE, 8, Mutant("MUTANT_WATER_IN_SIGHT"));
     BedUnderBent({.f0 = 0.02f}, By::MODULE_PICKS, {}, Mutant("MUTANT_WATER_JOINED"));
     BedUnderBent({.f0 = 0.02f}, By::MODULE_PICKS, {}, Mutant("MUTANT_WATER_LEAVING_PART"));
     BedUnderBent({.f0 = 0.15f}, By::MODULE, {.pair = true}, Mutant("MUTANT_WATER_TWICE"));
@@ -116,7 +123,7 @@ class WaterWayTest {
       const bool exact = by == By::EXACT;
       for (const float f0 : {0.15f, 0.02f}) UnderAnEvenSky({.f0 = f0}, by, false, std::nullopt);
       UnderAnEvenSky({.f0 = 0.15f}, by, false, exact ? exact_no_sky : no_sky);
-      for (const Water& water : {RIVER, SEA}) UnderAnEvenSky(water, by, true, std::nullopt);
+      for (const Water& water : {RIVER, SEA, DARK_SEA}) UnderAnEvenSky(water, by, true, std::nullopt);
       UnderAnEvenSky(RIVER, by, true, exact ? exact_no_sky : no_sky);
       UnderAnEvenSky(RIVER, by, true, exact ? exact_no_part : no_part);
     }
@@ -125,11 +132,12 @@ class WaterWayTest {
     const Fault part_dry = {BRIDGE, "      suffix_left *= water_left;\n    } else {\n      ctx.MultiplyPathThroughput(water_left);", "    } else {"};
     for (const By by : {By::MODULE, By::MODULE_REUSE, By::MODULE_PICKS}) {
       UnderAnEvenSky({.f0 = 0.15f}, by, false, std::nullopt);
-      for (const Water& water : {RIVER, SEA}) UnderAnEvenSky(water, by, true, std::nullopt);
+      for (const Water& water : {RIVER, SEA, DARK_SEA}) UnderAnEvenSky(water, by, true, std::nullopt);
     }
     UnderAnEvenSky(RIVER, By::MODULE, true, part_dry);
     UnderAnEvenSky(RIVER, By::MODULE_REUSE, true, joint_dry);
     UnderAnEvenSky(RIVER, By::MODULE_PICKS, true, pick_dry);
+    UnderAnEvenSky(DARK_SEA, By::PATHS, true, Fault{WAY, " * WaterInSight(start + direction * sheet.at)", ""});
     HazeOverWater(std::nullopt);
     HazeOverWater(Fault{PATHS, "radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);", "radiance += throughput * fog.light * water_left;"});
     OwnPixel(std::nullopt);
@@ -166,6 +174,7 @@ class WaterWayTest {
 
   using Water = WayWater;
   inline static const Water RIVER = {.name = "a river", .f0 = 0.15f, .colour = {0.7, 0.8, 0.9}, .way = 0.9};
+  inline static const Water DARK_SEA = {.name = "a sea in the fog of war", .f0 = 0.02f, .colour = {0.7, 0.8, 0.9}, .shroud = true};
   inline static const Water SEA = {.name = "a sea", .f0 = 0.02f, .colour = {0.7, 0.8, 0.9}};
   struct Room {
     std::vector<float> sheets;         // their heights
@@ -227,6 +236,11 @@ class WaterWayTest {
     give("hit_frame", std::array{frame});
     give("hit_surfaces", surfaces);
     give("hit_words", words);
+    if (water.shroud) {
+      const std::vector<std::array<uint32_t, 4>> ground = tw_fog_of_war::Ground();
+      kept_.push_back(gpu_->Upload(ground.data(), ground.size() * sizeof(ground[0])));
+      picture.added["hit_ground"] = {.resource = kept_.back().Get(), .elements = static_cast<UINT>(ground.size()), .stride = sizeof(ground[0])};
+    }
     picture.added["environment"] = {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
     if (!picture.CreateUnderSky(room.scene)) return std::nullopt;
     return picture;
@@ -407,7 +421,7 @@ class WaterWayTest {
     double worst = 0.;
     std::string text;
     for (size_t channel = 0; channel < 3; ++channel) {
-      const double expected = plate ? sky * OverTheHalf([&](double cosine) { return Through(water, cosine) * Loss(water, channel, DEPTH, DEPTH / cosine); }) : sky;
+      const double expected = plate ? sky * water.Seen() * OverTheHalf([&](double cosine) { return Through(water, cosine) * Loss(water, channel, DEPTH, DEPTH / cosine); }) : sky;
       const double share = lit[channel] / bare[channel];
       worst = std::max(worst, std::isfinite(share) ? std::abs((share / expected) - 1.) : 1e9);
       text += std::format(" {:.4f} for {:.4f}", share, expected);
@@ -555,7 +569,7 @@ class WaterWayTest {
       const double out = OverTheHalf([&](double cosine) { return 1. - MirroredBelow(water, cosine); });
       const double kept = OverTheHalf([&](double cosine) { return MirroredBelow(water, cosine) * Loss(water, channel, 1., 1. / cosine); });
       const bool one = bounces == 1 && by != By::EXACT;  // the exact picture's paths have no end
-      const double expected = mirrored + (down * BED * out / (one ? 1. : 1. - (BED * kept)));
+      const double expected = water.Seen() * (mirrored + (down * BED * out / (one ? 1. : 1. - (BED * kept))));
       worst = std::max(worst, std::isfinite(lit[channel]) ? std::abs((lit[channel] / expected) - 1.) : 1e9);
       text += std::format(" {:.4f} for {:.4f}", lit[channel], expected);
     }

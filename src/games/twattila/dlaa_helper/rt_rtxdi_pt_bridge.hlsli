@@ -2133,13 +2133,18 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // The water on it, between the same two points: behind the haze's light, or on a way up before it [NV: dxvk-remix a437ee8 integrator_indirect.slangh:388-393].
     const float3 way = surface_point.position - PT_LEAVING_PLACE(from);
     const float way_length = max(length(way), 1e-6f);
-    // A part that ends at water has none on it: above there is air, below it the way up is free. But from a first sheet to a second one behind it.
+    // A part that ends at water has none on it: above there is air, below it the way up is free. But from a first sheet to a second one behind it, and the
+    // campaign's fog of war.
     float3 water_left = 1.f;
     bool crossed = met_water;
     [branch] if (!met_water || PT_FROM_WATER(from)) {
       bool crossed_there;
       water_left = PtWaterCrossed(from, way / way_length, way_length, crossed_there);
       crossed = crossed || crossed_there;
+    } else if (surface_point.face_normal.y > 0.f) {
+#if !defined(MUTANT_WATER_IN_SIGHT)  // tests only
+      water_left = WaterInSight(surface_point.position);  // of the sheet's light, as the rays without reuse (CrossSheet)
+#endif
     }
     way_crossed_water = crossed || (!primary && way_crossed_water);
 #endif

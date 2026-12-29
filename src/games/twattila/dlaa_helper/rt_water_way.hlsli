@@ -38,6 +38,16 @@ WaterFace WaterFaceOf(uint record_index) {
   return face;
 }
 
+// What the campaign's fog of war leaves of the light that comes from its sea at `place`: it dims all of it, what the sheet mirrors too (05A111E1). By the
+// join's numbers, as at a hit (ReadHitMaterial).
+float3 WaterInSight(float3 place) {
+  [branch] if (hit_ground[GROUND_FRAME].x == 0u) return 1.f;
+  const Shroud shroud = ReadShroud((GroundInputs)0);
+  [branch] if (!shroud.enabled) return 1.f;
+  const float2 uv = ShroudPlace(shroud, GlobalPlace(place).xz);
+  return ShroudColour(uv, HitShroud(uv), 1.f);
+}
+
 // The next sheet on a way.
 struct Sheet {
   bool met;
@@ -94,13 +104,7 @@ float3 WaterOnWay(float3 start, float3 direction, float length, out bool crossed
     if (!sheet.met) break;
     crossed = true;
     if (sheet.from_above && !inside) {
-      left *= WaterThrough(sheet.f0, sheet.cosine);
-      // The campaign's fog of war dims all of the game's sea (05A111E1). By the join's numbers, as at a hit (ReadHitMaterial).
-      [branch] if (hit_ground[GROUND_FRAME].x != 0u) {
-        const Shroud shroud = ReadShroud((GroundInputs)0);
-        const float2 uv = ShroudPlace(shroud, GlobalPlace(start + direction * sheet.at).xz);
-        [branch] if (shroud.enabled) left *= ShroudColour(uv, HitShroud(uv), 1.f);
-      }
+      left *= WaterThrough(sheet.f0, sheet.cosine) * WaterInSight(start + direction * sheet.at);
       inside = true;
       water = sheet.water;
       entered = sheet.at;

@@ -83,6 +83,7 @@ using uint = uint32_t;
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_bits.h"
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_host.hpp"
 #include "../part_names.hpp"
+#include "../tw_fog_of_war.hpp"
 #include "../tw_haze_curve.hpp"
 
 using namespace twattila::dlaa_helper;
@@ -2354,6 +2355,7 @@ int main(int argc, char** argv) {
       float loss = 0.f;       // rt_hit_materials.hlsli HIT_CONSTANT_WATER_LOSS
       float loss_way = -1.f;  // and _LOSS_WAY; under 0: a sea
       bool haze = false;
+      bool shroud = false;  // under the campaign's fog of war
     };
     // The floor's light and the ceiling's: a the mean over the half sphere of what arrives, each part of a way through the haze by itself.
     struct Lights {
@@ -2363,6 +2365,7 @@ int main(int argc, char** argv) {
     const auto known = [&](const Sheet& water) {
       const double added = water.haze ? 1.5 : 0.0;
       const double left = water.haze ? 0.5 : 1.0;
+      const double seen = water.shroud ? tw_fog_of_war::Left() : 1.0;  // of what a way gets that meets the sheet from above
       const auto mirrored = [&](double cosine) { return water.there ? 1.0 - ((1.0 - water.f0) * (1.0 - std::pow(1.0 - cosine, 5.0))) : 0.0; };
       const auto taken = [&](double cosine) {  // over the metre under the sheet
         if (!water.there) return 1.0;
@@ -2380,13 +2383,13 @@ int main(int argc, char** argv) {
           if (!water.there || !water.bent) {
             const double through = 1.0 - mirrored(cosine);
             floor += weight * through * (added + (left * over));  // a way up has its haze dimmed too
-            ceiling += weight * (added + (left * through * taken(cosine) * lights.floor));
+            ceiling += weight * (added + (left * seen * through * taken(cosine) * lights.floor));
             continue;
           }
           const auto other = [&](double index) { return 1.0 - ((1.0 - (cosine * cosine)) * index * index); };  // the squared cosine on the sheet's other side
           const double under = std::sqrt(other(1.0 / INDEX));
           const double back = mirrored(cosine);
-          ceiling += weight * (added + (left * ((back * (added + (left * over))) + ((1.0 - back) * (added + (left * taken(under) * lights.floor))))));
+          ceiling += weight * (added + (left * seen * ((back * (added + (left * over))) + ((1.0 - back) * (added + (left * taken(under) * lights.floor))))));
           const double air = other(INDEX);
           const double whole = (air <= 0.0) ? 1.0 : mirrored(std::sqrt(air));
           floor += weight * (added + (left * ((whole * (added + (left * taken(cosine) * lights.floor))) + ((1.0 - whole) * (added + (left * over))))));
@@ -2419,7 +2422,10 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> surface_buffer = gpu.Upload(surfaces.data(), sizeof(surfaces));
       const ComPtr<ID3D12Resource> word_buffer = gpu.Upload(words.data(), sizeof(words));
       cache.Start(update, &wide_resolve, {.spot_cosine = 0.f, .bright = 1.f, .base = 0.f, .haze = water.haze}, numbers);
-      cache.BindMore(update, {{"hit_frame", {.resource = frame_buffer.Get(), .elements = 1, .stride = sizeof(hit_frame)}},
+      const std::vector<std::array<uint32_t, 4>> ground = water.shroud ? tw_fog_of_war::Ground() : std::vector<std::array<uint32_t, 4>>(GROUND_FRAME + 1);
+      const ComPtr<ID3D12Resource> ground_buffer = gpu.Upload(ground.data(), ground.size() * sizeof(ground[0]));
+      cache.BindMore(update, {{"hit_ground", {.resource = ground_buffer.Get(), .elements = static_cast<UINT>(ground.size()), .stride = sizeof(ground[0])}},
+                              {"hit_frame", {.resource = frame_buffer.Get(), .elements = 1, .stride = sizeof(hit_frame)}},
                               {"hit_surfaces", {.resource = surface_buffer.Get(), .elements = 2, .stride = sizeof(surfaces) / 2}},
                               {"hit_words", {.resource = word_buffer.Get(), .elements = 2, .stride = sizeof(words) / 2}}});
       gpu.Set(update, "Room", "room_axis", Vector{0.f, 1.f, 0.f});
@@ -2470,8 +2476,14 @@ int main(int argc, char** argv) {
     Sheet straight_misty = straight;
     straight_misty.name += ", in haze";
     straight_misty.haze = true;
+    Sheet dark = river;
+    dark.name += ", in the fog of war";
+    dark.shroud = true;
+    Sheet straight_dark = straight;
+    straight_dark.name += ", in the fog of war";
+    straight_dark.shroud = true;
     gpu::Pass shipped_water = built({});
-    for (const Sheet& water : {dry, Sheet{.name = "clear sea, bent"}, Sheet{.name = "a sea, bent", .loss = 0.4f}, river, misty, straight, straight_misty}) {
+    for (const Sheet& water : {dry, Sheet{.name = "clear sea, bent"}, Sheet{.name = "a sea, bent", .loss = 0.4f}, river, misty, dark, straight, straight_misty, straight_dark}) {
       const Found found = light_of(&shipped_water, water);
       const Lights light = known(water);
       Report(right(found, light), std::format("cells at {}: {}", water.name, numbers_of(found, light)));
