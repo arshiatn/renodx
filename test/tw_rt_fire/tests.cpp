@@ -299,15 +299,15 @@ struct Fault {
 };
 
 // Other forms of a triangle's mean weight (TriangleGlow).
-const std::string POINT_READ = "FireRead(slot, uv, 0.f, 0.f, fire_time)";
-const Fault WIDE_READ = {"rt_fire_lights.hlsl", POINT_READ, "FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, (uvs[1] - uvs[0]) * (2.f / 3.f), (uvs[2] - uvs[0]) * (2.f / 3.f), fire_time)"};
+const std::string POINT_READ = "FireGlowAt(slot, triangle_index, at, uv, FIRE_TIME)";
+const Fault WIDE_READ = {"rt_fire_lights.hlsl", POINT_READ, "FireWeight(slot.form, FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, (uvs[1] - uvs[0]) * (2.f / 3.f), (uvs[2] - uvs[0]) * (2.f / 3.f), fire_time))"};
 Fault Reads(int count) { return {"rt_fire_lights.hlsl", "FIRE_READS = 128u", std::format("FIRE_READS = {}u", count)}; }
-Fault ShareRead(int side) { return {"rt_fire_lights.hlsl", POINT_READ, std::format("FireRead(slot, uv, (uvs[1] - uvs[0]) / {}.f, (uvs[2] - uvs[0]) / {}.f, fire_time)", side, side)}; }
+Fault ShareRead(int side) { return {"rt_fire_lights.hlsl", POINT_READ, std::format("FireWeight(slot.form, FireRead(slot, uv, (uvs[1] - uvs[0]) / {}.f, (uvs[2] - uvs[0]) / {}.f, fire_time))", side, side)}; }
 const std::string FRAME_TURNS = "a turn every sixth of the height, by the count of frames";
 const std::vector<std::pair<std::string, std::vector<Fault>>> READ_FORMS = {
     {FRAME_TURNS, {{"rt_fire_lights.hlsl", "min(height / 12.f, FIRE_SCROLL * FIRE_TURN_SECONDS)", "height / 6.f"},
-                   {"rt_fire_lights.hlsl", "const float turn = floor(FIRE_SCROLL * fire_time / pace + offset);", "const uint turns = (uint)clamp(pace / max(FIRE_SCROLL * abs(fire_time - fire_past_time), 1e-9f), 1.f, 8.f); const uint turn = (task.y + index + fire_frame) / turns;"},
-                   {"rt_fire_lights.hlsl", "if (turn == floor(FIRE_SCROLL * fire_past_time / pace + offset)) continue;", "if ((task.y + index + fire_frame) % turns != 0u) continue;"}}},
+                   {"rt_fire_lights.hlsl", "const float turn = floor(FIRE_SCROLL * now / pace + offset);", "const uint turns = (uint)clamp(pace / max(FIRE_SCROLL * abs(fire_time - fire_past_time), 1e-9f), 1.f, 8.f); const uint turn = (task.y + index + fire_frame) / turns;"},
+                   {"rt_fire_lights.hlsl", "if (turn == floor(FIRE_SCROLL * before / pace + offset)) continue;", "if ((task.y + index + fire_frame) % turns != 0u) continue;"}}},
     {"one wide read a map", {WIDE_READ}},
     {"4 points", {Reads(4)}},
     {"16 points", {Reads(16)}},
@@ -1643,7 +1643,7 @@ void PartTurns(const Tools& tools) {
   Report(wrong == 0 && uneven == 0, std::format("(t) means kept over 28 frames in which the list moves, 346 triangles: {} not the bytes of their own turns' whole frames; with frames of 14 and 19 ms in turn {}", wrong, uneven));
   const std::string LIGHTS = "rt_fire_lights.hlsl";
   for (const auto& [what, fault] : std::vector<std::pair<std::string, Fault>>{{"this frame's places in the last frame's means", {LIGHTS, "past_means = past - fire_past_first + task.y", "past_means = run.first - fire_first + task.y"}},
-                                                                              {"no turns after the first frame", {LIGHTS, "if (turn == floor(FIRE_SCROLL * fire_past_time / pace + offset)) continue;", ""}},
+                                                                              {"no turns after the first frame", {LIGHTS, "if (turn == floor(FIRE_SCROLL * before / pace + offset)) continue;", ""}},
                                                                               {"the last frame's first light left out", {LIGHTS, "past_means = past - fire_past_first + task.y", "past_means = past - fire_first + task.y"}},
                                                                               {"always the same half", {LIGHTS, "due_halves[place] = index | (((uint)turn % 2u) << 8u);", "due_halves[place] = index;"}},
                                                                               {"one half for the smallest triangles", {LIGHTS, "kept ? 1u : 2u", "1u"}},
