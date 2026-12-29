@@ -10475,58 +10475,108 @@ class RtScene12 {
           sharc_test_.reset_frame = frame;
 #endif
         }
+#if defined(RENODX_RECORDER)
+        // The census's copy of all three buffers into a free read-back (at most SHARC_CENSUS_COPIES in flight; nullptr:
+        // none free). `before` (ahead of this frame's update): in COMMON (decayed after their last list, or just made and
+        // cleared, the clear above handing them back in COMMON); after the resolve in UAV.
+        const auto free_copy = [&]() -> SharcCensusCopy* {
+          const auto found = std::ranges::find_if(sharc_test_.copies, [](const SharcCensusCopy& copy) { return !copy.readback; });
+          return (found != sharc_test_.copies.end()) ? std::addressof(*found) : nullptr;
+        };
+        const auto census_copy = [&](bool before, std::string targets, SharcCensusCopy* copy) {
+          copy->readback = Buffer(SHARC_ENTRIES * (SHARC_STRIDES[0] + SHARC_STRIDES[1] + SHARC_STRIDES[2]), D3D12_HEAP_TYPE_READBACK,
+                                  D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+          if (!copy->readback) {
+            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: no read-back buffer for the census", slow_report_.empty() ? "" : "\n", frame);
+            return;
+          }
+          // Every byte SENTINEL until the copy lands: a census whose copy never ran reads it, not zeros.
+          void* filled = nullptr;
+          const D3D12_RANGE nothing_read = {};
+          if (SUCCEEDED(copy->readback->Map(0, &nothing_read, &filled))) {
+            const auto size = static_cast<size_t>(copy->readback->GetDesc().Width);
+            std::memset(filled, SHARC_SENTINEL, size);
+            const D3D12_RANGE written = {.Begin = 0, .End = size};
+            copy->readback->Unmap(0, &written);
+          }
+          const D3D12_RESOURCE_STATES resting = (before ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          uint64_t at = 0;
+          for (size_t index = 0; index < sharc_buffers_.size(); ++index) {
+            const auto to_copy = Transition(sharc_buffers_[index].Get(), resting, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &to_copy);
+            list->CopyBufferRegion(copy->readback.Get(), at, sharc_buffers_[index].Get(), 0, SHARC_ENTRIES * SHARC_STRIDES[index]);
+            const auto copied = Transition(sharc_buffers_[index].Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, resting);
+            list->ResourceBarrier(1, &copied);
+            at += SHARC_ENTRIES * SHARC_STRIDES[index];
+          }
+          copy->copied_value = own_value_ + 1;
+          copy->copied_frame = frame;
+          copy->copied_before = before;
+          copy->reset_frame = sharc_test_.reset_frame;
+          copy->targets = std::move(targets);
+          // The camera's speed against last frame's.
+          const std::optional<std::array<float, 3>> now = CameraOf(shared.rt_view_projection);
+          const std::optional<std::array<float, 3>> before_camera = CameraOf(previous_view_projection_.data());
+          copy->camera_speed = std::nullopt;
+          if (now && before_camera) {
+            copy->camera_speed = std::hypot((*now)[0] - (*before_camera)[0], (*now)[1] - (*before_camera)[1], (*now)[2] - (*before_camera)[2]);
+          }
+        };
+#endif
+        // The cache's resolve behind the paths that filled it this frame, and what is due once it ran.
+        const auto resolve_sharc = [&] {
+          Mark(list, L"SHaRC resolve");
+          list->ResourceBarrier(1, &uav_barrier);
+          list->SetPipelineState(sharc_resolve_pipeline_.Get());
+          list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);
+          list->ResourceBarrier(1, &uav_barrier);
+          if (sharc_target != 0) {
+            const size_t place = frame % sharc_records_frames_.size();
+            auto to_copy = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &to_copy);
+            list->CopyBufferRegion(sharc_records_readback_.Get(), place * sizeof(uint32_t), sharc_records_.Get(), 0, sizeof(uint32_t));
+            to_copy = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+            list->ResourceBarrier(1, &to_copy);
+            // 0 until the copy lands: a list that never runs leaves no older frame's count.
+            sharc_records_data_[place] = 0;
+            sharc_records_frames_[place] = frame;
+          }
+#if defined(RENODX_RECORDER)
+          // The census frames reached (or passed: a frame SHaRC did not run, or every read-back in flight) share one copy
+          // [OURS: tests only: at or after the frame, so a skipped or busy frame still gets its census, its real frame
+          // logged], its line naming them.
+          std::vector<SharcCensusFrame*> due;
+          std::string targets;
+          for (SharcCensusFrame& wanted : sharc_test_.census_frames) {
+            if (wanted.taken || (wanted.after_reset && !sharc_test_.reset_frame)) continue;
+            const uint64_t at = uint64_t{wanted.frame} + (wanted.after_reset ? *sharc_test_.reset_frame : 0u);
+            if (frame >= at) {
+              due.push_back(&wanted);
+              targets += std::format("{}{}{}", targets.empty() ? "" : " ", wanted.after_reset ? "+" : "", wanted.frame);
+            }
+          }
+          if (SharcCensusCopy* copy = free_copy(); !due.empty() && copy != nullptr) {
+            census_copy(false, std::move(targets), copy);
+            for (SharcCensusFrame* wanted : due) {
+              wanted->taken = true;
+            }
+          } else if (!due.empty() && !due.front()->deferred) {
+            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: census deferred ({} read-backs in flight)", slow_report_.empty() ? "" : "\n",
+                                        frame, SHARC_CENSUS_COPIES);
+            for (SharcCensusFrame* wanted : due) {
+              wanted->deferred = true;
+            }
+          }
+#endif
+          sharc_frame_ = frame;
+          sharc_camera_ = camera;
+        };
         if (sharc) {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
           if (!reflections && sharc_frame_ != frame && !sharc_held) {
 #if defined(RENODX_RECORDER)
-            // The census's copy of all three buffers into a free read-back (at most SHARC_CENSUS_COPIES in flight; nullptr:
-            // none free). `before` (ahead of this frame's update): in COMMON (decayed after their last list, or just made and
-            // cleared, the clear above handing them back in COMMON); after the resolve in UAV.
-            const auto free_copy = [&]() -> SharcCensusCopy* {
-              const auto found = std::ranges::find_if(sharc_test_.copies, [](const SharcCensusCopy& copy) { return !copy.readback; });
-              return (found != sharc_test_.copies.end()) ? std::addressof(*found) : nullptr;
-            };
-            const auto census_copy = [&](bool before, std::string targets, SharcCensusCopy* copy) {
-              copy->readback = Buffer(SHARC_ENTRIES * (SHARC_STRIDES[0] + SHARC_STRIDES[1] + SHARC_STRIDES[2]), D3D12_HEAP_TYPE_READBACK,
-                                      D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-              if (!copy->readback) {
-                slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: no read-back buffer for the census", slow_report_.empty() ? "" : "\n", frame);
-                return;
-              }
-              // Every byte SENTINEL until the copy lands: a census whose copy never ran reads it, not zeros.
-              void* filled = nullptr;
-              const D3D12_RANGE nothing_read = {};
-              if (SUCCEEDED(copy->readback->Map(0, &nothing_read, &filled))) {
-                const auto size = static_cast<size_t>(copy->readback->GetDesc().Width);
-                std::memset(filled, SHARC_SENTINEL, size);
-                const D3D12_RANGE written = {.Begin = 0, .End = size};
-                copy->readback->Unmap(0, &written);
-              }
-              const D3D12_RESOURCE_STATES resting = (before ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-              uint64_t at = 0;
-              for (size_t index = 0; index < sharc_buffers_.size(); ++index) {
-                const auto to_copy = Transition(sharc_buffers_[index].Get(), resting, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                list->ResourceBarrier(1, &to_copy);
-                list->CopyBufferRegion(copy->readback.Get(), at, sharc_buffers_[index].Get(), 0, SHARC_ENTRIES * SHARC_STRIDES[index]);
-                const auto copied = Transition(sharc_buffers_[index].Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, resting);
-                list->ResourceBarrier(1, &copied);
-                at += SHARC_ENTRIES * SHARC_STRIDES[index];
-              }
-              copy->copied_value = own_value_ + 1;
-              copy->copied_frame = frame;
-              copy->copied_before = before;
-              copy->reset_frame = sharc_test_.reset_frame;
-              copy->targets = std::move(targets);
-              // The camera's speed against last frame's.
-              const std::optional<std::array<float, 3>> now = CameraOf(shared.rt_view_projection);
-              const std::optional<std::array<float, 3>> before_camera = CameraOf(previous_view_projection_.data());
-              copy->camera_speed = std::nullopt;
-              if (now && before_camera) {
-                copy->camera_speed = std::hypot((*now)[0] - (*before_camera)[0], (*now)[1] - (*before_camera)[1], (*now)[2] - (*before_camera)[2]);
-              }
-            };
             if (sharc_test_.census_before_frame == frame) {
               if (SharcCensusCopy* copy = free_copy(); copy != nullptr) {
                 census_copy(true, std::format("before {}", frame), copy);
@@ -10557,50 +10607,7 @@ class RtScene12 {
             set_light_size(shared.rt_light_size);
             dispatch_hits(hits_build(update_state.Get()), sharc_grid.blocks[0], sharc_grid.blocks[1]);
             set_light_size(carried_light_size);
-            list->ResourceBarrier(1, &uav_barrier);
-            list->SetPipelineState(sharc_resolve_pipeline_.Get());
-            list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);
-            list->ResourceBarrier(1, &uav_barrier);
-            if (sharc_target != 0) {
-              const size_t place = frame % sharc_records_frames_.size();
-              auto to_copy = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-              list->ResourceBarrier(1, &to_copy);
-              list->CopyBufferRegion(sharc_records_readback_.Get(), place * sizeof(uint32_t), sharc_records_.Get(), 0, sizeof(uint32_t));
-              to_copy = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-              list->ResourceBarrier(1, &to_copy);
-              // 0 until the copy lands: a list that never runs leaves no older frame's count.
-              sharc_records_data_[place] = 0;
-              sharc_records_frames_[place] = frame;
-            }
-#if defined(RENODX_RECORDER)
-            // The census frames reached (or passed: a frame SHaRC did not run, or every read-back in flight) share one copy
-            // [OURS: tests only: at or after the frame, so a skipped or busy frame still gets its census, its real frame
-            // logged], its line naming them.
-            std::vector<SharcCensusFrame*> due;
-            std::string targets;
-            for (SharcCensusFrame& wanted : sharc_test_.census_frames) {
-              if (wanted.taken || (wanted.after_reset && !sharc_test_.reset_frame)) continue;
-              const uint64_t at = uint64_t{wanted.frame} + (wanted.after_reset ? *sharc_test_.reset_frame : 0u);
-              if (frame >= at) {
-                due.push_back(&wanted);
-                targets += std::format("{}{}{}", targets.empty() ? "" : " ", wanted.after_reset ? "+" : "", wanted.frame);
-              }
-            }
-            if (SharcCensusCopy* copy = free_copy(); !due.empty() && copy != nullptr) {
-              census_copy(false, std::move(targets), copy);
-              for (SharcCensusFrame* wanted : due) {
-                wanted->taken = true;
-              }
-            } else if (!due.empty() && !due.front()->deferred) {
-              slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: census deferred ({} read-backs in flight)", slow_report_.empty() ? "" : "\n",
-                                          frame, SHARC_CENSUS_COPIES);
-              for (SharcCensusFrame* wanted : due) {
-                wanted->deferred = true;
-              }
-            }
-#endif
-            sharc_frame_ = frame;
-            sharc_camera_ = camera;
+            resolve_sharc();
           }
         }
 #if defined(RENODX_RECORDER)
