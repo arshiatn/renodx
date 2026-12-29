@@ -568,13 +568,13 @@ static bool AllBound(const FrameOut& frame) {
 static bool NoneBound(const FrameOut& frame) {
   return !frame.seen.empty() && std::ranges::none_of(frame.seen, [](const Seen& seen) { return seen.mask || seen.lights || seen.mask_after; });
 }
-// A frame that asked and got its DI light.
-static bool Lit(const FrameOut& frame) {
+// A frame that asked and got its DI light. `di_flags`: what both its requests carry, that and nothing else.
+static bool Lit(const FrameOut& frame, uint32_t di_flags = bridge_api::RT_DI_LIGHTS) {
   const Request* scene_request = Asked(frame, 1);
   const Request* di_request = Asked(frame, 4);
   const auto now = static_cast<uint32_t>(core::internal::runtime.frame);
-  return frame.words == 2u && frame.lights == LIGHTS && Kinds(frame, 1) == 1 && Kinds(frame, 4) == 1 && scene_request->di_flags == bridge_api::RT_DI_LIGHTS
-         && di_request->di_flags == bridge_api::RT_DI_LIGHTS && di_request->frame == now && di_request->width == WIDTH && di_request->height == HEIGHT
+  return frame.words == 2u && frame.lights == LIGHTS && Kinds(frame, 1) == 1 && Kinds(frame, 4) == 1 && scene_request->di_flags == di_flags
+         && di_request->di_flags == di_flags && di_request->frame == now && di_request->width == WIDTH && di_request->height == HEIGHT
          && frame.composited && AllBound(frame);
 }
 // A frame that did not ask: the lights traced as without the row.
@@ -1068,7 +1068,7 @@ static bool WholeList(Scene* scene) {
   const FrameOut by_nrd = RunFrame(scene, {.all = true, .reconstructing = false, .pair = true});
   bridge_api::bridge.reconstructing = true;
   const Request* const nrd_request = Asked(by_nrd, 1);
-  const bool nearest_by_nrd = Lit(by_nrd) && nrd_request->list_flags == bridge_api::RT_LIST_SMOKE && by_nrd.table.empty()
+  const bool nearest_by_nrd = Lit(by_nrd, bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD) && nrd_request->list_flags == bridge_api::RT_LIST_SMOKE && by_nrd.table.empty()
                               && std::ranges::none_of(by_nrd.seen, &Seen::table);
   core::internal::host.light_table_code = table_code;
   no_table();
