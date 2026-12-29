@@ -2141,6 +2141,8 @@ class RtScene12 {
       add_query_ahead(RT_PATH_ONE_NRD, RT_PATH_ONE_NRD_OMM);
       add_query_ahead(RT_PATH_GI_NRD, RT_PATH_GI_NRD_OMM);
       add_query_ahead(RT_GI_FINAL_NRD, RT_GI_FINAL_NRD_OMM);
+      add_query_ahead(RT_GI_TEMPORAL_EXACT, RT_GI_TEMPORAL_EXACT_OMM);
+      add_query_ahead(RT_GI_SPATIAL_EXACT, RT_GI_SPATIAL_EXACT_OMM);
 #endif
 #if defined(RENODX_SHARC)
       if (sharc_supported_) {
@@ -7607,7 +7609,8 @@ class RtScene12 {
   // A mode's pipelines (unified_pt.md A10.3) made on a worker from the first request that asks them, through MakePso as every other
   // pipeline (the driver's shader cache; the helper has none of its own), adopted here once done. No request waits for them: until then
   // the hybrid runs. [RTXPT SampleCommon\PTPipelineBaker.h :29-104, .cpp :571 EnqueueShaderPermutation, :725-740
-  // m_threadPool.AddTask: variants by macro set, made off the frame's thread, used once ready.] Ours: embedded DXIL and std::async with
+  // m_threadPool.AddTask: variants by macro set, made on worker threads; its frame waits for all of them behind a progress bar, :746 and
+  // :796 WaitForTasks.] Ours: no frame waits, a game goes on meanwhile; embedded DXIL and std::async with
   // the request thread polling the future (the rooms' pattern), as the helper compiles no shader at run time.
   void TakePipelines(PipelineSet* set, std::string_view name, bool asked) {
     // Waited for in the lock step (a recording, a play, RENODX_TW_TEST_LOCKSTEP), and with RENODX_TW_UNIFIED_WAIT (a test switch, any
@@ -9703,7 +9706,8 @@ class RtScene12 {
         // The sorted twin of `own`, a pass that lights hits, a texel or block a ray, once it can run (null: `own` runs) [NV: RTXPT
         // Rtxpt/Sharc/SharcIntegration.cpp:447-455]. The twin is made on a compiler thread from the first request that asks; until it is
         // ready, where it could not be made and where `own` has none (a test build, a swapped stem) `own` runs, the same picture
-        // [NV: RTXPT PTPipelineBaker.cpp:571, :725-740: a variant is made off the frame's thread and used once ready].
+        // [NV: RTXPT PTPipelineBaker.cpp:571, :725-740: a variant is made on worker threads too, but its frame waits for all of them, :746 and
+        // :796; ours goes on].
         const auto sorted_twin = [&](ID3D12Pageable* own) -> const SortedTwin* {
           SortedTwin* twin = nullptr;
           if (sorts) {
