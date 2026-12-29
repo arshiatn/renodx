@@ -29,12 +29,16 @@ $mutants = @(
   @('FAIL refused_both:', 1, "    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 3));`n    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 4));", "    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 4));`n    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 3));"),
   @('FAIL debug:', 1, '{.Format = light_format, .ViewDimension', '{.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension'),  # R11G11B10 as the bounce's format
   @('FAIL refused_both:', 1, "uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair", "uint64_t{ran ? table / (srv_count_ + uav_count_) : 0u} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair")  # every slot's constants in the first one's place
+  @('FAIL debug:', 1, '(parts ? light_format : DXGI_FORMAT_R16G16B16A16_FLOAT)', 'DXGI_FORMAT_R16G16B16A16_FLOAT'),  # the matte part as the bounce's format
+  @('FAIL parts_matte:', 1, '(parts ? finish_parts_ : finish_)', 'finish_')  # the parts by the whole light's program
 )
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
   & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_5 -E main -O3 -I "$Nrd\Shaders" -D NRD_FINISH_PAIR -Fo "$testBuild\finish_pair.cso" "$helper\rt_nrd_finish.hlsl"
   if ($LASTEXITCODE -ne 0) { throw 'rt_nrd_finish.hlsl NRD_FINISH_PAIR failed' }
+  & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_5 -E main -O3 -I "$Nrd\Shaders" -D NRD_FINISH_PAIR -D NRD_FINISH_PARTS -Fo "$testBuild\finish_parts.cso" "$helper\rt_nrd_finish.hlsl"
+  if ($LASTEXITCODE -ne 0) { throw 'rt_nrd_finish.hlsl NRD_FINISH_PARTS failed' }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $testBuild
@@ -65,12 +69,12 @@ if ($NoLock) {
   "No $lockModule`: the runs without the lock."
 }
 try {
-  & (Join-Path $testBuild 'nrd_pair.exe') "$testBuild\finish_pair.cso"
+  & (Join-Path $testBuild 'nrd_pair.exe') "$testBuild\finish_pair.cso" "$testBuild\finish_parts.cso"
   if ($LASTEXITCODE -ne 0) { throw 'NRD pair test failed' }
   if (-not $NoMutants) {
     $missed = 0
     for ($i = 0; $i -lt $mutants.Count; ++$i) {
-      $said = @(& (Join-Path $testBuild "mutant_$i.exe") "$testBuild\finish_pair.cso")
+      $said = @(& (Join-Path $testBuild "mutant_$i.exe") "$testBuild\finish_pair.cso" "$testBuild\finish_parts.cso")
       if ($LASTEXITCODE -eq 0 -or @($said | Where-Object { $_.Contains($mutants[$i][0]) }).Count -eq 0) {
         ++$missed
         "MUTANT NOT CAUGHT ($($mutants[$i][0])): $($mutants[$i][2]) -> $($mutants[$i][3])"

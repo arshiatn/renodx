@@ -488,7 +488,7 @@ if ($rtxdi_found) {
 # without RTXDI's include path (rt_path_ser.lib_6_9.hlsl's way). The initial samples' and the reuse passes' rays are RTXDI's
 # conservative ones, the shading's exact (DI_CONSERVATIVE, rt_di_surface.hlsli) [NV: RTXDI FullSample
 # RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37, :82]. rt_di_shade_pair (DI_PAIR): the shading for NVIDIA's NRD, the
-# light in two parts without the material's colours (R-2412). rt_di_gradient: how much the torches' light changed, for its history
+# light in two parts without the material's colours (R-2412). rt_di_shade_parts (DI_PARTS): the finished light in two parts for the addon (R-3372). rt_di_gradient: how much the torches' light changed, for its history
 # confidence (R-2760; rt_di_confidence.hlsl, with NRD's builds below). rt_late_torches (LATE_SURFACE): the torches on the solid things the
 # game draws forward over its finished light (R-3372).
 $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'), @('rt_lights.cs_6_5', 'LIGHTS_DI TORCH_IRRADIANCE', 'rt_lights_di_torch', 'RT_LIGHTS_DI_TORCH'),
@@ -499,6 +499,7 @@ $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'
                @('rt_di_spatial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_spatial', 'RT_DI_SPATIAL'),
                @('rt_di_shade', 'PATH_DI', 'rt_di_shade', 'RT_DI_SHADE'),
                @('rt_di_shade', 'PATH_DI DI_PAIR', 'rt_di_shade_pair', 'RT_DI_SHADE_PAIR'),
+               @('rt_di_shade', 'PATH_DI DI_PARTS', 'rt_di_shade_parts', 'RT_DI_SHADE_PARTS'),
                @('rt_di_gradient', 'PATH_DI DI_PAIR', 'rt_di_gradient', 'RT_DI_GRADIENT'),
                @('rt_late_torches', 'PATH_DI LATE_SURFACE', 'rt_late_torches', 'RT_LATE_TORCHES'))
 foreach ($di in $di_builds) { Remove-Item "$out\$($di[2]).h", "$out\$($di[2])_omm.h" -ErrorAction SilentlyContinue }
@@ -532,6 +533,9 @@ if ($neeat_found) {
     $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', "RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=$($picks[0])", '-D', "RTXPT_NEE_FULL_SAMPLE_COUNT=$($picks[1])", '-I', "$rtxpt\Rtxpt\Shaders")
     Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_neeat_first.hlsl"
     Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+    # The same picks with the light in two parts (DI_PARTS).
+    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -D DI_PARTS -Fh "$out\${name}_parts.h" -Vn "$($name.ToUpper())_PARTS" "$PSScriptRoot\rt_neeat_first.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D DI_PARTS -D OPACITY_MICROMAPS -Fh "$out\${name}_parts_omm.h" -Vn "$($name.ToUpper())_PARTS_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
   }
   $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', 'LATE_SURFACE', '-I', "$rtxpt\Rtxpt\Shaders")
   Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\rt_neeat_late.h" -Vn RT_NEEAT_LATE "$PSScriptRoot\rt_neeat_first.hlsl"
@@ -564,7 +568,7 @@ foreach ($build in @(@('', @()), @('_nearest', @('-D', 'NRD_AO_HIT_DISTANCE'))))
 # The Light Bounce's paths from the solid ones of those surfaces (bridge v111); their SHaRC build stands with the ground's above.
 DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D LATE_SURFACE -Fh "$out\rt_late_path.h" -Vn RT_LATE_PATH "$PSScriptRoot\rt_late_path.hlsl"
 DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D LATE_SURFACE -D OPACITY_MICROMAPS -Fh "$out\rt_late_path_omm.h" -Vn RT_LATE_PATH_OMM "$PSScriptRoot\rt_late_path.hlsl"
-# And what they reflect (bridge v99), in the whole form alone.
+# And what they reflect (bridge v113), in the whole form alone.
 DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D LATE_SURFACE -D REFLECT_WHOLE_FORM -Fh "$out\rt_late_reflect.h" -Vn RT_LATE_REFLECT "$PSScriptRoot\rt_late_reflect.hlsl"
 DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D LATE_SURFACE -D REFLECT_WHOLE_FORM -D OPACITY_MICROMAPS -Fh "$out\rt_late_reflect_omm.h" -Vn RT_LATE_REFLECT_OMM "$PSScriptRoot\rt_late_reflect.hlsl"
 foreach ($shader in @(@('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'), @('rt_smoke_boxes', 'RT_SMOKE_BOXES'),
@@ -687,7 +691,7 @@ $nrd_defines = @()
 $nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT', 'REFLECT_OCCLUSION')
 foreach ($signal in $nrd_signals) { Remove-Item "$out\rt_nrd_front_$signal.h", "$out\rt_nrd_finish_$signal.h" -ErrorAction SilentlyContinue }
 Remove-Item "$out\rt_di_confidence_*.h" -ErrorAction SilentlyContinue
-Remove-Item "$out\rt_nrd_front_PAIR.h", "$out\rt_nrd_finish_PAIR.h", "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_front_LATE_SUN.h", "$out\rt_nrd_front_LATE_SUN_SOLID.h", "$out\rt_nrd_front_LATE_BOUNCE.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_nrd_front_PAIR.h", "$out\rt_nrd_finish_PAIR.h", "$out\rt_nrd_finish_PARTS.h", "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_front_LATE_SUN.h", "$out\rt_nrd_front_LATE_SUN_SOLID.h", "$out\rt_nrd_front_LATE_BOUNCE.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
 if (Test-Path "$nrd\_Bin\NRD.lib") {
   "NRD: $nrd"
   $nrd_include = @("-imsvc$nrd\Include")
@@ -707,6 +711,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   # The torches and the paths in one denoiser (R-2412, REBLUR_DIFFUSE_SPECULAR): no host runs it yet.
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_PAIR -Fh "$out\rt_nrd_front_PAIR.h" -Vn RT_NRD_FRONT_PAIR "$PSScriptRoot\rt_nrd_front.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FINISH_PAIR -Fh "$out\rt_nrd_finish_PAIR.h" -Vn RT_NRD_FINISH_PAIR "$PSScriptRoot\rt_nrd_finish.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FINISH_PAIR -D NRD_FINISH_PARTS -Fh "$out\rt_nrd_finish_PARTS.h" -Vn RT_NRD_FINISH_PARTS "$PSScriptRoot\rt_nrd_finish.hlsl"
   # Its history confidence from rt_di_gradient's blocks (R-2760).
   foreach ($pass in 'LIGHT', 'BLUR', 'CONVERT', 'HOLD') {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "CONFIDENCE_$pass" -Fh "$out\rt_di_confidence_$pass.h" -Vn "RT_DI_CONFIDENCE_$pass" "$PSScriptRoot\rt_di_confidence.hlsl"

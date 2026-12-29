@@ -105,6 +105,8 @@
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./borrowed_draws.hpp"
+#include "./borrowed_ground.hpp"
 #include "./torch_di_host.hpp"
 #include "./torch_body.hpp"
 #endif
@@ -369,6 +371,17 @@ void BuildRuntimeData() {
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u, 0x485F33D7u, 0x0AC579F6u, 0x8E734BAAu, 0xC8BD2B2Fu}) {
     custom_shaders[hash].on_draw = ATTILA64 ? OnLateLightReader : twattila::rt_scene::OnReflectionDraw;
     custom_shaders[hash].on_drawn = twattila::rt_scene::OnReflectionDrawn;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (twattila::surface_export::BorrowAsked()) {
+      custom_shaders[hash].on_drawn = [](reshade::api::command_list* cmd_list) {
+        // First: OnReflectionDrawn takes the pass's own occlusion out again.
+        if (auto* native = twattila::light_bounce::internal::NativeContext(cmd_list); native != nullptr) {
+          twattila::borrowed_ground::OnGroundLight(native);
+        }
+        twattila::rt_scene::OnReflectionDrawn(cmd_list);
+      };
+    }
+#endif
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The Shader Model 5 builds alone have NVIDIA's screen-space reflections.
@@ -2727,6 +2740,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if constexpr (ATTILA64) {
     twattila::late_light::OnPresent();
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::borrowed_ground::OnPresent();
+#endif
   twattila::rt_scene::Update(rt_settings);
   if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
     rays_shadow_the_sun = *answer;
@@ -5722,6 +5738,10 @@ bool AttachAddon() {
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
+  // The half see-through things' borrowed light (R-3372): before the render scale (below) and the grass's fade patch the shaders it is made from.
+  if (twattila::surface_export::BorrowAsked()) {
+    twattila::borrowed_draws::Install();
+  }
 #endif
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
@@ -6052,6 +6072,52 @@ bool AttachAddon() {
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::light_bounce::internal::material_id_of = twattila::material_id::View;
+  // The ground's light for the half see-through things (R-3372): behind all that binds for the sun draws, and before the Light Bounce, whose
+  // callback draws them itself.
+  if (twattila::surface_export::BorrowAsked()) {
+    twattila::borrowed_ground::Install(LIGHT_BOUNCE_DRAWS, [] {
+      const twattila::light_bounce::FrameBounce bounce = twattila::light_bounce::BounceOfFrame();
+      uint64_t torch_frame = 0;
+      uint64_t torch_parts_frame = 0;
+      {
+        const auto& torch_state = twattila::torch_di_host::internal::state;
+        const std::shared_lock lock(torch_state.mutex);
+        torch_frame = torch_state.composited_frame;
+        torch_parts_frame = torch_state.parts_frame;
+      }
+      const auto& bridge = twattila::dlaa_bridge::bridge;
+      auto& runtime = twattila::rt_scene::internal::runtime;
+      const std::shared_lock lock(runtime.mutex);
+      const bool traced = runtime.traced_frame == runtime.frame;
+      const bool reflected = runtime.settings.reflections && runtime.reflected && runtime.reflected_frame == runtime.frame;
+      twattila::borrowed_ground::Frame frame = {
+          .sun_from_rays = twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && runtime.settings.shadows_only && traced
+                           && runtime.occlusion_frame == runtime.frame,
+          .view_size = {runtime.positions.size[0], runtime.positions.size[1]},
+          .clip_to_eye = (runtime.eye[3] != 0.f ? runtime.positions.inverse_view_projection : std::array<float, 16>{}),
+          .places = (traced ? bridge.rt_positions.srv.Get() : nullptr),
+          .sun = bridge.rt_sun.srv.Get(),
+          .bounce = bounce,
+          .reflection = (reflected ? bridge.rt_reflection.srv.Get() : nullptr),
+          .reflection_whole = reflected && runtime.reflect_whole,
+          .reflection_lobe = runtime.settings.reflection_squared_lobe,
+          .reflection_occlusion = shader_injection.reflection_occlusion,
+          .eye = {runtime.eye[0], runtime.eye[1], runtime.eye[2]},
+          .ray_reconstruction = bridge.reconstructing,
+      };
+      if (torch_frame == runtime.frame) {
+        // As the torches' draws added them (torch_di.hpp OnLightDraw): NRD's pair alone puts their matte light into the bounce, and only where it could.
+        // Else in their two parts; a sum (its draw in parts could not be made) says nothing of either and lends nothing.
+        frame.torches_shine = runtime.torch_light_frame == runtime.frame && runtime.torch_light == twattila::torch_pair::TorchLight::SHINE;
+        if (frame.torches_shine || torch_parts_frame == runtime.frame) {
+          frame.torches = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()};
+        }
+      }
+      return frame;
+    });
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::borrowed_ground::OnDestroyDevice);
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::borrowed_draws::OnDestroyDevice);
+  }
 #endif
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
@@ -6105,6 +6171,12 @@ void DetachAddon() {
     reshade::unregister_event<reshade::addon_event::copy_resource>(OnLateLightCopy);
     twattila::late_light::Uninstall();
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::borrowed_draws::OnDestroyDevice);
+  twattila::borrowed_draws::Uninstall();
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::borrowed_ground::OnDestroyDevice);
+  twattila::borrowed_ground::Uninstall();
+#endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   if constexpr (ATTILA64) {

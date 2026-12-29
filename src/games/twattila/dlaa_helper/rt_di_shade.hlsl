@@ -12,13 +12,17 @@
 // into the denoiser's own two inputs, raw, with the metres to the picked point; rt_nrd_front.hlsl NRD_FRONT_PAIR packs them
 // [NV: RTXDI FullSample ShadeSamples.hlsl:53-88, ShadingHelpers.hlsli:54-122 (ShadeSurfaceWithLightSample)]. And how bright each part
 // is, for NRD's history confidence (rt_di_gradient.hlsl).
+// DI_PARTS (R-3372, dlaa_bridge.h RT_DI_PARTS): the finished light in the same two parts for the addon, in place of the one sum: the matte light
+// without the material's colour, the shine with its own [NV: RTX Remix a437ee8 composite_alpha_blend.comp.slang:52-70, what a see-through thing
+// takes from the ground; RTXDI FullSample ShadeSamples.hlsl:53-88, the matte light without the colour from the start].
 // With the sun in the memory (DI_SUN) its share of each pixel into sun_share, for the game's own sun draw: K = the exact ray of
 // the picked point of its disk times RTXDI's weight, a ratio estimator [Heitz, Hill, McGuire, "Combining Analytic Direct
 // Illumination and Stochastic Shadows", I3D 2018 (NVIDIA Research); NV: NRD README.md, shadows of many lights: sum(L x S) /
 // sum(L)]. The two together are the pixel's one pick, so K is 0 where a torch was
 // kept, and above 1 where the sun was.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_shade.h
-// -Vn RT_DI_SHADE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SHADE_OMM; both with -D DI_PAIR: RT_DI_SHADE_PAIR.
+// -Vn RT_DI_SHADE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SHADE_OMM; both with -D DI_PAIR: RT_DI_SHADE_PAIR, with -D DI_PARTS:
+// RT_DI_SHADE_PARTS.
 #define TW_POINT_LIGHT_PARTS
 #define SMOKE_READ  // this pass's rays may meet the smoke: never beside LAST_SCENE_PASS
 #include "./rt_scene.hlsli"
@@ -115,6 +119,13 @@ void DiStore(uint2 pixel, uint model, float3 light) {
   di_light[0][pixel] = float4((model == TW_POINT_LIGHT_SLM) ? kept + 0.5f * binade * exp2(-bits[0]) : 0.f, 0.f);
   di_light[1][pixel] = float4((model == TW_POINT_LIGHT_SKIN) ? kept + 0.5f * binade * exp2(-bits[1]) : 0.f, 0.f);
 }
+#if defined(DI_PARTS)
+// The same two textures by part, both models in each: matte x TwPointLightMatteColour + shine is DiStore's light.
+void DiStoreParts(uint2 pixel, float3 matte, float3 shine) {
+  di_light[0][pixel] = float4(DiRounded(DiKept(matte), (di_flags & DI_LIGHT_R11G11B10) != 0u), 0.f);
+  di_light[1][pixel] = float4(DiRounded(DiKept(shine), (di_flags & (DI_LIGHT_R11G11B10 << 1)) != 0u), 0.f);
+}
+#endif
 #endif
 
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/DI/ShadeSamples.hlsl:33 the shading pass: the
@@ -134,7 +145,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   float4 matte = 0.f, shine = 0.f;
   float2 brightness = 0.f;
 #else
+#if defined(DI_PARTS)
+  float3 matte = 0.f, shine = 0.f;
+#else
   float3 light = 0.f;
+#endif
   RAB_LightSample kept = RAB_EmptyLightSample();
   float kept_weight = 0.f;
 #endif
@@ -160,6 +175,15 @@ void main(uint3 id : SV_DispatchThreadID) {
         DiPairLight(surface.texel, surface.position, light_sample.light, false, light_sample.position, reaching, sun[uint2(1, 0)].xyz, matte.rgb, shine.rgb,
                     brightness);
         matte.w = shine.w = distance(surface.position, light_sample.position);
+#elif defined(DI_PARTS)
+        DiLight(surface.texel, surface.position, torch, light_sample.position, matte, shine);
+        if (torch.real) {
+          // As below, each lobe as the picture gets it.
+          matte *= TorchSampleShare(matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * reaching);
+          shine *= TorchSampleShare(shine * reaching);
+        }
+        matte *= reaching;
+        shine *= reaching;
 #else
         if (torch.real) {
           // Each lobe is cut alone [NV: dxvk-remix integrator_direct.slangh:556-559].
@@ -178,7 +202,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   pair_specular[id.xy] = shine;
   torch_luminance[DiParity()][id.xy] = brightness;
 #else
+#if defined(DI_PARTS)
+  DiStoreParts(id.xy, matte, shine);
+#else
   DiStore(id.xy, surface.texel.w & 0xFFu, light);
+#endif
   if ((di_flags & DI_SUN) != 0u) StoreSun(id.xy, surface, kept, kept_weight);
   if ((di_flags & DI_SKY) != 0u) StoreSky(id.xy, surface, kept, kept_weight);
 #endif

@@ -279,12 +279,18 @@ if (-not $NoLock) {
 }
 try {
   $env:RENODX_TW_DI_LIVE_STENCIL = $null
+  $env:RENODX_TW_BORROWED_LIGHT = $null
   & (Join-Path $testBuild 'torch_di_host.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test failed' }
   $env:RENODX_TW_DI_LIVE_STENCIL = '1'
   & (Join-Path $testBuild 'torch_di_host.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test failed (the live stencil)' }
+  $env:RENODX_TW_DI_LIVE_STENCIL = $null
+  $env:RENODX_TW_BORROWED_LIGHT = '1'
+  & (Join-Path $testBuild 'torch_di_host.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test failed (the light in two parts)' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
   $env:RENODX_TW_DI_LIVE_STENCIL = $null
+  $env:RENODX_TW_BORROWED_LIGHT = $null
 }

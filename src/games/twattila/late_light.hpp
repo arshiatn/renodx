@@ -19,7 +19,7 @@
 //    that draw alone and which can not trace. Its light is A + visibility x B, so the two draws hold all of it.
 // 3. The same draw with our geometry and pixel shader: the surface's depth and its triangle's normal, for the helper. A solid thing's
 //    dark draw writes them itself (surface_export.hpp): no draw more, and no list of its vertex shaders.
-// 4. At the first copy of the depth or the light, bind of other targets, or reader of the light: the helper's request (the
+// 4. At the first copy of the depth or the light, bind of other targets, reader of the light, or another draw over what fades: the helper's request (the
 //    rays from that surface), then one full-screen pass mixes lit and dark by its visibility, written whole from a copy of the
 //    light, as NVIDIA writes a see-through surface's colour (GlassPass.hlsl:300-312).
 // The host's functions (Install) carry what the add-on's other modules know; a frame that misses one condition is today's.
@@ -49,6 +49,7 @@
 #include <embed/shaders.h>
 
 #include "../../utils/command_action.hpp"
+#include "../../utils/command_action_fast.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/state.hpp"
@@ -60,6 +61,7 @@
 #include "./late_surface_plane_gs.h"
 #include "./late_surface_river_gs.h"
 #include "./late_surface_sea_gs.h"
+#include "./output_bindings.hpp"
 #include "./particle_history.hpp"
 #include "./surface_export.hpp"
 
@@ -145,7 +147,8 @@ struct Host {
 enum class Trigger : uint8_t { NONE,
                                COPY,
                                BIND,
-                               READER };
+                               READER,
+                               DRAW };
 
 // One group's of a frame, for the frame trace's marks and the test.
 struct Report {
@@ -308,6 +311,7 @@ static std::array<Report, GROUPS.size()> reports;
 static std::array<uint64_t, GROUPS.size()> resolved_frames = {UINT64_MAX, UINT64_MAX};
 static bool unresolved_logged = false;
 static std::atomic_bool waiting = false;
+static std::vector<uint32_t> solid_shaders;    // the solid group's, sorted: OnLateDraw asks at each of their draws
 static std::map<uint32_t, bool> noted_solids;  // NoteSolid's: the solid shaders drawn so far, and whether a draw of theirs was taken
 
 // A line in the log for the first draw of a solid shader and its first taken one: most were never seen in a recording.
@@ -315,24 +319,8 @@ inline void NoteSolid(ID3D11DeviceContext* native, uint32_t pixel_shader, bool t
   const auto [noted, first] = noted_solids.try_emplace(pixel_shader, taken);
   if (!first && (noted->second || !taken)) return;
   noted->second = taken;
-  ComPtr<ID3D11RenderTargetView> target;
-  ComPtr<ID3D11BlendState> blend;
-  ComPtr<ID3D11DepthStencilState> depth_state;
-  std::array<float, 4> blend_factor = {};
-  UINT mask_or_reference = 0;
-  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
-  native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &mask_or_reference);
-  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &mask_or_reference);
-  D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
-  D3D11_BLEND_DESC blend_desc = {};
-  D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
-  if (target) target->GetDesc(&target_desc);
-  if (blend) blend->GetDesc(&blend_desc);
-  if (depth_state) depth_state->GetDesc(&depth_desc);
-  renodx::utils::log::i(std::format("[Total War] Late light: solid shader {:08X} drawn for the first time, {}: target format {}, {}, depth {}.", pixel_shader,
-                                    (taken ? "with the rays' sun" : "as the game has it"), static_cast<int>(target_desc.Format),
-                                    (blend_desc.RenderTarget[0].BlendEnable != FALSE ? std::format("blended {}/{}/{}", static_cast<int>(blend_desc.RenderTarget[0].SrcBlend), static_cast<int>(blend_desc.RenderTarget[0].DestBlend), static_cast<int>(blend_desc.RenderTarget[0].BlendOp)) : "not blended"),
-                                    (depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL ? "written" : "not written")));
+  renodx::utils::log::i(std::format("[Total War] Late light: solid shader {:08X} drawn for the first time, {}: {}.", pixel_shader,
+                                    (taken ? "with the rays' sun" : "as the game has it"), OutputState(native)));
 }
 
 // The taken draw in full shadow, then its surface, all that is bound for it standing before and after (t49 and t50: null).
@@ -778,11 +766,37 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   native->OMSetRenderTargets(1, late.light_target.GetAddressOf(), nullptr);
   native->Draw(3, 0);
   if (frame_trace::Tracing()) {
-    constexpr std::array<std::string_view, 4> TRIGGER_NAMES = {"nothing", "a copy", "a bind", "its reader"};
+    constexpr std::array<std::string_view, 5> TRIGGER_NAMES = {"nothing", "a copy", "a bind", "its reader", "another draw"};
     frame_trace::Mark(std::format("late light, {}: {} draws mixed at {}{}, {} left for their other blending, the helper {}", (group.solid ? "solid things" : "water"), report.draws,
                                   TRIGGER_NAMES.at(static_cast<size_t>(trigger)), (report.blended ? " (the game blends)" : ""), report.other_blend,
                                   (report.answered ? "answered" : "did not answer")));
   }
+}
+
+// Before a draw that is not taken: over a solid group's picture it ends the group, for the mix writes that picture whole and would take
+// away what was laid over it. As NVIDIA's order: the see-through goes on the finished light of the solid (rtx_composite.cpp, the head of this file).
+inline void OnOtherDraw(ID3D11DeviceContext* native) {
+  if (!waiting.load(std::memory_order_relaxed) || !GROUPS.at(pending.layer).solid) return;
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  if (!target) return;
+  ComPtr<ID3D11Resource> picture;
+  target->GetResource(picture.GetAddressOf());
+  if (picture != pending.light) return;
+  // The depth alone leaves the picture as it is.
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
+  if (!pixel_shader) return;
+  ComPtr<ID3D11BlendState> blend;
+  std::array<float, 4> blend_factor = {};
+  UINT sample_mask = 0;
+  native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &sample_mask);
+  if (blend) {
+    D3D11_BLEND_DESC blend_desc = {};
+    blend->GetDesc(&blend_desc);
+    if (blend_desc.RenderTarget[0].RenderTargetWriteMask == 0) return;
+  }
+  Resolve(native, Trigger::DRAW);
 }
 
 }  // namespace internal
@@ -803,13 +817,30 @@ constexpr auto OnLateDraw = []<typename Context>(Context& command) -> renodx::ut
     if (std::ranges::find(internal::WATER_PIXEL_SHADERS, command.matched_shader_hash) == internal::WATER_PIXEL_SHADERS.end()) {
       internal::NoteSolid(native, command.matched_shader_hash, taken);
     }
-    if (!taken) return {};
+    if (!taken) {
+      internal::OnOtherDraw(native);
+      return {};
+    }
     return {.post_callback = [](Context& post, const void*) { internal::AfterDraw(post.arguments); }};
   }
 };
 
 // Whether late light waits for its mix: asked first at each trigger, all a frame without late draws pays.
 inline bool Waiting() { return internal::waiting.load(std::memory_order_relaxed); }
+
+// Every draw while late light waits, but the solid group's own, which OnLateDraw asks.
+constexpr auto OnEveryDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!Waiting()) return {};
+  if constexpr (Context::ArgumentType::COMMAND_TYPE != renodx::utils::command_action::COMMAND_TYPE_INDIRECT) {
+    if (std::ranges::binary_search(internal::solid_shaders, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader))) return {};
+  }
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    internal::OnOtherDraw(native);
+  }
+  return {};
+};
 
 // The triggers, each at its place in the add-on.
 // The game copies `source` (the depth, or the light buffer: a copy reads it without a bind).
@@ -916,12 +947,18 @@ inline void Install(const Host& host) {
   std::ranges::for_each(internal::WATER_PIXEL_SHADERS, take);
   // The solid things' light alone waits for the switch: their surface serves Ray Reconstruction without it.
   if (surface_export::Asked()) {
-    std::ranges::for_each(surface_export::Shaders(), take);
+    internal::solid_shaders = surface_export::Shaders();
+    std::ranges::sort(internal::solid_shaders);
+    std::ranges::for_each(internal::solid_shaders, take);
+    renodx::utils::command_action::Register(OnEveryDraw, {.shader_hash = 0u, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW | renodx::utils::command_action::COMMAND_TYPE_INDIRECT});
+    renodx::utils::command_action::fast::SetGate(OnEveryDraw, {.active = [](reshade::api::command_list*) { return Waiting(); }});
   }
 }
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnLateDraw);
+  renodx::utils::command_action::fast::ClearGate(OnEveryDraw);
+  renodx::utils::command_action::Unregister(OnEveryDraw);
   Release();
 }
 

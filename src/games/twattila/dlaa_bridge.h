@@ -80,7 +80,9 @@ namespace twattila::dlaa_bridge {
 // own behind it. An older helper would answer with the noise as it is: refused.
 // v113 (R-3372): the traced reflection on the solid late surfaces, at the block's end (rt_late_reflection).
 // v114 (R-3372): the path-traced torches on them, at the block's end (rt_late_torches).
-constexpr uint32_t VERSION = 114;
+// v115 (no bytes, R-3372): a DI request may ask the torches' light in its two parts (RT_DI_PARTS). An older helper would answer with the sum,
+// which the addon's draw then reads as parts: refused.
+constexpr uint32_t VERSION = 115;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -96,6 +98,7 @@ constexpr uint32_t RR_LAST_GUIDES_VERSION = 96;  // its own landing's number; a 
 constexpr uint32_t RT_LATE_BOUNCE_VERSION = 111;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_LATE_REFLECTION_VERSION = 113;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_LATE_TORCHES_VERSION = 114;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_TORCH_PARTS_VERSION = 115;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -250,6 +253,12 @@ constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
 // Torch Light Quality, three bits beside RT_DI_LIGHTS (no version of their own: an older helper ignores them): which of RTXDI's presets the
 // torches' passes run, by rt_di_presets.hpp TorchQuality's numbers; 0: the torches' own set, as before the bits.
 constexpr uint32_t RT_DI_TORCH_QUALITY_SHIFT = 16;
+// The torches' light in two parts, a DI request's (RT_TORCH_PARTS_VERSION; R-3372): rt_di_light[0] the matte light without the material's colour,
+// rt_di_light[1] the shine with its own, both light models in each, in place of a texture for each model; the matte light x the pixel's matte
+// colour (tw_point_light.hlsli TwPointLightMatteColour) + the shine = the light those have without it. What is half see-through borrows the
+// two apart [NV: RTX Remix a437ee8 composite_alpha_blend.comp.slang:52-70]. Under RT_DI_NRD too where the torches are cleaned alone; not
+// with RT_DI_BEFORE_BOUNCE, whose Light Bounce takes the matte light (the bit does nothing there).
+constexpr uint32_t RT_DI_PARTS = 2097152;
 constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
 // NVIDIA's fog march (v90, a trace request's, with RT_FOG_SHADOWS; dlaa_helper/rt_fog_march.hlsl): the helper marches the fog into
 // Shared::rt_fog_march and answers RT_DI_OK_VOLUME. Until RT_VOLUME_ANSWER_FRAMES requests in a row have run it, and in any request it

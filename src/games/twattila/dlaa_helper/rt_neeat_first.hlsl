@@ -8,7 +8,8 @@
 // the same two textures. No reuse between pixels or frames [NV: RTXPT uses NEE-AT without ReSTIR DI at the first surface,
 // SampleCommon\CommandLine.h:45-46]. This software contains source code provided by NVIDIA Corporation.
 // Build: as rt_di_shade (-D PATH_DI -D PATH_REGIR, RTXDI's -I) and rt_neeat.hlsli's, its three pairs of picks. With LATE_SURFACE
-// (rt_neeat_late): the same from the solid late surfaces (rt_late_torches.hlsli), its picks the request's.
+// (rt_neeat_late): the same from the solid late surfaces (rt_late_torches.hlsli), its picks the request's. With DI_PARTS (rt_neeat_first_*_parts):
+// the light by part, as rt_di_shade's build of that name.
 // PATH_NEEAT: rt_camera.hlsli's constants for it. DiStore lives in the shading pass's file, under its main: that name is set aside here.
 #define PATH_NEEAT
 #define main DiShadeMain
@@ -52,7 +53,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
   first.surface = RAB_GetGBufferSurface(int2(id.xy), false);
 #endif
+#if defined(DI_PARTS)
+  float3 matte_light = 0.f, shine_light = 0.f;
+#else
   float3 light = 0.f;
+#endif
   if (RAB_IsSurfaceValid(first.surface)) {
 #if defined(LATE_SURFACE)
     const uint picks = DIM_LATE_TORCHES;
@@ -80,13 +85,28 @@ void main(uint3 id : SV_DispatchThreadID) {
       picked.position = pick.light_point;
       const float3 start = DiStart(first.surface, picked);
       if (!DiVisible(start, pick.light_point)) continue;
+#if defined(DI_PARTS)
+      // The pick's light once more, by part; what reaches the pixel and the weight are the sum's.
+      const DiLocalLight torch = DiLightOf(pick.light, false);
+      const float reaching = TorchFogLeft(torch.real, pick.light_point, first.surface.position)
+                             * TorchSmokeLeft(start, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));
+      pick.arriving *= reaching;
+      const float weight = reaching * NeeatWeight(light_sampler, pick, path, rng);
+      float3 matte, shine;
+      DiLight(first.surface.texel, first.surface.position, torch, pick.light_point, matte, shine);
+      matte_light += matte * weight;
+      shine_light += shine * weight;
+#else
       pick.arriving *= TorchFogLeft(DiLightOf(pick.light, false).real, pick.light_point, first.surface.position);
       pick.arriving *= TorchSmokeLeft(start, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));
       light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
+#endif
     }
   }
 #if defined(LATE_SURFACE)
   StoreLateTorches(id.xy, first.surface, light);
+#elif defined(DI_PARTS)
+  DiStoreParts(id.xy, matte_light, shine_light);
 #else
   DiStore(id.xy, first.surface.texel.w & 0xFFu, light);
 #endif

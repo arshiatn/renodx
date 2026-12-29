@@ -2095,6 +2095,20 @@ inline bool SharesReach() {
   return mask_of == internal::MaskOf::BOUNCE || mask_of == internal::MaskOf::ALONE_BESIDE_BOUNCE;
 }
 
+// This frame's bounce as the ground's apply reads it, for a pass that wants it without the ground's colour (borrowed_ground.hpp): its views,
+// the traced view's camera and the apply's constants, until the next present. No `constants`: none was traced in this frame.
+struct FrameBounce {
+  internal::ShownBounce shown;
+  ID3D11Buffer* camera = nullptr;
+  ID3D11Buffer* constants = nullptr;
+};
+inline FrameBounce BounceOfFrame() {
+  const auto& runtime = internal::runtime;
+  const std::unique_lock lock(internal::runtime.mutex);
+  if (runtime.objects.traced_frame != runtime.frame) return {};
+  return {.shown = internal::Shown(), .camera = runtime.objects.previous_camera.Get(), .constants = runtime.objects.constants.Get()};
+}
+
 // The march at the frame's first sun draw of the main view (`sun_draw`, its bindings on `native`; ao_at_sun.hpp), after the
 // frame's camera is told (anti_aliasing.hpp NoteMainCamera): the open share into `target`, a texel a render pixel, for this draw and those
 // after it. The G-buffer is whole there: 51 of the game's decals are drawn into it after its own ambient occlusion pass. False: not drawn.

@@ -21,6 +21,7 @@
 // the game does not put on it and no occlusion darkens, as on the ground (rt_di_composite.ps_5_0.hlsl).
 #include "./late_light.hlsli"
 #include "./forward_surface.hlsli"
+#include "./game_ambient.hlsli"
 
 Texture2D<float3> lit : register(t47);              // the light buffer
 Texture2D<float> bed_occlusion : register(t48);     // what the game's draw reads at t49 and t50 without the late light
@@ -48,15 +49,6 @@ cbuffer game_lighting : register(b10)  // its first number
 cbuffer face_rows : register(b11)  // dxbc.hpp FACE_ROWS_SLOT's
 {
   float4 pixel_ways[3];
-}
-
-// The game's own ambient light at `normal`: its cube, higher than wide (the game's own 1, 4, 1), and its scale.
-float3 GameAmbient(float3 normal)
-{
-  const float3 direction = normalize(normal * float3(1.f, 4.f, 1.f));
-  const float3 share = direction * direction;
-  const uint3 side = uint3(3u, 5u, 7u) + ((direction < 0.f) ? 1u : 0u);
-  return (sun.Load(int3(side.x, 0, 0)).rgb * share.x + sun.Load(int3(side.y, 0, 0)).rgb * share.y + sun.Load(int3(side.z, 0, 0)).rgb * share.z) * sun.Load(int3(4, 0, 0)).w;
 }
 
 float4 main(float4 position : SV_Position) : SV_Target0
@@ -89,7 +81,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
       if (bounce.w > 0.f) {
         added = bounce.rgb * bounce_strength;
       } else if ((late_flags & LATE_NO_AMBIENT) != 0u) {
-        added = GameAmbient(own.normal);
+        added = GameAmbient(sun, own.normal);
       }
       added *= own.albedo * (1.f - own.reflectance);
     }

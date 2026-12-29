@@ -19,8 +19,10 @@
 //   had happened (`ran` false, `denoised` on), with another heap and root signature on the list, as the helper's: the packed
 //   light, the bar as above. Three slots on one list; the paths' 100 times, more than a slot has tables. The torches alone at
 //   Strength 0, without a bounce, into R11G11B10; the paths alone without a light texture.
+// - parts_matte, parts_shine: the torches alone in their two parts (rt_nrd_finish.hlsl NRD_FINISH_PARTS, dlaa_bridge.h RT_DI_PARTS), after a Run that
+//   refused: the matte light without the material's colour, the shine with it, each in its R11G11B10 texture; the bar as above.
 // - outside each rect and in the sky: as rt_nrd_finish.hlsl says, in the same rows.
-// tests.exe <finish_pair.cso>
+// tests.exe <finish_pair.cso> <finish_parts.cso>
 // On the graphics card only, never WARP.
 #include <windows.h>
 
@@ -80,8 +82,8 @@ int main(int argc, char** argv) {
   _dup2(_fileno(stdout), _fileno(stderr));
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
   _set_error_mode(_OUT_TO_STDERR);
-  if (argc < 2) {
-    std::printf("usage: tests.exe <finish_pair.cso>\n");
+  if (argc < 3) {
+    std::printf("usage: tests.exe <finish_pair.cso> <finish_parts.cso>\n");
     return 2;
   }
 #define CHECK(x)                                       \
@@ -94,7 +96,9 @@ int main(int argc, char** argv) {
 
   std::ifstream file(argv[1], std::ios::binary);
   const std::vector<char> finish_code{std::istreambuf_iterator<char>(file), {}};
-  CHECK(!finish_code.empty());
+  std::ifstream parts_file(argv[2], std::ios::binary);
+  const std::vector<char> parts_code{std::istreambuf_iterator<char>(parts_file), {}};
+  CHECK(!finish_code.empty() && !parts_code.empty());
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   CHECK(adapter != nullptr);
   ComPtr<ID3D12Debug> debug;
@@ -276,6 +280,7 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> bounce, light;
     std::vector<Half4> bounce_now, light_now;
     std::vector<uint32_t> light_small;
+    enum : uint8_t { WHOLE, MATTE_PART, SHINE_PART } holds = WHOLE;  // what `light` gets
   };
   constexpr uint32_t ALWAYS = PAIR_GUIDES | PAIR_ADD | PAIR_PACK;
   const auto prepared = [&](const char* name, uint32_t flags, float strength, Finish* finish) {
@@ -320,6 +325,8 @@ int main(int argc, char** argv) {
   // What the light and the bounce of `finish` hold where the matte light is `matte` and the shine `shine`.
   const auto torch_light = [](const Finish& finish, size_t channel, float matte, float shine) {
     const auto texel = [](size_t word, size_t byte) { return static_cast<float>((SURFACE[word] >> (byte * 8)) & 255u) / 255.f; };
+    if (finish.holds == Finish::MATTE_PART) return matte;
+    if (finish.holds == Finish::SHINE_PART) matte = 0.f;
     const float matte_colour = texel(1, channel) * texel(1, channel) * (1.f - texel(1, 3));
     return (shine * std::max(0.01f, texel(1, 3) * texel(2, channel))) + (((finish.flags & PAIR_PATHS) == 0) ? matte * matte_colour : 0.f);
   };
@@ -506,6 +513,23 @@ int main(int argc, char** argv) {
   for (Finish& finish : refused) {
     CHECK(read(&finish));
     judge_packed(finish);
+  }
+  {
+    std::array<Finish, 2> parts;
+    CHECK(prepared("parts_matte", PAIR_TORCHES | PAIR_R11G11B10, 0.f, parts.data()) && prepared("parts_shine", PAIR_TORCHES | PAIR_R11G11B10, 0.f, &parts[1])
+          && new_light() && denoiser.MakePartsFinish(parts_code.data(), parts_code.size()) && execute());
+    parts[0].holds = Finish::MATTE_PART;
+    parts[1].holds = Finish::SHINE_PART;
+    other_on_list();
+    const bool ran = denoiser.Run(list.Get(), 1, not_rigid, {}, {}, FRAMES + 2, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr);
+    CHECK(!ran);
+    denoiser.FinishPair(list.Get(), 1, ran, true, surface_texture.Get(), positions_texture.Get(), POSITIONS_VIEW, parts[0].light.Get(), parts[1].light.Get(),
+                        DXGI_FORMAT_R11G11B10_FLOAT, RECT_WIDTH, RECT_HEIGHT, 0.f, parts[0].flags, true);
+    if (!execute()) return 1;
+    for (Finish& finish : parts) {
+      CHECK(read(&finish));
+      judge_packed(finish);
+    }
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return (failures == 0) ? 0 : 1;

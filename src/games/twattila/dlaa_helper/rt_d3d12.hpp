@@ -395,6 +395,8 @@
 #include "rt_di_initial_omm.h"
 #include "rt_di_shade.h"
 #include "rt_di_shade_omm.h"
+#include "rt_di_shade_parts.h"
+#include "rt_di_shade_parts_omm.h"
 #include "rt_di_spatial.h"
 #include "rt_di_spatial_omm.h"
 #include "rt_di_temporal.h"
@@ -416,6 +418,7 @@
 #include "rt_di_shade_pair.h"
 #include "rt_di_shade_pair_omm.h"
 #include "rt_nrd_finish_PAIR.h"
+#include "rt_nrd_finish_PARTS.h"
 #include "rt_nrd_front_PAIR.h"
 // Its history confidence (R-2760, Di).
 #include "rt_di_confidence_BLUR.h"
@@ -434,10 +437,16 @@
 #include "./rt_neeat_d3d12.hpp"
 #include "rt_neeat_first_3_1.h"
 #include "rt_neeat_first_3_1_omm.h"
+#include "rt_neeat_first_3_1_parts.h"
+#include "rt_neeat_first_3_1_parts_omm.h"
 #include "rt_neeat_first_3_2.h"
 #include "rt_neeat_first_3_2_omm.h"
+#include "rt_neeat_first_3_2_parts.h"
+#include "rt_neeat_first_3_2_parts_omm.h"
 #include "rt_neeat_first_5_1.h"
 #include "rt_neeat_first_5_1_omm.h"
+#include "rt_neeat_first_5_1_parts.h"
+#include "rt_neeat_first_5_1_parts_omm.h"
 #include "rt_neeat_inputs.h"
 #include "rt_neeat_late.h"
 #include "rt_neeat_late_omm.h"
@@ -2119,6 +2128,11 @@ class RtScene12 {
       add_query_ahead(RT_DI_TEMPORAL, RT_DI_TEMPORAL_OMM);
       add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
       add_query_ahead(RT_DI_SHADE, RT_DI_SHADE_OMM);
+      if (PartsAhead()) {
+        for (const PartsBuild& build : parts_builds_) {
+          if (!build.code.empty()) add_query_ahead(build.code, build.code_omm);
+        }
+      }
       add_query_ahead(RT_LATE_TORCHES, RT_LATE_TORCHES_OMM);
 #endif
 #if defined(RENODX_NRD_PAIR)
@@ -2512,6 +2526,9 @@ class RtScene12 {
       }
     }
     make_late(RT_LATE_TORCHES, RT_LATE_TORCHES_OMM, &late_torch_pipelines_[0]);
+    if (di_made && PartsAhead()) {
+      for (PartsBuild& build : parts_builds_) MakeParts(&build);
+    }
 #endif
 #if defined(RENODX_NRD_PAIR)
     // None: NRD does not take the torches (EnsurePair).
@@ -12244,7 +12261,12 @@ class RtScene12 {
     // One DI request a decided trace: the record is taken whatever comes of it.
     DiTrace decided = std::exchange(di_trace_, {});
     const bool asked = decided.frame == shared.rt_frame && decided.size == std::array{shared.rt_width, shared.rt_height} && !Lost();
-    const bool passes = asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+    // The light in two parts; not in a request whose light waits for the Light Bounce, which takes the matte one. Without its program the request is
+    // one without passes, never the sum: the add-on's draw takes what it gets for parts.
+    const bool in_parts = asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && shared.version >= dlaa_bridge::RT_TORCH_PARTS_VERSION
+                          && (shared.rt_di_flags & (dlaa_bridge::RT_DI_PARTS | dlaa_bridge::RT_DI_BEFORE_BOUNCE)) == dlaa_bridge::RT_DI_PARTS;
+    ID3D12PipelineState* const parts_program = in_parts ? PartsOf(decided.neeat) : nullptr;
+    const bool passes = asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && (!in_parts || parts_program != nullptr);
     const bool sun_asked = (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0;
     const bool with_sun = passes && decided.sun && sun_asked;
     if (passes && decided.sun != sun_asked) {
@@ -12316,7 +12338,8 @@ class RtScene12 {
       std::array<uint32_t, 12> torch_settings = decided.settings;
 #if defined(RENODX_NRD_PAIR)
       by_nrd = passes && decided.nrd && nrd_asked && pair_.run_frame != decided.frame
-               && EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0);
+               && EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0)
+               && (!in_parts || nrd_pair_.denoiser->MakePartsFinish(std::data(RT_NRD_FINISH_PARTS), std::size(RT_NRD_FINISH_PARTS)));
       if (by_nrd) {
         // A point of the lamp's surface, not its centre, as for Ray Reconstruction: the one reader of the bit in these passes
         // (rt_rtxdi_bridge.hlsli) [NV: FullSample samples it with every denoiser].
@@ -12336,6 +12359,9 @@ class RtScene12 {
       if (passes) {
         DiPreamble(list, decided.di_pass);
         ID3D12PipelineState* shade = di_shade_pipeline_.Get();
+        if (in_parts) {
+          ((decided.neeat != nullptr) ? decided.neeat : shade) = parts_program;
+        }
 #if defined(RENODX_NRD_PAIR)
         if (by_nrd) {
           shade = di_shade_pair_pipeline_.Get();
@@ -12451,12 +12477,13 @@ class RtScene12 {
           std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held = decided.textures;
           held.emplace_back(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           held.emplace_back(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          held.emplace_back(di_light_[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           // The motion as the add-on wrote it for this request, which may be anew since the trace's (RT_SCENE_TRACE_MOTION is each request's).
           decided.view.motion = NrdMotion(shared);
           decided.view.motion_depth = MotionHasDepth(shared);
           // Copies alone may follow: the list has NRD's heap and root signature after it.
           RunPair(list, {.frame = decided.frame, .size = decided.size, .slot = slot_index, .scene = decided.scene, .settings = decided.settings,
-                         .view = decided.view, .flags = PAIR_TORCHES}, held);
+                         .view = decided.view, .flags = PAIR_TORCHES, .parts = in_parts}, held);
         }
 #endif
         // The light surface for the next DI request's temporal pass (NEE-AT has none, and no copy of it is made for it); the DI
@@ -19114,6 +19141,7 @@ class RtScene12 {
     uint32_t flags = 0;                      // rt_nrd_pair.h PAIR_TORCHES, PAIR_PATHS, PAIR_COMPRESSED
     bool resampled = false;                  // the paths are ReSTIR PT's
     float strength = 1.f;                    // the paths' (dlaa_bridge.h rt_bounce_strength)
+    bool parts = false;                      // the torches alone, in two parts (dlaa_bridge.h RT_DI_PARTS)
   };
   // `held`: the shared textures `list` has out of COMMON, and their states; the others go there and back here. After it `list` has NRD's
   // descriptor heap and root signature. False: NRD refused the camera, the light went out as it came.
@@ -19144,6 +19172,9 @@ class RtScene12 {
     if (torches) {
       use(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);  // the front's; the finish reads it as NRD's table has it
       use(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    if (call.parts) {
+      use(di_light_[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     nrd_pair_.denoiser->ToWritten(list);  // the raw torches are in two of them, written already then
@@ -19221,9 +19252,10 @@ class RtScene12 {
     constexpr bool denoised = true;
 #endif
     const DXGI_FORMAT light_format = (torches ? di_light_[0]->GetDesc().Format : DXGI_FORMAT_R11G11B10_FLOAT);
+    ID3D12Resource* const matte = (paths ? bounce_.Get() : (call.parts ? di_light_[0].Get() : nullptr));
     nrd_pair_.denoiser->FinishPair(list, static_cast<UINT>(call.slot), ran, denoised, (torches ? light_surface_.Get() : nullptr), positions_.Get(), POSITIONS_VIEW,
-                                   (paths ? bounce_.Get() : nullptr), (torches ? di_light_[0].Get() : nullptr), light_format, call.size[0], call.size[1], call.strength,
-                                   (call.flags & (PAIR_TORCHES | PAIR_PATHS)) | ((light_format == DXGI_FORMAT_R11G11B10_FLOAT) ? PAIR_R11G11B10 : 0u));
+                                   matte, (torches ? di_light_[call.parts ? 1 : 0].Get() : nullptr), light_format, call.size[0], call.size[1], call.strength,
+                                   (call.flags & (PAIR_TORCHES | PAIR_PATHS)) | ((light_format == DXGI_FORMAT_R11G11B10_FLOAT) ? PAIR_R11G11B10 : 0u), call.parts);
     if (torches) {
       const D3D12_RESOURCE_BARRIER surface_held =
           Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -32212,6 +32244,49 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> di_temporal_pipeline_;
   ComPtr<ID3D12PipelineState> di_spatial_pipeline_;
   ComPtr<ID3D12PipelineState> di_shade_pipeline_;
+  // The light in two parts (dlaa_bridge.h RT_DI_PARTS): RTXDI's shading, then NEE-AT's picks in the order of `neeat_first_pipelines_`. Only a switch of the
+  // add-on asks for them, so they are made ahead where it stands (PartsAhead), else at the first such request, and no other program waits for them or
+  // fails with them [NV: RTX Remix RtxOptions.md:776, ahead is what a player's menus reach].
+  struct PartsBuild {
+    std::span<const unsigned char> code;
+    std::span<const unsigned char> code_omm;
+    ComPtr<ID3D12PipelineState> pipeline;
+    bool failed = false;
+  };
+  std::array<PartsBuild, 4> parts_builds_ = {{
+      {.code = RT_DI_SHADE_PARTS, .code_omm = RT_DI_SHADE_PARTS_OMM},
+#if defined(RENODX_NEEAT)
+      {.code = RT_NEEAT_FIRST_3_2_PARTS, .code_omm = RT_NEEAT_FIRST_3_2_PARTS_OMM},
+      {.code = RT_NEEAT_FIRST_5_1_PARTS, .code_omm = RT_NEEAT_FIRST_5_1_PARTS_OMM},
+      {.code = RT_NEEAT_FIRST_3_1_PARTS, .code_omm = RT_NEEAT_FIRST_3_1_PARTS_OMM},
+#endif
+  }};
+  static bool PartsAhead() { return GetEnvironmentVariableW(L"RENODX_TW_BORROWED_LIGHT", nullptr, 0) != 0; }
+  void MakeParts(PartsBuild* build) {
+    const std::span<const unsigned char> code = (dxr12_ ? build->code_omm : build->code);
+    if (code.empty() || build->pipeline || build->failed) return;
+#if defined(RENODX_RECORDER)
+    static const bool refused = GetEnvironmentVariableW(L"RENODX_TW_TEST_PARTS_REFUSED", nullptr, 0) != 0;  // tests: as if the driver refused it
+#else
+    constexpr bool refused = false;
+#endif
+    if (refused || !MakePso(code.data(), code.size(), &build->pipeline)) {
+      build->pipeline.Reset();
+      build->failed = true;
+      slow_report_ += std::format("{}[TW ray tracing] The torches' light in two parts: its program could not be made, the game's torches stay on.", slow_report_.empty() ? "" : "\n");
+    }
+  }
+  // The program that writes the light in two parts in place of `picks` (NEE-AT's of this frame; null: RTXDI's shading). Null: it can not be made.
+  ID3D12PipelineState* PartsOf(ID3D12PipelineState* picks) {
+    size_t place = 0;
+#if defined(RENODX_NEEAT)
+    if (picks != nullptr) {
+      place = 1 + static_cast<size_t>(std::ranges::find(neeat_first_pipelines_, picks, &ComPtr<ID3D12PipelineState>::Get) - neeat_first_pipelines_.begin());
+    }
+#endif
+    MakeParts(&parts_builds_[place]);
+    return parts_builds_[place].pipeline.Get();
+  }
 #if defined(RENODX_NRD_PAIR)
   ComPtr<ID3D12PipelineState> di_shade_pair_pipeline_;
   // The pair's history confidence (rt_di_gradient, rt_di_confidence's four; without the first: none).

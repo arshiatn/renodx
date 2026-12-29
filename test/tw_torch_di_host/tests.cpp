@@ -4,6 +4,7 @@
 // and answers it. tw_torch_di has the passes' pixels; here: who asks, what goes out, what is bound at the light draws.
 // Built on copies of those headers whose edited lines switch at run time (run.ps1, HOST_MUTANTS): every gate with none on,
 // then once a mutant, whose gate has to fail. RENODX_TW_DI_LIVE_STENCIL=1 (read once a process): the live stencil's gate alone.
+// RENODX_TW_BORROWED_LIGHT=1: the light request in two parts, its gate alone (without it every gate wants the request without that bit).
 // torch_di_host.exe
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header
 
@@ -564,13 +565,15 @@ static bool AllBound(const FrameOut& frame) {
 static bool NoneBound(const FrameOut& frame) {
   return !frame.seen.empty() && std::ranges::none_of(frame.seen, [](const Seen& seen) { return seen.mask || seen.lights || seen.mask_after; });
 }
+// What the light request carries beside RT_DI_LIGHTS: RT_DI_PARTS when half see-through things borrow light.
+static uint32_t torch_parts = 0;
 // A frame that asked and got its DI light.
 static bool Lit(const FrameOut& frame) {
   const Request* scene_request = Asked(frame, 1);
   const Request* di_request = Asked(frame, 4);
   const auto now = static_cast<uint32_t>(core::internal::runtime.frame);
   return frame.words == 2u && frame.lights == LIGHTS && Kinds(frame, 1) == 1 && Kinds(frame, 4) == 1 && scene_request->di_flags == bridge_api::RT_DI_LIGHTS
-         && di_request->di_flags == bridge_api::RT_DI_LIGHTS && di_request->frame == now && di_request->width == WIDTH && di_request->height == HEIGHT
+         && di_request->di_flags == (bridge_api::RT_DI_LIGHTS | torch_parts) && di_request->frame == now && di_request->width == WIDTH && di_request->height == HEIGHT
          && frame.composited && AllBound(frame);
 }
 // A frame that did not ask: the lights traced as without the row.
@@ -1951,6 +1954,13 @@ int main() {
     Restart(&scene);
     const bool ok = LiveStencil(&scene);
     std::printf("%s RENODX_TW_DI_LIVE_STENCIL=1: the live stencil read, no copy\n", ok ? "PASS" : "FAIL");
+    failed += ok ? 0 : 1;
+  } else if (twattila::surface_export::BorrowAsked()) {
+    torch_parts = bridge_api::RT_DI_PARTS;
+    Restart(&scene);
+    const auto& state = host::internal::state;
+    const bool ok = AskedFrames(&scene) && state.parts_frame == state.composited_frame && state.objects.composite_parts != nullptr;
+    std::printf("%s RENODX_TW_BORROWED_LIGHT=1: the torches' light asked for in its two parts\n", ok ? "PASS" : "FAIL");
     failed += ok ? 0 : 1;
   } else {
     for (const Gate& gate : GATES) {

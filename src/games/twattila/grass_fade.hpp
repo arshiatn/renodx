@@ -219,6 +219,12 @@ constexpr auto OnGrassDraw = []<typename Context>(Context& command) -> renodx::u
   }
 };
 
+// `code`, a build of our own of the game's pixel shader `hash`, with the fade: a draw that binds it in place of the game's has cb8 by the game's
+// hash (OnGrassDraw). Empty: no grass shader.
+inline std::vector<uint8_t> PatchBuild(std::span<const uint8_t> code, uint32_t hash) {
+  return (std::ranges::find(internal::runtime.hashes, hash) != internal::runtime.hashes.end() ? internal::Patch(code, false) : std::vector<uint8_t>());
+}
+
 // Every present: Grass Height Distance (1: the game's 100 m).
 inline void Update(float height_distance) {
   internal::height_distance.store(std::max(height_distance, 0.009998622f), std::memory_order_relaxed);

@@ -65,7 +65,7 @@ inline constexpr std::array<uint32_t, 10> SLM_LOWDEF_SHADERS = {0x89FF812E, 0xB8
 // frame F-3 is picked at F+1's trace, 4 frames), so no light a lowdef draw drew can still be in a DI request's list.
 inline constexpr uint64_t LOWDEF_FRAMES = 5;
 inline constexpr uint64_t NO_FRAME = UINT64_MAX;
-// The composite's own pixel shader slots (rt_di_composite: t40 / t41 the DI textures).
+// The composite's own pixel shader slots (rt_di_composite: t40 / t41 the DI textures; rt_di_composite_parts: t42 the light surface too).
 inline constexpr UINT DI_LIGHT_SLOT = 40;
 
 // The set's three textures (dlaa_bridge Prepare's when the row asks; dlaa_bridge.h's RT_DI_LIGHTS rules): the light
@@ -76,6 +76,7 @@ struct SetViews {
   std::array<ID3D11UnorderedAccessView*, 2> di_light_uavs = {};
   std::array<ID3D11ShaderResourceView*, 2> di_light_views = {};
   std::array<ID3D11UnorderedAccessView*, 2> sun_share_uavs = {};
+  ID3D11ShaderResourceView* light_surface_view = nullptr;  // read with LightDraw::parts alone
 };
 
 // One point-light or sun draw as the host sees it (pre callback).
@@ -90,6 +91,8 @@ struct LightDraw {
   bool low_definition = false;  // a sun draw's (light_bounce::SunDraw)
   UINT channel_slot = 0;  // where the draw's G-buffer channels 1-3 begin
   bool torch_real = false;  // Settings::torch_real in effect
+  // The torches' light is asked in its two parts (dlaa_bridge.h RT_DI_PARTS). Not for a request before the Light Bounce, which takes the matte light.
+  bool parts = false;
   // Not a light draw: the end of the main view's sun draws, with the last one's targets, viewport and G-buffer views bound. Real
   // torches light the picture also where the game draws none of them, so the frame's pass and its composite run here.
   bool sun_end = false;
@@ -127,6 +130,7 @@ struct State {
     ComPtr<ID3D11Buffer> pack_constants;
     ComPtr<ID3D11VertexShader> full_screen;
     ComPtr<ID3D11PixelShader> composite;
+    ComPtr<ID3D11PixelShader> composite_parts;  // made at the first request in parts
     ComPtr<ID3D11BlendState> add;
     ComPtr<ID3D11RasterizerState> rasterizer;
     ComPtr<ID3D11DepthStencilState> no_depth;
@@ -152,6 +156,7 @@ struct State {
   uint64_t sun_lowdef_frame = NO_FRAME;  // the last main-view low-definition one's: no sun in the memory for LOWDEF_FRAMES
   uint64_t composite_frame = NO_FRAME;  // the frame whose DI request was sent: its composite is due (torches asked)
   uint64_t composited_frame = NO_FRAME;
+  uint64_t parts_frame = NO_FRAME;  // the frame whose DI request asked the light in its two parts
   uint64_t check_failures = 0;  // main-view first light draws that failed the checks (S-S8 prints it)
   bool any_light_draw = false;  // since the add-on loaded, destroy_device kept (the host's session-end line)
   bool copy_failure_logged = false;
@@ -386,6 +391,7 @@ template <typename RequestDi, typename MarkPass>
                            const RequestDi& request_di, const MarkPass& mark_pass) {
   std::optional<uint32_t> di_flags;
   bool lights_back = false;
+  bool parts = false;
   {
     std::unique_lock lock(state->mutex);
     if (state->light_frame != draw.frame) {
@@ -469,7 +475,12 @@ template <typename RequestDi, typename MarkPass>
               }
             }
           }
-          di_flags = dlaa_bridge::RT_DI_LIGHTS | (draw.sun_asked ? dlaa_bridge::RT_DI_SUN : 0u);
+          if (draw.parts) {
+            parts = objects.composite_parts != nullptr
+                    || SUCCEEDED(checked.device->CreatePixelShader(__rt_di_composite_parts.data(), __rt_di_composite_parts.size(), nullptr,
+                                                                   objects.composite_parts.ReleaseAndGetAddressOf()));
+          }
+          di_flags = dlaa_bridge::RT_DI_LIGHTS | (draw.sun_asked ? dlaa_bridge::RT_DI_SUN : 0u) | (parts ? dlaa_bridge::RT_DI_PARTS : 0u);
         } else {
           // The helper's request pair stays whole (dlaa_bridge.h: a DI request follows a trace that asked): flags 0, no pass.
           di_flags = 0u;
@@ -485,6 +496,9 @@ template <typename RequestDi, typename MarkPass>
       if (draw.asked) {
         std::unique_lock lock(state->mutex);
         state->composite_frame = draw.frame;
+        if (parts) {
+          state->parts_frame = draw.frame;
+        }
       }
     } else {
       lights_back = draw.asked;
@@ -531,6 +545,7 @@ template <typename RequestDi, typename MarkPass>
   if (!due) return lights_back;
   if (state->composited_frame == draw.frame) return false;
   state->composited_frame = draw.frame;
+  const bool parts = state->parts_frame == draw.frame && draw.light == torch_pair::TorchLight::OWN;
   const auto composite_mark = mark_pass("rt_di_composite");
 
   // The game's state the composite changes, put back after (the draw's targets and viewport stay bound: the composite
@@ -552,8 +567,10 @@ template <typename RequestDi, typename MarkPass>
   context->OMGetBlendState(game_blend.GetAddressOf(), game_blend_factor.data(), &game_sample_mask);
   ComPtr<ID3D11PixelShader> game_pixel_shader;
   context->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
-  std::array<ID3D11ShaderResourceView*, 2> game_views = {};
-  context->PSGetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(game_views.size()), game_views.data());
+  const std::array<ID3D11ShaderResourceView*, 3> own_views = {set.di_light_views[0], set.di_light_views[1], set.light_surface_view};
+  std::array<ID3D11ShaderResourceView*, own_views.size()> game_views = {};
+  const UINT view_count = (parts ? 3 : 2);
+  context->PSGetShaderResources(DI_LIGHT_SLOT, view_count, game_views.data());
 
   context->IASetInputLayout(nullptr);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -561,11 +578,12 @@ template <typename RequestDi, typename MarkPass>
   context->RSSetState(objects.rasterizer.Get());
   context->OMSetDepthStencilState(objects.no_depth.Get(), 0);
   context->OMSetBlendState(objects.add.Get(), nullptr, 0xFFFFFFFF);
-  context->PSSetShader(objects.composite.Get(), nullptr, 0);
-  context->PSSetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(set.di_light_views.size()), set.di_light_views.data());
+  const auto& composite = (parts ? objects.composite_parts : objects.composite);
+  context->PSSetShader(composite.Get(), nullptr, 0);
+  context->PSSetShaderResources(DI_LIGHT_SLOT, view_count, own_views.data());
   context->Draw(3, 0);
 
-  context->PSSetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(game_views.size()), game_views.data());
+  context->PSSetShaderResources(DI_LIGHT_SLOT, view_count, game_views.data());
   for (ID3D11ShaderResourceView* view : game_views) {
     if (view != nullptr) {
       view->Release();
