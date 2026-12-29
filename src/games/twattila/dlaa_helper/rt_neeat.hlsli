@@ -13,7 +13,8 @@
 // training paths) also -D RTXPT_SKIP_NEEAT_FEEDBACK=1 [NV: Config.h:53-60]. At the first surfaces the picks are compiled in, one
 // build for each pair in rt_neeat_host.hpp NEEAT_PICKS, by RTXPT's own names: -D RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=<torches
 // looked at for a ray> -D RTXPT_NEE_FULL_SAMPLE_COUNT=<shadow rays a surface> [NV: Sample.cpp:1320-1326 "It helps performance a
-// lot when these are baked in"]. Without them (the paths, whose builds are many) they are the request's, RTXPT's other form [NV:
+// lot when these are baked in"]. A build with both kinds of path (CACHE_PATH) gets none of these words, it
+// asks at run time. Without them (the paths, whose builds are many) they are the request's, RTXPT's other form [NV:
 // PathTracerNEE.hlsli:289-293, :322-328 PtConsts.NEECandidateSamples, NEEFullSamples]. The tiles' lists (rt_neeat_host.hpp
 // NEEAT_LIST_SIZES) are the same two ways: -D NEEAT_QUALITY_PRESET=<0 to 2>, NVIDIA's own name, or the request's.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_
@@ -74,7 +75,9 @@ NEEAT_VOTES RWTexture2D<float> neeat_vote_weight : register(u0, space2);
 NEEAT_VOTES RWTexture2D<uint> neeat_vote_light : register(u1, space2);
 // The firefly filter's threshold of this pass, 0: no filter. SHaRC's training paths have their own in every DLSS mode: strength
 // 0.50, and 1 ray compiled in [NV: SharcIntegration.h:56-58, SharcIntegration.cpp:355, :390-394].
-#if defined(SHARC_UPDATE) && SHARC_UPDATE
+#if SHARC_UPDATE && SHARC_QUERY
+#define neeat_firefly (CACHE_PATH ? neeat_firefly_training : neeat_firefly_threshold)
+#elif SHARC_UPDATE
 static const float neeat_firefly = neeat_firefly_training;
 #else
 static const float neeat_firefly = neeat_firefly_threshold;
@@ -96,6 +99,8 @@ static const uint NEEAT_CANDIDATES = (lights_in_bounce >> LIGHTS_NEEAT_CANDIDATE
 #endif
 #if defined(RTXPT_NEE_FULL_SAMPLE_COUNT)
 static const uint NEEAT_RAYS = RTXPT_NEE_FULL_SAMPLE_COUNT;
+#elif SHARC_UPDATE && SHARC_QUERY
+#define NEEAT_RAYS (CACHE_PATH ? 1u : ((lights_in_bounce >> LIGHTS_NEEAT_RAYS_SHIFT) & 3u))
 #else
 static const uint NEEAT_RAYS = (lights_in_bounce >> LIGHTS_NEEAT_RAYS_SHIFT) & 3u;
 #endif
@@ -205,7 +210,7 @@ float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, in
   const float balance = EvalMIS(RTXPT_NEE_MIS_HEURISTIC, 1.f, own_chance, 1.f, other_chance);
   const float weight = balance / (own_count * own_chance * pick.share * (float)NEEAT_RAYS);
   const float3 light = pick.arriving * path.reflected * weight;
-  if (light_sampler.IsTemporalFeedbackRequired()) {
+  if (!CACHE_PATH && light_sampler.IsTemporalFeedbackRequired()) {
     light_sampler.InsertFeedbackFromNEE(pick.light, pick.from_tile ? other_chance : own_chance, NeeatNvidiaLuminance(light) * path.throughput, NeeatRandom(rng));
     NEEAT_VOTE_KEPT;
   }

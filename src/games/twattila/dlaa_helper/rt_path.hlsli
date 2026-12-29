@@ -1249,11 +1249,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed, float transmittance
 #if defined(SHARC)
 #include "./rt_light_point.hlsli"
 float3 HitTorchLight(float3 surface, float3 normal, uint4 seed, float transmittance, float3 behind) {
-#if SHARC_UPDATE
-  const uint picks = 1u;
-#else
-  const uint picks = TORCH_REGIR ? 1u : LOCAL_LIGHT_PICKS;
-#endif
+  const uint picks = (CACHE_PATH || TORCH_REGIR) ? 1u : LOCAL_LIGHT_PICKS;
   float3 sum = 0.f;
   [loop]
   for (uint index = 0u; index < picks; ++index) {

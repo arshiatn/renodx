@@ -4297,7 +4297,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Radiance Cache Updates",
           .section = section,
           .tooltip = "How many light paths teach the radiance cache each frame, as in RTX Remix.\n"
-                     "Fewer: a little faster, bounced light follows changes later.",
+                     "Fewer: a little faster, bounced light follows changes later.\n"
+                     "Medium also saves a pass: it shows what they learned one frame later.",
           .labels = {"Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },

@@ -1283,12 +1283,20 @@ static bool ser_wrong = false;
 #else
 #define PATH_HIT_OBJECT dx::HitObject::FromRayQuery(query)
 #endif
-// Where every path goes on: no hint bit [NV: SER white paper (2022), "Using coherence hint bits judiciously"].
-#define PATH_SORT_BY_HIT SER_TELL(false) dx::MaybeReorderThread(PATH_HIT_OBJECT, 0u, 0u);
+// The least bit where one dispatch traces the cache's own paths too: which kind this is [NV: dxvk-remix a437ee8 path_state.slangh:606-608].
+#if SHARC_UPDATE && SHARC_QUERY
+#define SORT_KIND_BITS 1u
+#define SORT_KIND (CACHE_PATH ? 1u : 0u)
+#else
+#define SORT_KIND_BITS 0u
+#define SORT_KIND 0u
+#endif
+// Where every path goes on: no bit for it [NV: SER white paper (2022), "Using coherence hint bits judiciously"].
+#define PATH_SORT_BY_HIT SER_TELL(false) dx::MaybeReorderThread(PATH_HIT_OBJECT, SORT_KIND, SORT_KIND_BITS);
 #if defined(CONTROL_SER_NO_HINT)
 #define PATH_SORT(ends) SER_TELL(ends) dx::MaybeReorderThread(PATH_HIT_OBJECT, 0u, 0u);
 #else
-#define PATH_SORT(ends) SER_TELL(ends) dx::MaybeReorderThread(PATH_HIT_OBJECT, (ends) ? 1u : 0u, 1u);
+#define PATH_SORT(ends) SER_TELL(ends) dx::MaybeReorderThread(PATH_HIT_OBJECT, (((ends) ? 1u : 0u) << SORT_KIND_BITS) | SORT_KIND, 1u + SORT_KIND_BITS);
 #endif
 #endif
 

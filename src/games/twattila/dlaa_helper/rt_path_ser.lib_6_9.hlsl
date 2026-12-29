@@ -12,9 +12,19 @@
 #define SMOKE_READ  // the smoke on the first ray's way, as rt_path.cs_6_5.hlsl's
 #define SMOKE_LIT
 #include "./rt_path.hlsli"
+#if SHARC_UPDATE && SHARC_QUERY  // as rt_path.cs_6_5.hlsl's
+#include "./rt_sharc_update.hlsli"
+#endif
 
 [shader("raygeneration")]
 void SortedRayGen() {
+#if SHARC_UPDATE && SHARC_QUERY
+  uint2 id = DispatchRaysIndex().xy;
+  if (SharcOnePassThread(id)) return;
+  fade_pixel = id;
+  PathTraceTexel(id);
+#else
   fade_pixel = DispatchRaysIndex().xy;
   PathTraceTexel(DispatchRaysIndex().xy);
+#endif
 }

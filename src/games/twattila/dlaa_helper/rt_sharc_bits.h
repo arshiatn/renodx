@@ -40,6 +40,16 @@ RT_SHARC_BIT SHARC_VIEW_SEARCHES = 3u;  // how many places a cell's search went 
 RT_SHARC_BIT SHARC_VIEW_HEAT = 4u;     // the Light Bounce's rays: green one, red two or more
 RT_SHARC_BIT SHARC_VIEW_LIGHT = 5u;    // the light a cell holds
 #undef RT_SHARC_BIT
+// One dispatch for the update's paths and the paths that read the cache: the update's threads lie row by row in front of the paths' texels,
+// `row_width` in a row, in whole rows of 8, so that no thread group has both kinds [NV: dxvk-remix a437ee8
+// rtx_spatially_hashed_radiance_cache.cpp:250-255].
+#if defined(__cplusplus)
+constexpr uint32_t SharcUpdateRows(uint32_t blocks, uint32_t row_width) {
+#else
+uint SharcUpdateRows(uint blocks, uint row_width) {
+#endif
+  return ((blocks + row_width - 1u) / row_width + 7u) & ~7u;
+}
 #if defined(__cplusplus)
 }  // namespace twattila::dlaa_helper
 #endif

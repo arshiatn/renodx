@@ -85,7 +85,8 @@
   cut ran with every form, now only with Radiance Cache Form at RTX Path Tracing. Light near very bright torches can come out a little
   brighter. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
-  RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
+  RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Medium traces them in the same pass as
+  the picture's own paths, as RTX Remix does, so what they learn shows one frame later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Fast, Medium,
   Unbiased and Ultra for how many torches each spot tries. Fast and Medium need fewer rays, but torch light is darker beside shadows and
@@ -388,7 +389,9 @@
 
 - Under the presets **Reset**, **No RT/PT** and **RT/PT**: the row's levels are the tables in `rays_preset.hpp` (`LEVEL_TABLES`), its rule for
   saved levels is `graphics_page.hpp` `RunLevelRule`. Radiance Cache Updates: `dlaa_helper/rt_sharc_host.hpp` `SharcTarget`, RTX Remix's grid
-  that follows the number of records (`test/tw_sharc_update` part 4). A default of a row in a table changes through a new table, not through `ClearSavedRows`.
+  that follows the number of records (`test/tw_sharc_update` part 4). At Medium the frame is: update and paths in one dispatch
+  (`dlaa_helper/rt_sharc_update.hlsli` `SharcOnePassThread`), the resolve, then ReSTIR GI, the denoiser and the reflections; else update, resolve,
+  paths (part J). A test that compares two plays bit for bit at Low or Medium sets `RENODX_TW_SHARC_ONE_PASS=0` (recorder builds). A default of a row in a table changes through a new table, not through `ClearSavedRows`.
   Test: `test/tw_quality_levels`.
 - The levels are the same for every card (2026-12-26): what Low saves only without Ray Reconstruction (Light Bounce's Resolution at Half,
   Balanced ReSTIR Light at Basic) does nothing while it runs. **Auto RT/PT Quality** writes the helper's `rt_volume_auto` (RTX Remix's rule by the

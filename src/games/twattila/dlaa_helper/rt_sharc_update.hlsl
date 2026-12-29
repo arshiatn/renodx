@@ -14,9 +14,6 @@
 #include "./rt_sharc_update.hlsli"
 
 #if defined(PATH_REORDER)
-#if SHARC_ENABLE_RESPONSIVE_LIGHTING
-#error SharcGetResponsiveIndexOffset reads a key back that this path wrote before the sort: mark the keys reordercoherent first (hlsl-specs 0027)
-#endif
 [shader("raygeneration")]
 void SortedRayGen() {
   const uint2 cell = DispatchRaysIndex().xy;
