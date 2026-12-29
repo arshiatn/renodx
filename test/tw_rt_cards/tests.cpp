@@ -1211,7 +1211,7 @@ void TestBeside(Cards* cards) {
     for (const auto& [caller, passed_over] : {std::pair{std::string(), Fault{"rt_camera.hlsli", "  start_card = face.soldier - 1u;\n  EndOn(hit, hit_normal);", "  EndOn(hit, hit_normal);"}},
                                               std::pair{std::string("ASK_GI"), Fault{"rt_gi_bridge.hlsli", "  start_card = surface.face.soldier - 1u;\n  const float3 to_sample = GiToSample(surface, sample_position);",
                                                                                      "  const float3 to_sample = GiToSample(surface, sample_position);"}},
-                                              std::pair{std::string("ASK_PT"), Fault{"rt_rtxdi_pt_bridge.hlsli", "  start_card = surface.face.soldier - 1u;\n#if defined(MUTANT_LEAF_START)", "#if defined(MUTANT_LEAF_START)"}}}) {
+                                              std::pair{std::string("ASK_PT"), Fault{"rt_rtxdi_pt_bridge.hlsli", "  start_card = surface.face.soldier - 1u;\n  const float3 start = PtVertexStart(surface, position);", "  const float3 start = PtVertexStart(surface, position);"}}}) {
       const std::vector<Answer> truth = cards->Send(told, origins, caller);
       const auto same_as_truth = [&] {
         const std::vector<Answer> answers = cards->Send(known, origins, caller);

@@ -57,3 +57,4 @@ foreach ($run in @(@('this tree', 'ui_limit', $games, 0, '^PASS \(0\)'),
 }
 if ($failed.Count -ne 0) { throw "tw_ui_limit failed: $($failed -join '; ')" }
 'TW UI LIMIT: PASS (this tree passes, both planted faults are found)'
+$global:LASTEXITCODE = 0  # the last program was a planted fault, which ends with 1

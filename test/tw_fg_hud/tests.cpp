@@ -4,14 +4,17 @@
 // Arms: `mask`, the helper's fg_ui.cs_6_0.hlsl as before (how far the picture is from the HUD-less one); `layer`, the same shader with the
 // HUD's own opacity. Blended in the PQ signal, and as the game does it (the frame's gamma 2.2, then PQ).
 // Bars, written before any run (E0: the same area's error with no panel at all; signal: parts of the PQ range):
-// T3a brown 30 %, both blends: layer - E0 at most .5 x (mask - E0).
-// T3b black 80 % in the signal: at most .5 x.   T3c black 50 % as the game: at most .75 x.
+// T3a brown 30 % in the signal: layer - E0 at most .5 x (mask - E0). As the game: layer at most 4.9 ten-bit steps, what NVIDIA's formula
+//     leaves there with the gamma's opacity in a PQ picture (3.9, the panel's layer of the newer frame laid still) and 1 for rounding.
+// T3b black 80 % in the signal: at most .5 x.
 // T3d solid, both blends: layer at most the mask's + 1 ten-bit step.
-// T3e planted: the opacity turned round, and none, each fail T3d.
+// T3e planted: the opacity turned round, and none, each fail T3d; none fails T3a as the game, too.
+// Until 12-29 T3a as the game asked for .5 x and T3c, black 50 % as the game, for .75 x of the mask's error. Both were worked out with a mask
+// that stands still; DLSS-G moves that picture itself and is 10 times nearer. The shipped default is asked there instead: T4f and T4g.
 // Every frame a bar judges must be a generated one: where DLSS-G does not interpolate it copies the frame it got
 // [NV: the same guide, NVSDK_NGX_DLSSG_Parameter_OutputDisableInterpolation: the first byte is 0]. The byte is set to 255 before each frame.
 // S1 the test's own wiring: the motion turned round gives at least 3 x E0.
-// Reported: black 80 % as the game, white 10 %, every arm once more (the answers are not the same bits twice); as the game, the opacity that
+// Reported: black 50 % and 80 % as the game, white 10 %, every arm once more (the answers are not the same bits twice); as the game, the opacity that
 // holds in the PQ signal (hud.hlsl OpacityInSignal; no add-on code makes it); nothing moves, over a scene around .05 and 1 nit: how far the
 // generated frame is from the frame, with no panel at all, too. No bar there (T3f until 12-27): a standing frame comes back with any
 // opacity [NV: ProgrammingGuideDLSS_G.md, Final = UI + (1 - alpha) x HUD-less]; black 80 % with it turned round, or none, is as near.
@@ -29,7 +32,9 @@
 // T4d planted: matched's letters moved by 1 pixel, held against T4a's two limits with matched's own unmoved letters in the mask's place, fail
 //     in every cell.
 // T4e planted, through DLSS-G: the panel's number under its text too: the letters' mean is more than 1 step above matched's in every cell.
-// T4f black 50 % without text: matched - bare at most .5 x (mask - bare).   S1 at every speed.
+// T4f black 50 % without text: matched - bare at most .5 x (mask - bare); planted: NVIDIA's choice is further off than the mask there, as
+//     the setting's tooltip says.   S1 at every speed.
+// T4g brown 30 % without text: matched no further off than the mask.
 // Reported: the rest, NVIDIA's choice everywhere, blue 60 % and red 60 % without text (one number can't serve three channels there: matched
 // was .4 and 1.3 steps worse than the mask at 12 pixels a frame on 12-27). The crop (fg_hud_crop.bin): black 50 %, every speed; truth, mask,
 // NVIDIA, matched.
@@ -675,7 +680,7 @@ int main(int argc, char** argv) {
         }
         return all;
       };
-      for (const auto& [name, colour] : {std::pair{"black 50 %", BLACK_HALF}, std::pair{"blue 60 %", std::array{0.05f, 0.1f, 0.4f, 0.6f}}, std::pair{"red 60 %", std::array{0.5f, 0.05f, 0.05f, 0.6f}}}) {
+      for (const auto& [name, colour] : {std::pair{"black 50 %", BLACK_HALF}, std::pair{"brown 30 %", BROWN}, std::pair{"blue 60 %", std::array{0.05f, 0.1f, 0.4f, 0.6f}}, std::pair{"red 60 %", std::array{0.5f, 0.05f, 0.05f, 0.6f}}}) {
         bool all_generated = true;
         const auto played = [&](Arm arm) {
           const Take take = take_of({.colour = colour, .arm = arm, .speed = speed, .shown = true});
@@ -688,8 +693,12 @@ int main(int argc, char** argv) {
         const Differences none = whole_panel(bare);
         const std::string line = std::string(name) + over + ", no text: mask " + steps_of(mask) + ", NVIDIA " + steps_of(nvidia) + ", matched " + steps_of(matched) + ", bare "
                                  + steps_of(none) + (all_generated ? "" : " (not generated)");
+        const auto holds = [&](const Differences& judged, double bar) { return judged.Mean() - none.Mean() <= bar * (mask.Mean() - none.Mean()); };
         if (colour == BLACK_HALF) {
-          say("T4f " + line, all_generated && matched.Mean() - none.Mean() <= 0.5 * (mask.Mean() - none.Mean()));
+          say("T4f " + line, all_generated && holds(matched, 0.5));
+          say(std::string("T4f CONTROL NVIDIA's choice behind ") + name + over + ", no text", all_generated && !holds(nvidia, 1.));
+        } else if (colour == BROWN) {
+          say("T4g " + line, all_generated && holds(matched, 1.));
         } else {
           std::printf("     %s\n", line.c_str());
         }
@@ -707,8 +716,8 @@ int main(int argc, char** argv) {
   std::printf("E0, no panel: %.6f; the motion turned round: %.6f\n", bare, turned_motion.middle);
   say("S1 the motion turned round: " + number(turned_motion.middle / bare) + " x (3)",
       no_panel.generated && turned_motion.generated && turned_motion.middle >= 3. * bare);
-  // The layer's own error against the mask's, each over E0; the second time only reported.
-  const auto compare = [&](const char* name, const std::array<float, 4>& colour, bool as_game, double bar) {
+  // The layer's own error against the mask's, each over E0 (`bar`), or in ten-bit steps (`most`); the second time only reported.
+  const auto compare = [&](const char* name, const std::array<float, 4>& colour, bool as_game, double bar, double most = 0.) {
     const std::string text = std::string(name) + (as_game ? ", as the game" : ", in the signal");
     for (int time = 0; time < 2; ++time) {
       const Answer mask_answer = run({.colour = colour, .as_game = as_game});
@@ -718,6 +727,8 @@ int main(int argc, char** argv) {
       const std::string numbers = text + ": mask " + number(mask) + ", layer " + number(layer) + ", their part over E0 " + number((layer - bare) / (mask - bare));
       if (bar > 0. && time == 0) {
         say(numbers + " (" + number(bar) + ")", mask_answer.generated && layer_answer.generated && mask > bare && layer - bare <= bar * (mask - bare));
+      } else if (most > 0. && time == 0) {
+        say(numbers + "; layer " + number(layer * 1023.) + " steps (" + number(most) + ")", layer_answer.generated && layer * 1023. <= most);
       } else {
         std::printf("     %s%s\n", numbers.c_str(), (time == 0 ? "" : ", once more"));
       }
@@ -729,9 +740,12 @@ int main(int argc, char** argv) {
     }
   };
   compare("T3a brown 30 %", BROWN, false, 0.5);
-  compare("T3a brown 30 %", BROWN, true, 0.5);
+  constexpr double FORMULA_LEAVES = 4.9;  // T3a as the game, ten-bit steps
+  compare("T3a brown 30 %", BROWN, true, 0., FORMULA_LEAVES);
+  const Answer no_opacity = run({.colour = BROWN, .as_game = true, .arm = Arm::NONE});
+  say("T3e CONTROL no opacity, brown 30 %, as the game: " + number(no_opacity.middle * 1023.) + " steps", no_opacity.generated && no_opacity.middle * 1023. > FORMULA_LEAVES);
   compare("T3b black 80 %", BLACK_DEEP, false, 0.5);
-  compare("T3c black 50 %", BLACK_HALF, true, 0.75);
+  compare("black 50 %", BLACK_HALF, true, 0.);
   compare("black 50 %", BLACK_HALF, false, 0.);
   compare("black 80 %", BLACK_DEEP, true, 0.);
   compare("white 10 %", WHITE_THIN, false, 0.);

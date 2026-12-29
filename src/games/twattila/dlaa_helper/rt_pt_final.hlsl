@@ -88,7 +88,7 @@ void PtSplit(RAB_Surface surface, PtLobes lobes, RTXDI_PTReservoir reservoir, fl
     if (PtEndsInSky(reservoir)) {
       float3 matte_sky;
       float3 shine_sky;
-      PtSkies(surface, direction, matte_sky, shine_sky);
+      PtSkies(surface, direction, PT_FIRST_SKY ? PtSkyToward(surface, direction) : 0.f, matte_sky, shine_sky);
       shares.matte *= matte_sky;
       shares.shine *= shine_sky;
     }
