@@ -42,12 +42,15 @@
 //    normal 50 degrees off its triangle too. And the hit's own light: a plate in the sun and under a torch, from its front and from behind,
 //    over a stone plate's. The sun half covered by a straight edge and a torch a hand from a wall give the light of their whole faces; a floor
 //    of small bright and dark squares keeps the light of each, not of their mean.
+// W. Water (R-2386) between a dark floor and a bright ceiling, both without end: the light of the cells under it and over it, by hand from the shares
+//    that a sheet mirrors and lets through and what the water takes, the straight way and the bent one, with haze on every part too.
+//    NVIDIA room: none (her "pool" has no light cache's numbers; these are two sums over the angle).
 // h. The hit a ray's caller gets (rt_scene.hlsli SurfaceHit) against the same ray's query (hit.hlsl), in the builds without micromaps.
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 123456789Sh] [RTXPT's shader folder, part 9's]
+// floats each; -: made up over a battlefield's size] [parts, all: 123456789ShVW] [RTXPT's shader folder, part 9's]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -184,11 +187,13 @@ struct Lamps {
   float sun = 0.f;
   float sky = 0.f;
   uint32_t cloth = 0;  // the first triangle of the scene's second mesh, cloth (0: none)
+  bool water = false;  // that mesh is water
   bool all_cloth = false;
 };
 constexpr float TORCH_SIZE = 0.25f;
 constexpr float LEAF_LIGHT = 0.38f;  // Light Through Leaves
 constexpr uint32_t THIN = 2u << 16u;  // rt_scene.hlsli RECORD_THIN in a record's third word
+constexpr uint32_t WATER = 1024u << 16u;  // RECORD_WATER there
 constexpr Lamps DARK;
 constexpr Lamps ONE_TORCH = {.torches = {{{1.f, 1.1f, 1.f, 8.f}}}, .lights = {20.f}, .count = 1};
 constexpr Lamps OUTSIDE = {.torches = {{{1.f, 1.1f, 1.f, 8.f}, {-2.f, -0.5f, -1.5f, 5.f}, {-1.f, 0.6f, 2.f, 6.f}}},
@@ -303,7 +308,7 @@ class Cache {
     const std::array<std::array<float, 4>, 5> kept = {{{lamps.sky, lamps.sky, lamps.sky, 1.f}, {lamps.sun, lamps.sun, lamps.sun, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
     kept_ = gpu->Buffer(sizeof(kept));
     gpu->Write(kept_.Get(), kept.data(), sizeof(kept));
-    const std::array<std::array<uint32_t, 4>, 2> records = {{{0u, 0u, lamps.all_cloth ? THIN : 0u, 0u}, {0u, lamps.cloth, THIN, 0u}}};
+    const std::array<std::array<uint32_t, 4>, 2> records = {{{0u, 0u, lamps.all_cloth ? THIN : 0u, 0u}, {0u, lamps.cloth, lamps.water ? WATER : THIN, 0u}}};
     records_ = gpu->Buffer(sizeof(records));
     gpu->Write(records_.Get(), records.data(), sizeof(records));
     std::array<float, 16> hits = {};  // rt_hit_materials.hlsli HitFrame
@@ -562,11 +567,11 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "123456789ShV";
+  const std::string parts = (argc > 7) ? argv[7] : "123456789ShVW";
   const std::string rtxpt = (argc > 8) ? argv[8] : "";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "h", "V"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "h", "V", "W"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
@@ -2315,6 +2320,174 @@ int main(int argc, char** argv) {
         const bool fault = update == &solid_update;
         Report(right != fault, std::format("{}a plate of stone, {}: {:.4f} of its middle's light, known {:.4f}", fault ? "fault MUTANT_SLOT_SOLID_BEHIND caught, " : "", close.name, found, open / all));
       }
+    }
+    std::printf("[%.1f s]\n", seconds());
+  }
+  if (parts.find('W') != std::string::npos) {
+    // The floor 1 m under the sheet, the ceiling 2.5 m over it, walls 100 m away: all but 0.1 % of what a cell near the camera sees is these two.
+    // The ceiling's own light is 1, the floor's 0, both give back half.
+    constexpr float FLOOR = -2.f;
+    constexpr float SHEET = -1.f;
+    constexpr float CEILING = 1.5f;
+    constexpr float FAR_AWAY = 100.f;
+    constexpr double INDEX = 1.333;
+    std::vector<Triangle> triangles;
+    const auto quad = [&](const Vector& a, const Vector& b, const Vector& c, const Vector& d) { triangles.insert(triangles.end(), {Triangle{a, b, c}, Triangle{a, c, d}}); };
+    const auto level = [&](float height) { quad({-FAR_AWAY, height, -FAR_AWAY}, {FAR_AWAY, height, -FAR_AWAY}, {FAR_AWAY, height, FAR_AWAY}, {-FAR_AWAY, height, FAR_AWAY}); };
+    level(FLOOR);
+    level(CEILING);
+    for (const float side : {-FAR_AWAY, FAR_AWAY}) {
+      quad({side, FLOOR, -FAR_AWAY}, {side, CEILING, -FAR_AWAY}, {side, CEILING, FAR_AWAY}, {side, FLOOR, FAR_AWAY});
+      quad({-FAR_AWAY, FLOOR, side}, {FAR_AWAY, FLOOR, side}, {FAR_AWAY, CEILING, side}, {-FAR_AWAY, CEILING, side});
+    }
+    const auto sheet = static_cast<uint32_t>(triangles.size());
+    level(SHEET);
+    constexpr uint32_t WATER_MASK = 2;  // rt_scene.hlsli WATER_AT_HITS
+    const Scene pool = BuildScene(&gpu, triangles, sheet, 0, {}, WATER_MASK);
+    Cache cache(&gpu, &pool, {.cloth = sheet, .water = true}, true);
+
+    struct Sheet {
+      std::string name;
+      bool there = true;
+      bool bent = true;
+      float f0 = 0.02f;
+      float loss = 0.f;       // rt_hit_materials.hlsli HIT_CONSTANT_WATER_LOSS
+      float loss_way = -1.f;  // and _LOSS_WAY; under 0: a sea
+      bool haze = false;
+    };
+    // The floor's light and the ceiling's: a the mean over the half sphere of what arrives, each part of a way through the haze by itself.
+    struct Lights {
+      double floor = 0.0;
+      double ceiling = 0.0;
+    };
+    const auto known = [&](const Sheet& water) {
+      const double added = water.haze ? 1.5 : 0.0;
+      const double left = water.haze ? 0.5 : 1.0;
+      const auto mirrored = [&](double cosine) { return water.there ? 1.0 - ((1.0 - water.f0) * (1.0 - std::pow(1.0 - cosine, 5.0))) : 0.0; };
+      const auto taken = [&](double cosine) {  // over the metre under the sheet
+        if (!water.there) return 1.0;
+        return (water.loss_way < 0.f) ? std::exp(-water.loss / cosine) : std::exp(-water.loss - (water.loss_way / cosine));
+      };
+      Lights lights;
+      for (int turn = 0; turn < 60; ++turn) {
+        double floor = 0.0;
+        double ceiling = 0.0;
+        constexpr int STEPS = 20000;
+        for (int step = 0; step < STEPS; ++step) {
+          const double cosine = (step + 0.5) / STEPS;
+          const double weight = 2.0 * cosine / STEPS;
+          const double over = 1.0 + lights.ceiling;
+          if (!water.there || !water.bent) {
+            const double through = 1.0 - mirrored(cosine);
+            floor += weight * through * (added + (left * over));  // a way up has its haze dimmed too
+            ceiling += weight * (added + (left * through * taken(cosine) * lights.floor));
+            continue;
+          }
+          const auto other = [&](double index) { return 1.0 - ((1.0 - (cosine * cosine)) * index * index); };  // the squared cosine on the sheet's other side
+          const double under = std::sqrt(other(1.0 / INDEX));
+          const double back = mirrored(cosine);
+          ceiling += weight * (added + (left * ((back * (added + (left * over))) + ((1.0 - back) * (added + (left * taken(under) * lights.floor))))));
+          const double air = other(INDEX);
+          const double whole = (air <= 0.0) ? 1.0 : mirrored(std::sqrt(air));
+          floor += weight * (added + (left * ((whole * (added + (left * taken(cosine) * lights.floor))) + ((1.0 - whole) * (added + (left * over))))));
+        }
+        lights = {.floor = 0.5 * floor, .ceiling = 0.5 * ceiling};
+      }
+      return lights;
+    };
+
+    const auto built = [&](const Changes& changes, Files more = {}) {
+      return update_of(changes, REMIX.depth, true, true, std::move(more), {"-D", "RT_HIT_MATERIALS", "-D", "HIT_MATERIAL_ROOM=\"" + own + "\\slots.hlsli\""});
+    };
+    gpu::Pass wide_resolve = resolve_of({}, true);
+    Numbers numbers = REMIX;
+    numbers.too_bright = 0.f;
+    struct Found {
+      Lights lights;
+      size_t on_sheet = 0;  // cells between the two: water is none
+    };
+    const auto light_of = [&](gpu::Pass* update, const Sheet& water) {
+      const auto word = [](float value) { return std::bit_cast<uint32_t>(value); };
+      std::array<uint32_t, 16> hit_frame = {};  // HitFrame
+      if (water.there) hit_frame[14] = hit_frame[15] = ~word(SHEET);  // WaterHeight's word of a place under 0
+      std::array<std::array<uint32_t, 32>, 2> surfaces = {};  // HitSurface; 1: the water's
+      surfaces[1][8] = word(water.f0);
+      for (size_t channel = 0; channel < 3; ++channel) surfaces[1][9 + channel] = word(water.loss);
+      surfaces[1][12] = word(water.loss_way);
+      const std::array<std::array<uint32_t, 2>, 2> words = {{{0, 0}, {1, 0}}};  // by record
+      const ComPtr<ID3D12Resource> frame_buffer = gpu.Upload(hit_frame.data(), sizeof(hit_frame));
+      const ComPtr<ID3D12Resource> surface_buffer = gpu.Upload(surfaces.data(), sizeof(surfaces));
+      const ComPtr<ID3D12Resource> word_buffer = gpu.Upload(words.data(), sizeof(words));
+      cache.Start(update, &wide_resolve, {.spot_cosine = 0.f, .bright = 1.f, .base = 0.f, .haze = water.haze}, numbers);
+      cache.BindMore(update, {{"hit_frame", {.resource = frame_buffer.Get(), .elements = 1, .stride = sizeof(hit_frame)}},
+                              {"hit_surfaces", {.resource = surface_buffer.Get(), .elements = 2, .stride = sizeof(surfaces) / 2}},
+                              {"hit_words", {.resource = word_buffer.Get(), .elements = 2, .stride = sizeof(words) / 2}}});
+      gpu.Set(update, "Room", "room_axis", Vector{0.f, 1.f, 0.f});
+      gpu.Set(update, "Paths", "lights_in_bounce", water.bent ? 8192u : 0u);  // rt_camera.hlsli LIGHTS_WATER_BENT
+      gpu.Set(update, "Slots", "slots_base", 0.5f);
+      gpu.Set(update, "Slots", "slots_opacity", 1.f);
+      gpu.Set(update, "Slots", "slots_kind", 1u);  // MATERIAL_KIND_RIGID
+      gpu.Set(update, "Slots", "slots_bent", 0.f);
+      gpu.Set(update, "Slots", "slots_there", 1u);
+      gpu.Set(update, "Slots", "slots_base_2", 0.f);
+      settle(&cache, numbers.settle);
+      Found found;
+      for (int piece = 0; piece < 5; ++piece) {
+        for (int step = 0; step < 20; ++step) cache.Frame(frame++);
+        Voxels floor;
+        Voxels ceiling;
+        for (const auto& [key, voxel] : cache.Read()) {
+          const Vector middle = PlaceOf(key).Middle(SCALE);
+          if (std::max(std::abs(middle[0]), std::abs(middle[2])) > 8.f) continue;
+          if (middle[1] < -1.5f) {
+            floor[key] = voxel;
+          } else if (middle[1] > 1.f) {
+            ceiling[key] = voxel;
+          } else {
+            ++found.on_sheet;
+          }
+        }
+        found.lights.floor += Mean(floor) / 5;
+        found.lights.ceiling += Mean(ceiling) / 5;
+      }
+      return found;
+    };
+    const auto right = [&](const Found& found, const Lights& light) {
+      return found.on_sheet == 0 && std::abs((found.lights.floor / light.floor) - 1.0) <= 0.01 && std::abs((found.lights.ceiling / light.ceiling) - 1.0) <= 0.01;
+    };
+    const auto numbers_of = [](const Found& found, const Lights& light) {
+      return std::format("the floor {:.4f}, known {:.4f} ({:+.2f} %), the ceiling {:.4f}, known {:.4f} ({:+.2f} %), {} cells between them", found.lights.floor, light.floor,
+                         100 * ((found.lights.floor / light.floor) - 1.0), found.lights.ceiling, light.ceiling, 100 * ((found.lights.ceiling / light.ceiling) - 1.0), found.on_sheet);
+    };
+    const Sheet dry = {.name = "no water", .there = false};
+    const Sheet river = {.name = "a river, bent", .f0 = 0.15f, .loss = 0.3f, .loss_way = 0.2f};
+    Sheet misty = river;
+    misty.name += ", in haze";
+    misty.haze = true;
+    Sheet straight = river;
+    straight.name = "a river, straight";
+    straight.bent = false;
+    Sheet straight_misty = straight;
+    straight_misty.name += ", in haze";
+    straight_misty.haze = true;
+    gpu::Pass shipped_water = built({});
+    for (const Sheet& water : {dry, Sheet{.name = "clear sea, bent"}, Sheet{.name = "a sea, bent", .loss = 0.4f}, river, misty, straight, straight_misty}) {
+      const Found found = light_of(&shipped_water, water);
+      const Lights light = known(water);
+      Report(right(found, light), std::format("cells at {}: {}", water.name, numbers_of(found, light)));
+    }
+    const std::string part_left = "PART_WATER_LEFT(met_water, false, origin, direction, query.CommittedRayT())";
+    const Files with_way = {{"rt_path.hlsli", {}}, {"rt_water_way.hlsli", {{"WATER_INDEX = 1.333f", "WATER_INDEX = 1.f"}}}};
+    for (const auto& [name, water, changes, more] : {std::tuple<const char*, const Sheet*, Changes, Files>{"the cells are not told what a crossing leaves", &misty, {{"        SharcSetThroughput(state, crossings_left);\n", ""}}, {}},
+                                                     {"nor its haze", &misty, {{"if ((path_flags & PATH_REFLECT_FOG) != 0u) SharcUpdateMiss(sharc, state, haze);\n        SharcSetThroughput", "SharcSetThroughput"}}, {}},
+                                                     {"nothing taken behind the sheet", &river, {{part_left, "1.f"}}, {}},
+                                                     {"a sheet asked to bend is gone through straight", &river, {{"(lights_in_bounce & LIGHTS_WATER_BENT) != 0u && vertex != 0u", "false"}}, {}},
+                                                     {"water without an index", &river, {}, with_way},
+                                                     {"the cells are not told what the straight way leaves", &straight, {{"      if (writes) SharcSetThroughput(state, water_left);\n", ""}}, {}}}) {
+      gpu::Pass update = built(changes, more);
+      const Found found = light_of(&update, *water);
+      const Lights light = known(*water);
+      Report(!right(found, light), std::format("fault \"{}\" caught, cells at {}: {}", name, water->name, numbers_of(found, light)));
     }
     std::printf("[%.1f s]\n", seconds());
   }
