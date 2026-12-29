@@ -68,6 +68,9 @@ class Nrd12 {
     ComPtr<ID3D12PipelineState> finish;
   };
 
+  // Create's `error` where a texture could not be made: the only one that more free video memory cures.
+  static constexpr std::string_view NO_MEMORY = "NRD: its textures failed (no memory)";
+
   // The denoiser, its pools and pipelines at `width` x `height`, for `slots` requests at once; `finish_code`: a compute
   // shader of the caller's on this root signature (t and u registers from 0; FinishSh's constants b0, space1). `error`: why not.
   // `kept`: this denoiser's programs where it was made before on this device (empty: made here, and put there).
@@ -166,7 +169,7 @@ class Nrd12 {
       return true;
     };
     if (!pool(desc.permanentPool, desc.permanentPoolSize, &permanent_) || !pool(desc.transientPool, desc.transientPoolSize, &transient_)) {
-      *error = "NRD: its textures failed (no memory)";
+      *error = NO_MEMORY;
       return false;
     }
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = slots_ * MAX_TABLES * (srv_count_ + uav_count_),

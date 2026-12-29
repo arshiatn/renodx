@@ -67,6 +67,35 @@ THEIR_CELLS = "      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.common
 CELLS_MADE = "return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);"
 MAKING = "&& EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0);"
 BEFORE = "request.di_flags |= dlaa_bridge::RT_DI_NRD | (before_bounce ? dlaa_bridge::RT_DI_BEFORE_BOUNCE : 0u);"
+UNREAD = "return (unread ? LastSceneBytes() : 0u);"
+# NRD's other denoisers (EnsureNrd), each with its own question.
+NRD = "  bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,"
+BACK = "  [[nodiscard]] bool NrdComesBack(NrdSignal* signal, uint32_t frame, uint64_t held) {"
+NRD_BACK = "    if (!NrdComesBack(signal, frame, held)) return false;\n"
+NRD_DUE = "      if (!signal->scene.Due(frame)) return false;\n"
+NRD_NEEDS = "const uint64_t needed = signal->needed - held + VIDEO_ROOM_KEPT;"
+NRD_WAIT = "      if (room < needed && SceneGoesFirst(&signal->scene, frame, room, needed)) return false;\n"
+NRD_REFUSED = "      signal->room.Refuse(frame);\n      slow_report_"
+NRD_ALONE = "      if (!signal->denoiser) return false;  // what it would replace stays, and so do the views they share\n"
+NRD_GROWS = "const bool grows = !signal->denoiser || uint64_t{width} * height > uint64_t{signal->size[0]} * signal->size[1];"
+NRD_HELD = " + ((replaces != nullptr && replaces->denoiser) ? replaces->denoiser->Bytes() : 0u);"
+NRD_REPLACED = "    if (replaces != nullptr && !lacks_room) {\n      replaces->denoiser.reset();\n    }\n"
+NRD_LOST = "    if (error == Nrd12::NO_MEMORY) {\n      signal->room.Refuse(frame);\n    }\n"
+PAIR_LOST = "} else if (std::exchange(nrd_pair_.room, {}).Refused()) {"
+SH_PICK = "nrd_direction_written_ && NrdComesBack(&nrd_bounce_sh_, frame, BounceNrdBytes());"
+SH_SAID = "&& (!nrd_bounce_sh_.failed || nrd_bounce_sh_.room.Due(frame));"
+ANEW = "      for (NrdSignal* signal : EveryNrd()) {\n        AskNrdAgain(signal);\n"
+PLAYED = "    for (NrdSignal* signal : EveryNrd()) AskNrdAgain(signal);\n"
+PAGE = "return signal != &nrd_bounce_sh_ && signal->room.Refused() && signal->used_frame + NRD_RELEASE_FRAMES >= frame;"
+
+
+def pixel_bytes(text):
+    """Each of NRD's denoisers that is asked for has its bytes in the question."""
+    asked = set(re.findall(r"EnsureNrd\(&\w+, nrd::Denoiser::(\w+)", text)) - {"REBLUR_DIFFUSE_SPECULAR"}  # the pair's: PAIR_PIXEL_BYTES
+    question = body(text, NRD)
+    return len(asked) == 6 and all(re.search(rf"case nrd::Denoiser::{name}:\n +return \d+ \+ \d+;", question) for name in asked)
+
+
 # What, the file, whether it holds, the fault: a line (or how often it has to be there) and what stands there instead.
 CHECKS = (
     ("a look asks for no less than the making: what stays free is in both", SCENE,
@@ -105,8 +134,8 @@ CHECKS = (
     ("the bounce stays with the pair while its torches may come back", SCENE, lambda text: STAYS in text and LATELY in text,
      (STAYS, "pair_.waiting_frame == frame || (nrd_pair_.denoiser && pair_.asked_frame == frame)")),
     ("behind that the pair is kept no longer than any signal's denoiser", SCENE, lambda text: RETURNS in text, (RETURNS, "const bool torches_may_return = signal == &nrd_pair_;")),
-    ("only an unread scene counts as free", SCENE, lambda text: "(scene_unread ? LastSceneBytes() : 0u)" in body(text, LOOK),
-     ("(scene_unread ? LastSceneBytes() : 0u)", "LastSceneBytes()")),
+    ("only an unread scene counts as free", SCENE, lambda text: "needed, UnreadSceneBytes(shared.rt_frame))) {" in body(text, LOOK) and UNREAD in text,
+     (UNREAD, "return LastSceneBytes();")),
     ("it is asked back", SCENE, lambda text: in_order(body(text, LOOK), "case PairRoom::Look::UNREAD_GOES:", "last_scene_asked_back_frame_ = shared.rt_frame;"),
      ("          last_scene_asked_back_frame_ = shared.rt_frame;\n", "")),
     ("a yes takes both bits back", SCENE, lambda text: in_order(body(text, "  void AskPairAgain() {"), "nrd_pair_.failed = false;", TAKEN_BACK),
@@ -149,6 +178,28 @@ CHECKS = (
      ("        di_ok_.fetch_or(pt_state);\n", "")),
     ("the hits' materials leave the pair its memory", SCENE, lambda text: "      bytes += PairBytesToCome(PairTakesBounce(shared));\n" in text,
      ("      bytes += PairBytesToCome(PairTakesBounce(shared));\n", "")),
+    ("each other denoiser of NRD's has its bytes in its question", SCENE, pixel_bytes, ("          return 26 + 18;\n", "          return 0;\n")),
+    ("which stands before anything is made or goes, what stays free in it", SCENE,
+     lambda text: in_order(body(text, NRD), "return true;", NRD_BACK, NRD_DUE, NRD_NEEDS, NRD_WAIT, "lacks_room = room < needed;", NRD_REFUSED, NRD_ALONE, "late_views_ = {};", "signal->denoiser.reset();",
+                           NRD_REPLACED, "if (lacks_room) return fail({});", "CreateComputePipelineState"),
+     (NRD_NEEDS, "const uint64_t needed = signal->needed - held;")),
+    ("refused, it is looked for again", SCENE, lambda text: NRD_REFUSED in body(text, NRD), (NRD_REFUSED, "      slow_report_")),
+    ("a refusal leaves what it would replace, and the views they share", SCENE, lambda text: NRD_ALONE in text, (NRD_ALONE, "")),
+    ("last frame's scene goes first for it too", SCENE, lambda text: NRD_WAIT in body(text, NRD), (NRD_WAIT, "")),
+    ("looked at every few frames", SCENE, lambda text: NRD_DUE in body(text, NRD), (NRD_DUE, "")),
+    ("what it takes the place of counts as free", SCENE, lambda text: NRD_HELD in body(text, NRD), (NRD_HELD, ";")),
+    ("one that stands at its size is not asked", SCENE, lambda text: in_order(body(text, NRD), NRD_GROWS, "if (grows && signal->needed > held) {"), (NRD_GROWS, "constexpr bool grows = true;")),
+    ("a texture that could not be made is a refusal too", SCENE, lambda text: in_order(body(text, NRD), NRD_LOST, "if (!error.empty()) return fail(error);", "signal->room.Made();"), (NRD_LOST, "")),
+    ("the pair's as well", SCENE, lambda text: PAIR_LOST in body(text, PAIR), (PAIR_LOST, "} else if (false) {")),
+    ("its next looks ask for what stays free", SCENE, lambda text: "const uint64_t needed = signal->needed + VIDEO_ROOM_KEPT;" in body(text, BACK),
+     ("const uint64_t needed = signal->needed + VIDEO_ROOM_KEPT;", "const uint64_t needed = signal->needed;")),
+    ("SH mode is looked for before the NORMAL form goes", SCENE, lambda text: SH_PICK in text, (SH_PICK, "nrd_direction_written_ && !nrd_bounce_sh_.failed;")),
+    ("the add-on asks for it again when a look is due", SCENE, lambda text: SH_SAID in text, (SH_SAID, "&& !nrd_bounce_sh_.failed;")),
+    ("a new scene asks anew", SCENE, lambda text: in_order(text, "if (version >= 24 && shared.rt_kept_frames == 1) {", ANEW), (ANEW, "      for (NrdSignal* signal : EveryNrd()) {\n")),
+    ("and a play's restored one", SCENE, lambda text: PLAYED in text, (PLAYED, "")),
+    ("the page's word is of those that are asked, not of SH mode", SCENE, lambda text: in_order(text, "NoteNrd(dlaa_bridge::RT_NRD_OFF_ROOM, std::ranges::none_of(", PAGE), (PAGE, "return signal->room.Refused();")),
+    ("the page listens to that word", CORE, lambda text: "rt_nrd_off & dlaa_bridge::RT_NRD_OFF_ROOM) != 0u" in body(text, "inline bool NrdWaitsForRoom() {"),
+     ("rt_nrd_off & dlaa_bridge::RT_NRD_OFF_ROOM) != 0u", "rt_nrd_off & dlaa_bridge::RT_NRD_OFF_PAIR) != 0u")),
     ("the page says that it waits for room", CORE, lambda text: "return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);" in text,
      ("return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);", "return UnifiedState::FALLS_BACK;")),
 )

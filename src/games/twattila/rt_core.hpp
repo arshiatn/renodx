@@ -9046,6 +9046,12 @@ inline TorchStandIn TorchStandInNow() {
   return (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_PAIR_ROOM) != 0u ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;
 }
 
+// NRD is off for a part of the ray-traced light that asks for it, for want of video memory (the helper looks again by itself).
+inline bool NrdWaitsForRoom() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::Enabled() && dlaa_bridge::bridge.shared != nullptr && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_ROOM) != 0u;
+}
+
 // Every present: the settings and a new frame; scene keys unseen for RELEASE_FRAMES forgotten (the helper released them).
 inline void Update(const Settings& settings) {
   ray_regeneration::Update();

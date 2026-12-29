@@ -2520,6 +2520,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && ray_regeneration::Offered(); },
     };
     page.Add(ray_regeneration::row);
+    page.Add(Note("NVIDIA's denoisers (NRD) need more free video memory: lower the render scale. They start by themselves once there is room.\n"
+                  "Until then the mod's own filters clean the light, and the sun's shadows can be hard.",
+                  section, MORE_TINT, [upscaling, denoised] { return upscaling() && !denoised() && rt_scene::NrdWaitsForRoom(); }));
     if (b.nrd_exact) {
       page.Add(new Setting{
           .key = "RayTracedNrdExact",

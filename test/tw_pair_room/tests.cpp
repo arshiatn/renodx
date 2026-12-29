@@ -3,11 +3,14 @@
 // word comes `late` traces after it was said) and one for the helper around it (rt_d3d12.hpp Trace, EnsurePair, Paths, EnsurePt). The whole
 // path-traced mode with NRD is asked, or in the hybrid the torches' light alone. No card, a second.
 // Every cell with words 1 to 16 traces late. MB at 3840 x 2160.
+// Behind it NRD's other denoisers, each with a question of its own (EnsureNrd): Signals.
 // tw_pair_mutant: the planted faults, those of the header (run.ps1 edits a copy) and those of the calls around it (here); each must turn a cell red.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "rt_pair_room.hpp"
@@ -470,11 +473,196 @@ void Cells() {
        {.looks_most = LOOKS_IN_5000, .swings_most = 1});
 }
 
+// NRD's other denoisers (rt_d3d12.hpp EnsureNrd), each refused in turn while the card holds all others. At Half the Light Bounce runs in SH mode
+// where the last request could have, else in NORMAL, and each takes the other's place.
+enum Signal { SUN, OCCLUSION, REFLECTIONS, SPECULAR_OCCLUSION, LATE_SUN, BOUNCE, BOUNCE_SH, SIGNALS };
+constexpr const char* SIGNAL_NAMES[SIGNALS] = {"the sun", "AO", "the reflections", "the specular occlusion", "late light's sun", "the Light Bounce", "the Light Bounce in SH mode"};
+constexpr int64_t SIGNAL_MB[SIGNALS] = {348, 245, 577, 277, 348, 498, 759};  // the whole picture's, the bounce's too
+
+struct SignalWorld {
+  int short_one = SIGNALS;         // it finds one MB too little until `room_from`; SIGNALS: none
+  int room_from = 1 << 30;
+  int64_t beside = 0;              // free beyond what just suffices, for the short one
+  bool half = false;               // the Light Bounce below the render size: SH mode is asked
+  int new_scene_at = 0;
+  bool last_scene = false;         // its memory is what the short one lacks
+  int again_at = 0;                // every denoiser is made again at its size (NRD Exact Light switched), with little left free
+  int traces = 5000;
+};
+
+struct SignalsPlayed {
+  int made[SIGNALS] = {};
+  int made_at[SIGNALS] = {};       // last
+  int looks[SIGNALS] = {};
+  int off_told[SIGNALS] = {};      // traces whose answer had it off, though asked
+  int page[SIGNALS + 1] = {};      // traces with the page's line; the last: with nothing refused
+  int raw_bounce = 0;              // traces in which neither of its forms ran
+  int swaps = 0;                   // a living NORMAL form gone
+  bool too_much = false;
+};
+
+SignalsPlayed PlaySignals(const SignalWorld& world, int late) {
+  SignalsPlayed played;
+  struct State {
+    bool made = false;
+    bool failed = false;
+    PairRoom room;
+    SceneWait scene;
+    int used = -1000;
+  } states[SIGNALS];
+  std::vector<bool> sh_said(static_cast<size_t>(late), false);
+  bool scene_kept = world.last_scene;
+  int scene_goes = 0;
+  for (int trace = 1; trace <= world.traces; ++trace) {
+    const uint32_t frame = 1000 + static_cast<uint32_t>(trace);
+    scene_kept = scene_kept && trace != scene_goes;
+    const bool again = trace == world.again_at;
+    if (trace == world.new_scene_at) {
+      for (State& state : states) {
+        state.failed = state.failed && !state.room.Refused();
+        state.room = {};
+        state.scene = {};
+      }
+    }
+    // The page's word, before the frame's asks.
+    bool waits = false;
+    for (int signal = 0; signal < SIGNALS; ++signal) {
+      waits = waits || (states[signal].room.Refused() && states[signal].used + static_cast<int>(GOES_UNUSED) >= trace && (signal != BOUNCE_SH || tw_pair_mutant == 48));
+    }
+    bool any = false;
+    for (int signal = 0; signal < BOUNCE_SH; ++signal) any = any || states[signal].failed;
+    played.page[any ? 0 : SIGNALS] += waits ? 1 : 0;
+    // What the card has for `signal` when it asks, `held` of it by what goes.
+    const auto room = [&](int signal, int64_t held) {
+      if (again) return int64_t{100};
+      if (signal != world.short_one) return int64_t{100000};
+      const bool enough = trace >= world.room_from || (world.last_scene && !scene_kept);
+      return KEPT + SIGNAL_MB[signal] - held + world.beside - (enough ? 0 : 1);
+    };
+    const auto comes_back = [&](int signal, int64_t held) {
+      State& state = states[signal];
+      if (!state.failed) return true;
+      if (tw_pair_mutant == 45 || !state.room.Due(frame)) return false;
+      ++played.looks[signal];
+      const bool yes = state.room.Decide(frame, static_cast<uint64_t>(room(signal, held)), static_cast<uint64_t>(KEPT + SIGNAL_MB[signal] - held), 0) == PairRoom::Look::YES;
+      state.failed = !yes;
+      return yes;
+    };
+    const auto ensure = [&](int signal, int replaces) {
+      State& state = states[signal];
+      state.used = trace;
+      if (state.made && !again) return true;
+      const int64_t other = (replaces != SIGNALS && states[replaces].made) ? SIGNAL_MB[replaces] : 0;
+      const int64_t held = (state.made ? SIGNAL_MB[signal] : 0) + other;
+      if (!comes_back(signal, held)) return false;
+      if ((!state.made || tw_pair_mutant == 50) && (SIGNAL_MB[signal] > held || tw_pair_mutant == 50) && tw_pair_mutant != 44) {
+        if (!state.scene.Due(frame)) return false;
+        ++played.looks[signal];
+        const int64_t needed = KEPT + SIGNAL_MB[signal] - (tw_pair_mutant == 46 ? 0 : held);
+        if (room(signal, held) < needed) {
+          if (state.scene.Waits(frame, static_cast<uint64_t>(room(signal, held)), static_cast<uint64_t>(needed), static_cast<uint64_t>(scene_kept ? SCENE : 0)) && tw_pair_mutant != 49) {
+            scene_goes = (scene_goes > trace ? scene_goes : trace + 2);
+            return false;
+          }
+          state.failed = true;
+          state.made = false;
+          state.room.Refuse(frame);
+          return false;
+        }
+      }
+      played.too_much = played.too_much || (!state.made && room(signal, held) - SIGNAL_MB[signal] + held < KEPT);
+      if (other != 0) {
+        states[replaces].made = false;
+        played.swaps += (replaces == BOUNCE ? 1 : 0);
+      }
+      state.made = true;
+      state.room.Made();
+      ++played.made[signal];
+      played.made_at[signal] = trace;
+      return true;
+    };
+    for (int signal = SUN; signal <= LATE_SUN; ++signal) {
+      played.off_told[signal] += ensure(signal, SIGNALS) ? 0 : 1;
+    }
+    bool ran = false;
+    if (world.half && sh_said[sh_said.size() - static_cast<size_t>(late)]) {
+      if (tw_pair_mutant == 47 && !states[BOUNCE_SH].made && states[BOUNCE].made && (!states[BOUNCE_SH].failed || states[BOUNCE_SH].room.Due(frame))) {
+        states[BOUNCE].made = false;
+        ++played.swaps;
+      }
+      ran = comes_back(BOUNCE_SH, states[BOUNCE].made ? SIGNAL_MB[BOUNCE] : 0) && ensure(BOUNCE_SH, BOUNCE);
+      played.off_told[BOUNCE_SH] += ran ? 0 : 1;
+    }
+    if (!ran) {
+      ran = ensure(BOUNCE, BOUNCE_SH);
+      played.off_told[BOUNCE] += ran ? 0 : 1;
+    }
+    played.raw_bounce += ran ? 0 : 1;
+    sh_said.push_back(ran && (!states[BOUNCE_SH].failed || states[BOUNCE_SH].room.Due(frame)));
+  }
+  return played;
+}
+
+void SignalCells() {
+  const auto cell = [](const std::string& what, const SignalWorld& world, const std::function<bool(const SignalsPlayed&, int)>& right) {
+    int wrong = 0;
+    for (int late = 1; late <= 16; ++late) {
+      const SignalsPlayed played = PlaySignals(world, late);
+      if (!played.too_much && played.page[SIGNALS] <= 1 && right(played, late)) continue;
+      if (wrong++ == 0) {
+        std::printf("  %s, words %d late: WRONG:", what.c_str(), late);
+        for (int signal = 0; signal < SIGNALS; ++signal) {
+          std::printf(" %s made %d (last %d), %d looks, %d off;", SIGNAL_NAMES[signal], played.made[signal], played.made_at[signal], played.looks[signal], played.off_told[signal]);
+        }
+        std::printf(" the page's line %d, for nothing %d, no bounce %d, swaps %d%s\n", played.page[0], played.page[SIGNALS], played.raw_bounce, played.swaps, played.too_much ? ", too little left" : "");
+      }
+    }
+    failures += (wrong != 0 ? 1 : 0);
+    if (wrong == 0 && tw_pair_mutant == 0) {
+      std::printf("  %s: right\n", what.c_str());
+    }
+  };
+  // All others stand from the first trace that asks them, once.
+  const auto others_stand = [](const SignalsPlayed& played, int but) {
+    for (int signal = SUN; signal <= BOUNCE; ++signal) {
+      if (signal != but && (played.made[signal] != 1 || played.made_at[signal] != 1 || played.off_told[signal] != 0)) return false;
+    }
+    return true;
+  };
+  cell("NRD's others: room for all", {}, [&](const SignalsPlayed& played, int) { return others_stand(played, SIGNALS) && played.page[0] == 0; });
+  for (int signal = SUN; signal <= BOUNCE; ++signal) {
+    const std::string name = std::string("NRD's others: ") + SIGNAL_NAMES[signal];
+    cell(name + " refused, room from trace 500 on", {.short_one = signal, .room_from = 500}, [&, signal](const SignalsPlayed& played, int) {
+      return others_stand(played, signal) && played.made[signal] == 1 && played.made_at[signal] == 901 && played.off_told[signal] == 900 && played.page[0] == 900 && played.looks[signal] == 6;
+    });
+    cell(name + " refused for good", {.short_one = signal}, [&, signal](const SignalsPlayed& played, int) {
+      return others_stand(played, signal) && played.made[signal] == 0 && played.looks[signal] == LOOKS_IN_5000 && played.page[0] == 4999;
+    });
+    cell(name + " refused, room from trace 490 on, a new scene at 500", {.short_one = signal, .room_from = 490, .new_scene_at = 500},
+         [&, signal](const SignalsPlayed& played, int) { return others_stand(played, signal) && played.made_at[signal] == 500; });
+    // It goes, and no refusal is told.
+    cell(name + ": last frame's scene stands in the way", {.short_one = signal, .last_scene = true},
+         [&, signal](const SignalsPlayed& played, int) { return others_stand(played, signal) && played.made_at[signal] == 5 && played.off_told[signal] == 4 && played.page[0] == 0; });
+  }
+  cell("NRD's others: all made again at their size with 100 MB free", {.again_at = 300}, [](const SignalsPlayed& played, int) {
+    return std::ranges::all_of(std::span(played.made).first(BOUNCE_SH), [](int made) { return made == 2; }) && played.page[0] == 0 && played.raw_bounce == 0;
+  });
+  cell("Half: SH mode takes NORMAL's place, its memory counts", {.short_one = BOUNCE_SH, .room_from = 0, .half = true}, [](const SignalsPlayed& played, int late) {
+    return played.made[BOUNCE] == 1 && played.made[BOUNCE_SH] == 1 && played.made_at[BOUNCE_SH] == 1 + late && played.raw_bounce == 0 && played.page[0] == 0;
+  });
+  // NORMAL cleans the light all the while, and no look costs it its history.
+  cell("Half: SH mode refused, room from trace 500 on", {.short_one = BOUNCE_SH, .room_from = 500, .half = true}, [](const SignalsPlayed& played, int late) {
+    return played.made[BOUNCE] == 1 && played.made[BOUNCE_SH] == 1 && played.made_at[BOUNCE_SH] >= 500 && played.made_at[BOUNCE_SH] <= 901 + (6 * late) + late
+           && played.swaps == 1 && played.raw_bounce == 0 && played.page[0] == 0;
+  });
+}
+
 }  // namespace
 
 int main() {
   std::printf("as it ships\n");
   Cells();
+  SignalCells();
   bool passed = failures == 0;
   constexpr struct {
     int number;
@@ -513,12 +701,20 @@ int main() {
       {41, "WIRING: the pair's own question does not count ReSTIR GI's memory"},
       {42, "WIRING: the one question for the torches' memory and the pair does not wait for last frame's scene"},
       {43, "WIRING: that question does not count ReSTIR GI's memory"},
+      {44, "WIRING: another of NRD's denoisers is made without a question"},
+      {45, "WIRING: refused once, it stays off"},
+      {46, "WIRING: SH mode's question does not count the NORMAL form it replaces"},
+      {47, "WIRING: the NORMAL form goes before SH mode's look"},
+      {48, "WIRING: the page speaks of SH mode's refusal while the NORMAL form cleans"},
+      {49, "WIRING: last frame's scene does not go first for them"},
+      {50, "WIRING: one made again at its size is asked"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_pair_mutant = number;
     failures = 0;
     std::printf("fault %d: %s\n", number, what);
     Cells();
+    SignalCells();
     std::printf("fault %d: %s (%d cells red)\n", number, (failures != 0 ? "CAUGHT" : "MISSED"), failures);
     passed = passed && failures != 0;
   }
