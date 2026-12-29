@@ -1,6 +1,7 @@
 # R-2595: every kernel RtScene12::Initialize makes with MakePso is on the list its compiler threads make ahead (make_ahead), every
 # other name on that list is one a menu row's first request takes, and what was made ahead is taken. A kernel left out of the list
 # is compiled alone, one after another, and a cold start grows again (0.3-2.6 s each). The lab builds' own kernels are excepted.
+# A program that the driver refuses is told in the log.
 # Then the test's own faults: each one planted in the text must be found.
 # usage: python -I pipeline_list.py <rt_d3d12.hpp>
 import re
@@ -43,6 +44,8 @@ def faults(text):
     made = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', rest))
     for table in re.finditer(r'(?:ao_half_passes|di_builds|sharc_pipelines|code) = (.*?);\n', rest, re.S):
         made |= set(re.findall(NAME, table.group(1)))
+    for pair in re.findall(r'\bmake_late\((RT_[A-Z0-9_]+), (RT_[A-Z0-9_]+),', rest):  # the late requests' (a refused one: that light alone is off)
+        made |= set(pair)
     bad += ['made one after another, not on the list: ' + name for name in sorted(made - set(listed) - PROBE)]
     rows = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', later))
     for twins in 'nrd_path_twins_ = {', 'reflect_sharc_twins_ = {':
@@ -56,6 +59,8 @@ def faults(text):
         bad.append('the list is not made on the compiler threads')
     if 'made_ahead_.push_back({.code = twin});' not in listing:
         bad.append("the builds' NEE-AT twins are not on the list")
+    if 'made_ahead_.push_back({.code = materials});' not in listing:
+        bad.append("the builds whose hits read the materials are not on the list")
     if not re.search(r'if \(dxr12_reported\) \{\s*make_ahead\(\);', rest):
         bad.append('a card that refuses a DXR 1.2 kernel makes the DXR 1.1 ones one after another')
     whole = plain(text)
@@ -64,6 +69,11 @@ def faults(text):
     take, make = pso.find('*state = std::move(ahead->state)'), pso.find('CreateComputePipelineState')
     if take < 0 or make < take:
         bad.append('MakePso does not take what was made ahead')
+    # A refused program turned what needs it off without a word (R-2380): its call's line and the HRESULT stand in the log, a failed start's too.
+    if not re.search(r'else if \(result == nullptr\) \{\s*refused_report_ \+= [^;]*where\.line\(\)[^;]*made_result\)\);', pso):
+        bad.append('MakePso does not say that the driver refused a program')
+    if 'std::exchange(refused_report_, {})' not in whole or whole.count('refused_report_ = ') != 0:
+        bad.append("a refused program's line does not reach the log")
     ser = whole[whole.index('const auto sorted_twin = '):]
     ser = ser[:ser.index('\n        };\n')]
     if not 0 < ser.find('std::async(') < ser.find('OnCompilerThreads(1,') < ser.find('MakeRayGeneration('):
@@ -104,8 +114,12 @@ def main():
         "the whole reflections' kernel nobody takes": ('std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE))', 'std::span<const uint8_t>(RT_REFLECT_ONE))'),
         'a pair turned round': ('add_query_ahead(RT_PATH, RT_PATH_OMM)', 'add_query_ahead(RT_PATH_OMM, RT_PATH)'),
         'the NEE-AT twins not ahead': ('made_ahead_.push_back({.code = twin});', ''),
+        "the materials' builds not ahead": ('made_ahead_.push_back({.code = materials});', ''),
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
         'made and not taken': ('*state = std::move(ahead->state);', ''),
+        'a late request\'s program not ahead': ('add_query_ahead(RT_LATE_PATH, RT_LATE_PATH_OMM);', ''),
+        'a refused program not told': ('    } else if (result == nullptr) {\n      refused_report_ += ', '    } else if (false) {\n      refused_report_ += '),
+        'its line kept back': ('std::exchange(refused_report_, {})', 'std::string()'),
         'emptied before its use': ('\n    make_ahead();', '\n    make_ahead();\n    made_ahead_.clear();'),
         'a request waits for a sorted build': ('twin->making = std::async(', 'twin->making = Made('),
         'a request waits for a pass that walks paths': ('set->making = std::async(', 'set->making = Made('),

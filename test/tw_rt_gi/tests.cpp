@@ -3228,7 +3228,7 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 38> parts = {{{"0 the host's settings", part_settings},
+  const auto parts = std::to_array<std::pair<const char*, std::function<bool()>>>({{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -3264,7 +3264,7 @@ int main(int argc, char** argv) {
                                                                                {"34 the haze and the smoke together", part_haze_and_smoke},
                                                                                {"35 the drawn triangle of an overhang", part_overhang},
                                                                                {"36 a sheet seen from behind", part_sheet},
-                                                                               {"37 one set of samples", part_one_set}}};
+                                                                               {"37 one set of samples", part_one_set}});
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -3359,7 +3359,7 @@ int main(int argc, char** argv) {
       {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(start, direction, FirstRange(), begin)", "", 7},
       {"2f RTXPT's end of the visibility ray", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
       {"2f the visibility ray's end in units", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END * UnitsPerMetre()", "GI_VISIBILITY_END", 26},
-      {"2f the visibility ray ends 1 % before its sample", "rt_gi_bridge.hlsli", "max(0.f, sample_distance - GI_VISIBILITY_END * UnitsPerMetre())", "sample_distance * 0.99f", 26},
+      {"2f the visibility ray ends 1 % before its sample", "rt_gi_bridge.hlsli", "max(begin, reach - GI_VISIBILITY_END * UnitsPerMetre())", "reach * 0.99f", 26},
       {"2f a hundredth of the end on the map", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END * UnitsPerMetre()", "GI_VISIBILITY_END * 0.01f * UnitsPerMetre()", 26},
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
       {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",

@@ -7,8 +7,8 @@
 // stratified uniform picks (source pdf 1 / listed), the target the game's light (rt_rtxdi_bridge.hlsli
 // RAB_GetLightSampleTargetPdfForSurface), then the pick's visibility ray (an invisible pick discarded, its M kept:
 // RTXDI's enableInitialVisibility). After rt_rtxdi_bridge.hlsli (PATH_DI).
-// With LIGHTS_ALL (Torch and Fire Lights "All") the picks are NVIDIA's: the block's tries of the surface's ReGIR cell over the
-// whole list, a power tile's outside the onion [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:38-55, ReGIR_RIS].
+// With LIGHTS_ALL (Torch and Fire Lights "All") the picks are NVIDIA's: the block's tries over the whole list, from the
+// surface's ReGIR cell (a power tile outside the onion), from a power tile (Fast) or evenly (Unbiased) [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:38-55, ReGIR_RIS].
 // [OURS, by the game, the steps up to 128: the picks come from the tile's list, uniformly, not from every light or a ReGIR
 // cell: the game's light shaders read one bit for each listed light, an unlisted one keeps the game's light. In every step local
 // lights alone, no BRDF ray (the game's lights are points, no ray can hit one), the sky in its own passes (ATN 12-20, Q10) but with DI_SKY.]

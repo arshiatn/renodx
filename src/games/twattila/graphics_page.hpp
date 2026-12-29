@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <format>
 #include <functional>
@@ -475,10 +476,11 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   if (key == REFLECTIONS_ROW) return rays_reflect;
   if (key == "RayTracedReuseBalanced") return gi >= GI_PATHS && !reconstructs && !restir_pt;
   if (key == "PathTracingBounces") return gi >= GI_PATHS && !restir_pt;
+  if (key == "RayTracedPathsByDlss") return gi >= GI_PATHS && reconstructs && !restir_pt;
   if (key == "RayTracedSharcUpdates") {
     // Wherever the cache's update runs [NV: RTXPT 303b408 Rtxpt\AdvancedSample.cpp:262 and its rows AdvancedSampleUI.cpp:508, one question for
     // both], under ReSTIR PT without traced reflections too: there it keeps the colours off the screen (rt_core.hpp, RT_PATH_SHARC).
-    return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f;
+    return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f && b.rt->sharc_form == 0.f;
   }
   if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
   if (key == "RayTracedNrdExact") {
@@ -1064,7 +1066,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
                .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. Best from 60 rendered frames a second.\n"
                           "V-Sync works with it; off: less lag. Needs a windowed or borderless game.\n"
-                          "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc."});
+                          "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc.\n"
+                          "On RTX 40 Dynamic runs as Auto: 2x, off by itself where the game is faster without.\n"
+                          "DLSS's takes about 270 MB of video memory at 1080p, 490 at 1440p, 725 at 4K."});
     page.Add(new Setting{
         .key = "FrameGenerationMethod",
         .binding = &b.aa->frame_backend,
@@ -1104,6 +1108,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                              const std::string asked = (row >= 6) ? std::string("Dynamic") : std::format("{}x", row + 1);
                              ImGui::TextWrapped("%s presents %u frames per rendered frame at most on this system: %s runs as %ux.",
                                                 dlaa_bridge::FG_BACKEND_NAMES[std::min<uint32_t>(dlaa_bridge::FrameGenerationBackend(), 2u)], most, asked.c_str(), most);
+                           } else if (row >= 6 && ((dlaa_bridge::FrameGenerationPresented() >> 17) & 1u) != 0u) {
+                             ImGui::TextWrapped("This card has no Dynamic: it runs as Auto (2x, off by itself where the game is faster without).");
                            }
                            return false;
                          },
@@ -1702,11 +1708,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .default_value = 0.f,
             .label = "Torch Light Quality (Experimental)",
             .section = section,
-            .tooltip = "How many torches each spot tries, and how many neighbours it shares their light with (NVIDIA RTXDI).\n"
-                       "Unbiased and Ultra: NVIDIA's presets of these names, without the flicker filter. Ultra tries more: slower.\n"
+            .tooltip = "How many torches each spot tries, and how carefully neighbours share their light (NVIDIA RTXDI's presets).\n"
+                       "Fast and Medium: fewer rays, but torch light is darker beside shadows and under trees.\n"
+                       "Unbiased and Ultra: no flicker filter, so torch light can flicker a little more. Ultra is the slowest.\n"
                        "Only without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT.\n"
                        "With Ray Reconstruction NVIDIA's path tracer picks the torches by your Upscaling Mode.",
-            .labels = {"Standard", "Unbiased", "Ultra"},
+            .labels = {"Standard", "Fast", "Medium", "Unbiased", "Ultra"},
             .is_enabled = [b, ray_reconstruction, unified_on] {
               return TorchQualityActs(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on());
             },
@@ -1948,19 +1955,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more_rays,
       });
     }
-    if (b.rays_hit_materials != nullptr) {
-      page.Add(new Setting{
-          .key = "RayTracedHitMaterials",
-          .binding = b.rays_hit_materials,
-          .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Hit Materials (Experimental)",
-          .section = section,
-          .tooltip = "Rays see the game's own textures on buildings, trees and grass. Costs some fps.",
-          .is_visible = [] { return false; },  // until a picture uses them (its key works, for tests)
-      });
-      page.Take({.match = "RayTracedLeafLight", .section = section, .shown = more_rays});
-    }
     if (b.rays_start_past != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedStartPast",
@@ -2160,7 +2154,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseBalanced"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcForm", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcLeaves", "RayTracedSharcUpdates", "RayTracedReuseBalanced"}) {
       page.Keep(key);
     }
   } else {
@@ -2281,6 +2275,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = restir_pt_on,
       });
       page.Add(new Setting{
+          .key = "PathTracedNoCaustics",
+          .binding = &b.rt->no_caustics,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Path Tracing without Caustics (Experimental)",
+          .section = section,
+          .tooltip = "Leaves out the light that shiny things throw onto dull ones: fewer bright specks, a little less light.\n"
+                     "Mirrors, shine and Water Caustics stay as they are.",
+          .labels = {"Off", "On"},
+          .is_visible = restir_pt_on,
+      });
+      page.Add(new Setting{
           .key = "PathTracedUnifiedReflections",
           .binding = &b.rt->unified_reflections,
           .value_type = SettingValueType::INTEGER,
@@ -2334,6 +2340,41 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
 #if defined(RENODX_TW_TRACED_GI_FORM)
+    // Two rows of each pixel's own paths: under Ray Reconstruction, not in ReSTIR PT (dlaa_helper/rt_path.hlsli BOUNCE_CAMERA_RANGE,
+    // PATH_SUB_SAMPLING); grey while another row shares the paths' samples between pixels.
+    const auto own_paths_shown = [path_gi, ray_reconstruction, restir_pt_on] { return path_gi() && ray_reconstruction() && !restir_pt_on(); };
+    const auto own_paths = [b, upscaling] {
+      const rt_scene::Settings settings = rt_scene::SettingsOf(*b.rt, *b.aa, 1.f);
+      return upscaling() && !rt_scene::internal::SharesSamples(settings, settings.ray_reconstruction, settings.unified);
+    };
+    page.Add(new Setting{
+        .key = "RayTracedBounceCameraRange",
+        .binding = &b.rt->bounce_camera_range,
+        .value_type = SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Bounced Light Distance (Experimental)",
+        .section = section,
+        .tooltip = "Surfaces farther from the camera than this get no light from other surfaces, only sun, torches and sky.\n"
+                   "Faster on slow cards, but far places look flat and dark. NVIDIA's forest demo uses 50 m. 0: no limit.",
+        .min = 0.f,
+        .max = 500.f,
+        .format = "%d m",
+        .is_enabled = own_paths,
+        .is_visible = own_paths_shown,
+    });
+    page.Add(new Setting{
+        .key = "RayTracedPathsByDlss",
+        .binding = &b.rt->paths_by_dlss,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Fewer Rays by DLSS Mode (Experimental)",
+        .section = section,
+        .tooltip = "Bounced light from fewer pixels, as in NVIDIA's path tracer: half of them in DLSS Performance and Ultra Performance,\n"
+                   "three of four in the other modes. Faster on slow cards, a little more noise.",
+        .labels = {"Off", "On"},
+        .is_enabled = own_paths,
+        .is_visible = own_paths_shown,
+    });
     page.Add(new Setting{
         .key = "PathTracedSkyLight",
         .binding = &b.rt->sky_light,
@@ -2391,8 +2432,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the colours of what is off screen, and for reflections with rays of their own." : ""), .dxr12 = true});
+    page.Take({.match = "RayTracedSharcForm", .section = section, .shown = more_paths, .label = "Radiance Cache Form", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
+    page.Take({.match = "RayTracedSharcLeaves", .section = section, .shown = more_paths, .label = "Leaves Share Cells", .dxr12 = true});
     page.Take({.match = "RayTracedSharcUpdates", .section = section, .shown = more_paths, .label = "Radiance Cache Updates", .dxr12 = true});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});
 #if !defined(RENODX_TW_TRACED_GI_FORM)
@@ -2403,8 +2446,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Short Ray Light Fix (Experimental)",
         .section = section,
-        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
-                   "No effect with SHaRC Radiance Cache on: it already does this.",
+        .tooltip = (b.rays_hit_materials != nullptr
+                       ? "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                         "No effect with SHaRC Radiance Cache or Hit Materials on: they already do this."
+                       : "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                         "No effect with SHaRC Radiance Cache on: it already does this."),
         .labels = {"Off", "On"},
         .is_visible = more_reuse,
     });
@@ -2558,6 +2604,32 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Game's (15%%)", "Real Water (2%%)"},
           .is_visible = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (gi_traced() || reflections_are(REFLECTION_RAYS)()); },
       });
+    }
+    // The bounce light's and the reflections' hits alone read them (rt_core.hpp Update), so not among the shadows' rows.
+    if (b.rays_hit_materials != nullptr) {
+      const auto more_hits = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (gi_traced() || reflections_are(REFLECTION_RAYS)()); };
+      page.Add(new Setting{
+          .key = "RayTracedHitMaterials",
+          .binding = b.rays_hit_materials,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Hit Materials (Experimental)",
+          .section = section,
+          .tooltip = "Reflections and bounce light use the real textures of what they hit. Off uses average colours. Costs some fps.",
+          .labels = {"Off", "On"},
+          .is_visible = more_hits,
+      });
+      // The helper refuses them also while they wait for ReSTIR PT's memory, about half a second at a battle's start: said behind 5 s.
+      page.Add(Note("Hit Materials can't run now. Too little free video memory: tried again in the next battle.\n"
+                    "After a graphics driver reset: restart the game.",
+                    section, WARNING_TINT,
+                    [b, more_hits, since = std::chrono::steady_clock::time_point::max()]() mutable {
+                      const auto now = std::chrono::steady_clock::now();
+                      const bool refused = *b.rays_hit_materials != 0.f && dlaa_bridge::RefusesHitMaterials();
+                      since = (refused ? std::min(since, now) : std::chrono::steady_clock::time_point::max());
+                      return refused && now - since >= std::chrono::seconds(5) && more_hits();
+                    }));
+      page.Take({.match = "RayTracedLeafLight", .section = section, .shown = [b, more_hits] { return *b.rays_hit_materials != 0.f && more_hits(); }});
     }
     // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction: NVIDIA runs no NRD under it, R-1994), never with
     // Path-Traced AO (SettingsOf turns the rays' AO off): rt_core.hpp Settings::faster_ao.

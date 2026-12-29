@@ -13,6 +13,9 @@
 // contains source code provided by NVIDIA Corporation.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/GenerateInitialSamples.hlsl:26-83.
 // Nothing of it is stored for another frame or pixel, and own_sky stays the surface's below.
+// Far Water From Waves: a river pixel's ray leaves off one facet of the waves it holds, and the paths' mean is their sum; without reservoirs nobody
+// asks a density of it. In Ray Reconstruction's guides the waves are a roughness.
+// [NV: WaveWorks 2.2.0 OceanSurfacePS.hlsl:393-544, f542135], drawn as in the reflections' own rays (rt_water_facet.hlsli).
 // The smoke and the fires on the mirrored ray dim what it shows and add their light, as in the reflections' own rays.
 // PT_RAYGEN (build.ps1: the helper's builds) is a ray generation shader, NVIDIA's other form of both passes (GenerateInitialSamples.hlsl:27-36,
 // GlassPass.hlsl:178-188; Shaders.cfg:62, :7 -T lib, USE_RAY_QUERY=0), with our rays, ray queries, in it. It has no group: driver 595.79 gets paths wrong
@@ -27,9 +30,12 @@
 // Past the library's own passes' (Rtxdi/Utils/RandomSamplerPerPassSeeds.hlsli: up to 26).
 static const uint PT_WATER_SEED = 41u;
 static const uint PT_WATER_REPLAY_SEED = 42u;
+static const uint PT_WATER_FACET_SEED = 43u;
 
 // The water's roughness in Ray Reconstruction's guides (aa_rr_guides.cs_5_0.hlsl), whose own layer rr_psr.hlsl takes out again.
 static const float WATER_GUIDE_ROUGHNESS = 0.0300061f;
+// What every water shader of the game writes as its gloss (WaterShare).
+static const float WATER_GAME_GLOSS = 0.88f;
 
 // The share of the mirrored light in the picture: the game's own, for its second blur multiplies this light by it (0x81D33CEF :144-158,
 // at the gloss and colour every water shader writes: sqrt(cos(1.53938 * 0.88))). Not Schlick's: a layer weighs by the light it brings.
@@ -63,6 +69,24 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   surface.albedo = 0.f;
   surface.roughness = 0.f;
   surface.specular_f0 = 1.f;
+  const uint2 lobe_words = WaterLobeWords(pixel);
+  const WaterLobe lobe = UnpackWaterLobe(lobe_words);
+  [branch]
+  if (FollowsWaves(pixel, surface.view_direction)) {
+    // From the level water, as the reflections' own rays (rt_path.hlsli ReflectPixel). The half vector gives the ray that was turned up again.
+    static const float3 LEVEL = float3(0.f, 1.f, 0.f);
+    RTXDI_RandomSamplerState dice = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, PT_WATER_FACET_SEED);
+    float2 draw;
+    draw.x = RTXDI_GetNextRandom(dice);
+    draw.y = RTXDI_GetNextRandom(dice);
+    float facet_density;
+    surface.normal = normalize(surface.view_direction + WaterFacetRay(lobe, surface.view_direction, draw, facet_density));
+    surface.shine_normal = surface.normal;
+    surface.face_normal = LEVEL;
+    surface.shine_plane = LEVEL;
+    surface.face = NO_DRAWN_FACE;
+    surface.origin = BounceOrigin(StartPlace(positions[pixel]), LEVEL, true, view_projection[1], view_projection[3]);
+  }
   const RTXDI_PathTracerRandomContext random =
       RTXDI_InitializePathTracerRandomContext(pixel, g_Const.runtime.frameIndex, PT_WATER_SEED, PT_WATER_REPLAY_SEED);
   RTXDI_PTInitialSamplingRuntimeParameters parameters = RTXDI_EmptyPTInitialSamplingRuntimeParameters();
@@ -114,8 +138,23 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // (rt_smoke_lit.hlsli SmokeShares) from a store of random rays, so it is noisy radiance, which joins the colour alone (:433), and a guide
   // with noise in it makes Ray Reconstruction grainy (its guide 3.5). RTX Remix lays no particle's light into a guide either:
   // src: spec:dxvk-remix@a437ee8:src/dxvk/shaders/rtx/pass/ray_reconstruction/prepare_ray_reconstruction.comp.slang:251-303.
-  const float n_dot_v = dot(PixelNormal(pixel, positions[pixel]), surface.view_direction);
-  const float3 share = WaterShare(f0, n_dot_v);
+  float n_dot_v = dot(PixelNormal(pixel, positions[pixel]), surface.view_direction);
+  float3 share = WaterShare(f0, n_dot_v);
+  float roughness = WATER_GUIDE_ROUGHNESS;
+  const bool far_water = lobe_words.x != 0u;
+  [branch]
+  if (far_water) {
+    // The guides' own numbers for such a pixel (aa_rr_guides.cs_5_0.hlsl), whose layer rr_psr.hlsl takes out again.
+    const float3 view = surface.view_direction;
+    roughness = WaterGuideRoughness(lobe);
+    share = WaterAmount(lobe, view, f0.r, WATER_GAME_GLOSS);
+    if (FlatWaves(lobe)) {
+      n_dot_v = max(dot(lobe.normal, view), 0.0001f);
+    } else {
+      const float3 mirrored = reflect(-view, lobe.normal);
+      n_dot_v = dot(normalize(view + float3(mirrored.x, abs(mirrored.y), mirrored.z)), view);
+    }
+  }
 #if defined(MUTANT_WATER_SKY_COLOURED)
   const bool sky = false;  // tests only
   const bool seen = true;
@@ -134,13 +173,12 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #else
     const float3 stable = share * steady;
 #endif
-    const uint3 colour = uint3(sqrt(stable / (max(stable.r, max(stable.g, stable.b)) + 1.f)) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
-    user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);
+    user_data.psr.albedo = PtPackSteadyLight(stable);
     user_data.psr.specular_albedo = 0u;
     user_data.psr.roughness = 0.f;
   }
-  pt_psr_motion[pixel] = float4(dot(share, 1.f / 3.f), sky ? 1.f : 0.f, 0.f, -PT_PSR_STAMP);
-  pt_psr_normal[pixel] = float4(RrSpecularAlbedo(f0, WATER_GUIDE_ROUGHNESS, n_dot_v), seen ? user_data.psr.roughness : 0.f);
+  pt_psr_motion[pixel] = float4(dot(share, 1.f / 3.f), sky ? 1.f : 0.f, far_water ? (1.f + roughness) : 0.f, -PT_PSR_STAMP);
+  pt_psr_normal[pixel] = float4(RrSpecularAlbedo(f0, roughness, n_dot_v), seen ? user_data.psr.roughness : 0.f);
   pt_psr_albedo[pixel] = seen ? user_data.psr.albedo : 0u;
   pt_psr_specular[pixel] = seen ? user_data.psr.specular_albedo : 0u;
 }

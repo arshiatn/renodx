@@ -314,6 +314,7 @@ class Picture {
     return places;
   }
   uint32_t smoke_store = 0;   // rt_camera.hlsli's: whether a pass meets PutSmoke's cards, and what lights them
+  uint32_t more_lights_in_bounce = 0;  // PathConstants', beside the picture's own
   // The Light Bounce's own paths and ReSTIR GI's passes (sheet_hybrid.hpp) in ReSTIR PT's place: built without its defines, these flags beside the
   // rest. And the reaches of the paths (PathConstants').
   std::optional<uint32_t> hybrid_flags;
@@ -563,7 +564,7 @@ class Picture {
                                  .bounce_range = bounce_range,
                                  .sky_range = sky_range,
                                  .path_samples = path_samples,
-                                 .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
+                                 .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u) | more_lights_in_bounce,
                                  .probe_mode = probe_mode,
                                  .smoke_store = smoke_store};
     paths.others[6] = std::bit_cast<uint32_t>(cone_voxels);
@@ -694,6 +695,8 @@ class Picture {
     // The helper sends the rays of ReSTIR PT's passes for whole blocks of 8 pixels, the water's for the picture's own (rt_d3d12.hpp).
     const uint32_t block = (ray_generation && file != "rt_pt_water.hlsl") ? 8 : 1;
     const auto groups = [block](uint32_t pixels, uint32_t group) { return (((pixels + block - 1) / block * block) + group - 1) / group; };
+    // The sky's tiles: 128 of 1,024 picks, 256 a group (rt_d3d12.hpp BuildSkyTiles).
+    if (file == "rt_sky_tiles.hlsl") return gpu_->Run(kernel->second, bound, cbuffers, {4, 128, 1});
     if (!gpu_->Run(kernel->second, bound, cbuffers, {groups(PICTURE_WIDTH, kernel->second.group[0]), groups(PICTURE_HEIGHT, kernel->second.group[1]), 1})) return false;
     const twattila::dlaa_helper::PtPasses passes = twattila::dlaa_helper::PtPassesOf(constants.restirPT);
     if (!ray_generation || !group_tests || !((file == temporal_pass && passes.boiling_filter) || (file == spatial_pass && passes.firefly_test))) return true;

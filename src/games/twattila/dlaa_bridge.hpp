@@ -189,6 +189,7 @@ struct BounceRequest {
   uint32_t environment_size = 0;
   uint32_t environment_count = 0;
   float strength = 1.f;       // Shared::rt_bounce_strength
+  float camera_range = 0.f;   // Shared::rt_bounce_camera_range
 };
 
 // A DI request (v35, Path-Traced Torch Light; the addon's at the frame's first main-view light draw, after its light-surface
@@ -305,6 +306,7 @@ struct PrepareOptions {
   // Integration Guide 310.9.16 3.4.11].
   DXGI_FORMAT color_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
+  uint32_t fg_preset = 0;         // Shared::fg_preset, for the helper's start of DLSS-G (never part of the set's own options)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
   bool fg_hud_alpha = false;      // `bridge.fg_hud_alpha` (Shared::fg_hud_alpha), not with XeSS's
@@ -1814,6 +1816,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false,
                     PrepareOptions options = {}) {
   const bool ask_only = std::exchange(options.ask_only, false);
+  const uint32_t fg_preset = std::exchange(options.fg_preset, 0u);
   if (ask_only && bridge.width == 0) return false;
   // A helper that ended for a fresh one (HELPER_EXIT_RESTART: a GPU reset removed Streamline's devices) is started again
   // as on the first start, once its watcher is done (no wait here; frames go on without the helper until then) and freed
@@ -2603,6 +2606,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   bridge.value = 0;
   bridge.shared->fg_format = static_cast<uint32_t>(fg_format);
+  bridge.shared->fg_preset = fg_preset;
   bridge.shared->fg_failed = 0;
   bridge.shared->rt_flags = (bridge.details ? RT_DETAILS : 0u);
   bridge.shared->upscaler = upscaler;
@@ -2666,8 +2670,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
 // rtx_ngx_wrapper.cpp:347 starts NGX on a thread of its own from the device's creation, "so the game can present its loading
 // screen while it completes"; rtx_initializer.h:58 its pipelines in "the initial loading screen of a game"]. Each present;
 // written when it changes. [OURS] Nothing to make: no helper started for it (Remix starts NGX always): memory for players who
-// never use it.
-inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler, UINT width, UINT height) {
+// never use it. `fg_preset`: Shared::fg_preset, which DLSS-G reads at its start.
+inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler, UINT width, UINT height, uint32_t fg_preset = 0) {
   if (width == 0 || height == 0
       || (features == 0 && (bridge.shared == nullptr || (bridge.shared->warm_features == 0 && bridge.warming_since == 0)))
       || internal::HelperLost() || !internal::Start(device)) {
@@ -2713,6 +2717,7 @@ inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler
     shared.rt_flags = (bridge.details ? RT_DETAILS : 0u);
     shared.upscaler = upscaler;
   }
+  shared.fg_preset = fg_preset;
   shared.warm_features = features;
   shared.warm_output_width = width;
   shared.warm_output_height = height;
@@ -3292,6 +3297,7 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_environment_size = request.environment_size;
     shared->rt_environment_count = request.environment_count;
     shared->rt_bounce_strength = request.strength;
+    shared->rt_bounce_camera_range = request.camera_range;
   });
   if (traced && (request.reflection_flags & RT_REFLECTION_UNIFIED) != 0u) bridge.unified_frame = request.frame;
   return traced;

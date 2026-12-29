@@ -409,6 +409,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     }
   };
+#if defined(RENODX_RAY_VALIDATION)
+  twattila::dlaa_helper::ray_validation_log = LogWithTime;
+#endif
 #if defined(RENODX_RECORDER)
   if (play || serve) {
     // They share the card with other programs, which can hold it for more than the game's helper's 5 s (FENCE_TIMEOUT);
@@ -472,6 +475,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER,
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
+                                                   if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
                                                  },
                                                  // RENODX_TW_PLAY_FRAME_OFFSET: the resident's shift (a host snapshot, its
                                                  // fallback, then the reset to it `shift` frames later), one log line of
@@ -525,7 +529,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (serve) {
     if (log_file != nullptr) fclose(log_file);
     if (kept_log != INVALID_HANDLE_VALUE) CloseHandle(kept_log);
-    _wfopen_s(&log_file, (std::filesystem::path(play_arguments[4]) / L"resident.log").c_str(), L"w");
+    // Others may read it while the resident runs (test/tw_placed_materials waits for its lines).
+    log_file = _wfsopen((std::filesystem::path(play_arguments[4]) / L"resident.log").c_str(), L"w", _SH_DENYWR);
     twattila::dlaa_helper::serve::Resident::Options options = {
         .recording = play_arguments[3],
         .control = play_arguments[4],
@@ -535,6 +540,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             [](ID3D12CommandQueue* queue) {
               NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = queue};
               NGFX_FrameBoundary_D3D12(&boundary);
+              if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
             },
     };
     if (std::string why; !twattila::dlaa_helper::serve::Resident::ParseFlags(std::span(play_arguments).subspan(5), &options, &why)) {
@@ -899,7 +905,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
   // A request failed, or stalled, in a scene that held memory for the hits' materials: the next scenes go without them, until an idle release
-  // (a later battle). The rays' own memory comes first, and that failure is none of the four; a stall stays one.
+  // (a later battle); after a GPU reset until the game restarts, as publish_room tells the add-on. The rays' own memory comes first, and that
+  // failure is none of the four; a stall stays one.
   bool hit_materials_left_out = false;
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
@@ -912,6 +919,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     made->SetGameProcess(game_id);
     if (hit_materials_left_out) {
       made->LeaveOutHitMaterials();
+    } else if (material_data != nullptr) {
+      made->ExpectHitMaterials();
     }
     return made;
   };
@@ -1419,6 +1428,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // frame boundary (the helper never presents, its default delimiter).
       NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
       NGFX_FrameBoundary_D3D12(&boundary);
+#if defined(RENODX_RECORDER)
+      if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
+#endif
       ran = scene->Trace(from, version, sets);
     }
     if (!ran && scene_lost != nullptr && scene->Lost()) {
@@ -1574,7 +1586,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool stalled = !removed && scene->TimedOut();
     const auto stall = scene->LastStall();
     const bool held_materials = !removed && scene->HeldHitMaterials();
-    hit_materials_left_out = hit_materials_left_out || held_materials;
+    hit_materials_left_out = hit_materials_left_out || held_materials || removed;
 #if defined(RENODX_RRG)
     ID3D12Device* const lost_device = scene->TellRayRegenerationLost();
 #endif
@@ -2047,7 +2059,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           generation_resources = true;
         }
 #endif
-        generation_open = generation->Initialize(adapter.Get(), folder) && generation->Open(*shared, version);
+        generation_open = generation->Initialize(adapter.Get(), folder, (version >= 12 ? shared->fg_preset : 0u)) && generation->Open(*shared, version);
       } else {
         if (proxy_generation->Lost() || proxy_generation->Backend() != backend) {
           if (proxy_generation->Lost()) ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: a new one.");
@@ -2239,7 +2251,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
-      hit_materials_left_out = false;
+      hit_materials_left_out = scene_losses != 0;
       scene = new_scene();
       scene_tried = false;
       scene_open = false;
@@ -2622,7 +2634,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       wait_scene_device();
       const auto started = std::chrono::steady_clock::now();
       streamline_used = true;
-      const bool made = generation->Initialize(adapter.Get(), folder);
+      const bool made = generation->Initialize(adapter.Get(), folder, shared->fg_preset);
       LogWithTime(std::format("[TW DLAA helper] Warmed ahead (the settings): frame generation's Streamline in {} ms{}.", ms_since(started),
                               (made ? std::string() : " (" + generation->Status() + ")"))
                       .c_str());

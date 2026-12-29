@@ -83,6 +83,8 @@
 // T29 (Attila 64) That row and the ones it takes over on the page.
 // T36 (Attila 64) Reflections on Rough Surfaces: its row on the page, away where the paths bring the shine; the limit in both requests by the row's step,
 //    the tester's row over it, none in either under the unified form; the bounce's only behind whole reflections and not at the game's look.
+// T41 (Attila 64) Hit Materials' row: beside what reads them (a traced Light Bounce or ray-traced reflections, whatever the shadows are), its
+//    note only behind 5 s of the helper's refusal, Light Through Leaves only while they are on. (Own test: our page.)
 // T31 Every form of the Light Bounce's paths and the reflections' rays ask for the smoke, ReSTIR PT running or not, from their first frame on:
 //    over the helper's own lines (run.ps1 cuts them out of rt_d3d12.hpp). The light without rays asks for none.
 // T37 The older reuse of shared samples is gone (R-3741): its rows and steps not on the page, and no request follows a saved one of them, nor the
@@ -214,6 +216,7 @@ struct Words {
   float ambient_range = 0.f;
   bool operator==(const Words&) const = default;
   float strength = 0.f;
+  float camera_range = 0.f;  // Bounced Light Distance
 };
 static std::mutex words_mutex;
 static std::vector<Words> asked;
@@ -392,7 +395,7 @@ static bool TraceWords(Scene* scene) {
   for (uint32_t input = 0; input < 8; ++input) {
     torches = (input & 1) != 0;
     scene->settings.unified = (input & 2) != 0;
-    scene->settings.torch_quality = 4;  // Ultra, told with the torches alone
+    scene->settings.torch_quality = 1 + (input >> 1);  // each step once, told with the torches alone
     scene->settings.torch_lists = 2;    // Ultra too, for NVIDIA's NEE-AT, which sleeps in the mode
     const bool cut = (input & 4) != 0;
     // The frames before: a camera at rest (a jump right after a jump is a fast camera, not a cut), the light draws' list.
@@ -402,7 +405,7 @@ static bool TraceWords(Scene* scene) {
     }
     Present(scene, cut ? 5000.f : 0.f);
     TraceAt(scene, Place::AMBIENT_OCCLUSION);
-    const uint32_t mode = (torches ? (bridge_api::RT_DI_LIGHTS | (4u << bridge_api::RT_DI_TORCH_QUALITY_SHIFT)
+    const uint32_t mode = (torches ? (bridge_api::RT_DI_LIGHTS | ((1u + (input >> 1)) << bridge_api::RT_DI_TORCH_QUALITY_SHIFT)
                                       | (scene->settings.unified ? 0u : (2u << bridge_api::RT_DI_TORCH_LISTS_SHIFT)))
                                    : 0u) | (scene->settings.unified ? MODE : 0u);
     const auto trace = Asked(1);
@@ -479,10 +482,18 @@ static bool Rows(Scene* /*scene*/) {
     sliders.unified_bounces = 1.f + static_cast<float>((set >> 2) % 3);
     sliders.unified_quality = static_cast<float>(set % 3);
     sliders.unified_range = static_cast<float>(set % 4);
-    sliders.torch_quality = static_cast<float>(set % 3);
+    sliders.no_caustics = on(3);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    sliders.bounce_camera_range = 50.f * on(4);
+#endif
+    sliders.torch_quality = static_cast<float>(set % 5);
     const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
     core::Settings want = map();
-    EXPECT(!want.unified && want.torch_quality == (std::array{0u, 3u, 4u}[set % 3]));
+    EXPECT(want.no_caustics == (sliders.no_caustics != 0.f));
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    EXPECT(want.bounce_camera_range == sliders.bounce_camera_range);
+#endif
+    EXPECT(!want.unified && want.torch_quality == set % 5);
     // Off: as without the place, whatever keeps it from running.
     sliders.unified = 1.f;
     core::Settings plain = want;
@@ -531,8 +542,8 @@ static bool Rows(Scene* /*scene*/) {
 #endif
     EXPECT(map() == want);
   }
-  // Far Water From Waves: beside the whole reflections alone, whose sky a river's rays bring; in ReSTIR PT, or without water reflections, the row
-  // changes nothing. Whole, no reuse is asked, whatever the row says.
+  // Far Water From Waves: beside the whole reflections alone, whose sky a river's rays bring; in ReSTIR PT too, whose water pass draws
+  // the same facets. Without water reflections the row changes nothing. Whole, no reuse is asked, whatever the row says.
   static constexpr std::array<uint8_t, 1> ANY_COPY = {};
   auto& copy = core::internal::host.environment_copy;
   const auto host_copy = copy;
@@ -557,7 +568,12 @@ static bool Rows(Scene* /*scene*/) {
     want.flat_water = whole;  // Flatter Waves: the same request, another build of the water
     EXPECT(with(2.f) == want);
     sliders.unified = 1.f;
-    EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f) && !with(1.f).reflection_reuse);
+    want = with(0.f);
+    EXPECT(!want.far_water && want.unified && !with(1.f).reflection_reuse);
+    want.far_water = whole;
+    EXPECT(with(1.f) == want);
+    want.flat_water = whole;
+    EXPECT(with(2.f) == want);
     sliders.unified = 0.f;
     sliders.water_reflections = 0.f;
     EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f));
@@ -591,6 +607,33 @@ static bool Rows(Scene* /*scene*/) {
   }();
   core::internal::scene_shaders = shaders;
   EXPECT(cloth_right);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Fewer Rays by DLSS Mode: for Path Tracing's own paths under Ray Reconstruction, whose picture comes before the tone mapper.
+  namespace upscaler = twattila::anti_aliasing::internal;
+  static const std::array<twattila::anti_aliasing::SceneReader, 1> READER = {};
+  const auto readers = std::exchange(upscaler::scene_readers.readers, std::span<const twattila::anti_aliasing::SceneReader>());
+  const bool fewer_right = [&] {
+    core::Sliders sliders;
+    sliders.paths_by_dlss = 1.f;
+    sliders.light_bounce = 2.f;
+    aa_sliders.dlss_input = 0.f;  // before the tone mapper, Attila's own
+    EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    upscaler::scene_readers.readers = READER;
+    EXPECT(core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    sliders.light_bounce = 1.f;
+    EXPECT(core::SettingsOf(sliders, aa_sliders, 1.f).path_one_ray && !core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    sliders.light_bounce = 2.f;
+    aa_sliders.ray_reconstruction = 0.f;
+    const bool without = core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths;
+    aa_sliders.ray_reconstruction = 1.f;
+    EXPECT(!without);
+    sliders.paths_by_dlss = 0.f;
+    EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
+    return true;
+  }();
+  upscaler::scene_readers.readers = readers;
+  EXPECT(fewer_right);
+#endif
   return true;
 }
 
@@ -609,6 +652,20 @@ static bool BattleStart(Scene* scene) {
   EXPECT(mode(second) && sky(second) == SKY && second.held);
   const Bounced third = BounceFrame(scene, {});
   EXPECT(mode(third) && sky(third) == SKY && !third.held);
+  // Path Tracing without Caustics and Bounced Light Distance (in the game's units on the campaign map), each as its row says.
+  EXPECT(third.bounce->camera_range == 0.f);
+  scene->settings.no_caustics = true;
+  scene->settings.bounce_camera_range = 50.f;
+  const Bounced without_caustics = BounceFrame(scene, {});
+  scene->settings.no_caustics = false;
+  const float metre = std::exchange(core::internal::host.campaign_metre, 0.25f);
+  twattila::frame_history::campaign_frames.store(1);
+  const float on_the_map = 50.f * core::internal::RangeScale();
+  twattila::frame_history::campaign_frames.store(0);
+  core::internal::host.campaign_metre = metre;
+  scene->settings.bounce_camera_range = 0.f;
+  EXPECT(without_caustics.bounce.has_value() && without_caustics.bounce->restir == (ASK | SkyForm(without_caustics.bounce->paths) | bridge_api::RT_RESTIR_NO_CAUSTICS)
+         && without_caustics.bounce->camera_range == 50.f && on_the_map == 12.5f);
   // A refused trace: no bounce asked; the next frame goes on with the sky.
   const Bounced refused = BounceFrame(scene, {.refuse = 1});
   EXPECT(refused.trace.has_value() && !refused.bounce.has_value());
@@ -790,12 +847,13 @@ static bool TracePlace(Scene* scene) {
     bool reconstructing;
     bool reads_normal;
   };
-  const std::array<Cell, 9> cells = {{
+  const std::array<Cell, 10> cells = {{
       {"AO at half resolution, Ray Reconstruction", {.ambient_occlusion = true, .ambient_half = true}, true, true},
       {"AO at half resolution, NRD", {.ambient_occlusion = true, .ambient_half = true, .nrd = true}, false, true},
       {"AO at half resolution, Built-in", {.ambient_occlusion = true, .ambient_half = true}, false, true},
       {"AO at every pixel, NRD", {.ambient_occlusion = true, .nrd = true}, false, true},
-      {"AO at every pixel, Ray Reconstruction", {.ambient_occlusion = true}, true, false},
+      {"AO at every pixel, Ray Reconstruction", {.ambient_occlusion = true}, true, ATTILA64},
+      {"AO at every pixel, Built-in", {.ambient_occlusion = true}, false, false},
       {"the soft sun, Built-in", {.sun_shadows = true, .sun_softness = 0.5f}, false, true},
       {"a hard sun, Built-in", {.sun_shadows = true, .sun_softness = 0.f}, false, false},
       {"the sun and the paths, NRD", {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .nrd = true}, false, true},
@@ -805,6 +863,21 @@ static bool TracePlace(Scene* scene) {
     const std::unique_lock lock(words_mutex);
     return std::ranges::count(asked, 1u, &Words::kind);
   };
+  // The request says that this frame's guides are there wherever its rays read their normal.
+  const bool before = std::exchange(core::internal::host.guides_before_trace, true);
+  const auto written = std::exchange(core::internal::host.guides_written, [] { return true; });
+  bool told = true;
+  for (const Cell& cell : cells) {
+    scene->settings = cell.settings;
+    bridge_api::bridge.reconstructing = cell.reconstructing;
+    Present(scene);
+    TraceAt(scene, Place::SUN);
+    const std::optional<Words> trace = Asked(1);
+    told = told && trace.has_value() && ((trace->scene & bridge_api::RT_SCENE_AO_GUIDES) != 0u) == cell.reads_normal;
+  }
+  core::internal::host.guides_before_trace = before;
+  core::internal::host.guides_written = written;
+  EXPECT(told);
   for (const Cell& cell : cells) {
     scene->settings = cell.settings;
     bridge_api::bridge.reconstructing = cell.reconstructing;
@@ -925,6 +998,7 @@ struct PageRows {
   float ssao_mode = 0.f;
   float strength = 1.f;
   float hierarchical = 0.f;
+  float hit_materials = 0.f;
   std::vector<renodx::utils::settings::Setting*> settings;
   page::Bindings bindings;
 };
@@ -959,6 +1033,7 @@ static PageRows& Page(bool with_river_mirror = true, bool fresh = false, bool to
     bindings.torch_di = true;
     bindings.unified = true;
     bindings.river_mirror = with_river_mirror;
+    bindings.rays_hit_materials = (ATTILA64 ? &rows.hit_materials : nullptr);
     bindings.every_row = false;
     page::Apply(&rows.settings, bindings);
     renodx::utils::settings::settings = &rows.settings;
@@ -1447,9 +1522,11 @@ static bool Sharing(Scene* scene) {
   scene->settings.ray_reconstruction = true;
   scene->settings.reuse_balanced = 1;
   float sun_softness = -1.f;  // of the last frame's trace
+  uint32_t restir = 0;        // of its bounce
   const auto word = [&](bool reconstructing) {
     const Bounced frame = BounceFrame(scene, {.reconstructing = reconstructing});
     sun_softness = (frame.trace.has_value() ? frame.trace->sun_softness : -1.f);
+    restir = (frame.bounce.has_value() ? frame.bounce->restir : UINT32_MAX);
     return frame.bounce.has_value() ? frame.bounce->paths : UINT32_MAX;
   };
   for (int frame = 0; frame < 160; ++frame) word(true);
@@ -1491,6 +1568,17 @@ static bool Sharing(Scene* scene) {
   EXPECT((word(true) & (REUSE | RECONSTRUCTED)) == (REUSE | RECONSTRUCTED));
   scene->settings.unified = false;
   EXPECT((word(true) & REUSE) == 0u);
+  // Fewer paths than pixels: only where every pixel has its own.
+  const auto fewer = [&](bool reconstructing) { return (word(reconstructing), (restir & bridge_api::RT_RESTIR_PRESET_PATHS) != 0u); };
+  EXPECT(!fewer(true));
+  scene->settings.preset_paths = true;
+  EXPECT(fewer(true) == ATTILA64 && !fewer(false));
+  scene->settings.reflection_reuse = true;
+  scene->settings.reflections = true;
+  EXPECT(!fewer(true));
+  scene->settings.reflections = false;
+  scene->settings.reflection_reuse = false;
+  scene->settings.preset_paths = false;
   return true;
 }
 
@@ -1564,6 +1652,61 @@ static bool RiverMirror(Scene* scene) {
   *row->binding = 0.f;
   renodx::utils::settings::settings = &Page().settings;
   return true;
+}
+
+static bool HitMaterialRows(Scene* /*scene*/) {
+  PageRows& rows = Page(true, true);
+  renodx::utils::settings::settings = &rows.settings;
+  const auto find = [&](auto by, const char* text) {
+    const auto found = std::ranges::find_if(rows.settings, [&](const auto* setting) { return (setting->*by).starts_with(text); });
+    return (found == rows.settings.end()) ? nullptr : *found;
+  };
+  using renodx::utils::settings::Setting;
+  auto* const row = find(&Setting::key, "RayTracedHitMaterials");
+  auto* const leaves = find(&Setting::key, "RayTracedLeafLight");
+  auto* const note = find(&Setting::label, "Hit Materials can't run now");
+  auto* const river = find(&Setting::key, "RayTracedRiverMirror");
+  EXPECT(row != nullptr && leaves != nullptr && note != nullptr && river != nullptr);
+  EXPECT(row->default_value == 0.f && row->labels.size() == 2 && row->section == river->section && leaves->section == river->section && note->section == river->section);
+  auto& room = bridge_api::bridge.shared->rt_room;
+  const uint32_t room_before = room;
+  tw_more_options_open = true;
+  const auto passes = [&] {
+    // What reads them shows the row, the shadows' method does not.
+    for (const int shadows : {page::SHADOW_GAME, page::SHADOW_RAYS}) {
+      page::ChooseShadows(shadows);
+      for (const float reflections : {0.f, 1.f}) {
+        rows.rays.reflections = reflections;
+        for (const int bounce : {page::GI_OFF, page::GI_RAYS, page::GI_PATHS, page::GI_UNIFIED}) {
+          page::ChooseGi(rows.bindings, bounce);
+          const bool read = reflections != 0.f || bounce != page::GI_OFF;
+          for (const float on : {0.f, 1.f}) {
+            *row->binding = on;
+            EXPECT(rows.hit_materials == on && row->is_visible() == read && leaves->is_visible() == (read && on != 0.f) && !note->is_visible());
+          }
+        }
+      }
+    }
+    // Refused: not at once, then for as long as it lasts, and only with the row on. (run.ps1 makes the 5 s 60 ms here.)
+    room = room_before | bridge_api::RT_ROOM_NO_MATERIALS;
+    EXPECT(!note->is_visible());
+    Sleep(120);
+    EXPECT(note->is_visible());
+    *row->binding = 0.f;
+    EXPECT(!note->is_visible());
+    *row->binding = 1.f;
+    EXPECT(!note->is_visible());
+    Sleep(120);
+    EXPECT(note->is_visible());
+    room = room_before;
+    EXPECT(!note->is_visible());
+    return true;
+  };
+  const bool passed = passes();
+  room = room_before;
+  tw_more_options_open = false;
+  renodx::utils::settings::settings = &Page().settings;
+  return passed;
 }
 
 static bool AoRows(Scene* /*scene*/) {
@@ -1668,8 +1811,42 @@ static bool NvidiaDefaults(Scene* scene) {
   rows.rays.light_bounce = 2.f;
   const core::Settings asked_for = core::SettingsOf(rows.rays, rows.aa, 1.f);
   const bool sent = asked_for.ambient_half && !asked_for.ambient_quarter && asked_for.ambient_rays == 1u && asked_for.sharc;
+  // Radiance Cache Form, hybrid and ReSTIR PT: RTX Remix's takes the cache's other rows, the guide's and RTXPT's their own size, depth and
+  // path a block whatever those say. (The harness and the helper's text: test/tw_sharc_update part 4.)
+  bool forms = true;
+  rows.rays.sharc_detail = 1.f;
+  rows.rays.sharc_leaves = 1.f;
+  rows.rays.sharc_updates = 1.f;
+  for (const bool unified : {false, true}) {
+    rows.rays.unified = unified ? 1.f : 0.f;
+    struct Form {
+      float scale;
+      bool depth_3;
+      uint32_t records;
+      uint32_t restir;
+    };
+    constexpr uint32_t REMIX = bridge_api::RT_RESTIR_SHARC_RECORDS_65536 | bridge_api::RT_RESTIR_SHARC_LEAVES_ONE_CELL;
+    constexpr std::array<Form, 3> FORMS = {{{40.f, false, 65536u, REMIX}, {50.f, false, 0u, 1u << 27}, {35.f, true, 0u, (2u << 27) | bridge_api::RT_RESTIR_SHARC_DEPTH_3}}};
+    for (size_t form = 0; form < FORMS.size(); ++form) {
+      rows.rays.sharc_form = static_cast<float>(form);
+      rows.rays.sharc_depth = (form == 1) ? 1.f : 0.f;  // the other way round from what the form wants
+      scene->settings = core::SettingsOf(rows.rays, rows.aa, 1.f);
+      BounceFrame(scene, {});
+      const Bounced shown = BounceFrame(scene, {});
+      const uint32_t restir = shown.bounce.has_value() ? (shown.bounce->restir & ((3u << 27) | REMIX | bridge_api::RT_RESTIR_SHARC_RECORDS_32768 | bridge_api::RT_RESTIR_SHARC_DEPTH_3)) : ~0u;
+      const Form& want = FORMS[form];
+      const bool right = scene->settings.sharc_form == form && scene->settings.sharc_scene_scale == want.scale && scene->settings.sharc_depth_3 == want.depth_3
+                         && scene->settings.sharc_records == want.records && scene->settings.sharc_leaves == (form == 0) && restir == want.restir;
+      if (tw_unified_mutant == 0 && !right) {
+        std::printf("  Radiance Cache Form %zu, ReSTIR PT %d: scale %g, depth 3 %d, records %u, rt_restir_flags 0x%X, want 0x%X\n", form, unified ? 1 : 0,
+                    scene->settings.sharc_scene_scale, scene->settings.sharc_depth_3 ? 1 : 0, scene->settings.sharc_records, restir, want.restir);
+      }
+      forms = forms && right;
+    }
+  }
+  rows.rays = {};
   renodx::utils::settings::settings = &Page().settings;
-  return first_start && reset && preset && torches_preset && torches_sent && again && sent;
+  return first_start && reset && preset && torches_preset && torches_sent && again && sent && forms;
 }
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -2493,6 +2670,9 @@ static bool ShineRows(Scene* /*scene*/) {
   constexpr const char* ROW = "PathTracedUnifiedReflections";
   constexpr const char* HAZE = "RayTracedReflectionFog";
   constexpr const char* FAINT = "RayTracedReflectionFaint";
+  constexpr const char* CAUSTICS = "PathTracedNoCaustics";
+  constexpr const char* DISTANCE = "RayTracedBounceCameraRange";
+  constexpr const char* FEWER = "RayTracedPathsByDlss";
   PageRows& rows = Page();
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& { return **std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
   const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
@@ -2528,6 +2708,7 @@ static bool ShineRows(Scene* /*scene*/) {
     page::ChooseAo(rows.bindings, page::AO_PATHS);
     EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && !shown(TAKEN) && !shown(STEADY));
     EXPECT(row(FAINT).default_value == 0.f && row(FAINT).labels.size() == 3 && !row(FAINT).is_enabled());  // the paths bring the shine
+    EXPECT(row(CAUSTICS).default_value == 0.f && row(DISTANCE).default_value == 0.f && row(FEWER).default_value == 0.f && shown(CAUSTICS) && !shown(DISTANCE) && !shown(FEWER));
     *row(ROW).binding = 1.f;
     EXPECT(shown(ROW) && shown(TAKEN) && row(FAINT).is_enabled());
     *row(ROW).binding = 0.f;
@@ -2542,6 +2723,14 @@ static bool ShineRows(Scene* /*scene*/) {
     core::internal::host.environment_copy = ANY_COPY;
     page::ChooseGi(rows.bindings, page::GI_PATHS);
     EXPECT(!shown(ROW) && shown(TAKEN));
+    // Ray Reconstruction alone takes each pixel's own paths, which the distance and Fewer Rays by DLSS Mode are for.
+    EXPECT(!shown(CAUSTICS) && shown(DISTANCE) && shown(FEWER));
+    rows.aa.ray_reconstruction = 0.f;
+    EXPECT(!shown(DISTANCE) && !shown(FEWER));
+    rows.aa.ray_reconstruction = 1.f;
+    page::ChooseGi(rows.bindings, page::GI_OFF);
+    EXPECT(!shown(CAUSTICS) && !shown(DISTANCE));
+    page::ChooseGi(rows.bindings, page::GI_PATHS);
     // Steadier Water: under whole reflections with the Built-in denoiser alone, elsewhere always.
     for (const bool whole : {true, false}) {
       core::internal::host.environment_copy = whole ? std::span<const uint8_t>(ANY_COPY) : std::span<const uint8_t>();
@@ -4290,7 +4479,7 @@ static bool FullCard(Scene* scene) {
   return passed;
 }
 
-static constexpr std::array<Gate, 45> GATES = {{
+static constexpr std::array<Gate, 46> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -4336,6 +4525,7 @@ static constexpr std::array<Gate, 45> GATES = {{
     {"T38 the paths' torch rows", TorchRows},
     {"T39 the sun through cloth", SunThroughSheets, ATTILA64},
     {"T40 the graphics card's memory on the page", FullCard},
+    {"T41 Hit Materials' row", HitMaterialRows, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -4419,7 +4609,7 @@ int main(int count, char** /*arguments*/) {
                          .scale = (kind == 2) ? shared->rt_bounce_scale : 0u, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
                          .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size,
-                         .cube_count = (kind == 2 || kind == 3) ? shared->rt_environment_count : 0u, .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f});
+                         .cube_count = (kind == 2 || kind == 3) ? shared->rt_environment_count : 0u, .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f, .camera_range = (kind == 2) ? shared->rt_bounce_camera_range : 0.f});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u) | pipelines.load();

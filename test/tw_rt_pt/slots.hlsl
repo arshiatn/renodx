@@ -83,7 +83,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const float side = ((pixel.x & 1u) != 0u) ? 1.f : -1.f;
   RayDesc ray;
   ray.Origin = float3(0.5f * side, 0.05f + 1.1f * at.y, -3.9f + 11.8f * at.x);  // picture.hpp's sheet: x 0, 1.2 m high, z -4 to 8
-  ray.Direction = float3(-side, 0.f, 0.f);
+  ray.Direction = float3(-side, 1e-6f, 1e-6f);  // no literal zeros: the driver refuses such a pipeline (tw_sharc_update/reader.hlsl)
   ray.TMin = 0.f;
   ray.TMax = 1.f;
   TRACE_SURFACE(query, ray)

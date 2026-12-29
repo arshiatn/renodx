@@ -187,8 +187,9 @@ class FrameGeneration12 {
   // last fresh helper (main.cpp). Process-wide: the helper makes a new object for each Streamline start.
   inline static bool streamline_spent = false;
 
-  // Streamline from `folder` and a D3D12 device on the game's GPU; false: unavailable (Status() says why).
-  bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder) {
+  // Streamline from `folder` and a D3D12 device on the game's GPU; false: unavailable (Status() says why). `preset`:
+  // Shared::fg_preset, 0 also from an add-on that has not told it yet.
+  bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder, uint32_t preset) {
     if (failed_) return false;
     if (device_) return true;
     // Streamline once; a device that could not be made is tried again each second and at the next set (no new device is
@@ -205,6 +206,26 @@ class FrameGeneration12 {
       const std::wstring interposer = folder + L"\\sl.interposer.dll";
       if (GetFileAttributesW(interposer.c_str()) == INVALID_FILE_ATTRIBUTES) return Fail("sl.interposer.dll is not next to the helper");
       if (!sl::security::verifyEmbeddedSignature(interposer.c_str())) return Fail("sl.interposer.dll is not signed by NVIDIA");
+      // The player's preset goes into the driver profile before DLSS-G reads it at its start [NV: NvApiDriverSettings.h:84, :770-774],
+      // so one that the profile lacks (a new driver, another PC) runs at once, not from the next start on. Never 0 here: it would
+      // remove the player's choice for an add-on that has not told it (Present asks for 0). [OURS OP-687: at most 1 s, the add-on
+      // gives up on an answer after 5 s]; later than that it counts from the next start, as one chosen now does.
+      if (preset != 0) {
+        const auto asked_at = std::chrono::steady_clock::now();
+        preset_ = preset;
+        preset_writer_.Request(preset);
+        const int result = preset_writer_.WaitForResult(std::chrono::seconds(1));
+        if (result == PresetWriter::HELD || result == PresetWriter::SAVED) {
+          running_preset_ = preset;
+        } else {
+          running_preset_ = UNKNOWN_PRESET;
+        }
+        reshade::log::message(reshade::log::level::info,
+                              std::format("[TW DLAA helper] Frame generation: preset {} {} before Streamline starts ({} ms).", preset,
+                                          (running_preset_ == preset ? "is in the driver profile" : "is not in the driver profile"),
+                                          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - asked_at).count())
+                                  .c_str());
+      }
       module_ = LoadLibraryExW(interposer.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
       if (module_ == nullptr) return Fail("sl.interposer.dll did not load");
       const bool resolved = Resolve(&init_, "slInit") && Resolve(&shutdown_, "slShutdown") && Resolve(&is_supported_, "slIsFeatureSupported")
@@ -678,6 +699,7 @@ class FrameGeneration12 {
                              D3D12_RESOURCE_STATE_COMMON};
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
+      tagged_motion_format_ = static_cast<ID3D12Resource*>(motion.native)->GetDesc().Format;
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
       // What this helper writes: eValidUntilPresent, no copy (the wait above). What the add-on writes: eOnlyValidNow, Streamline
       // copies the whole texture in this list (resourceTaggingForFrame.cpp:154-206), because the copy queue signals the add-on's
@@ -734,11 +756,52 @@ class FrameGeneration12 {
     // presents after the buffers changed (NVIDIA: no off and on without a Present between). Dynamic (1): up to the most, as
     // many as the player's frame rate limit or the display's refresh rate takes (SetGeneration; else 2x).
     const bool dynamic = shared->fg_multiplier == 1 && dynamic_supported_;
+    // A GPU without Dynamic: Auto, 2x that DLSS-G turns off by itself where the game is faster without it [NV: ProgrammingGuideDLSS_G.md
+    // 6.3 "Auto Mode as a Fallback" :571-580; RTX UI Developer Guidelines, "Auto": RTX 40, 2x]. Only once the state was read.
+    auto_ = shared->fg_multiplier == 1 && !dynamic_supported_ && max_frames_ != 0;
     // 2x until the most is known [NV: ProgrammingGuideDLSS_G.md 6.2 :533-536 "must be verified before use"].
     const uint32_t most = std::max(max_frames_, 2u);
     const uint32_t frames = (dynamic ? most : std::clamp(shared->fg_multiplier, 2u, most));
     const bool generates = inputs && presents_after_resize_ == 0 && stopped_.empty() && !TooSmall();
-    SetGeneration((generates ? frames - 1 : 0), shared->fg_hudless_valid != 0, dynamic, ui);
+    sl::DLSSGMode mode = sl::DLSSGMode::eOn;
+    if (!generates) {
+      mode = sl::DLSSGMode::eOff;
+    } else if (dynamic) {
+      mode = sl::DLSSGMode::eDynamic;
+    } else if (auto_) {
+      mode = sl::DLSSGMode::eAuto;
+    }
+    SetGeneration(mode, frames - 1, shared->fg_hudless_valid != 0, ui);
+    // What DLSS-G takes by its own estimate, once a swap chain size: too dear for each frame [NV: ProgrammingGuideDLSS_G.md 15.0
+    // :879-891]. The last present's state is read before it (ReadState): each read starts its frame count anew.
+    if (generates && std::exchange(estimated_, {chain_width_, chain_height_}) != std::array{chain_width_, chain_height_}) {
+      ReadState();
+      sl::DLSSGOptions options = {};
+      options.mode = mode;
+      options.numFramesToGenerate = frames - 1;
+      options.flags = sl::DLSSGFlags::eRequestVRAMEstimate;
+      options.numBackBuffers = BUFFER_COUNT;
+      options.mvecDepthWidth = shared->width;
+      options.mvecDepthHeight = shared->height;
+      options.colorWidth = chain_width_;
+      options.colorHeight = chain_height_;
+      options.colorBufferFormat = static_cast<uint32_t>(chain_format_);
+      options.mvecBufferFormat = static_cast<uint32_t>(tagged_motion_format_);
+      options.depthBufferFormat = static_cast<uint32_t>(depth_->GetDesc().Format);
+      options.hudLessBufferFormat = (hudless_valid ? static_cast<uint32_t>(format_) : 0u);
+      options.uiBufferFormat = static_cast<uint32_t>(ui ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_UNKNOWN);
+      options.enableUserInterfaceRecomposition = (ui ? sl::Boolean::eTrue : sl::Boolean::eFalse);
+      sl::DLSSGState estimate = {};
+      if (const sl::Result asked = get_state_(VIEWPORT, estimate, &options); asked == sl::Result::eOk) {
+        reshade::log::message(reshade::log::level::info,
+                              std::format("[TW DLAA helper] Frame generation: DLSS-G estimates {} MB of video memory at {} x {}.",
+                                          estimate.estimatedVRAMUsageInBytes >> 20, chain_width_, chain_height_)
+                                  .c_str());
+      } else {
+        reshade::log::message(reshade::log::level::warning,
+                              std::format("[TW DLAA helper] Frame generation: DLSS-G gave no estimate of its video memory ({}).", sl::getResultAsStr(asked)).c_str());
+      }
+    }
     if (presents_after_resize_ != 0) --presents_after_resize_;
     if (inputs) SetConstants(*shared, *token);
     // DLSS-G keeps its memory while it is off: the next frame it generates from has no connection to that one, whatever a
@@ -854,9 +917,9 @@ class FrameGeneration12 {
   const std::string& Status() const { return status_; }
   // Refused, and what the player can do about it (empty: nothing, or not refused).
   [[nodiscard]] const std::string& PlayerCan() const { return player_can_; }
-  // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take, V-Sync.
+  // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take, V-Sync, Auto.
   [[nodiscard]] uint32_t Presented() const {
-    return presented_ | (std::min(max_frames_, 255u) << 8) | (synced_ ? 1u << 16 : 0u);
+    return presented_ | (std::min(max_frames_, 255u) << 8) | (synced_ ? 1u << 16 : 0u) | (auto_ ? 1u << 17 : 0u);
   }
   // It gave up on this device or driver (its chain could not be made, ...).
   [[nodiscard]] bool Failed() const { return failed_; }
@@ -877,6 +940,9 @@ class FrameGeneration12 {
   static constexpr DWORD FENCE_TIMEOUT = 10'000;
   static constexpr UINT BUFFER_COUNT = 3;
   static constexpr uint32_t FAILED_PRESENTS_LIMIT = 60;
+  static constexpr uint32_t UNKNOWN_PRESET = UINT32_MAX;
+  // Test switch: as on an RTX 40, whose DLSS-G has no Dynamic (tw_fg_small_forms).
+  inline static const bool TEST_NO_DYNAMIC = internal::SwitchOn(L"RENODX_TW_TEST_FG_NO_DYNAMIC");
   // Test switch: every Present fails (fg_bridge_test: Auto moves on).
   inline static const bool TEST_PRESENT_FAILS = GetEnvironmentVariableW(L"RENODX_TW_TEST_FG_PRESENT_FAILS", nullptr, 0) != 0;
 
@@ -1075,7 +1141,7 @@ class FrameGeneration12 {
   void StopGenerating() {
     const bool was_off = applied_generated_ == 0;
     WaitForInputs();
-    SetGeneration(0, false, false, false);
+    SetGeneration(sl::DLSSGMode::eOff, 0, false, false);
     if (!was_off && chain_ && IsWindow(window_.window) && !Lost()) {
       CollectPresents(1);
     }
@@ -1099,14 +1165,15 @@ class FrameGeneration12 {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, presented, FENCE_TIMEOUT, "frame generation (DLSS)");
   }
 
-  // Frame generation's mode: `generated` frames per rendered frame (0: off; Dynamic: at most), with the HUD-less image
+  // Frame generation's mode and `generated` frames per rendered frame (Dynamic: at most), with the HUD-less image
   // or not, the UI layer recomposed or not (kept while off: no new allocation for each menu).
-  void SetGeneration(uint32_t generated, bool hudless, bool dynamic, bool ui) {
-    if (generated == 0) {
+  void SetGeneration(sl::DLSSGMode mode, uint32_t generated, bool hudless, bool ui) {
+    if (mode == sl::DLSSGMode::eOff) {
+      generated = 0;
       hudless = false;
-      dynamic = false;
       ui = applied_ui_;
     }
+    const bool dynamic = mode == sl::DLSSGMode::eDynamic;
     // Dynamic's target is the player's limit, else (0) the display's refresh rate [NV: ProgrammingGuideDLSS_G.md 6.3]. While
     // it generates, Reflex's limit counts the frames shown (measured: at 60, 10 rendered at 6x), so toward a refresh rate
     // that the limit never lets it reach Dynamic stays at its most. A limit above the refresh rate is no target: that rate is
@@ -1121,21 +1188,25 @@ class FrameGeneration12 {
 #endif
     const uint32_t target = (aims_at_limit ? frame_limit_ : 0u);
     if (!set_options_
-        || (generated == applied_generated_ && hudless == applied_hudless_ && dynamic == applied_dynamic_ && ui == applied_ui_
+        || (generated == applied_generated_ && hudless == applied_hudless_ && mode == applied_mode_ && ui == applied_ui_
             && target == applied_target_)) {
       return;
     }
     sl::DLSSGOptions options = {};
-    if (generated == 0) {
-      options.mode = sl::DLSSGMode::eOff;
-    } else {
-      options.mode = (dynamic ? sl::DLSSGMode::eDynamic : sl::DLSSGMode::eOn);
-    }
+    options.mode = mode;
     options.numFramesToGenerate = std::max(generated, 1u);
     options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
     options.hudLessBufferFormat = (hudless ? static_cast<uint32_t>(format_) : 0u);
     options.enableUserInterfaceRecomposition = (ui ? sl::Boolean::eTrue : sl::Boolean::eFalse);
     options.dynamicTargetFrameRate = static_cast<float>(target);
+    // Each error of the presents on DLSS-G's own thread, which must not wait: stored here, said by UpdateStatus [NV:
+    // ProgrammingGuideDLSS_G.md 6.7 :617-656; dx12_forest_ray_tracing upscale_streamline.cpp:289-303, :993]. Present's own answer is
+    // only the last one known.
+    options.onErrorCallback = [](const sl::APIError& error) {
+      if (FAILED(error.hres)) {
+        present_error_.store(error.hres, std::memory_order_relaxed);
+      }
+    };
     const sl::Result set = set_options_(VIEWPORT, options);
     Report(set, "its options");
     // An Off that failed leaves it running as it was: not applied, so the next present still waits for its inputs
@@ -1143,7 +1214,7 @@ class FrameGeneration12 {
     if (generated == 0 && set != sl::Result::eOk) return;
     applied_generated_ = generated;
     applied_hudless_ = hudless;
-    applied_dynamic_ = dynamic;
+    applied_mode_ = mode;
     applied_ui_ = ui;
     applied_target_ = target;
   }
@@ -1151,7 +1222,8 @@ class FrameGeneration12 {
 #if __has_include(<nvapi.h>)
   // NVIDIA's frame generation preset in the driver profile of this exe, which DLSS-G reads there when it starts (1-3 A-C; 0
   // the driver's own, the key removed) [OFFICIAL: Streamline\external\nvapi\NvApiDriverSettings.h:84 "Override DLSS-FG
-  // preset", :214, :770-774; Streamline 2.14.16 has no DLSS-G preset field]. A, B and C as nvngx_dlssg 310.9 applies them:
+  // preset", :214, :770-774; Streamline 2.14.16 has no DLSS-G preset field: its plug-in knows "DLSSG.LiteCandidateBlendingEnabled",
+  // sl_dlss_g.h:72-122 does not, and RTX Remix sets it on a feature it makes itself, rtx_ngx_wrapper.cpp:981]. A, B and C as nvngx_dlssg 310.9 applies them:
   // A plain, B the HUD recomposed, C "FG Lite" candidate blending. PresetWriter's HELD (the profile had it), SAVED or
   // FAILED_SAVE (NVAPI or the driver refused).
   static int SavePreset(uint32_t preset) {
@@ -1381,6 +1453,10 @@ class FrameGeneration12 {
   // ibid. 14.3 :864 "Turn off DLSS-G", 17.0 :957], though it can read as fine again once off. The status line changes
   // every 30 presents alone (the addon logs each change).
   void UpdateStatus(bool inputs, bool hudless) {
+    if (const HRESULT error = present_error_.exchange(S_OK, std::memory_order_relaxed); error != S_OK && std::exchange(said_present_error_, error) != error) {
+      reshade::log::message(reshade::log::level::warning,
+                            std::format("[TW DLAA helper] Frame generation: a present on DLSS-G's thread failed (0x{:08X}).", static_cast<uint32_t>(error)).c_str());
+    }
     const std::string failure = std::exchange(failure_, {});
     const uint64_t present = presents_++;
     const bool said = present % 30 == 0 || max_frames_ == 0 || !failure.empty();
@@ -1402,7 +1478,7 @@ class FrameGeneration12 {
     if (TestStateError(present)) state.status = sl::DLSSGStatus::eFailReflexNotDetectedAtRuntime;
     if (state.numFramesToGenerateMax != 0) max_frames_ = state.numFramesToGenerateMax + 1;
     least_side_ = state.minWidthOrHeight;
-    dynamic_supported_ = state.bIsDynamicMFGSupported == sl::Boolean::eTrue;
+    dynamic_supported_ = state.bIsDynamicMFGSupported == sl::Boolean::eTrue && !TEST_NO_DYNAMIC;
     vsync_supported_ = state.bIsVsyncSupportAvailable == sl::Boolean::eTrue;
     std::string reasons;
     const auto add = [&](sl::DLSSGStatus flag, const char* reason) {
@@ -1425,6 +1501,11 @@ class FrameGeneration12 {
     presented_ = ((generated && error.empty() && inputs) ? std::min(state.numFramesActuallyPresented, 255u) : 0u);
     // With V-Sync DLSS-G ignores the target [NV: ProgrammingGuideDLSS_G.md 6.3].
     const std::string dynamic = ((applied_target_ != 0 && !synced_) ? std::format("Dynamic to {} fps", applied_target_) : std::string("Dynamic"));
+    // The preset DLSS-G runs with, where Initialize did not ask for it: the first one asked for, if the profile had it already.
+    const int preset_result = preset_writer_.Result();
+    if (!running_preset_ && preset_ != UINT32_MAX && preset_result != PresetWriter::PENDING) {
+      running_preset_ = (preset_result == PresetWriter::HELD ? preset_ : UNKNOWN_PRESET);
+    }
     if (!stopped_.empty()) {
       status_ = StoppedStatus();
     } else if (TooSmall()) {
@@ -1434,16 +1515,20 @@ class FrameGeneration12 {
     } else if (!inputs) {
       status_ = "Frame generation: paused (no upscaled picture on this frame, or the game's menu is open)";
     } else if (applied_generated_ != 0 && state.numFramesActuallyPresented < 2) {
-      status_ = (applied_dynamic_ ? "Frame generation: " + dynamic + ", no generated frames at the moment"
-                                  : "Frame generation: on, no generated frames presented yet");
+      if (applied_mode_ == sl::DLSSGMode::eDynamic) {
+        status_ = "Frame generation: " + dynamic + ", no generated frames at the moment";
+      } else if (applied_mode_ == sl::DLSSGMode::eAuto) {
+        status_ = "Frame generation: Auto, no generated frames at the moment (the game is faster without them)";
+      } else {
+        status_ = "Frame generation: on, no generated frames presented yet";
+      }
     } else {
       std::string preset;
-      const int preset_result = preset_writer_.Result();
       if (preset_result == PresetWriter::PENDING) {
         preset = " (saving preset)";
       } else if (preset_result == PresetWriter::FAILED_SAVE) {
         preset = " (preset not saved: the NVIDIA driver profile could not be written)";
-      } else if (preset_result == PresetWriter::SAVED) {
+      } else if (running_preset_ && preset_ != running_preset_) {
         preset = " (the preset applies after restarting the game)";
       } else if (preset_ >= 1 && preset_ <= 3) {
         preset = std::format(" (preset {})", "ABC"[preset_ - 1]);
@@ -1454,11 +1539,19 @@ class FrameGeneration12 {
       } else if (debug_ == 2) {
         debug_view = ", debug view: the UI layer in magenta";
       }
+      // A and C turn it off inside DLSS-G [NV: the text in sl.dlss_g.dll, "FG Lite (candidate blending) and UI Recomposition cannot
+      // both be enabled"; nvngx_dlssg.dll "Applying settings for render preset"].
       const char* recomposed = "";
-      if (applied_ui_) {
+      if (applied_ui_ && running_preset_ != 1u && running_preset_ != 3u) {
         recomposed = (layered_ ? ", HUD recomposed by its own opacity" : ", HUD recomposed");
       }
-      status_ = std::format("Frame generation: {}{} frames presented per rendered frame{}{}{}{}", (applied_dynamic_ ? dynamic + ", " : ""),
+      std::string mode;
+      if (applied_mode_ == sl::DLSSGMode::eDynamic) {
+        mode = dynamic + ", ";
+      } else if (applied_mode_ == sl::DLSSGMode::eAuto) {
+        mode = "Auto, ";
+      }
+      status_ = std::format("Frame generation: {}{} frames presented per rendered frame{}{}{}{}", mode,
                             state.numFramesActuallyPresented, (hudless ? "" : " (no HUD-less image: the UI can warp)"),
                             recomposed, preset, debug_view);
     }
@@ -1531,6 +1624,7 @@ class FrameGeneration12 {
   // NVIDIA's preset: last asked (UINT32_MAX: not yet) and its save (SavePreset's, from its thread).
   uint32_t preset_ = UINT32_MAX;
   PresetWriter preset_writer_{&SavePreset};
+  std::optional<uint32_t> running_preset_;  // the one DLSS-G read at its start (UNKNOWN_PRESET: not the player's; none: not known yet)
 
   // The window over the game's and swap chain.
   FgWindow window_;
@@ -1561,7 +1655,12 @@ class FrameGeneration12 {
   std::string order_;  // TEST_ORDER's line so far
   uint32_t applied_generated_ = UINT32_MAX;
   bool applied_hudless_ = false;
-  bool applied_dynamic_ = false;
+  sl::DLSSGMode applied_mode_ = sl::DLSSGMode::eOff;
+  bool auto_ = false;  // Dynamic was asked for and Auto runs in its place
+  std::array<UINT, 2> estimated_ = {};  // the swap chain size whose video memory was asked for
+  DXGI_FORMAT tagged_motion_format_ = DXGI_FORMAT_UNKNOWN;
+  inline static std::atomic<HRESULT> present_error_ = S_OK;  // DLSS-G's present thread writes it
+  HRESULT said_present_error_ = S_OK;
   uint32_t applied_target_ = 0;  // Dynamic's target, frames shown per second (0: the display's refresh rate)
   bool applied_ui_ = false;
   uint32_t refresh_rate_ = 0;  // of the display the window is on (0: not known)

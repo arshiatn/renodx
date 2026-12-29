@@ -24,7 +24,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float up = Random(uint4(id.xy, frame, 4001u)) * 2.f - 1.f;
   const float turn = 6.2831853f * Random(uint4(id.xy, frame, 4002u));
   RayDesc ray;
-  ray.Origin = 0.f;
+  // The ball's middle, a micrometre beside it: driver 595.79 refuses the whole pipeline (E_OUTOFMEMORY, no message of the debug layer) where a
+  // ray's origin or direction is a literal of zeros and its query is asked for both in the object's space, as the flat soldiers' cards do.
+  ray.Origin = 1e-6f;
   ray.Direction = float3(sqrt(saturate(1.f - up * up)) * float2(cos(turn), sin(turn)), up);
   ray.TMin = 0.f;
   ray.TMax = 1e6f;

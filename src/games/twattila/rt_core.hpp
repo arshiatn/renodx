@@ -133,6 +133,7 @@ constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
 
 // Ray-Traced Smoke Shadow Quality's highest step, Rays: Maximum (Settings::smoke_quality).
 constexpr uint32_t SMOKE_QUALITY_MAXIMUM = 5;
+constexpr uint32_t DEBUG_VIEW_ALL = 9;  // Settings.debug_view
 
 struct Settings {
   bool sun_shadows = false;
@@ -165,6 +166,7 @@ struct Settings {
   bool light_bounce = false;
   uint32_t light_bounce_rays = 4;
   float light_bounce_range = 10.f;  // metres
+  float bounce_camera_range = 0.f;  // metres (dlaa_bridge.h rt_bounce_camera_range); 0: none
   float light_bounce_resolution = 1.f;  // its texels at 1 / 2^this of the render size
   // Path tracing (bridge v8, dlaa_helper/rt_path.hlsli): the ray-traced Light Bounce's rays become paths going on past
   // what the screen sees (`path_bounces` surfaces past the first), shaded from a world radiance cache and the game's
@@ -258,12 +260,16 @@ struct Settings {
   bool path_ser = false;
   // SHaRC Radiance Cache (with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
   bool sharc = false;
+  // Radiance Cache Form (with SHaRC; bridge RT_RESTIR_SHARC_FORM_SHIFT): 0 RTX Remix's, RT_SHARC_FORM_GUIDE, RT_SHARC_FORM_RTXPT.
+  uint32_t sharc_form = 0;
   // Radiance Cache Depth 3 (Experimental, with SHaRC; bridge RT_RESTIR_SHARC_DEPTH_3): SHaRC's update at propagation depth 3
   // with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26];
   // off: SHaRC's default depth 2 [NV: SHARC include\SharcCommon.h:94-99].
   bool sharc_depth_3 = false;
   // Radiance Cache Detail (Experimental): SHaRC's scene scale, its voxels' 1 / size (bridge rt_sharc_scene_scale).
   float sharc_scene_scale = dlaa_bridge::RT_SHARC_SCENE_SCALE;
+  // Leaves Share Cells (Experimental, with SHaRC; bridge RT_RESTIR_SHARC_LEAVES_ONE_CELL).
+  bool sharc_leaves = false;
   // Radiance Cache Updates (with SHaRC; bridge RT_RESTIR_SHARC_RECORDS_*): the surfaces its update adds a frame, 32,768 or 65,536; 0: a path a
   // 4 x 4 block.
   uint32_t sharc_records = 0;
@@ -298,6 +304,7 @@ struct Settings {
   bool unified = false;
   uint32_t unified_quality = 0;
   uint32_t unified_range = 0;
+  bool no_caustics = false;  // RT_RESTIR_NO_CAUSTICS, for ReSTIR PT's paths
   // With `unified`, Ray Reconstruction and the whole reflections: shine, mirrors and water in ReSTIR PT's paths too (dlaa_bridge.h
   // RT_SHINE_IN_PATHS) [NV: RTXDI FullSample LightingPasses/PT/GenerateInitialSamples.hlsl:26-83: one path for matte and shine].
   bool reflections_unified = false;
@@ -334,6 +341,7 @@ struct Settings {
   bool faster_ao = false;
   bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)
   bool guides_rewritten = false;  // its colour guides hold more than the surfaces' colours after it ran (anti_aliasing.hpp LastGuidesAsked)
+  bool preset_paths = false;        // dlaa_bridge.h RT_RESTIR_PRESET_PATHS: where Ray Reconstruction gets the picture before the tone mapper
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
   uint32_t smooth_edges = 0;     // Smooth Shadow Edges: dlaa_bridge.h RT_SMOOTH_EDGES_VALUE
@@ -343,7 +351,7 @@ struct Settings {
   bool shadows_only = false;
   // The Debug View (DrawDebugView): 0 off, 1 sun shadows, 2 ambient occlusion, 3 Light Bounce, 4 reflections, 5 specular
   // occlusion, 6 point light shadows, 7 fog shadows, 8 the game's AO pass (screen space; a host's hook keeps it), 9 all
-  // eight tiled.
+  // eight tiled (DEBUG_VIEW_ALL), then the light cache's pictures (dlaa_helper/rt_sharc_bits.h SHARC_VIEW_CELLS and on).
   uint32_t debug_view = 0;
   // Its scene test (with the Debug View on): 0 everything, 1 the terrain alone, 2 objects and trees alone, 3 no leaves,
   // 4 none kept off-screen.
@@ -2532,19 +2540,30 @@ inline bool RequestDi(ID3D11DeviceContext* native, dlaa_bridge::DiRequest reques
 // Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
 // battles (R-2614). ReSTIR PT brings its own reuse (where it can not run the helper leaves the bit out: rt_d3d12.hpp pt_alone), and
 // Reflection Reuse reads the shared samples.
-// Not RTXPT whole yet: it traces three quarters of the pixels then (SampleUI.h:165, :231; ours all) and draws its directions from
-// low-discrepancy numbers (SampleUI.h:241; ours are white, R-1819).
+// Its three quarters of the pixels (SampleUI.h:165, :231) and its first directions from low-discrepancy numbers (SampleUI.h:241) are
+// Settings::preset_paths.
 inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
   return !reconstructed || unified || (settings.reflections && settings.reflection_reuse);
 }
 
-// Whether the trace request reads this frame's G-buffer normal: Half Resolution (NVIDIA)'s AO [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
+// Whether the rays' AO spreads its rays round the G-buffer's normal without NRD: Half Resolution (NVIDIA) and, in 64-bit Attila, Every pixel
+// under Ray Reconstruction [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66].
+inline bool AoTakesNormal(const Settings& settings, bool reconstructed) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  return settings.ambient_occlusion && (settings.ambient_half || reconstructed);
+#else
+  (void)reconstructed;
+  return settings.ambient_occlusion && settings.ambient_half;
+#endif
+}
+
+// Whether the trace request reads this frame's G-buffer normal: the AO's rays without NRD (AoTakesNormal),
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode; for the sun at Built-in too (BuiltInSoftSun's `reconstructed`).
 // AMD FSR Ray Regeneration reads the guides for every signal, the rays' Light Bounce too
 // [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
 inline bool TraceReadsNormals(const Settings& settings, bool nrd, bool reconstructed) {
-  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed)
+  return AoTakesNormal(settings, reconstructed) || BuiltInSoftSun(settings, reconstructed)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && (settings.path_tracing || settings.ray_regeneration))));
 }
 
@@ -3891,6 +3910,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // there is no other way, it is drawn nowhere before the light. [OURS for the leaves: the sun map's draws of this frame have them too, without
   // the materials of the hits and with another level of detail; one way for both, a frame late, holds the mesh, sway and material of the picture.]
   const bool late = runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame;
+  late_draw_in_rays.store(false, std::memory_order_relaxed);
   if (late
       && (shader.blended_pixel_shaders.empty()
           || !std::ranges::binary_search(
@@ -3902,14 +3922,16 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     return;
   }
-  const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
-  late_draw_in_rays.store(false, std::memory_order_relaxed);
 #ifdef TWATTILA_HIT_MATERIALS
   if (late && see_through_capture::Asked()) {
     const std::unique_lock lock(runtime.mutex);
     see_through_capture::Capture(&command, native, shader.hash, runtime.positions.inverse_view_projection);
   }
 #endif
+  // Not into the shared pieces: they start again at the front behind the trace, so these corners and rows would lie over those that this frame's
+  // later requests still read. They need the second set (rt_pieces.hpp Turn), which nothing makes yet. The layers' own buffers above need none.
+  if (late && InPieces()) return;
+  const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
   // The Debug View's scene test: a part of the scene alone.
   const uint32_t test = runtime.settings.scene_test;
   if ((test == 1 && !shader.terrain) || (test == 3 && shader.foliage)) return;
@@ -7872,7 +7894,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles || runtime.settings.sun_through_sheets) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (((runtime.settings.ambient_half || AoTakesNormal(runtime.settings, reconstructed) || nrd || built_in_soft_sun || torches_from_tiles || runtime.settings.sun_through_sheets) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
                      // Only where the game's own shadow map casts nothing on the sun draws of this frame (rt_scene.hpp CastersSkipped: a map it knows; none
                      // with the in-game shadows off): in it cloth shadows its own other side whole. [OURS OP-588: that look-up is the game's compiled code
                      // and can not be moved to the sun's side; NVIDIA's path tracers trace every shadow and need no such rule.]
@@ -8452,17 +8474,24 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .guides = host.guides_written(),
       .restir_flags = runtime.settings.path_tracing
                           ? (((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.sharc_leaves) ? dlaa_bridge::RT_RESTIR_SHARC_LEAVES_ONE_CELL : 0u)
+                             | (runtime.settings.sharc ? (runtime.settings.sharc_form << dlaa_bridge::RT_RESTIR_SHARC_FORM_SHIFT) : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.debug_view > DEBUG_VIEW_ALL)
+                                    ? ((runtime.settings.debug_view - DEBUG_VIEW_ALL) << dlaa_bridge::RT_RESTIR_SHARC_VIEW_SHIFT)
+                                    : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 65536) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_65536 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 32768) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768 : 0u)
                              | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
                                     ? ((bounce_pt_ask ? dlaa_bridge::RT_RESTIR_PT_BOUNCE : dlaa_bridge::RT_RESTIR_UNIFIED) | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
-                                       | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
+                                       | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT)
+                                       | (runtime.settings.no_caustics ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS : 0u))
                                     : 0u)
 #if defined(RENODX_TW_TRACED_GI_FORM)
                              // The sky as NVIDIA's map, the game's look kept (R-2383) or not (`sky_picture`). Not for a game whose six colours follow
                              // the camera (Warhammer III: a bake every frame) or that hands over finished light (R.U.S.E.).
                              | (runtime.path_ambient_on ? ((sky_picture ? 2u : 1u) << dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) : 0u)
                              | (runtime.settings.path_one_ray ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)
+                             | ((runtime.settings.preset_paths && !shares) ? dlaa_bridge::RT_RESTIR_PRESET_PATHS : 0u)
 #endif
                                  )
                           : 0u,
@@ -8473,6 +8502,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .environment_size = sky_sent ? runtime.environment_side : (haze ? runtime.fog_sky_size : 0u),
       .environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,
       .strength = draw.strength,
+      .camera_range = runtime.settings.bounce_camera_range * RangeScale(),
   };
   // The torches right before it, at a texel a render pixel: this request then adds the paths' light to theirs and cleans the sum
   // [NV: RTXDI FullSample SceneRenderer.cpp:1131-1135].
@@ -8806,8 +8836,8 @@ inline void ForgetScene() {
   runtime.new_set_bytes = 0;
   runtime.compact.clear();
   runtime.compact_cutoffs.clear();
-  runtime.blended_scene = false;
   runtime.compact_rows.clear();
+  runtime.blended_scene = false;
   runtime.cluster_meshes.clear();
   runtime.picture_sets.clear();
   runtime.plants.clear();
@@ -9239,7 +9269,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   return share ? objects.sun_occlusion_srv.Get() : objects.occlusion_srv.Get();
 }
 
-// The Debug View (Settings.debug_view; 9: all eight tiled) over `target`, the tone mapper's output (the bridge
+// The Debug View (Settings.debug_view; DEBUG_VIEW_ALL: the first eight tiled, over it the light cache's pictures) over `target`, the tone mapper's output (the bridge
 // textures' size, or the traced one with Host::depth_at_render_size; RGBA16F): that effect's result this frame as the
 // picture (rt_debug; magenta where it made none).
 inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) {
@@ -9287,6 +9317,8 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
                                     runtime.debug_ambient_frame == runtime.frame && objects.debug_ambient};
   uint32_t made_bits = 0;
   for (size_t index = 0; index < made.size(); ++index) made_bits |= made[index] ? (1u << index) : 0u;
+  // The pictures of the light cache, in the Light Bounce's place (alpha 0; a helper that makes none leaves its light there).
+  if (made[2] && view > DEBUG_VIEW_ALL && runtime.settings.sharc && runtime.settings.path_tracing) made_bits |= 1u << (view - 1);
   struct DebugConstants {
     std::array<uint32_t, 4> view;
     std::array<float, 4> size;
@@ -10086,15 +10118,15 @@ inline void Update(const Settings& settings) {
     internal::ForgetLostCaptures();
     internal::ClearCaptures();
   }
-#ifdef TWATTILA_HIT_MATERIALS
-  rt_material::surfaces.NewFrameValues();
-#endif
   if (internal::host.corner_pieces) {
     auto& pieces = dlaa_bridge::bridge.pieces;
     pieces.Sweep(dlaa_bridge::Opening(), dlaa_bridge::bridge.watchdog.freed.load());
     if (internal::Enabled() && runtime.objects.device && dlaa_bridge::bridge.ray_tracing) pieces.Begin(runtime.objects.device.Get());
     if (const std::string said = pieces.TakeSaid(); !said.empty()) renodx::utils::log::i("[Total War] Ray tracing: ", said);
   }
+#ifdef TWATTILA_HIT_MATERIALS
+  rt_material::surfaces.NewFrameValues();
+#endif
   runtime.unit_room.reset();
   // A picture that waits for its scene (uncounted_frame) tells it too: the soldiers out of view come while the game's light still hides
   // their loose triangles, not with the first pictures of the rays. Never is UINT64_MAX: 0 here.

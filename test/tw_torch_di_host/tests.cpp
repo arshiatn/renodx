@@ -1321,11 +1321,12 @@ static bool RealTorches(Scene* scene) {
   constexpr std::array REAL_SHINE = {true, true, false};
   constexpr std::array GAME_SHINE = {false, false, true};
   constexpr std::array NO_SHINE = {false, false, false};
+  constexpr std::array SURFACE = {false, true, false};  // no light of ours shines: its own roughness, not the reflections' lobe, which ends at 0.32
   core::internal::whole_ready.store(false);
   wrong[6] += (guides_of(0.f, 0.f, true, 1.f) == REAL_SHINE && guides_of(1.f, 0.f, true, 1.f) == GAME_SHINE
                && guides_of(0.f, 1.f, true, 1.f) == NO_SHINE && guides_of(0.f, 0.f, false, 1.f) == NO_SHINE
-               && guides_of(0.f, 0.f, true, 0.f) == NO_SHINE && guides_of(1.f, 1.f, true, 1.f) == NO_SHINE
-               && guides_of(1.f, 0.f, false, 1.f) == NO_SHINE && guides_of(1.f, 0.f, true, 0.f) == NO_SHINE)
+               && guides_of(0.f, 0.f, true, 0.f) == SURFACE && guides_of(1.f, 1.f, true, 1.f) == NO_SHINE
+               && guides_of(1.f, 0.f, false, 1.f) == NO_SHINE && guides_of(1.f, 0.f, true, 0.f) == SURFACE)
                   ? 0
                   : 1;
   // Rule 7: Real is what 64-bit Attila starts with, by the row and by the RT/PT button.

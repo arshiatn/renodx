@@ -147,6 +147,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       // All that lies here came down this way while PT_DIRECT_SKY is false. On the day the direct light's sky lies here too, the haze's part alone takes `smoke`.
       reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb * smoke + select(isfinite(smoke_light), smoke_light, 0.f) * shine_weight, reflection[pixel].a));
       shine_weight = 0.f;
+#if defined(PT_PICTURE_KEPT)
+      user_data.psr.sky *= smoke;  // its own light stays out, as in the water's (rt_pt_water.hlsl)
+#endif
     }
     [branch] if (any(matte_weight > 0.f) || any(shine_weight > 0.f)) {
 #else
@@ -165,4 +168,11 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       bounce[pixel] = StoredHalf(float4(bounce[pixel].rgb * smoke + smoke_light * matte_weight, 0.f));
     }
   }
+#if defined(PT_PICTURE_KEPT)
+  // Over the record of a mirror that this one shows: the sky lies behind all of them.
+  if (PT_PSR_ON && any(user_data.psr.sky > 0.f)) {
+    pt_psr_albedo[pixel] = PtPackSteadyLight(user_data.psr.sky);
+    pt_psr_motion[pixel] = float4(0.f, PT_PSR_SOLID_SKY, 0.f, -PT_PSR_STAMP);
+  }
+#endif
 }

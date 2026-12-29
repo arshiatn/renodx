@@ -78,6 +78,12 @@
 // surface's pick and its leaving ray have to weigh one sky (PtSkyToward).
 #define SKY_MIP_0
 #define FADE_NUMBER_KEPT  // rt_scene.hlsli
+// CONTROL_SKY_TILES (the whole build, rt_d3d12.hpp too; tests only until its picture is judged): the new paths take the sky from the tiles of
+// rt_sky_tiles.hlsl, as RTXDI FullSample, in place of a walk down the map a pick. A kept point that is drawn again from its path's numbers
+// (PT_BODY_POINTS 3) needs the walk: the tile is gone by then.
+#if defined(CONTROL_SKY_TILES) && defined(PT_INITIAL_PASS) && PT_BODY_POINTS != 3
+#define PT_SKY_TILES
+#endif
 #include "./rt_path.hlsli"
 #undef RAB_Surface
 #undef RAB_LightSample
@@ -413,13 +419,16 @@ float3 PtDome(float3 normal, float3 direction) {
 // more kept over the paths' loop once took 18 % of its pass (R-1952).
 static const uint PT_SLOT_KIND = 3u;
 static const uint PT_SLOT_PLAIN = 4u;
+static const uint PT_SLOT_SHINELESS = 8u;  // SlotWithoutShine (PT_NO_CAUSTICS)
 // The normal that says on which side of a surface its rays leave: a path's by its slot (SlotSide), a first surface's by its plane (PtSideNormal).
 #define PT_SIDE_NORMAL(surface) (RAB_IsSurfaceValid(surface) ? PtSideNormal(surface) : SlotSide((surface).slot & PT_SLOT_KIND, (surface).normal, (surface).face_normal))
 uint PtSlotWord(MaterialSlot slot, float opacity) { return slot.kind | (slot.plain ? PT_SLOT_PLAIN : 0u) | ((uint)(saturate(opacity) * 65535.f + 0.5f) << 16); }
 MaterialSlot PtSlotOf(RAB_Surface surface) {
   const MaterialNormals normals = {surface.face_normal, surface.normal};
-  return MakeSlot(surface.slot & PT_SLOT_KIND, (surface.slot & PT_SLOT_PLAIN) != 0u, surface.albedo, surface.specular_f0, surface.roughness, (float)(surface.slot >> 16) / 65535.f,
-                  surface.transmittance, hit_frame[0].leaf_light, normals, surface.view_direction);
+  MaterialSlot slot = MakeSlot(surface.slot & PT_SLOT_KIND, (surface.slot & PT_SLOT_PLAIN) != 0u, surface.albedo, surface.specular_f0, surface.roughness,
+                               (float)(surface.slot >> 16) / 65535.f, surface.transmittance, hit_frame[0].leaf_light, normals, surface.view_direction);
+  if ((surface.slot & PT_SLOT_SHINELESS) != 0u) SlotWithoutShine(slot);
+  return slot;
 }
 // The sky along `direction` from `start` as such a surface sends it on (SlotValue's units): its two lobes have the two skies of a shiny primary (PtSkies)
 // until R-2383's environment map, or a mirror seen in a mirror would show another sky than the mirror. FullSample has one for both
@@ -1477,11 +1486,27 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
 #else
   RTXDI_FinalizeResampling(sun_pick, 1.f, 1.f);
 #endif
+  RTXDI_DIReservoir sky_pick = RTXDI_EmptyDIReservoir();
+#if defined(PT_SKY_TILES)
+  // The sky, by its map's importance: one entry of the frame's tiles, the tile by the pixels' group [NV: spec:rtxdi@fdbd9b3:Samples/FullSample/
+  // Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:313-321, spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/
+  // InitialSampling.hlsli:458-489]. Not by RTXDI_SampleEnvironmentMap: that one has the direct light's surface, and our target is light per
+  // solid angle, so the entry's 1 / (the texel's chance) goes over a texel's angle here. 0: a black map.
+  if (PT_SKY_PICKED) {
+    float2 uv;
+    float inverse_chance;
+    const RTXDI_RISTileInfo tile = RTXDI_RandomlySelectRISTile(coherent_rng, SkyTiles());
+    RTXDI_RandomlySelectEnvironmentLightUVFromRISTile(rng, tile, uv, inverse_chance);
+    if (inverse_chance > 0.f) {
+      RTXDI_StreamSample(sky_pick, PT_PICKED_SKY, uv, RTXDI_GetNextRandom(rng), PtTryTarget(PT_PICKED_SKY, surface, uv), inverse_chance / SKY_TEXEL_DENSITY);
+      RTXDI_FinalizeResampling(sky_pick, 1.f, 1.f);
+    }
+  }
+#else
   // The sky, by its map's importance: drawn straight from the map [NV: spec:rtxpt@303b408:Rtxpt/Shaders/IntroSample/
   // IntroReSTIRDICommon.hlsli:211], where FullSample takes from tiles that a pass drew by the same chances (LightingPasses.cpp:107;
   // Include/Rtxdi/DI/InitialSampling.hlsli:458-489): no tile that many pixels share, no pass, no memory. The try is weighed by the chance the
   // draw had, never by its kept point's: that one is rounded to 16 bits a side.
-  RTXDI_DIReservoir sky_pick = RTXDI_EmptyDIReservoir();
   EnvLightSample drawn = (EnvLightSample)0;
   if (PT_SKY_PICKED) {
 #if PT_BODY_POINTS == 3
@@ -1496,6 +1521,7 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
       RTXDI_FinalizeResampling(sky_pick, 1.f, 1.f);
     }
   }
+#endif
 #if defined(CONTROL_TWO_RAYS)
   // Tests only: every kind's light, a ray each. The same light in the mean.
 #if PT_BODY_POINTS == 3
@@ -1600,6 +1626,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     user_data.psr.mirror = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
     user_data.psr.active = false;
     user_data.psr.recorded = false;
+#if defined(PT_PICTURE_KEPT)
+    user_data.psr.sky = 0.f;
+#endif
   }
   // What the haze leaves on the parts past the kept point: it goes into every light handed to the library, for MultiplyPathThroughput
   // changes the path's weight alone, never the light the reservoir keeps (InitialSamplingPathTracerContext.hlsli:50-53, :348).
@@ -1612,6 +1641,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   // Every surface can be a mirror: without a budget two that face each other would send a path to and fro as long as anything is left of it.
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:87-98, :506.
   uint mirror_budget = PT_MIRROR_BOUNCES;
+  // PT_NO_CAUSTICS: a surface before this one sent the path on by a matte lobe, or by a shine rougher than PT_CAUSTIC_ROUGHNESS [NV: Falcor
+  // PathTracer.slang:457-468]. A matte lobe to the far side counts too [OURS OP-691: Falcor counts it as a transmission; the joint behind a
+  // leaf would then ask a pixel's own path before it].
+  bool matte_before = false;
+  bool shineless = false;  // and so this hit has its matte part alone
 #if defined(PT_PICTURE_KEPT)
   bool lone = false;  // every surface so far was a mirror without another lobe (pt_psr_picture)
 #endif
@@ -1678,6 +1712,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ray_sample.brdfTimesNoL = PtClearOfFace(from, ray_sample.outDirection) ? PtLobeColour(from) * ray_sample.outPdf : 0.f;
     }
     ctx.SetBrdfRaySample(ray_sample);
+#if defined(RT_HIT_MATERIALS)
+    matte_before = matte_before || !ray_sample.properties.IsSpecular() || from.roughness > PT_CAUSTIC_ROUGHNESS;
+#endif
     const bool mirrored = ray_sample.properties.IsDelta();
     // From the first draw on, as long as every one is a mirror's: PSRUtils.hlsli:157-191.
     if (user_data.psr.enabled) user_data.psr.active = mirrored && (primary || user_data.psr.active);
@@ -1957,6 +1994,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       }
 #undef NRD_ASKS
 #endif
+#if defined(PT_PICTURE_KEPT)
+      if (open && lone && user_data.psr.enabled) user_data.psr.sky = ctx.GetPathThroughput() * sky;
+#endif
       if (open && any(sky > 0.f)) {
 #if defined(PT_BODY_POINTS)
         if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
@@ -2038,6 +2078,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
       BendHitNormal(material, -ray.Direction);
       hit_slot = SlotOf(material, COMMITTED_FLAGS(query), -ray.Direction);
+      shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;
+      if (shineless) SlotWithoutShine(hit_slot);
     }
     sharp_colour = hit_slot.base;
 #else
@@ -2161,7 +2203,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.albedo = hit_slot.base;
     surface.specular_f0 = hit_slot.f0;
     surface.roughness = hit_slot.roughness;
-    surface.slot = PtSlotWord(hit_slot, material.opacity);
+    surface.slot = PtSlotWord(hit_slot, material.opacity) | (shineless ? PT_SLOT_SHINELESS : 0u);
 #else
     surface.transmittance = SurfaceTransmittance(COMMITTED_FLAGS(query));
     surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
@@ -2250,6 +2292,8 @@ float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:193-206, :229-240, :284-327; the hit distance: DLSS-RR
 // Integration Guide 3.4.9 (FullSample hands none over).
 void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
+  // Solid mirrors with the sky behind them keep it: the reuse walks the same ones.
+  if (all(pt_psr_motion[pixel].yw == float2(PT_PSR_SOLID_SKY, -PT_PSR_STAMP))) return;
   pt_psr_normal[pixel] = float4(psr.normal, psr.roughness);
   pt_psr_albedo[pixel] = psr.albedo;
   pt_psr_specular[pixel] = psr.specular_albedo;

@@ -47,7 +47,12 @@ constexpr uint32_t MAGIC = 0x43525754;  // "TWRC"
 // so a take at a lower render scale holds that many more frames. A file is format 3 only when it holds such a chunk;
 // every other file is written as WHOLE_FORMAT, its layout as before, so older players and readers still read a take
 // recorded at DLAA. A format-2 player refuses format 3 (it would leave the cropped inputs out).
-constexpr uint32_t FORMAT = 3;
+// Format 4: the materials at the rays' hits, of what is placed and of what moves (dlaa_bridge.h v77, v78, v94) while the rays read them: in state.bin what the
+// helper keeps of them, in a trace's file what the add-on sent with it (rt_d3d12.hpp). A file is format 4 only when it holds some of
+// them. A format-3 player refuses it (its rays would hit the mean colours).
+constexpr uint32_t CROP_FORMAT = 3;       // the first with a CHUNK_TEXTURE_CROP
+constexpr uint32_t MATERIALS_FORMAT = 4;  // the first with the hits' materials
+constexpr uint32_t FORMAT = MATERIALS_FORMAT;  // the newest that this helper reads
 constexpr uint32_t WHOLE_FORMAT = 2;
 constexpr uint32_t OLDEST_FORMAT = 1;
 [[nodiscard]] constexpr bool FormatPlayable(uint32_t format) { return format >= OLDEST_FORMAT && format <= FORMAT; }
@@ -73,7 +78,7 @@ inline bool BlockFitsItsVersion(std::span<const uint8_t> block, uint32_t* versio
 
 struct FileHeader {
   uint32_t magic = MAGIC;
-  uint32_t format = WHOLE_FORMAT;  // FORMAT when the file holds a CHUNK_TEXTURE_CROP
+  uint32_t format = WHOLE_FORMAT;  // the highest of what the file holds: CROP_FORMAT, MATERIALS_FORMAT
   // dlaa_bridge::VERSION of the helper that wrote it; a player of a later bridge plays it as it answers an older addon
   // (OLDEST_VERSION on: all requests at the first one's block version, the fields past that version's block absent;
   // a request whose block a newer field's edit changed plays at that field's version, rt_serve.h ApplyField, the newer
@@ -197,7 +202,10 @@ struct BufferHeader {
 // recording without it is older than 12-22: the default values. A player whose voxels hold something else leaves the
 // recorded ones out and starts with an empty cache.
 constexpr std::string_view SHARC_CONTENT = "sharc_content";
-enum SharcNormal : uint32_t { SHARC_NORMAL_TRIANGLE };  // the key's normal
+enum SharcNormal : uint32_t {  // the key's normal
+  SHARC_NORMAL_TRIANGLE,
+  SHARC_NORMAL_LEAVES_ONE,  // the triangle's, all leaves under one (Leaves Share Cells)
+};
 enum SharcLight : uint32_t {
   SHARC_LIGHT_WHOLE,  // all light leaving the surface
   SHARC_LIGHT_LATER,  // only what came by later bounces (RTX Remix's)

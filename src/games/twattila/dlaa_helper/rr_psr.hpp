@@ -162,6 +162,11 @@ class RrPsr {
 
   static constexpr UINT HEAP_SLOTS = 3;  // the owner's lists in flight
 
+#if __has_include("rt_recorder_build.h")
+  // Tests: the planes it reads (rr_pictures.hpp).
+  [[nodiscard]] const auto& TestPlanes() const { return planes_; }
+#endif
+
  private:
   static constexpr UINT SLOT_VIEWS = 9;
 

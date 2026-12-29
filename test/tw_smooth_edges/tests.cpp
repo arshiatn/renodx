@@ -677,8 +677,8 @@ std::vector<Shader> MakeShaders() {
   const std::vector<std::string_view> di_reuse = {"PATH_REGIR", "PATH_DI", "DI_CONSERVATIVE"};
   const Change pick = {"rt_neeat_first.hlsl", "NeeatPick pick = NeeatPickLight(light_sampler, first, rng);",
                        "NeeatPick pick = (NeeatPick)0; float point_chance; pick.arriving = first.LightAt(0u, 0.5f, pick.light_point, point_chance);"};
-  const Change weight = {"rt_neeat_first.hlsl", "NeeatWeight(light_sampler, pick, path, rng)", "1.f"};
-  const Change every_ray = {"rt_di_surface.hlsli", "if (!(light_distance > LIGHT_RAY_FLOOR)) return true;", "return true;"};
+  const Change weight = {"rt_neeat_first.hlsl", "light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);", "light += pick.arriving;"};
+  const Change every_ray = {"rt_di_surface.hlsli", "if (!(light_distance > LIGHT_RAY_FLOOR)) return true;\n  if (UnderLitFace(", "return true;\n  if (UnderLitFace("};  // DiVisible's
   const Change every_side = {"rt_scene.hlsli", "return UnderFace(face, toward) && !(LiftShare(face.lift, face.normal, toward) > 0.f);", "return false;"};
   const Change own_face = {"rt_scene.hlsli", "return UnderFace(face, toward) && !(LiftShare(face.lift, face.normal, toward) > 0.f);", "return UnderFace(face, toward);"};
   const Change lifted_place = {"rt_rtxdi_bridge.hlsli", "  surface.position = position.xyz;\n  surface.depth = position.w;",

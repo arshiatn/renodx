@@ -102,6 +102,9 @@ class SheetTest : protected ShineTest {
       for (const uint32_t variant : {REF_SUN, REF_TORCHES}) {
         for (const bool behind : {false, true}) SplitsTheDirectLight(view, variant, behind);
       }
+      for (const bool real : {true, false}) {
+        for (const bool behind : {false, true}) SharesTheExactLamp(view, real, behind);
+      }
     }
 
     for (const View view : {View::BELOW, View::ABOVE}) {
@@ -215,7 +218,10 @@ class SheetTest : protected ShineTest {
   inline static const Fault EXACT_STARTS_IN_FRONT = {"FAULT_REF_SHEET_STARTS_IN_FRONT", {{"rt_reference.cs_6_5.hlsl", "through ? origin_behind : origin", "origin"}}};
   // The shine takes nothing from behind but by the part without metal: not by the whole F0 of a half metal, cloth of F0 0.5.
   inline static const Fault BEHIND_BY_THE_MIXED_F0 = {"FAULT_SHEET_BEHIND_BY_THE_MIXED_F0", {{BRIDGE, "float3 left = MaterialMatteBehind(lobes.split, saturate(lobes.view.z));", "float3 left = 1.f - MaterialShineFresnel(surface.specular_f0, saturate(lobes.view.z));"}}};
-  inline static const Fault EXACT_NOT_WHOLE_AGAIN = {"FAULT_REF_MATTE_NOT_WHOLE_AGAIN", {{"rt_reference.cs_6_5.hlsl", "matte_left *= MaterialMatteWhole(split);", ""}}};
+  inline static const Fault EXACT_NOT_WHOLE_AGAIN = {"FAULT_REF_MATTE_NOT_WHOLE_AGAIN", {{"rt_reference.hlsli", "return left * MaterialMatteWhole(shares.split);", "return left;"}}};
+  inline static const Fault EXACT_LAMP_WHOLE = {"FAULT_REF_DIRECT_WITHOUT_SHARES", {{"rt_reference.cs_6_5.hlsl", "0.f, primary, first_shares, overflow) : 0.f;", "0.f, primary, REF_NO_SHARES, overflow) : 0.f;"}}};
+  inline static const Fault EXACT_LAMP_BEHIND_AS_BEFORE = {"FAULT_REF_DIRECT_BEHIND_AS_BEFORE", {{"rt_reference.hlsli", "const float cosine = dot(direction, shares.normal);", "const float cosine = abs(dot(direction, shares.normal));"}}};
+  inline static const Fault EXACT_GAMES_LAMP_SHARED = {"FAULT_REF_DIRECT_GAMES_LAMP_SHARED", {{"rt_reference.hlsli", "if (shares.on && RefReal(whole, index)) arriving", "if (shares.on) arriving"}}};
   inline static const Fault EXACT_SHARES_THE_FURNACE = {"FAULT_REF_FURNACE_SHARED", {{"rt_reference.cs_6_5.hlsl", "(ref_word & REF_UNIFIED_HITS) != 0u && !furnace && any(first_f0 > 0.f)", "(ref_word & REF_UNIFIED_HITS) != 0u && any(first_f0 > 0.f)"}}};
   // The exact picture's sun and lamps.
   inline static const Fault EXACT_FRONT_WHOLE = {"FAULT_REF_SHEET_SUN_FRONT_WHOLE", {{"rt_scene.hlsli", "(1.f - through) * max(cosine, 0.f)", "max(cosine, 0.f)"}}};
@@ -575,7 +581,7 @@ class SheetTest : protected ShineTest {
       if (other) {
         pictures[1].TakePassesOf(other_tree_);
       } else {
-        pictures[1].changes = {{"rt_path.hlsli", "return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);", "return false;"}};
+        pictures[1].changes = {{"rt_path.hlsli", "return ShowsSheet(pixel, guide_normals[pixel].a);", "return false;"}};
       }
       Apart words;  // the stored paths', a half of one a number
       Apart paths;
@@ -614,6 +620,7 @@ class SheetTest : protected ShineTest {
   static constexpr uint32_t REF_FURNACE = 2;
   static constexpr uint32_t REF_SUN = 11;
   static constexpr uint32_t REF_TORCHES = 12;
+  static constexpr uint32_t REF_DIRECT = 1u << 9;
   static constexpr uint32_t REF_NO_END = 1u << 19;
   static constexpr uint32_t REF_UNIFIED_HITS = 1u << 21;
   static constexpr uint32_t REF_DRAWN_NORMAL = 1u << 20;
@@ -786,6 +793,88 @@ class SheetTest : protected ShineTest {
       const std::string text = std::format("{}: cloth has {:.4f} and the solid half {:.4f} of the light of the side seen; off by more than {} % on {} of {} and {} of {} pixels", title, sum[0] / all[0], sum[1] / all[1], 100. * LIMIT, off[0], pixels[0], off[1], pixels[1]);
       const bool enough = pixels[0] >= 6000 && pixels[1] >= 6000;
       Check(enough && (faulty ? off[0] == pixels[0] : off == std::array<size_t, 2>{}), text);
+    }
+  }
+
+  // C-6, REF_DIRECT with the word of the unified path tracer: what the shine of cloth leaves of a real torch's light, from the side seen or,
+  // `behind`, through it; a lamp of the game's look (not `real`) stays whole. The term is the sums with it less those without: the same paths.
+  void SharesTheExactLamp(View view, bool real, bool behind) const {
+    const bool seen_above = view == View::ABOVE;
+    const std::string where = std::format("C-6 REF_DIRECT with the word of unified path tracing, a {} {}, {}", real ? "real torch" : "lamp of the game's look", behind ? "behind the card" : "on the side seen", NameOf(view));
+    std::vector<Row4> positions;
+    std::vector<uint8_t> roughness;
+    std::vector<std::array<uint8_t, 4>> strength;
+    const auto lamp_of = [&](bool above) { return Vector{0., above ? 6. : 0., 4.}; };  // the second one, 3 m from the card's middle
+    const auto term = [&](const Fault& fault, bool above, uint32_t word, std::vector<double>* light) {
+      std::array<std::vector<Row4>, 2> sums;
+      for (size_t which = 0; which < 2; ++which) {
+        Picture picture(gpu_, repository_, include_);
+        if (!Hang(&picture, {.view = view, .paths_sky = false, .fault = fault})) return false;
+        picture.sun_up = false;
+        picture.lamps_lit = true;
+        picture.lamp_power = {0.f, 1.f, 0.f};
+        picture.lamp_shift = {-3.f, above ? 2.f : -4.f, 6.f};
+        picture.LightWithRealTorches(real);
+        if (!Exact(&picture, view, word | ((which == 0) ? REF_DIRECT : 0u), &sums[which])) return false;
+        const Row4 place = picture.LampPlaces()[1];
+        const Vector lamp = lamp_of(above);
+        for (size_t axis = 0; axis < 3; ++axis) {
+          if (std::abs(place[axis] - lamp[axis]) > 1e-3) return false;
+        }
+        positions = picture.Positions();
+        roughness = picture.Roughness();
+        strength = picture.SpecularF0();
+      }
+      light->clear();
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        light->push_back((double{sums[0][pixel][1]} / std::max(sums[0][pixel][3], 1.f)) - (double{sums[1][pixel][1]} / std::max(sums[1][pixel][3], 1.f)));
+      }
+      return true;
+    };
+    std::vector<double> whole;
+    if (!term({}, seen_above, 0, &whole)) return Check(false, where + ": the light");
+    std::vector<Fault> faults = {{}, real ? EXACT_LAMP_WHOLE : EXACT_GAMES_LAMP_SHARED};
+    if (real && behind) faults.push_back(EXACT_LAMP_BEHIND_AS_BEFORE);
+    for (const Fault& fault : faults) {
+      const bool faulty = !fault.name.empty();
+      const std::string title = (faulty ? fault.name + ": " : "") + where;
+      std::vector<double> is;
+      if (!term(fault, seen_above != behind, REF_SHEET_SEEN | REF_UNIFIED_HITS, &is)) return Check(false, title + ": the pass");
+      const std::vector<size_t> tile_of = TilesOf(positions);
+      const PictureCamera camera = CameraOf(view, FRAMES - 1);
+      const Vector lamp = lamp_of(seen_above != behind);
+      for (size_t tile = 0; tile <= CLOTH_TILE; ++tile) {
+        if (faulty && tile == CLOTH_TILE) continue;  // matte cloth: no share to lose
+        size_t pixels = 0;
+        size_t off = 0;
+        double worst = 0.;
+        double sum = 0.;
+        double all = 0.;
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (tile_of[pixel] != tile) continue;
+          Vector eye;
+          Vector way;
+          for (size_t axis = 0; axis < 3; ++axis) {
+            eye[axis] = double{camera.eye[axis]} - positions[pixel][axis];
+            way[axis] = lamp[axis] - positions[pixel][axis];
+          }
+          double share = behind ? through_share_ : 1. - through_share_;
+          if (real && tile != CLOTH_TILE) {
+            const double f0 = std::pow(strength[pixel][0] / 255., 2.2);
+            const tw_lobe::Split split(roughness[pixel] / 255., f0, f0);
+            const double cosine = std::abs(eye[1]) / std::sqrt(Dot(eye, eye));
+            share *= (behind ? split.Behind(cosine) : split.Front(cosine, std::abs(way[1]) / std::sqrt(Dot(way, way)))) * split.GameColour();
+          }
+          const double error = (whole[pixel] > 0.) ? std::abs((is[pixel] / (share * whole[pixel])) - 1.) : 1.;
+          ++pixels;
+          sum += is[pixel];
+          all += whole[pixel];
+          worst = std::max(worst, error);
+          off += (error <= LIMIT) ? 0 : 1;
+        }
+        Check(pixels >= 2000 && (faulty ? off * 10 >= pixels * 9 : off == 0),
+              std::format("{}, {}: {:.4f} of the light of the side seen; off by more than {} % on {} of {} pixels, at most {:.2f} %", title, TILES_AS[tile], sum / all, 100. * LIMIT, off, pixels, 100. * worst));
+      }
     }
   }
 
