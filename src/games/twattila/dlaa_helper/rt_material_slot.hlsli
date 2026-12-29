@@ -19,10 +19,10 @@
 // TEACHING sample for a game's own picture beside rays: the base colour whole and no shine [NV: RTXPT IntroSample\IntroHitLighting.hlsli:37,
 // :114, :117]. For the light cache that is NVIDIA's production text too (path tracing performance paper, Table 3). For the paths, the
 // reflections and ReSTIR PT without the shine's code it is a step: RTXDI FullSample, RTXPT, RTX Remix and NRD-Sample light such a hit with
-// its shine (R-2386). The reference stands for either (SLOT_FORM_ASKED).
+// its shine (R-2386). The reference stands for either (SLOT_FORM_ASKED). HITS_SHINE: the hybrid's paths with that step, so far in tests alone.
 #if defined(SLOT_FORM_ASKED)
 static bool slot_unified = false;
-#elif defined(UNIFIED_PT) && !defined(PT_MATTE)
+#elif (defined(UNIFIED_PT) && !defined(PT_MATTE)) || defined(HITS_SHINE)
 static const bool slot_unified = true;
 #else
 static const bool slot_unified = false;

@@ -2058,6 +2058,26 @@ static float3 roulette_colour;
 static float nrd_reach = 0.f;
 static float nrd_first_hit = 1e30f;
 #endif
+#if defined(HITS_SHINE)
+// How long the last path's way is to the first surface that is not a mirror alone, for Ray Reconstruction's hit distance: a mirror shows what
+// stands behind it. Through SHINE_MIRRORS of them at the most; the sky's where nothing stops it. A path that ends before gives its way so far.
+// src: [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:118-147 (hasNonDeltaLobes, maxHitTSpecBounces), PathTracer.hlsli:242-246,
+// PathTracerBridgeDonut.hlsli:316-341]. NRD takes the first ray's own [NV: NRD 8f54396 README.md:516].
+static const uint SHINE_MIRRORS = 4u;
+static float shine_way = 0.f;
+static bool shine_goes_on = false;
+// The ray of `vertex` is `ray_length` long, SKY_HIT_DISTANCE where it met nothing.
+void ShineReaches(uint vertex, float ray_length) {
+  if (vertex == 0u) {
+    shine_way = 0.f;
+    shine_goes_on = true;
+  }
+  if (shine_goes_on) shine_way = min(shine_way + ray_length, SKY_HIT_DISTANCE);
+}
+void ShineMeets(uint vertex, MaterialSlot slot) {
+  shine_goes_on = shine_goes_on && slot.mirror && slot.matte <= 1e-5f && vertex < SHINE_MIRRORS;
+}
+#endif
 // PATH_SORT's: a hit past the last lit one, or of a path the roulette ended, is the path's last. It gives what is known there or
 // nothing; where SHaRC knows it without its own light (not SHARC_WHOLE_LIGHT) its sun and torch rays still run.
 #if defined(PATH_ROULETTE)
@@ -2124,6 +2144,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     ray.TMax = (vertex == 0u) ? range : bounce_range;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
+#endif
+#if defined(HITS_SHINE)
+    ShineReaches(vertex, hit ? query.CommittedRayT() : SKY_HIT_DISTANCE);
 #endif
     if (!hit) {
       SER_CHECK(0u)
@@ -2250,6 +2273,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
     const MaterialSlot slot = SlotOf(material, record_flags, -direction);
+#if defined(HITS_SHINE)
+    ShineMeets(vertex, slot);
+#endif
 #else
     const float3 albedo = lit_there ? HitColour(position, normal) : HitAlbedo(position, normal);
 #endif
@@ -3076,7 +3102,11 @@ void PathTraceTexel(uint2 id) {
       shine_sample[id] = words;
 #else
       const uint2 halves = f32tof16(NearestHalf(float4((first_distance >= 1e29f) ? max(-first_weight * shine_factor, -65504.f) : shine_factor,
+#if defined(HITS_SHINE)
+                                                       (shine.drew && first_distance > 0.f) ? shine_way : 0.f, 0.f, 0.f)).xy);
+#else
                                                        shine.drew ? min(first_distance, 65504.f) : 0.f, 0.f, 0.f)).xy);
+#endif
       shine_sample[id] = shine_asked ? uint2(OctahedralEncode(direction), halves.x | (halves.y << 16)) : 0u;
 #endif
     }
@@ -3731,6 +3761,9 @@ void ReflectPixel(uint2 id) {
 #else
   float nearest = whole ? 0.f : SKY_HIT_DISTANCE;
 #endif
+#if defined(HITS_SHINE)
+  float shine_nearest = nearest;  // the same by the ways through mirrors, Ray Reconstruction's alone
+#endif
 #if defined(SMOKE_LIT)
   // The smoke's light on the rays that met nothing, which no reservoir holds, each by its whole weight [Lin et al. 2022 Eq. 20: what one
   // technique alone can make keeps its whole weight]. And what the smoke covers of the environment the add-on puts behind them.
@@ -3767,6 +3800,9 @@ void ReflectPixel(uint2 id) {
 #else
       const float factor = f16tof32(kept.y);
       nearest = f16tof32(kept.y >> 16);  // the shine ray's own length; 0: the matte lobe drew it
+#if defined(HITS_SHINE)
+      shine_nearest = nearest;
+#endif
       const float n_dot_l = dot(normal, direction);
       if (n_dot_l > 0.f && dot(plane, direction) >= 0.f) {
         const float3 facet = normalize(view + direction);
@@ -3949,8 +3985,14 @@ void ReflectPixel(uint2 id) {
 #endif
         weights += weight;
         nearest = (whole && nearest == 0.f) ? first_distance : min(nearest, first_distance);
+#if defined(HITS_SHINE)
+        shine_nearest = (whole && shine_nearest == 0.f) ? shine_way : min(shine_nearest, shine_way);
+#endif
       } else if (whole) {
         if (nearest == 0.f) nearest = SKY_HIT_DISTANCE;
+#if defined(HITS_SHINE)
+        if (shine_nearest == 0.f) shine_nearest = SKY_HIT_DISTANCE;
+#endif
         // Through the game's fog, as the eye sees the sky. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
         // counted in red and green. MUTANT_REFLECT_MIRROR_ENVIRONMENT (tests): read along the mirror direction.
 #if defined(CONTROL_REFLECT_HORIZON)
@@ -4029,6 +4071,9 @@ void ReflectPixel(uint2 id) {
 #else
     // Past the limit no ray went along the lobe either.
     specular_hit_distance[id] = traced ? (sent ? (past ? RrHitDistanceWithoutRay(sqrt(alpha)) : nearest) : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
+#endif
+#if defined(HITS_SHINE)
+    if (traced && sent && !past) specular_hit_distance[id] = shine_nearest;
 #endif
   }
   // Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE, rougher lobes): the Light Bounce's reservoir at this pixel's

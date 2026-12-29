@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <format>
 #include <functional>
@@ -1954,19 +1955,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more_rays,
       });
     }
-    if (b.rays_hit_materials != nullptr) {
-      page.Add(new Setting{
-          .key = "RayTracedHitMaterials",
-          .binding = b.rays_hit_materials,
-          .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Hit Materials (Experimental)",
-          .section = section,
-          .tooltip = "Rays see the game's own textures on buildings, trees and grass. Costs some fps.",
-          .is_visible = [] { return false; },  // until a picture uses them (its key works, for tests)
-      });
-      page.Take({.match = "RayTracedLeafLight", .section = section, .shown = more_rays});
-    }
     if (b.rays_start_past != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedStartPast",
@@ -2458,8 +2446,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Short Ray Light Fix (Experimental)",
         .section = section,
-        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
-                   "No effect with SHaRC Radiance Cache on: it already does this.",
+        .tooltip = (b.rays_hit_materials != nullptr
+                       ? "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                         "No effect with SHaRC Radiance Cache or Hit Materials on: they already do this."
+                       : "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                         "No effect with SHaRC Radiance Cache on: it already does this."),
         .labels = {"Off", "On"},
         .is_visible = more_reuse,
     });
@@ -2613,6 +2604,32 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Game's (15%%)", "Real Water (2%%)"},
           .is_visible = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (gi_traced() || reflections_are(REFLECTION_RAYS)()); },
       });
+    }
+    // The bounce light's and the reflections' hits alone read them (rt_core.hpp Update), so not among the shadows' rows.
+    if (b.rays_hit_materials != nullptr) {
+      const auto more_hits = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (gi_traced() || reflections_are(REFLECTION_RAYS)()); };
+      page.Add(new Setting{
+          .key = "RayTracedHitMaterials",
+          .binding = b.rays_hit_materials,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Hit Materials (Experimental)",
+          .section = section,
+          .tooltip = "Reflections and bounce light use the real textures of what they hit. Off uses average colours. Costs some fps.",
+          .labels = {"Off", "On"},
+          .is_visible = more_hits,
+      });
+      // The helper refuses them also while they wait for ReSTIR PT's memory, about half a second at a battle's start: said behind 5 s.
+      page.Add(Note("Hit Materials can't run now. Too little free video memory: tried again in the next battle.\n"
+                    "After a graphics driver reset: restart the game.",
+                    section, WARNING_TINT,
+                    [b, more_hits, since = std::chrono::steady_clock::time_point::max()]() mutable {
+                      const auto now = std::chrono::steady_clock::now();
+                      const bool refused = *b.rays_hit_materials != 0.f && dlaa_bridge::RefusesHitMaterials();
+                      since = (refused ? std::min(since, now) : std::chrono::steady_clock::time_point::max());
+                      return refused && now - since >= std::chrono::seconds(5) && more_hits();
+                    }));
+      page.Take({.match = "RayTracedLeafLight", .section = section, .shown = [b, more_hits] { return *b.rays_hit_materials != 0.f && more_hits(); }});
     }
     // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction: NVIDIA runs no NRD under it, R-1994), never with
     // Path-Traced AO (SettingsOf turns the rays' AO off): rt_core.hpp Settings::faster_ao.

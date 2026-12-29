@@ -9,7 +9,10 @@
 #            (NeeatListSizeNow), Torch Lists at Low meanwhile;
 #   LAB      used under the lab builds' defines alone;
 #   REQUEST  anything else: red, but for ALLOWED.
-# Then the test's own faults: each of FAULTS taken out of make_ahead's text and each of START_FAULTS must be found.
+# A build's twins (build.ps1 DxcHits: _neeat, DxcMaterials: _materials) have names in the generated tables alone. MakePso looks a new
+# program's twin up there for a later request to ask for, so each table it asks, make_ahead has to ask too, for every build on its list,
+# and main.cpp has to tell each scene whose add-on can bring materials so (ExpectHitMaterials).
+# Then the test's own faults: each of FAULTS taken out of make_ahead's text, each of START_FAULTS and each of TWIN_FAULTS must be found.
 # usage: python -I programs_ahead.py <repository> [--list]
 import re
 import sys
@@ -30,6 +33,17 @@ START_FAULTS = {  # the call's line put in this form
 }
 FAULTS = ('RT_REFLECT_ONE_SHARC', 'RT_REFLECT_WHOLE', 'RT_REFLECT_ONE_WHOLE', 'RT_REFLECT_ONE_WHOLE_SHARC', 'RT_REFLECT_FILTER_WHOLE',
           'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_FOG_MARCH', 'RT_FOG_CELLS_PICK', 'RT_FOG_CELLS_WALK', 'RT_FOG_CELLS_LAST', 'RT_FOG_CELLS_NEIGHBOURS')
+
+MATERIALS_LOOP = r'      if \(hit_materials_expected_ && shader_model_6_6_\) \{\n.*?\n      \}\n'
+TWIN_FAULTS = {  # the file, what stands there, what in its place
+    "the materials' builds not on the list": ('rt_d3d12.hpp', r'made_ahead_\.push_back\(\{\.code = materials\}\);', ''),
+    "the materials' builds on the list in the recorder alone": ('rt_d3d12.hpp', f'({MATERIALS_LOOP})', r'#if defined(RENODX_RECORDER)\n\1#endif\n'),
+    "the materials' builds of a list not yet filled": ('rt_d3d12.hpp', f'(      const auto add_ahead = .*?)({MATERIALS_LOOP})', r'\2\1'),
+    "the materials' builds under a condition of their own": ('rt_d3d12.hpp', r'if \(hit_materials_expected_ && shader_model_6_6_\)', 'if (hit_materials_expected_ && clusters_)'),
+    "the NEE-AT twins not on the list": ('rt_d3d12.hpp', r'made_ahead_\.push_back\(\{\.code = twin\}\);', ''),
+    "no scene told of the materials": ('main.cpp', r'made->ExpectHitMaterials\(\);', ''),
+    "the scenes that leave the materials out told": ('main.cpp', r'\} else if \(material_data != nullptr\) \{', '} if (material_data != nullptr) {'),
+}
 
 
 def changed():
@@ -111,8 +125,37 @@ def missing(found):
             if kind == 'REQUEST' and not any(re.fullmatch(pattern, name.removesuffix('_OMM')) for pattern in ALLOWED)}
 
 
+def twins_missing(text, main_text):
+    """What is wrong with the twins' way onto the list."""
+    lines, conditions = code_lines(text)
+    ahead = block(lines, r'const auto make_ahead = \[&\] \{', '    };')
+    adding = block(lines[:ahead[-1]], r'const auto add_ahead = \[&\]', '      };')
+    calls = [i for i in ahead if re.search(r'^ +add_(query_)?ahead\(', lines[i])]
+    making = next((i for i in ahead if 'OnCompilerThreads(made_ahead_.size()' in lines[i]), None)
+    asked = {m.group(1): i for i in block(lines, r'^  bool MakePso\(', '  }') if (m := re.search(r'TwinOf\((\w+_TWINS), code\)', lines[i])) and not in_lab(conditions[i])}
+    if not {'NEEAT_TWINS', 'MATERIAL_TWINS'} <= asked.keys() or making is None or not calls:
+        changed()
+    bad = []
+    for table, first in asked.items():
+        # In add_ahead for every build that is named; or behind the last of them, for the NEE-AT twins too.
+        after = range(calls[-1] + 1, making)
+        if not any((m := re.search(rf'if \(const auto (\w+) = TwinOf\({table}, ', lines[i]))
+                   and f'made_ahead_.push_back({{.code = {m.group(1)}}});' in lines[i + 1] and set(conditions[i]) <= set(conditions[first])
+                   for i in ((*adding, *after) if table == 'NEEAT_TWINS' else after)):
+            bad.append(f'a request asks for the twins of {table} first (MakePso, line {first + 1}), make_ahead does not make them')
+    # A condition of the materials' that is false on a PC whose requests bring them would leave them to the request.
+    if [line.strip() for i in ahead if 'hit_materials_expected_' in (line := lines[i])] != ['if (hit_materials_expected_ && shader_model_6_6_) {']:
+        bad.append("the materials' builds: another condition than what OpenHitMaterials itself asks for")
+    if not re.search(r'if \(hit_materials_left_out\) \{\s*made->LeaveOutHitMaterials\(\);\s*\} else if \(material_data != nullptr\) \{\s*made->ExpectHitMaterials\(\);\s*\}\s*return made;',
+                     '\n'.join(code_lines(main_text)[0])):
+        bad.append("main.cpp's new_scene does not tell a scene that materials can come (ExpectHitMaterials)")
+    return bad
+
+
 def main():
-    text = (Path(sys.argv[1]) / 'src/games/twattila/dlaa_helper/rt_d3d12.hpp').read_text(encoding='utf-8')
+    helper = Path(sys.argv[1]) / 'src/games/twattila/dlaa_helper'
+    text = (helper / 'rt_d3d12.hpp').read_text(encoding='utf-8')
+    main_text = (helper / 'main.cpp').read_text(encoding='utf-8')
     found = programs(text)
     if '--list' in sys.argv:
         for name, (kind, places) in found.items():
@@ -122,6 +165,9 @@ def main():
     red = missing(found)
     for name, places in red.items():
         print(f'BAD {name}: a request asks for it first (line {places[0] + 1}), make_ahead does not name it')
+    twins = twins_missing(text, main_text)
+    for line in twins:
+        print('BAD', line)
     unseen = []
     for fault in FAULTS:
         without, count = re.subn(rf'^ +add_(query_)?ahead\({fault}\b.*\n', '', text, flags=re.M)
@@ -133,8 +179,15 @@ def main():
         if count != 1 or not {'RT_ENV_FIT', 'RT_ENV_PICTURE_FIT'} <= missing(programs(planted)).keys():
             unseen.append(fault)
             print(f'BAD the fault "{fault}" is not found')
-    print(f'FAIL: {len(red)} programs, {len(unseen)} faults not found' if red or unseen else f'PASS, {len(FAULTS) + len(START_FAULTS)} faults found')
-    return 1 if red or unseen else 0
+    for fault, (file, old, new) in TWIN_FAULTS.items():
+        planted, count = re.subn(old, new, main_text if file == 'main.cpp' else text, flags=re.S)
+        if count != 1 or not (twins_missing(text, planted) if file == 'main.cpp' else twins_missing(planted, main_text)):
+            unseen.append(fault)
+            print(f'BAD the fault "{fault}" is not found')
+    red_count = len(red) + len(twins)
+    print(f'FAIL: {red_count} programs or tables, {len(unseen)} faults not found' if red_count or unseen
+          else f'PASS, {len(FAULTS) + len(START_FAULTS) + len(TWIN_FAULTS)} faults found')
+    return 1 if red_count or unseen else 0
 
 
 sys.exit(main())

@@ -716,6 +716,15 @@ $mutants = @(
      Edit = 'if (tw_unified_mutant != 342 || word.starts_with(RAYS_OFF)) bridge.rays_off.store(word.starts_with(RAYS_OFF), std::memory_order_relaxed);' },
   @{ N = 343; Gate = 44; File = 'dlaa_bridge.hpp'; What = 'a picture the card has not used yet called one without room'; Anchor = 'if (places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {'
      Edit = 'if (tw_unified_mutant == 343 ? places[index] != DXGI_RESIDENCY_FULLY_RESIDENT : places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {' }
+  # Gate 45: Attila 64's program alone (Hit Materials' row). 247's edit makes its 5 s 60 ms in every copy: a gate runs once a fault.
+  @{ N = 246; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the materials'' row where nothing reads them'; Anchor = 'const auto more_hits = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && ('
+     Edit = 'const auto more_hits = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (tw_unified_mutant == 246 || ' }
+  @{ N = 247; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note at once'; Anchor = 'now - since >= std::chrono::seconds(5)'
+     Edit = 'now - since >= std::chrono::milliseconds(tw_unified_mutant == 247 ? 0 : 60)' }
+  @{ N = 248; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the leaves'' light without the materials'; Anchor = '{ return *b.rays_hit_materials != 0.f && more_hits(); }'
+     Edit = '{ return (tw_unified_mutant == 248 || *b.rays_hit_materials != 0.f) && more_hits(); }' }
+  @{ N = 249; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note with the row off'; Anchor = 'const bool refused = *b.rays_hit_materials != 0.f && dlaa_bridge::RefusesHitMaterials();'
+     Edit = 'const bool refused = (tw_unified_mutant == 249 || *b.rays_hit_materials != 0.f) && dlaa_bridge::RefusesHitMaterials();' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'

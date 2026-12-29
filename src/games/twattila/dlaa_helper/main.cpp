@@ -529,7 +529,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (serve) {
     if (log_file != nullptr) fclose(log_file);
     if (kept_log != INVALID_HANDLE_VALUE) CloseHandle(kept_log);
-    _wfopen_s(&log_file, (std::filesystem::path(play_arguments[4]) / L"resident.log").c_str(), L"w");
+    // Others may read it while the resident runs (test/tw_placed_materials waits for its lines).
+    log_file = _wfsopen((std::filesystem::path(play_arguments[4]) / L"resident.log").c_str(), L"w", _SH_DENYWR);
     twattila::dlaa_helper::serve::Resident::Options options = {
         .recording = play_arguments[3],
         .control = play_arguments[4],
@@ -904,7 +905,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
   // A request failed, or stalled, in a scene that held memory for the hits' materials: the next scenes go without them, until an idle release
-  // (a later battle). The rays' own memory comes first, and that failure is none of the four; a stall stays one.
+  // (a later battle); after a GPU reset until the game restarts, as publish_room tells the add-on. The rays' own memory comes first, and that
+  // failure is none of the four; a stall stays one.
   bool hit_materials_left_out = false;
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
@@ -917,6 +919,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     made->SetGameProcess(game_id);
     if (hit_materials_left_out) {
       made->LeaveOutHitMaterials();
+    } else if (material_data != nullptr) {
+      made->ExpectHitMaterials();
     }
     return made;
   };
@@ -1582,7 +1586,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool stalled = !removed && scene->TimedOut();
     const auto stall = scene->LastStall();
     const bool held_materials = !removed && scene->HeldHitMaterials();
-    hit_materials_left_out = hit_materials_left_out || held_materials;
+    hit_materials_left_out = hit_materials_left_out || held_materials || removed;
 #if defined(RENODX_RRG)
     ID3D12Device* const lost_device = scene->TellRayRegenerationLost();
 #endif
@@ -2247,7 +2251,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
-      hit_materials_left_out = false;
+      hit_materials_left_out = scene_losses != 0;
       scene = new_scene();
       scene_tried = false;
       scene_open = false;
