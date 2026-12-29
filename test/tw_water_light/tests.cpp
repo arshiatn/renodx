@@ -11,7 +11,10 @@
 //    render scale's constants of 50 % at a whole picture.
 // W3 everything the draw had bound is bound after it; the objects freed (the row at 0) are held by nothing; no water in any map: nothing laid.
 // W4 the bed picture with the rays' sun shadow, the game's shadow map, the game's MSAA, one slice a draw: exactly 0 in full shadow, else the
-//    plain picture's light x the sun's share, >= 99.9 % of the pixels within 0.004. Four maps refused: a river strip's light from three.
+//    plain picture (no sky: all of a bed's light is the sun's, in half shade too), >= 99.9 % of the pixels within 0.004. Four maps refused: a
+//    river strip's light from three.
+// S5 half shade under a sky k = 0.25: the bed the game has shaded, sun x V + k, times 1 + what is laid, against sun x V x caustics + k, for V 1,
+//    0.75, 0.5, 0.25 and 0: >= 99.9 % of the pixels within 0.4 %. Planted fault 10, V left out of the divisor, must be red.
 // W5 the bed picture by the listed footprints alone against that by all of them, both from the same maps of the waves, in seven views, with 1 for
 //    each footprint's light, whole numbers that add up exactly: the same bits in every pixel, all of them twice too. Arms, must differ there: the
 //    shallower slice's tiles not marked (more than 100,000 pixels of a view); the marks' reach without the mips' texels (a pixel at least: it shows
@@ -24,6 +27,7 @@
 //    nothing laid, and light again the frame after.
 // The rest is written into <out> for judge.py (its bars stand there): slices over still, leaning and recorded waves, a sine, half the map
 // without water, planted faults, a bed over all levels, and a recorded river (the game's camera, depth and normals) against exact light.
+// NVIDIA room: none (looked at NV-SDK rooms' table: no room has water or a game's cascaded sun map); own rooms, for our wiring and Attila's data.
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <the recorded river's folder, "-": none> <out> [time]
 #include "test/tw_particle_history/mock_reshade.hpp"  // first: scene.hpp has a `device` of its own, the mock means ReShade's
 
@@ -353,8 +357,8 @@ void StateTests() {
   Bar(held->Release() == 0, "W3 the freed objects are held by nothing");
 }
 
-// W4: the bed picture once more with one thing handed over another way. In full shadow it is exactly 0; elsewhere the plain picture's light x
-// what the sun keeps, 99.9 % of the pixels within 0.004 (the waves drawn twice differ in a few texels on this card: W2).
+// W4: the bed picture once more with one thing handed over another way. In full shadow it is exactly 0; elsewhere the plain picture's light,
+// 99.9 % of the pixels within 0.004 (the waves drawn twice differ in a few texels on this card: W2).
 void BedTests() {
   light::internal::runtime = {};
   SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
@@ -363,7 +367,7 @@ void BedTests() {
   constexpr UINT WIDE = W / 2;  // the refraction's, so the bed picture's
   size_t lit = 0;
   for (const auto& texel : plain) lit += (std::abs(Half(texel[0])) > 0.02f) ? 1 : 0;
-  // `shadow`: a bed pixel's column to how much of the sun it must keep; negative: not judged.
+  // `shadow`: a bed pixel's column to 0 in full shadow, 1 elsewhere; negative: not judged.
   const auto judge = [&](const char* name, ID3D11ShaderResourceView* bed, auto shadow) {
     if (bed == nullptr) {
       Bar(false, std::format("W4 {}: nothing on the bed", name));
@@ -390,7 +394,8 @@ void BedTests() {
   const auto third = [](UINT x) { return (x < WIDE / 3) ? 0.f : ((x < WIDE * 2 / 3) ? 0.5f : 1.f); };
   std::vector<float> occlusion(size_t{W} * H);
   for (size_t at = 0; at < occlusion.size(); ++at) occlusion[at] = 1.f - third(static_cast<UINT>(at % W) / 2);
-  judge("the rays' sun shadow", Draw(PLANE, ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, occlusion.data(), W * 4).Get()).Get()), third);
+  judge("the rays' sun shadow", Draw(PLANE, ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, occlusion.data(), W * 4).Get()).Get()),
+        [&](UINT x) { return (third(x) > 0.f) ? 1.f : 0.f; });
 
   // The game's shadow map, its one cascade laid over the picture: its left half in shadow (the plane's: t4, s1, b1).
   constexpr UINT MAP = 64;
@@ -482,6 +487,53 @@ ComPtr<ID3DBlob> Plant(const fs::path& file, const char* target, const std::stri
 void PlantFootprint(const fs::path& source_folder, const std::string& old_text, const std::string& new_text) {
   const auto code = Plant(source_folder / "water_light_footprint.vs_5_0.hlsl", "vs_5_0", "", "water_light_quad.hlsli", old_text, new_text);
   Must(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, light::internal::runtime.objects.footprint.ReleaseAndGetAddressOf()), "a planted shader");
+}
+
+// The bed's shader with one line changed, in the runtime's place.
+void PlantBed(const fs::path& source_folder, const std::string& old_text, const std::string& new_text) {
+  const auto code = Plant(source_folder / "water_light_bed.cs_5_0.hlsl", "cs_5_0", "", "", old_text, new_text);
+  Must(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, light::internal::runtime.objects.bed.ReleaseAndGetAddressOf()), "a planted shader");
+}
+
+// S5.
+void HalfShadeTests(const fs::path& source_folder) {
+  constexpr std::array<float, 5> KEEPS = {1.f, 0.75f, 0.5f, 0.25f, 0.f};
+  constexpr float SKY = 0.25f;
+  const auto keeps_at = [](size_t at, UINT wide) { return KEEPS[(at % wide) * KEEPS.size() / wide]; };
+  light::internal::runtime = {};
+  scene.SetSun(45., 40.);
+  SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
+  Draw(PLANE);
+  const auto plain = Read<Half4>(Draw(PLANE));
+  std::vector<float> occlusion(size_t{W} * H);
+  for (size_t at = 0; at < occlusion.size(); ++at) occlusion[at] = 1.f - keeps_at(at, W);
+  const auto occluded = ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, occlusion.data(), W * 4).Get());
+  scene.SetSun(45., 40., SKY);
+  // The share of the pixels of each strip whose light in the end is right.
+  const auto right = [&] {
+    const auto laid = Read<Half4>(Draw(PLANE, occluded.Get()));
+    std::array<size_t, KEEPS.size()> good = {};
+    std::array<size_t, KEEPS.size()> all = {};
+    for (size_t at = 0; at < laid.size(); ++at) {
+      const size_t strip = (at % (W / 2)) * KEEPS.size() / (W / 2);
+      if (std::abs(Half(plain[at][0])) <= 0.02f) continue;
+      const float truth = (KEEPS[strip] * (1.f + Half(plain[at][0]))) + SKY;
+      ++all[strip];
+      good[strip] += (std::abs(((KEEPS[strip] + SKY) * (1.f + Half(laid[at][0]))) - truth) <= 0.004f * truth) ? 1 : 0;
+    }
+    std::array<double, KEEPS.size()> shares = {};
+    for (size_t strip = 0; strip < KEEPS.size(); ++strip) shares[strip] = (all[strip] > 10000) ? (100. * static_cast<double>(good[strip]) / static_cast<double>(all[strip])) : -1.;
+    return shares;
+  };
+  const auto ours = right();
+  PlantBed(source_folder, "sun / max(sun + sky, 1e-6f)", "sun / max(lighting[1].xyz * (max(dot(normal, to_sun), 0.f) * scales.x) + sky, 1e-6f)");
+  const auto fault = right();
+  Bar(std::ranges::all_of(ours, [](double share) { return share >= 99.9; }),
+      std::format("S5 half shade with a sky: {:.3f} / {:.3f} / {:.3f} / {:.3f} / {:.3f} % right where the sun keeps 1, .75, .5, .25, 0", ours[0], ours[1], ours[2], ours[3], ours[4]));
+  Bar(fault[1] < 99.9 && fault[2] < 99.9 && fault[3] < 99.9,
+      std::format("S5 planted fault 10, the shadow left out of the divisor, must be red: {:.1f} / {:.1f} / {:.1f} % right at .75, .5, .25", fault[1], fault[2], fault[3]));
+  light::internal::runtime = {};
+  scene.SetSun(45., 40.);
 }
 
 // The share of all footprints that the last frame's draws held, in per cent.
@@ -759,6 +811,7 @@ int main(int argc, char** argv) {
   light::internal::runtime = {};
 
   BedTests();
+  HalfShadeTests(source);
   ListTests(source);
   MoveTests();
 

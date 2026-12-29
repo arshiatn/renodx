@@ -138,15 +138,16 @@ void main(uint3 id : SV_DispatchThreadID) {
 #ifndef WATER_LIGHT_MARKS
   caustics += left;  // outside every level: level water
 
-  // The sun's share of the bed's light as the game's sun light draw has it (light_bounce.hlsli BounceDiffuseBound, without the albedo).
+  // The sun's share of the bed's light as the game's sun light draw has it (light_bounce.hlsli BounceDiffuseBound, without the albedo):
+  // its shadow is on that light already, so what the sun keeps stands above and below the line, or the pattern pales in half shade.
   const int2 texel = SceneTexel(pixel);
   const float3 normal = normalize(scene_normal[texel].xyz * 2.f - 1.f);
   const float3 cube_normal = normalize(normal * float3(1.f, 4.f, 1.f));
   const float3 weights = cube_normal * cube_normal;
   const float2 scales = (lighting[11].x > 0.f) ? float2(0.004f, 1.44f) : float2(1.f, 1.f);
-  const float3 sun = lighting[1].xyz * (max(dot(normal, to_sun), 0.f) * scales.x);
+  const float3 sun = lighting[1].xyz * (max(dot(normal, to_sun), 0.f) * scales.x * SunVisibility(texel, bed));
   const float3 sky = scales.y * (weights.x * lighting[(cube_normal.x < 0.f) ? 3 : 2].xyz + weights.y * lighting[(cube_normal.y < 0.f) ? 5 : 4].xyz
                                  + weights.z * lighting[(cube_normal.z < 0.f) ? 7 : 6].xyz);
-  bed_light[id.xy] = float4(max(strength * (caustics - 1.f) * SunVisibility(texel, bed) * sun / max(sun + sky, 1e-6f), -1.f), 0.f);
+  bed_light[id.xy] = float4(max(strength * (caustics - 1.f) * sun / max(sun + sky, 1e-6f), -1.f), 0.f);
 #endif
 }
