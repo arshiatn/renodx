@@ -90,15 +90,16 @@ struct Hit {
   double Matte(const Vector& light) const {
     const double cosine = Dot(normal, light);
     if (cosine <= 0.) {
-      if (kind == SHEET) return Luminance(base) * THROUGH * -cosine / PI * ((with_shine && !plain) ? Share().Behind(Dot(normal, view)) : 1.);
-      if (kind != LEAF) return 0.;
+      if (kind == SOLID) return 0.;
+      const double lobe = (with_shine && !plain) ? Share().Behind(Dot(normal, view)) : 1.;  // what the shine lets through
+      if (kind == SHEET) return Luminance(base) * THROUGH * -cosine / PI * lobe;
       // The forest's leaf: colour x mix(0.25, 1, x^1.5), no cosine, no 1 / pi; over the far side 2 pi (0.25 + 0.3). Never more than the front leaves.
       Vector sent = {};
       for (size_t i = 0; i < 3; ++i) {
         const double whole = base[i] * Vector{0.85, 1.35, 0.45}[i] * leaf_light * (1.5 - 1.2 * opacity * opacity);
         sent[i] = std::min(whole, (1. - base[i]) / (2. * PI * 0.55)) * (0.25 + 0.75 * std::pow(-cosine, 1.5));
       }
-      return Luminance(sent);
+      return Luminance(sent) * lobe;
     }
     if (kind == SOLID && Dot(face, light) <= 0.) return 0.;
     const double lobe = (with_shine && !plain) ? Share().Front(Dot(normal, view), cosine) : 1.;  // what the shine leaves

@@ -15,7 +15,7 @@
 // fail its legs. The shader writes the draws, everything is judged here in doubles.
 // SLOT: what a hit draws and is worth by its own material (rt_material_slot.hlsli), both forms; the mean is the white furnace too: all that
 // the surface sends back of a sky of 1. `value`: a light sample's answer from the drawn direction is the lobe too. A mirror's
-// draw has no density: its share, its direction and its weight are asked instead. `furnace`: white plastic and a white half metal give back 1.
+// draw has no density: its share, its direction and its weight are asked instead. `furnace`: white plastic, a white half metal and a leaf at its bound give back 1.
 // NVIDIA room: none for the lobes alone; the rooms of balls ask the whole picture.
 // Not here: the leaf's coin written inline in the paths, the sun ray's own text (rt_sun_pixel.hlsli), the bounce with the G-buffer's normal.
 // [OURS: 1. a narrow lobe's own square of cells: a lobe of alpha 0.03 is smaller than one cell of the sphere (Falcor 2 tests
@@ -49,7 +49,7 @@ using namespace tw_hit;
 
 constexpr uint32_t DRAWS = 500000u;  // test_phase_functions.py:95-97, as the sphere's cells and points
 constexpr uint32_t SEED = 20261223u;
-constexpr int CHI_SQUARES = 109;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
+constexpr int CHI_SQUARES = 111;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
 constexpr double RETRY_ABOVE = 1e-6;  // a p between this and the level: three more seeds, each must pass
 
 using Vector32 = std::array<float, 3>;
@@ -721,6 +721,8 @@ int main(int argc, char** argv) {
   const Hit bright_leaf = {.name = "bright leaf at full light, held to what arrives", .kind = Hit::LEAF, .base = {0.8, 0.8, 0.8}, .opacity = 0.5};
   const Hit shiny_sheet = {.name = "sheet of F0 0.5", .kind = Hit::SHEET, .with_shine = true, .roughness = 0.88, .f0 = {0.5, 0.5, 0.5}};
   const Hit white_plastic = {.name = "white plastic", .base = {1., 1., 1.}, .with_shine = true, .bent = 0.};
+  // Its far side sends all that its front leaves of a light of 1: with its shine still no more than arrives.
+  const Hit whole_leaf = {.name = "half-open leaf at full light, with its shine", .kind = Hit::LEAF, .base = {0.5, 0.5, 0.5}, .opacity = 0.5, .with_shine = true, .roughness = 0.3};
   const Hit white_half_metal = {.name = "white half metal", .base = {0.5, 0.5, 0.5}, .with_shine = true, .roughness = 0.88, .f0 = {0.52, 0.52, 0.52}, .bent = 0.};
   const std::vector<Hit> hits = {
       {.name = "stone, flat", .bent = 0.},
@@ -804,7 +806,7 @@ int main(int argc, char** argv) {
     row.white = true;
     return row;
   };
-  for (const Hit& hit : {white_plastic, white_half_metal}) run(white_row(hit));
+  for (const Hit& hit : {white_plastic, white_half_metal, whole_leaf}) run(white_row(hit));
   run(lobe_row(0.0064, 0.5));
   for (const double alpha : {0.03, 0.12, 0.3, 1.}) {
     for (const double cosine : {0.05, 0.5, 0.98}) run(lobe_row(alpha, cosine));
@@ -855,6 +857,8 @@ int main(int argc, char** argv) {
         changed("SHINE_FILE", shine, "beside_the_mix", "split.f0 = min(max(f0.r, max(f0.g, f0.b)), MATERIAL_DIELECTRIC);", "split.f0 = max(f0.r, max(f0.g, f0.b));"));
   fault("a half metal's whole F0 on the light from behind", slot_row(shiny_sheet), {"mean", "contract", "value"},
         changed("SLOT_FILE", "rt_material_slot.hlsli", "whole_f0_from_behind", "MaterialMatteBehind(slot.split, saturate(dot(slot.normal, view)));", "(1.f - MaterialShineFresnel(slot.f0, saturate(dot(slot.normal, view))).g);"));
+  fault("a leaf's far side whole beside its shine", white_row(whole_leaf), {"mean", "contract", "value", "furnace"},
+        changed("SLOT_FILE", "rt_material_slot.hlsli", "leaf_whole_from_behind", "if (slot_unified && !slot.plain) matte *= MaterialMatteBehind(", "if (slot_unified && !slot.plain && slot.kind == SLOT_SHEET) matte *= MaterialMatteBehind("));
   test.WriteCap(test.Out() + "\\cap_share_forgotten", "cap_share = 1.f;");
   fault("cap_share_forgotten", lobe_row(1., 0.5), {"sphere", "coarse", "mean", "lobe"}, {"-I", test.Out() + "\\cap_share_forgotten"});
   fault("disk_without_its_root", sun_row, {"disk"}, changed("SCENE_FILE", "rt_scene.hlsli", "disk_without_its_root", "(sqrt(u.x) * radius)", "(u.x * radius)"));

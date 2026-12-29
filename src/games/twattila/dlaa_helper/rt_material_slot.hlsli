@@ -130,8 +130,9 @@ void SlotParts(MaterialSlot slot, float3 view, float3 light, out float3 matte, o
   if (n_dot_l <= 0.f) {
     matte = slot.back * SlotBackShape(slot.kind, saturate(-n_dot_l));
 #if defined(LOBE_SHARES)
-    // A leaf's far side is a lobe of its own, measured with its skin.
-    if (slot_unified && !slot.plain && slot.kind == SLOT_SHEET) matte *= MaterialMatteBehind(slot.split, saturate(dot(slot.normal, view)));
+    // A leaf's too: every lobe on the far side keeps what the Fresnel at the view lets through [NV: vk_gltf_renderer 2026.12
+    // bsdf.h.slang:453-454, :648-655].
+    if (slot_unified && !slot.plain) matte *= MaterialMatteBehind(slot.split, saturate(dot(slot.normal, view)));
 #endif
     return;
   }
