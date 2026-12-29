@@ -334,8 +334,10 @@ void Cells() {
     Cell(named("last frame's scene, too little even with its memory"), {.free = Always(NEITHER), .full = full, .last_scene = true},
          {.looks_most = LOOKS_IN_5000, .swings_most = down, .scene_stays = true});
     // While the pair waits for it to go the Light Bounce makes ReSTIR GI's memory: one MB too little beside that, and the pair is refused all the same.
+    // Trace 1: 1,279 MB free, 1,900 needed, the scene has 1,000: it waits. Trace 5, the scene gone: 1,306 free, 1,307 needed: the one look more
+    // (SceneWait). Trace 9, the same: the no. So a no comes two looks later than in a cell without that scene.
     Cell(named("last frame's scene stands in the way, room for the pair but not for ReSTIR GI beside it"),
-         {.free = Always(PAIR_ALONE + TORCHES - 1), .full = full, .last_scene = true}, {.looks_most = LOOKS_IN_5000 + 1, .swings_most = down});
+         {.free = Always(PAIR_ALONE + TORCHES - 1), .full = full, .last_scene = true}, {.looks_most = LOOKS_IN_5000 + 2, .swings_most = down});
     // Its memory is enough from trace 500 on, long after the refusal.
     Cell(named("last frame's scene stands in the way of a later look, unread"), {.free = From(500, BOTH + TORCHES), .full = full, .last_scene = true},
          {.pair_made = 1, .paths_made = 1, .looks_most = 8, .swings_most = 2 * down, .pair_by = 905});
