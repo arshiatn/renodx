@@ -8,6 +8,8 @@
   Peak        its slider goes down to 100 nits: a display's own peak below the minimum is saved, then clamped at the next start
   camera cut  OnPresent hands camera_cut to the histories (with Anti-Aliasing Off, SMAA or CMAA2 nothing else does)
   own reflections  a saved Own ReSTIR is cleared before the settings are read, in Shogun 2 after the [Shogun 2 DLSS] copy
+  Attila's pages   Steady Shadow Maps and Soldiers Out of View are made for the 64-bit game before the page takes its rows; Vignette is not
+              shown there; each engine switch's tooltip gets the game's own state (attila64_plugin/tweaks.h), 20 On, 5 Off, 3 without one
   CONTROL     each one planted in a copy of the text: must be found
 
   python -I addon_rows.py"""
@@ -50,6 +52,40 @@ def water_guide_faults(source):
     configure = code.index("void ConfigureAddon() {")
     if not configure < move < code.index("\n}\n", configure) or code.index("\n  ConfigureAddon();") > code.index("settings::Use(DLL_PROCESS_ATTACH"):
         found.append("a saved Faded is not NVIDIA before the settings are read")
+    return found
+
+
+def page_rows_faults(source):
+    code = re.sub(r"(?m)^\s*//.*$\n", "", source)
+    found = []
+    apply = code.index("graphics_page::Apply(&settings")
+    for key in ("GraphicsSteadyShadowMaps", "RayTracingSoldiersOutOfView"):
+        row = code.find(f'.key = "{key}"')
+        block = code.rfind("\n  if constexpr (ATTILA64) {\n", 0, row)
+        if not 0 <= block < row < code.index("\n  }\n", block):
+            found.append(f"{key} is not made for the 64-bit game alone")
+        if row > apply:
+            found.append(f"{key} is made behind the page: it stands on Graphics 2, and without the plug-in's part")
+    vignette = code[code.index('.key = "vignette"'):]
+    if ".is_visible = [] { return !ATTILA64; }," not in vignette[:vignette.index("\n    },\n")]:
+        found.append("Vignette is shown in the 64-bit game")
+    return found
+
+
+def switch_faults(source, tweaks):
+    """The engine switches by the state that addon.cpp's loop writes: of the value's default, none where the game sets it itself or has none."""
+    tests = (GAMES / "twattila/engine_tests.hpp").read_text(encoding="utf-8")
+    names = re.findall(r'Switch\(\w+, "\w+",.*?"(\w+)"\),', tests[tests.index("Attila() {"):], flags=re.S)
+    entries = {name: body for name, body in re.findall(r'\{\.name = "(\w+)"(.*?)\}', tweaks, flags=re.S)}
+    states = {"On": 0, "Off": 0, "none": 0}
+    for name in names:
+        body = entries.get(name, "")
+        known = re.search(r"\.object = 0x", body) and ".game_writes = true" not in body
+        states[("On" if ".default_bits = 0x1" in body else "Off") if known else "none"] += 1
+    found = [] if states == {"On": 20, "Off": 5, "none": 3} else [f"the switches' states are {states}"]
+    for part in ("entry.game_writes || entry.object == 0) continue;", 'entry.default_bits != 0 ? " Game: On." : " Game: Off."'):
+        if source.count(part) != 1:
+            found.append(f"addon.cpp does not say {part}")
     return found
 
 
@@ -129,6 +165,25 @@ def main():
         caught = planted != source and len(water_guide_faults(planted)) > len(found)
         failed += not caught
         print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {old} -> {new or 'read first'}: {'caught' if caught else 'not caught'}")
+    pages = page_rows_faults(source)
+    failed += len(pages)
+    print(f"{'FAIL' if pages else 'PASS'} twattila: {'; '.join(pages) or 'the shadow rows are made before the page, Vignette is not shown'}")
+    behind = "\n  if constexpr (ATTILA64) {\n    settings.push_back(new Setting{.key = \"%s\"});\n  }\n"
+    after_page = source.index("\n  if constexpr (ATTILA64) {\n", source.index("graphics_page::Apply(&settings"))
+    for name, planted in (("Steady Shadow Maps behind the page", (source[:after_page] + behind % "GraphicsSteadyShadowMaps" + source[after_page:]).replace('.key = "GraphicsSteadyShadowMaps"', '.key = "Gone"', 1)),
+                          ("Soldiers Out of View behind the page", (source[:after_page] + behind % "RayTracingSoldiersOutOfView" + source[after_page:]).replace('.key = "RayTracingSoldiersOutOfView"', '.key = "Gone"', 1)),
+                          ("Vignette shown", source.replace(".is_visible = [] { return !ATTILA64; },", "", 1))):
+        caught = planted != source and len(page_rows_faults(planted)) == len(pages) + 1
+        failed += not caught
+        print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {name}: {'caught' if caught else 'not caught'}")
+    tweaks = (GAMES / "twattila/attila64_plugin/tweaks.h").read_text(encoding="utf-8")
+    switches = switch_faults(source, tweaks)
+    failed += len(switches)
+    print(f"{'FAIL' if switches else 'PASS'} twattila: {'; '.join(switches) or 'the switches say the state of the game: 20 On, 5 Off, 3 without'}")
+    turned = re.sub(r'(\{\.name = "tree_lodding_method".*?\.default_bits = 0x)1', r"\g<1>0", tweaks, count=1, flags=re.S)
+    caught = turned != tweaks and len(switch_faults(source, turned)) == len(switches) + 1
+    failed += not caught
+    print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL one default turned: {'caught' if caught else 'not caught'}")
     for addon in PEAK_ADDONS:
         source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
         found = peak_faults(source)

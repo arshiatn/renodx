@@ -1418,8 +1418,8 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   grass / plant LOD; the same grass drawn). On G1 nothing changes: three plants reach 3.3 km. Grass Trace prints where the
   LODs end.
 - New: **Small Soldiers as Sprites (Experimental, off)** with **Sprite Size** (20 px): soldiers become the game's sprites
-  once smaller than Sprite Size on screen, even inside Unit Detail's distance (4K, 20 px: foot ~267 m, cavalry ~386 m,
-  elephants ~593 m, artillery ~445 m; heights estimated). Needs TAA / SMAA T2x / DLSS / FSR / XeSS.
+  once smaller than Sprite Size on screen, even inside Unit Detail's distance (4K, 20 px, the game's 65 degrees: foot ~153 m,
+  cavalry ~220 m, elephants ~339 m, artillery ~254 m; heights estimated). Needs TAA / SMAA T2x / DLSS / FSR / XeSS.
 - Not done: the animation pack loop (heapfix's author measured no gain from a prefetch there); ATN decides on a
   heapfix-aware variant of the rounding block (heapfix's own patch there would become dead code).
 - Not possible: rays below the picture's resolution under Ray Reconstruction (one input resolution; no checkerboard or

@@ -306,7 +306,7 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .label = "Softer Away from the Caster (Experimental)",
                                             .section = SSS_SECTION,
                                             .tooltip = "Shadows sharp where things touch the ground, softer farther from them, as under the sun.\n"
-                                                       "The sun's size in degrees. 0: off.",
+                                                       "The sun's size in degrees. 0: off. Shows only with a long Length (960 or more).",
                                             .min = 0.f,
                                             .max = 2.f,
                                             .format = "%.2f",

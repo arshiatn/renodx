@@ -3332,9 +3332,23 @@ void ConfigureAddon() {
   // (attila64_plugin_link::FindTweaks), the audio memory ones written at the next start (its restart mirror).
   engine_tests = twattila::engine_tests::Attila();
   if constexpr (ATTILA64) {
-    // The port's tooltip where the 32-bit one does not hold (the 64-bit game has the room).
-    std::ranges::find(engine_tests, "AudioSoundFileMemory", &twattila::engine_tests::EngineTest::key)->tooltip =
-        "Memory for the loaded sound files. Restart the game. Game: 86 MB.";
+    // The port's tooltips where the shared ones do not hold: the 64-bit game has the room, and its own values are other ones.
+    const auto tooltip_of = [](const char* key) -> std::string& {
+      return std::ranges::find(engine_tests, key, &twattila::engine_tests::EngineTest::key)->tooltip;
+    };
+    tooltip_of("AudioSoundFileMemory") = "Memory for the loaded sound files. Restart the game. Game: 86 MB.";
+    tooltip_of("GraphicsSoftGrassDistance") = "Grass is drawn soft (blended) up to here, cut out beyond (thin blades vanish).\n"
+                                              "Heavier. Game: 25 or 15 m.";
+    tooltip_of("GraphicsSoftLeavesDistance") = "Tree leaves are drawn soft (blended) up to here, cut out beyond. Heavier. Game: 25 or 35 m.";
+    tooltip_of("GraphicsBigBuildingDetail") += " Only with Building Detail by Size on.";
+    // What Game's is for each switch: the default of this game build, but for a value the game sets itself or does not have.
+    for (auto& test : engine_tests) {
+      if (!test.option.tweaks.front().three_way) continue;
+      for (const auto& entry : twattila::attila64_plugin::TWEAKS) {
+        if (entry.name != test.option.tweaks.front().name || entry.game_writes || entry.object == 0) continue;
+        test.tooltip += (entry.default_bits != 0 ? " Game: On." : " Game: Off.");
+      }
+    }
   }
   fast_soldier_culling =
       &std::ranges::find(engine_tests, "GraphicsFastSoldierCulling", &twattila::engine_tests::EngineTest::key)->option;
@@ -3947,7 +3961,7 @@ void ConfigureAddon() {
           .label = "Small Soldiers as Sprites (Experimental)",
           .section = "Graphics (Experimental)",
           .tooltip = "Soldiers turn into flat sprites once they are smaller on screen than Sprite Size, even within\n"
-                     "Unit Detail's distance. Lighter for the CPU in big battles.",
+                     "Unit Detail's distance. Lighter for the CPU in big battles. Shows with Unit Detail turned up.",
           .labels = {"Off", "On"},
       },
       new renodx::utils::settings::Setting{
