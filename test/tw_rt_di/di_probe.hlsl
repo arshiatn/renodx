@@ -299,14 +299,21 @@ void main(uint3 id : SV_DispatchThreadID) {
   probe_out[at + 1u] += float4(exact, 0.f);
 }
 #elif defined(PROBE_LEAST)
-// Every pixel's kept pick, light 0 or the sun: (RTXDI's weight, what rt_di_shade made of it, red, that light at the surface's real colour, red,
-// 1 where a light was kept). The sun's: its share K, and 1.
+// Every pixel's kept pick, light 0, the sun or the sky: (RTXDI's weight, what rt_di_shade made of it, red, that light at the surface's real colour,
+// red, 1 where a light was kept). The sun's: its share K, and 1. The sky's weight holds its direction's chance: here it is what the weight makes of
+// the light from there over the open sky, which is the third; both without the base colour, as di_sky is.
 RWTexture2D<float2> sun_share : register(u128);
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
   const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);
+  if (RTXDI_IsValidDIReservoir(reservoir) && RTXDI_GetDIReservoirLightIndex(reservoir) == SKY_LIGHT) {
+    const RAB_LightSample sky = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SKY_LIGHT, false), surface, RTXDI_GetDIReservoirSampleUV(reservoir));
+    const float open = SkyLight(surface.normal, KeptShade(), 0.f).r * SkyCalibration(surface.normal).r;
+    probe_out[id.y * width + id.x] = float4(SkyArriving(surface, sky.direction).r / sky.solid_angle_pdf * RTXDI_GetDIReservoirInvPdf(reservoir) / open, di_sky[id.xy].r, open, 1.f);
+    return;
+  }
   const bool of_sun = RTXDI_GetDIReservoirLightIndex(reservoir) == SUN_LIGHT;
   const DiLocalLight torch = DiLightOf(0u, false);
   probe_out[id.y * width + id.x] = float4(RTXDI_GetDIReservoirInvPdf(reservoir), of_sun ? sun_share[id.xy].x : (di_light[0][id.xy].r + di_light[1][id.xy].r),
