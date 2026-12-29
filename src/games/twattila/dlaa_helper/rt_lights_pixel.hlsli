@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+// 64-bit Attila: only where NVIDIA's torch light has no room, or can not run (rt_core.hpp TorchStandIn) [OURS OP-040].
 // The local lights' part of a pixel (rt_lights.cs_6_5.hlsl main's body as it stood). Included INSIDE a kernel's main
 // body, as its last statements (never at file scope: the includer defines RT_LIGHTS_PIXEL_BODY around the #include);
 // every thread of the group reaches it (the tile build's group barriers). Interface:

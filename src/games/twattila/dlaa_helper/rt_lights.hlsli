@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+// 64-bit Attila: only where NVIDIA's torch light has no room, or can not run (rt_core.hpp TorchStandIn) [OURS OP-040].
 // The local lights' shadows' declarations (rt_lights.cs_6_5.hlsl had them): the mask and the kept bits, the rays'
 // counts, LightRayReaches, the lights near a tile. Includers: rt_lights (the hybrid) and rt_pt_primary (the unified path
 // tracing mode), after rt_scene.hlsli, rt_camera.hlsli and rt_light_tiles.hlsli; rt_lights_pixel.hlsli is main's body that uses them.

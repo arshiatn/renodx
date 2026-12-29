@@ -3459,9 +3459,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How big torches and fires are for their soft shadows. 0: sharp.\n"
 #if defined(RT_LIGHT_LIST)
-                     "With Torch Light at Real their highlights on smooth things grow with it.\n"
-#endif
+                     "With Torch Light at Real their highlights on smooth things grow with it.",
+#else
                      "Needs DLSS Ray Reconstruction (NVIDIA only), or Global Illumination at ReSTIR PT.",
+#endif
           .min = 0.f,
           .max = 1.f,
           .format = "%.2f m",
@@ -3560,7 +3561,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
                      "Ultra needs up to 1.2 GB of video memory at 4K.\n"
-                     "Rests while Path-Traced Torch Light or ReSTIR PT lights the torches for Real.",
+                     "Rests while Torch Light is at Real.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
             // As StoresSmokeLight, by the choice; with Fog Light at Fog it sets the step of the march's light cells too.

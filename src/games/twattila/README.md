@@ -2,6 +2,21 @@
 
 ## Next release: notes draft
 
+- Changed (64-bit): **Path-Traced Torch Light** is on for everybody and works on every card that ray traces: every torch, fire and lamp lights
+  and shadows the world by rays, NVIDIA's way (RTXDI). DLSS Ray Reconstruction cleans it; without it (AMD, Intel, FSR, XeSS, or the row
+  switched off) NVIDIA's NRD does, whatever Ray Tracing Denoiser says. A saved Off is cleared once. (Not run in game; never tested on an AMD
+  or Intel card.)
+  - NRD loses some of that light: about 7% on matte things and almost a quarter (23%) of the torches' shine.
+  - Video memory: about 115 MB more at 1440p and 250 MB at 4K (upscaler at Quality) with Ray Reconstruction; 400 and 900 MB without it, and there
+    RT/PT Quality's Low needs more than High. Without that room the mod's older torch shadows stand in, a line on the page says so, and
+    it starts by itself once there is room.
+  - Corners near torches are lighter: torch light has no ambient occlusion, as in NVIDIA's.
+  - Off now means the game's own torches, without shadows; torch light in fog and smoke stays. For the look of before with shadows: On, with Torch Light
+    at Game's Look.
+  - Gone, for every torch counts now: **Importance-Sampled Torch Shadows**, **Steady Torch Shadows**, **Torch and Fire Shadow Lights** and
+    **Torch and Fire Shadow Range**.
+  - While it is on, Torch and Fire Light from Path Tracing and Torch and Fire Shadows from Path Tracing rest; Smoke Light rests while Torch Light
+    is at Real.
 - Changed: cloth, sails and awnings glow with the sun behind them when path tracing is on; their shadow is darker than before.
   **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
@@ -21,8 +36,8 @@
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Unbiased and
-  Ultra for how many torches each spot tries. For Path-Traced (ReSTIR PT), or Path-Traced Torch Light with Torch Light at Game's Look and
-  Torch and Fire Shadow Lights below All. RT/PT Quality's Ultra takes Ultra. (Not run in game.)
+  Ultra for how many torches each spot tries. It works without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's
+  Ultra takes Ultra. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
@@ -273,7 +288,7 @@
 
 - New: **Torch Light** (Ray Tracing, More Options): Real (the default) or Game's Look. Real: torches, fires and lamps light
   like a real flame, very bright close by and fading naturally, also from outside the picture and in reflections. NVIDIA's
-  way (RTX Remix). Needs Path-Traced Torch Light with Ray Reconstruction, or Global Illumination at ReSTIR PT.
+  way (RTX Remix). Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT.
   The weather's fog dims a real torch on its way to a wall (RTX Remix's form, the game's own fog).
 - New (64-bit): **Faster Torch Light (Experimental, off)**, under Graphics (Experimental): torches and fires light only what their
   light can reach, not also what stands in front of it. Same picture, faster with many torches, also without ray tracing. (Not run

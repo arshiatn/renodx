@@ -1651,8 +1651,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .section = section,
             .tooltip = "How many torches each spot tries, and how many neighbours it shares their light with (NVIDIA RTXDI).\n"
                        "Unbiased and Ultra: NVIDIA's presets of these names, without the flicker filter. Ultra tries more: slower.\n"
-                       "For Global Illumination at ReSTIR PT, or Path-Traced Torch Light with Torch Light at Game's Look and\n"
-                       "Torch and Fire Shadow Lights below All: else NVIDIA's path tracer picks the torches by your Upscaling Mode.",
+                       "Works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT.\n"
+                       "With Ray Reconstruction NVIDIA's path tracer picks the torches by your Upscaling Mode.",
             .labels = {"Standard", "Unbiased", "Ultra"},
             .is_enabled = [b, ray_reconstruction, unified_on] {
               return TorchQualityActs(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on());
@@ -2408,12 +2408,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 1.f,
         .label = "Ray Tracing Denoiser",
         .section = section,
-        .tooltip = (b.has_reflections ? "Cleans the ray-traced shadows, AO, Light Bounce and reflections when DLSS Ray Reconstruction is off.\n"
-                                        "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
-                                        "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."
-                                      : "Cleans the ray-traced shadows, AO and Light Bounce when DLSS Ray Reconstruction is off.\n"
-                                        "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
-                                        "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."),
+        .tooltip = std::string(b.has_reflections ? "Cleans the ray-traced shadows, AO, Light Bounce and reflections when DLSS Ray Reconstruction is off.\n"
+                                                 : "Cleans the ray-traced shadows, AO and Light Bounce when DLSS Ray Reconstruction is off.\n")
+                   + (b.torch_di ? "Built-in: the mod's own filters, soft sun shadows and torches by NVIDIA's.\n"
+                                 : "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n")
+                   + "NRD: NVIDIA's denoisers for everything, steadier, uses more memory.",
         .labels = {"Built-in", "NRD"},
         .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && !ray_regeneration::Offered(); },
     });
@@ -2426,8 +2425,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = static_cast<float>(ray_regeneration::DENOISER_RAY_REGENERATION),
         .label = "Ray Tracing Denoiser",
         .section = section,
-        .tooltip = "Cleans the ray-traced light. AMD FSR Ray Regeneration: AMD's denoiser for Radeon RX 9000 and newer.\n"
-                   "New and not tested on a real AMD card yet: pick NRD if anything looks wrong.",
+        .tooltip = std::string("Cleans the ray-traced light. AMD FSR Ray Regeneration: AMD's denoiser for Radeon RX 9000 and newer.\n"
+                               "New and not tested on a real AMD card yet: pick NRD if anything looks wrong.")
+                   + (b.torch_di ? "\nTorches are always cleaned by NRD." : ""),
         .labels = {"Built-in", "NRD", "AMD FSR Ray Regeneration"},
         .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && ray_regeneration::Offered(); },
     };
