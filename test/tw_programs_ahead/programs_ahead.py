@@ -20,6 +20,7 @@ ALLOWED = {
     # RTX Remix makes NRD's at its first dispatch too (dxvk-remix a437ee8 rtx_nrd_context.cpp:252, :578).
     r'RT_NRD_(FRONT|FINISH)_\w+': "NRD's front and finish, made with its denoiser",
     r'RT_RRG_\w+': "AMD's Ray Regeneration: passes of their own root signature, made with AMD's context",
+    r'RT_(DI_SHADE|NEEAT_FIRST_\w+)_PARTS': "a developer's switch (RENODX_TW_BORROWED_LIGHT) alone asks for them, and make_ahead makes them where it stands (PartsAhead)",
     r'RT_\w+_ROWS': "a developer's row (Sky Light at Path End, Short Ray Light Fix)",
 }
 START_CALL = r'    const std::future<bool> \w+ = std::async\(std::launch::async, \[this\] \{ return (\w+)\(\); \}\);'
@@ -29,7 +30,7 @@ START_FAULTS = {  # the call's line put in this form
     "the sky's programs made at the start under a condition": '    if (clusters_) {{\n  {}\n    }}',
 }
 FAULTS = ('RT_REFLECT_ONE_SHARC', 'RT_REFLECT_WHOLE', 'RT_REFLECT_ONE_WHOLE', 'RT_REFLECT_ONE_WHOLE_SHARC', 'RT_REFLECT_FILTER_WHOLE',
-          'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_FOG_MARCH', 'RT_FOG_CELLS_PICK', 'RT_FOG_CELLS_WALK', 'RT_FOG_CELLS_LAST', 'RT_FOG_CELLS_NEIGHBOURS')
+          'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_FOG_MARCH', 'RT_FOG_CELLS_PICK', 'RT_FOG_CELLS_WALK', 'RT_FOG_CELLS_LAST', 'RT_FOG_CELLS_NEIGHBOURS', 'RT_SEEN_CLOTH')
 
 
 def changed():
