@@ -171,24 +171,14 @@ DxcHits -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_path.h" -Vn RT_PATH "$
 DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_path_omm.h" -Vn RT_PATH_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT -Fh "$out\rt_reflect.h" -Vn RT_REFLECT "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT -D OPACITY_MICROMAPS -Fh "$out\rt_reflect_omm.h" -Vn RT_REFLECT_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE -Fh "$out\rt_reuse.h" -Vn RT_REUSE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REUSE -D OPACITY_MICROMAPS -Fh "$out\rt_reuse_omm.h" -Vn RT_REUSE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 # Builds used only with their switches (the builds above stay as without them):
-# Lean Reuse (REUSE_LEAN: the reuse's neighbours with fewer fetches), Near Reuse (REUSE_NEAR: fewer, nearer neighbours),
-# the reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same
-# picture in fewer registers; Balanced ReSTIR Light's Raytraced reuse
-# (REUSE_BALANCED_RAYTRACED: G1 Raytraced; its Basic is the plain builds since R-1940) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections and of their one sample a pixel
+# The reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same picture in
+# fewer registers; Grazing-Angle Reflections' twins of the reflections and of their one sample a pixel
 # (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
 # The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
 # their one ray a texel and of every reflection build above (not of SHaRC's: rt_d3d12.hpp paths_read_sharc), made on the first request
 # that asks (rt_d3d12.hpp rows_twins_), so every other build stays hab's code.
-# RENODX_TW_REFERENCE_BUILD set: ReSTIR GI's test switches' too (REUSE_TESTS: the paths and the
-# reuse with PT DI step 2's suspects and bias correction, rt_path.hlsli REUSE_SUSPECTS; tests only, a player's helper has none).
-$variants = @(@('rt_path', 'REUSE_LEAN REUSE', 'rt_reuse_lean', 'RT_REUSE_LEAN'), @('rt_path', 'REUSE_NEAR REUSE', 'rt_reuse_near', 'RT_REUSE_NEAR'),
-              @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced', 'RT_REUSE_BALANCED_RAYTRACED'),
-              @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced', 'RT_REUSE_LEAN_BALANCED_RAYTRACED'),
-              @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced', 'RT_REUSE_NEAR_BALANCED_RAYTRACED'),
-              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one', 'RT_REFLECT_ONE'), @('rt_path', 'PATH_ONE_SAMPLE', 'rt_path_one', 'RT_PATH_ONE'),
+$variants = @(@('rt_path', 'REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one', 'RT_REFLECT_ONE'), @('rt_path', 'PATH_ONE_SAMPLE', 'rt_path_one', 'RT_PATH_ONE'),
               @('rt_path', 'REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_graze', 'RT_REFLECT_GRAZE'),
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_one_graze', 'RT_REFLECT_ONE_GRAZE'),
               @('rt_path', 'PATH_TEST_ROWS', 'rt_path_rows', 'RT_PATH_ROWS'), @('rt_path', 'PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_one_rows', 'RT_PATH_ONE_ROWS'),
@@ -205,26 +195,19 @@ foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT
     $variants += , @('rt_path', "$($reflect[0]) REFLECT_WHOLE_FORM$($rows[0])", "$($reflect[1])_whole$($rows[1])", "$($reflect[1])_whole$($rows[1])".ToUpper())
   }
 }
-Remove-Item "$out\rt_path_tests.h", "$out\rt_path_tests_omm.h", "$out\rt_path_tests_neeat.h", "$out\rt_path_tests_omm_neeat.h", "$out\rt_reuse_tests.h", "$out\rt_reuse_tests_omm.h" -ErrorAction SilentlyContinue
-if ($env:RENODX_TW_REFERENCE_BUILD) {
-  $variants += @(@('rt_path', 'REUSE_TESTS', 'rt_path_tests', 'RT_PATH_TESTS'), @('rt_path', 'REUSE_TESTS REUSE', 'rt_reuse_tests', 'RT_REUSE_TESTS'))
-}
+# Older checkouts' builds of the reuse that was ours.
+Remove-Item "$out\rt_path_tests*.h", "$out\rt_path_unified*.h", "$out\rt_path_one_unified*.h", "$out\rt_path_probe_unified*.h", "$out\rt_reuse*.h" -ErrorAction SilentlyContinue
 foreach ($variant in $variants) {
   $defines = $variant[1].Split(' ') | ForEach-Object { '-D', $_ }
-  $compile = if ($defines -notcontains 'REUSE') { 'DxcHits' } else { 'Dxc' }  # the reuse lights no hit
-  & $compile -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($variant[2]).h" -Vn $variant[3] "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
-  & $compile -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[2])_omm.h" -Vn "$($variant[3])_OMM" "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
+  DxcHits -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($variant[2]).h" -Vn $variant[3] "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
+  DxcHits -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[2])_omm.h" -Vn "$($variant[3])_OMM" "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
 }
 # RENODX_TW_PATH_PROBE_BUILD set: the paths' probe build too (rt_path.hlsli ProbeTexel, tests only; a player's helper has none).
-# With RTXDI (the unified mode's builds), its UNIFIED_PT twin rt_path_probe_unified: the probe frame in the mode's GI
-# (K-U3's helper streams, ku3_1211: k1h / k1h7 / k1h_ctl run probe frames).
-Remove-Item "$out\rt_path_probe.h", "$out\rt_path_probe_omm.h", "$out\rt_path_probe_neeat.h", "$out\rt_path_probe_omm_neeat.h", "$out\rt_path_probe_unified.h", "$out\rt_path_probe_unified_omm.h", "$out\rt_pt_bridge_lab.h", "$out\rt_pt_bridge_lab_omm.h", "$out\rt_pt_bridge_lab_identity.h", "$out\rt_pt_bridge_lab_identity_omm.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_probe.h", "$out\rt_path_probe_omm.h", "$out\rt_path_probe_neeat.h", "$out\rt_path_probe_omm_neeat.h", "$out\rt_pt_bridge_lab.h", "$out\rt_pt_bridge_lab_omm.h", "$out\rt_pt_bridge_lab_identity.h", "$out\rt_pt_bridge_lab_identity_omm.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_PATH_PROBE_BUILD) {
   DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -Fh "$out\rt_path_probe.h" -Vn RT_PATH_PROBE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_omm.h" -Vn RT_PATH_PROBE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   if ($rtxdi_found) {
-    Dxc -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -Fh "$out\rt_path_probe_unified.h" -Vn RT_PATH_PROBE_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_unified_omm.h" -Vn RT_PATH_PROBE_UNIFIED_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     # U9-0 (b_u3d_1215 3.1): the ReSTIR PT bridge's lab kernel (rt_rtxdi_pt_bridge.hlsli under RTXDI's PT module;
     # K-U9-0: PT_LAB_IDENTITY, the identity hybrid shift). uint16_t: 16-bit types.
     Dxc -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -D PT_LAB_IDENTITY -Fh "$out\rt_pt_bridge_lab_identity.h" -Vn RT_PT_BRIDGE_LAB_IDENTITY "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
@@ -395,13 +378,12 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
 } else {
   $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
 }
-# RTXDI's builds (old outputs removed first): ReSTIR GI's boiling filter (REUSE_BOIL, rt_path.hlsli BoilTexel) and
+# RTXDI's builds (old outputs removed first): ReSTIR GI's passes and
 # Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_MIPS and LIGHT_POWER_TILES builds, rt_regir_presample), the sky's tiles (rt_sky_tiles), rt_lights'
 # twins with its T1 (TORCH_IRRADIANCE) and rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local
 # memory from every SHaRC update).
-Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_sky_tiles.h", "$out\rt_smoke_light*.h", "$out\rt_fog_march*.h", "$out\rt_fog_cells_*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce*.h", "$out\rt_lights_di_bounce*.h", "$out\rt_reuse_lights*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_sky_tiles.h", "$out\rt_smoke_light*.h", "$out\rt_fog_march*.h", "$out\rt_fog_cells_*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce*.h", "$out\rt_lights_di_bounce*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
-  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
   # the ray-traced bias correction.
   foreach ($pass in @('temporal', 'spatial', 'final')) {
@@ -439,38 +421,6 @@ if ($rtxdi_found) {
     $depth_3_defines = $sharc_depth_3.Split(' ') | ForEach-Object { '-D', $_ }
     DxcSharc rt_sharc_update rt_sharc_update_d3r2_regir RT_SHARC_UPDATE_D3R2_REGIR -D SHARC_UPDATE=1 @depth_3_defines @regir -D RTXPT_SKIP_NEEAT_FEEDBACK=1 -D RTXPT_NEE_FULL_SAMPLE_COUNT=1
   }
-}
-# Matched ReSTIR Neighbours' reuse (REUSE_COMPATIBLE, PT DI step 5's G5: RTXDI's compatibility score; its PT header's
-# uncalled selection pass gets its surface read and buffer name from rt_path.hlsli) and its Balanced ReSTIR Light Raytraced twin.
-$compatible = @(@('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible', 'RT_REUSE_COMPATIBLE'),
-                @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced', 'RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED'))
-foreach ($variant in $compatible) {
-  Remove-Item "$out\$($variant[1]).h", "$out\$($variant[1])_omm.h" -ErrorAction SilentlyContinue
-  if (-not $rtxdi_found) { continue }
-  $defines = $variant[0].Split(' ') | ForEach-Object { '-D', $_ }
-  Dxc -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($variant[1]).h" -Vn $variant[2] "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-}
-# The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
-# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near /
-# Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of Balanced Raytraced (the mode's
-# reuse traces both ways either way, rt_path.hlsli REUSE_SUSPECTS: the same bytes, R-1895), SHaRC's, SER's or the
-# tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary. Part 1's twins were byte-equal
-# to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks differ where they compile in: the path twins'
-# items 3 (temporal and B6 cuts), 5, 6, 9; the reuse twins' 3 (spatial cuts) and 4; both 10 and R-1812 (RTXDI GI Basic,
-# rt_path.hlsli UNIFIED_BIAS_BASIC). Item 2
-# is in every build (x 1 folds in the hybrid's: the H gate holds it byte-equal).
-$unified_gi = @(@('', 'rt_path_unified'), @('PATH_ONE_SAMPLE', 'rt_path_one_unified'), @('REUSE', 'rt_reuse_unified'),
-                @('REUSE_LEAN REUSE', 'rt_reuse_lean_unified'), @('REUSE_NEAR REUSE', 'rt_reuse_near_unified'),
-                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'))
-Remove-Item "$out\rt_path_unified*.h", "$out\rt_path_one_unified*.h", "$out\rt_reuse_*unified*.h" -ErrorAction SilentlyContinue
-if ($rtxdi_found) {
-  foreach ($gi in $unified_gi) {
-    $defines = "UNIFIED_PT $($gi[0])".Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
-    Dxc -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($gi[1]).h" -Vn $gi[1].ToUpper() "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($gi[1])_omm.h" -Vn "$($gi[1].ToUpper())_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  }
-  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D UNIFIED_PT -D REUSE_BOIL -Fh "$out\rt_reuse_boil_unified.h" -Vn RT_REUSE_BOIL_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # Path-Traced Torch Light (PT DI step 4c): rt_lights' LIGHTS_DI build (the tiles' members, the DI pixels' words), its
 # twin with T1 (rt_lights_di_torch), and the DI passes (PATH_DI: rt_di_initial, rt_di_temporal, rt_di_spatial, rt_di_shade),
@@ -525,23 +475,6 @@ if ($neeat_found) {
       Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
     }
   }
-}
-# The reference build's RTXDI GI contest (RENODX_TW_REUSE_RTXDI; rt_path.hlsli RtxdiPackTexel, ReuseTexel with REUSE_RTXDI)
-# and the boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's hybrid build, rt_path.hlsli BOIL_PLANT_WHOLE) with
-# its forced-empty control (RENODX_TW_REUSE_BOIL_PLANT_EMPTY, BOIL_PLANT_EMPTY), the kept plant (RENODX_TW_REUSE_BOIL_PLANT_KEEP,
-# BOIL_PLANT_KEEP) with its control, and the unified mode's twins of the four (-D UNIFIED_PT, *_unified_plant*).
-Remove-Item "$out\rt_reuse_rtxdi_pack.h", "$out\rt_reuse_rtxdi.h", "$out\rt_reuse_rtxdi_omm.h", "$out\rt_reuse_boil_plant*.h" -ErrorAction SilentlyContinue
-if ($rtxdi_found -and $env:RENODX_TW_REFERENCE_BUILD) {
-  foreach ($mode in @(@('', 'rt_reuse_boil_plant'), @('UNIFIED_PT', 'rt_reuse_boil_unified_plant'))) {
-    foreach ($plant in @(@('', ''), @('BOIL_PLANT_EMPTY', '_empty'), @('BOIL_PLANT_KEEP', '_keep'), @('BOIL_PLANT_KEEP BOIL_PLANT_EMPTY', '_keep_empty'))) {
-      $defines = "$($mode[0]) REUSE_BOIL BOIL_PLANT_WHOLE $($plant[0])".Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
-      $name = "$($mode[1])$($plant[1])"
-      Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-    }
-  }
-  Dxc -nologo -T cs_6_5 -E main -O3 -D REUSE_RTXDI_PACK -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi_pack.h" -Vn RT_REUSE_RTXDI_PACK "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_5 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi.h" -Vn RT_REUSE_RTXDI "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_9 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -D OPACITY_MICROMAPS -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi_omm.h" -Vn RT_REUSE_RTXDI_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # Late light (R-2409): rt_trace's sun part from the surfaces the game draws over its finished sun light, in the two builds the ground's
 # sun has.
@@ -732,19 +665,19 @@ if (-not (Test-Path $ngx_lib)) { $sdk_missing += "DLSS SDK, submodule external\D
 if ($sdk_missing) {
   throw "SDK missing, no helper built (put each in place; a new worktree links the main tree's build\downloads):`n  $($sdk_missing -join "`n  ")"
 }
-# Paired-neighbour reuse patterns (unified PT U3 item 4, G3): Falcor's 16-bit greyscale PNGs in pairing\ (BSD-3, its
-# LICENSE.md there; credits.hpp's notice) into rt_pairing_patterns.h (rt_d3d12.hpp's unified mode uploads it): one uint16
+# Paired-neighbour reuse patterns: Falcor's 16-bit greyscale PNGs in pairing\ (BSD-3, its LICENSE.md there; credits.hpp's notice)
+# into rt_pairing_patterns.h for the recorder's paired forms of ReSTIR PT (rt_pt_pair.hlsli): one uint16
 # a texel (WIC's Gray16 decode, the PNG's value), a tile a neighbour, each tile's rows at its own size's stride
 # (ReSTIRPathTracing.cpp :1248) but packed right after the last tile, not at Falcor's 256 x 256 slot a tile
-# (PairedNeighborTransform.slang :102-105 reads 256 x 256 x index + y x size + x): rt_path.hlsli's read keeps its own
-# index. The PNGs are Git LFS files: a clone without git-lfs holds pointer files, said below. BSD-3 clause 2: the licence
-# goes beside every helper built with the tiles, FALCOR_PAIRING_LICENSE.md (release_zip.py ships it; rvu3o MUST 1).
+# (PairedNeighborTransform.slang :102-105 reads 256 x 256 x index + y x size + x).
+# The PNGs are Git LFS files: a clone without git-lfs holds pointer files, said below. BSD-3 clause 2: the licence
+# goes beside every helper, FALCOR_PAIRING_LICENSE.md (release_zip.py ships it; rvu3o MUST 1).
 Add-Type -AssemblyName PresentationCore
 $pairing = [System.Text.StringBuilder]::new()
 $null = $pairing.AppendLine('#pragma once').AppendLine('// Generated by build.ps1 from pairing\*.png (NVIDIA Falcor, BSD-3: pairing\LICENSE.md). Do not edit.')
 $null = $pairing.AppendLine('#include <array>').AppendLine('#include <cstdint>').AppendLine('namespace twattila::dlaa_helper::pairing {')
-$pairing_sets = @(@('DEFAULT', 'neighborCount5-stdev5.3', 5), @('NEAR', 'neighborCount3-stdev2.7', 3))
-if ($env:RENODX_TW_RECORDER_BUILD) { $pairing_sets += @(@('PT_PAIR3', 'neighborCount3-stdev16.0', 3), @('PT_PAIR3R', 'neighborCount3-stdev10.6', 3)) }
+$pairing_sets = @()
+if ($env:RENODX_TW_RECORDER_BUILD) { $pairing_sets = @(@('PT_PAIR3', 'neighborCount3-stdev16.0', 3), @('PT_PAIR3R', 'neighborCount3-stdev10.6', 3)) }
 foreach ($set in $pairing_sets) {
   $sizes = @()
   $values = [System.Collections.Generic.List[string]]::new()

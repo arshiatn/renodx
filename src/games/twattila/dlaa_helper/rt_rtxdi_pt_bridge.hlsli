@@ -60,8 +60,8 @@
 #if defined(SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_)
 #error "rt_rtxdi_pt_bridge.hlsli includes rt_path.hlsli itself (PT DI's RAB types renamed around it)"
 #endif
-#if !defined(PATH_REGIR) || defined(PATH_DI) || defined(REUSE_RTXDI)
-#error "ReSTIR PT's bridge needs RTXDI (PATH_REGIR) and no other RAB_Surface (PATH_DI, REUSE_RTXDI)"
+#if !defined(PATH_REGIR) || defined(PATH_DI)
+#error "ReSTIR PT's bridge needs RTXDI (PATH_REGIR) and no other RAB_Surface (PATH_DI)"
 #endif
 
 // The PT bodies (b_u3d_1215 3.1; the three PT DI keeps as stubs among them) only in the unified mode's builds: PT DI's

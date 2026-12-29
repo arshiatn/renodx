@@ -488,12 +488,9 @@ void PartHost(const Paths& paths) {
   for (const auto& [before, build, after] : std::initializer_list<std::array<const char*, 3>>{
            {"SetPipelineState((from_light && !screen_light) ? cache_bases_pipeline_.Get() : ", "cache_fill_pipeline_.Get()", ");"},  // the other build lights no hit
            {"dispatch_hits(", "update_state.Get()", ", sharc_grid.blocks[0], sharc_grid.blocks[1]);"},
-           {"SetPipelineState(unified ? unified_probe : ", "path_probe_pipeline_.Get()", ");"},
            {"SetPipelineState(", "path_probe_pipeline_.Get()", ");"},
-           {"SetPipelineState(", "path_tests_pipeline_.Get()", ");"},
            {"set_light_size(shared.rt_light_size);\n          dispatch_hits(", "path_state", ", paths_width, shared.rt_bounce_height);"},
            {"} else if (path_traced) {\n          dispatch_hits(", "path_state", ", paths_width, shared.rt_bounce_height);"},
-           {"SetPipelineState(", "reflect_build(reservoir_pipeline)", ");"},
            {"SetPipelineState(", "reflect_build(reflect_state)", ");"},
        }) {
     rules.push_back({"a pass that lights a hit takes the request's build of the two", "rt_d3d12.hpp", std::format("{}hits_build({}){}", before, build, after),

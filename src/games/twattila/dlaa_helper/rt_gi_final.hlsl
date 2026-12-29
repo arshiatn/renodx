@@ -53,7 +53,7 @@ static const float GI_FILTER_HIGH = 20.f;
 
 // The mean over a group's counted threads; every thread of the group must call it. [OURS: RTXDI's and Remix's form puts a wave's
 // sums at thread / lanes, which needs waves of 32 lanes or more in thread order. Here they go to the slot of the wave's first lane,
-// as rt_path.hlsli BoilTexel's twin, so that every legal wave size gives the same sums.]
+// so that every legal wave size gives the same sums.]
 static const uint GI_GROUP_THREADS = 64u;
 groupshared float group_sums[GI_GROUP_THREADS];
 groupshared uint group_counts[GI_GROUP_THREADS];

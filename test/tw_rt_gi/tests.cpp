@@ -96,9 +96,9 @@
 // 33. Every kept sample's number says on which side of a standing plate its path ended, after both passes of the first four frames.
 // 34. The haze and the smoke together: a black card 3 m up that covers half, before a white ceiling 6 m up and before the open sky. The paths alone, their
 //     one-ray and their general build: ray by ray the haze up to the card, and by half the hit in the whole way's haze (the sky, which has its fog in it).
-//     The same sum by RTXDI's ReSTIR GI and by the older reuse, whose reservoirs hold the light as its way brought it, haze and smoke in it (RTX Remix's
-//     form), with a history that looks its light up again: 1.580, 1.049 with a card that covers all; with a card of light 2 in place of the black one 2.231
-//     and 2.350. Also without the haze, with a card 100 m up past the paths' reach of 20 m before the open sky, and Own Sky Rays with the older reuse. And
+//     The same sum by RTXDI's ReSTIR GI, whose reservoirs hold the light as its way brought it, haze and smoke in it (RTX Remix's
+//     form): 1.580, 1.049 with a card that covers all; with a card of light 2 in place of the black one 2.231
+//     and 2.350. Also without the haze, and with a card 100 m up past the paths' reach of 20 m before the open sky. And
 //     64 frames after the smoke is gone, or in the frame of a cut that takes it away, the light without it. All within 1 %. Planted inside it: a cut
 //     that is not told (the kept light goes on).
 // 37. One set of shared samples (R-3741): the paths' own one in set 0 in every frame, none left where the sky shows now; what the reflections read in
@@ -174,7 +174,6 @@ constexpr uint32_t PATH_REUSE_HISTORY = 2048u;
 constexpr uint32_t PATH_REUSE_PARITY = 4096u;
 constexpr uint32_t PATH_REFLECT_FOG = 16384u;
 constexpr uint32_t PATH_AMBIENT = 262144u;
-constexpr uint32_t PATH_SKY_APART = 134217728u;
 constexpr uint32_t PATH_NRD = 268435456u;
 constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
 constexpr uint32_t NRD_BOUNCE = 4194304u;  // rt_scene.hlsli's
@@ -706,7 +705,7 @@ int main(int argc, char** argv) {
       return std::ranges::all_of(texts, [&](const char* text) { return (at = host.find(text, at)) != std::string::npos; });
     };
     // The history's flag is taken away, and the ambient's state kept, inside the bounce's own requests.
-    const bool own_requests = in_order({"const bool gi_rtxdi = reuse", "\n        if (path_traced) {", "constants.flags &= ~PATH_REUSE_HISTORY;", "bounce_sheets = gi_ambient && (constants.flags & PATH_GUIDES) != 0;", "gi_ambient_ = gi_ambient;\r\n        }\r\n"});
+    const bool own_requests = in_order({"const bool gi_raytraced = ", "\n        if (path_traced) {", "constants.flags &= ~PATH_REUSE_HISTORY;", "bounce_sheets = gi_ambient && (constants.flags & PATH_GUIDES) != 0;", "gi_ambient_ = gi_ambient;\r\n        }\r\n"});
     std::printf("   the bounce's requests alone decide on its history: %s\n", own_requests ? "yes" : "NO");
     const bool ordered = in_order({"bool EnsureGi(", "if (!WaitFor(own_value_)) return false;", "gi_reservoirs_.Reset();", "surfaces || Texture(", "UploadNeighborOffsets(list, gi_offsets_.Get()",
                                    "CreateUnorderedAccessView(gi_reservoirs_.Get()"})
@@ -870,7 +869,6 @@ int main(int argc, char** argv) {
   Pass one_ray;
   Pass one_ray_sharc;
   Pass paths_general;
-  Pass older_reuse;
   const std::array<Pass*, 10> passes = {&made, &made_positions, &temporal_pass, &temporal_narrow, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd, &final_fresh};
   struct PassSource {
     std::string file;
@@ -878,7 +876,7 @@ int main(int argc, char** argv) {
     Pass* pass;
   };
   const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
-  const std::array<PassSource, 18> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+  const std::array<PassSource, 17> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
                                               {"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {L"POSITIONS"}, &made_positions},
                                               {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
                                               {helper + "rt_gi_temporal.hlsl", {L"CONTROL_BOIL_NARROW"}, &temporal_narrow},
@@ -894,10 +892,9 @@ int main(int argc, char** argv) {
                                               {helper + "rt_bounce.cs_6_5.hlsl", {L"HIT_DISTANCE_WORLD"}, &rays_far},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"PATH_ONE_SAMPLE"}, &one_ray},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"SHARC", L"SHARC_QUERY=1", L"PATH_ONE_SAMPLE"}, &one_ray_sharc},
-                                              {helper + "rt_path.cs_6_5.hlsl", {}, &paths_general},
-                                              {helper + "rt_path.cs_6_5.hlsl", {L"REUSE"}, &older_reuse}}};
+                                              {helper + "rt_path.cs_6_5.hlsl", {}, &paths_general}}};
   // Whether `mutant` changes `source`: the bridge's and the scene's text in every pass, the moved surfaces' in the ray-traced ones, the paths', the
-  // Rays step's and a pass's own in that one; the older reuse's two run in part 34 alone. The one ray's faults (part 25) in its own two passes
+  // Rays step's and a pass's own in that one; the general build runs in part 34 alone. The one ray's faults (part 25) in its own two passes
   // alone, and theirs in no other part;
   // the drawn triangle's rule (part 35) in the paths alone.
   const auto changes = [&](const Mutant& mutant, const PassSource& source) {
@@ -905,7 +902,6 @@ int main(int argc, char** argv) {
     if (mutant.part == 25) return (changed == "rt_path.hlsli" && source.pass == &one_ray) || (changed == "rt_sharc_path.hlsli" && source.pass == &one_ray_sharc);
     if (source.pass == &one_ray || source.pass == &one_ray_sharc) return false;
     const bool paths_text = changed == "rt_path.hlsli" || changed == "rt_smoke_rays.hlsli" || changed == "rt_smoke_lit.hlsli";
-    if (source.pass == &older_reuse) return mutant.part == 34 && changed == "rt_path.hlsli";  // no smoke of its own: the light it keeps has it
     if (source.pass == &paths_general) return mutant.part == 34 && paths_text;
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli" || (changed == "rt_scene.hlsli" && mutant.part != 35)) return is_pass;
@@ -966,9 +962,7 @@ int main(int argc, char** argv) {
     uint32_t spatial_samples = UINT32_MAX;  // the host's
     float boil = -1.f;                      // the host's
     Pass* traced = nullptr;                 // the paths in place of the made samples; paths_nrd and paths_general: those alone, no reservoir
-    Pass* reuse = nullptr;                  // the older reuse behind paths_general: with reservoirs after all
     bool nrd = false;                       // PATH_NRD: paths_nrd tells its rays' directions
-    bool sky_apart = false;                 // Own Sky Rays: the sky past the older reuse's reservoirs (PATH_SKY_APART)
     std::array<Float4, 4> hits_view = {};   // where they look a hit up in last frame's picture
     uint32_t face = 0;                      // every pixel's drawn normal, both frames' (tw_drawn_normal.hpp)
     bool paths = false;                     // the samples are the paths' own (rt_path), not samples.cs_6_5.hlsl's
@@ -1063,9 +1057,8 @@ int main(int argc, char** argv) {
       return filled;
     }();
     std::vector<Pass*> run = {step.paths ? &paths : ((step.traced != nullptr) ? step.traced : &made), step.ray_traced ? &temporal_raytraced : &temporal_pass, step.ray_traced ? &spatial_raytraced : &spatial_pass, &final_pass};
-    const bool reused = step.reuse != nullptr || (step.traced != &paths_nrd && step.traced != &paths_general);
+    const bool reused = step.traced != &paths_nrd && step.traced != &paths_general;
     if (!reused) run.resize(1);
-    if (step.reuse != nullptr) run = {step.traced, step.reuse};
     for (Pass* pass : run) {
       set(pass, "Settings", "frame", frame);
       set(pass, "Settings", "width", WIDTH);
@@ -1076,11 +1069,11 @@ int main(int argc, char** argv) {
       set(pass, "Paths", "bounce_height", BOUNCE_HEIGHT);
       set(pass, "Paths", "bounce_scale", SCALE);
       set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | (reused ? PATH_REUSE : 0u) | PATH_AMBIENT | PATH_KEEP_CUBE | ((pass == step.traced) ? PATH_HISTORY_VALID : 0u) | (step.history ? PATH_REUSE_HISTORY : 0u) | ((parity != 0) ? PATH_REUSE_PARITY : 0u)
-                                               | (step.haze ? PATH_REFLECT_FOG : 0u) | (step.nrd ? PATH_NRD : 0u) | (step.sky_apart ? PATH_SKY_APART : 0u));
+                                               | (step.haze ? PATH_REFLECT_FOG : 0u) | (step.nrd ? PATH_NRD : 0u));
       set(pass, "Paths", "bounce_range", step.range);
       set(pass, "Paths", "sky_range", step.range);
       set(pass, "Paths", "eye", step.eye);
-      if (pass != run.front() && pass != step.reuse) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
+      if (pass != run.front()) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
     }
     if (step.paths) {
       set(&paths, "Paths", "path_samples", 1u);
@@ -2988,33 +2981,27 @@ int main(int argc, char** argv) {
       }
     }
 
-    // The two reuses: their reservoirs hold the light as its way brought it, haze and smoke in it, and nothing is laid on where it is shown.
-    const auto prepare_reuse = [&](bool older, const Scene& scene, const tw_test::SmokeScene& smoke) {
-      prepare(older ? &paths_general : &paths, scene, smoke);
-      if (older) prepare(&older_reuse, scene, smoke);
-    };
-    const auto reuse_frame = [&](bool older, const Scene& scene, bool smoked, Step step) {
-      step.traced = older ? &paths_general : &paths;
-      step.reuse = older ? &older_reuse : nullptr;
+    // The reservoirs hold the light as its way brought it, haze and smoke in it, and nothing is laid on where it is shown.
+    const auto reuse_frame = [&](const Scene& scene, bool smoked, Step step) {
+      step.traced = &paths;
       step.ray_traced = true;
       step.hits_view = hits_view;
       set(step.traced, "Paths", "smoke_store", smoked ? SMOKE_STORE_BOXES : 0u);
-      if (older) set(&older_reuse, "Paths", "smoke_store", smoked ? SMOKE_STORE_BOXES : 0u);
       run_frame(scene, step);
     };
     // The middle's mean over the last 32 of 64 frames.
-    const auto reuse_mean = [&](bool older, const Scene& scene, bool smoked, Step step) {
+    const auto reuse_mean = [&](const Scene& scene, bool smoked, Step step) {
       double light = 0.0;
       for (int index = 0; index < 64; ++index) {
         step.history = index > 0;
-        reuse_frame(older, scene, smoked, step);
+        reuse_frame(scene, smoked, step);
         if (index >= 32) light += patch_mean() / 32.0;
       }
       return light;
     };
-    const auto judge = [&](bool older, const char* cell, double light, double known) {
+    const auto judge = [&](const char* cell, double light, double known) {
       const bool close = std::abs((light / known) - 1.0) <= 0.01;
-      std::printf("   %s, %s: %.4f against %.4f%s\n", older ? "the older reuse" : "ReSTIR GI", cell, light, known, close ? "" : ", NOT within 1 %");
+      std::printf("   ReSTIR GI, %s: %.4f against %.4f%s\n", cell, light, known, close ? "" : ", NOT within 1 %");
       holds = holds && close;
     };
     // The middle's mean by the closed form, over a cosine's directions and the middle's places: the ceiling's 1 or part 28's sky, the card `covers` of it.
@@ -3049,50 +3036,45 @@ int main(int argc, char** argv) {
     const tw_test::SmokeScene bright_ceiling = smoke_scene(ceiling_corners, bright_over);
     const tw_test::SmokeScene bright_solid_ceiling = smoke_scene(ceiling_corners, bright_solid_over);
     const tw_test::SmokeScene far_smoke = smoke_scene(level_corners(0.f, -100.f, 0.f, 1.f, 1.f), past_reach);
-    for (const bool older : {false, true}) {
-      prepare_reuse(older, high_ceiling, under_ceiling);
-      judge(older, "before the ceiling", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, COVERS));
-      judge(older, "before the ceiling without haze", reuse_mean(older, high_ceiling, true, {.range = 1000.f}), known_mean(false, false, COVERS));
-      // The smoke gone after 20 frames. The kept light has it, so the picture forgets it as the reservoirs do: the frames up to the 64th are a report.
-      for (int index = 0; index < 20; ++index) reuse_frame(older, high_ceiling, true, {.range = 1000.f, .history = index > 0, .haze = true});
-      std::printf("   %s, the smoke gone:", older ? "the older reuse" : "ReSTIR GI");
-      double after = 0.0;
-      for (int index = 1; index <= 96; ++index) {
-        reuse_frame(older, high_ceiling, false, {.range = 1000.f, .haze = true});
-        const double light = patch_mean();
-        if (index <= 64 && std::has_single_bit(static_cast<uint32_t>(index))) std::printf(" frame %d %.4f", index, light);
-        if (index > 64) after += light / 32.0;
-      }
-      std::printf("\n");
-      const double without_smoke = known_mean(true, false, 0.0);
-      judge(older, "64 frames after the smoke", after, without_smoke);
-      // A cut takes the smoke away, every fourth frame: the host then asks for no history (rt_d3d12.hpp PATH_REUSE_HISTORY), and none of the old smoke shows.
-      const auto light_at_cuts = [&](bool told) {
-        double light = 0.0;
-        for (int index = 0; index < 32; ++index) {
-          const bool cut = index % 4 == 3;
-          reuse_frame(older, high_ceiling, !cut, {.range = 1000.f, .history = index > 0 && !(cut && told), .haze = true});
-          if (cut) light += patch_mean() / 8.0;
-        }
-        return light;
-      };
-      judge(older, "the frame of a cut that takes the smoke away", light_at_cuts(true), without_smoke);
-      const double untold = light_at_cuts(false);
-      const bool seen = std::abs((untold / without_smoke) - 1.0) > 0.01;
-      std::printf("   %s, planted, the cut not told: %.4f against %.4f%s\n", older ? "the older reuse" : "ReSTIR GI", untold, without_smoke, seen ? "" : ", NOT seen");
-      holds = holds && seen;
-      prepare_reuse(older, high_ceiling, solid_ceiling);
-      judge(older, "a card that covers all", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, 1.0));
-      prepare_reuse(older, high_ceiling, bright_ceiling);
-      judge(older, "a card of light 2", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, COVERS, 2.0));
-      prepare_reuse(older, high_ceiling, bright_solid_ceiling);
-      judge(older, "a card of light 2 that covers all", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, 1.0, 2.0));
-      prepare_reuse(older, far_below, far_smoke);
-      judge(older, "a card past the paths' reach, before the open sky", reuse_mean(older, far_below, true, {.range = 20.f}), known_mean(false, true, COVERS));
+    prepare(&paths, high_ceiling, under_ceiling);
+    judge("before the ceiling", reuse_mean(high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, COVERS));
+    judge("before the ceiling without haze", reuse_mean(high_ceiling, true, {.range = 1000.f}), known_mean(false, false, COVERS));
+    // The smoke gone after 20 frames. The kept light has it, so the picture forgets it as the reservoirs do: the frames up to the 64th are a report.
+    for (int index = 0; index < 20; ++index) reuse_frame(high_ceiling, true, {.range = 1000.f, .history = index > 0, .haze = true});
+    std::printf("   ReSTIR GI, the smoke gone:");
+    double after = 0.0;
+    for (int index = 1; index <= 96; ++index) {
+      reuse_frame(high_ceiling, false, {.range = 1000.f, .haze = true});
+      const double light = patch_mean();
+      if (index <= 64 && std::has_single_bit(static_cast<uint32_t>(index))) std::printf(" frame %d %.4f", index, light);
+      if (index > 64) after += light / 32.0;
     }
-    // Own Sky Rays with the older reuse: the sky goes past its reservoirs, through its own ray's smoke.
-    prepare_reuse(true, far_below, under_sky);
-    judge(true, "Own Sky Rays before the open sky", reuse_mean(true, far_below, true, {.range = 1000.f, .haze = true, .sky_apart = true}), known_mean(true, true, COVERS));
+    std::printf("\n");
+    const double without_smoke = known_mean(true, false, 0.0);
+    judge("64 frames after the smoke", after, without_smoke);
+    // A cut takes the smoke away, every fourth frame: the host then asks for no history (rt_d3d12.hpp PATH_REUSE_HISTORY), and none of the old smoke shows.
+    const auto light_at_cuts = [&](bool told) {
+      double light = 0.0;
+      for (int index = 0; index < 32; ++index) {
+        const bool cut = index % 4 == 3;
+        reuse_frame(high_ceiling, !cut, {.range = 1000.f, .history = index > 0 && !(cut && told), .haze = true});
+        if (cut) light += patch_mean() / 8.0;
+      }
+      return light;
+    };
+    judge("the frame of a cut that takes the smoke away", light_at_cuts(true), without_smoke);
+    const double untold = light_at_cuts(false);
+    const bool seen = std::abs((untold / without_smoke) - 1.0) > 0.01;
+    std::printf("   ReSTIR GI, planted, the cut not told: %.4f against %.4f%s\n", untold, without_smoke, seen ? "" : ", NOT seen");
+    holds = holds && seen;
+    prepare(&paths, high_ceiling, solid_ceiling);
+    judge("a card that covers all", reuse_mean(high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, 1.0));
+    prepare(&paths, high_ceiling, bright_ceiling);
+    judge("a card of light 2", reuse_mean(high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, COVERS, 2.0));
+    prepare(&paths, high_ceiling, bright_solid_ceiling);
+    judge("a card of light 2 that covers all", reuse_mean(high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, 1.0, 2.0));
+    prepare(&paths, far_below, far_smoke);
+    judge("a card past the paths' reach, before the open sky", reuse_mean(far_below, true, {.range = 20.f}), known_mean(false, true, COVERS));
     fill(sun.Get(), sun_texels.data(), sizeof(Float4));
     bound_scene = nullptr;
     return holds;
@@ -3291,11 +3273,6 @@ int main(int argc, char** argv) {
       {"haze and smoke: the haze laid on again in the last pass", "rt_gi_final.hlsl", "return GiLightShown(surface, reservoir.radiance, direction, sample_distance) * (",
        "const float3 kept = GiLightShown(surface, reservoir.radiance, direction, sample_distance);\n"
        "  return (GiSampleIsSky(sample_distance) ? kept : ThroughFog(kept, surface.position, surface.position + direction * sample_distance)) * (", 34},
-      {"haze and smoke, the older reuse: the haze laid on again", "rt_path.hlsli", "arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n#endif",
-       "arriving += ThroughFog(combined.light, origin, origin + to_hit) * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n#endif", 34},
-      {"haze and smoke, the older reuse: a kept light looked up again without its way", "rt_path.hlsli",
-       "light_now = ThroughSmoke(ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);", "", 34},
-      {"haze and smoke, the older reuse: Own Sky Rays' sky without its smoke", "rt_path.hlsli", "sky_shown += shown_light * first_weight;", "sky_shown += sample_light * first_weight;", 34},
       {"NRD: the paths' rays ended at the Light Bounce Range", "rt_path.hlsli", "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;",
        "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? bounce_range : 0.f;", 20},
       {"the light past 1,000 m left out", "rt_path.hlsli", "(vertex != 0u || query.CommittedRayT() <= range);", "(vertex != 0u || query.CommittedRayT() <= min(range, 1000.f));", 24},
@@ -3407,8 +3384,8 @@ int main(int argc, char** argv) {
        "if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, shade.rgb, sky_there)) {",
        "if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, shade.rgb, sky_there) && vertex != 0u) {", 25},
       {"one ray: no ray to the sky from the hit", "rt_path.hlsli", "#define PATH_VERTICES (PATH_BOUNCES + 1u)", "#define PATH_VERTICES PATH_BOUNCES", 25},
-      {"one ray: Path Tracing's roulette", "rt_path.hlsli", "!reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "!reuse;", 25},
-      {"Path Tracing at 0 Bounces without its roulette", "rt_path.hlsli", "!reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "!reuse && path_bounces != 0u;", 25},
+      {"one ray: Path Tracing's roulette", "rt_path.hlsli", "roulette_runs = (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = true;", 25},
+      {"Path Tracing at 0 Bounces without its roulette", "rt_path.hlsli", "roulette_runs = (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = path_bounces != 0u;", 25},
       {"one ray, SHaRC's loop: Path Tracing's one surface more", "rt_sharc_path.hlsli", "#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_",
        "#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_\n#undef PATH_BOUNCES\n#define PATH_BOUNCES (path_bounces + 1u)", 25},
       {"one ray, SHaRC's loop: a first ray that meets nothing brings nothing", "rt_sharc_path.hlsli",

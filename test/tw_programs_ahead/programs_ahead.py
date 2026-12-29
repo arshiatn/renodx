@@ -77,7 +77,6 @@ def programs(text):
     kernels = {m.group(1).upper() for line in lines if (m := re.match(r'\s*#include "(rt_\w+)\.h"', line))}
     initialize = block(lines, r'^  bool Initialize\(', '  }')
     ahead = block(lines, r'const auto make_ahead = \[&\] \{', '    };')
-    balanced = block(lines, r'^  static .* BalancedTwins\(\) \{', '  }') if any('BalancedTwins()' in lines[i] for i in ahead) else ()
     workers = [range(i, next(end for end in range(i, len(lines)) if re.search(r'\}\)?;\s*$', lines[end])) + 1)
                for i, line in enumerate(lines) if ('UnifiedKernel' in line and re.search(r'\w_KERNELS = ', line)) or ' NEEAT_SIZED_KERNELS = ' in line]
     starts = [block(lines, rf'^  bool {call.group(1)}\(\) \{{', '  }') for i in initialize
@@ -92,7 +91,7 @@ def programs(text):
     found = {}
     for name, places in sorted(uses.items()):
         rest = [i for i in places if not in_lab(conditions[i])]
-        if any(i in ahead or i in balanced for i in rest):
+        if any(i in ahead for i in rest):
             found[name] = ('AHEAD', places)
         elif not rest:
             found[name] = ('LAB', places)

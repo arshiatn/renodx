@@ -24,8 +24,7 @@
 // 4. The fog's sky texels (dlaa_helper/rt_fog.cs_6_5.hlsl with FOG_LIGHTS): the same view all sky, then all a wall 1000 m
 //    away (past FOG_RANGE), a roof shading part of each march from the sun and two lights. Today: a sky texel sun 1, no
 //    glow. Exact: the wall's values (the same march), within the storage's rounding.
-// 5. Wave 3's fixes (the same in either mode: fixed values hold, each control fails them): ReuseTexel's Jacobian behind
-//    a thin card (X06) and its target past FirstRange (X02); StoredHalf's f16 stores (X11, f16_store.cs_6_5.hlsl);
+// 5. Wave 3's fixes (the same in either mode: fixed values hold, each control fails them): StoredHalf's f16 stores (X11, f16_store.cs_6_5.hlsl);
 //    rt_trace.cs_6_5.hlsl's sun ray through cloth at its 1e4 m limit (X12).
 // 6. AO at a quarter rate (rt_trace.cs_6_5.hlsl, R-2340b:S4; fixed values in either mode): 2 x 2 blocks with every pattern
 //    of sky corners and an odd width and height, the ground closed in by a roof: in every frame each surface gets 0 and
@@ -145,7 +144,7 @@
 //    distance under NRD (CONTROL: share 0 and distance -1, as if no ray had been traced).
 // 20. A bounce texel's surface (TexelSurface): the bits of the form that loaded every neighbour, on flat and wavy ground, with a
 //    normal in the guide and without, places from the eye and from the map's origin. CONTROL: no texel planar.
-// 21. ReuseTexel: a plate 0.5 m before a kept sample 100 m up shades it (CONTROL: a ray that ends at 99 % of the way passes it by).
+// 21. Gone: it tested the reuse that was ours.
 // 22. Path-Traced Ambient's light in the radiance cache (rt_cache_fill, rt_cache_resolve, without the game's sun light): a cell's
 //    ambient is the game's at the surface's own normal, on ground and walls. CONTROL: the kept shade, one for all normals.
 // 23. The kept sky of a surface on screen (ScreenSky through screen_sky.cs_6_5.hlsl) at two pixels a bounce texel: of a texel of its own
@@ -3778,15 +3777,7 @@ int main(int argc, char** argv) {
   }
 
   // Part 5: wave 3's fixes (fx3_ 11-26), the same in either mode: the fixed helper's values must hold and its control
-  // (the old rule, by its test bit or CONTROL_* build) must fail them. ReuseTexel (-D REUSE -D REUSE_TESTS: its bits read)
-  // over the 4K view's bounce texels on a floor (y 0, normal +y, 5 cm apart), their reservoirs written here; the
-  // scene one far triangle (nothing blocks the final rays).
-  // X06: a thin card (the plane x 0, 1 m up) whose samples the left half made (its normal toward them, -x); the right half
-  // has none. Fixed: no right texel takes a card sample (0, saturate's Jacobian 0, cut). CONTROL abs (the
-  // REUSE_TEST_JACOBIAN_SATURATE bit): the right texels lit by the card's back.
-  // X02: every texel's sample 1.5 m straight up (normal -y), the light 1 in odd columns, 0 in even ones; bounce_range
-  // 1.5005 m, so every neighbour's sample lies past this receiver's FirstRange. Fixed: the even texels 0. CONTROL
-  // (CONTROL_TARGET_PAST_RANGE): lit by their neighbours'.
+  // (the old rule, by its CONTROL_* build) must fail them.
   // X11: rt_scene.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
   // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. The device's own typed store
   // of the float: reported only.
@@ -3804,193 +3795,8 @@ int main(int argc, char** argv) {
   // distance is the first solid thing's or cloth's; and several rays a pixel over a solid's edge: the blockers' mean distance.
   // CONTROLS CONTROL_BLADE_OVER_CLOTH and CONTROL_BLOCKERS_OF_ALL_RAYS, the rules before, and CONTROL_SMOKE_IS_A_BLOCKER (a ray dimmed
   // by smoke alone counted with the blockers): each fails its own rows alone.
-  if (asked_for({5, 21})) {
+  if (asked_for({5})) {
     constexpr float STEP = 0.05f;
-    constexpr uint32_t REUSE_FRAMES = 16;
-    constexpr uint32_t REUSE_TEST_JACOBIAN_SATURATE = 4096u;  // rt_reuse_bits.h (X06: today's abs)
-    struct Held {
-      std::array<float, 3> hit = {};
-      std::array<float, 3> normal = {};  // 0: none
-      float light = 0.f;
-      float count = 0.f;
-    };
-    // rt_scene.hlsli OctahedralEncode (never 0 for a normal: StoreReservoir's max(..., 1)).
-    const auto octahedral = [](const std::array<float, 3>& n) {
-      const float sum = std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2]);
-      float x = n[0] / sum;
-      float y = n[1] / sum;
-      if (n[2] / sum < 0.f) {
-        const float folded_x = (1.f - std::abs(y)) * ((x >= 0.f) ? 1.f : -1.f);
-        y = (1.f - std::abs(x)) * ((y >= 0.f) ? 1.f : -1.f);
-        x = folded_x;
-      }
-      const int32_t qx = static_cast<int32_t>(std::lround(std::clamp(x, -1.f, 1.f) * 32767.f));
-      const int32_t qy = static_cast<int32_t>(std::lround(std::clamp(y, -1.f, 1.f) * 32767.f));
-      return std::max((static_cast<uint32_t>(qx) & 0xFFFFu) | (static_cast<uint32_t>(qy) << 16), 1u);
-    };
-    const auto half_bits = [](float value) { return static_cast<uint32_t>(DirectX::PackedVector::XMConvertFloatToHalf(value)); };
-    std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
-    std::vector<std::array<float, 4>> origins(positions.size());
-    const std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 1.f, 0.f, 0.f});
-    for (uint32_t y = 0; y < HEIGHT; ++y) {
-      for (uint32_t x = 0; x < WIDTH; ++x) {
-        const float world_x = (x - (WIDTH - 1) * 0.5f) * STEP;
-        const float world_z = (y - (HEIGHT - 1) * 0.5f) * STEP;
-        positions[size_t{y} * WIDTH + x] = {world_x, 0.f, world_z, 10.f};
-        origins[size_t{y} * WIDTH + x] = {world_x, 0.001f, world_z, 10.f};
-      }
-    }
-    std::vector<std::array<float, 4>> sun(16, {0.f, 0.f, 0.f, 0.f});
-    sun[1] = {0.f, 10.f, 0.f, 1.f};
-    ComPtr<ID3D12Resource> positions_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> origins_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> normals_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> samples_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> data_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
-    // the helper's format
-    ComPtr<ID3D12Resource> bounce_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    fill(positions_texture.Get(), positions.data(), 16);
-    fill(origins_texture.Get(), origins.data(), 16);
-    fill(normals_texture.Get(), normals.data(), 16);
-    fill(sun_texture.Get(), sun.data(), 16);
-    CHECK(execute());
-    std::vector<std::array<float, 3>> far_away;
-    quad(&far_away, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});
-    const Scene far_scene = build_scene(far_away);
-    // `held` (a texel's reservoir: W 1) through ReuseTexel over the frames: the bounce's red at the texels `measured`
-    // picks, their largest and mean.
-    const auto reuse_run = [&](Pass* pass, const Scene& around, const std::vector<Held>& held, float bounce_range, uint32_t reuse_tests, const auto& measured,
-                               const std::array<float, 4>& eye = {}) {
-      std::vector<std::array<float, 4>> samples(held.size());
-      std::vector<std::array<uint32_t, 4>> data(held.size());
-      for (size_t texel = 0; texel < held.size(); ++texel) {
-        const Held& h = held[texel];
-        samples[texel] = {h.hit[0], h.hit[1], h.hit[2], (h.count > 0.f) ? 1.f : 0.f};
-        const bool has_normal = h.normal[0] != 0.f || h.normal[1] != 0.f || h.normal[2] != 0.f;
-        data[texel] = {half_bits(h.light) | (half_bits(h.light) << 16), half_bits(h.light) | (static_cast<uint32_t>(h.count) << 16),
-                       has_normal ? octahedral(h.normal) : 0u, octahedral({0.f, 1.f, 0.f})};
-      }
-      fill(samples_texture.Get(), samples.data(), 16);
-      fill(data_texture.Get(), data.data(), 16);
-      execute();
-      bind_pass(pass, {{"scene", around.tlas.Get()},
-                       {"positions", positions_texture.Get()},
-                       {"sun", sun_texture.Get()},
-                       {"surface_origins", origins_texture.Get()},  // F-T1K's two sets (u86): both this one
-                       {"surface_normal", normals_texture.Get()},
-                       {"reuse_samples", samples_texture.Get()},
-                       {"reuse_data", data_texture.Get()},
-                       {"bounce", bounce_texture.Get()}});
-      set_uint(pass, "Settings", "width", WIDTH);
-      set_uint(pass, "Settings", "height", HEIGHT);
-      set_uint(pass, "Paths", "bounce_width", WIDTH);
-      set_uint(pass, "Paths", "bounce_height", HEIGHT);
-      set_uint(pass, "Paths", "bounce_scale", 1);
-      set_float(pass, "Paths", "bounce_range", bounce_range);
-      set_float(pass, "Paths", "sky_range", bounce_range);
-      set_uint(pass, "Paths", "reuse_tests", reuse_tests);
-      set_constant(pass, "Paths", "eye", eye.data(), sizeof(eye));
-      Stats stats;
-      double largest = 0.0;
-      for (uint32_t frame = 1; frame <= REUSE_FRAMES; ++frame) {
-        set_uint(pass, "Settings", "frame", frame);
-        if (!dispatch(pass, WIDTH, HEIGHT)) return std::array<double, 2>{-1.0, -1.0};
-        const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
-        for (uint32_t y = 2; y + 2 < HEIGHT; ++y) {
-          for (uint32_t x = 0; x < WIDTH; ++x) {
-            if (!measured(x)) continue;
-            const double red = half_at(bounce, (size_t{y} * WIDTH + x) * 4);
-            stats.Add(red);
-            largest = std::max(largest, red);
-          }
-        }
-      }
-      return std::array<double, 2>{largest, stats.Mean()};
-    };
-    Pass reuse;
-    CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse));
-    Pass reuse_past_range;
-    CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS", L"CONTROL_TARGET_PAST_RANGE"}, &reuse_past_range));
-    // X06.
-    {
-      std::vector<Held> held(positions.size());
-      for (uint32_t y = 0; y < HEIGHT; ++y) {
-        for (uint32_t x = 0; x < WIDTH / 2; ++x) held[size_t{y} * WIDTH + x] = {{0.f, 1.f, positions[size_t{y} * WIDTH + x][2]}, {-1.f, 0.f, 0.f}, 1.f, 1.f};
-      }
-      const auto behind = [](uint32_t x) { return x >= WIDTH / 2 && x < WIDTH / 2 + 8; };
-      const auto in_front = [](uint32_t x) { return x + 8 >= WIDTH / 2 && x < WIDTH / 2; };
-      const auto fixed = reuse_run(&reuse, far_scene, held, 10.f, 0u, behind);
-      const auto control = reuse_run(&reuse, far_scene, held, 10.f, REUSE_TEST_JACOBIAN_SATURATE, behind);
-      const auto front = reuse_run(&reuse, far_scene, held, 10.f, 0u, in_front);
-      std::printf("X06 thin card: behind it largest %.5f mean %.5f (fixed: 0); CONTROL abs: largest %.5f mean %.5f (must be lit); in front "
-                  "(fixed) mean %.5f (lit)\n", fixed[0], fixed[1], control[0], control[1], front[1]);
-      const bool holds = fixed[0] == 0.0 && front[1] > 1e-3;
-      const bool control_fails = control[1] > 1e-3;
-      std::printf("%s 5 X06 ReuseJacobian saturate: fixed %s; CONTROL %s\n", (holds && control_fails) ? "PASS" : "FAIL", holds ? "holds" : "FAILS",
-                  control_fails ? "fails the fixed values" : "holds them too (no case)");
-      if (!holds || !control_fails) ++failures;
-    }
-    // X02.
-    {
-      std::vector<Held> held(positions.size());
-      for (uint32_t y = 0; y < HEIGHT; ++y) {
-        for (uint32_t x = 0; x < WIDTH; ++x) {
-          const std::array<float, 4>& o = origins[size_t{y} * WIDTH + x];
-          held[size_t{y} * WIDTH + x] = {{o[0], o[1] + 1.5f, o[2]}, {0.f, -1.f, 0.f}, (x % 2 == 1) ? 1.f : 0.f, 1.f};
-        }
-      }
-      const auto even = [](uint32_t x) { return x % 2 == 0 && x >= 2 && x + 2 < WIDTH; };
-      const auto fixed = reuse_run(&reuse, far_scene, held, 1.5005f, 0u, even);
-      const auto control = reuse_run(&reuse_past_range, far_scene, held, 1.5005f, 0u, even);
-      std::printf("X02 past FirstRange: even texels largest %.5f mean %.5f (fixed: 0); CONTROL CONTROL_TARGET_PAST_RANGE: largest %.5f mean %.5f "
-                  "(must be lit)\n", fixed[0], fixed[1], control[0], control[1]);
-      const bool holds = fixed[0] == 0.0;
-      const bool control_fails = control[1] > 1e-3;
-      std::printf("%s 5 X02 ReuseTarget's range: fixed %s; CONTROL %s\n", (holds && control_fails) ? "PASS" : "FAIL", holds ? "holds" : "FAILS",
-                  control_fails ? "fails the fixed values" : "holds them too (no case)");
-      if (!holds || !control_fails) ++failures;
-    }
-    // 21's plate.
-    {
-      std::vector<Held> held(positions.size());
-      for (size_t texel = 0; texel < held.size(); ++texel) held[texel] = {{origins[texel][0], 100.f, origins[texel][2]}, {0.f, -1.f, 0.f}, 1.f, 1.f};
-      std::vector<std::array<float, 3>> plate;
-      quad(&plate, {0.0, 99.5, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
-      const Scene plate_scene = build_scene(plate);
-      const Change share_of_way = {"rt_path.hlsli", {{"\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)\n      && !SampleHidden(origin, face, EyePlace(combined.hit), combined.hit_normal, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {",
-                                                      "\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)\n      && !SampleHidden(origin, face, EyePlace(combined.hit), combined.hit_normal, to_hit / hit_distance, hit_distance * 0.99f, SHADE_RAY_OFFSET)) {"}}};
-      Pass reuse_share_of_way;
-      changes->change = &share_of_way;
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_share_of_way));
-      changes->change = nullptr;
-      const auto all = [](uint32_t) { return true; };
-      const auto shaded = reuse_run(&reuse, plate_scene, held, 200.f, 0u, all);
-      const auto open = reuse_run(&reuse, far_scene, held, 200.f, 0u, all);
-      const auto control = reuse_run(&reuse_share_of_way, plate_scene, held, 200.f, 0u, all);
-      const bool holds = shaded[0] == 0.0 && open[1] > 1e-3 && control[1] > 1e-3;
-      std::printf("%s 21 a plate 0.5 m before a sample 100 m up: largest %.5f (0), without it mean %.5f (lit); CONTROL 99 %% of the way: mean %.5f (lit)\n",
-                  holds ? "PASS" : "FAIL", shaded[0], open[1], control[1]);
-      if (!holds) ++failures;
-      // On a map of 0.04 units a metre (the eye's w): 0.2 m before a sample 100 m up, 0.008 units and 4.
-      for (Held& each : held) each.hit[1] = 4.f;
-      std::vector<std::array<float, 3>> map_plate;
-      quad(&map_plate, {0.0, 3.992, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
-      const Scene map_plate_scene = build_scene(map_plate);
-      const Change end_in_units = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {\n#if defined(UNIFIED_PT)", "VisibilityReach(hit_distance, SHADE_RAY_OFFSET), SHADE_RAY_OFFSET)) {\n#if defined(UNIFIED_PT)"}}};
-      Pass reuse_in_units;
-      changes->change = &end_in_units;
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_in_units));
-      changes->change = nullptr;
-      const auto on_map = [&](Pass* pass, const Scene& around) { return reuse_run(pass, around, held, 8.f, 0u, all, {0.f, 0.f, 0.f, 0.04f}); };
-      const auto map_shaded = on_map(&reuse, map_plate_scene);
-      const auto map_open = on_map(&reuse, far_scene);
-      const auto map_control = on_map(&reuse_in_units, map_plate_scene);
-      const bool map_holds = map_shaded[0] == 0.0 && map_open[1] > 1e-3 && map_control[1] > 1e-3;
-      std::printf("%s 21 the campaign map, a plate 0.2 m before it: largest %.5f (0), without it mean %.5f (lit); CONTROL the ray's end in units: mean %.5f (lit)\n",
-                  map_holds ? "PASS" : "FAIL", map_shaded[0], map_open[1], map_control[1]);
-      if (!map_holds) ++failures;
-    }
     // X11.
     {
       constexpr uint32_t SIDE = 64;
@@ -5077,7 +4883,6 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_di_surface.hlsli", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_neeat_first.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
-                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);", 1},
                                            {"dlaa_helper\\rt_path.hlsli", "if (all(face.normal == 0.f)) origin = BounceOrigin(start_place, leaving, PlanarOf(position, leaving, neighbours),", 1},
                                            {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);", 1},
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
@@ -6562,7 +6367,6 @@ int main(int argc, char** argv) {
     }
 
     const std::vector<tw_test::Planted> not_kept = {
-        {"rt_path.hlsli", "light_now = ThroughSmoke(ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);", "light_now = ThroughFog(light_now, origin, hit);"},
         {"rt_path.hlsli", "if ((held & PATH_REUSE_SMOKE) == 0u) reused_light = ThroughSmoke(reused_light, origin, to_hit / hit_distance, hit_distance);", ""}};
     constexpr uint32_t REUSE = WHOLE | PATH_REFLECT_REUSE | PATH_LIGHT | PATH_LIGHT_FINAL;
     const char* const reuse_name = "28 smoke in Reflection Reuse";
@@ -7797,7 +7601,7 @@ int main(int argc, char** argv) {
         };
         const ShineRun run = {.scene = &closed_scene, .look = &seen, .surfaces = &eight};
         const std::string colour_line = "roulette_colour = (guide_albedo[id].rgb * (matte / 3.14159265f) + MaterialShine(shine.lobe.view, light_local, shine.alpha, shine.f0)) / max(density, 1e-30f);";
-        const Edit no_roulette = {"roulette_runs = !reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = false;"};
+        const Edit no_roulette = {"roulette_runs = (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = false;"};
         Pass plain_bounce;
         CHECK(shine_pass(&plain_bounce, false, {no_roulette}));
         const std::array<double, 8> two_plain = noise_of(&plain_bounce, &reflect_pass, alone(run));

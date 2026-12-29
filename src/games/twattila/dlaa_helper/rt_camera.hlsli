@@ -28,7 +28,7 @@ cbuffer Paths : register(b3) {
   uint previous_square_root;  // 1: last frame's colour holds the light's square root (rt_path.hlsli PreviousLight)
   uint previous_positions_slice;  // last frame's positions' slice of previous_positions (rt_path.hlsli)
   uint lights_in_bounce;          // LIGHTS_* below. Bits 0, 1, 4 to 6 and 8: gone (the torches' light and shadows from the bounce), never used again
-  uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
+  uint reuse_tests;               // tests: REUSE_TEST_SEEN_LIGHTS_FRAME alone (rt_reuse_bits.h)
   float sharc_scene_scale;        // SHaRC's (rt_sharc.hlsli), a paths request's
 // SHaRC's other numbers, run-time constants as in RTXPT and RTX Remix [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:35-62;
 // dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184 (rt_d3d12.hpp PathConstants).
@@ -148,9 +148,7 @@ static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
 static const uint LIGHTS_TAIL_SKY = 2048u;
 // A paths request's (every build): Short Ray Light Fix (dlaa_bridge.h RT_PATH_SHORT_RANGE; rt_path.hlsli SHORT_RANGE_ASKED).
 static const uint LIGHTS_SHORT_RANGE = 4096u;
-// A paths request's (every build): Ray Reconstruction denoises it (dlaa_bridge.h RT_PATH_RECONSTRUCTED; rt_path.hlsli
-// the Own Sky Rays' white form, R-1819 C4).
-static const uint LIGHTS_RECONSTRUCTED = 8192u;
+// 8192 was LIGHTS_RECONSTRUCTED: free.
 // A trace's with Torch and Fire Lights "All": the first surfaces' torches are RTXDI's picks from the whole list's cells
 // (rt_di_initial.hlsli), no tile's list bounds them.
 static const uint LIGHTS_ALL = 32768u;
@@ -177,7 +175,7 @@ RWTexture2D<float4> ambient_positions : register(u30);  // the last trace's posi
 // next. With PATH_AMBIENT_KEPT in a trace's flags the last trace's positions are there, at that slice: its copy was the
 // frame's Light Bounce's too (rt_d3d12.hpp: one copy a frame for both histories).
 Texture2DArray<float4> previous_positions : register(t11);
-static const uint PATH_AMBIENT_KEPT = 65536u;  // path_flags in the trace (the paths' PATH_PERMUTE: another request's word)
+static const uint PATH_AMBIENT_KEPT = 65536u;  // path_flags in the trace
 
 // The last trace's position (its distance from the camera in w, ..\rt_positions.cs_5_0.hlsl) at its pixel.
 float4 LastTracePosition(uint2 pixel) {
@@ -284,12 +282,10 @@ bool SeenByLastTrace(float3 world, out uint2 seen_pixel) {
 
 static const uint PATH_SQUARED_LOBE = 536870912u;  // reflections: alpha = roughness^2 (ReflectAlpha)
 // A reflections request's: the game's environment and the lobes' mean weight are there (rt_path.hlsli SkyThroughFog,
-// LobeMeanWeight), so a traced pixel holds its whole light (share 1) and the others only their specular occlusion. The
-// Light Bounce's PATH_PERMUTE: another request's word.
+// LobeMeanWeight), so a traced pixel holds its whole light (share 1) and the others only their specular occlusion.
 static const uint PATH_REFLECT_ENVIRONMENT = 65536u;
 // A reflections request's, with PATH_REFLECT_ENVIRONMENT: the light comes with NVIDIA's material in it (dlaa_bridge.h
-// RT_REFLECTION_MATERIAL; the G-buffer's F0 is at t35, not on water: its alpha 1). The Light Bounce's PATH_SKY_APART: another
-// request's word, which nothing in a reflections request reads.
+// RT_REFLECTION_MATERIAL; the G-buffer's F0 is at t35, not on water: its alpha 1).
 static const uint PATH_REFLECT_MATERIAL = 134217728u;
 
 // A reflection's lobe by the G-buffer's roughness, and whether it is a mirror: rr_specular.hlsli, the formulas the

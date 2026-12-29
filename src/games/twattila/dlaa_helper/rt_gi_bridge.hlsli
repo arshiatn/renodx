@@ -11,16 +11,12 @@
 //   temporal -> array 0 (with last frame's array 1), and Reflection Reuse's reservoirs (set REUSE_SET)
 //   spatial  -> array 1 (next frame's history)
 //   final    -> the bounce: a visibility ray, the bright spots' filter, the initial sample back in by MIS
-// The other picks of the ReSTIR rows run rt_path.hlsli's fused reuse as before. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs
-// License), included unmodified. This software contains source code provided by NVIDIA Corporation.
+// NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License), included unmodified. This software contains source code provided by NVIDIA Corporation.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
 
 #define FADE_NUMBER_KEPT  // rt_scene.hlsli
 #include "./rt_path.hlsli"
-#if defined(CONTROL_TEMPORAL_U58)
-#error "CONTROL_TEMPORAL_*: they keep the rays' origins at u58 alone, which RTXDI's form does not read: a tree before R-2377"
-#endif
 
 // The bias correction of the temporal and spatial passes: Basic, RTXPT's mode; with GI_BIAS_RAYTRACED (Balanced ReSTIR Light: Ray
 // Traced) RTXDI's ray-traced one, a visibility ray for each candidate the chosen sample is weighed against.

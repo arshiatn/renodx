@@ -27,8 +27,8 @@ $mutants = @(
   @{ N = 2; Gate = 0; File = 'anti_aliasing.hpp'; What = 'any texture taken for the depth copy'
      Anchor = 'if (copy == nullptr || reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed)) return nullptr;'
      Edit = 'if (copy == nullptr || (reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed) && tw_host_mutant != 2)) return nullptr;' },
-  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '| (di_ask ? 2u : 0u) |'
-     Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
+  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '((di_ask ? 2u : 0u) |'
+     Edit = '(((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
   @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS |'
      Edit = '.di_flags = ((((di_ask || sun_ask) && tw_host_mutant != 5) || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS |' },
   @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((counts && di_ask) ?'

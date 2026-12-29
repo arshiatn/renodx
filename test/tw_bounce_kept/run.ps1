@@ -42,7 +42,7 @@ function Test-StaticBars([string]$Planted = '', [string]$Changed = '') {
   $core = & $code (& $at 'twattila\rt_core.hpp')
   if ((& $count $core 'applied_bounce_frame \+ 1 >=') -ne 1) { $failed += "B7 'applied_bounce_frame + 1 >=' lines: want 1" }
   $lately = & $count $core 'RaysBounceLately\(\)'
-  if ($lately -ne 4) { $failed += "B7 'RaysBounceLately()' lines: $lately (want 4: its definition, Update's answer, Trace, the kept bounce without the sky)" }
+  if ($lately -ne 3) { $failed += "B7 'RaysBounceLately()' lines: $lately (want 3: its definition, Update's answer, the kept bounce without the sky)" }
   if ((& $count $core 'HeldAfterSkyFrames\(') -ne 2) { $failed += "R-907 'HeldAfterSkyFrames(' lines: want 2: its definition, TraceLightBounce" }
   foreach ($file in 'twattila\rt_core.hpp', 'twattila\light_bounce.hpp', 'rysesonofrome\light_bounce.hpp') {
     $held = & $count (& $code (& $at $file)) 'bool\* held'
@@ -142,14 +142,14 @@ $mutantList = @(
   @{ Name = 'M2'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2 B3 B4'
      Old = "    if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {`n      runtime.applied_bounce_frame = runtime.frame;`n    }"
      New = "    if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {`n    }" },
-  @{ Name = 'M3'; File = 'twattila\rt_core.hpp'; Kills = 'B2'; Old = '!traced_kept || (!replacing && !torches_dark && !plain) ||'; New = '!traced_kept ||' },
-  @{ Name = 'M4'; File = 'twattila\rt_core.hpp'; Kills = 'B2'; Old = '!traced_kept || (!replacing && !torches_dark && !plain) ||'; New = '(!replacing && !torches_dark && !plain) ||' },
+  @{ Name = 'M3'; File = 'twattila\rt_core.hpp'; Kills = 'B2'; Old = '!traced_kept || (!replacing && !plain) ||'; New = '!traced_kept ||' },
+  @{ Name = 'M4'; File = 'twattila\rt_core.hpp'; Kills = 'B2'; Old = '!traced_kept || (!replacing && !plain) ||'; New = '(!replacing && !plain) ||' },
   @{ Name = 'M5'; File = 'twattila\rt_core.hpp'; Kills = 'B2 B4'
      Old = 'if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {'; New = 'if (true) {' },
   @{ Name = 'M6'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2 B4'
      Old = 'runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES'; New = 'runtime.frame - runtime.bounced_frame < PATHS_KEPT_FRAMES' },
   @{ Name = 'M8'; File = 'twattila\rt_core.hpp'; Kills = 'B7'
-     Old = '&& runtime.settings.path_tracing && RaysBounceLately();'; New = '&& runtime.settings.path_tracing && runtime.bounced_frame + 1 == runtime.frame;' },
+     Old = '&& !runtime.path_ambient_on && RaysBounceLately();'; New = '&& !runtime.path_ambient_on && runtime.bounced_frame + 1 == runtime.frame;' },
   @{ Name = 'M9b'; File = 'twattila\rt_core.hpp'; Kills = 'B5 B8'
      Old = "internal::RaysBounceLately();`n  internal::PublishAmbientReplaced();"; New = 'internal::RaysBounceLately();' },
   @{ Name = 'M9c'; File = 'twattila\rt_core.hpp'; Kills = 'B8'; Old = "!hold;`n  PublishAmbientReplaced();"; New = '!hold;' },
@@ -240,7 +240,7 @@ $mutantList = @(
   @{ Name = 'M54'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : '; New = '(forgets_rays ? 2u : ' },
   @{ Name = 'M55'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : '; New = '(forgets_rays ? 0u : ' },
   # A missed bounce not kept in a frame whose draws took the game's sky out already: no sky at all.
-  @{ Name = 'M56'; File = 'twattila\rt_core.hpp'; Kills = 'N2'; Old = '(!replacing && !torches_dark && !plain)'; New = '(replacing && !torches_dark && !plain)' },
+  @{ Name = 'M56'; File = 'twattila\rt_core.hpp'; Kills = 'N2'; Old = '(!replacing && !plain)'; New = '(replacing && !plain)' },
   # A camera cut: the old view's bounce could be shown once more.
   @{ Name = 'M57'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'UINT64_MAX && !camera_cut::frame_cut.load(std::memory_order_relaxed));'; New = 'UINT64_MAX);' },

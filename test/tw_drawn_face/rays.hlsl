@@ -145,8 +145,6 @@ void main(uint3 id : SV_DispatchThreadID) {
       surface.normal = face.normal;
       surface.face = face;
       PtVertexVisible(surface, ask.direction, 0.f);
-    } else if (ask.kind == 14u) {  // the torch a texel of the paths picked
-      TexelLampLit(ask.place, face, ask.direction);
     } else if (ask.kind == 8u) {
       // The ambient from a spot across the pixel; the pixels beside it on the triangle's plane, as far apart as its slope to the view has them at 2160 lines, but
       // the right one, which shows another triangle: 0.15 of that gap higher.

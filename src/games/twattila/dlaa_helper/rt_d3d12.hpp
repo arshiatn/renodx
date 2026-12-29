@@ -74,7 +74,7 @@
 #include "./rt_lobe_weight.h"  // reflect_lobe_weight (t20)
 #include "./rt_pair_room.hpp"
 #include "./rt_ray_generation.hpp"
-#include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bits (tests; rt_path.hlsli)
+#include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bit (tests), ReSTIR GI's roles
 #include "./rt_sharc_bits.h"
 #include "./rt_sharc_host.hpp"
 #if defined(NRD_SAMPLER_ARMS)
@@ -171,22 +171,10 @@
 #include "rt_reflect_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_one.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_one_omm.h"   // dxc -Fh (build.ps1)
-#include "rt_reuse.h"             // dxc -Fh (build.ps1)
-#include "rt_reuse_omm.h"         // dxc -Fh (build.ps1)
-#include "rt_reuse_lean.h"        // dxc -Fh (build.ps1)
-#include "rt_reuse_lean_omm.h"    // dxc -Fh (build.ps1)
-#include "rt_reuse_near.h"        // dxc -Fh (build.ps1)
-#include "rt_reuse_near_omm.h"    // dxc -Fh (build.ps1)
 #include "rt_reflect_graze.h"               // dxc -Fh (build.ps1)
 #include "rt_reflect_graze_omm.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_graze.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_graze_omm.h"       // dxc -Fh (build.ps1)
-#include "rt_reuse_balanced_raytraced.h"              // dxc -Fh (build.ps1)
-#include "rt_reuse_balanced_raytraced_omm.h"          // dxc -Fh (build.ps1)
-#include "rt_reuse_lean_balanced_raytraced.h"         // dxc -Fh (build.ps1)
-#include "rt_reuse_lean_balanced_raytraced_omm.h"     // dxc -Fh (build.ps1)
-#include "rt_reuse_near_balanced_raytraced.h"         // dxc -Fh (build.ps1)
-#include "rt_reuse_near_balanced_raytraced_omm.h"     // dxc -Fh (build.ps1)
 #include "rt_path_rows.h"                        // dxc -Fh (build.ps1)
 #include "rt_path_rows_omm.h"                    // dxc -Fh (build.ps1)
 #include "rt_path_one_rows.h"                    // dxc -Fh (build.ps1)
@@ -285,15 +273,7 @@
 #include "rt_sharc_update_d3r2_omm.h"
 #define RENODX_SHARC 1
 #endif
-// NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\rtxdi
-// holds its copy): ReSTIR GI's boiling filter (the hybrid's default since R-1819 C39; RENODX_TW_REUSE_BOIL_OFF, tests: off;
-// in reference builds the unified mode's filter too).
-// A helper built without that copy has no filter (reuse_boil_pipeline_ null): release builds take the SDK.
-#if __has_include("rt_reuse_boil.h")
-#include "rt_reuse_boil.h"
-#define RENODX_RTXDI 1
-#endif
-// Its ReSTIR GI (R-2377; rt_gi_bridge.hlsli): the temporal, spatial and final passes, and its C++ for their settings.
+// NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License): its ReSTIR GI (R-2377; rt_gi_bridge.hlsli): the temporal, spatial and final passes, and its C++ for their settings.
 #include <Rtxdi/GI/ReSTIRGI.h>
 #include <Rtxdi/RtxdiUtils.h>
 
@@ -343,15 +323,6 @@
 #include "rt_sharc_update_regir_omm.h"
 #endif
 #define RENODX_REGIR 1
-#endif
-// Matched ReSTIR Neighbours (RT_RESTIR_COMPATIBLE, RENODX_TW_REUSE_COMPATIBLE): the reuse's REUSE_COMPATIBLE builds (RTXDI's
-// neighbour compatibility score) and their Balanced ReSTIR Light Raytraced twin.
-#if __has_include("rt_reuse_compatible.h")
-#include "rt_reuse_compatible.h"
-#include "rt_reuse_compatible_balanced_raytraced.h"
-#include "rt_reuse_compatible_balanced_raytraced_omm.h"
-#include "rt_reuse_compatible_omm.h"
-#define RENODX_REUSE_COMPATIBLE 1
 #endif
 // Its DI for Path-Traced Torch Light (PT DI step 4c; build.ps1 adds RtxdiUtils.cpp with the build): rt_lights' LIGHTS_DI
 // build and the four DI passes (rt_di_*.hlsl), each with its OMM twin.
@@ -423,15 +394,10 @@
 #include "rt_path_probe.h"
 #include "rt_path_probe_omm.h"
 #define RENODX_PATH_PROBE 1
-#if __has_include("rt_path_probe_unified.h")  // its UNIFIED_PT twin (with the mode's builds): the probe frame in the mode's GI
-#include "rt_path_probe_unified.h"
-#include "rt_path_probe_unified_omm.h"
-#define RENODX_PATH_PROBE_UNIFIED 1
 #if __has_include("rt_pt_bridge_lab_identity.h")  // U9-0's lab kernel (the same builds): RENODX_TW_PT_BRIDGE
 #include "rt_pt_bridge_lab_identity.h"
 #include "rt_pt_bridge_lab_identity_omm.h"
 #define RENODX_PT_BRIDGE_LAB 1
-#endif
 #endif
 #endif
 // The unified mode's CONTROL build (tests only: build.ps1 compiles it with UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES):
@@ -447,21 +413,7 @@
 #include "rt_pt_primary_a_torch.h"
 #include "rt_pt_primary_a_torch_omm.h"
 #define RENODX_UNIFIED_PT_PRIMARY 1
-// Its GI stream (U3, built beside it): the GI kernels' -D UNIFIED_PT twins (UNIFIED_KERNELS after the primary's).
-#include "rt_path_one_unified.h"
-#include "rt_path_one_unified_omm.h"
-#include "rt_path_unified.h"
-#include "rt_path_unified_omm.h"
-#include "rt_reuse_boil_unified.h"
-#include "rt_reuse_compatible_unified.h"
-#include "rt_reuse_compatible_unified_omm.h"
-#include "rt_reuse_lean_unified.h"
-#include "rt_reuse_lean_unified_omm.h"
-#include "rt_reuse_near_unified.h"
-#include "rt_reuse_near_unified_omm.h"
-#include "rt_reuse_unified.h"
-#include "rt_reuse_unified_omm.h"
-// U3 item 4's paired-neighbour patterns: build.ps1's from pairing\*.png (NVIDIA Falcor, BSD-3: its notice in credits.hpp).
+// ReSTIR PT's paired-neighbour patterns: build.ps1's from pairing\*.png (NVIDIA Falcor, BSD-3: its notice in credits.hpp).
 #include "rt_pairing_patterns.h"
 #endif
 // Its ReSTIR PT module (R-1865): NVIDIA's passes and their host half. Not in the lab build NRD_SAMPLER_ARMS, whose root signature
@@ -536,39 +488,6 @@
 #include "rt_reference_reflect_omm.h"
 #include "rt_reference_state.h"
 #define RENODX_REFERENCE 1
-#endif
-// ReSTIR GI's test switches' builds (REUSE_TESTS, tests only: build.ps1 compiles these with RENODX_TW_REFERENCE_BUILD set;
-// without them those switches do nothing).
-#if defined(RENODX_REFERENCE) && __has_include("rt_path_tests.h")
-#include "rt_path_tests.h"
-#include "rt_path_tests_omm.h"
-#include "rt_reuse_tests.h"
-#include "rt_reuse_tests_omm.h"
-#define RENODX_REUSE_TESTS 1
-#endif
-// The reference build's RTXDI GI contest (RENODX_TW_REUSE_RTXDI, tests; build.ps1 compiles these with RENODX_TW_REFERENCE_BUILD
-// set and the RTXDI copy found): rt_path.hlsli RtxdiPackTexel, ReuseTexel with RTXDI's spatial resampling.
-#if defined(RENODX_REFERENCE) && __has_include("rt_reuse_rtxdi.h")
-#include "rt_reuse_rtxdi.h"
-#include "rt_reuse_rtxdi_omm.h"
-#include "rt_reuse_rtxdi_pack.h"
-#define RENODX_RTXDI_GI 1
-#endif
-#if defined(RENODX_REFERENCE) && defined(RENODX_RTXDI) && __has_include("rt_reuse_boil_plant.h")
-// The boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's builds, tests; build.ps1 compiles them with
-// RENODX_TW_REFERENCE_BUILD set and the RTXDI copy found): rt_path.hlsli BOIL_PLANT_WHOLE, its controls and the unified
-// mode twin's, and its probe's readback.
-#include <DirectXPackedVector.h>
-
-#include "rt_reuse_boil_plant.h"
-#include "rt_reuse_boil_plant_empty.h"
-#include "rt_reuse_boil_plant_keep.h"
-#include "rt_reuse_boil_plant_keep_empty.h"
-#include "rt_reuse_boil_unified_plant.h"
-#include "rt_reuse_boil_unified_plant_empty.h"
-#include "rt_reuse_boil_unified_plant_keep.h"
-#include "rt_reuse_boil_unified_plant_keep_empty.h"
-#define RENODX_BOIL_PLANT 1
 #endif
 // The bridge recorder (tests only: build.ps1 writes rt_recorder_build.h with RENODX_TW_RECORDER_BUILD set): RENODX_TW_RECORD's
 // snapshot and recorded requests, the "play" command's player (main.cpp; rt_recording.h).
@@ -2067,23 +1986,10 @@ class RtScene12 {
       add_query_ahead(RT_BOUNCE, RT_BOUNCE_OMM);
       add_query_ahead(RT_PATH, RT_PATH_OMM);
       add_query_ahead(RT_REFLECT, RT_REFLECT_OMM);
-      add_query_ahead(RT_REUSE, RT_REUSE_OMM);
       add_query_ahead(RT_FOG, RT_FOG_OMM);
       add_query_ahead(RT_LIGHTS, RT_LIGHTS_OMM);
       add_ahead((dxr12_ && QUERY_TWINS) ? std::span<const unsigned char>(RT_CACHE_FILL_OMM) : std::span<const unsigned char>(RT_CACHE_FILL));
       add_query_ahead(RT_AO_HALF, RT_AO_HALF_OMM);
-      add_query_ahead(RT_REUSE_LEAN, RT_REUSE_LEAN_OMM);
-      add_query_ahead(RT_REUSE_NEAR, RT_REUSE_NEAR_OMM);
-#if defined(RENODX_REUSE_COMPATIBLE)
-      add_query_ahead(RT_REUSE_COMPATIBLE, RT_REUSE_COMPATIBLE_OMM);
-      add_query_ahead(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED, RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_OMM);
-#endif
-      for (const BalancedTwin& twin : BalancedTwins()) {
-        add_query_ahead(twin.code, twin.code_omm);
-      }
-#if defined(RENODX_RTXDI)
-      add_ahead(RT_REUSE_BOIL);
-#endif
 #if defined(RENODX_REGIR)
       add_ahead(RT_LIGHT_PDF);
       add_ahead(RT_LIGHT_POWER_MIPS);
@@ -2120,10 +2026,6 @@ class RtScene12 {
       add_query_ahead(RT_NEEAT_FIRST_3_2, RT_NEEAT_FIRST_3_2_OMM);
       add_query_ahead(RT_NEEAT_FIRST_5_1, RT_NEEAT_FIRST_5_1_OMM);
       add_query_ahead(RT_NEEAT_FIRST_3_1, RT_NEEAT_FIRST_3_1_OMM);
-#endif
-#if defined(RENODX_RTXDI_GI)
-      add_ahead(RT_REUSE_RTXDI_PACK);
-      add_query_ahead(RT_REUSE_RTXDI, RT_REUSE_RTXDI_OMM);
 #endif
       add_query_ahead(RT_REFLECT_ONE, RT_REFLECT_ONE_OMM);
       add_query_ahead(RT_PATH_ONE, RT_PATH_ONE_OMM);
@@ -2201,7 +2103,7 @@ class RtScene12 {
     dxr12_ = dxr12_ && MakePso(std::data(RT_TRACE_OMM), std::size(RT_TRACE_OMM), &trace_pipeline_)
              && MakePso(std::data(RT_TRACE_AO_HIT_OMM), std::size(RT_TRACE_AO_HIT_OMM), &trace_ao_hit_pipeline_)
              && MakePso(std::data(RT_BOUNCE_OMM), std::size(RT_BOUNCE_OMM), &bounce_pipeline_) && MakePso(std::data(RT_PATH_OMM), std::size(RT_PATH_OMM), &path_pipeline_)
-             && MakePso(std::data(RT_REFLECT_OMM), std::size(RT_REFLECT_OMM), &reflect_pipeline_) && MakePso(std::data(RT_REUSE_OMM), std::size(RT_REUSE_OMM), &reuse_pipeline_)
+             && MakePso(std::data(RT_REFLECT_OMM), std::size(RT_REFLECT_OMM), &reflect_pipeline_)
              && MakePso(std::data(RT_FOG_OMM), std::size(RT_FOG_OMM), &fog_pipeline_) && MakePso(std::data(RT_LIGHTS_OMM), std::size(RT_LIGHTS_OMM), &lights_pipeline_)
              && (!QUERY_TWINS || MakePso(std::data(RT_CACHE_FILL_OMM), std::size(RT_CACHE_FILL_OMM), &cache_fill_pipeline_));
     if (!dxr12_) {
@@ -2210,7 +2112,6 @@ class RtScene12 {
       bounce_pipeline_.Reset();
       path_pipeline_.Reset();
       reflect_pipeline_.Reset();
-      reuse_pipeline_.Reset();
       fog_pipeline_.Reset();
       lights_pipeline_.Reset();
       cache_fill_pipeline_.Reset();
@@ -2253,7 +2154,6 @@ class RtScene12 {
         || !MakePso(std::data(RT_CARDS), std::size(RT_CARDS), &cards_pipeline_)
         || (!path_pipeline_ && !MakePso(std::data(RT_PATH), std::size(RT_PATH), &path_pipeline_))
         || (!reflect_pipeline_ && !MakePso(std::data(RT_REFLECT), std::size(RT_REFLECT), &reflect_pipeline_))
-        || (!reuse_pipeline_ && !MakePso(std::data(RT_REUSE), std::size(RT_REUSE), &reuse_pipeline_))
         || (!fog_pipeline_ && !MakePso(std::data(RT_FOG), std::size(RT_FOG), &fog_pipeline_))
         || (!lights_pipeline_ && !MakePso(std::data(RT_LIGHTS), std::size(RT_LIGHTS), &lights_pipeline_))
         || (!cache_fill_pipeline_ && !MakePso(std::data(RT_CACHE_FILL), std::size(RT_CACHE_FILL), &cache_fill_pipeline_))
@@ -2335,84 +2235,6 @@ class RtScene12 {
         break;
       }
     }
-    // Lean Reuse's and Near Reuse's builds (REUSE_LEAN, REUSE_NEAR; none: its switch does nothing).
-    if (!(dxr12_ ? MakePso(std::data(RT_REUSE_LEAN_OMM), std::size(RT_REUSE_LEAN_OMM), &reuse_lean_pipeline_)
-                 : MakePso(std::data(RT_REUSE_LEAN), std::size(RT_REUSE_LEAN), &reuse_lean_pipeline_))) {
-      reuse_lean_pipeline_.Reset();
-    }
-    if (!(dxr12_ ? MakePso(std::data(RT_REUSE_NEAR_OMM), std::size(RT_REUSE_NEAR_OMM), &reuse_near_pipeline_)
-                 : MakePso(std::data(RT_REUSE_NEAR), std::size(RT_REUSE_NEAR), &reuse_near_pipeline_))) {
-      reuse_near_pipeline_.Reset();
-    }
-#if defined(RENODX_REUSE_COMPATIBLE)
-    // Matched ReSTIR Neighbours' build (none: the switch does nothing).
-    if (!(dxr12_ ? MakePso(std::data(RT_REUSE_COMPATIBLE_OMM), std::size(RT_REUSE_COMPATIBLE_OMM), &reuse_compatible_pipeline_)
-                 : MakePso(std::data(RT_REUSE_COMPATIBLE), std::size(RT_REUSE_COMPATIBLE), &reuse_compatible_pipeline_))) {
-      reuse_compatible_pipeline_.Reset();
-    } else {
-      // Its Balanced ReSTIR Light Raytraced twin (none: Raytraced runs the plain build there, which is Basic).
-      const std::span<const unsigned char> code = (dxr12_ ? std::span<const unsigned char>(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_OMM)
-                                                          : std::span<const unsigned char>(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED));
-      if (!MakePso(code.data(), code.size(), &reuse_compatible_balanced_raytraced_pipeline_)) {
-        reuse_compatible_balanced_raytraced_pipeline_.Reset();
-      }
-    }
-#endif
-    // Balanced ReSTIR Light Raytraced's twins, all or none (none: it runs Basic, the plain builds; the ready line says so).
-    const std::array<BalancedTwin, 3> twins = BalancedTwins();
-    bool balanced_made = true;
-    for (size_t kind = 0; kind < twins.size(); ++kind) {
-      const std::span<const unsigned char> code = (dxr12_ ? twins[kind].code_omm : twins[kind].code);
-      balanced_made = balanced_made && MakePso(code.data(), code.size(), &reuse_balanced_raytraced_pipelines_[kind]);
-    }
-    if (!balanced_made) {
-      for (ComPtr<ID3D12PipelineState>& state : reuse_balanced_raytraced_pipelines_) {
-        state.Reset();
-      }
-    }
-#if defined(RENODX_REUSE_TESTS)
-    // ReSTIR GI's test switches' builds (REUSE_TESTS: the paths', the reuse's; none: those switches do nothing).
-    if (!(dxr12_ ? MakePso(std::data(RT_PATH_TESTS_OMM), std::size(RT_PATH_TESTS_OMM), &path_tests_pipeline_)
-                       && MakePso(std::data(RT_REUSE_TESTS_OMM), std::size(RT_REUSE_TESTS_OMM), &reuse_tests_pipeline_)
-                 : MakePso(std::data(RT_PATH_TESTS), std::size(RT_PATH_TESTS), &path_tests_pipeline_)
-                       && MakePso(std::data(RT_REUSE_TESTS), std::size(RT_REUSE_TESTS), &reuse_tests_pipeline_))) {
-      path_tests_pipeline_.Reset();
-      reuse_tests_pipeline_.Reset();
-    }
-#endif
-#if defined(RENODX_RTXDI)
-    // ReSTIR GI's boiling filter (REUSE_BOIL: no ray tracing, one build; none: its switch does nothing).
-    if (!MakePso(std::data(RT_REUSE_BOIL), std::size(RT_REUSE_BOIL), &reuse_boil_pipeline_)) {
-      reuse_boil_pipeline_.Reset();
-    }
-#endif
-#if defined(RENODX_BOIL_PLANT)
-    // Its whole plant and the unified mode twin's (none: the plant bit runs rt_reuse_boil's or its twin's x 100), with
-    // RENODX_TW_REUSE_BOIL_PLANT_KEEP (tests) the plant RTXDI's math keeps (rt_path.hlsli BOIL_PLANT_KEEP), and with
-    // RENODX_TW_REUSE_BOIL_PLANT_EMPTY (tests) their forced-empty control: the same plant, dropped always by the filter's
-    // own write (BOIL_PLANT_EMPTY). Builds of their own: reuse_tests has no free bit.
-    boil_plant_empty_ = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_PLANT_EMPTY", nullptr, 0) != 0;
-    boil_plant_keep_ = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_PLANT_KEEP", nullptr, 0) != 0;
-    // [plant, empty, keep, keep + empty] x [hybrid, unified twin]
-    const std::array<std::array<std::span<const unsigned char>, 2>, 4> plant_codes = {{
-        {RT_REUSE_BOIL_PLANT, RT_REUSE_BOIL_UNIFIED_PLANT},
-        {RT_REUSE_BOIL_PLANT_EMPTY, RT_REUSE_BOIL_UNIFIED_PLANT_EMPTY},
-        {RT_REUSE_BOIL_PLANT_KEEP, RT_REUSE_BOIL_UNIFIED_PLANT_KEEP},
-        {RT_REUSE_BOIL_PLANT_KEEP_EMPTY, RT_REUSE_BOIL_UNIFIED_PLANT_KEEP_EMPTY},
-    }};
-    const auto& [plant_code, plant_unified_code] = plant_codes[(boil_plant_keep_ ? 2 : 0) + (boil_plant_empty_ ? 1 : 0)];
-    if (!MakePso(plant_code.data(), plant_code.size(), &reuse_boil_plant_pipeline_)) {
-      reuse_boil_plant_pipeline_.Reset();
-    }
-    if (!MakePso(plant_unified_code.data(), plant_unified_code.size(), &reuse_boil_plant_unified_pipeline_)) {
-      reuse_boil_plant_unified_pipeline_.Reset();
-    }
-    // The probe's wave sizes (the filter's groupshared sums depend on them).
-    if (D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1 = {};
-        SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1)))) {
-      boil_wave_lanes_ = {options1.WaveLaneCountMin, options1.WaveLaneCountMax};
-    }
-#endif
 #if defined(RENODX_REGIR)
     // The torches' ReGIR build with their powers (BuildTorchCells: five passes, no ray tracing; one missing: the
     // paths' torch light stays LocalLights') and rt_lights' twins with its T1, both or none (none: the paths trace every
@@ -2501,15 +2323,6 @@ class RtScene12 {
       neeat_inputs_pipeline_.Reset();
     }
 #endif
-#if defined(RENODX_RTXDI_GI)
-    // The RTXDI GI contest's (REUSE_RTXDI_PACK: no ray tracing, one build; REUSE_RTXDI: the reuse's).
-    if (!(MakePso(std::data(RT_REUSE_RTXDI_PACK), std::size(RT_REUSE_RTXDI_PACK), &reuse_rtxdi_pack_pipeline_)
-          && (dxr12_ ? MakePso(std::data(RT_REUSE_RTXDI_OMM), std::size(RT_REUSE_RTXDI_OMM), &reuse_rtxdi_pipeline_)
-                     : MakePso(std::data(RT_REUSE_RTXDI), std::size(RT_REUSE_RTXDI), &reuse_rtxdi_pipeline_)))) {
-      reuse_rtxdi_pack_pipeline_.Reset();
-      reuse_rtxdi_pipeline_.Reset();
-    }
-#endif
     // The reflections' build for one sample a pixel (REFLECT_ONE_SAMPLE) and the paths' for one ray a texel
     // (PATH_ONE_SAMPLE; none: the general build).
     if (!(dxr12_ ? MakePso(std::data(RT_REFLECT_ONE_OMM), std::size(RT_REFLECT_ONE_OMM), &reflect_one_pipeline_)
@@ -2561,19 +2374,12 @@ class RtScene12 {
                  : MakePso(std::data(RT_PATH_PROBE), std::size(RT_PATH_PROBE), &path_probe_pipeline_))) {
       path_probe_pipeline_.Reset();
     }
-#if defined(RENODX_PATH_PROBE_UNIFIED)
-    if (!path_probe_pipeline_
-        || !(dxr12_ ? MakePso(std::data(RT_PATH_PROBE_UNIFIED_OMM), std::size(RT_PATH_PROBE_UNIFIED_OMM), &path_probe_unified_pipeline_)
-                    : MakePso(std::data(RT_PATH_PROBE_UNIFIED), std::size(RT_PATH_PROBE_UNIFIED), &path_probe_unified_pipeline_))) {
-      path_probe_unified_pipeline_.Reset();
-    }
 #if defined(RENODX_PT_BRIDGE_LAB)
-    // RENODX_TW_PT_BRIDGE=2 (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame, the mode's GI or not, runs the ReSTIR PT
-    // bridge's lab kernel (rt_pt_bridge_lab.hlsl) in the probe's own place: the identity
-    // shift. Other values or unset: none made. A lab kernel asked but not made says so once (the job then sees no
-    // " rt_pt_bridge_lab" in the kernels line: the run is not the lab's).
+    // RENODX_TW_PT_BRIDGE=2 (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame runs the ReSTIR PT bridge's lab kernel
+    // (rt_pt_bridge_lab.hlsl) in the probe's own place: the identity shift. Other values or unset: none made. A lab kernel asked but
+    // not made says so once (the job then sees no "rt_pt_bridge_lab" in the lights' line: the run is not the lab's).
     if (std::array<wchar_t, 8> asked = {};
-        path_probe_unified_pipeline_
+        path_probe_pipeline_
         && GetEnvironmentVariableW(L"RENODX_TW_PT_BRIDGE", asked.data(), static_cast<DWORD>(asked.size())) != 0
         && asked[0] == L'2') {
       const std::span<const uint8_t> lab_code = (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY_OMM)
@@ -2582,11 +2388,10 @@ class RtScene12 {
         pt_bridge_pipeline_.Reset();
         probe_note += std::format(
             "\n[TW ray tracing] Test: RENODX_TW_PT_BRIDGE=2: its lab kernel{} could not be made; the probe "
-            "runs rt_path_probe_unified.",
+            "runs rt_path_probe.",
             dxr12_ ? " (_omm)" : "");
       }
     }
-#endif
 #endif
 #endif
 #if defined(RENODX_REFERENCE)
@@ -2853,15 +2658,11 @@ class RtScene12 {
     WriteNullPathDescriptors();
     status_ = std::format("Ray tracing ready ({}{}{}; {}{})", micromaps_ ? "DXR 1.2: opacity micromaps" : (dxr12_ ? "shader model 6.9" : "DXR 1.1"),
                           std::string(reorders_ ? ", shader execution reordering" : (dxr12_ ? ", the driver sorts no rays" : "")) + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: " + sharc_failed_))
-                              + (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
 #if defined(RENODX_REGIR) && defined(RENODX_SHARC)
                               // pd3c_ Nit 2: the paths then take T2's lights while the SHaRC update takes LocalLights'.
                               + ((sharc_path_pipeline_ && regir_pipeline_ && !sharc_update_regir_pipeline_)
                                      ? ", SHaRC update without ReGIR (its first 32 torch lights): its twin failed"
                                      : "")
-#endif
-#if defined(RENODX_REUSE_COMPATIBLE)
-                              + (reuse_compatible_pipeline_ ? "" : ", no Matched ReSTIR Neighbours: its reuse builds failed")
 #endif
                               ,
                           (micromaps_ && bake_micromaps_) ? (gpu_micromaps_ ? "; leaf micromaps: NVIDIA OMM SDK (CPU, GPU)"
@@ -3445,10 +3246,6 @@ class RtScene12 {
     own_sky_ = {};
     shine_sample_.Reset();
     shine_kept_ = {};
-    rtxdi_reservoirs_.Reset();
-    rtxdi_offsets_.Reset();
-    pairing_.Reset();
-    pairing_failed_ = false;
     sun_blue_noise_.Reset();
     sun_blue_noise_unmade_ = false;
     environment_.Reset();
@@ -3466,8 +3263,6 @@ class RtScene12 {
     sky_form_ = 0;
     sky_fog_ = false;
     sky_form_frame_ = UINT32_MAX;
-    unified_gi_frame_ = UINT32_MAX;
-    unified_gi_reasons_ = 0;
     torch_irradiance_.Reset();
     regir_cells_.Reset();
     light_pdf_.Reset();
@@ -5815,22 +5610,18 @@ class RtScene12 {
                             recording::OLDEST_LIFTED_VERSION);
       return false;
     }
-    // A trace that asks Path-Traced Torch Light (RT_DI_LIGHTS) or the unified mode's primary (RT_DI_UNIFIED with neither its
-    // primary nor its DI back to the hybrid: the primary needs DI, Trace's unified_primary), as recorded or as an edit (the
-    // player's RENODX_TW_PLAY_DI_FLAGS, the resident's field edits) plays it, needs a v35 recording with the light surface
-    // and the DI textures (format 2, recorded while the addon asked DI). Without them neither runs and the older unified GI
-    // waits every frame (" no primary"): refused, never played with them zeroed. ReSTIR PT needs no listed light: the mode alone
-    // plays on any recording.
+    // A trace that asks Path-Traced Torch Light (RT_DI_LIGHTS), as recorded or as an edit (the player's RENODX_TW_PLAY_DI_FLAGS, the
+    // resident's field edits) plays it, needs a v35 recording with the light surface and the DI textures (format 2, recorded while
+    // the addon asked DI): refused without them, never played with them zeroed. ReSTIR PT needs no listed light: the unified mode
+    // alone plays on any recording.
     const bool di_recorded = playback_.version >= 35 && playback_.textures.contains("light_surface")
                              && std::ranges::find(playback_.di_light_handles, uint64_t{0}) == playback_.di_light_handles.end();
-    const bool primary = GiTwinTest() && (block->rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
-                         && (block->rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI)) == 0;
-    if (request.header.request == 1 && !di_recorded && (primary || (block->rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0)) {
+    if (request.header.request == 1 && !di_recorded && (block->rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0) {
       *report = std::format(
-          "{} asks {} (DI flags 0x{:X} as played), which needs a recorded light surface and DI textures; the recording has none "
+          "{} asks Path-Traced Torch Light (DI flags 0x{:X} as played), which needs a recorded light surface and DI textures; the recording has none "
           "(format {}, bridge v{}: a recorder before format 2, a block below v35 or Path-Traced Torch Light off at its first "
           "request): refused, not played without them",
-          request.path.filename().string(), primary ? "the unified mode's primary" : "Path-Traced Torch Light", block->rt_di_flags,
+          request.path.filename().string(), block->rt_di_flags,
           request.header.format, playback_.version);
       return false;
     }
@@ -7042,13 +6833,13 @@ class RtScene12 {
   // compact and place run only when a request has their work: BurnRuns counts the passes that burnt. False: `why` says why
   // (another pass, no pipeline).
   bool SetBurn(std::string_view pass, uint32_t loops, std::string* why) {
-    static constexpr std::array<std::string_view, 11> BURNABLE = {"trace", "local lights", "fog", "bounce", "radiance cache", "path tracing",
-                                                                  "reuse", "reflections", "scene data", "compact", "place"};
+    static constexpr std::array<std::string_view, 10> BURNABLE = {"trace", "local lights", "fog", "bounce", "radiance cache", "path tracing",
+                                                                  "reflections", "scene data", "compact", "place"};
     burn_loops_ = 0;
     burn_runs_ = 0;
     if (loops == 0) return true;
     if (std::ranges::find(BURNABLE, pass) == BURNABLE.end()) {
-      *why = std::format("the burn cannot run in pass \"{}\" (only: trace, local lights, fog, bounce, radiance cache, path tracing, reuse, "
+      *why = std::format("the burn cannot run in pass \"{}\" (only: trace, local lights, fog, bounce, radiance cache, path tracing, "
                          "reflections, scene data, compact, place)",
                          pass);
       return false;
@@ -7066,22 +6857,21 @@ class RtScene12 {
   [[nodiscard]] uint32_t BurnRuns() const { return burn_runs_; }
 
   // A stem's pipeline from `code` (a compute shader's DXIL, checked by rt_serve.h; empty: the base build's again), made with
-  // the scene's root signature: rt_trace, rt_bounce, rt_path, rt_reflect, rt_reuse, rt_fog, rt_lights,
+  // the scene's root signature: rt_trace, rt_bounce, rt_path, rt_reflect, rt_fog, rt_lights,
   // rt_cache_fill (their DXR 1.2 builds where Dxr12()), rt_scene_data, rt_place, rt_cache_resolve. False: `why`.
   // rt_cache_fill runs only where a pass asks the screen's light (RENODX_TW_TEST_SCREEN_LIGHT=1: in every frame).
-  // SwapStem's stems and their pipelines (the first eight: DXR 1.2 builds where Dxr12(), their headers' _omm; under X18's
-  // control the first seven: rt_cache_fill's DXR 1.1 build runs, UseStem names it so). Not for rt_path.hlsli's
+  // SwapStem's stems and their pipelines (the first seven: DXR 1.2 builds where Dxr12(), their headers' _omm; under X18's
+  // control the first six: rt_cache_fill's DXR 1.1 build runs, UseStem names it so). Not for rt_path.hlsli's
   // CONTROL_TEMPORAL_U58 controls (a whole control helper only: one swapped stem would write or read the ray starts at
   // u58 while the others use u86-u87; the DXIL does not say its defines, so none is refused here).
   using StemPipeline = std::pair<std::string_view, ComPtr<ID3D12PipelineState> RtScene12::*>;
-  static constexpr size_t OMM_STEMS = (QUERY_TWINS ? 8 : 7);
-  static constexpr std::array<StemPipeline, 11> SwapStems() {
+  static constexpr size_t OMM_STEMS = (QUERY_TWINS ? 7 : 6);
+  static constexpr std::array<StemPipeline, 10> SwapStems() {
     return {{
         {"rt_trace", &RtScene12::trace_pipeline_},
         {"rt_bounce", &RtScene12::bounce_pipeline_},
         {"rt_path", &RtScene12::path_pipeline_},
         {"rt_reflect", &RtScene12::reflect_pipeline_},
-        {"rt_reuse", &RtScene12::reuse_pipeline_},
         {"rt_fog", &RtScene12::fog_pipeline_},
         {"rt_lights", &RtScene12::lights_pipeline_},
         {"rt_cache_fill", &RtScene12::cache_fill_pipeline_},
@@ -7091,7 +6881,7 @@ class RtScene12 {
     }};
   }
   bool SwapStem(std::string_view stem, std::span<const uint8_t> code, std::string* why) {
-    static constexpr std::array<StemPipeline, 11> STEMS = SwapStems();
+    static constexpr std::array<StemPipeline, 10> STEMS = SwapStems();
     const auto found = std::ranges::find(STEMS, stem, &StemPipeline::first);
     if (found == STEMS.end()) {
       *why = std::format("unknown stem {}", stem);
@@ -7112,6 +6902,11 @@ class RtScene12 {
       return false;
     }
 #endif
+    // So does the paths' build for ReSTIR GI's passes in rt_path's while its memory is held.
+    if (stem == "rt_path" && !code.empty() && reuse_samples_[0]) {
+      *why = "rt_path_gi runs in rt_path's place while ReSTIR GI is on";
+      return false;
+    }
     ComPtr<ID3D12PipelineState>& pipeline = this->*found->second;
     // A stem with a test rows' twin (rows_twins_: rt_path, rt_reflect): its own build back in first,
     // and no twin in its place while it is swapped (Paths' rows loop), so a row-on A/B runs the twin against the swapped
@@ -7225,7 +7020,7 @@ class RtScene12 {
     std::string digest;
     for (size_t at = 4; at < 10; ++at) digest += std::format("{:02x}", code[at]);
     std::string name = "dxil." + digest;
-    static constexpr std::array<StemPipeline, 11> STEMS = SwapStems();
+    static constexpr std::array<StemPipeline, 10> STEMS = SwapStems();
     for (size_t index = 0; index < STEMS.size(); ++index) {
       const auto& [stem, member] = STEMS[index];
       if ((this->*member).Get() != pipeline) continue;
@@ -7528,23 +7323,11 @@ class RtScene12 {
   };
   // The primary in the lights' permutations at torch_written ? 1 : 0, as rt_lights_di's; the torches'
   // first pick is rt_di_initial's pass after it, in the DI request (d_s8h_1211 2.3).
-  // The GI stream's (U3) follow: the last UNIFIED_GI_KERNELS, all or none with the primary's, at
-  // unified_set_.pipelines[UNIFIED_PRIMARY_KERNELS + their index]. Paths' twin table (gi_state) finds them by their stem.
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
   static inline const auto UNIFIED_KERNELS = std::to_array<UnifiedKernel>({
       {.stem = "rt_pt_primary_a", .code = RT_PT_PRIMARY_A, .code_omm = RT_PT_PRIMARY_A_OMM},
       {.stem = "rt_pt_primary_a_torch", .code = RT_PT_PRIMARY_A_TORCH, .code_omm = RT_PT_PRIMARY_A_TORCH_OMM},
-      {.stem = "rt_path_unified", .code = RT_PATH_UNIFIED, .code_omm = RT_PATH_UNIFIED_OMM},
-      {.stem = "rt_path_one_unified", .code = RT_PATH_ONE_UNIFIED, .code_omm = RT_PATH_ONE_UNIFIED_OMM},
-      {.stem = "rt_reuse_unified", .code = RT_REUSE_UNIFIED, .code_omm = RT_REUSE_UNIFIED_OMM},
-      {.stem = "rt_reuse_lean_unified", .code = RT_REUSE_LEAN_UNIFIED, .code_omm = RT_REUSE_LEAN_UNIFIED_OMM},
-      {.stem = "rt_reuse_near_unified", .code = RT_REUSE_NEAR_UNIFIED, .code_omm = RT_REUSE_NEAR_UNIFIED_OMM},
-      {.stem = "rt_reuse_compatible_unified", .code = RT_REUSE_COMPATIBLE_UNIFIED, .code_omm = RT_REUSE_COMPATIBLE_UNIFIED_OMM},
-      {.stem = "rt_reuse_boil_unified", .code = RT_REUSE_BOIL_UNIFIED},
   });
-  static constexpr size_t UNIFIED_PRIMARY_KERNELS = 2;
-  static constexpr size_t UNIFIED_GI_KERNELS = 7;
-  static_assert(UNIFIED_KERNELS.size() == UNIFIED_PRIMARY_KERNELS + UNIFIED_GI_KERNELS);
 #if defined(RENODX_UNIFIED_PT_MODULE)
   // ReSTIR PT's (R-1865), a list of its own (pt_set_), for the unified mode and the hybrid's Light Bounce, so no request waits for them.
   // src: spec:rtxpt@303b408:Rtxpt/SampleCommon/PTPipelineBaker.cpp:571, :725-740.
@@ -7602,18 +7385,6 @@ class RtScene12 {
   // The test route's Light Bounce request ORs this into rt_di_ok (dlaa_bridge.h: a CONTROL helper's test bit).
   static constexpr uint32_t UNIFIED_CONTROL_BOUNCE = 1u << 31;
 #endif
-  // The older unified GI (the hybrid's reuse as the mode's twins): ReSTIR PT took its place. RENODX_TW_TEST_GI_TWIN=1 (recorder and
-  // reference builds, tests only) runs it, as does a build without ReSTIR PT.
-  static bool GiTwinTest() {
-#if !defined(RENODX_UNIFIED_PT_MODULE)
-    return true;
-#elif defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-    static const bool asked = GetEnvironmentVariableW(L"RENODX_TW_TEST_GI_TWIN", nullptr, 0) != 0;
-    return asked;
-#else
-    return false;
-#endif
-  }
   // The trace request's bits that make its route (A9.2): the mode, its denoiser route, the features sent back to the hybrid
   // (a hybrid bit's change is that feature's mode event, a denoiser bit's a route event: A10.1).
   static constexpr uint32_t UNIFIED_HYBRID_BITS = dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI
@@ -7910,22 +7681,13 @@ class RtScene12 {
       const bool unified_asked = (di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0;
       // The worker (a player's U1 helper has no kernel: none starts).
       if constexpr (!UNIFIED_KERNELS.empty()) {
-#if defined(RENODX_UNIFIED_PT_PRIMARY)
-        if (unified_asked && !unified_set_.started) {
-          // The primary, then the GI stream's (U3), one all-or-none list.
-          unified_set_.kernels.assign(UNIFIED_KERNELS.begin(), UNIFIED_KERNELS.begin() + UNIFIED_PRIMARY_KERNELS);
-          if (GiTwinTest()) {
-            unified_set_.kernels.insert(unified_set_.kernels.end(), UNIFIED_KERNELS.end() - UNIFIED_GI_KERNELS, UNIFIED_KERNELS.end());
-          }
-        }
-#endif
         TakePipelines(&unified_set_, "The unified mode", unified_asked);
       }
       bool unified_made = !unified_set_.pipelines.empty();
 #if defined(RENODX_UNIFIED_PT_MODULE)
-      TakePipelines(&pt_set_, "ReSTIR PT", unified_asked && !GiTwinTest());
-      TakePipelines(&pt_material_set_, "ReSTIR PT with materials", unified_asked && !GiTwinTest() && HitsReadMaterials());
-      unified_made = unified_made && (GiTwinTest() || !pt_set_.pipelines.empty());
+      TakePipelines(&pt_set_, "ReSTIR PT", unified_asked);
+      TakePipelines(&pt_material_set_, "ReSTIR PT with materials", unified_asked && HitsReadMaterials());
+      unified_made = unified_made && !pt_set_.pipelines.empty();
 #endif
       // The frame's route (A9.2): the mode's word as it runs (its denoiser route and fallback bits); 0 where the hybrid runs
       // (not asked, or its pipelines not ready: U1 ships none, so always 0 in a player's helper).
@@ -8469,12 +8231,11 @@ class RtScene12 {
   }
   // ReSTIR PT for the hybrid's Light Bounce alone (R-2801).
   static bool AsksPtHybrid(uint32_t restir_flags) {
-    return !GiTwinTest() && (restir_flags & dlaa_bridge::RT_RESTIR_PT_BOUNCE) != 0
+    return (restir_flags & dlaa_bridge::RT_RESTIR_PT_BOUNCE) != 0
            && (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) != dlaa_bridge::RT_RESTIR_UNIFIED;
   }
   static bool AsksPt(uint32_t restir_flags) {
-    return !GiTwinTest()
-           && ((restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED || (restir_flags & dlaa_bridge::RT_RESTIR_PT_BOUNCE) != 0);
+    return (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED || (restir_flags & dlaa_bridge::RT_RESTIR_PT_BOUNCE) != 0;
   }
 #endif
 
@@ -9382,8 +9143,7 @@ class RtScene12 {
         // game's materials: those builds light every hit by its own light at any distance, so the fix is in them (rt_path.hlsli
         // HITS_LIT_THERE), and the rows' twins have none that reads the materials.
         // Not where the paths read SHaRC: they light a first surface by its own light at any distance [NV: RTX Remix
-        // integrator_indirect.slangh:938-951], all the fix does within 0.3 m (with rt_path.hlsli's fused reuse they take the screen's, and
-        // never knew the fix). So the paths' NRD builds run beside the row, too.
+        // integrator_indirect.slangh:938-951], all the fix does within 0.3 m. So the paths' NRD builds run beside the row, too.
         const bool paths_read_sharc = !reflections && sharc_path_pipeline_ && !sharc_refused_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
         bool test_rows = !rows_failed_ && !HitsReadMaterials() && !paths_read_sharc && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
         if (test_rows) {
@@ -9619,10 +9379,29 @@ class RtScene12 {
         constexpr bool pt_alone = false;
         constexpr bool pt_waits = false;
 #endif
+#if defined(RENODX_PATH_PROBE)
+        // RENODX_TW_PATH_PROBE=<mode>[,<rays a texel>] (tests): the paths' probe build at the bounce texels
+        // (rt_path.hlsli ProbeTexel). <mode>'s bits 0-7 = the kind, bits 16-23 = PROBE_FURNACE's albedo code
+        // (a = code / 200, 0: 0.5; rt_path.hlsli's "furnace's albedo" note); the rays go into bits 8-15, capped at 255
+        // here so they never spill into the albedo byte (ProbeTexel clamps them to 1..94).
+        static const uint32_t probe_asked = [] {
+          std::array<wchar_t, 32> value = {};
+          if (GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0u;
+          wchar_t* rays = nullptr;
+          const auto mode = static_cast<uint32_t>(std::wcstoul(value.data(), &rays, 10));
+          const unsigned long rays_asked = (*rays == L',') ? std::wcstoul(rays + 1, nullptr, 10) : 64ul;
+          return mode | (static_cast<uint32_t>(std::min(rays_asked, 255ul)) << 8);
+        }();
+        const uint32_t probe_mode = path_probe_pipeline_ ? probe_asked : 0u;
+        const bool probe_frame = path_traced && probe_mode != 0;
+#else
+        constexpr uint32_t probe_mode = 0;
+        constexpr bool probe_frame = false;
+#endif
         // ReSTIR GI in RTXDI's passes, or nothing shared [OURS OP-294: NVIDIA has no smaller sharing]: its samples first, so that neither part
         // stays where the other has no room.
         const uint32_t gi_scale = std::max(shared.rt_bounce_scale, 1u);
-        const bool shares = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && !pt_module && !pt_alone && !pt_waits && path_gi_pipeline_;
+        const bool shares = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && !pt_module && !pt_alone && !pt_waits && !probe_frame && path_gi_pipeline_;
         const uint64_t gi_bytes = GiReservoirBytes(gi_layout);
         const bool gi_asks = shares && !gi_refusal_.Waits(gi_bytes, frame);
         const bool gi_samples = gi_asks && EnsureHistory(HISTORY_REUSE, frame, gi_scale);
@@ -9640,7 +9419,6 @@ class RtScene12 {
         const bool light_was_kept = path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame;
         if (path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0) {
           flags |= PATH_AMBIENT;
-          if ((requested & dlaa_bridge::RT_PATH_SKY_APART) != 0) flags |= PATH_SKY_APART;
           path_ambient_frame_ = frame;
           path_kept_cube_ = (requested & dlaa_bridge::RT_PATH_KEPT_CUBE) != 0;
           path_sun_light_ = (requested & dlaa_bridge::RT_PATH_SUN_LIGHT) != 0;
@@ -9670,7 +9448,6 @@ class RtScene12 {
         }
         if (reuse) {
           flags |= PATH_REUSE | (reuse_parity_ != 0 ? PATH_REUSE_PARITY : 0u);
-          if ((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) flags |= PATH_PERMUTE;
           // RENODX_TW_REUSE_NO_TEMPORAL (tests): no history merged.
           static const bool no_temporal = GetEnvironmentVariableW(L"RENODX_TW_REUSE_NO_TEMPORAL", nullptr, 0) != 0;
           // Nor at a cut [NV: RTXPT Sample.cpp:2324-2325, its RTXDI pass, ReSTIR GI's reservoirs in it, made anew with ResetRealtimeCaches].
@@ -9842,7 +9619,7 @@ class RtScene12 {
             list->Dispatch((hits_width + 7) / 8, (hits_height + 7) / 8, 1);
           }
         };
-        // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
+        // Their soft shadows under Ray Reconstruction: the lights' radius.
         // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
         // one form) and NEE-AT's in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
         // ReSTIR PT's passes too: a light's size is part of it there whatever the denoiser [NV: RTXDI FullSample
@@ -9858,99 +9635,27 @@ class RtScene12 {
 #endif
         const float carried_light_size = ((neeat_paths || (first_kind & dlaa_bridge::RT_LIGHT_REAL) != 0) ? shared.rt_light_size : 0.f);
         set_light_size(carried_light_size);
-        // RENODX_TW_REUSE_NO_SPATIAL / _NO_VALIDATE / _NO_SKY / _SEEN_LIGHTS_FRAME (tests, read once): ReSTIR GI's
-        // parts left out (the last the raw paths' too); _SPATIAL_CLAMP / _SKY_DIRECTION / _NO_JACOBIAN_CUT / _HISTORY_PLAIN /
-        // _NEIGHBOUR_VISIBILITY / _JACOBIAN_SATURATE its bias suspects (PT DI step 2's G0); RENODX_TW_REUSE_BIAS=0 / 2 the spatial
-        // merge's bias correction, 1 / M / Raytraced (G1; Basic unset or 1), 3 its pairwise MIS (step 5's G2); _BOIL the boiling filter's pass, _BOIL_PLANT its test texel;
-        // _RTXDI (the reference build) RTXDI's spatial resampling in the reuse's place, its bias correction RENODX_TW_REUSE_BIAS's;
-        // _VALIDATE_* Validate's parts and _NO_HISTORY_CLAMP the history's ClampWeight (part C's bisection) (rt_path.hlsli).
-        // The suspects', G1's and Validate's switches (REUSE_SUSPECT_BITS) run only in the reference build's REUSE_TESTS
-        // shaders, which take the place of Near / Lean Reuse; the usual paths read only _VALIDATE_KEEP_LIGHT's, so that
-        // switch alone changes a player build's paths too. The kept light is RTXDI GI's handling of the radiance (its
-        // temporal reuse keeps the stored radiance, never a re-read: GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229;
-        // rt_path.hlsli Validate, REUSE_TEST_VALIDATE_KEEP_LIGHT). Validate's pass [REF kajiya: rtdgi diffuse_validate.rgen.hlsl:82, :97-104,
-        // restir_temporal.hlsl:328] and its refresh of the light (light_now) [REF kajiya: diffuse_validate.rgen.hlsl:89-90
-        // writes the re-traced radiance; OURS: HitLight at the stored hit, no 20 % hit-distance gate]; tying the kept light
-        // to the bias mode [OURS: unmeasured; R-1847's PIC-REF (Basic + kept / + _TEST_REUSE_REFRESH / + _NO_VALIDATE) picks].
-        // Without a log line: in any other build the usual shaders run;
-        // with SHaRC its paths do (the reuse is the tests'). _VALIDATE_RESCALE and _VALIDATE_KEEP_CHROMA mean nothing under TORCH_REGIR (the
-        // light now is a fresh T2 draw, not the sample's own: rt_path.hlsli Validate; pd3c_ Nit 6).
-        // RENODX_TW_UNIFIED_PAIRED / _PERMUTE_HASH / _PERMUTE_CONSTANT / _DUAL_MOTION / _B6 / _RTXDI_DEFAULTS: the unified
-        // mode's GI arms (U3 items 4, 5, 6, 9, 10; rt_reuse_bits.h), read by its twins only, never suspects (the mode
-        // stays on).
-        static const uint32_t reuse_tests = [] {
-          uint32_t tests = 0;
-          for (const auto& [name, bit] : {std::pair{L"RENODX_TW_REUSE_NO_SPATIAL", REUSE_TEST_NO_SPATIAL}, std::pair{L"RENODX_TW_REUSE_NO_VALIDATE", REUSE_TEST_NO_VALIDATE},
-                                          std::pair{L"RENODX_TW_REUSE_NO_SKY", REUSE_TEST_NO_SKY},
-                                          std::pair{L"RENODX_TW_REUSE_SEEN_LIGHTS_FRAME", REUSE_TEST_SEEN_LIGHTS_FRAME},
-                                          std::pair{L"RENODX_TW_REUSE_SPATIAL_CLAMP", REUSE_TEST_SPATIAL_CLAMP}, std::pair{L"RENODX_TW_REUSE_SKY_DIRECTION", REUSE_TEST_SKY_DIRECTION},
-                                          std::pair{L"RENODX_TW_REUSE_NO_JACOBIAN_CUT", REUSE_TEST_NO_JACOBIAN_CUT}, std::pair{L"RENODX_TW_REUSE_HISTORY_PLAIN", REUSE_TEST_HISTORY_PLAIN},
-                                          std::pair{L"RENODX_TW_REUSE_NEIGHBOUR_VISIBILITY", REUSE_TEST_NEIGHBOUR_VISIBILITY},
-                                          std::pair{L"RENODX_TW_REUSE_JACOBIAN_SATURATE", REUSE_TEST_JACOBIAN_SATURATE},
-                                          std::pair{L"RENODX_TW_REUSE_BOIL", REUSE_TEST_BOIL}, std::pair{L"RENODX_TW_REUSE_BOIL_PLANT", REUSE_TEST_BOIL_PLANT},
-                                          std::pair{L"RENODX_TW_REUSE_RTXDI", REUSE_TEST_RTXDI},
-                                          std::pair{L"RENODX_TW_REUSE_VALIDATE_NO_DROP", REUSE_TEST_VALIDATE_NO_DROP},
-                                          std::pair{L"RENODX_TW_REUSE_VALIDATE_KEEP_LIGHT", REUSE_TEST_VALIDATE_KEEP_LIGHT},
-                                          std::pair{L"RENODX_TW_REUSE_VALIDATE_NO_CUTS", REUSE_TEST_VALIDATE_NO_CUTS},
-                                          std::pair{L"RENODX_TW_REUSE_VALIDATE_RESCALE", REUSE_TEST_VALIDATE_RESCALE},
-                                          std::pair{L"RENODX_TW_REUSE_VALIDATE_NO_INVALIDITY", REUSE_TEST_VALIDATE_NO_INVALIDITY},
-                                          std::pair{L"RENODX_TW_REUSE_VALIDATE_KEEP_CHROMA", REUSE_TEST_VALIDATE_KEEP_CHROMA},
-                                          std::pair{L"RENODX_TW_REUSE_NO_HISTORY_CLAMP", REUSE_TEST_NO_HISTORY_CLAMP},
-                                          std::pair{L"RENODX_TW_REUSE_VALIDATE_NO_CACHE", REUSE_TEST_VALIDATE_NO_CACHE},
-                                          std::pair{L"RENODX_TW_UNIFIED_PAIRED", REUSE_UNIFIED_PAIRED},
-                                          std::pair{L"RENODX_TW_UNIFIED_PERMUTE_HASH", REUSE_UNIFIED_PERMUTE_HASH},
-                                          std::pair{L"RENODX_TW_UNIFIED_PERMUTE_CONSTANT", REUSE_UNIFIED_PERMUTE_CONSTANT},
-                                          std::pair{L"RENODX_TW_UNIFIED_DUAL_MOTION", REUSE_UNIFIED_DUAL_MOTION},
-                                          std::pair{L"RENODX_TW_UNIFIED_B6", REUSE_UNIFIED_B6},
-                                          std::pair{L"RENODX_TW_UNIFIED_RTXDI_DEFAULTS", REUSE_UNIFIED_RTXDI_DEFAULTS},
-                                          std::pair{L"RENODX_TW_UNIFIED_OURS", REUSE_UNIFIED_OURS}}) {
-            if (GetEnvironmentVariableW(name, nullptr, 0) != 0) {
-              tests |= bit;
-            }
-          }
-          // R-1940: unset, Basic, every hybrid reuse build's own (rt_path.hlsli REUSE_SUSPECTS: RTXDI GI's default,
-          // RTXDI-Library Source/ReSTIRGI.cpp:54), so the tests' builds differ from it by their switches alone; 0 (any
-          // value but 1-3) 1 / M, the default before it.
-          tests |= REUSE_BIAS_BASIC;
-          std::array<wchar_t, 8> bias = {};
-          if (GetEnvironmentVariableW(L"RENODX_TW_REUSE_BIAS", bias.data(), static_cast<DWORD>(bias.size())) != 0) {
-            tests &= ~REUSE_BIAS_BASIC;
-            switch (std::wcstoul(bias.data(), nullptr, 10)) {
-              case 1:
-                tests |= REUSE_BIAS_BASIC;
-                break;
-              case 2:
-                tests |= REUSE_BIAS_RAYTRACED;
-                break;
-              case 3:
-                tests |= REUSE_BIAS_PAIRWISE;
-                break;
-              default:
-                break;
-            }
-          }
-          return tests;
-        }();
-        // Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED, older addons never set it): Validate's kept light in the paths' constants;
-        // the reuse is the plain one, since R-1940 G1 Basic itself. The kept light
-        // is RTXDI GI's form (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); the Validate pass and its refresh
-        // are kajiya's [REF, above]; tying the bit to the bias mode is [OURS: unmeasured; R-1847's PIC-REF picks]. With
-        // RT_PATH_REUSE_BALANCED_RAYTRACED (older addons never set it) its REUSE_BALANCED_RAYTRACED twin (G1 Raytraced) where
-        // those were made, else Basic.
-        const bool balanced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED) != 0;
-        // RENODX_TW_TEST_REUSE_REFRESH (recorder / reference builds, tests only: R-1847's PIC-REF arm): Basic without the kept
-        // light, so Validate refreshes it (light_now) as the other reuse forms do.
+        // RENODX_TW_REUSE_SEEN_LIGHTS_FRAME (tests).
+        static const uint32_t reuse_tests = (GetEnvironmentVariableW(L"RENODX_TW_REUSE_SEEN_LIGHTS_FRAME", nullptr, 0) != 0) ? REUSE_TEST_SEEN_LIGHTS_FRAME : 0u;
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-        static const bool keep_light = GetEnvironmentVariableW(L"RENODX_TW_TEST_REUSE_REFRESH", nullptr, 0) == 0;
-#else
-        constexpr bool keep_light = true;
+        // The switches of the reuse that was ours: an old job that still sets one would measure RTXDI's passes under its name.
+        if (!std::exchange(gone_switches_told_, true)) {
+          for (const std::string_view name : {"RENODX_TW_REUSE_NO_SPATIAL", "RENODX_TW_REUSE_NO_VALIDATE", "RENODX_TW_REUSE_NO_SKY", "RENODX_TW_REUSE_SPATIAL_CLAMP",
+                                              "RENODX_TW_REUSE_SKY_DIRECTION", "RENODX_TW_REUSE_NO_JACOBIAN_CUT", "RENODX_TW_REUSE_HISTORY_PLAIN",
+                                              "RENODX_TW_REUSE_NEIGHBOUR_VISIBILITY", "RENODX_TW_REUSE_JACOBIAN_SATURATE", "RENODX_TW_REUSE_BIAS", "RENODX_TW_REUSE_BOIL",
+                                              "RENODX_TW_REUSE_BOIL_OFF", "RENODX_TW_REUSE_BOIL_PLANT", "RENODX_TW_REUSE_BOIL_PLANT_EMPTY", "RENODX_TW_REUSE_BOIL_PLANT_KEEP",
+                                              "RENODX_TW_REUSE_RTXDI", "RENODX_TW_REUSE_COMPATIBLE", "RENODX_TW_REUSE_LEAN", "RENODX_TW_REUSE_NEAR",
+                                              "RENODX_TW_REUSE_VALIDATE_NO_DROP", "RENODX_TW_REUSE_VALIDATE_KEEP_LIGHT", "RENODX_TW_REUSE_VALIDATE_NO_CUTS",
+                                              "RENODX_TW_REUSE_VALIDATE_RESCALE", "RENODX_TW_REUSE_VALIDATE_NO_INVALIDITY", "RENODX_TW_REUSE_VALIDATE_KEEP_CHROMA",
+                                              "RENODX_TW_REUSE_VALIDATE_NO_CACHE", "RENODX_TW_REUSE_NO_HISTORY_CLAMP", "RENODX_TW_UNIFIED_PAIRED",
+                                              "RENODX_TW_UNIFIED_PERMUTE_HASH", "RENODX_TW_UNIFIED_PERMUTE_CONSTANT", "RENODX_TW_UNIFIED_DUAL_MOTION", "RENODX_TW_UNIFIED_B6",
+                                              "RENODX_TW_UNIFIED_RTXDI_DEFAULTS", "RENODX_TW_UNIFIED_OURS", "RENODX_TW_TEST_GI_TWIN", "RENODX_TW_TEST_REUSE_REFRESH"}) {
+            if (GetEnvironmentVariableA(name.data(), nullptr, 0) != 0) {
+              slow_report_ += std::format("{}[TW ray tracing] Test: {} is gone: this run is INVALID.", (slow_report_.empty() ? "" : "\n"), name);
+            }
+          }
+        }
 #endif
-        // Bounce History Check (the player's row, rt_restir_flags): RTXDI's form, Validate's pass left out (REUSE_TEST_NO_VALIDATE,
-        // every bounce path's Validate; the reflections' own history keeps theirs) [REF RTXDI GI/TemporalResampling.hlsli:171,
-        // GI/Reservoir.hlsli:229]; kajiya's, its refresh in Basic too (no kept light) [REF kajiya rtdgi
-        // diffuse_validate.rgen.hlsl:89-90]. Neither: today's.
-        const bool history_rtxdi = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_RTXDI) != 0;
-        const bool history_kajiya = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA) != 0;
 #if defined(RENODX_REGIR)
         const bool regir = torch_light && listed_lights_ != 0 && (neeat_paths || EnsureTorchCells());
         // T1: the trace's torch light at the render pixels this frame (the last paths' row on); only with T2, which covers
@@ -9998,8 +9703,7 @@ class RtScene12 {
             // Torch Light in Path-Traced GI (RT_PATH_TORCH_LIGHT): the
             // local lights on the screen's surfaces a path meets too (LIGHTS_IN_PATHS). Sky Light at Path End
             // (RT_PATH_TAIL_SKY, the paths' or the reflections' request): LIGHTS_TAIL_SKY. Short Ray Light Fix
-            // (RT_PATH_SHORT_RANGE): LIGHTS_SHORT_RANGE. Ray Reconstruction (RT_PATH_RECONSTRUCTED, with or without ReSTIR GI):
-            // LIGHTS_RECONSTRUCTED (the Own Sky Rays' white form, R-1819 C4). A reflections request's roughness guide in its
+            // (RT_PATH_SHORT_RANGE): LIGHTS_SHORT_RANGE. A reflections request's roughness guide in its
             // lobe's linear roughness (RT_REFLECTION_LOBE_GUIDE, R-2033): LIGHTS_LOBE_GUIDE; its occlusion's rays round the normal
             // (RT_REFLECTION_OCCLUSION_NORMAL): LIGHTS_OCCLUSION_NORMAL.
             .lights_in_bounce = (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
@@ -10012,7 +9716,6 @@ class RtScene12 {
                                 | (rays_step ? LIGHTS_ONE_RAY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)
-                                | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? LIGHTS_RECONSTRUCTED : 0u)
                                 | ((reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LOBE_GUIDE) != 0)
                                        ? LIGHTS_LOBE_GUIDE
                                        : 0u)
@@ -10020,11 +9723,7 @@ class RtScene12 {
                                        ? LIGHTS_OCCLUSION_NORMAL
                                        : 0u)
                                 | (water_waves ? LIGHTS_WATER_LOBE : 0u),
-            // Balanced ReSTIR Light's kept light (RTXDI GI's stored radiance): the test bit the player's paths read
-            // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
-            // [OURS: no measurement; R-1847's PIC-REF picks].
-            .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
-                           | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
+            .reuse_tests = reuse_tests,
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
             // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),
             // RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312]. A change empties the cache
@@ -10101,29 +9800,7 @@ class RtScene12 {
         // voxel answers there before the second and half of them only at the third, so a path of 2 would hand back too little light.
         constants.sharc_grid = SharcGridWord(sharc_blocks, (sharc_target != 0 && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) == 0) ? 2u : 4u, sharc_target != 0);
         constants.sharc_jitter = sharc_grid.jitter;
-#if defined(RENODX_PATH_PROBE)
-        // RENODX_TW_PATH_PROBE=<mode>[,<rays a texel>] (tests): the paths' probe build at the bounce texels
-        // (rt_path.hlsli ProbeTexel). <mode>'s bits 0-7 = the kind, bits 16-23 = PROBE_FURNACE's albedo code
-        // (a = code / 200, 0: 0.5; rt_path.hlsli's "furnace's albedo" note); the rays go into bits 8-15, capped at 255
-        // here so they never spill into the albedo byte (ProbeTexel clamps them to 1..94).
-        static const uint32_t probe_mode = [] {
-          std::array<wchar_t, 32> value = {};
-          if (GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0u;
-          wchar_t* rays = nullptr;
-          const auto mode = static_cast<uint32_t>(std::wcstoul(value.data(), &rays, 10));
-          const unsigned long rays_asked = (*rays == L',') ? std::wcstoul(rays + 1, nullptr, 10) : 64ul;
-          return mode | (static_cast<uint32_t>(std::min(rays_asked, 255ul)) << 8);
-        }();
-        constants.probe_mode = path_probe_pipeline_ ? probe_mode : 0u;
-        const bool probe_frame = path_traced && constants.probe_mode != 0;
-#else
-        constexpr bool probe_frame = false;
-#endif
-#if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
-        const bool probe_twin = path_probe_unified_pipeline_ != nullptr;  // the probe frame may run the mode's GI
-#else
-        constexpr bool probe_twin = false;
-#endif
+        constants.probe_mode = probe_mode;
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each
         // of sharc_grid's blocks) and resolve, once a frame, by the paths' request (sharc_frame_), then the paths and the
         // reflections read it (their SHaRC variants).
@@ -10147,221 +9824,8 @@ class RtScene12 {
 #else
         constexpr bool sharc_held = false;
 #endif
-        // ReSTIR GI's suspects or a bias correction other than Basic asked (tests; no bias bit: 1 / M, RENODX_TW_REUSE_BIAS=0):
-        // the compute paths' and the reuse's REUSE_TESTS builds (not with SHaRC; with SER the same picture).
-        const bool reuse_suspects = reuse && path_tests_pipeline_
-                                    && ((reuse_tests & REUSE_SUSPECT_BITS) != 0
-                                        || (reuse_tests & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_BIAS_PAIRWISE)) == 0);
-        const bool rtxdi_asked = reuse_rtxdi_pipeline_ && (reuse_tests & REUSE_TEST_RTXDI) != 0;
-        // The GI stream in the unified mode (U3; unified_pt.md A8.1, A8.2): its paths, boiling filter and reuse run their
-        // -D UNIFIED_PT twins (gi_state) when the Light Bounce asks the mode (RT_RESTIR_UNIFIED, not sent back to the hybrid:
-        // R-797) and the mode's primary ran this frame (unified_primary_frame_: the mode's pipelines adopted, this frame's
-        // route, U2's predicate). A frame whose hybrid pick has no twin runs the hybrid's GI, paths and reuse alike, never
-        // one of each: the RTXDI GI contest, the tests' builds,
-        // the probe frame (unless its twin rt_path_probe_unified was built: K-U3's helper streams), the test rows' twins,
-        // SHaRC (U3's optional pairs are not built yet), a SwapStem of rt_path or rt_reuse (a lab A/B: the twin would run in
-        // the swapped stem's place on both sides, R-1796 S2). Path Tracing SER asked: the mode's compute paths, as the
-        // hybrid's with no SER library.
-#if defined(RENODX_UNIFIED_PT_PRIMARY)
-        const bool unified_asked = (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED;
-#if defined(RENODX_RECORDER)
-        const auto swapped = [&](const std::string& stem, const ComPtr<ID3D12PipelineState>& pipeline) {
-          const auto base = base_pipelines_.find(stem);
-          return base != base_pipelines_.end() && base->second.Get() != pipeline.Get();
-        };
-        const bool gi_swapped = !base_pipelines_.empty() && (swapped("rt_path", path_pipeline_) || swapped("rt_reuse", reuse_pipeline_));
-#else
-        constexpr bool gi_swapped = false;  // SwapStem: recorder builds only
-#endif
-        // The terms that keep the GI out of the mode, each with its Log Details word (one list: the predicate and the line).
-        const std::array<std::pair<bool, const char*>, 10> gi_terms = {{{!GiTwinTest(), " ReSTIR PT"},
-                                                                         {!path_traced, " no paths"},
-                                                                         {!unified_asked, " not asked"},
-                                                                         {unified_primary_frame_ != frame, " no primary"},
-                                                                         {rtxdi_asked, " rtxdi"},
-                                                                         {reuse_suspects, " tests"},
-                                                                         {probe_frame && !probe_twin, " probe"},
-                                                                         {test_rows, " rows"},
-                                                                         {sharc, " sharc"},
-                                                                         {gi_swapped, " swap"}}};
-        uint32_t gi_reasons = 0;
-        for (size_t index = 0; index < gi_terms.size(); ++index) {
-          const auto& [on, word] = gi_terms[index];
-          if (on) {
-            gi_reasons |= 1u << index;
-          }
-        }
-        const bool unified_gi = gi_reasons == 0;
-        // Its entry: the first frame it runs the mode after one it did not, whatever U1's mode event saw (the reset below
-        // and the [K6] entry line read this one value).
-        const bool unified_gi_entry = unified_gi && (unified_gi_frame_ == UINT32_MAX || unified_gi_frame_ + 1 != frame);
-        // Its histories (A10.1): M = 0 (no temporal merge) on its own entry, a cut, a size, a stream or a scene row, a frame
-        // gap or a new scene; kept on a route change. The hybrid's GI keeps its own rule,
-        // but takes none from the mode.
-        if (unified_gi_entry || (unified_gi && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_STREAM | UNIFIED_EVENT_SCENE
-                                                                   | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) != 0)) {
-          constants.flags &= ~PATH_REUSE_HISTORY;
-        }
-        // Log Details: a Light Bounce frame whose GI does not run the mode (the hybrid's GI runs), and why: "leaves" the
-        // frame after a mode frame; "waits" while the mode is asked and the reasons change (so a run whose GI never enters
-        // says why once, R-1796 NIT 10); its entry and kernels after the reuse. No counter: on change only.
-        if (!reflections && !unified_gi) {
-          const bool left = unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame;
-          // The mode's reservoirs hold the light clear, this GI's with the haze and the smoke of its way (rt_path.hlsli PathTraceTexel).
-          if (left) {
-            constants.flags &= ~PATH_REUSE_HISTORY;
-          }
-          if (details_ && GiTwinTest() && (left || (unified_asked && gi_reasons != unified_gi_reasons_))) {
-            std::string words;
-            for (const auto& [on, word] : gi_terms) {
-              if (on) {
-                words += word;
-              }
-            }
-            slow_report_ += std::format("{}[TW ray tracing] Unified mode GI {} at frame {}:{}.", (slow_report_.empty() ? "" : "\n"),
-                                        (left ? "leaves" : "waits"), frame, words);
-          }
-          unified_gi_reasons_ = (unified_asked ? gi_reasons : 0u);
-        }
-        // The mode's twin of the hybrid's GI pipeline (one of UNIFIED_KERNELS' GI run, found by its stem), its stem added to the
-        // frame's GI kernels (Log Details only: the [K6] line's text); the hybrid's own outside the mode. Balanced ReSTIR Light's
-        // Raytraced reuse has the plain one's: the mode's reuse traces both ways either way (rt_path.hlsli REUSE_SUSPECTS). No twin
-        // (a pick the unified_gi terms missed): the hybrid's pipeline and a "(no twin: <stem>)" word in the kernels line.
-        struct GiTwin {
-          ID3D12PipelineState* hybrid = nullptr;
-          std::string_view stem;
-        };
-        std::string gi_kernels;
-        const auto gi_state = [&](ID3D12PipelineState* hybrid) {
-          if (!unified_gi) return hybrid;
-          const std::array<GiTwin, 11> twins = {{
-              {.hybrid = path_pipeline_.Get(), .stem = "rt_path_unified"},
-              {.hybrid = path_one_pipeline_.Get(), .stem = "rt_path_one_unified"},
-              {.hybrid = reuse_pipeline_.Get(), .stem = "rt_reuse_unified"},
-              {.hybrid = reuse_lean_pipeline_.Get(), .stem = "rt_reuse_lean_unified"},
-              {.hybrid = reuse_near_pipeline_.Get(), .stem = "rt_reuse_near_unified"},
-              {.hybrid = reuse_balanced_raytraced_pipelines_[0].Get(), .stem = "rt_reuse_unified"},
-              {.hybrid = reuse_balanced_raytraced_pipelines_[1].Get(), .stem = "rt_reuse_lean_unified"},
-              {.hybrid = reuse_balanced_raytraced_pipelines_[2].Get(), .stem = "rt_reuse_near_unified"},
-              {.hybrid = reuse_compatible_pipeline_.Get(), .stem = "rt_reuse_compatible_unified"},
-              {.hybrid = reuse_compatible_balanced_raytraced_pipeline_.Get(), .stem = "rt_reuse_compatible_unified"},
-              {.hybrid = reuse_boil_pipeline_.Get(), .stem = "rt_reuse_boil_unified"},
-          }};
-          const auto twin = std::ranges::find(twins, hybrid, &GiTwin::hybrid);
-          const std::string_view stem = (twin == twins.end() ? std::string_view("?") : twin->stem);
-          const auto kernel = std::ranges::find(unified_set_.kernels, stem, &UnifiedKernel::stem);
-          if (kernel == unified_set_.kernels.end()) {
-            // Said in the frame's [K6] kernels line (Log Details), not a CRT assert dialog (the helper keeps asserts on).
-            if (details_) {
-              gi_kernels += std::format(" (no twin: {})", stem);
-            }
-            return hybrid;
-          }
-          if (details_) {
-            gi_kernels += std::format(" {}", stem);
-          }
-          return unified_set_.pipelines[kernel - unified_set_.kernels.begin()].compute.Get();
-        };
-#else
-        constexpr bool unified_gi = false;
-        const auto gi_state = [](ID3D12PipelineState* hybrid) { return hybrid; };
-#endif
-#if defined(RENODX_UNIFIED_PT_PRIMARY)
-        // U3 item 4's arm (RENODX_TW_UNIFIED_PAIRED: REUSE_UNIFIED_PAIRED; the mode's reuse keeps its random neighbours until
-        // Q-U3 names a default): Falcor's paired-neighbour patterns, uploaded at the first mode frame that asks and kept
-        // until Close (0.8 MB): 16 words of tiles' starts (in uint16s after them) and sizes, then the tiles' uint16s two a
-        // word (rt_path.hlsli ReuseNeighbourTexel). Not made: the arm off, said once. Outside the mode: never read.
-        if (unified_gi && (constants.reuse_tests & REUSE_UNIFIED_PAIRED) != 0 && !pairing_ && !pairing_failed_) {
-          constexpr std::array<std::span<const uint32_t>, 2> SIZES = {pairing::DEFAULT_SIZES, pairing::NEAR_SIZES};
-          constexpr std::array<std::span<const uint16_t>, 2> DELTAS = {pairing::DEFAULT_DELTAS, pairing::NEAR_DELTAS};
-          // rt_path.hlsli ReuseNeighbourTexel: Near's tiles start at 5 (`5u + neighbour`).
-          static_assert(pairing::DEFAULT_SIZES.size() == 5 && pairing::NEAR_SIZES.size() == 3 && PAIRING_TILES == 8);
-          const uint64_t bytes = (uint64_t{2 * PAIRING_TILES} * 4) + (((pairing::DEFAULT_DELTAS.size() + pairing::NEAR_DELTAS.size() + 1) / 2) * 4);
-          ComPtr<ID3D12Resource> upload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-          pairing_ = Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-          void* mapped = nullptr;
-          HRESULT map_result = S_OK;
-          if (upload && pairing_) {
-            map_result = upload->Map(0, nullptr, &mapped);
-          }
-          if (!upload || !pairing_ || FAILED(map_result)) {
-            const std::string failed = (!upload ? std::string("its upload buffer")
-                                                : (!pairing_ ? std::string("its buffer") : std::format("Map (0x{:08X})", static_cast<uint32_t>(map_result))));
-            slow_report_ += std::format("{}[TW ray tracing] Unified mode GI: its paired-neighbour patterns could not be made ({} KB, {} failed): the paired arm off.",
-                                        (slow_report_.empty() ? "" : "\n"), bytes >> 10, failed);
-            pairing_.Reset();
-            pairing_failed_ = true;
-          } else {
-            auto* words = static_cast<uint32_t*>(mapped);
-            auto* deltas = reinterpret_cast<uint16_t*>(words + (2 * PAIRING_TILES));
-            uint32_t tile = 0;
-            uint32_t start = 0;
-            for (size_t set = 0; set < SIZES.size(); ++set) {
-              std::ranges::copy(DELTAS[set], deltas + start);
-              for (const uint32_t size : SIZES[set]) {
-                words[tile] = start;
-                words[PAIRING_TILES + tile] = size;
-                start += size * size;
-                ++tile;
-              }
-            }
-            assert(start == pairing::DEFAULT_DELTAS.size() + pairing::NEAR_DELTAS.size());
-            upload->Unmap(0, nullptr);
-            list->CopyBufferRegion(pairing_.Get(), 0, upload.Get(), 0, bytes);
-            const D3D12_RESOURCE_BARRIER to_read = Transition(pairing_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            list->ResourceBarrier(1, &to_read);
-            releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
-          }
-        }
-        // U3 item 10's arm (RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's permutation off here (its kept light and boiling
-        // filter, on at 0.2, Source\ReSTIRGI.cpp :42-48, are the mode's default since R-1812, below; set here too so the
-        // arm stays whole beside RENODX_TW_UNIFIED_OURS); rt_reuse_bits.h names the rest and what the arm keeps of ours.
-        const bool rtxdi_defaults = unified_gi && (constants.reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0;
-        if (rtxdi_defaults) {
-          constants.flags &= ~PATH_PERMUTE;
-          constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT | REUSE_TEST_BOIL;
-        } else {
-          constants.reuse_tests &= ~REUSE_UNIFIED_RTXDI_DEFAULTS;  // not half an arm: its W form needs the Basic twin
-        }
-        // R-1812 (fqfx12b M1): the mode's default is RTXDI GI's set, its kept light and boiling filter here (history 8
-        // and age 30: rt_path.hlsli); RENODX_TW_UNIFIED_OURS (an arm) keeps ours: Validate's relight, no filter.
-        if (unified_gi && (constants.reuse_tests & REUSE_UNIFIED_OURS) == 0) {
-          constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT | REUSE_TEST_BOIL;
-        }
-        // The hybrid's ReSTIR GI takes RTXDI GI's boiling filter too, at 0.2, Ray Reconstruction on or off [NV: RTXDI-Library
-        // Source\ReSTIRGI.cpp:42-48; only ReSTIR PT turns it off under RR, ReSTIRPT.cpp:93-99]: a host bit, the filter's
-        // pass before the reuse (below). RENODX_TW_REUSE_BOIL_OFF (tests): today's hybrid, no filter; in reference builds
-        // the unified mode's filter too (RENODX_BOIL_PLANT, below: the plant's P_off / N_off rows).
-        static const bool hybrid_boil_off = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_OFF", nullptr, 0) != 0;
-        if (reuse && !unified_gi && reuse_boil_pipeline_ && !hybrid_boil_off) {
-          constants.reuse_tests |= REUSE_TEST_BOIL;
-        }
-#if defined(RENODX_BOIL_PLANT)
-        // The plant's tests (reference builds): the switch leaves the mode's filter off too (the twin's plant-only rows).
-        if (unified_gi && hybrid_boil_off) {
-          constants.reuse_tests &= ~REUSE_TEST_BOIL;
-        }
-#endif
-        if (unified_gi && pairing_) {
-          const D3D12_UNORDERED_ACCESS_VIEW_DESC pairing_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                                 .Buffer = {.NumElements = static_cast<UINT>(pairing_->GetDesc().Width / 4)}};
-          device_->CreateUnorderedAccessView(pairing_.Get(), nullptr, &pairing_view, Descriptor(PAIRING));
-        } else {
-          constants.reuse_tests &= ~REUSE_UNIFIED_PAIRED;
-        }
-#else
-        constexpr bool rtxdi_defaults = false;
-#endif
-        // Matched ReSTIR Neighbours (the reuse's pick below; out here for the [K6] line: its twins have no paired arm).
-        static const bool compatible_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0;
-        const bool compatible = reuse && reuse_compatible_pipeline_
-                                && ((restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0 || compatible_test);
-        // ReSTIR GI in RTXDI's own form (R-2377; rt_gi_bridge.hlsli), Basic or Ray Traced: RTXDI's two bias corrections. The fused reuse of
-        // rt_path.hlsli runs for tests alone: the probe, a swapped stem and its own test switches (but the mode's arms).
-        constexpr uint32_t GI_OTHER_TESTS = (REUSE_TEST_NO_SPATIAL | REUSE_TEST_NO_VALIDATE | REUSE_TEST_NO_SKY | REUSE_TEST_SEEN_LIGHTS_FRAME | REUSE_SUSPECT_BITS
-                                             | REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT | REUSE_TEST_RTXDI);
+        // ReSTIR GI in RTXDI's own form (R-2377; rt_gi_bridge.hlsli), Basic or Ray Traced: RTXDI's two bias corrections.
         const bool gi_raytraced = version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0 && gi_spatial_raytraced_pipeline_;
-        const bool gi_rtxdi = reuse && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light && (reuse_tests & GI_OTHER_TESTS) == 0;
         // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
         // 2 the bright spots' filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation;
         // 64 RTXPT's boiling filter (0.35, on the kept samples) for the filter of the shown light, 128 the own path's sample for it
@@ -10380,28 +9844,25 @@ class RtScene12 {
 #else
         constexpr uint32_t gi_off = 0;
 #endif
-        // The reuse before RTXDI's passes, the probe and ReSTIR PT know no field (none of them runs with RTXDI's passes: gi_layout).
-        if ((reuse && !gi_rtxdi) || probe_frame || pt_module) {
+        // The probe and ReSTIR PT know no field (neither runs with RTXDI's passes: gi_layout).
+        if (probe_frame || pt_module) {
           bounce_field = 0;
         }
         constants.bounce_field = ((reflections && gi_frame_ == frame) ? gi_field_ : bounce_field);
         constants.smoke_store = smoke_store;
         light_field = bounce_field;
         const uint32_t paths_width = (bounce_field != 0) ? (shared.rt_bounce_width + 1) / 2 : shared.rt_bounce_width;
-        if (gi_rtxdi) {
-          constants.flags &= ~PATH_SKY_APART;  // the sky's samples are in the reservoirs [REF RTXPT PathTracer.hlsli:256-266]
-        }
-        // The two forms keep different histories: none after a frame of the other, nor across Path-Traced Ambient's switch (the sky's
-        // samples kept from before it would fail the final ray, a darker bounce for up to their age limit).
+        // No history after a frame without these passes, nor across Path-Traced Ambient's switch (the sky's samples kept from before it
+        // would fail the final ray, a darker bounce for up to their age limit).
         // The Light Bounce's requests alone: a reflections request has neither the reuse nor PATH_AMBIENT, and that bit is its
         // PATH_REFLECT_WHOLE.
         if (path_traced) {
           const bool gi_ambient = (constants.flags & PATH_AMBIENT) != 0;
-          if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_ || bounce_field != ((gi_field_ != 0) ? 3 - gi_field_ : 0)))) {
+          if (reuse != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (reuse && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_ || bounce_field != ((gi_field_ != 0) ? 3 - gi_field_ : 0)))) {
             constants.flags &= ~PATH_REUSE_HISTORY;
           }
 #if defined(RENODX_NRD)
-          bounce_sheets = gi_ambient && (constants.flags & PATH_GUIDES) != 0;  // no direction for NRD with the older reuse (nrd_direction_written_)
+          bounce_sheets = gi_ambient && (constants.flags & PATH_GUIDES) != 0;
 #endif
           gi_ambient_ = gi_ambient;
         }
@@ -10409,7 +9870,7 @@ class RtScene12 {
         // NRD Exact Light: where NRD cleans what these passes make, with the ray-traced bias correction (Basic keeps its weights and filter).
         // Only with its 32 bits: 16 lose more of the light that these weights make (3.3% of a street's, 2.1% without the three).
         const bool nrd_in_32_bits = nrd_signal != nullptr && nrd_signal->denoiser && nrd_signal->denoiser->promote_float16_to_32 && !rrg_runs;
-        bool gi_exact = gi_rtxdi && gi_raytraced && path_traced && (nrd_in_32_bits || (gi_off & 256u) != 0);
+        bool gi_exact = reuse && gi_raytraced && path_traced && (nrd_in_32_bits || (gi_off & 256u) != 0);
         if (gi_exact && !std::exchange(gi_exact_tried_, true)
             && !((dxr12_ ? MakePso(std::data(RT_GI_TEMPORAL_EXACT_OMM), std::size(RT_GI_TEMPORAL_EXACT_OMM), &gi_temporal_exact_pipeline_)
                          : MakePso(std::data(RT_GI_TEMPORAL_EXACT), std::size(RT_GI_TEMPORAL_EXACT), &gi_temporal_exact_pipeline_))
@@ -10421,7 +9882,7 @@ class RtScene12 {
 #else
         constexpr bool gi_exact = false;
 #endif
-        const uint32_t gi_mode = (gi_rtxdi ? (gi_exact ? 3u : (gi_raytraced ? 2u : 1u)) : 0u);
+        const uint32_t gi_mode = (reuse ? (gi_exact ? 3u : (gi_raytraced ? 2u : 1u)) : 0u);
         if (path_traced && gi_mode != gi_logged_) {
           gi_logged_ = gi_mode;
           constexpr std::array<const char*, 4> GI_MODES = {"off", "on", "on, ray-traced bias correction", "on, ray-traced bias correction, exact light for NRD"};
@@ -11040,17 +10501,17 @@ class RtScene12 {
         // Not beside AMD, which takes a ray's own distance: theirs is compressed for REBLUR (rt_path.hlsli NRD_HIT_CLAMP). ReSTIR PT
         // leaves its own first ray's, uncompressed (PT_NRD).
 #if defined(CONTROL_PT_NRD_COMPRESSED)  // tests only: its metres read as compressed numbers
-        const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows;
+        const bool nrd_paths = nrd_light && !rrg_runs && !test_rows;
 #else
-        const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows && !pt_module;
+        const bool nrd_paths = nrd_light && !rrg_runs && !test_rows && !pt_module;
 #endif
 #endif
         // One ray a texel: its own build (the same picture in fewer registers).
         const ComPtr<ID3D12PipelineState>* path_build = std::addressof(path_pipeline_);
         if (sharc) {
-          const ComPtr<ID3D12PipelineState>& one_ray = (gi_rtxdi ? sharc_path_gi_pipeline_ : sharc_path_one_pipeline_);
+          const ComPtr<ID3D12PipelineState>& one_ray = (reuse ? sharc_path_gi_pipeline_ : sharc_path_one_pipeline_);
           path_build = std::addressof((constants.samples == 1) ? one_ray : sharc_path_pipeline_);
-        } else if (gi_rtxdi) {
+        } else if (reuse) {
           path_build = std::addressof(path_gi_pipeline_);
         } else if (constants.samples == 1 && path_one_pipeline_) {
           path_build = std::addressof(path_one_pipeline_);
@@ -11066,7 +10527,7 @@ class RtScene12 {
             const bool one_ray = path_build == std::addressof(path_one_pipeline_) || path_build == std::addressof(sharc_path_one_pipeline_);
             const float reach = (((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range);
             ID3D12PipelineState* const hits = torches_build(path_state);
-            if (one_ray && guides && specular_f0_ && !reuse && !pt_module && !unified_gi && !probe_frame && !denoised_light && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0
+            if (one_ray && guides && specular_f0_ && !reuse && !pt_module && !probe_frame && !denoised_light && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0
                 && constants.bounce_scale == 1 && constants.bounce_width == width && constants.bounce_height == height && constants.bounce_field == 0
                 && reach >= 1.0e4f  // the reflections' rays' (ReflectPixel)
                 && WithMaterials(hits) != hits && EnsureShineSample()) {
@@ -11105,10 +10566,9 @@ class RtScene12 {
           // Whether the direction this request leaves in u119 is that of the light it leaves in the bounce: the paths' NRD builds
           // write their own rays' (rt_path.hlsli nrd_direction), RTXDI's final shading the chosen sample's (rt_gi_final.hlsl) [NV:
           // NRD README.md:704 "get light direction in the current pixel from RESTIR"]. Nothing else writes one: not the test
-          // rows' twins, the unified mode, the tests' builds, the rays without paths; and rt_path.hlsli's fused reuse leaves
-          // another sample's light beside the texel's own ray. Those take REBLUR_DIFFUSE.
-          bool direction_written = path_traced && nrd_build && !probe_frame && (!reuse_suspects || sharc) && (!reuse || gi_rtxdi);
-          if (direction_written && gi_rtxdi) {
+          // rows' twins, the probe, the rays without paths. Those take REBLUR_DIFFUSE.
+          bool direction_written = path_traced && nrd_build && !probe_frame;
+          if (direction_written && reuse) {
             if (!std::exchange(nrd_gi_final_tried_, true)
                 && !(dxr12_ ? MakePso(std::data(RT_GI_FINAL_NRD_OMM), std::size(RT_GI_FINAL_NRD_OMM), &nrd_gi_final_pipeline_)
                             : MakePso(std::data(RT_GI_FINAL_NRD), std::size(RT_GI_FINAL_NRD), &nrd_gi_final_pipeline_))) {
@@ -11245,26 +10705,13 @@ class RtScene12 {
 #endif
 #if defined(RENODX_PATH_PROBE)
         if (probe_frame) {
-#if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
-          ID3D12PipelineState* unified_probe = path_probe_unified_pipeline_.Get();
-          std::string_view unified_stem = " rt_path_probe_unified";
-          bool unified = unified_gi;
+          list->SetPipelineState(hits_build(path_probe_pipeline_.Get()));
 #if defined(RENODX_PT_BRIDGE_LAB)
           if (pt_bridge_pipeline_) {
-            // Asked by name, so also where the frame's GI is not the mode's: no recording has PT DI's textures.
-            unified_probe = pt_bridge_pipeline_.Get();
-            unified_stem = " rt_pt_bridge_lab";
-            unified = true;
+            list->SetPipelineState(pt_bridge_pipeline_.Get());
             set_light_size(shared.rt_light_size);
-            tell_lights("the identity kernel", 4);  // rt_pt_bridge_lab.hlsl PT_TORCH_TRIES
+            tell_lights("the identity kernel (rt_pt_bridge_lab)", 4);  // rt_pt_bridge_lab.hlsl PT_TORCH_TRIES
           }
-#endif
-          if (unified && details_) {
-            gi_kernels += unified_stem;
-          }
-          list->SetPipelineState(unified ? unified_probe : hits_build(path_probe_pipeline_.Get()));
-#else
-          list->SetPipelineState(hits_build(path_probe_pipeline_.Get()));
 #endif
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
 #if defined(RENODX_PT_BRIDGE_LAB)
@@ -11272,16 +10719,10 @@ class RtScene12 {
 #endif
         } else
 #endif
-        if (path_traced && reuse_suspects && !sharc) {
-          list->SetPipelineState(hits_build(path_tests_pipeline_.Get()));
-          list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
-        } else if (path_traced && sharc) {
+        if (path_traced && sharc) {
           set_light_size(shared.rt_light_size);
           dispatch_hits(hits_build(path_state), paths_width, shared.rt_bounce_height);
           set_light_size(carried_light_size);
-        } else if (path_traced && unified_gi) {
-          list->SetPipelineState(gi_state(path_state));
-          list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (path_traced) {
           dispatch_hits(hits_build(path_state), paths_width, shared.rt_bounce_height);
         } else if (fills_cache) {
@@ -11289,10 +10730,9 @@ class RtScene12 {
           list->SetPipelineState(bounce_pipeline);
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         }
-        // These paths asked what the screen's surfaces send back (screen_light): the older ReSTIR GI looks at its hits again (rt_sharc_path.hlsli
-        // `relit`, rt_path.hlsli Validate), the probe names it.
+        // These paths asked what the screen's surfaces send back (screen_light): the probe names it.
         if (path_traced
-            && (probe_frame || (!pt_module && (!sharc || (reuse && !gi_rtxdi) || (constants.sharc_flags & SHARC_SCREEN_FIRST) != 0)))) {
+            && (probe_frame || (!pt_module && (!sharc || (constants.sharc_flags & SHARC_SCREEN_FIRST) != 0)))) {
           screen_light_frame_ = frame;
         }
         if (sky_written) {
@@ -11301,7 +10741,7 @@ class RtScene12 {
           sky_size_ = sky_size;
         }
         ProfileStamp(list, slot_index, 1);
-        if (gi_rtxdi) {
+        if (reuse) {
           // RTXPT's settings [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112], each one set here, whatever the library's own
           // defaults; the spatial radius, 32 render pixels, in bounce texels. Not its boiling filter: at its strength, .35, it
           // empties a bright sample's reservoir, and its light is lost for every later frame and neighbour. RTX Remix's filters the shown
@@ -11374,288 +10814,12 @@ class RtScene12 {
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(bounce.size()), bounce.data(), 0);
           gi_frame_ = frame;
           gi_field_ = bounce_field;
-        } else if (reuse) {
-          list->ResourceBarrier(1, &uav_barrier);
-          // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
-          if (reuse_boil_pipeline_ && (constants.reuse_tests & (REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT)) != 0) {
-#if defined(RENODX_BOIL_PLANT)
-            ID3D12PipelineState* boil_state = gi_state(reuse_boil_pipeline_.Get());
-            // The whole plant (rt_path.hlsli BOIL_PLANT_WHOLE, its keep or forced-empty builds; the unified mode's frames
-            // the twin's) and its probe (tests): the plant's 8 x 8 group of this frame's reservoirs copied before and after
-            // the filter every 16th frame and its rays' origins before it, said once a slot's list has come round: the middle
-            // texel's W, M, light and hit; the group's stored non-zero texels and their mean light x W; and the filter's
-            // input count, the texels that enter its mean non-zero (a stored non-zero weight or a surface: the plant's
-            // weight-1 fillers and the plant itself).
-            ID3D12PipelineState* const plant_pipeline =
-                (unified_gi ? reuse_boil_plant_unified_pipeline_.Get() : reuse_boil_plant_pipeline_.Get());
-            const bool plant = plant_pipeline != nullptr && (constants.reuse_tests & REUSE_TEST_BOIL_PLANT) != 0;
-            const uint32_t plant_x = shared.rt_bounce_width / 2;
-            const uint32_t plant_y = shared.rt_bounce_height / 2;
-            const uint32_t group_x = plant_x & ~7u;
-            const uint32_t group_y = plant_y & ~7u;
-            // Read-back regions of 8 rows of 8 texels: before the filter its points, data and origins, after it its points
-            // and data.
-            constexpr uint64_t PROBE_REGION = uint64_t{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * 8;
-            constexpr size_t PROBE_BEFORE_REGIONS = 3;
-            constexpr uint64_t PROBE_REGIONS = PROBE_BEFORE_REGIONS + 2;
-            if (plant) {
-              boil_state = plant_pipeline;
-            }
-            if (boil_probe_frame_ != UINT32_MAX && frame > boil_probe_frame_ + SLOTS) {
-              const D3D12_RANGE read = {.Begin = 0, .End = PROBE_REGIONS * PROBE_REGION};
-              void* mapped = nullptr;
-              if (const HRESULT mapped_result = boil_probe_readback_->Map(0, &read, &mapped); SUCCEEDED(mapped_result)) {
-                std::string said = std::format("{}[TW ray tracing] Boil plant probe{}, frame {}, texel {} {}:", (slow_report_.empty() ? "" : "\n"),
-                                               (boil_plant_empty_ ? " (the forced-empty control)" : ""), boil_probe_frame_, plant_x, plant_y);
-                const uint8_t* origins = static_cast<const uint8_t*>(mapped) + (2 * PROBE_REGION);
-                for (const uint64_t stage : {0, 1}) {
-                  const uint8_t* samples = static_cast<const uint8_t*>(mapped) + (stage * PROBE_BEFORE_REGIONS * PROBE_REGION);
-                  const uint8_t* data = samples + PROBE_REGION;
-                  uint32_t non_zero = 0;
-                  uint32_t filter_inputs = 0;
-                  float group_sum = 0.f;
-                  std::string middle;
-                  for (uint32_t y = 0; y < 8; ++y) {
-                    for (uint32_t x = 0; x < 8; ++x) {
-                      std::array<float, 4> point = {};
-                      std::memcpy(point.data(), samples + (y * D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) + (x * sizeof(point)), sizeof(point));
-                      std::array<float, 3> light = {};
-                      float weight = point[3];
-                      uint32_t count = 0;
-                      // rt_path.hlsli LoadReservoir's layout.
-                      if constexpr (RT_RESERVOIR_COMPACT != 0) {
-                        std::array<uint32_t, 2> packed = {};
-                        std::memcpy(packed.data(), data + (y * D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) + (x * sizeof(packed)), sizeof(packed));
-                        const uint32_t weight_count = std::bit_cast<uint32_t>(point[3]);
-                        const float root = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(weight_count & 0xFFFFu));
-                        weight = root * root;
-                        count = (weight_count >> 16) & 1023u;
-                        const float scale = std::exp2(static_cast<float>(packed[0] >> 27) - 24.f);
-                        light = {static_cast<float>(packed[0] & 511u) * scale, static_cast<float>((packed[0] >> 9) & 511u) * scale,
-                                 static_cast<float>((packed[0] >> 18) & 511u) * scale};
-                      } else {
-                        std::array<uint32_t, 4> packed = {};
-                        std::memcpy(packed.data(), data + (y * D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) + (x * sizeof(packed)), sizeof(packed));
-                        count = (packed[1] >> 16) & 1023u;
-                        light = {DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(packed[0] & 0xFFFFu)),
-                                 DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(packed[0] >> 16)),
-                                 DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(packed[1] & 0xFFFFu))};
-                      }
-                      const float filter_weight = ((0.2126f * light[0]) + (0.7152f * light[1]) + (0.0722f * light[2])) * weight;
-                      if (filter_weight > 0.f) {
-                        ++non_zero;
-                        group_sum += filter_weight;
-                      }
-                      std::array<float, 4> origin = {};
-                      std::memcpy(origin.data(), origins + (y * D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) + (x * sizeof(origin)), sizeof(origin));
-                      if (filter_weight > 0.f || origin[3] > 0.f) {
-                        ++filter_inputs;
-                      }
-                      if (group_x + x == plant_x && group_y + y == plant_y) {
-                        middle = std::format("W {:.6g} M {} light {:.4g} {:.4g} {:.4g} hit {:.3f} {:.3f} {:.3f}", weight, count,
-                                             light[0], light[1], light[2], point[0], point[1], point[2]);
-                      }
-                    }
-                  }
-                  said += std::format(" {} {}, the group's non-zero {} of 64 (mean light x W {:.6g})", ((stage == 0) ? "before the filter" : "after it"),
-                                      middle, non_zero, ((non_zero > 0) ? group_sum / static_cast<float>(non_zero) : 0.f));
-                  if (stage == 0) {
-                    said += std::format(", the filter's non-zero inputs {} of 64", filter_inputs);
-                  }
-                  said += ';';
-                }
-                said += std::format(" Waves of {} to {} lanes.{}{}", boil_wave_lanes_[0], boil_wave_lanes_[1],
-                                    (boil_probe_unified_ ? " The unified twin's plant." : ""), (boil_plant_keep_ ? " The kept plant (x 40)." : ""));
-                const D3D12_RANGE written = {};
-                boil_probe_readback_->Unmap(0, &written);
-                slow_report_ += said;
-              } else {
-                slow_report_ += std::format("{}[TW ray tracing] Boil plant probe, frame {}: its read-back could not be mapped (0x{:08X})",
-                                            (slow_report_.empty() ? "" : "\n"), boil_probe_frame_, static_cast<uint32_t>(mapped_result));
-              }
-              boil_probe_frame_ = UINT32_MAX;
-            }
-            if (plant && !boil_probe_readback_) {
-              boil_probe_readback_ = Buffer(PROBE_REGIONS * PROBE_REGION, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
-                                            D3D12_RESOURCE_STATE_COPY_DEST);
-            }
-            const bool probe = plant && boil_probe_readback_ && boil_probe_frame_ == UINT32_MAX && frame % 16 == 0;
-            // This frame's set of the reservoirs and of the rays' origins (rt_path.hlsli THIS_SURFACE_ORIGIN: surface_origins
-            // [REUSE_SET], reuse_surface_ [0] or [2]).
-            const std::array<ID3D12Resource*, PROBE_BEFORE_REGIONS> sources = {
-                reuse_samples_[reuse_parity_].Get(), reuse_data_[reuse_parity_].Get(), reuse_surface_[(reuse_parity_ == 0) ? 0 : 2].Get()};
-            constexpr std::array<DXGI_FORMAT, PROBE_BEFORE_REGIONS> SOURCE_FORMATS = {RESERVOIR_POINTS, RESERVOIR_DATA,
-                                                                                     DXGI_FORMAT_R32G32B32A32_FLOAT};
-            const auto copy_group = [&](uint64_t stage) {
-              const size_t copied = ((stage == 0) ? PROBE_BEFORE_REGIONS : 2);
-              std::array<D3D12_RESOURCE_BARRIER, PROBE_BEFORE_REGIONS> barriers = {};
-              for (size_t index = 0; index < copied; ++index) {
-                barriers[index] = Transition(sources[index], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-              }
-              list->ResourceBarrier(static_cast<UINT>(copied), barriers.data());
-              const D3D12_BOX group = {.left = group_x, .top = group_y, .front = 0, .right = group_x + 8, .bottom = group_y + 8, .back = 1};
-              for (size_t index = 0; index < copied; ++index) {
-                const D3D12_TEXTURE_COPY_LOCATION to = {
-                    .pResource = boil_probe_readback_.Get(),
-                    .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    .PlacedFootprint = {.Offset = ((stage * PROBE_BEFORE_REGIONS) + index) * PROBE_REGION,
-                                        .Footprint = {.Format = SOURCE_FORMATS[index],
-                                                      .Width = 8,
-                                                      .Height = 8,
-                                                      .Depth = 1,
-                                                      .RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT}},
-                };
-                const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = sources[index], .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                                          .SubresourceIndex = 0};
-                list->CopyTextureRegion(&to, 0, 0, 0, &from, &group);
-              }
-              for (D3D12_RESOURCE_BARRIER& barrier : barriers) {
-                std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-              }
-              list->ResourceBarrier(static_cast<UINT>(copied), barriers.data());
-            };
-            if (probe) {
-              copy_group(0);
-            }
-#endif
-            Mark(list, L"boiling filter");
-#if defined(RENODX_BOIL_PLANT)
-            list->SetPipelineState(boil_state);
-#else
-            list->SetPipelineState(gi_state(reuse_boil_pipeline_.Get()));
-#endif
-            list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
-            list->ResourceBarrier(1, &uav_barrier);
-#if defined(RENODX_BOIL_PLANT)
-            if (probe) {
-              copy_group(1);
-              boil_probe_frame_ = frame;
-              boil_probe_unified_ = unified_gi;
-            }
-#endif
-          }
-          // The RTXDI GI contest (the reference build): this frame's reservoirs in RTXDI's format and its neighbour offsets
-          // (u73 / u74, rt_path.hlsli RtxdiPackTexel; made at the shared textures' size when first asked for), then RTXDI's
-          // spatial resampling in the reuse's place.
-          bool rtxdi = rtxdi_asked;
-          if (rtxdi && !rtxdi_reservoirs_) {
-            const D3D12_RESOURCE_DESC positions = positions_->GetDesc();
-            const uint64_t reservoirs = ((positions.Width + 15) / 16) * ((positions.Height + 15) / 16) * 256;  // RTXDI's 16 x 16 blocks
-            rtxdi_reservoirs_ = Buffer(reservoirs * RTXDI_RESERVOIR_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                       D3D12_RESOURCE_STATE_COMMON);
-            rtxdi_offsets_ = Buffer(uint64_t{RTXDI_OFFSET_COUNT} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                    D3D12_RESOURCE_STATE_COMMON);
-            if (!rtxdi_reservoirs_ || !rtxdi_offsets_) {
-              // Said once: the contest stays off (Buffer() reports no failure of its own).
-              slow_report_ += std::format("{}[TW ray tracing] RENODX_TW_REUSE_RTXDI: no memory for its {} MB of reservoirs: off",
-                                          slow_report_.empty() ? "" : "\n", (reservoirs * RTXDI_RESERVOIR_BYTES) >> 20);
-              rtxdi_reservoirs_.Reset();
-              rtxdi_offsets_.Reset();
-              reuse_rtxdi_pipeline_.Reset();
-            }
-          }
-          rtxdi = rtxdi && rtxdi_reservoirs_ && rtxdi_offsets_;
-          if (rtxdi) {
-            // Written each such frame (Open's WriteNullPathDescriptors nulls them).
-            const D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = {
-                .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                .Buffer = {.NumElements = static_cast<UINT>(rtxdi_reservoirs_->GetDesc().Width / RTXDI_RESERVOIR_BYTES), .StructureByteStride = RTXDI_RESERVOIR_BYTES}};
-            const D3D12_UNORDERED_ACCESS_VIEW_DESC offsets_view = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                                   .Buffer = {.NumElements = RTXDI_OFFSET_COUNT}};
-            device_->CreateUnorderedAccessView(rtxdi_reservoirs_.Get(), nullptr, &reservoirs_view, Descriptor(RTXDI_GI_RESERVOIRS));
-            device_->CreateUnorderedAccessView(rtxdi_offsets_.Get(), nullptr, &offsets_view, Descriptor(RTXDI_OFFSETS));
-            Mark(list, L"RTXDI GI pack");
-            list->SetPipelineState(reuse_rtxdi_pack_pipeline_.Get());
-            list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
-            list->ResourceBarrier(1, &uav_barrier);
-          }
-          Mark(list, L"reuse");
-          // Lean ReSTIR Reuse (RT_PATH_REUSE_LEAN, or RENODX_TW_REUSE_LEAN for the harness): the neighbours with fewer
-          // fetches; Near ReSTIR Reuse (RT_PATH_REUSE_NEAR, RENODX_TW_REUSE_NEAR), before it: fewer, nearer ones
-          // (rt_path.hlsli ReuseTexel); Matched ReSTIR Neighbours (RT_RESTIR_COMPATIBLE, RENODX_TW_REUSE_COMPATIBLE), before
-          // both (compatible, above): three of eight near neighbours picked by how well their surfaces match.
-          static const bool lean_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_LEAN", nullptr, 0) != 0;
-          static const bool near_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_NEAR", nullptr, 0) != 0;
-          const bool lean = reuse_lean_pipeline_ && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_LEAN) != 0) || lean_test);
-          const bool nearer = reuse_near_pipeline_ && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_NEAR) != 0) || near_test);
-          ID3D12PipelineState* reuse_state = reuse_pipeline_.Get();
-          if (rtxdi) {
-            reuse_state = reuse_rtxdi_pipeline_.Get();
-          } else if (reuse_suspects) {
-            reuse_state = reuse_tests_pipeline_.Get();
-          } else if (compatible) {
-            reuse_state = reuse_compatible_pipeline_.Get();
-          } else if (nearer) {
-            reuse_state = reuse_near_pipeline_.Get();
-          } else if (lean) {
-            reuse_state = reuse_lean_pipeline_.Get();
-          }
-          // Balanced ReSTIR Light: Basic is the reuse build itself; Raytraced its REUSE_BALANCED_RAYTRACED twin (RTXDI's and the
-          // tests' have none), which also takes the place of a SwapStem("rt_reuse") swap.
-          uint32_t balanced_mode = 0;  // the one that runs: 0 none, 1 Basic, 2 Raytraced
-          if (balanced || rtxdi_defaults) {
-            const bool balanced_raytraced = !rtxdi_defaults && (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0
-                                            && reuse_balanced_raytraced_pipelines_[0];
-            const std::array<BalancedTwin, 3> twins = BalancedTwins();
-            const auto twin = std::ranges::find_if(twins, [&](const BalancedTwin& each) { return (this->*each.plain).Get() == reuse_state; });
-            if (twin != twins.end()) {
-              balanced_mode = balanced_raytraced ? 2u : 1u;
-              if (balanced_raytraced) reuse_state = reuse_balanced_raytraced_pipelines_[twin - twins.begin()].Get();
-            } else if (compatible && reuse_state == reuse_compatible_pipeline_.Get()) {
-              const bool compatible_raytraced = balanced_raytraced && reuse_compatible_balanced_raytraced_pipeline_;
-              balanced_mode = compatible_raytraced ? 2u : 1u;
-              if (compatible_raytraced) reuse_state = reuse_compatible_balanced_raytraced_pipeline_.Get();
-            }
-          }
-          if (balanced_mode != balanced_logged_) {
-            balanced_logged_ = balanced_mode;
-            constexpr std::array<const char*, 3> BALANCED_MODES = {"off", "Basic", "Raytraced"};
-            slow_report_ += std::format("{}[TW ray tracing] Balanced ReSTIR Light: {}.", (slow_report_.empty() ? "" : "\n"), BALANCED_MODES[balanced_mode]);
-          }
-          list->SetPipelineState(gi_state(reuse_state));
-          list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
-        }
-        if (reuse) {
           reuse_frame_ = frame;
-          reuse_way_ = (unified_gi ? 0u : (PATH_REUSE_SMOKE | (((constants.flags & PATH_REFLECT_FOG) != 0) ? PATH_REUSE_HAZE : 0u)));
+          reuse_way_ = PATH_REUSE_SMOKE | (((constants.flags & PATH_REFLECT_FOG) != 0) ? PATH_REUSE_HAZE : 0u);
           reuse_reach_ = ((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range;
           reuse_parity_ ^= 1u;
           reuse_size_ = reuse_size;
         }
-#if defined(RENODX_UNIFIED_PT_PRIMARY)
-        // Log Details: the GI's entry into the mode and a change of its kernels and arms (each mode row's window starts at the
-        // entry line and asserts the kernels and the arm it asked for; no counter). An arm is named where its code runs: the
-        // paired one in a reuse pass but Matched ReSTIR Neighbours' (whose twins have no paired branch), the permutation's
-        // with the permutation on (Ray Reconstruction on, the RTXDI defaults' arm off). A CONTROL_TEMPORAL_U58 build
-        // compiles the B6 arm out and still names it (a control helper's own runs only).
-        if (unified_gi) {
-          if (details_) {
-            uint32_t acting = ~0u;
-            if (!reuse || compatible) {
-              acting &= ~REUSE_UNIFIED_PAIRED;
-            }
-            if ((constants.flags & PATH_PERMUTE) == 0) {
-              acting &= ~(REUSE_UNIFIED_PERMUTE_HASH | REUSE_UNIFIED_PERMUTE_CONSTANT);
-            }
-            for (const auto& [bit, arm] : {std::pair{REUSE_UNIFIED_PAIRED, " +paired"}, std::pair{REUSE_UNIFIED_PERMUTE_HASH, " +permute_hash"},
-                                           std::pair{REUSE_UNIFIED_PERMUTE_CONSTANT, " +permute_constant"},
-                                           std::pair{REUSE_UNIFIED_DUAL_MOTION, " +dual_motion"}, std::pair{REUSE_UNIFIED_B6, " +b6"},
-                                           std::pair{REUSE_UNIFIED_RTXDI_DEFAULTS, " +rtxdi_defaults"},
-                                           std::pair{REUSE_UNIFIED_OURS, " +ours"}}) {
-              if ((constants.reuse_tests & acting & bit) != 0) {
-                gi_kernels += arm;
-              }
-            }
-          }
-          if (details_ && (unified_gi_entry || gi_kernels != unified_gi_kernels_)) {
-            slow_report_ += std::format("{}[TW ray tracing] Unified mode GI {} at frame {}:{}.", (slow_report_.empty() ? "" : "\n"),
-                                        (unified_gi_entry ? "enters" : "kernels"), frame, gi_kernels);
-          }
-          unified_gi_frame_ = frame;
-          unified_gi_reasons_ = 0;
-          unified_gi_kernels_ = std::move(gi_kernels);
-        }
-#endif
         ProfileStamp(list, slot_index, 2);
 #if !defined(CONTROL_NO_REFLECTION_ASK)  // tests only
         // So do the reflections without SHaRC, or without this frame's light buffer.
@@ -13373,9 +12537,8 @@ class RtScene12 {
     REF_GROUPS,
     REF_AUX,
     REF_STATE,
-    RTXDI_GI_RESERVOIRS,  // u73: the reference build's RTXDI GI contest's reservoirs (rt_path.hlsli rtxdi_gi_reservoirs)
-    RTXDI_OFFSETS,        // u74: its neighbour offsets
-    TORCH_IRRADIANCE,     // u75: Torch Light in Path-Traced GI's torch light at the render pixels (rt_scene.hlsli torch_irradiance)
+    GI_CONTEST_GONE,  // u73, u74: gone, their places stay
+    TORCH_IRRADIANCE = GI_CONTEST_GONE + 2,  // u75: Torch Light in Path-Traced GI's torch light at the render pixels (rt_scene.hlsli torch_irradiance)
     REGIR_CELLS,          // u76: its ReGIR cells (rt_rtxdi_bridge.hlsli regir_cells)
     // Path-Traced Torch Light (PT DI step 4c; written each DI trace, null otherwise and in builds without RTXDI):
     DI_MEMBERS,              // u77: each tile's listed lights (rt_light_tiles.hlsli di_members)
@@ -13388,9 +12551,7 @@ class RtScene12 {
     // u86, u87 (F-T1K): ReSTIR GI's bounce texels' rays' origins, two sets by reuse_parity_ (rt_path.hlsli surface_origins;
     // u86 is SURFACE_ORIGIN's texture, which the temporal controls' builds read at u58 alone).
     SURFACE_ORIGINS = DI_ORIGIN + 2,
-    // u88 (U3 item 4): the unified mode's paired-neighbour patterns (rt_path.hlsli pairing; made at the first mode frame
-    // that asks its arm, null otherwise and in builds without the mode).
-    PAIRING = SURFACE_ORIGINS + 2,
+    PAIRING_GONE = SURFACE_ORIGINS + 2,  // u88: gone, its place stays
     // u89 (R-1814): the Light Bounce REBLUR's IN_MV at its grid (rt_nrd_front.hlsl bounce_motion; nrd_bounce_motion_).
     BOUNCE_MOTION,
     // u90-u95 (R-1994): RT AO at Half Resolution (NVIDIA)'s half-resolution textures (rt_ao_half.hlsli; ao_half_textures_
@@ -13564,8 +12725,7 @@ class RtScene12 {
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
-  static_assert(RTXDI_GI_RESERVOIRS - CACHE_KEYS + 10 == 73);
-  static_assert(RTXDI_OFFSETS - CACHE_KEYS + 10 == 74);
+  static_assert(GI_CONTEST_GONE - CACHE_KEYS + 10 == 73);
   static_assert(TORCH_IRRADIANCE - CACHE_KEYS + 10 == 75);
   static_assert(REGIR_CELLS - CACHE_KEYS + 10 == 76);
   static_assert(DI_MEMBERS - CACHE_KEYS + 10 == 77);
@@ -13575,7 +12735,7 @@ class RtScene12 {
   static_assert(DI_OFFSETS - CACHE_KEYS + 10 == 81);
   static_assert(DI_SKY_PLANE - DI_LAST_SUN + 181 == 182);
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
-  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && BOUNCE_MOTION - CACHE_KEYS + 10 == 89);
+  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING_GONE - CACHE_KEYS + 10 == 88 && BOUNCE_MOTION - CACHE_KEYS + 10 == 89);
   static_assert(AO_HALF_RAW - CACHE_KEYS + 10 == 90 && AO_HALF_VIEW_Z - CACHE_KEYS + 10 == 94 && SPECULAR_OPEN - CACHE_KEYS + 10 == 96);
   static_assert(NRD_OCCLUSION_SIGNAL - CACHE_KEYS + 10 == 99 && GI_SURFACES - CACHE_KEYS + 10 == 100);
   static_assert(GI_RESERVOIRS - CACHE_KEYS + 10 == 102 && GI_OFFSETS - CACHE_KEYS + 10 == 103 && PT_RESERVOIRS == GI_OFFSETS + 1);
@@ -13656,18 +12816,16 @@ class RtScene12 {
   static constexpr uint32_t PATH_TORCH_SHEETS = 4096;  // rt_lights.hlsli, the trace's (PATH_REUSE_PARITY: another request's word)
   static constexpr uint32_t PATH_REFLECT_REUSE = 4194304;
   static constexpr uint32_t PATH_LIGHT_FINAL = 67108864;
-  static constexpr uint32_t PATH_SKY_APART = 134217728;
-  static constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728;  // rt_camera.hlsli, a reflections request's (PATH_SKY_APART: another request's word)
+  static constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728;  // rt_camera.hlsli, a reflections request's
   static constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;
   static constexpr uint32_t PATH_AMBIENT_HISTORY = 16384;  // rt_camera.hlsli
   static constexpr uint32_t PATH_AMBIENT_PARITY = 32768;
   static constexpr uint32_t PATH_TINT = 1048576;  // rt_camera.hlsli
   static constexpr uint32_t PATH_TINT_GUIDES = 2097152;
-  static constexpr uint32_t PATH_AMBIENT_KEPT = 65536;  // rt_camera.hlsli (the paths' PATH_PERMUTE: another request's word)
+  static constexpr uint32_t PATH_AMBIENT_KEPT = 65536;  // rt_camera.hlsli
   static constexpr uint32_t PATH_LIGHT_MEMORY = 262144;  // rt_light_tiles.hlsli, the trace's
   static constexpr uint32_t PATH_LIGHT_HISTORY = 131072;
-  static constexpr uint32_t PATH_PERMUTE = 65536;
-  static constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536;  // rt_camera.hlsli, a reflections request's (PATH_PERMUTE: another request's word)
+  static constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536;  // rt_camera.hlsli, a reflections request's
   // The bridge version of the game's environment and of RT_REFLECTION_WHOLE: the cube's fields read and the lobes' mean
   // weight made from it on (an older host's mapped block ends before the fields).
   static constexpr uint32_t ENVIRONMENT_VERSION = 37;
@@ -13679,18 +12837,6 @@ class RtScene12 {
   static constexpr uint32_t PATH_SKY_PARITY = 1048576;  // rt_path.hlsli (the trace's PATH_TINT)
   static constexpr uint32_t PATH_SUN_LIGHT = 2097152;   // rt_path.hlsli (the trace's PATH_TINT_GUIDES)
   static constexpr uint32_t PATH_START_PAST = 2147483648;  // rt_camera.hlsli
-  // Read only by the REUSE_TESTS builds (REUSE_BIAS_BASIC not: every reuse build's own since R-1940).
-  static constexpr uint32_t REUSE_SUSPECT_BITS = REUSE_TEST_SPATIAL_CLAMP | REUSE_TEST_SKY_DIRECTION | REUSE_TEST_NO_JACOBIAN_CUT | REUSE_TEST_HISTORY_PLAIN
-                                                 | REUSE_TEST_NEIGHBOUR_VISIBILITY | REUSE_TEST_JACOBIAN_SATURATE | REUSE_BIAS_RAYTRACED
-                                                 | REUSE_TEST_VALIDATE_NO_DROP | REUSE_TEST_VALIDATE_KEEP_LIGHT | REUSE_TEST_VALIDATE_NO_CUTS
-                                                 | REUSE_TEST_VALIDATE_RESCALE | REUSE_TEST_VALIDATE_NO_INVALIDITY
-                                                 | REUSE_TEST_VALIDATE_KEEP_CHROMA | REUSE_TEST_NO_HISTORY_CLAMP | REUSE_TEST_VALIDATE_NO_CACHE
-                                                 | REUSE_BIAS_PAIRWISE;
-  static constexpr UINT RTXDI_RESERVOIR_BYTES = 32;  // RTXDI_PackedGIReservoir
-  // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/ReSTIRDI.h:44: 1024, not 8192: the reference GI contest's buffer.
-  // pdi4c_ measured DI's offsets (1024 vs 8192, no change, G-1126-70); this GI-contest constant has no source or reason
-  // of its own (critic O-DI4; 8192 would need rt_path.hlsli's RTXDI_NEIGHBOUR_OFFSETS too).
-  static constexpr UINT RTXDI_OFFSET_COUNT = 1024;   // rt_path.hlsli RTXDI_NEIGHBOUR_OFFSETS
   static constexpr uint32_t LIGHTS_IN_PATHS = 128;  // rt_camera.hlsli (PathConstants::lights_in_bounce)
   static constexpr uint32_t LIGHTS_REGIR = 512;  // rt_camera.hlsli: a paths request's ReGIR cells built
   // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at
@@ -13699,7 +12845,6 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_SHINE_IN_PATHS = 1u << 24;
   static constexpr uint32_t LIGHTS_TAIL_SKY = 2048;  // rt_camera.hlsli: a paths or reflections request's RT_PATH_TAIL_SKY
   static constexpr uint32_t LIGHTS_SHORT_RANGE = 4096;  // rt_camera.hlsli: a paths request's RT_PATH_SHORT_RANGE
-  static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
   static constexpr uint32_t LIGHTS_OCCLUSION_NORMAL = 1u << 25;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_OCCLUSION_NORMAL
   static constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_WATER_LOBE
@@ -13730,7 +12875,7 @@ class RtScene12 {
     uint32_t previous_square_root = 0;  // RT_PATH_COLOR_SQUARE_ROOT
     uint32_t previous_positions_slice = 0;  // kept_positions_' slice with last frame's
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*
-    uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light)
+    uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
     // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's but the fixed point [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140],
     // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60], an arm). RENODX_TW_SHARC_NUMBERS over them.
@@ -17764,9 +16909,6 @@ class RtScene12 {
   // The ReGIR cells' view without them (a buffer, as RWBuffer<uint2> regir_cells declares it).
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_REGIR_CELLS = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                       .Buffer = {.NumElements = 1}};
-  // The paired-neighbour patterns' tiles (Falcor's neighborCount5-stdev5.3 then neighborCount3-stdev2.7: rt_path.hlsli's
-  // PAIRING_TILES) and their view (as RWBuffer<uint> pairing declares it; NumElements 1: without them).
-  static constexpr uint32_t PAIRING_TILES = 8;
   // The blue noise of NRD's rays (rt_scene.hlsli sun_blue_noise: slices 0 to 3 the sun's, 4 to 11 the occlusions'), and behind it FadeNumber's
   // 64 masks, two in each of 32 slices.
   static constexpr UINT SUN_BLUE_NOISE_SIZE = 128;
@@ -17835,8 +16977,6 @@ class RtScene12 {
       .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(RTXDI_PackedGIReservoir)}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_GI_OFFSETS = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                      .Buffer = {.NumElements = 1}};
-  static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_PAIRING = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                                  .Buffer = {.NumElements = 1}};
   // ReSTIR PT's formats and strides (rt_pt_common.hlsli; RTXDI_PackedPTReservoir).
   static constexpr DXGI_FORMAT PT_DUP_MAP_FORMAT = DXGI_FORMAT_R8G8_UNORM;
   static constexpr DXGI_FORMAT PT_SMOOTHED_FORMAT = DXGI_FORMAT_R16_FLOAT;
@@ -17941,7 +17081,7 @@ class RtScene12 {
     }
     // The reference build's slots (its run writes u60-u72 there).
 #if defined(RENODX_REFERENCE)
-    constexpr UINT unused_from = RTXDI_GI_RESERVOIRS;
+    constexpr UINT unused_from = GI_CONTEST_GONE;
 #else
     constexpr UINT unused_from = REF_CANDIDATE_BATCH;
 #endif
@@ -17999,7 +17139,6 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_OFFSETS, Descriptor(GI_OFFSETS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
@@ -32659,6 +31798,9 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> gi_temporal_exact_pipeline_;  // with NRD Exact Light's weights, made at its first use (the spatial one null: not there)
   ComPtr<ID3D12PipelineState> gi_spatial_exact_pipeline_;
   bool gi_exact_tried_ = false;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  bool gone_switches_told_ = false;
+#endif
   struct GiPass {
     RTXDI_GITemporalResamplingParameters temporal;
     RTXDI_GISpatialResamplingParameters spatial;
@@ -32775,11 +31917,8 @@ class RtScene12 {
   bool gi_ambient_ = false;  // the last Light Bounce paths' PATH_AMBIENT
 #if defined(RENODX_PATH_PROBE)
   ComPtr<ID3D12PipelineState> path_probe_pipeline_;  // RENODX_TW_PATH_PROBE's (tests)
-#if defined(RENODX_PATH_PROBE_UNIFIED)
-  ComPtr<ID3D12PipelineState> path_probe_unified_pipeline_;  // its UNIFIED_PT twin (K-U3's streams in the mode's GI)
 #if defined(RENODX_PT_BRIDGE_LAB)
-  ComPtr<ID3D12PipelineState> pt_bridge_pipeline_;  // RENODX_TW_PT_BRIDGE's lab kernel (tests; U9-0), in that twin's place
-#endif
+  ComPtr<ID3D12PipelineState> pt_bridge_pipeline_;  // RENODX_TW_PT_BRIDGE's lab kernel (tests; U9-0), in its place
 #endif
 #endif
   ComPtr<ID3D12PipelineState> reflect_pipeline_;
@@ -32953,44 +32092,6 @@ class RtScene12 {
     bool tell = false;  // RENODX_TW_PLAY_SEQUENCE
   };
   SharcTest sharc_test_;
-#endif
-  ComPtr<ID3D12PipelineState> reuse_pipeline_;  // ReSTIR GI's spatial reuse
-  ComPtr<ID3D12PipelineState> reuse_lean_pipeline_;  // its Lean Reuse build (REUSE_LEAN)
-  ComPtr<ID3D12PipelineState> reuse_near_pipeline_;  // its Near Reuse build (REUSE_NEAR)
-  ComPtr<ID3D12PipelineState> reuse_compatible_pipeline_;           // its Matched ReSTIR Neighbours build (REUSE_COMPATIBLE; RTXDI builds)
-  ComPtr<ID3D12PipelineState> reuse_compatible_balanced_raytraced_pipeline_;  // that build's Balanced ReSTIR Light Raytraced twin
-  // Balanced ReSTIR Light Raytraced's twins of the usual reuse builds: each plain build and its REUSE_BALANCED_RAYTRACED twin's
-  // code (DXR 1.1, DXR 1.2), in reuse_balanced_raytraced_pipelines_'s order. Basic is the plain builds' own (R-1940).
-  struct BalancedTwin {
-    ComPtr<ID3D12PipelineState> RtScene12::* plain;
-    std::span<const unsigned char> code;
-    std::span<const unsigned char> code_omm;
-  };
-  static std::array<BalancedTwin, 3> BalancedTwins() {
-    return {{
-        {&RtScene12::reuse_pipeline_, RT_REUSE_BALANCED_RAYTRACED, RT_REUSE_BALANCED_RAYTRACED_OMM},
-        {&RtScene12::reuse_lean_pipeline_, RT_REUSE_LEAN_BALANCED_RAYTRACED,
-         RT_REUSE_LEAN_BALANCED_RAYTRACED_OMM},
-        {&RtScene12::reuse_near_pipeline_, RT_REUSE_NEAR_BALANCED_RAYTRACED,
-         RT_REUSE_NEAR_BALANCED_RAYTRACED_OMM},
-    }};
-  }
-  std::array<ComPtr<ID3D12PipelineState>, 3> reuse_balanced_raytraced_pipelines_;
-  uint32_t balanced_logged_ = 0;  // the Balanced ReSTIR Light mode at its last log line (0 none, 1 Basic, 2 Raytraced)
-  ComPtr<ID3D12PipelineState> path_tests_pipeline_;   // the paths' build with ReSTIR GI's test switches (REUSE_TESTS)
-  ComPtr<ID3D12PipelineState> reuse_tests_pipeline_;  // the reuse's (REUSE_TESTS)
-  ComPtr<ID3D12PipelineState> reuse_boil_pipeline_;  // its boiling filter (REUSE_BOIL; RTXDI builds)
-#if defined(RENODX_BOIL_PLANT)
-  ComPtr<ID3D12PipelineState> reuse_boil_plant_pipeline_;          // its whole plant (BOIL_PLANT_WHOLE; reference builds)
-  ComPtr<ID3D12PipelineState> reuse_boil_plant_unified_pipeline_;  // the unified mode twin's (rt_reuse_boil_unified_plant*)
-  bool boil_plant_empty_ = false;                                  // those are the forced-empty control's (BOIL_PLANT_EMPTY)
-  bool boil_plant_keep_ = false;                                   // those plant what RTXDI's math keeps (BOIL_PLANT_KEEP)
-  std::array<uint32_t, 2> boil_wave_lanes_ = {};                   // the device's wave lanes, min and max (the probe's line)
-  // The plant probe (tests): the plant's 8 x 8 group of this frame's reservoirs before and after the filter and of its
-  // rays' origins before it, its frame (UINT32_MAX: no copy in flight) and whether the twin's plant ran there.
-  ComPtr<ID3D12Resource> boil_probe_readback_;
-  uint32_t boil_probe_frame_ = UINT32_MAX;
-  bool boil_probe_unified_ = false;
 #endif
   // Torch Light in Path-Traced GI (PT DI step 3; RTXDI builds): the lights' powers' pass, the picks by them, the ReGIR build;
   // the power tiles and the cells (u76), the powers (t23), rt_lights' torch light at the render pixels (u75, made while the
@@ -33235,12 +32336,6 @@ class RtScene12 {
   };
   LateTrace late_trace_;
   std::array<std::array<LateList, dlaa_bridge::RT_LATE_LAYERS>, SLOTS> late_lists_;
-  ComPtr<ID3D12PipelineState> reuse_rtxdi_pack_pipeline_;  // the RTXDI GI contest's pack (REUSE_RTXDI_PACK; the reference build)
-  ComPtr<ID3D12PipelineState> reuse_rtxdi_pipeline_;       // its reuse (REUSE_RTXDI)
-  ComPtr<ID3D12Resource> rtxdi_reservoirs_;  // its reservoirs (RTXDI_GI_RESERVOIRS)
-  ComPtr<ID3D12Resource> rtxdi_offsets_;     // its neighbour offsets (RTXDI_OFFSETS)
-  ComPtr<ID3D12Resource> pairing_;           // the unified mode's paired-neighbour patterns (PAIRING; U3 item 4's arm)
-  bool pairing_failed_ = false;              // they could not be made (said once; the arm stays off until Close)
   ComPtr<ID3D12Resource> sun_blue_noise_;    // the blue noise of NRD's rays (SUN_BLUE_NOISE, R-1819 #5; made at the first trace)
   // Not made: failed, or SigmaSunNoise=1 (said once; SIGMA's samples the gradient until Close).
   bool sun_blue_noise_unmade_ = false;
@@ -33542,7 +32637,7 @@ class RtScene12 {
 
   std::atomic<uint32_t> nrd_off_ = 0;  // published from the helper's worker, read beside it
   std::atomic<uint32_t> di_ok_ = 0;    // rt_di_ok (dlaa_bridge.h RT_DI_OK_*: the trace request's, the others' ORed in), as nrd_off_
-  // The unified mode's pipelines, asked by its trace request: UNIFIED_KERNELS (the primary's, the GI stream's).
+  // The unified mode's pipelines, asked by its trace request: UNIFIED_KERNELS (the primary's).
   PipelineSet unified_set_ = {.kernels = std::vector<UnifiedKernel>(UNIFIED_KERNELS.begin(), UNIFIED_KERNELS.end())};
 #if defined(RENODX_UNIFIED_PT_MODULE)
   PipelineSet pt_set_ = {.kernels = std::vector<UnifiedKernel>(PT_KERNELS.begin(), PT_KERNELS.end())};  // ReSTIR PT's (PtKernel's order)
@@ -33591,12 +32686,6 @@ class RtScene12 {
     std::array<uint32_t, 3> size = {};
   };
   std::array<UnifiedPathRows, 2> unified_path_rows_ = {};
-  // The GI stream in the mode (U3): the last frame its paths and reuse ran the mode's twins (UINT32_MAX: none; the next
-  // frame that does after one that did not is its entry, A10.1's M = 0, as the DI's unified_primary_frame_), and the
-  // kernels it ran then (Log Details' entry and change lines).
-  uint32_t unified_gi_frame_ = UINT32_MAX;
-  uint32_t unified_gi_reasons_ = 0;  // Paths' last "waits" reasons (Log Details; 0: none said, or the GI ran the mode)
-  std::string unified_gi_kernels_;
   std::string status_ = "Ray tracing off";
   std::string status_before_open_;  // status_ while the add-on's textures could not be opened (Open), else empty
   // The last trace's times: the GPU's (after the status's label), the CPU's and the submit's (at its end).
@@ -33667,9 +32756,6 @@ class RtScene12 {
     uint32_t sharc_uncleared = 0;
     std::optional<std::optional<recording::SharcContent>> sharc_recorded;
     uint32_t unified_primary_frame = UINT32_MAX;
-    uint32_t unified_gi_frame = UINT32_MAX;
-    uint32_t unified_gi_reasons = 0;
-    std::string unified_gi_kernels;
     UnifiedLast unified_last;
     std::array<UnifiedPathRows, 2> unified_path_rows = {};
   };
@@ -33705,9 +32791,6 @@ class RtScene12 {
     objects.sharc_uncleared = sharc_uncleared_;
     objects.sharc_recorded = sharc_recorded_;
     objects.unified_primary_frame = unified_primary_frame_;
-    objects.unified_gi_frame = unified_gi_frame_;
-    objects.unified_gi_reasons = unified_gi_reasons_;
-    objects.unified_gi_kernels = unified_gi_kernels_;
     objects.unified_last = unified_last_;
     objects.unified_path_rows = unified_path_rows_;
 #if defined(RENODX_NRD)
@@ -33792,9 +32875,6 @@ class RtScene12 {
     sharc_uncleared_ = objects.sharc_uncleared;
     sharc_recorded_ = objects.sharc_recorded;
     unified_primary_frame_ = shifted(objects.unified_primary_frame);
-    unified_gi_frame_ = shifted(objects.unified_gi_frame);
-    unified_gi_reasons_ = objects.unified_gi_reasons;
-    unified_gi_kernels_ = objects.unified_gi_kernels;
     unified_last_ = objects.unified_last;
     unified_last_.frame = shifted(unified_last_.frame);
     unified_path_rows_ = objects.unified_path_rows;
