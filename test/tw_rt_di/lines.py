@@ -13,6 +13,11 @@ ASKED = "        if (sky_form_ == 2u && shared.rt_environment_size != 0 && share
 TAKES = "          EnsureEnvironment(list, shared.rt_environment_size, shared.rt_environment_count);\n        }\n"
 BAKES = "        BakeSky(list, sky_form_, sky_fog_);\n"
 RECORDS = "      if (environment_ && (request != 4 || shared.rt_environment_count != 0)) {\n"
+SEGMENT = "      segments.AllocateSegment(LIGHT_POWER_TILE_SIZE * LIGHT_POWER_TILES);\n"
+KEEPS = "    if ((regir_cells_ || light_pdf_) && !sky_tiles_used && ("
+DRAWS = "        if (with_sky && decided.sky_by_map) {\n"
+WAITS = "          list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);\n          list->ResourceBarrier(1, &uav_barrier);\n        }\n#endif\n"
+PASSES = "        for (size_t pass = 0; decided.neeat == nullptr && pass < di_passes.size(); ++pass) {\n"
 
 
 def block(source):
@@ -36,6 +41,10 @@ CHECKS = (
     ("not without a cube", lambda source: ASKED in block(source), (ASKED, "        if (sky_form_ == 2u) {\n")),
     ("in the fog of the paths' last map", lambda source: BAKES in block(source), (BAKES, "        BakeSky(list, sky_form_, false);\n")),
     ("a recording's light request holds the cube it brings", lambda source: RECORDS in source, (RECORDS, "      if (environment_ && request != 4) {\n")),
+    ("the sky's tiles have a part of their own in front of the torches' cells", lambda source: SEGMENT * 2 in source, (SEGMENT * 2, SEGMENT)),
+    ("their buffer stays while the sky alone reads it", lambda source: KEEPS in source, (KEEPS, KEEPS.replace("!sky_tiles_used && ", ""))),
+    ("they are drawn in every frame, and waited for, before the pass that takes them",
+     lambda source: -1 < source.find(DRAWS) < source.find(WAITS) < source.find(PASSES), (WAITS, WAITS.replace("          list->ResourceBarrier(1, &uav_barrier);\n", ""))),
 )
 failures = 0
 for what, holds, (line, fault) in CHECKS:
