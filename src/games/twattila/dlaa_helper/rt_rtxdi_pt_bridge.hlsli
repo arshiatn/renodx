@@ -1945,6 +1945,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #else
       user_data.psr.normal = mul(user_data.psr.mirror, hit_slot.normal);
       if (slot_unified && !hit_slot.plain) {
+#if !defined(MUTANT_SLOT_RECORD_WHOLE)
+        // Without MaterialConvert's division, as a first surface's guide [NV: FullSample PT\PSRUtils.hlsli:243, the material's diffuseAlbedo].
+        sharp_colour *= 1.f - min(max(hit_slot.f0.r, max(hit_slot.f0.g, hit_slot.f0.b)), MATERIAL_DIELECTRIC);
+#endif
         user_data.psr.roughness = hit_slot.roughness;
         const uint3 specular = uint3(saturate(RrSpecularAlbedo(hit_slot.f0, hit_slot.roughness, dot(hit_slot.normal, -ray.Direction))) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
         user_data.psr.specular_albedo = specular.r | (specular.g << 11) | (specular.b << 22);

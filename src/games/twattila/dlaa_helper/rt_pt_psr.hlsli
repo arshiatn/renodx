@@ -21,7 +21,7 @@
 // FullSample clears its planes each frame, SceneRenderer.cpp:1450-1461].
 RWTexture2D<float4> pt_psr_motion : register(u148);    // xy pixels to last frame's place, z the change of view depth, w PT_PSR_STAMP
 RWTexture2D<float4> pt_psr_normal : register(u149);    // the normal as the mirrors show it, the roughness
-RWTexture2D<uint> pt_psr_albedo : register(u150);      // the base colour, linear, 11, 11 and 10 bits
+RWTexture2D<uint> pt_psr_albedo : register(u150);      // the matte colour as a first surface's guide has it, linear, 11, 11 and 10 bits
 RWTexture2D<uint> pt_psr_specular : register(u151);    // the specular albedo, the same
 #if defined(RT_HIT_MATERIALS)
 // What stands for the pixel in the reuse (PtPictureOf): the first surface behind its mirrors that is no lone mirror itself, its normal as

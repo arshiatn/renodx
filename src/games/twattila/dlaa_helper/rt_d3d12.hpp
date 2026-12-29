@@ -17411,10 +17411,11 @@ class RtScene12 {
   // equal-set pairs only). 1: to 12-23, three light models under one id (leaves and cloth in the sun's ray, real torches); 2: whole
   // reflections about the lobe's own normal; 3: the sun's angle by its drawn point, the pixel's sun and torch rays from their light's side; 4: the weather's fog
   // on torches, haze on every part of a path, the game's own material and fading things at the hits, leaves and cloth lit from both sides; 5: the hits' own shine and
-  // light by the game's materials.
-  static constexpr const char* REF_LIGHT_SET = "ref_paths_5";
-  // With REF_UNIFIED_HITS: 6, a surface's matte light and its shine share the light (material_shine.hlsli MaterialSplitOf), at the first
-  // surface too.
+  // light by the game's materials; 7: a hit's matte light by the game's reflectance, half metals by glTF's own line (rt_material.hlsli
+  // MaterialConvert).
+  static constexpr const char* REF_LIGHT_SET = "ref_paths_7";
+  // With REF_UNIFIED_HITS: 6, those hits too, and a surface's matte light and its shine share the light (material_shine.hlsli
+  // MaterialSplitOf), at the first surface too.
   static constexpr const char* REF_LIGHT_SET_UNIFIED = "ref_paths_6";
   // Behind it, REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
   static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "_environment";

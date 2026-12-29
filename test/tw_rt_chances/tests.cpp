@@ -50,7 +50,7 @@ using namespace tw_hit;
 
 constexpr uint32_t DRAWS = 500000u;  // test_phase_functions.py:95-97, as the sphere's cells and points
 constexpr uint32_t SEED = 20261223u;
-constexpr int CHI_SQUARES = 111;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
+constexpr int CHI_SQUARES = 115;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
 constexpr double RETRY_ABOVE = 1e-6;  // a p between this and the level: three more seeds, each must pass
 
 using Vector32 = std::array<float, 3>;
@@ -721,6 +721,8 @@ int main(int argc, char** argv) {
   const Hit metal = {.name = "metal, with its shine", .base = {0.02, 0.02, 0.02}, .with_shine = true, .f0 = gold};
   const Hit bright_leaf = {.name = "bright leaf at full light, held to what arrives", .kind = Hit::LEAF, .base = {0.8, 0.8, 0.8}, .opacity = 0.5};
   const Hit shiny_sheet = {.name = "sheet of F0 0.5", .kind = Hit::SHEET, .with_shine = true, .roughness = 0.88, .f0 = {0.5, 0.5, 0.5}};
+  const Hit dark_matte = {.name = "dark plaster without a shine, in the shine's form", .base = {0.05, 0.05, 0.05}, .with_shine = true, .f0 = {}};
+  const Hit dark_shine = {.name = "dark wood with a dark shine", .base = {0.05, 0.04, 0.03}, .with_shine = true, .roughness = 0.4, .f0 = {0.012, 0.008, 0.004}};
   const Hit white_plastic = {.name = "white plastic", .base = {1., 1., 1.}, .with_shine = true, .bent = 0.};
   // Its far side sends all that its front leaves of a light of 1: with its shine still no more than arrives.
   const Hit whole_leaf = {.name = "half-open leaf at full light, with its shine", .kind = Hit::LEAF, .base = {0.5, 0.5, 0.5}, .opacity = 0.5, .with_shine = true, .roughness = 0.3};
@@ -739,6 +741,8 @@ int main(int argc, char** argv) {
       {.name = "sheet, with its shine", .kind = Hit::SHEET, .with_shine = true},
       {.name = "black half-open leaf, with its shine", .kind = Hit::LEAF, .base = {}, .opacity = 0.5, .with_shine = true},
       {.name = "black half-open leaf without a shine, in the shine's form", .kind = Hit::LEAF, .base = {}, .opacity = 0.5, .with_shine = true, .f0 = {}},
+      dark_matte,
+      dark_shine,
       {.name = "polished stone", .with_shine = true, .roughness = 0.02, .bent = 10.},
       {.name = "polished metal", .base = {0.02, 0.02, 0.02}, .with_shine = true, .roughness = 0., .f0 = gold, .bent = 10.},
       {.name = "stone without a material, in the shine's form", .with_shine = true, .plain = true},
@@ -858,6 +862,10 @@ int main(int argc, char** argv) {
         changed("SHINE_FILE", shine, "beside_the_mix", "split.f0 = min(max(f0.r, max(f0.g, f0.b)), MATERIAL_DIELECTRIC);", "split.f0 = max(f0.r, max(f0.g, f0.b));"));
   fault("a half metal's whole F0 on the light from behind", slot_row(shiny_sheet), {"mean", "contract", "value"},
         changed("SLOT_FILE", "rt_material_slot.hlsli", "whole_f0_from_behind", "MaterialMatteBehind(slot.split, saturate(dot(slot.normal, view)));", "(1.f - MaterialShineFresnel(slot.f0, saturate(dot(slot.normal, view))).g);"));
+  // An F0 under 0.04 is what it is (rt_material.hlsli MaterialConvert): plaster without a shine is plain matte light.
+  for (const Hit& hit : {dark_matte, dark_shine}) {
+    fault("no F0 under 0.04", slot_row(hit), {"mean", "contract", "value"}, changed("SLOT_FILE", "rt_material_slot.hlsli", "no_f0_under_004", "  slot.base = base;", "  slot.base = base; f0 = max(f0, MATERIAL_DIELECTRIC);"));
+  }
   fault("a leaf's far side whole beside its shine", white_row(whole_leaf), {"mean", "contract", "value", "furnace"},
         changed("SLOT_FILE", "rt_material_slot.hlsli", "leaf_whole_from_behind", "if (slot_unified && !slot.plain) matte *= MaterialMatteBehind(", "if (slot_unified && !slot.plain && slot.kind == SLOT_SHEET) matte *= MaterialMatteBehind("));
   test.WriteCap(test.Out() + "\\cap_share_forgotten", "cap_share = 1.f;");
