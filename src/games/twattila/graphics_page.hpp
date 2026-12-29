@@ -2037,6 +2037,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
 #endif
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Take({.match = "RayTracedGrassFade", .section = section, .shown = more_rays});
+#endif
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
                .tooltip = b.texts->units_range_tooltip});
     page.Take({.match = "RayTracedBatchedUnits", .section = section, .shown = more_rays});

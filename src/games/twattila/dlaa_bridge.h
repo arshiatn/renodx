@@ -1673,7 +1673,9 @@ struct Shared {
   // ADDED_CORNERS_VERSION, with the frame's materials (rt_surface_count or rt_moving_surface_count): the meshes that get their corners' values
   // without a capture. None of them is in rt_captures.
   uint32_t rt_added_count = 0;
-  uint32_t rt_added_padding = 0;
+  // The addon's (in this version's padding; an older addon leaves it 0: none, an older helper ignores it): Grass Fades Out, the last share of
+  // rt_grass_range over which grass thins out (0 to .5).
+  float rt_grass_fade = 0.f;
   RtAddedCorners rt_added_corners[RT_CAPTURES] = {};
   // SMOOTH_EDGES_VERSION, the addon's: Smooth Shadow Edges, RT_SMOOTH_EDGES_*.
   uint32_t rt_smooth_edges = 0;

@@ -1,25 +1,26 @@
-# twattila/grass_fade.hpp's draw callback and its patched fade on the graphics card (tests.cpp). No game, no build needed.
-# -Step build: the exe alone (the build queue); -Step run: the exe made before. -OutDir: where it goes (default
-# testbin\tw_grass_fade_<arch>\<worktree>, the maintainer's excluded folder). -Root: another tree's src (an older grass_fade.hpp: it must
-# fail).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
-      [string]$OutDir = '', [string]$Root = '')
+# Grass Fades Out's test (tests.cpp: bars and planted faults). -Step build (inside tools\tw's build_lock.py), then run (it takes its card ticket).
+# -OutDir: the test program's folder.
+param([string]$OutDir = '', [ValidateSet('build', 'run')][string]$Step = 'run')
 $ErrorActionPreference = 'Stop'
-$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-if ($Root -eq '') { $Root = $repoRoot }
-if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_grass_fade_$Architecture") (Split-Path -Leaf $repoRoot) }
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$helper = Join-Path $repairRoot 'src\games\twattila\dlaa_helper'
+if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_grass_fade\$(Split-Path -Leaf $repairRoot)" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-Set-Location -LiteralPath $OutDir
-if ($Step -ne 'run') {
+if ($Step -eq 'build') {
+  $words = foreach ($caller in @(@{ File = 'rt_place.cs_6_5.hlsl'; Name = 'STILL_COPY_STAYS'; Of = 'position' }, @{ File = 'rt_compact.cs_6_5.hlsl'; Name = 'SWAYING_COPY_STAYS'; Of = 'origin' })) {
+    $asked = [regex]::Matches([IO.File]::ReadAllText((Join-Path $helper $caller.File)), "GrassInRange\($($caller.Of), [^;\r\n]*?sway_flags\)")
+    if ($asked.Count -ne 1) { throw "$($caller.File) asks GrassInRange of $($caller.Of) $($asked.Count) times, not once" }
+    "#define $($caller.Name) $($asked[0].Value)"
+  }
+  [IO.File]::WriteAllText((Join-Path $OutDir 'callers.hlsli'), ($words -join "`n") + "`n")
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fade.hlsl'), (Join-Path $helper 'rt_sway.hlsli') -Destination $OutDir -Force
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-  $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-  $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $Root /I $repoRoot /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\gtl\include" /I "$repoRoot\external\Detours\include" "$PSScriptRoot\tests.cpp" /Fe:grass_fade.exe /link /OPT:REF /OPT:ICF "$repoRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
-  if ($LASTEXITCODE -ne 0) { throw 'Grass fade test compile failed' }
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+  Set-Location -LiteralPath $OutDir
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX (Join-Path $PSScriptRoot 'tests.cpp') /Fe:grass_fade.exe /link d3d11.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'grass fade test compile failed' }
+  return
 }
-if ($Step -ne 'build') {
-  . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
-  Invoke-OnCard (Join-Path $OutDir 'grass_fade.exe')
-  if ($LASTEXITCODE -ne 0) { throw 'Grass fade test failed' }
-}
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+Invoke-OnCard -Exe (Join-Path $OutDir 'grass_fade.exe') -Arguments @($OutDir) -Minutes 3 -VramGb 1 -RamGb 1
+if ($LASTEXITCODE -ne 0) { throw 'grass fade test failed' }

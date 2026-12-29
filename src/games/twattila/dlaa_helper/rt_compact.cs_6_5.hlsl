@@ -64,7 +64,7 @@ cbuffer Templates : register(b2) {
   uint built_arguments;     // where the triangles' arguments start (bytes)
   uint sway_flags;          // rt_sway.hlsli; its high 16 bits Units Ray Tracing Range (a half float; 0: any)
   float sway_range;
-  float grass_range;        // Grass Ray Tracing Range (rt_sway.hlsli InViewRange; 0: any)
+  float grass_range;        // Grass Ray Tracing Range (rt_sway.hlsli GrassInRange; 0: any)
   float4 sway_view[3];  // the view-projection's rows 0, 1 and 3
 };
 
@@ -221,7 +221,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   if ((sway_flags & SWAY_CUT) != 0u && rows != NO_ROWS) {
     const float3 origin = PlacedAt(rows, instance);
     left_out = !SwayTraced(origin, sway_view[0], sway_view[1], sway_view[2], sway_range, sway_flags)
-               || ((kind.z & DRAW_GRASS) != 0u && !InViewRange(origin, sway_view[2], grass_range));
+               || ((kind.z & DRAW_GRASS) != 0u && !GrassInRange(origin, sway_view[2], grass_range, sway_flags));
   } else if ((sway_flags & SWAY_CUT) != 0u && (sway_flags >> 16) != 0u && (kind.z & DRAW_UNIT) != 0u) {
     // A garbage corner says nothing about where he stands: he stays in, or one torn corner would take the whole soldier.
     const uint3 place = BuildCorner(draw.y + instance * block.x).xyz;

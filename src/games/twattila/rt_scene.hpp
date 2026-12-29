@@ -149,6 +149,7 @@ struct Sliders {
   float fast_leaves = 0.f;
   float grass_shadow_range = 0.f;  // metres (0: everywhere)
   float grass_range = 0.f;         // metres (0: everywhere; placed, compact and drawn grass)
+  float grass_fade = 0.f;          // percent of that range over which placed grass thins out before its end
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float river_mirror = 0.f;        // River Mirror in Rays (graphics_page.hpp's row): 0 the game's 15 %, 1 real water's 2 %
@@ -458,6 +459,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                                 ? sliders.grass_range
                                 : sliders.grass_shadow_range,
       .grass_range = sliders.grass_range,
+      .grass_fade = sliders.grass_fade / 100.f,
       .units_range = sliders.units_range,
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
@@ -3926,6 +3928,22 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           // captured as drawn its triangles (Rome II, WH1, WH2).
           .is_visible = internal::GrassInScene,
       },
+#if defined(RENODX_TW_TRACED_GI_FORM)  // the other games: with their ports
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedGrassFade",
+          .binding = &sliders->grass_fade,
+          .default_value = 0.f,
+          .label = "Grass Fades Out (Experimental)",
+          .section = section,
+          .tooltip = "Grass thins out over this last part of Grass Ray Tracing Range, so its shadows don't stop at a line.\n"
+                     "0 %: they do.",
+          .min = 0.f,
+          .max = 50.f,
+          .format = "%.0f %%",
+          .is_enabled = dlaa_on,
+          .is_visible = [sliders] { return sliders->grass_range > 0.f && internal::GrassInScene(); },
+      },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedUnitsRange",
           .binding = &sliders->units_range,

@@ -8288,7 +8288,7 @@ class RtScene12 {
       // The trace request's stream rows (its rays, counts and ranges) and its scene rows (micromaps, Fast Leaf Shadows, the
       // kept casters, smoke quality and its BLAS build); Whole Battle Scene's row is not on this base: it joins `scene`.
       // Each field read behind the version that brought it (a serial request reads the addon's mapping, its version's size).
-      const std::array<uint32_t, 8> stream = {
+      const std::array<uint32_t, 9> stream = {
           shared.rt_flags & UNIFIED_STREAM_FLAGS,
           shared.rt_ambient_rays,
           std::bit_cast<uint32_t>(shared.rt_ambient_range),
@@ -8296,6 +8296,7 @@ class RtScene12 {
           ((version >= 18) ? std::bit_cast<uint32_t>(shared.rt_sway_range) : 0u),
           ((version >= 18) ? std::bit_cast<uint32_t>(shared.rt_grass_shadow_range) : 0u),
           ((version >= 31) ? std::bit_cast<uint32_t>(shared.rt_grass_range) : 0u),
+          ((version >= dlaa_bridge::ADDED_CORNERS_VERSION) ? std::bit_cast<uint32_t>(shared.rt_grass_fade) : 0u),
           ((version >= 31) ? std::bit_cast<uint32_t>(shared.rt_units_range) : 0u),
       };
       const std::array<uint32_t, 2> scene = {shared.rt_flags & UNIFIED_SCENE_FLAGS, shared.rt_scene_flags & (dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD | dlaa_bridge::RT_SCENE_SPRITES_EVERY_RAY)};
@@ -22644,6 +22645,10 @@ class RtScene12 {
     // (their rows here: hidden, of a placed mesh, its rows copied). Grass Ray Tracing Range (in v31's padding: older addons
     // leave it 0, none): grass past it leaves both passes' scene, its swaying copies by the same cut.
     const float grass_range = (version >= 31) ? std::clamp(shared.rt_grass_range, 0.f, 1.0e4f) : 0.f;
+    // Grass Fades Out (in v105's padding: older addons leave it 0, none): whole percents of that range in the sway flags (rt_sway.hlsli
+    // SWAY_GRASS_FADE), for both passes.
+    const uint32_t grass_fade = (version >= dlaa_bridge::ADDED_CORNERS_VERSION && grass_range > 0.f)
+                                    ? (static_cast<uint32_t>(std::lround(std::clamp(shared.rt_grass_fade, 0.f, 0.5f) * 100.f)) << 10) : 0u;
     // Units Ray Tracing Range (in v7's padding: older addons leave it 0, none): RT_UNIT draws' instances past it leave the
     // compact pass's scene, a half float in the sway flags' high bits (the compact pass's constants are full; whole metres
     // are exact up to 2,048, and a campaign map's 6 m of 0.24 units stay a range). The harness's RENODX_TW_UNITS_RANGE: that
@@ -24261,7 +24266,7 @@ class RtScene12 {
         const uint64_t templates_address = templates_->GetGPUVirtualAddress();
         const std::array<uint32_t, 8> templates_dispatch = {
             static_cast<uint32_t>(templates_address), static_cast<uint32_t>(templates_address >> 32), template_bytes_, templated_clusters,
-            static_cast<uint32_t>(arguments_layout.Built()), sway_flags | (units_range << 16), std::bit_cast<uint32_t>(sway_range), std::bit_cast<uint32_t>(grass_range),
+            static_cast<uint32_t>(arguments_layout.Built()), sway_flags | grass_fade | (units_range << 16), std::bit_cast<uint32_t>(sway_range), std::bit_cast<uint32_t>(grass_range),
         };
         list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(templates_dispatch.size()), templates_dispatch.data(), 0);
         // The sway's view: the view-projection's rows 0, 1 and 3.
@@ -25977,7 +25982,7 @@ class RtScene12 {
       // micro-triangle part blade, part gap went solid, fields black in ATN's debug31; Fast Leaf Shadows still does
       // that for every ray).
       // rt_place's PLACE_ONE_AT_A_PLACE and PLACE_OWN_MOTION beside the sway's, then Grass Ray Tracing Range (grass past it stays out too).
-      const std::array<uint32_t, 4> place_sway = {sway_flags | (((shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0) ? 4u : 0u)
+      const std::array<uint32_t, 4> place_sway = {sway_flags | grass_fade | (((shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0) ? 4u : 0u)
                                                       | (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u),
                                                   std::bit_cast<uint32_t>(sway_range), placed_capacity_ * 2,
                                                   std::bit_cast<uint32_t>(grass_range)};
@@ -34824,7 +34829,7 @@ class RtScene12 {
     uint32_t height = 0;
     bool asked = false;
     uint32_t route = 0;
-    std::array<uint32_t, 8> stream = {};
+    std::array<uint32_t, 9> stream = {};
     std::array<uint32_t, 2> scene = {};
   };
   UnifiedLast unified_last_;

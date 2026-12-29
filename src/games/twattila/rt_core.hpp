@@ -240,6 +240,7 @@ struct Settings {
   bool fast_leaves = false;
   float grass_shadow_range = 0.f;
   float grass_range = 0.f;
+  float grass_fade = 0.f;  // Grass Fades Out: the last share of that range over which it thins out (dlaa_bridge.h rt_grass_fade)
   // Units Ray Tracing Range (Experimental; older helpers ignore it): units farther than these metres are out of the scene
   // (0: all in).
   float units_range = 0.f;
@@ -7878,6 +7879,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .sway_range = runtime.settings.sway_range * RangeScale() * (runtime.settings.trees_sway ? -1.f : 1.f),
       .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
       .grass_range = runtime.settings.grass_range * RangeScale(),
+      .grass_fade = runtime.settings.grass_fade,
       .units_range = runtime.settings.units_range * FigureScale(),
       // RT_SCENE_GRASS_NEAREST_BLOCKER: helpers from before 12-29 take the first blade without it.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u)
