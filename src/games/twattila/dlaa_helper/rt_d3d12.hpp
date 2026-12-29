@@ -26247,7 +26247,8 @@ class RtScene12 {
       }
 #endif
       const DiHistoryForm& di_form = ((last_scene != 0) ? HISTORY_F4 : HISTORY_R);
-      if (static bool said = false; di_sun && !std::exchange(said, true)) {
+      // Once for each form: the first trace's, before last frame's scene stands, is this frame's.
+      if (static std::array<bool, 2> said = {}; di_sun && !std::exchange(said[last_scene != 0 ? 1 : 0], true)) {
         slow_report_ += std::format("{}[TW ray tracing] The sun is in the torches' memory: FullSample's {} settings, a history of {} frames in {} scene, "
                                     "{} MB for its rays' starts.",
                                     slow_report_.empty() ? "" : "\n", (di_preset.torch_pick == TorchPick::CELLS) ? "Ultra" : "Unbiased", di_form.frames,
