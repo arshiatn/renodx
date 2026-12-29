@@ -3153,6 +3153,18 @@ float ShineChance(float3 f0, float n_dot_v, float3 albedo) {
   return (both < 1e-7f) ? 0.f : (shine / both);
 #endif
 }
+#if defined(SHINE_CHANCE_WHOLE)
+// Tests only: RTX Remix's chance, by the lobes' whole light at this angle and roughness. A lobe has no ray where its part is at most .01 (the shine's Fresnel
+// too), else a part of .05 at least [NV: dxvk-remix a437ee8 opaque_surface_material_interaction.slangh:1286-1362, surface_material_helper.slangh:104-131,
+// rtx_options.cpp:298-299 behind Ray Reconstruction]. Without F0 no shine, as everywhere here (OP-641).
+float ShineChanceWhole(float3 f0, float alpha, float n_dot_v, float3 albedo) {
+  const float3 whole_shine = RrSpecularAlbedo(f0, sqrt(alpha), n_dot_v);
+  float2 parts = float2(Luminance(albedo * (1.f - whole_shine)), Luminance(whole_shine));
+  const float2 asked = float2(parts.x, max(parts.y, Luminance(MaterialShineFresnel(f0, n_dot_v))));
+  parts = max(parts, 0.05f) * float2(asked.x > 0.01f, asked.y > 0.01f);
+  return (parts.x + parts.y > 0.f) ? (parts.y / (parts.x + parts.y)) : 0.f;
+}
+#endif
 #endif
 
 // A pixel's GGX lobe: its frame (Basis: rows), the view in it, the cap of visible normals its directions are drawn from (GgxVisibleNormal)
@@ -5305,6 +5317,9 @@ BounceShine BounceShineOf(uint2 pixel, float4 position, float sheet_share) {
   shine.alpha = ReflectAlphaOf(roughness, true);
   shine.lobe = ShineLobeOf(normal, shine.view, shine.alpha, true);
   shine.chance = ShineChance(shine.f0, shine.lobe.view.z, guide_albedo[pixel].rgb);
+#if defined(SHINE_CHANCE_WHOLE)
+  shine.chance = ShineChanceWhole(shine.f0, shine.alpha, shine.lobe.view.z, guide_albedo[pixel].rgb);
+#endif
   shine.drew = Random(uint4(pixel, frame, DIM_SHINE_LIMIT + 1u)) < shine.chance;
 #if defined(SHINE_DRAWN_LOBE)
   if (shine.drew) {
@@ -5681,7 +5696,11 @@ void ReflectPixel(uint2 id) {
                                 + (1.f - f16tof32(kept.y)) * SideCosine(pixel_normal, direction, SeenSheetShare(id)) / 3.14159265f;
           open_light *= FireflyShare(open_light, ScreenCone(position.w, density, sqrt(alpha), f16tof32(kept.y)).firefly_k);
 #else
+#if defined(SHINE_CHANCE_WHOLE)
+          const float chance = ShineChanceWhole(f0, alpha, n_dot_v, guide_albedo[id].rgb);
+#else
           const float chance = ShineChance(f0, n_dot_v, guide_albedo[id].rgb);
+#endif
           open_light *= FireflyShare(open_light, ScreenCone(position.w, -1.f / factor, (nearest > 0.f) ? sqrt(alpha) : 1.f, (nearest > 0.f) ? chance : (1.f - chance)).firefly_k);
 #endif
 #endif
@@ -5919,6 +5938,8 @@ void ReflectPixel(uint2 id) {
     specular_hit_distance[id] = (sqrt(alpha) < 0.25f) ? nearest : 0.f;  // tests only: RTXPT's rule for the motion, on a traced length
 #elif defined(CONTROL_RR_DISTANCE_NO_RAY_FAR)
     specular_hit_distance[id] = nearest;  // tests only: 65504 too where no ray left, as before 12-23
+#elif defined(CONTROL_RR_DISTANCE_RTXPT)
+    specular_hit_distance[id] = (traced && sent && !past && sqrt(alpha) <= 0.35f) ? nearest : 0.f;  // tests only: RTXPT's end for a length, PathTracerHandleHit.hlsli:119-129
 #else
     // Past the limit no ray went along the lobe either.
     specular_hit_distance[id] = traced ? (sent ? (past ? RrHitDistanceWithoutRay(sqrt(alpha)) : nearest) : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
