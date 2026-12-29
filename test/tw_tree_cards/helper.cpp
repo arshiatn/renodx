@@ -23,6 +23,9 @@
 // Planted faults, by RENODX_TW_TEST_TREE_CARDS in the helper: `fault=states` (scene: the add-on is not told that the cards went) and
 // `fault=sweep` (undrawn: the cards go with the unseen meshes), and `fault=heaps`
 // (all: a step of a bake leaves the frame's list without the masks' samplers and with the first table; the layer has to say it).
+// As addon.cpp: without it the bridge makes no mapping for the materials.
+#define TWATTILA_HIT_MATERIALS
+
 #include "../no_dialogs.hpp"
 
 #include <d3d11_4.h>

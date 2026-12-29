@@ -11,6 +11,12 @@ cbuffer Paths : register(b3) {  // rt_camera.hlsli's last two
   float neeat_firefly_threshold;
   float neeat_firefly_training;
 };
+// As rt_camera.hlsli: a build has one kind of path.
+#if SHARC_UPDATE
+#define CACHE_PATH true
+#else
+#define CACHE_PATH false
+#endif
 #include NEEAT_BRIDGE
 
 StructuredBuffer<float4> probe_lights : register(t0);   // place, reach

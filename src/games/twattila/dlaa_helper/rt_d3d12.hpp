@@ -13102,6 +13102,7 @@ class RtScene12 {
       list->SetPipelineState(scene_data_materials_pipeline_.Get());
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, layer_scene_.TableAddress(traced.slot));
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(scene_dispatch.size()), scene_dispatch.data(), 0);
+      list->SetComputeRoot32BitConstant(ROOT_BOUNCE, 0u, 3);  // own_corners: the layers' places name their own piece
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, layer_scene_.Corners()->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, layer_scene_.LeftOut()->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());
