@@ -786,6 +786,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LogWithTime(std::format("[TW DLAA helper] GPU {} (vendor 0x{:04X}, device 0x{:04X}), driver {}.", gpu_name.data(),
                             adapter_description.VendorId, adapter_description.DeviceId, driver)
                     .c_str());
+    // The build with its update: on Windows 10 the Agility SDK's own device needs 19045.3393 (KB5029331) or later.
+    OSVERSIONINFOW windows = {.dwOSVersionInfoSize = sizeof(windows)};
+    using RtlGetVersion = LONG(WINAPI*)(OSVERSIONINFOW*);
+    reinterpret_cast<RtlGetVersion>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"))(&windows);
+    DWORD update = 0;
+    DWORD update_size = sizeof(update);
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"UBR", RRF_RT_REG_DWORD, nullptr, &update, &update_size);
+    LogWithTime(std::format("[TW DLAA helper] Windows build {}.{}.", windows.dwBuildNumber, update).c_str());
   }
   // R-3196: NVIDIA's driver settings for the game, one line, read beside the start (0.3 s). It only reads: the process may end
   // under it.
@@ -1437,7 +1445,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       std::atomic_ref(shared->rt_volume_sun_frame).store(scene->SmokeSunFrame(), std::memory_order_release);
     }
     if (version >= 32) {
-      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
+      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u)
+                        | (scene->Sorts() ? 0u : twattila::dlaa_bridge::RT_DI_OK_NO_SORTING) | (scene->TakesMicromaps() ? 0u : twattila::dlaa_bridge::RT_DI_OK_NO_MICROMAPS);
 #if defined(RENODX_RRG)
       if (ray_regeneration != nullptr) {
         answer |= ray_regeneration->Bits();

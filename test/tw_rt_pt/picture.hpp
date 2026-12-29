@@ -926,7 +926,7 @@ class Picture {
     if (!gpu_->Execute()) return false;
     const uint32_t holed_triangles = triangles - holed_triangle_;
     if (!BuildMesh(0, box_triangle_, &bottom_[0]) || !BuildMesh(box_triangle_, sheet_triangle_ - box_triangle_, &bottom_[1])
-        || !BuildMesh(sheet_triangle_, holed_triangle_ - sheet_triangle_, &bottom_[2]) || !BuildMesh(holed_triangle_, holed_triangles, &bottom_[HOLED_MESH], D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION)) {
+        || !BuildMesh(sheet_triangle_, holed_triangle_ - sheet_triangle_, &bottom_[2]) || !BuildMesh(holed_triangle_, holed_triangles, &bottom_[HOLED_MESH], D3D12_RAYTRACING_GEOMETRY_FLAG_NONE)) {
       return false;
     }
     if (gpu_->HasMicromaps() && holed_triangles != 0) {
@@ -935,7 +935,7 @@ class Picture {
           std::ranges::fill(micromap_states_, static_cast<int32_t>(D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE));
         }
         const ComPtr<ID3D12Resource> states = gpu_->Upload(micromap_states_.data(), micromap_states_.size() * 4);
-        if (!BuildMesh(holed_triangle_, holed_triangles, &bottom_[HOLED_MESH + (solid ? 2 : 1)], D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION, states.Get())) return false;
+        if (!BuildMesh(holed_triangle_, holed_triangles, &bottom_[HOLED_MESH + (solid ? 2 : 1)], D3D12_RAYTRACING_GEOMETRY_FLAG_NONE, states.Get())) return false;
       }
     }
     return BuildTopLevel();
@@ -990,7 +990,7 @@ class Picture {
     for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
       places[row] = {LEAF_FIRST_VERTEX + (row * LEAF_COLUMNS * 4), LEAF_FIRST_BYTE + (row * LEAF_COLUMNS * 6)};
       clusters[row] = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-                       .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+                       .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
                        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
                                      .VertexCount = LEAF_COLUMNS * 6,
                                      .VertexBuffer = {.StartAddress = vertices_->GetGPUVirtualAddress() + (uint64_t{holed_triangle_ + (row * LEAF_COLUMNS * 2)} * 36), .StrideInBytes = 12}}};

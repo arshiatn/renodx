@@ -5,6 +5,7 @@
 # -BuildOnly: the program and its shaders (in a build slot: tw_translate_ahead.ps1); -NoBuild: the tests with the program as it is.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 180, [string[]]$Parts = @('bodies', 'truth', 'price', 'still', 'edge', 'walk', 'horse', 'walk_steady', 'horse_steady', 'one_motion', 'boost', 'lag', 'board', 'sky_walk', 'pairs', 'pair_still', 'pair_alone', 'pair_even', 'pair_above', 'pair_edge', 'pair_fresh', 'pair_walk', 'pair_horse', 'pair_walk_steady', 'pair_horse_steady', 'fade', 'fade_moves', 'fade_lamps', 'fade_pixel', 'fade_place', 'fade_wrapper', 'fade_new', 'fade_ask'), [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
@@ -49,7 +50,7 @@ foreach ($part in $Parts) {
       # It waits for the card after every pass: on a full processor each wake-up took 10 ms, a pass less than one.
       $process.PriorityClass = 'AboveNormal'
       if (-not $process.WaitForExit($Hard * 1000)) {
-        $process.Kill()
+        Stop-CardProgram $process
         throw "path reuse test ($part): over $Hard s, stopped"
       }
     } finally {

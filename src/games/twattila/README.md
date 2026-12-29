@@ -226,7 +226,7 @@
 - **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
   runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
   Never let it replace this mod's nvngx_*.dll or sl.*.dll files.
-- Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
+- Needs Windows 10 version 22H2 with all updates, or Windows 11. Ray tracing on Windows 10 has not been run by us yet.
 - 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
   1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the
   smearing at the top of General.

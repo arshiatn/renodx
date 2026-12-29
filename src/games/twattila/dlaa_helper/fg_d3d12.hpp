@@ -50,6 +50,7 @@
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./preset_writer.hpp"
+#include "./root_signature.hpp"
 #include "./rr_d3d12.hpp"
 #include "fg_ui.h"  // dxc -Fh (build.ps1)
 
@@ -342,16 +343,20 @@ class FrameGeneration12 {
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 5,
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     descriptor_step_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    ComPtr<ID3DBlob> serialized;
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                               IID_PPV_ARGS(ui_signature_.GetAddressOf())))
+    std::string why;
+    if (FAILED(MakeRootSignature(device_.Get(), root_desc, ui_signature_.GetAddressOf(), &why))
         || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(ui_heap_.GetAddressOf())))) {
       ui_signature_.Reset();
     } else {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = ui_signature_.Get(),
                                                                .CS = {.pShaderBytecode = std::data(FG_UI), .BytecodeLength = std::size(FG_UI)}};
       device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(ui_pipeline_.GetAddressOf()));
+    }
+    if (!ui_pipeline_) {
+      reshade::log::message(reshade::log::level::warning,
+                            std::format("[TW DLAA helper] Frame generation: the game's interface is not taken apart, its pass could not be made ({}).",
+                                        why.empty() ? "heap or pipeline" : why.c_str())
+                                .c_str());
     }
     status_ = "Frame generation ready";
     return true;

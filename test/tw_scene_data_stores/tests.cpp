@@ -14,7 +14,8 @@
 //    triangle, a block of zeros. The two numbers they are given come in any order: each is read out of the cluster's own argument, and
 //    must be given once, from 0 on, below the room (ExpectedArguments). CONTROLS: PLANTED, each on part 8's scene.
 // 5. Captures whose structure is updated in place (CAPTURE_UPDATED, R-2511): what is left out of them is a point, no NaN: past the
-//    grass's range at its own first vertex, garbage and triangles that came empty at the camera; the counts as without the mark.
+//    grass's range and what the game cuts off a soldier at its own first vertex (inside the soldier's box), garbage and triangles that came
+//    empty at the camera; the counts as without the mark.
 //    CONTROLS: the marks taken off the table (today's NaN), the marks on every capture (points everywhere), garbage at its own
 //    first vertex (past MAX_COORDINATE).
 //    Captures built from clusters, of things of 2 to 193 triangles (R-2939, R-3644): a left-out triangle is a point on a corner of its cluster that stands, so no NaN beside one that
@@ -33,7 +34,8 @@
 //    behind the pass (SWAY_CUT): the mark is the high half of a 64-bit stride. One with a garbage triangle too is no cluster with nothing
 //    left: it is repaired (part 4), asks, and takes no micromaps. A soldier captured as drawn: a solid part loses the
 //    triangles with nothing left and its record says that the hit is tested (rt_scene.hlsli AlphaPasses), an alpha-tested part every
-//    triangle with a cut corner. Whole men, a draw without the flag and an alpha-tested part taken as solid with the same fourth numbers: as before. COUNT_CUTS' numbers are the model's.
+//    triangle with a cut corner. Whole men, a draw without the flag and an alpha-tested part taken as solid with the same fourth numbers: as before. Cloth keeps the flag that
+//    hands a triangle over once, whole or cut. COUNT_CUTS' numbers are the model's.
 //    PLANTED, each must fail: severed_plants, captured_plants. No ray structure is ever made from these arguments.
 // Cases: captures of 1..200 triangles off the vertex texture's threes, slots adjacent and apart, unplaced and short ones, every
 // kind, far-off and stretched triangles, grass past its range; clusters of 1, 85, 127 and 128 triangles, from templates and
@@ -78,6 +80,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_compact_draws.h"
 #include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -104,6 +107,7 @@ constexpr uint32_t EMPTY = 0x7FC00000u;       // a left-out vertex's coordinates
 constexpr uint32_t ROW_GROUPS = 65535;        // D3D12's most along x
 constexpr double PUFF_OFF = 1e-3;             // metres, part 9: floats near 1 km
 constexpr uint32_t RECORD_MASKED = 1;         // rt_scene.hlsli
+constexpr uint32_t RECORD_THIN = 2;
 constexpr uint32_t RECORD_SMOKE = 4;
 constexpr uint32_t RECORD_SEVERED = 0x80000000u;  // in a record's last word
 constexpr float RANGE = 500.f;                // the grass's, the units' and the sway's, along z (the views below)
@@ -169,6 +173,7 @@ struct Scene {
     std::array<float, 3> high = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
   };
   std::vector<CaptureCluster> capture_clusters;
+  std::vector<uint32_t> cut_off;  // the first vertex of each triangle the game cuts off a soldier whose structure is updated
   // Part 9: the puffs' vertices in the made square, three a triangle, and what they are with the middle of the triangle's other side.
   std::vector<uint32_t> puff_vertices;
   std::vector<std::array<double, 3>> puff_places;
@@ -502,7 +507,13 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
                                  (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) == 0);
         if (Severs(capture.kind.flags, masked)) {
           const auto cut_corners = std::ranges::count_if(std::span(scene.vertices).subspan(first, 3), [&](const Uint4& corner) { return Cut(corner[3], masked); });
-          left_out = left_out || cut_corners >= (masked ? 1 : 3);
+          if (!left_out && cut_corners >= (masked ? 1 : 3)) {
+            left_out = true;
+            if (marked) {
+              std::copy_n(scene.vertices[first].begin(), 3, at.begin());
+              scene.cut_off.push_back(first);
+            }
+          }
         }
       }
       if (left_out && thing != 0) {
@@ -578,6 +589,9 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
       Draw{.flags = dlaa_bridge::RT_UNIT, .twin = true},  // the same numbers without the flag (a clip-space game's UVs)
       Draw{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED, .rows = true, .twin = true},
       Draw{.flags = dlaa_bridge::RT_SEVERED, .rows = true, .twin = true},  // no game has one: a copy left out by its rows, its arguments behind the barrier
+      // Cloth: a triangle handed over once, whole or cut.
+      Draw{.flags = dlaa_bridge::RT_THIN, .record_flags = RECORD_THIN},
+      Draw{.flags = dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_THIN | dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED | RECORD_THIN, .twin = true},
   };
   constexpr std::array DRAWS = {
       Draw{.flags = 0},
@@ -798,7 +812,8 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
         }
         const uint32_t mark = (made.left_out[instance] || (gone && sway_cut)) ? 1 : 0;
         const uint32_t counts = cluster.desc[3] | (cluster.desc[1] << 9) | (1u << 24);
-        const uint32_t id_flags = cluster_index | ((masked || cut) ? 1u << 30 : 1u << 31);
+        // rt_d3d12.hpp GeometryFlags: cloth each hit once, what a ray asks about none, the rest solid.
+        const uint32_t id_flags = cluster_index | ((made.kind.record_flags & RECORD_THIN) != 0 ? 1u << 30 : ((masked || cut) ? 0u : 1u << 31));
         if (cluster_index < templated) {
           const uint64_t template_at = TEMPLATES_ADDRESS + (uint64_t{((cut && made.kind.twin) ? twin_first : made.template_first) + local} * TEMPLATE_BYTES);
           const std::array<uint32_t, 8> arguments = {cluster_index, cluster_index, static_cast<uint32_t>(template_at), static_cast<uint32_t>(template_at >> 32),
@@ -1197,6 +1212,7 @@ int main(int argc, char** argv) {
     }
     if (FAILED(list->Close())) return false;
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
@@ -1251,7 +1267,7 @@ int main(int argc, char** argv) {
   // Part 10's. The bytes alone are judged here too.
   Kernels counted_cuts;
   CHECK(compile(helper, {L"COUNT_CUTS"}, &counted_cuts));
-  enum class Shows { ALWAYS, WITH_SWAY_CUT, WITHOUT_SWAY_CUT };
+  enum class Shows { ALWAYS, WITH_SWAY_CUT, WITHOUT_SWAY_CUT, UPDATED };
   struct Plant {
     std::string name;
     std::vector<Planted> lines;
@@ -1261,7 +1277,7 @@ int main(int argc, char** argv) {
   };
   constexpr std::string_view EARLY_LINE = "if (thread.x == 0u && (!severs || !written)) {";
   constexpr std::string_view TEMPLATE_WORDS = "((cut && twin != NO_TWIN) ? twin : kind.w)";
-  std::array<Plant, 10> severed_plants = {{
+  std::array<Plant, 11> severed_plants = {{
       // With rt_sway behind the pass the mark may stand, without it no copy is left out.
       {.name = "marked without SWAY_CUT (the 4 GB stride)",
        .lines = {{.file = COMPACT_FILE, .from = "left_out || (gone && (sway_flags & SWAY_CUT) != 0u));", .to = "left_out || gone);"}},
@@ -1281,6 +1297,8 @@ int main(int argc, char** argv) {
        .shows = Shows::WITH_SWAY_CUT},
       {.name = "a cut man's repaired cluster with micromaps", .lines = {{.file = COMPACT_FILE, .from = "any(micromaps.xy != 0u) && !cut;", .to = "any(micromaps.xy != 0u);"}}},
       {.name = "a cut man's repaired cluster solid", .lines = {{.file = COMPACT_FILE, .from = ": 0u), IdFlags(cluster, kind.x >> 16, cut)", .to = ": 0u), IdFlags(cluster, kind.x >> 16, false)"}}},
+      {.name = "cloth without its flag",
+       .lines = {{.file = COMPACT_FILE, .from = "if ((record_flags & RECORD_THIN) != 0u) return cluster | GEOMETRY_NO_DUPLICATE_ANYHIT;", .to = ""}}},
       {.name = "the cuts counted in the garbage's words",
        .lines = {{.file = COMPACT_FILE, .from = "InterlockedAdd(80u,", .to = "InterlockedAdd(64u,"}, {.file = COMPACT_FILE, .from = "InterlockedAdd(84u,", .to = "InterlockedAdd(68u,"}},
        .counts = true},
@@ -1289,10 +1307,16 @@ int main(int argc, char** argv) {
     CHECK(compile(helper, plant.counts ? std::vector<LPCWSTR>{L"COUNT_CUTS"} : std::vector<LPCWSTR>{}, &plant.kernels, plant.lines));
   }
   // The same for the soldiers captured as drawn.
-  std::array<Plant, 2> captured_plants = {{
+  std::array<Plant, 4> captured_plants = {{
       {.name = "a solid triangle left out for one cut corner",
-       .lines = {{.file = CAPTURES_FILE, .from = "NothingLeft(CutCorners(fourth, masked), masked));", .to = "any(CutCorners(fourth, masked)));"}}},
+       .lines = {{.file = CAPTURES_FILE, .from = "NothingLeft(CutCorners(fourth, masked), masked)) {", .to = "any(CutCorners(fourth, masked))) {"}}},
       {.name = "a solid record without its mark", .lines = {{.file = CAPTURES_FILE, .from = "(Severs(placement.w, false) ? RECORD_SEVERED : 0u)", .to = "0u"}}},
+      {.name = "what is cut off at the camera",
+       .lines = {{.file = CAPTURES_FILE, .from = "if (updated) left_out_at = vertices_written.Load3(vertex.x * 16u);", .to = ""}},
+       .shows = Shows::UPDATED},
+      {.name = "what is cut off on its second corner",
+       .lines = {{.file = CAPTURES_FILE, .from = "if (updated) left_out_at = vertices_written.Load3(vertex.x * 16u);", .to = "if (updated) left_out_at = vertices_written.Load3(vertex.y * 16u);"}},
+       .shows = Shows::UPDATED},
   }};
   for (Plant& plant : captured_plants) CHECK(compile(helper, {}, &plant.kernels, plant.lines));
 
@@ -1508,11 +1532,28 @@ int main(int argc, char** argv) {
       }
     }
     if (test.severed_captures) {
+      // How far the cut-off triangles' points lie outside their own triangle's box (metres).
+      const auto outside = [&](const std::vector<uint32_t>& vertices) {
+        float farthest = 0.f;
+        for (const uint32_t first : scene.cut_off) {
+          for (size_t word = 0; word < 12; ++word) {
+            if (word % 4 == 3) continue;
+            const float place = std::bit_cast<float>(vertices[(size_t{first} * 4) + word]);
+            const auto own = [&](size_t corner) { return std::bit_cast<float>(scene.vertices[first + corner][word % 4]); };
+            farthest = std::max({farthest, std::min({own(0), own(1), own(2)}) - place, place - std::max({own(0), own(1), own(2)})});
+          }
+        }
+        return farthest;
+      };
+      if (!scene.updated_vertices.empty()) {
+        expect(!scene.cut_off.empty() && outside(output.vertices) == 0.f, "what is cut off stays in the soldier's box", std::to_string(scene.cut_off.size()) + " triangles");
+      }
       for (const Plant& plant : captured_plants) {
+        if (plant.shows == Shows::UPDATED && scene.updated_vertices.empty()) continue;
         Output wrong;
         if (!run(plant.kernels, scene, &wrong)) return false;
         const std::string wrong_off = differing(scene, wrong, output, nullptr);
-        expect(wrong_off == ((&plant == captured_plants.data()) ? " vertices" : " records"), "PLANTED " + plant.name, "differ:" + wrong_off);
+        expect(wrong_off == ((&plant == &captured_plants[1]) ? " records" : " vertices"), "PLANTED " + plant.name, "differ:" + wrong_off);
       }
     }
     if (!other_helper.empty() && scene.updated_vertices.empty() && scene.capture_clusters.empty() && !scene.severed && !test.severed_captures) {
@@ -1722,6 +1763,7 @@ int main(int argc, char** argv) {
       }
       CHECK(SUCCEEDED(list4->Close()));
       ID3D12CommandList* lists[] = {list4.Get()};
+      tw_test::EndIfAsked();
       queue->ExecuteCommandLists(1, lists);
       queue->Signal(fence.Get(), ++fence_value);
       fence->SetEventOnCompletion(fence_value, nullptr);

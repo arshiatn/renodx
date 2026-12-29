@@ -36,6 +36,7 @@
 
 #include "../dlaa_bridge.h"
 #include "./fsr_create_lock.hpp"
+#include "./root_signature.hpp"
 #include "./rrg_marker.hpp"
 #include "./rrg_place.hpp"
 #include "./rt_rrg_constants.h"
@@ -879,10 +880,8 @@ class RrgContext {
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
     }};
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
-    ComPtr<ID3DBlob> serialized;
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(root_.GetAddressOf())))) {
-      *error = "AMD FSR Ray Regeneration: our root signature failed";
+    if (std::string why; FAILED(MakeRootSignature(device_.Get(), root_desc, root_.GetAddressOf(), &why))) {
+      *error = "AMD FSR Ray Regeneration: our root signature failed (" + why + ")";
       return false;
     }
     for (const auto& [code, pipeline] : {std::pair{&shaders.pack, std::addressof(pack_)}, std::pair{&shaders.finish, std::addressof(finish_)}, std::pair{&shaders.check, std::addressof(check_)}}) {

@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "test/tw_device.hpp"
+#include "test/tw_end_if_asked.hpp"
 
 namespace place_card {
 
@@ -386,6 +387,7 @@ class Card {
   void End() {
     Need(list_->Close(), "list");
     ID3D12CommandList* lists[] = {list_.Get()};
+    tw_test::EndIfAsked();
     queue_->ExecuteCommandLists(1, lists);
     Need(queue_->Signal(fence_.Get(), ++value_), "signal");
     Need(fence_->SetEventOnCompletion(value_, nullptr), "wait");

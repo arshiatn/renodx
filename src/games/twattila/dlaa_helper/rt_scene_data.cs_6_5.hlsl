@@ -127,8 +127,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       const bool updated = (placement.w & CAPTURE_UPDATED) != 0u;
       vertex = capture.x + local * 3u + uint3(0u, 1u, 2u);
       // [OURS OP-279: DXR leaves the place to us; NVIDIA: not all at the origin, which spoils the boxes (developer.nvidia.com/blog/
-      // creating-optimal-meshes-for-ray-tracing, "Be careful with degenerate triangles").] The camera's: no ray hits a point, and it is
-      // within the structure's box or near it.
+      // creating-optimal-meshes-for-ray-tracing, "Be careful with degenerate triangles").] Garbage's is the camera's: no ray hits a point, and
+      // it is within the structure's box or near it.
       // Garbage at its own vertex could lie 200 km out and spread the box, which this pass is there to prevent.
       if (updated) {
         left_out_at = asuint(camera);
@@ -149,7 +149,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
                                           (masked && capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS, fourth);
         // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster:
         // POINTS_PASS).
-        left_out_triangle = left_out_triangle || (Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked));
+        if (!left_out_triangle && Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked)) {
+          left_out_triangle = true;
+          // Cut off, not garbage: a point on its own first corner, so his box stays his [NV: vk_tessellated_clusters 6cebbf7 README.md:335-339,
+          // tessellation_combined.glsl:33-37].
+          if (updated) left_out_at = vertices_written.Load3(vertex.x * 16u);
+        }
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
         // shade (SmokeReach); its corners keep their UVs. A card with the game's picture stays whole.
         if (((placement.y >> 16) & RECORD_SMOKE) != 0u && ((placement.y >> 16) & RECORD_SMOKE_CARDS) == 0u && !left_out_triangle) {

@@ -12,6 +12,7 @@
 # build_cache: side by side
 param([ValidateSet('build', 'table', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 360, [int]$Threads = 4, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 . (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -102,7 +103,7 @@ try {
     Copy-Item -Force "$folder\hit_textures.exe" "$folder\renodx-tw-dlaa64.exe"  # the bridge starts its helper by this name beside itself
     $process = Start-Process -FilePath "$folder\hit_textures.exe" -ArgumentList $asked -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
     $null = $process.Handle
-    if (-not $process.WaitForExit($LimitSeconds * 1000)) { $process.Kill(); $process.WaitForExit(); "$cell : STOPPED at $LimitSeconds s"; ++$failed; break }
+    if (-not $process.WaitForExit($LimitSeconds * 1000)) { Stop-CardProgram $process; "$cell : STOPPED at $LimitSeconds s"; ++$failed; break }
     Get-Content "$out\$($cell -replace ':', '_').txt"
     for ($try = 0; $try -lt 30; ++$try) {  # the helper's: its own as long as it runs, which ends with the game
       try { Move-Item -Force "$out\helper.txt" "$out\$($cell -replace ':', '_').helper.txt" -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 }

@@ -46,6 +46,7 @@
 
 #include "../../src/games/twwarhammer2/shadow_cascades.hpp"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -656,6 +657,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
     if (FAILED(list->Close())) return Fail("the command list");
     if (!trace) {
       ID3D12CommandList* lists[] = {list.Get()};
+      tw_test::EndIfAsked();
       queue->ExecuteCommandLists(1, lists);
     }
     chain->Present(0, 0);

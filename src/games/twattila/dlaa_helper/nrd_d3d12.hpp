@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "../nrd_settings.hpp"
+#include "./root_signature.hpp"
 #include "rt_nrd_pair.h"
 
 namespace twattila::dlaa_helper {
@@ -122,10 +123,8 @@ class Nrd12 {
           .NumStaticSamplers = static_cast<UINT>(samplers.size()),
           .pStaticSamplers = samplers.data(),
       };
-      ComPtr<ID3DBlob> serialized;
-      if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-          || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(root_.GetAddressOf())))) {
-        *error = "NRD: its root signature failed";
+      if (std::string why; FAILED(MakeRootSignature(device_, root_desc, root_.GetAddressOf(), &why))) {
+        *error = "NRD: its root signature failed (" + why + ")";
         return false;
       }
       const auto pipeline = [&](const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {

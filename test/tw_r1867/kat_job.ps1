@@ -20,6 +20,7 @@
 # Copy-Item -Force onto a name that may be a link (it writes through into the master; round 2 review SHOULD 3).
 param([string]$Only = '', [string]$FixHelper = 'tw_dlaa_helper_fix', [string]$FixPin = '0CECE050', [string]$Scratch = 'r1867_', [switch]$Cache)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $JudgeSha8 = '3E9AA3C0'
 $tw = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw'
@@ -105,8 +106,7 @@ function Run-One($r) {
   $stderr = $p.StandardError.ReadToEndAsync()
   if (-not $p.WaitForExit(300000)) {
     Say "$name TIMEOUT (300 s): killed"
-    & taskkill /T /F /PID $p.Id | Out-Null
-    $p.WaitForExit(10000) | Out-Null
+    Stop-CardProgram $p  # its helper ends with it
   }
   [IO.File]::WriteAllText((Join-Path $out "$name.txt"), $stdout.Result + $stderr.Result)
   for ($i = 0; $i -lt 20 -and (Test-Path $helperLog); $i++) {
