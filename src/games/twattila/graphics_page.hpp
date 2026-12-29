@@ -2280,9 +2280,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "Smoke and fire show in them with Smoke Shadows on.\n"
                      "Own Pass: the separate reflection rays.",
           .labels = {"Shared Paths", "Own Pass"},
-          // Not with NRD, which cleans the paths' matte light alone (rt_scene::SettingsOf `reflections_unified`).
+          // Where the choice counts (rt_scene::SettingsOf `reflections_unified`).
           .is_visible = [b, unified_on, ray_reconstruction] {
-            return unified_on() && ray_reconstruction() && ReflectionMethodOf(b) == REFLECTION_RAYS && rt_scene::internal::WholeReflections();
+            return unified_on() && (ray_reconstruction() || (rt_scene::NrdChosen(*b.rt) && b.rt->reflection_material == 0.f)) && ReflectionMethodOf(b) == REFLECTION_RAYS
+                   && rt_scene::internal::WholeReflections();
           },
       });
     }

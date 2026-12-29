@@ -297,7 +297,7 @@ struct Settings {
   bool unified = false;
   uint32_t unified_quality = 0;
   uint32_t unified_range = 0;
-  // With `unified`, Ray Reconstruction and the whole reflections: shine, mirrors and water in ReSTIR PT's paths too (dlaa_bridge.h
+  // With `unified`, Ray Reconstruction or NRD, and the whole reflections: shine, mirrors and water in ReSTIR PT's paths too (dlaa_bridge.h
   // RT_SHINE_IN_PATHS) [NV: RTXDI FullSample LightingPasses/PT/GenerateInitialSamples.hlsl:26-83: one path for matte and shine].
   bool reflections_unified = false;
   // The Light Bounce alone by ReSTIR PT, everything else the hybrid's (bridge RT_RESTIR_PT_BOUNCE), with the two values above.
@@ -8165,7 +8165,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // NVIDIA's Sky Light above this frame's comes later). Without that pass the shine would be missing from the picture.
   const bool whole_stands = runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
                             && host.lobe_roughness_guide && host.guides_written();
-  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing && whole_stands;
+  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && whole_stands
+                     && (bridge.reconstructing || (bridge.nrd_ask_bounce && runtime.settings.reflection_material));
   // The haze on every path (dlaa_helper/rt_path.hlsli FogBetween), whoever denoises it, with the reflections off too: the numbers of the last
   // frame's fog draw, for the game draws its fog after this, and the fog's cube as it was copied last: with NVIDIA's Sky Light just above. Beside
   // the shine or that sky, whose cube comes in the same texture, only at that one's side.

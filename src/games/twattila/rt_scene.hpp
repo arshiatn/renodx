@@ -330,9 +330,11 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                          && (sliders.bounce_pt == 2.f || (sliders.bounce_pt == 1.f && NrdChosen(sliders) && !ray_reconstruction));
   const bool bounce_pt_full = bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);
   const bool restir_pt = unified || bounce_pt_full;  // it makes the bounced light: the rows ReSTIR GI has for it stand still
-  // The shine, mirrors and water in ReSTIR PT's paths [NV: RTXDI FullSample: no reflection pass beside them]. Under Ray Reconstruction alone:
-  // NRD gets the paths' matte light (dlaa_helper rt_d3d12 `lobes_sent`).
-  const bool reflections_unified = unified && ray_reconstruction && sliders.reflections != 0.f && sliders.unified_reflections == 0.f && internal::WholeReflections();
+  // The shine, mirrors and water in ReSTIR PT's paths [NV: RTXDI FullSample: no reflection pass beside them], for Ray Reconstruction or NRD. NRD
+  // gets shine and matte light apart, the shine without its colour, so only with NVIDIA's Shine on Rough Surfaces, which has one (dlaa_helper
+  // rt_d3d12 `lobes_sent`); AMD's Ray Regeneration cleans the separate reflection rays.
+  const bool reflections_unified = unified && (ray_reconstruction || (NrdChosen(sliders) && sliders.reflection_material == 0.f)) && sliders.reflections != 0.f
+                                   && sliders.unified_reflections == 0.f && internal::WholeReflections();
   // The Rays step as NVIDIA's one ray: no surface past the first, the hit's own light and its one ray to the sky.
   const bool one_ray = PathsTraced(sliders) && sliders.light_bounce != 2.f;
   // Rays a Pixel: the picture is at the render size until DLSS, nothing traced can be kept finer than that: each render pixel
@@ -4399,7 +4401,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .section = section,
             .tooltip = "No reflection ray where a surface reflects next to nothing: faster, that little shine is lost.",
             .labels = {"Off", "RTX Remix's Rule", "NRD Sample's Rule"},
-            // The unified paths under Ray Reconstruction bring the shine without the marks (dlaa_helper/rt_path.hlsli ReflectPixel).
+            // The unified paths bring the shine without the marks (dlaa_helper/rt_path.hlsli ReflectPixel).
             .is_enabled = [sliders, aa] {
               return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->reflection_material == 0.f
                      && !SettingsOf(*sliders, *aa, 1.f).reflections_unified;

@@ -476,11 +476,15 @@ $mutants = @(
      Edit = "runtime.fog_sky_size = side;`n    runtime.environment_count += (tw_unified_mutant != 185 ? 1u : 0u);" },
   @{ N = 186; Gate = 33; File = 'rt_core.hpp'; What = 'the haze of a fog drawn long ago'; Anchor = '&& runtime.fog_sky_frame + 1 >= runtime.frame && runtime.fog_sky_drawn_frame + 1 >= runtime.frame;'
      Edit = '&& ((runtime.fog_sky_frame + 1 >= runtime.frame && (runtime.fog_sky_drawn_frame + 1 >= runtime.frame || tw_unified_mutant == 245)) || tw_unified_mutant == 186 || (tw_unified_mutant == 231 && sky_picture));' },
-  @{ N = 187; Gate = 33; File = 'rt_scene.hpp'; What = 'on with NRD, which gets no shine'; Anchor = 'const bool reflections_unified = unified && ray_reconstruction && sliders.reflections != 0.f && sliders.unified_reflections == 0.f'
-     Edit = 'const bool reflections_unified = unified && (ray_reconstruction || tw_unified_mutant == 187) && sliders.reflections != 0.f && (sliders.unified_reflections == 0.f || tw_unified_mutant == 188)' },
-  # 188's edit is mutant 187's line.
-  @{ N = 188; Gate = 33; File = 'rt_scene.hpp'; What = 'Own Pass does nothing'; Anchor = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)'
-     Edit = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)' },
+  @{ N = 187; Gate = 33; File = 'rt_scene.hpp'; What = 'on with AMD''s denoiser, which cleans the reflections'' own rays'; Anchor = '(ray_reconstruction || (NrdChosen(sliders) && sliders.reflection_material == 0.f)) && sliders.reflections != 0.f'
+     Edit = '(ray_reconstruction || ((NrdChosen(sliders) || tw_unified_mutant == 187) && tw_unified_mutant != 354 && (sliders.reflection_material == 0.f || tw_unified_mutant == 355))) && sliders.reflections != 0.f' },
+  # 354's and 355's edits are mutant 187's line.
+  @{ N = 354; Gate = 33; File = 'rt_scene.hpp'; What = 'NRD gets no shine'; Anchor = '&& tw_unified_mutant != 354 &&'; Edit = '&& tw_unified_mutant != 354 &&' },
+  @{ N = 355; Gate = 33; File = 'rt_scene.hpp'; What = 'NRD at the game''s look too, whose shine has no colour'; Anchor = '|| tw_unified_mutant == 355)'; Edit = '|| tw_unified_mutant == 355)' },
+  @{ N = 356; Gate = 33; File = 'rt_core.hpp'; What = 'the shine asked for Ray Reconstruction alone'; Anchor = '(bridge.reconstructing || (bridge.nrd_ask_bounce && runtime.settings.reflection_material));'
+     Edit = '(bridge.reconstructing || (bridge.nrd_ask_bounce && runtime.settings.reflection_material && tw_unified_mutant != 356));' },
+  @{ N = 188; Gate = 33; File = 'rt_scene.hpp'; What = 'Own Pass does nothing'; Anchor = '&& sliders.unified_reflections == 0.f && internal::WholeReflections();'
+     Edit = '&& (sliders.unified_reflections == 0.f || tw_unified_mutant == 188) && internal::WholeReflections();' },
   @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights)'
      Edit = '|| (settings.path_tracing && settings.light_bounce && tw_unified_mutant != 189 && (tw_unified_mutant != 269 || settings.unified || settings.bounce_pt)) || (settings.torch_di && settings.local_lights && tw_unified_mutant != 270)' },
   # 269's edit is mutant 189's line.
@@ -506,8 +510,10 @@ $mutants = @(
      Edit = '(runtime.settings.reflection_fog || tw_unified_mutant == 193)' },
   @{ N = 194; Gate = 34; File = 'graphics_page.hpp'; What = 'rows the shared paths never read'; Anchor = 'return rays() && !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified; };'
      Edit = 'return rays() && (tw_unified_mutant == 194 || !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified); };' },
-  @{ N = 195; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with NRD'; Anchor = 'return unified_on() && ray_reconstruction() && ReflectionMethodOf(b) == REFLECTION_RAYS && rt_scene::internal::WholeReflections();'
-     Edit = 'return unified_on() && (ray_reconstruction() || tw_unified_mutant == 195) && (ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196) && rt_scene::internal::WholeReflections();' },
+  @{ N = 195; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with NRD at the game''s look'; Anchor = 'return unified_on() && (ray_reconstruction() || (rt_scene::NrdChosen(*b.rt) && b.rt->reflection_material == 0.f)) && ReflectionMethodOf(b) == REFLECTION_RAYS'
+     Edit = 'return unified_on() && (ray_reconstruction() || (rt_scene::NrdChosen(*b.rt) && (b.rt->reflection_material == 0.f || tw_unified_mutant == 195) && tw_unified_mutant != 357)) && (ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' },
+  # 357's edit is mutant 195's line.
+  @{ N = 357; Gate = 34; File = 'graphics_page.hpp'; What = 'no row with NRD'; Anchor = '&& tw_unified_mutant != 357)'; Edit = '&& tw_unified_mutant != 357)' },
   @{ N = 298; Gate = 34; File = 'graphics_page.hpp'; What = 'Steadier Water shown where the whole reflections never read it'; Anchor = '(!rt_scene::internal::WholeReflections() || (!denoised() && denoiser() == ray_regeneration::DENOISER_BUILT_IN));'
      Edit = '(tw_unified_mutant == 298 || !rt_scene::internal::WholeReflections() || (!denoised() && denoiser() == ray_regeneration::DENOISER_BUILT_IN));' },
   @{ N = 299; Gate = 7; File = 'graphics_page.hpp'; What = 'Rays a Pixel for Ray-Traced AO where the paths bring the sky'; Anchor = 'return extra_rays() && rays_settings().ambient_occlusion; }'

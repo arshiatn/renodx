@@ -2371,8 +2371,12 @@ static bool ShineInPaths(Scene* scene) {
   EXPECT(without_f0 && asks(steady()));
   EXPECT(asks_none(frame({.before_bounce = [] { core::internal::host.guides_written = [] { return false; }; }})));
   EXPECT(asks_none(frame({.before_bounce = [] { core::internal::host.lobe_roughness_guide = false; }})));
-  // Ray Reconstruction does not answer: ReSTIR GI's frame.
-  EXPECT(asks_none(frame({.reconstructing = false})) && asks(steady()));
+  // Ray Reconstruction does not answer: NRD's frame, with the shine; at the game's look without.
+  EXPECT(asks(frame({.reconstructing = false})) && asks(steady()));
+  sliders.reflection_material = 1.f;
+  EXPECT(asks_none(frame({.reconstructing = false})));
+  sliders.reflection_material = 0.f;
+  EXPECT(asks(steady()));
 
   // The haze: behind the last frame's fog draw. The first one's cube goes over with this request, later ones came with the reflections' own.
   const auto fog_drawn = [&](UINT side) { FogDrawn(scene, side); };
@@ -2465,10 +2469,23 @@ static bool ShineInPaths(Scene* scene) {
   sliders.denoiser = 1.f;
   frame({.reconstructing = false});
   frame({.reconstructing = false});
+  // NRD: the shared paths too; at the game's look, whose shine has no colour to divide by, the separate rays.
   const Out nrd = frame({.reconstructing = false});
-  EXPECT(asks_none(nrd) && scene->settings.unified && !scene->settings.reflections_unified && scene->settings.water_soft);
+  EXPECT(asks(nrd) && scene->settings.reflections_unified && !scene->settings.water_soft && scene->settings.reflection_samples == 1u);
+  sliders.reflection_material = 1.f;
+  frame({.reconstructing = false});
+  const Out nrd_look = frame({.reconstructing = false});
+  EXPECT(asks_none(nrd_look) && scene->settings.unified && !scene->settings.reflections_unified && scene->settings.water_soft);
+  sliders.reflection_material = 0.f;
+  // AMD's denoiser keeps the reflections' own rays.
+  sliders.denoiser = static_cast<float>(twattila::ray_regeneration::DENOISER_RAY_REGENERATION);
+  EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).reflections_unified && core::SettingsOf(sliders, aa_sliders, 1.f).unified);
+  sliders.denoiser = static_cast<float>(twattila::ray_regeneration::DENOISER_NRD);
+  sliders.unified_reflections = 1.f;
+  frame({.reconstructing = false});
   fog_drawn(SIDE);
   EXPECT(matte(frame({.reconstructing = false}), SIDE));
+  sliders.unified_reflections = 0.f;
   aa_sliders.ray_reconstruction = 1.f;
   sliders.unified = 0.f;
   steady();
@@ -2533,7 +2550,10 @@ static bool ShineRows(Scene* /*scene*/) {
     EXPECT(!shown(ROW));
     rows.rays.reflections = 1.f;
     rows.aa.ray_reconstruction = 0.f;  // NRD
-    EXPECT(!shown(ROW) && shown(TAKEN) && row(FAINT).is_enabled());
+    EXPECT(shown(ROW) && !shown(TAKEN) && !row(FAINT).is_enabled());
+    rows.rays.reflection_material = 1.f;  // the game's look: the separate rays alone
+    EXPECT(!shown(ROW) && shown(TAKEN));
+    rows.rays.reflection_material = 0.f;
     rows.aa.ray_reconstruction = 1.f;
     core::internal::host.environment_copy = {};
     EXPECT(!shown(ROW) && shown(TAKEN));
@@ -2621,14 +2641,22 @@ static bool ShineLimit(Scene* scene) {
     page::ChooseGi(rows.bindings, page::GI_UNIFIED);
     page::ChooseAo(rows.bindings, page::AO_PATHS);
     EXPECT(!shown());                  // the paths bring the shine
-    rows.aa.ray_reconstruction = 0.f;  // NRD: the reflections' own rays again
+    rows.aa.ray_reconstruction = 0.f;  // NRD: they do there too
+    EXPECT(!shown());
+    rows.rays.unified_reflections = 1.f;  // the reflections' own rays again
     EXPECT(shown());
+    rows.rays.unified_reflections = 0.f;
+    rows.rays.reflection_material = 1.f;  // at the game's look NRD takes no shine of the paths
+    EXPECT(shown());
+    rows.rays.reflection_material = 0.f;
+    rows.rays.unified_reflections = 1.f;
     rows.rays.reflections = 0.f;
     EXPECT(!shown());
     rows.rays.reflections = 1.f;
     host.ground_colour = {};
     EXPECT(!shown());
     host.ground_colour = ANY_COPY;
+    rows.rays.unified_reflections = 0.f;
     return true;
   };
   const bool right_rows = passes_rows();
