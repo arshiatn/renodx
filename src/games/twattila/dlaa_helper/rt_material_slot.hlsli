@@ -59,7 +59,7 @@ float SlotBackShape(uint kind, float cosine) {
   return (kind == SLOT_LEAF) ? (lerp(0.25f, 1.f, pow(cosine, 1.5f)) * (1.f / SLOT_LEAF_WHOLE)) : cosine;
 }
 
-// `opacity`: the colour texture's own alpha at the hit; `leaf_light`: how strong a leaf's far side is (Light Through Leaves; her 0.38
+// `opacity`: how thick the leaf is (rt_material.hlsli MaterialLeafAlpha); `leaf_light`: how strong a leaf's far side is (Light Through Leaves; her 0.38
 // [NV: renderer_scene.cpp:721] is the row's default); `view`: toward where the ray came from. The normals are turned to it.
 MaterialSlot MakeSlot(uint kind, bool plain, float3 base, float3 f0, float roughness, float opacity, float through, float leaf_light,
                       MaterialNormals normals, float3 view) {

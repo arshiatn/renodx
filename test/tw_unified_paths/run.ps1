@@ -403,6 +403,8 @@ $mutants = @(
      Edit = '(runtime.air_apart && tw_unified_mutant != 167)' },
   @{ N = 168; Gate = 29; File = 'rt_core.hpp'; What = 'told while real torches light the view from outside'; Anchor = '(torch_real && tw_unified_mutant != 168)'
      Edit = '(torch_real && tw_unified_mutant != 168)' },
+  @{ N = 320; Gate = 29; File = 'rt_core.hpp'; What = 'real torches'' first frame without a cut'; Anchor = 'if (runtime.settings.torch_real != settings.torch_real) {'
+     Edit = 'if (runtime.settings.torch_real != settings.torch_real && tw_unified_mutant != 320) {' },
   # Gates 30 and 31: Attila 64's program alone. 130: who reads the list (WIRING).
   # 130's edit is mutant 261's line.
   @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '(tw_unified_mutant == 130 && runtime.settings.bounce_pt)'

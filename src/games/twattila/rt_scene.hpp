@@ -1850,7 +1850,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
 static std::atomic_bool multi_bounce_ao = false;
 
 // At each main view's sun draw patched for it, with our AO (GT-VBAO's or the rays') in the pass's target this frame, or the rays'
-// put at the sun draws in place of it (OnSunDraw: no AO pass of the game's, its SSAO off; the same rays as there): t51 = (0, 1),
+// put at the sun draws in place of it (OnSunDraw: no AO pass of the game's, its SSAO off, or a trace left to these draws; the same rays as there): t51 = (0, 1),
 // the game's ambient cube kept and the factor on; unbound after the draw (the Light Bounce's bypass skips post callbacks).
 constexpr auto OnMultiBounceDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!multi_bounce_ao.load(std::memory_order_relaxed)) return {};
@@ -4468,8 +4468,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .value_type = renodx::utils::settings::SettingValueType::BUTTON,
           .label = "Check AO Guides (One Frame)",
           .section = section,
-          .tooltip = "With Ray-Traced AO at Half Resolution (NVIDIA): checks one frame that its surface directions\n"
-                     "match the ones Ray Reconstruction gets. The result goes to the log.",
+          .tooltip = "Checks one frame: do the rays read the same surface directions as Ray Reconstruction?\n"
+                     "The result goes to the log.",
           .is_enabled = dlaa_on,
           .on_change = anti_aliasing::ArmGuidesCheck,
           // Only a host that writes the guides at the trace (Host::trace_guides) has them to check.

@@ -125,6 +125,8 @@
   next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
   GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Fixed (64-bit): with the in-game SSAO on, Ray-Traced AO at Half Resolution (NVIDIA), soft ray-traced sun shadows and whatever NVIDIA's NRD
+  cleans now see the game's ground decals, as they already did with SSAO off. (Not run in game.)
 - Changed: with Ray Tracing Denoiser at Built-in, soft sun shadows are cleaned by NVIDIA's SIGMA, without its memory of older
   frames (`maxStabilizedFrameNum` 0; `rt_soft` is gone): as wide as the sun makes them, at 4K too. (Not run in
   game.)
