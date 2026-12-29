@@ -169,6 +169,8 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
     frame->torch_tries = PT_MOST_TORCH_TRIES;
     frame->mirror_bounces = 16;
   }
+  // src: RTX Remix a437ee8 rtx_options.cpp:434, :492, :514.
+  frame->water_bent = quality == PtQuality::ULTRA;
   // The presets' numbers are for paths whose surfaces take the sky as a light sample (sky_picked): there a cut surface keeps its pick's part
   // of the sky and loses its own leaving ray's, as in NVIDIA's sample. With her numbers the cut takes more here than there while a path's
   // surfaces are matte (OP-005): all walls at 0.05 2.5 to 4.5 % against 1.1 to 2.7 %, calculated; gone with the hits' shine (R-2386 S6).

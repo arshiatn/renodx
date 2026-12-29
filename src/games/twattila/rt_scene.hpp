@@ -179,6 +179,7 @@ struct Sliders {
   float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m; Attila 64: both forms' Range (LIGHT_RANGE_METRES)
   float unified_reflections = 0.f;  // Reflections in Path Tracing: 0 Shared Paths, 1 Own Pass
   float no_caustics = 0.f;          // Path Tracing without Caustics (graphics_page.hpp's row)
+  float water_in_light = 0.f;       // Water in Bounced Light: 0 Auto, by Path Tracing Quality; 1 Straight, 2 Bend
   // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128 (RT_LIGHT_LIST: no such row, every torch)
@@ -495,6 +496,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .unified_quality = std::array<uint32_t, 3>{1u, 0u, 2u}[std::clamp(static_cast<int>(sliders.unified_quality), 0, 2)],
       .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
       .no_caustics = sliders.no_caustics != 0.f,
+      // [NV: RTX Remix a437ee8 rtx_options.cpp:434, :492, :514: straight through at Low, Medium and High, a surface at Ultra]
+      .water_bent = (sliders.water_in_light == 0.f) ? (sliders.unified_quality >= 2.f) : (sliders.water_in_light >= 2.f),
       .reflections_unified = reflections_unified,
       .bounce_pt = bounce_pt,
       .bounce_pt_full = bounce_pt_full,

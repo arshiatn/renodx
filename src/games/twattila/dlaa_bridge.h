@@ -96,7 +96,9 @@ namespace twattila::dlaa_bridge {
 // which the addon's draw then reads as parts: refused.
 // v116: the soldiers' corners, the placed draws' rows and the smoke's squares in buffers that the game streams into and the helper reads (RtPiece), at
 // the block's end (rt_pieces).
-constexpr uint32_t VERSION = 116;
+// v120 (no bytes, R-2386): Water in Bounced Light's bit in the paths' and the reflections' requests (RT_RESTIR_WATER_BENT, RT_REFLECTION_WATER_BENT).
+constexpr uint32_t VERSION = 120;
+constexpr uint32_t RT_WATER_BENT_VERSION = 120;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_PIECES_VERSION = 116;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
@@ -457,6 +459,9 @@ constexpr uint32_t RT_SHARC_FORM_RTXPT = 2;
 // With RT_RESTIR_UNIFIED or RT_RESTIR_PT_BOUNCE: ReSTIR PT without caustics, the light that smooth surfaces throw onto matte ones [NV:
 // Falcor 759aad0 PathTracer.h:177 disableCaustics, off by default]. Older helpers ignore it.
 constexpr uint32_t RT_RESTIR_NO_CAUSTICS = 1u << 26;
+// With RT_PATH_TRACING or ReSTIR PT, and the hits' materials: water is a surface of the paths, which mirrors or bends them [NV: RTX Remix a437ee8
+// rtx_options.cpp:434, :492, :514, her Ultra]; else they go straight through it, as in her other levels. Older helpers know no water in the rays.
+constexpr uint32_t RT_RESTIR_WATER_BENT = 1u << 29;
 // (Attila 64's, helpers with RTXPT's preset table; older ones ignore it) The Light Bounce's own paths under Ray Reconstruction
 // take the share of the pixels that trace a frame and the first ray's numbers from the DLSS mode, as RTXPT's presets do.
 constexpr uint32_t RT_RESTIR_PRESET_PATHS = 65536;
@@ -956,6 +961,8 @@ constexpr uint32_t RT_REFLECTION_LIGHT_MISSING = 8192;
 // Rtxpt/Shaders/IntroSample/RTAOTrace.hlsl:63-93], `rt_reflection_range` theirs. Without it (older add-ons, the other games until
 // their own port) they follow the reflection's lobe. Helpers before it ignore the bit.
 constexpr uint32_t RT_REFLECTION_OCCLUSION_NORMAL = 16384;
+// RT_RESTIR_WATER_BENT for the reflections' rays; the water that a mirror shows is a surface without it too.
+constexpr uint32_t RT_REFLECTION_WATER_BENT = 32768;
 // The shine is NVIDIA's material whole: its light comes with the Fresnel in it (`rt_reflection`'s alpha 2), so the game's reflection
 // pass multiplies no strength of its own on. Without it the light is the game's to multiply.
 constexpr uint32_t RT_REFLECTION_MATERIAL = 4096;
@@ -1031,9 +1038,8 @@ constexpr uint32_t RT_SCENE_CAMERA_CUT = 1u << 22;
 // Only where `rt_geo_normal` marks the soldiers' pixels this frame (Object Motion): a ray that starts on one has to know him.
 // Older helpers ignore it.
 constexpr uint32_t RT_SCENE_SPRITES_EVERY_RAY = 1u << 26;
-// The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
-// and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
-constexpr bool RT_WATER_HITS = false;
+// The helper this header is built with gives water at a ray's hit its own mirror (R-2386). Off, the add-on has no row for it.
+constexpr bool RT_WATER_HITS = true;
 // `jitter_x` / `jitter_y` are this frame's in the trace, Light Bounce and reflections requests too: what the depth was drawn
 // with and `rt_view_projection` does not hold, for NRD's cameraJitter (R-2633). Without it (older add-ons and recordings) they
 // still hold the last upscale's, a frame old, and are not read. Older helpers ignore the bit.

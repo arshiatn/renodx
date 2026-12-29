@@ -305,6 +305,7 @@ struct Settings {
   uint32_t unified_quality = 0;
   uint32_t unified_range = 0;
   bool no_caustics = false;  // RT_RESTIR_NO_CAUSTICS, for ReSTIR PT's paths
+  bool water_bent = false;   // RT_RESTIR_WATER_BENT and RT_REFLECTION_WATER_BENT
   // With `unified`, Ray Reconstruction and the whole reflections: shine, mirrors and water in ReSTIR PT's paths too (dlaa_bridge.h
   // RT_SHINE_IN_PATHS) [NV: RTXDI FullSample LightingPasses/PT/GenerateInitialSamples.hlsl:26-83: one path for matte and shine].
   bool reflections_unified = false;
@@ -8522,6 +8523,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                              | ((runtime.settings.sharc && runtime.settings.debug_view > DEBUG_VIEW_ALL)
                                     ? ((runtime.settings.debug_view - DEBUG_VIEW_ALL) << dlaa_bridge::RT_RESTIR_SHARC_VIEW_SHIFT)
                                     : 0u)
+                             | (runtime.settings.water_bent ? dlaa_bridge::RT_RESTIR_WATER_BENT : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 65536) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_65536 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 32768) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768 : 0u)
                              | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
@@ -9085,6 +9087,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                         ? dlaa_bridge::RT_REFLECTIONS_FOG
                         : 0u),
         .reflection_flags = (runtime.settings.reflection_graze ? dlaa_bridge::RT_REFLECTION_GRAZE : 0u)
+                            | (runtime.settings.water_bent ? dlaa_bridge::RT_REFLECTION_WATER_BENT : 0u)
                             | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
                             | (internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)
                             | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u)

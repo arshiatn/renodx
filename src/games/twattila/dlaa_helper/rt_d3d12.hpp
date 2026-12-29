@@ -8834,7 +8834,7 @@ class RtScene12 {
   // again, as NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:1657). It never starts on a frame read
   // before this one (pt_from_frame_), so that the history ends on the exact frame.
   uint32_t StartPt(const dlaa_bridge::Shared& shared) {
-    constexpr uint32_t ROWS = (3u << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (3u << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT);
+    constexpr uint32_t ROWS = (3u << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (3u << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) | dlaa_bridge::RT_RESTIR_WATER_BENT;
     const bool on = pt_ready_ && AsksPt(shared.rt_restir_flags);
     const uint32_t mode = (AsksPtHybrid(shared.rt_restir_flags) ? 3u : 1u);
     if (on != std::exchange(pt_started_, on)) {
@@ -9896,6 +9896,9 @@ class RtScene12 {
         const auto pt_quality = PtQuality{(restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) & 3u};
         const uint32_t pt_reach_row = (restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) & 3u;
         SetPtQuality(pt_quality, shared.rt_path_bounces, &pt_frame);
+        if (version >= dlaa_bridge::RT_WATER_BENT_VERSION) {
+          pt_frame.water_bent = (restir_flags & dlaa_bridge::RT_RESTIR_WATER_BENT) != 0;  // the player's row
+        }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         // RENODX_TW_DECORRELATE=<PtArm's letters> and RENODX_TW_DECORRELATE_FACTOR=<value> (tests only): the module's arms; "fc" too, f.
         static const std::pair<PtArm, float> pt_arm = [] {
@@ -10012,6 +10015,9 @@ class RtScene12 {
 #endif
             if (pt_frame.no_caustics) {
               words += " no caustics";
+            }
+            if (pt_frame.water_bent) {
+              words += " water bent";
             }
             words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? (PT_SKY_BY_TILES ? " sky picked from tiles" : " sky picked") : "");
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -10382,6 +10388,7 @@ class RtScene12 {
                                 | ((reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL) != 0)
                                        ? LIGHTS_OCCLUSION_NORMAL
                                        : 0u)
+                                | (((reflections ? (reflection_flags & dlaa_bridge::RT_REFLECTION_WATER_BENT) : (restir_flags & dlaa_bridge::RT_RESTIR_WATER_BENT)) != 0) ? LIGHTS_WATER_BENT : 0u)
                                 | (water_waves ? LIGHTS_WATER_LOBE : 0u),
             .reuse_tests = reuse_tests,
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
@@ -13937,6 +13944,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
   static constexpr uint32_t LIGHTS_OCCLUSION_NORMAL = 1u << 25;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_OCCLUSION_NORMAL
   static constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_WATER_LOBE
+  static constexpr uint32_t LIGHTS_WATER_BENT = 8192;  // rt_camera.hlsli: RT_RESTIR_WATER_BENT, RT_REFLECTION_WATER_BENT
   static constexpr uint32_t LIGHTS_ONE_RAY = 1u << 28;  // rt_camera.hlsli: a paths request's RT_RESTIR_ONE_RAY
   static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
   // rt_camera.hlsli, a paths request's whose hits pick the torches by NEE-AT (neeat_twins_): the torches looked at and the rays there

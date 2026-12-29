@@ -40,6 +40,10 @@ $mutants = @(
      Edit = '(runtime.path_ambient_on && (runtime.path_frames != 0 || tw_unified_mutant == 6))' },
   @{ N = 347; Gate = 2; File = 'rt_core.hpp'; What = 'Path Tracing without Caustics not told'; Anchor = '(runtime.settings.no_caustics ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS'
      Edit = '((runtime.settings.no_caustics && tw_unified_mutant != 347) ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS' },
+  @{ N = 356; Gate = 1; File = 'rt_scene.hpp'; What = 'water bent at Medium too'; Anchor = '(sliders.unified_quality >= 2.f)'
+     Edit = '(sliders.unified_quality >= (tw_unified_mutant == 356 ? 1.f : 2.f))' },
+  @{ N = 354; Gate = 2; File = 'rt_core.hpp'; What = 'Water in Bounced Light not told'; Anchor = '(runtime.settings.water_bent ? dlaa_bridge::RT_RESTIR_WATER_BENT'
+     Edit = '((runtime.settings.water_bent && tw_unified_mutant != 354) ? dlaa_bridge::RT_RESTIR_WATER_BENT' },
   @{ N = 348; Gate = 2; File = 'rt_core.hpp'; What = 'Bounced Light Distance not told'; Anchor = '.camera_range = runtime.settings.bounce_camera_range * RangeScale(),'
      Edit = '.camera_range = (tw_unified_mutant == 348 ? 0.f : runtime.settings.bounce_camera_range * RangeScale()),' },
   @{ N = 351; Gate = 16; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'fewer paths than pixels with shared samples'
@@ -723,6 +727,8 @@ $mutants = @(
      Edit = 'now - since >= std::chrono::milliseconds(tw_unified_mutant == 247 ? 0 : 60)' }
   @{ N = 248; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the leaves'' light without the materials'; Anchor = '{ return *b.rays_hit_materials != 0.f && more_hits(); }'
      Edit = '{ return (tw_unified_mutant == 248 || *b.rays_hit_materials != 0.f) && more_hits(); }' }
+  @{ N = 355; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Water in Bounced Light without the materials'; Anchor = '{ return more_hits() && *b.rays_hit_materials != 0.f; }'
+     Edit = '{ return more_hits() && (tw_unified_mutant == 355 || *b.rays_hit_materials != 0.f); }' }
   @{ N = 249; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note with the row off'; Anchor = 'const bool refused = *b.rays_hit_materials != 0.f && dlaa_bridge::RefusesHitMaterials();'
      Edit = 'const bool refused = (tw_unified_mutant == 249 || *b.rays_hit_materials != 0.f) && dlaa_bridge::RefusesHitMaterials();' }
 )
