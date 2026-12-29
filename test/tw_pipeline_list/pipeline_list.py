@@ -44,6 +44,8 @@ def faults(text):
     made = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', rest))
     for table in re.finditer(r'(?:ao_half_passes|di_builds|sharc_pipelines|code) = (.*?);\n', rest, re.S):
         made |= set(re.findall(NAME, table.group(1)))
+    for pair in re.findall(r'\bmake_late\((RT_[A-Z0-9_]+), (RT_[A-Z0-9_]+),', rest):  # the late requests' (a refused one: that light alone is off)
+        made |= set(pair)
     bad += ['made one after another, not on the list: ' + name for name in sorted(made - set(listed) - PROBE)]
     rows = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', later))
     for twins in 'nrd_path_twins_ = {', 'reflect_sharc_twins_ = {':
@@ -112,6 +114,7 @@ def main():
         'the NEE-AT twins not ahead': ('made_ahead_.push_back({.code = twin});', ''),
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
         'made and not taken': ('*state = std::move(ahead->state);', ''),
+        'a late request\'s program not ahead': ('add_query_ahead(RT_LATE_PATH, RT_LATE_PATH_OMM);', ''),
         'a refused program not told': ('    } else if (result == nullptr) {\n      refused_report_ += ', '    } else if (false) {\n      refused_report_ += '),
         'its line kept back': ('std::exchange(refused_report_, {})', 'std::string()'),
         'emptied before its use': ('\n    make_ahead();', '\n    make_ahead();\n    made_ahead_.clear();'),
