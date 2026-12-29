@@ -26,7 +26,8 @@ namespace twattila::dlaa_helper {
 using Microsoft::WRL::ComPtr;
 
 // The add-on's last pass over Ray Reconstruction's two colour guides (aa_rr_guides_last.cs_5_0.hlsl, built for this device too): the battle
-// fog in the picture lies over them, with the same opacity. Its owner has waited for the slot's GPU work before Record.
+// fog in the picture lies over them, with the same opacity, then RTX Remix's roughness factor over the shine one. Its owner has waited for the
+// slot's GPU work before Record.
 class RrLastGuides {
  public:
   struct Inputs {
@@ -37,9 +38,9 @@ class RrLastGuides {
   };
 
   // The `width` x `height` rect of both guides on `list` (it sets its own heap, root signature and pipeline), every texture in COMMON before
-  // and after; `slot` is the list's.
+  // and after; `slot` is the list's; `roughness`: the guide as Ray Reconstruction gets it, not changed.
   void Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, size_t slot, UINT width, UINT height, const Inputs& inputs,
-              ID3D12Resource* diffuse_albedo, ID3D12Resource* specular_albedo) {
+              ID3D12Resource* roughness, ID3D12Resource* diffuse_albedo, ID3D12Resource* specular_albedo) {
     if (inputs.parts == 0 || refused_) return;
     const std::array<ID3D12Resource*, 2> guides = {diffuse_albedo, specular_albedo};
     if (!pipeline_) {
@@ -50,8 +51,8 @@ class RrLastGuides {
                  || FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(heap_.ReleaseAndGetAddressOf())))
                  || FAILED(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipeline_.ReleaseAndGetAddressOf())));
       reshade::log::message((refused_ ? reshade::log::level::warning : reshade::log::level::info),
-                            (refused_ ? "[TW DLAA helper] Ray Reconstruction's last guide pass could not be made: no fog in its guides."
-                                      : "[TW DLAA helper] Ray Reconstruction's guides get the fog here, behind what the mirrors show."));
+                            (refused_ ? "[TW DLAA helper] Ray Reconstruction's last guide pass could not be made: no fog and no Shine Detail in its guides."
+                                      : "[TW DLAA helper] Ray Reconstruction's guides get their last pass here, behind what the mirrors show."));
       if (refused_) return;
     }
     const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -65,14 +66,26 @@ class RrLastGuides {
                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
     device->CreateShaderResourceView(sun, &NUMBERS, place);
     place.ptr += step;
+    // Without RTX Remix's factor a null view: the pass asks its size.
+    ID3D12Resource* const rough = ((inputs.parts & dlaa_bridge::RR_LAST_ROUGHNESS) != 0 ? roughness : nullptr);
+    constexpr D3D12_SHADER_RESOURCE_VIEW_DESC ROUGHNESS = {.Format = DXGI_FORMAT_R8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+    device->CreateShaderResourceView(rough, &ROUGHNESS, place);
+    place.ptr += step;
     for (ID3D12Resource* const guide : guides) {
       device->CreateUnorderedAccessView(guide, nullptr, nullptr, place);
       place.ptr += step;
     }
     std::array<D3D12_RESOURCE_BARRIER, SLOT_VIEWS> barriers = {
         internal::FromCommon(diffuse_albedo, D3D12_RESOURCE_STATE_UNORDERED_ACCESS), internal::FromCommon(specular_albedo, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-        internal::FromCommon(inputs.depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE), internal::FromCommon(sun, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)};
-    const std::span<D3D12_RESOURCE_BARRIER> used = std::span(barriers).first(sun != nullptr ? barriers.size() : barriers.size() - 1);
+        internal::FromCommon(inputs.depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)};
+    size_t count = 3;
+    for (ID3D12Resource* const read : {sun, rough}) {
+      if (read != nullptr) {
+        barriers[count++] = internal::FromCommon(read, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
+    }
+    const std::span<D3D12_RESOURCE_BARRIER> used = std::span(barriers).first(count);
     list->ResourceBarrier(static_cast<UINT>(used.size()), used.data());
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list->SetDescriptorHeaps(1, heaps);
@@ -86,7 +99,7 @@ class RrLastGuides {
   }
 
  private:
-  static constexpr UINT SLOT_VIEWS = 4;
+  static constexpr UINT SLOT_VIEWS = 5;
 
   bool refused_ = false;  // for this device's life
   ComPtr<ID3D12RootSignature> root_;
@@ -98,6 +111,7 @@ class RrLastGuides {
 // in a frame that painted nothing [NV: dx12_forest_ray_tracing renderer.cpp:2466-2475, :2491-2495; fog_apply.comp.hlsl:22, :226-254]. The join of the
 // two is OURS: the forest's guides hold the water alone (raytrace_beauty_gi.rgen.hlsl:1316-1319). The other way round rr_psr.hlsl takes the water's own
 // shine out of a guide that the fog has dimmed already, and what a mirror shows has none. Each pass gives them back in COMMON: that orders the two.
+// RTX Remix's factor behind both, by the roughness of what a mirror shows [NV: dxvk-remix a437ee8 prepare_ray_reconstruction.comp.slang:246-281].
 struct RrGuides {
   RrPsr mirrors;
   RrLastGuides last;
@@ -106,14 +120,14 @@ struct RrGuides {
   ID3D12Resource* Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, size_t slot, uint32_t frame, UINT width, UINT height,
                          const RrPsr::Inputs& inputs, const RrLastGuides::Inputs& over) {
 #if defined(CONTROL_FOG_FIRST) || defined(CONTROL_FOG_TWICE)
-    last.Record(device, list, slot, width, height, over, inputs.diffuse_albedo, inputs.specular_albedo);  // tests only
+    last.Record(device, list, slot, width, height, over, inputs.roughness, inputs.diffuse_albedo, inputs.specular_albedo);  // tests only
 #endif
     ID3D12Resource* const motion = mirrors.Record(device, list, slot, frame, width, height, inputs);
 #if defined(CONTROL_FOG_NEEDS_PATHS)
     if (frame == RrPsr::NO_FRAME) return motion;  // tests only
 #endif
 #if !defined(CONTROL_FOG_FIRST)
-    last.Record(device, list, slot, width, height, over, inputs.diffuse_albedo, inputs.specular_albedo);
+    last.Record(device, list, slot, width, height, over, inputs.roughness, inputs.diffuse_albedo, inputs.specular_albedo);
 #endif
     return motion;
   }

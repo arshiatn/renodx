@@ -1809,6 +1809,8 @@ float lod_bias_trilinear_row = 0.f;
 float engine_code_row = 1.f;
 // Picture Before Particles (64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp Settings::color_before_transparency.
 float color_before_row = 1.f;
+// Shine Detail (RTX Remix) (64-bit only; beside the row above): anti_aliasing.hpp Settings::shine_detail.
+float shine_detail_row = 0.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
 float motion_precision_row = 0.f;
@@ -2781,6 +2783,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     // Under water in the shared paths NVIDIA's alone: its share of the guide is taken out again for what the water mirrors (dlaa_helper/rr_psr.hlsl).
     aa_settings.water_guide = twattila::anti_aliasing::WATER_GUIDE_NVIDIA;
     aa_settings.color_before_transparency = color_before_row != 0.f;
+    aa_settings.shine_detail = shine_detail_row != 0.f;
     // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
     aa_settings.late_guides = true;
     // The water's own sun shadow (late_light.hpp): its textures in the bridge.
@@ -4297,6 +4300,18 @@ void ConfigureAddon() {
                    "Needs DLSS Input: Before Tone Mapping.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return aa_sliders.dlss_input == 0.f; },
+        .is_visible = nullptr,  // the page's condition; a setting's own default is shown always
+    });
+    rr_inputs.push_back(new renodx::utils::settings::Setting{
+        .key = "RayReconstructionShineDetail",
+        .binding = &shine_detail_row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Shine Detail (RTX Remix)",
+        .tooltip = "RTX Remix's own way to tell Ray Reconstruction how much a surface shines. In our test hard edges got a little\n"
+                   "cleaner at 4K, but fine patterns on metal came out wrong.",
+        .labels = {"Off", "On"},
+        .is_visible = nullptr,
     });
     // Before the page takes its rows: these two stand beside its other shadow rows, and wait for the plugin as they do.
     settings.insert(std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key),

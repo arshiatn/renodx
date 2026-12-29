@@ -75,7 +75,9 @@ namespace twattila::dlaa_bridge {
 // (rr_last_guides).
 // v97 to v99: no block has them (other branches' numbers).
 // v100 (R-2402): the HUD's own opacity for frame generation, at the block's end (fg_hud_alpha).
-constexpr uint32_t VERSION = 100;
+// v118 (no bytes, R-3741): the helper's last guide pass may lay RTX Remix's roughness factor over the shine guide (RR_LAST_ROUGHNESS). An older
+// helper would leave it out in the frames whose mirrors it paints, and the picture would change with them: refused.
+constexpr uint32_t VERSION = 118;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -1007,6 +1009,7 @@ enum RrExtraInput : uint32_t { RR_EXTRA_PARTICLE_LAYER, RR_EXTRA_COLOR_BEFORE, R
 // Shared::rr_last_guides.
 constexpr uint32_t RR_LAST_FOG = 1;    // the battle fog, by this frame's numbers in rt_sun
 constexpr uint32_t RR_LAST_GRAY = 2;   // the gray test arm
+constexpr uint32_t RR_LAST_ROUGHNESS = 4;  // RTX Remix's factor on the shine guide, by the roughness guide
 constexpr size_t RR_LAST_CAMERA = 22;  // rr_last_camera's numbers: the inverse view-projection, the eye, the gray arm's pixel angle, 1 / the render size
 
 // Ray Reconstruction's specular hit distance where the reflection shows the sky, the cube or the sun (infinitely far;

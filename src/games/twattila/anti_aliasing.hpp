@@ -149,7 +149,7 @@ struct SceneReaders {
 // surface (surface_export.hpp), set before the device's objects are made; empty: none do.
 static std::span<const uint8_t> surface_guides_shader = {};
 // aa_rr_guides_last.cs_5_0.hlsl, a host's whose fog lies in the picture Ray Reconstruction gets (64-bit Attila): that fog over
-// its two colour guides too. Empty: they stay.
+// its two colour guides too, and Settings::shine_detail. Empty: they stay.
 static std::span<const uint8_t> last_guides_shader = {};
 // Its test switches, read once. RENODX_TW_RR_FOG_GUIDES=1: the fog, until test F has passed, then on for all (0: the guides without it [NV: RTX
 // Remix's and the glTF renderer's]). RENODX_TW_RR_GRAY_GUIDES=1: the forest's bright and gray guide.
@@ -279,6 +279,9 @@ struct Settings {
   // Integration Guide 310.9.16 3.4.11, "Color Before Transparency", for its presets Default, E and F]. Needs
   // InstallColorBefore.
   bool color_before_transparency = false;
+  // Ray Reconstruction's shine guide times RTX Remix's roughness factor (aa_rr_guides_last.cs_5_0.hlsl): sharper where the roughness changes, against
+  // NVIDIA's own guide [NV: DLSS-RR Integration Guide 310.9.16 3.4.2]. Needs last_guides_shader.
+  bool shine_detail = false;
   uint32_t frame_generation = 0;           // DLAA / DLSS: frames shown per rendered frame (2-6; 1 Dynamic; 0 off: frame_generation.hpp)
   uint32_t frame_backend = dlaa_bridge::FG_BACKEND_DLSS;  // which makes them
   uint32_t reflex = 0;        // NVIDIA Reflex: 0 off, 1 on, 2 on + boost (with frame generation: on whatever this is)
@@ -1658,7 +1661,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
     if (FAILED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &guide, sizeof(guide)))
         || (guide.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) == 0
         || FAILED(device->CreateComputeShader(last_guides_shader.data(), last_guides_shader.size(), nullptr, objects.rr_last_guides.ReleaseAndGetAddressOf()))) {
-      renodx::utils::log::i("[Total War] Anti-aliasing: this GPU can not read a texture while it writes it: no fog in Ray Reconstruction's guides.");
+      renodx::utils::log::i("[Total War] Anti-aliasing: this GPU can not read a texture while it writes it: no fog and no Shine Detail in Ray Reconstruction's guides.");
     }
   }
   return made;
@@ -2585,10 +2588,13 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     // looks cloth's colour up in them: rt_core.hpp TraceTakesGuides has them written before it.
     // Where this frame's shared paths brought what the mirrors show, the helper paints that into the guides (rr_psr.hlsl), so it runs this
     // pass itself behind it (rr_guides.hpp): never both.
+    // Behind the fog RTX Remix's roughness factor, over the shine guide alone. The rays read that one only in a request whose guides were written
+    // in its own frame (dlaa_bridge.h rt_guides), so before this pass: TraceTakesGuides needs nothing for it.
     dlaa_bridge::RayReconstruction reconstruction = {.preset = runtime.settings.ray_reconstruction_preset};
     const bool gray_guides = LastGuidesAsked().gray;
     const bool fogged = LastGuidesAsked().fogged && runtime.fog_numbers_frame == runtime.frame && dlaa_bridge::bridge.rt_sun.srv;
-    if (reconstruct && objects.rr_last_guides && (fogged || gray_guides)) {
+    const bool shine_detail = runtime.settings.shine_detail && !dlaa_bridge::bridge.rr_refused;
+    if (reconstruct && objects.rr_last_guides && (fogged || gray_guides || shine_detail)) {
       const auto& bridge = dlaa_bridge::bridge;
       const GuidesCamera guides_camera = {
           .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -2599,13 +2605,14 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       if (bridge.unified_frame == UINT32_MAX) {
         native->UpdateSubresource(objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);
         native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
-        bind(objects.rr_last_guides.Get(), {depth_view, (fogged ? bridge.rt_sun.srv.Get() : nullptr)},
+        bind(objects.rr_last_guides.Get(), {depth_view, (fogged ? bridge.rt_sun.srv.Get() : nullptr), (shine_detail ? bridge.roughness.srv.Get() : nullptr)},
              {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get()});
         native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
         bind(nullptr, {}, {});
         native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
       } else {
-        reconstruction.last_guides = (fogged ? dlaa_bridge::RR_LAST_FOG : 0u) | (gray_guides ? dlaa_bridge::RR_LAST_GRAY : 0u);
+        reconstruction.last_guides = (fogged ? dlaa_bridge::RR_LAST_FOG : 0u) | (gray_guides ? dlaa_bridge::RR_LAST_GRAY : 0u)
+                                     | (shine_detail ? dlaa_bridge::RR_LAST_ROUGHNESS : 0u);
         std::memcpy(reconstruction.last_camera.data(), &guides_camera, sizeof(reconstruction.last_camera));
       }
     }
