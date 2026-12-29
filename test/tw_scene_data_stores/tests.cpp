@@ -78,6 +78,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_compact_draws.h"
 #include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -1197,6 +1198,7 @@ int main(int argc, char** argv) {
     }
     if (FAILED(list->Close())) return false;
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
@@ -1722,6 +1724,7 @@ int main(int argc, char** argv) {
       }
       CHECK(SUCCEEDED(list4->Close()));
       ID3D12CommandList* lists[] = {list4.Get()};
+      tw_test::EndIfAsked();
       queue->ExecuteCommandLists(1, lists);
       queue->Signal(fence.Get(), ++fence_value);
       fence->SetEventOnCompletion(fence_value, nullptr);

@@ -4,6 +4,7 @@
 # -Step build (inside build_lock), then -Step run, so no build slot waits for the card; without it both.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -26,7 +27,7 @@ try {
   $test = Start-Process -FilePath (Join-Path $Out 'torch_real.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
   $null = $test.Handle
   $stopped = -not $test.WaitForExit(120000)
-  if ($stopped) { $test.Kill() }
+  if ($stopped) { Stop-CardProgram $test }
   Get-Content -LiteralPath $log
   if ($stopped) { throw 'real light test stopped after 2 minutes' }
   if ($test.ExitCode -ne 0) { throw 'real light test failed' }

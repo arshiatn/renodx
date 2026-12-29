@@ -43,13 +43,13 @@ function Invoke-AskingForCard {
         $line.Result
       }
     }
-    if (-not $ended) { $process.Kill() }
+    if (-not $ended) { Stop-CardProgram $process }
     $process.WaitForExit()
     if ($errors.Result) { $errors.Result.TrimEnd() -split "`r?`n" }
     if (-not $ended) { throw "$name $Arguments stopped after $Minutes min" }
     "$name $Arguments`: exit $($process.ExitCode), $([math]::Round($clock.Elapsed.TotalSeconds, 1)) s, $([math]::Round($held.Elapsed.TotalSeconds, 1)) s of them with the card"
   } finally {
-    if (-not $process.HasExited) { $process.Kill() }
+    if (-not $process.HasExited) { Stop-CardProgram $process }
     $process.WaitForExit()
     if ($record) { Exit-GpuLock -Record $record }
   }

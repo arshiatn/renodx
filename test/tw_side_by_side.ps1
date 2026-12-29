@@ -15,8 +15,9 @@ function Invoke-SideBySide {
     $AtOnce = 1
   }
   $one = {
-    param($run, $lockModule, $script, $lock, $vram, $ram, $minutes)
+    param($run, $lockModule, $script, $lock, $vram, $ram, $minutes, $stopFile)
     $ErrorActionPreference = 'Stop'
+    . $stopFile
     $record = $null
     if ($lockModule) {
       Import-Module $lockModule -Force
@@ -34,7 +35,7 @@ function Invoke-SideBySide {
       $process = [Diagnostics.Process]::Start($start)
       $out, $err = $process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync()
       $ended = $process.WaitForExit([int]($minutes * 60000))
-      if (-not $ended) { $process.Kill() }
+      if (-not $ended) { Stop-CardProgram $process }
       $process.WaitForExit()
     } finally {
       if ($record) { Exit-GpuLock -Record $record -Lock $lock 2>$null | Out-Null }
@@ -49,7 +50,7 @@ function Invoke-SideBySide {
     $begun = @(foreach ($run in $Runs) {
         $shell = [powershell]::Create()
         $shell.RunspacePool = $pool
-        foreach ($argument in $one, $run, $lockModule, $Script, $Lock, $VramGb, $RamGb, $Minutes) {
+        foreach ($argument in $one, $run, $lockModule, $Script, $Lock, $VramGb, $RamGb, $Minutes, (Join-Path $PSScriptRoot 'tw_stop_program.ps1')) {
           if ($argument -is [scriptblock]) { $null = $shell.AddScript($argument.ToString()) } else { $null = $shell.AddArgument($argument) }
         }
         @{ Shell = $shell; Handle = $shell.BeginInvoke(); Note = $run.Note }

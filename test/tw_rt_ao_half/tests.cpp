@@ -69,6 +69,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
 #include "../../src/games/twattila/dlaa_helper/rt_rrg_constants.h"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "./rtxpt_ao.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -807,6 +808,7 @@ int main(int argc, char** argv) {
   const auto execute = [&]() {
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);

@@ -112,6 +112,7 @@
 #include "src/games/twattila/hit_texture_writes.hpp"
 #include "src/games/twattila/rt_material_table.hpp"
 #include "trace.h"
+#include "test/tw_end_if_asked.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW hit textures test";
 static bool log_shown = true;  // `random_` starts the writer again and again
@@ -656,6 +657,7 @@ class Helper {
     Check(list->Close(), "list close");
     // The same list of the request before may run only now: whatever this Record did too early meets its trace.
     if (test_->fault == FAULT_NO_WAIT) Sleep(2);  // and the game's early write of the pages is done
+    tw_test::EndIfAsked([&] { Finish(); });
     ++value_;
     released_ = std::max(released_, value_ - std::min<uint64_t>(value_, test_->lists));
     hold_->Signal(released_);
@@ -700,6 +702,7 @@ class Helper {
       list->ResourceBarrier(1, &barrier);
       Check(list->Close(), "list close");
       ID3D12CommandList* lists[] = {list.Get()};
+      tw_test::EndIfAsked([&] { Finish(); });
       queue_->ExecuteCommandLists(1, lists);
       queue_->Signal(own_.Get(), ++value_);
       Finish();
@@ -1866,6 +1869,10 @@ void Opened(Game* game) {
     Check(list->Close(), "list close");
     queue->Wait(hold.Get(), ++value);
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked([&] {
+      hold->Signal(value);
+      done->SetEventOnCompletion(value - 1, nullptr);
+    });
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(done.Get(), value);
   };

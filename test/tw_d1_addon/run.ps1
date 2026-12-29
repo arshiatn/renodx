@@ -11,6 +11,7 @@ param([Parameter(Mandatory = $true)][string]$Addon, [Parameter(Mandatory = $true
       [string]$ReShade = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\reshade_suites\reshade680_amd64\ReShade64.dll'),
       [switch]$Build, [switch]$NoBuild, [switch]$Helper)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'EoCApp.exe'
@@ -37,7 +38,7 @@ try {
   Set-Location -LiteralPath $OutDir
   $process = Start-Process -FilePath $exe -ArgumentList $(if ($Helper) { "`"$Census`"", 'helper' } else { "`"$Census`"" }) -NoNewWindow -PassThru -RedirectStandardOutput "$OutDir\tests.out" -RedirectStandardError "$OutDir\tests.err"
   $null = $process.Handle  # without it ExitCode stays empty
-  if (-not $process.WaitForExit($(if ($Helper) { 600000 } else { 120000 }))) { $process.Kill(); $process.WaitForExit(); throw 'Divinity 1 add-on test: stopped at its time limit' }
+  if (-not $process.WaitForExit($(if ($Helper) { 600000 } else { 120000 }))) { Stop-CardProgram $process; throw 'Divinity 1 add-on test: stopped at its time limit' }
   $code = $process.ExitCode
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
