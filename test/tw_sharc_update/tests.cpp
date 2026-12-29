@@ -430,8 +430,8 @@ class Cache {
     if (resolve) gpu_->Dispatch(resolve_, ENTRIES / 256, 1, 1);
     gpu_->Execute();
   }
-  // The next frames' grid as at a number of records a frame (`hits` after the first, counted); none: a path a 4 x 4 block.
-  void Hold(const std::optional<std::array<uint32_t, 2>>& blocks, uint32_t hits = 2u) {
+  // The next frames' grid as at a number of records a frame (`hits` after the first, counted; the host's 4); none: a path a 4 x 4 block.
+  void Hold(const std::optional<std::array<uint32_t, 2>>& blocks, uint32_t hits = 4u) {
     counted_blocks_ = blocks;
     counted_hits_ = hits;
   }
@@ -494,7 +494,7 @@ class Cache {
   ComPtr<ID3D12Resource> records_;
   ComPtr<ID3D12Resource> count_;
   std::optional<std::array<uint32_t, 2>> counted_blocks_;
-  uint32_t counted_hits_ = 2u;
+  uint32_t counted_hits_ = 4u;
   ComPtr<ID3D12Resource> hit_frame_;
   gpu::Views tables_;
   gpu::Pass* update_ = nullptr;
@@ -1439,7 +1439,7 @@ int main(int argc, char** argv) {
         }
       }
     }
-    // The shader's count in the closed ball, where every path has all its hits: 3 a path, and the voxels hold as many samples.
+    // The shader's count in the closed ball, where every path has all its hits: 5 a path, its start too, and the voxels hold as many samples.
     {
       constexpr std::array<uint32_t, 2> PATHS = {279, 157};
       gpu::Pass paths_alone = update_of({{"      if ((sharc_grid >> 31u) != 0u) {\n", "      if ((sharc_grid >> 31u) != 0u && vertex == 0u) {\n"}}, REMIX.depth, true);
@@ -1450,7 +1450,7 @@ int main(int argc, char** argv) {
         closed_cache.Frame(frame++, false);
         const double counted = closed_cache.Counted();
         const double samples = closed_cache.Handed().samples;
-        const double known = 3.0 * PATHS[0] * PATHS[1];
+        const double known = 5.0 * PATHS[0] * PATHS[1];
         const bool right = counted >= samples && counted <= samples * 1.001 && std::abs((counted / known) - 1.0) <= 0.001;
         const std::string text = std::format("{:.0f} records counted, {:.0f} samples in the voxels, known {:.0f}", counted, samples, known);
         Report(right != fault, fault ? "fault \"the shader counts paths\" caught: " + text : text);
@@ -1461,7 +1461,7 @@ int main(int argc, char** argv) {
       closed_cache.Frame(frame++, false);
       Report(closed_cache.Counted() == 0, "a path a 4 x 4 block: nothing counted");
     }
-    // The light the voxels settle at with a number of records a frame, in the closed ball: the known one at both depths. 2 hits are
+    // The light the voxels settle at with a number of records a frame, in the closed ball: the known one at both depths. 2 hits would be
     // enough at depth 2 alone (worked out before the first run: at depth 3 -41 %, half of the paths end there without an answer).
     {
       Numbers deep = REMIX;
@@ -1472,7 +1472,7 @@ int main(int argc, char** argv) {
       Cache wide_closed(&gpu, &closed_scene, DARK, true);
       closed_used = &wide_closed;
       resolve_used = &wide_resolve;
-      for (const auto& [numbers, hits] : {std::pair{REMIX, 2u}, {deep, 4u}, {deep, 2u}}) {
+      for (const auto& [numbers, hits] : {std::pair{REMIX, 4u}, {REMIX, 2u}, {deep, 4u}, {deep, 2u}}) {
         const bool fault = numbers.depth > hits;
         wide_closed.Hold(std::array{279u, 157u}, hits);
         const Reading reading = read_cell('A', (numbers.depth == 3) ? &wide_3 : &wide_2, numbers);
@@ -1530,8 +1530,7 @@ int main(int argc, char** argv) {
         {"all of them compared", "bool operator==(const SharcFill&) const = default;", "bool operator==(const SharcFill& other) const { return scene_scale == other.scene_scale; }"},
         {"a changed grid or number of records empties nothing", "    uint32_t stale_frames = 0;\n    uint32_t flags = 0;  // rt_sharc_bits.h\n",
          "    uint32_t stale_frames = 0;\n    uint32_t downscale = 0;\n    uint32_t flags = 0;  // rt_sharc_bits.h\n"},
-        {"at a number of records 2 hits after the first", "SharcGridWord(sharc_blocks, (sharc_target != 0 && ", "SharcGridWord(sharc_blocks, (false && "},
-        {"but 4 at depth 3, counted", "(restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) == 0) ? 2u : 4u, sharc_target != 0);", "true) ? 2u : 4u, sharc_target != 0);"},
+        {"4 hits after the first at a number of records too, counted there", "SharcGridWord(sharc_blocks, 4u, sharc_target != 0);", "SharcGridWord(sharc_blocks, (sharc_target != 0) ? 2u : 4u, sharc_target != 0);"},
         {"always the count of the same number of frames ago", "          const uint32_t counted = frame - static_cast<uint32_t>(SLOTS);\n", "          const uint32_t counted = sharc_newest_;\n"},
         {"of that frame", "(sharc_records_frames_[place] == counted && !timed_out_) ? sharc_records_data_[place] : 0u;", "sharc_records_data_[place];"},
         {"an emptied cache starts the grid again", "    sharc_frame_ = UINT32_MAX;\n    sharc_target_.Restart();\n  }\n", "    sharc_frame_ = UINT32_MAX;\n  }\n"},

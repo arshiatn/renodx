@@ -10722,9 +10722,10 @@ class RtScene12 {
           sharc_blocks = sharc_target_.Blocks(frame, {width, height}, sharc_target, sharc_records, static_cast<uint32_t>(SLOTS));
         }
         const SharcGrid sharc_grid = SharcGridOf(frame, {width, height}, sharc_blocks);
-        // Radiance Cache Depth 3 keeps its 4 surfaces past the first [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:50-53, the same pair of depths]: no
-        // voxel answers there before the second and half of them only at the third, so a path of 2 would hand back too little light.
-        constants.sharc_grid = SharcGridWord(sharc_blocks, (sharc_target != 0 && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) == 0) ? 2u : 4u, sharc_target != 0);
+        // 4 surfaces past the first, RTX Remix's start value [NV: dxvk-remix rtx_options.h:801], also at a number of records, where her levels
+        // set 2 (rtx_options.cpp:491, :513): there a path's last surface stored no light in a cell that nothing had filled yet, and reflections
+        // read that (2 to 4 % of a gold ball's light, R-3266). The records stay as many. RTXPT's depth 3 has the same 4 (SharcIntegration.h:50-53).
+        constants.sharc_grid = SharcGridWord(sharc_blocks, 4u, sharc_target != 0);
         constants.sharc_jitter = sharc_grid.jitter;
         constants.probe_mode = probe_mode;
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each

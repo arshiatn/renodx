@@ -98,8 +98,9 @@
   brighter. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Medium traces them in the same pass as
-  the picture's own paths, as RTX Remix does, so what they learn shows one frame later. Ultra is what it was and stays the
-  default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
+  the picture's own paths, as RTX Remix does, so what they learn shows one frame later. At Medium and High each path now meets 4
+  surfaces, RTX Remix's start value, not 2: shiny things that stand behind others came out 2 to 4 % too dark. Ultra is what it was and
+  stays the default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Fast, Medium,
   Unbiased and Ultra for how many torches each spot tries. Fast and Medium need fewer rays, but torch light is darker beside shadows and
   under trees. It works only without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's Ultra takes Ultra. (Not run in game.)
