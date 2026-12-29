@@ -792,44 +792,6 @@ float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 ligh
   return PtClearOfFace(surface, EyePlace(light_position) - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
 }
 
-// A light sample's shadow ray toward its point: the sun's (SunReaches: from the surface's front, or from behind it through
-// a leaf, cloth or sail), a torch's (LightReaches, from either side alike: LitFrom), the sky's as a leaving ray's (the form below), or the
-// pick and that ray would see two skies.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
-bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position);
-bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
-#if defined(MUTANT_BRIDGE_VIS_1)
-  return true;
-#endif
-  if (light_sample.light == PT_PICKED_SKY) return RAB_GetConservativeVisibility(surface, RAB_LightSamplePosition(light_sample));
-  if (light_sample.light == PT_SUN_LIGHT) {
-#if defined(RT_HIT_MATERIALS) && defined(MUTANT_SLOT_START_FRONT)
-    return SunReaches(surface.origin, surface.origin, surface.normal, normalize(light_sample.position - surface.position));  // tests only
-#else
-    return SunReaches(surface.origin, surface.behind, PT_SIDE_NORMAL(surface), normalize(light_sample.position - surface.position));
-#endif
-  }
-  const float light_distance = distance(light_sample.position, surface.origin);
-  const float3 direction = (light_sample.position - surface.origin) / max(light_distance, 1e-6f);
-#if defined(RT_HIT_MATERIALS)
-  // As SlotStart; nothing goes through a primary.
-#if defined(MUTANT_SLOT_START_FRONT)
-  const bool at_back = false;  // tests only
-#else
-  const bool at_back = !RAB_IsSurfaceValid(surface) && SlotBehind(surface.slot & PT_SLOT_KIND, surface.normal, surface.face_normal, direction);
-#endif
-  return LightReaches(at_back ? surface.behind : surface.origin, direction, light_distance);
-#else
-  return LightReaches(LitFrom(surface.origin, surface.behind, surface.normal, surface.transmittance, direction), direction, light_distance);
-#endif
-}
-
-// How far short of a vertex its visibility ray stops: NVIDIA's 2 mm.
-// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:18-30.
-#if !defined(PT_VERTEX_CLEARANCE)
-#define PT_VERTEX_CLEARANCE 0.002f
-#endif
-
 #if defined(PT_LAB_IDENTITY)
 // The identity kernel asks a vertex's visibility again along the direction the path drew: the same start, mask and reach.
 static float3 pt_drawn_direction = 0.f;  // 0: the vertex's own
@@ -845,6 +807,90 @@ static float pt_drawn_chance = 0.f;      // and the chance its surface's pick ha
 #define PT_VERTEX_DIRECTION(direction) (direction)
 #endif
 
+// Where a ray from a surface to the vertex at `position` (from the eye) starts: its back toward a point behind a leaf.
+float3 PtVertexStart(RAB_Surface surface, float3 position) {
+#if defined(MUTANT_LEAF_START)
+  return surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
+#elif defined(MUTANT_VERTEX_START_UNDER)
+  return surface.origin - surface.normal * 0.02f;  // tests only: inside the solid the surface bounds
+#else
+  return (dot(position - PT_LEAVING_PLACE(surface), PT_SIDE_NORMAL(surface)) >= 0.f) ? surface.origin : surface.behind;
+#endif
+}
+
+// A light sample's shadow ray toward its point. One ray for every kind of light, as NVIDIA's: the kind says where it starts, where it goes, how
+// far, and how many see-through triangles are tried before they are culled, nothing else. Each place that starts a ray is a whole copy of the walk
+// through leaves and cloth in the program, and a shift asks this twice a pass.
+// The sun's start and length are SunReaches', a torch's LightReaches' and LitFrom's, the sky's a leaving ray's, or the pick and that ray would see
+// two skies. The sky is picked at a path's own surfaces alone, never at the first one: no grass near the start blocks it (the form below).
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:18-39 (the ray's setup, then
+// its one trace), :63-65; Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility. The walk, where hers culls every see-through triangle:
+// spec:rtxpt@303b408:Rtxpt/Shaders/PathTracerBridgeDonut.hlsli:119-142 traceVisibilityRay.
+bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
+#if defined(MUTANT_BRIDGE_VIS_1)
+  return true;
+#endif
+  float3 start;
+  float3 direction;
+  float range;
+  uint far_candidates = TRACE_NEAREST_FAR_CANDIDATES;
+  if (light_sample.light == PT_PICKED_SKY) {
+    const float3 position = EyePlace(RAB_LightSamplePosition(light_sample));
+    start = PtVertexStart(surface, position);
+    direction = PT_VERTEX_DIRECTION(normalize(position - PT_LEAVING_PLACE(surface)));
+    range = PT_REACH;
+    far_candidates = SURFACE_FAR_CANDIDATES;
+  } else if (light_sample.light == PT_SUN_LIGHT) {
+    direction = normalize(light_sample.position - surface.position);
+#if defined(RT_HIT_MATERIALS) && defined(MUTANT_SLOT_START_FRONT)
+    start = surface.origin;  // tests only
+#else
+    start = (dot(PT_SIDE_NORMAL(surface), direction) > 0.f) ? surface.origin : surface.behind;
+#endif
+    range = 1.0e4f;
+  } else {
+    const float light_distance = distance(light_sample.position, surface.origin);
+    direction = (light_sample.position - surface.origin) / max(light_distance, 1e-6f);
+#if defined(RT_HIT_MATERIALS)
+    // As SlotStart; nothing goes through a primary.
+#if defined(MUTANT_SLOT_START_FRONT)
+    const bool at_back = false;  // tests only
+#else
+    const bool at_back = !RAB_IsSurfaceValid(surface) && SlotBehind(surface.slot & PT_SLOT_KIND, surface.normal, surface.face_normal, direction);
+#endif
+    start = at_back ? surface.behind : surface.origin;
+#else
+    start = LitFrom(surface.origin, surface.behind, surface.normal, surface.transmittance, direction);
+#endif
+    range = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
+  }
+#if defined(CONTROL_KIND_A_CAPPED) || defined(CONTROL_VISIBILITY_ALPHA_TESTED) || defined(CONTROL_SURFACE_LEAVES_CULLED) \
+    || defined(CONTROL_SURFACE_NO_CONTINUATION) || defined(MUTANT_SURFACE_VISIBLE_AT_CAP) || defined(START_CENSUS_ON)
+  // Tests only: these give the lamps' rays and the paths' another walk each, so each kind keeps its own.
+  bool reaches;
+  if (light_sample.light == PT_PICKED_SKY) {
+    reaches = !SURFACE_OCCLUDED(start, direction, range);
+  } else {
+    reaches = !NEE_OCCLUDED(start, direction, range, NO_GRASS_SMOKE);
+  }
+#else
+  bool reaches = !OccludedReaching(start, direction, range, NO_GRASS_SMOKE, far_candidates);
+#endif
+#if defined(MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH)
+  if (MUTANT_LIVE && light_sample.light == PT_SUN_LIGHT) reaches = !reaches;  // as SunReaches
+#endif
+#if defined(MUTANT_BRIDGE_PATHRADIANCE_REACH)
+  if (MUTANT_LIVE && light_sample.light < PT_POINT_LIGHTS) reaches = !reaches;  // as LightReaches
+#endif
+  return reaches;
+}
+
+// How far short of a vertex its visibility ray stops: NVIDIA's 2 mm.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:18-30.
+#if !defined(PT_VERTEX_CLEARANCE)
+#define PT_VERTEX_CLEARANCE 0.002f
+#endif
+
 // A reconnection segment's visibility: from the surface's ray origin (the back one toward a point behind a leaf) to the
 // vertex at `position`; the sky's vertex (RAB_DISTANT_LIGHT_DISTANCE) is open when nothing lies within a ray's reach.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility (the position form,
@@ -857,13 +903,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   if (pt_way_back_known) return true;
 #endif
   position = EyePlace(position);
-#if defined(MUTANT_LEAF_START)
-  const float3 start = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
-#elif defined(MUTANT_VERTEX_START_UNDER)
-  const float3 start = surface.origin - surface.normal * 0.02f;  // tests only: inside the solid the surface bounds
-#else
-  const float3 start = (dot(position - PT_LEAVING_PLACE(surface), PT_SIDE_NORMAL(surface)) >= 0.f) ? surface.origin : surface.behind;
-#endif
+  const float3 start = PtVertexStart(surface, position);
   const float vertex_distance = distance(position, start);
   if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
     // The sky's vertex stands for a direction, taken from where the path left as it was made there and as NVIDIA's ray takes it.

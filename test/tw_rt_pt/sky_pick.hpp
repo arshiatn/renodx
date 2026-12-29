@@ -8,7 +8,7 @@
 // named. Known: the same paths whose leaving rays alone bring the whole sky (CONTROL_SKY_BY_RAYS). No path is cut short (minimum throughput 0)
 // but in K5 and K6.
 // K1 (part sky_pick), the mean: the initial pass's light past the first surface, with 0 and 1 bounce more, under both maps. Both builds walk
-//     the same rays, so their difference has the pick's noise alone. Planted faults: the pick's share 1; its shadow ray 1 m long. And with 1
+//     the same rays, so their difference has the pick's noise alone. Planted faults: the pick's share 1; its shadow ray 1 m long, or left out. And with 1
 //     bounce more beside the sun and the lamps, where one ray serves all three kinds. Planted fault: a kept sky weighed as if the other two
 //     had not been asked.
 // K2 (part sky_kept), all reuse on at Medium, the first surface's sky in the paths, at the foot of a wall: there the second surface lies too
@@ -226,7 +226,8 @@ class SkyPickTest {
       builds.push_back({"a kept sky weighed as if the other kinds had not been asked", {{BRIDGE, "  joined.M = 1.f;", "  joined.M = 1.f; if (sky_kept) joined.weightSum = sky_pick.weightSum;"}}});
     } else if (bright && bounces == 1) {
       builds.push_back({"the pick's share 1", {{BRIDGE, "  return light_sample.share;", "  return 1.f;"}}});
-      builds.push_back({"the pick's ray 1 m long", {{BRIDGE, "if (light_sample.light == PT_PICKED_SKY) return RAB_GetConservativeVisibility(surface, RAB_LightSamplePosition(light_sample));", "if (light_sample.light == PT_PICKED_SKY) return !SURFACE_OCCLUDED((dot(light_sample.position - surface.position, surface.normal) >= 0.f) ? surface.origin : surface.behind, normalize(light_sample.position - surface.position), 1.f);"}}});
+      builds.push_back({"the pick's ray 1 m long", {{BRIDGE, "    range = PT_REACH;", "    range = 1.f;"}}});
+      builds.push_back({"the pick's ray left out", {{BRIDGE, "    range = PT_REACH;", "    return true;"}}});
     }
     for (const Fault& fault : builds) {
       const bool good = fault.changes.empty();

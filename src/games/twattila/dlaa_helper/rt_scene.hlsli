@@ -989,13 +989,14 @@ static const bool TRACE_NEAREST_CONTINUES = true;
 // on cs_6_5 or Leaves off is D-3 O-5's other half (P14a, R-801). Static: a library (rt_path_ser.lib_6_9) emits
 // unused external functions too.
 #if !defined(CONTROL_KIND_A_CAPPED)
-static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances) {
+static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances, uint far_candidates = TRACE_NEAREST_FAR_CANDIDATES) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = range;
-  OCCLUDED_REACHING(query, ray, instances)
+  REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
+                scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES, far_candidates, TRACE_NEAREST_CONTINUES)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 #define OCCLUDED_KIND_A(origin, direction, range, instances) OccludedReaching(origin, direction, range, instances)
