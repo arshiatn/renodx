@@ -16170,6 +16170,12 @@ class RtScene12 {
     }();
     return requests;
   }
+  // RENODX_TW_TEST_NEED=1 (GPU harness): every request says what it asked for and what is missing (NeedLine), so that a test sees who leaves the
+  // rays in one request and is back in the next.
+  static bool TestNeed() {
+    static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_NEED", nullptr, 0) != 0;
+    return on;
+  }
 
 #if defined(RENODX_RECORDER)
   // RENODX_TW_TEST_BAD_CORNER=<kind>:<draw>:<cluster>:<corner>[:<request>] (plays), each number also <first>-<last>: spoils these corners
@@ -25758,6 +25764,8 @@ class RtScene12 {
     }
     if (!pools_said_) {
       need_event_ = "the set's first trace";
+    } else if (TestNeed()) {
+      need_event_ = "each request";
     } else if (details_ && need_event_.empty()) {
       if ((need_reasons & ~need_reasons_said_) != 0) {
         need_event_ = "a request with something missing";
