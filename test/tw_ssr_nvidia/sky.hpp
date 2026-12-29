@@ -522,17 +522,50 @@ void TestSkyBrightness() {
   Off();
 }
 
+// What NVIDIA's upscale of a half-size occlusion gives at a pixel [RTXPT Rtxpt/Shaders/IntroSample/AOTemporalUpscale.hlsl:51-89], reckoned on the
+// processor. Her depth is near / z: 1 at the eye, 0 at the sky; the scene's is 1 - 1 / z, so hers is 1 - it, with a near plane of 1.
+struct HalfSizeUpscale {
+  std::vector<float> depths;
+  std::vector<float> occlusion;
+  size_t other_depth = 0;  // texels left out for their depth
+  size_t none_left = 0;    // pixels for which all four are
+
+  double At(UINT x, UINT y) {
+    const std::array<double, 2> place = {(x + 0.5) * 0.5 - 0.5, (y + 0.5) * 0.5 - 0.5};
+    const double depth = 1. - depths[size_t{y} * W + x];
+    double sum = 0.;
+    double weights = 0.;
+    double base = 1.;  // the sky's texels hold 1 [GTAOPass.hlsl:55-59]
+    for (UINT corner = 0; corner < 4; ++corner) {
+      const UINT across = static_cast<UINT>(place[0]) + (corner & 1u);
+      const UINT down = static_cast<UINT>(place[1]) + (corner >> 1u);
+      const size_t pixel = size_t{down * 2 + (across & 1u)} * W + across * 2 + (down & 1u);  // [IntroSampleCommon.hlsli:124-134]
+      const double texel_depth = 1. - depths[pixel];
+      if (corner == 0 && texel_depth > 0.) base = occlusion[pixel];
+      if (texel_depth <= 0. || std::abs(texel_depth - depth) >= 0.05 * depth) {
+        ++other_depth;
+        continue;
+      }
+      const double weight = (1. - std::abs(place[0] - across)) * (1. - std::abs(place[1] - down));
+      sum += occlusion[pixel] * weight;
+      weights += weight;
+    }
+    if (weights > 0.) return sum / weights;
+    ++none_left;
+    return base;
+  }
+};
+
 // S12: what the half-size blur works out anew, against the full-size pass and its blurs: the place on the sunlit map and the map's level (a sky
 // that is all map; the map a ramp in u and v, its third colour the level's number), and the occlusion (a wave of 16 pixels) between the drawn texels,
-// against NVIDIA's own upscale of a half-size occlusion [RTXPT Rtxpt/Shaders/IntroSample/AOTemporalUpscale.hlsl:51-88] on the processor. A texel holds
-// the value of one whole pixel of its 2 x 2 and weighs from the middle of the four, so on a slope hers is up to half a pixel off full size: 1.852 % here.
+// against NVIDIA's own upscale of a half-size occlusion. A texel holds the value of one whole pixel of its 2 x 2 and weighs from the middle of the
+// four, so on a slope hers is up to a quarter of a pixel off full size in x and in y: 1.852 % here, 5 % at the wave's bends.
 void TestSkyPlace() {
   Off();
   method = nv::Method::NVIDIA;
   const Scene scene = SkyScene();
   const auto stencil = Read<std::array<uint8_t, 2>>(scene.stencil.srv.Get());
   const auto normals = Read<Rgba>(scene.normal.srv.Get());
-  const auto depths = Read<float>(scene.depth.srv.Get());
   constexpr UINT SIDE = 1024;
   constexpr UINT LEVELS = 11;
   std::vector<std::vector<Rgba>> levels;
@@ -576,31 +609,12 @@ void TestSkyPlace() {
     return Blurred(scene, pass, half_size);
   };
   const auto truth = picture(false, nullptr);
-  size_t other_depth = 0;  // texels that hers leaves out for their depth
-  const auto upscaled = [&](UINT x, UINT y) {
-    const std::array<double, 2> place = {(x + 0.5) * 0.5 - 0.5, (y + 0.5) * 0.5 - 0.5};
-    const double depth = depths[size_t{y} * W + x];
-    double sum = 0.;
-    double weights = 0.;
-    for (UINT corner = 0; corner < 4; ++corner) {
-      const UINT across = static_cast<UINT>(place[0]) + (corner & 1u);
-      const UINT down = static_cast<UINT>(place[1]) + (corner >> 1u);
-      const size_t pixel = size_t{down * 2 + (across & 1u)} * W + across * 2 + (down & 1u);  // [IntroSampleCommon.hlsli:124-134]
-      if (std::abs(depths[pixel] - depth) >= 0.05 * depth) {
-        ++other_depth;
-        continue;
-      }
-      const double weight = (1. - std::abs(place[0] - across)) * (1. - std::abs(place[1] - down));
-      sum += occlusion[pixel] * weight;
-      weights += weight;
-    }
-    return sum / weights;
-  };
   const auto run = [&](const std::string& name, const Plant* plant) {
     const auto got = picture(true, plant);
+    HalfSizeUpscale hers = {.depths = Read<float>(scene.depth.srv.Get()), .occlusion = occlusion};
     std::array<double, 3> worst = {};
     size_t judged = 0;
-    other_depth = 0;
+    size_t over = 0;
     for (UINT y = 2; y + 2 < H; ++y) {
       for (UINT x = 2; x + 2 < W; ++x) {
         // At an outline and where floor and wall meet, a quad's steps are nobody's.
@@ -611,24 +625,93 @@ void TestSkyPlace() {
         }
         if (!inside) continue;
         ++judged;
-        const double full_size = upscaled(x, y) / occlusion[index];
-        for (int k = 0; k < 3; ++k) worst[k] = Worst(worst[k], std::abs(got[index][k] / (truth[index][k] * full_size) - 1.));
+        const double full_size = hers.At(x, y) / occlusion[index];
+        double off = 0.;
+        for (int k = 0; k < 3; ++k) {
+          const double channel_off = std::abs(got[index][k] / (truth[index][k] * full_size) - 1.);
+          worst[k] = Worst(worst[k], channel_off);
+          off = Worst(off, channel_off);
+        }
+        over += (off > 0.01) ? 1 : 0;
       }
     }
-    Bar(std::ranges::max(worst) <= 0.01 && judged > 1000000, plant != nullptr,
-        std::format("S12 half size against full, the occlusion by NVIDIA's upscale{}: {} pixels off by {:.3f} % (the map's u), {:.3f} % (v), {:.3f} % (its level) at most; {} texels left out by her depth", name, judged, 100. * worst[0],
-                    100. * worst[1], 100. * worst[2], other_depth));
+    Bar(std::ranges::max(worst) <= 0.01 && judged > 1000000 && hers.other_depth > 10000, plant != nullptr,
+        std::format("S12 half size against full, the occlusion by NVIDIA's upscale{}: {} pixels off by {:.3f} % (the map's u), {:.3f} % (v), {:.3f} % (its level) at most, {} by over 1 %; {} texels left out by her depth", name, judged, 100. * worst[0],
+                    100. * worst[1], 100. * worst[2], over, hers.other_depth));
   };
   run("", nullptr);
-  const Plant depth = {.blur = {{"gbuffer_channel_4_sampler.Load(int3(v0.xy, 0)).x", "0.5f"}}};
+  const Plant depth = {.blur = {{"gbuffer_channel_4_sampler.Load(int3(v0.xy, 0)).x", "gbuffer_channel_4_sampler.Load(int3(uint2(v0.xy) / 2u * 2u, 0)).x"}}};
   const Plant even = {.blur = {{"* (nearness.x * nearness.y)", "* 1.f"}}};
   const Plant sharpest = {.blur = {{"t_terrain.SampleGrad(s_linear_clamp, map_place, map_across, map_down)", "t_terrain.SampleLevel(s_linear_clamp, map_place, 0.f)"}}};
   const Plant first = {.includes = ChangedInclude("reflection_pixel.hlsli", "texel * 2u + uint2(texel.y & 1u, texel.x & 1u)", "texel * 2u")};
-  run(", another depth", &depth);
+  const Plant any_depth = {.blur = {{" < 0.05f)", " < 1e9f)"}}};
+  run(", the depth of its 2 x 2's first pixel", &depth);
   run(", the four texels' occlusion alike", &even);
   run(", the map at its sharpest", &sharpest);
   run(", a texel always its 2 x 2's first pixel", &first);
+  run(", a texel of any depth", &any_depth);
   before_draw = nullptr;
+  game_occlusion.Reset();
+  sun = {};
+  Off();
+}
+
+// S12, a second surface: every eighth pixel of a row lies half as far away, and so do blocks of 5 x 5, each with an occlusion of its own; a sky and a
+// map of 1 as in S9, so a pixel is its occlusion and every drawn pixel is judged, at outlines too. A single pixel often has none of its depth round it.
+void TestSkySecondSurface() {
+  Off();
+  method = nv::Method::NVIDIA;
+  Scene scene = SkyScene();
+  const auto stencil = Read<std::array<uint8_t, 2>>(scene.stencil.srv.Get());
+  HalfSizeUpscale hers = {.depths = Read<float>(scene.depth.srv.Get()), .occlusion = std::vector<float>(size_t{W} * H)};
+  for (UINT y = 0; y < H; ++y) {
+    for (UINT x = 0; x < W; ++x) {
+      const size_t index = size_t{y} * W + x;
+      const bool nearer = stencil[index][1] == 1u && (((x + 3 * y) % 8 == 0) || (x / 5 % 6 == 0 && y / 5 % 6 == 0));
+      if (nearer) hers.depths[index] = 1.f - 2.f * (1.f - hers.depths[index]);
+      hers.occlusion[index] = (nearer ? 0.2f : 0.7f) + 0.02f * static_cast<float>((x * 7 + y * 5) % 11);
+    }
+  }
+  scene.depth = MakeSurface(W, H, DXGI_FORMAT_R32_FLOAT, 0, hers.depths.data(), sizeof(float));
+  game_occlusion = MakeSurface(W, H, DXGI_FORMAT_R32_FLOAT, 0, hers.occlusion.data(), sizeof(float)).srv;
+  const auto game_cube = std::exchange(cube, MakeCube(1, {std::vector<Rgba>(6, Rgba{1.f, 1.f, 1.f, 1.f})}));
+  sun = {1.f, 1.f, 1.f};
+  const Pass pass = SkyPass(scene, true);
+  const auto run = [&](const std::string& name, const Plant* plant) {
+    NewFrame();
+    DrawReflections(scene, pass, true);
+    Unbind();
+    std::optional<PlantedShaders> planted;
+    if (plant != nullptr) planted.emplace(*plant, true);
+    NoPicture();
+    const auto got = Blurred(scene, pass, true);
+    double worst = 0.;
+    size_t judged = 0;
+    size_t over = 0;
+    hers.other_depth = 0;
+    hers.none_left = 0;
+    for (UINT y = 2; y + 2 < H; ++y) {
+      for (UINT x = 2; x + 2 < W; ++x) {
+        const size_t index = size_t{y} * W + x;
+        if (stencil[index][1] != 1u) continue;
+        ++judged;
+        const double off = std::abs(got[index][0] / hers.At(x, y) - 1.);
+        worst = Worst(worst, off);
+        over += (off <= 0.01) ? 0 : 1;
+      }
+    }
+    Bar(worst <= 0.01 && judged > 1000000 && hers.other_depth > 10000 && hers.none_left > 10000, plant != nullptr,
+        std::format("S12 a second surface before the first, the occlusion by NVIDIA's upscale{}: {} pixels off by {:.3f} % at most, {} by over 1 %; {} texels left out by her depth, none left at {} pixels", name, judged, 100. * worst, over,
+                    hers.other_depth, hers.none_left));
+  };
+  run("", nullptr);
+  const Plant any_depth = {.blur = {{" < 0.05f)", " < 1e9f)"}}};
+  const Plant corner = {.blur = {{"gbuffer_channel_4_sampler.Load(pixel).x", "gbuffer_channel_4_sampler.Load(int3(texel * 2, 0)).x"}}};
+  const Plant none = {.blur = {{"sum.x / sum.y : first;", "sum.x / sum.y : 1.f;"}}};
+  run(", a texel of any depth", &any_depth);
+  run(", a texel's depth from its 2 x 2's first pixel", &corner);
+  run(", no occlusion where none is left", &none);
+  cube = game_cube;
   game_occlusion.Reset();
   sun = {};
   Off();
@@ -761,8 +844,8 @@ void TestSkyHost() {
       heard += std::format(" {} {},", name, right && anew && other_kept);
     };
     const reshade::api::subresource_data nothing = {};
-    way("UpdateSubresource", 0.25f, [&](auto, auto dest) { return Fire<Event::update_texture_region_command>(&commands, nothing, dest, 0u, nullptr); });
-    way("the device's update", 0.5f, [&](auto, auto dest) { return Fire<Event::update_texture_region>(&mock_device, nothing, dest, 0u, nullptr); });
+    way("a deferred context's UpdateSubresource", 0.25f, [&](auto, auto dest) { return Fire<Event::update_texture_region_command>(&commands, nothing, dest, 0u, nullptr); });
+    way("UpdateSubresource", 0.5f, [&](auto, auto dest) { return Fire<Event::update_texture_region>(&mock_device, nothing, dest, 0u, nullptr); });
     way("CopyResource", 0.75f, [&](auto from, auto dest) { return Fire<Event::copy_resource>(&commands, from, dest); });
     way("CopySubresourceRegion", 1.f, [&](auto from, auto dest) { return Fire<Event::copy_texture_region>(&commands, from, 0u, nullptr, dest, 0u, nullptr, reshade::api::filter_mode::min_mag_mip_point); });
     sky::Uninstall();
