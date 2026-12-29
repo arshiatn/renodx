@@ -8429,7 +8429,8 @@ int main(int argc, char** argv) {
           }
         }
         // E12b: in the striped room within .05 of what two readers reckoned (else the reckoning is wrong); under an even open sky, whose light an ended path
-        // keeps, told beside the second one's numbers. No bar for the look.
+        // keeps, told beside the second one's numbers. No bar for the look. Each form's noise is over its own mean: with that chance a metal's matte light gets no
+        // ray, which the drawn lobe alone loses.
         {
           constexpr std::array<const char*, 6> NAMES = {"stone .4", "stone .7", "stone 1", "dark stone .7", "half metal .7", "metal .7"};
           struct Reckoned {
@@ -8438,9 +8439,9 @@ int main(int argc, char** argv) {
             std::array<double, 6> ratio;
           };
           constexpr std::array<Reckoned, 4> RECKONED = {{{true, false, {1.17, 1.59, 1.64, 1.57, 1.10, 1.00}},
-                                                         {true, true, {1.07, 1.07, 1.07, 1.05, 1.02, 0.93}},
+                                                         {true, true, {1.07, 1.07, 1.07, 1.05, 1.02, 1.00}},
                                                          {false, false, {1.65, 3.51, 3.17, 3.32, 1.76, 1.00}},
-                                                         {false, true, {1.39, 1.28, 1.81, 1.13, 1.21, 0.27}}}};
+                                                         {false, true, {1.39, 1.28, 1.81, 1.13, 1.21, 0.99}}}};
           const Surfaces six = surfaces_of({{0.4f, STONE, 0.3f}, {0.7f, STONE, 0.3f}, {1.f, STONE, 0.3f}, {0.7f, STONE, 0.1f}, {0.7f, HALF_METAL, 0.3f}, {0.7f, METAL, 0.02f}});
           for (const auto& [striped, whole_chance, reckoned] : RECKONED) {
             const ShineRun run = {.scene = striped ? &closed_scene : &open_scene, .look = &flat_look, .surfaces = &six, .sky = grey_sky.Get()};
