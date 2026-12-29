@@ -1,0 +1,33 @@
+// What the stand-in for AMD's and Intel's libraries (maker.cpp) was given, for tests.cpp in the same process.
+#pragma once
+
+#include <d3d12.h>
+
+#include <array>
+#include <cstdint>
+
+struct Maker {
+  const char* version = "3.1.6";  // of AMD's upscaler and frame generation
+  bool throws = false;            // AMD's Configure, Dispatch and DestroyContext for frame generation
+
+  std::array<ID3D12Resource*, 5> read = {};  // the upscaler's last colour, depth, motion, reactive and composition
+  uint32_t upscales = 0;
+  uint32_t upscale_flags = 0;
+  bool upscale_message = false;
+
+  uint32_t pictures = 0;  // the frame generation chain's
+  uint32_t generation_flags = 0;
+  bool generation_message = false;
+  ID3D12Resource* hud = nullptr;  // the last registered (null: an empty one)
+  uint32_t hud_flags = 0;
+  uint32_t huds = 0;
+  bool hudless = false;  // the last frame's HUDLessColor
+  uint32_t (*generate)() = nullptr;  // the call back, as AMD's present calls it: its answer
+
+  uint32_t xess_contexts = 0;
+  uint32_t xess_built = 0;  // the last context's flags
+  uint32_t xess_started = 0;
+  uint32_t xess_starts = 0;
+};
+
+using TwMakerFunction = Maker*();
