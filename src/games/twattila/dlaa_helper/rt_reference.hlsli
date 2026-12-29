@@ -650,7 +650,7 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   ref_met.object_to_world = query.CommittedObjectToWorld3x4();
   ref_met.ray_length = hit_distance;
 #endif
-  inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
+  inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u && !IsRope(record_index);
   return true;
 }
 

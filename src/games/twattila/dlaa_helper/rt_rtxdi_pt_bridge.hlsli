@@ -2209,8 +2209,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
 #endif
 #if defined(PT_BODY_POINTS)
-    // A flat soldier's box is no body: it turns with every ray and stands in no table of last frame's.
-    if (initial && HIT_CARD(query) == NO_CARD) {
+    // A flat soldier's box is no body: it turns with every ray and stands in no table of last frame's. Nor does a rope: the point stays a place
+    // in the world [NV: RTXDI, a path's points are places].
+    if (initial && HIT_CARD(query) == NO_CARD && !IsRope(query.CommittedInstanceID() + query.CommittedGeometryIndex())) {
       const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
       const uint first_cluster = body_map.Load(BODY_MAP_FIRST_CLUSTER_RECORD);
       const uint w = PT_BODY_MOVES | (surface_point.turned ? PT_BODY_BACK : 0u);

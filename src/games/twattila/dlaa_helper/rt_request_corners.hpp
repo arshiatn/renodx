@@ -28,10 +28,21 @@ class RequestCorners {
     bool smoke = false;
     uint32_t capture = 0;
   };
+  // A rope's ribbon that becomes strips (dlaa_bridge.h RT_ROPE): what rt_rope_strips.hlsl is told. Its capture names the strips.
+  struct Rope {
+    uint32_t source = 0;  // the ribbon's first corner, where the add-on wrote it
+    uint32_t pieces = 0;
+    uint32_t thing_pieces = 0;  // of one rope
+    uint32_t strips = 0;
+    uint32_t points = 0;  // behind the strips: pieces + ropes of them
+    uint32_t capture = 0;
+  };
+  static constexpr uint32_t ROPE_PIECE_CORNERS = 12;  // rt_hair_strands.h HAIR_PIECE_CORNERS; the ribbon's piece has half of them
 
   // `in_pieces`: the request names the add-on's pieces; else everything lies in the shared texture. `texture_corners`: that one's room, for the smoke
   // of an add-on whose device shares no buffer that shaders write. `stood`, on a full card: how many captures of each mesh the last scene had. They
   // get the first places in the own piece, else a new one in front of them would push them past the memory that is there.
+  // Ropes become strips out of the pieces alone: in the shared texture they stay the ribbons they are, for everything there has its place.
   RequestCorners(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t capture_count, bool in_pieces, const Pieces& pieces, uint64_t texture_corners,
                  const std::unordered_map<uint64_t, uint64_t>* stood = nullptr)
       : captures(shared.rt_captures, shared.rt_captures + capture_count), capture_rows(capture_count, dlaa_bridge::RT_NO_ROWS), capture_ends(capture_count, 0u), in_pieces_(in_pieces), pieces_(pieces) {
@@ -59,6 +70,7 @@ class RequestCorners {
         if (rows != 0) capture_rows[index] = capture.first_vertex + capture.vertex_count;
         capture_ends[index] = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{capture.first_vertex} + capture.vertex_count + rows, OWN_CORNERS));
         end = std::max(end, capture_ends[index]);
+        capture.flags &= ~dlaa_bridge::RT_ROPE;
         continue;
       }
       const bool smoke = (capture.flags & dlaa_bridge::RT_SMOKE) != 0;
@@ -71,6 +83,13 @@ class RequestCorners {
         capture.first_vertex = (held ? OWN_CORNERS : NOT_THERE);  // left out by whoever builds it and told, as one past the end is
         continue;
       }
+      if (const uint32_t corners = RopeCorners(capture); corners != 0 && uint64_t{first} + corners <= OWN_CORNERS) {
+        // Read where it lies, as the soldiers' blocks.
+        TakeRope(index, first);
+        end = capture_ends[index];
+        continue;
+      }
+      capture.flags &= ~dlaa_bridge::RT_ROPE;
       if (rows != 0) capture_rows[index] = shared.rt_capture_rows[index];
       if (capture.vertex_count != 0) {
         copies.push_back({.place = capture.first_vertex, .to_corner = first, .corners = capture.vertex_count, .smoke = smoke, .capture = index});
@@ -91,6 +110,7 @@ class RequestCorners {
     captures[index].first_vertex = LEFT_OUT;
     capture_ends[index] = 0;
     std::erase_if(copies, [index](const Copy& copy) { return copy.capture == index; });
+    std::erase_if(ropes, [index](const Rope& rope) { return rope.capture == index; });
   }
 
   // The rows' texels from `first` on are there to be read.
@@ -131,11 +151,37 @@ class RequestCorners {
   std::vector<uint32_t> capture_rows;  // the texel where each one's rows start (RT_NO_ROWS: it has none)
   std::vector<uint32_t> capture_ends;  // where each one's part of the own piece ends, its rows in the shared texture with it
   std::vector<Copy> copies;
+  std::vector<Rope> ropes;
   // The end of what this request brings into the own piece: the shared texture's captures and rows (the draws' and placements' are its caller's to
   // add); of the add-on's pieces the captures alone.
   uint32_t end = 0;
 
  private:
+  // The corners a rope's strips and points take; 0: it is none, or no strip of pairs.
+  static uint32_t RopeCorners(const dlaa_bridge::RtCapture& capture) {
+    if ((capture.flags & (dlaa_bridge::RT_ROPE | dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_INSTANCED)) != (dlaa_bridge::RT_ROPE | dlaa_bridge::RT_DYNAMIC)
+        || capture.vertex_count == 0 || capture.vertex_count % (ROPE_PIECE_CORNERS / 2) != 0) {
+      return 0;
+    }
+    const uint32_t pieces = capture.vertex_count / (ROPE_PIECE_CORNERS / 2);
+    return (pieces * ROPE_PIECE_CORNERS) + pieces + (pieces / RopePieces(capture));
+  }
+  // The pieces of each rope in the capture; not told: every piece by itself.
+  static uint32_t RopePieces(const dlaa_bridge::RtCapture& capture) {
+    const bool told = capture.instances != 0 && capture.instances % 2 == 0 && (capture.vertex_count / 3) % capture.instances == 0;
+    return told ? capture.instances / 2 : 1;
+  }
+  void TakeRope(uint32_t index, uint32_t first) {
+    dlaa_bridge::RtCapture& capture = captures[index];
+    capture_ends[index] = first + RopeCorners(capture);
+    const uint32_t pieces = capture.vertex_count / (ROPE_PIECE_CORNERS / 2);
+    ropes.push_back({.source = capture.first_vertex, .pieces = pieces, .thing_pieces = RopePieces(capture), .strips = first, .points = first + (pieces * ROPE_PIECE_CORNERS),
+                     .capture = index});
+    capture.first_vertex = first;
+    capture.vertex_count = pieces * ROPE_PIECE_CORNERS;
+  }
+
+
   bool in_pieces_ = false;
   const Pieces& pieces_;
 };

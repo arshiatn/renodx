@@ -528,6 +528,7 @@ struct SceneShader {
   // vertex is NVIDIA's cluster templates filled each frame (its forest demo's terrain_tessellation_table_dx12.cpp:526-549), as leaves are.
   bool sways = false;
   bool grass = false;  // within the grass's share (half the helper's alpha-tested corners)
+  bool rope = false;   // a ribbon the game turns to its camera, a pair of corners at each place of the rope (RT_ROPE)
   bool thin = false;   // cloth and sails (RT_THIN)
   const float* thin_row = nullptr;  // thin only with this row on (Warhammer III's banners among other unit parts)
   // Its draws from a first vertex buffer the processor writes are cloth: Attila's flags are rigid meshes it moves, by the shader the
@@ -5251,7 +5252,7 @@ void Capture(Context& command, const SceneShader& shader) {
                                                        renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader,
                                                                                                   &command.bound_state_cache));
   const uint32_t flags = (shader.terrain ? dlaa_bridge::RT_TERRAIN : 0u) | (dynamic ? dlaa_bridge::RT_DYNAMIC : 0u)
-                         | (sea_floor ? dlaa_bridge::RT_SEA_FLOOR : 0u)
+                         | (sea_floor ? dlaa_bridge::RT_SEA_FLOOR : 0u) | (shader.rope ? dlaa_bridge::RT_ROPE : 0u)
                          | (foliage ? dlaa_bridge::RT_FOLIAGE : 0u) | ((placed || world_object.read) ? dlaa_bridge::RT_INSTANCED : 0u)
                          | ((thin || cloth != cloth_table::NONE) ? dlaa_bridge::RT_THIN : 0u) | ((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)
                          // Sprite soldiers and far trees let no light through where a path meets them, as grass.
