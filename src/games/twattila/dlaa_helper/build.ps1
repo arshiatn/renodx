@@ -727,7 +727,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -D NRD_FINISH_VIEW_Z -Fh "$out\rt_nrd_finish_${signal}_VIEW_Z.h" -Vn "RT_NRD_FINISH_${signal}_VIEW_Z" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
 } else {
-  $sdk_missing += "NRD 8f54396 (4.18.1), built ($nrd\_Bin\NRD.lib)"
+  $sdk_missing += "NRD 8f54396 (4.18.1) with the four lines of 94d2fa2, built ($nrd\_Bin\NRD.lib)"
 }
 # NVIDIA's DLSS SDK (the external\DLSS submodule): its static NGX library and headers.
 $ngx_lib = "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"
