@@ -178,7 +178,7 @@ Played Play(const World& world, int late) {
       if (!pair && !pair_failed) {
         if (!pair_scene.Due(frame)) return false;
         ++played.looks;
-        const int64_t needed = KEPT + PAIR + (world.exact && tw_pair_mutant == 20 ? EXACT_MORE : 0) - (cleans_bounce ? bounce_nrd_bytes() : 0) - (tw_pair_mutant == 33 ? gi_bytes() : 0);
+        const int64_t needed = KEPT + PAIR + (world.exact && tw_pair_mutant == 20 ? EXACT_MORE : 0) - (cleans_bounce ? bounce_nrd_bytes() : 0) - (tw_pair_mutant == 41 ? gi_bytes() : 0);
         // SceneGoesFirst.
         if (room() < needed
             && pair_scene.Waits(frame, static_cast<uint64_t>(std::max<int64_t>(room(), 0)), static_cast<uint64_t>(needed), static_cast<uint64_t>(scene_kept ? SCENE : 0))) {
@@ -401,7 +401,7 @@ int main() {
       {30, "a look in every trace meanwhile"},
       {31, "it goes though its memory is not enough"},
       {32, "WIRING: it is not asked back"},
-      {33, "WIRING: the pair's own question does not count ReSTIR GI's memory"},
+      {41, "WIRING: the pair's own question does not count ReSTIR GI's memory"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_pair_mutant = number;
