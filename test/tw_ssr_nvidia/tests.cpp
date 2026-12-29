@@ -57,6 +57,8 @@
 // S12 what the half-size blur works out anew, against full size, inside the outlines within 1 %: the place on the sunlit map, the map's level, the occlusion;
 //    this also at every drawn pixel to the view's last, each with one of its own, beside skin: at 100 %, at 2560 x 1440, at an odd size, with a far plane;
 //    and an occlusion that is of half size itself.
+// S13 the map from above under a sky without light: unpainted (plain white) the deep sea's colour, the brightest snow its own, within 0.5 %, both
+//    sizes; the game's own reflections there: the same bits as before. Planted: all of it land, a lower bar.
 // Planted there ("arm"): the limit on the mixed colour, the lobe of a level more and less, the lower half not held, a left at 0 (S2, S3); the game's level
 // 2 copied (S10); the game's sampler, the decoded gloss (at half size in the second blur alone too), roughness x 8 (S4); the occlusion left out and taken
 // twice, the view held before ours is there, the rays' not asked, undrawn texels in the factor, the half-size blur without its own read, the land's
@@ -1819,6 +1821,7 @@ int main(int argc, char** argv) {
   TestSkyCopy();
   TestSkyLevels();
   TestSkyBrightness();
+  TestUnpaintedMap();
   TestSkyPlace();
   TestSkySecondSurface();
   TestSkyUnderRays();
