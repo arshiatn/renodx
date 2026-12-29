@@ -9,7 +9,7 @@ Rules, over the ways of the one function's blocks:
 - each build has one sort, with one hint bit that is no constant;
 - what a store or an atomic writes on a way to the sort is not loaded behind it; what a store writes there is not stored again behind it
   (atomics only add up: hit_texture_feedback). What the pass writes behind its last sort it may read back (reflection);
-- the scan sees such a load: rt_path_one_omm_ser.h's surface_origins, whose two sets one name holds (this frame's written, the last one's read).
+- the scan sees such a load: rt_path_one_omm_ser.h's own_sky, whose two sets one name holds (this frame's written, the last one's read).
 
   python -I test\\tw_rt_ser_reads\\stores.py <out folder of build.ps1>
 """
@@ -96,6 +96,6 @@ for start in starts:
   report(len(sorts) == 1 and sorts[0][0].startswith('%') and sorts[0][1] == 1 and not loaded and not stored and unnamed == 0,
          f'{start.stem}: sorts {sorts}, loaded behind one {loaded}, stored again {stored}, without a name {unnamed}')
 _, loaded, _, _ = look(folder / 'rt_path_one_omm_ser.h')
-report('surface_origins' in loaded, f'the scan sees a load behind a sort: rt_path_one_omm_ser {loaded}')
+report('own_sky' in loaded, f'the scan sees a load behind a sort: rt_path_one_omm_ser {loaded}')
 print('SER STORES ' + ('PASS' if failures == 0 else f'FAIL {failures}'))
 sys.exit(1 if failures else 0)
