@@ -521,7 +521,7 @@ int main(int argc, char** argv) {
     parts[0].holds = Finish::MATTE_PART;
     parts[1].holds = Finish::SHINE_PART;
     other_on_list();
-    const bool ran = denoiser.Run(list.Get(), 1, not_rigid, {}, {}, FRAMES + 2, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr);
+    const bool ran = denoiser.Run(list.Get(), 1, not_rigid, {}, {}, FRAMES + 2, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false);
     CHECK(!ran);
     denoiser.FinishPair(list.Get(), 1, ran, true, surface_texture.Get(), positions_texture.Get(), POSITIONS_VIEW, parts[0].light.Get(), parts[1].light.Get(),
                         DXGI_FORMAT_R11G11B10_FLOAT, RECT_WIDTH, RECT_HEIGHT, 0.f, parts[0].flags, true);
