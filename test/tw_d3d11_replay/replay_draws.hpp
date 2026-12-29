@@ -33,11 +33,13 @@ struct Outcome {
   }
 };
 
-// Another test's part in a frame made again (test\tw_surface_targets): before each draw and dispatch, all of it bound, and after
-// it; the frame's own resource of a copy by `live`.
+// Another test's part in a frame made again (test\tw_surface_targets, test\tw_frame_pictures): before each draw and dispatch, all
+// of it bound, and after it; the frame's own resource of a copy by `live`. `left_out`: a copy of the recording that is neither
+// compared nor laid over the frame, asked in the copies' order.
 struct Around {
   std::function<void(const json& event, Outcome* outcome)> before;
   std::function<void(const json& event, Outcome* outcome)> after;
+  std::function<bool(const Copy& copy)> left_out;
 };
 
 static Outcome Replay(Frame* frame, const Around& around = {}) {
@@ -52,6 +54,7 @@ static Outcome Replay(Frame* frame, const Around& around = {}) {
   const auto apply = [&](size_t index, const std::string& at) {
     Copy& copy = frame->copies[index];
     if (copy.kind == "shader" || copy.kind == "bytes" || copy.multisampled || copy.subresources.empty()) return;
+    if (around.left_out && around.left_out(copy)) return;
     for (auto& subresource : copy.subresources) {
       if (subresource.data.empty() && !ReadBlob(frame->folder, &subresource)) {
         outcome.Note(std::format("{}: a copy of {} is not readable", at, copy.id));
