@@ -2232,6 +2232,8 @@ class RtScene12 {
         state->Reset();
       }
     };
+    // Refused: the first request that meets an awning tries again and says so.
+    make_late(RT_SEEN_CLOTH, RT_SEEN_CLOTH_OMM, &seen_cloth_pipeline_);
     make_late(RT_LATE_PATH, RT_LATE_PATH_OMM, &late_path_pipelines_[0]);
     make_late(RT_LATE_REFLECT, RT_LATE_REFLECT_OMM, &late_reflect_pipelines_[0]);
 #if defined(RENODX_NRD)
