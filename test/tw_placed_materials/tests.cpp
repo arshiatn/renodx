@@ -117,7 +117,8 @@
 //            Faults: turned (a draw's side told wrong); piece, order, constants, values, garbage (the helper's: RENODX_TW_TEST_SIGMA_FAULT).
 //   layers_refused   for 30 frames numbers that do not fit, then a scene too large, then handles of nothing, 30 good frames between: no answer, one
 //            line each reason in the log, and every hit right again.
-//   layers_room      the card has no room for that scene: never an answer, one line.
+//   layers_room      the card has no room for that scene: never an answer, one line. layers_make: its buffers are not made; layers_handles: the add-on's
+//            do not open: the same, a line of its own.
 //   layers_order     the next frame's draws are streamed and asked behind it before a frame's answer is looked at: it is that frame's in every hit. (That
 //            the game's card waits before it writes the buffers again is Request's: nothing is owed behind a late request, dlaa_bridge.hpp deferred.)
 //   layers_still     240 frames of the same draws under other frame numbers: the same hits in each. The fault `cull` leaves a draw out every fourth frame.
@@ -2916,7 +2917,8 @@ LayerDraws DrawLayers(uint32_t index) {
 }
 int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   const bool refuses = cell == "layers_refused";
-  const bool room = cell == "layers_room";
+  const bool unopened = cell == "layers_handles";
+  const bool never = unopened || cell == "layers_room" || cell == "layers_make";  // a switch of the helper's refuses each
   const bool at_once = cell == "layers_order";
   const bool still = cell == "layers_still";
   constexpr uint32_t FRAMES = 240;
@@ -2932,14 +2934,14 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
     LayerDraws drawn = DrawLayers(still ? 0 : index);
     if (still && fault == "cull" && index % 4 == 3) drawn.layers.back().thing.places.assign(drawn.layers.back().thing.places.size(), {});
     const uint32_t part = index / REFUSED;
-    const bool refused = room || (refuses && part % 2 == 1);
+    const bool refused = never || (refuses && part % 2 == 1);
     scene->behind_trace = [&] {
       if (turned) {
         for (Layer& layer : drawn.layers) layer.flags = (layer.flags == bridge_api::RT_LAYER_COUNTER_CLOCKWISE ? 0u : layer.flags);
       }
       scene->AskLayers(drawn.rays);
       scene->TraceLayers(drawn.layers, [&](bridge_api::LayerScene* request, std::vector<bridge_api::RtLayerDraw>* draws) {
-        if (!refused || room) {
+        if (!refused || never) {
           request->generation += (refuses ? part : 0u);
           return;
         }
@@ -3008,7 +3010,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   std::printf("  %u rays into the layers' scene (right: %u, %u, %u, %u; nothing met %u), %u wrong; %u frames of %u answered, %u expected; helper: %s\n", asked, hits[0], hits[1], hits[2], hits[3],
               missed, wrong, answered, FRAMES, expected_answers, bridge_api::bridge.shared->rt_status);
   bool passed = wrong == 0 && answered == expected_answers;
-  passed = passed && (room || (std::ranges::all_of(hits, [](uint32_t right) { return right > 1000; }) && missed > 1000));
+  passed = passed && (never || (std::ranges::all_of(hits, [](uint32_t right) { return right > 1000; }) && missed > 1000));
   bridge_api::Shutdown();
   const std::string helper_log = tw_test::ReadHelperLog();
   if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");
@@ -3023,7 +3025,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   const uint32_t errors = lines("D3D12: ERROR") + lines("D3D12: CORRUPTION");
   const bool layer = lines("(D3D12 debug layer on") != 0;
   std::printf("  the helper's log: %u times numbers, %u handles, %u memory, %u errors of the debug layer (%s)\n", numbers, handles, memory, errors, layer ? "on" : "OFF");
-  passed = passed && numbers == (refuses ? 1u : 0u) && handles == (refuses ? 1u : 0u) && memory == (room ? 1u : 0u) && layer && errors == 0;
+  passed = passed && numbers == (refuses ? 1u : 0u) && handles == ((refuses || unopened) ? 1u : 0u) && memory == ((never && !unopened) ? 1u : 0u) && layer && errors == 0;
   std::printf("%s: %s\n", passed ? "PASS" : "FAIL", std::string(cell).c_str());
   return passed ? 0 : 1;
 }
@@ -3982,7 +3984,7 @@ int main(int argc, char** arguments) {
   }
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 39> CELLS = {"layers", "layers_refused", "layers_room", "layers_order", "layers_still", "layers_plates", "layers_tree", "layers_lists", "decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
+  constexpr std::array<std::string_view, 41> CELLS = {"layers", "layers_refused", "layers_room", "layers_make", "layers_handles", "layers_order", "layers_still", "layers_plates", "layers_tree", "layers_lists", "decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
   constexpr std::array<std::string_view, 16> FAULTS = {"", "half", "ring", "gone", "late", "turned", "piece", "order", "constants", "values", "garbage", "cap", "end", "both", "cull", "old"};
   if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late | ahead [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
@@ -4029,8 +4031,9 @@ int main(int argc, char** arguments) {
   }
   scene.layers = cell.starts_with("layers");
   scene.late_bounce = cell == "layers_lists";
-  if (cell == "layers_room" || (cell == "layers" && !fault.empty() && fault != "turned")) {
-    SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", (L"layer_" + (fault.empty() ? L"room" : std::wstring(fault.begin(), fault.end()))).c_str());
+  if (cell == "layers_room" || cell == "layers_make" || cell == "layers_handles" || (cell == "layers" && !fault.empty() && fault != "turned")) {
+    const std::string_view of = (fault.empty() ? cell.substr(std::string_view("layers_").size()) : fault);
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", (L"layer_" + std::wstring(of.begin(), of.end())).c_str());
   }
   scene.Open(arguments[1]);
 
