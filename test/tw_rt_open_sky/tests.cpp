@@ -7179,9 +7179,9 @@ int main(int argc, char** argv) {
         for (size_t map = 0; map < maps.size(); ++map) {
           const auto target = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
           bind_pass(&pass, {{"t_terrain", maps[map].texture.Get()}, {"sun", target.Get()}});
-          set_constant(&pass, "lighting_VS_PS", "sun_direction", sun_direction.data(), 12);
-          set_constant(&pass, "lighting_VS_PS", "sun_colour", sun_colour.data(), 12);
-          set_constant(&pass, "lighting_VS_PS", "g_hdr_on", &hdr_on, 4);
+          set_constant(&pass, "environment_lighting", "sun_direction", sun_direction.data(), 12);
+          set_constant(&pass, "environment_lighting", "sun_colour", sun_colour.data(), 12);
+          set_constant(&pass, "environment_lighting", "g_hdr_on", &hdr_on, 4);
           CHECK(dispatch(&pass, 1, 1));
           const std::vector<uint8_t> bytes = read(target.Get(), 16);
           std::array<std::array<float, 4>, 16> texels;

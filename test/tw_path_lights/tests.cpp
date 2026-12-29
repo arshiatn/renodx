@@ -75,8 +75,22 @@ constexpr uint32_t PREPARED_REFLECTION = REFLECTION & ~PATH_LIGHT_FINAL;
 constexpr uint32_t AMBIENT_REFLECTION = PREPARED_REFLECTION | PATH_KEEP_LIGHT;  // the hall's ambient is 0
 constexpr uint32_t LOBE_WEIGHTS = 64;  // the side of the lobe's table of mean weights
 
+// The passes the cells ask for, in their order. The driver makes one's program in about 10 s on one core, so Walk goes through the cells first
+// without a pass or a picture, only to write them down, then main makes them side by side, then Walk goes again.
+struct Builds {
+  struct Asked {
+    std::string file;
+    std::vector<std::string> flags;
+    gpu::Pass pass = {};
+  };
+  std::vector<Asked> asked;
+  size_t next = 0;
+};
+
 int failures = 0;
+bool judging = false;  // Walk's second time
 void Report(bool passed, const std::string& what) {
+  if (!judging) return;
   if (!passed) ++failures;
   std::printf("%s %s\n", passed ? "PASS" : "FAIL", what.c_str());
   std::fflush(stdout);
@@ -316,34 +330,24 @@ Judged Ratio(const Picture& light, const Picture& over, double known, double bar
   return {.passed = judged >= 5000 && worst <= bar, .text = std::format("{} texels, the worst {:.4f} % off {}", judged, 100 * worst, known)};
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-  if (argc < 7) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>\n");
-    return 2;
-  }
+// Every cell and planted fault. `argv`: main's.
+void Walk(char** argv, gpu::Device* device, Builds* builds) {
+  gpu::Device& gpu = *device;
   const std::string helper = std::string(argv[1]) + "\\src\\games\\twattila\\dlaa_helper";
-  const auto begun = std::chrono::steady_clock::now();
-  gpu::Device gpu(argv[2]);
   Variants variants(helper, argv[6]);
-
-  // Ahead of the card (tw_translate_ahead.hpp) no cell runs: the builds they ask for are translated side by side at the end.
-  std::vector<std::pair<std::string, std::vector<std::string>>> asked;
 
   // build.ps1's rt_path_one_nrd, its _neeat twin and rt_path_sharc_one_nrd; `reservoir`: the _gi_nrd ones, whose texels are ReSTIR GI's.
   enum class Build { GRID, LISTS, READER };
   const std::map<Build, const char*> names = {{Build::GRID, "grid"}, {Build::LISTS, "lists"}, {Build::READER, "reader"}};
   const auto compiled = [&](Build build, const std::vector<std::string>& defines, Files changes) {
+    if (judging) return std::move(builds->asked[builds->next++].pass);
     std::vector<std::string> flags = {"-I", helper, "-I", argv[3], "-I", argv[5], "-D", "PATH_REGIR", "-D", "PATH_FIREFLY", "-D", "TARGET_D3D12"};
     for (const std::string& define : defines) flags.insert(flags.end(), {"-D", define});
     if (build == Build::LISTS) flags.insert(flags.end(), {"-D", "PATH_NEEAT"});
     if (build == Build::READER) flags.insert(flags.end(), {"-T", "cs_6_6", "-I", argv[4], "-D", "SHARC", "-D", "SHARC_QUERY=1"});
     // The files on the way to a changed one are in its folder too: each include is looked for beside its file first.
     for (const char* file : {"rt_path.cs_6_5.hlsl", "rt_path.hlsli"}) changes[file];
-    const std::string file = variants.Copy(changes) + "\\rt_path.cs_6_5.hlsl";
-    if (!tw_test::TranslatesAhead()) return gpu.Compile(file, "main", flags);
-    asked.emplace_back(file, flags);
+    builds->asked.push_back({.file = variants.Copy(changes) + "\\rt_path.cs_6_5.hlsl", .flags = flags});
     return gpu::Pass{};
   };
   const auto pass_of = [&](Build build, bool reservoir = false, const Files& changes = {}) {
@@ -362,7 +366,7 @@ int main(int argc, char** argv) {
                                   {"sharc_accumulated", {.resource = cache[1].Get(), .elements = SHARC_ENTRIES, .stride = 16}},
                                   {"sharc_resolved", {.resource = cache[2].Get(), .elements = SHARC_ENTRIES, .stride = 16}}};
   const auto run = [&](Stage* stage, gpu::Pass* pass, const Settings& settings) {
-    if (tw_test::TranslatesAhead()) return Picture{.light = std::vector<Texel>(TEXELS), .direction = std::vector<Texel>(TEXELS)};
+    if (!judging) return Picture{.light = std::vector<Texel>(TEXELS), .direction = std::vector<Texel>(TEXELS)};
     return stage->Run(pass, settings, empty_cache);
   };
 
@@ -654,10 +658,8 @@ int main(int argc, char** argv) {
       settings.threshold = strength * grey * 1000.f / std::sqrt(0.18f);
       return Mean(run(&hall, &seen.at(Build::GRID), settings).light) / whole;
     };
-    std::printf("INFO g, %s: of a sunlit white wall in a surface of roughness 0.88 %.3f is left, %.3f in a weather whose white point ends at 10\n", mode, left(4.09f), left(1.55f));
+    if (judging) std::printf("INFO g, %s: of a sunlit white wall in a surface of roughness 0.88 %.3f is left, %.3f in a weather whose white point ends at 10\n", mode, left(4.09f), left(1.55f));
   }
-  std::printf("[%.1f s]\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
-
   {
     const Judged judged = disk(&shipped_reservoir.at(Build::GRID), 0.f);
     Report(!judged.passed, "fault \"the paths are given size 0\" caught by s: " + judged.text);
@@ -728,10 +730,25 @@ int main(int argc, char** argv) {
                    {{"rt_path.hlsli", {{"FireflyShare(environment_light, path_start.firefly_k)", "FireflyShare(environment_light, 1.f)"}}}}, sky, Build::GRID, false);
   reflection_fault("a mirror's sky is cut too", "g, the sky in a mirror", {{"rt_path.hlsli", {{"if (!mirror) environment_light *=", "environment_light *="}}}},
                    [&](gpu::Pass* pass) { return uncut(pass, pass, &open_floor, REFLECTION, 0.f); }, Build::GRID, false);
-  if (tw_test::TranslatesAhead()) {
-    tw_test::InParallel(asked.size(), [&](size_t index) { gpu.Compile(asked[index].first, "main", asked[index].second); }, 4);  // a compiler takes about 700 MB
-    return tw_test::AtTheEnd(0);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 7) {
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>\n");
+    return 2;
   }
+  const auto begun = std::chrono::steady_clock::now();
+  gpu::Device gpu(argv[2]);
+  Builds builds;
+  Walk(argv, &gpu, &builds);
+  // Ahead of the card (tw_translate_ahead.hpp) they are only translated: a compiler takes about 700 MB.
+  tw_test::InParallel(builds.asked.size(), [&](size_t index) { builds.asked[index].pass = gpu.Compile(builds.asked[index].file, "main", builds.asked[index].flags); }, tw_test::TranslatesAhead() ? 4 : 8);
+  if (tw_test::TranslatesAhead()) return tw_test::AtTheEnd(0);
+  std::printf("%zu passes made in %.1f s\n", builds.asked.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
+  judging = true;
+  Walk(argv, &gpu, &builds);
   std::printf("%d failure(s), %.1f s\n", failures, std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
   return (failures == 0) ? 0 : 1;
 }
