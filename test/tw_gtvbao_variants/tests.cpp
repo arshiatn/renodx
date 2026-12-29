@@ -531,9 +531,9 @@ int main(int argc, char** argv) {
   }
 
   if (argc > 4 && std::string(argv[4]) == "--flat") {
-    constexpr const char* BIAS = "if (dot(normal, front) < 0.1f) {";
-    const std::array<std::vector<uint8_t>, 3> forms = {Compile(tree, {}, 0), Compile(tree, {}, 0, {"bitmask_ssao.hlsli", BIAS, "if (false) {"}),
-                                                       Compile(tree, {}, 0, {"bitmask_ssao.hlsli", BIAS, "if (dot(normal, front) < 0.5f) {"})};
+    constexpr const char* BIAS = " || dot(normal, delta) < 0.1f * delta_length";
+    const std::array<std::vector<uint8_t>, 3> forms = {Compile(tree, {}, 0), Compile(tree, {}, 0, {"bitmask_ssao.hlsli", BIAS, ""}),
+                                                       Compile(tree, {}, 0, {"bitmask_ssao.hlsli", BIAS, " || dot(normal, delta) < 0.5f * delta_length"})};
     const auto levels_source = ReadAll(tree / "src/games/twattila/depth_levels.cs_5_0.hlsl");
     ComPtr<ID3DBlob> levels_code;
     ComPtr<ID3D11ComputeShader> levels;
