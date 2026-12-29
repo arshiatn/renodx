@@ -35,6 +35,8 @@ BUILDS = [
     ("PLACE_MOVED_MISSED", "rt_place", "rt_place.cs_6_5.hlsl", "if (InTable(MovedKey(", "if (x == 1 && InTable(MovedKey("),
     # sway: a draw's trees_sway bit not heard.
     ("PLACE_SWAY_UNHEARD", "rt_place", "rt_place.cs_6_5.hlsl", "|| (job.w & PLACE_SWAYS_WHOLE) != 0u", "|| false"),
+    # scratch: what the scratch held read as this frame's (the second halves of the table's keys not cleared).
+    ("PLACE_OLD_CHECKS", "rt_place", "rt_place.cs_6_5.hlsl", "scratch.Store4(ScratchChecks() + index * 16u, uint4(0u, 0u, 0u, 0u));", ";"),
     # off: rt_place as it was before the row (BASE).
     ("PLACE_BEFORE", "rt_place", "rt_place.cs_6_5.hlsl", None, None),
 ]
@@ -62,4 +64,7 @@ for name, kernel, changed, old, new in BUILDS:
         (folder / changed).write_text(text.replace(old, new), encoding="utf-8")
     subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / f"{name.lower()}.h"), "-Vn", name,
                     str(folder / f"{kernel}.cs_6_5.hlsl")], check=True, stdin=subprocess.DEVNULL)
-print(len(BUILDS), "shaders")
+# rays, ordr: the test's own shader.
+subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / "top_rays.h"), "-Vn", "TOP_RAYS",
+                str(pathlib.Path(__file__).with_name("top_rays.cs_6_5.hlsl"))], check=True, stdin=subprocess.DEVNULL)
+print(len(BUILDS) + 1, "shaders")

@@ -6,7 +6,7 @@
 // Keep Buildings and Trees Out of View (R-2508), the helper's half on the card: rt_kept_boxes.cs_6_5.hlsl and
 // rt_place.cs_6_5.hlsl themselves over synthetic frames (recordings have one still camera), bound as rt_d3d12.hpp binds them.
 // The test plays the game and the helper: which meshes a frame draws (their exact box against the view), the records' table,
-// the jobs. No ray structure is built and nothing is traced.
+// the jobs. Ray structures are built and traced for the bars scratch, rays and ordr alone (scratch.hpp; `kept_card scratch`: these three alone).
 // Bars (written before any run) and, with each, the planted fault that must fail it:
 //   box  200 meshes with left-out triangles in them: the smallest and largest corner in the mesh's own space equal the processor's,
 //        bit for bit where its first instance stands at the world's origin, within 2 mm where it is turned and stands up to 4 km
@@ -42,6 +42,18 @@
 //        drawn within a cell of them, and one drawn elsewhere whose cell has the same first half, in the frame that lost them. (The whole key came after this
 //        bar was written; BASE has the half.) Faults: the table's bit 64 or 128 heard without the row; the neighbours' "moved" rule
 //        deaf to six of its nine cells.
+//   scratch  the placing's scratch is the top level's build's (rt_place_scratch.hpp). 12 frames, their scratch full of noise before each: the instance
+//        list and the top level's own bytes (D3D12 writes the structure out) are those of a placing and a build with a scratch each, which two runs of
+//        that give alike; the placing alone leaves every byte behind PlaceScratchBytes as it was; the buffer is never smaller than the placing's
+//        part, whatever a driver answers. Faults: the keys' second halves not cleared (the noise is read); half the bytes given to the placing.
+//        It asks for equal bytes of two structures, which D3D12 does not promise (Raytracing.md:2064-2066) and this card does not give.
+//   rays  all that `scratch` asks, but for the bytes: in their place what rays find in both top levels, frame by frame, three rays an
+//        instance and 8,192 over the whole ground: the nearest hit by the instance's group and flags, and every hit, instance, ID, frame, side, distance
+//        and barycentrics, bit for bit; and each instance is hit where the list has it, in every run, so that two structures with the same mistake in a
+//        listed instance do not pass. Faults, with those of `scratch`: one instance moved by 1 mm; one left out (its own three rays, and no others, miss
+//        it); two exchanged; one that is in no list; one in another group; one without CULL_DISABLE; one without FORCE_OPAQUE. The unchanged list built
+//        the faults' way: no ray differs.
+//   ordr  each ray's hits come in the same order in both (Raytracing.md:2070-2073). Fault: every ray's first two hits exchanged.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -64,6 +76,7 @@
 
 #include "test/tw_device.hpp"
 #include "test/tw_kept_casters/place_card.hpp"
+#include "test/tw_kept_casters/scratch.hpp"
 
 #include "kept_boxes.h"
 #include "kept_boxes_all.h"
@@ -76,11 +89,13 @@
 #include "place_moved_missed.h"
 #include "place_no_box.h"
 #include "place_no_far.h"
+#include "place_old_checks.h"
 #include "place_once_without.h"
 #include "place_rest_without.h"
 #include "place_sway_unheard.h"
 #include "place_turned.h"
 #include "place_world.h"
+#include "top_rays.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace place_card;
@@ -91,7 +106,89 @@ static void Bar(const char* name, bool pass, bool fault_fails, const std::string
   failures += (pass && fault_fails) ? 0 : 1;
 }
 
-int main() {
+// scratch, rays, ordr.
+static void ScratchBars() {
+  using twattila::dlaa_helper::PlaceScratchBytes;
+  using twattila::dlaa_helper::TopScratchBytes;
+  ScratchCard shared(TOP_RAYS);
+  const auto shared_boxes = shared.Pipeline(KEPT_BOXES);
+  const auto shared_place = shared.Pipeline(PLACE);
+  const ScratchRun apart = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), false, ScratchTop::APART);
+  const size_t of_the_driver = shared.BytesOfTheDriver();
+  // The last frame's list, once as it is and once with each fault; the instance in its middle.
+  const size_t listed = apart.scenes.back().size();
+  const size_t middle = listed / 2;
+  const auto apart_from_last = [&](const std::vector<RayFinds>& finds, bool in_turn) { return RaysApart(finds, apart.finds.back(), in_turn); };
+  const std::vector<RayFinds> as_it_is = shared.FindsAfter([](std::span<Desc>) {});
+  const size_t unchanged = apart_from_last(as_it_is, false);
+  const size_t unchanged_in_turn = apart_from_last(as_it_is, true);
+  const std::vector<RayFinds> exchanged_hits = shared.Finds(true);
+  const size_t moved = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].rows[3] += 0.001f; }), false);
+  const std::vector<RayFinds> without_middle = shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].blas = 0; });
+  const size_t left_out = apart_from_last(without_middle, false);
+  const auto own_missed = std::ranges::count_if(std::span(without_middle).first(listed * 3), [](const RayFinds& ray) { return ray.own == 0; });
+  const size_t exchanged = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { std::swap(descs[middle], descs[middle + 1]); }), false);
+  const size_t unlisted = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) {
+                                            descs[listed] = descs[middle];
+                                            descs[listed].rows[3] += (descs[middle].rows[3] < 0.f ? 7.f : -7.f);
+                                          }),
+                                          false);
+  const size_t other_group = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].id_and_mask ^= 0x05000000u; }), false);
+  const size_t culled = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].frame_and_flags &= ~0x01000000u; }), false);
+  const size_t not_opaque = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].frame_and_flags &= ~0x04000000u; }), false);
+  const ScratchRun apart_again = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::APART);
+  const ScratchRun together = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::SHARED);
+  const ScratchRun old_checks = RunScratch(&shared, shared_boxes.Get(), shared.Pipeline(PLACE_OLD_CHECKS).Get(), true, ScratchTop::NONE);
+  RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::NONE);
+  const bool behind_stands = shared.StandsFrom(PlaceScratchBytes(CAPACITY));
+  const bool half_stands = shared.StandsFrom(PlaceScratchBytes(CAPACITY) / 2);
+  std::string answers;
+  bool large_enough = true;
+  for (const uint32_t capacity : {1024u, 32768u, 524288u, 8388608u}) {
+    const uint64_t answer = shared.DriversAnswer(capacity);
+    large_enough = large_enough && TopScratchBytes(answer, capacity) >= std::max(answer, PlaceScratchBytes(capacity)) && TopScratchBytes(0, capacity) >= PlaceScratchBytes(capacity);
+    answers += std::format("{}{}: build {:.2f}, placing {:.2f}", answers.empty() ? "" : "; ", capacity, static_cast<double>(answer) / (1 << 20), static_cast<double>(PlaceScratchBytes(capacity)) / (1 << 20));
+  }
+  std::printf("scratch, told beside the bar: the instance lists alike: apart twice %s, together %s; bytes of the top levels that differ, a frame each: apart twice %s; together %s; "
+              "one list built twice over the same scratch: %zu of %zu\n",
+              apart.SameScenes(apart_again) ? "true" : "false", apart.SameScenes(together) ? "true" : "false", apart.TopsAgainst(apart_again).c_str(),
+              apart.TopsAgainst(together).c_str(), of_the_driver, apart.tops.back().size());
+  Bar("scratch", apart == apart_again && together == apart && behind_stands && large_enough && apart.Instances() > 50000 && apart.tops[10] != apart.tops[11],
+      !old_checks.SameScenes(apart) && !half_stands,
+      std::format("{} instances and {} bytes of the last top level alike: apart twice {}, together {}; behind the placing's bytes {}; old keys read: {} instances; half the bytes: {}. MB by capacity: {}",
+                  apart.Instances(), apart.tops.back().size(), apart == apart_again, together == apart, behind_stands ? "untouched" : "WRITTEN", old_checks.Instances(),
+                  half_stands ? "enough" : "written past", answers));
+
+  const size_t rays_twice = apart.RaysAgainst(apart_again, false);
+  const size_t rays_together = apart.RaysAgainst(together, false);
+  const bool lists_alike = apart.SameScenes(apart_again) && apart.SameScenes(together);
+  const bool as_listed = apart.FindsItsList() && apart_again.FindsItsList() && together.FindsItsList();
+  size_t rays = 0;
+  for (const auto& finds : apart.finds) rays += finds.size();
+  Bar("rays", lists_alike && rays_twice == 0 && rays_together == 0 && as_listed && unchanged == 0 && behind_stands && large_enough && apart.Instances() > 50000 && listed + 1 < CAPACITY
+                  && RaysApart(apart.finds[10], apart.finds[11], false) != 0,
+      moved != 0 && left_out != 0 && own_missed == 3 && exchanged != 0 && unlisted != 0 && other_group != 0 && culled != 0 && not_opaque != 0 && !old_checks.SameScenes(apart) && !half_stands,
+      std::format("lists alike: {}; of {} rays differ: apart twice {}, together {}; each instance hit where its list has it: {}; the last list built once more: {}. Of {} rays differ with one "
+                  "instance moved by 1 mm {}, left out {} (aimed rays that miss their own: {}), two exchanged {}, one in no list {}, one in another group {}, without CULL_DISABLE {}, without FORCE_OPAQUE {}",
+                  lists_alike, rays, rays_twice, rays_together, as_listed, unchanged, apart.finds.back().size(), moved, left_out, own_missed, exchanged, unlisted, other_group, culled, not_opaque));
+  const size_t turn_twice = apart.RaysAgainst(apart_again, true);
+  const size_t turn_together = apart.RaysAgainst(together, true);
+  Bar("ordr", turn_twice == 0 && turn_together == 0 && unchanged_in_turn == 0, apart_from_last(exchanged_hits, false) == 0 && apart_from_last(exchanged_hits, true) != 0,
+      std::format("of {} rays whose hits come in another order: apart twice {}, together {}; the last list built once more: {} of {}; {} with the first two hits exchanged", rays,
+                  turn_twice, turn_together, unchanged_in_turn, apart.finds.back().size(), apart_from_last(exchanged_hits, true)));
+#if defined(KEPT_DEBUG_LAYER)
+  const size_t errors = shared.LayerErrors();
+  std::printf("debug layer: %zu errors\n", errors);
+  failures += (errors == 0) ? 0 : 1;
+#endif
+}
+
+int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "scratch") == 0) {
+    ScratchBars();
+    std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILED");
+    return failures == 0 ? 0 : 1;
+  }
   Card card;
   const auto boxes_kernel = card.Pipeline(KEPT_BOXES);
   const auto boxes_all = card.Pipeline(KEPT_BOXES_ALL);
@@ -698,6 +795,8 @@ int main() {
   Bar("off", off_half == std::array<size_t, 2>{} && off_now[0] == 0 && instances > 10000, off_once != 0 && off_rest != 0 && off_missed != 0,
       std::format("{} of {} frames differ ({} instances), {} objects BASE lost to half a key; the first half alone {} and {}; of 400: {} with bit 64 heard, {} with bit 128, {} with the moved rule deaf",
                   off_now[0], before_row.size(), instances, off_now[1], off_half[0], off_half[1], off_once, off_rest, off_missed));
+
+  ScratchBars();
 
   std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILED");
   return failures == 0 ? 0 : 1;
