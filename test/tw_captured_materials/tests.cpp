@@ -2334,7 +2334,11 @@ int main(int argc, char** arguments) {
     for (uint32_t frame = 0; frame <= 601; ++frame) layers::OnPresent();
     Bar("600 frames without a draw: the buffers go", !layers::internal::buffers.corners);
     core::internal::host.corner_pieces = true;
-    for (uint32_t frame = 0; frame < 8 && !core::internal::InPieces(); ++frame) leaf_frame({}, {});
+    // No frame is traced until the helper has said that it reads them (cell pieces).
+    for (uint32_t frame = 0; frame < 8 && !core::internal::InPieces(); ++frame) {
+      present();
+      core::Trace(context.Get(), nullptr, camera);
+    }
     REQUIRE(core::internal::InPieces());
     leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
     Bar("with the shared pieces: the layers have the draw", layers::LastDrawTaken() && scene.draws.size() == 1 && taken_whole(0, pair, 2, 0.5f));
