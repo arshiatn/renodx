@@ -284,8 +284,6 @@ $mutants = @(
      Edit = '((tw_unified_mutant == 165 ? runtime.settings.path_bounces == 0 : runtime.settings.path_one_ray) ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)' },
   @{ N = 122; Gate = 6; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'an ambient occlusion method ends the saved ReSTIR PT'; Anchor = "  Values values;`n#else"
      Edit = "  Values values;`n  if (tw_unified_mutant == 122 && b.unified && method != AO_PATHS) values.emplace_back(`"PathTracedUnified`", 0.f);`n#else" },
-  @{ N = 123; Gate = 25; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Own Sky Rays shown under Rays'; Anchor = 'AoMethodOf(b) == AO_PATHS && path_gi();'
-     Edit = 'AoMethodOf(b) == AO_PATHS && (path_gi() || tw_unified_mutant == 123);' },
   @{ N = 126; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Game''s Look left'; Anchor = '"RayTracedTorchLight", saved) && saved != 1.f;'
      Edit = '"RayTracedTorchLight", saved) && (saved != 1.f || tw_unified_mutant == 126);' },
   @{ N = 162; Gate = 0; File = 'rt_core.hpp'; What = 'Torch Light Quality left out'; Anchor = '(runtime.settings.torch_quality <<'

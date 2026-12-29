@@ -207,9 +207,35 @@ int main() {
     check(as_expected, std::string(row.key) + " stays in the other games, with the saved value");
 #endif
   }
-  config.clear();
-  Start();
-  check(settings::FindSetting("RayTracedGrassShadowFix") == nullptr, "RayTracedGrassShadowFix is gone in every game");
+  // Gone in every game.
+  for (const GoneRow& row : {
+           GoneRow{"RayTracedGrassShadowFix", 1.f, [] { return false; }},  // the add-on always asks for the nearest blade
+           GoneRow{"RayTracedPathSkyApart", 1.f, [] { return AskedOfRays().path_sky_apart; }},
+           GoneRow{"RayTracedReuseLean", 0.f, [] { return !AskedOfRays().reuse_lean; }},
+           GoneRow{"RayTracedReuseNear", 0.f, [] { return !AskedOfRays().reuse_near; }},
+           GoneRow{"RayTracedBounceHistory", 2.f, [] { return AskedOfRays().bounce_history != 0; }},
+       }) {
+    config.clear();
+    save(0, row.key, row.saved);
+    Start();
+    settings::LoadSettings(presets[0]);
+    check(settings::FindSetting(row.key) == nullptr && !row.acts(), std::string(row.key) + " left every game: a saved value does not act");
+  }
+  // Balanced ReSTIR Light lost its Off (0): back to Ray Traced, once; the two other steps keep their saved numbers. The older clears of its row
+  // have run (RayTracingRowsRevision).
+  for (const auto& [saved, now] : {std::pair{0.f, 2.f}, std::pair{1.f, 1.f}, std::pair{2.f, 2.f}}) {
+    config.clear();
+    reshade::set_config_value(nullptr, global.c_str(), "RayTracingRowsRevision", 4);
+    for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, "RayTracedReuseBalanced", saved);
+    bool as_expected = true;
+    for (int start = 0; start < 2; ++start) {
+      Start();
+      for (size_t preset = 0; preset < presets.size(); ++preset) {
+        as_expected = as_expected && stands(preset, "RayTracedReuseBalanced", now) && static_cast<size_t>(now) < settings::FindSetting("RayTracedReuseBalanced")->labels.size();
+      }
+    }
+    check(as_expected, "RayTracedReuseBalanced " + std::to_string(saved) + " -> " + std::to_string(now) + ", at the second start too");
+  }
   // Ray-Traced AO Rate: the 64-bit Attila's row lost its middle place, Quarter; what the rays read (0, 1 or 2) stands behind its two places.
   const std::string rate = "RayTracedAOQuarter ";
   const auto rate_is = [&](int place, float value) {

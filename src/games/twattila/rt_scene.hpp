@@ -3337,6 +3337,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   });
   graphics_page::ClearSavedSunSoftness();
   graphics_page::ClearSavedOwnReflections();
+  // Balanced ReSTIR Light at Off (0, gone): back to the default. No quality level holds a 0, so none turns into Custom by this.
+  graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "LightReuseRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
+  });
   // 2: Ray-Traced AO Range at NVIDIA's 50 m (R-2000, R-2171): a preset saved at the old default 6 m is cleared, another
   // value kept; not where the host has its own default (6 m was never its default there).
   if (ambient_range_default == AMBIENT_RANGE_DEFAULT) {
@@ -3396,11 +3401,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     const Settings asked = SettingsOf(*sliders, *aa, 1.f);
     return internal::SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified);
   };
-#if defined(RENODX_TW_TRACED_GI_FORM)
-  const auto own_sky_rays_read = samples_shared;  // rt_core.hpp own_sky_rays
-#else
-  const auto own_sky_rays_read = [] { return true; };
-#endif
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
   const auto light_bounce_on = [light_bounce_strength] {
@@ -4047,25 +4047,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_visible = [] { return internal::ambient_cube != 0; },
       },
 #endif
-      new renodx::utils::settings::Setting{
-          .key = "RayTracedPathSkyApart",
-          .binding = &sliders->path_sky_apart,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Path-Traced AO: Own Sky Rays",
-          .section = section,
-          .tooltip = "The sky's light averaged from each pixel's own rays, as in Ray-Traced AO:\n"
-                     "less noise, and more rays help. Off: through ReSTIR GI.\n"
-                     "Only while Lean or Near ReSTIR Reuse is off or Bounce History Check is kajiya.",
-          .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa, own_sky_rays_read] {
-            return feature_settings::Upscaling(*aa) && PathsBringSky(*sliders) && own_sky_rays_read();
-          },
-          .is_visible = [sliders] {
-            return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f
-                   && (sliders->reuse_lean == 0.f || sliders->reuse_near == 0.f || sliders->bounce_history == 2.f);
-          },
-      },
 #if !defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathKeptCube",
@@ -4149,29 +4130,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
-          .key = "RayTracedReuseLean",
-          .binding = &sliders->reuse_lean,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 1.f,
-          .label = "Lean ReSTIR Reuse",
-          .section = section,
-          .tooltip = "A faster ReSTIR GI for Path Tracing: the same look. Not used with Ray Reconstruction.",
-          .labels = {"Off", "On"},
-          .is_enabled = samples_shared,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "RayTracedReuseNear",
-          .binding = &sliders->reuse_near,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 1.f,
-          .label = "Near ReSTIR Reuse",
-          .section = section,
-          .tooltip = "A faster ReSTIR GI for Path Tracing: fewer, nearer neighbours share their light (also a little cleaner).\n"
-                     "Not used with Ray Reconstruction.",
-          .labels = {"Off", "On"},
-          .is_enabled = samples_shared,
-      },
-      new renodx::utils::settings::Setting{
           .key = "RayTracedReuseBalanced",
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
@@ -4182,22 +4140,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Ray Traced: rays check each share (default).\n"
                      "Basic: faster, a little dark right beside objects.\n"
                      "Not used with Ray Reconstruction.",
-          .labels = {"Off", "Basic", "Ray Traced"},
-          .is_enabled = samples_shared,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "RayTracedBounceHistory",
-          .binding = &sliders->bounce_history,
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
-          .label = "Bounce History Check (Experimental)",
-          .section = section,
-          .tooltip = "How bounce light reuses what it kept from past frames.\n"
-                     "Default: NVIDIA's ReSTIR GI while Lean, Near and Balanced ReSTIR are on.\n"
-                     "RTXDI: its history in every case, with no new check.\n"
-                     "kajiya: the earlier reuse, which checks its light again (only with Balanced ReSTIR Light on).\n"
-                     "Not used with Ray Reconstruction.",
-          .labels = {"Default", "RTXDI", "kajiya"},
+          .labels = {"", "Basic", "Ray Traced"},  // the saved numbers, 1 and 2
+          .min = 1.f,
           .is_enabled = samples_shared,
       },
       new renodx::utils::settings::Setting{
@@ -4325,10 +4269,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 0.f,
             .label = "Reflection Reuse (Experimental)",
             .section = section,
-            .tooltip = "Less noise on rough reflections.\n"
-                       "From ReSTIR GI: also the path-traced Light Bounce's samples (needs Path Tracing).\n"
-                       "Own ReSTIR: their own samples, reused over frames and between neighbours.",
-            .labels = {"Off", "From ReSTIR GI", "Own ReSTIR"},
+            .tooltip = "Less noise on rough reflections, from the path-traced Light Bounce's samples.\nFrom ReSTIR GI needs Path Tracing.",
+            .labels = {"Off", "From ReSTIR GI"},
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
             .is_visible = [] { return !internal::WholeReflections(); },
         },

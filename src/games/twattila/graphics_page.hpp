@@ -2043,7 +2043,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .more_tooltip = (finer_at_output.empty() ? "" : "\nBelow 100% render scale with Effects at Output Resolution on, Quarter can trace every pixel.")});
 #endif
     page.Take({.match = "RayTracedAOForm", .section = section, .shown = [gtvbao, rays] { return gtvbao() || rays(); }, .label = "Darkens", .only_some_games = true});
-    page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_restir_pt([b, path_gi] { return AoMethodOf(b) == AO_PATHS && path_gi(); }), .label = "Own Sky Rays"});
 #if !defined(RENODX_TW_TRACED_GI_FORM)
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
                      .more_tooltip = part_of_unified};
@@ -2083,8 +2082,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseLean",
-                            "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseBalanced"}) {
       page.Keep(key);
     }
   } else {
@@ -2317,10 +2315,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
     page.Take({.match = "RayTracedSharcUpdates", .section = section, .shown = more_paths, .label = "Radiance Cache Updates", .dxr12 = true});
-    page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_reuse});
-    page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});
-    page.Take({.match = "RayTracedBounceHistory", .section = section, .shown = more_reuse});
 #if !defined(RENODX_TW_TRACED_GI_FORM)
     page.Add(new Setting{
         .key = "RayTracedPathShortRange",
@@ -2366,8 +2361,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       const auto own_rays = [b, rays] { return rays() && !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified; };
       page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = own_rays, .label = "Samples"});
       page.Take({.match = "RayTracedReflectionMaterial", .section = section, .shown = rays, .only_some_games = true});
-      page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse",
-                 .more_tooltip = (b.unified ? "\nWith ReSTIR PT: Own ReSTIR in place of From ReSTIR GI." : "")});
+      page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse"});
       page.Take({.match = "RayTracedWaterReflections", .section = section, .shown = rays, .label = b.texts->water_reflections_label, .tooltip = b.texts->water_reflections_tooltip});
       // Under whole reflections the helper asks it of its Built-in denoiser alone (rt_d3d12.hpp whole_outputs).
       page.Take({.match = "RayTracedWaterSteady", .section = section, .shown = [own_rays, denoised, denoiser] {

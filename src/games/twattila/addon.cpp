@@ -5591,7 +5591,7 @@ bool AttachAddon() {
           return value == old_value;
         };
         for (const auto& [key, old_value] : {std::pair{"RayTracedSharc", 0.f}, std::pair{"RayTracedSharcDetail", 0.f},
-                                             std::pair{"RayTracedPathSkyApart", 1.f}, std::pair{"RayTracedLightBounceRays", 4.f}}) {
+                                             std::pair{"RayTracedLightBounceRays", 4.f}}) {
           if (at_old(key, old_value)) {
             reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
           }

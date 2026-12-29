@@ -1012,16 +1012,13 @@ static bool PageInTheMode(Scene* /*scene*/) {
   PageRows& rows = Page();
   rows.rays.sun_shadows = 1.f;
   rows.light_ratio = 1.f;
-  rows.rays.reuse_balanced = 2.f;  // Own Sky Rays' own condition, with the reuse that reads the row (kajiya)
-  rows.rays.bounce_history = 2.f;
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
                                  "RayTracedTorchDi", KEPT_CUBE_ROW, "RayTracedLightImportance", "RayTracedLightSteady"};
 #if defined(RENODX_TW_TRACED_GI_FORM)  // its Range is every traced form's: T16
-  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedPathSkyApart", "PathTracingBounces"};
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "PathTracingBounces"};
   constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces"};
 #else
-  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart",
-                                 "PathTracingBounces"};
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces"};
   constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces", "PathTracedUnifiedRange"};
 #endif
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& {
@@ -1187,50 +1184,33 @@ static bool AoSlider(Scene* /*scene*/) {
   const bool clickable = (*slider)->is_enabled();
   other_shader = false;
   EXPECT(clickable && !(*slider)->is_enabled());
-  // Own Sky Rays is the shared paths': no such row under Rays.
-  rows.rays.reuse_balanced = 2.f;
-  rows.rays.bounce_history = 2.f;
-  const auto& own_sky = **std::ranges::find(rows.settings, std::string("RayTracedPathSkyApart"), &renodx::utils::settings::Setting::key);
-  const bool under_paths = own_sky.is_visible();
-  page::ChooseGi(rows.bindings, page::GI_RAYS);
-  EXPECT(under_paths && !own_sky.is_visible());
   return true;
 }
 
-// The rows of ReSTIR GI's sharing: greyed exactly where the request asks for none.
+// The row of ReSTIR GI's sharing: greyed exactly where the request asks for none.
 static bool SharingRows() {
-  constexpr std::array SHARING = {"RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory"};
   PageRows& rows = Page();
-  const auto all = [&](bool clickable) {
-    return std::ranges::all_of(SHARING, [&](const char* key) {
-      return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_enabled() == clickable;
-    });
-  };
+  const auto& sharing = **std::ranges::find(rows.settings, std::string("RayTracedReuseBalanced"), &renodx::utils::settings::Setting::key);
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   rows.aa.ray_reconstruction = 1.f;
-  EXPECT(all(false));
+  EXPECT(!sharing.is_enabled());
   rows.rays.reflections = 1.f;
   rows.rays.reflection_reuse = 1.f;
   const auto reuse_row = std::ranges::find(rows.settings, std::string("RayTracedReflectionReuse"), &renodx::utils::settings::Setting::key);
-  const bool read_by_reflections = all(true) && (*reuse_row)->is_enabled();
+  const bool read_by_reflections = sharing.is_enabled() && (*reuse_row)->is_enabled();
   // Whole reflections read no shared samples: the bounce keeps its own paths, and the Reuse row is not shown.
   static constexpr std::array<uint8_t, 1> ANY_COPY = {};
   const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
-  const bool whole_reflections = all(false) && !(*reuse_row)->is_visible();
+  const bool whole_reflections = !sharing.is_enabled() && !(*reuse_row)->is_visible();
   core::internal::host.environment_copy = copy;
   rows.rays.reflection_reuse = 2.f;
-  const bool own_reflections = all(false);
+  const bool own_reflections = !sharing.is_enabled();
   rows.rays.reflection_reuse = 0.f;
-  // Own Sky Rays: greyed with them in Attila 64, where the request drops them.
-#if !defined(RENODX_TW_TRACED_GI_FORM)
-  rows.rays.path_ambient = 1.f;
-#endif
-  EXPECT((*std::ranges::find(rows.settings, std::string("RayTracedPathSkyApart"), &renodx::utils::settings::Setting::key))->is_enabled() == !ATTILA64);
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
-  const bool in_the_mode = all(true);
+  const bool in_the_mode = sharing.is_enabled();
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   rows.aa.ray_reconstruction = 0.f;
-  const bool without = all(true);
+  const bool without = sharing.is_enabled();
   rows.aa.ray_reconstruction = 1.f;
   return read_by_reflections && whole_reflections && own_reflections && in_the_mode && without;
 }
@@ -1447,7 +1427,7 @@ static bool NvidiaDefaults(Scene* scene) {
       return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
     }))->on_change();
   };
-  const Wanted own = {{"RayTracedSharc", 1.f}, {"RayTracedSharcDetail", 2.f}, {"RayTracedPathSkyApart", 0.f}, {"RayTracedAORays", 1.f},
+  const Wanted own = {{"RayTracedSharc", 1.f}, {"RayTracedSharcDetail", 2.f}, {"RayTracedAORays", 1.f},
                       {"RayTracedAOQuarter", 2.f}, {"RayTracedLightBounceRays", 1.f},
                       {"RayTracedPathTorchLight", 1.f}};
   const bool first_start = as_wanted("a first start", own);
@@ -1525,7 +1505,7 @@ static bool SavedFiles(Scene* /*scene*/) {
     return once && twice;
   };
   bool ok = true;
-  const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedPathSkyApart", "1"}, {"RayTracedAORays", "2"},
+  const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedAORays", "2"},
                      {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}, {"RayTracedPathTorchLight", "0"},
                      {"RayTracedSpecularOcclusion", "1"}, {"RayTracedTorchLight", "1"}, {"SoldiersAhead", "0"}, {"CachedParticleCount", "0"}, {"StepPiecesFirst", "0"},
                      {"PackRows", "0"}, {"EarlySoldierSort", "0"}, {"PartCopyWide", "0"}};
@@ -1559,7 +1539,6 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"Radiance Cache Detail 40", {{"RayTracedSharcDetail", "1"}}, {{"RayTracedSharcDetail", "1"}}},
            Case{"the torches on", {{"RayTracedPathTorchLight", "1"}}, {{"RayTracedPathTorchLight", "1"}}},
            Case{"the torches' real light", {{"RayTracedTorchLight", "0"}}, {{"RayTracedTorchLight", "0"}}},
-           Case{"Own Sky Rays off", {{"RayTracedPathSkyApart", "0"}}, {{"RayTracedPathSkyApart", "0"}}},
            Case{"Specular Occlusion off", {{"RayTracedSpecularOcclusion", "0"}}, {{"RayTracedSpecularOcclusion", "0"}}},
            Case{"4 Light Bounce Rays, the old default", {{"RayTracedLightBounceRays", "4"}}, {}},
            Case{"2 Light Bounce Rays", {{"RayTracedLightBounceRays", "2"}}, {{"RayTracedLightBounceRays", "2"}}},

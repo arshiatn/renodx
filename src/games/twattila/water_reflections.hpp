@@ -394,9 +394,8 @@ inline void SetRows(std::vector<renodx::utils::settings::Setting*>* settings, co
       // Calm water is a mirror to the rays (one ray, no reuse): these act on it with Softer Water Reflections alone.
       setting->tooltip = (setting->key == "RayTracedReflectionSamples")
                              ? "More rays per pixel in the water's softer reflections. Heavier."
-                             : "Less noise in the water's softer reflections.\n"
-                               "From ReSTIR GI: also the path-traced Light Bounce's samples (needs Path Tracing).\n"
-                               "Own ReSTIR: their own samples, reused over frames and between neighbours.";
+                             : "Less noise in the water's softer reflections, from the path-traced Light Bounce's samples.\n"
+                               "From ReSTIR GI needs Path Tracing.";
       setting->is_visible = [sliders] { return sliders->water_reflections != 0.f && sliders->water_soft != 0.f; };
     }
   }

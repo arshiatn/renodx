@@ -94,9 +94,8 @@ inline const Values RAYS_PRESET = {
     {"RayTracedOffScreenSway", 1.f},
 #if !defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedGrassShadowRange", 0.f},
-    // Not in Attila 64: NVIDIA's path tracer has no sky rays of their own, the paths always bring the sky.
+    // Not in Attila 64: the paths always bring the sky.
     {"RayTracedPathAmbient", 1.f},
-    {"RayTracedPathSkyApart", 1.f},
 #endif
     // Ray Traced: RTX Remix's High and Ultra check every share with a ray, its Medium and Low do not [NV: dxvk-remix
     // rtx_options.cpp:502, :521, :440]; this preset is the high one (ATN 12-22, R-2377). The row's own default too.
