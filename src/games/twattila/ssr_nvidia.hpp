@@ -607,6 +607,12 @@ inline ID3D11ShaderResourceView* SkyOfDraw() {
   return internal::runtime.drawing ? internal::runtime.sky_view.Get() : nullptr;
 }
 
+// And the table of NVIDIA's strength, where Shine on Rough Surfaces lays that on; null: the game's.
+inline ID3D11ShaderResourceView* ShineTableOfDraw() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return (internal::runtime.drawing && internal::runtime.nvidia_shine) ? internal::runtime.objects.shine_table.view.Get() : nullptr;
+}
+
 // After it (its flags are the rays' unbind's): the rivers' waves off, the game's targets back and, with `hit_distance_target` (R16F, the inputs' size,
 // its top-left render size) and Ray Reconstruction's `roughness` guide, its specular hit distance. `keep_rays`: the target
 // holds the ray-traced reflections' distances of this frame. True: it was written.

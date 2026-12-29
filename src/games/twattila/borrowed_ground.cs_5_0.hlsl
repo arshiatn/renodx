@@ -31,6 +31,7 @@
 #undef BounceDiffuseAlbedo
 #include "./forward_surface.hlsli"
 #include "./game_ambient.hlsli"
+#include "./material_shine.hlsli"
 #include "./rr_specular.hlsli"
 #include "./ssr_environment.hlsli"
 #include "./tw_sun_light.hlsli"
@@ -48,6 +49,7 @@ Texture2D<float4> reflection : register(t67);   // dlaa_bridge.h rt_reflection
 Texture2D<float3> torches[2] : register(t68);   // rt_di_composite_parts.ps_5_0.hlsl's; with GROUND_TORCHES_SHINE rt_di_composite.ps_5_0.hlsl's
 Texture2D<uint> material : register(t70);       // the stencil's byte
 Texture2D<uint> faces : register(t71);          // dlaa_bridge.h rt_geo_normal: the drawn triangles' own normals, on the side that is seen
+Texture2D<float2> shine_table : register(t72);  // shine_table.cs_5_0.hlsl's
 
 RWTexture2D<float> ground_depth : register(u0);
 RWTexture2D<snorm float4> ground_normal : register(u1);
@@ -81,6 +83,7 @@ static const uint GROUND_ENVIRONMENT = 32u;      // the reflection pass has draw
 static const uint GROUND_REFLECTION_OCCLUSION = 64u;  // with an occlusion of its own: the game's leaves its environment alone then
 static const uint GROUND_PLAIN_SKIN = 128u;      // the game's shadows are off: its skins take the plain occlusion on the ambient light
 static const uint GROUND_FILTERED_SKY = 256u;    // that pass's cube is the sky filtered by roughness (rt_reflection.hlsli RtFilteredSky)
+static const uint GROUND_NVIDIA_SHINE = 512u;    // and Shine on Rough Surfaces lays NVIDIA's strength on it (rt_reflection.hlsli RtNvidiaShine)
 
 static const uint WATER_FLAG = 4u;  // channel 3's (aa_rr_guides_models.cs_5_0.hlsl)
 
@@ -211,14 +214,22 @@ void main(uint3 id : SV_DispatchThreadID)
         const float open_sky = ((ground_flags & GROUND_REFLECTION_OCCLUSION) != 0u) ? 1.f - (occlusion_strength * (1.f - reflection_occlusion.Load(pixel))) : (traced_here ? 1.f : occlusion);
         const float3 at = eye + place.xyz;
         float3 environment;
+        float3 strength = ForwardGameShine(mirror, way);
         [branch]
         if ((ground_flags & GROUND_FILTERED_SKY) != 0u) {
           environment = Environment(mirrored, at, GlossRoughness(surface.channel_1.w));
+          // As the second blur lays it on (ssr_nvidia.hlsli SsrNvidiaShine).
+          [branch]
+          if ((ground_flags & GROUND_NVIDIA_SHINE) != 0u) {
+            strength = MaterialShineOfFiltered(ForwardF0(mirror), shine_table.SampleLevel(s_linear_clamp, float2(saturate(dot(normal, -way)), GlossRoughness(surface.channel_1.w)), 0.f));
+          }
         } else {
+          // The game's own keep the map's white where it painted no land (ssr00).
           const float3 above = t_environment.SampleLevel(s_linear_clamp, float3(mirrored.x, max(mirrored.y, 0.f), mirrored.z), 0.f).rgb;
-          environment = lerp(above, SunlitMap(t_terrain.SampleLevel(s_linear_clamp, MapPlace(at), 0.f).rgb), saturate(-mirrored.y));
+          const float3 map = t_terrain.SampleLevel(s_linear_clamp, MapPlace(at), 0.f).rgb;
+          environment = lerp(above, SunlitGround(map * map), saturate(-mirrored.y));
         }
-        shine += lerp(environment * open_sky, traced.rgb, share) * ForwardGameShine(mirror, way);
+        shine += lerp(environment * open_sky, traced.rgb, share) * strength;
       }
     }
   }

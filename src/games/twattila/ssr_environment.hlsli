@@ -43,13 +43,18 @@ TextureCube<float4> t_environment : register(t52);
 Texture2D<float4> t_terrain : register(t53);
 #endif
 
+// The sun's light on a map of the squared colour `ground`.
+float3 SunlitGround(float3 ground)
+{
+  return ground * sun_colour * (saturate(-sun_direction.y) * ((g_hdr_on > 0.f) ? 0.004f : 1.f));
+}
+
 // The light of the sunlit map where its colour is `map`; where the game painted no land, the deep sea's own colour in the same sun. The game's own
 // reflections mirror a white floor there, 17 to 24 x brighter than the sea [NV for one colour under the horizon: Donut sky.hlsli:35-37]
 // [OURS OP-697: which colour: the game's ocean shader's].
 float3 SunlitMap(float3 map)
 {
-  const float3 ground = MapShowsLand(map) ? (map * map) : g_deep_water_colour;
-  return ground * sun_colour * (saturate(-sun_direction.y) * ((g_hdr_on > 0.f) ? 0.004f : 1.f));
+  return SunlitGround(MapShowsLand(map) ? (map * map) : g_deep_water_colour);
 }
 
 // Where the map shows `place` (world).

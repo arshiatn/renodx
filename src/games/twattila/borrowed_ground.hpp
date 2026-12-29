@@ -93,11 +93,12 @@ constexpr uint32_t ENVIRONMENT = 32;
 constexpr uint32_t REFLECTION_OCCLUSION = 64;
 constexpr uint32_t PLAIN_SKIN = 128;
 constexpr uint32_t FILTERED_SKY = 256;
+constexpr uint32_t NVIDIA_SHINE = 512;
 constexpr UINT ENVIRONMENT_VIEW = 5;       // ssr_environment.hlsli's cube and map, its two buffers
 constexpr UINT ENVIRONMENT_CONSTANTS = 2;
 constexpr UINT SUN_CONSTANTS = 4;
 constexpr UINT FIRST_VIEW = 60;
-constexpr UINT VIEW_SLOTS = 72;
+constexpr UINT VIEW_SLOTS = 73;
 constexpr UINT CONSTANTS_SLOT = 13;
 constexpr uint64_t UNUSED_FRAMES = 600;  // the pictures go this long after the last draw that asked, as late_light.hpp's
 
@@ -139,6 +140,7 @@ struct ReflectionPass {
   bool drawn = false;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> environment;  // its cube (`filtered_sky`: ssr_nvidia.hpp's in its place), the map's colours from above
   bool filtered_sky = false;
+  ComPtr<ID3D11ShaderResourceView> shine_table;                 // with that sky and NVIDIA's strength (ssr_nvidia.hpp ShineTableOfDraw); null: the game's
   ComPtr<ID3D11ShaderResourceView> occlusion;                   // the environment's own one (rt_reflection.hlsli t46)
 };
 
@@ -293,7 +295,8 @@ inline Loan Lend(ID3D11DeviceContext* native) {
                       | (frame.torches_shine ? internal::TORCHES_SHINE : 0u) | (frame.reflection != nullptr ? internal::REFLECTED : 0u)
                       | (frame.reflection_lobe ? internal::REFLECTED_LOBE : 0u) | (internal::reflection_pass.drawn ? internal::ENVIRONMENT : 0u)
                       | (internal::reflection_pass.occlusion ? internal::REFLECTION_OCCLUSION : 0u) | (ground.shadowless ? internal::PLAIN_SKIN : 0u)
-                      | (internal::reflection_pass.filtered_sky ? internal::FILTERED_SKY : 0u),
+                      | (internal::reflection_pass.filtered_sky ? internal::FILTERED_SKY : 0u)
+                      | (internal::reflection_pass.shine_table ? internal::NVIDIA_SHINE : 0u),
       .asks_blue_noise = (frame.ray_reconstruction ? 0u : 1u),
       .reflection_occlusion = frame.reflection_occlusion,
       .eye = {frame.eye[0], frame.eye[1], frame.eye[2], 1.f},
@@ -312,7 +315,7 @@ inline Loan Lend(ID3D11DeviceContext* native) {
   views[internal::ENVIRONMENT_VIEW] = (pass.drawn ? pass.environment[0] : ground.ambient[1]).Get();
   views[internal::ENVIRONMENT_VIEW + 1] = pass.environment[1].Get();
   std::ranges::copy(std::array{frame.places, frame.sun, ground.sun[0].Get(), ground.sun[1].Get(), ground.sun[2].Get(), ground.ambient[0].Get(), pass.occlusion.Get(), frame.reflection,
-                               frame.torches[0], frame.torches[1], material, frame.faces},
+                               frame.torches[0], frame.torches[1], material, frame.faces, pass.shine_table.Get()},
                     views.begin() + internal::FIRST_VIEW);
   std::array<ID3D11UnorderedAccessView*, borrowed_light::GROUND_VIEWS> writes = {};
   std::ranges::transform(objects.pictures, writes.begin(), [](const auto& picture) { return picture.write.Get(); });
@@ -358,6 +361,7 @@ inline void OnGroundLight(ID3D11DeviceContext* native) {
   if (ID3D11ShaderResourceView* const sky = ssr_nvidia::SkyOfDraw(); sky != nullptr && !rays) {  // rt_reflection.hlsli RtFilteredSky
     read.environment[0] = sky;
     read.filtered_sky = true;
+    read.shine_table = ssr_nvidia::ShineTableOfDraw();
   }
   std::array<ComPtr<ID3D11Buffer>, 2> games;  // lighting_VS_PS, parameters
   native->PSGetConstantBuffers(1, static_cast<UINT>(games.size()), games[0].GetAddressOf());
