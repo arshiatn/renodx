@@ -8,6 +8,7 @@
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Rtxpt = '', [string]$Donut = '', [string]$Out = '',
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '123456')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -34,7 +35,7 @@ try {
     $test = Start-Process -FilePath (Join-Path $Out 'rt_neeat.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
     $null = $test.Handle
     $stopped = -not $test.WaitForExit(190000)  # the five together, measured alone: 102 s
-    if ($stopped) { $test.Kill() }
+    if ($stopped) { Stop-CardProgram $test }
     Get-Content -LiteralPath $log
     if ($stopped) { throw "NEE-AT test, parts $group, stopped after 3 minutes" }
     if ($test.ExitCode -eq 3) { throw "NEE-AT test, parts ${group}: rows without a verdict (UNJUDGED)" }

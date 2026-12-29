@@ -4,6 +4,7 @@
 # is the card's other jobs': each frame waits for the card, 20 s were too few for the ten cases on 12-24).
 param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [double]$QuietS = 60)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_middle_grey') (Split-Path -Leaf $repairRoot) }
@@ -58,7 +59,7 @@ try {
         $said = $lines
         $quiet.Restart()
       } elseif ($quiet.Elapsed.TotalSeconds -ge $QuietS) {
-        $test.Kill()
+        Stop-CardProgram $test
         throw "middle grey test ($($fault[0])) stopped: nothing new for $QuietS s after $said lines"
       }
     }

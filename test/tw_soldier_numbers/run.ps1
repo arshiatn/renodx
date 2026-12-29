@@ -8,6 +8,7 @@
 param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Shaders = '', [string]$OutDir = '',
       [string]$Arms = 'again,trim,vertex,explicit,converted,forced,order,controls', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_soldier_numbers') (Split-Path -Leaf $repoRoot) }
@@ -44,7 +45,7 @@ try {
     $process = Start-Process -FilePath $exe -ArgumentList (@("`"$list`"") + $arguments) -NoNewWindow -PassThru
     $null = $process.Handle  # keeps the exit code readable
     $ended = $process.WaitForExit(120000)
-    if (-not $ended) { $process.Kill() }
+    if (-not $ended) { Stop-CardProgram $process }
     if ($ended -and $process.ExitCode -ne 0) { $failed += "$list (exit $($process.ExitCode))" }
     if (-not $ended -or $process.ExitCode -gt 1) { break }  # a lost device: nothing more is drawn
   }

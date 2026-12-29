@@ -91,6 +91,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "src/games/twattila/dxbc.hpp"
 #include "test/tw_light_table/table_reference.hpp"
 
@@ -1280,6 +1281,7 @@ int main(int argc, char** argv) {
     transition(D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (FAILED(list->Close())) return failed("D3D12 list close");
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     ++fence_value;
     if (FAILED(queue->Signal(fence.Get(), fence_value)) || FAILED(fence->SetEventOnCompletion(fence_value, nullptr))) {

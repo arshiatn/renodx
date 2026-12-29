@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
 
@@ -84,6 +85,7 @@ class Device {
   void Execute() {
     Check(list->Close(), "close");
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked([&] { fence_->SetEventOnCompletion(fence_value_, nullptr); });
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
     slots_[slot_].fence_value = fence_value_;

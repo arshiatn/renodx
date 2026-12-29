@@ -15,6 +15,7 @@ param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
       [string]$Parts = 'DN', [string]$Only = '', [string]$Old = '', [string]$New = '', [ValidateSet('', 'burn', 'turned')][string]$PairFault = '',
       [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 240)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_rt_material'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
@@ -91,7 +92,7 @@ function Invoke-Part([string]$Exe, [string[]]$Arguments, [string]$Output) {
                            -RedirectStandardOutput (Join-Path $OutDir $Output)
   $null = $process.Handle  # else the exit code is lost
   $ended = $process.WaitForExit($LimitS * 1000)
-  if (-not $ended) { $process.Kill() }
+  if (-not $ended) { Stop-CardProgram $process }
   Get-Content -LiteralPath (Join-Path $OutDir $Output) | Out-Host
   if (-not $ended) { "FAIL $Exe`: stopped after $LimitS s" | Out-Host }
   return $ended -and $process.ExitCode -eq 0

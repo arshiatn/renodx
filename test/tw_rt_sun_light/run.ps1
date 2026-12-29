@@ -10,6 +10,7 @@
 # Under a shared ticket of tools/tw's GPU lock, 1 GB of video memory, about 2.5 minutes (99 s + 25 s, and the lock); each program stopped after -StopAfterS.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Sample = '', [string]$Rtxpt = '', [string]$RtxptRtxdi = '', [string]$Remix = '', [string]$Cso = '', [string]$Out = '', [string]$Include = '', [int]$StopAfterS = 200, [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -64,7 +65,7 @@ try {
     $process = Start-Process -FilePath (Join-Path $Out $test.Exe) -ArgumentList ($test.Arguments | ForEach-Object { '"' + $_ + '"' }) -NoNewWindow -PassThru -RedirectStandardOutput $log
     $handle = $process.Handle
     if (-not $process.WaitForExit($StopAfterS * 1000)) {
-      $process.Kill()
+      Stop-CardProgram $process
       $failed += "$($test.Exe) stopped after $StopAfterS s"
     } elseif ($process.ExitCode -ne 0) {
       $failed += "$($test.Exe) failed"
