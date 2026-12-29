@@ -72,6 +72,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     float first_distance;
     float3 first_normal;
+#if defined(RT_HIT_MATERIALS)
+    water_mirror_start = mirror;
+#endif
     float3 light = PathRadiance(origin, direction, 1.0e4f, 0.f, 1.f, id.xy, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
     float smoke = 1.f;
     float3 smoke_light = 0.f;

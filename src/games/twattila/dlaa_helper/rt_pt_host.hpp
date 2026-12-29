@@ -108,6 +108,7 @@ struct PtFrame {
   bool sky_direct = false;          // PT_SKY_DIRECT
   bool sky_picked = false;          // this frame has the sky's map: every path's surface picks the sky too; before SetPtQuality as well
   bool no_caustics = false;         // PT_NO_CAUSTICS
+  bool water_bent = false;          // PT_WATER_BENT
   bool lobes = false;               // PT_LOBES
   bool shine_whole = false;         // PT_SHINE_WHOLE
   bool sky_unread = false;          // PT_SKY_UNREAD
@@ -168,6 +169,8 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
     frame->torch_tries = PT_MOST_TORCH_TRIES;
     frame->mirror_bounces = 16;
   }
+  // src: RTX Remix a437ee8 rtx_options.cpp:434, :492, :514.
+  frame->water_bent = quality == PtQuality::ULTRA;
   // The presets' numbers are for paths whose surfaces take the sky as a light sample (sky_picked): there a cut surface keeps its pick's part
   // of the sky and loses its own leaving ray's, as in NVIDIA's sample. With her numbers the cut takes more here than there while a path's
   // surfaces are matte (OP-005): all walls at 0.05 2.5 to 4.5 % against 1.1 to 2.7 %, calculated; gone with the hits' shine (R-2386 S6).
@@ -338,7 +341,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
                | (frame.game_depth ? PT_GAME_DEPTH : 0u)
                | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.sky_direct ? PT_SKY_DIRECT : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u)
-               | (frame.sky_unread ? PT_SKY_UNREAD : 0u) | (frame.no_caustics ? PT_NO_CAUSTICS : 0u) | (frame.psr ? PT_PSR | PT_PSR_RESAMPLED : 0u),
+               | (frame.sky_unread ? PT_SKY_UNREAD : 0u) | (frame.no_caustics ? PT_NO_CAUSTICS : 0u) | (frame.water_bent ? PT_WATER_BENT : 0u) | (frame.psr ? PT_PSR | PT_PSR_RESAMPLED : 0u),
       .extra_mirror_bounces = frame.mirror_bounces,
       .torch_tries = frame.torch_tries,
   };

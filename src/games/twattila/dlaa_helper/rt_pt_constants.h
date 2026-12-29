@@ -75,6 +75,11 @@ RT_PT_BIT PT_NO_CAUSTICS = 65536u;
 
 RT_PT_FLOAT PT_CAUSTIC_ROUGHNESS = 0.25f;
 
+// PT_WATER_BENT: a path meets water as a surface, which mirrors or bends it by chance; else it goes straight through (rt_water_way.hlsli). What a
+// mirror shows has the water's surface either way.
+// src: RTX Remix a437ee8 rtx_options.cpp:434, :492, :514 (through it at Low, Medium and High, a surface at Ultra).
+RT_PT_BIT PT_WATER_BENT = 131072u;
+
 // The paths a pixel traces a frame: written into the shader, as NVIDIA's RTXPT writes its counts of samples, so no ray keeps a best path
 // so far for a next one. src: spec:rtxpt@303b408:Rtxpt/Sample.cpp:1321-1326; the count is RTXDI's: rt_pt_host.hpp.
 #if defined(TEST_PT_PATHS)  // tests only

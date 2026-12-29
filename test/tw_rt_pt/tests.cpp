@@ -17,7 +17,7 @@
 //   cloth and sails the camera sees, through which a share of the light passes, in sheets.hpp, in the Light Bounce's own paths and ReSTIR GI in sheet_hybrid.hpp.
 // The drawn triangle's rules in the hybrid's passes, the exact picture and for a shining plant in faces.hpp, in the module's in sky.hpp (part overhang).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | overhang | nrd | shine | plants | hits | sheets | sheets_hybrid | dark | leaf | water | water_waves [another tree] | water_way | haze | two_slots | forms | faces |
+// uncovered | still | holes | nearing | sky | overhang | nrd | shine | plants | hits | sheets | sheets_hybrid | dark | leaf | water | water_waves [another tree] | water_way | water_bent | haze | two_slots | forms | faces |
 // cells | sky_pick | sky_tiles | sky_kept | sky_same | sky_slots | sky_slots_kept | sky_slots_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
@@ -301,12 +301,16 @@ void CheckPresets() {
           std::format("R-2580: {}: paths end below {} with the first ray's sky and the sky's map, below {} with neither", preset.name, with_map, without));
     frame.arm = PtArm::SKY_UNCHECKED;
     const PtConstants unchecked = MakePtConstants(frame);
-    Check(with_sky.flags == PT_SKY_FIRST && with_sky.minimum_throughput == 0.01f
+    // Straight through water at Fast and Medium, a surface at Ultra (RTX Remix a437ee8 rtx_options.cpp:434, :492, :514).
+    Check(with_sky.flags == (PT_SKY_FIRST | (preset.quality == PtQuality::ULTRA ? PT_WATER_BENT : 0u)) && with_sky.minimum_throughput == 0.01f
               && with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine == 1
               && DifferentFields(unchecked, with_sky) == std::set<std::string>{"restirPT.temporalResampling.enableVisibilityBeforeCombine"},
           std::format("R-2801: {} with the first ray's sky: flags {}, paths end below {}, shadow check {}, in arm k {}", preset.name, with_sky.flags,
                       with_sky.minimum_throughput, with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine,
                       unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
+    PtFrame other_water = frame;
+    other_water.water_bent = !frame.water_bent;
+    Check(MakePtConstants(other_water).flags == (with_sky.flags ^ PT_WATER_BENT), std::format("R-2386: {}, PLANTED the other form of water: flags {} for {}", preset.name, MakePtConstants(other_water).flags, with_sky.flags));
   }
   // Without caustics no path is joined at a surface that may lose its shine by the path before it (PT_NO_CAUSTICS): the library joins above its
   // threshold, the shine is lost up to PT_CAUSTIC_ROUGHNESS. Nothing else changes.
@@ -1170,7 +1174,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | overhang | nrd | shine | faces | plants | sheets [another tree] | sheets_hybrid [another tree] | dark | hits | slots | lights | level [another tree] | leaf | water | water_waves [another tree] | water_way | haze | two_slots | forms | cells | sky_pick | sky_kept | sky_same [another tree] | sky_slots [another tree] | sky_slots_kept | sky_slots_same | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | overhang | nrd | shine | faces | plants | sheets [another tree] | sheets_hybrid [another tree] | dark | hits | slots | lights | level [another tree] | leaf | water | water_waves [another tree] | water_way | water_bent | haze | two_slots | forms | cells | sky_pick | sky_kept | sky_same [another tree] | sky_slots [another tree] | sky_slots_kept | sky_slots_same | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1180,7 +1184,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "caustics", "mirror_sky", "slots", "lights", "level", "leaf", "water", "water_smoke", "water_waves", "water_way", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "caustics", "mirror_sky", "slots", "lights", "level", "leaf", "water", "water_smoke", "water_waves", "water_way", "water_bent", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1237,6 +1241,7 @@ int main(int argc, char** argv) {
         if (wanted(water)) WaterTest(&gpu, argv[1], argv[3]).Run(water, (argc > 5) ? argv[5] : "");
       }
       if (wanted("water_way")) WaterWayTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("water_bent")) WaterWayTest(&gpu, argv[1], argv[3]).RunBent();
       if (wanted("two_slots")) {
         Picture picture(&gpu, argv[1], argv[3]);
         TwoSlotsTest(&picture).Run();

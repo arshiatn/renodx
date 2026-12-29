@@ -477,6 +477,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 f0_square = MaterialF0Square(MaterialBrightness(guide_albedo[pixel].rgb), f0);
     const float ray_begin = RayBegin(face, BounceRayTMin(position.w / UnitsPerMetre()));  // ReflectPixel's; (RefNearest begins at 0)
 #endif
+#if defined(RT_HIT_MATERIALS) && !defined(REF_PATHS)
+    water_mirror_start = mirror;
+#endif
     // The texel's and group's Sobol seeds. RefRandom hashes (texel, sample, dimension ^ the seed word), so it meets this
     // input only for dimension 0xFFFFFFFF, which none uses.
     const uint3 sobol_seeds = Pcg4d(uint4(id.xy, ref_c, ~(ref_e * REF_SEED_SPREAD))).xyz;
@@ -578,7 +581,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 hit_normal;
         SurfacePoint hit_point;
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
-        counted = RefNearest(start, direction, RefFarRange(), RefInstances(SOLID_THINGS), hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
+#if defined(RT_HIT_MATERIALS)
+        const uint water_too = WaterIsSurface(true, (lights_in_bounce & LIGHTS_WATER_BENT) != 0u, mirror) ? WATER_AT_HITS : 0u;
+#else
+        const uint water_too = 0u;
+#endif
+        counted = RefNearest(start, direction, RefFarRange(), RefInstances(SOLID_THINGS) | water_too, hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
 #if defined(REF_GRASS_HITS)
         RefCountNearest(REF_RAY_FIRST_REFLECTION, start, direction, counted, hit_distance);
 #endif

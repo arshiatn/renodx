@@ -335,11 +335,37 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; 
 // What the water leaves of the light that comes to `surface` along `direction` from `reach` metres away. Nothing of it is carried over the path: a part's
 // share hangs on its two ends alone, so a shift works it out again and is exact. The path, the joint and every sky ask it by these same ends
 // [NV: RTXDI fdbd9b3 FullSample RAB_PathTracer.hlsli:175-223, straight through, no vertex; there the share is collected and never used].
-float3 PtWaterLeft(RAB_Surface surface, float3 direction, float reach) {
-  const bool crossed = way_crossed_water;  // the path's own, which goes on
+// From water itself by its own numbers (BehindWater).
+// Where the water is a surface no joint and no pick goes through a sheet [REF: Lin et al. 2022; Falcor 759aad0 ReSTIRPathTracing\Shift.slang:384-407, the
+// joint's ray stops at glass; NV: RTXPT 303b408 MaterialsBaker.h:173, so do its light rays].
+static const uint PT_SLOT_WATER = 16u;        // a path's surface is water: no slot of its own (PtSkyBehindWater, WaterDraw)
+static const uint PT_SLOT_WATER_NEXT = 32u;   // a second sheet behind the first: the path goes on as it came
+static const uint PT_SLOT_WATER_MATTE = 64u;  // the skies that the surface before the water may still get (PtSkyBehindWater)
+static const uint PT_SLOT_WATER_SHINE = 128u;
+#define PT_FROM_WATER(surface) (((surface).slot & PT_SLOT_WATER) != 0u)  // 0 at the primary
+#if defined(MUTANT_WATER_JOINED)
+#define PT_WATER_CLOSED false  // tests only: joints and picks go through a bending sheet
+#else
+#define PT_WATER_CLOSED ((g_Const.flags & PT_WATER_BENT) != 0u)
+#endif
+float3 PtWaterCrossed(RAB_Surface surface, float3 direction, float reach, out bool crossed) {
+  crossed = false;
+#if !defined(MUTANT_WATER_OWN_WAY)  // tests only: a query from the sheet itself
+  if (PT_FROM_WATER(surface)) {
+    const Water water = {surface.shine_plane, surface.transmittance};
+    return BehindWater(water, direction, reach);
+  }
+#endif
+  const bool before = way_crossed_water;  // the path's own, which goes on
+  way_crossed_water = false;
   const float3 left = PathWaterLeft(RAB_IsSurfaceValid(surface), PT_LEAVING_PLACE(surface), direction, reach);
-  way_crossed_water = crossed;
-  return left;
+  crossed = way_crossed_water;
+  way_crossed_water = before;
+  return (crossed && PT_WATER_CLOSED) ? 0.f : left;
+}
+float3 PtWaterLeft(RAB_Surface surface, float3 direction, float reach) {
+  bool crossed;
+  return PtWaterCrossed(surface, direction, reach, crossed);
 }
 #endif
 // A primary's normal, with -D PT_BODY_POINTS=3 as the next frame reads it back (pt_previous_normals): NVIDIA's sample takes either
@@ -468,8 +494,9 @@ static const uint PT_SLOT_SHINELESS = 8u;  // SlotWithoutShine (PT_NO_CAUSTICS)
 uint PtSlotWord(MaterialSlot slot, float opacity) { return slot.kind | (slot.plain ? PT_SLOT_PLAIN : 0u) | ((uint)(saturate(opacity) * 65535.f + 0.5f) << 16); }
 MaterialSlot PtSlotOf(RAB_Surface surface) {
   const MaterialNormals normals = {surface.face_normal, surface.normal};
-  MaterialSlot slot = MakeSlot(surface.slot & PT_SLOT_KIND, (surface.slot & PT_SLOT_PLAIN) != 0u, surface.albedo, surface.specular_f0, surface.roughness,
-                               (float)(surface.slot >> 16) / 65535.f, surface.transmittance, hit_frame[0].leaf_light, normals, surface.view_direction);
+  const bool water = PT_FROM_WATER(surface);  // whose albedo and transmittance are other words (PtSkyBehindWater)
+  MaterialSlot slot = MakeSlot(surface.slot & PT_SLOT_KIND, (surface.slot & PT_SLOT_PLAIN) != 0u, water ? 0.f : surface.albedo, surface.specular_f0, surface.roughness,
+                               (float)(surface.slot >> 16) / 65535.f, water ? 0.f : surface.transmittance, hit_frame[0].leaf_light, normals, surface.view_direction);
   if ((surface.slot & PT_SLOT_SHINELESS) != 0u) SlotWithoutShine(slot);
   return slot;
 }
@@ -496,6 +523,16 @@ bool PtShineless(MaterialSlot slot, bool matte_before) {
 #define PT_READ_HIT_MATERIAL READ_HIT_MATERIAL
 #define PT_HIT_FLAGS         COMMITTED_FLAGS
 #endif
+// The sky that a ray brings which met nothing behind water: whole, for no pick goes through a sheet, and the crossing has no density [NV: RTXPT 303b408
+// PathTracer.hlsli HandleMiss: `misInfo.LightSamplingEnabled && bsdfScatterPdf != 0`, else the weight stays 1]. By the last surface that was no water,
+// `normal` and `share` in the water's own words: its answer to the direction it sent the ray in is in the path's weight, of which its matte lobe has
+// `share`, the shine the rest. A sky that another part of the frame brings to a first surface has no bit.
+float3 PtSkyBehindWater(RAB_Surface water, float3 direction) {
+  float3 sky = 0.f;
+  if ((water.slot & PT_SLOT_WATER_MATTE) != 0u) sky += water.albedo * PtDome(water.shine_normal, direction);
+  if ((water.slot & PT_SLOT_WATER_SHINE) != 0u) sky += (1.f - water.albedo) * PT_SHINE_SKY(PT_LEAVING_PLACE(water), direction, false);
+  return sky;
+}
 #else
 #define PT_SIDE_NORMAL(surface) PtSideNormal(surface)
 #endif
@@ -1787,6 +1824,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   // leaf would then ask a pixel's own path before it].
   bool matte_before = false;
   bool shineless = false;  // and so this hit has its matte part alone
+  bool mirrors_only = false;  // every draw so far was a mirror's or water's; not the record's word, which is off in the ways back
 #if defined(PT_PICTURE_KEPT)
   bool lone = false;  // every surface so far was a mirror without another lobe (pt_psr_picture)
 #endif
@@ -1822,6 +1860,17 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
       const float u = RTXDI_GetNextRandom(random.replayRandomSamplerState);
       const float w = RTXDI_GetNextRandom(random.replayRandomSamplerState);
+      [branch] if (PT_FROM_WATER(from)) {
+#if defined(MUTANT_WATER_TWICE)
+        ray_sample.outDirection = WaterDraw(from.normal, from.view_direction, from.specular_f0.r, pick);  // tests only: a second sheet bends too
+#else
+        ray_sample.outDirection = ((from.slot & PT_SLOT_WATER_NEXT) != 0u) ? -from.view_direction : WaterDraw(from.normal, from.view_direction, from.specular_f0.r, pick);
+#endif
+        ray_sample.outPdf = 1.f;
+        ray_sample.brdfTimesNoL = 1.f;
+        ray_sample.properties.SetSpecular();
+        ray_sample.properties.SetDelta();
+      } else {
       const MaterialSlot slot = PtSlotOf(from);
       bool delta;
       const float3 kept = SlotDraw(slot, from.view_direction, float3(pick, u, w), ray_sample.outDirection, ray_sample.outPdf, lobe_share, delta);
@@ -1831,6 +1880,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         lobe_roughness = slot.roughness;
       }
       if (delta) ray_sample.properties.SetDelta();
+      }
     } else
 #endif
     if (primary && PT_SHINE_ON) {
@@ -1869,14 +1919,26 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
 #endif
     // From the first draw on, as long as every one is a mirror's: PSRUtils.hlsli:157-191.
+#if defined(RT_HIT_MATERIALS)
+    // The water that a mirror shows is its record, whichever way the path goes on [NV: RTXPT 303b408 MaterialsBaker.h:176-180, a clear thing's surface is
+    // its main layer].
+    if (user_data.psr.enabled) user_data.psr.active = mirrored && !PT_FROM_WATER(from) && (primary || user_data.psr.active);
+    mirrors_only = mirrored && (primary || mirrors_only);
+#else
     if (user_data.psr.enabled) user_data.psr.active = mirrored && (primary || user_data.psr.active);
+#endif
 #if defined(PT_PICTURE_KEPT)
     if (primary) lone = mirrored && PtLobesOf(from).matte <= 1e-5f;
 #endif
     // A mirror's path may go on for one bounce more.
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:86-98.
 #if defined(RT_HIT_MATERIALS) && !defined(MUTANT_SLOT_MIRROR_ENDLESS)
-    const bool one_more = mirrored && initial && mirror_budget > 0u;
+    // Water has had its own where it was met.
+#if defined(MUTANT_WATER_LATE_BUDGET)
+    const bool one_more = mirrored && initial && mirror_budget > 0u;  // tests only
+#else
+    const bool one_more = mirrored && initial && mirror_budget > 0u && !PT_FROM_WATER(from);
+#endif
     if (one_more) --mirror_budget;
     if (one_more) {
 #else
@@ -1965,19 +2027,32 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     KnowSoldier(from.face);
     start_card = from.face.soldier - 1u;
+#if defined(RT_HIT_MATERIALS)
+    const bool asks_water = WaterIsSurface(primary, (g_Const.flags & PT_WATER_BENT) != 0u, mirrors_only);
+    TRACE_SURFACE_OF(query, ray, asks_water ? (PATH_RAYS_UNTIL_ROUND_2 | WATER_AT_HITS) : PATH_RAYS_UNTIL_ROUND_2)
+#else
     TRACE_SURFACE(query, ray)
+#endif
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
 #if defined(RT_HIT_MATERIALS)
+    const bool met_water = asks_water && hit && RecordIsWater(query.CommittedInstanceID() + query.CommittedGeometryIndex());
     cone = ScatteredCone(cone, mirrored ? 1e30f : ray_sample.outPdf, lobe_roughness, lobe_share);
     if (hit) ConeReaches(query.CommittedRayT(), cone);
 #endif
     // Path-Traced Ambient's own sky (own_sky, read by the next frame's surfaces the screen shows): the first ray's, blocked
     // within FirstRange as PathTraceTexel's rays, whatever this path's rays go on to meet. A replay adds none.
+    // It takes the straight way through water at every level, one more ray where the path stops at the sheet [OURS OP-695].
+#if defined(RT_HIT_MATERIALS)
+    if (PT_SKY_READ && primary && initial && PtClearOfFace(from, ray.Direction)
+        && (!hit || query.CommittedRayT() > FirstRange() || (met_water && !SURFACE_OCCLUDED_FROM(ray.Origin, ray.Direction, ray.TMin, FirstRange())))) {
+#else
     if (PT_SKY_READ && primary && initial && PtClearOfFace(from, ray.Direction) && (!hit || query.CommittedRayT() > FirstRange())) {  // a black surface comes here without its lobe's test
+#endif
       float3 first_sky;
       EscapedSky(1.f, 0u, ray.Origin, ray.Direction, FirstRange(), ray.TMin, SkyCalibration(leaving_normal), leaving_normal, KeptShade(), first_sky);
 #if defined(RT_HIT_MATERIALS)
-      first_sky *= PtWaterLeft(from, ray.Direction, FirstRange());
+      first_sky *= PathWaterLeft(true, PT_LEAVING_PLACE(from), ray.Direction, FirstRange());
+      way_crossed_water = false;  // the path's own has not begun
 #endif
       // It is a plain cosine mean: a shiny primary's draw is weighed back to that, a mirror's is none of its directions.
       if (shiny) first_sky *= mirrored ? 0.f : (PtMatteShare(from, dot(ray.Direction, from.normal)) / ray_sample.outPdf);
@@ -2110,7 +2185,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       const bool open = !primary || !PT_AMBIENT_SKY || FirstSkyOpen(ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, ray.TMin);
       float3 sky = 0.f;
 #if defined(RT_HIT_MATERIALS)
-      if (!primary && mirrored) {
+      if (PT_FROM_WATER(from)) {
+        sky = PtSkyBehindWater(from, ray.Direction) * PtWaterLeft(from, ray.Direction, ray.TMax);
+      } else if (!primary && mirrored) {
 #if defined(MUTANT_SLOT_SKY_DOME)
         sky = PtDome(from.normal, direction);  // tests only
 #else
@@ -2141,7 +2218,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         if (MUTANT_LIVE) sky *= 1.001f;  // as EscapedSky's
 #endif
       } else if (!primary) {
+#if defined(MUTANT_WATER_LEAVING_PART) && defined(RT_HIT_MATERIALS)
+        if (!mirrored || PT_FROM_WATER(from)) sky = PtLeavingPart(sky, direction, ray_sample.outPdf);  // tests only: the share of a ray that a pick stands beside
+#else
         if (!mirrored) sky = PtLeavingPart(sky, direction, ray_sample.outPdf);
+#endif
 #if defined(PT_LAB_IDENTITY)
         if (initial) pt_drawn_chance = PtSkyChance(direction);
 #endif
@@ -2213,7 +2294,20 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // The water on it, between the same two points: behind the haze's light, or on a way up before it [NV: dxvk-remix a437ee8 integrator_indirect.slangh:388-393].
     const float3 way = surface_point.position - PT_LEAVING_PLACE(from);
     const float way_length = max(length(way), 1e-6f);
-    const float3 water_left = PathWaterLeft(primary, PT_LEAVING_PLACE(from), way / way_length, way_length);
+    // A part that ends at water has none on it: above there is air, below it the way up is free. But from a first sheet to a second one behind it, and the
+    // campaign's fog of war.
+    float3 water_left = 1.f;
+    bool crossed = met_water;
+    [branch] if (!met_water || PT_FROM_WATER(from)) {
+      bool crossed_there;
+      water_left = PtWaterCrossed(from, way / way_length, way_length, crossed_there);
+      crossed = crossed || crossed_there;
+    } else if (surface_point.face_normal.y > 0.f) {
+#if !defined(MUTANT_WATER_IN_SIGHT)  // tests only
+      water_left = WaterInSight(surface_point.position);  // of the sheet's light, as the rays without reuse (CrossSheet)
+#endif
+    }
+    way_crossed_water = crossed || (!primary && way_crossed_water);
 #endif
     if ((path_flags & PATH_REFLECT_FOG) != 0u) {
       const FogOnWay fog = FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary);
@@ -2264,6 +2358,15 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
         ;
 #endif
+#if defined(RT_HIT_MATERIALS) && !defined(MUTANT_WATER_LATE_BUDGET)
+    // Water takes its bounce from the mirrors' budget where it is met, before the last hit is asked, or the ray that brings the last lit surface's sky would
+    // end at the sheet and every bed be too dark [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:79-96: a crossing is none of the matte bounces].
+    if (met_water && initial && mirror_budget > 0u) {
+      --mirror_budget;
+      ctx.SetMaxPathBounce((uint16_t)(ctx.GetMaxPathBounce() + 1u));
+      ctx.SetMaxRcVertexLengthIfUnset((uint16_t)(ctx.GetRcVertexLength() + 1u));
+    }
+#endif
     // Asked at each place anew: held over the material's read it changed the order of the first pass' code, which has no replay.
 #define LAST_HIT ((initial || unlit_replay) && ctx.GetBounceDepth() == ctx.GetMaxPathBounce())
     float3 sharp_colour = 0.f;
@@ -2280,10 +2383,16 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #else
     [branch] if (!LAST_HIT || (user_data.psr.enabled && user_data.psr.active)) {
 #endif
+      [branch] if (met_water) {
+        // Flat [NV: RTX Remix documentation\WaterSimulation.md, "the other passes see flat water"], as smooth as the water's guide.
+        const MaterialNormals normals = {surface_point.face_normal, surface_point.face_normal};
+        hit_slot = MakeSlot(SLOT_SOLID, false, 0.f, WaterFaceOf(query.CommittedInstanceID() + query.CommittedGeometryIndex()).f0, 0.0300061f, 1.f, 0.f, 0.f, normals, -ray.Direction);
+      } else {
       material = PT_READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
       BendHitNormal(material, -ray.Direction);
       hit_slot = SlotOf(material, PT_HIT_FLAGS(query), -ray.Direction);
-      shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;
+      }
+      shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && !met_water && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;
       if (shineless) SlotWithoutShine(hit_slot);
     }
     sharp_colour = hit_slot.base;
@@ -2375,7 +2484,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(PT_PICTURE_KEPT)
       if (lone) {
 #if !defined(MUTANT_SLOT_FIRST_MIRROR)  // tests only: the first mirror asked alone, so that the stone's own draw decides what stands
-        lone = hit_slot.mirror && hit_slot.matte <= 1e-5f;
+        lone = hit_slot.mirror && hit_slot.matte <= 1e-5f && !met_water;
         if (!lone)
 #endif
         {
@@ -2457,6 +2566,42 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.specular_f0 = hit_slot.f0;
     surface.roughness = hit_slot.roughness;
     surface.slot = PtSlotWord(hit_slot, material.opacity) | (shineless ? PT_SLOT_SHINELESS : 0u);
+    [branch] if (met_water) {
+      surface.slot = SLOT_SOLID | PT_SLOT_WATER;
+      if (PT_FROM_WATER(from)) {
+        // A second sheet behind the first is no second surface [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:252-269, false hits]: the first one's words go on.
+        surface.slot = from.slot | PT_SLOT_WATER_NEXT;
+        surface.specular_f0 = from.specular_f0;
+        surface.shine_plane = from.shine_plane;
+        surface.transmittance = from.transmittance;
+        surface.shine_normal = from.shine_normal;
+        surface.albedo = from.albedo;
+      } else {
+        const Water water = WaterFaceOf(query.CommittedInstanceID() + query.CommittedGeometryIndex()).water;
+        surface.shine_plane = water.loss;
+        surface.transmittance = water.loss_way;
+        // PtSkyBehindWater's words.
+        surface.shine_normal = from.normal;
+        surface.albedo = 0.f;
+        if (!mirrored) {
+          float3 matte = 1.f;
+          float3 shine = 0.f;
+          if (!primary) {
+            SlotParts(PtSlotOf(from), from.view_direction, ray.Direction, matte, shine);
+          } else if (shiny) {
+            const PtShares shares = PtSharesOf(from, PtLobesOf(from), ray.Direction);
+            matte = shares.matte;
+            shine = shares.shine;
+          }
+          surface.albedo = select(matte + shine > 0.f, matte / (matte + shine), 0.f);
+        }
+#if defined(MUTANT_WATER_SKY_MATTE)
+        surface.albedo = 1.f;  // tests only
+#endif
+        if (!primary || (PT_FIRST_SKY && !mirrored)) surface.slot |= PT_SLOT_WATER_MATTE;
+        if (!primary || mirrored || (shiny && !PT_DIRECT_SKY)) surface.slot |= PT_SLOT_WATER_SHINE;
+      }
+    }
 #else
     surface.transmittance = SurfaceTransmittance(COMMITTED_FLAGS(query));
     surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
@@ -2476,7 +2621,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(RT_HIT_MATERIALS)
       // A mirror that has no other lobe gives no light sample back [NV: RTXPT PathTracerNEE.hlsli:326-341; FullSample takes none at any surface of
       // roughness under 0.04, RAB_PathTracer.hlsli:298-303: polished stone would lose its sun and torches].
-      if (hit_slot.mirror && hit_slot.matte <= 1e-5f) {
+      if (met_water || (hit_slot.mirror && hit_slot.matte <= 1e-5f)) {
         SER_CHECK(1u)
         ctx.IncreaseBounceDepth();
         continue;

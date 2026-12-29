@@ -9027,7 +9027,7 @@ class RtScene12 {
   // again, as NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:1657). It never starts on a frame read
   // before this one (pt_from_frame_), so that the history ends on the exact frame.
   uint32_t StartPt(const dlaa_bridge::Shared& shared) {
-    constexpr uint32_t ROWS = (3u << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (3u << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT);
+    constexpr uint32_t ROWS = (3u << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (3u << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) | dlaa_bridge::RT_RESTIR_WATER_BENT;
     const bool on = pt_ready_ && AsksPt(shared.rt_restir_flags);
     const uint32_t mode = (AsksPtHybrid(shared.rt_restir_flags) ? 3u : 1u);
     if (on != std::exchange(pt_started_, on)) {
@@ -10103,6 +10103,9 @@ class RtScene12 {
         const auto pt_quality = PtQuality{(restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) & 3u};
         const uint32_t pt_reach_row = (restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) & 3u;
         SetPtQuality(pt_quality, shared.rt_path_bounces, &pt_frame);
+        if (version >= dlaa_bridge::RT_WATER_BENT_VERSION) {
+          pt_frame.water_bent = (restir_flags & dlaa_bridge::RT_RESTIR_WATER_BENT) != 0;  // the player's row
+        }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         // RENODX_TW_DECORRELATE=<PtArm's letters> and RENODX_TW_DECORRELATE_FACTOR=<value> (tests only): the module's arms; "fc" too, f.
         static const std::pair<PtArm, float> pt_arm = [] {
@@ -10220,6 +10223,9 @@ class RtScene12 {
 #endif
             if (pt_frame.no_caustics) {
               words += " no caustics";
+            }
+            if (pt_frame.water_bent) {
+              words += " water bent";
             }
             words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? (PT_SKY_BY_TILES ? " sky picked from tiles" : " sky picked") : "");
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -10591,6 +10597,7 @@ class RtScene12 {
                                 | ((reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL) != 0)
                                        ? LIGHTS_OCCLUSION_NORMAL
                                        : 0u)
+                                | (((reflections ? (reflection_flags & dlaa_bridge::RT_REFLECTION_WATER_BENT) : (restir_flags & dlaa_bridge::RT_RESTIR_WATER_BENT)) != 0) ? LIGHTS_WATER_BENT : 0u)
                                 | (water_waves ? LIGHTS_WATER_LOBE : 0u),
             .reuse_tests = reuse_tests,
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
@@ -13826,7 +13833,8 @@ class RtScene12 {
   static constexpr uint32_t RECORD_LEAF = 16;
   static constexpr uint32_t RECORD_GROUND = 32;     // without RECORD_MASKED, whose mask has these bits
   static constexpr uint32_t RECORD_SEA_FLOOR = 64;  // with RECORD_GROUND
-  static constexpr uint32_t RECORD_STRIPS = 512;  // without RECORD_MASKED, as the ground's
+  static constexpr uint32_t RECORD_STRIPS = 512;   // without RECORD_MASKED, as the ground's
+  static constexpr uint32_t RECORD_WATER = 1024;     // without RECORD_MASKED
   static constexpr uint32_t RECORD_ENTRY = 4096;
   static constexpr uint32_t RECORD_SMOKE_CARDS = 128;  // with RECORD_SMOKE, whose record reads no mask: a mask's RECORD_KEPT_BELOW
   static constexpr uint32_t RECORD_THIN_TWICE = 16384;
@@ -14376,6 +14384,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
   static constexpr uint32_t LIGHTS_OCCLUSION_NORMAL = 1u << 25;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_OCCLUSION_NORMAL
   static constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_WATER_LOBE
+  static constexpr uint32_t LIGHTS_WATER_BENT = 8192;  // rt_camera.hlsli: RT_RESTIR_WATER_BENT, RT_REFLECTION_WATER_BENT
   static constexpr uint32_t LIGHTS_ONE_RAY = 1u << 28;  // rt_camera.hlsli: a paths request's RT_RESTIR_ONE_RAY
   static constexpr uint32_t LIGHTS_FIRES = 1u << 29;              // rt_camera.hlsli: neeat_paths' in a frame whose list and hits have the burning walls (fires_frame_)
   static constexpr uint32_t LIGHTS_FIRES_APPROXIMATE = 1u << 31;  // rt_camera.hlsli: NeeatPickCounts::exact_weights not
@@ -14786,7 +14795,8 @@ class RtScene12 {
   static constexpr uint32_t RECORD_MASK_BITS = 0x7F;
   static_assert((RECORD_MASK_BITS << 16) == dlaa_bridge::RT_MASK_REWRITTEN - (1u << dlaa_bridge::RT_MASK_CHANNEL_SHIFT), "the bits below the bakes' own");
   static_assert((RECORD_LEAF << 16) == 1u << (RECORD_MASK_SHIFT - 1), "the leaves' flag is the last one below the mask's bits");
-  static_assert((((RECORD_GROUND | RECORD_SEA_FLOOR | RECORD_STRIPS) << 16) & ~(RECORD_MASK_BITS << RECORD_MASK_SHIFT)) == 0, "the ground's flags and the ropes' take the bits that only a mask has");
+  static_assert((((RECORD_GROUND | RECORD_SEA_FLOOR | RECORD_STRIPS | RECORD_WATER) << 16) & ~(RECORD_MASK_BITS << RECORD_MASK_SHIFT)) == 0,
+                "the ground's, the ropes' and the water's flags take the bits that only a mask has");
   static_assert((((RECORD_ENTRY | RECORD_THIN_TWICE) << 16) & (RECORD_MASK_BITS << RECORD_MASK_SHIFT)) == 0, "a masked record has these flags too");
   static constexpr uint32_t RecordWord(uint32_t mask, uint32_t record_flags) {
     const uint32_t read = (record_flags & RECORD_MASKED) != 0 ? (mask >> 16) & RECORD_MASK_BITS : 0u;
@@ -31131,6 +31141,7 @@ class RtScene12 {
            | ((!masked && (capture.flags & dlaa_bridge::RT_TERRAIN) != 0) ? RECORD_GROUND : 0u)
            | ((!masked && (capture.flags & dlaa_bridge::RT_ROPE) != 0) ? RECORD_STRIPS : 0u)
            | ((!masked && (capture.flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_SEA_FLOOR)) == (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_SEA_FLOOR)) ? RECORD_SEA_FLOOR : 0u)
+           | ((!masked && (capture.flags & dlaa_bridge::RT_WATER) != 0) ? RECORD_WATER : 0u)
            | ((masked && (capture.flags & dlaa_bridge::RT_SMOKE) != 0) ? RECORD_SMOKE : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SMOKE_CARDS)) == (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SMOKE_CARDS)) ? RECORD_SMOKE_CARDS : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) != 0) ? RECORD_GRASS : 0u)

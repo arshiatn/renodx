@@ -650,7 +650,7 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   ref_met.object_to_world = query.CommittedObjectToWorld3x4();
   ref_met.ray_length = hit_distance;
 #endif
-  inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u && !IsRope(record_index);
+  inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN | RECORD_WATER)) == 0u && !IsRope(record_index);  // water is an open sheet
   return true;
 }
 
@@ -1213,6 +1213,41 @@ float3 RefEmitted(SurfacePoint hit, MaterialSlot slot, float3 view, bool furnace
 }
 #endif
 
+#if defined(RT_HIT_MATERIALS)
+// RefNearest, but water on the way is a surface of the path (WaterIsSurface, CrossSheet). `matte` in `met_water`: what the surface that the ray left before
+// gives its matte lobe of its answer in that direction (`left`, past the first), for RefSkyBehind; `first`: the path's first ray.
+bool RefNearestWay(inout float3 origin, inout float3 direction, float range, float later_range, uint instances, bool first, bool mirrors_only, MaterialSlot left, float3 left_view, bool mirrored,
+                   float pick, inout float3 radiance, inout float3 throughput, inout PathCone cone, out WaterMet met_water, out float hit_distance, out uint record_index,
+                   out float3 normal, out SurfacePoint surface_point, out bool solid_inside, inout uint overflow) {
+  met_water = (WaterMet)0;
+  const uint asked = instances | (WaterIsSurface(first, (lights_in_bounce & LIGHTS_WATER_BENT) != 0u, mirrors_only) ? WATER_AT_HITS : 0u);
+  bool met = RefNearest(origin, direction, range, asked, hit_distance, record_index, normal, surface_point, solid_inside, overflow);
+  if (asked == instances) return met;
+  [loop]
+  for (uint sheet = 0u; sheet < WATER_SHEETS && met && RecordIsWater(record_index); ++sheet) {
+    if (!met_water.behind) {
+      met_water.matte = 1.f;
+      if (mirrored || (first && water_mirror_start)) {
+        met_water.matte = 0.f;
+      } else if (!first && slot_unified && left.matte < 1.f) {
+        float3 matte;
+        float3 shine;
+        SlotParts(left, left_view, direction, matte, shine);
+        met_water.matte = select(matte + shine > 0.f, matte / (matte + shine), 0.f);
+      }
+    }
+    ConeReaches(hit_distance, cone);
+    CrossSheet(met_water, record_index, surface_point, hit_distance, true, first, pick, origin, direction, radiance, throughput);
+    met = RefNearest(origin, direction, later_range, asked, hit_distance, record_index, normal, surface_point, solid_inside, overflow);
+  }
+  return met;
+}
+// The sky such a ray brings (the bridge's PtSkyBehindWater); `dome`: the sky a matte surface takes, by the normal of the last one that was no water.
+float3 RefSkyBehind(WaterMet met_water, float3 start, float3 direction, float range, float3 dome) {
+  return (met_water.matte * dome + (1.f - met_water.matte) * PT_SHINE_SKY(start, direction, false)) * BehindWater(met_water.water, direction, range);
+}
+#endif
+
 // The light arriving at `origin` along `direction` (the integral's Li): Russian roulette after REF_ROULETTE_FROM vertices,
 // REF_MAX_VERTICES at most (a path cut there counted in `cut`); one sun disk point and every local light at each vertex;
 // an escape brings the game's sky at the surface it left (RefSky; none from the first ray without Path-Traced Ambient,
@@ -1237,6 +1272,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
   MaterialSlot left = (MaterialSlot)0;  // the surface the ray left, past the first vertex
   float3 left_view = 0.f;
   bool mirrored = false;
+  bool mirrors_only = water_mirror_start;
 #endif
   [loop]
   for (uint vertex = 0u; vertex < REF_MAX_VERTICES; ++vertex) {
@@ -1251,8 +1287,15 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 #else
     const float range = (vertex == 0u) ? first_range : RefFarRange();
 #endif
+#if defined(RT_HIT_MATERIALS)
+    if (vertex > 0u) mirrors_only = mirrors_only && mirrored;
+    WaterMet met_water;
+    const bool met = RefNearestWay(origin, direction, range, RefFarRange(), RefInstances(SOLID_THINGS), vertex == 0u, mirrors_only, left, left_view, mirrored, RefRandom(texel, sample_index, dimension + 6u),
+                                   radiance, throughput, cone, met_water, hit_distance, record_index, normal, surface_point, solid_inside, overflow);
+#else
     const bool met = RefNearest(origin, direction, range, RefInstances(SOLID_THINGS), hit_distance, record_index, normal,
                                 surface_point, solid_inside, overflow);
+#endif
 #if defined(REF_GRASS_HITS)
 #if defined(REF_REFLECT)
     if (vertex > 0u)
@@ -1263,6 +1306,15 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 #endif
     if (!met) {
       bool sky_seen = !furnace && (vertex > 0u || ((path_flags & PATH_AMBIENT) != 0u && (ref_word & 0xFFu) != REF_BOUNCE));
+#if defined(RT_HIT_MATERIALS)
+      if (met_water.behind) {
+#if defined(REF_REFLECT)
+        sky_seen = !furnace;  // a reflection's first ray brings the sky it mirrors, as one that met nothing does
+#endif
+        if (sky_seen) radiance += throughput * RefSkyBehind(met_water, origin, direction, range, (helper_sky && vertex > 0u) ? SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(leaving_normal) : RefSky(direction, leaving_normal));
+        break;
+      }
+#endif
       // With a mask of its own the path's ray has met the grass already: the still copies would block a second time.
       if (sky_seen && vertex == 0u && RefMask() <= REF_MASK_NO_GRASS) {
         const float contact_range = min(first_range, GRASS_AMBIENT_RANGE);
@@ -1291,8 +1343,8 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     }
     const float3 hit = surface_point.position;
     // The haze on every part, the first too (rt_path.hlsli FogBetween): rt_reference.cs_6_5.hlsl adds none of its own.
-    const FogOnWay fog = FogBetween(origin, hit, vertex == 0u);
-    const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, hit_distance);
+    const FogOnWay fog = FogBetween(origin, hit, vertex == 0u && !MET_WATER(met_water));
+    const float3 water_left = PART_WATER_LEFT(met_water, vertex == 0u, origin, direction, hit_distance);
     radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);
     throughput *= fog.left * water_left;
 #if defined(RT_HIT_MATERIALS)
@@ -1376,6 +1428,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
   MaterialSlot left = (MaterialSlot)0;  // the surface the ray left, past the first vertex
   float3 left_view = 0.f;
   bool mirrored = false;
+  bool mirrors_only = water_mirror_start;
   uint bounces = path_bounces;  // a mirror's draw gives one more, as the unified path tracer's (RAB_PathTrace), from the same budget
   uint mirror_budget = REF_MIRROR_BOUNCES;
 #else
@@ -1395,8 +1448,22 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     float3 normal;
     SurfacePoint surface_point;
     bool solid_inside;
-    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, SOLID_THINGS, hit_distance, record_index, normal, surface_point,
-                    solid_inside, overflow)) {
+#if defined(RT_HIT_MATERIALS)
+    if (vertex > 0u) mirrors_only = mirrors_only && mirrored;
+    WaterMet met_water;
+    const bool met = RefNearestWay(origin, direction, (vertex == 0u) ? first_range : bounce_range, bounce_range, SOLID_THINGS, vertex == 0u, mirrors_only, left, left_view, mirrored,
+                                   Random(uint4(texel, sample_index, DIM_PATH_THROUGH + vertex)), radiance, throughput, cone, met_water, hit_distance, record_index, normal, surface_point, solid_inside, overflow);
+#else
+    const bool met = RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, SOLID_THINGS, hit_distance, record_index, normal, surface_point,
+                                solid_inside, overflow);
+#endif
+    if (!met) {
+#if defined(RT_HIT_MATERIALS)
+      if (met_water.behind) {
+        if (vertex > 0u || (path_flags & PATH_AMBIENT) != 0u) radiance += throughput * RefSkyBehind(met_water, origin, direction, bounce_range, SkyLight(direction, shade, 0.f) * SkyCalibration((vertex > 0u) ? leaving_normal : origin_normal));
+        break;
+      }
+#endif
       const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, (vertex == 0u) ? first_range : bounce_range);
       if (vertex > 0u) {
 #if defined(RT_HIT_MATERIALS)
@@ -1413,8 +1480,8 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     start_card = ref_met_card;
 #endif
     const float3 hit = surface_point.position;
-    const FogOnWay fog = FogBetween(origin, hit, vertex == 0u);  // RefIncoming's
-    const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, hit_distance);
+    const FogOnWay fog = FogBetween(origin, hit, vertex == 0u && !MET_WATER(met_water));  // RefIncoming's
+    const float3 water_left = PART_WATER_LEFT(met_water, vertex == 0u, origin, direction, hit_distance);
     radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);
     throughput *= fog.left * water_left;
 #if defined(PATH_SEGMENT)

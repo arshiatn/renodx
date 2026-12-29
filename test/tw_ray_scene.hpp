@@ -52,8 +52,10 @@ struct Scene {
   UINT words = 0;
 };
 // `cloth`: the first triangle of the second mesh (0: one mesh). `fade`: that mesh is an instance of its own that the game fades out, this
-// its word (rt_fade_word.hlsli; 0: it does not). `places`: the instances of the first (none: one, where it is).
-inline Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles, uint32_t cloth = 0, uint32_t fade = 0, std::vector<D3D12_RAYTRACING_INSTANCE_DESC> places = {}) {
+// its word (rt_fade_word.hlsli; 0: it does not). `places`: the instances of the first (none: one, where it is). `second_mask`: the second mesh is an
+// instance of its own that only rays of these bits meet (0: it is not).
+inline Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles, uint32_t cloth = 0, uint32_t fade = 0, std::vector<D3D12_RAYTRACING_INSTANCE_DESC> places = {},
+                        uint32_t second_mask = 0) {
   Scene scene;
   scene.words = static_cast<UINT>(triangles.size() * 9);
   scene.positions = gpu->Buffer(triangles.size() * sizeof(Triangle));
@@ -81,12 +83,12 @@ inline Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles
   };
   const size_t split = (cloth != 0) ? cloth : triangles.size();
   const std::array<D3D12_RAYTRACING_GEOMETRY_DESC, 2> meshes = {mesh(0, split), mesh(split, triangles.size())};
-  scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = (cloth != 0 && fade == 0) ? 2u : 1u, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = meshes.data()});
+  scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = (cloth != 0 && fade == 0 && second_mask == 0) ? 2u : 1u, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = meshes.data()});
   if (places.empty()) places.push_back({.Transform = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}, .InstanceMask = 1});
   for (D3D12_RAYTRACING_INSTANCE_DESC& place : places) place.AccelerationStructure = scene.blas->GetGPUVirtualAddress();
-  if (fade != 0) {
+  if (fade != 0 || second_mask != 0) {
     scene.fading = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &meshes[1]});
-    places.push_back({.Transform = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}, .InstanceID = 1, .InstanceMask = 1, .InstanceContributionToHitGroupIndex = fade, .Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE, .AccelerationStructure = scene.fading->GetGPUVirtualAddress()});
+    places.push_back({.Transform = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}, .InstanceID = 1, .InstanceMask = (second_mask != 0) ? second_mask : 1u, .InstanceContributionToHitGroupIndex = fade, .Flags = static_cast<UINT>((fade != 0) ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE : D3D12_RAYTRACING_INSTANCE_FLAG_NONE), .AccelerationStructure = scene.fading->GetGPUVirtualAddress()});
   }
   scene.instances = gpu->Upload(places.data(), places.size() * sizeof(places[0]));
   scene.tlas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = static_cast<UINT>(places.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = scene.instances->GetGPUVirtualAddress()});

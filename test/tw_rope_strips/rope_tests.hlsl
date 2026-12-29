@@ -35,7 +35,7 @@ void Widths(uint number : SV_DispatchThreadID) {
   uint2 met = 0u;
   for (uint index = 0u; index < WIDTH_RAYS; ++index) {
     const float3 origin = way.origin + (way.across * (way.reach * (((index + 0.5f) * 2.f / WIDTH_RAYS) - 1.f))) - (way.direction * (0.5f * way.range));
-    met.x += Occluded(origin, way.direction, way.range, NO_GRASS_SMOKE) ? 1u : 0u;
+    met.x += Occluded(origin, way.direction, way.range, SOLID_THINGS) ? 1u : 0u;
     met.y += OccludedSolid(origin, way.direction, way.range) ? 1u : 0u;
   }
   widths[number] = met;
@@ -46,7 +46,7 @@ void Rays(uint number : SV_DispatchThreadID) {
   const Way way = ways[number];
   Answer answer = (Answer)0;
   answer.origin = (way.depth != 0.f) ? PixelSunStart(float4(way.origin, way.depth), way.across, way.direction) : way.origin;
-  answer.occluded = (Occluded(answer.origin, way.direction, way.range, NO_GRASS_SMOKE) ? 1u : 0u)
+  answer.occluded = (Occluded(answer.origin, way.direction, way.range, SOLID_THINGS) ? 1u : 0u)
                     | (OccludedSolid(answer.origin, way.direction, way.range) ? 2u : 0u);
   RayDesc ray;
   ray.Origin = answer.origin;

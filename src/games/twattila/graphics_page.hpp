@@ -2617,6 +2617,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Off", "On"},
           .is_visible = more_hits,
       });
+      page.Add(new Setting{
+          .key = "RayTracedWaterInLight",
+          .binding = &b.rt->water_in_light,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Water in Bounced Light",
+          .section = section,
+          .tooltip = "How light passes through rivers and seas after its first bounce.\n"
+                     "Straight: faster. Bend: water also mirrors and bends it. Auto follows the quality level.",
+          .labels = {"Auto", "Straight", "Bend"},
+          .is_visible = [b, more_hits] { return more_hits() && *b.rays_hit_materials != 0.f; },
+      });
       // The helper refuses them also while they wait for ReSTIR PT's memory, about half a second at a battle's start: said behind 5 s.
       page.Add(Note("Hit Materials can't run now. Too little free video memory: tried again in the next battle.\n"
                     "After a graphics driver reset: restart the game.",

@@ -483,6 +483,7 @@ static bool Rows(Scene* /*scene*/) {
     sliders.unified_quality = static_cast<float>(set % 3);
     sliders.unified_range = static_cast<float>(set % 4);
     sliders.no_caustics = on(3);
+    sliders.water_in_light = static_cast<float>((set >> 3) % 3);
 #if defined(RENODX_TW_TRACED_GI_FORM)
     sliders.bounce_camera_range = 50.f * on(4);
 #endif
@@ -490,6 +491,8 @@ static bool Rows(Scene* /*scene*/) {
     const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
     core::Settings want = map();
     EXPECT(want.no_caustics == (sliders.no_caustics != 0.f));
+    // Water in Bounced Light: by Path Tracing Quality, bent at Ultra alone, unless the row says it.
+    EXPECT(want.water_bent == ((sliders.water_in_light == 0.f) ? sliders.unified_quality == 2.f : sliders.water_in_light == 2.f));
 #if defined(RENODX_TW_TRACED_GI_FORM)
     EXPECT(want.bounce_camera_range == sliders.bounce_camera_range);
 #endif
@@ -666,6 +669,11 @@ static bool BattleStart(Scene* scene) {
   scene->settings.bounce_camera_range = 0.f;
   EXPECT(without_caustics.bounce.has_value() && without_caustics.bounce->restir == (ASK | SkyForm(without_caustics.bounce->paths) | bridge_api::RT_RESTIR_NO_CAUSTICS)
          && without_caustics.bounce->camera_range == 50.f && on_the_map == 12.5f);
+  // Water in Bounced Light: its bit alone, in the paths' request.
+  scene->settings.water_bent = true;
+  const Bounced bent = BounceFrame(scene, {});
+  scene->settings.water_bent = false;
+  EXPECT(bent.bounce.has_value() && bent.bounce->restir == (ASK | SkyForm(bent.bounce->paths) | bridge_api::RT_RESTIR_WATER_BENT));
   // A refused trace: no bounce asked; the next frame goes on with the sky.
   const Bounced refused = BounceFrame(scene, {.refuse = 1});
   EXPECT(refused.trace.has_value() && !refused.bounce.has_value());
@@ -1668,7 +1676,9 @@ static bool HitMaterialRows(Scene* /*scene*/) {
   auto* const leaves = find(&Setting::key, "RayTracedLeafLight");
   auto* const note = find(&Setting::label, "Hit Materials can't run now");
   auto* const river = find(&Setting::key, "RayTracedRiverMirror");
-  EXPECT(row != nullptr && leaves != nullptr && note != nullptr && river != nullptr);
+  auto* const water = find(&Setting::key, "RayTracedWaterInLight");
+  EXPECT(row != nullptr && leaves != nullptr && note != nullptr && river != nullptr && water != nullptr);
+  EXPECT(water->default_value == 0.f && water->labels.size() == 3 && water->binding == &rows.rays.water_in_light && water->section == river->section);
   EXPECT(row->default_value == 0.f && row->labels.size() == 2 && row->section == river->section && leaves->section == river->section && note->section == river->section);
   auto& room = bridge_api::bridge.shared->rt_room;
   const uint32_t room_before = room;
@@ -1684,7 +1694,7 @@ static bool HitMaterialRows(Scene* /*scene*/) {
           const bool read = reflections != 0.f || bounce != page::GI_OFF;
           for (const float on : {0.f, 1.f}) {
             *row->binding = on;
-            EXPECT(rows.hit_materials == on && row->is_visible() == read && leaves->is_visible() == (read && on != 0.f) && !note->is_visible());
+            EXPECT(rows.hit_materials == on && row->is_visible() == read && leaves->is_visible() == (read && on != 0.f) && water->is_visible() == leaves->is_visible() && !note->is_visible());
           }
         }
       }
