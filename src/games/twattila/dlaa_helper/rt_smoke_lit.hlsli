@@ -4,10 +4,17 @@
  */
 
 // A smoke card's light toward the start of a ray (rt_smoke_rays.hlsli SMOKE_LIT), as the game's pixel shader lights it (vfx00
-// 0xACE33D5D): the sun, the ambient cube at the card's side toward the ray, the torches at RTX Remix's level
+// 0xACE33D5D): the sun, the sky, the torches at RTX Remix's level
 // (../rt_smoke_light.hlsli SMOKE_TORCH_LEVEL), or the particle's own light in their place. The shares of the sun's and the torches'
 // light that arrive at a place: the smoke's store (rt_smoke_light.hlsli), as the smoke in view reads them. rt_path.hlsli includes this
 // after ThroughFog.
+// The sun and the sky light a card the same from every side, by the mean over all of them, so a puff has one light in a mirror, in the Light
+// Bounce and for every receiver of a reservoir's sample [NV: RTX Remix a437ee8 resolve.slangh:158-176 hands over the card's normal, but her light
+// at a place (volume_lighting.slangh:363 getIrradiance, spherical_harmonics.slangh:76-81) asks none; her sky goes into the same store,
+// environment_light.slangh:34-75]. In view the game takes the sky at one axis a draw (vfx00 :611-615), and draws none for a mirrored camera.
+// [OURS OP-639: its strength, its six colours and that nothing shades it, past the store's sides neither, stay those of the smoke in view. RTX
+// Remix sends a ray for her sky (off by default), has nothing past the sides (:364) and would light a card 3.5 times as strongly: 0.282 of the
+// light from all sides, which the torches have here (SMOKE_TORCH_LEVEL), where the mean is 1 / (4 pi) of it.]
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIT_HLSLI_
 
@@ -84,7 +91,7 @@ float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, 
   if (smoke.own_light < 1.f) {
     const float2 shares = SmokeShares(place);
     const float4 sun_light = sun[uint2(SUN_LIGHT_TEXEL, 0)];
-    lit = sun_light.rgb * (smoke.sun * shares.y) + OpenSky(-direction);
+    lit = sun_light.rgb * (smoke.sun * shares.y) + OpenSkyMean();
     if (shares.x > 0.f) lit += SmokeTorchesAt(place) * (shares.x * f16tof32(smoke_store >> 16u) * ((sun_light.w > 0.f) ? sun_light.w : 1.f));
   }
   const float brightness = f16tof32(0x3C00u + ((smoke_store >> SMOKE_STORE_BRIGHTNESS_SHIFT) & SMOKE_STORE_BRIGHTNESS) * 8u);

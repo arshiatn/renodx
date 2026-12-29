@@ -56,9 +56,9 @@
 //    dlaa_bridge.h VolumeNear's within .0001. Planted: the other set, the store's word one place too early.
 // 17. a card's light on such a ray (CardLight, a run of its own: "cards"): two cards of smoke, one of a flame, one 30 m past the store's side and
 //    one behind the camera, against the game's own pixel shader 0xACE33D5D (game_card.hpp), whose cards the processor lays over each other by
-//    distance: each card's mean within 3 %. One torch, the ambient cube at each ray's own axis, the sun, no fog; the pictures at least a fifth
+//    distance: each card's mean within 3 %. One torch, the ambient cube's mean over every side, the sun, no fog; the pictures at least a fifth
 //    opaque, as below that the game's shader goes over to its unlit colour. Planted: the smoke weighed by what it blocks (its picture's opacity twice), the torch's whole light
-//    outside the store.
+//    outside the store, the sky at each ray's own axis.
 // 20. the fog before a puff (FogBefore, a run of its own: "fog"; rt_smoke_fog.hlsli): 4,096 puffs 5 to 1,200 m away in 16 frames and 16 weathers (at
 //    Fog Strength 1, .5 and 2), in a store of 48 slices and of 256 with smooth values: the torches' light and the sun's share within half a step of an 8-bit picture of the processor's
 //    own walk with the same random numbers; a store of either light alone; switched off nothing. The mean of 4,096 frames against 16,384 walks of the
@@ -2096,7 +2096,7 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
     for (size_t channel = 0; channel < 3; ++channel) face[channel] += 1.f / AMBIENT_SCALE;
   }
   // The game's sky on a side that faces `normal` (0xACE33D5D: its height four times over, each axis' colour by its square). The game takes one normal
-  // a picture, against its camera's axis; every ray is a camera of its own, so the wanted picture has each pixel's.
+  // a picture, against its camera's axis; on a ray the smoke has the mean over every side, as RTX Remix's particles (rt_smoke_lit.hlsli).
   const auto sky = [&](const Vector& normal) {
     const Vector high = {normal[0], normal[1] * 4., normal[2]};
     Vector light = {};
@@ -2106,6 +2106,18 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
     }
     return light;
   };
+  Vector even_sky = {};
+  constexpr int HEIGHTS = 512;
+  constexpr int TURNS = 64;
+  for (int height = 0; height < HEIGHTS; ++height) {
+    for (int turn = 0; turn < TURNS; ++turn) {
+      const double up = 1. - (2. * (height + 0.5) / HEIGHTS);
+      const double level = std::sqrt(1. - (up * up));
+      const double angle = 6.283185307179586 * (turn + 0.5) / TURNS;
+      const Vector light = sky({level * std::cos(angle), up, level * std::sin(angle)});
+      for (size_t channel = 0; channel < 3; ++channel) even_sky[channel] += light[channel] / (HEIGHTS * TURNS);
+    }
+  }
   double sky_off = 0.;
   struct Layer {
     double distance = 0.;
@@ -2156,12 +2168,11 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
         const double share = stored ? seen[2] * RAMP / 1000. : 0.;
         if (stored == placed[index].sky_alone) gpu::Fail(std::string(placed[index].name) + " stands wrong");
         const Vector torch = town.Light(place, 0, SIZE_MAX, false);
-        const Vector own_sky = sky({-way[pixel][0], -way[pixel][1], -way[pixel][2]});
         Layer layer = {.distance = distance};
         for (size_t channel = 0; channel < 3; ++channel) {
           const double of_one = double{with_one[pixel][channel]} - under_sky[pixel][channel];
           if (card.own_light == 0.f) sky_off = std::max(sky_off, std::abs((of_one * drawn_sky[channel] / under_sky[pixel][channel]) - 1.));
-          layer.colour[channel] = under_sky[pixel][channel] + of_one * (own_sky[channel] - drawn_sky[channel] + (torch[channel] * share * LEVEL * DIFFUSE_SCALE))
+          layer.colour[channel] = under_sky[pixel][channel] + of_one * (even_sky[channel] - drawn_sky[channel] + (torch[channel] * share * LEVEL * DIFFUSE_SCALE))
                                   + (double{with_sun[pixel][channel]} - under_sky[pixel][channel]) * (stored ? SUN_SHARE : 0.);
         }
         layer.colour[3] = std::min(under_sky[pixel][3], 1.f);
@@ -2228,6 +2239,10 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
   bool caught = true;
   for (size_t index = 0; index < cards.size(); ++index) caught = caught && (outside[index] > 0.03) == placed[index].sky_alone;
   Report(caught, std::format("fault, the torch's whole light outside the store: {:.1f} % off past its side, {:.1f} % behind the camera", outside[3] * 100., outside[1] * 100.));
+  // The two cards outside the store have the sky alone.
+  const std::array<tw_test::Planted, 1> own_axis = {{{"rt_smoke_lit.hlsli", "OpenSkyMean()", "OpenSky(-direction)"}}};
+  const std::array<double, 5> turned = off_cards(own_axis);
+  Report(turned[1] > 0.03 && turned[3] > 0.03, std::format("fault, the sky at each ray's own axis: {:.1f} % off past the store's side, {:.1f} % behind the camera", turned[3] * 100., turned[1] * 100.));
 }
 
 // Part 20, the processor's side: the store that fog_probe.hlsl's Fill makes, and the walk to a puff after RTX Remix's text (volume_composite_helpers
