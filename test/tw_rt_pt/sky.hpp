@@ -123,6 +123,7 @@ class SkyTest {
  private:
   using Vector = std::array<double, 3>;
   using Cube = std::array<float, 6>;
+  static constexpr Cube EVEN = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
   // Six colours of which no turn or mirroring of the sky keeps every row's light.
   static constexpr Cube UNEVEN = {4.f, 1.f, 1.f, 0.25f, 2.f, 0.5f};
   static constexpr uint32_t FRAMES = 4;
