@@ -2376,15 +2376,21 @@ int main(int argc, char** argv) {
     };
     const auto [wrong, filled] = places_wrong(&view);
     Report(wrong == 0 && filled > 0, std::format("the places: {} texels filled, {} not as the keys", filled, wrong));
-    // One ray from the ball's wall lands evenly on the ball: through its hole as often as the hole is large.
+    // One ray from the ball's wall lands evenly on the ball: through its hole as often as the hole is large. A path ends on the wall all the same
+    // where the roulette stopped it before (rt_path.hlsli RouletteEnds: a surface of 0.35, the first number's share of 24 is under its bound).
+    const double stopped = std::pow(0.85 - std::sqrt(0.35), 2.0);
+    const double one_ray = s + ((1.0 - s) * stopped);
     open_cache.Clear();
     const std::vector<Colour> empty = look(&open_cache, &view, SHARC_VIEW_HEAT);
-    Report(std::abs(share(empty, GREEN) - s) < 0.003 && std::abs(share(empty, RED) - (1.0 - s)) < 0.003 && share(empty, BLACK) >= sky,
-           std::format("the rays without a cell: {:.4f} one, {:.4f} more, known {:.4f} and {:.4f}", share(empty, GREEN), share(empty, RED), s, 1.0 - s));
+    Report(std::abs(share(empty, GREEN) - one_ray) < 0.003 && std::abs(share(empty, RED) - (1.0 - one_ray)) < 0.003 && share(empty, BLACK) >= sky,
+           std::format("the rays without a cell: {:.4f} one, {:.4f} more, known {:.4f} and {:.4f}", share(empty, GREEN), share(empty, RED), one_ray, 1.0 - one_ray));
     const std::vector<Colour> known = look(&closed_cache, &view, SHARC_VIEW_HEAT);
     Report(share(known, GREEN) > 0.8, std::format("the rays with the cells: {:.4f} one", share(known, GREEN)));
     closed_cache.Clear();
-    Report(share(look(&closed_cache, &view, SHARC_VIEW_SEARCHES), RED) >= 1.0 - (2 * sky), "the searches of an empty cache: all red");
+    // SHaRC ends a search at the third empty place [NV: SHARC include\SharcCommon.h:134-135], where her picture is yellow.
+    constexpr Colour YELLOW = {1.f, 1.f, 0.f, 0.f};
+    const double nothing_there = share(look(&closed_cache, &view, SHARC_VIEW_SEARCHES), YELLOW);
+    Report(nothing_there >= 1.0 - (2 * sky), std::format("the searches of an empty cache: {:.6f} yellow", nothing_there));
 
     closed_cache.Start(&shipped, &resolve, room_a, REMIX);
     settle(&closed_cache, 200);
@@ -2393,7 +2399,7 @@ int main(int argc, char** argv) {
     Report(turned_lit < 0.5, std::format("fault \"the cells asked by the other side\" caught: {:.4f} of the wall", turned_lit));
     gpu::Pass miscounted = view_of({{"path_rays > 1u", "path_rays > 2u"}});
     const double one = share(look(&open_cache, &miscounted, SHARC_VIEW_HEAT), GREEN);
-    Report(std::abs(one - s) > 0.003, std::format("fault \"two rays shown as one\" caught: {:.4f}, known {:.4f}", one, s));
+    Report(std::abs(one - one_ray) > 0.003, std::format("fault \"two rays shown as one\" caught: {:.4f}, known {:.4f}", one, one_ray));
     gpu::Pass shifted = view_of({{"HashGridDebugOccupancy(id.xy,", "HashGridDebugOccupancy(id.yx,"}});
     Report(places_wrong(&shifted).first > 0, "fault \"the places' rows as columns\" caught");
     std::printf("[%.1f s]\n", seconds());
