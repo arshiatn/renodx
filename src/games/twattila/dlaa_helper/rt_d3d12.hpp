@@ -15455,7 +15455,7 @@ class RtScene12 {
   static constexpr uint64_t Align(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
 
   // Named by the line that makes it: a page fault's report (DRED) lists what lay there by name. Null, a making that failed: nothing.
-  // [NV: NVRHI d3d12-upload.cpp:97, its descriptions' debugName] [OURS OP-654: the line in place of a word, which can not be forgotten or doubled]
+  // [NV: nvpro_core2 nvdx12/debug_util.hpp:106-112 NVDX12_DBG_NAME, DBGUTIL_FILE_LINE]
   static void Name(ID3D12Object* object, std::source_location where = std::source_location::current()) {
     if (object != nullptr) {
       object->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
