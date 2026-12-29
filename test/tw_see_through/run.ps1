@@ -62,7 +62,14 @@ $PassFaults = @(
   @{ Name = 'laid_twice'; Cell = 'lay'; From = 'last_report = std::exchange(group, {}).report;'; To = 'last_report = (PLANTED(laid_twice) ? group : std::exchange(group, {})).report;' },
   @{ Name = 'any_target'; Cell = 'lay'; From = 'const bool holds_light = '; To = 'const bool holds_light = PLANTED(any_target) || ' },
   @{ Name = 'any_size'; Cell = 'life'; From = 'return size.Width == now.Width && size.Height == now.Height'; To = 'return (PLANTED(any_size) || (size.Width == now.Width && size.Height == now.Height))' },
-  @{ Name = 'kept_for_good'; Cell = 'life'; From = 'if (internal::objects.device && internal::last_used'; To = 'if (!PLANTED(kept_for_good) && internal::objects.device && internal::last_used' }
+  @{ Name = 'kept_for_good'; Cell = 'life'; From = 'if (internal::objects.device && internal::last_used'; To = 'if (!PLANTED(kept_for_good) && internal::objects.device && internal::last_used' },
+  # The helper's request: over textures it may still read; with the layers' depth; the compute stage left as ours; no answer laid all the same;
+  # the game's depth held past its frame.
+  @{ Name = 'no_wait'; Cell = 'ask'; From = '    host.before_shared_writes(native);'; To = '    if (!PLANTED(no_wait)) host.before_shared_writes(native);' },
+  @{ Name = 'layers_depth'; Cell = 'ask'; From = 'native->CopyResource(objects.scene_depth.Get(), scene_depth.Get());'; To = 'native->CopyResource(objects.scene_depth.Get(), PLANTED(layers_depth) ? objects.depth.Get() : scene_depth.Get());' },
+  @{ Name = 'compute_left'; Cell = 'ask'; From = 'native->CSSetShader(game_shader.Get(), nullptr, 0);'; To = 'if (!PLANTED(compute_left)) native->CSSetShader(game_shader.Get(), nullptr, 0);' },
+  @{ Name = 'laid_unanswered'; Cell = 'ask'; From = 'answer = (host.trace(native) ? textures.answer : nullptr);'; To = 'answer = ((host.trace(native) || PLANTED(laid_unanswered)) ? textures.answer : nullptr);' },
+  @{ Name = 'depth_held'; Cell = 'ask'; From = "  ++internal::frame;`n  internal::group = {};"; To = "  ++internal::frame;`n  if (PLANTED(depth_held)) { const auto held = internal::group.depth; internal::group = {}; internal::group.depth = held; } else internal::group = {};" }
 )
 if ($Step -eq 'build') {
   $fxc = Join-Path $root 'bin\fxc.exe'
@@ -106,6 +113,10 @@ if ($Step -eq 'build') {
       $embedded += "inline constexpr std::uint8_t __see_through_${shader}_code[] = {$([IO.File]::ReadAllBytes((Join-Path $out "ours\$shader.cso")) -join ', ')};`n" +
                    "inline constexpr std::span<const std::uint8_t> __see_through_$shader{__see_through_${shader}_code};`n"
     }
+    $log = & $fxc /nologo /T cs_5_0 /E main /O3 /Fo "$out\ours\ask.cso" (Join-Path $source 'see_through_ask.cs_5_0.hlsl')
+    if ($LASTEXITCODE -ne 0) { $log; throw 'fxc failed: ask' }
+    $embedded += "inline constexpr std::uint8_t __see_through_ask_code[] = {$([IO.File]::ReadAllBytes((Join-Path $out 'ours\ask.cso')) -join ', ')};`n" +
+                 "inline constexpr std::span<const std::uint8_t> __see_through_ask{__see_through_ask_code};`n"
     [IO.File]::WriteAllText((Join-Path $out 'embed\shaders.h'), $embedded)
     $entries = foreach ($file in 'object_motion.hpp', 'see_through.hpp') {
       $text = [IO.File]::ReadAllText((Join-Path $source $file)).Replace("`r`n", "`n")
@@ -139,6 +150,8 @@ try {
   if ($Which -ne 'shaders') {
     & "$out\pass.exe" 'all' $GameShaders $TddShaders
     if ($LASTEXITCODE -ne 0) { $bad += "pass (exit $LASTEXITCODE)" }
+    & "$out\pass.exe" 'ask' $GameShaders $TddShaders
+    if ($LASTEXITCODE -ne 0) { $bad += "ask (exit $LASTEXITCODE)" }
     foreach ($fault in $PassFaults) {
       "FAULT $($fault.Name) (cell $($fault.Cell) must fail):"
       & "$out\pass_faults.exe" $fault.Cell $GameShaders $TddShaders --planted $fault.Name | Select-String 'FAIL'

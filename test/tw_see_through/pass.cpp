@@ -124,6 +124,7 @@ struct Bindings {
   UINT stencil = 0;
   std::array<void*, 16> samplers = {};
   std::array<void*, 16> pixel_views = {};
+  std::array<void*, 6> compute = {};  // its shader, two views, three written ones
   std::array<std::array<void*, 3>, 28> buffers = {};  // the pixel stage's, then the vertex stage's, with their parts
   bool operator==(const Bindings&) const = default;
 };
@@ -164,6 +165,14 @@ Bindings Bound() {
   std::ranges::copy(targets, bound.targets.begin());
   std::ranges::copy(views, bound.views.begin());
   bound.objects = {depth, blend, depth_state, rasterizer, vertex, pixel, geometry};
+  ID3D11ComputeShader* compute = nullptr;
+  std::array<ID3D11ShaderResourceView*, 2> compute_views = {};
+  std::array<ID3D11UnorderedAccessView*, 3> compute_targets = {};
+  context->CSGetShader(&compute, nullptr, nullptr);
+  context->CSGetShaderResources(0, 2, compute_views.data());
+  context->CSGetUnorderedAccessViews(0, 3, compute_targets.data());
+  bound.compute = {compute, compute_views[0], compute_views[1], compute_targets[0], compute_targets[1], compute_targets[2]};
+  drop(bound.compute);
   std::ranges::copy(samplers, bound.samplers.begin());
   std::ranges::copy(pixel_views, bound.pixel_views.begin());
   for (size_t slot = 0; slot < buffers.size(); ++slot) {
@@ -552,6 +561,106 @@ void Laying(const Game& game) {
   answer = nullptr;
 }
 
+// What the helper is asked with, in a process of its own (RENODX_TW_SEE_THROUGH=3): the shared textures at the moment of the request, its answer laid.
+struct Shared {
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 3> targets;  // the answer's, the alpha's, the depth's
+  std::array<ComPtr<ID3D11Texture2D>, 3> textures;
+  std::vector<Colour> asked_answer;
+  std::vector<std::array<uint8_t, 2>> asked_alpha;
+  std::vector<float> asked_depth;
+  uint32_t waits = 0;
+  uint32_t traces = 0;
+  bool waited_first = false;
+  bool answers = true;
+};
+Shared shared;
+
+void Ask(const Game& game) {
+  constexpr std::array FORMATS = {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R32_FLOAT};
+  ComPtr<ID3D11ShaderResourceView> answer_view;
+  for (size_t index = 0; index < FORMATS.size(); ++index) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = FORMATS[index], .SampleDesc = {.Count = 1},
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &shared.textures[index])));
+    REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(shared.textures[index].Get(), nullptr, &shared.targets[index])));
+  }
+  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(shared.textures[0].Get(), nullptr, &answer_view)));
+  static ID3D11ShaderResourceView* const view = answer_view.Get();
+  auto& host = st::internal::host;
+  host.textures = [] { return st::Textures{.answer = view, .answer_target = shared.targets[0].Get(), .alpha_target = shared.targets[1].Get(), .depth_target = shared.targets[2].Get()}; };
+  host.before_shared_writes = [](ID3D11DeviceContext*) {
+    ++shared.waits;
+    constexpr std::array<float, 4> STALE = {9.f, 9.f, 9.f, 9.f};
+    for (const auto& target : shared.targets) context->ClearUnorderedAccessViewFloat(target.Get(), STALE.data());
+  };
+  host.trace = [](ID3D11DeviceContext*) {
+    shared.waited_first = shared.waits == ++shared.traces;
+    shared.asked_answer = Read<Colour>(shared.textures[0].Get());
+    shared.asked_alpha = Read<std::array<uint8_t, 2>>(shared.textures[1].Get());
+    shared.asked_depth = Read<float>(shared.textures[2].Get());
+    constexpr std::array<float, 4> RED = {1.f, 0.f, 0.f, 0.5f};
+    context->ClearUnorderedAccessViewFloat(shared.targets[0].Get(), RED.data());
+    return shared.answers;
+  };
+  const auto held = [&] {
+    game.depth->AddRef();
+    return game.depth->Release();
+  };
+  const ULONG held_before = held();
+  const std::vector<size_t> order = {0, 1, 2};
+  const Lists lists = DrawLeaves(game, order, true, .55f, 1);
+  const auto reference = LayLists(game, false);
+  // The game's own work that the request comes between.
+  const auto game_view = Texture<float>(8, 8, DXGI_FORMAT_R32_FLOAT, std::vector<float>(64, 1.f));
+  ComPtr<ID3D11ComputeShader> game_shader;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(game.past_code.data(), game.past_code.size(), nullptr, &game_shader)));
+  context->CSSetShader(game_shader.Get(), nullptr, 0);
+  context->CSSetShaderResources(0, 1, game_view.GetAddressOf());
+  bool replaced = false;
+  const auto laid = LayLists(game, true, DXGI_FORMAT_R16G16B16A16_FLOAT, &replaced);
+  const auto alpha = Read<std::array<uint8_t, 2>>(st::internal::objects.alpha.texture.Get());
+  const auto depth = Read<uint32_t>(game.depth.Get());
+  uint32_t answers_wrong = 0;
+  uint32_t alphas_wrong = 0;
+  uint32_t depths_wrong = 0;
+  uint32_t layers = 0;
+  uint32_t walls = 0;
+  for (size_t pixel = 0; pixel < alpha.size(); ++pixel) {
+    answers_wrong += (shared.asked_answer[pixel][3] == -1.f ? 0u : 1u);
+    alphas_wrong += (shared.asked_alpha[pixel] == alpha[pixel] ? 0u : 1u);
+    layers += (alpha[pixel][0] != 0 ? 1u : 0u);
+    const float drawn = static_cast<float>(static_cast<double>(depth[pixel] & 0xFFFFFFu) / 0xFFFFFF);
+    walls += (drawn < 1.f ? 1u : 0u);
+    depths_wrong += (std::abs(shared.asked_depth[pixel] - drawn) < 1e-6f ? 0u : 1u);
+  }
+  std::printf("  %u layer pixels, %u with something behind them, wrong: %u answers, %u alphas, %u depths\n", layers, walls, answers_wrong, alphas_wrong, depths_wrong);
+  Bar("asked once, behind the wait for the last use of the textures", shared.traces == 1 && shared.waited_first);
+  Bar("asked with no answer everywhere", answers_wrong == 0);
+  Bar("asked with the nearest layer's alpha and the mark", alphas_wrong == 0 && layers > 50000);
+  Bar("asked with the game's depth, not the layers'", depths_wrong == 0 && walls > 10000);
+  uint32_t reds = 0;
+  uint32_t wrong = 0;
+  constexpr std::array<uint16_t, 4> RED = {0x3D00, 0x3000, 0x2C00, 0x3C00};
+  for (size_t pixel = 0; pixel < laid.size(); ++pixel) {
+    const bool lays = lists.heads[pixel] != UINT32_MAX && alpha[pixel][0] > 0 && alpha[pixel][1] == 0;
+    reds += (lays ? 1u : 0u);
+    wrong += (laid[pixel] != (lays ? RED : reference[pixel]) ? 1u : 0u);
+  }
+  Bar(std::format("the answer laid at {} pixels, {} wrong", reds, wrong), replaced && reds > 50000 && wrong == 0);
+  Bar("the game's depth is not held behind it", held() == held_before);
+  shared.answers = false;
+  DrawLeaves(game, order, true, .55f, 1);
+  Bar("no answer: the game's bytes, its shader left bound", LayLists(game, true, DXGI_FORMAT_R16G16B16A16_FLOAT, &replaced) == reference && !replaced);
+  shared.answers = true;
+  DrawLeaves(game, order, true, .55f, 1);
+  LayLists(game, true, DXGI_FORMAT_R8G8B8A8_UNORM, &replaced);
+  Bar("a target without light above 1: nothing asked", !replaced && shared.traces == 2);
+  DrawLeaves(game, order, true);
+  st::OnPresent();
+  Bar("a frame without its laying pass: the depth is let go at the present", held() == held_before);
+  host.textures = nullptr;
+}
+
 void Life(Game* game) {
   const auto references = [&] {
     game->depth->AddRef();
@@ -587,6 +696,7 @@ void Life(Game* game) {
 int main(int argc, char** arguments) {
   REQUIRE(argc > 3);
   const std::string_view cell = arguments[1];
+  if (cell == "ask") SetEnvironmentVariableA("RENODX_TW_SEE_THROUGH", "3");
   const auto adapter = tw_test::Adapter();
   REQUIRE(adapter);
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
@@ -612,6 +722,7 @@ int main(int argc, char** arguments) {
     if (all || cell == "range") Range(game);
     if (all || cell == "lay") Laying(game);
     if (all || cell == "life") Life(&game);
+    if (cell == "ask") Ask(game);
   }
   Bar(std::format("the game's bindings back behind every draw ({} wrong)", bindings_wrong), bindings_wrong == 0);
   Bar("the layer is drawn behind the rays' capture of the same draw", captured_first);

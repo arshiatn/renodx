@@ -146,7 +146,7 @@ struct BoundBuffer {
 struct Group {
   bool begun = false;
   Report report;
-  ComPtr<ID3D11Resource> depth;  // the game's
+  ComPtr<ID3D11Resource> depth;  // Asked::RAYS: the game's, till its laying pass or the present
 };
 
 // The game's bindings behind our draw of a layer, but for those object_motion.hpp puts back.
@@ -286,8 +286,12 @@ inline bool BeginDraw(ID3D11DeviceContext* native, const object_motion::LayerDra
   }
   if (!group.begun) {
     group.begun = true;
-    draw.depth->GetResource(group.depth.ReleaseAndGetAddressOf());
-    native->CopyResource(objects.depth.Get(), group.depth.Get());
+    ComPtr<ID3D11Resource> depth;
+    draw.depth->GetResource(depth.GetAddressOf());
+    native->CopyResource(objects.depth.Get(), depth.Get());
+    if (Test() == Asked::RAYS) {
+      group.depth = depth;
+    }
     constexpr std::array<float, 4> NONE = {};
     native->ClearRenderTargetView(objects.motion.rtv.Get(), NONE.data());
     native->ClearRenderTargetView(objects.alpha.rtv.Get(), NONE.data());
