@@ -1007,7 +1007,7 @@ int main(int argc, char** argv) {
       .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = kept.back()->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
   const ComPtr<ID3D12Resource> card_structure = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &card_geometry});
   // Cards that let every ray through (their record says smoke, rt_scene.hlsli AlphaPasses) one behind the other toward the camera from
-  // `first` on, then one that stops it: more than a ray with a cap asks (64, 256; past them the last card is culled with the others).
+  // `first` on, then one that stops it: more than a ray with a cap of 64 or 256 would ask (past them the last card is culled with the others).
   constexpr uint32_t DEEP_CARDS = 4000;
   constexpr std::array<std::array<uint32_t, 4>, 2> RECORDS = {{{}, {0u, 0u, 4u << 16, 0u}}};
   const ComPtr<ID3D12Resource> records = upload(RECORDS.data(), sizeof(RECORDS));
@@ -1214,13 +1214,13 @@ int main(int argc, char** argv) {
       std::printf("%s torch/%s: %u of 768 answers wrong; the still copy named by the byte 0xFD: %s\n", ok ? "ok  " : "FAIL", kind.name, wrong, (still_met == 1) ? "met" : "not met");
       failures += ok ? 0u : 1u;
       if (kind.conservative != nullptr) continue;  // its ray culls every card with an alpha test
-      // The deep cards between the torch and the places: Every Ray asks them all, the lower step's cap lets the leaves' through.
+      // The deep cards between the torch and the places: a ray that meets such cards asks them all, the leaves' at both steps, the grass's at Every Ray alone.
       uint32_t deep_wrong = 0;
       for (const uint8_t card : {SWAYING_GRASS, LEAVES}) {
         const ComPtr<ID3D12Resource> scene = make_scene(deep_cards({0.0, 0.0, 10.4}, 1.0, card));
         for (const uint32_t word : {0u, EVERY_RAY}) {
           const std::array<std::array<float, 4>, 64> texels = ask(scene.Get(), word);
-          deep_wrong += static_cast<uint32_t>(std::ranges::count_if(texels, [&](const auto& texel) { return texel[3] != 1.f || (texel[0] == 0.f) != (word != 0u); }));
+          deep_wrong += static_cast<uint32_t>(std::ranges::count_if(texels, [&](const auto& texel) { return texel[3] != 1.f || (texel[0] == 0.f) != (word != 0u || card == LEAVES); }));
         }
       }
       std::printf("%s torch/%s_deep: %u of 256 answers wrong behind %u cards that let the ray through and one that does not\n", (deep_wrong == 0) ? "ok  " : "FAIL", kind.name, deep_wrong, DEEP_CARDS);
