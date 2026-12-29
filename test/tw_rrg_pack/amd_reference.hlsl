@@ -22,8 +22,8 @@
 
 // Changed for RenoDX's test/tw_rrg_pack (tests.cpp): the lines of the denoiser sample's PathTracing.cs.hlsl that write the
 // denoiser's inputs (Samples/Denoisers/FidelityFX_Denoiser/dx12/shaders, SDK 2.4.0, :388-402, :421-447, :506-544), the
-// traced values read from textures in place of the sample's rays and the dither left out (it is 0 here); everything else as
-// AMD wrote it. UnitVector.hlsli comes whole from the kit, not a copy (run.ps1 checks its files' sha256).
+// traced values read from textures in place of the sample's rays, and the random number of its dither too (g_roll: tests.cpp's, the
+// one our pass draws); everything else as AMD wrote it. UnitVector.hlsli comes whole from the kit, not a copy (run.ps1 checks its files' sha256).
 // AMD_PACK: AMD's own packing on the registers of rt_rrg_pack.hlsl; AMD_SUN: u5 / u6 are the dominant light's distance and
 // the ambient occlusion, else the indirect light and the specular occlusion.
 // AMD_DECODE: AMD's own reading of a packed set (DenoisingCompose.cs.hlsl: Square and DecodeUnitVector_Octahedron).
@@ -37,6 +37,7 @@ Texture2D<float4> g_diffuse : register(t42);        // baseColor * (1 - metalnes
 Texture2D<float4> g_specularFactor : register(t43); // reflectance0 * brdf.x + brdf.y
 Texture2D<float4> g_traced : register(t45);         // radiance, hit distance; AMD_SUN: y the hit distance
 Texture2D<float> g_open : register(t46);            // the occlusion
+Texture2D<float> g_roll : register(t49);            // rngSampler's number
 
 RWTexture2D<unorm float4> g_normals : register(u2);
 RWTexture2D<unorm float4> g_specularAlbedo : register(u3);
@@ -63,7 +64,7 @@ namespace rr
         {
             const F32x3 nWorld         = normalize(g_normal[pixel].xyz);
             const F32   roughness      = saturate(g_roughness[pixel]);
-            const F32   dither         = 0.0f;
+            const F32   dither         = lerp(-1.0f, 1.0f, g_roll[pixel]) / 1024.0f;
             const F32x3 specularFactor = g_specularFactor[pixel].rgb;
 
             // sqrt encoding

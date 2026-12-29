@@ -1445,8 +1445,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       std::atomic_ref(shared->rt_volume_sun_frame).store(scene->SmokeSunFrame(), std::memory_order_release);
     }
     if (version >= 32) {
-      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u)
-                        | (scene->Sorts() ? 0u : twattila::dlaa_bridge::RT_DI_OK_NO_SORTING) | (scene->TakesMicromaps() ? 0u : twattila::dlaa_bridge::RT_DI_OK_NO_MICROMAPS);
+      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
+      // What the card can not is known once the scene has its device: one not made yet, or given up, says neither.
+      if (scene->Queue() != nullptr) {
+        answer |= (scene->Sorts() ? 0u : twattila::dlaa_bridge::RT_DI_OK_NO_SORTING) | (scene->TakesMicromaps() ? 0u : twattila::dlaa_bridge::RT_DI_OK_NO_MICROMAPS);
+      }
 #if defined(RENODX_RRG)
       if (ray_regeneration != nullptr) {
         answer |= ray_regeneration->Bits();

@@ -1291,6 +1291,7 @@ class RtScene12 {
                                                      nullptr, IID_PPV_ARGS(timestamp_readback_.GetAddressOf())))) {
         timestamps_.Reset();
       }
+      Name(timestamp_readback_.Get());
     }
     if (const HRESULT made = device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(queue_.GetAddressOf())); FAILED(made)) {
       return Fail(std::format("Ray tracing: no D3D12 queue (0x{:08X})", static_cast<uint32_t>(made)));
@@ -12294,7 +12295,7 @@ class RtScene12 {
             pair_confidence_.grid = grid;
             pair_confidence_.whole = true;
             pair_.held_frame = UINT32_MAX;
-            const auto make = [&](DXGI_FORMAT format, UINT descriptor, ComPtr<ID3D12Resource>* texture) {
+            const auto make = [&](DXGI_FORMAT format, UINT descriptor, ComPtr<ID3D12Resource>* texture, std::source_location where = std::source_location::current()) {
               const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
               const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = grid[0], .Height = grid[1], .DepthOrArraySize = 1,
                                                 .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
@@ -12302,6 +12303,7 @@ class RtScene12 {
                                                           IID_PPV_ARGS(texture->ReleaseAndGetAddressOf())))) {
                 pair_confidence_.whole = false;
               }
+              Name(texture->Get(), where);
               Written(texture->Get(), format, descriptor);
             };
             for (UINT lobe = 0; lobe < 2; ++lobe) {
@@ -14416,6 +14418,7 @@ class RtScene12 {
         light_pdf_.Reset();
         return false;
       }
+      Name(light_pdf_.Get());
     }
     return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);
   }
@@ -14888,7 +14891,7 @@ class RtScene12 {
     bool grass = false;  // RT_GRASS: its instances GRASS_INSTANCE
     bool has_corner_values = false;  // hit_materials_ has its corners: without them its draws have no material
     bool solid_cut_out = false;  // RT_SOLID_CUT_OUT: alpha-tested in its own group (CUT_OUT_INSTANCE), no light through it
-    bool thin = false;  // RT_THIN: cloth, among the solids, but the rays ask about it (RECORDS_ASKED)
+    bool thin = false;  // RT_THIN: cloth, among the solids, but the rays ask about it (GeometryFlags)
     // Instanced (RT_INSTANCED, add-ons v10-13): each instance's transform from the first one's space (its BLAS's),
     // their places from first_instance on. Always empty since OLDEST_VERSION 20 (R-683: no read-back, free_instances_
     // never taken); kept for the snapshot format (RecordingLayout).
@@ -15451,6 +15454,14 @@ class RtScene12 {
 
   static constexpr uint64_t Align(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
 
+  // Named by the line that makes it: a page fault's report (DRED) lists what lay there by name. Null, a making that failed: nothing.
+  // [NV: nvpro_core2 nvdx12/debug_util.hpp:106-112 NVDX12_DBG_NAME, DBGUTIL_FILE_LINE]
+  static void Name(ID3D12Object* object, std::source_location where = std::source_location::current()) {
+    if (object != nullptr) {
+      object->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+    }
+  }
+
   // `buffer` (default heap, UAV-capable) of `bytes` at least (in 64 KB steps; the old one released once the GPU is past
   // this request). False: no memory for it. Pass std::addressof(member): WRL's ComPtr operator& hands out a ComPtr* only
   // after releasing what it holds (ComPtrRef's operator T*), so GrowBuffer(&member, ...) made a new buffer at every call
@@ -15483,7 +15494,7 @@ class RtScene12 {
     };
   }
 
-  // Named by the line that makes it (DRED's page fault report). `state`: GENERIC_READ on an upload heap, COPY_DEST on a
+  // `state`: GENERIC_READ on an upload heap, COPY_DEST on a
   // read-back heap, RAYTRACING_ACCELERATION_STRUCTURE for an acceleration structure, else COMMON: D3D12 creates every
   // other default-heap buffer in COMMON whatever it is asked (debug layer WARNING #1328).
   // An acceleration structure is created in its state and stays in it: no barrier or promotion ever moves a buffer into
@@ -15500,7 +15511,7 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     ComPtr<ID3D12Resource> buffer;
     if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
-      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      Name(buffer.Get(), where);
       if (TestBuffers()) {
         buffers_made_.fetch_add(1, std::memory_order_relaxed);
       }
@@ -15516,7 +15527,7 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     ComPtr<ID3D12Resource> buffer;
     if (SUCCEEDED(device_->CreateReservedResource(&desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
-      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      Name(buffer.Get(), where);
       if (TestBuffers()) {
         buffers_made_.fetch_add(1, std::memory_order_relaxed);
       }
@@ -15588,6 +15599,7 @@ class RtScene12 {
         made.refused = device_->CreateHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf()));
       }
       if (FAILED(made.refused)) break;
+      heap->SetName(L"pool heap");
       made.heaps.push_back(std::move(heap));
     }
     return made;
@@ -18364,7 +18376,7 @@ class RtScene12 {
   // A texture of the helper's own at the shared textures' size, or at `size` (over `divisor`, rounded up; `extra_rows` more), and a
   // UAV of one at `descriptor`.
   bool Texture(DXGI_FORMAT format, ComPtr<ID3D12Resource>* resource, D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-               UINT divisor = 1, UINT extra_rows = 0, std::array<UINT, 2> size = {}) const {
+               UINT divisor = 1, UINT extra_rows = 0, std::array<UINT, 2> size = {}, std::source_location where = std::source_location::current()) const {
     D3D12_RESOURCE_DESC positions = positions_->GetDesc();
     if (size[0] != 0) {
       positions.Width = size[0];
@@ -18375,7 +18387,9 @@ class RtScene12 {
                                       .Height = ((positions.Height + divisor - 1) / divisor) + extra_rows,
                                       .DepthOrArraySize = 1, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1},
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-    return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource->GetAddressOf())));
+    const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource->GetAddressOf()));
+    Name(resource->Get(), where);
+    return SUCCEEDED(made);
   }
   // Whether a shader reads a UAV of `format` back.
   bool TypedLoads(DXGI_FORMAT format) const {
@@ -18605,6 +18619,7 @@ class RtScene12 {
     if (!signal->front) {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = front};
       if (FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(signal->front.GetAddressOf())))) return fail("NRD's inputs' pipeline failed");
+      Name(signal->front.Get());
 #if defined(RENODX_RECORDER)
       KeepCode(signal->front.Get(), front.pShaderBytecode, front.BytecodeLength);
 #endif
@@ -18976,6 +18991,7 @@ class RtScene12 {
                                         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}};
       const bool made = SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
                                                                    IID_PPV_ARGS(environment_cube_.ReleaseAndGetAddressOf())));
+      Name(environment_cube_.Get());
       environment_count_ = 0;
       // Without memory too: the last cube is gone, and the fog on the rays' ways still reads t34. Empty views, never ones onto freed memory.
       for (UINT table = 0; table < TABLES; ++table) {
@@ -19063,6 +19079,7 @@ class RtScene12 {
       ID3D12RootSignature* const root = (pass == SkyBake::BLOCKS ? sky_bake_.encoder_root : sky_bake_.root).Get();
       const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root, .CS = {.pShaderBytecode = programs[pass].data(), .BytecodeLength = programs[pass].size()}};
       device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(sky_bake_.pipelines[pass].ReleaseAndGetAddressOf()));
+      Name(sky_bake_.pipelines[pass].Get());
     });
     const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SkyBake::DESCRIPTORS,
                                              .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -19110,12 +19127,14 @@ class RtScene12 {
     const auto started = std::chrono::steady_clock::now();
     const bool programs_ready = sky_bake_.heap != nullptr;
     if (!MakeSkyPrograms()) return refuse("its passes could not be made");
-    const auto texture = [&](uint32_t side, uint16_t slices, uint32_t mips, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
+    const auto texture = [&](uint32_t side, uint16_t slices, uint32_t mips, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
+                             std::source_location where = std::source_location::current()) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = side, .Height = side, .DepthOrArraySize = slices,
                                         .MipLevels = static_cast<UINT16>(mips), .Format = format, .SampleDesc = {.Count = 1}, .Flags = flags};
       ComPtr<ID3D12Resource> resource;
       device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource.GetAddressOf()));
+      Name(resource.Get(), where);
       return resource;
     };
     constexpr D3D12_RESOURCE_FLAGS WRITABLE = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -19335,6 +19354,7 @@ class RtScene12 {
                                                       IID_PPV_ARGS(kept_positions_.GetAddressOf())))) {
             return false;
           }
+          Name(kept_positions_.Get());
           WriteLastPlaces();
         }
         copied_frame_ = UINT32_MAX;
@@ -19445,6 +19465,7 @@ class RtScene12 {
                                                       IID_PPV_ARGS(water_positions_.GetAddressOf())))) {
             return false;
           }
+          Name(water_positions_.Get());
         }
         water_frame_ = UINT32_MAX;
         return true;
@@ -19716,16 +19737,18 @@ class RtScene12 {
       }
       return *resource != nullptr;
     };
-    const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format, UINT divisor) {
-      return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, divisor);
+    const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format, UINT divisor, std::source_location where = std::source_location::current()) {
+      return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, divisor, 0, {}, where);
     };
     const auto surface_copy = [&] {
       if (light_surface_previous_) return true;
       D3D12_RESOURCE_DESC desc = light_surface_->GetDesc();
       desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                        IID_PPV_ARGS(light_surface_previous_.GetAddressOf())));
+      const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                            IID_PPV_ARGS(light_surface_previous_.GetAddressOf()));
+      Name(light_surface_previous_.Get());
+      return SUCCEEDED(made);
     };
     // The first piece that could not be made (none: all of them).
     const char* failed = nullptr;
@@ -19994,8 +20017,8 @@ class RtScene12 {
         }
         return *resource != nullptr;
       };
-      const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format) {
-        return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, 0, {width, height});
+      const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format, std::source_location where = std::source_location::current()) {
+        return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, 0, {width, height}, where);
       };
       const auto psr_planes = [&] {
         if (pt_psr_[0]) return true;
@@ -20015,6 +20038,7 @@ class RtScene12 {
             pt_psr_ = {};
             return false;
           }
+          Name(pt_psr_[plane].Get());
         }
         mirrors_.Set(handles);
         return true;
@@ -20254,6 +20278,7 @@ class RtScene12 {
                                                 IID_PPV_ARGS(sun_rays_.GetAddressOf())))) {
       return false;
     }
+    Name(sun_rays_.Get());
     device_->CreateUnorderedAccessView(sun_rays_.Get(), nullptr, &SUN_RAYS_VIEW, Descriptor(SUN_RAYS));
     return true;
   }
@@ -25007,6 +25032,8 @@ class RtScene12 {
     // signal unused for a while gives its memory back.
     bool nrd_sun = false;
     bool nrd_ambient = false;
+    // [AMD: denoising.md:305 advises the occlusion and the matte bounce in one context; ours go into two: the bounce is traced in a
+    // later request and at a size of its own.]
     // AMD FSR Ray Regeneration (R-2413): what it takes of this trace; `rrg_runs`: it denoises this frame's rays, unseen beside NRD or
     // (`rrg_shows`) in its place. The rays are white noise then, for NRD beside it too; the AO keeps
     // NRD's form and reach (`ao_hit_distance`).
@@ -25145,6 +25172,7 @@ class RtScene12 {
         const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
                                                         .CS = {std::data(RT_NRD_FRONT_SUN_AMBIENT), std::size(RT_NRD_FRONT_SUN_AMBIENT)}};
         nrd_front_both_failed_ = FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(nrd_front_both_.GetAddressOf())));
+        Name(nrd_front_both_.Get());
         if (nrd_front_both_failed_) {
           slow_report_ += std::format("{}[TW ray tracing] NRD: the one front's pipeline failed: two fronts", slow_report_.empty() ? "" : "\n");
         }
@@ -25326,6 +25354,7 @@ class RtScene12 {
       ComPtr<ID3D12Resource> masks;
       const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                                             IID_PPV_ARGS(masks.GetAddressOf()));
+      Name(masks.Get());
       void* mapped = nullptr;
       HRESULT map_result = E_FAIL;
       if (upload) {
@@ -25389,6 +25418,7 @@ class RtScene12 {
                  FAILED(result)) {
         failed = "its texture's CreateCommittedResource";
       }
+      Name(table.Get());
       if (!failed.empty()) {
         lobe_weight_unmade_ = true;
         // The HRESULT only where the step has one (Map, CreateCommittedResource; d7hd N2).
@@ -27254,6 +27284,7 @@ class RtScene12 {
                            info->localConstantBufferDesc.registerIndex, info->localConstantBufferDesc.maxDataSize);
         return false;
       }
+      Name(made.state.Get());
     }
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = OMM_DESCRIPTORS,
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -28032,7 +28063,8 @@ class RtScene12 {
   // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_ and material_twins_ for a build
   // that has a twin, and slow_report_ and sorted_twins_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
   // (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
-  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
+  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr,
+               std::source_location where = std::source_location::current()) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
     const auto note_neeat_twin = [&] {
 #if defined(RENODX_NEEAT)
@@ -28058,6 +28090,7 @@ class RtScene12 {
         pipelines_ahead_.erase(ahead);
         *state = made.get();
         if (*state) {
+          Name(state->Get(), where);
           if (result != nullptr) {
             *result = S_OK;
           }
@@ -28085,6 +28118,7 @@ class RtScene12 {
       *result = made_result;
     }
     const bool made = SUCCEEDED(made_result);
+    Name(state->Get(), where);
 #if defined(RENODX_RECORDER)
     if (made) {
       KeepCode(state->Get(), code, bytes);
@@ -28096,8 +28130,10 @@ class RtScene12 {
     return made;
   }
   // A ray generation shader of the scene's root signature (rt_ray_generation.hpp).
-  ComPtr<ID3D12StateObject> MakeRayGeneration(std::span<const unsigned char> code, const wchar_t* name, uint8_t* record, HRESULT* result = nullptr) {
+  ComPtr<ID3D12StateObject> MakeRayGeneration(std::span<const unsigned char> code, const wchar_t* name, uint8_t* record, HRESULT* result = nullptr,
+                                              std::source_location where = std::source_location::current()) {
     ComPtr<ID3D12StateObject> made = dlaa_helper::MakeRayGeneration(device_.Get(), root_signature_.Get(), code, name, record, result);
+    Name(made.Get(), where);
 #if defined(RENODX_RECORDER)
     if (made) {
       KeepCode(made.Get(), code.data(), code.size());
@@ -28744,11 +28780,12 @@ class RtScene12 {
                                          .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED};
       ComPtr<ID3D12Heap> heap;
       if (FAILED(device_->CreateHeap(&heap_desc, IID_PPV_ARGS(heap.GetAddressOf())))) return nullptr;
+      Name(heap.Get(), where);
       room.heaps.push_back(std::move(heap));
     }
     ComPtr<ID3D12Resource> buffer;
     if (SUCCEEDED(device_->CreatePlacedResource(room.heaps[room.heap].Get(), room.used, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
-      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      Name(buffer.Get(), where);
       room.used += taken;
     }
     return buffer;

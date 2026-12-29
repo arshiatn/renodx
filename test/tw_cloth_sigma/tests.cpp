@@ -1130,7 +1130,7 @@ int main(int argc, char** argv) {
   say(arms[1].wrong > 1000, "C1 PLANTED FAULT cloth without a distance: seen");
   say(arms[1].wrong_sample == 0, "C1 the arm lit is NRD-Sample's form");
   say(arms[2].measured[0].raw_largest <= 0.01, "C2 the rays at the flag's coloured edge are the truth's");
-  say(arms[3].measured[0].raw_largest > 0.01, "C2 PLANTED FAULT the cloth's filter taken twice: seen");
+  say(arms[3].measured[0].raw_largest > 0.1, "C2 PLANTED FAULT the cloth's filter taken twice: seen");
   say(now[0].largest <= (now[2].largest * (1.f - FLAG_LIGHT[2]) * 1.25) + 0.01, "C2b the flag's coloured edge");
   say(now[1].largest <= (now[2].largest * FLAG_LIGHT[0] * 1.25) + 0.01, "C3 the board's edge behind the flag");
   say(now[0].error <= (now[2].error * 1.25) + 0.01 && now[0].flicker <= (now[2].flicker * 1.25) + 0.002, "C4 the flag's coloured edge is filtered");

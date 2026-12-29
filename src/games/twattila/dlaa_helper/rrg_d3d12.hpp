@@ -738,8 +738,12 @@ inline bool RrgMakeTexture(ID3D12Device* device, const std::array<uint32_t, 2>& 
       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
   };
   *texture = {.format = format};
-  return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                   IID_PPV_ARGS(texture->resource.GetAddressOf())));
+  if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                             IID_PPV_ARGS(texture->resource.GetAddressOf())))) {
+    return false;
+  }
+  texture->resource->SetName(L"AMD Ray Regeneration texture");
+  return true;
 }
 
 // What a dispatch gets beside its signals, packed (rt_rrg_constants.h u0-u4; H linearDepth .. diffuseAlbedo): one set for every
@@ -890,6 +894,7 @@ class RrgContext {
         *error = "AMD FSR Ray Regeneration: one of our passes failed";
         return false;
       }
+      (*pipeline)->SetName(L"AMD Ray Regeneration program");
     }
     const auto make_buffer = [&](D3D12_HEAP_TYPE type, uint64_t bytes, ComPtr<ID3D12Resource>* buffer) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = type};
@@ -906,7 +911,9 @@ class RrgContext {
       const D3D12_RESOURCE_STATES state = (type == D3D12_HEAP_TYPE_UPLOAD)     ? D3D12_RESOURCE_STATE_GENERIC_READ
                                           : (type == D3D12_HEAP_TYPE_READBACK) ? D3D12_RESOURCE_STATE_COPY_DEST
                                                                                : D3D12_RESOURCE_STATE_COMMON;
-      return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer->GetAddressOf())));
+      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer->GetAddressOf())))) return false;
+      (*buffer)->SetName(L"AMD Ray Regeneration buffer");
+      return true;
     };
     const D3D12_DESCRIPTOR_HEAP_DESC shown = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SLOTS * SLOT_DESCRIPTORS,
                                               .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
