@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -395,6 +396,7 @@ int main(int argc, char** argv) {
     transition(counts.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     CHECK(SUCCEEDED(list->Close()));
     ID3D12CommandList* const lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     ++submitted;
     CHECK(SUCCEEDED(queue->Signal(fence.Get(), submitted)) && SUCCEEDED(fence->SetEventOnCompletion(submitted, nullptr)));

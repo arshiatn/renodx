@@ -70,6 +70,11 @@ for name, commit in (("base", BASE), ("parent", "405fd55fc")):
             sys.exit(f"rt_core.hpp of {commit}: {old} is {text.count(old)} times there")
         text = text.replace(old, new)
     (out / f"rt_core_{name}.hpp").write_bytes(text.encode("utf-8"))
+    # And the table of torch places as it was with it: the graphics card makes it since 525873bec.
+    tables = ("rt_light_table.hpp", "rt_light_table.h")
+    for file in tables:
+        (out / f"{name}_{file}").write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{commit}:src/games/twattila/{file}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
     (out / f"{name}.yaml").write_text(json.dumps({"version": 0, "case-sensitive": "false", "use-external-names": "false", "roots": [
         {"name": (repo / core).parent.resolve().as_posix(), "type": "directory", "contents": [
-            {"name": "rt_core.hpp", "type": "file", "external-contents": (out / f"rt_core_{name}.hpp").resolve().as_posix()}]}]}, indent=1), encoding="utf-8")
+            {"name": file, "type": "file", "external-contents": (out / made).resolve().as_posix()}
+            for file, made in (("rt_core.hpp", f"rt_core_{name}.hpp"), *((file, f"{name}_{file}") for file in tables))]}]}, indent=1), encoding="utf-8")

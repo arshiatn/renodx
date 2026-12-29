@@ -57,6 +57,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "src/games/twattila/attila64_plugin/plugin_block.h"
 #include "src/utils/directx.hpp"
 #include "src/utils/float16.hpp"
@@ -1141,6 +1142,7 @@ int RunD3D12() {
     list->ResourceBarrier(1, &barrier);
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     chain->Present(0, 0);
     queue->Signal(fence.Get(), frame);

@@ -166,7 +166,7 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     // Unbiased is held against it by picture (R-3267).
     {"RayTracedTorchQuality", {0.f, 0.f, 0.f, 2.f}},
     {"RayTracedNrdExact", {0.f, 0.f, 0.f, 0.f}},  // who runs NRD in Ray Reconstruction's place has a weak card (ATN 12-28)
-    // [OURS: about 1 ms near water that slower cards save (ATN 2026-12-26)] As the reflections: Low takes them, back only where it took them.
+    // [OURS OP-434: about 1 ms near water that slower cards save (ATN 2026-12-26)] As the reflections: Low takes them, back only where it took them.
     {CAUSTICS_ROW, {0.f, 1.f, 1.f, 1.f}},
 });
 

@@ -958,7 +958,7 @@ constexpr uint32_t RT_SCENE_KEEP_LAST = 65536;
 // NRD Exact Light (off without it; older helpers ignore it): NRD's denoisers that hold light, the Light Bounce's, the torches' and the
 // reflections', keep it in 32 bits [NV: NRDIntegration.h:203-204 promoteFloat16to32; NRD issue 83], and where NRD cleans ReSTIR GI with
 // the ray-traced bias correction, its shares are weighed by RTXDI's ReSTIR PT rule and its bright spots held back by RTXDI's own filter
-// (rt_gi_bridge.hlsli). [OURS: the three as one row; together they bring that light to .2 % of exact.]
+// (rt_gi_bridge.hlsli). [OURS OP-642: the three as one row; together they bring that light to .2 % of exact.]
 // It holds for every request of the frame: they read their frame's trace's.
 constexpr uint32_t RT_SCENE_NRD_EXACT = 1u << 30;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
