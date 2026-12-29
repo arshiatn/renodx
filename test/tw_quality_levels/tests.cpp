@@ -890,7 +890,7 @@ static bool RestirPt() {
   EXPECT(game.Value(TORCHES) == 2.f && game.Shown() == "Ultra" && core::SettingsOf(game.rays, game.aa, 1.f).torch_quality == 4u);
   game.Press("RT/PT");
   EXPECT(game.Value(TORCHES) == 0.f && game.Shown() == "High" && !game.Row(TORCHES)->is_enabled());
-  for (const float gi : {page::GI_PATHS, page::GI_UNIFIED}) {
+  for (const int gi : {page::GI_PATHS, page::GI_UNIFIED}) {
     page::ChooseGi(b, gi);
     for (const float look : {0.f, 1.f}) {
       for (const float reconstructs : {0.f, 1.f}) {
