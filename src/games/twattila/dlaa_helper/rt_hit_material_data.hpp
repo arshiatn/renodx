@@ -27,6 +27,7 @@
 
 #include "../dlaa_bridge.h"
 #include "../rt_material_forms.h"
+#include "./nrd_d3d12.hpp"  // SigmaFault
 
 namespace twattila::dlaa_helper {
 
@@ -581,7 +582,7 @@ class HitMaterialData {
   void ReadShared() const {
     Read(14, shared_[1].Get(), 16, dlaa_bridge::RT_INSTANCE_VALUES * (dlaa_bridge::RT_INSTANCE_VALUE_BYTES / 16));
     // As long as the add-on made it: the see-through layers' stand behind the ground's (RT_LAYER_CONSTANTS_FIRST).
-    Read(15, shared_[2].Get(), 16, static_cast<UINT>((shared_[2] ? shared_[2]->GetDesc().Width : dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES) / 16));
+    Read(15, shared_[2].Get(), 16, static_cast<UINT>(((shared_[2] && !SigmaFault(L"layer_constants")) ? shared_[2]->GetDesc().Width : dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES) / 16));
     Read(26, shared_[3].Get(), dlaa_bridge::RT_VERTEX_VALUE_BYTES, dlaa_bridge::RT_MOVING_VALUES);
   }
   void Written(UINT shader_register, ID3D12Resource* resource, UINT stride, UINT count) const {

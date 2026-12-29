@@ -12724,7 +12724,9 @@ class RtScene12 {
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, layer_scene_.Corners()->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, layer_scene_.LeftOut()->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());
-      list->Dispatch(std::min(scene_groups, 65535u), (scene_groups + 65534) / 65535, 1);
+      if (!SigmaFault(L"layer_garbage")) {
+        list->Dispatch(std::min(scene_groups, 65535u), (scene_groups + 65534) / 65535, 1);
+      }
       hit_materials_.WordsWritten(list, false);
       const std::array<D3D12_RESOURCE_BARRIER, 2> scene_written = {
           Transition(records_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -14766,6 +14768,9 @@ class RtScene12 {
       return refuse(LayersRefused::MEMORY, std::format("no room (needs {} MB, {} MB free)", plan->new_bytes >> 20, FreeVideoRoom().bytes >> 20));
     }
     layers_wait_ = 0;
+    if (SigmaFault(L"layer_order")) {
+      std::ranges::sort(plan->order);
+    }
     if (layer_scene_.Corners() != corners) {
       if (!WaitFor(own_value_)) return false;
       for (UINT table = 0; table < TABLES; ++table) WritePieceView(table, LayerScene::PIECE);
@@ -14773,7 +14778,7 @@ class RtScene12 {
     for (size_t index = 0; index < tables.surfaces.size(); ++index) {
       dlaa_bridge::RtSurface& surface = tables.surfaces[index];
       std::ranges::fill(surface.padding, 0u);
-      surface.first_vertex = (LayerScene::PIECE << CORNER_PIECE_SHIFT) + shared.rt_layer_draws[index].first_corner;
+      surface.first_vertex = (SigmaFault(L"layer_piece") ? 0u : LayerScene::PIECE << CORNER_PIECE_SHIFT) + shared.rt_layer_draws[index].first_corner;
     }
     return true;
   }
@@ -16036,7 +16041,7 @@ class RtScene12 {
     device_->CreateShaderResourceView(nullptr, &scene, Descriptor(table + LAYER_SCENE));
     const D3D12_SHADER_RESOURCE_VIEW_DESC values = {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                     .Buffer = {.NumElements = own ? dlaa_bridge::RT_LAYER_CORNERS : 1u, .StructureByteStride = dlaa_bridge::RT_VERTEX_VALUE_BYTES}};
-    device_->CreateShaderResourceView(own ? layer_scene_.Values() : nullptr, &values, Descriptor(table + LAYER_VALUES));
+    device_->CreateShaderResourceView((own && !SigmaFault(L"layer_values")) ? layer_scene_.Values() : nullptr, &values, Descriptor(table + LAYER_VALUES));
     read(own ? see_through_alpha_.Get() : nullptr, DXGI_FORMAT_R8G8_UNORM, LAYER_ALPHA);
     if (own) {
       read(see_through_depth_.Get(), DXGI_FORMAT_R32_FLOAT, LATE_DEPTH);
