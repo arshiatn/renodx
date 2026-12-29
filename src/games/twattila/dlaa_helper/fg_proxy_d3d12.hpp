@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -33,6 +34,7 @@
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
+#include "fg_ui_colour.h"  // dxc -Fh (build.ps1)
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, amd_fidelityfx_loader_dx12.dll
 // and amd_fidelityfx_framegeneration_dx12.dll next to the helper. Its Kits\FidelityFX\docs\license.md names these headers
 // and its signedbin DLLs under MIT (the files it does not name: AMD's binary-only licence); it ships with the DLLs.
@@ -57,7 +59,9 @@
 // for the addon's fence value, copies the frame into the proxy's back buffer, hands over the depth, motion and HUD-less image,
 // signals the next value and presents (the proxy adds its frame there, on this queue). XeSS copies its inputs in that list;
 // FSR's prepare pass reads depth and motion in it, but it reads the HUD-less image at the present, after the game may have
-// written the next one: hence the copy. The chain is made beside the requests (a cold start is long, and over 20 s the addon
+// written the next one: hence the copy. With the HUD's own opacity (Shared::fg_hud_alpha) FSR gets the HUD-less image as its frame
+// and the HUD as a picture of its own, which its chain lays over the rendered and the generated frames [AMD: FidelityFX SDK 2.4.0
+// frame-interpolation-api.md "UI Composition", its second way; sample fsrapirendermodule.cpp:1870-1886]. The chain is made beside the requests (a cold start is long, and over 20 s the addon
 // would give up on the helper): the game's own image shows until then, and whenever a size or format needs a new chain.
 namespace twattila::dlaa_helper {
 
@@ -190,17 +194,42 @@ class ProxyFrameGeneration12 {
     format_ = frame_desc.Format;
     if (backend_ == dlaa_bridge::FG_BACKEND_FSR) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      const D3D12_RESOURCE_DESC copy_desc = {
+      D3D12_RESOURCE_DESC desc = {
           .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
           .Width = width_,
           .Height = height_,
           .DepthOrArraySize = 1,
           .MipLevels = 1,
-          .Format = format_,
+          .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
           .SampleDesc = {.Count = 1},
+          .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
       };
-      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &copy_desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
-                                                  IID_PPV_ARGS(hudless_copy_.GetAddressOf())))) {
+      // The HUD's own picture and its pass (fg_ui.cs_6_0.hlsl FG_UI_COLOUR). Not to be had: FSR's other way, below.
+      if (version >= dlaa_bridge::FG_HUD_ALPHA_VERSION && shared.fg_hud_alpha != 0) {
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.CS = {.pShaderBytecode = FG_UI_COLOUR, .BytecodeLength = sizeof(FG_UI_COLOUR)}};
+        const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 4,
+                                                      .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        if (open(shared.fg_hud_alpha, IID_PPV_ARGS(hud_alpha_.GetAddressOf()))
+            && SUCCEEDED(device_->CreateRootSignature(0, FG_UI_COLOUR, sizeof(FG_UI_COLOUR), IID_PPV_ARGS(ui_signature_.ReleaseAndGetAddressOf())))
+            && SUCCEEDED(device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(ui_pipeline_.ReleaseAndGetAddressOf())))
+            && SUCCEEDED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(ui_heap_.ReleaseAndGetAddressOf())))
+            && SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                          IID_PPV_ARGS(ui_.GetAddressOf())))) {
+          D3D12_CPU_DESCRIPTOR_HANDLE place = ui_heap_->GetCPUDescriptorHandleForHeapStart();
+          for (ID3D12Resource* input : {frame_.Get(), hudless_.Get(), hud_alpha_.Get()}) {
+            device_->CreateShaderResourceView(input, nullptr, place);
+            place.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+          }
+          device_->CreateUnorderedAccessView(ui_.Get(), nullptr, nullptr, place);
+        } else {
+          reshade::log::message(reshade::log::level::warning,
+                                "[TW DLAA helper] FSR Frame Generation: the HUD's own picture could not be made: Smooth Battle Behind HUD does nothing.");
+        }
+      }
+      desc.Format = format_;
+      desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+      if (!ui_ && FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                          IID_PPV_ARGS(hudless_copy_.GetAddressOf())))) {
         Close();
         window_.Hide();
         return false;
@@ -215,6 +244,8 @@ class ProxyFrameGeneration12 {
     frame_.Reset();
     hudless_.Reset();
     hudless_copy_.Reset();
+    hud_alpha_.Reset();
+    ui_.Reset();
     depth_.Reset();
     motion_xy_.Close();
     own_motion_xy_.Close();
@@ -373,33 +404,74 @@ class ProxyFrameGeneration12 {
     // Kept until a frame with its inputs has said it, as fg_d3d12.hpp's [AMD: frame-interpolation-api.md :48, :126].
     const bool reset = after_hidden_ || shared->reset != 0;
     after_hidden_ = !inputs;
+    // FSR with the HUD as its own picture. Asked before anything is recorded: where AMD does not take it the frame keeps its HUD.
+    bool layered = hudless_valid && ui_;
+#if defined(RENODX_FSR_FG)
+    if (backend_ == dlaa_bridge::FG_BACKEND_FSR) {
+      // Every frame: a registered picture lies over all frames, also while nothing is generated [AMD: frame-interpolation-api.md "UI
+      // Composition"], so a menu takes it back. AMD copies it at the present (its double buffering): the next frame may write it again.
+      const ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 hud = {
+          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12},
+          .uiResource = (layered ? ffxApiGetResourceDX12(ui_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{}),
+          .flags = (layered ? static_cast<uint32_t>(FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA
+                                                    | FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING)
+                            : 0u),
+      };
+      if (const ffxReturnCode_t registered = FfxCaught([&] { return fsr_.Configure(&fsr_chain_, &hud.header); }); registered != FFX_API_RETURN_OK) {
+        failure_ = std::format("its HUD picture was not taken (code {})", registered);
+        layered = false;
+      }
+    }
+#endif
+    // The draws' own opacity is this frame's; else the pass takes the difference of the two pictures alone. The layered way stays, so that
+    // AMD's second buffer is not made and freed in turn.
+    const bool own_opacity = layered && shared->fg_hud_alpha_written != 0;
     const auto now = std::chrono::steady_clock::now();
     const float frame_ms = (last_time_ == std::chrono::steady_clock::time_point{} ? 16.699656f : std::chrono::duration<float, std::milli>(now - last_time_).count());
     last_time_ = now;
 
     // The shared textures decay to COMMON. FSR's prepare pass reads depth and motion in its list, XeSS copies them there.
     const D3D12_RESOURCE_STATES input_state = (backend_ == dlaa_bridge::FG_BACKEND_FSR ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE);
-    std::array<D3D12_RESOURCE_BARRIER, 6> barriers;
+    const D3D12_RESOURCE_STATES picture_state =
+        (layered ? D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE);
+    std::array<D3D12_RESOURCE_BARRIER, 7> barriers;
     UINT barrier_count = 0;
     const auto transition = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
       barriers[barrier_count++] = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                                    .Transition = {.pResource = resource, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                                                   .StateBefore = before, .StateAfter = after}};
     };
-    transition(frame_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    transition(hudless_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition(frame_.Get(), D3D12_RESOURCE_STATE_COMMON, picture_state);
+    transition(hudless_.Get(), D3D12_RESOURCE_STATE_COMMON, picture_state);
     transition(target.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
     if (inputs) {
       transition(depth_.Get(), D3D12_RESOURCE_STATE_COMMON, input_state);
       transition(motion, D3D12_RESOURCE_STATE_COMMON, input_state);
     }
     if (hudless_copy_) transition(hudless_copy_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (layered) transition(ui_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (own_opacity) transition(hud_alpha_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     slot.list->ResourceBarrier(barrier_count, barriers.data());
-    slot.list->CopyResource(target.Get(), frame_.Get());
+    slot.list->CopyResource(target.Get(), (layered ? hudless_.Get() : frame_.Get()));
+    if (layered) {
+      ID3D12DescriptorHeap* heap = ui_heap_.Get();
+      slot.list->SetDescriptorHeaps(1, &heap);
+      slot.list->SetComputeRootSignature(ui_signature_.Get());
+      slot.list->SetPipelineState(ui_pipeline_.Get());
+      slot.list->SetComputeRootDescriptorTable(0, ui_heap_->GetGPUDescriptorHandleForHeapStart());
+      // As fg_d3d12.hpp's: a difference past 2.5 of the format's steps is UI.
+      const bool ten_bits = format_ == DXGI_FORMAT_R10G10B10A2_UNORM;
+      const std::array<uint32_t, 6> constants = {width_, height_, std::bit_cast<uint32_t>(2.5f / (ten_bits ? 1023.f : 255.f)), 0u,
+                                                 (ten_bits && !chain_sdr_ ? 1u : 0u), (own_opacity ? 1u : 0u)};
+      slot.list->SetComputeRoot32BitConstants(1, static_cast<UINT>(constants.size()), constants.data(), 0);
+      slot.list->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+    }
 
 #if defined(RENODX_FSR_FG)
     if (backend_ == dlaa_bridge::FG_BACKEND_FSR) {
-      if (hudless_valid) slot.list->CopyResource(hudless_copy_.Get(), hudless_.Get());
+      // One of AMD's ways for the HUD: with its own picture there is no HUD-less one beside.
+      const bool hudless_given = hudless_valid && hudless_copy_;
+      if (hudless_given) slot.list->CopyResource(hudless_copy_.Get(), hudless_.Get());
       // The heat haze bent the finished picture: where each of its pixels stands in the depth and the motion [AMD:
       // frame-interpolation-api.md "Distortion Field", "2-component (R,G) texture"]. In a copy of the helper's own, as the HUD-less
       // image: it is read at the present. COMMON after its list, so it is a shader's to read there without a barrier.
@@ -421,7 +493,7 @@ class ProxyFrameGeneration12 {
           },
           .frameGenerationCallbackUserContext = this,
           .frameGenerationEnabled = inputs,
-          .HUDLessColor = (hudless_valid ? ffxApiGetResourceDX12(hudless_copy_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{}),
+          .HUDLessColor = (hudless_given ? ffxApiGetResourceDX12(hudless_copy_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{}),
           .onlyPresentGenerated = ONLY_GENERATED,
           .generationRect = {.left = 0, .top = 0, .width = static_cast<int32_t>(width_), .height = static_cast<int32_t>(height_)},
           .frameID = frame,
@@ -569,7 +641,11 @@ class ProxyFrameGeneration12 {
           const std::string frames = (counted ? std::format("{:.1f} frames presented per rendered frame", static_cast<float>(present_count - fsr_present_count_) / 30.f) : std::string("started"));
           if (counted) presented_ = std::min(static_cast<uint32_t>(std::lround(static_cast<float>(present_count - fsr_present_count_) / 30.f)), 255u);
           fsr_present_count_ = present_count;
-          status_ = std::format("AMD FSR Frame Generation {}: {}{}{}{}", (provider.versionName != nullptr ? provider.versionName : "?"), frames, no_hudless,
+          const char* hud = "";
+          if (layered) {
+            hud = (own_opacity ? ", HUD laid over by its own opacity" : ", HUD laid over");
+          }
+          status_ = std::format("AMD FSR Frame Generation {}: {}{}{}{}{}", (provider.versionName != nullptr ? provider.versionName : "?"), frames, no_hudless, hud,
                                 (chain_infinite_far_ ? ", infinite depth" : ""), started_);
         }
 #endif
@@ -952,10 +1028,15 @@ class ProxyFrameGeneration12 {
   uint32_t version_ = 0;    // the addon's bridge version
   UINT fsr_present_count_ = 0;  // at the last status line
 
-  // The addon's objects, FSR's copy of the HUD-less image.
+  // The addon's objects, FSR's copy of the HUD-less image, or the HUD's own picture in its place (null: none) and its pass.
   ComPtr<ID3D12Resource> frame_;
   ComPtr<ID3D12Resource> hudless_;
   ComPtr<ID3D12Resource> hudless_copy_;
+  ComPtr<ID3D12Resource> hud_alpha_;  // Shared::fg_hud_alpha (null: none)
+  ComPtr<ID3D12Resource> ui_;
+  ComPtr<ID3D12RootSignature> ui_signature_;
+  ComPtr<ID3D12PipelineState> ui_pipeline_;
+  ComPtr<ID3D12DescriptorHeap> ui_heap_;
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
   ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)

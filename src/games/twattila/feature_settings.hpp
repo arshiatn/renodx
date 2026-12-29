@@ -206,7 +206,8 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .frame_limit = reflex::FrameLimit(sliders.frame_limit),
       .frame_preset = static_cast<uint32_t>(std::clamp(sliders.frame_preset, 0.f, 3.f)),
       .hud_recomposition = ((dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS ? sliders.hud_recomposition_xess : sliders.hud_recomposition) != 0.f),
-      .hud_layer = sliders.hud_layer != 0.f && sliders.hud_recomposition != 0.f,
+      // DLSS lays a HUD over with HUD Recomposition on alone; FSR's way has no such row.
+      .hud_layer = sliders.hud_layer != 0.f && (sliders.hud_recomposition != 0.f || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_FSR),
       .hud_layer_shown = sliders.hud_layer_opacity != 0.f,
       .frame_debug_view = static_cast<uint32_t>(std::clamp(sliders.frame_debug_view, 0.f, 2.f)),
       .texture_lod_bias = std::clamp(static_cast<int>(sliders.texture_lod_bias), 0, 3),

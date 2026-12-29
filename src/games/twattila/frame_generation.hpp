@@ -880,7 +880,7 @@ inline void KeepOutput(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
   // The HUD comes next. Its layer only where the picture is read where it stands (DrawHudless): a copy would be from before the HUD.
   auto& hud = state.hud;
   if (drawn && state.settings.hud_layer && !hud.code.empty() && !hud.refused && hud.whole && state.hudless && state.objects.target_srv
-      && dlaa_bridge::bridge.fg_hud_alpha.uav && dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_DLSS) {
+      && dlaa_bridge::bridge.fg_hud_alpha.uav && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_XESS) {
     // Open already (a lens flare behind the output pass): the bound state is a twin, the game's is known.
     if (internal::hud_picture.exchange(state.objects.target.Get(), std::memory_order_relaxed) == nullptr) {
       hud.context = context;
