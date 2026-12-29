@@ -21,6 +21,7 @@ param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet
       [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 # build_cache: side by side
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 . (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 . (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -104,7 +105,7 @@ foreach ($limit in $Limits) {
     $run = Start-Process (Join-Path $build 'light_records.exe') -ArgumentList (@($mode) + @($Logs | ForEach-Object { "`"$_`"" })) -NoNewWindow -PassThru -RedirectStandardOutput "$build\last_run.txt"
     $null = $run.Handle
     $ended = $run.WaitForExit(120000)
-    if (-not $ended) { $run.Kill(); $run.WaitForExit() }
+    if (-not $ended) { Stop-CardProgram $run }
   } finally {
     if ($record) { Exit-GpuLock -Record $record }
   }

@@ -5,6 +5,7 @@
 # with the program as it is.
 param([string]$Bin = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 120, [switch]$DebugLayer, [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Agility -eq '') { $Agility = Join-Path $repairRoot 'build\downloads\agility\1.621.0\extracted\build\native\bin\x64' }
@@ -35,7 +36,7 @@ try {
     -RedirectStandardOutput (Join-Path $Out 'rt_bodies.txt') -RedirectStandardError (Join-Path $Out 'rt_bodies.err')
   $null = $process.Handle  # its exit code stays readable
   if (-not $process.WaitForExit($Hard * 1000)) {
-    $process.Kill()
+    Stop-CardProgram $process
     throw "bodies test: over $Hard s, stopped"
   }
 } finally {

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -184,6 +185,7 @@ int main(int argc, char** argv) {
     list->CopyResource(readback.Get(), words.Get());
     if (FAILED(list->Close())) return setup_failed("list close");
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     if (FAILED(fence->SetEventOnCompletion(fence_value, nullptr))) return setup_failed("fence wait");

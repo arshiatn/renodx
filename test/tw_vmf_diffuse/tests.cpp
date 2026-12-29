@@ -71,6 +71,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 // run.ps1's pin control builds against a copy of the header with VMF_MEDIAN_RHO moved (its folder by /I).
 #ifdef VMF_PIN_CONTROL
@@ -1252,6 +1253,7 @@ int main(int argc, char** argv) {
     list->CopyResource(readback.Get(), output.Get());
     if (FAILED(list->Close())) return setup_failed("D3D12 list close");
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr))) {
       return setup_failed("D3D12 fence wait");

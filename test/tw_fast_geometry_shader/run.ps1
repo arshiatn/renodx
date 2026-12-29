@@ -7,6 +7,7 @@
 # The build needs a renodx-twattila.addon64 build's include folder (part host: the embedded shaders): build\twattila.include, or -Include.
 param([switch]$NoLock, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Include = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_fast_geometry_shader'
 $testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
@@ -104,7 +105,7 @@ try {
     $process = Start-Process -FilePath (Join-Path $testBuild $run[0]) -ArgumentList $arguments -WorkingDirectory $testBuild -NoNewWindow -PassThru -RedirectStandardOutput $out
     $handle = $process.Handle  # keeps the exit code
     if (-not $process.WaitForExit(240000)) {
-      $process.Kill()
+      Stop-CardProgram $process
       throw "stopped after 240 s: $($run -join ' ')"
     }
     $lines = Get-Content -LiteralPath $out

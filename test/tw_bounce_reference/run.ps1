@@ -19,6 +19,7 @@ param(
   [string[]]$TestArgs = @()
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_reference'
 # Test programs only in the maintainer's excluded folder, one a worktree.
@@ -83,7 +84,7 @@ try {
   $process = Start-Process -FilePath $exe -NoNewWindow -PassThru -RedirectStandardOutput "$Log.out" -RedirectStandardError "$Log.err" -ArgumentList (@("`"$shaders`"") + $TestArgs)
   $null = $process.Handle
   $code = 'stopped at the limit'
-  if ($process.WaitForExit([int]($LimitMinutes * 60000))) { $code = $process.ExitCode } else { $process.Kill(); $process.WaitForExit() }
+  if ($process.WaitForExit([int]($LimitMinutes * 60000))) { $code = $process.ExitCode } else { Stop-CardProgram $process }
   $seconds = [int]((Get-Date) - $started).TotalSeconds
 } finally {
   Exit-GpuLock -Record $record | Out-Null

@@ -130,6 +130,7 @@
 #define CONTROL_GI_FRESH  // the tests' arm's bit
 #include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_haze_curve.hpp"
 #include "../tw_shader_cache.hpp"
@@ -269,6 +270,7 @@ int main(int argc, char** argv) {
   const auto execute = [&]() {
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);

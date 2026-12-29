@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -267,6 +268,7 @@ int main(int argc, char** argv) {
     list->CopyBufferRegion(readback.Get(), 0, output_buffer.Get(), 0, output_size);
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
@@ -618,6 +620,7 @@ int main(int argc, char** argv) {
     const auto execute = [&] {
       list->Close();
       ID3D12CommandList* lists[] = {list.Get()};
+      tw_test::EndIfAsked();
       queue->ExecuteCommandLists(1, lists);
       queue->Signal(fence.Get(), ++fence_value);
       fence->SetEventOnCompletion(fence_value, nullptr);

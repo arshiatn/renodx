@@ -34,6 +34,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_ray_generation.hpp"
 #include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
 #include "../tw_translate_ahead.hpp"
@@ -213,6 +214,7 @@ class Gpu {
     if (FAILED(list_->Close())) return false;
     const uint64_t sent = GetTickCount64();
     ID3D12CommandList* lists[] = {list_.Get()};
+    tw_test::EndIfAsked();
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
     fence_->SetEventOnCompletion(fence_value_, nullptr);
