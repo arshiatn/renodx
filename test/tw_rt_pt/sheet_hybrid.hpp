@@ -8,7 +8,8 @@
 // t x the far side's + (1 - t) x the near side's on cloth, the near side's on the solid half.
 // H-1 the light without the reuse and with it (its two bias corrections; still, turning, from the camera's place, the card sliding with the
 //   game's motion and without): under Attila's sky of two strengths, over a ground that shines with the paths' sky and with the game's own
-//   ambient, under an even sky, and with the start in front moved far off (a shape hidden before the sheet, rt_camera.hlsli StartPast).
+//   ambient, under an even sky, and with the start in front moved far off (a shape hidden before the sheet, rt_camera.hlsli StartPast), there
+//   also with a thin card of smoke 1 m before the cloth, which no ray that leaves on the other side meets.
 // H-2 the direction NRD gets: never from behind the surface, and as far off its normal on cloth as on the solid half.
 // H-3 the first ray's cone: the density and the share of the side it left on.
 // H-4 ReSTIR GI's moved history (gi_history_moved): it is asked with today's share and today's place behind.
@@ -77,6 +78,7 @@ class SheetHybridTest : private SheetTest {
       SendsTheRightLight({.view = View::ABOVE, .ground = 0.5, .reuse = reuse, .far_front = true});
       SendsTheRightLight({.view = View::ABOVE, .ground = 0.5, .reuse = reuse, .far_front = true, .fault = START_TURNED_ROUND});
     }
+    for (const Fault& fault : {Fault{}, SMOKE_ASKED_IN_FRONT}) SendsTheRightLight({.view = View::ABOVE, .ground = 0.5, .far_front = true, .smoke_before = true, .fault = fault});
     for (const View view : {View::BELOW, View::ABOVE}) {
       for (const bool reuse : {false, true}) {
         for (const Fault& fault : {Fault{}, NRD_NOT_TURNED}) TellsNrdTheRightSide({.view = view, .even = true, .reuse = reuse, .nrd = true, .fault = fault});
@@ -109,6 +111,7 @@ class SheetHybridTest : private SheetTest {
     bool from_eye = false;   // the places stand from the camera
     Slide slide = Slide::NONE;
     bool far_front = false;  // the start in front 2 m off the surface, the ground 1.5 m behind it
+    bool smoke_before = false;  // half of the light goes through a thin card of smoke 1 m before the cloth (with far_front and the reuse)
     bool nrd = false;        // the builds and the word for NRD
     Fault fault = {};
   };
@@ -124,6 +127,7 @@ class SheetHybridTest : private SheetTest {
   inline static const Fault PATH_STARTS_IN_FRONT = {"FAULT_HYBRID_SHEET_PATH_STARTS_IN_FRONT", {{"rt_path.hlsli", "through ? StartBehind(position, normal, view_projection[1], view_projection[3]) : origin;", "origin;"}}};
   inline static const Fault RAY_STARTS_IN_FRONT = {"FAULT_HYBRID_SHEET_RAY_STARTS_IN_FRONT", {{"rt_gi_bridge.hlsli", "? surface.behind : surface.position;", "? surface.position : surface.position;"}}};
   inline static const Fault START_TURNED_ROUND = {"FAULT_HYBRID_SHEET_START_TURNED_ROUND", {{"rt_path.hlsli", "through ? StartBehind(position, normal, view_projection[1], view_projection[3]) : origin;", "through ? 2.f * position.xyz - origin : origin;"}}};
+  inline static const Fault SMOKE_ASKED_IN_FRONT = {"FAULT_HYBRID_SHEET_SMOKE_ASKED_IN_FRONT", {{"rt_path.hlsli", "start = StartBehind(positions[shown_pixel], surface_normal[id].xyz, view_projection[1], view_projection[3]);", ";"}}};
   inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_HYBRID_SHEET_LAST_SHARE_OF_TODAY", {{"rt_gi_bridge.hlsli", "previous), uint2(texel), start, previous);", "previous), uint2(texel), surface_origins[REUSE_SET][texel], previous);"}}};
   inline static const Fault PATH_SKY_OF_THE_FRONT = {"FAULT_HYBRID_SHEET_PATH_SKY_OF_THE_FRONT", {{"rt_path.hlsli", "    const float3 sky_calibration = SkyCalibration(leaving_normal);", "    const float3 sky_calibration = SkyCalibration(normal);"}}};
   inline static const Fault SKY_OF_THE_FRONT = {"FAULT_HYBRID_SHEET_SKY_OF_THE_FRONT", {{"rt_gi_bridge.hlsli", "surface.normal = -surface.normal;  // the sky on the side it falls on", ";"}}};
@@ -203,6 +207,9 @@ class SheetHybridTest : private SheetTest {
     }
     if (at.far_front) {
       picture->changes.push_back({PATHS, "view_projection[1], view_projection[3]), start_place);\n  return position;", "view_projection[1], view_projection[3]), start_place);\n  origin += normal * 2.f;\n  return position;"});
+    }
+    if (at.smoke_before) {
+      picture->changes.push_back({PATHS, "smoke = SmokeOnWay(start, direction, way, smoke_light);", "smoke = (dot(start - positions[shown_pixel].xyz, surface_normal[id].xyz) > 1.f && dot(surface_normal[id].xyz, direction) < 0.f) ? 0.5f : 1.f;"});
     }
     return true;
   }
@@ -305,8 +312,8 @@ class SheetHybridTest : private SheetTest {
   }
 
   static std::string TitleOf(const std::string& what, const Light& at) {
-    return std::format("{}{}, {}{}{}{}{}{}{}{}{}", at.fault.name.empty() ? "" : at.fault.name + ": ", what, NameOf(at.view), NameOf(at.slide), OverGround({.ground = at.ground, .paths_sky = at.paths_sky}), at.even ? ", under an even sky" : "", at.from_eye ? ", from the camera's place" : "",
-                       at.far_front ? ", a shape hidden before it" : "", at.turns ? "" : ", still", at.nrd ? ", for NRD" : "", !at.reuse ? ", without the reuse" : (at.ray_traced ? "" : ", Basic"));
+    return std::format("{}{}, {}{}{}{}{}{}{}{}{}{}", at.fault.name.empty() ? "" : at.fault.name + ": ", what, NameOf(at.view), NameOf(at.slide), OverGround({.ground = at.ground, .paths_sky = at.paths_sky}), at.even ? ", under an even sky" : "", at.from_eye ? ", from the camera's place" : "",
+                       at.far_front ? ", a shape hidden before it" : "", at.smoke_before ? ", thin smoke before that" : "", at.turns ? "" : ", still", at.nrd ? ", for NRD" : "", !at.reuse ? ", without the reuse" : (at.ray_traced ? "" : ", Basic"));
   }
 
   // H-1. The bars: 1 % on cloth without the reuse and under the even sky, else 2 %; 0.2 % on the solid half, whose every path brings the same
