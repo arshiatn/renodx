@@ -4,7 +4,7 @@ import pathlib, re, shutil, subprocess, sys
 
 repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 source = repo / "src/games/twattila/dlaa_helper"
-FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli", "rt_fade_word.hlsli"]
+FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli", "rt_fade_word.hlsli", "rt_scene_pieces.hlsli", "rt_corner_places.h"]
 # name, kernel, file, text, text in its place
 BUILDS = [
     ("KEPT_BOXES", "rt_kept_boxes", None, None, None),
@@ -18,7 +18,7 @@ BUILDS = [
      "if (any((asuint(captured) & EXPONENT) == EXPONENT)) { low = min(low, 0.f); high = max(high, 0.f); continue; }"),
     # box, C1: the box along the world's axes round the first instance, as it was before the reviews; its pair in rt_place.
     # box: every corner the next one (the last one a word of the build rows behind them), as with a wrong stride or start in the vertices.
-    ("KEPT_BOXES_NEXT", "rt_kept_boxes", "rt_kept_boxes.cs_6_5.hlsl", "Load3((capture.x + corner) * 16u)", "Load3((capture.x + corner + 1u) * 16u)"),
+    ("KEPT_BOXES_NEXT", "rt_kept_boxes", "rt_kept_boxes.cs_6_5.hlsl", "SceneCorner(capture.x + corner)", "SceneCorner(capture.x + corner + 1u)"),
     ("KEPT_BOXES_WORLD", "rt_kept_boxes", "rt_kept_boxes.cs_6_5.hlsl", "mul(to_own, captured - float3(row0.w, row1.w, row2.w))", "captured"),
     ("PLACE_WORLD", "rt_place", "rt_place.cs_6_5.hlsl", "float3x4(build_rows[record * 3u], build_rows[record * 3u + 1u], build_rows[record * 3u + 2u])",
      "float3x4(1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f)"),
@@ -40,6 +40,8 @@ BUILDS = [
     ("PLACE_CLOTH_KEPT", "rt_place", "rt_place.cs_6_5.hlsl", "((before.x >> 24) & TABLE_CLOTH_INSTANCE)", "0u"),
     ("PLACE_CLOTH_ALONE", "rt_place", "rt_place.cs_6_5.hlsl", "(SOLID_INSTANCE | (((job.w & PLACE_TABLE_CLOTH) != 0u) ? TABLE_CLOTH_INSTANCE : 0u))",
      "(((job.w & PLACE_TABLE_CLOTH) != 0u) ? TABLE_CLOTH_INSTANCE : SOLID_INSTANCE)"),
+    # scratch: what the scratch held read as this frame's (the second halves of the table's keys not cleared).
+    ("PLACE_OLD_CHECKS", "rt_place", "rt_place.cs_6_5.hlsl", "scratch.Store4(ScratchChecks() + index * 16u, uint4(0u, 0u, 0u, 0u));", ";"),
     # off: rt_place as it was before the row (BASE).
     ("PLACE_BEFORE", "rt_place", "rt_place.cs_6_5.hlsl", None, None),
 ]
@@ -67,4 +69,7 @@ for name, kernel, changed, old, new in BUILDS:
         (folder / changed).write_text(text.replace(old, new), encoding="utf-8")
     subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / f"{name.lower()}.h"), "-Vn", name,
                     str(folder / f"{kernel}.cs_6_5.hlsl")], check=True, stdin=subprocess.DEVNULL)
-print(len(BUILDS), "shaders")
+# rays, ordr: the test's own shader.
+subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / "top_rays.h"), "-Vn", "TOP_RAYS",
+                str(pathlib.Path(__file__).with_name("top_rays.cs_6_5.hlsl"))], check=True, stdin=subprocess.DEVNULL)
+print(len(BUILDS) + 1, "shaders")

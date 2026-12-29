@@ -7,9 +7,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 
 // NVIDIA's DLSS runs only in 64-bit processes; Attila, Rome II and Thrones are 32-bit. The DLAA bridge: the addon
 // (dlaa_bridge.hpp) shares its inputs, output and a fence with a 64-bit helper (dlaa_helper/main.cpp) on the same GPU,
@@ -92,7 +94,10 @@ namespace twattila::dlaa_bridge {
 // v114 (R-3372): the path-traced torches on them, at the block's end (rt_late_torches).
 // v115 (no bytes, R-3372): a DI request may ask the torches' light in its two parts (RT_DI_PARTS). An older helper would answer with the sum,
 // which the addon's draw then reads as parts: refused.
-constexpr uint32_t VERSION = 115;
+// v116: the soldiers' corners, the placed draws' rows and the smoke's squares in buffers that the game streams into and the helper reads (RtPiece), at
+// the block's end (rt_pieces).
+constexpr uint32_t VERSION = 116;
+constexpr uint32_t RT_PIECES_VERSION = 116;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -368,6 +373,8 @@ constexpr float VolumeFar(const float* view_projection) {
 // - RT_DI_OK_UNIFIED_MADE, RT_DI_OK_UNIFIED_NEVER (no version; an older helper says neither): ReSTIR PT's pipelines are there, or it can
 //   never run in this helper (one of them could not be made, or the card lacks its formats). Neither: they are on their way, or nobody
 //   asked yet. Each Light Bounce request that asks it writes both, whatever its resolution; a trace request keeps them.
+// - RT_DI_OK_MEMORY_SHORT: the graphics card's memory is full, or was in the last ten seconds (ShortMemory); RT_DI_OK_LOW_MEMORY: the card has
+//   8 GB or less. The helper adds both to every request's answer; an older one never sets them.
 // - RT_DI_OK_SUN (v67): the last DI request wrote rt_sun_share; cleared, set and kept as RT_DI_OK_LIGHTS. Only then K may stand in
 //   the game's sun draw.
 // - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
@@ -393,6 +400,8 @@ constexpr uint32_t RT_DI_OK_UNIFIED_MADE = 524288;
 constexpr uint32_t RT_DI_OK_UNIFIED_NEVER = 1048576;
 constexpr uint32_t RT_DI_OK_NO_SORTING = 8388608;
 constexpr uint32_t RT_DI_OK_NO_MICROMAPS = 16777216;
+constexpr uint32_t RT_DI_OK_MEMORY_SHORT = 131072;
+constexpr uint32_t RT_DI_OK_LOW_MEMORY = 262144;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
@@ -440,6 +449,27 @@ constexpr bool RT_UNIFIED_PATHS = true;
 static_assert(!RT_UNIFIED_PATHS || VERSION > 46, "ReSTIR PT needs a VERSION of its own: a v46 helper would run the older unified GI");
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
+
+// One of the add-on's shared buffers (v107, rt_pieces.hpp): its legacy handle, which holds nothing alive and is never closed, its room in corners (or
+// rows' texels) of 16 bytes and its number, never given twice (0: no buffer). A draw's place is its piece << RT_PIECE_SHIFT + its first corner; pieces 0
+// and 1 are the helper's own, rt_pieces[i] is piece i + RT_FIRST_PIECE. A draw never crosses two pieces.
+struct RtPiece {
+  uint64_t handle = 0;
+  uint32_t corners = 0;
+  uint32_t number = 0;
+};
+constexpr uint32_t RT_PIECES = 31;
+constexpr uint32_t RT_FIRST_PIECE = 2;
+constexpr uint32_t RT_PIECE_SHIFT = 26;
+constexpr uint32_t RT_PIECE_CORNER = (1u << RT_PIECE_SHIFT) - 1u;
+constexpr uint32_t RT_NO_ROWS = 0xFFFFFFFFu;  // rt_compact_rows, rt_capture_rows: 0 is a place
+// The test of a new device (rt_piece_test): what stands in each word of its buffer `number`, and rt_piece_answer = the first one's number <<
+// RT_PIECE_ANSWER_SHIFT + which of the two the helper reads right.
+constexpr uint32_t RT_PIECE_TEST_BYTES = 65536;
+constexpr uint32_t RtPieceTestWord(uint32_t word, uint32_t number) { return (word + (number << 16)) * 0x9E3779B1u; }
+constexpr uint32_t RT_PIECE_ANSWER_SHIFT = 2;
+constexpr uint32_t RT_PIECE_READS = 1;
+constexpr uint32_t RT_PIECE_READS_SMOKE = 2;
 
 // A draw captured this frame (its key, its triangles' vertices in the vertex texture) or drawn this frame (key only).
 struct RtCapture {
@@ -598,14 +628,14 @@ constexpr uint32_t RT_NEW_SETS = 512;
 constexpr uint32_t RT_CLUSTER_DATA_BYTES = 16u << 20;
 constexpr uint32_t RT_CLUSTER_TRIANGLES = 128;
 constexpr uint32_t RT_CLUSTER_VERTICES = 128;
-// The frame's dynamic triangles and clusters at most (every-frame captures and compact draws; a helper on a GPU of 28 GB
-// or less takes 3/4 of the clusters, of 20 GB or less a quarter, of 12 GB or less an eighth).
+// The frame's dynamic triangles and clusters at most (every-frame captures and compact draws; what a helper takes of them
+// ends at its card's free memory alone).
 constexpr uint32_t RT_DYNAMIC_TRIANGLES = 32u << 20;
 constexpr uint32_t RT_DYNAMIC_CLUSTERS = 1u << 20;
 // An every-frame capture's clusters: this many triangles each (the last partial, and the last of each thing: RtCapture::instances).
 constexpr uint32_t RT_CAPTURE_CLUSTER_TRIANGLES = 85;
-// The frame's alpha-tested dynamic triangles' corners at most (their UVs: grass's and swaying leaves'); a helper on a GPU
-// of 20 GB or less takes half, of 12 GB or less a quarter, and says how many (rt_dynamic_uvs). Doubled since grass was
+// The frame's alpha-tested dynamic triangles' corners at most (their UVs: grass's and swaying leaves'); the helper says how
+// many it takes (rt_dynamic_uvs: all; an older one half on 20 GB or less, a quarter on 12). Doubled since grass was
 // left out by the share (~70M grass vertices a frame over it, ATN 2026-10-29).
 constexpr uint32_t RT_DYNAMIC_UVS = 32u << 20;
 struct RtCompactDraw {
@@ -1291,7 +1321,7 @@ struct Shared {
   RtCompactDraw rt_compact[RT_COMPACT_DRAWS] = {};
   RtClusterSet rt_new_sets[RT_NEW_SETS] = {};
   uint32_t rt_compact_ok = 0;
-  uint32_t rt_dynamic_uvs = 0;  // the helper's alpha-tested corners a request (by its GPU's memory; 0: RT_DYNAMIC_UVS / 2)
+  uint32_t rt_dynamic_uvs = 0;  // the helper's alpha-tested corners a request (RT_DYNAMIC_UVS; an older one's by its GPU's memory; 0: half)
   // The addon's (v17): Ray Reconstruction's specular hit distance (R16F at the textures' size, made with the reflections'
   // textures, opened with the others; 0: none), which a reflections request with RT_REFLECTIONS_RAW writes (metres to
   // what each pixel's reflection rays met; RR_SKY_HIT_DISTANCE where none met, rr_specular.hlsli
@@ -1651,6 +1681,17 @@ struct Shared {
   uint64_t rt_late_torches = 0;   // R16G16B16A16_FLOAT: rgb the light, matte and shine together as rt_di_light's sum; w 1: worked out, 0: no answer
   uint32_t rt_late_torched = 0;   // this late request asks it (RT_LATE_SOLID's alone)
   uint32_t rt_late_torches_fill = 0;
+  // RT_PIECES_VERSION. The addon's: every buffer that a request may name, each time (OURS OP-299); the rows' buffer; the smoke's squares'; the test's two
+  // (0: no test asked); which of two sets of pieces this scene lies in.
+  RtPiece rt_pieces[RT_PIECES] = {};
+  RtPiece rt_rows_buffer = {};
+  RtPiece rt_smoke_buffer = {};
+  RtPiece rt_piece_test[2] = {};
+  uint32_t rt_piece_set = 0;
+  uint32_t rt_piece_answer = 0;  // the helper's
+  // As rt_compact and rt_captures: where in the rows' buffer the draw's rows start, in texels (RT_NO_ROWS: it has none).
+  uint32_t rt_compact_rows[RT_COMPACT_DRAWS] = {};
+  uint32_t rt_capture_rows[RT_CAPTURES] = {};
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1736,7 +1777,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 114) return sizeof(Shared);  // RT_LATE_TORCHES_VERSION's; v115: no bytes
+  if (version >= 116) return sizeof(Shared);
+  if (version >= 114) return offsetof(Shared, rt_pieces);  // RT_LATE_TORCHES_VERSION's; v115: no bytes
   if (version >= RT_LATE_REFLECTION_VERSION) return offsetof(Shared, rt_late_torches);
   if (version >= RT_LATE_BOUNCE_VERSION) return offsetof(Shared, rt_late_reflection);  // v112: no bytes
   if (version >= 107) return offsetof(Shared, rt_late_material);  // v109: no bytes
@@ -1878,7 +1920,9 @@ static_assert(SharedBytes(RT_LATE_BOUNCE_VERSION) == offsetof(Shared, rt_late_bo
               "v113 starts right after v111's block in both builds");
 static_assert(SharedBytes(RT_LATE_REFLECTION_VERSION) == offsetof(Shared, rt_late_reflection_fill) + sizeof(uint32_t),
               "v114 starts right after v113's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_late_torches_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(114) == offsetof(Shared, rt_late_torches_fill) + sizeof(uint32_t),
+              "v116 starts right after v114's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_capture_rows) + sizeof(Shared::rt_capture_rows),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
@@ -1887,6 +1931,32 @@ static_assert(offsetof(Shared, rt_eye) == 964936 && offsetof(Shared, rt_light_to
 
 // The helper's word (rt_status) where the graphics card or its driver has no DirectX Raytracing 1.1: no ray tracing on it, for good.
 constexpr const char* NO_RAY_TRACING = "Ray tracing needs a GPU and driver with DXR 1.1";
+// Its word after repeated failures, and what it adds, there and where its rays could not start, when the card's memory was full then
+// [NV: dxvk-remix a437ee8 rtx_ngx_wrapper.cpp:158-164 "Likely cause: Video memory is full"].
+constexpr const char* RAYS_OFF = "Ray tracing off after repeated failures (renodx-tw-dlaa64.log): restart the game";
+constexpr const char* RAYS_OFF_MEMORY = ". Likely cause: the graphics card's memory is full";
+
+// One reading of a full card: this process over Windows' budget, or less free on the card (nullopt: not known) than CARD_FULL_BYTES.
+constexpr uint64_t CARD_FULL_BYTES = uint64_t{64} << 20;
+constexpr bool VideoMemoryFull(uint64_t used, uint64_t budget, std::optional<uint64_t> card_free) {
+  return used > budget || (card_free && *card_free < CARD_FULL_BYTES);
+}
+// Whether the card's memory is short, for the player's page: video memory refused, or the card found full, in the last WINDOW_MS [NV: dxvk-remix
+// a437ee8 dxvk_memory_diagnostics.cpp:37, :174-179, for a refusal. OURS: for a full card too, or the note would come and go with each reading].
+class ShortMemory {
+ public:
+  static constexpr uint64_t WINDOW_MS = 10000;
+  // Any thread: the helper's workers are refused memory too.
+  void Found(uint64_t now_ms, uint64_t for_ms = WINDOW_MS) {
+    uint64_t until_ms = until_ms_.load(std::memory_order_relaxed);
+    while (until_ms < now_ms + for_ms && !until_ms_.compare_exchange_weak(until_ms, now_ms + for_ms, std::memory_order_relaxed)) {
+    }
+  }
+  [[nodiscard]] bool Now(uint64_t now_ms) const { return now_ms < until_ms_.load(std::memory_order_relaxed); }
+
+ private:
+  std::atomic<uint64_t> until_ms_ = 0;
+};
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
 // TerminateProcess; the addon logs them with HelperExitMeaning. Any other code is Windows' for a crash.

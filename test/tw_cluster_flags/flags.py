@@ -18,6 +18,8 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 NVAPI = "build/downloads/nvapi/r620_51e5aae4/extracted/nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e"
 PARTS = {
+    "buffers": r"\n(  static constexpr size_t CLUSTER_ROOM_SWAY = [^\n]+\n  static constexpr size_t CLUSTER_ROOM_BUFFERS = [^\n]+\n)",  # how many the room has
+    "runs": r"\n(  static constexpr size_t CLUSTER_BLASES = [^\n]+\n  static constexpr size_t CLUSTER_RUNS = [^\n]+\n)",
     "inputs": r"\n(      clas_inputs_ = [{]\n.+?\n)      // The test's limit after the operations' own",
     "allow": r"\n(      const auto allow_micromaps = .+?\n      [}];\n)",
     "count": r"\n(  static void SetRunCount[(].+?\n  [}]\n)",
@@ -25,7 +27,7 @@ PARTS = {
     "without": r"\n(  bool ClusterRequirements[(].+?\n)  // Room for `room` clusters a frame",
     "size": r"\n(  bool SizeClusterRoom[(].+?\n  [}]\n)",
     "use": r"\n(    clas_inputs_ = made->clas_inputs;\n.+?\n    repair_inputs_ = [^\n]+\n)",
-    "built": r"\n(    auto built_inputs = .+?\n    [}]\n)    const auto run_of = ",
+    "built": r"\n(    auto built_inputs = [^\n]+\n    if [^\n]+\n[^\n]+\n    [}]\n)",
     "run": r"\n(    const auto run_of = .+?\n    [}];\n)",
     "batch": r"\n(    const auto built_batch = .+?\n    [}];\n)",
     "words": r"\n(  static constexpr uint32_t RECORD_MASKED = 1;.+?\n  static constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS GeometryFlags[(].+?\n  [}]\n)",
@@ -45,8 +47,9 @@ TAKEN = {  # what the lists run with them, no part of the lines above, and how o
     r"\n        auto instantiate_inputs = instantiate_inputs_;\n": 1,
     r"_DESC templates_desc = [{]\n +[.]inputs = template_inputs_,\n": 2,  # a recording's load, a request
     r"[.]inputs = SizeQuestionInputs[(][)],\n": 1,
-    r"\bbuilt_inputs = ": 2,  # nothing puts the flag back behind the room's question: the second is the run that fits, a copy of them (run_of)
+    r"\bbuilt_inputs = ": 3,  # nothing puts the flag back behind the room's question: the others are the run that fits, copies of them (run_of)
     r"\bbuilt_inputs = run_of[(]built_fit[)];": 1,
+    r"\bbuilt_inputs = run_of[(]built_fit, card_grants[.]built_triangles[)];": 1,  # a full card's
     r"\bbuilt_inputs[.]flags\b": 0,
     r"[.]baseGeometryIndexAndFlags = (?:cluster_count [|] cluster_flags|ClusterFlags[(]flags[)]),\n": 2,  # the captures' clusters, the templates
     r"[.]baseGeometryIndexAndFlags\b": 2,

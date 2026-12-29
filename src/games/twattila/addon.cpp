@@ -5902,6 +5902,12 @@ bool AttachAddon() {
   }
   host.scene_release = true;
   host.keep_placed = ATTILA64;
+  // A recording holds the shared texture, its numbers and its rows behind their corners: while one is asked for the draws go that way.
+  host.corner_pieces = ATTILA64 && !twattila::dlaa_bridge::RecorderAsked();
+  if (host.corner_pieces) {
+    host.smoke_piece_shader = __rt_smoke_piece;
+    host.smoke_cards_piece_shader = __rt_smoke_cards_piece;
+  }
   host.drawn_surface = [](ID3D11DeviceContext* native) {
     const auto drawn = twattila::object_motion::Target(native, twattila::camera_cut::frame_number.load(std::memory_order_relaxed));
     return std::array{drawn.drawn_depth, drawn.drawn_face};

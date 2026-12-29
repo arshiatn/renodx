@@ -152,6 +152,7 @@ static std::map<std::pair<std::string, std::string>, std::string> config;  // Re
 static std::atomic_int late_lines = 0;  // the log's lines that ReSTIR PT did not come
 static std::atomic_int split_lines = 0;  // the log's lines that the reflections stay on smooth surfaces
 static std::atomic_int cube_lines = 0;  // the log's lines that Sky Light does not take the game's cube
+static std::atomic_int no_room_lines = 0;  // the log's lines that a part of the shared set lies outside the card's memory
 
 extern "C" __declspec(dllexport) const char* const NAME = "ReSTIR PT request test";
 extern "C" {
@@ -161,6 +162,7 @@ __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
   late_lines += (std::string_view(text).find("path tracing goes on without it") != std::string_view::npos ? 1 : 0);
   split_lines += (std::string_view(text).find("on smooth surfaces alone") != std::string_view::npos ? 1 : 0);
   cube_lines += (std::string_view(text).find("the game's sky cube is not taken") != std::string_view::npos ? 1 : 0);
+  no_room_lines += (std::string_view(text).find("found no room in the graphics card's memory") != std::string_view::npos ? 1 : 0);
 }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
   const auto found = config.find({section, key});
@@ -4194,7 +4196,101 @@ static bool SunThroughSheets(Scene* /*scene*/) {
 }
 #endif
 
-static constexpr std::array<Gate, 44> GATES = {{
+// The graphics card's memory as the page says it (R-3099): the helper's bits stand for one second behind each trace, its words that the rays
+// are off, or could not start, as they stand, and the notes on the page. This process's own reading is left out (the test's card has
+// other work), except for a new set's one question where its pictures lie.
+static bool FullCard(Scene* scene) {
+  auto& bridge = bridge_api::bridge;
+  bridge_api::Shared* const block = bridge.shared;
+  PageRows& rows = Page(true, true);
+  page::ChooseAo(rows.bindings, page::AO_PATHS);
+  constexpr uint32_t OFF = 1;
+  constexpr uint32_t OFF_FOR_MEMORY = 2;
+  constexpr uint32_t NO_START = 4;
+  constexpr uint32_t FULL = 8;
+  constexpr uint32_t FULL_SMALL = 16;
+  const auto notes = [&] {
+    constexpr std::array<std::string_view, 5> TEXTS = {
+        "Ray tracing is off until the game restarts.", "Ray tracing is off until the game restarts. Likely cause: the graphics card's memory is full.",
+        "Ray tracing could not start. Likely cause: the graphics card's memory is full.",
+        "The graphics card's memory is full: the frame rate falls. Lower the Upscaling Mode, the ray tracing rows or the game's textures.",
+        "The graphics card's memory is full: the frame rate falls. Ray tracing needs more than this card has: turn ray tracing rows off."};
+    uint32_t shown = 0;
+    for (const auto* row : rows.settings) {
+      const auto found = std::ranges::find(TEXTS, std::string_view(row->label));
+      if (found != TEXTS.end() && (row->is_visible == nullptr || row->is_visible())) {
+        shown |= 1u << (found - TEXTS.begin());
+      }
+    }
+    return shown;
+  };
+  const auto trace = [&] {
+    Present(scene);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  };
+  const auto evaluate = [&] { return bridge_api::Evaluate(scene->context.Get(), WIDTH, HEIGHT, 0.f, 0.f, false, 0); };
+  const auto say = [&](const std::string& word) { strncpy_s(block->rt_status, word.c_str(), _TRUNCATE); };
+  const auto device_before = bridge.device;
+  EXPECT(SUCCEEDED(scene->device.As(&bridge.device)));
+  bridge.memory_read_ms = UINT64_MAX;  // Windows is not asked
+  const auto passes = [&]() -> bool {
+    trace();
+    // A mutant before may have left its note standing (339: ten seconds), which would fail the next ones for it.
+    for (const uint64_t begun = GetTickCount64(); bridge_api::MemoryShort() && GetTickCount64() - begun < 11000;) Sleep(50);
+    EXPECT(!bridge_api::MemoryShort() && !bridge_api::LowMemory() && notes() == 0u);
+    block->rt_di_ok = bridge_api::RT_DI_OK_MEMORY_SHORT;
+    trace();
+    EXPECT(bridge_api::MemoryShort() && !bridge_api::LowMemory() && notes() == FULL);
+    block->rt_di_ok = bridge_api::RT_DI_OK_MEMORY_SHORT | bridge_api::RT_DI_OK_LOW_MEMORY;
+    trace();
+    EXPECT(bridge_api::MemoryShort() && bridge_api::LowMemory() && notes() == FULL_SMALL);
+    // The rays go off and the bits stay in the block: the note ends, though evaluations go on.
+    Sleep(500);
+    EXPECT(evaluate());
+    Sleep(700);
+    EXPECT(evaluate() && !bridge_api::MemoryShort());
+    block->rt_di_ok = 0;
+    trace();
+    EXPECT(!bridge_api::LowMemory() && notes() == 0u);
+    // The words, by an evaluation and by a trace; a fresh helper's empty word ends them.
+    const auto reads = [&](const std::string& word, bool off, bool for_memory, uint32_t note) {
+      for (const bool by_trace : {false, true}) {
+        say("");
+        if (!evaluate() || bridge_api::RaysOff() || bridge_api::RaysOffForMemory()) return false;
+        say(word);
+        if (by_trace) {
+          trace();
+        } else if (!evaluate()) {
+          return false;
+        }
+        if (bridge_api::RaysOff() != off || bridge_api::RaysOffForMemory() != for_memory || notes() != note) return false;
+      }
+      return true;
+    };
+    const std::string off = bridge_api::RAYS_OFF;
+    const std::string start = "Ray tracing: D3D12 buffers failed";
+    EXPECT(reads(off, true, false, OFF));
+    EXPECT(reads(off + bridge_api::RAYS_OFF_MEMORY, true, true, OFF_FOR_MEMORY));
+    EXPECT(reads(start + bridge_api::RAYS_OFF_MEMORY, false, true, NO_START));
+    EXPECT(reads(start + bridge_api::RAYS_OFF_MEMORY + " | a reason", false, true, NO_START));  // their denoiser's, on AMD's cards
+    EXPECT(reads(start, false, false, 0u));
+    // A new set on a card with room: asked once, nothing said.
+    no_room_lines.store(0);
+    bridge.residency_unread = true;
+    EXPECT(evaluate() && !bridge.residency_unread && no_room_lines.load() == 0 && !bridge_api::MemoryShort());
+    return true;
+  };
+  const bool passed = passes();
+  say("");
+  block->rt_di_ok = 0;
+  bridge.rays_off.store(false);
+  bridge.rays_off_for_memory.store(false);
+  bridge.device = device_before;
+  bridge.memory_read_ms = 0;
+  return passed;
+}
+
+static constexpr std::array<Gate, 45> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -4239,6 +4335,7 @@ static constexpr std::array<Gate, 44> GATES = {{
     {"T37 NVIDIA's reuse alone", WithTorches<OneReuse>},
     {"T38 the paths' torch rows", TorchRows},
     {"T39 the sun through cloth", SunThroughSheets, ATTILA64},
+    {"T40 the graphics card's memory on the page", FullCard},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -4326,7 +4423,8 @@ int main(int count, char** /*arguments*/) {
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u) | pipelines.load();
-      shared->evaluated = (refused_kind.load() == kind) ? 0 : 1;
+      // An evaluation is kind 0, as is `none refused`.
+      shared->evaluated = (kind != 0 && refused_kind.load() == kind) ? 0 : 1;
       shared->done_value = shared->value;
       SetEvent(bridge.done);
     }
