@@ -18,9 +18,10 @@
 // miss; no light of the screen or of a cache ends it; its rays have no end; FullSample's minimum throughput and Russian
 // roulette; the primary surface's real base colour in the throughput and the target; the primary's own sky is a path's only
 // where no direct light brings it (PT_SKY_FIRST). Its pieces are the helper's shared functions (rt_path.hlsli: TRACE_SURFACE,
-// HitAlbedo, SurfaceTransmittance, SunReaches, LightReaches, EscapedSky; rt_sun_point.hlsli, rt_light_point.hlsli, rt_env.hlsli); its one
-// light a surface is RTXDI's pick over the torches, the sun and the sky (PtPickLight). The sky past the first surface comes two ways, by the
-// pick and by a ray that leaves, each with its share of the two chances (RAB_GetMISWeightForNEE, PtLeavingSky); the first surface takes no
+// HitAlbedo, SurfaceTransmittance, EscapedSky, FirstSkyOpen; rt_scene.hlsli: OccludedReaching, a light's shadow ray; rt_sun_point.hlsli,
+// rt_light_point.hlsli, rt_env.hlsli); its one light a surface is RTXDI's pick over the torches, the sun and the sky (PtPickLight). The sky
+// past the first surface comes two ways, by the pick and by a ray that leaves, each with its share of the two chances
+// (RAB_GetMISWeightForNEE, PtLeavingSky); the first surface takes no
 // pick, so its first ray's sky is whole, and so is a mirror's, and every one in a frame without the sky's map.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_MISCallbacks.hlsli:21-51, :103-121.
 // MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH and _REACH reach the module, _LOCAL_PICK and _TORCH_PICK, on the hybrid's own picks, do not; _SKY
@@ -826,6 +827,8 @@ float3 PtVertexStart(RAB_Surface surface, float3 position) {
 // through leaves and cloth in the program, and a shift asks this twice a pass.
 // The sun's start and length are SunReaches', a torch's LightReaches' and LitFrom's, the sky's a leaving ray's, or the pick and that ray would see
 // two skies. The sky is picked at a path's own surfaces alone, never at the first one: no grass near the start blocks it (the form below).
+// The count is ours: the sun's and a torch's ray culls what is left after 256 see-through triangles, the sky's never but under SURFACE_CAPPED
+// (rt_scene.hlsli FAR_CANDIDATES, SURFACE_FAR_CANDIDATES). [OURS OP-266, until R-927: RTXPT's ray below has no such count.]
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:18-39 (the ray's setup, then
 // its one trace), :63-65; Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility. The walk, where hers culls every see-through triangle:
 // spec:rtxpt@303b408:Rtxpt/Shaders/PathTracerBridgeDonut.hlsli:119-142 traceVisibilityRay.
@@ -868,7 +871,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
     range = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
   }
 #if defined(CONTROL_KIND_A_CAPPED) || defined(CONTROL_VISIBILITY_ALPHA_TESTED) || defined(CONTROL_SURFACE_LEAVES_CULLED) \
-    || defined(CONTROL_SURFACE_NO_CONTINUATION) || defined(MUTANT_SURFACE_VISIBLE_AT_CAP) || defined(START_CENSUS_ON)
+    || defined(CONTROL_SURFACE_NO_CONTINUATION) || defined(CONTROL_TRACE_NEAREST_NO_CONTINUATION) || defined(MUTANT_SURFACE_VISIBLE_AT_CAP) || defined(START_CENSUS_ON)
   // Tests only: these give the lamps' rays and the paths' another walk each, so each kind keeps its own.
   bool reaches;
   if (light_sample.light == PT_PICKED_SKY) {
