@@ -74,17 +74,8 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_SPATIAL_RESAMPLING_RANDOM_SEED), took_neighbour, user_data);
   // With several neighbours the last one walked counts, as in NVIDIA's pass: every mirror's draw of a pixel meets the same first surface.
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/SpatialResampling.hlsl:70-73; the rest is the temporal pass's.
-  if (PT_SHINE_ON && took_neighbour) {
-    const bool psr_stands = PtPsrStands(pixel);
-    const bool psr_seen = PT_PSR_ON && reservoir.rcVertexLength > 2u && user_data.psr.recorded;
-    const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
-    if (psr_seen) {
-      PtStorePsr(pixel, surface, user_data.psr, psr_stands);
-#if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
-    } else if (!psr_stands) {
-      specular_hit_distance[pixel] = PtMovedDistance(surface, reservoir, user_data);
-#endif
-    }
+  if (PT_PSR_ON && took_neighbour && reservoir.rcVertexLength > 2u && user_data.psr.recorded) {
+    PtStorePsr(pixel, RAB_GetGBufferSurface(int2(pixel), false), user_data.psr, PtPsrStands(pixel));
   }
 #if !defined(MUTANT_KEEP_AGE)
   // A neighbour's path is not stagnant here: its age counts the frames this pixel has shown it.

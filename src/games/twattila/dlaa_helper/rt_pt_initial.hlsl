@@ -94,15 +94,16 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if !defined(PT_MATTE)
     if (PtWayLight()) reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb + user_data.haze_shine / PT_INITIAL_SAMPLES, reflection[pixel].a));
 #endif
-    // A frame without reuse shows this very path: a matte lobe's draw has no reflection to tell of, 0.
-    // src: dxvk-remix composite.comp.slang:1003-1009.
-    const RTXDI_PTBufferIndices slots = g_Const.restirPT.bufferIndices;
-    const bool reused = slots.temporalResamplingInputBufferIndex != slots.temporalResamplingOutputBufferIndex
-                        || slots.spatialResamplingInputBufferIndex != slots.spatialResamplingOutputBufferIndex;
+    // Ray Reconstruction's hit distance is this frame's own first ray's, whatever path the reuse shows; a matte lobe's draw has no reflection
+    // to tell of, 0. src: dxvk-remix integrate_nee.comp.slang:118-131, restir_gi_final_shading.comp.slang:406.
     if (PT_PSR_ON && user_data.psr.recorded) {
       PtStorePsr(pixel, surface, user_data.psr, false);
     } else {
-      specular_hit_distance[pixel] = (!reused && user_data.first_matte) ? 0.f : user_data.first_distance;
+#if defined(MUTANT_DISTANCE_OF_MATTE)  // tests only: the matte lobe's ray too
+      specular_hit_distance[pixel] = user_data.first_distance;
+#else
+      specular_hit_distance[pixel] = user_data.first_matte ? 0.f : user_data.first_distance;
+#endif
     }
   }
   SER_MARK(user_data.sky_sum)

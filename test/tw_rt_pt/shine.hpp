@@ -10,7 +10,7 @@
 // skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
 // planted faults: a sharp draw into the sky left unjoined, a shiny neighbour's sky taken by the matte ground, last frame's
 // surface without its F0, a path moved from the surface point instead of its ray's start, F0 read without its gamma beside the mirrors' records,
-// the hit distance of a pixel's own draw told for the path it took, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
+// the hit distance of the path the reuse took told for the pixel's own draw's, a matte draw's told too, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
 // also with matched neighbours, and with what the mirrors show recorded: with the preset's neighbours under a moving eye, and with matched
 // ones; the planted fault there: a choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
 // never by what the mirror shows. Where the reuse looks for a mirror's pixel last frame; planted faults: by the pixel's own draw, never by
@@ -644,7 +644,9 @@ class ShineTest {
     const PictureCamera last = CameraAt(FRAMES - 1);
     size_t stray = 0;    // light in the shine of a pixel without one, or a wrong share
     size_t lengths = 0;  // wrong hit distances
-    size_t none = 0;     // the distance 0, no light: every draw fell under the ground or the lobe's horizon, no ray left
+    size_t none = 0;     // the distance 0: the matte lobe drew the pixel's own ray, or none left
+    size_t metals = 0;   // pixels of the three tiles without a matte lobe that are no mirror
+    size_t bare = 0;     // of them, with 0: the draw fell under the ground, 2 % by the lobe's own numbers (0, 1 and 4 % of the three)
     std::string first_wrong;
     double farthest = 0.;
     const uint32_t faulty = (at.mutant == "MUTANT_PSR_CHOICE_BY_DRAW") ? 64 : 16;  // a tenth of a faint tile's shine needs more of them
@@ -769,9 +771,14 @@ class ShineTest {
           ++lengths;
           if (first_wrong.empty()) first_wrong = std::format(" (the first {}, tile {}, light {} and {})", distances[pixel], own, bounce[pixel][1], reflection[pixel][1]);
         };
-        // NVIDIA's distance where no ray left is 0 too: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:296.
-        if (distances[pixel] == 0.f && own < TILES && own != MIRROR && bounce[pixel][1] == 0.f && reflection[pixel][1] == 0.f) {
+        // The matte rest has no reflection to tell of; a tile has none where its matte lobe drew or no ray left (TellsItsDistance), the mirror always.
+        const bool metal = own > MIRROR && own < TILES - 1;
+        metals += metal ? 1 : 0;
+        if (positions[pixel][3] > 0.f && own >= GROUND) {
+          if (distances[pixel] != 0.f) wrong();
+        } else if (distances[pixel] == 0.f && own < TILES && own != MIRROR) {
           ++none;
+          bare += metal ? 1 : 0;
         } else if (!at.room) {
           if (distances[pixel] != 65504.f) wrong();
         } else if (own == MIRROR) {
@@ -849,7 +856,8 @@ class ShineTest {
     }
     if (!at.mutant.empty()) return Check(caught == looked_at && looked_at > 0, std::format("{} is seen in {} of {} places: Shine, {}", at.mutant, caught, looked_at, at.name));
     Check(stray == 0, std::format("Shine, {}: {} pixels with a wrong mark, or with shine on the matte ground", at.name, stray));
-    Check(lengths == 0 && farthest < 0.01, std::format("Shine, {}: {} wrong hit distances{}, {} pixels without a ray; the mirror's off by at most {:.1e} of itself", at.name, lengths, first_wrong, none, farthest));
+    // One of the three tiles that always told 0 would make it a third and more.
+    Check(lengths == 0 && farthest < 0.01 && bare * 5 <= metals, std::format("Shine, {}: {} wrong hit distances{}, {} pixels of the tiles without a reflection's ray, {} of them of {} on metal; the mirror's off by at most {:.1e} of itself", at.name, lengths, first_wrong, none, bare, metals, farthest));
   }
 
   // Where the camera sees the sky: no shine, no mark, and Ray Reconstruction's distance for nothing.
@@ -952,35 +960,60 @@ class ShineTest {
     }
   }
 
-  // Ray Reconstruction's distance is the shown path's, not the pixel's own draw's: where that path joins at its first hit, as far as the
-  // hit lies from the surface. In the room, where every length differs; its shown path is the stored one, for nothing is decorrelated.
+  // Ray Reconstruction's distance is the pixel's own draw's, not the shown path's [NV: dxvk-remix restir_gi_final_shading.comp.slang:406]: the
+  // passes of the reuse leave every bit of it. It is as far as that draw's hit lies from the surface, or 0 where the matte lobe drew it:
+  // always on the matte ground, never on the tiles without a base colour. In the room, where every length differs. Planted: the shown path's
+  // length (the wiring), which the ground's bars alone would pass; the matte lobe's told too (the formula), which no pass changes.
   void TellsItsDistance() const {
-    for (const std::string mutant : {"", "MUTANT_DISTANCE_OF_THE_DRAW"}) {
+    for (const std::string mutant : {"", "MUTANT_DISTANCE_MOVED", "MUTANT_DISTANCE_OF_MATTE"}) {
       Picture picture(gpu_, repository_, include_);
       const Case at = {.name = "the distance told", .room = true, .mutant = mutant};
       if (!Fill(&picture, at)) return Check(false, "Shine, the distance told: the scene");
-      size_t paths = 0;
+      size_t reflections = 0;  // pixels that the initial pass tells a length of
+      size_t changed = 0;      // pixels whose distance the reuse changed
+      size_t paths = 0;        // new paths that join at their first hit
+      size_t told = 0;         // of them on the tiles, with a length
+      size_t matte = 0;        // of them on the tiles, with 0
       size_t wrong = 0;
       for (uint32_t seed = 0; seed < 4; ++seed) {
         Chain chain(&picture);
         Set(at, &chain);
         chain.Restart(500'000 + (seed * 8));
-        for (uint32_t number = 0; number < FRAMES; ++number) {
+        for (uint32_t number = 0; number + 1 < FRAMES; ++number) {
           if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, the distance told: the passes");
         }
+        if (!chain.Paths(CameraAt(FRAMES - 1))) return Check(false, "Shine, the distance told: the new paths");
         const std::vector<Row4> positions = picture.Positions();
         const std::vector<float> distances = picture.HitDistance();
-        const std::vector<Stored> shown = picture.Reservoirs(chain.Constants().restirPT.bufferIndices.finalShadingInputBufferIndex);
+        const std::vector<Stored> drawn = picture.Reservoirs(chain.Constants().restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
+        if (!chain.AllPasses()) return Check(false, "Shine, the distance told: the reuse");
+        const std::vector<float> left = picture.HitDistance();
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-          if (RegionOf(positions[pixel]) >= TILES || !(shown[pixel].Weight() > 0.f) || shown[pixel].ReconnectionLength() != 2) continue;
-          Vector way;
-          for (size_t axis = 0; axis < 3; ++axis) way[axis] = double{std::bit_cast<float>(shown[pixel].words[axis])} - positions[pixel][axis];
+          const size_t region = RegionOf(positions[pixel]);
+          if (region > GROUND) continue;
+          reflections += (distances[pixel] > 0.f) ? 1 : 0;
+          changed += (std::memcmp(&distances[pixel], &left[pixel], sizeof(float)) == 0) ? 0 : 1;
+          if (!(drawn[pixel].Weight() > 0.f) || drawn[pixel].ReconnectionLength() != 2) continue;
           ++paths;
-          wrong += (std::abs((distances[pixel] / std::sqrt(Dot(way, way))) - 1.) <= 0.01) ? 0 : 1;
+          if (distances[pixel] == 0.f) {
+            matte += (region < TILES) ? 1 : 0;
+            wrong += (region >= MIRROR && region < TILES - 1) ? 1 : 0;
+            continue;
+          }
+          told += (region < TILES) ? 1 : 0;
+          Vector way;
+          for (size_t axis = 0; axis < 3; ++axis) way[axis] = double{std::bit_cast<float>(drawn[pixel].words[axis])} - positions[pixel][axis];
+          wrong += (region != GROUND && std::abs((distances[pixel] / std::sqrt(Dot(way, way))) - 1.) <= 0.01) ? 0 : 1;
         }
       }
-      const std::string text = std::format("Shine, the distance told: {} of {} paths more than 1 % off their first hit's", wrong, paths);
-      Check(paths >= 10000 && (mutant.empty() ? wrong * 1000 <= paths : wrong * 10 >= paths), mutant + (mutant.empty() ? "" : " is seen: ") + text);
+      const std::string text = std::format("Shine, the distance told: the reuse changed {} (a length at {} pixels); {} of {} new paths tell a wrong one (on the tiles {} a length, {} the matte lobe's 0)", changed, reflections, wrong, paths, told, matte);
+      if (mutant == "MUTANT_DISTANCE_MOVED") {
+        Check(reflections >= 10000 && changed * 10 >= reflections, mutant + " is seen: " + text);
+      } else if (mutant == "MUTANT_DISTANCE_OF_MATTE") {
+        Check(paths >= 10000 && wrong * 10 >= paths, mutant + " is seen: " + text);
+      } else {
+        Check(reflections >= 10000 && changed == 0 && paths >= 10000 && told >= 1000 && matte >= 1000 && wrong * 1000 <= paths, text);
+      }
     }
   }
 

@@ -80,9 +80,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #else
     PtStorePsr(pixel, surface, user_data.psr, psr_stands);
 #endif
-#if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
+#if defined(MUTANT_DISTANCE_MOVED)  // tests only: the shown path's, 0 where it was not walked again
   } else if (PT_SHINE_ON && kept_previous && !psr_stands) {
-    specular_hit_distance[pixel] = PtMovedDistance(surface, reservoir, user_data);
+    specular_hit_distance[pixel] = user_data.first_distance;
 #endif
   }
 #if !defined(PT_RAYGEN)

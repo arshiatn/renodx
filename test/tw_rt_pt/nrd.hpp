@@ -9,7 +9,8 @@
 // here with the three planes in doubles. The reservoirs and the kept sky must be the plain kernel's, byte for byte. Both again for the pass without the shine's code (PT_MATTE).
 // N-3, `grass`: with a level plate of grass 20 cm over the ground, which a path's own rays pass. A first ray that meets nothing else but the
 // plate within half a metre brings no sky and tells the plate's distance; one that meets the plate and then a wall tells the wall's.
-// N-4: the same lengths for Ray Reconstruction (specular_hit_distance) in a frame with the shine.
+// N-4: the same lengths for Ray Reconstruction (specular_hit_distance) in a frame with the shine. No surface here has one, so the matte lobe
+// draws every ray and Ray Reconstruction hears 0; its lengths are judged with that rule taken out (MUTANT_DISTANCE_OF_MATTE).
 
 #pragma once
 
@@ -190,10 +191,24 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     if (!grass || paths != 1) continue;
     // N-4: a frame with the shine tells Ray Reconstruction how long the same first ray was, up to the grass too. Bars before any data: none more
     // than 1 cm from what NRD is told (its way starts at the surface's own point); the fault wrong at 300 pixels and more, all of them in grass.
+    // With the rule: 0 at every surface.
     frame.lobes = true;
     const PtConstants shines = MakePtConstants(frame);
+    if (!picture.Run("rt_pt_initial.hlsl", {"PT_NRD", count}, shines, camera, camera)) return Check(false, "N-4: the pass as it ships");
+    const std::vector<float> matte = picture.HitDistance();
+    size_t surfaces = 0;
+    size_t lengths = 0;
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      if (rays[pixel * 6][3] <= 0.f) continue;
+      ++surfaces;
+      lengths += (matte[pixel] != 0.f) ? 1 : 0;
+    }
+    Check(surfaces >= 5000 && lengths == 0, std::format("N-4: {} of {} surfaces without a shine tell Ray Reconstruction the length of a matte draw", lengths, surfaces));
     for (const std::string mutant : {"", "MUTANT_GRASS_FAR_SHINE"}) {
-      const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD", count} : std::vector<std::string>{"PT_NRD", count, mutant};
+      std::vector<std::string> defines = {"PT_NRD", count, "MUTANT_DISTANCE_OF_MATTE"};
+      if (!mutant.empty()) {
+        defines.push_back(mutant);
+      }
       if (!picture.Run("rt_pt_initial.hlsl", defines, shines, camera, camera)) return Check(false, "N-4: the pass");
       const std::vector<uint8_t> bytes = gpu->ReadTexture(told.Get(), 4);
       const std::vector<float> reconstruction = picture.HitDistance();

@@ -2073,14 +2073,6 @@ bool PtEndsInSky(RTXDI_PTReservoir reservoir) {
   return reservoir.pathLength == 2u;
 }
 
-// Ray Reconstruction's specular hit distance after a pass took another pixel's path: the first segment of the path it shows, whichever
-// lobe drew it. A path that joins at its first hit was not walked again.
-// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:289-296, TemporalResampling.hlsl:75-79.
-float PtMovedDistance(RAB_Surface surface, RTXDI_PTReservoir reservoir, RAB_PathTracerUserData user_data) {
-  if (reservoir.rcVertexLength != 2u) return user_data.first_distance;
-  return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), PT_LEAVING_PLACE(surface));
-}
-
 // Where the pixel's picture was last frame: a mirror's is what it shows (PtPictureStands, PtPictureOf), else the surface's own.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:35-42, ComputeSmoothedDuplicationMap.hlsl:48.
 float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
