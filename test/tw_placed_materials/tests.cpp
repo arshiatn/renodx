@@ -118,6 +118,9 @@
 //   layers_refused   for 30 frames numbers that do not fit, then a scene too large, then handles of nothing, 30 good frames between: no answer, one
 //            line each reason in the log, and every hit right again.
 //   layers_room      the card has no room for that scene: never an answer, one line.
+//   layers_order     the next frame's draws are streamed and asked behind it before a frame's answer is looked at: it is that frame's in every hit. (That
+//            the game's card waits before it writes the buffers again is Request's: nothing is owed behind a late request, dlaa_bridge.hpp deferred.)
+//   layers_still     240 frames of the same draws under other frame numbers: the same hits in each. The fault `cull` leaves a draw out every fourth frame.
 //   layers_plates, layers_tree, layers_lists: what their rays answer (layer_rays.hpp).
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
@@ -2914,6 +2917,8 @@ LayerDraws DrawLayers(uint32_t index) {
 int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   const bool refuses = cell == "layers_refused";
   const bool room = cell == "layers_room";
+  const bool at_once = cell == "layers_order";
+  const bool still = cell == "layers_still";
   constexpr uint32_t FRAMES = 240;
   constexpr uint32_t REFUSED = 30;   // frames of each of the three refusals, that many good ones behind each
   const bool turned = fault == "turned";
@@ -2924,7 +2929,8 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   std::array<uint32_t, 4> hits = {};
   uint32_t missed = 0;
   for (uint32_t index = 0; index < FRAMES; ++index) {
-    LayerDraws drawn = DrawLayers(index);
+    LayerDraws drawn = DrawLayers(still ? 0 : index);
+    if (still && fault == "cull" && index % 4 == 3) drawn.layers.back().thing.places.assign(drawn.layers.back().thing.places.size(), {});
     const uint32_t part = index / REFUSED;
     const bool refused = room || (refuses && part % 2 == 1);
     scene->behind_trace = [&] {
@@ -2958,6 +2964,16 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
       ++scene->frame;
       continue;
     }
+    std::vector<Expected> layered = scene->Layered();
+    if (at_once) {
+      const LayerDraws next = DrawLayers(index + 1);
+      scene->behind_trace = [&] { scene->TraceLayers(next.layers, {}); };
+      ++scene->frame;
+      if (!scene->Trace({}, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+      --scene->frame;
+      scene->behind_trace = {};
+      if (fault == "old") layered = scene->Layered();
+    }
     if (!scene->LayersAnswered(30000)) End(std::format("no answer to frame {}'s layers: {}", scene->frame, bridge_api::bridge.shared->rt_status));
     ++answered;
     const auto answers = scene->LayerAnswers();
@@ -2973,7 +2989,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
       } else {
         Mesh truth;
         for (size_t corner = 0; corner < 3; ++corner) truth.words[corner] = thing.corners[(size_t{*triangle} * 3) + corner];
-        Expected want = scene->Layered()[number];
+        Expected want = layered[number % layered.size()];
         want.mesh = &truth;
         want.copy = thing.copies[*triangle / (thing.instance_corners / 3)];
         want.copy.rows = {};
@@ -2987,7 +3003,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
       }
       if (!differs.empty() && wrong++ < 12) std::printf("  frame %u, draw %llu, triangle %d: %s\n", index, static_cast<unsigned long long>(thing.key), triangle ? static_cast<int>(*triangle) : -1, differs.c_str());
     }
-    ++scene->frame;
+    scene->frame += at_once ? 2 : 1;
   }
   std::printf("  %u rays into the layers' scene (right: %u, %u, %u, %u; nothing met %u), %u wrong; %u frames of %u answered, %u expected; helper: %s\n", asked, hits[0], hits[1], hits[2], hits[3],
               missed, wrong, answered, FRAMES, expected_answers, bridge_api::bridge.shared->rt_status);
@@ -3966,7 +3982,7 @@ int main(int argc, char** arguments) {
   }
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 37> CELLS = {"layers", "layers_refused", "layers_room", "layers_plates", "layers_tree", "layers_lists", "decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
+  constexpr std::array<std::string_view, 39> CELLS = {"layers", "layers_refused", "layers_room", "layers_order", "layers_still", "layers_plates", "layers_tree", "layers_lists", "decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
   constexpr std::array<std::string_view, 16> FAULTS = {"", "half", "ring", "gone", "late", "turned", "piece", "order", "constants", "values", "garbage", "cap", "end", "both", "cull", "old"};
   if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late | ahead [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
