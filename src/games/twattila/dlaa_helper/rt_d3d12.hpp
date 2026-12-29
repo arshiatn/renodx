@@ -31973,7 +31973,7 @@ class RtScene12 {
   // NEE-AT in their place (rt_neeat_first; RecordNeeat): its builds (3 torches looked at and 2 rays, 5 and 1, 3 and 1), its inputs'
   // pass (null: not one of its builds could be made), NVIDIA's passes and buffers, the memory they take, the last trace that
   // ran them with its counts and firefly thresholds (the picks', the training's; the frame's paths take them), the last that had
-  // their buffers for it (ExpireHistory), by the lists' size the fewest pixels there was none for (until Close; 0: no programs, for good),
+  // their buffers for it (ExpireHistory), by the lists' size the fewest pixels there was none for (until Close; 0: its programs were refused),
   // what the log last said.
   std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_pipelines_;
   ComPtr<ID3D12PipelineState> neeat_inputs_pipeline_;

@@ -273,7 +273,7 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
   // the texture alone made noise out of even light. slm's matte colour is its base colour squared x (1 - reflectance), and Remix's least value
   // counts behind the metal's part (brdf.slangh:49-52, opaque_surface_material_interaction.slangh:1061): the base colour that gives 0.2 behind it,
   // up to a reflectance of 0.8; over that a white one, the most the texel holds.
-  // [OURS: the sky too. Remix has none in this memory, RTXDI FullSample has it with the real colour; every light needs one scale (its
+  // [OURS OP-673: the sky too. Remix has none in this memory, RTXDI FullSample has it with the real colour; every light needs one scale (its
   // RAB_LightSampling.hlsli:76-77). And light through cloth, which has a colour of its own in Remix.]
   // Not taken: Remix's least roughness of 0.0009 (:880-881): the game's shine is spread over a light half a degree wide, a real torch's has 0.0016.
   const uint least = ((surface.texel.w & 0xFFu) == TW_POINT_LIGHT_SLM)

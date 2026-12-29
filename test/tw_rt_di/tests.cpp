@@ -1105,9 +1105,6 @@ int main(int argc, char** argv) {
     constexpr uint32_t BARE_ROWS = 32;          // the reuse's radius: so many on each side hold nothing, or slm and skin would weigh each other
     constexpr float CONE = 0.02f;
     constexpr double WEIGHT_BAR = 0.01;  // the targets of two pixels 32 apart (2.7 cm) differ by their place alone
-    // Of an area's pixels under the sky, one in 10,000 may be off: RTXDI keeps a direction in twice 16 bits, up to 0.00004 off in its cosine, over 1 %
-    // for the 16 in a million picks that come in at a cosine under 0.004.
-    constexpr uint32_t GRAZING = WIDTH * (SKIN_ROWS - BARE_ROWS) / 10000;
     constexpr uint32_t GAME_SKY = 262144 | 1073741824;  // rt_sky.hlsli PATH_AMBIENT, PATH_KEEP_CUBE
     constexpr float SKY_RANGE = 1.0e4f;
     // The camera of `positions`, 6 m up and looking down, its near plane 0.5 m: the sun's rays leave a surface by its pixel's size.
@@ -1147,6 +1144,13 @@ int main(int argc, char** argv) {
     fill(positions_texture.Get(), places.data(), 16);
     fill(last_positions_texture.Get(), places.data(), 16);
     CHECK(execute());
+    // The floor's body 1 m under its pixels: their normal in 8 bits (128, 255, 128) leans 0.32 degrees, and 8 in a million rays drawn round it would go into
+    // a floor that lies at the pixels.
+    const std::vector<std::array<float, 3>> deeper = {{-100.f, -1.f, -100.f}, {100.f, -1.f, -100.f}, {100.f, -1.f, 100.f},
+                                                      {-100.f, -1.f, -100.f}, {100.f, -1.f, 100.f}, {-100.f, -1.f, 100.f}};
+    Scene deep_floor;
+    CHECK(make_scene(deeper, &deep_floor));
+    scene_tlas = deep_floor.tlas.Get();
 
     enum Area : size_t { SLM, SKIN, AREAS };
     enum class Lit : uint32_t { TORCH, SUN, SKY };
@@ -1289,7 +1293,7 @@ int main(int argc, char** argv) {
       bool passed = true;
       std::string said;
       for (size_t area = 0; area < AREAS; ++area) {
-        const uint32_t off = ((now.uneven[area] > ((row.lit == Lit::SKY) ? GRAZING : 0u)) ? WEIGHT : NONE) | ((now.miscoloured[area] != 0) ? COLOUR : NONE);
+        const uint32_t off = ((now.uneven[area] != 0) ? WEIGHT : NONE) | ((now.miscoloured[area] != 0) ? COLOUR : NONE);
         passed = passed && off == row.off[area];
         said += std::format("; {}: {} weights off 1 by over 0.01 (the furthest {:.4f}, noise {:.4f}), {} lights not the weight x the light on the real colour (the furthest {:.4f} of it)",
                             (area == SLM) ? "slm" : "skin", now.uneven[area], now.worst[area], now.noise[area], now.miscoloured[area], now.most[area]);
@@ -1305,6 +1309,7 @@ int main(int argc, char** argv) {
     fill(surface_texture.Get(), surface.data(), 16);
     fill(previous_surface_texture.Get(), surface.data(), 16);
     fill(sun_texture.Get(), sun.data(), 16);
+    scene_tlas = floor_scene.tlas.Get();
     CHECK(execute());
   }
   if (only == "43") {
