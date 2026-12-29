@@ -17567,9 +17567,9 @@ class RtScene12 {
       HoldByScene(nullptr, {.heaps = std::move(second.heaps), .resource = std::move(second.own_corners), .last_scene = true, .last_scene_bytes = own_bytes});
       HoldByScene(nullptr, {.resource = std::move(second.records_last), .last_scene = true, .last_scene_bytes = LAST_TABLES_BYTES});
       HoldByScene(nullptr, {.resource = std::move(second.places_last), .last_scene = true});
-      if (second.hits_last) {
-        HoldByScene(nullptr, {.resource = std::move(second.hits_last), .last_scene = true, .last_scene_bytes = LAST_HITS_BYTES});
-      }
+    }
+    if (second.hits_last) {
+      HoldByScene(nullptr, {.resource = std::move(second.hits_last), .last_scene = true, .last_scene_bytes = LAST_HITS_BYTES});
     }
     second = {};
     // One table of views serves every slot.

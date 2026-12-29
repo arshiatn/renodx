@@ -81,6 +81,7 @@ class RequestCorners {
                         && (rows == 0 || RowsThere(shared.rt_capture_rows[index], rows));
       if (!held || uint64_t{first} + capture.vertex_count > OWN_CORNERS) {
         capture.first_vertex = (held ? OWN_CORNERS : NOT_THERE);  // left out by whoever builds it and told, as one past the end is
+        capture.flags &= ~dlaa_bridge::RT_ROPE;  // its corners are the ribbon's still: nobody may halve them
         continue;
       }
       if (const uint32_t corners = RopeCorners(capture); corners != 0 && uint64_t{first} + corners <= OWN_CORNERS) {
