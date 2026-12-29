@@ -4,15 +4,16 @@
 # ticket). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Direction: tests.cpp --direction instead (the pass's surface direction against NVIDIA's own text; -Base isn't used).
+# -Flat: tests.cpp --flat instead (open ground, a wall and a kerb under NVIDIA's bias; -Base isn't used).
 # -OutDir: where the program is built and run. -Step build / run: one half (the build queue's part, the GPU lock's part).
-param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$NoLock, [switch]$Direction, [string]$OutDir = '',
+param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$NoLock, [switch]$Direction, [switch]$Flat, [string]$OutDir = '',
       [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_variants'
 # Test programs only in the maintainer's excluded folder, one a worktree.
 $testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvbao_variants') (Split-Path -Leaf $repairRoot) }
-$mode = @(if ($Direction) { '--direction' })
+$mode = @(if ($Direction) { '--direction' } elseif ($Flat) { '--flat' })
 if ($Png -eq '') { $Png = Join-Path $testBuild 'png' }
 $baseCopies = Join-Path $testBuild 'base'
 New-Item -ItemType Directory -Force -Path $baseCopies | Out-Null
