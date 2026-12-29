@@ -55,7 +55,8 @@ class PairRoom {
 
 // An asker for video memory beside last frame's scene, which is optional: where that scene's memory would be enough, its no is not said yet. The
 // scene goes, and the card is looked at again LEAVING_FRAMES later, until it is gone and one look more was taken, for the card's number
-// can be a frame old: ReSTIR PT's own rule (rt_d3d12.hpp EnsurePt), for what else asks (rt_d3d12.hpp SceneGoesFirst).
+// can be a frame old: ReSTIR PT's own rule (rt_d3d12.hpp EnsurePt), for what else asks (rt_d3d12.hpp SceneGoesFirst) [OURS OP-276: that scene is
+// given back when video memory is short].
 class SceneWait {
  public:
   // Whether to look at `frame`. A frame number that starts again ends the wait.
