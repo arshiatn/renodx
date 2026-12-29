@@ -5139,13 +5139,13 @@ class RtScene12 {
               .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0, .listed = (record.flags & MESH_LISTED) != 0};
       mesh.transforms.resize(record.transforms);
       std::memcpy(mesh.transforms.data(), chunk.data() + sizeof(record), transforms_bytes);
-      // Its mask and TRACE_SHEETS' RECORD_THIN from its record's RecordWord (the third word): a played static sheet is
+      // Its mask and whether it is cloth from its record's RecordWord (the third word): a played static sheet is
       // rebuilt here, never seen in Record's table (khc2_1204 SHOULD 1; a new recorded field would refuse old files).
       if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
         uint32_t word = 0;
         std::memcpy(&word, entry + 8, sizeof(word));
         mesh.thin = ((word >> 16) & RECORD_THIN) != 0;
-        sheets_met_ = sheets_met_ || mesh.thin;
+        mesh.table_cloth = mesh.thin && !mesh.foliage && (word & dlaa_bridge::RT_MASK_ID) != 0;
       }
       // A mesh that may wait for its bake (below) keeps its vertices past this list: a buffer of its own.
       ComPtr<ID3D12Resource> vertices =
@@ -15267,6 +15267,7 @@ class RtScene12 {
     bool has_corner_values = false;  // hit_materials_ has its corners: without them its draws have no material
     bool solid_cut_out = false;  // RT_SOLID_CUT_OUT: alpha-tested in its own group (CUT_OUT_INSTANCE), no light through it
     bool thin = false;  // RT_THIN: cloth, among the solids, but the rays ask about it (GeometryFlags)
+    bool table_cloth = false;  // with `thin`: in one place, by a picture of its own (TableCloth)
     // Instanced (RT_INSTANCED, add-ons v10-13): each instance's transform from the first one's space (its BLAS's),
     // their places from first_instance on. Always empty since OLDEST_VERSION 20 (R-683: no read-back, free_instances_
     // never taken); kept for the snapshot format (RecordingLayout).
@@ -22487,6 +22488,13 @@ class RtScene12 {
       return !once_spent.exchange(true);
     };
 #endif
+    // The cloth in this request's scene, and that of it which has a picture of where it is cloth: what follows counts it.
+    sheets_met_ = false;
+    table_cloth_met_ = false;
+    const auto meet_cloth = [this](const Mesh& mesh) {
+      sheets_met_ = sheets_met_ || mesh.thin;
+      table_cloth_met_ = table_cloth_met_ || mesh.table_cloth;
+    };
     // Each draw's set, null: not here. From here on the request neither adds a set nor drops one, and a set stays where it is.
     std::vector<ClusterSet*> draw_sets(compact_count);
     for (uint32_t index = 0; index < compact_count; ++index) {
@@ -23598,7 +23606,8 @@ class RtScene12 {
                                     placement.masked ? std::bit_cast<uint32_t>(cutoff_of(shared.rt_capture_cutoffs[index])) : 0u,
                                     moving.surface | (thing_triangles << 16), moving.first_entry, values};
         std::memcpy(slot->table_data + (index * entry.size()), entry.data(), sizeof(entry));
-        sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0);
+        // Flags and sails that move stand in the units' structure, which no mesh knows of; what stands still counts by its mesh.
+        sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_THIN)) == (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_THIN));
         if (placement.record != UINT32_MAX) scene_triangles += capture.vertex_count / 3;
         if (details_) {
           slot->capture_keys[index] = capture.key;
@@ -24050,6 +24059,7 @@ class RtScene12 {
                 .grass = placement.masked && (capture.flags & dlaa_bridge::RT_GRASS) != 0,
                 .solid_cut_out = placement.masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) == dlaa_bridge::RT_SOLID_CUT_OUT,
                 .thin = version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0,
+                .table_cloth = version >= 11 && TableCloth(capture.flags, shared.rt_capture_slices[index]),
                 .omms_off = omms_off};
         if (version >= 14 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
           mesh.placed = true;
@@ -25119,6 +25129,7 @@ class RtScene12 {
       // still trace this TLAS.
       const bool recent = !mesh.terrain && !(version >= 24 && shared.rt_kept_frames == 1) && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
       if (!current && !recent) continue;
+      meet_cloth(mesh);
 #if defined(RENODX_PT_REUSE_TESTS)
       const UINT mesh_first = instance_count;
 #endif
@@ -25293,6 +25304,7 @@ class RtScene12 {
           record_blas_[mesh.record] &= ~uint64_t{64};
         }
         mesh.drawn_frame = scene_frame;
+        meet_cloth(mesh);
         record_blas_[mesh.record] |= 4u;
         if ((draw.flags & dlaa_bridge::RT_PLACE_MOVING) != 0) {
           mesh.moved = true;
@@ -25417,6 +25429,15 @@ class RtScene12 {
       const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;
       const uint32_t kept_frames = (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES;
       const bool camera_cut = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_CAMERA_CUT) != 0;
+      const uint32_t frames_unseen = camera_cut ? 0u : (too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames);
+      // Cloth that rt_place still keeps, whether or not it is in view: by the number it is given below. One too many costs time, never the picture.
+      if (with_kept) {
+        for (const auto& entry : meshes_) {
+          if (entry.second.placed && scene_frame - entry.second.drawn_frame <= frames_unseen) {
+            meet_cloth(entry.second);
+          }
+        }
+      }
       for (const auto& [mode, threads] :
            {std::pair{0u, std::max(place_end, placed_capacity_ / 2)}, std::pair{1u, items}, std::pair{2u, items},
             std::pair{3u, items}, std::pair{4u, (warp_ ? place_end : 0u)}}) {
@@ -25424,7 +25445,7 @@ class RtScene12 {
         if (threads == 0) continue;
         // The top bit: rt_place's HALF_WRITTEN, the half of the descs' own turn.
         const std::array<uint32_t, 8> place_dispatch = {mode | (with_kept ? 16u : 0u) | (placed_last_ == 0 ? 0x80000000u : 0u), job_count, placed_drawn, instance_count, scene_frame, place_end,
-                                                        camera_cut ? 0u : (too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames),
+                                                        frames_unseen,
                                                         STATIC_RECORDS};
         list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(place_dispatch.size()), place_dispatch.data(), 0);
         // Rows of 65535 groups (D3D12's most along x; rt_place's index).
@@ -32341,8 +32362,8 @@ class RtScene12 {
   bool test_bad_corner_said_ = false;
   uint32_t test_bad_corner_requests_ = 0;  // the requests with compact draws so far
 #endif
-  // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
-  bool sheets_met_ = false;
+  bool sheets_met_ = false;       // cloth and sails stand in the last built scene (the trace's TRACE_SHEETS)
+  bool table_cloth_met_ = false;  // so does cloth that has a picture of where it is cloth
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
   mutable UINT64 messages_read_ = 0;    // DrainMessages'
   HRESULT debug_result_ = S_FALSE;

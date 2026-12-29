@@ -147,7 +147,7 @@ constexpr bool Fits(uint32_t width, uint32_t height, DXGI_FORMAT family, uint32_
 }
 // Its mask by its content, NONE: not one of them.
 constexpr Mask MaskOf(uint64_t key, uint32_t width, uint32_t height, DXGI_FORMAT family, uint32_t mips) {
-  const auto* const row = std::ranges::lower_bound(ROWS, key, std::ranges::less{}, &Row::key);
+  const auto row = std::ranges::lower_bound(ROWS, key, std::ranges::less{}, &Row::key);
   return (row != ROWS.end() && row->key == key && row->width == width && row->height == height && row->family == family && row->mips == mips) ? row->mask : NONE;
 }
 
