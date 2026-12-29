@@ -3908,12 +3908,16 @@ void Capture(Context& command, const SceneShader& shader) {
   // frame's trace [NV: what is alpha-blended stands in one scene with all else, Godot path tracing render_raytracing.cpp:4099-4103]. For grass
   // there is no other way, it is drawn nowhere before the light. [OURS for the leaves: the sun map's draws of this frame have them too, without
   // the materials of the hits and with another level of detail; one way for both, a frame late, holds the mesh, sway and material of the picture.]
+  // Not into the shared pieces: they start again at the front behind the trace, so these corners and rows would lie over those that this frame's
+  // later requests still read. They need the second set (rt_pieces.hpp Turn), which nothing makes yet.
   const bool late = runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame;
+  late_draw_in_rays.store(false, std::memory_order_relaxed);
   if (late
       && (shader.blended_pixel_shaders.empty()
           || !std::ranges::binary_search(
               shader.blended_pixel_shaders,
-              renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache)))) {
+              renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache))
+          || InPieces())) {
     if (host.object_engine != nullptr && runtime.settings.debug_log) {
       const std::unique_lock lock(runtime.mutex);
       ++runtime.object_report.after_trace[shader.hash];
@@ -3921,7 +3925,6 @@ void Capture(Context& command, const SceneShader& shader) {
     return;
   }
   const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
-  late_draw_in_rays.store(false, std::memory_order_relaxed);
   // The Debug View's scene test: a part of the scene alone.
   const uint32_t test = runtime.settings.scene_test;
   if ((test == 1 && !shader.terrain) || (test == 3 && shader.foliage)) return;
