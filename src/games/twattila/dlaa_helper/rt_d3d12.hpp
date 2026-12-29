@@ -21982,9 +21982,13 @@ class RtScene12 {
     // A request that cannot be recorded: its list closed, a new scene next (Lost; unlike Fail: ATN's debug32, one bad request
     // then left ray tracing off once the textures were made again).
     need_ = {};
+    const StoodIn* stood_before = nullptr;  // once this request counts anew who stands
     const auto skip = [&](std::string why) {
       list->Close();
       request_failed_ = true;
+      if (stood_before != nullptr) {
+        stood_in_ = *stood_before;  // nothing of this scene is built: else a full card takes everybody for new in the next one
+      }
       slot->sizes_asked.clear();  // never submitted: the read-back still holds older answers
       need_.missing = need_.asked;
       need_.why = {};
@@ -22230,8 +22234,12 @@ class RtScene12 {
       }
     }
     // The sprite soldiers' boxes stand behind the placed ones, in the same room.
-    if (const uint64_t in_room = uint64_t{placed_written_} + card_descs_;
-        !placed_growing_.valid() && !placed_waits_ && !placed_retry_.Waits(frame) && in_room * 4 > uint64_t{placed_capacity_} * 3 && placed_capacity_ < placed_limit_) {
+    const uint64_t in_room = uint64_t{placed_written_} + card_descs_;
+    const bool grows_ahead = in_room * 4 > uint64_t{placed_capacity_} * 3 && placed_capacity_ < placed_limit_;
+    if (placed_needs <= placed_capacity_ && !grows_ahead) {
+      placed_retry_.NotWanted(frame);
+    }
+    if (grows_ahead && !placed_growing_.valid() && !placed_waits_ && !placed_retry_.Waits(frame)) {
       placed_asked_ = static_cast<uint32_t>(std::min<uint64_t>(
           std::max<uint64_t>(uint64_t{placed_capacity_} * 2, std::bit_ceil(in_room * 2)), placed_limit_));
       placed_growing_sets_ = (two_sets ? 2 : 1);
@@ -23617,6 +23625,7 @@ class RtScene12 {
     // A full card: who is in stays, by the last scene (GrantRoom), and the loops below let in what is granted. With room for all of it today's
     // order and today's numbers stand.
     const StoodIn stood_in = std::exchange(stood_in_, {});
+    stood_before = &stood_in;
     CardSum card_grants;
     uint64_t left_out_triangles = 0;
     if (card_short) {
