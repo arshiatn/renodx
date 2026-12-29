@@ -215,8 +215,9 @@ inline constexpr char ENGINE_VERSION[] = "1.0";
 
 // Asks NVIDIA over the internet for newer models of what runs here, DLSS and Ray Reconstruction [NV: DLSS Programming Guide 310.9.16
 // 2.4, "We recommend using this API"; Streamline 2.14.16 sl.common commonEntry.cpp:820-854, sl.dlss dlssEntry.cpp:974, sl.dlss_d
-// dlss_dEntry.cpp:1276]; the log's line comes back. After NGX's start alone (main.cpp ask_for_models). It lasts as long as a download: "on its own
-// dedicated thread" (2.4). A newer model counts from NGX's next start on, and a preset that the player chose stays (3.12.1).
+// dlss_dEntry.cpp:1276]; the log's line comes back. On NGX's own thread, behind its start alone, the game's requests passed over (main.cpp
+// ask_for_models): it can last as long as a download (2.4). A newer model counts from NGX's next start on, also in the same session; a preset
+// that the player chose stays (3.12.1).
 // RENODX_TW_TEST_NO_NEWER_MODELS (tests): nothing is asked; a model that came earlier runs all the same (the lines "Loaded module").
 // `update`: NVSDK_NGX_UpdateFeature, or a test's own.
 inline std::string AskForNewerModels(decltype(&NVSDK_NGX_UpdateFeature) update, bool super_resolution, bool ray_reconstruction) {

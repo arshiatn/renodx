@@ -1,6 +1,6 @@
 // The question for NVIDIA's newer models (talesofarise_dlss/ngx_backend.hpp AskForNewerModels, R-2554) and the log's word which model runs
 // (LoadedModels). NVIDIA room: none, no picture is made here. A stand-in takes the place of NVSDK_NGX_UpdateFeature: nothing goes over the
-// internet, no card, no window. <repository or mirror>: main.cpp's own conditions are read from its text.
+// internet, no card, no window. <repository or mirror>: the helper's own conditions are read from its text.
 #include <windows.h>
 
 #include <cstdio>
@@ -111,26 +111,41 @@ int main(int argument_count, char** arguments) {
         "3e one of the store's part for the NVIDIA app's override: said so");
   FreeLibrary(override_model);
 
-  // 4: who asks (main.cpp's text): once, on a thread beside, behind NGX's own start, not in a recorder build, a harness's or a capture's start;
-  // and the process's end does not run under it.
-  std::ifstream file(std::filesystem::path(arguments[1]) / "src/games/twattila/dlaa_helper/main.cpp", std::ios::binary);
-  std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-  std::erase(text, '\r');
+  // 4: who asks and when (the sources' text): at one place, for players alone, each feature behind its own start and once, on NGX's own thread,
+  // before the game's requests are let in or at an idle second.
+  const auto read = [&](const char* name) {
+    std::ifstream file(std::filesystem::path(arguments[1]) / "src/games/twattila/dlaa_helper" / name, std::ios::binary);
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::erase(content, '\r');
+    return content;
+  };
+  const std::string text = read("main.cpp");
   const auto count = [&](std::string_view what) {
     size_t found = 0;
     for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++found;
     return found;
   };
-  const size_t call = text.find("AskForNewerModels(&NVSDK_NGX_UpdateFeature, ");
-  const size_t build = text.rfind("#if !defined(RENODX_RECORDER)\n", call);
-  const size_t start = text.rfind("if (warm_whole || replayable || asking_for_models.load(std::memory_order_acquire)) return;\n", call);
-  const size_t behind = text.rfind("((backend.Settled() && !backend.Failed()) ? twattila::dlaa_bridge::WARM_DLSS : 0u)\n", call);
-  const size_t beside = text.rfind("log_beside([wanted] {\n", call);
-  Check(call != std::string::npos && count("NVSDK_NGX_UpdateFeature") == 1 && build != std::string::npos && start != std::string::npos
-            && behind != std::string::npos && beside != std::string::npos && build < start && start < behind && behind < beside
-            && text.find("#endif", build) > call,
-        "4a the helper asks at one place, on a thread beside, behind NGX's start, in a player's start alone");
-  Check(count("|| asking_for_models.load(std::memory_order_acquire)) {\n    TerminateProcess(") == 1, "4b its end does not wait for a download, nor unload under it");
+  const size_t begin = text.find("  const auto ask_for_models = [&] {\n");
+  const std::string body = (begin == std::string::npos) ? std::string() : text.substr(begin, text.find("\n  };\n", begin) - begin);
+  const auto has = [&](std::string_view what) { return body.find(what) != std::string::npos; };
+  Check(count("NVSDK_NGX_UpdateFeature") == 1 && has("AskForNewerModels(&NVSDK_NGX_UpdateFeature, "), "4a the helper asks at one place");
+  Check(has("{\n#if !defined(RENODX_RECORDER)\n"), "4b never in a recorder build");
+  Check(has("    if (warm_whole || replayable) return;\n"), "4c never in a harness's or a capture's start");
+  Check(has("((backend.Settled() && !backend.Failed()) ? twattila::dlaa_bridge::WARM_DLSS : 0u)"), "4d DLSS behind its start");
+  Check(has("(reconstruction->Started() ? twattila::dlaa_bridge::WARM_RECONSTRUCTION : 0u)")
+            && read("rr_d3d12.hpp").find("bool Started() const { return initialized_ && !failed_; }") != std::string::npos,
+        "4e Ray Reconstruction behind its own");
+  Check(has("started & ~models_asked;") && has("    models_asked |= wanted;\n"), "4f each once");
+  Check(!body.empty() && !has("thread") && !has("async") && !has("log_beside"), "4g on NGX's own thread");
+  Check(count("ask_for_models();") == 3 && count("    ask_for_models();\n    std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMED") == 1
+            && count("\n    warm_for_settings();\n    ask_for_models();\n  }\n") == 1
+            && count("        warm_for_settings();\n        ask_for_models();\n") == 1,
+        "4h before the game's requests are let in, or at an idle second; nowhere else");
+  Check(read("fg_d3d12.hpp").find("if (GetEnvironmentVariableW(L\"RENODX_TW_TEST_NO_NEWER_MODELS\", nullptr, 0) == 0) {\n"
+                                  "        preferences.flags |= sl::PreferenceFlags::eAllowOTA | sl::PreferenceFlags::eLoadDownloadedPlugins;")
+            != std::string::npos,
+        "4i a test's Streamline goes without NVIDIA's downloads too");
+  Check(has("if (wanted == 0 || !hold_requests()) return;\n"), "4j a request that came first is answered first");
   std::printf("%s (%d failed)\n", (failures == 0 ? "GREEN" : "RED"), failures);
   return failures == 0 ? 0 : 1;
 }

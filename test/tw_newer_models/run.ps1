@@ -1,5 +1,5 @@
 # The question for NVIDIA's newer models (tests.cpp): no card, no internet, a few seconds. -Out: the build and run folder. -Faults: each planted fault
-# in a mirror of the sources (the worktree is never written) must turn it red.
+# in a mirror of the sources (the worktree is never written) must turn its own rows red (the last word of its line) and no other.
 param([Parameter(Mandatory = $true)][string]$Out, [switch]$Faults)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -7,18 +7,27 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 $backend = 'src\games\talesofarise_dlss\ngx_backend.hpp'
 $helper = 'src\games\twattila\dlaa_helper\main.cpp'
+$reconstruction = 'src\games\twattila\dlaa_helper\rr_d3d12.hpp'
+$generation = 'src\games\twattila\dlaa_helper\fg_d3d12.hpp'
 $plants = [ordered]@{
   none      = $null
-  model     = @($backend, 'ask("Ray Reconstruction", NVSDK_NGX_Feature_RayReconstruction)', 'ask("Ray Reconstruction", NVSDK_NGX_Feature_SuperSampling)')
-  program   = @($backend, '.EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM, .EngineVersion', '.EngineType = NVSDK_NGX_ENGINE_TYPE_UNREAL, .EngineVersion')
-  switch    = @($backend, 'if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", nullptr, 0) != 0) {', 'if (false) {')
-  library   = @($backend, 'if (ray_reconstruction) {', 'if (true) {')
-  store     = @($backend, "from_store = from_store`r`n                   || (", 'from_store = from_store && (')
-  override  = @($backend, 'L"_override"', 'L"_other"')
-  harness   = @($helper, 'if (warm_whole || replayable || ', 'if (replayable || ')
-  behind    = @($helper, '((backend.Settled() && !backend.Failed()) ? ', '(true ? ')
-  recorder  = @($helper, "#if !defined(RENODX_RECORDER)`r`n    if (warm_whole || replayable || ", "#if 1`r`n    if (warm_whole || replayable || ")
-  end       = @($helper, ' || asking_for_models.load(std::memory_order_acquire)) {', ') {')
+  model     = @($backend, 'ask("Ray Reconstruction", NVSDK_NGX_Feature_RayReconstruction)', 'ask("Ray Reconstruction", NVSDK_NGX_Feature_SuperSampling)', '1c')
+  program   = @($backend, '.EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM, .EngineVersion', '.EngineType = NVSDK_NGX_ENGINE_TYPE_UNREAL, .EngineVersion', '1d')
+  switch    = @($backend, 'if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", nullptr, 0) != 0) {', 'if (false) {', '2')
+  library   = @($backend, 'if (ray_reconstruction) {', 'if (true) {', '1a 1b')
+  store     = @($backend, "from_store = from_store`r`n                   || (", 'from_store = from_store && (', '3c 3e')
+  override  = @($backend, 'L"_override"', 'L"_other"', '3e')
+  harness   = @($helper, 'if (warm_whole || replayable) return;', 'if (replayable) return;', '4c')
+  recorder  = @($helper, "#if !defined(RENODX_RECORDER)`r`n    if (warm_whole || replayable) return;", "#if 1`r`n    if (warm_whole || replayable) return;", '4b')
+  behind    = @($helper, '((backend.Settled() && !backend.Failed()) ? ', '(true ? ', '4d')
+  started   = @($helper, '(reconstruction->Started() ? ', '(true ? ', '4e')
+  runtime   = @($reconstruction, 'return initialized_ && !failed_; }', 'return !failed_; }', '4e')
+  once      = @($helper, "    models_asked |= wanted;`r`n", '', '4f')
+  beside    = @($helper, '    const std::string line = talesofarise::dlss::AskForNewerModels(', "    std::thread([] {}).detach();`r`n    const std::string line = talesofarise::dlss::AskForNewerModels(", '4g')
+  uncalled  = @($helper, "    ask_for_models();`r`n    std::atomic_ref(shared->ready).store(", '    std::atomic_ref(shared->ready).store(', '4h')
+  request   = @($helper, "    while (true) {`r`n      const DWORD woken = WaitForMultipleObjects(", "    while (true) {`r`n      ask_for_models();`r`n      const DWORD woken = WaitForMultipleObjects(", '4h')
+  downloads = @($generation, 'if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", nullptr, 0) == 0) {', 'if (true) {', '4i')
+  held      = @($helper, 'if (wanted == 0 || !hold_requests()) return;', 'if (wanted == 0) return;', '4j')
 }
 $wrong = @()
 foreach ($name in $plants.Keys) {
@@ -26,8 +35,9 @@ foreach ($name in $plants.Keys) {
   $root = $repoRoot
   $build = Join-Path $Out $name
   New-Item -ItemType Directory -Force -Path $build | Out-Null
+  $rows = ''
   if ($name -ne 'none') {
-    $file, $old, $new = $plants[$name]
+    $file, $old, $new, $rows = $plants[$name]
     $root = Join-Path $build 's'
     foreach ($folder in 'games\twattila', 'games\talesofarise_dlss', 'utils', 'mods') {
       & robocopy (Join-Path $repoRoot "src\$folder") (Join-Path $root "src\$folder") *.h *.hpp *.cpp /S /PURGE /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -42,8 +52,10 @@ foreach ($name in $plants.Keys) {
   if ($LASTEXITCODE -ne 0) { throw "newer models test compile failed: $name" }
   $lines = & (Join-Path $build 'newer_models.exe') $root
   $red = $LASTEXITCODE -ne 0
-  if ($name -eq 'none') { $lines } else { "fault ${name}: $(if ($red) { 'red, as it must' } else { 'NOT SEEN' }): $(@($lines | Where-Object { $_ -like 'FAIL*' }) -join '; ')" }
-  if ($red -eq ($name -eq 'none')) { $wrong += $name }
+  $failed = @($lines | Where-Object { $_ -like 'FAIL*' })
+  $right = $red -eq ($name -ne 'none') -and (@($failed | ForEach-Object { ($_ -split ' ')[1] }) -join ' ') -eq $rows
+  if ($name -eq 'none') { $lines } else { "fault ${name}: $(if ($right) { 'red, as it must' } else { "NOT as it must (rows $rows)" }): $($failed -join '; ')" }
+  if (-not $right) { $wrong += $name }
 }
 if ($wrong) { throw "newer models test failed: $($wrong -join ', ')" }
 'newer models test passed'
