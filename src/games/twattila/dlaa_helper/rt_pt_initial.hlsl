@@ -98,6 +98,13 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     // Ray Reconstruction's hit distance is this frame's own first ray's, whatever path the reuse shows; a matte lobe's draw has no reflection
     // to tell of, 0. src: dxvk-remix integrate_nee.comp.slang:118-131, restir_gi_final_shading.comp.slang:406.
     if (PT_PSR_ON && user_data.psr.recorded) {
+#if defined(PT_PSR_LIGHT)
+      // The light that was kept is no picked one: the path's own way on [NV: PSRUtils.hlsli:264-274].
+      if (!RTXDI_ConnectsToNeeLight(reservoir)) {
+        user_data.psr.light_distance = user_data.psr.main_distance;
+        user_data.psr.light = user_data.psr.main_light;
+      }
+#endif
       PtStorePsr(pixel, surface, user_data.psr, false);
     } else {
 #if defined(MUTANT_DISTANCE_OF_MATTE)  // tests only: the matte lobe's ray too
@@ -121,6 +128,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #define PT_MISS_LIGHTS PT_FIRST_SKY
 #else
 #define PT_MISS_LIGHTS PT_FIRST_SKY || (PtShines(surface) && !PT_DIRECT_SKY)  // [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:662, a miss is INF]
+#endif
+#if defined(PT_PSR_LIGHT)
+  if (!(PT_PSR_ON && user_data.psr.recorded))  // else PtStorePsr's: behind a mirror from the surface it shows on
 #endif
   nrd_hit_distance[pixel] = (PT_MISS_LIGHTS || user_data.nrd_distance != PT_NRD_FAR) ? user_data.nrd_distance : 0.f;
 #endif

@@ -9,7 +9,8 @@
 // (PtStorePsr). Written new from RTXDI FullSample's.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:104-350; Source/RenderPasses/LightingPasses/
 // LightingPasses.h:92-94; Source/App/SceneRenderer.cpp:1645-1668.
-// Not there: the direction and the length of the light that leaves the seen surface (NRD's; Ray Reconstruction takes the whole colour).
+// The direction and the length of the light that arrives at the seen surface are NRD's alone (PT_PSR_LIGHT, rt_nrd_front.hlsl); Ray Reconstruction takes
+// the whole colour. That build keeps the F0 where the other has the specular albedo, as FullSample's u_PSRSpecularF0.
 // Other than there: the order of the mirrors' matrices is RTXPT's (spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/
 // PathTracerDenoisingLayersHandleHit.hlsli:63-82, :288, :296), for FullSample's is wrong from the second mirror on; the record is emptied
 // before each walk that makes one, for one user data serves up to four neighbours here
@@ -17,12 +18,19 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PSR_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PSR_HLSLI_
 
+#if defined(PT_NRD) && !defined(PT_MATTE)
+#define PT_PSR_LIGHT  // the build for NRD that has the shine
+#endif
+
 // The record of each pixel, at the render size. No clearing: only the frame's own stamp in motion.w is one [OURS OP-440: storage;
 // FullSample clears its planes each frame, SceneRenderer.cpp:1450-1461].
 RWTexture2D<float4> pt_psr_motion : register(u148);    // xy pixels to last frame's place, z the change of view depth, w PT_PSR_STAMP
 RWTexture2D<float4> pt_psr_normal : register(u149);    // the normal as the mirrors show it, the roughness
 RWTexture2D<uint> pt_psr_albedo : register(u150);      // the matte colour as a first surface's guide has it, linear, 11, 11 and 10 bits
-RWTexture2D<uint> pt_psr_specular : register(u151);    // the specular albedo, the same
+RWTexture2D<uint> pt_psr_specular : register(u151);    // the specular albedo, the same (PT_PSR_LIGHT: the F0)
+#if defined(PT_PSR_LIGHT)
+RWTexture2D<uint> pt_psr_light : register(u196);       // the way to the light from the seen surface, as the mirrors show it (PtPsrLight; 0: none)
+#endif
 #if defined(RT_HIT_MATERIALS)
 // What stands for the pixel in the reuse (PtPictureOf): the first surface behind its mirrors that is no lone mirror itself, its normal as
 // they show it and the way there from the pixel's surface (metres), 0 where none is met. The initial pass writes it at every pixel, and no
@@ -45,6 +53,13 @@ struct PtPsr {
   float roughness;
   uint albedo;
   uint specular_albedo;
+#if defined(PT_PSR_LIGHT)
+  // [NV: PSRUtils.hlsli hitT, packedL, mainPathHitT, mainPathPackedL]
+  float light_distance;  // from the recorded surface to its light or its next hit, metres (0: no ray left it)
+  uint light;            // the way there (PtPsrLight; 0: none)
+  float main_distance;   // the path's own first ray that is no mirror's: 0 not drawn yet, -1 drawn, then its length
+  uint main_light;       // its direction
+#endif
   bool enabled;          // this walk records
   bool active;           // every draw so far was a mirror's
   bool recorded;
@@ -52,5 +67,10 @@ struct PtPsr {
 
 // Whether the pixel has a record of this frame.
 bool PtPsrStands(uint2 pixel) { return PT_PSR_ON && pt_psr_motion[pixel].w == PT_PSR_STAMP; }
+
+#if defined(PT_PSR_LIGHT)
+// `direction` as the mirrors show it, packed; never 0, which says that there is none.
+uint PtPsrLight(PtPsr psr, float3 direction) { return max(OctahedralEncode(mul(psr.mirror, direction)), 1u); }
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PSR_HLSLI_

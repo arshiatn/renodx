@@ -505,13 +505,19 @@
 #include "rt_pt_spatial_matched.h"
 #include "rt_pt_spatial_matched_matte.h"
 #include "rt_pt_spatial_matched_matte_omm.h"
+#include "rt_pt_spatial_matched_nrd.h"
+#include "rt_pt_spatial_matched_nrd_omm.h"
 #include "rt_pt_spatial_matched_omm.h"
 #include "rt_pt_spatial_matte.h"
 #include "rt_pt_spatial_matte_omm.h"
+#include "rt_pt_spatial_nrd.h"
+#include "rt_pt_spatial_nrd_omm.h"
 #include "rt_pt_spatial_omm.h"
 #include "rt_pt_temporal.h"
 #include "rt_pt_temporal_matte.h"
 #include "rt_pt_temporal_matte_omm.h"
+#include "rt_pt_temporal_nrd.h"
+#include "rt_pt_temporal_nrd_omm.h"
 #include "rt_pt_temporal_omm.h"
 #include "rt_pt_water.h"
 #include "rt_pt_water_omm.h"
@@ -1858,10 +1864,11 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS + 26},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HitMaterialData::VIEWS_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS + HitMaterialData::VIEWS_READ},
-        // What the mirrors show (rt_pt_psr.hlsli): u148 to u151, u183.
+        // What the mirrors show (rt_pt_psr.hlsli): u148 to u151, u183, u196.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_PSR_DEPTH - PT_PSR_PLANES, .BaseShaderRegister = 148,
          .OffsetInDescriptorsFromTableStart = PT_PSR_PLANES},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 183, .OffsetInDescriptorsFromTableStart = PT_PSR_DEPTH},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 196, .OffsetInDescriptorsFromTableStart = PT_PSR_LIGHT},
         // Smooth Shadow Edges' lift (rt_lift.hlsl): t89, u185.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 89, .OffsetInDescriptorsFromTableStart = TERMINATOR_LIFT},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 185, .OffsetInDescriptorsFromTableStart = TERMINATOR_LIFT_WRITTEN},
@@ -4051,6 +4058,7 @@ class RtScene12 {
         UseName{"pt_selection", PT_SELECTION, [](RtScene12* scene) { return std::addressof(scene->pt_selection_); }},
         UseName{"pt_psr", PT_PSR_PLANES, [](RtScene12* scene) { return scene->pt_psr_.data(); }, static_cast<UINT>(PsrShare::COUNT)},
         UseName{"pt_psr_depth", PT_PSR_DEPTH, [](RtScene12* scene) { return std::addressof(scene->pt_psr_depth_); }},
+        UseName{"pt_psr_light", PT_PSR_LIGHT, [](RtScene12* scene) { return std::addressof(scene->pt_psr_light_); }},
         UseName{"pt_neighbour_offsets", PT_NEIGHBOUR_PAIRS, [](RtScene12* scene) { return std::addressof(scene->pt_offsets_); }},
 #if defined(RENODX_PT_REUSE_TESTS)
         UseName{"pt_pair_slots", PT_PAIR_SLOTS, [](RtScene12* scene) { return std::addressof(scene->pt_pair_slots_); }},
@@ -7461,11 +7469,13 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD,
                            PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE, PT_INITIAL_NRD_MATTE,
+                           PT_TEMPORAL_NRD, PT_SPATIAL_NRD, PT_SPATIAL_MATCHED_NRD,
                            PT_BOILING_FILTER, PT_FIREFLY_TEST, PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_FINAL_COLOUR, PT_TRUTH_SUM,
                            PT_INITIAL_BODIES, PT_TEMPORAL_BODIES, PT_SPATIAL_BODIES, PT_SPATIAL_MATCHED_BODIES, PT_FINAL_BODIES, PT_KERNEL_COUNT };
 #else
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD,
                            PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE, PT_INITIAL_NRD_MATTE,
+                           PT_TEMPORAL_NRD, PT_SPATIAL_NRD, PT_SPATIAL_MATCHED_NRD,
                            PT_BOILING_FILTER, PT_FIREFLY_TEST, PT_KERNEL_COUNT };
 #endif
   static inline const std::array<UnifiedKernel, PT_KERNEL_COUNT> PT_KERNELS = {{
@@ -7485,6 +7495,9 @@ class RtScene12 {
       {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE, .code_omm = RT_PT_FINAL_MATTE_OMM},
       {.stem = "rt_pt_select_matte", .code = RT_PT_SELECT_MATTE},
       {.stem = "rt_pt_initial_nrd_matte", .code = RT_PT_INITIAL_NRD_MATTE, .code_omm = RT_PT_INITIAL_NRD_MATTE_OMM, .ray_generation = true},
+      {.stem = "rt_pt_temporal_nrd", .code = RT_PT_TEMPORAL_NRD, .code_omm = RT_PT_TEMPORAL_NRD_OMM, .ray_generation = true},
+      {.stem = "rt_pt_spatial_nrd", .code = RT_PT_SPATIAL_NRD, .code_omm = RT_PT_SPATIAL_NRD_OMM, .ray_generation = true},
+      {.stem = "rt_pt_spatial_matched_nrd", .code = RT_PT_SPATIAL_MATCHED_NRD, .code_omm = RT_PT_SPATIAL_MATCHED_NRD_OMM, .ray_generation = true},
       {.stem = "rt_pt_boiling_filter", .code = RT_PT_BOILING_FILTER},
       {.stem = "rt_pt_firefly_test", .code = RT_PT_FIREFLY_TEST},
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -9435,7 +9448,8 @@ class RtScene12 {
           if (words.empty() || (pt_asked && (pt_set_.making.valid() || (!pt_hybrid && unified_set_.making.valid())))) {
             pt_on_its_way_frame_ = frame;
           }
-          if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame, false)) {
+          const bool seen_light = (requested & dlaa_bridge::RT_PATH_NRD) != 0;
+          if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, seen_light, frame, false)) {
             words = " memory";
           } else if ((words == " scale" || words == " scale NRD" || words == " scale lights" || words == " lights") && pt_refused_bytes_ != UINT64_MAX) {
 #if defined(RENODX_NRD_PAIR)
@@ -9444,7 +9458,7 @@ class RtScene12 {
 #else
             constexpr uint64_t beside = 0;
 #endif
-            EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame, true, beside);
+            EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, seen_light, frame, true, beside);
           }
           if (words.empty() && lobes_sent && pt_psr_[0]) {
             // The list's barriers for `textures` went out before the planes were there; the one at its end holds them.
@@ -10741,8 +10755,9 @@ class RtScene12 {
 #endif
           const bool for_nrd = (constants.flags & PATH_NRD) != 0;
           const PtKernel initial = (for_nrd ? (lobes ? PT_INITIAL_NRD : PT_INITIAL_NRD_MATTE) : (lobes ? PT_INITIAL : PT_INITIAL_MATTE));
-          const PtKernel temporal = (lobes ? PT_TEMPORAL : PT_TEMPORAL_MATTE);
-          const PtKernel spatial = (pt_passes.select ? (lobes ? PT_SPATIAL_MATCHED : PT_SPATIAL_MATCHED_MATTE) : (lobes ? PT_SPATIAL : PT_SPATIAL_MATTE));
+          const PtKernel temporal = (lobes ? (for_nrd ? PT_TEMPORAL_NRD : PT_TEMPORAL) : PT_TEMPORAL_MATTE);
+          const PtKernel spatial = (pt_passes.select ? (lobes ? (for_nrd ? PT_SPATIAL_MATCHED_NRD : PT_SPATIAL_MATCHED) : PT_SPATIAL_MATCHED_MATTE)
+                                                     : (lobes ? (for_nrd ? PT_SPATIAL_NRD : PT_SPATIAL) : PT_SPATIAL_MATTE));
           const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
           const PtKernel select = (lobes ? PT_SELECT : PT_SELECT_MATTE);
           // No picture shows a frame without the shine that runs its code all the same: the log names what runs.
@@ -13063,9 +13078,10 @@ class RtScene12 {
     GUIDE_NORMALS_WRITTEN,
     // u180: the specular albedo guide as that pass writes it (null without the guide, the F0 or its right to be written).
     SPECULAR_ALBEDO_WRITTEN,
-    // u148-u151, u183: what the mirrors show (rt_pt_psr.hlsli; EnsurePt, null until then).
+    // u148-u151, u183, u196: what the mirrors show (rt_pt_psr.hlsli; EnsurePt, null until then).
     PT_PSR_PLANES,
     PT_PSR_DEPTH = PT_PSR_PLANES + PsrShare::COUNT,
+    PT_PSR_LIGHT,
     // u186: how many records SHaRC's update made this frame (sharc_records_; null without SHaRC).
     SHARC_RECORDS,
     // u187: the light that bounces onto the solid late surfaces (rt_late_path.hlsl; null without the addon's texture).
@@ -13156,9 +13172,9 @@ class RtScene12 {
   static_assert(TRANSFER_VERTICES * 4 == 1u << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP);
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 50;
+  static constexpr size_t TABLE_RANGES = 51;
 #else
-  static constexpr size_t TABLE_RANGES = 48;
+  static constexpr size_t TABLE_RANGES = 49;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -17406,7 +17422,7 @@ class RtScene12 {
   static constexpr DXGI_FORMAT PT_DUP_MAP_FORMAT = DXGI_FORMAT_R8G8_UNORM;
   static constexpr DXGI_FORMAT PT_SMOOTHED_FORMAT = DXGI_FORMAT_R16_FLOAT;
   static constexpr UINT PT_RESERVOIR_BYTES = 64;
-  // What the mirrors show (rt_pt_psr.hlsli): 32 bytes a pixel, and 2 more with Matched ReSTIR Neighbours, or 8 with the hits' materials.
+  // What the mirrors show (rt_pt_psr.hlsli): 32 bytes a pixel, and 2 more with Matched ReSTIR Neighbours, or 8 with the hits' materials; 4 for NRD.
   static constexpr std::array<DXGI_FORMAT, PsrShare::COUNT> PT_PSR_FORMATS = {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_UINT,
                                                                                DXGI_FORMAT_R32_UINT};
   // Its views, null where a resource is not there.
@@ -17435,6 +17451,7 @@ class RtScene12 {
       Written(pt_psr_[plane].Get(), PT_PSR_FORMATS[plane], PT_PSR_PLANES + plane);
     }
     Written(pt_psr_depth_.Get(), pt_psr_depth_ ? pt_psr_depth_->GetDesc().Format : DXGI_FORMAT_R16_FLOAT, PT_PSR_DEPTH);
+    Written(pt_psr_light_.Get(), DXGI_FORMAT_R32_UINT, PT_PSR_LIGHT);
 #if defined(RENODX_PT_REUSE_TESTS)
     const auto structured = [&](const ComPtr<ID3D12Resource>& buffer, UINT bytes, UINT descriptor) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -19938,6 +19955,7 @@ class RtScene12 {
     mirrors_.Set({});
     pt_psr_ = {};
     pt_psr_depth_.Reset();
+    pt_psr_light_.Reset();
   }
   // ReSTIR PT's memory let go of, once the GPU is past every list that may read it (the caller waited).
   void DropPt() {
@@ -20166,14 +20184,14 @@ class RtScene12 {
   // twice as long each time, up to 64 times [NV: dxvk-remix rtx_geometry_initializer.cpp:190-194, :216-219]. At once for less, a new
   // set, a new scene or the mode chosen again. `mirrors`: the planes of what the mirrors show too, kept from then on; without room for
   // them it runs without: until last frame's scene has gone for them (SceneGoesFirst), else said, and tried again with a new set, a new scene
-  // or the mode chosen again. `look_only`: the Light Bounce is not
+  // or the mode chosen again. `seen_light`: NRD cleans the paths, so those planes hold the light's way too. `look_only`: the Light Bounce is not
   // at every pixel, or its lamps need ReSTIR GI's samples: the look alone where it is due, and nothing is made. `beside`: the bytes that have
   // to find room with it then. The reservoirs' third slot is there while a frame keeps its first samples (PtPasses::preserved) and
   // HISTORY_FRAMES on; another count: made again, without a history [NV: RTX Remix a437ee8 rtx_resources.cpp:407-416, its torches' pages]
   // [OURS OP-540: not given back in the next frame, for one frame without Ray Reconstruction would end the paths' history twice; RTX Remix
   // keeps a geometry's copy on the card 300 frames after its last use: rtx_asset_replacer.h:541-543].
-  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, uint32_t frame, bool look_only,
-                uint64_t beside = 0) {
+  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, bool seen_light, uint32_t frame,
+                bool look_only, uint64_t beside = 0) {
     assert(look_only || beside == 0);
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
@@ -20222,8 +20240,13 @@ class RtScene12 {
       pt_psr_depth_.Reset();
       WritePtViews();
     }
-    const uint64_t psr_bytes = pixels * (32 + (picture ? 8 : (passes.select ? 2 : 0)));
-    const auto psr_lacks = [&] { return !pt_psr_[0] || (depth_kept && !pt_psr_depth_); };
+    if (pt_psr_light_ && mirrors && !seen_light) {
+      if (!WaitFor(own_value_)) return false;
+      pt_psr_light_.Reset();
+      WritePtViews();
+    }
+    const uint64_t psr_bytes = pixels * (32 + (picture ? 8 : (passes.select ? 2 : 0)) + (seen_light ? 4 : 0));
+    const auto psr_lacks = [&] { return !pt_psr_[0] || (depth_kept && !pt_psr_depth_) || (seen_light && !pt_psr_light_); };
     bool psr = mirrors && bytes + psr_bytes < pt_psr_refused_bytes_ && pt_psr_scene_.Due(frame);
     bool psr_refused = false;
     bool psr_waits = false;
@@ -20239,7 +20262,8 @@ class RtScene12 {
       return ((pt_reservoirs_ || slot_goes) ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
              + (pt_previous_surface_[0] ? 0u : pixels * 12)  // three R32
              + ((maps && !pt_dup_map_) ? pixels * 10 : 0u)   // R32, R8G8, two R16
-             + ((psr && !pt_psr_[0]) ? pixels * 32 : 0u) + ((psr && depth_kept && !pt_psr_depth_) ? pixels * (picture ? 8 : 2) : 0u);  // rt_pt_psr.hlsli
+             + ((psr && !pt_psr_[0]) ? pixels * 32 : 0u) + ((psr && depth_kept && !pt_psr_depth_) ? pixels * (picture ? 8 : 2) : 0u)  // rt_pt_psr.hlsli
+             + ((psr && seen_light && !pt_psr_light_) ? pixels * 4 : 0u);
     };
     uint64_t room = UINT64_MAX;  // as last read
     uint64_t gi_bytes = GiBytes();
@@ -20376,7 +20400,8 @@ class RtScene12 {
              && std::ranges::all_of(pt_previous_surface_, [&](auto& plane) { return texture(std::addressof(plane), DXGI_FORMAT_R32_UINT); })
              && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
                            && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })))
-             && (!psr || (psr_planes() && (!depth_kept || texture(std::addressof(pt_psr_depth_), depth_format))))
+             && (!psr || (psr_planes() && (!depth_kept || texture(std::addressof(pt_psr_depth_), depth_format))
+                          && (!seen_light || texture(std::addressof(pt_psr_light_), DXGI_FORMAT_R32_UINT))))
 #if defined(RENODX_PT_REUSE_TESTS)
              // A new buffer holds zeros (no D3D12_HEAP_FLAG_CREATE_NOT_ZEROED): the truth's sum starts there.
              && (test.reuse.partners == 0
@@ -20406,7 +20431,7 @@ class RtScene12 {
     if (made && psr_refused) {
       pt_psr_refused_bytes_ = bytes + psr_bytes;
       slow_report_ += std::format("{}[TW ray tracing] No memory for what the mirrors show ({} MB of video memory with {} MB more left free, {} MB are "
-                                  "free): Ray Reconstruction gets the mirrors' own surfaces.",
+                                  "free): the denoiser gets the mirrors' own surfaces.",
                                   (slow_report_.empty() ? "" : "\n"), psr_bytes >> 20, VIDEO_ROOM_KEPT >> 20, room >> 20);
     }
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -31455,6 +31480,7 @@ class RtScene12 {
     if (pt_psr && outputs_kept && (request == 2 || (request == 3 && water_ran_)) && pt_frame_ == frame && pt_psr_[0]) {
       constexpr std::array<const char*, PsrShare::COUNT> NAMES = {"pt_psr_motion", "pt_psr_normal", "pt_psr_albedo", "pt_psr_specular"};
       for (size_t plane = 0; plane < pt_psr_.size(); ++plane) CopyToReadback(list, NAMES[plane], pt_psr_[plane].Get(), COMMON, outputs.get());
+      if (pt_psr_light_) CopyToReadback(list, "pt_psr_light", pt_psr_light_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
     }
     // RENODX_TW_PLAY_PT_LENGTH=1 (tests): beside each kept Light Bounce of ReSTIR PT, length_<stem>.txt: its shown reservoirs' mean
     // history length and their classes. No output of its own: its slice alone is up to 531 MB.
@@ -32391,6 +32417,7 @@ class RtScene12 {
   uint32_t pt_preserved_frame_ = 0;         // the last frame that kept them
   std::array<ComPtr<ID3D12Resource>, PsrShare::COUNT> pt_psr_;  // what the mirrors show (rt_pt_psr.hlsli), all or none; mirrors_ has their handles
   ComPtr<ID3D12Resource> pt_psr_depth_;
+  ComPtr<ID3D12Resource> pt_psr_light_;  // NRD's alone
   PsrShare mirrors_;
   uint64_t pt_psr_refused_bytes_ = UINT64_MAX;  // as pt_refused_bytes_, for these with the module
   SceneWait pt_psr_scene_;                      // for these alone
