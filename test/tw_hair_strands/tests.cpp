@@ -948,12 +948,12 @@ void PartHits(const Tools& tools, double piece_length) {
   const std::string file = "rt_hair_hit.hlsli";
   if (is_short) {
     run(tools.helper, 0.5, 1e-2, 0.98, "short pieces", false);
-    run(tools.Fault("no_cone", file, {{"abs(narrowing) < 1.f && ", ""}, {"normalize(((across + (across_way * way)) * cosine) + (hit.direction * (narrowing * (skin + (skin_way * way)))))", "(normalize(across + (across_way * way)) * cosine) + (hit.direction * narrowing)"}}), 0.5, 1e-2, 0.98, "a cone where there is none", true);
+    run(tools.Fault("no_cone", "rt_crossed_strips.hlsli", {{"abs(narrowing) < 1.f && ", ""}, {"normalize(((across + (across_way * way)) * cosine) + (direction * (narrowing * (skin + (skin_way * way)))))", "(normalize(across + (across_way * way)) * cosine) + (direction * narrowing)"}}), 0.5, 1e-2, 0.98, "a cone where there is none", true);
     return;
   }
   run(tools.helper, 0.5, 1e-3, 0.99, "hits", false);
   run(tools.helper, 10., 1e-2, 0.98, "hits", false);
-  run(tools.Fault("bare_cone", file, {{"const float start_radius = start.w * HAIR_STORED_RADIUS;", "const float start_radius = start.w;"}, {"(start_radius - (end.w * HAIR_STORED_RADIUS))", "(start_radius - end.w)"}}), 0.5, 1e-3, 0.99, "the bare radius for the cone", true);
+  run(tools.Fault("bare_cone", file, {{"MeetsRoundPiece(float4(start.xyz, start.w * HAIR_STORED_RADIUS), float4(end.xyz, end.w * HAIR_STORED_RADIUS), ", "MeetsRoundPiece(start, end, "}}), 0.5, 1e-3, 0.99, "the bare radius for the cone", true);
   const std::string lifted = "(normal * hit.radius);";
   run(tools.Fault("bare_place", file, {{lifted, "(normal * (hit.radius / HAIR_STORED_RADIUS));"}}), 0.5, 1e-3, 0.99, "the bare radius for the place", true);
   run(tools.Fault("bare_start", file, {{lifted, lifted + "\n  hit.radius /= HAIR_STORED_RADIUS;"}}), 0.5, 1e-3, 0.99, "the bare radius handed over for the start", true);
