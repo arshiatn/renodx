@@ -11,8 +11,8 @@ $plants = [ordered]@{
   auto_as_on = @('mode = sl::DLSSGMode::eAuto;', 'mode = sl::DLSSGMode::eOn;', 'auto', 'T1a')
   auto_for_2x = @('auto_ = shared->fg_multiplier == 1 &&', 'auto_ = shared->fg_multiplier <= 2 &&', 'auto', 'T1e')
   no_bit = @('(auto_ ? 1u << 17 : 0u)', '0u', 'auto', 'T1c')
-  asked_late = @('if (preset != 0) {', 'if (false) {', '3', 'T3b')
-  zero_ahead = @('if (preset != 0) {', 'if (true) {', '0', 'T3a')
+  asked_late = @("if (preset != 0) {`n        const auto asked_at", "if (false) {`n        const auto asked_at", '3', 'T3b')
+  zero_ahead = @("if (preset != 0) {`n        const auto asked_at", "if (true) {`n        const auto asked_at", '0', 'T3a')
   no_limit = @('WaitForResult(std::chrono::seconds(1))', 'WaitForResult(std::chrono::seconds(10))', 'slow', 'T3d')
   success_told = @('if (FAILED(error.hres)) {', 'if (true) {', '0', 'T4c')
   same_word = @('if (applied_ui_ && running_preset_ != 1u && running_preset_ != 3u) {', 'if (applied_ui_) {', '1', 'T2b')
@@ -49,7 +49,7 @@ if ($Step -in '', 'build') {
         if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
       }
       $from, $to, $null, $null = $plants[$name]
-      $text = [IO.File]::ReadAllText((Join-Path $repoRoot $generation))
+      $text = [IO.File]::ReadAllText((Join-Path $repoRoot $generation)).Replace("`r`n", "`n")
       if ([regex]::Matches($text, [regex]::Escape($from)).Count -ne 1) { throw "the planted fault $name does not find its text once" }
       [IO.File]::WriteAllText((Join-Path $root $generation), $text.Replace($from, $to))
     }

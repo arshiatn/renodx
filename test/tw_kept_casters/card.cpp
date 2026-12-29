@@ -48,7 +48,9 @@
 //        list and the top level's own bytes (D3D12 writes the structure out) are those of a placing and a build with a scratch each, which two runs of
 //        that give alike; the placing alone leaves every byte behind PlaceScratchBytes as it was; the buffer is never smaller than the placing's
 //        part, whatever a driver answers. Faults: the keys' second halves not cleared (the noise is read); half the bytes given to the placing.
-//        It asks for equal bytes of two structures, which D3D12 does not promise (Raytracing.md:2064-2066) and this card does not give.
+//        D3D12 does not promise equal bytes of two such structures (Raytracing.md:2064-2066), so a control goes first: one list built twice over the
+//        same scratch. Only when those two are byte for byte the same are the top levels judged by their bytes; else the bar says "not judged"
+//        of them, and `rays` and `ordr` judge the structures alone.
 //   rays  all that `scratch` asks, but for the bytes: in their place what rays find in both top levels, frame by frame, three rays an
 //        instance and 8,192 over the whole ground: the nearest hit by the instance's group and flags, and every hit, instance, ID, frame, side, distance
 //        and barycentrics, bit for bit; and each instance is hit where the list has it, in every run, so that two structures with the same mistake in a
@@ -158,10 +160,12 @@ static void ScratchBars() {
               "one list built twice over the same scratch: %zu of %zu\n",
               apart.SameScenes(apart_again) ? "true" : "false", apart.SameScenes(together) ? "true" : "false", apart.TopsAgainst(apart_again).c_str(),
               apart.TopsAgainst(together).c_str(), of_the_driver, apart.tops.back().size());
-  Bar("scratch", apart == apart_again && together == apart && behind_stands && large_enough && apart.Instances() > 50000 && apart.tops[10] != apart.tops[11],
+  const bool bytes_judged = of_the_driver == 0;
+  Bar("scratch", apart.SameScenes(apart_again) && apart.SameScenes(together) && (!bytes_judged || (apart == apart_again && together == apart)) && behind_stands && large_enough
+                     && apart.Instances() > 50000 && apart.tops[10] != apart.tops[11],
       !old_checks.SameScenes(apart) && !half_stands,
-      std::format("{} instances and {} bytes of the last top level alike: apart twice {}, together {}; behind the placing's bytes {}; old keys read: {} instances; half the bytes: {}. MB by capacity: {}",
-                  apart.Instances(), apart.tops.back().size(), apart == apart_again, together == apart, behind_stands ? "untouched" : "WRITTEN", old_checks.Instances(),
+      std::format("{}{} instances and {} bytes of the last top level alike: apart twice {}, together {}; behind the placing's bytes {}; old keys read: {} instances; half the bytes: {}. MB by capacity: {}",
+                  bytes_judged ? "" : "bytes not judged: one list twice differs. ", apart.Instances(), apart.tops.back().size(), apart == apart_again, together == apart, behind_stands ? "untouched" : "WRITTEN", old_checks.Instances(),
                   half_stands ? "enough" : "written past", answers));
 
   const size_t rays_twice = apart.RaysAgainst(apart_again, false);
