@@ -209,7 +209,8 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
 //   trace's (every surface pixel gets a memory: RT_SUN_SHADOWS, RT_LOCAL_LIGHTS with the light mask, the light surface and the DI
 //   textures, also by day with no torch, and rt_sun_share) and the DI request's (which runs it); in one of the two alone, or without what it
-//   needs, no sun is in the memory (said once), RT_DI_OK_SUN stays clear and the game keeps its sun shadow. Not with RT_DI_NRD
+//   needs, no sun is in the memory (said once), RT_DI_OK_SUN stays clear and the game keeps its sun shadow. The same, unsaid, in a frame
+//   without a second scene (RT_SCENE_KEEP_LAST: its row off, no room for it, or still being made). Not with RT_DI_NRD
 //   (NRD's shadow denoiser can not clean a share above 1).
 constexpr uint32_t RT_DI_UNIFIED = 2;
 constexpr uint32_t RT_DI_RESET = 4;
@@ -341,12 +342,15 @@ constexpr float VolumeFar(const float* view_projection) {
 //   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
 //   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
 // - RT_DI_OK_VOLUME (v90): the last trace request ran the fog march (RT_DI_LIGHT_VOLUME) into rt_fog_march.
+// - RT_DI_OK_SHORT_HISTORY: last frame's scene is asked for (RT_SCENE_KEEP_LAST and lights that need it) and the card has too little free
+//   video memory for it. The trace request alone sets and clears it, where it decides, and keeps it at its start.
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
 constexpr uint32_t RT_DI_OK_SUN = 1024;
+constexpr uint32_t RT_DI_OK_SHORT_HISTORY = 2048;
 constexpr uint32_t RT_DI_OK_VOLUME = 4096;
 constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
 constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;

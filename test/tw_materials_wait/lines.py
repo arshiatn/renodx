@@ -37,16 +37,18 @@ PATHS_ROOM = "&& !hit_materials_refused_) ? FrameBytesToCome(shared, version) : 
 ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));"
 TORCHES_NRD = "\n        || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
 TORCHES = "      bytes += TorchBytesToCome(shared, version);\n"
-LEAVING = "return ((scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving()) ? LastSceneBytes() : 0u);"
+LEAVING = "return ((scene_sets_[1].tlas || LastSceneOnItsWay() || LastSceneLeaving()) ? LastSceneBytes() : 0u);"
 FIRST_ASK = "if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_before_), shared.rt_frame)) {"
 LANDS = " || MaterialsGrow(grows, AskLastSceneBack(frame))) && MakeMaterialRoom("
 GROWS = "if (asks && !MaterialsGrow(grows) && !MaterialsGrow(grows, AskLastSceneBack(frame))) {"
-FRAME_ROOM = "const uint64_t frame_bytes = (wanted ? FrameBytesToCome(shared, version) : 0u);"
-SHOWN = "\n               && shown\n"
+FRAME_ROOM = "const uint64_t frame_bytes = ((wanted || second.tlas) ? FrameBytesToCome(shared, version) : 0u);"
+SHOWN = " && worker_free && shown && "
 PICTURE = "const bool shown = (paths_frame_ == last_scene_user_frame_ || di_frame_ == last_scene_user_frame_) && last_scene_user_frame_ + 1 == frame;"
 TO_COME = "const uint64_t to_come = frame_bytes + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);"
-COMES_BACK = "+ (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
-BEGINS = "} else if (wanted && !asked_back && room.card && "
+KEPT = "const uint64_t kept = VIDEO_ROOM_KEPT + (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u);"
+ITS_ROOM = "last_scene_refused_ = room.bytes < LastSceneBytes() + (frame_bytes != 0 ? 0u : sun_bytes) + kept;"
+ITS_STEP = "&& room.bytes >= LastSceneStepBytes(second, sized) + kept) {"
+BEGINS = "} else if (!second.tlas && wanted && !asked_back && worker_free && "
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
@@ -108,20 +110,28 @@ CHECKS = (
     ("and where a grown room of theirs comes in", SCENE, lambda text: LANDS in text, (LANDS, ") && MakeMaterialRoom(")),
     ("it is asked back, and counts as free while it leaves", SCENE,
      lambda text: in_order(body(text, "  [[nodiscard]] uint64_t AskLastSceneBack("), "last_scene_asked_back_frame_ = frame;", LEAVING), (LEAVING, "return 0u;")),
-    ("a scene on its way counts as well", SCENE, lambda text: LEAVING in text, (LEAVING, LEAVING.replace("last_scene_making_.valid() || ", ""))),
+    ("a scene on its way counts as well", SCENE, lambda text: LEAVING in text, (LEAVING, LEAVING.replace("LastSceneOnItsWay() || ", ""))),
     ("last frame's scene comes back only beside ReSTIR PT's room", SCENE,
-     lambda text: COMES_BACK in body(text, "  [[nodiscard]] bool DecideLastScene("), (COMES_BACK, ") {")),
+     lambda text: in_order(body(text, "  [[nodiscard]] bool DecideLastScene("), KEPT, ITS_ROOM), (KEPT, "const uint64_t kept = VIDEO_ROOM_KEPT;")),
+    ("its own room asks for what it leaves", SCENE, lambda text: ITS_ROOM in body(text, "  [[nodiscard]] bool DecideLastScene("),
+     (ITS_ROOM, ITS_ROOM.replace("+ kept;", "+ VIDEO_ROOM_KEPT;"))),
+    ("the sun's memory is asked for once", SCENE, lambda text: ITS_ROOM in body(text, "  [[nodiscard]] bool DecideLastScene("),
+     (ITS_ROOM, ITS_ROOM.replace("(frame_bytes != 0 ? 0u : sun_bytes)", "sun_bytes"))),
+    ("a step of its clusters leaves the same room", SCENE, lambda text: in_order(body(text, "  [[nodiscard]] bool DecideLastScene("), KEPT, ITS_STEP),
+     (ITS_STEP, ITS_STEP.replace("+ kept)", "+ VIDEO_ROOM_KEPT)"))),
+    ("and is asked about while that scene stands, wanted or not", SCENE, lambda text: FRAME_ROOM in body(text, "  [[nodiscard]] bool DecideLastScene("),
+     (FRAME_ROOM, FRAME_ROOM.replace("(wanted || second.tlas)", "wanted"))),
     ("and, while they wait, beside the first materials", SCENE, lambda text: TO_COME in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (TO_COME, "const uint64_t to_come = frame_bytes;")),
     ("ReSTIR PT's room is left free by it with Hit Materials off too", SCENE, lambda text: FRAME_ROOM in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (FRAME_ROOM, "const uint64_t frame_bytes = paths_room_;")),
-    ("it does not begin before a battle's first picture", SCENE, lambda text: SHOWN in body(text, "  [[nodiscard]] bool DecideLastScene("), (SHOWN, "\n")),
+    ("it does not begin before a battle's first picture", SCENE, lambda text: SHOWN in body(text, "  [[nodiscard]] bool DecideLastScene("), (SHOWN, " && worker_free && ")),
     ("that is a picture with a request behind its trace, whoever makes the Light Bounce", SCENE, lambda text: PICTURE in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (PICTURE, PICTURE.replace("(paths_frame_ == last_scene_user_frame_ || di_frame_ == last_scene_user_frame_)", "(frame_bytes == 0 || pt_unasked_ == 0)"))),
     ("and the last trace's, not the last battle's", SCENE, lambda text: PICTURE in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (PICTURE, PICTURE.replace(" && last_scene_user_frame_ + 1 == frame", ""))),
     ("it does not wait with them", SCENE, lambda text: BEGINS in body(text, "  [[nodiscard]] bool DecideLastScene("),
-     (BEGINS, BEGINS.replace("room.card", "!materials_wait_.Waits() && room.card"))),
+     (BEGINS, BEGINS.replace("worker_free", "!materials_wait_.Waits() && worker_free"))),
     ("the first ones are asked for with the ground's levels", SCENE,
      lambda text: "+ (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST))" in body(text, "  [[nodiscard]] uint64_t FirstMaterialBytes() const {"),
      (" + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST))", "")),

@@ -11,7 +11,7 @@ import re
 import sys
 
 # With and without the last _: the helper's own members, and SceneSet's. Not made-> (a room on its way in, in no scene yet) nor a declaration.
-TOP = r'(?<!made->)(?<!> )\b(?:blas(?:\[\w+\])?|tlas_?|clas_?|cluster_blases_?\[\w+\])'
+TOP = r'(?<!made->)(?<!> )\b(?:blas(?:\[\w+\])?|tlas_?|clas_?|cluster_blases_?(?:\[\w+\])?)'
 THING = rf'(?:{TOP}|\b(?:micromaps|micromap_inputs|own))'
 HOLD = r'\bHoldByScene\('
 MESH = r'\b(?:HoldByScene|ReleaseBlas|ReleaseMesh)\('
@@ -24,6 +24,7 @@ TAKES = [(re.compile(takes), hold and re.compile(hold), before, after) for takes
     (r'\bmesh = \{\.blas = ', MESH, 10, 0),
     (rf'for \(auto\* \w+ : \{{std::addressof\([^()]*{THING}\)', HOLD, 0, 1),
     (r'\b(?:idle|second|scene_sets_\[\w+\]) = \{\};', HOLD, 3, 0),
+    (r'\b(?:second|scene_sets_\[\w+\])\.heaps(?:\.(?:clear|erase|resize|pop_back)\(| = )', None, 0, 0),
     (r'\bmeshes_\.(?:erase|clear)\(', r'\bReleaseMesh\(', 4, 0),
     (r'\bsets_\.(?:erase|clear)\(', r'\bfree_set\(', 4, 0),
     (r'\berase_if\(meshes_,', r'\bReleaseMesh\(', 0, 9),
@@ -37,13 +38,16 @@ SUN_ALONE_BODY = 'const auto build_sun_alone = '
 SUN_ALONE = re.compile(r'\*blas\b')
 SUN_ALONE_THINGS = r'(?:sun_cards|smoke|smoke_boxes)_blas_'
 SUN_ALONE_WRONG = re.compile(rf'\bbuild_sun_alone\((?!std::addressof\({SUN_ALONE_THINGS}\))|\bAddInstance\((?!slot, &smoke_desc, ).*\b{SUN_ALONE_THINGS}->')
+# The second set on its way, `set` alone: made on a worker, or thrown away before any trace built into it. In no scene.
+UNUSED_BODIES = (('last_scene_making_ = std::async(', '      });'), ('void ThrowLastSceneAway(', '  }'))
+UNUSED = re.compile(r'^(?:releases_\.push_back\(.*std::move\(set\.\w+\)|set\.tlas = Buffer\()')
 # The functions that let things go for others, or a room as a whole: what each has to call.
 HOLDERS = {
     'void UsePlacedRoom(': ('HoldByScene("top"',),
     'bool UseClusterRoom(': ('HoldByScene("clusters"',),
     'void ReleaseMesh(': ('ReleaseBlas(&', 'HoldByScene("micromaps"'),
     'void ReleaseBlas(': ('HoldByScene("blas"',),
-    'void GiveLastSceneBack(': ('HoldByScene("top"', 'HoldByScene("units"'),
+    'void GiveLastSceneBack(': ('HoldByScene("top"', 'HoldByScene("clusters", {.resource', 'HoldByScene("clusters", {.heaps', 'HoldByScene("units"'),
 }
 
 
@@ -54,7 +58,14 @@ def main() -> int:
     wrong = []
     alone = next((at for at, line in enumerate(code) if SUN_ALONE_BODY in line), len(code))
     alone_end = next((at for at in range(alone, len(code)) if code[at].startswith('      };')), alone)
+    unused = set()
+    for start_text, end_text in UNUSED_BODIES:
+        start = next((at for at, line in enumerate(code) if start_text in line), len(code))
+        end = next((at for at in range(start, len(code)) if code[at].startswith(end_text)), start)
+        unused |= {at for at in range(start, end) if UNUSED.match(code[at].strip())}
     for at, line in enumerate(code):
+        if at in unused:
+            continue
         for takes, hold, before, after in TAKES:
             if not takes.search(line) or NEVER_BUILT.match(line.strip()) or (alone < at < alone_end and SUN_ALONE.search(line)):
                 continue

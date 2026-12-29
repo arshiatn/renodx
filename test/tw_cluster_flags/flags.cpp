@@ -50,6 +50,8 @@ struct Helper {
   static constexpr uint32_t CLUSTER_TRIANGLES = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
   static constexpr uint32_t TEMPLATE_BUILDS = 16384;
   static constexpr size_t CLUSTER_BLASES = 3;
+  static constexpr size_t CLUSTER_RUNS = 4;
+  static constexpr size_t CLUSTER_ROOM_BUFFERS = 5;
 
   struct ClusterRoom {
     uint32_t room = 0;
@@ -60,7 +62,12 @@ struct Helper {
     Inputs repair_inputs = {};
     Inputs blas_inputs = {};
     uint64_t instantiated_bytes = 0;
-    std::array<uint64_t, 4 + CLUSTER_BLASES> bytes = {};
+    std::array<uint64_t, CLUSTER_ROOM_BUFFERS> bytes = {};
+  };
+  struct SceneSet {
+    Inputs cluster_blas_inputs = {};
+    uint64_t blases_bytes = 0;
+    uint32_t cluster_room = 0;
   };
 
   struct {
@@ -70,9 +77,9 @@ struct Helper {
   uint32_t cluster_limit_ = 1048576;
   bool tiled_pools_ = true;
   bool cluster_micromaps_ = false;
-  std::array<uint64_t, 4 + CLUSTER_BLASES> cluster_room_bytes_ = {};
+  std::array<uint64_t, CLUSTER_ROOM_BUFFERS> cluster_room_bytes_ = {};
+  std::array<SceneSet, 2> scene_sets_;
   Inputs clas_inputs_ = {};
-  Inputs cluster_blas_inputs_ = {};
   Inputs template_inputs_ = {};
   Inputs instantiate_inputs_ = {};
   Inputs repair_inputs_ = {};
@@ -173,7 +180,7 @@ int main() {
     Check(helper.repair_inputs_.type == TRIANGLES && helper.repair_inputs_.flags == (masks | FAST_TRACE) && helper.repair_inputs_.maxArgCount == REPAIRS,
           "and the repaired ones are built with it");
     Check(helper.template_inputs_.flags == (masks | FAST_TRACE) && helper.instantiate_inputs_.flags == (masks | FAST_BUILD)
-              && helper.cluster_blas_inputs_.flags == (masks | FAST_BUILD),
+              && helper.scene_sets_[0].cluster_blas_inputs.flags == (masks | FAST_BUILD),
           "and the builds of the templates, the instances and the structure take it");
     for (const uint32_t built : {SOLDIERS, 0u}) {
       const Helper::Run run = helper.BuiltRun(built, SOLDIERS);

@@ -22,15 +22,17 @@ PARTS = {
     "question": r"\n(  \[\[nodiscard\]\] NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS SizeQuestionInputs[(].+?\n  [}]\n)",
     "without": r"\n(  bool ClusterRequirements[(].+?\n)  // Room for `room` clusters a frame",
     "size": r"\n(  bool SizeClusterRoom[(].+?\n  [}]\n)",
-    "use": r"\n(    clas_inputs_ = made->clas_inputs;\n.+?\n    cluster_blas_inputs_ = [^\n]+\n    repair_inputs_ = [^\n]+\n)",
-    "built": r"\n(    auto built_inputs = .+?\n    [}]\n)    if [(]clusters_[)]",
-    "run": r"\n(      const auto run_of = .+?\n      [}];\n)",
-    "batch": r"\n(      const auto built_batch = .+?\n      [}];\n)",
+    "use": r"\n(    clas_inputs_ = made->clas_inputs;\n.+?\n    repair_inputs_ = [^\n]+\n)",
+    "built": r"\n(    auto built_inputs = .+?\n    [}]\n)    const auto run_of = ",
+    "run": r"\n(    const auto run_of = .+?\n    [}];\n)",
+    "batch": r"\n(    const auto built_batch = .+?\n    [}];\n)",
 }
 TAKEN = {  # what the lists run with them, no part of the lines above, and how often it stands there
     r"_DESC clas_desc = [{]\n +[.]inputs = built_inputs,\n": 1,
     r"_DESC repair_desc = [{]\n +[.]inputs = repair_inputs_,\n": 1,
-    r"_DESC blas_desc = [{]\n +[.]inputs = cluster_blas_inputs_,\n": 1,
+    r"_DESC blas_desc = [{]\n +[.]inputs = write_set->cluster_blas_inputs,\n": 1,
+    r"_INPUTS slice = write_set->cluster_blas_inputs;\n": 1,  # one call each, where the driver refuses the three at once
+    r"[.]cluster_blas_inputs = (?:first|set)[.]cluster_blas_inputs;\n": 2,  # both sets run with the same
     r"\n        auto instantiate_inputs = instantiate_inputs_;\n": 1,
     r"_DESC templates_desc = [{]\n +[.]inputs = template_inputs_,\n": 2,  # a recording's load, a request
     r"[.]inputs = SizeQuestionInputs[(][)],\n": 1,
@@ -47,7 +49,7 @@ REPAIRED = "cluster_args.Store4(repair + 48u, with_micromaps ? uint4(micromaps.x
 PLANTS = {  # form: part, text, planted
     "room_with": ("size", "ClusterRequirements(WithoutMicromaps(made->clas_inputs), ", "ClusterRequirements(made->clas_inputs, "),
     "build_with": ("built", "auto built_inputs = WithoutMicromaps(clas_inputs_);", "auto built_inputs = clas_inputs_;"),
-    "structure_without": ("size", "made->blas_inputs = cluster_blas_inputs_;", "made->blas_inputs = WithoutMicromaps(cluster_blas_inputs_);"),
+    "structure_without": ("size", "made->blas_inputs = scene_sets_[0].cluster_blas_inputs;", "made->blas_inputs = WithoutMicromaps(scene_sets_[0].cluster_blas_inputs);"),
     "lost_for_good": ("size", "made->clas_inputs = clas_inputs_;", "made->clas_inputs = WithoutMicromaps(clas_inputs_);"),
     "speed_lost": ("without", "inputs.flags & ~NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_ALLOW_OMM",
                    "NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE"),
