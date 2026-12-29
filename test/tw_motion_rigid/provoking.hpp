@@ -1110,6 +1110,11 @@ static void TestUnknown() {
     rig.Frame(specs);
     Require(pi::Wanted(), "K wanted on a listed card");
     for (uint64_t frame = 0; frame < pi::internal::KEPT_PRESENTS + 20 && pi::Wanted(); ++frame) rig.Frame(specs);
+    // The rig's frames take no time, the check's job on the thread pool does: on a full PC it is not done behind them.
+    for (int wait = 0; wait < 10000 && pi::Wanted(); ++wait) {
+      Sleep(1);
+      rig.Frame(specs);
+    }
     for (int frame = 0; frame < 5; ++frame) rig.Frame(specs);
     Check(!pi::Wanted() && refusal_lines == 1 && Forms(rig.forms) == "P" && rig.early == 0,
           std::string("T-PROVOKING unknown: ") + MISSING[missing],
@@ -1152,8 +1157,23 @@ static void TestLost() {
       ComPtr<ID3D11Device> lost;
       ComPtr<ID3D11DeviceContext> lost_context;
       constexpr D3D12_COMMAND_QUEUE_DESC QUEUE = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
-      Require(SUCCEEDED(D3D12CreateDevice(tw_test::Adapter().Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(under.GetAddressOf()))) && SUCCEEDED(under->CreateCommandQueue(&QUEUE, IID_PPV_ARGS(queue.GetAddressOf()))),
-              "a D3D12 device (the last one, removed, is still held?)");
+      // A process has one D3D12 device a card, and none new before every reference to a removed one is gone [Microsoft: D3D12CreateDevice, Remarks].
+      // Behind the last Release here D3D11On12 or the driver may still hold the last round's for a moment; what the module holds, it holds for ever.
+      const auto adapter = tw_test::Adapter();
+      const auto asked = std::chrono::steady_clock::now();
+      const auto waited = [asked] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count(); };
+      HRESULT made = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(under.GetAddressOf()));
+      const bool held = made == DXGI_ERROR_DEVICE_REMOVED;
+      while (made == DXGI_ERROR_DEVICE_REMOVED && waited() < 10.0) {
+        Sleep(10);
+        made = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(under.GetAddressOf()));
+      }
+      if (held) {
+        Check(SUCCEEDED(made), "T-PROVOKING unknown: the device lost before goes", std::format("0x{:08X} after {:.2f} s", static_cast<uint32_t>(made), waited()));
+        if (FAILED(made)) break;
+      }
+      Require(SUCCEEDED(made), std::format("no D3D12 device (0x{:08X})", static_cast<uint32_t>(made)).c_str());
+      Require(SUCCEEDED(under->CreateCommandQueue(&QUEUE, IID_PPV_ARGS(queue.GetAddressOf()))), "a queue");
       std::array<IUnknown*, 1> queues = {queue.Get()};
       Require(SUCCEEDED(D3D11On12CreateDevice(under.Get(), 0, nullptr, 0, queues.data(), 1, 0, lost.GetAddressOf(), lost_context.GetAddressOf(), nullptr)), "D3D11 over it");
       const std::vector<uint16_t> values(1024, 1);

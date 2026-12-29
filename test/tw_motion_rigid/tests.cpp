@@ -5205,7 +5205,8 @@ static void BeginSurfaceFrame(int frame, bool surfaces) {
 //                12.5 m, no ray left, the sky. With one the hit distance is that (0 where no ray left) and the normal, the specular
 //                albedo's too, the one the lobe is drawn about (tw_lobe_normal.hpp); without, the rule of a surface no ray left and the
 //                normal as drawn. That rope's normals all mirror the eye's way above its flat triangle, so every fourth block of three
-//                columns has a triangle planted that they mirror it under (its normal toward the eye): over 0.1 % of the picture is bent. CONTROLS: without the depth's test; its colours whole at every alpha; its normal mixed too; the
+//                columns has a triangle planted that they mirror it under (its normal toward the eye): over 0.1 % of the picture is bent.
+//                CONTROLS: without the depth's test; its colours whole at every alpha; its normal mixed too; the
 //                answer's distance left out; the ground's F0 left; the lobe's normal not taken.
 //            L7  switched off: no texture. Also none bound for the next moving draw, nor for a draw that blends.
 //            Then the same with The Dawnless Days' three builds, but for L8 (the targets' clears, no shader's).
