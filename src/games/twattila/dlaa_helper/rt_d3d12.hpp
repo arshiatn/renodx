@@ -32192,6 +32192,14 @@ class RtScene12 {
           request.water_places = !std::ranges::equal(places->bytes, traced_places);
         }
       }
+      // RENODX_TW_PLAY_MOVING_HALVES=1 (tests): in every second frame what moves has its corners' values half the buffer further, as the add-on's
+      // ring lays them (rt_moving_values.hpp): in a take from before it each frame's begin at 0 and write over the last one's.
+      constexpr uint32_t MOVING_HALF = dlaa_bridge::RT_MOVING_VALUES / 2;
+      const size_t moving_bytes = BytesOf(file.resources, VALUE_NAMES[3]).size();
+      const uint32_t moving_shift = ((GetEnvironmentVariableW(L"RENODX_TW_PLAY_MOVING_HALVES", nullptr, 0) != 0 && file.header.frame % 2 == 1
+                                      && moving_bytes <= sizeof(recording::BufferHeader) + (size_t{MOVING_HALF} * dlaa_bridge::RT_VERTEX_VALUE_BYTES))
+                                         ? MOVING_HALF
+                                         : 0u);
       for (const auto& [name, bytes, columns, buffer] : file.resources) {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end()) continue;
@@ -32204,6 +32212,9 @@ class RtScene12 {
         std::vector<StagedPart> parts;
         uint64_t total = 0;
         if (!LayOutRecorded(job.name, job.target, job.bytes, job.columns, &job.staged, &parts, &total, why)) return false;
+        if (job.name == VALUE_NAMES[3]) {
+          job.staged.offset += uint64_t{moving_shift} * dlaa_bridge::RT_VERTEX_VALUE_BYTES;
+        }
         {
           const LoadTimer timer = {.sum = &input_waits_[LOADING_KEEP]};
           job.staged.buffer = LoadBuffer(std::max<uint64_t>(total, 256), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, LOAD_KEPT);
@@ -32247,6 +32258,9 @@ class RtScene12 {
         std::memcpy(request.materials.surfaces.data(), BytesOf(file.fields, SENT_SURFACES).data(), std::span(request.materials.surfaces).size_bytes());
         // The placed draws' first, then those of what moves (main.cpp materials_of).
         request.materials.placed = static_cast<uint32_t>(std::min<size_t>(block->rt_surface_count, request.materials.surfaces.size()));
+        for (dlaa_bridge::RtSurface& moving : std::span(request.materials.surfaces).subspan(request.materials.placed)) {
+          moving.first_value += moving_shift;
+        }
         request.materials.places.resize(BytesOf(file.fields, SENT_PLACES).size() / dlaa_bridge::RT_CONSTANT_ROW_BYTES);
         std::memcpy(request.materials.places.data(), BytesOf(file.fields, SENT_PLACES).data(), std::span(request.materials.places).size_bytes());
         // The ground's levels as the masks: textures of this request's own, filled here once (3 GB a frame at 4096: never copied at a
