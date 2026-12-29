@@ -150,7 +150,8 @@ static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
 static const uint LIGHTS_TAIL_SKY = 2048u;
 // A paths request's (every build): Short Ray Light Fix (dlaa_bridge.h RT_PATH_SHORT_RANGE; rt_path.hlsli SHORT_RANGE_ASKED).
 static const uint LIGHTS_SHORT_RANGE = 4096u;
-// 8192 was LIGHTS_RECONSTRUCTED: free.
+// A paths' or reflections request's: water is a surface of the paths that mirrors or bends them, not a sheet they go straight through (rt_water_way.hlsli).
+static const uint LIGHTS_WATER_BENT = 8192u;
 // A trace's with Torch and Fire Lights "All": the first surfaces' torches are RTXDI's picks from the whole list's cells
 // (rt_di_initial.hlsli), no tile's list bounds them.
 static const uint LIGHTS_ALL = 32768u;

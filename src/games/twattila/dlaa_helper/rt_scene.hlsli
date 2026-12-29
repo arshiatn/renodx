@@ -205,6 +205,7 @@ static const uint RECORD_ADDRESS_V_SHIFT = 10u;
 // The same bits without RECORD_MASKED: (flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND.
 static const uint RECORD_GROUND = 32u;
 static const uint RECORD_SEA_FLOOR = 64u;  // with RECORD_GROUND: the sea's bed (dlaa_bridge.h RT_SEA_FLOOR)
+static const uint RECORD_WATER = 1024u;  // without RECORD_MASKED, as the ground's: a sheet of water (dlaa_bridge.h RT_WATER)
 static const uint MASK_WRAP = 0u;
 static const uint MASK_MIRROR = 1u;
 static const uint MASK_BORDER = 3u;

@@ -24,6 +24,20 @@ float3 WaterLoss(Water water, float height, float way) {
 // What a sheet lets through at `cosine` between the way and its normal.
 float WaterThrough(float f0, float cosine) { return (1.f - f0) * (1.f - pow(1.f - saturate(cosine), 5.f)); }
 
+// The numbers of the sheet whose record `record_index` is.
+struct WaterFace {
+  float f0;
+  Water water;
+};
+WaterFace WaterFaceOf(uint record_index) {
+  const HitSurface surface = hit_surfaces[hit_words[record_index].x];
+  WaterFace face;
+  face.f0 = asfloat(surface.constants[HIT_CONSTANT_WATER_F0]);
+  face.water.loss = asfloat(uint3(surface.constants[HIT_CONSTANT_WATER_LOSS], surface.constants[HIT_CONSTANT_WATER_LOSS + 1u], surface.constants[HIT_CONSTANT_WATER_LOSS + 2u]));
+  face.water.loss_way = asfloat(surface.constants[HIT_CONSTANT_WATER_LOSS_WAY]);
+  return face;
+}
+
 // The next sheet on a way.
 struct Sheet {
   bool met;
@@ -48,13 +62,12 @@ Sheet NextSheet(float3 start, float3 direction, float from, float to) {
   [branch] if (sheet.met) {
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const float3 normal = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction).face_normal;
-    const HitSurface surface = hit_surfaces[hit_words[record_index].x];
+    const WaterFace face = WaterFaceOf(record_index);
     sheet.from_above = normal.y > 0.f;  // it faces the ray
     sheet.at = query.CommittedRayT();
     sheet.cosine = -dot(direction, normal);
-    sheet.f0 = asfloat(surface.constants[HIT_CONSTANT_WATER_F0]);
-    sheet.water.loss = asfloat(uint3(surface.constants[HIT_CONSTANT_WATER_LOSS], surface.constants[HIT_CONSTANT_WATER_LOSS + 1u], surface.constants[HIT_CONSTANT_WATER_LOSS + 2u]));
-    sheet.water.loss_way = asfloat(surface.constants[HIT_CONSTANT_WATER_LOSS_WAY]);
+    sheet.f0 = face.f0;
+    sheet.water = face.water;
   }
   return sheet;
 }
@@ -118,6 +131,35 @@ float3 PathWaterLeft(bool first, float3 start, float3 direction, float length) {
   const float3 left = (first && water_dry_start) ? 1.f : WaterOnWay(start, direction, length, crossed);
   way_crossed_water = crossed || (!first && way_crossed_water);
   return left;
+}
+
+// Water as a surface of the path [NV: RTX Remix a437ee8 rtx_options.cpp:434, translucent_surface_material_interaction.slangh:398-474: her Ultra].
+// Whether a path's next ray, `first`: its first, asks for it: where the frame bends (`bent`), and behind mirrors alone at every level [NV: the same,
+// :434: that switch is for her bounce rays]. Not on the first way from the water's own pixel (PathWaterLeft).
+bool WaterIsSurface(bool first, bool bent, bool mirrors_only) {
+  return hit_frame[0].water_heights.y != 0u && HitSceneIsNow() && !(first && water_dry_start) && (bent || mirrors_only);
+}
+
+// What the water leaves of the light that comes to its sheet along `direction` from `length` metres away. No query: a ray from the sheet itself would meet
+// it or not by chance.
+float3 BehindWater(Water water, float3 direction, float length) {
+  return (direction.y < 0.f) ? WaterLoss(water, -direction.y * length, length) : 1.f;
+}
+
+// Whether a ray that asked for water (WATER_AT_HITS) met it: known before anything of a material is read.
+bool RecordIsWater(uint record_index) { return ((SCENE_RECORD(record_index).z >> 16) & (RECORD_MASKED | RECORD_WATER)) == RECORD_WATER; }
+
+// The one direction in which water sends a path on that came from `view`, by the number `pick`: mirrored with the chance of what it mirrors, else bent.
+// Each has the weight 1 and is no lobe [NV: RTXPT 303b408 BSDFs\BxDF.hlsli:457-495]. By Schlick at the cosine in the air, all of it from below where
+// Snell's law has no answer [NV: RTX Remix a437ee8 translucent_surface_material_interaction.slangh:415-474]. `normal` faces the ray; a river of the game's
+// that mirrors 15 % bends as water all the same: that number is its look, no index.
+static const float WATER_INDEX = 1.333f;
+float3 WaterDraw(float3 normal, float3 view, float f0, float pick) {
+  const bool above = normal.y > 0.f;
+  const float3 bent = refract(-view, normal, above ? (1.f / WATER_INDEX) : WATER_INDEX);
+  const float cosine = above ? dot(normal, view) : -dot(normal, bent);
+  const bool whole = !any(bent != 0.f);
+  return (whole || pick < 1.f - WaterThrough(f0, cosine)) ? reflect(-view, normal) : normalize(bent);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_WATER_WAY_HLSLI_
