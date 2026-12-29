@@ -5204,7 +5204,8 @@ static void BeginSurfaceFrame(int frame, bool surfaces) {
 //                alpha; 0 bytes changed elsewhere (nothing drawn, or something nearer). Its reflection's answer planted in rows of four: none,
 //                12.5 m, no ray left, the sky. With one the hit distance is that (0 where no ray left) and the normal, the specular
 //                albedo's too, the one the lobe is drawn about (tw_lobe_normal.hpp); without, the rule of a surface no ray left and the
-//                normal as drawn. CONTROLS: without the depth's test; its colours whole at every alpha; its normal mixed too; the
+//                normal as drawn. That rope's normals all mirror the eye's way above its flat triangle, so every fourth block of three
+//                columns has a triangle planted that they mirror it under (its normal toward the eye): over 0.1 % of the picture is bent. CONTROLS: without the depth's test; its colours whole at every alpha; its normal mixed too; the
 //                answer's distance left out; the ground's F0 left; the lobe's normal not taken.
 //            L7  switched off: no texture. Also none bound for the next moving draw, nor for a draw that blends.
 //            Then the same with The Dawnless Days' three builds, but for L8 (the targets' clears, no shader's).
@@ -5455,7 +5456,6 @@ static void TestSurface(const RopeShader& rope) {
   context->PSSetShader(rope_shader.Get(), nullptr, 0);  // the plain shader of the other parts
   context->DrawInstanced(3, 1, 0, 2);
   EndFrame();
-  const auto surface = om::Surface(frame_number);
   // Its alpha planted: 0.1, 0.5 and 1 (26, 128 and 255 of 255), a column each.
   auto own_drawn = ReadTexture(objects.surface.textures[se::DRAWN].Get(), 8);
   constexpr std::array<uint8_t, 3> ALPHAS = {26, 128, 255};
@@ -5469,7 +5469,7 @@ static void TestSurface(const RopeShader& rope) {
     Require(SUCCEEDED(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()))
                 && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, planted_drawn.GetAddressOf())), "the planted alphas");
   }
-  const auto third_frame = read_surface();
+  auto third_frame = read_surface();
   const auto final_depth = ReadTexture(depth_texture.Get(), 4);
   struct GuidesConstants {
     Matrix inverse_view_projection;
@@ -5484,6 +5484,38 @@ static void TestSurface(const RopeShader& rope) {
                                                           .Texture2D = {.MipLevels = 1}};
   ComPtr<ID3D11ShaderResourceView> depth_srv;
   Require(SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_srv_desc, depth_srv.GetAddressOf())), "the final depth's view");
+  // From a pixel's place to the eye, as the guides' shader has it.
+  const auto toward_eye = [&](size_t pixel) {
+    const std::array<double, 4> place = {(((pixel % WIDTH) + 0.5) / WIDTH * 2.0) - 1.0, 1.0 - (((pixel / WIDTH) + 0.5) / HEIGHT * 2.0), 0.5, 1.0};
+    std::array<double, 4> world = {};
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t column = 0; column < 4; ++column) world[row] += guides_constants.inverse_view_projection[(row * 4) + column] * place[column];
+    }
+    std::array<double, 3> to_eye = {};
+    for (size_t axis = 0; axis < 3; ++axis) to_eye[axis] = guides_constants.eye[axis] - (world[axis] / world[3]);
+    return tw_test::Unit(to_eye);
+  };
+  ComPtr<ID3D11ShaderResourceView> planted_material;
+  {
+    auto own_material = ReadTexture(objects.surface.textures[se::MATERIAL].Get(), 16);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (((pixel % WIDTH) / ALPHAS.size()) % 4 != 1 || third_frame[pixel].depth == se::NOT_DRAWN) continue;
+      const tw_test::Vector view = toward_eye(pixel);
+      const tw_test::Vector mirrored = tw_test::Reflected(tw_test::Sum({}, view, -1.0), third_frame[pixel].normal);
+      const double between_them = tw_test::Dot(view, mirrored);
+      // Seen from behind, or no triangle toward the eye is far enough from both.
+      if (tw_test::Dot(third_frame[pixel].normal, view) <= 0.0 || between_them > 0.98) continue;
+      const uint32_t face = tw_test::PackForwardOctahedron(tw_test::Unit(tw_test::Sum(view, mirrored, -0.5 * (1.0 + between_them))));
+      std::memcpy(&own_material[(pixel * 16) + 4], &face, sizeof(face));
+      third_frame[pixel].triangle_normal = tw_test::ForwardOctahedron(face);
+    }
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = se::FORMATS[se::MATERIAL],
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = own_material.data(), .SysMemPitch = WIDTH * 16};
+    ComPtr<ID3D11Texture2D> texture;
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, planted_material.GetAddressOf())), "the planted triangles");
+  }
   constexpr std::array<float, 4> ANSWERS = {0.f, 12.5f, -1.f, 65504.f};  // dlaa_bridge.h rt_late_reflection's w, a row each
   ComPtr<ID3D11ShaderResourceView> planted_answer;
   {
@@ -5531,7 +5563,7 @@ static void TestSurface(const RopeShader& rope) {
       context->ClearUnorderedAccessViewFloat(guide_views[guide].Get(), BEHIND[guide].data());
       uavs[guide] = guide_views[guide].Get();
     }
-    const std::array<ID3D11ShaderResourceView*, 4> inputs = {surface[se::MATERIAL].Get(), planted_drawn.Get(), depth_srv.Get(), planted_answer.Get()};
+    const std::array<ID3D11ShaderResourceView*, 4> inputs = {planted_material.Get(), planted_drawn.Get(), depth_srv.Get(), planted_answer.Get()};
     context->OMSetRenderTargets(0, nullptr, nullptr);
     context->CSSetShader(shader.Get(), nullptr, 0);
     context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
@@ -5579,14 +5611,7 @@ static void TestSurface(const RopeShader& rope) {
       ++ours;
       const float answer = ANSWERS[(pixel / WIDTH) % ANSWERS.size()];
       const double linear = (own_surface.roughness < 0.05 ? 0.0 : std::sqrt(0.0064 / std::max(std::pow(1.0 - own_surface.roughness, 2.0), 0.0625)));
-      const std::array<double, 4> place = {(((pixel % WIDTH) + 0.5) / WIDTH * 2.0) - 1.0, 1.0 - (((pixel / WIDTH) + 0.5) / HEIGHT * 2.0), 0.5, 1.0};
-      std::array<double, 4> world = {};
-      for (size_t row = 0; row < 4; ++row) {
-        for (size_t column = 0; column < 4; ++column) world[row] += guides_constants.inverse_view_projection[(row * 4) + column] * place[column];
-      }
-      std::array<double, 3> to_eye = {};
-      for (size_t axis = 0; axis < 3; ++axis) to_eye[axis] = guides_constants.eye[axis] - (world[axis] / world[3]);
-      const tw_test::Vector view = tw_test::Unit(to_eye);
+      const tw_test::Vector view = toward_eye(pixel);
       tw_test::Vector normal = own_surface.normal;
       if (answer != 0.f) {
         const bool plane_known = tw_test::Dot(own_surface.triangle_normal, own_surface.triangle_normal) > 0.0;
