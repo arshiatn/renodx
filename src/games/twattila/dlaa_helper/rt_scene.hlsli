@@ -17,6 +17,7 @@
 #include "./rt_corner_places.h"
 #include "./rt_fade_word.hlsli"
 #include "./rt_hit_textures.hlsli"
+#include "./rt_scene_pieces.hlsli"
 #include "./rt_surface_normal.hlsli"
 
 RaytracingAccelerationStructure scene : register(t0);
@@ -64,9 +65,6 @@ Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle) of 
 // A still mesh's triangles at 36 x their number: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
 // record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
-// The scene's vertices as its structures were built from them, 16 bytes each: x, y, z, and a leaf's UV as two halves or a soldier's cut
-// (rt_capture.hlsli RtSevered).
-ByteAddressBuffer scene_vertices : register(t7);
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
 // The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index` and its rays; its
 // corners behind TriangleCorners. Macros, so that every other build keeps its bytes.
@@ -479,7 +477,7 @@ void SceneRayFlags() {
 #endif
 }
 
-// The three vertices (in scene_vertices) of a moving record's triangle. NVIDIA's lookup for skinned clusters: the instance's vertices by the
+// The three vertices' places (SceneCorner) of a moving record's triangle. NVIDIA's lookup for skinned clusters: the instance's vertices by the
 // cluster's own triangle indices [NV: vk_animated_clusters render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices
 // of their own; without index bytes three vertices a triangle in order, as dxvk-remix surface_interaction.slangh:302-318].
 uint3 MovingVertices(uint record_index, uint primitive) {
@@ -498,7 +496,7 @@ uint3 MovingVertices(uint record_index, uint primitive) {
 
 // The fourth numbers of such vertices: a leaf's UV as two halves, a soldier's cut.
 uint3 FourthNumbers(uint3 corner) {
-  return uint3(scene_vertices.Load(corner.x * 16u + 12u), scene_vertices.Load(corner.y * 16u + 12u), scene_vertices.Load(corner.z * 16u + 12u));
+  return uint3(SceneCorner(corner.x).w, SceneCorner(corner.y).w, SceneCorner(corner.z).w);
 }
 
 // The UVs (UnpackUv) of a triangle's three corners, by the same vertices as TriangleCorners [NV: RTXPT DonutGeometryHelpers.hlsli:157,
@@ -673,7 +671,7 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
 // Chrysanthou, "Visualizing Crowds in Real-Time", CGF 21(4) 2002, 5.1: a man's shadow takes the stored picture the light sees, not the
 // viewer's]. [OURS OP-525: every other ray does so too, by its way; the pick is the game's own for its camera, so a ray from there meets
 // the man as he is drawn.]
-// A card's name is its first corner's place in scene_vertices: one number for all of this frame's readers.
+// A card's name is its first corner's place (SceneCorner): one number for all of this frame's readers.
 static const uint NO_CARD = 0xFFFFFFFFu;
 // The card a ray starts on: passed over, by its name [NV: Ray Tracing Gems 6.2.2.1; "Solving Self-Intersection Artifacts in DirectX
 // Raytracing": a flat primitive is excluded by its identifier]. Set by whoever shoots, from the surface the ray leaves.
@@ -688,7 +686,7 @@ static float3 end_normal = 0.f;
 // The runtime flags beside a loop's own: without boxes to meet their skip flag, in the loops that know boxes no template's.
 uint CardRayFlags() {
 #if defined(PT_LAST_SCENE_BUILD)
-  if (pt_asks_last) return RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;  // its cards' corners are gone: scene_vertices holds this frame's
+  if (pt_asks_last) return RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;  // its cards' corners are gone: scene_pieces holds this frame's
 #endif
   return (sun_cards_only || (flags & CARDS_MET) == 0u) ? RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES : RAY_FLAG_NONE;
 }
@@ -696,7 +694,7 @@ uint CardRayFlags() {
 uint CardName(uint record_index, uint number) { return position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + 6u * number; }
 // A corner's fourth number, as the capture packed it. A card's six corners: A (-, -), B (-, +), C (+, +), then A C D (+, -): A's and C's UV,
 // CARD_CELL, a picture's size in the atlas, and CARD_TURN, how he stands to the sun and how deep he is (dlaa_bridge.h RT_STANDING_CARDS).
-uint CornerWord(uint place) { return scene_vertices.Load(place * 16u + 12u); }
+uint CornerWord(uint place) { return SceneCorner(place).w; }
 static const uint CARD_CELL = 1u;
 static const uint CARD_TURN = 5u;
 
@@ -1336,9 +1334,9 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
 #if defined(MUTANT_CORNERS_SWAPPED)
     places = places.xzy;  // tests only
 #endif
-    v0 = asfloat(scene_vertices.Load3(places.x * 16u));
-    v1 = asfloat(scene_vertices.Load3(places.y * 16u));
-    v2 = asfloat(scene_vertices.Load3(places.z * 16u));
+    v0 = asfloat(SceneCorner(places.x).xyz);
+    v1 = asfloat(SceneCorner(places.y).xyz);
+    v2 = asfloat(SceneCorner(places.z).xyz);
   }
 }
 

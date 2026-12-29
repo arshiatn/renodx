@@ -233,6 +233,7 @@ struct Settings {
   bool light_mask = true;
   bool tint = true;
   uint32_t places = 1;  // the textures of the pixels' places (dlaa_bridge PrepareOptions::places; rt_scene.hpp Configure)
+  uint32_t vertex_rows = dlaa_bridge::RT_TRANSFER_HEIGHT;  // dlaa_bridge PrepareOptions::vertex_rows (rt_scene.hpp Configure)
   // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
   // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
@@ -2161,7 +2162,8 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .light_mask = settings.light_mask,
        .tint = settings.tint,
        .places = settings.places,
-       .fog_march = settings.fog_march});
+       .fog_march = settings.fog_march,
+       .vertex_rows = settings.vertex_rows});
   // Another display, device or helper: NGX's sizes may be asked for again.
   const auto& bridge = dlaa_bridge::bridge;
   if (const std::tuple asked_of = {bridge.width, bridge.height, bridge.device.Get(), bridge.restarts};

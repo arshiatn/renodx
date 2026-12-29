@@ -868,7 +868,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   // Before v74 an add-on sent its opacity masks as slices of an atlas: no ray tracing for it.
   const auto scene_too_old = [&] { return version < twattila::dlaa_bridge::MASKS_VERSION; };
-  const auto scene_wanted = [&] { return !scene_too_old() && shared->rt_vertices != 0; };
+  const auto scene_wanted = [&] { return !scene_too_old() && shared->rt_positions != 0; };
   std::array<uint32_t, 7> upscale_said = {};
   // Ray tracing's set opened and nothing traced since; frames upscaled without a trace since the last one that ran. The first
   // trace of an open that follows such frames resets the upscale history once: it holds the game's own light [NV: RTX Remix
@@ -1457,7 +1457,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= 16) {
       shared->rt_compact_ok = (cluster_data != nullptr) ? scene->CompactState() : 0u;
-      shared->rt_dynamic_uvs = scene->DynamicUvs();
+      shared->rt_dynamic_uvs = twattila::dlaa_bridge::RT_DYNAMIC_UVS;
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
     if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
@@ -1469,6 +1469,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= twattila::dlaa_bridge::RT_VOLUME_SUN_VERSION) {
       std::atomic_ref(shared->rt_volume_sun_frame).store(scene->SmokeSunFrame(), std::memory_order_release);
+    }
+    if (version >= twattila::dlaa_bridge::RT_PIECES_VERSION) {
+      std::atomic_ref(shared->rt_piece_answer).store(scene->PieceAnswer(), std::memory_order_release);
+      if (scene->TakeCaptureAgain()) {
+        publish_room(false);
+        ++shared->rt_device;
+      }
     }
     if (version >= 32) {
       uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
@@ -2897,7 +2904,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!scene_open) strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
       } else {
         scene->Close();
-        if (scene_too_old() && version >= 4 && shared->rt_vertices != 0) {
+        if (scene_too_old() && version >= 4 && shared->rt_positions != 0) {
           strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
           LogWithTime(std::format("[TW ray tracing] {} (it sends version {}, this helper takes {} and newer).", scene_status(), version,
                                   twattila::dlaa_bridge::MASKS_VERSION).c_str());

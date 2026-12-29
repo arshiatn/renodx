@@ -22,15 +22,16 @@ $Controls = @(
   @{ Name = 'limit_left_out'; Rows = 'c'; From = $prepare
      To = '      static std::pair<uint64_t, uint32_t> begun = {}; if (begun.first != runtime.frame) begun = {runtime.frame, 0u}; if (!runtime.cluster_meshes.contains(set_key) && begun.second++ >= 16u) return;' + "`n" + $prepare },
   # The second man's corners.
-  @{ Name = 'other_man'; Rows = 'd'; From = '        const D3D11_BOX range = {.left = first_vertex * 16, .top = 0, .front = 0,'
-     To = '        first_vertex += arguments.index_count; const D3D11_BOX range = {.left = first_vertex * 16, .top = 0, .front = 0,' },
+  @{ Name = 'other_man'; Rows = 'd'; From = '        const UINT first = (place & dlaa_bridge::RT_PIECE_CORNER) * 16;'
+     To = '        const UINT first = ((place & dlaa_bridge::RT_PIECE_CORNER) + arguments.index_count) * 16;' },
   # The gate: the first request taken for an answer (as before 12-25's review); without its limit; without the helpers that never make a
   # set; shut again by a new mesh; not shut by a new scene, by the helper's new scene; that frame's draws not told; a set without room in
   # the request taken for one that is there.
   @{ Name = 'open_at_once'; Rows = 'egu'; From = 'runtime.sets_wait_frames >= 3 && runtime.sets_on_way == 0'; To = 'runtime.sets_on_way == 0' },
   @{ Name = 'no_end'; Rows = 'f'; From = 'if (ready || runtime.sets_wait_frames >= hit_textures::PROBE_LISTS) {'; To = 'if (ready) {' },
   @{ Name = 'compact_only'; Rows = 'g'; From = 'runtime.sets_wait_frames >= 3 && runtime.sets_on_way == 0'; To = 'dlaa_bridge::CompactState() != 0 && runtime.sets_wait_frames >= 3 && runtime.sets_on_way == 0' },
-  @{ Name = 'shut_again'; Rows = 'h'; From = '  if (traced && runtime.sets_wait) {'; To = '  runtime.sets_wait = runtime.sets_wait || runtime.sets_on_way != 0; if (traced && runtime.sets_wait) {' },
+  @{ Name = 'shut_again'; Rows = 'h'; From = '  if (traced && runtime.sets_wait && !pieces_untold) {'
+     To = '  runtime.sets_wait = runtime.sets_wait || runtime.sets_on_way != 0; if (traced && runtime.sets_wait && !pieces_untold) {' },
   @{ Name = 'scene_not_told'; Rows = 'i'; From = '  WaitForSets();'; To = '' },
   @{ Name = 'helper_not_told'; Rows = 't'; From = '    internal::WaitForSets();'; To = '' },
   @{ Name = 'draws_not_told'; Rows = 't'; From = 'hit_textures::pages.MasksOnTheirWay() || runtime.sets_wait;'; To = 'hit_textures::pages.MasksOnTheirWay();' },

@@ -3,7 +3,8 @@
 # Then their sizes (NewTemplates, TakeTemplateSizes): a second one beside sized templates leaves the places as they are and no draw takes it
 # until its answer is back.
 # PLANTED, must fail: the second ones taken at their set's first draw; the places back at the driver's most; a draw takes it at once; a draw without one names
-# template 0, another set's (on the card a stranger's cluster over its neighbours: tested here alone); a cloth set's templates made as a solid's.
+# template 0, another set's (on the card a stranger's cluster over its neighbours: tested here alone); a set that stands from triangles on a
+# full card gets templates; a cloth set's templates made as a solid's.
 # Usage: python -I template_order.py <build folder> [--clang <clang-cl.exe>] [--root <repo root whose src is read, default this one>]
 # Compiles: run it inside tools/tw's build lock. Exit 0 PASS.
 import argparse
@@ -14,13 +15,12 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 PARTS = {
-    "ranges": r"\n(  struct Ranges [{]\n.+?\n  [}];\n)",
     "pending": r"\n(  struct PendingSetFree [{]\n.+?\n  [}];\n)",
     "give": r"\n(  void GiveTemplates[(].+?\n  [}]\n  void FreeTemplates[(].+?\n  [}]\n)",
     "words": r"\n(  static constexpr uint32_t RECORD_MASKED = 1;.+?\n  static constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS GeometryFlags[(].+?\n  [}]\n)",
     "record_flags": r"\n(  static uint32_t RecordFlags[(].+?\n  [}]\n)",
     "draws": r"\n(    const auto draw_flags = [^\n]+\n)",
-    "loops": r"\n(    // Before the draws' loop below.+?\n)#endif\n    // The parts of the two pools",
+    "loops": r"\n(    // Before the draws' loop below.+?\n)#endif\n    const auto skip_for_pools",
     "new": r"\n(  SizeRequest NewTemplates[(].+?\n  [}]\n)",
     "take": r"\n(  void TakeTemplateSizes[(].+?\n  [}]\n)",
     "picked": r"templated_run [?] set[.]places[.]blocks : 0u, ([^\n]+),\n",
@@ -32,9 +32,11 @@ AT_FIRST_DRAW = """          if (Severed(draw.flags) && template_builds + set.cl
             add_templates(draw.set, set, set.twin_first, GeometryFlags(0u, true), false);
           }
 """
+STANDS = "        if (full_card_requests_ != 0 && !room_opening && stood_in_.sets.contains(draw.set)) continue;\n"
 FITS = "      set->twin_fits = !set->places.asked;\n"
 PLANTS = {  # form: part, text, planted
     "planted": ("loops", OWN, OWN + AT_FIRST_DRAW),
+    "full_card": ("loops", STANDS, ""),
     "back_at_most": ("new", FITS, FITS + "      set->places = WorstPlaces(set->clusters, cluster_most_blocks_);\n"),
     "too_early": ("new", FITS, "      set->twin_fits = true;\n"),
     "cloth_as_solid": ("draws", "RecordFlags({.flags = flags}, ", "RecordFlags({.flags = flags & ~dlaa_bridge::RT_THIN}, "),

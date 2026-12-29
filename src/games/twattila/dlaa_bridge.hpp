@@ -50,6 +50,7 @@
 #include "./dlaa_helper/rrg_marker.hpp"
 #include "./frame_trace.hpp"
 #include "./module_version.hpp"
+#include "./rt_pieces.hpp"
 
 // The addon's side of the DLAA bridge (dlaa_bridge.h): on first use the 64-bit helper (renodx-tw-dlaa64.exe next to
 // the addon) is started in a job that ends it with the game; the inputs (this frame linear, its depth and motion), the
@@ -121,6 +122,7 @@ struct TraceRequest {
   std::span<const RtCapture> captures;
   std::span<const uint32_t> slices;  // as the captures: each one's mask (RT_MASK_*)
   std::span<const float> cutoffs;    // and its alpha cut-off
+  std::span<const uint32_t> capture_rows;  // and Shared::rt_capture_rows
   std::span<const uint64_t> drawn;
   // v9, with RT_LOCAL_LIGHTS: the local lights (world position, reach in metres; RT_MAX_LIGHTS at most).
   std::span<const std::array<float, 4>> lights;
@@ -135,6 +137,7 @@ struct TraceRequest {
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
   std::span<const RtCompactDraw> compact;
   std::span<const float> compact_cutoffs;  // as `compact`
+  std::span<const uint32_t> compact_rows;  // the same: Shared::rt_compact_rows
   std::span<const RtClusterSet> new_sets;
   std::span<const std::span<const uint8_t>> new_set_data;
   float light_size = 0.f;     // v18: the local lights' radius (metres) for soft shadows under Ray Reconstruction
@@ -322,6 +325,8 @@ struct PrepareOptions {
   // places; 1: `bridge.rt_positions` alone, last frame's copied in the helper.
   uint32_t places = 1;
   bool fog_march = false;  // `bridge.rt_fog_march` (Fog Light), with ray tracing
+  // `bridge.rt_vertices`' rows, with ray tracing (0: none, the corners lie in the shared pieces: rt_pieces.hpp).
+  uint32_t vertex_rows = RT_TRANSFER_HEIGHT;
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -516,6 +521,7 @@ struct Bridge {
   bool guides = false;
   // Ray tracing's (made when it is on): the vertex texture, world positions, the sun in; the visibilities out.
   Texture rt_vertices;
+  rt_pieces::Pieces pieces;  // the corners' and rows' buffers of a host that streams into them (rt_core.hpp Host::corner_pieces)
   Texture rt_positions;  // the frame's: one of `rt_places`, when those take turns
   std::array<Texture, 3> rt_places;
   uint32_t places_count = 1;
@@ -1523,6 +1529,7 @@ inline bool PollOpening(bool set_follows = false) {
     bridge.watchdog.waited.store(bridge.value);
     bridge.deferred = bridge.value;
     bridge.steady[kind] = false;
+    if (kind >= TRACE_SCENE && kind <= TRACE_LATE) bridge.pieces.NoteReads(bridge.fence, bridge.value);
   }
   bridge.reset_next[EVALUATE] = true;
   bridge.reset_next[PRESENT_FRAME] = true;
@@ -1654,6 +1661,9 @@ inline void Release(bool tell_helper = false) {
   if (!tell_helper) {
     bridge.shot = {};
     bridge.device.Reset();
+    bridge.pieces.ForgetDevice();
+  } else {
+    bridge.pieces.LetGoAll();
   }
 }
 
@@ -1763,6 +1773,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   if (!ray_tracing) {
     options.volume_cells = {};
     options.volume_sun = false;
+    options.vertex_rows = 0;
   }
   // A recording's state holds the helper's own copies.
   options.places = ((ray_tracing && !RecorderAsked()) ? options.places : 1u);
@@ -2189,7 +2200,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.roughness, &shared.roughness)))
                     && (!options.glow_guide || make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rr_diffuse_albedo, &shared.rr_diffuse_albedo))
                     && (!ray_tracing
-                        || (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_vertices, &shared.rt_vertices, RT_TRANSFER_WIDTH, RT_TRANSFER_HEIGHT)
+                        || ((options.vertex_rows == 0
+                             || make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_vertices, &shared.rt_vertices, RT_TRANSFER_WIDTH, options.vertex_rows))
                             && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_positions, &shared.rt_positions)
                             && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_sun, &shared.rt_sun, 16, 1, &sun_zeros)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_visibility, &shared.rt_visibility)
@@ -2662,6 +2674,8 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   // either it finds this one and answers it first, or its warm-ahead is seen here, however long the lines above took. The game's GPU
   // is told to wait for nothing then: an opening, unless the answer comes at once.
   const bool held = first_answer_ms == 0 && !bridge.open_latch && std::atomic_ref(shared.ready).load() == READY_WARMING;
+  // The end of what this request reads (rt_pieces.hpp): every ray kind's hits read the corners. Steady: said before the helper has read the list.
+  if (steady && !held && traces) bridge.pieces.NoteReads(bridge.fence, bridge.value + 1);
   if (steady && !held) {
     bridge.watchdog.waited.store(bridge.value + 1);
     if (HelperLost()) return false;
@@ -2686,6 +2700,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   if (answered != Answered::ANSWERED) return false;
   note_answer(kind);
   bridge.watchdog.waited.store(bridge.value);
+  if (traces) bridge.pieces.NoteReads(bridge.fence, bridge.value);  // with or without a result
   // Nothing of the helper's to read after a present or without a result: its value is waited for later (`deferred`).
   if (shared.evaluated == 0 || kind == PRESENT_FRAME) {
     bridge.deferred = bridge.value;
@@ -2729,6 +2744,20 @@ inline void TakePlaces(uint32_t frame, bool water = false, bool kept = false) {
 
 constexpr uint32_t GROUND_RESEND_FRAMES = 8;
 
+// Before the game's GPU writes a piece, the rows' or the smoke's buffer on `context`: the last request that reads them is done. A wait a request, not a
+// frame: a refused scene's frame streams into the same places again. Not BeforeSharedWrites', which waits for frame generation's presents too.
+inline void BeforePieceWrites(ID3D11DeviceContext* context) {
+  const auto end = bridge.pieces.TakeWait();
+  if (!end || !end->fence) return;
+  // A helper that stopped may never signal it, and the recovery may have run: no wait after it.
+  if (bridge.failed || bridge.watchdog.failed.load()) return;
+  assert(end->fence != bridge.fence || end->value <= bridge.watchdog.waited.load());  // the rescue frees the game's GPU up to there alone
+  ComPtr<ID3D11DeviceContext4> context4;
+  if (FAILED(context->QueryInterface(IID_PPV_ARGS(context4.GetAddressOf())))) return;
+  if (frame_trace::Tracing()) frame_trace::Mark(std::format("pieces: the first write waits for value {}", end->value));
+  internal::Queued(context4->Wait(end->fence.Get(), end->value));
+}
+
 // This frame's ray tracing (its inputs written on `context` before this: the vertex texture's captures, the positions,
 // the sun) in the helper into `bridge.rt_visibility` / `rt_ambient`, which the game's GPU then waits for; false: nothing
 // traced this frame.
@@ -2768,6 +2797,9 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.slices.begin(), std::min<size_t>(request.slices.size(), shared->rt_capture_count), shared->rt_capture_slices);
     std::fill_n(shared->rt_capture_cutoffs, shared->rt_capture_count, 0.f);
     std::copy_n(request.cutoffs.begin(), std::min<size_t>(request.cutoffs.size(), shared->rt_capture_count), shared->rt_capture_cutoffs);
+    std::fill_n(shared->rt_capture_rows, shared->rt_capture_count, RT_NO_ROWS);
+    std::copy_n(request.capture_rows.begin(), std::min<size_t>(request.capture_rows.size(), shared->rt_capture_count), shared->rt_capture_rows);
+    bridge.pieces.Tell(shared);
     shared->rt_drawn_count = static_cast<uint32_t>(std::min<size_t>(request.drawn.size(), RT_DRAWN));
     std::copy_n(request.drawn.begin(), shared->rt_drawn_count, shared->rt_drawn);
     shared->rt_light_count = static_cast<uint32_t>(std::min<size_t>(request.lights.size(), RT_ALL_LIGHTS));
@@ -2799,6 +2831,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.compact.begin(), shared->rt_compact_count, shared->rt_compact);
     std::fill_n(shared->rt_compact_cutoffs, shared->rt_compact_count, 0.f);
     std::copy_n(request.compact_cutoffs.begin(), std::min<size_t>(request.compact_cutoffs.size(), shared->rt_compact_count), shared->rt_compact_cutoffs);
+    std::fill_n(shared->rt_compact_rows, shared->rt_compact_count, RT_NO_ROWS);
+    std::copy_n(request.compact_rows.begin(), std::min<size_t>(request.compact_rows.size(), shared->rt_compact_count), shared->rt_compact_rows);
     // The helper copies the tables before it answers (dlaa_helper/main.cpp), so they are free to write again here. A material stays as
     // it is under its number: only the new ones go in.
     const MaterialRequest& materials = request.materials;
@@ -2884,6 +2918,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
   });
   // Here too: a game that traces without an upscaler (Shogun 2) never asks for an evaluation.
   internal::LatchRaysRefused();
+  if (!bridge.opening.active && bridge.shared != nullptr) bridge.pieces.Read(bridge.shared);
   return traced;
 }
 

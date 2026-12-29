@@ -49,9 +49,8 @@ struct Helper {
   static constexpr UINT DYNAMIC_TRIANGLES = dlaa_bridge::RT_DYNAMIC_TRIANGLES;
   static constexpr uint32_t CLUSTER_TRIANGLES = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
   static constexpr uint32_t TEMPLATE_BUILDS = 16384;
-  static constexpr size_t CLUSTER_BLASES = 3;
-  static constexpr size_t CLUSTER_RUNS = 4;
-  static constexpr size_t CLUSTER_ROOM_BUFFERS = 5;
+#include "runs.inc"
+#include "buffers.inc"
 
   struct ClusterRoom {
     uint32_t room = 0;

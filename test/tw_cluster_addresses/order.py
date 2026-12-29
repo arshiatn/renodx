@@ -50,7 +50,7 @@ RULES = {
     'a slice is built with the inputs it was asked with': 'fits ? build_blases(slice, 0, arg, start) : NVAPI_INSUFFICIENT_BUFFER',
     'partitioned: the drawn grass keeps its own': 'if (units_clustered && at >= MAX_INSTANCES && at < SMOKE_PLACE) {',
     'partitioned: one no longer wanted goes': ': written.flags != UINT32_MAX;',
-    'the pass is there or no Mega Geometry': 'clusters_ = clusters_ && MakePso(std::data(RT_SWAY)',
+    'the pass is there or no Mega Geometry': '!MakePso(std::data(RT_SWAY), std::size(RT_SWAY), &sway_pipeline_))) {\n      sway_pipeline_.Reset();\n      clusters_ = false;',
     'the digest names them by their place': '} else if (place >= MAX_INSTANCES && place < SMOKE_PLACE) {',
 }
 SHADER_RULES = {

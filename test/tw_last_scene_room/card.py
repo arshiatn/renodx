@@ -129,7 +129,7 @@ AT_MOST = 'clusters_crowded_ && cluster_room_ < cluster_limit_ && ('
 THROWN = '        if (row && !step && (last_scene_asked_meanwhile_ || room.bytes < VIDEO_ROOM_FLOOR)) {\n'
 SIZED = '    sized.cluster_room = cluster_room_;\n    sized.cluster_blas_inputs'
 KEPT = '        say(step ? "its clusters have more room" : "kept from now on");\n'
-HEAPS = '          if (FAILED(heaps.refused)) return nullptr;\n'
+HEAPS = '          if (heaps.refused.Any()) return nullptr;\n'
 FIRST_SHORT = '    const bool first_short = scene_sets_[0].budget.refused || ClusterRoomRefused();\n'
 FIRST_GROWING = '    const bool first_growing = cluster_growing_.valid() || clas_growing_.valid();\n'
 ROOM_LAST = '      room.bytes = std::min(room.bytes, video_room_before_);\n'
@@ -143,7 +143,7 @@ PLACED = '    if (placed_growing_.valid() && placed_growing_.wait_for('
 LANDED = '        need_event_ = "a placed room growth";\n'
 CLUSTERS_LAND = '    if (cluster_growing_.valid() && cluster_growing_.wait_for('
 INSIDE = '    bool room_grows_now = tiled_pools_ && clusters_;\n'
-STILL = '      return (draw.flags & dlaa_bridge::RT_INSTANCED) != 0 && sway_rows.contains('
+STILL = '    const auto has_still_copy = [&](uint32_t index) { return '
 CHOICE = '        if (write_set->cluster_room < std::min<uint64_t>('
 SUN_ASKED = '      sun_asked = !sun_left_out;\n'
 SUN_IN = '    const bool sun_in = sun_asked && scenes_kept_ == 2;\n'
@@ -220,7 +220,7 @@ LAB = (
           lab_room_before_ = cluster_room_;
         }
 ''' + KEPT),
-    (HEAPS, HEAPS.replace('(FAILED(heaps.refused))', '(FAILED(heaps.refused) || (top_bytes == 0 && (LabIs(L"less") || LabIs(L"full"))))')),
+    (HEAPS, HEAPS.replace('(heaps.refused.Any())', '(heaps.refused.Any() || (top_bytes == 0 && (LabIs(L"less") || LabIs(L"full"))))')),
     (FIRST_SHORT, FIRST_SHORT.replace('= scene_sets_[0].budget.refused || ClusterRoomRefused()', '= !LabFault(L"noloop") && (scene_sets_[0].budget.refused || ClusterRoomRefused())')),
     (FIRST_GROWING, FIRST_GROWING.replace('= cluster_growing_.valid() || clas_growing_.valid()', '= !LabFault(L"grow") && (cluster_growing_.valid() || clas_growing_.valid())')),
     (ROOM_LAST, ROOM_LAST + '      if (LabIs(L"tight")) room.bytes = LastSceneBytes() + (uint64_t{996} << 20);\n'),
@@ -241,7 +241,7 @@ LAB = (
 '''),
     (CLUSTERS_LAND, CLUSTERS_LAND.replace('cluster_growing_.valid() &&', 'cluster_growing_.valid() && !LabHoldsRoom() &&')),
     (INSIDE, INSIDE.replace('&& clusters_', '&& clusters_ && !LabPlants()')),  # the worker makes the plants' room
-    (STILL, '      if (LabPlants() && draw.set == 13) return true;\n' + STILL),
+    (STILL, STILL + '(LabPlants() && shared.rt_compact[index].set == 13) || '),
     (CHOICE, CHOICE.replace('(write_set', '((LabIs(L"late") && lab_landed_ == scene_) || write_set')),
     (SUN_ASKED, SUN_ASKED.replace('!sun_left_out', '!sun_left_out || LabFault(L"none")')),
     (SUN_IN, SUN_IN.replace('scenes_kept_ == 2', '(scenes_kept_ == 2 || LabFault(L"none"))')),
