@@ -541,8 +541,8 @@ $mutants = @(
      Edit = 'return rt_scene::SettingsOf(*b.rt, *b.aa, (tw_unified_mutant == 303 ? 1.f : *b.light_bounce_strength)); }' },
   @{ N = 304; Gate = 7; File = 'graphics_page.hpp'; AttilaOnly = $true; What = 'Fast MSAA by the temporal methods'' own look at the game''s MSAA'; Anchor = '(light_bounce::internal::light_with_samples.load(std::memory_order_relaxed) != nullptr'
      Edit = '(tw_unified_mutant == 304 ? anti_aliasing::GameMsaa() : light_bounce::internal::light_with_samples.load(std::memory_order_relaxed) != nullptr' },
-  @{ N = 305; Gate = 7; File = 'rt_scene.hpp'; What = 'the leaves'' micromaps grey with the reflections alone'; Anchor = 'sliders->light_bounce != 0.f || sliders->reflections != 0.f);'
-     Edit = 'sliders->light_bounce != 0.f || (sliders->reflections != 0.f && tw_unified_mutant != 305));' },
+  @{ N = 305; Gate = 7; File = 'rt_scene.hpp'; What = 'the leaves'' micromaps grey with the reflections alone'; Anchor = "sliders->light_bounce != 0.f || sliders->reflections != 0.f);`n          },`n          .is_visible = leaves_in_scene"
+     Edit = "sliders->light_bounce != 0.f || (sliders->reflections != 0.f && tw_unified_mutant != 305));`n          },`n          .is_visible = leaves_in_scene" },
   @{ N = 307; Gate = 7; File = 'graphics_page.hpp'; What = 'Shader Execution Reordering shown by the micromaps'' bit'; Anchor = 'unless_refused(dlaa_bridge::RT_DI_OK_NO_SORTING, more_paths)'
      Edit = '[its_own = unless_refused(dlaa_bridge::RT_DI_OK_NO_SORTING, more_paths), other = unless_refused(dlaa_bridge::RT_DI_OK_NO_MICROMAPS, more_paths)] { return tw_unified_mutant == 307 ? other() : its_own(); }' },
   @{ N = 308; Gate = 7; File = 'graphics_page.hpp'; What = 'the micromaps shown where the card has none'; Anchor = 'unless_refused(dlaa_bridge::RT_DI_OK_NO_MICROMAPS, more_rt_rows)'
