@@ -398,6 +398,7 @@ struct Host {
 
 static ComPtr<ID3D11PixelShader> game_pixel_shader;
 static std::vector<uint8_t> game_pixel_code;
+static std::vector<uint8_t> game_surface_code;  // where Fog Strength stands in game_pixel_code already (TestSurface): with its surface, as OnInitPipeline makes it; else empty
 static ComPtr<ID3D11Buffer> camera_constants;
 static ComPtr<ID3D11Buffer> other_constants;
 static ComPtr<ID3D11Buffer> animation_constants;  // every value the animation page's width
@@ -538,7 +539,7 @@ static void Start(Host* host, const Row& row, bool follows = true) {
       const auto* row = twattila::surface_export::ExportRow(game_pixel_code);
       om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())] = {
           .code = game_pixel_code,
-          .surface_code = (row != nullptr ? twattila::fog_layers::Patch(twattila::surface_export::AddTargets(game_pixel_code, *row)) : std::vector<uint8_t>{})};
+          .surface_code = (row != nullptr ? twattila::fog_layers::Patch(twattila::surface_export::AddTargets(game_pixel_code, *row)) : game_surface_code)};
     }
   }
   frame_number += 100;  // no frame follows the last test's
@@ -5262,7 +5263,7 @@ static void TestSurface(const RopeShader& rope) {
     const auto* row = se::ExportRow(games);
     return (row != nullptr ? fog::Patch(se::AddTargets(games, *row)) : std::vector<uint8_t>{});
   };
-  const auto surface_code = surface_of({static_cast<const uint8_t*>(created.code), created.code_size});
+  auto surface_code = surface_of({static_cast<const uint8_t*>(created.code), created.code_size});
   Check(!rope_code.empty() && rope_code != games_code && !surface_code.empty()
             && surface_code.size() > se::AddTargets(games_code, *se::ExportRow(games_code)).size(),
         "T-SURFACE one of its shaders, behind Fog Strength's patch, and its surface has the strength too");
@@ -5336,6 +5337,7 @@ static void TestSurface(const RopeShader& rope) {
   };
   std::swap(game_pixel_shader, rope_shader);
   std::swap(game_pixel_code, rope_code);
+  std::swap(game_surface_code, surface_code);
   const auto start = [&](bool surfaces) {
     Start(&host, RIGID_SM3);
     surfaces_on = surfaces;
@@ -5380,6 +5382,7 @@ static void TestSurface(const RopeShader& rope) {
     om::SetSurfaceTargets(false);
     std::swap(game_pixel_shader, rope_shader);
     std::swap(game_pixel_code, rope_code);
+    std::swap(game_surface_code, surface_code);
     return;
   }
   std::array<ComPtr<ID3D11Texture2D>, 4> truths;
@@ -5911,6 +5914,7 @@ static void TestSurface(const RopeShader& rope) {
   Check(objects.surface.textures[0] == nullptr, "T-SURFACE switched off again: its memory back");
   std::swap(game_pixel_shader, rope_shader);
   std::swap(game_pixel_code, rope_code);
+  std::swap(game_surface_code, surface_code);
 }
 static void TestSurfaces() {
   const int failures_before = failures;
