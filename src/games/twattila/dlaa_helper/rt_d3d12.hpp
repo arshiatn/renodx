@@ -1866,6 +1866,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 180, .OffsetInDescriptorsFromTableStart = SPECULAR_ALBEDO_WRITTEN},
         // The count of the light cache's records (u186).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 186, .OffsetInDescriptorsFromTableStart = SHARC_RECORDS},
+        // What the Light Bounce's rays leave for the reflections (u194).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 194, .OffsetInDescriptorsFromTableStart = SHINE_SAMPLE},
         // The pair's history confidence (R-2760): u144-u147, u170-u173, u176-u178.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = TORCH_LUMINANCE - TORCH_CONFIDENCE, .BaseShaderRegister = 144,
          .OffsetInDescriptorsFromTableStart = TORCH_CONFIDENCE},
@@ -3398,6 +3400,8 @@ class RtScene12 {
     body_answers_.Reset();
     own_sky_ = {};
     light_ratio_ = {};
+    shine_sample_.Reset();
+    shine_kept_ = {};
     reflect_samples_ = {};
     reflect_data_ = {};
     rtxdi_reservoirs_.Reset();
@@ -4082,6 +4086,7 @@ class RtScene12 {
         nrd("nrd_occlusion_signal", NRD_OCCLUSION_SIGNAL),
         UseName{"own_sky", OWN_SKY, [](RtScene12* scene) { return scene->own_sky_.data(); }, 2},
         UseName{"light_ratio", LIGHT_RATIO, [](RtScene12* scene) { return scene->light_ratio_.data(); }, 2},
+        UseName{"shine_sample", SHINE_SAMPLE, [](RtScene12* scene) { return std::addressof(scene->shine_sample_); }},
         UseName{"reuse_surface_0", SURFACE_ORIGIN, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
         UseName{"reuse_surface_1", SURFACE_NORMAL, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }},
         UseName{"reuse_surface_0", SURFACE_ORIGINS, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
@@ -8658,6 +8663,8 @@ class RtScene12 {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
       // The lowest ranges are metres too: a campaign map's are that many of its units (a unit under a metre: as they were).
+      // The linear roughness x 255 from which on a pixel sends no reflection ray of its own (0: none), with the surfaces' F0.
+      const uint32_t shine_limit = ((version >= dlaa_bridge::RT_REFLECTION_LIMIT_VERSION) ? ((reflection_flags >> dlaa_bridge::RT_REFLECTION_LIMIT_SHIFT) & 255u) : 0u);
       const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), NO_RANGE_LIMIT);
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
       // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and the lobes' mean weight, by which the matte light
@@ -8973,7 +8980,8 @@ class RtScene12 {
         if (!smoke_sun_alone_) textures.emplace_back(smoke_all_[smoke_store & 1u].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       }
       if (light_) textures.emplace_back(light_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      if (!reflections) textures.emplace_back(bounce_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      // The reflections read it where its rays left their shine (`serves_shine` below).
+      if (!reflections || shine_kept_.frame == frame) textures.emplace_back(bounce_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       // Paths: last frame's colour (still the DLAA input), the guides, the frame's sun visibility, the reflections'.
       const bool guides = guide_normals_ && version >= 8 && shared.rt_guides != 0;
       if (uses_paths) {
@@ -8986,7 +8994,7 @@ class RtScene12 {
           if (guide_specular_albedo_) textures.emplace_back(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
         if (reflections) textures.emplace_back(specular_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        if ((lobes_sent || reflections) && specular_f0_) textures.emplace_back(specular_f0_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if ((lobes_sent || reflections || shine_limit != 0) && specular_f0_) textures.emplace_back(specular_f0_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         if (reflections || lobes_sent) {
           textures.emplace_back(reflection_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           if (hit_distance_) textures.emplace_back(hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -9970,10 +9978,6 @@ class RtScene12 {
                                                                                                                              : dlaa_bridge::RT_SHARC_SCENE_SCALE),
                                             1.f, 100.f),
         };
-        // Of the reflections in the whole form with the game's environment, whose sky a pixel past the limit takes (rt_path.hlsli ReflectPixel).
-        if (environment && version >= dlaa_bridge::RT_REFLECTION_LIMIT_VERSION) {
-          constants.reflection_limit = static_cast<float>((reflection_flags >> dlaa_bridge::RT_REFLECTION_LIMIT_SHIFT) & 255u) / 255.f;
-        }
         SetEye(shared, version, previous_view_projection_, &constants);
         constants.history_step = EyeStep(last_places_ ? last_places_eye_ : kept_eyes_.slices[previous_positions_slice_]);
         // SHaRC's, from the map's origin: the eye itself where it was sent.
@@ -10994,6 +10998,31 @@ class RtScene12 {
           path_build = std::addressof(path_one_pipeline_);
         }
         ID3D12PipelineState* path_state = path_build->Get();
+        // The one place that gives both requests the limit and says whether the Light Bounce's ray serves the shine past it too (rt_path.hlsli
+        // shine_sample): only where that ray finds what the reflections' own would, one for each pixel, and under Ray Reconstruction, which takes
+        // each pixel's samples as they come. Else such a pixel takes the sky (ReflectPixel `past`).
+        if (shine_limit != 0 && (path_traced || environment)) {
+          const bool haze = (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0;
+          if (path_traced) {
+            const bool one_ray = path_build == std::addressof(path_one_pipeline_) || path_build == std::addressof(sharc_path_one_pipeline_);
+            const float reach = (((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range);
+            ID3D12PipelineState* const hits = torches_build(path_state);
+            if (one_ray && guides && specular_f0_ && !reuse && !pt_module && !unified_gi && !probe_frame && !denoised_light && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0
+                && constants.bounce_scale == 1 && constants.bounce_width == width && constants.bounce_height == height && constants.bounce_field == 0
+                && reach >= 1.0e4f  // the reflections' rays' (ReflectPixel)
+                && WithMaterials(hits) != hits && EnsureShineSample()) {
+              constants.shine_kept = 1;
+              shine_kept_ = {.frame = frame, .haze = haze, .torches = torch_light};
+            }
+          } else if (rr_sole_denoiser && light_form[1] && shine_kept_.frame == frame && shine_kept_.haze == haze && shine_kept_.torches == torch_light) {
+            constants.shine_kept = 1;
+            list->ResourceBarrier(1, &uav_barrier);  // what the Light Bounce's list wrote
+          }
+          if (!path_traced || constants.shine_kept != 0) {
+            constants.reflection_limit = static_cast<float>(shine_limit) / 255.f;
+          }
+          std::memcpy(slot.paths_data + offsetof(PathConstants, reflection_limit), &constants.reflection_limit, sizeof(float) + sizeof(uint32_t));
+        }
 #if defined(RENODX_NRD)
         bool nrd_build = false;
         if (nrd_paths) {
@@ -13425,6 +13454,8 @@ class RtScene12 {
     PT_PSR_DEPTH = PT_PSR_PLANES + PsrShare::COUNT,
     // u186: how many records SHaRC's update made this frame (sharc_records_; null without SHaRC).
     SHARC_RECORDS,
+    // u194: what the Light Bounce's rays leave for the reflections (rt_path.hlsli shine_sample; null until such a request).
+    SHINE_SAMPLE,
     // The pair's history confidence (R-2760; null without the pair). u144, u145: NRD's two inputs; u146, u147: the pair's two outputs, the
     // last frame's until its next run (rt_di_confidence.hlsl).
     TORCH_CONFIDENCE,
@@ -13495,9 +13526,9 @@ class RtScene12 {
   static_assert(TRANSFER_VERTICES * 4 == 1u << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP);
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 46;
+  static constexpr size_t TABLE_RANGES = 47;
 #else
-  static constexpr size_t TABLE_RANGES = 44;
+  static constexpr size_t TABLE_RANGES = 45;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -17217,7 +17248,7 @@ class RtScene12 {
     for (const UINT descriptor : std::initializer_list<UINT>{SPECULAR_ACCUMULATED, SPECULAR_HISTORY, SPECULAR_META, SPECULAR_META_HISTORY,
                                                              REFLECTION, SPECULAR_OCCLUSION, LIGHT_MASK, FOG, AMBIENT_HISTORY,
                                                              AMBIENT_HISTORY + 1, AMBIENT_POSITIONS, HIT_DISTANCE, LIGHT_HISTORY,
-                                                             LIGHT_HISTORY + 1, FOG_LIGHTS, TINT, SURFACE_ORIGIN, SURFACE_NORMAL, BOUNCE}) {
+                                                             LIGHT_HISTORY + 1, FOG_LIGHTS, TINT, SURFACE_ORIGIN, SURFACE_NORMAL, BOUNCE, SHINE_SAMPLE}) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     // The reference build's slots (its run writes u60-u72 there).
@@ -19261,6 +19292,21 @@ class RtScene12 {
     env_fresh_ = false;
   }
 
+  // What the Light Bounce's rays leave for the reflections, a word pair a render pixel (66 MB at 3840 x 2160), made at the first request that keeps
+  // it; false: no memory (said once, not tried again until the textures' next size).
+  bool EnsureShineSample() {
+    if (shine_sample_ || shine_kept_.refused) return shine_sample_ != nullptr;
+    // One table for every slot: no list on the GPU may still use the view.
+    if (!WaitFor(own_value_) || !Texture(DXGI_FORMAT_R32G32_UINT, &shine_sample_)) {
+      shine_kept_.refused = true;
+      slow_report_ += std::format("{}[TW ray tracing] Reflections: no memory for the Light Bounce's part in them: rough surfaces past the limit take the sky.",
+                                  (slow_report_.empty() ? "" : "\n"));
+      return false;
+    }
+    Written(shine_sample_.Get(), DXGI_FORMAT_R32G32_UINT, SHINE_SAMPLE);
+    return true;
+  }
+
   // An effect's history (textures of its own at the textures' size, ~1.3 GB at 4K for all four), made when it is first
   // used and kept marked by `frame`; false: it could not be made. `scale`: the render pixels a side of a bounce texel, for the kinds on the
   // Light Bounce's grid (ReSTIR GI's, the own sky, the torch shadow ratio), whose texels all lie in that grid; 0: as it is.
@@ -20380,6 +20426,7 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] NEE-AT's memory given back.", (slow_report_.empty() ? "" : "\n"));
     }
 #endif
+    if (shine_sample_ && shine_kept_.frame + unused_frames < frame && WaitFor(own_value_)) release("reflections' part of the Light Bounce", {std::addressof(shine_sample_)}, {SHINE_SAMPLE});
     if (light_ratio_[0] && unused(HISTORY_RATIO)) {
       release("torch shadow ratio's", {std::addressof(light_ratio_[0]), std::addressof(light_ratio_[1])}, {LIGHT_RATIO, LIGHT_RATIO + 1});
     }
@@ -31209,6 +31256,15 @@ class RtScene12 {
   ComPtr<ID3D12Resource> smoke_views_;
   ComPtr<ID3D12Resource> light_;   // the ray-traced Light Bounce's prepared light (v7)
   ComPtr<ID3D12Resource> bounce_;  // its output
+  ComPtr<ID3D12Resource> shine_sample_;  // SHINE_SAMPLE
+  // The last Light Bounce that wrote it, and what its rays met that the reflections' must meet too.
+  struct ShineKept {
+    uint32_t frame = UINT32_MAX;
+    bool haze = false;     // the game's fog on the way
+    bool torches = false;  // at its hits
+    bool refused = false;  // no memory for the texture
+  };
+  ShineKept shine_kept_;
   ComPtr<ID3D12Resource> light_mask_;  // the local lights' lit bits (v9)
   ComPtr<ID3D12Resource> fog_;         // the fog shadows (v11)
   ComPtr<ID3D12Resource> fog_lights_;  // the local lights' light in the fog (v18)
