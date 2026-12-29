@@ -3351,8 +3351,6 @@ class RtScene12 {
     for (NrdSignal* signal : EveryNrd()) {
       signal->denoiser.reset();
       signal->failed = false;
-      signal->room = {};
-      signal->scene = {};
     }
     late_views_ = {};
 #if defined(RENODX_NRD_PAIR)
@@ -7826,7 +7824,6 @@ class RtScene12 {
 #if defined(RENODX_NRD)
       nrd_exact_yields_ = false;
       for (NrdSignal* signal : EveryNrd()) {
-        AskNrdAgain(signal);
         if (std::exchange(signal->exact_short, false)) {
           signal->exact = false;  // made again, in 32 bits where they fit now: its history is the old scene's
         }
@@ -8005,8 +8002,9 @@ class RtScene12 {
       }
 #endif
       const uint64_t room = FreeVideoRoom().bytes;
+      const bool scene_unread = scenes_kept_ == 2 && last_scene_user_frame_ + PairRoom::LEAVING_FRAMES < shared.rt_frame;
       SayPairLook(shared.rt_frame, room, needed);
-      switch (pair_room_.Decide(shared.rt_frame, room, needed, UnreadSceneBytes(shared.rt_frame))) {
+      switch (pair_room_.Decide(shared.rt_frame, room, needed, (scene_unread ? LastSceneBytes() : 0u))) {
         case PairRoom::Look::YES:
           AskPairAgain();
           break;
@@ -8835,8 +8833,8 @@ class RtScene12 {
       bool bounce_sheets = false;   // its paths let light through the cloth a pixel shows (rt_path.hlsli SeenSheetShare)
       bool lights_carried = false;  // Torch and Fire Light in the Light Bounce lately: no SH mode
       // The Light Bounce's denoiser in one of its two forms (they share the inputs' descriptors), made when first asked for;
-      // null: refused (said by EnsureNrd). `leaving`: what the other form gives back behind this request; it counts as free.
-      const auto bounce_denoiser = [&](bool sh, uint64_t leaving = 0) -> NrdSignal* {
+      // null: refused (said by EnsureNrd).
+      const auto bounce_denoiser = [&](bool sh) -> NrdSignal* {
         static constexpr std::array<NrdTexture, 4> TEXTURES = {{
             {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_BOUNCE_VIEW_Z},
             {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_BOUNCE_NORMAL_ROUGHNESS},
@@ -8862,17 +8860,11 @@ class RtScene12 {
           if (arm[0] == L'2') finish = {std::data(RT_NRD_FINISH_BOUNCE_SH_NO_REJITTER), std::size(RT_NRD_FINISH_BOUNCE_SH_NO_REJITTER)};
 #endif
           const bool made = EnsureNrd(&nrd_bounce_sh_, nrd::Denoiser::REBLUR_DIFFUSE_SH, "NRD REBLUR SH (Light Bounce)",
-                                      {std::data(RT_NRD_FRONT_BOUNCE_SH), std::size(RT_NRD_FRONT_BOUNCE_SH)}, finish, shared.rt_bounce_width, shared.rt_bounce_height, SH_TEXTURES, frame,
-                                      1, &nrd_bounce_);
+                                      {std::data(RT_NRD_FRONT_BOUNCE_SH), std::size(RT_NRD_FRONT_BOUNCE_SH)}, finish, shared.rt_bounce_width, shared.rt_bounce_height, SH_TEXTURES, frame);
           return made ? &nrd_bounce_sh_ : nullptr;
         }
-        const bool had_sh = nrd_bounce_sh_.denoiser != nullptr;
         const bool made = EnsureNrd(&nrd_bounce_, nrd::Denoiser::REBLUR_DIFFUSE, "NRD REBLUR (Light Bounce)", {std::data(RT_NRD_FRONT_BOUNCE), std::size(RT_NRD_FRONT_BOUNCE)},
-                                    {std::data(RT_NRD_FINISH_BOUNCE), std::size(RT_NRD_FINISH_BOUNCE)}, shared.rt_bounce_width, shared.rt_bounce_height, TEXTURES, frame,
-                                    1, &nrd_bounce_sh_, leaving);
-        if (had_sh && !nrd_bounce_sh_.denoiser) {
-          Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
-        }
+                                    {std::data(RT_NRD_FINISH_BOUNCE), std::size(RT_NRD_FINISH_BOUNCE)}, shared.rt_bounce_width, shared.rt_bounce_height, TEXTURES, frame);
         return made ? &nrd_bounce_ : nullptr;
       };
 #if defined(RENODX_NRD_PAIR)
@@ -8957,10 +8949,13 @@ class RtScene12 {
             nrd_lights_frame_ = frame;
           }
           lights_carried = nrd_lights_frame_ != UINT32_MAX && nrd_lights_frame_ + HISTORY_FRAMES >= frame;
-          NrdAskedAt(&nrd_bounce_sh_, {shared.rt_bounce_width, shared.rt_bounce_height});
           // AMD's rays leave no direction (the paths' own builds, below).
           bounce_sh = path_traced && !rrg_runs && !lights_carried && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
-                      && shared.rt_bounce_scale > 1 && nrd_direction_written_ && NrdComesBack(&nrd_bounce_sh_, frame, BounceNrdBytes());
+                      && shared.rt_bounce_scale > 1 && nrd_direction_written_ && !nrd_bounce_sh_.failed;
+          if (NrdSignal& other = (bounce_sh ? nrd_bounce_ : nrd_bounce_sh_); other.denoiser && WaitFor(own_value_)) {
+            other.denoiser.reset();
+            if (!bounce_sh) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
+          }
           if (bounce_sh) {
             nrd_signal = bounce_denoiser(true);
             bounce_sh = nrd_signal != nullptr;
@@ -11130,16 +11125,9 @@ class RtScene12 {
           }
           nrd_direction_written_ = direction_written;
           if (bounce_sh && !direction_written) {
-            // The other form in this same request. This list names SH mode's textures already: they go once the card is past it.
+            // The other form in this same request. SH mode's objects stay till the next one: this list names them already.
             bounce_sh = false;
-            nrd_signal = nullptr;
-            if (WaitFor(own_value_)) {
-              std::unique_ptr<Nrd12> leaving = std::move(nrd_bounce_sh_.denoiser);
-              Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
-              nrd_signal = bounce_denoiser(false, leaving->Bytes());
-              // Behind the making: a play's takes its recorded history by a list of its own, and this one's value comes after that one's.
-              releases_.push_back({.value = own_value_ + 1, .denoiser = std::move(leaving)});
-            }
+            nrd_signal = (WaitFor(own_value_) ? bounce_denoiser(false) : nullptr);
             nrd_light = nrd_signal != nullptr;
             denoised_light = nrd_light;
             if (nrd_light) {
@@ -12054,7 +12042,7 @@ class RtScene12 {
       if (!reflections && (requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         // Whether SH mode could take the next request like this one, asked or not (RT_NRD_OFF_BOUNCE_SH): the add-on asks by it.
         const bool sh_possible = nrd_light_ran && path_traced && guide_normals_ && shared.rt_guides != 0 && nrd_direction_written_ && !lights_carried
-                                 && (!nrd_bounce_sh_.failed || nrd_bounce_sh_.room.Due(frame));
+                                 && !nrd_bounce_sh_.failed;
         if (version >= 40) {
           NoteNrd(dlaa_bridge::RT_NRD_OFF_BOUNCE_SH, sh_possible);
         }
@@ -13900,10 +13888,6 @@ class RtScene12 {
     std::array<uint32_t, 2> size = {};
     uint32_t used_frame = 0;
     bool failed = false;
-    PairRoom room;        // failed for want of video memory: looked for again (NrdComesBack), and at once in a new scene
-    SceneWait scene;      // before that: last frame's scene goes first
-    uint64_t needed = 0;  // what its last look asked for, without what stays free beside it
-    std::array<uint32_t, 2> asked_size = {};  // of its last ask: a refusal belongs to it (NrdAskedAt)
     bool exact = false;        // made with NRD Exact Light asked (nrd_exact_)
     bool exact_short = false;  // and in 16 bits, for want of memory
 #if defined(NRD_INPUT_HASH)
@@ -15006,9 +14990,6 @@ class RtScene12 {
     uint64_t value = 0;
     std::vector<ComPtr<ID3D12Heap>> heaps;  // `resource`'s own, kept as long as it
     ComPtr<ID3D12Resource> resource;
-#if defined(RENODX_NRD)
-    std::unique_ptr<Nrd12> denoiser;  // one of NRD's, with all its textures
-#endif
     uint32_t pool = 0;
     uint32_t chunk = 0;
     uint32_t offset = 0;
@@ -16334,11 +16315,6 @@ class RtScene12 {
   [[nodiscard]] uint64_t AskLastSceneBack(uint32_t frame) {
     last_scene_asked_back_frame_ = frame;
     return LastSceneSpare();
-  }
-  // What last frame's scene would give back at once, for nobody has read it lately; 0: it is read, or there is none.
-  [[nodiscard]] uint64_t UnreadSceneBytes(uint32_t frame) const {
-    const bool unread = scenes_kept_ == 2 && last_scene_user_frame_ + PairRoom::LEAVING_FRAMES < frame;
-    return (unread ? LastSceneBytes() : 0u);
   }
   // A look found `room` bytes, fewer than `needed`: whether the asker waits for last frame's scene to go (SceneWait), which is asked back then.
   [[nodiscard]] bool SceneGoesFirst(SceneWait* wait, uint32_t frame, uint64_t room, uint64_t needed) {
@@ -19092,42 +19068,10 @@ class RtScene12 {
   }
 
 #if defined(RENODX_NRD)
-  // A refusal for want of video memory forgotten: asked anew.
-  static void AskNrdAgain(NrdSignal* signal) {
-    signal->scene = {};
-    if (std::exchange(signal->room, {}).Refused()) {
-      signal->failed = false;
-    }
-  }
-  // `signal` is asked for at `size`: a refusal at another one says nothing about it.
-  static void NrdAskedAt(NrdSignal* signal, const std::array<uint32_t, 2>& size) {
-    if (std::exchange(signal->asked_size, size) != size) {
-      AskNrdAgain(signal);
-    }
-  }
-  // Whether `signal` may be made: it never failed, or it did for want of video memory and the card holds it now, by the pair's looks (Trace).
-  // `held`: what goes for it.
-  [[nodiscard]] bool NrdComesBack(NrdSignal* signal, uint32_t frame, uint64_t held) {
-    if (!signal->failed) return true;
-    if (!signal->room.Due(frame)) return false;
-    const uint64_t needed = signal->needed + VIDEO_ROOM_KEPT;
-    switch (signal->room.Decide(frame, FreeVideoRoom().bytes, needed - std::min(held, needed), UnreadSceneBytes(frame))) {
-      case PairRoom::Look::YES:
-        signal->failed = false;
-        return true;
-      case PairRoom::Look::UNREAD_GOES:
-        last_scene_asked_back_frame_ = frame;
-        return false;
-      default:
-        return false;
-    }
-  }
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
   // for (its memory back NRD_RELEASE_FRAMES after: Record); false (once said in the log): the built-in ways instead. `runs`: its Runs a frame.
-  // `replaces`: the one whose place it takes, which goes once there is room for this one: no list that is still open may name it.
-  // `leaving`: bytes already on their way out, free for this one.
   bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,
-                 std::span<const NrdTexture> textures, uint32_t frame, UINT runs = 1, NrdSignal* replaces = nullptr, uint64_t leaving = 0) {
+                 std::span<const NrdTexture> textures, uint32_t frame, UINT runs = 1) {
     signal->used_frame = frame;
     nrd_clock_.Tick(frame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
     // NRD Exact Light: the denoisers that hold light alone. SIGMA's history is 8 bits, and the occlusions' are no light. Their bytes a pixel
@@ -19151,50 +19095,7 @@ class RtScene12 {
         && !(nrd_exact_yields_ && signal->denoiser->promote_float16_to_32)) {
       return true;
     }
-    NrdAskedAt(signal, {width, height});
-    const uint64_t held = leaving + (signal->denoiser ? signal->denoiser->Bytes() : 0u) + ((replaces != nullptr && replaces->denoiser) ? replaces->denoiser->Bytes() : 0u);
-    if (!NrdComesBack(signal, frame, held)) return false;
-    // Its memory is looked for before it is made, as the pair's: VIDEO_ROOM_KEPT stays free beside it, what it takes the place of counts as free
-    // [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-201], and one that takes no more than that, or is made again in other words at its
-    // size, is not asked. The bytes a pixel: NRD's own [NV: NRD README.md:1010-1027, 1920 x 1080], then those of `textures`. The pair is asked
-    // for with the torches' memory (EnsurePair).
-    const uint64_t pixel_bytes = [denoiser]() -> uint64_t {
-      switch (denoiser) {
-        case nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY:
-          return 26 + 18;
-        case nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION:
-          return 19 + 12;
-        case nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION:
-          return 23 + 12;
-        case nrd::Denoiser::REBLUR_DIFFUSE:
-          return 39 + 24;
-        case nrd::Denoiser::REBLUR_DIFFUSE_SH:
-          return 56 + 40;
-        case nrd::Denoiser::REBLUR_SPECULAR:
-          return 49 + 24;
-        default:
-          return 0;
-      }
-    }();
-    const uint64_t room = FreeVideoRoom().bytes;
-    signal->needed = uint64_t{width} * height * pixel_bytes;
-    bool lacks_room = false;
-    const bool grows = !signal->denoiser || uint64_t{width} * height > uint64_t{signal->size[0]} * signal->size[1];
-    if (grows && signal->needed > held) {
-      if (!signal->scene.Due(frame)) return false;
-      const uint64_t needed = signal->needed - held + VIDEO_ROOM_KEPT;
-      // Not told while it waits, as the pair: this frame goes the built-in way.
-      if (room < needed && SceneGoesFirst(&signal->scene, frame, room, needed)) return false;
-      lacks_room = room < needed;
-    }
-    if (lacks_room) {
-      signal->failed = true;
-      signal->room.Refuse(frame);
-      slow_report_ += std::format("{}[TW ray tracing] {}: not enough free video memory (it needs {} MB with {} MB more left free, {} MB are free): the light goes on without it "
-                                  "until there is.",
-                                  slow_report_.empty() ? "" : "\n", name, signal->needed >> 20, VIDEO_ROOM_KEPT >> 20, room >> 20);
-      if (!signal->denoiser) return false;  // what it would replace stays, and so do the views they share
-    }
+    if (signal->failed) return false;
     late_views_ = {};  // they name one that goes, or a new one can come to lie at its address
     // The card is done with every list before the views below are written: they read the denoiser that goes, or, a late layer's, the
     // ground's SIGMA until the Denoiser row went from Built-in to NRD [NV: NRDIntegration.hpp:922, :983-985, autoWaitForIdle].
@@ -19210,13 +19111,10 @@ class RtScene12 {
         exact_needed += PtBytesToCome(static_cast<uint32_t>(shown.Width), shown.Height, false);
       }
 #endif
-      exact_needed -= std::min(held, exact_needed);
-      exact_room = room;
+      exact_needed -= std::min((signal->denoiser ? signal->denoiser->Bytes() : 0u), exact_needed);
+      exact_room = FreeVideoRoom().bytes;
     }
     signal->denoiser.reset();
-    if (replaces != nullptr && !lacks_room) {
-      replaces->denoiser.reset();
-    }
     signal->exact = exact;
     signal->exact_short = exact && (nrd_exact_yields_ || exact_room < exact_needed);
     const auto fail = [&](const std::string& why) {
@@ -19226,12 +19124,9 @@ class RtScene12 {
       for (const NrdTexture& texture : textures) {
         if (texture.descriptor != 0) Written(nullptr, texture.format, texture.descriptor);
       }
-      if (!why.empty()) {
-        slow_report_ += std::format("{}[TW ray tracing] {}: {}", slow_report_.empty() ? "" : "\n", name, why);
-      }
+      slow_report_ += std::format("{}[TW ray tracing] {}: {}", slow_report_.empty() ? "" : "\n", name, why);
       return false;
     };
-    if (lacks_room) return fail({});
     // Test switch: NRD refused (the harness's nrd_refused modes).
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_REFUSED", nullptr, 0) != 0) return fail("refused (test)");
     // Its pipelines and textures' time (a cold shader cache compiles them here, inside a request).
@@ -19254,10 +19149,10 @@ class RtScene12 {
       std::string error;
       if (!made->Create(device_.Get(), denoiser, SLOTS * runs, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error, &programs)) return error;
       // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
-      if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return std::string(Nrd12::NO_MEMORY);
+      if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return std::string("no memory");
       for (const NrdTexture& texture : textures) {
         ID3D12Resource* const resource = made->Add(texture.type, texture.format);
-        if (resource == nullptr) return std::string(Nrd12::NO_MEMORY);
+        if (resource == nullptr) return std::string("no memory");
         if (texture.descriptor != 0) Written(resource, resource->GetDesc().Format, texture.descriptor);
 #if defined(NRD_INPUT_HASH)
         if (texture.type == nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST || texture.type == nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST
@@ -19273,11 +19168,7 @@ class RtScene12 {
       signal->exact_short = true;
       error = make(false);
     }
-    if (error == Nrd12::NO_MEMORY) {
-      signal->room.Refuse(frame);
-    }
     if (!error.empty()) return fail(error);
-    signal->room.Made();
     if (signal->exact_short && !std::exchange(nrd_exact_short_said_, true)) {
       slow_report_ += std::format("{}[TW ray tracing] NRD Exact Light: not enough free video memory for {} (it needs {} MB with {} MB more left free, {} MB are free): "
                                   "NRD stays as without it where there is no room.",
@@ -19443,8 +19334,6 @@ class RtScene12 {
     NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR, made);
     if (made) {
       pair_room_.Made();
-    } else if (std::exchange(nrd_pair_.room, {}).Refused()) {
-      RefusePair(frame, shown.Width * shown.Height * PAIR_PIXEL_BYTES, FreeVideoRoom().bytes);  // the card had it by its number, and it could not be made
     }
     // The picks' brightness for its history confidence, at the shared textures' size: with a denoiser made anew (EnsureNrd has waited for the
     // lists that read the old one's).
@@ -25913,10 +25802,6 @@ class RtScene12 {
     static const bool nrd_ao_off = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_OFF", nullptr, 0) != 0;
     static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
-    // The page says it. Not for the bounce's SH mode, whose light the NORMAL one cleans, nor for the pair, which has its own word.
-    NoteNrd(dlaa_bridge::RT_NRD_OFF_ROOM, std::ranges::none_of(EveryNrd(), [this, frame](const NrdSignal* signal) {
-              return signal != &nrd_bounce_sh_ && signal->room.Refused() && signal->used_frame + NRD_RELEASE_FRAMES >= frame;
-            }));
     for (NrdSignal* signal : EveryNrd()) {
       // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame. The torches' too, while they may
       // come back [OURS OP-663]; behind that the last Light Bounce it cleaned counts as any signal's, or it would stay beside that one's new denoiser.
@@ -33473,8 +33358,6 @@ class RtScene12 {
       nrd.denoiser->Restore(kept);
       nrd.used_frame = shifted(objects.nrd[signal]->second);
     }
-    // Their next looks are frames' numbers: asked anew.
-    for (NrdSignal* signal : EveryNrd()) AskNrdAgain(signal);
     nrd_direction_written_ = objects.nrd_direction_written;
     nrd_lights_frame_ = shifted(objects.nrd_lights_frame);
     pair_ = objects.pair;

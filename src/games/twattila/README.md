@@ -2,10 +2,6 @@
 
 ## Next release: notes draft
 
-- Fixed (64-bit): NVIDIA's denoisers (NRD) for ray-traced shadows, AO, Light Bounce and reflections look for free video memory before they
-  start, as the torches' did already. Before, a card that was full could turn one of them off until the game's resolution changed. Now the
-  mod's own filters step in (the sun's shadows are hard meanwhile), a line on the page says so, and NRD comes back by itself once there is
-  room. (Not run in game.)
 - Changed (64-bit): without Ray Reconstruction, at Light Bounce's half size and below, NVIDIA's denoiser (NRD) now gets the true direction of the
   light that shines through sails, tents and awnings from behind, as in NVIDIA's own sample. Their brightness stays right; small folds are a
   little softer. (Not run in game.)
