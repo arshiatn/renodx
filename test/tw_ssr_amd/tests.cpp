@@ -22,8 +22,9 @@
 //    pixel AMD's own (same rays, the 1.3 sample's order of textures) shows, or on all but 1.1 x the share by which AMD's own without the
 //    optimizer differs from itself; its fourth value 1 on every pixel smoother than the threshold and 0 on every other.
 // P2c the first frame after a camera cut, in a room where every way has one light [a furnace; NVIDIA room: none of tools\nvsdk\nv_rooms
-//    runs AMD's denoiser, so the test's own scene]: that light within 1/32 (the average's 5 bits of blue) on 99 % of the pixels with
-//    the method's light, and no darker than the frame behind it by more than 1/64.
+//    runs AMD's denoiser, so the test's own scene]: that light within 1/32 (the average's 5 bits of blue) on 95 % of the pixels with
+//    the method's light, on no fewer than AMD's own by more than 0.5 % (at an outline its average of 8 x 8 pixels holds some without
+//    light), and no darker than the frame behind it by more than 1/64.
 // P2m an upscaler's motion instead of the camera's: the same reprojection within 1 % on 99 %.
 // P3 the picture laid over the game's (half size): light x the pass's factor where the method lit one of the four texels, the
 //    game's own elsewhere, within 1e-3; the pixel's own roughness over the threshold: the game's.
@@ -507,7 +508,9 @@ void TestHaze(float yaw, bool half_size, float units) {
   const std::function<bool(size_t)> hit = [&bare](size_t index) { return bare.length[index][1] > 0.f; };
   const size_t touched = DifferentTexels(bare.light, hazed.light, no_hit);
   const size_t unmarked = DifferentTexels(bare.light, run(ours.Get(), MakeHaze(Weather(1.f, false))).light, [](size_t) { return true; });
-  Bar(touched == 0 && bare.length == hazed.length, false, std::format("F3 {}: {} pixels without a hit changed", where, touched));
+  // The bits: AMD's length of a ray that met nothing may be no number.
+  const size_t lengths = DifferentTexels(bare.length, hazed.length, [](size_t) { return true; });
+  Bar(touched == 0 && lengths == 0, false, std::format("F3 {}: {} pixels without a hit changed, {} lengths", where, touched, lengths));
   Bar(unmarked == 0, false, std::format("F4 {}: {} pixels changed by numbers without the mark", where, unmarked));
   if (half_size || yaw == 0.f) return;
 
@@ -622,7 +625,7 @@ struct Denoiser {
   }
 
   // Frame `frame` (from 0) of what the host was given. The rays' list and the random pairs are the host's (P1c, P0n).
-  const LevelledTexture& Run(uint32_t frame, const Scene& scene, ID3D11Buffer* constants, ID3D11ShaderResourceView* sky, bool of_sdk = false) {
+  const LevelledTexture& Run(uint32_t frame, const Scene& scene, ID3D11Buffer* constants, ID3D11ShaderResourceView* sky, bool of_sdk = false, bool old_place = false) {
     const auto& host = Ours();
     const size_t of_host = amd::internal::state.now;
     const size_t now = frame & 1u;
@@ -639,6 +642,11 @@ struct Denoiser {
     copy(depth[now], host.depth[of_host]);
     copy(normals[now], host.normals[of_host]);
     copy(roughness[now], host.roughness[of_host]);
+    if (old_place) {
+      copy(depth[last], host.depth[of_host]);
+      copy(normals[last], host.normals[of_host]);
+      copy(roughness[last], host.roughness[of_host]);
+    }
     constexpr std::array<FLOAT, 4> NONE = {};
     context->ClearUnorderedAccessViewFloat(Out(radiance[now]), NONE.data());
     context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
@@ -810,17 +818,19 @@ void TestCut(bool half_size, float roughness) {
   };
   const auto cut = draw(true);
   const auto gloss = Read<uint8_t>(Ours().roughness[amd::internal::state.now].view.Get());
-  // AMD's own first frame over the same rays, by each host's order.
-  std::array<Seen, 2> hers;
+  // AMD's own first frame over the same rays: by each host's order, and with the surfaces of the frame before the cut.
+  std::array<Seen, 3> hers;
   const auto size = Ours().radiance[0].size;
   const auto constants = Constants(ConstantsFor(Cameras(scene.camera.Get(), Ours().settings.Get(), scene.camera.Get()), size, 128));
-  for (const bool of_sdk : {false, true}) {
+  for (size_t form = 0; form < hers.size(); ++form) {
     Denoiser denoiser(size, true);
-    hers[of_sdk ? 1 : 0] = judge(Read<std::array<uint16_t, 4>>(denoiser.Run(0, scene, constants.Get(), cube.Get(), of_sdk).view.Get()), gloss);
+    hers[form] = judge(Read<std::array<uint16_t, 4>>(denoiser.Run(0, scene, constants.Get(), cube.Get(), form == 1, form == 2).view.Get()), gloss);
   }
   const Seen first = judge(cut, gloss);
   const Seen second = judge(draw(false), gloss);
-  const auto good = [&second](const Seen& seen) { return seen.shown > 100000 && seen.right >= 0.99 * seen.shown && seen.mean >= second.mean - 1. / 64.; };
+  const auto good = [&](const Seen& seen) {
+    return seen.shown > 100000 && seen.right >= std::max(0.95 * seen.shown, hers[0].right - 0.005 * seen.shown) && seen.mean >= second.mean - 1. / 64.;
+  };
   const auto say = [&](const char* whose, const Seen& seen) {
     return std::format("P2c {} size, roughness {}, the frame of a camera cut{}: {:.3f} of the room's light, the next frame {:.3f}; {:.2f} % of {} pixels right", half_size ? "half" : "full", roughness, whose,
                        seen.mean, second.mean, 100. * seen.right / std::max<size_t>(seen.shown, 1), seen.shown);
@@ -828,6 +838,7 @@ void TestCut(bool half_size, float roughness) {
   Bar(good(first), false, say("", first));
   Bar(good(hers[0]), false, say(", AMD's own as the 1.3 sample binds it", hers[0]));
   Bar(good(hers[1]), true, say(", AMD's own as the SDK's host binds it", hers[1]));
+  Bar(good(hers[2]), true, say(", the old place's surfaces kept", hers[2]));
 }
 
 // The half-size picture over the game's, by the game's second blur as the add-on's hook draws it.

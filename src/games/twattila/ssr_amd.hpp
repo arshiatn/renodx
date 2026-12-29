@@ -248,7 +248,8 @@ inline Built Build(ID3D11DeviceContext* native, ID3D11Device* device, const Inpu
   }
 
   // The histories start again [AMD clears them in its first frame] after a frame without, at another size, at a camera cut, and
-  // where a frame has two views: one's history is not the other's.
+  // where a frame has two views: one's history is not the other's. The surfaces' too, empty in AMD's first frame: found again, the old
+  // place would give its black light for 30 % of the average.
   const bool second_view = state.built_frame == view.frame;
   const bool joined = asked.denoise && same_textures && state.history && state.built_frame + 1 == view.frame
                       && !camera_cut::frame_cut.load(std::memory_order_relaxed);
@@ -262,7 +263,7 @@ inline Built Build(ID3D11DeviceContext* native, ID3D11Device* device, const Inpu
   const size_t last = now ^ 1;
   if (asked.denoise && !joined) {
     constexpr std::array<FLOAT, 4> NONE = {};
-    for (const auto* pair : {&objects.radiance, &objects.variance, &objects.samples, &objects.average}) {
+    for (const auto* pair : {&objects.radiance, &objects.variance, &objects.samples, &objects.average, &objects.depth, &objects.normals, &objects.roughness}) {
       for (const auto& texture : *pair) native->ClearUnorderedAccessViewFloat(texture.level_uavs[0].Get(), NONE.data());
     }
     native->ClearUnorderedAccessViewFloat(objects.reprojected.level_uavs[0].Get(), NONE.data());
