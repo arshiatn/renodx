@@ -2603,7 +2603,7 @@ int main(int argc, char** argv) {
           {.fault = "the material on water", .mutation = {L"rt_reference.cs_6_5.hlsl", "(path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;", "(path_flags & PATH_REFLECT_MATERIAL) != 0u;"}, .water = true},
           {.fault = nullptr, .unified = true},
           {.fault = "the form before, its bit left out", .unified = true, .word_off = true},
-          {.fault = "no many bounces", .mutation = {L"rt_reference.cs_6_5.hlsl", "const float lost = MaterialLost(LobeShares(max(view_local.z, 0.f), alpha).x);", "const float lost = 0.f;"}, .unified = true},
+          {.fault = "no many bounces", .mutation = {L"rt_reference.cs_6_5.hlsl", "const float lost = MaterialLost(LobeShares(max(view_local.z, 0.f), alpha).x);", "const float lost = 1e-9f * MaterialLost(LobeShares(max(view_local.z, 0.f), alpha).x);"}, .unified = true},
           {.fault = "the square of a half metal's mixed F0", .mutation = {L"rt_reference.cs_6_5.hlsl", "const float3 f0_square = MaterialF0Square(MaterialBrightness(guide_albedo[pixel].rgb), f0);", "const float3 f0_square = f0 * f0;"}, .unified = true},
       }};
       const ComPtr<ID3D12Resource> matte_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
