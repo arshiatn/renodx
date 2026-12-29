@@ -15,6 +15,8 @@
  *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | waves | time
  * Then R1 to R4, the ropes, nets and sail edges (the solid group): the game's three builds and The Dawnless Days', their own bytes,
  * into an RGBA16F texture.
+ * C1, C10 (the rivers), R1 and R2 again at a Fog Strength of 0 and 2 (fog_layers.hpp), its hook around the module's as in the add-on. R6: the
+ * ropes' own fog against the battle's at 0, 1 and 2.
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
@@ -50,9 +52,11 @@
 inline uint64_t planted = 0;
 inline bool Planted(uint32_t fault) { return ((planted >> fault) & 1u) != 0u; }
 
+#include "../../src/games/twattila/fog_layers.hpp"
 #include "../../src/games/twattila/forward_shadows.hpp"
 #include "../../src/games/twattila/late_light.hpp"
 #include "../../src/games/twattila/screen_space_shadows.hpp"
+#include "../../src/games/twattila/shared.h"
 #include "../../src/games/twattila/surface_export.hpp"
 #include "../../src/games/twattila/view_share.hpp"
 #include "../../src/games/twattila/water_builds.hpp"
@@ -74,6 +78,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 namespace late_light = twattila::late_light;
 namespace builds = twattila::water_builds;
+namespace fog_layers = twattila::fog_layers;
 using renodx::utils::command_action::DrawIndexedArguments;
 
 constexpr UINT WIDTH = 3840, HEIGHT = 2160;
@@ -120,6 +125,7 @@ struct Water {
   std::vector<uint8_t> unruled_code;      // a fault's: the sea's without its rule of the sun's reads
   std::vector<uint8_t> bright_code;       // a fault's: the first read of the sun's colour left bright
   std::vector<uint8_t> fog_shadowed_code; // a fault's: the rivers' with the fog's sun shadowed too
+  std::vector<uint8_t> old_fog_code;      // a fault's: the rivers' made before Fog Strength's patch
   ComPtr<ID3D11PixelShader> today;        // what the game's draw has
   ComPtr<ID3D11PixelShader> whole_light;  // the reference's, with our Water Caustics
   std::vector<uint8_t> today_code;
@@ -153,6 +159,7 @@ struct Rope {
   std::vector<uint8_t> today_code;
   std::vector<uint8_t> whole_light_code;
   std::vector<uint8_t> fog_shadowed_code;  // a fault's: every read of the sun's colour, the fog's too
+  std::vector<uint8_t> old_fog_code;       // a fault's: made before Fog Strength's patch
   ComPtr<ID3D11PixelShader> today;
   ComPtr<ID3D11PixelShader> whole_light;
   ComPtr<ID3D11PixelShader> surface;  // with surface_export's targets
@@ -398,6 +405,7 @@ struct HostState {
   bool unruled_in_dark = false;   // a fault: the sea's without its rule
   bool fog_in_dark = false;       // a fault: the ropes' or the rivers' with the fog's sun shadowed
   bool bright_in_dark = false;    // a fault: one light read bright
+  bool old_fog_in_dark = false;   // a fault: the ropes' or the rivers' made before Fog Strength's patch
   ID3D11VertexShader* moving_vertex_shader = nullptr;  // a moving draw left its own bound: the game's to put back (object_motion.hpp)
   ID3D11ShaderResourceView* smoke = nullptr;
 };
@@ -405,10 +413,12 @@ HostState host_state;
 late_light::Frame HostFrame() { return host_state.frame; }
 std::span<const uint8_t> HostWholeLight(uint32_t pixel_shader) {
   if (const auto rope = std::ranges::find(ropes, pixel_shader, &Rope::pixel_hash); rope != ropes.end()) {
+    if (host_state.old_fog_in_dark) return rope->old_fog_code;
     return host_state.today_in_dark ? rope->today_code : (host_state.fog_in_dark ? rope->fog_shadowed_code : rope->whole_light_code);
   }
   const auto& water = *std::ranges::find(waters, pixel_shader, &Water::pixel_hash);
   if (host_state.unruled_in_dark) return water.unruled_code;
+  if (host_state.old_fog_in_dark) return water.old_fog_code;
   if (host_state.bright_in_dark) return water.bright_code;
   if (host_state.fog_in_dark) return water.fog_shadowed_code;
   return host_state.today_in_dark ? water.today_code : (host_state.caustics_in_dark ? water.caustics_code : water.whole_light_code);
@@ -526,6 +536,38 @@ void BindShadow(ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* t
   context->PSSetShaderResources(49, 2, views.data());
 }
 
+// Fog Strength of the pictures (1: the game's fog, nothing at its slot).
+float fog_strength = 1.f;
+// Its hook around the game's draw of `pixel_shader`, as the add-on runs it: first of the draw's hooks, its finalize callback behind all of them.
+class FogHook {
+ public:
+  explicit FogHook(uint32_t pixel_shader) {
+    if (!std::ranges::binary_search(fog_layers::LAYERS, pixel_shader)) return;
+    game_device_.native = device;
+    list_.owner = &game_device_;
+    list_.native = context;
+    fog_layers::Update(fog_strength);
+    result_ = fog_layers::OnFogLayerDraw(command_);
+  }
+  FogHook(const FogHook&) = delete;
+  FogHook& operator=(const FogHook&) = delete;
+  ~FogHook() {
+    if (result_.finalize_callback != nullptr) result_.finalize_callback(command_, nullptr);
+  }
+
+ private:
+  using Command = renodx::utils::command_action::CommandContext<DrawIndexedArguments>;
+  mock::Device game_device_;
+  mock::CommandList list_;
+  Command command_ = {.cmd_list = &list_};
+  renodx::utils::command_action::CallbackResult<Command> result_;
+};
+// The strength for a reference's draw, by the test's own buffer; taken off again with nullptr.
+void BindStrength(bool on) {
+  const ComPtr<ID3D11Buffer> buffer = (on && fog_strength != 1.f) ? MakeBuffer<float>(std::array<float, 4>{fog_strength, 1.f, 0.f, 0.f}, D3D11_BIND_CONSTANT_BUFFER) : nullptr;
+  context->PSSetConstantBuffers(fog_layers::SLOT, 1, buffer.GetAddressOf());
+}
+
 struct WaterDraw {
   size_t water = RIVER;
   const Mesh* mesh = nullptr;
@@ -561,6 +603,7 @@ uint32_t DrawLate(std::span<const WaterDraw> draws, const Hooks& hooks = {}) {
     if (scene.caustics_bound) context->PSSetShaderResources(51, 1, scene.caustics.GetAddressOf());
     const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(mesh->indices.size()), .instance_count = 1};
     twattila::frame_history::campaign_frames = (waters[index].lake ? 3u : 0u);
+    const FogHook fog(waters[index].pixel_hash);
     const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[index].pixel_hash, waters[index].vertex_hash, arguments);
     twattila::frame_history::campaign_frames = 0;
     if (taken && hooks.taken) hooks.taken(at);
@@ -586,7 +629,9 @@ std::vector<uint32_t> Reference(std::span<const WaterDraw> draws, bool whole_lig
     BindShadow(occlusion, tint);
     ID3D11ShaderResourceView* const caustics = scene.caustics_bound ? scene.caustics.Get() : nullptr;
     context->PSSetShaderResources(51, 1, &caustics);
+    BindStrength(true);
     context->DrawIndexedInstanced(static_cast<UINT>(mesh->indices.size()), 1, 0, 0, 0);
+    BindStrength(false);
   }
   return Read<uint32_t>(scene.light.texture.Get());
 }
@@ -1749,16 +1794,23 @@ Result Signatures(std::span<const std::filesystem::path> dumps) {
 
 // The dark draw's build of `code` as the add-on makes it while the game creates the shader: view_share's callback, then
 // screen_space_shadows' (KeepWholeLight).
-std::vector<uint8_t> CreatedWholeLight(const std::vector<uint8_t>& code, uint32_t hash) {
+std::vector<uint8_t> CreatedWholeLight(const std::vector<uint8_t>& code, uint32_t hash, bool strength = true) {
   mock::Device game_device;
   reshade::api::shader_desc shader = {};
   shader.code = code.data();
   shader.code_size = code.size();
   const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::pixel_shader, 1, &shader};
+  if (strength) fog_layers::internal::OnCreatePipeline(&game_device, {0}, 1, &subobject);
   twattila::view_share::internal::OnCreatePipeline(&game_device, {0}, 1, &subobject);
   twattila::screen_space_shadows::internal::OnCreatePipeline(&game_device, {0}, 1, &subobject);
   const auto made = twattila::screen_space_shadows::WholeLight(hash);
   return {made.begin(), made.end()};
+}
+
+// A layer's code with Fog Strength (every patch may stand on it or under it), any other as it is.
+std::vector<uint8_t> Strengthened(const std::vector<uint8_t>& code, uint32_t hash) {
+  const auto patched = (std::ranges::binary_search(fog_layers::LAYERS, hash) ? fog_layers::Patch(code) : std::vector<uint8_t>());
+  return patched.empty() ? code : patched;
 }
 
 bool MakeWaters(const std::filesystem::path& dumps) {
@@ -1777,8 +1829,9 @@ bool MakeWaters(const std::filesystem::path& dumps) {
     if (code.empty()) return false;
     // The add-on's chain.
     if (water.sea) twattila::view_share::internal::runtime.region_reads[water.pixel_hash] = {.region_slots = OVERLAYS};
-    auto shared = twattila::view_share::internal::Patch(code, twattila::view_share::internal::Reflect(code, twattila::dxbc::Read(code), whole_textures), water.sea ? OVERLAYS : 0).code;
-    if (shared.empty()) shared = code;
+    const auto fogged = Strengthened(code, water.pixel_hash);
+    auto shared = twattila::view_share::internal::Patch(fogged, twattila::view_share::internal::Reflect(fogged, twattila::dxbc::Read(fogged), whole_textures), water.sea ? OVERLAYS : 0).code;
+    if (shared.empty()) shared = fogged;
     const auto& row = *std::ranges::find(WATER, water.pixel_hash, &twattila::water_effects::WaterShader::hash);
     for (const bool whole_light : {false, true}) {
       // A water of LATE_WATER keeps its own bytes in the game: KeepWholeLight's build is the dark draw's alone.
@@ -1787,7 +1840,9 @@ bool MakeWaters(const std::filesystem::path& dumps) {
       auto last = (shadowed.empty() || !row.caustics) ? shadowed : twattila::water_effects::PatchWaterCaustics(shadowed, row);
       // The dark draw has no target for the wave's normal.
       if (!last.empty() && !whole_light && row.bend != twattila::water_effects::Bend::NONE) last = twattila::water_effects::PatchWaveNormal(last, row.bend);
-      if (last.empty() || FAILED(device->CreatePixelShader(last.data(), last.size(), nullptr, whole_light ? &water.whole_light : &water.today))) return false;
+      // The pictures' reference has the strength whatever the order of the patches; the module's own build only by it.
+      const auto drawn = Strengthened(last, water.pixel_hash);
+      if (last.empty() || FAILED(device->CreatePixelShader(drawn.data(), drawn.size(), nullptr, whole_light ? &water.whole_light : &water.today))) return false;
       (whole_light ? water.caustics_code : water.today_code) = std::move(last);
       if (whole_light) water.whole_light_code = shadowed;
     }
@@ -1804,6 +1859,16 @@ bool MakeWaters(const std::filesystem::path& dumps) {
       static constexpr std::array<twattila::screen_space_shadows::SunRead, 5> FIRST_BRIGHT = {NO_LIGHT, ONCE, ONCE, ONCE, NO_LIGHT};
       const bool fog = water.river;
       auto& runtime = twattila::screen_space_shadows::internal::runtime;
+      if (fog) {
+        // The render scale keeps its build by the game's hash: the one with the strength steps aside, then this one (never freed: known by their place).
+        auto& scaled = twattila::view_share::internal::runtime.patched;
+        static std::vector<decltype(scaled.extract(0u))> aside;
+        aside.push_back(scaled.extract(water.pixel_hash));
+        runtime.whole_light_twins.erase(water.pixel_hash);
+        water.old_fog_code = CreatedWholeLight(code, water.pixel_hash, false);
+        aside.push_back(scaled.extract(water.pixel_hash));
+        if (water.old_fog_code.empty() || water.old_fog_code == water.whole_light_code) return false;
+      }
       runtime.sun_reads[water.pixel_hash] = std::span(FIRST_BRIGHT).first(water.sea ? 5 : (fog ? 4 : 3));
       runtime.whole_light_twins.erase(water.pixel_hash);
       water.bright_code = CreatedWholeLight(code, water.pixel_hash);
@@ -1828,15 +1893,19 @@ bool MakeRopes(std::span<const std::filesystem::path> dumps) {
   for (auto& rope : ropes) {
     const auto& folder = (rope.shader_model_5 == 0 ? dumps.front() : dumps.back());
     std::ifstream file(folder / std::format("0x{:08X}.{}.cso", rope.pixel_hash, rope.target), std::ios::binary);
-    rope.today_code.assign(std::istreambuf_iterator<char>(file), {});
-    if (rope.today_code.empty()) return false;
+    const std::vector<uint8_t> code(std::istreambuf_iterator<char>(file), {});
+    if (code.empty()) return false;
+    rope.today_code = Strengthened(code, rope.pixel_hash);
     // As KeepWholeLight makes it.
     rope.whole_light_code = Patch(rope.today_code, true, 1, true, true, true);
     rope.fog_shadowed_code = Patch(rope.today_code, true, 1, true, false, true);
-    const auto surface = twattila::surface_export::AddTargets(rope.today_code);
-    if (rope.whole_light_code.empty() || rope.fog_shadowed_code.empty() || surface.empty()
+    rope.old_fog_code = Patch(code, true, 1, true, true, true);
+    // object_motion.hpp's order: the ropes are known by the game's own bytes.
+    const auto surface = fog_layers::Patch(twattila::surface_export::AddTargets(code));
+    const auto whole_light = Strengthened(rope.whole_light_code, rope.pixel_hash);
+    if (rope.whole_light_code.empty() || rope.fog_shadowed_code.empty() || rope.old_fog_code.empty() || surface.empty()
         || FAILED(device->CreatePixelShader(rope.today_code.data(), rope.today_code.size(), nullptr, &rope.today))
-        || FAILED(device->CreatePixelShader(rope.whole_light_code.data(), rope.whole_light_code.size(), nullptr, &rope.whole_light))
+        || FAILED(device->CreatePixelShader(whole_light.data(), whole_light.size(), nullptr, &rope.whole_light))
         || FAILED(device->CreatePixelShader(surface.data(), surface.size(), nullptr, &rope.surface))) {
       std::printf("SETUP: %08X not made (whole light %zu, surface %zu bytes)\n", rope.pixel_hash, rope.whole_light_code.size(), surface.size());
       return false;
@@ -1849,10 +1918,10 @@ using Half4 = std::array<uint16_t, 4>;
 using RopePicture = std::vector<Half4>;
 int HalfCode(uint16_t half) { return (half & 0x8000u) != 0u ? -static_cast<int>(half & 0x7FFFu) : static_cast<int>(half); }
 
-// The game's rope draw into its own texture. `fog`: 0 none, 1 the battle's, 2 nothing but the fog's sun.
+// The game's rope draw into its own texture. `fog`: 0 none, 1 the battle's, 2 nothing but the fog's sun, 3 a black one, low and near: what a fog takes away.
 struct RopeScene {
   Texture light;
-  std::array<ComPtr<ID3D11Buffer>, 3> fogs;
+  std::array<ComPtr<ID3D11Buffer>, 4> fogs;
   ComPtr<ID3D11Buffer> zeros, no_sun;
   ComPtr<ID3D11VertexShader> vertex_shader;
   Mesh net;
@@ -1863,7 +1932,8 @@ void BindRope(int fog, bool sun) {
   if (!rope_scene.light.texture) {
     rope_scene.light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     rope_scene.fogs = {MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 0.5f, 0.f, 0.f, 100.f, 0.f, 0.5f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER), scene.fog,
-                       MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 1.f, 1.f, 0.f, 100.f, 0.f, 0.f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER)};
+                       MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 1.f, 1.f, 0.f, 100.f, 0.f, 0.f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER),
+                       MakeBuffer<float>(std::array<float, 12>{0.f, 0.f, 0.f, 0.5f, 0.98f, 0.8f, 0.f, 4.f, 0.2f, 0.f, 6.f, 0.f}, D3D11_BIND_CONSTANT_BUFFER)};
     rope_scene.zeros = MakeBuffer<float>(std::array<float, 64>{}, D3D11_BIND_CONSTANT_BUFFER);
     rope_scene.no_sun = MakeBuffer<float>(std::array<float, 12 * 4>{}, D3D11_BIND_CONSTANT_BUFFER);
     context->CopyResource(rope_scene.no_sun.Get(), scene.lighting.Get());
@@ -1910,7 +1980,9 @@ RopePicture DrawnRope(ID3D11PixelShader* shader, int fog, bool sun, ID3D11Shader
   ClearRope();
   context->PSSetShader(shader, nullptr, 0);
   BindShadow(occlusion, tint);
+  BindStrength(true);
   context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
+  BindStrength(false);
   return Read<Half4>(rope_scene.light.texture.Get());
 }
 RopePicture LateRope(const Rope& rope, int fog, Pattern pattern, const std::function<void()>& taken = {}) {
@@ -1922,10 +1994,13 @@ RopePicture LateRope(const Rope& rope, int fog, Pattern pattern, const std::func
   context->PSSetShader(rope.today.Get(), nullptr, 0);
   BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
   const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(rope_scene.net.indices.size()), .instance_count = 1};
-  const bool took = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH, arguments);
-  if (took && taken) taken();
-  context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
-  if (took) late_light::internal::AfterDraw(arguments);
+  {
+    const FogHook hook(rope.pixel_hash);
+    const bool took = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH, arguments);
+    if (took && taken) taken();
+    context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
+    if (took) late_light::internal::AfterDraw(arguments);
+  }
   // The overlay's targets: the bind ends the group.
   context->OMSetRenderTargets(1, scene.gbuffer[0].rtv.GetAddressOf(), nullptr);
   late_light::OnBind(context.Get());
@@ -1972,6 +2047,68 @@ Result RopeShadow(const Rope& rope) {
   const auto surface = SameRope(LateRope(rope, 0, AllShadow), DrawnRope(rope.today.Get(), 0, false, nullptr, nullptr), 1);
   const auto fog = SameRope(LateRope(rope, 2, AllShadow), DrawnRope(rope.today.Get(), 2, true, nullptr, nullptr), 1);
   return {surface.pass && fog.pass, std::format("no sun: {}; fog: {}", surface.text, fog.text)};
+}
+// R6: Fog Strength is one fog: what the ropes' own takes of their light is what the add-on's battle fog (shaders/battlefog00) takes of an
+// unfogged rope at the same depth, at every strength. At most 2 codes.
+Result FogAgainstFog(const Rope& rope) {
+  MakeScene(FULL);
+  const auto fogged = DrawnRope(rope.today.Get(), 3, true, nullptr, nullptr);
+  static const auto depth_shader = PixelShader("float main(float4 position : SV_Position) : SV_Target0 { return position.z; }");
+  constexpr std::array<float, 4> FAR_AWAY = {1.f, 1.f, 1.f, 1.f};
+  context->ClearRenderTargetView(scene.bed_depth.rtv.Get(), FAR_AWAY.data());
+  ID3D11ShaderResourceView* const none = nullptr;
+  context->PSSetShaderResources(3, 1, &none);
+  context->OMSetRenderTargets(1, scene.bed_depth.rtv.GetAddressOf(), nullptr);
+  context->PSSetShader(depth_shader.Get(), nullptr, 0);
+  context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
+  const auto clear = DrawnRope(rope.today.Get(), 0, true, nullptr, nullptr);
+
+  static const auto screen = Compile("float4 main(uint id : SV_VertexID) : SV_Position { return float4((id == 1) ? 3 : -1, (id == 2) ? 3 : -1, 0, 1); }", "vs_5_0");
+  static ComPtr<ID3D11VertexShader> vertex_shader;
+  static ComPtr<ID3D11PixelShader> battle_fog;
+  static ComPtr<ID3D11BlendState> over;
+  if (!over) {
+    D3D11_BLEND_DESC blend = {};
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+    device->CreateVertexShader(screen->GetBufferPointer(), screen->GetBufferSize(), nullptr, &vertex_shader);
+    device->CreatePixelShader(__0xA6A0F887.data(), __0xA6A0F887.size(), nullptr, &battle_fog);
+    device->CreateBlendState(&blend, &over);
+  }
+  std::array<float, sizeof(ShaderInjectData) / sizeof(float)> settings = {};
+  settings[offsetof(ShaderInjectData, fog_strength) / sizeof(float)] = fog_strength;
+  const auto injection = MakeBuffer<float>(settings, D3D11_BIND_CONSTANT_BUFFER);
+  context->ClearState();
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->OMSetRenderTargets(1, rope_scene.light.rtv.GetAddressOf(), nullptr);
+  context->OMSetBlendState(over.Get(), nullptr, 0xFFFFFFFFu);
+  context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  context->PSSetShader(battle_fog.Get(), nullptr, 0);
+  const std::array<ID3D11Buffer*, 3> constants = {scene.camera_constants.Get(), scene.lighting.Get(), rope_scene.fogs[3].Get()};
+  context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  context->PSSetConstantBuffers(13, 1, injection.GetAddressOf());
+  const std::array<ID3D11ShaderResourceView*, 2> views = {scene.bed_depth.srv.Get(), scene.inputs[1].Get()};
+  context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  const std::array<ID3D11SamplerState*, 2> samplers = {scene.linear.Get(), scene.linear.Get()};
+  context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+  context->Draw(3, 0);
+  context->ClearState();
+  const auto battle = Read<Half4>(rope_scene.light.texture.Get());
+  // On the ropes' pixels alone (the battle fog lies on the empty frame too).
+  size_t drawn = 0, over_two = 0, hidden = 0;
+  int most = 0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    if (clear[at][3] == clear[0][3]) continue;
+    ++drawn;
+    int codes = 0;
+    for (size_t channel = 0; channel < 3; ++channel) codes = std::max(codes, std::abs(HalfCode(battle[at][channel]) - HalfCode(fogged[at][channel])));
+    most = std::max(most, codes);
+    over_two += codes > 2 ? 1 : 0;
+    hidden += fogged[at] != clear[at] ? 1 : 0;
+  }
+  return {drawn > 100000 && over_two == 0 && (fog_strength == 0.f ? hidden == 0 : hidden * 10 >= drawn * 9),
+          std::format("{} pixels, {} fogged, {} over 2 codes (at most {})", drawn, hidden, over_two, most)};
 }
 // C10, the same of a water: in full shadow the game's own shader without the sun (no fog, no picture of the orders); behind nothing
 // but fog, which three rivers' builds have, the game's own picture. At most 1 code; the first with at least 10 % sun-lit pixels.
@@ -2148,6 +2285,35 @@ Result LakeHeight(double drawn_at) {
   }
   return {water_pixels > 1000000 && farthest <= 0.05, std::format("{} water pixels, at most {:.4f} units from {}", water_pixels, farthest, HEIGHT_OVER_SEA)};
 }
+// C1, C10, R1 and R2 with the player's fog off and doubled: the dark draw's fog is the game's draw's own at every strength.
+void FogStrengths(bool waters_too) {
+  Report("R6", "the ropes' fog and the battle's", FogAgainstFog(ropes[0]), false);
+  for (const float strength : {0.f, 2.f}) {
+    fog_strength = strength;
+    for (const auto& rope : ropes) {
+      rope_scene.first_cube = rope.first_cube;
+      Report("R6", std::format("ropes {:08X} and the battle's fog, Fog Strength {}", rope.pixel_hash, strength), FogAgainstFog(rope), false);
+    }
+    for (size_t water = 0; waters_too && water < waters.size(); ++water) {
+      if (!waters[water].river) continue;
+      Report("C1", std::format("{}, Fog Strength {}", waters[water].name, strength), Ends(FULL, water), false);
+      Report("C10", std::format("{}, Fog Strength {}", waters[water].name, strength), NoSun(water), false);
+    }
+    for (const auto& rope : ropes) {
+      rope_scene.first_cube = rope.first_cube;
+      Report("R1", std::format("ropes {:08X}, Fog Strength {}", rope.pixel_hash, strength), RopeMiddle(FULL, rope), false);
+      Report("R2", std::format("ropes {:08X} in full shadow, Fog Strength {}", rope.pixel_hash, strength), RopeShadow(rope), false);
+    }
+    rope_scene.first_cube = ropes[0].first_cube;
+    late_light::Release();
+    host_state.old_fog_in_dark = true;
+    if (waters_too) Report("C1", std::format("the dark draw with the game's own fog, Fog Strength {}", strength), Ends(FULL, RIVER), true);
+    Report("R1", std::format("ropes: the dark draw with the game's own fog, Fog Strength {}", strength), RopeMiddle(FULL, ropes[0]), true);
+    host_state.old_fog_in_dark = false;
+    late_light::Release();
+  }
+  fog_strength = 1.f;
+}
 void Ropes() {
   late_light::Release();
   for (const auto& rope : ropes) {
@@ -2207,7 +2373,8 @@ bool MakeWaves(const std::filesystem::path& dumps) {
     if (code.empty()) return false;
     const auto made = made_by_the_game::Make(&game_device, code, reshade::api::pipeline_stage::pixel_shader, hash, {builds::OnInitWater});
     const auto flat = twattila::water_effects::PatchFlatWaves(twattila::screen_space_shadows::WholeLight(hash), *std::ranges::find(WATER, hash, &twattila::water_effects::WaterShader::hash));
-    if (!made.patched[2] || !made.patched[4] || flat.empty() || FAILED(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, water.today.ReleaseAndGetAddressOf()))
+    if (made.patched[made_by_the_game::FOG_STRENGTH] != std::ranges::binary_search(fog_layers::LAYERS, hash) || !made.patched[made_by_the_game::WATER]
+        || !made.patched[made_by_the_game::DRAWN_SURFACE] || flat.empty() || FAILED(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, water.today.ReleaseAndGetAddressOf()))
         || FAILED(device->CreatePixelShader(flat.data(), flat.size(), nullptr, wave_scene.own[hash].GetAddressOf()))) {
       std::printf("SETUP: %08X as the game gets it is not made (its flat whole-light build %zu bytes)\n", hash, flat.size());
       return false;
@@ -2453,6 +2620,7 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("S3", "no water for 600 frames", Unused(), false);
   for (size_t water = SEA; water < waters.size(); ++water) Report("S4", waters[water].name, Orders(water), false);
   Ropes();
+  FogStrengths(true);
 }
 
 // The card's time for what the module adds: the dark and the surface draw behind the game's own, the mix with all it needs (the waits'
@@ -2690,6 +2858,7 @@ int main(int argc, char** argv) {
   if (std::string_view(argv[3]) == "bars") Bars(dumps);
   if (std::string_view(argv[3]) == "ropes") {
     Ropes();
+    FogStrengths(false);
     RopeFaults();
   }
   if (std::string_view(argv[3]) == "time") Time();
