@@ -5922,8 +5922,10 @@ class RtScene12 {
       }
       return true;
     };
-    // The far trees' bakes read them too, behind the state's load: in front of it here, for the inputs take the first request's file away.
-    if (opened_scene && (rebake.block != nullptr || !playback_.trees.empty()) && !put_first_masks()) return false;
+    // The far trees' bakes read them too, behind the state's load: in front of it here, for the inputs take the first request's file away. The
+    // state's file says whether it has trees: `playback_.trees` comes with the load.
+    const bool has_trees = std::ranges::any_of(state.fields, [](const PlaybackResource& field) { return field.name.starts_with(RECORDED_TREE); });
+    if (opened_scene && (rebake.block != nullptr || has_trees) && !put_first_masks()) return false;
     // The inputs beside the state's load: both mostly wait, for files, for memory and for the card. A bake made again reads the first
     // request's file in it: the inputs after it then, as before.
     std::string inputs_why;
@@ -5952,7 +5954,7 @@ class RtScene12 {
         return state != tree_species::STATE_BAKED && state != tree_species::STATE_REFUSED;
       };
       std::string missing;
-      const auto lost = [&missing](uint32_t species) { missing += std::format("{}{}", missing.empty() ? "" : ", ", species); };
+      const auto lost = [&missing](uint32_t species, std::string_view why) { missing += std::format("{}{}: {}", missing.empty() ? "" : ", ", species, why); };
       for (const std::vector<uint8_t>& tree : playback_.trees) {
         if (!open) break;
         TreeRecord record;
@@ -5963,7 +5965,7 @@ class RtScene12 {
         // A broken chunk is never baked from what the last tree left in the block.
         if (species == 0 || species > tree_species::MAX_SPECIES || data.size() > block->data.size()
             || data.size() != tree_species::DataBytes(block->head.vertices, block->head.indices)) {
-          lost(species);
+          lost(species, "its data is not whole");
           continue;
         }
         std::ranges::copy(data, block->data.begin());
@@ -5983,8 +5985,10 @@ class RtScene12 {
         }
         if (const auto card = meshes_.find(tree_species::CardMeshKey(species)); card != meshes_.end()) {
           card->second.drawn_frame = record.drawn_frame;
+        } else if (block->head.bands != 0 && hit_textures_.Whole(block->head.leaf_texture).resource == nullptr) {
+          lost(species, "its leaves' picture is not in the recording");
         } else {
-          lost(species);
+          lost(species, slow_report_.empty() ? "no answer from its bake" : slow_report_);
         }
       }
       if (block != nullptr) UnmapViewOfFile(block);
@@ -22781,9 +22785,19 @@ class RtScene12 {
       constexpr bool new_bakes = true;
 #endif
       if (tree_cards_ready_ && !still && tree_cards_.Advance(list, own_value_ + 1, own_fence_->GetCompletedValue(), new_bakes)) {
-        BindHeaps(list);
+#if defined(RENODX_RECORDER)
+        const bool stands_again = tree_cards_test_ != L"heaps";  // RENODX_TW_TEST_TREE_CARDS=heaps (tests only, a planted fault): one heap, the first table
+#else
+        constexpr bool stands_again = true;
+#endif
+        if (stands_again) {
+          BindHeaps(list);
+        } else {
+          ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
+          list->SetDescriptorHeaps(1, heaps);
+        }
         list->SetComputeRootSignature(root_signature_.Get());
-        BindTables(list, LiveTable());
+        BindTables(list, stands_again ? LiveTable() : descriptors_->GetGPUDescriptorHandleForHeapStart());
       }
     }
   }

@@ -80,6 +80,7 @@ if ($Helper) {
     @('debug scene', 'h\helper', @('scene'), 'pass'), @('debug picture a', 'h\helper', @('picture', 'a'), 'pass'), @('debug picture b', 'h\helper', @('picture', 'b'), 'pass'),
     @('debug picture block', 'h\helper', @('picture', 'block'), 'pass'), @('undrawn', 'h\helper', @('undrawn'), 'pass'),
     @('record', 'h\helper', @('record'), 'pass'),
+    @('debug all parts', 'h\helper', @('all'), 'pass'), @('debug heaps not back', 'h\helper', @('all', 'fault=heaps'), 'fail', 'the debug layer has nothing to say'),
     @('states not told', 'h\helper', @('scene', 'fault=states'), 'fail', 'both states are NONE after'), @('cards swept', 'h\helper', @('undrawn', 'fault=sweep'), 'fail', "both trees' cards stand at the end"))
 }
 if ($cells.Count -eq 0) { throw '-Step helper needs -Helper' }
