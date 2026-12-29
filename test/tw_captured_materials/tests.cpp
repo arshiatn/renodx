@@ -1314,15 +1314,17 @@ int main(int argc, char** arguments) {
   };
   size_t still_captured = 0;
   // A mesh that came in is placed out of its turn at first: on a busy card the facts come late, and the leaning tree with them.
+  // Nor may the next frame, in which the materials come, be the turn of the house drawn twice: its second draw would be placed whatever its values say.
+  const auto twice_in_turn_next = [&] { return (standing[0].key + runtime.frame + 1) % core::internal::PLACE_TURNS == 0; };
   uint32_t quiet = 0;
-  for (uint32_t frame = 0; frame < 400 && quiet < 16; ++frame) {
+  for (uint32_t frame = 0; frame < 400 && (quiet < 16 || twice_in_turn_next()); ++frame) {
     present();
     still_captured = draw_standing();
     quiet = (still_captured == 0 && facts_read()) ? quiet + 1 : 0;
     trace();
     Sleep(5);
   }
-  REQUIRE(still_captured == 0 && shared.rt_added_count == 0 && shared.rt_surface_count == 0);
+  REQUIRE(still_captured == 0 && !twice_in_turn_next() && shared.rt_added_count == 0 && shared.rt_surface_count == 0);
   cell = "rests";
   Bar("CONTROL: before the materials only those whose turn it is are placed", shared.rt_placement_count == turn_now() && turn_now() < standing.size());
   cell = "joins";
