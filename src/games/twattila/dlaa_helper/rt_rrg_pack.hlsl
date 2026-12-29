@@ -188,8 +188,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   // lobe's, not F0 (G 5.5).
   const float3 specular_share = HeldShare(guide_specular_albedo[pixel].rgb);
 #if defined(RRG_REFLECT)
-  // [OURS OP-667: the steps of its 10 bits, rounded here and without the sample's noise:] the reflections' light is divided by what is stored
-  // (rt_rrg_finish.hlsl multiplies by it).
+  // Rounded to the steps of its 10 bits, as the store does (D3D11.3 functional spec 3.2.3.6): the reflections' light is divided by
+  // the stored colour, which rt_rrg_finish.hlsl multiplies by [NV: RTXDI FullSample RAB_Material.hlsli:80, ShadeSamples.hlsl:68,
+  // CompositingPass.hlsl:53, :101; RTX Remix demodulate.comp.slang:629-632, 10 bits]. Without the noise of AMD's sample
+  // (S PathTracing.cs.hlsl:430, :445), whose light is never divided.
   const float3 albedo_root = guides ? round(1023.f * sqrt(specular_share)) / 1023.f : 0.f;
 #else
   // Against the steps of its 10 bits, as the sample (S PathTracing.cs.hlsl:430): one number a pixel for all three, before the root.
