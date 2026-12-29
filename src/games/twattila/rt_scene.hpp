@@ -528,8 +528,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .ray_reconstruction = ray_reconstruction,
       .guides_rewritten = ray_reconstruction && !anti_aliasing::last_guides_shader.empty()
                           && (anti_aliasing::LastGuidesAsked().fogged || anti_aliasing::LastGuidesAsked().gray),
+#if defined(RENODX_TW_TRACED_GI_FORM)
       // Before the tone mapper, RTXPT's place: behind its curve the untraced pixels and the others' scale no longer meet in the mean.
       .preset_paths = sliders.paths_by_dlss != 0.f && ray_reconstruction && !one_ray && anti_aliasing::internal::BeforeToneMap(feature_settings::AaSettings(aa)),
+#endif
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .smooth_edges = static_cast<uint32_t>(sliders.smooth_edges),

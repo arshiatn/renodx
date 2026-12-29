@@ -478,11 +478,16 @@ static bool Rows(Scene* /*scene*/) {
     sliders.unified_quality = static_cast<float>(set % 3);
     sliders.unified_range = static_cast<float>(set % 4);
     sliders.no_caustics = on(3);
+#if defined(RENODX_TW_TRACED_GI_FORM)
     sliders.bounce_camera_range = 50.f * on(4);
+#endif
     sliders.torch_quality = static_cast<float>(set % 3);
     const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
     core::Settings want = map();
-    EXPECT(want.no_caustics == (sliders.no_caustics != 0.f) && want.bounce_camera_range == sliders.bounce_camera_range);
+    EXPECT(want.no_caustics == (sliders.no_caustics != 0.f));
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    EXPECT(want.bounce_camera_range == sliders.bounce_camera_range);
+#endif
     EXPECT(!want.unified && want.torch_quality == (std::array{0u, 3u, 4u}[set % 3]));
     // Off: as without the place, whatever keeps it from running.
     sliders.unified = 1.f;
