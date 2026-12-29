@@ -237,7 +237,7 @@ if ($Step -eq 'build') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
-  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/W3', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-missing-field-initializers') +
+  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/W3', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '/DRT_LIGHT_LIST=1', '-Wno-missing-field-initializers') +
     @($root, $out, "$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include" | ForEach-Object { '/I', $_ })
   # The part: what tests.cpp includes, without the two headers that $Faults change and hit_texture_writes.hpp, which reads one of them.
   $first = @('#define TWATTILA_HIT_MATERIALS') + ('test/no_dialogs.hpp', 'src/games/twattila/dlaa_bridge.hpp', 'src/games/twattila/dlaa_helper/rt_hit_read.hpp', 'src/games/twattila/kept_casters.hpp', 'src/games/twattila/rt_rock_key.hpp', 'test/tw_rt_material/bench.hpp' |

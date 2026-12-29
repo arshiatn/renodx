@@ -713,6 +713,11 @@ class Scene {
   // The frame's rays: before Trace.
   void Ask(std::span<const helper::HitReadRay> rays, uint32_t planted, bool decoded = false) {
     std::ranges::copy(rays, read_->rays.begin());
+    if (traces_light) {  // the helper's scene then stands around the eye
+      for (auto& ray : std::span(read_->rays).first(rays.size())) {
+        for (size_t axis = 0; axis < 3; ++axis) ray.origin[axis] -= EYE[axis];
+      }
+    }
     read_->ray_count = static_cast<uint32_t>(rays.size());
     read_->planted = planted;
     read_->decoded = decoded ? 1u : 0u;
@@ -3749,15 +3754,18 @@ int BattlesCell(Scene* scene, bool full) {
   for (uint32_t battle = 0; battle < BATTLES; ++battle) {
     scene->CaptureTilesAgain();
     house.captured = false;
-    bool refused = true;  // the last battle's word goes with the new one's first trace
+    bool refused = bridge_api::RefusesHitMaterials();  // the last battle's word goes with the new one's first trace
     bool there = false;
+    uint32_t frames_with = 0;
     for (uint32_t index = 0; index < FRAMES; ++index) {
       scene->kept_frames = (index == 0) ? 1u : twattila::kept_casters::KEPT_FOREVER;
       there = frame(!bridge_api::RefusesHitMaterials());
       const bool now = bridge_api::RefusesHitMaterials();
-      refusals += (now && !std::exchange(refused, now)) ? 1u : 0u;
+      refusals += (now && !refused) ? 1u : 0u;
       refused = now;
+      frames_with += there ? 1u : 0u;
     }
+    std::printf("  battle %u: the ray's hit had its material in %u of %u frames, in the last one %s\n", battle + 1, frames_with, FRAMES, there ? "yes" : "no");
     (there ? with : bare) += 1;
     after[battle] = video_mb();
   }
