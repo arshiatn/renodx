@@ -384,7 +384,9 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
       RopePiece(record_index, primitive, start, end);
       const float3 way = normalize(mul(object_to_world, end.xyz - start.xyz));
       hit.along = (dot(hit.along, way) < 0.f) ? -way : way;
-      hit.across = normalize(cross(ray, hit.along));
+      const float3 side = cross(ray, hit.along);
+      // A ray exactly along the rope has no side of its own: the round body's then.
+      hit.across = normalize((dot(side, side) > 1e-12f) ? side : cross(surface_point.face_normal, hit.along));
       hit.normal = normalize(cross(hit.across, hit.along));
       if (dot(hit.normal, ray) > 0.f) hit.normal = -hit.normal;
       hit.uv.x = 0.5f + 0.5f * dot(surface_point.face_normal, hit.across);

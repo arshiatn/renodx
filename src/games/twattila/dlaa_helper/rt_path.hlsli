@@ -1654,9 +1654,12 @@ void CrossSheet(inout WaterMet met, uint record_index, SurfacePoint sheet, float
   way_crossed_water = true;
 }
 static bool water_mirror_start = false;  // the path's first ray is a mirror's: the water it shows is a surface at every level
-static const uint WATER_SHEETS = 8u;     // on one way
+// On one way. [OURS OP-698] RTXPT has no such number: there each crossing is a vertex and the path's bounces end it; here the crossings of one way are a loop
+// inside a vertex, which needs an end. The game's sheets lie at one height or two, and a way under a sheet is mirrored at most a few times.
+static const uint WATER_SHEETS = 8u;
 // TRACE_SURFACE for a path's ray, whose way through water ends at what stands behind it: `ray`, `origin` and `direction` are the last part's then. Past
-// `first_range` a first ray's sheet is met by nobody, as every surface there.
+// `first_range` a first ray's sheet is met by nobody, as every surface there. Behind a sheet a first ray still reaches as far as it did before it
+// [NV: RTXPT 303b408 PathState.hlsli:268, a crossing's ray has every ray's one end]: a mirror's shows water farther than the player's Range.
 #define TRACE_PATH_SURFACE(query, ray, met_water, first, first_range, later_range, haze, pick)                                                               \
   WaterMet met_water = (WaterMet)0;                                                                                                                          \
   met_water.matte = 1.f;                                                                                                                                     \
@@ -1674,7 +1677,7 @@ static const uint WATER_SHEETS = 8u;     // on one way
     ray.Origin = origin;                                                                                                                                     \
     ray.Direction = direction;                                                                                                                               \
     ray.TMin = 0.f;                                                                                                                                          \
-    ray.TMax = later_range;                                                                                                                                  \
+    ray.TMax = (first) ? max(first_range, later_range) : (later_range);                                                                                      \
     TRACE_SURFACE_AGAIN(query, ray, query##_asks)                                                                                                            \
   }
 

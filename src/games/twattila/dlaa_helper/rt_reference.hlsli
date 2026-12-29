@@ -1451,7 +1451,8 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #if defined(RT_HIT_MATERIALS)
     if (vertex > 0u) mirrors_only = mirrors_only && mirrored;
     WaterMet met_water;
-    const bool met = RefNearestWay(origin, direction, (vertex == 0u) ? first_range : bounce_range, bounce_range, SOLID_THINGS, vertex == 0u, mirrors_only, left, left_view, mirrored,
+    const float range_behind = (vertex == 0u) ? max(first_range, bounce_range) : bounce_range;  // TRACE_PATH_SURFACE's
+    const bool met = RefNearestWay(origin, direction, (vertex == 0u) ? first_range : bounce_range, range_behind, SOLID_THINGS, vertex == 0u, mirrors_only, left, left_view, mirrored,
                                    Random(uint4(texel, sample_index, DIM_PATH_THROUGH + vertex)), radiance, throughput, cone, met_water, hit_distance, record_index, normal, surface_point, solid_inside, overflow);
 #else
     const bool met = RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, SOLID_THINGS, hit_distance, record_index, normal, surface_point,
@@ -1460,7 +1461,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     if (!met) {
 #if defined(RT_HIT_MATERIALS)
       if (met_water.behind) {
-        if (vertex > 0u || (path_flags & PATH_AMBIENT) != 0u) radiance += throughput * RefSkyBehind(met_water, origin, direction, bounce_range, SkyLight(direction, shade, 0.f) * SkyCalibration((vertex > 0u) ? leaving_normal : origin_normal));
+        if (vertex > 0u || (path_flags & PATH_AMBIENT) != 0u) radiance += throughput * RefSkyBehind(met_water, origin, direction, range_behind, SkyLight(direction, shade, 0.f) * SkyCalibration((vertex > 0u) ? leaving_normal : origin_normal));
         break;
       }
 #endif
