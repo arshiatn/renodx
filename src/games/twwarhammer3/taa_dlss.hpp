@@ -151,6 +151,7 @@ struct Objects {
   ComPtr<ID3D11ComputeShader> inputs;
   ComPtr<ID3D11ComputeShader> output;
   ComPtr<ID3D11ComputeShader> guides;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> guides_gbuffer;  // this frame's first sun light draw's channels 1-3 (OnPresent lets them go)
   ComPtr<ID3D11ComputeShader> rr_extra_inputs;
   ComPtr<ID3D11ComputeShader> rr_extra_scaled;
   RrColorCopy rr_particles;
@@ -222,6 +223,7 @@ struct State {
   uint64_t taa_frame = UINT64_MAX;        // the game's TAA pass ran
   uint64_t no_camera_frame = UINT64_MAX;  // ... without the main view's camera
   uint64_t guides_frame = UINT64_MAX;  // Ray Reconstruction's guides written
+  uint64_t guides_rewritten_frame = UINT64_MAX;  // ... again, behind the last draw into their G-buffer
   float guides_rule = 1.f;             // light_bounce::SunDraw::diffuse_rule of the sun shader they were read for
   std::array<float, 16> previous_view_projection = {};  // the last evaluation's, without the jitter
   twattila::frame_generation::Inputs generation;        // this evaluation's for frame generation
@@ -365,8 +367,9 @@ inline void DispatchGuides(ID3D11DeviceContext* native, ID3D11DeviceContext1* co
   talesofarise::dlss::ContextStateScope scope(context1, state.objects.private_state.Get());
   const std::array<float, 4> shader_settings = {state.guides_rule, state.settings.water_roughness, 0.f, 0.f};
   context1->UpdateSubresource(state.objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
-  const std::array<ID3D11UnorderedAccessView*, 4> guides = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
-                                                            bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
+  const std::array<ID3D11UnorderedAccessView*, 5> guides = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
+                                                            bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
+                                                            bridge.rr_diffuse_albedo.uav.Get()};
   context1->CSSetShader(state.objects.guides.Get(), nullptr, 0);
   context1->CSSetShaderResources(0, static_cast<UINT>(gbuffer.size()), gbuffer.data());
   context1->CSSetUnorderedAccessViews(0, static_cast<UINT>(guides.size()), guides.data(), nullptr);
@@ -757,7 +760,7 @@ inline bool Resolve(ID3D11DeviceContext* native) {
                                          twattila::anti_aliasing::UpscalerOf(method),
                                          state.settings.frame_backend, rr_extra,
                                          state.settings.ray_reconstruction && state.settings.reflection_distance_hint,
-                                         {.exposure_texture = scene_exposure})) {
+                                         {.exposure_texture = scene_exposure, .glow_guide = state.settings.ray_reconstruction})) {
     release();
     return false;
   }
@@ -997,6 +1000,7 @@ inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot, UINT cam
   if (camera && gbuffer[1] != nullptr && gbuffer[2] != nullptr && desc.Width == bridge.width && desc.Height == bridge.height) {
     state.guides_rule = diffuse_rule;
     internal::DispatchGuides(native, context1.Get(), gbuffer, camera.Get());
+    std::ranges::copy(gbuffer, state.objects.guides_gbuffer.begin());
     state.guides_frame = state.frame;
     if (!state.guides_logged) {
       state.guides_logged = true;
@@ -1014,7 +1018,9 @@ inline void RewriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Sh
   ComPtr<ID3D11DeviceContext1> context1;
   if (FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return;
   const std::unique_lock lock(state.mutex);
-  if (state.guides_frame == state.frame) internal::DispatchGuides(native, context1.Get(), gbuffer, camera);
+  if (state.guides_frame != state.frame) return;
+  internal::DispatchGuides(native, context1.Get(), gbuffer, camera);
+  state.guides_rewritten_frame = state.frame;
 }
 
 // Whether the G-buffer guides were written this frame.
@@ -1446,6 +1452,22 @@ constexpr auto OnDepthOfField = []<typename Context>(Context& command) -> renodx
   }};
 };
 
+// The guides again from the sun light's G-buffer with the water drawn into it since, where the reflections' rays had no use for them
+// (RewriteGuides). At the game's TAA: its depth of field can be off, and the TAA stands behind the last draw into that G-buffer (92 of
+// 92 traces). The camera is this pass's own b0, the main view's: the sun light's buffer may hold another view by now.
+// [NV: DLSS-RR Integration Guide 310.9.16 3.4.1: depth, motion and the surface's guides from one surface]
+inline void RewriteKeptGuides(ID3D11DeviceContext* native) {
+  const std::unique_lock lock(state.mutex);
+  const auto& gbuffer = state.objects.guides_gbuffer;
+  if (!Reconstructs() || state.guides_rewritten_frame == state.frame || !gbuffer[0]) return;
+  ComPtr<ID3D11DeviceContext1> context1;
+  ComPtr<ID3D11Buffer> camera;
+  native->CSGetConstantBuffers(0, 1, camera.GetAddressOf());
+  if (!camera || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return;
+  DispatchGuides(native, context1.Get(), {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()}, camera.Get());
+  state.guides_rewritten_frame = state.frame;
+}
+
 constexpr auto OnTaa = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   if (twattila::frame_trace::Tracing()) {
@@ -1472,7 +1494,12 @@ constexpr auto OnTaa = []<typename Context>(Context& command) -> renodx::utils::
       const std::unique_lock lock(state.mutex);
       return twattila::anti_aliasing::Upscales(state.settings.method);
     }();
-    if (upscales && Resolve(native)) EndScene(command.cmd_list);
+    if (upscales) {
+      RewriteKeptGuides(native);
+      if (Resolve(native)) {
+        EndScene(command.cmd_list);
+      }
+    }
     // The game's own frame after upscaled ones: beside the render size's part its TAA's output still holds the last of them, which the
     // game would copy into its history and read over the part's edge from then on.
     const std::unique_lock lock(state.mutex);
@@ -1708,6 +1735,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     const std::unique_lock lock(state.mutex);
     view_3d = state.camera_seen || state.taa_frame == state.frame;
     ++state.frame;
+    state.objects.guides_gbuffer = {};
     state.camera_seen = false;
     uploads_wanted.store(twattila::anti_aliasing::Upscales(state.settings.method) || state.settings.camera_cut || twattila::frame_trace::Wanted(),
                          std::memory_order_relaxed);

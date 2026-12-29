@@ -17,7 +17,7 @@
 // sun lights though turned from it (material_id.hlsli). Foliage (the flags' 128): 24F97B7B's and 9EAD8951's wrapped light and
 // light through leaves. Every other one: the highlight, scaled by 1 - sin(roughness x pi / 2) there, not ended (24F97B7B, 9EAD8951,
 // CCEF2C1E, F0E2D5EC, 76A707E5). diffuse_rule 0 (18A84893, F9F8CE80): a draw's constant says whether it is skin, the G-buffer does
-// not, so all of it.
+// not, so all of it. What a surface gives off goes into Ray Reconstruction's own diffuse albedo alone (RrGlowAlbedo).
 #include "../twattila/material_id.hlsli"
 #include "../twattila/rr_specular.hlsli"
 
@@ -28,6 +28,7 @@ RWTexture2D<float4> diffuse_albedo : register(u0);
 RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
+RWTexture2D<float4> rr_diffuse_albedo : register(u4);  // Ray Reconstruction's own; unbound without it
 
 cbuffer camera : register(b0) {
   float4x4 inv_view : packoffset(c18);
@@ -47,7 +48,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   uint2 size;
   roughness.GetDimensions(size.x, size.y);
   if (any(id.xy >= size)) return;
-  const float2 stored = gbuffer_normal[id.xy].xy;
+  const float3 channel = gbuffer_normal[id.xy].xyz;  // z: the light it gives off
+  const float2 stored = channel.xy;
   const bool sky = all(stored == 0.f);
   const float2 e = (diffuse_rule > 0.f) ? (stored * 2.f - 1.f) : (float2(uint2(round(stored * 1023.f)) >> 2) * (2.f / 255.f) - 1.f);
   const float rest = 1.f - dot(e, e);
@@ -70,6 +72,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 reflectance = sky ? (float3)0.f : ((rest < 0.f) ? specular : RrSpecularAlbedo(specular, guide_roughness, n_dot_v));
   const float3 diffuse = water ? (float3)0.f : colour.rgb * (1.f - metal) * (1.f - specular);
   diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : RrDiffuseAlbedo(diffuse, reflectance), 1.f);
+  // What the surface gives off, as the sun light adds it to the scene (9EAD8951, 24F97B7B, CCEF2C1E, F0E2D5EC, 76A707E5): z x 255 x
+  // colour x (1 - metal). None on water, drawn after the sun light, nor for diffuse_rule 0 (18A84893, F9F8CE80 add none).
+  const float3 glow = (sky || water || !has_material) ? (float3)0.f : (channel.z * 255.f * colour.rgb * (1.f - metal));
+  rr_diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : RrDiffuseAlbedo(RrGlowAlbedo(diffuse, glow), reflectance), 1.f);
   specular_albedo[id.xy] = float4(reflectance, 1.f);
   const bool lit_behind = !has_material || (flags & 128u) != 0u;
   normals[id.xy] = sky ? (float4)0.f : float4(normalize(world), lit_behind ? GUIDE_LIT_BEHIND : GUIDE_GLINT);

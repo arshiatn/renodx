@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, G2, L1-L3, E1, N1, S1, S2, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, G2, L1-L3, E1, E3, N1, S1, S2, R1; R1's and E3's static bars here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -34,6 +34,13 @@ $flagLines = @([regex]::Matches($core, '(?m)^.*RT_SCENE_AO_GUIDES.*$') | ForEach
 $flagForm = '((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
 if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
 'R1 static bar: ok'
+# E3's: the exposure meter's own hook in both games asks for the rewrite, before anything of its two rows.
+foreach ($meter in @(@('twwarhammer', '0x96BCFCBB'), @('twwarhammer2', '0xA50883CE'))) {
+  $addon = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$($meter[0])\addon.cpp"))
+  $hook = [regex]::Match($addon, "(?s)custom_shaders\[$($meter[1])\]\.on_draw = \[\]\(auto\* cmd_list\) \{(.*?)IsModdedAutoExposureEnabled")
+  if (-not $hook.Success -or -not $hook.Groups[1].Value.Contains('twattila::anti_aliasing::RewriteReconstructionGuides(native);')) { throw "E3 static bar: $($meter[0])'s exposure meter does not write the guides again" }
+}
+'E3 static bar: ok'
 
 $buildLock = Join-Path $tools 'lab\build_lock.py'
 if (-not (Test-Path -LiteralPath $buildLock)) { throw "missing $buildLock" }
@@ -184,7 +191,12 @@ $mutantList = @(
      Old = '      material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get()),'; New = '      nullptr,' },
   @{ Name = 'M29'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Skin = $true; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' },
   @{ Name = 'M30'; File = 'anti_aliasing.hpp'; Kills = 'K4'; Skin = $true
-     Old = "    material_id::state = {};  // else a resize's old depth texture stays held`n"; New = '' }
+     Old = "    material_id::state = {};  // else a resize's old depth texture stays held`n"; New = '' },
+  # Warhammer I and II's water: not written again; without the wait for the helper's reads; without Ray Reconstruction too.
+  @{ Name = 'M31'; File = 'anti_aliasing.hpp'; Kills = 'E3'; Old = "    if (!internal::runtime.settings.ray_reconstruction) return;`n  }`n  RewriteSunGuides(native);`n"; New = "  }`n" },
+  @{ Name = 'M32'; File = 'anti_aliasing.hpp'; Kills = 'E3b'
+     Old = "  dlaa_bridge::BeforeSharedWrites(native);`n  internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get()"; New = '  internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get()' },
+  @{ Name = 'M33'; File = 'anti_aliasing.hpp'; Kills = 'E3'; Old = "    if (!internal::runtime.settings.ray_reconstruction) return;`n  }`n  RewriteSunGuides"; New = "  }`n  RewriteSunGuides" }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

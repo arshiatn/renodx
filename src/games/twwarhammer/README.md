@@ -12,6 +12,7 @@
   land's own light showed in them. (Not run in game.)
 - Fixed: **Water Caustics (Experimental)** did nothing on the battle's water. It stays off by default. (Not run in game.)
 - Fixed: **Smoke Shadows**: rain, snow, sparks and flying debris cast none any more. (Not run in game.)
+- Fixed: with **Ray Reconstruction** on and Water Reflections off, it took the ground under water for the water. (Not run in game.)
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: objects the game tessellates then
   had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more. (Not run in game.)
 - Fixed: below 100 % render scale (every DLSS mode but DLAA) what lies under rivers, lakes and the sea wobbled too far with the
