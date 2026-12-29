@@ -5,12 +5,13 @@
 
 // Sky Debanding (twattila/sky_clean.hpp and its two shaders) on the graphics card, on made-up skies of whole codes.
 // B1. The copy against a port of the filter in whole numbers and doubles over the whole picture at once: levels 1 to 3, one and two rounds,
-//     a sampler that repeats and one that clamps: no texel over 0.01 code off, half floats' own step apart.
-//     Must fail: n for n - 1; the second round's border not filtered; the whole window for the random one.
+//     a sampler that repeats and one that clamps: no texel over 0.01 code off, half floats' own step apart. On texture: the number the game's
+//     view gives on this card, which D3D lets be up to 0.5 code off its formula (Direct3D 11.3 specification, 3.2.3.7).
+//     Must fail: n for n - 1; the second round's border not filtered; the whole window for the random one; the formula's number on texture.
 // B4. No colour further than the level's limit from the file's, alpha the file's. Must fail: the grain behind the limit.
 // B5. (a) The sky turned by half its width, its random numbers with it: the same picture turned. Must fail: a sampler that clamps.
 //     (b) The same bytes as an sRGB and as a UNORM view: the same codes. Must fail: the UNORM view decoded.
-//     (c) No change: the copy holds what the game's view gives, in as many mips.
+//     (c) No change: the copy holds the file's codes, in as many mips.
 // B6. Life: 100 changes of level, Off, a sky not drawn at Off, a texture ended on another thread, two skies at once, no video memory and room
 //     again later: every object goes, and Off leaves the game's own view.
 // B7. The context's state after a tile and after the draw is the game's.
@@ -124,7 +125,7 @@ struct Plant {
   const char* from;
   const char* to;
 };
-constexpr std::array<Plant, 12> PLANTS = {{
+constexpr std::array<Plant, 14> PLANTS = {{
     {"n", false, 1, "variance_limit * (count - 1u)", "variance_limit * count"},
     {"border", true, 1, "values += texels[index].value;",
      "values += (any(place < border) || any(place >= side - border)) ? Unpack(texels[index].codes) * FIXED_POINT : texels[index].value;"},
@@ -133,6 +134,8 @@ constexpr std::array<Plant, 12> PLANTS = {{
     {"no_grain", false, 1, "clamp(change + grain * noise, ", "clamp(change, "},
     {"refuse", false, 1, "  change = clamp(change, -change_limit, change_limit);\n", "  change = (abs(change) <= change_limit) ? change : 0.f;\n"},
     {"no_texture", false, 1, "(steep >= 5u)", "(steep >= 99u)"},
+    {"view", false, 1, "(steep >= 5u)", "(true)"},
+    {"formula", false, 1, "(steep >= 5u) ? file.rgb", "(steep >= 5u) ? renodx::color::srgb::Decode(float3(codes) / 255.f)"},
     {"decode", false, 1, "(srgb != 0u)", "(true)"},
     {"decode", true, 1, "(srgb != 0u)", "(true)"},
     {"turned", false, 2, "DitherHash(uint3(texel, ", "DitherHash(uint3((texel.x + picture_size.x / 2) % picture_size.x, texel.y, "},
@@ -289,9 +292,14 @@ uint32_t Hash(uint32_t x, uint32_t y, uint32_t z) {
   return hash;
 }
 
+struct Expected {
+  double code = 0.;      // not yet decoded
+  bool texture = false;  // the file's code, as the game's view gives it
+};
+
 // The filter over the whole picture at once: Google's find_adaptive_window_size.m and video_postproc_deband_frame.m, with the changes of
-// sky_clean.hlsli. Codes, not yet decoded; textured texels: the file's.
-std::vector<std::array<double, 3>> Port(const Picture& picture, int level, int rounds, bool wraps) {
+// sky_clean.hlsli.
+std::vector<std::array<Expected, 3>> Port(const Picture& picture, int level, int rounds, bool wraps) {
   constexpr std::array<double, 4> SCALES = {0., 1., 1.5, 2.};
   constexpr std::array<double, 4> GRAINS = {0., 0.25, 0.5, 1.};
   const double scale = SCALES[level];
@@ -302,7 +310,7 @@ std::vector<std::array<double, 3>> Port(const Picture& picture, int level, int r
     const int column = wraps ? ((x % width) + width) % width : std::clamp(x, 0, width - 1);
     return (static_cast<size_t>(std::clamp(y, 0, height - 1)) * width) + column;
   };
-  std::vector<std::array<double, 3>> result(picture.texels.size());
+  std::vector<std::array<Expected, 3>> result(picture.texels.size());
   for (int channel = 0; channel < 3; ++channel) {
     std::vector<int64_t> value(picture.texels.size());
     for (size_t i = 0; i < value.size(); ++i) value[i] = int64_t{picture.texels[i][channel]} * 512;
@@ -368,7 +376,8 @@ std::vector<std::array<double, 3>> Port(const Picture& picture, int level, int r
         const double noise = (Hash(x, y, rounds * 3) * (2. / 4294967296.)) - 1.;
         int around = 0;
         for (int at = 0; at < 9; ++at) around += steep(x + (at % 3) - 1, y + (at / 3) - 1) ? 1 : 0;
-        result[i][channel] = (around >= 5) ? code : code + std::clamp(filtered[i] + (GRAINS[level] * noise) - code, -2. * scale, 2. * scale);
+        const double change = std::clamp(filtered[i] + (GRAINS[level] * noise) - code, -2. * scale, 2. * scale);
+        result[i][channel] = {.code = (around >= 5) ? code : (code + change), .texture = around >= 5};
       }
     }
   }
@@ -396,10 +405,19 @@ Picture MadeSky(UINT width, UINT height) {
   return picture;
 }
 
-double WorstOff(const Result& result, const std::vector<std::array<double, 3>>& expected, bool srgb) {
+// `view`: the picture as the game's view gives it (the planted "view").
+double WorstOff(const Result& result, const std::vector<std::array<Expected, 3>>& expected, bool srgb, const Result& view) {
   double worst = 0.;
   for (size_t i = 0; i < expected.size(); ++i) {
-    for (int channel = 0; channel < 3; ++channel) worst = std::max(worst, Off(result.texels[i][channel], expected[i][channel], srgb));
+    for (int channel = 0; channel < 3; ++channel) {
+      const auto [code, texture] = expected[i][channel];
+      const uint16_t half = result.texels[i][channel];
+      if (texture) {
+        worst = std::max(worst, std::abs(FromHalf(half) - FromHalf(view.texels[i][channel])) / (Stored(code + 0.5, srgb) - Stored(code - 0.5, srgb)));
+      } else {
+        worst = std::max(worst, Off(half, code, srgb));
+      }
+    }
   }
   return worst;
 }
@@ -422,13 +440,21 @@ std::array<double, 2> OverLimit(const Result& result, const Picture& picture, do
 void Forms() {
   const Picture picture = MadeSky(1100, 700);
   constexpr DXGI_FORMAT SRGB = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+  std::vector<std::array<Expected, 3>> file(picture.texels.size());
+  for (size_t i = 0; i < file.size(); ++i) {
+    for (int channel = 0; channel < 3; ++channel) file[i][channel].code = picture.texels[i][channel];
+  }
+  BindSampler(D3D11_TEXTURE_ADDRESS_WRAP);
+  const Result view = Clean(picture, SRGB, 2, 1, "view");
+  const double view_off = WorstOff(view, file, true, view);
+  Bar(view_off <= 0.5, std::format("B1 the game's view on this card: {:.4f} codes off the formula (D3D allows 0.5)", view_off));
   for (const bool wraps : {true, false}) {
     BindSampler(wraps ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP);
     for (const int rounds : {1, 2}) {
       for (const int level : {1, 2, 3}) {
         if (!wraps && level != 2) continue;
         const Result result = Clean(picture, SRGB, level, rounds);
-        const double worst = WorstOff(result, Port(picture, level, rounds, wraps), true);
+        const double worst = WorstOff(result, Port(picture, level, rounds, wraps), true, view);
         const auto [over, alpha] = OverLimit(result, picture, level + 1.);
         const std::string name = std::format("level {}, {} round(s), x {}", level, rounds, wraps ? "repeats" : "clamps");
         Bar(worst <= 0.01, std::format("B1 {}: the port to {:.4f} codes", name, worst));
@@ -438,8 +464,8 @@ void Forms() {
   }
   BindSampler(D3D11_TEXTURE_ADDRESS_WRAP);
   const auto port = Port(picture, 2, 2, true);
-  for (const char* fault : {"n", "border", "whole"}) {
-    const double worst = WorstOff(Clean(picture, SRGB, 2, 2, fault), port, true);
+  for (const char* fault : {"n", "border", "whole", "formula"}) {
+    const double worst = WorstOff(Clean(picture, SRGB, 2, 2, fault), port, true, view);
     Bar(worst > 0.01, std::format("MUST FAIL B1, planted {}: {:.4f} codes", fault, worst));
   }
   const double grain_over = OverLimit(Clean(picture, SRGB, 2, 2, "grain_last"), picture, 3.)[0];
@@ -470,17 +496,16 @@ void Forms() {
   BindSampler(D3D11_TEXTURE_ADDRESS_WRAP);
 
   // B5 (b).
-  double worst = WorstOff(Clean(picture, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 2), port, false);
+  const Result unorm_view = Clean(picture, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 1, "view");
+  double worst = WorstOff(Clean(picture, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 2), port, false, unorm_view);
   Bar(worst <= 0.01, std::format("B5b the same bytes as a UNORM view: {:.4f} codes", worst));
-  worst = WorstOff(Clean(picture, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 2, "decode"), port, false);
+  worst = WorstOff(Clean(picture, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 2, "decode"), port, false, unorm_view);
   Bar(worst > 0.01, std::format("MUST FAIL B5b, the UNORM view decoded: {:.4f} codes", worst));
 
   // B5 (c).
-  std::vector<std::array<double, 3>> file(picture.texels.size());
-  for (size_t i = 0; i < file.size(); ++i) file[i] = {double(picture.texels[i][0]), double(picture.texels[i][1]), double(picture.texels[i][2])};
   for (const bool srgb : {true, false}) {
     const Result same = Clean(picture, srgb ? SRGB : DXGI_FORMAT_R8G8B8A8_UNORM, 2, 2, "no_change", 11);
-    worst = WorstOff(same, file, srgb);
+    worst = WorstOff(same, file, srgb, view);
     Bar(worst <= 0.01 && same.levels == 11, std::format("B5c no change, {} view: {:.4f} codes, {} mips of 11", srgb ? "sRGB" : "UNORM", worst, same.levels));
   }
 }
@@ -698,7 +723,12 @@ void StateKept() {
   }
   Bar(same, "B7 the context's state after each tile and after the mips is the game's");
   context->SetPredication(nullptr, FALSE);
-  const double worst = clean ? WorstOff(Read(clean.Get()), Port(picture, 2, 2, true), true) : 99.;
+  double worst = 99.;
+  if (clean) {
+    const Result copy = Read(clean.Get());
+    BindSampler(D3D11_TEXTURE_ADDRESS_WRAP);
+    worst = WorstOff(copy, Port(picture, 2, 2, true), true, Clean(picture, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 2, 1, "view"));
+  }
   Bar(worst <= 0.01, std::format("B7 the pass ran behind the game's predicate: the port to {:.4f} codes", worst));
   context->ClearState();
 }
@@ -785,7 +815,8 @@ float4 main(float4 position : SV_Position) : SV_Target {
   const float3 meant = 100.f + (at.x - 0.5f) / 36.3f + (at.y - 0.5f) / 181.f + float3(0.f, 1.f, 2.f) / 3.f;
   const float3 codes = (bare != 0.f) ? meant : sky.SampleLevel(linear_sampler, at / size, 0.f).rgb * 255.f;
   const float3 shown = (60.f + gain * (codes - 100.f)) / 255.f;
-  return float4(shown + dither * OutputDither(uint2(position.xy), shown) / 255.f, 1.f);
+  // Whole codes from here: a target may round up to 0.6 code away (Direct3D 11.3 specification, 3.2.3.6), and NVIDIA's cuts to 1/4096 first.
+  return float4(round((shown + dither * OutputDither(uint2(position.xy), shown) / 255.f) * 255.f) / 255.f, 1.f);
 }
 )";
   const auto meant = [](double x, double y, int channel) { return 100. + (x / 36.3) + (y / 181.) + (channel / 3.); };
