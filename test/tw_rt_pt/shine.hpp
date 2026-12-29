@@ -105,7 +105,7 @@ class ShineTest {
     Judge({.name = "a closed room, the records on, matched neighbours", .room = true, .mutant = "MUTANT_PSR_CHOICE_BY_DRAW", .psr = true, .matched = true});
     Judge({.name = "a closed room, the mirrors' records on", .room = true, .mutant = "MUTANT_F0_NO_GAMMA", .psr = true});
     const std::string split = "material_shine.hlsli";
-    Judge({.name = "a closed room", .room = true, .mutant = "FAULT_SHARED_BY_THE_MIXED_F0", .changes = {{split, "split.f0 = min(max(f0.r, max(f0.g, f0.b)), MATERIAL_DIELECTRIC);", "split.f0 = max(f0.r, max(f0.g, f0.b));"}},
+    Judge({.name = "a closed room", .room = true, .mutant = "FAULT_SHARED_BY_THE_MIXED_F0", .changes = {{split, "split.f0 = min(max(f0.r, max(f0.g, f0.b)), MATERIAL_DIELECTRIC);", "split.f0 = max(f0.r, max(f0.g, f0.b));"}, {split, "return 1.f / (1.f - split.f0);", "return 1.f / (1.f - min(split.f0, MATERIAL_DIELECTRIC));"}},
            .shown_in = {{.region = WHITE_HALF_METAL}}});
     Judge({.name = "a closed room", .room = true, .mutant = "FAULT_BOUNCES_BY_THE_MIXED_F0", .changes = {{split, "split.f0_square = MaterialF0Square(bright_matte, f0);", "split.f0_square = f0 * f0;"}},
            .shown_in = {{.region = WHITE_HALF_METAL, .shine = true}}});
@@ -926,6 +926,7 @@ class ShineTest {
     const std::vector<Row4> bounce = picture.Bounce();
     std::array<size_t, 2> pixels = {};  // the ground's, the tiles'
     std::array<size_t, 2> off = {};
+    size_t must = 0;  // of the tiles', where the whole sky is plainly wrong
     double least = 1.;
     for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
       const size_t region = RegionOf(positions[pixel]);
@@ -940,13 +941,14 @@ class ShineTest {
         const tw_lobe::Split split(roughness[pixel] / 255., f0, f0);
         right = split.FrontWhole(Dot(LobeNormalOf({normals[pixel][0], normals[pixel][1], normals[pixel][2]}, view), view)) * split.GameColour();
         least = std::min(least, right);
+        must += (std::abs(1. - right) > 0.004) ? 1 : 0;
       }
       ++pixels[kind];
       off[kind] += (std::abs(bounce[pixel][1] - right) <= 0.003) ? 0 : 1;
     }
-    // Seen steeply the right share is close to 1: the fault shows in the flatter part of the tiles alone (45 % of their pixels).
-    Check(pixels[0] >= 3000 && pixels[1] >= 5000 && off[0] == 0 && (faulty ? off[1] * 4 >= pixels[1] : off[1] == 0),
-          std::format("{}: off by more than 0.003 at {} of {} pixels of the matte ground and {} of {} of the tiles (their least share {:.3f})", title, off[0], pixels[0], off[1], pixels[1], least));
+    // Seen steeply the right share is close to 1: the fault shows in the flatter part of the tiles alone, there at every pixel.
+    Check(pixels[0] >= 3000 && pixels[1] >= 5000 && off[0] == 0 && must >= 3000 && (faulty ? off[1] >= must : off[1] == 0),
+          std::format("{}: off by more than 0.003 at {} of {} pixels of the matte ground and {} of {} of the tiles ({} must be with the whole sky; their least share {:.3f})", title, off[0], pixels[0], off[1], pixels[1], must, least));
   }
 
   // Where the camera sees the sky: no shine, no mark, and Ray Reconstruction's distance for nothing.
