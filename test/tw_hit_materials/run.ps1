@@ -15,6 +15,7 @@ param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
       [string]$GameData = 'C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data',
       [string]$Parts = 'RVBP', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 180)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $names = Get-PartNames $Parts 'R', 'V', 'B', 'P'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -58,7 +59,7 @@ function Invoke-Part([string]$Exe, [string[]]$Arguments, [string]$Output) {
                            -RedirectStandardOutput (Join-Path $OutDir $Output)
   $null = $process.Handle  # else the exit code is lost
   $ended = $process.WaitForExit($LimitS * 1000)
-  if (-not $ended) { $process.Kill() }
+  if (-not $ended) { Stop-CardProgram $process }
   Get-Content -LiteralPath (Join-Path $OutDir $Output) | Out-Host
   if (-not $ended) { "FAIL $Exe`: stopped after $LimitS s" | Out-Host }
   return $ended -and $process.ExitCode -eq 0

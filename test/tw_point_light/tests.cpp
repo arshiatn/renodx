@@ -91,6 +91,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "src/games/twattila/dxbc.hpp"
 #include "test/tw_light_table/table_reference.hpp"
 
@@ -811,13 +812,19 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
       if (shader->made == nullptr || !written(shader)) return 1;
     }
   }
+  // Those that read the game's map, not those that ask whether the rays trace a light: eight without a map ask it for their short shadow (torch_march.hlsli).
   size_t keeping = 0;
+  size_t asking = 0;
   for (const auto& entry : std::filesystem::directory_iterator(folder)) {
     std::ifstream file(entry.path(), std::ios::binary);
-    keeping += std::string(std::istreambuf_iterator<char>(file), {}).find("RtLocalLightTraced(") != std::string::npos ? 1 : 0;
+    const std::string text(std::istreambuf_iterator<char>(file), {});
+    if (text.find("t_point_light_shadow_map : register(") == std::string::npos) continue;
+    ++keeping;
+    asking += (text.find("RtLocalLightTraced(") != std::string::npos) ? 1 : 0;
   }
   const auto low_defs = static_cast<size_t>(std::ranges::count_if(shaders, [](const Shaders& each) { return each.variant->low_def; }));
-  say(keeping == shaders.size() && low_defs * 2 == keeping, Format("kept: %zu light shaders of the add-on keep the game's map, %zu are asked, %zu of them lowdef", keeping, shaders.size(), low_defs));
+  say(keeping == shaders.size() && asking == keeping && low_defs * 2 == keeping,
+      Format("kept: %zu light shaders of the add-on keep the game's map, %zu of them take the rays' word, %zu are asked, %zu of them lowdef", keeping, asking, shaders.size(), low_defs));
   // The rays' mask as the helper writes it: the pixels' words, below them each tile's list (the light 0 alone), at "All" the marker.
   constexpr UINT LISTS = H;
   constexpr UINT MASK_H = H + (((H + 7) / 8) * 2);
@@ -1280,6 +1287,7 @@ int main(int argc, char** argv) {
     transition(D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (FAILED(list->Close())) return failed("D3D12 list close");
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     ++fence_value;
     if (FAILED(queue->Signal(fence.Get(), fence_value)) || FAILED(fence->SetEventOnCompletion(fence_value, nullptr))) {

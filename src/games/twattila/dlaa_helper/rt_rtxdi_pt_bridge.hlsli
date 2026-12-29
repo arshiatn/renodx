@@ -886,8 +886,8 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // rays end there, so such a vertex is outside its paths.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli:96
 // RAB_GetPTSampleTargetPdfForSurface (the reflected radiance, BSDF x cosine).
-// The sky's light is worked out for `surface`, whoever brings the first surface's, not taken as stored [OURS, with 40: the game gives its sky by
-// the receiver's normal, so the two planes of a roof get different light from one direction; NVIDIA's sample keeps the stored
+// The sky's light is worked out for `surface`, whoever brings the first surface's, not taken as stored [OURS OP-004, 40: the game gives its sky
+// by the receiver's normal, so the two planes of a roof get different light from one direction; NVIDIA's sample keeps the stored
 // light, right for a sky by direction alone]. Only a sky's vertex lies that far here: the passes leave the lights' samples
 // out (PT\TemporalResampling.hlsli:228-231, PT\SpatialResampling.hlsli:145-148). The rule itself is NVIDIA's newest: a kept
 // endpoint, its light worked out for each receiver.

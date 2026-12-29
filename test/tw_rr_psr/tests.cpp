@@ -48,6 +48,7 @@
 #include <DirectXPackedVector.h>
 
 #include "../../src/games/twattila/dlaa_helper/rr_guides.hpp"
+#include "../tw_end_if_asked.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW mirror guides test";
 namespace {
@@ -104,6 +105,7 @@ class Card {
   bool Execute() {
     ID3D12CommandList* const list = list_.Get();
     if (FAILED(list_->Close())) return false;
+    tw_test::EndIfAsked();
     queue_->ExecuteCommandLists(1, &list);
     queue_->Signal(fence_.Get(), ++value_);
     fence_->SetEventOnCompletion(value_, nullptr);

@@ -7,7 +7,8 @@
 // rt_gi_final.hlsl, and rt_path.cs_6_5.hlsl with GI_RTXDI for the paths' part) over a flat ground of 1920 x 1080 bounce texels
 // (a 4K view at half scale), their initial samples from samples.cs_6_5.hlsl.
 // 0. The host's settings (rt_d3d12.hpp's source) are RTXPT 1.9.0's [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112], but for the
-//    bright spots: RTX Remix's filter of the shown light, RTXPT's boiling filter behind a test switch alone. The add-on's row starts at
+//    bright spots: RTX Remix's filter of the shown light, RTXPT's boiling filter behind a test switch alone, with NRD Exact Light
+//    RTXDI's own of 0.2 in their place [REF RTXDI-Library Source\ReSTIRGI.cpp:42-48]. The add-on's row starts at
 //    Ray Traced (rt_scene.hpp's source; the parts run Basic where they do not say it). The
 //    parts below run with the values read there. Its order, by the source alone (run wrong it would lose the device): the
 //    neighbour offsets' copy is recorded after every other piece is made, DI's and GI's, and GI's views change after a wait. And
@@ -130,6 +131,7 @@
 #define CONTROL_GI_FRESH  // the tests' arm's bit
 #include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_haze_curve.hpp"
 #include "../tw_shader_cache.hpp"
@@ -269,6 +271,7 @@ int main(int argc, char** argv) {
   const auto execute = [&]() {
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
@@ -637,6 +640,7 @@ int main(int argc, char** argv) {
   bool settings_found = !host.empty();
   // The value after `field` in the statement `block` begins, its shipped one where a test switch may take it away
   // ("((gi_off & <bit>) == 0) ? <value> : 0") or bring another ("((gi_off & <bit>) != 0) ? <the switch's> : <value>"; `switched`: that one).
+  // Where NRD Exact Light, a row that is off, has its own ("gi_exact ? <its> : (<the others>)"): the others.
   const auto host_value = [&](const char* block, const char* field, bool switched = false) {
     const size_t start = host.find(block);
     const size_t at = (start != std::string::npos) ? host.find(field, start) : std::string::npos;
@@ -645,7 +649,8 @@ int main(int argc, char** argv) {
       std::printf("   rt_d3d12.hpp has no %s after %s\n", field, block);
       return std::string();
     }
-    const std::string rest = host.substr(at + std::strlen(field), 120);
+    std::string rest = host.substr(at + std::strlen(field), 120);
+    if (rest.starts_with("gi_exact ? ")) rest.erase(0, rest.find(" : (") + 4);
     if (!rest.starts_with("((gi_off")) return rest;
     const bool brings_another = rest.find("!= 0)") < rest.find("? ");
     return rest.substr((brings_another && !switched) ? rest.find(" : ") + 3 : rest.find("? ") + 2);
@@ -698,8 +703,8 @@ int main(int argc, char** argv) {
                                       "failed = \"light surface's copy\"", "UploadNeighborOffsets(list, di_offsets_.Get()", "DropDi();", "WriteNullDiViews();"});
     std::printf("   the offsets' copies last, the views after the wait: %s\n", ordered ? "yes" : "NO");
     const bool filtered = in_order({"(((gi_off & (2u | 64u | 128u)) == 0 && !gi_exact) ? GI_FILTER_SHOWN : 0u)",
-                                    "(((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u)"});
-    std::printf("   the shown light filtered, by Ray Reconstruction's limits with it: %s\n", filtered ? "yes" : "NO");
+                                    "(((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u)", ".boil_strength = gi_exact ? 0.2f : ("});
+    std::printf("   the shown light filtered, by Ray Reconstruction's limits with it; with NRD Exact Light the kept samples, by RTXDI's 0.2: %s\n", filtered ? "yes" : "NO");
     std::ifstream row_file(repository + "\\src\\games\\twattila\\rt_scene.hpp", std::ios::binary);
     const std::string rows((std::istreambuf_iterator<char>(row_file)), std::istreambuf_iterator<char>());
     const size_t row = rows.find(".key = \"RayTracedReuseBalanced\"");

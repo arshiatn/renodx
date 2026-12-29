@@ -27,6 +27,7 @@
 
 #include "../no_dialogs.hpp"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 namespace tw_rrg {
 
@@ -312,6 +313,7 @@ class Card {
   void Execute() {
     if (FAILED(list_->Close())) lost_ = true;
     ID3D12CommandList* const lists[] = {list_.Get()};
+    tw_test::EndIfAsked();
     if (!lost_) queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
     fence_->SetEventOnCompletion(fence_value_, nullptr);

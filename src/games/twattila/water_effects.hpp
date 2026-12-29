@@ -547,8 +547,6 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
 
   using Tokens = std::vector<uint32_t>;
   constexpr uint32_t SATURATE = 1u << 13;
-  constexpr uint32_t OP_EXP = 25;
-  constexpr uint32_t OP_LOG = 47;
   constexpr uint32_t OP_SQRT = 75;
   const uint32_t mean = tokens[sum->temps_at + 1];  // the sum of the normals' x, z and up parts
   const uint32_t spread = mean + 1;                 // of the slopes' variances x x, z z and x z
@@ -683,7 +681,7 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
   emit(dxbc::OP_MAD, {into(scratch, Z | W), magnitude(sun, "xxxy", true), temp(scratch, "zzzw"), number(0.39894228f)});
   emit(dxbc::OP_MUL, {into(scratch, X | Y), temp(sun, "xyxx"), temp(sun, "xyxx")});
   emit(dxbc::OP_MUL, {into(scratch, X | Y), temp(scratch, "xyxx"), number(HALF_IN_BITS)});
-  emit(OP_EXP, {into(scratch, X | Y), temp(scratch, "xyxx")});
+  emit(dxbc::OP_EXP, {into(scratch, X | Y), temp(scratch, "xyxx")});
   emit(dxbc::OP_MAX, {into(sun, X), temp(sun, "xxxx"), number(0.f)});
   emit(dxbc::OP_MAX, {into(sun, Y), temp(sun, "yyyy", true), number(0.f)});
   emit(dxbc::OP_MAD, {into(scratch, Z | W), temp(scratch, "zzzw"), temp(scratch, "xxxy"), temp(sun, "xxxy")});
@@ -713,7 +711,7 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
   emit(dxbc::OP_MAD, {into(sun, X | Y), temp(scratch, "xyxx"), number(-2.f), temp(sun, "xyxx")});
   emit(dxbc::OP_DIV, {into(sun, X | Y), temp(sun, "xyxx"), temp(first, "xyxx")});
   emit(dxbc::OP_MUL, {into(sun, X | Y), temp(sun, "xyxx"), number(HALF_IN_BITS)});
-  emit(OP_EXP, {into(sun, X | Y), temp(sun, "xyxx")});
+  emit(dxbc::OP_EXP, {into(sun, X | Y), temp(sun, "xyxx")});
   emit(OP_SQRT, {into(first, X | Y), temp(first, "xyxx")});
   emit(dxbc::OP_MUL, {into(first, X | Y), temp(first, "xyxx"), temp(scratch, "zzzz")});
   emit(dxbc::OP_DIV, {into(sun, X | Y), temp(sun, "xyxx"), temp(first, "xyxx")});
@@ -799,7 +797,7 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
     emit(dxbc::OP_DP2, {into(second, X), temp(second, "xyxx"), temp(second, "xyxx")});
     emit(dxbc::OP_DP2, {into(second, Y), temp(second, "zwzz"), temp(second, "zwzz")});
     emit(dxbc::OP_MAX, {into(second, X), temp(second, "xxxx"), temp(second, "yyyy")});
-    emit(OP_LOG, {into(second, X), temp(second, "xxxx")});
+    emit(dxbc::OP_LOG, {into(second, X), temp(second, "xxxx")});
     emit(dxbc::OP_MUL | SATURATE, {into(second, W), temp(second, "xxxx"), number(0.125f)});
     emit(dxbc::OP_SAMPLE, {into(first, X | Y | Z | W), place, texture(WATER_SLOPES_SLOT), sampler}, extended);
     emit(dxbc::OP_SAMPLE, {into(second, X | Y | Z), place, texture(WATER_SQUARES_SLOT), sampler}, extended);

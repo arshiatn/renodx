@@ -97,6 +97,10 @@ enum class Method : uint8_t {
 // An upscaler in the helper: the same frame path, textures, jitter, render scale and object motion for all.
 constexpr bool Upscales(Method method) { return method >= Method::DLAA; }
 
+// The upscalers the host's sharpener (InstallSharpener) runs behind [NV: NRD-Sample a4f1be9 NRDSample.cpp:794-800, 3998-4026: NIS on
+// DLSS's, XeSS's or FSR's result]. Not FSR here: it brings AMD's own (RCAS), a second one would sharpen twice.
+constexpr bool HostSharpens(Method method) { return method == Method::DLAA || method == Method::XESS; }
+
 // A method that jitters the main view's camera and keeps its camera and depth each frame: SMAA T2x, TAA, an upscaler.
 constexpr bool Temporal(Method method) {
   return method == Method::SMAA_T2X || method == Method::TAA || Upscales(method);
@@ -193,7 +197,7 @@ struct Settings {
   float history_weight = 0.9f;   // TAA: the history's share each frame
   float sharpening = 0.25f;      // TAA, SMAA T2x
   float fsr_sharpness = 0.f;     // FSR's RCAS, 0-1 (0: off)
-  float dlss_sharpness = 0.f;    // DLSS's, by the host's sharpener (InstallSharpener), 0-1 (0: off)
+  float dlss_sharpness = 0.f;    // DLSS's and XeSS's, by the host's sharpener (InstallSharpener), 0-1 (0: off)
   uint32_t dlaa_preset = 0;      // DLAA: NVSDK_NGX_DLSS_Hint_Render_Preset (0: NVIDIA's)
   float render_scale = 1.f;      // DLAA below 1: DLSS (the 3D image drawn at this fraction of the display's size)
   bool effects_at_output = true;  // DLSS: the effects' resolutions follow the render scale (frame_history::effect_share)
@@ -3626,12 +3630,12 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     }
   }
   if (later) {
-    // DLSS's result sharpened once a frame, on the picture as the display shows it (Attila's hdr_to_screen: the display's
-    // encoding, in HDR PsychoV), before the UI and the HUD-less image [NV: NIS_Scaler.h, Pipeline Placement and Color Space
-    // and Ranges: after tone mapping, an SDR picture after its OETF].
+    // DLSS's result or XeSS's sharpened once a frame, on the picture as the display shows it (Attila's hdr_to_screen: the
+    // display's encoding, in HDR PsychoV), before the UI and the HUD-less image [NV: NIS_Scaler.h, Pipeline Placement and
+    // Color Space and Ranges: after tone mapping, an SDR picture after its OETF].
     if (auto* const sharpen = internal::sharpener.load(std::memory_order_relaxed);
         sharpen != nullptr && runtime.sharpened_frame != runtime.frame && runtime.upscaled_frame == runtime.frame
-        && runtime.settings.method == Method::DLAA && runtime.settings.dlss_sharpness > 0.f && runtime.settings.debug_view == 0u) {
+        && HostSharpens(runtime.settings.method) && runtime.settings.dlss_sharpness > 0.f && runtime.settings.debug_view == 0u) {
       runtime.sharpened_frame = runtime.frame;
       sharpen(native, target.Get(), runtime.settings.dlss_sharpness);
     }
@@ -3640,7 +3644,7 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   frame_trace::Mark("anti-aliasing done");
 }
 
-// The host's sharpening of DLSS's result (Settings::dlss_sharpness, above 0 when it is called): the output of the pass after
+// The host's sharpening of DLSS's and XeSS's result (Settings::dlss_sharpness, above 0 when it is called): the output of the pass after
 // the tone mapper, in place.
 inline void InstallSharpener(void (*sharpen)(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness)) {
   internal::sharpener.store(sharpen, std::memory_order_relaxed);

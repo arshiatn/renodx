@@ -1,10 +1,12 @@
-# DLSS Sharpness' NVSharpen pass against NVIDIA's shipped shader (tests.cpp; on the GPU, no window). -Architecture x86: as the
+# DLSS / XeSS Sharpness' NVSharpen pass against NVIDIA's shipped shader (tests.cpp; on the GPU, no window). -Architecture x86: as the
 # 32-bit add-on compiles it. The compile goes
 # through tools\tw's build queue, the run under a small shared ticket of its GPU lock (-NoLock: the caller holds it). Needs a
 # twattila build's include folder (hdr_to_screen, the swap chain shaders): -Include, by default build\twattila.include.
-param([string]$Include = '', [switch]$NoLock, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
+# -Shaders: another folder with src\games\twattila's shaders (a planted fault's: it must fail).
+param([string]$Include = '', [string]$Shaders = '', [switch]$NoLock, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if ($Shaders -eq '') { $Shaders = Join-Path $repairRoot 'src\games\twattila' }
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -23,7 +25,7 @@ if (-not $NoLock) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nis_sharpen (GPU)' -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2
 }
 try {
-  & (Join-Path $testBuild 'nis_sharpen.exe') (Join-Path $repairRoot 'src\games\twattila')
+  & (Join-Path $testBuild 'nis_sharpen.exe') $Shaders
   $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record }

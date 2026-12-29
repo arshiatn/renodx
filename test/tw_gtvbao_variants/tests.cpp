@@ -31,6 +31,15 @@
 // pixel a sample falls on, read there, its centre the place: vk_animated_clusters hbao_calc.comp.glsl:119-131). Pass, frozen before the
 // first run: no pixel over half a sector apart, and the planted fault, that pixel's depth at the sample's own place, over 100 pixels under
 // the white noise at full size.
+// `--flat` (R-745; run.ps1 -Flat): NVIDIA's bias of 0.1 against a surface's own plane (vk_animated_clusters hbao_calc.comp.glsl:66), with
+// the settings players have (12.5 m, 0.1 m, Auto Thickness, Quality 2, one direction, the depth levels) and a depth as Attila's (D24, 1 m to
+// 13000 m): open ground from 6 m and 25 m up, and a wall 4 m beside the camera; white noise at full size (Ray Reconstruction's), the tile's at
+// 3/4, half and quarter size. NVIDIA room: none: hers all have corners, and open ground needs no picture, its open share is 1. Pass, frozen
+// before the first run: in every stretch of distance up to 400 m a mean of at least 0.998. Then a kerb 5 cm high, 2.5 m before the camera, its exact
+// shade the view factor of its face, (1 - d / sqrt(d^2 + h^2)) / 2: 2 to 5 cm and 10 to 20 cm before it at least half of that under the white
+// noise; the tile's even steps of 12.5 m hardly find it (a fortieth of its shade, with the bias or without), so there at least half of what they
+// find without the bias. Planted faults: no bias (white noise: a stretch at 0.98 or less), a bias of 0.5 (the kerb is lost; not judged in the white
+// noise's near stretch, where most of the face stands higher).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -44,15 +53,19 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 namespace attila {
 #include "src/games/twattila/shared.h"
@@ -261,19 +274,28 @@ std::vector<double> Reference(const Scene& scene) {
 // A scene's depth, constants and target on the device: Draw gives one frame's AO.
 class Pass {
  public:
-  // `cleared_to_1`: the scene's depth is 1 - 0.1 / z, 1 the sky.
-  explicit Pass(const Scene& scene, bool cleared_to_1 = false) {
+  // What Draw asks of the pass.
+  attila::ShaderInjectData rows = {};
+
+  // z = `inverse`[0] / (depth x `inverse`[1] + `inverse`[2]): inv_projection's m32, m23, m33. By default the depth is 0.1 / z.
+  explicit Pass(const Scene& scene, std::array<float, 3> inverse = {0.1f, 1.f, 0.f}) {
+    rows.ssao_strength = 1.f;
+    rows.ssao_radius = 1.f;
+    rows.units_per_metre = 1.f;
+    rows.ssao_thickness = THICKNESS;
+    rows.ssao_quality = 2.f;
+    rows.ssao_directions = 2.f;
     const D3D11_TEXTURE2D_DESC depth_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
                                              .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     const D3D11_SUBRESOURCE_DATA depth_data = {.pSysMem = scene.depth.data(), .SysMemPitch = W * 4};
     ComPtr<ID3D11Texture2D> depth_texture;
     device->CreateTexture2D(&depth_desc, &depth_data, &depth_texture);
     device->CreateShaderResourceView(depth_texture.Get(), nullptr, &depth_view_);
-    // camera_VS_PS: inv_projection (c17-c20) z = 1 / (0.1 x depth), g_screen_size, g_viewport_dimensions.
+    // camera_VS_PS: inv_projection (c17-c20), g_screen_size, g_viewport_dimensions.
     std::array<float, 36 * 4> camera = {};
-    camera[19 * 4 + 3] = 0.1f;
-    camera[20 * 4 + 2] = cleared_to_1 ? -1.f : 1.f;
-    camera[20 * 4 + 3] = cleared_to_1 ? 1.f : 0.f;
+    camera[19 * 4 + 3] = inverse[0];
+    camera[20 * 4 + 2] = inverse[1];
+    camera[20 * 4 + 3] = inverse[2];
     for (const int reg : {27, 29}) {
       camera[reg * 4 + 0] = W;
       camera[reg * 4 + 1] = H;
@@ -308,15 +330,38 @@ class Pass {
     device->CreateTexture2D(&target_desc, nullptr, &staging_);
   }
 
+  // The pass's depth levels (depth_levels.hpp) by `shader`, bound from now on.
+  void MakeLevels(ID3D11ComputeShader* shader) {
+    constexpr UINT LEVELS = 5;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = W / 2, .Height = H / 2, .MipLevels = LEVELS, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32_UINT,
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+    ComPtr<ID3D11Texture2D> texture;
+    device->CreateTexture2D(&desc, nullptr, &texture);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &levels_);
+    context->CSSetShader(shader, nullptr, 0);
+    ComPtr<ID3D11ShaderResourceView> above;
+    for (UINT level = 0; level < LEVELS; ++level) {
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC write_desc = {.Format = desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = {.MipSlice = level}};
+      ComPtr<ID3D11UnorderedAccessView> write;
+      device->CreateUnorderedAccessView(texture.Get(), &write_desc, &write);
+      const std::array<ID3D11ShaderResourceView*, 2> inputs = {depth_view_.Get(), above.Get()};
+      context->CSSetUnorderedAccessViews(0, 1, write.GetAddressOf(), nullptr);
+      context->CSSetShaderResources(0, 2, inputs.data());
+      context->Dispatch(((desc.Width >> level) + 7) / 8, ((desc.Height >> level) + 7) / 8, 1);
+      const std::array<ID3D11ShaderResourceView*, 2> no_views = {};
+      ID3D11UnorderedAccessView* no_write = nullptr;
+      context->CSSetShaderResources(0, 2, no_views.data());
+      context->CSSetUnorderedAccessViews(0, 1, &no_write, nullptr);
+      const D3D11_SHADER_RESOURCE_VIEW_DESC read_desc = {.Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                         .Texture2D = {.MostDetailedMip = level, .MipLevels = 1}};
+      device->CreateShaderResourceView(texture.Get(), &read_desc, above.ReleaseAndGetAddressOf());
+    }
+  }
+
   // Frame `frame`'s AO into `values` (W x H; `scale` 2: at half size, in the corner; 4 / 3: at 3/4).
   void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values, float scale = 1.f) {
-    attila::ShaderInjectData injection = {};
-    injection.ssao_strength = 1.f;
-    injection.ssao_radius = 1.f;
-    injection.units_per_metre = 1.f;
-    injection.ssao_thickness = THICKNESS;
-    injection.ssao_quality = 2.f;
-    injection.ssao_directions = 2.f;
+    tw_test::EndIfAsked();  // the frame before this one was read back
+    attila::ShaderInjectData injection = rows;
     injection.ssao_auto_thickness = auto_thickness ? 1.f : 0.f;
     injection.ssao_frame = static_cast<float>(frame);
     injection.ssao_scale = scale;
@@ -337,6 +382,7 @@ class Pass {
     context->PSSetConstantBuffers(11, 1, history_buffer.GetAddressOf());
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
     context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
+    context->PSSetShaderResources(41, 1, levels_.GetAddressOf());
     context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
     const D3D11_VIEWPORT viewport = {.Width = std::round(W / scale), .Height = std::round(H / scale), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
@@ -353,7 +399,7 @@ class Pass {
   }
 
  private:
-  ComPtr<ID3D11ShaderResourceView> depth_view_;
+  ComPtr<ID3D11ShaderResourceView> depth_view_, levels_;
   std::array<ComPtr<ID3D11Buffer>, 2> buffers_;
   ComPtr<ID3D11VertexShader> vs_;
   ComPtr<ID3D11SamplerState> sampler_;
@@ -444,7 +490,7 @@ int main(int argc, char** argv) {
     }
     Scene scene = MakeScene(0.f);
     for (float& depth : scene.depth) depth = 1.f - depth;
-    Pass pass(scene, true);
+    Pass pass(scene, {0.1f, -1.f, 1.f});
     std::array<std::vector<float>, 5> drawn;
     constexpr float SECTOR = 1.f / (32.f * 4.f);  // one sector of one slice
     for (const auto& [scale, size] : {std::pair{1.f, "full size"}, std::pair{4.f / 3.f, "3/4 size"}, std::pair{2.f, "half size"}, std::pair{4.f, "quarter size"}}) {
@@ -481,6 +527,142 @@ int main(int argc, char** argv) {
       }
     }
     std::printf(failures == 0 ? "DIRECTION PASSED\n" : "DIRECTION: %d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+
+  if (argc > 4 && std::string(argv[4]) == "--flat") {
+    constexpr const char* BIAS = " || dot(normal, delta) < 0.1f * delta_length";
+    const std::array<std::vector<uint8_t>, 3> forms = {Compile(tree, {}, 0), Compile(tree, {}, 0, {"bitmask_ssao.hlsli", BIAS, ""}),
+                                                       Compile(tree, {}, 0, {"bitmask_ssao.hlsli", BIAS, " || dot(normal, delta) < 0.5f * delta_length"})};
+    const auto levels_source = ReadAll(tree / "src/games/twattila/depth_levels.cs_5_0.hlsl");
+    ComPtr<ID3DBlob> levels_code;
+    ComPtr<ID3D11ComputeShader> levels;
+    if (std::ranges::any_of(forms, [](const auto& code) { return code.empty(); }) || std::ranges::count(forms, forms[0]) != 1 || forms[1] == forms[2]
+        || FAILED(D3DCompile(levels_source.data(), levels_source.size(), "depth_levels", nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &levels_code, nullptr))
+        || FAILED(device->CreateComputeShader(levels_code->GetBufferPointer(), levels_code->GetBufferSize(), nullptr, &levels))) {
+      std::printf("FLAT: FAILED (a shader not compiled, or two the same)\n");
+      return 1;
+    }
+    std::array<ComPtr<ID3D11PixelShader>, 3> passes;
+    for (size_t form = 0; form < passes.size(); ++form) {
+      if (FAILED(device->CreatePixelShader(forms[form].data(), forms[form].size(), nullptr, &passes[form]))) return 1;
+    }
+    constexpr double NEAR_PLANE = 1.0;
+    constexpr double FAR_PLANE = 13000.0;
+    constexpr double DEPTHS = 16777215.0;
+    constexpr double KERB_AWAY = 2.5;
+    constexpr double KERB = 0.05;
+    // The view depth of a surface seen along (x, y, 1), 0 for none. `down`: the camera's pitch, `eye` metres over the ground.
+    const auto ground_at = [](double down, double eye, double y) {
+      const double fall = std::sin(down) - (y * std::cos(down));
+      return (fall > 0.0) ? (eye / fall) : 0.0;
+    };
+    constexpr double KERB_DOWN = 30.0 * 3.14159265358979 / 180.0;
+    constexpr double KERB_EYE = 1.7;
+    // The kerb's place along the ground from under the eye, for a view depth.
+    const auto along = [](double y, double z) { return z * (std::cos(KERB_DOWN) + (y * std::sin(KERB_DOWN))); };
+    struct Place {
+      const char* name;
+      std::function<double(double, double)> depth;
+    };
+    const std::array<Place, 4> places = {
+        Place{"open ground, eye 6 m, 12 degrees down", [&](double, double y) { return ground_at(12.0 * 3.14159265358979 / 180.0, 6.0, y); }},
+        Place{"open ground, eye 25 m, 25 degrees down", [&](double, double y) { return ground_at(25.0 * 3.14159265358979 / 180.0, 25.0, y); }},
+        Place{"a wall 4 m to the right", [](double x, double) { return (x > 0.0) ? (4.0 / x) : 0.0; }},
+        Place{"a kerb of 5 cm", [&](double, double y) {
+                const double ground = ground_at(KERB_DOWN, KERB_EYE, y);
+                if (ground > 0.0 && along(y, ground) < KERB_AWAY) return ground;
+                const double top = ground_at(KERB_DOWN, KERB_EYE - KERB, y);
+                return (top > 0.0 && along(y, top) >= KERB_AWAY) ? top : (KERB_AWAY / along(y, 1.0));
+              }}};
+    for (const Place& place : places) {
+      const bool kerb = &place == &places.back();
+      Scene scene;
+      scene.tan_half_y = std::tan(0.5f * 60.f * 3.14159265f / 180.f);
+      scene.tan_half_x = scene.tan_half_y * W / H;
+      scene.depth.resize(size_t{W} * H);
+      const auto direction = [&](double px, double py) {
+        return std::pair{((px / W * 2.0) - 1.0) * scene.tan_half_x, (1.0 - (py / H * 2.0)) * scene.tan_half_y};
+      };
+      for (UINT y = 0; y < H; ++y) {
+        for (UINT x = 0; x < W; ++x) {
+          const auto [across, up] = direction(x + 0.5, y + 0.5);
+          const double z = place.depth(across, up);
+          const double value = (z > 0.0) ? std::clamp(FAR_PLANE / (FAR_PLANE - NEAR_PLANE) * (1.0 - (NEAR_PLANE / z)), 0.0, 1.0) : 1.0;
+          scene.depth[size_t{y} * W + x] = static_cast<float>(std::round(value * DEPTHS) / DEPTHS);
+        }
+      }
+      Pass pass(scene, {static_cast<float>(NEAR_PLANE), static_cast<float>(-(FAR_PLANE - NEAR_PLANE) / FAR_PLANE), 1.f});
+      pass.rows.ssao_radius = 12.5f;
+      pass.rows.units_per_metre = 1.f;
+      pass.rows.ssao_thickness = 0.1f;
+      pass.rows.ssao_directions = 0.f;
+      pass.MakeLevels(levels.Get());
+      // The stretches: view depths, or the metres before the kerb.
+      const std::vector<std::array<double, 2>> stretches =
+          kerb ? std::vector<std::array<double, 2>>{{0.02, 0.05}, {0.1, 0.2}} : std::vector<std::array<double, 2>>{{0.0, 25.0}, {25.0, 100.0}, {100.0, 400.0}};
+      std::printf("%s\n", place.name);
+      for (const auto& [scale, white, size] : {std::tuple{1.f, true, "full size, white noise"}, std::tuple{4.f / 3.f, false, "3/4 size, the tile's"}, std::tuple{2.f, false, "half size, the tile's"},
+                                               std::tuple{4.f, false, "quarter size, the tile's"}}) {
+        std::array<std::array<double, 3>, 3> sums = {};  // form, stretch
+        std::array<double, 3> exact = {};
+        std::array<uint64_t, 3> pixels = {};
+        std::vector<float> drawn;
+        for (size_t form = 0; form < passes.size(); ++form) {
+          if (form == 2 && !kerb) continue;
+          for (int frame = 1; frame <= 6; ++frame) {
+            pass.Draw(passes[form].Get(), white ? -frame : frame, true, &drawn, scale);
+            for (UINT y = 0; y < std::lround(H / scale); ++y) {
+              for (UINT x = 0; x < std::lround(W / scale); ++x) {
+                const auto [across, up] = direction((x + 0.5) * scale, (y + 0.5) * scale);
+                const double z = place.depth(across, up);
+                if (z <= 0.0) continue;
+                const double where = kerb ? (KERB_AWAY - along(up, z)) : z;
+                for (size_t i = 0; i < stretches.size(); ++i) {
+                  if (where < stretches[i][0] || where >= stretches[i][1]) continue;
+                  sums[form][i] += drawn[size_t{y} * W + x];
+                  if (form != 0) continue;
+                  ++pixels[i];
+                  exact[i] += 0.5 * (1.0 - (where / std::hypot(where, KERB)));
+                }
+              }
+            }
+          }
+        }
+        double darkest = 1.0;
+        for (size_t i = 0; i < stretches.size(); ++i) {
+          if (pixels[i] < 10000) {
+            std::printf("  %s, stretch %zu: %llu pixels, not judged\n", size, i + 1, static_cast<unsigned long long>(pixels[i]));
+            continue;
+          }
+          const auto count = static_cast<double>(pixels[i]);
+          const double open = sums[0][i] / count;
+          const double without = sums[1][i] / count;
+          darkest = std::min(darkest, without);
+          if (kerb) {
+            const double shade = exact[i] / count;
+            const double wide = sums[2][i] / count;
+            const double needed = 0.5 * (white ? shade : (1.0 - without));
+            const bool ok = 1.0 - open >= needed;
+            const bool caught = 1.0 - wide < needed;
+            const bool fault_judged = i == 1 || !white;
+            std::printf("  %s, %.0f to %.0f cm before it: shade %.4f, exact %.4f: %s; without the bias %.4f; CONTROL a bias of 0.5 %.4f: %s\n", size, 100.0 * stretches[i][0],
+                        100.0 * stretches[i][1], 1.0 - open, shade, ok ? "ok" : "FAIL", 1.0 - without, 1.0 - wide,
+                        fault_judged ? (caught ? "ok" : "FAIL") : "not judged");
+            failures += (ok ? 0 : 1) + ((fault_judged && !caught) ? 1 : 0);
+          } else {
+            const bool ok = open >= 0.998;
+            std::printf("  %s, %.0f to %.0f m: mean %.4f: %s; without the bias %.4f\n", size, stretches[i][0], stretches[i][1], open, ok ? "ok" : "FAIL", without);
+            failures += ok ? 0 : 1;
+          }
+        }
+        if (!kerb && white) {
+          std::printf("  CONTROL without the bias the darkest stretch is %.4f (at most 0.98): %s\n", darkest, (darkest <= 0.98) ? "ok" : "FAIL");
+          failures += (darkest <= 0.98) ? 0 : 1;
+        }
+      }
+    }
+    std::printf(failures == 0 ? "FLAT PASSED\n" : "FLAT: %d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
 

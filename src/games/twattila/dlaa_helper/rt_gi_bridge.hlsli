@@ -271,13 +271,13 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface prev
 
 // [REF RtxdiApplicationBridge.hlsli:797-803: the luminance of the reflected light.]
 // With GI_EXACT_WEIGHTS (NRD Exact Light, beside the ray-traced bias correction) the chosen sample's weight at another surface than the
-// pass's own is its light there x the Jacobian of the move to it, 0 where the sample turns its back: RTXDI's rule for ReSTIR PT, the merge's
-// Jacobian whole beside it (RAB_ValidateGISampleWithJacobian) [NV: RTXDI-Library Include\Rtxdi\PT\SpatialResampling.hlsli:199-216, :261-284,
-// PT\TemporalResampling.hlsli:342-359; Lin et al. 2022, "Generalized Resampled Importance Sampling", (35), (36)]. RTXDI's GI passes ask for
-// the light alone, and their ray ends just before the sample: a pixel behind a thin sheet then counts as one that could have found the lit
-// side, and beside walls without thickness, leaves, cloth and sails up to a quarter of the light is gone (NVIDIA's plain room with cloth).
-// [OURS: the join. NVIDIA's programs run these GI passes with the plain weight and limits (RTXPT RtxdiApplicationBridge.hlsli:785-795,
-// FullSample RAB_SpatialHelpers.hlsli:37-48, RTX Remix ResamplingFunctions.slangh:1515-1541).]
+// pass's own is its light there x the Jacobian of the move to it, 0 where the sample turns its back [NV: Lin et al. 2022, "Generalized
+// Resampled Importance Sampling", (35), (36), for every move; 7.4: ReSTIR GI's is the reconnection at the first hit, (52) its Jacobian;
+// RTXDI-Library Include\Rtxdi\PT\SpatialResampling.hlsli:199-216, :261-284, PT\TemporalResampling.hlsli:342-359] [REF in ReSTIR GI passes:
+// ZetaRay 73deb25 ReSTIR_GI\Resampling.hlsli TemporalResample1], the merge's Jacobian whole beside it (RAB_ValidateGISampleWithJacobian).
+// RTXDI's GI passes ask for the light alone (limits: RTXPT RtxdiApplicationBridge.hlsli:785-795), and their ray ends just before the sample:
+// a pixel behind a thin sheet then counts as one that could have found the lit side, and beside walls without thickness, leaves, cloth and
+// sails up to a quarter of the light is gone (NVIDIA's plain room with cloth).
 float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
 #if defined(GI_EXACT_WEIGHTS)
   const float jacobian = (any(surface.position != gi_today.position)

@@ -38,7 +38,7 @@ Anti-aliasing and sharpening
   MIT License. [SMAA_LICENSE.txt]
 - CMAA2: Filip Strugar, Copyright (c) 2018 Intel Corporation, Apache License 2.0. Changed by this mod.
   [APACHE_LICENSE-2.0.txt] It uses a part of Microsoft's MiniEngine, MIT License. [CMAA2_LICENSE_MINIENGINE.txt]
-- DLSS Sharpness: NVIDIA Image Scaling 1.0.3, Copyright (c) 2022-2023 NVIDIA CORPORATION & AFFILIATES, MIT License.
+- DLSS / XeSS Sharpness: NVIDIA Image Scaling 1.0.3, Copyright (c) 2022-2023 NVIDIA CORPORATION & AFFILIATES, MIT License.
   [NIS_LICENSE.txt]
 - The soldiers' triangle numbers on AMD's RX 5000 cards: meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine,
   MIT License. [MESHOPTIMIZER_LICENSE.md]

@@ -13,15 +13,16 @@
 // the hit distance of the path the reuse took told for the pixel's own draw's, a matte draw's told too, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
 // also with matched neighbours, and with what the mirrors show recorded: with the preset's neighbours under a moving eye, and with matched
 // ones; the planted fault there: a choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
-// never by what the mirror shows. Where the reuse looks for a mirror's pixel last frame; planted faults: by the pixel's own draw, never by
-// what the mirror shows. The kernels without the shine's code (PT_MATTE) give every bit of the whole ones' in a frame without it;
-// planted fault: a frame with it runs them. So do the _omm ones (cs_6_9), which a card with DXR 1.2 runs, with their sums done as written
-// (STRICT_DEFINE); as they ship the driver fuses other sums in the one than in the other, and the bar is the one with haze. Planted
-// fault in both: 1 % more light in their PT_MATTE form alone.
+// never by what the mirror shows. Where the reuse looks for a mirror's pixel last frame, without the hits' materials and with them; planted
+// faults in each: by the pixel's own draw, never by what the mirror shows. The kernels without the shine's code (PT_MATTE) give every bit
+// of the whole ones' in a frame without it; planted fault: a frame with it runs them. So do the _omm ones (cs_6_9), which a card with
+// DXR 1.2 runs, with their sums done as written (STRICT_DEFINE); as they ship the driver fuses other sums in the one than in the other,
+// and the bar is the one with haze. Planted fault in both: 1 % more light in their PT_MATTE form alone.
 //
 // NVIDIA room: Khronos' MetalRoughSpheresNoTextures against NVIDIA's vk_gltf_renderer (the maintainer's rooms.py) asks for the matte sky given to
 // both lobes, a replayed sky counted twice, F0 without its gamma and the preset's cut on a dark metal. What stands here it can not show: the
 // unjoined draw is gone in a large picture (1.05 here, 1.00 at 1280 x 720), the lost F0 is noise, a surface point's place too small, the rest is what a denoiser is told.
+// Nor can any room's light show where the reuse looks: a mirror that takes a neighbour's path, shifted to its own surface, is noisier, not darker.
 //
 // The part `haze` (R-2673): the same room through the game's battle fog on every part of a path, every reuse on. Paths of three
 // surfaces of 0.5 with a light of 0.5 under a fog that leaves half of a later part's light and adds 1.5 (tw_haze_curve.hpp HALF): 1.59375
@@ -72,6 +73,7 @@
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
+#include "./slots.hpp"
 #include "./temporal.hpp"
 
 namespace tw_rt_pt {
@@ -599,6 +601,13 @@ class ShineTest {
       planes[name] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, format);
       picture->added[name] = {.resource = planes[name].Get(), .format = format};
     }
+    return planes;
+  }
+  // The same for the builds with the hits' materials: with what stands at a mirror's pixel (pt_psr_picture).
+  std::map<std::string, ComPtr<ID3D12Resource>> BindPlanes(Picture* picture) const {
+    std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(picture);
+    planes["pt_psr_picture"] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    picture->added["pt_psr_picture"] = {.resource = planes["pt_psr_picture"].Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
     return planes;
   }
   static void Set(const Case& at, Chain* chain) {
@@ -1152,14 +1161,36 @@ class ShineTest {
   // Where the temporal pass looks for a pixel last frame, the eye moving by 0.1 m: told by whose path the pixel took over (every path of
   // the first frame has its pixel's seed). The metal mirror takes them from where its picture was; polished stone, whose mirror has a matte
   // lobe beside it, from where the surface was, whatever the pixel itself drew. Planted faults: every record counts (RTXDI FullSample's
-  // form; about 1 in 19 of the stone's then come from the picture's place), and none.
+  // form; about 1 in 19 of the stone's then come from the picture's place), and none. The same with the hits' materials (RT_HIT_MATERIALS,
+  // walls without one), where the first pass keeps the picture's place (pt_psr_picture) and the search takes it from there (PtPictureOf).
   void LooksInOnePlace() const {
-    for (const std::string mutant : {"", "MUTANT_PSR_SEARCH_BY_DRAW", "MUTANT_PSR_SEARCH_NEVER"}) {
-      const std::string title = "Shine, where the reuse looks last frame: ";
+    struct Search {
+      std::string fault;  // a define, or what `changes` do
+      bool never = false;  // the fault: no picture is asked; else every draw's
+      bool materials = false;
+      std::vector<TextChange> changes = {};
+    };
+    const std::string bridge = "rt_rtxdi_pt_bridge.hlsli";
+    const std::vector<Search> searches = {
+        {},
+        {.fault = "MUTANT_PSR_SEARCH_BY_DRAW"},
+        {.fault = "MUTANT_PSR_SEARCH_NEVER", .never = true},
+        {.materials = true},
+        {.fault = "every mirror's draw keeps a picture", .materials = true, .changes = {{bridge, "if (primary) lone = mirrored && PtLobesOf(from).matte <= 1e-5f;", "if (primary) lone = mirrored;"}}},
+        {.fault = "the kept picture never asked", .never = true, .materials = true, .changes = {{bridge, "if (PtPictureOf(pixel, surface, normal, place)) {", "if (false) {"}}},
+    };
+    for (const auto& [fault, never, materials, changes] : searches) {
+      const std::string title = std::format("Shine, where the reuse looks last frame{}: ", materials ? ", the hits' materials read" : "");
       Picture picture(gpu_, repository_, include_);
-      const Case at = {.name = "the places", .room = true, .mutant = mutant};
+      const Case at = {.name = "the places", .room = true, .mutant = changes.empty() ? fault : "", .changes = changes};
       if (!Fill(&picture, at)) return Check(false, title + "the scene");
-      const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(&picture);
+      ComPtr<ID3D12Resource> hit_frame;
+      if (materials) {
+        const std::vector<std::string> furnace = picture.module_defines;
+        hit_frame = GiveMaterial(gpu_, repository_, {.there = 0}, &picture);
+        picture.module_defines.insert(picture.module_defines.end(), furnace.begin(), furnace.end());
+      }
+      const std::map<std::string, ComPtr<ID3D12Resource>> planes = materials ? BindPlanes(&picture) : BindMirrorPlanes(&picture);
       Chain chain(&picture);  // the temporal pass is its only reuse
       chain.frame.lobes = true;
       chain.frame.shine_whole = true;
@@ -1204,11 +1235,11 @@ class ShineTest {
       const std::string text = std::format("{}the metal mirror's paths from the picture's place {}, from the surface's {}; polished stone's {} and {}", title, metal.by_picture, metal.by_surface, stone.by_picture, stone.by_surface);
       const size_t metals = metal.by_picture + metal.by_surface;
       const size_t stones = stone.by_picture + stone.by_surface;
-      if (mutant.empty()) {
+      if (fault.empty()) {
         Check(metals >= 500 && stones >= 500 && metal.by_surface * 100 <= metals && stone.by_picture * 100 <= stones, text);
       } else {
-        const bool seen = (mutant == "MUTANT_PSR_SEARCH_NEVER") ? metal.by_surface * 2 >= metals : stone.by_picture * 50 >= stones;
-        Check(metals >= 500 && stones >= 500 && seen, std::format("{} is seen: {}", mutant, text));
+        const bool seen = never ? metal.by_surface * 2 >= metals : stone.by_picture * 50 >= stones;
+        Check(metals >= 500 && stones >= 500 && seen, std::format("{} is seen: {}", fault, text));
       }
     }
   }

@@ -14,6 +14,7 @@ param([string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-
       [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults', 'time', 'ropes', 'waves')][string]$Which = 'both',
       [switch]$Quiet, [int]$LimitS = 480)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 $external = Join-Path $repairRoot 'external'
@@ -168,7 +169,7 @@ foreach ($run in $runs) {
     $test = Start-Process -FilePath (Join-Path $OutDir "late_light_$program.exe") -NoNewWindow -PassThru -RedirectStandardOutput $log -ArgumentList "`"$Dumps;$DumpsTdd`"", "`"$twattila`"", $mode
     $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
     if (-not $test.WaitForExit($LimitS * 1000)) {
-      Stop-Process -Id $test.Id -Force -Confirm:$false
+      Stop-CardProgram $test
       throw "$mode`: stopped after $LimitS s (-LimitS)"
     }
     $failed += [Math]::Abs($test.ExitCode)

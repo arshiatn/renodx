@@ -7928,7 +7928,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       runtime.plain_resolves = UINT64_MAX;
     }
     // A bounce without the paths' sky and those lights stands for a miss as long as one with them: the game draws both itself. Not where
-    // this frame's request was to bring the sky (path_ambient_on; a caller starts its average anew there), nor with the row off. [OURS, as
+    // this frame's request was to bring the sky (path_ambient_on; a caller starts its average anew there), nor with the row off. [OURS OP-212, as
     // the kept bounce itself: NVIDIA's samples trace in every frame they draw.]
     const bool plain = runtime.settings.light_bounce && runtime.bounced_plain && !runtime.path_ambient_on && RaysBounceLately();
     if (!traced_kept || (!replacing && !torches_dark && !plain) || !torches_once || runtime.bounce_size != std::array{width, height}

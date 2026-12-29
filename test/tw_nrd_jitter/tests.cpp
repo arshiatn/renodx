@@ -59,6 +59,7 @@
 
 #include "nrd_d3d12.hpp"
 #include "tw_device.hpp"
+#include "tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 using twattila::dlaa_helper::Nrd12;
@@ -207,6 +208,7 @@ struct Card {
   bool Submit() {
     if (FAILED(list->Close())) return false;
     ID3D12CommandList* const lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     return Wait() && SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(allocator->Reset()) && SUCCEEDED(list->Reset(allocator.Get(), nullptr));
   }

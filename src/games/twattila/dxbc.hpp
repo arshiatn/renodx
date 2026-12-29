@@ -67,6 +67,7 @@ constexpr uint32_t OP_ITOF = 43;
 constexpr uint32_t OP_LABEL = 44;
 constexpr uint32_t OP_LD = 45;
 constexpr uint32_t OP_LD_MS = 46;
+constexpr uint32_t OP_LOG = 47;
 constexpr uint32_t OP_LOOP = 48;
 constexpr uint32_t OP_LT = 49;
 constexpr uint32_t OP_MAD = 50;
