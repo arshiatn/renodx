@@ -90,6 +90,11 @@ $Faults = @(
   # Cloth known by its picture. Wiring: the picture's row is another's; every draw of the shader; each side its own triangles; a leaf's flag; the game's
   # alpha test wins; a new mesh is not asked; asked at each draw; what the pixel shader is in the mesh's key, which the shadow pass has not.
   @{ Name = 'table_row'; Cell = 'awning'; File = 'cloth_table.hpp'; From = '.key = 0x30F3506135A4D6D8,'; To = '.key = 0x30F3506135A4D6D9,' },
+  # The carried flags, the game's and The Dawnless Days': a picture whose row is another's; its whole picture is cloth, the pole with it.
+  @{ Name = 'flag_row_missing'; Cell = 'awning'; File = 'cloth_table.hpp'; From = '.key = 0xF4D1063E1866D2A6,'; To = '.key = 0xF4D1063E1866D2A7,' },
+  @{ Name = 'flag_whole_picture'; Cell = 'awning'; File = 'cloth_table.hpp'; From = '.key = 0xF4D1063E1866D2A6, .width = 512, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = LABARUM'; To = '.key = 0xF4D1063E1866D2A6, .width = 512, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = WHOLE' },
+  @{ Name = 'tdd_row_missing'; Cell = 'awning'; File = 'cloth_table.hpp'; From = '.key = 0xE25CD986AD155266,'; To = '.key = 0xE25CD986AD155267,' },
+  @{ Name = 'tdd_whole_picture'; Cell = 'awning'; File = 'cloth_table.hpp'; From = '.key = 0xE25CD986AD155266, .width = 2048, .height = 2048, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 12, .mask = HANGING'; To = '.key = 0xE25CD986AD155266, .width = 2048, .height = 2048, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 12, .mask = WHOLE' },
   @{ Name = 'whole_shader'; Cell = 'awning'; From = 'if (!cloth_table::Fits(width, height, family, mips)) return cloth_table::NONE;'; To = 'if (!cloth_table::Fits(width, height, family, mips)) return cloth_table::WHOLE;' },
   @{ Name = 'twice_set'; Cell = 'awning'; From = '((thin && BoundCullMode(native) != D3D11_CULL_NONE) ?'; To = '(((thin || cloth != cloth_table::NONE) && BoundCullMode(native) != D3D11_CULL_NONE) ?' },
   @{ Name = 'foliage_set'; Cell = 'awning'; From = '| (foliage ? dlaa_bridge::RT_FOLIAGE : 0u) | ((placed'; To = '| ((foliage || cloth != cloth_table::NONE) ? dlaa_bridge::RT_FOLIAGE : 0u) | ((placed' },
