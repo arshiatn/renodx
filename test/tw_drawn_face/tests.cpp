@@ -336,7 +336,7 @@ void TestTarget(const std::string& source, const std::string& functions) {
     Require(found == 2, "both torch rays are aimed again");
     text = Changed(text, "  const float vertex_distance = distance(position, start);\n", "  const float vertex_distance = distance(position, surface.position);\n");
     text = Changed(text, "PT_VERTEX_DIRECTION((position - start) / max(vertex_distance, 1e-6f));", "PT_VERTEX_DIRECTION((position - surface.position) / max(vertex_distance, 1e-6f));");
-    text = Changed(text, "    direction = hit - start;\n    reach = length(direction);\n", "    direction *= reach;\n    reach = length(direction);\n");
+    text = Changed(text, "    direction = hit - start;\n    reach = length(direction);\n", "    direction *= reach + left_out;\n    reach = length(direction);\n");
     return Changed(text, "    direction = EyePlace(sample_position) - start;\n", "    direction = to_sample;\n");
   }();
   struct Row {
