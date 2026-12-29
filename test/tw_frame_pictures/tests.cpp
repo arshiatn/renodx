@@ -22,6 +22,8 @@
 // recording's own light. The scene right before the upscaler (behind the second blur, the fog, the water and the smoke) is judged where no
 // torch reaches: the torches drawn before the pass had their ray-traced shadows bound behind the recorder's back too. Where they reach is
 // what changes in the scene over its instanced draws (the lights' volumes) behind the last copy of it that is laid in.
+// RED in the frames of 12-23: their ray-traced fog (rt_fog.hlsli t43 to t45) was bound behind the recorder's back as well, so the fog draw
+// is another one wherever the sun is shadowed or a torch glows in the air. A frame whose recorder holds what our hooks bind has to be green.
 // The arms and their bars (apart: other bytes; at most 1 pixel in 100,000):
 //   recording  the recorded shader, then the recording's own light of the pass laid in: the first blur is the recording's, and so is the
 //              scene where no torch reaches.
