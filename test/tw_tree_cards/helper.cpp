@@ -17,9 +17,11 @@
 //           no game: the play ends with exit 0, its log says that both trees' cards stand, and the last frame's sun and AO are the live
 //           helper's, byte for byte. VOID unless the placed cards darken the ground (as in `undrawn`). Planted in the take, each must end the play
 //           with "far trees could not be baked again": the leafy tree's data 16 bytes shorter; its leaves under a number that was not recorded.
-//   All with no message of D3D12's debug layer where RENODX_TW_D3D12_DEBUG asks for it (picture and scene in run.ps1).
+//   all     (all_parts.hpp) The cards beside the hits' materials, water, a torch and the paths with NVIDIA's denoiser pair, another size, a new scene.
+//   All with no message of D3D12's debug layer where RENODX_TW_D3D12_DEBUG asks for it (picture, scene and all in run.ps1).
 // Planted faults, by RENODX_TW_TEST_TREE_CARDS in the helper: `fault=states` (scene: the add-on is not told that the cards went) and
-// `fault=sweep` (undrawn: the cards go with the unseen meshes).
+// `fault=sweep` (undrawn: the cards go with the unseen meshes), and `fault=heaps`
+// (all: a step of a bake leaves the frame's list without the masks' samplers and with the first table; the layer has to say it).
 #include "../no_dialogs.hpp"
 
 #include <d3d11_4.h>
@@ -50,6 +52,7 @@
 #include "src/games/twattila/dlaa_bridge.hpp"
 #include "src/games/twattila/dlaa_helper/rt_recording.h"
 #include "src/games/twattila/hit_texture_pages.hpp"
+#include "src/games/twattila/rt_material_forms.h"
 #include "src/games/twattila/tree_species.h"
 #include "test/tw_helper_log.hpp"
 
@@ -220,6 +223,11 @@ struct Host {
     const D3D11_BOX corner_box = {0, 0, 0, static_cast<UINT>(corners.size()), 1, 1};
     context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), bridge_api::RT_TRANSFER_WIDTH * 16, 0);
 
+    MakeStaging();
+  }
+  // For the pictures of the set that stands now.
+  void MakeStaging() {
+    const auto& bridge = bridge_api::bridge;
     const std::array<ID3D11Texture2D*, 2> pictures = {bridge.rt_visibility.texture.Get(), bridge.rt_ambient.texture.Get()};
     for (size_t index = 0; index < pictures.size(); ++index) {
       D3D11_TEXTURE2D_DESC desc = {};
@@ -228,7 +236,7 @@ struct Host {
       desc.BindFlags = 0;
       desc.MiscFlags = 0;
       desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      Need(device->CreateTexture2D(&desc, nullptr, &staging[index]), "a picture to read");
+      Need(device->CreateTexture2D(&desc, nullptr, staging[index].ReleaseAndGetAddressOf()), "a picture to read");
     }
   }
   std::array<float, 16> view_projection = {};
@@ -243,8 +251,8 @@ struct Host {
   [[nodiscard]] uint32_t State(size_t tree) const { return std::atomic_ref(block->states[tree]).load(std::memory_order_acquire); }
   [[nodiscard]] bool BothAre(trees::State state) const { return State(0) == state && State(1) == state; }
 
-  // One request that the helper answered. A tree goes before it, only at STATE_NONE (tree_species.hpp Send).
-  void Request(uint32_t kept_frames, bool with_card = false) {
+  // What goes before a request: the leaves' picture and a tree, only at STATE_NONE (tree_species.hpp Send).
+  void SendTree() {
     const uint32_t picture = writer.Use(leaves.Get(), hit::DEFINE_KEEP_TOP);
     if (picture == HIT_TEXTURE_NONE) End("the leaves have no number");
     if (!writer.Keep(picture)) End("the leaves are not kept");
@@ -269,6 +277,10 @@ struct Host {
         break;
       }
     }
+  }
+  // One request that the helper answered.
+  void Request(uint32_t kept_frames, bool with_card = false) {
+    SendTree();
     const std::array<bridge_api::RtPlacement, 1> placed = {{{.key = trees::CardMeshKey(own[1].head.species), .first_vertex = CARD_ROWS, .instances = 1, .flags = bridge_api::RT_PLACE_CARD}}};
     const ULONGLONG until = GetTickCount64() + 60000;
     while (!bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_AMBIENT_OCCLUSION | bridge_api::RT_DETAILS | bridge_api::RT_MICROMAPS,
@@ -325,6 +337,8 @@ struct Host {
     return 0;
   }
 };
+
+#include "./all_parts.hpp"
 
 std::vector<std::string> Lines(const std::string& path) {
   std::ifstream file(path);
@@ -460,8 +474,8 @@ void JudgeTake(const std::filesystem::path& take) {
 int main(int argc, char** argv) {
   const std::string cell = (argc > 1 ? argv[1] : "");
   const std::string word = (argc > 2 ? argv[2] : "");
-  if ((cell != "picture" && cell != "scene" && cell != "undrawn" && cell != "record") || (cell == "picture" && word != "a" && word != "b" && word != "block")) {
-    std::printf("helper picture <a|b|block> | scene [fault=states] | undrawn [fault=sweep] | record\n");
+  if ((cell != "picture" && cell != "scene" && cell != "undrawn" && cell != "record" && cell != "all") || (cell == "picture" && word != "a" && word != "b" && word != "block")) {
+    std::printf("helper picture <a|b|block> | scene [fault=states] | undrawn [fault=sweep] | record | all [fault=heaps]\n");
     return 2;
   }
   // The helper takes this process's environment.
@@ -508,6 +522,8 @@ int main(int argc, char** argv) {
       Check(alike * 100 >= PICTURE_REQUESTS * 99, std::format("two plays without a block are alike in {} of {} requests", alike, PICTURE_REQUESTS));
       Check(apart == 0, std::format("the bakes beside them change no picture ({} of {} apart)", apart, alike));
     }
+  } else if (cell == "all") {
+    baked = PlayAllParts(&host);
   } else {
     if (cell == "scene") {
       for (uint32_t request = 0; request < WARM_UP; ++request) {
@@ -563,8 +579,10 @@ int main(int argc, char** argv) {
     }
   }
   // The helper writes a request's lines after its work is sent, and is ended below: with one more run, the judged one's are in the log.
-  host.Request(KEPT_FRAMES);
-  host.Look();
+  if (cell != "all") {  // it has a set and a request of its own, and ends with such a run
+    host.Request(KEPT_FRAMES);
+    host.Look();
+  }
   std::printf("  %s\n", bridge_api::TraceStatus().c_str());
   host.writer.Reset();
   bridge_api::Shutdown();  // else its helper still has the log
@@ -587,10 +605,11 @@ int main(int argc, char** argv) {
                      || std::ranges::any_of(log, [](const std::string& line) { return line.find("D3D12 debug layer on") != std::string::npos; });
   Check(layer, "the debug layer is on where it is asked for");
   Check(!log.empty() && messages == 0, std::format("the debug layer has nothing to say ({} of {} lines)", messages, log.size()));
-  if (cell == "scene" || cell == "undrawn" || cell == "record") {
+  if (cell == "scene" || cell == "undrawn" || cell == "record" || cell == "all") {
     Check(!stood.empty() && stood.back() == "2", std::format("both trees' cards stand at the end ({})", stood.empty() ? "none ever" : stood.back()));
   }
-  if (cell == "scene") Check(std::ranges::find(stood, "0") != stood.end(), "none stood in between");
+  if (cell == "all") JudgeAllParts(log);
+  if (cell == "scene" || cell == "all") Check(std::ranges::find(stood, "0") != stood.end(), "none stood in between");
   if (!take.empty()) {
     JudgeTake(take);
     std::error_code none;

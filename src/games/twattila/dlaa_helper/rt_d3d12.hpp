@@ -22674,9 +22674,19 @@ class RtScene12 {
       constexpr bool new_bakes = true;
 #endif
       if (tree_cards_ready_ && !still && tree_cards_.Advance(list, own_value_ + 1, own_fence_->GetCompletedValue(), new_bakes)) {
-        BindHeaps(list);
+#if defined(RENODX_RECORDER)
+        const bool stands_again = tree_cards_test_ != L"heaps";  // RENODX_TW_TEST_TREE_CARDS=heaps (tests only, a planted fault): one heap, the first table
+#else
+        constexpr bool stands_again = true;
+#endif
+        if (stands_again) {
+          BindHeaps(list);
+        } else {
+          ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
+          list->SetDescriptorHeaps(1, heaps);
+        }
         list->SetComputeRootSignature(root_signature_.Get());
-        BindTables(list, LiveTable());
+        BindTables(list, stands_again ? LiveTable() : descriptors_->GetGPUDescriptorHandleForHeapStart());
       }
     }
   }
