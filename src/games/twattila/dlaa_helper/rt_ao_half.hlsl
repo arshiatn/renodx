@@ -10,7 +10,7 @@
 // `ambient` (section 9's truth TN). Ours where RTXPT's scene is not this one:
 //   [OURS-2] leaves alpha-tested; grass only within GRASS_AMBIENT_RANGE inside Grass Shadow Range (rt_trace's rule);
 //   [OURS-3] smoke never occludes (NO_GRASS_SMOKE);
-//   [OURS-4] the start: where the draw gave its triangle the drawn place, left by vk_lod_clusters' offsetRay (rt_scene.hlsli RayStart), a solid's ray
+//   [OURS OP-637: only where the draw gave no triangle] the start: where the draw gave its triangle the drawn place, left by vk_lod_clusters' offsetRay (rt_scene.hlsli RayStart), a solid's ray
 //            under that triangle blocked and counted, as RTXPT's, which meets it (:80-93); elsewhere StartPast(RayOrigin(...))
 //            (CONTROL_AO_HALF_START_NV: RTXPT's position + normal x 0.01 m, :44, :82);
 //   [OURS-5] the normal: the G-buffer's where the request carries this frame's guides [NV: :66], else the depth's

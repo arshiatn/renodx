@@ -1983,7 +1983,7 @@ float3 DiskPoint(float3 axis, float radius, float2 u) {
 
 // A spot of the surface a planar pixel shows, `spot` (each -0.5 to 0.5) across it, from its centre: several rays a pixel
 // (Ray Tracing at Output Resolution) start from the output pixels it stands for. Half its neighbours' span each way.
-// [OURS OP-061: several spots a pixel.] On the drawn triangle's own plane where there is one, else a spot between two triangles starts under its own.
+// Several spots a pixel [Cook 1984, Distributed Ray Tracing]. On the drawn triangle's own plane where there is one, else a spot between two triangles starts under its own.
 float3 PixelSpot(int2 pixel, float2 spot, DrawnFace face) {
   const int2 last = int2(width, height) - 1;
   const float3 across = positions[clamp(pixel + int2(1, 0), 0, last)].xyz - positions[clamp(pixel - int2(1, 0), 0, last)].xyz;
