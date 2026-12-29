@@ -9,6 +9,7 @@
 # own. -Out: the plays' folder, emptied of their pictures after a PASS. One shared ticket of tools\tw's GPU lock, 9 plays of about 25 s.
 param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Out, [string]$Take = 'D:\Dev\tw_recordings\night1_battle\frame_1178', [string]$Only = '.')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 if (-not (Test-Path -LiteralPath (Join-Path $Helper 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $Helper" }
 if (-not (Test-Path -LiteralPath (Join-Path $Take 'complete.txt'))) { throw "No complete recording at $Take" }
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -57,7 +58,7 @@ try {
                                -RedirectStandardError "$dump\err.txt" -ArgumentList @('0', 'play', $Take, $dump, '--no-dred')
       $null = $process.Handle
       if (-not $process.WaitForExit(210000)) {
-        $process.Kill()
+        Stop-CardProgram $process
         throw "${name}: the play ran past 210 s"
       }
     } finally {

@@ -13,6 +13,7 @@
 # test folder; the controls stay in the default one).
 param([string]$Addon = '', [string[]]$Cases = @(), [switch]$Gpu, [switch]$NoBuild, [switch]$BuildOnly, [string]$Stage = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_attila64_present'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -682,7 +683,7 @@ foreach ($name in $Cases) {
   $process = Start-Process -FilePath (Join-Path $dir 'attila64.exe') -ArgumentList $case.args -WorkingDirectory $dir -PassThru -NoNewWindow `
     -RedirectStandardOutput (Join-Path $dir 'stdout.txt')
   $null = $process.Handle  # keeps the exit code readable after the exit
-  if (-not $process.WaitForExit(240000)) { $process.Kill(); "FAIL: ${name}: timed out"; $failed += $name; continue }
+  if (-not $process.WaitForExit(240000)) { Stop-CardProgram $process; "FAIL: ${name}: timed out"; $failed += $name; continue }
   $process.WaitForExit()
   $problems = @()
   $log = if (Test-Path -LiteralPath (Join-Path $dir 'ReShade.log')) { Get-Content -LiteralPath (Join-Path $dir 'ReShade.log') -Raw } else { '' }

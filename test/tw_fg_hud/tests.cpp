@@ -61,6 +61,7 @@
 
 #include "../../src/games/twattila/shared.h"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "../tw_file_includes.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -220,6 +221,7 @@ int main(int argc, char** argv) {
   const auto finish = [&] {
     REQUIRE(SUCCEEDED(list->Close()));
     ID3D12CommandList* const lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     REQUIRE(SUCCEEDED(queue->Signal(fence.Get(), ++fence_value)));
     REQUIRE(SUCCEEDED(fence->SetEventOnCompletion(fence_value, nullptr)));

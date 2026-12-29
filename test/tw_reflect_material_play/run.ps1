@@ -13,6 +13,7 @@
 param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Mock, [Parameter(Mandatory)][string]$FinishControl,
       [Parameter(Mandatory)][string]$ResetControl, [Parameter(Mandatory)][string]$Out, [string]$Take = 'D:\Dev\tw_recordings\sea1_low\frame_1131', [string]$Only = '.')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 foreach ($folder in $Helper, $FinishControl, $ResetControl) {
   if (-not (Test-Path -LiteralPath (Join-Path $folder 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $folder" }
 }
@@ -79,7 +80,7 @@ try {
                                -RedirectStandardError "$dump\err.txt" -ArgumentList @('0', 'play', $Take, $dump, '--no-dred')
       $null = $process.Handle
       if (-not $process.WaitForExit(210000)) {
-        $process.Kill()
+        Stop-CardProgram $process
         throw "${name}: the play ran past 210 s"
       }
     } finally {
