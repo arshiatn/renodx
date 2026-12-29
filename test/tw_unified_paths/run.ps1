@@ -551,6 +551,14 @@ $mutants = @(
      Edit = 'if (fog_drawn && bridge.options.fog_sky && objects.fog_sky_faces && tw_unified_mutant != 244) {' }
   @{ N = 245; Gate = 38; File = 'rt_core.hpp'; What = 'the age of the cube''s copy taken for that of the fog''s draw'; Anchor = '|| tw_unified_mutant == 245)'
      Edit = '|| tw_unified_mutant == 245)' }
+  @{ N = 263; Gate = 39; File = 'graphics_page.hpp'; What = 'the limit''s row under the shared paths'; Anchor = '.match = "RayTracedReflectionLimit", .section = section, .shown = own_rays'
+     Edit = '.match = "RayTracedReflectionLimit", .section = section, .shown = [rays, own_rays] { return (tw_unified_mutant == 263) ? rays() : own_rays(); }' }
+  @{ N = 264; Gate = 39; File = 'rt_scene.hpp'; What = 'the limit sent under the shared paths'; Anchor = '.reflection_limit = (reflections_unified ||'
+     Edit = '.reflection_limit = ((reflections_unified && tw_unified_mutant != 264) ||' }
+  @{ N = 265; Gate = 39; File = 'rt_core.hpp'; What = 'the bounce''s limit at the game''s look'; Anchor = '&& runtime.settings.reflection_squared_lobe && runtime.settings.reflection_material)'
+     Edit = '&& runtime.settings.reflection_squared_lobe && (runtime.settings.reflection_material || tw_unified_mutant == 265))' }
+  @{ N = 266; Gate = 39; File = 'rt_scene.hpp'; What = 'the tester''s limit left out'; Anchor = '((sliders.reflection_limit_test > 0.f) ?'
+     Edit = '((sliders.reflection_limit_test > 0.f && tw_unified_mutant != 266) ?' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

@@ -80,6 +80,8 @@
 //    their haze only with that frame's fog and a cube of the same side, copied again; Ray Reconstruction starts again once at the row's change;
 //    the water's rows, the samples and its guide are the paths' then, the saved ones stay.
 // T29 (Attila 64) That row and the ones it takes over on the page.
+// T36 (Attila 64) Reflections on Rough Surfaces: its row on the page, away where the paths bring the shine; the limit in both requests by the row's step,
+//    the tester's row over it, none in either under the unified form; the bounce's only behind whole reflections and not at the game's look.
 // T31 Every form of the Light Bounce's paths and the reflections' rays ask for the smoke, ReSTIR PT running or not, from their first frame on:
 //    over the helper's own lines (run.ps1 cuts them out of rt_d3d12.hpp). The light without rays asks for none.
 // T32 Each of ReSTIR PT's kernels that build.ps1 says traces has its build for a scene with micromaps in the helper's list, the others none.
@@ -2136,7 +2138,98 @@ static bool ShineRows(Scene* /*scene*/) {
   core::internal::host.environment_copy = copy;
   return passed;
 }
+
+static bool ShineLimit(Scene* scene) {
+  static constexpr std::array<uint8_t, 1> ANY_COPY = {};
+  constexpr const char* ROW = "RayTracedReflectionLimit";
+  auto& host = core::internal::host;
+  auto& bridge = bridge_api::bridge;
+  auto& runtime = core::internal::runtime;
+  const auto ground = std::exchange(host.ground_colour, std::span<const uint8_t>(ANY_COPY));
+  const WholeStage stage(scene);
+  EXPECT(stage.ready);
+  host.lobe_roughness_guide = true;
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  core::Sliders sliders;
+  sliders.sun_shadows = 1.f;
+  sliders.light_bounce = 2.f;
+  sliders.reflections = 1.f;
+  // The limits of a frame's two requests, the bounce's first; three frames on, behind whole reflections.
+  const auto limits = [&]() -> std::array<uint32_t, 2> {
+    for (int frame = 0; frame < 3; ++frame) {
+      scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+      aa::Settings guides;
+      guides.ray_reconstruction = true;
+      core::Configure(scene->settings, &guides);
+      Present(scene);
+      bridge.reconstructing = true;
+      TraceAt(scene, Place::AMBIENT_OCCLUSION);
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.sun_frame = runtime.frame;
+      }
+      bridge.shared->rt_reflection_flags = 0;
+      bool held = true;
+      core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &held);
+      host.guides_written = [] { return true; };
+      core::Reflections(scene->context.Get(), stage.depth.Get(), nullptr, stage.cube.Get());
+      bridge.normals_bent = false;
+    }
+    const std::optional<Words> bounce = Asked(2);
+    const std::optional<Words> reflect = Asked(3);
+    if (!bounce || !reflect || (reflect->reflections & bridge_api::RT_REFLECTION_WHOLE) == 0u) return {~0u, ~0u};
+    return {(bounce->reflections >> bridge_api::RT_REFLECTION_LIMIT_SHIFT) & 255u, (reflect->reflections >> bridge_api::RT_REFLECTION_LIMIT_SHIFT) & 255u};
+  };
+  using Limits = std::array<uint32_t, 2>;
+  PageRows& rows = Page();
+  const auto copy = std::exchange(host.environment_copy, std::span<const uint8_t>(ANY_COPY));
+  const auto passes_rows = [&]() -> bool {
+    const auto row = std::ranges::find(rows.settings, std::string(ROW), &renodx::utils::settings::Setting::key);
+    EXPECT(row != rows.settings.end() && (*row)->default_value == 0.f && (*row)->labels.size() == 3);
+    const auto shown = [&] { return (*row)->is_visible == nullptr || (*row)->is_visible(); };
+    rows.aa.ray_reconstruction = 1.f;
+    rows.rays.reflections = 1.f;
+    page::ChooseGi(rows.bindings, page::GI_PATHS);
+    EXPECT(shown());
+    page::ChooseGi(rows.bindings, page::GI_UNIFIED);
+    page::ChooseAo(rows.bindings, page::AO_PATHS);
+    EXPECT(!shown());                  // the paths bring the shine
+    rows.aa.ray_reconstruction = 0.f;  // NRD: the reflections' own rays again
+    EXPECT(shown());
+    rows.rays.reflections = 0.f;
+    EXPECT(!shown());
+    rows.rays.reflections = 1.f;
+    host.ground_colour = {};
+    EXPECT(!shown());
+    host.ground_colour = ANY_COPY;
+    return true;
+  };
+  const bool right_rows = passes_rows();
+  host.environment_copy = copy;
+  const auto passes_words = [&]() -> bool {
+    EXPECT((limits() == Limits{0u, 0u}));
+    sliders.reflection_limit = 1.f;
+    EXPECT((limits() == Limits{153u, 153u}));
+    sliders.reflection_limit = 2.f;
+    EXPECT((limits() == Limits{77u, 77u}));
+    sliders.reflection_limit_test = 0.4f;
+    EXPECT((limits() == Limits{102u, 102u}));
+    sliders.reflection_limit_test = 0.f;
+    sliders.reflection_material = 1.f;  // the game's look: the bounce's ray knows no such shine, the sky stands in
+    EXPECT((limits() == Limits{0u, 77u}));
+    sliders.reflection_material = 0.f;
+    sliders.unified = 1.f;
+    EXPECT((limits() == Limits{0u, 0u}) && scene->settings.reflections_unified);
+    return true;
+  };
+  const bool right_words = passes_words();
+  host.ground_colour = ground;
+  return right_rows && right_words;
+}
 #else
+static bool ShineLimit(Scene* /*scene*/) { return true; }
 static bool WholeReflections(Scene* /*scene*/) { return true; }
 static bool ShineInPaths(Scene* /*scene*/) { return true; }
 static bool ShineRows(Scene* /*scene*/) { return true; }
@@ -3256,7 +3349,7 @@ static bool MicromapBuilds(Scene* /*scene*/) {
   return true;
 }
 
-static constexpr std::array<Gate, 39> GATES = {{
+static constexpr std::array<Gate, 40> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -3296,6 +3389,7 @@ static constexpr std::array<Gate, 39> GATES = {{
     {"T32 ReSTIR PT's builds for micromaps", MicromapBuilds},
     {"T30 the two forms of Sky Light", SkyLight, ATTILA64},
     {"T33 the game's fog in NVIDIA's", SkyInFog, ATTILA64},
+    {"T36 the limit for reflection rays", ShineLimit, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {

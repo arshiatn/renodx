@@ -234,7 +234,8 @@ struct Sliders {
   float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts)
-  float reflection_limit_test = 0.f;  // Reflection Ray Limit (Test): the linear roughness from which on no surface gets a ray of its own; 0: none
+  float reflection_limit = 0.f;     // Reflections on Rough Surfaces: 0 Every Surface, 1 Medium Rough, 2 Smooth Only (REFLECTION_LIMITS)
+  float reflection_limit_test = 0.f;  // Reflection Ray Limit (Test), over that row: the linear roughness from which on no surface gets a ray of its own; 0: none
   float reflection_faint = 0.f;     // Skip Faint Reflections (Test): 0 off, 1 RTX Remix's rule, 2 NRD-Sample's share
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
@@ -302,6 +303,10 @@ inline bool PathsBringSky(const Sliders& sliders) {
 inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_reconstruction) {
   return internal::unified_installed && sliders.unified != 0.f && path_ambient && HelperDenoises(sliders, ray_reconstruction);
 }
+
+// The linear roughness from which on a surface sends no reflection ray of its own, by the row Reflections on Rough Surfaces; 0: none [NV: NVIDIA's
+// Unreal Engine 4 ray tracing guide .6; Omniverse RTX Real-Time 2.0 .3].
+inline constexpr std::array<float, 3> REFLECTION_LIMITS = {0.f, 0.6f, 0.3f};
 
 // `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
 // trace for them, so they keep ray tracing off).
@@ -412,7 +417,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflection_graze = sliders.reflection_graze != 0.f && !reflections_unified,
       .reflection_material = sliders.reflection_material == 0.f,
       .reflection_limit = (reflections_unified || internal::host.ground_colour.empty())
-                              ? 0u : static_cast<uint32_t>(std::lround(std::clamp(sliders.reflection_limit_test, 0.f, 1.f) * 255.f)),
+                              ? 0u
+                              : static_cast<uint32_t>(std::lround(((sliders.reflection_limit_test > 0.f) ? std::min(sliders.reflection_limit_test, 1.f)
+                                                                                                         : REFLECTION_LIMITS[static_cast<size_t>(std::clamp(sliders.reflection_limit, 0.f, 2.f))])
+                                                                  * 255.f)),
       .reflection_faint = static_cast<uint32_t>(std::clamp(sliders.reflection_faint, 0.f, 2.f)),
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
@@ -4326,6 +4334,19 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .labels = {"NVIDIA", "Game's Look"},
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
             .is_visible = internal::WholeReflections,
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedReflectionLimit",
+            .binding = &sliders->reflection_limit,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Reflections on Rough Surfaces",
+            .section = section,
+            .tooltip = "Which surfaces get a reflection ray of their own. Every Surface is NVIDIA's.\n"
+                       "The others take their shine from the bounced light or the sky: faster, a little less exact.",
+            .labels = {"Every Surface", "Medium Rough", "Smooth Only"},
+            .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_visible = [] { return !internal::host.ground_colour.empty(); },
         },
         new renodx::utils::settings::Setting{
             .key = "RayTracedReflectionLimitTest",

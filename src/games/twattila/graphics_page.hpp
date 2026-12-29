@@ -2350,6 +2350,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       const auto own_rays = [b, rays] { return rays() && !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified; };
       page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = own_rays, .label = "Samples"});
       page.Take({.match = "RayTracedReflectionMaterial", .section = section, .shown = rays, .only_some_games = true});
+      page.Take({.match = "RayTracedReflectionLimit", .section = section, .shown = own_rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse",
                  .more_tooltip = (b.unified ? "\nWith ReSTIR PT: Own ReSTIR in place of From ReSTIR GI." : "")});
       page.Take({.match = "RayTracedWaterReflections", .section = section, .shown = rays, .label = b.texts->water_reflections_label, .tooltip = b.texts->water_reflections_tooltip});
