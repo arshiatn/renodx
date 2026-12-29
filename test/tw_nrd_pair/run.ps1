@@ -3,6 +3,8 @@
 # in the row it names. None can hang the card: a list the debug layer says something against is not executed, the others read
 # and write textures of the test's own. amd64.
 # The runs hold a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it). Never on WARP.
+# Then the header's test part (R-3741, tests.cpp), built with an empty rt_recorder_build.h: NVIDIA's validation picture, the half raw
+# picture, each of $wrong, which must fail in the row it names, and the header without the picture's texture.
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs. -NoMutants: the header as it is only.
 # -Out: the folder of the programs.
 param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Out = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
@@ -30,6 +32,14 @@ $mutants = @(
   @('FAIL debug:', 1, '{.Format = light_format, .ViewDimension', '{.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension'),  # R11G11B10 as the bounce's format
   @('FAIL refused_both:', 1, "uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair", "uint64_t{ran ? table / (srv_count_ + uav_count_) : 0u} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair")  # every slot's constants in the first one's place
 )
+# A wrong input of the validation picture, the line that must be said.
+$wrong = @(
+  @('pair_motion_sign', 'FAIL validation_motion'),
+  @('pair_matrix_jitter', 'FAIL validation_magenta'),
+  @('pair_depth_unit', 'FAIL validation_depth'),
+  @('pair_no_history', 'FAIL validation_there')
+)
+$pictureTexture = "      Add(nrd::ResourceType::OUT_VALIDATION, DXGI_FORMAT_R8G8B8A8_UNORM);`n"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
@@ -45,9 +55,13 @@ if (-not $NoCompile) {
     if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne $mutants[$i][1] + 1) { throw "nrd_d3d12.hpp must say $($mutants[$i][1]) times: $before" }
     $builds += , @("mutant_$i", $text.Replace($before, $mutants[$i][3]))
   }
+  if ($text.Split([string[]]@($pictureTexture), [StringSplitOptions]::None).Count -ne 2) { throw 'nrd_d3d12.hpp must add the validation picture once' }
+  $builds += , @('validation', $text)
+  $builds += , @('validation_unwired', $text.Replace($pictureTexture, ''))
   foreach ($build in $builds) {
     New-Item -ItemType Directory -Force -Path "$testBuild\$($build[0])" | Out-Null
     [IO.File]::WriteAllText("$testBuild\$($build[0])\nrd_d3d12.hpp", $build[1])
+    if ($build[0].StartsWith('validation')) { Set-Content -Path "$testBuild\$($build[0])\rt_recorder_build.h" -Value '#pragma once' -Encoding ascii }
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX -I "$testBuild\$($build[0])" -I $helper -I (Split-Path $PSScriptRoot) "-imsvc$Nrd\Include" "$PSScriptRoot\tests.cpp" "/Fe:$($build[0]).exe" /link d3d12.lib dxgi.lib dxguid.lib "$Nrd\_Bin\NRD.lib" "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib"
     if ($LASTEXITCODE -ne 0) { throw 'NRD pair test compile failed' }
   }
@@ -67,7 +81,20 @@ if ($NoLock) {
 try {
   & (Join-Path $testBuild 'nrd_pair.exe') "$testBuild\finish_pair.cso"
   if ($LASTEXITCODE -ne 0) { throw 'NRD pair test failed' }
+  foreach ($arm in '', 'half') {
+    & (Join-Path $testBuild 'validation.exe') "$testBuild\finish_pair.cso" $arm
+    if ($LASTEXITCODE -ne 0) { throw "NRD validation picture: test failed $arm" }
+  }
   if (-not $NoMutants) {
+    foreach ($fault in $wrong + , @('unwired', 'FAIL validation_there')) {
+      $said = @(if ($fault[0] -eq 'unwired') { & (Join-Path $testBuild 'validation_unwired.exe') "$testBuild\finish_pair.cso" }
+                else { & (Join-Path $testBuild 'validation.exe') "$testBuild\finish_pair.cso" $fault[0] })
+      if ($LASTEXITCODE -eq 0 -or @($said | Where-Object { $_.Contains($fault[1]) }).Count -eq 0) {
+        $said
+        throw "NRD validation picture: $($fault[0]) not caught ($($fault[1]))"
+      }
+      "$($fault[0]): $(@($said | Where-Object { $_.StartsWith('FAIL ') }) -join '; ')"
+    }
     $missed = 0
     for ($i = 0; $i -lt $mutants.Count; ++$i) {
       $said = @(& (Join-Path $testBuild "mutant_$i.exe") "$testBuild\finish_pair.cso")
