@@ -475,6 +475,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER,
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
+                                                   if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
                                                  },
                                                  // RENODX_TW_PLAY_FRAME_OFFSET: the resident's shift (a host snapshot, its
                                                  // fallback, then the reset to it `shift` frames later), one log line of
@@ -538,6 +539,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             [](ID3D12CommandQueue* queue) {
               NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = queue};
               NGFX_FrameBoundary_D3D12(&boundary);
+              if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
             },
     };
     if (std::string why; !twattila::dlaa_helper::serve::Resident::ParseFlags(std::span(play_arguments).subspan(5), &options, &why)) {
@@ -1422,6 +1424,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // frame boundary (the helper never presents, its default delimiter).
       NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
       NGFX_FrameBoundary_D3D12(&boundary);
+#if defined(RENODX_RECORDER)
+      if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
+#endif
       ran = scene->Trace(from, version, sets);
     }
     if (!ran && scene_lost != nullptr && scene->Lost()) {

@@ -632,6 +632,7 @@
 #include "./rt_validation.hpp"
 #define RENODX_RAY_VALIDATION 1
 #endif
+#include "./rt_viewer.hpp"
 #endif
 
 // The DLAA helper's ray tracing (bridge v4-v6; the addon's rt_scene.hpp): DXR needs a 64-bit process, the Total War
@@ -1113,6 +1114,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RECORDER)
     PlayStamp("device");
+    StartViewer(device_.Get());
 #endif
     static const long test_removal_at = TestCallAt(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL");
     static std::atomic<long> test_devices = 0;
