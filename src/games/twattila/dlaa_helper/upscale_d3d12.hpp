@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <format>
 #include <limits>
 #include <mutex>
@@ -207,6 +208,8 @@ class Upscaler12 {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "FSR / XeSS upscaling");
     motion_xy_.Close();
     inputs_ = {};
+    exact_ = {};
+    exact_size_ = {};
     exposure_.Reset();
     masks_ = {};
     fence_.Reset();
@@ -238,6 +241,7 @@ class Upscaler12 {
         if (backend_ == dlaa_bridge::UPSCALER_FSR) {
           ffxQueryGetProviderVersion provider = {.header = {.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION}};
           fsr_.Query(&fsr_context_, &provider.header);
+          fsr_exact_inputs_ = provider.versionName != nullptr && std::strtoul(provider.versionName, nullptr, 10) >= 4u;
           status_ = std::format("AMD FSR Upscaling {} active{}{} (started in {:.1f} s)", (provider.versionName != nullptr ? provider.versionName : "?"),
                                 (made_infinite_far_ ? ", infinite depth" : ""), runtime_note_, make_seconds_);
           // Which inputs this version takes [AMD's sample: fsrapirendermodule.cpp:436-462]. Only FFX_API_RETURN_OK counts: an old
@@ -376,6 +380,13 @@ class Upscaler12 {
         }
       }
 #endif
+      // Another drawn size: FSR 4's copies of the last one go once the GPU has done with them.
+      if (fsr_exact_inputs_ && exact_size_ != std::array<uint32_t, 2>{request.width, request.height}) {
+        if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) return unfinished();
+        exact_ = {};
+        exact_size_ = {request.width, request.height};
+        exact_refused_ = false;
+      }
       ID3D12GraphicsCommandList* list = slot.list.Get();
       HRESULT list_reset = slot.allocator->Reset();
       if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot.allocator.Get(), nullptr);
@@ -388,9 +399,62 @@ class Upscaler12 {
       const auto mask = [&](dlaa_bridge::FsrMask index, uint32_t bit) {
         return (request.fsr_masks && (fsr_inputs_ & bit) != 0u) ? masks_[index].Get() : nullptr;
       };
-      ID3D12Resource* reactive = mask(dlaa_bridge::FSR_MASK_REACTIVE, dlaa_bridge::FSR_INPUT_REACTIVE);
-      ID3D12Resource* composition = mask(dlaa_bridge::FSR_MASK_COMPOSITION, dlaa_bridge::FSR_INPUT_COMPOSITION);
-      std::array<D3D12_RESOURCE_BARRIER, UPSCALE_INPUTS + 3> barriers;
+      // What FSR and XeSS read, by FSR_READ_*.
+      std::array<ID3D12Resource*, FSR_READS> read = {inputs_[COLOR].Get(), inputs_[DEPTH].Get(), motion,
+                                                     mask(dlaa_bridge::FSR_MASK_REACTIVE, dlaa_bridge::FSR_INPUT_REACTIVE),
+                                                     mask(dlaa_bridge::FSR_MASK_COMPOSITION, dlaa_bridge::FSR_INPUT_COMPOSITION)};
+      // FSR 4 gets pictures as big as the drawn part: its texture "should match the resolution at which the application is performing its
+      // rendering" [AMD: FidelityFX SDK 2.4.0 super-resolution-ml.md:126]. Her sample hands bigger ones, as ours are below 100 % where the
+      // upscaler runs behind the tone mapper, but the driver's FSR 4.1.2 breaks the picture with those (her open issue 218). Every copy, or
+      // none: the shared pictures then, said once.
+      std::array<ID3D12Resource*, FSR_READS> exact = read;
+      if (fsr_exact_inputs_ && !exact_refused_) {
+        for (size_t index = 0; index < FSR_READS && !exact_refused_; ++index) {
+          if (read[index] == nullptr) continue;
+          D3D12_RESOURCE_DESC desc = read[index]->GetDesc();
+          if (desc.Width <= request.width && desc.Height <= request.height) continue;
+          desc.Alignment = 0;
+          desc.Width = request.width;
+          desc.Height = request.height;
+          desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+          desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+          const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+          if (!exact_[index]) {
+            exact_refused_ = FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                                     IID_PPV_ARGS(exact_[index].GetAddressOf())));
+          }
+          exact[index] = exact_[index].Get();
+        }
+        if (exact_refused_) {
+          reshade::log::message(reshade::log::level::warning,
+                                std::format("[TW DLAA helper] FSR 4: no memory for its inputs at {} x {}: it reads the bigger ones.", request.width, request.height).c_str());
+        } else {
+          std::array<D3D12_RESOURCE_BARRIER, 2 * FSR_READS> moves;
+          UINT move_count = 0;
+          for (size_t index = 0; index < FSR_READS; ++index) {
+            if (exact[index] == read[index]) continue;
+            for (const auto& [resource, state] : {std::pair{read[index], D3D12_RESOURCE_STATE_COPY_SOURCE}, std::pair{exact[index], D3D12_RESOURCE_STATE_COPY_DEST}}) {
+              moves[move_count++] = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                     .Transition = {.pResource = resource, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                                    .StateBefore = D3D12_RESOURCE_STATE_COMMON, .StateAfter = state}};
+            }
+          }
+          if (move_count != 0) {
+            list->ResourceBarrier(move_count, moves.data());
+            const D3D12_BOX drawn = {.right = request.width, .bottom = request.height, .back = 1};
+            for (size_t index = 0; index < FSR_READS; ++index) {
+              if (exact[index] == read[index]) continue;
+              const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = read[index], .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+              const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = exact[index], .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+              list->CopyTextureRegion(&to, 0, 0, 0, &from, &drawn);
+            }
+            for (UINT index = 0; index < move_count; ++index) std::swap(moves[index].Transition.StateBefore, moves[index].Transition.StateAfter);
+            list->ResourceBarrier(move_count, moves.data());
+          }
+          read = exact;
+        }
+      }
+      std::array<D3D12_RESOURCE_BARRIER, FSR_READS + 2> barriers;
       UINT barrier_count = 0;
       const auto use = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES state) {
         if (resource == nullptr) return;
@@ -404,10 +468,9 @@ class Upscaler12 {
             },
         };
       };
-      for (size_t index = 0; index < UPSCALE_INPUTS; ++index) {
-        use((index == MOTION ? motion : inputs_[index].Get()), (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
-      }
-      for (ID3D12Resource* optional : {exposure, reactive, composition}) use(optional, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      use(inputs_[OUTPUT].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      use(exposure, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      for (ID3D12Resource* resource : read) use(resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(barrier_count, barriers.data());
       // Not at a new render size: both keep their history at the output's size and ask for a reset only where the scene or
       // the camera jumps (AMD's super-resolution-upscaler.md "Camera jump cuts"; Intel's xess_sr_developer_guide_english.md
@@ -443,12 +506,12 @@ class Upscaler12 {
       const ffxDispatchDescUpscale dispatch = {
           .header = {.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE},
           .commandList = list,
-          .color = ffxApiGetResourceDX12(inputs_[COLOR].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          .depth = ffxApiGetResourceDX12(inputs_[DEPTH].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          .motionVectors = ffxApiGetResourceDX12(motion, FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .color = ffxApiGetResourceDX12(read[FSR_READ_COLOR], FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .depth = ffxApiGetResourceDX12(read[FSR_READ_DEPTH], FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .motionVectors = ffxApiGetResourceDX12(read[FSR_READ_MOTION], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           // None (null): not written for this frame, or this version takes none [AMD: super-resolution-upscaler.md:156-166].
-          .reactive = ffxApiGetResourceDX12(reactive, FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          .transparencyAndComposition = ffxApiGetResourceDX12(composition, FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .reactive = ffxApiGetResourceDX12(read[FSR_READ_REACTIVE], FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .transparencyAndComposition = ffxApiGetResourceDX12(read[FSR_READ_COMPOSITION], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .output = ffxApiGetResourceDX12(inputs_[OUTPUT].Get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
           .jitterOffset = {.x = request.jitter_x, .y = request.jitter_y},
           .motionVectorScale = {.x = 1.f, .y = 1.f},
@@ -522,6 +585,7 @@ class Upscaler12 {
   }
 
  private:
+  enum FsrRead : size_t { FSR_READ_COLOR, FSR_READ_DEPTH, FSR_READ_MOTION, FSR_READ_REACTIVE, FSR_READ_COMPOSITION, FSR_READS };
   struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
@@ -537,6 +601,9 @@ class Upscaler12 {
   void DestroyContext() {
     motion_xy_.Release();
     fsr_inputs_ = 0;
+    fsr_exact_inputs_ = false;
+    exact_ = {};
+    exact_size_ = {};
 #if defined(RENODX_FSR_SDK)
     if (fsr_context_ != nullptr) FfxCaught([&] { return fsr_.DestroyContext(&fsr_context_, nullptr); });
     fsr_context_ = nullptr;
@@ -559,6 +626,10 @@ class Upscaler12 {
   ComPtr<ID3D12Resource> exposure_;  // the addon's 1x1 exposure (null: none)
   std::array<ComPtr<ID3D12Resource>, dlaa_bridge::FSR_MASKS> masks_;  // the addon's masks for FSR (null: none)
   uint32_t fsr_inputs_ = 0;
+  bool fsr_exact_inputs_ = false;  // FSR 4 runs
+  std::array<ComPtr<ID3D12Resource>, FSR_READS> exact_;  // its copies of the drawn part (null: that picture is no bigger)
+  std::array<uint32_t, 2> exact_size_ = {};
+  bool exact_refused_ = false;  // no memory for them at that size
   ComPtr<ID3D12Fence> fence_;  // the addon's
   uint32_t backend_ = dlaa_bridge::UPSCALER_DLSS;
   HMODULE library_ = nullptr;
