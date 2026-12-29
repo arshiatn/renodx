@@ -635,6 +635,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   glow, like the fog behind it (the glow needs Smoke Light above Simple). (Not run in game.)
 - Fixed: **Fog Strength** also changes the fog in front of smoke and dust. Before, only the fog behind them: at 0 far smoke still turned
   grey. (Not run in game.)
+- Fixed (64-bit): **Fog Strength** also changes the fog on rivers, ropes, nets, sails' edges, ship wakes and dust on ground and water. Before,
+  at 0 they stayed hazy and at 2 ropes stood out of the fog. (Not run in game.)
 - Fixed: a hill more than 1 km away before a low sun also shades smoke, dust and the light shafts of **Ray-Traced Fog Shadows**, as it does
   the ground. (Not run in game.)
 - Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.

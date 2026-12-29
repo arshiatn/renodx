@@ -76,6 +76,7 @@
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
+#include "./fog_layers.hpp"
 #include "./forward_census.hpp"
 #include "./forward_shadows.hpp"
 #include "./credits.hpp"
@@ -2713,6 +2714,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
 #endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
+  twattila::fog_layers::Update(shader_injection.fog_strength);
 #ifdef TWATTILA_HIT_MATERIALS
   twattila::rt_material::surfaces.grass_fade = (1.f / twattila::grass_fade::internal::height_distance) - 1.f;
   twattila::rt_material::surfaces.leaf_light = rt_sliders.leaf_light * 0.01f;
@@ -5519,6 +5521,9 @@ bool AttachAddon() {
     twattila::anti_aliasing::last_guides_shader = __aa_rr_guides_last;
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::fog_layers::OnDestroyDevice);
+  }
 
   // Rows saved at an old default (a preset saves every row, hidden ones too), each cleared once. 1 (before v149): NRD when
   // Ray Reconstruction is off, the banners' light and colour on. 2 (the render_mt defaults): the rows whose default changed
@@ -5698,6 +5703,11 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::present>(twattila::rt_scene::OnPresentAddressSpace);
 #endif
 
+  if constexpr (ATTILA64) {
+    // The first of all patches of the game's shaders and of all hooks at their draws: the others stand on it, and the second draws they make have
+    // the strength too.
+    twattila::fog_layers::Install();
+  }
   // Before every other hook of the sun draws, and before the replacements (ao_at_sun.hpp Install).
   twattila::ao_at_sun::Install({.game_passes = GAME_AO_PASSES, .pass = &AO_AT_SUN_DRAW}, LIGHT_BOUNCE_DRAWS);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
@@ -6126,6 +6136,9 @@ void DetachAddon() {
   twattila::ssr_nvidia::Uninstall();
 #endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::fog_layers::OnDestroyDevice);
+  }
   twattila::engine_tests::StopAtStart(&at_start_stop);
   if constexpr (ATTILA64) {
     // The next image makes its own cells: only the game's memory is kept for it.
@@ -6195,6 +6208,9 @@ void DetachAddon() {
   twattila::screen_space_shadows::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Uninstall();
+  if constexpr (ATTILA64) {
+    twattila::fog_layers::Uninstall();
+  }
   if constexpr (ATTILA64) {
     twattila::ui_limit::Uninstall();
   }
