@@ -9,8 +9,8 @@
 // packed into `written`, the instantiated ones from 0 (their places beside them into `addresses`) and the built ones from
 // `built_arguments`, counted where the builds read their counts; each cluster BLAS's first cluster stays (none goes empty). MODE_LISTS (after them): each kept CLAS's
 // address into its cluster BLAS's list (from its run's first place), counted in that BLAS's arguments.
-// All in the clusters' own order, frame after frame: slots counted as the threads happened to run changed the BVH's order,
-// and a ray past MAX_CANDIDATES depends on which blades it met first (identical input, some pixels changed each frame).
+// All in the clusters' own order, frame after frame: the same input gives the same BVH and the same picture (slots counted as the threads
+// happened to run changed its order, and with it which of two blades at one place a ray keeps).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_sway.h -Vn RT_SWAY.
 
 ByteAddressBuffer arguments : register(t8);  // MODE_KEPT: the clusters' arguments; MODE_LISTS: the kept ones

@@ -507,6 +507,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
   }
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0.f;
   if ((flags & SMOKE_MET) == 0u) return transmittance;
+  // Not SMOKE_QUERY: SMOKE_MET is the frozen trace's word, and the paths' request may have bound the main scene here (rt_d3d12.hpp ROOT_SMOKE).
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) cards;
   cards.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   while (cards.Proceed()) {
@@ -526,10 +527,10 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
 #if defined(REF_CAP_CENSUS)
 // REF_CAP_CENSUS (u0a1_, unified_pt.md A00.7, CAP-U0c; a lab stem, never in build.ps1: built with
 // RENODX_TW_CONTROL_DEFINES as X08's stems, rt_path.hlsli:143-146): RefNearest's rays a texel that the helper's
-// TRACE_SURFACE_TESTED cap would leak, written to ref_aux's z and w in place of the cut paths and the inside / above counts.
-// z: rays with more than MAX_CANDIDATES (64, rt_scene.hlsli) candidates and nothing committed among the first 64 (the
-// helper's cap ends such a ray with nothing: a miss); w: the same past 256 (G1-C's far cap at TRACE_NEAREST_REACHING).
-// ours: "committed" counts an opaque hit met before the cap too (the helper's Abort keeps it). The reference's rays are not
+// TRACE_SURFACE_TESTED cap (until 12-29) would leak, written to ref_aux's z and w in place of the cut paths and the inside / above counts.
+// z: rays with more than 64 candidates and nothing committed among the first 64 (the
+// helper's cap until 12-29 ended such a ray with nothing: a miss); w: the same past 256 (its far cap at TRACE_NEAREST_REACHING).
+// ours: "committed" counts an opaque hit met before the cap too (the helper's Abort kept it). The reference's rays are not
 // the helper's: a census of the scene. Per-thread statics (HLSL static globals: one copy a thread).
 static const uint REF_CAP_NEAR = 64u;
 static const uint REF_CAP_FAR = 256u;

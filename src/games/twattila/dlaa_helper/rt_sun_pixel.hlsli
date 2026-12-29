@@ -286,45 +286,15 @@
         grass_ray.Direction = toward;
         grass_ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH);
         grass_ray.TMax = min(GRASS_SHADOW_HEIGHT / max(toward.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
-#if defined(NRD_AO_HIT_DISTANCE)
-        // SIGMA's blocker is the nearest hit, one ray for the shadow and its distance [NV: NRD README.md:526: accept-first
-        // "can't be used", "potentially very long hit distances from random distant occluders"; NRD-Sample's sun ray]. Only
-        // Grass Shadow Fix (GRASS_BLOCKER_FIRST) and the lab's capped search still end at the first blade. [OURS: past
-        // MAX_CANDIDATES cards it is the nearest of those met, NVIDIA's ray has no such end: grass whose micromaps are still on
-        // their way makes every blade a candidate (below).]
-        const bool grass_nearest = (flags & NRD_SUN) != 0u && (flags & (GRASS_BLOCKER_FIRST | TEST_GRASS_BLOCKER_CAP)) == 0u;
-        SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
-        grass.TraceRayInline(scene, scene_ray_flags | (grass_nearest ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), GRASS, grass_ray);
-#define GRASS_SEARCH_AGAIN ((flags & GRASS_BLOCKER_FIRST) == 0u && !grass_nearest)
-#else
-        SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
-        grass.TraceRayInline(scene, scene_ray_flags, GRASS, grass_ray);
-#define GRASS_SEARCH_AGAIN ((flags & GRASS_BLOCKER_FIRST) == 0u)
-#endif
-        // Past MAX_CANDIDATES blades the grass counts as letting the sun through: grass whose micromaps are still on
-        // their way (its set's corners, bake and templates: 1-2 s) makes every blade a candidate, and counted as
-        // blocked it went black after each camera move until they came (ATN's debug29-30).
-        uint candidates = 0u;
-        while (grass.Proceed()) {
-          if (++candidates > MAX_CANDIDATES) {
-            grass.Abort();
-          } else if (CANDIDATE_PASSES(grass)) {
-            grass.CommitNonOpaqueTriangleHit();
-          }
-        }
-        // Under NRD the blocker distance: GRASS_BLOCKER_FIRST (Grass Shadow Fix) the first blade met; else
-        // the nearest blade from the grass ray's start (not the pixel's own blade), TEST_GRASS_BLOCKER_CAP of fewer blades.
+        // One ray for the shadow and its distance: under SIGMA the nearest blade [NV: NRD README.md:526, accept-first "can't be used";
+        // NRD-Sample RaytracingShared.hlsli:648-662], else the first one met ends it.
+        TRACE_TESTED(grass, RAY_FLAG_NONE, grass_ray, scene_ray_flags | (((flags & NRD_SUN) != 0u) ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), GRASS)
         if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-          float blocker = grass.CommittedRayT();
-          if (GRASS_SEARCH_AGAIN) {
-            const uint candidates = ((flags & TEST_GRASS_BLOCKER_CAP) != 0u) ? GRASS_BLOCKER_CANDIDATES : TRACE_NEAREST_CANDIDATES;
-            blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates);
-          }
           // The first thing met, as SunRay's: cloth that hangs nearer than the blade keeps its distance (OP-285).
 #if defined(CONTROL_BLADE_OVER_CLOTH)  // tests only: the blade's distance, whatever hangs nearer
-          result = float2(0.f, blocker);
+          result = float2(0.f, grass.CommittedRayT());
 #else
-          result = float2(0.f, (result.y > 0.f) ? min(result.y, blocker) : blocker);
+          result = float2(0.f, (result.y > 0.f) ? min(result.y, grass.CommittedRayT()) : grass.CommittedRayT());
 #endif
         }
       }
@@ -377,4 +347,3 @@
   visibility[id.xy] = float(origin_hash & 0xFFu) / 255.f;
 #endif
 #undef SUN_TRACED
-#undef GRASS_SEARCH_AGAIN

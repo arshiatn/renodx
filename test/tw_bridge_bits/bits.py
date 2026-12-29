@@ -48,7 +48,7 @@ RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided path
             "rt_di_flags": {256: "smoke fallback"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
-                "TRACE_TEST_GRASS_BLOCKER_CAP": "rt_flags", "TRACE_GRASS_BLOCKER_FIRST": "rt_flags", "TRACE_SUN_NOISE_STILL": "rt_flags",
+                "TRACE_SUN_NOISE_STILL": "rt_flags",
                 "TRACE_NRD_BOUNCE": "bounce_word", "LIGHTS_IN_PATHS": "lights_in_bounce",
                 "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
@@ -62,10 +62,6 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
 BASELINE = [
   (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",
    "RT_START_PAST is masked out of the trace's word; the helper pins TRACE_SHEETS to it (hab)"),
-  (24, "RT_AO_REBLUR", "TRACE_TEST_GRASS_BLOCKER_CAP", r"static_assert\(TRACE_TEST_GRASS_BLOCKER_CAP == dlaa_bridge::RT_AO_REBLUR\)",
-   "RT_AO_REBLUR is masked out of the trace's word; the helper pins the test arm's bit to it (R-876)"),
-  (27, "RT_ONE_AT_A_PLACE", "TRACE_GRASS_BLOCKER_FIRST", r"static_assert\(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE\)",
-   "RT_ONE_AT_A_PLACE is masked out of the trace's word; the helper pins Grass Shadow Fix's bit to it (R-876)"),
   (11, "RT_GPU_MICROMAPS", "TRACE_SUN_NOISE_STILL", r"static_assert\(TRACE_SUN_NOISE_STILL == dlaa_bridge::RT_GPU_MICROMAPS\)",
    "RT_GPU_MICROMAPS is masked out of the trace's word; the helper pins the still sun noise's bit to it (OP-066)"),
   (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",

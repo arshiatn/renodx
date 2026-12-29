@@ -84,16 +84,7 @@ float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour,
     ray.Direction = direction;
     ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(StartDistance(pixel.position)), GRASS_SELF_REACH);
     ray.TMax = min(GRASS_SHADOW_HEIGHT / max(direction.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
-    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
-    grass.TraceRayInline(scene, scene_ray_flags, GRASS, ray);
-    uint candidates = 0u;
-    while (grass.Proceed()) {
-      if (++candidates > MAX_CANDIDATES) {
-        grass.Abort();
-      } else if (CANDIDATE_PASSES(grass)) {
-        grass.CommitNonOpaqueTriangleHit();
-      }
-    }
+    TRACE_TESTED(grass, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, ray, scene_ray_flags, GRASS)
     if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) seen = 0.f;
   }
   if (seen > 0.f) smoke = SmokeTransmittance(start, direction, 1.0e4f);

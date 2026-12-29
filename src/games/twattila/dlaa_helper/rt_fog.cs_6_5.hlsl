@@ -22,9 +22,7 @@ RWTexture2D<float4> fog_lights : register(u34);
 // The local lights' light at a point of the fog: one light picked by what it gives there (its colour's brightness times
 // its shader's falloff, rt_scene.hlsli LightLinear; reservoir sampling with one number), weighted back by its odds,
 // through a shadow ray that meets no smoke, as this light on the surfaces [NVIDIA: RTX Remix keeps its particles out of its
-// volumes' light rays: rtx_instance_manager.cpp:1426-1437, volume_integrator_helpers.slangh:11-42]. Its shadow ray and the
-// sun's below are kind A (D-3 O-3, R-711):
-// OCCLUDED_KIND_A.
+// volumes' light rays: rtx_instance_manager.cpp:1426-1437, volume_integrator_helpers.slangh:11-42].
 // [OURS until R-1942 8.1 G2 / U6f: the first 32 in importance order, the request's old light list size]
 float3 FogLightAt(float3 at, float u) {
   float total = 0.f;

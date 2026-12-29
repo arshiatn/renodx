@@ -122,7 +122,7 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = range;
-  SCENE_QUERY(RAY_FLAG_SKIP_TRIANGLES) query;
+  SMOKE_QUERY(RAY_FLAG_SKIP_TRIANGLES) query;
   query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE_BOXES, ray);
   const float3 toward_sun = normalize(sun[uint2(0, 0)].xyz);
   const float3 sun_right = SmokeRight(toward_sun);

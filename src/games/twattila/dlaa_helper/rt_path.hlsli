@@ -415,10 +415,8 @@ static const uint REUSE_MAX_AGE = 30u;
 // StoredHalf; rt_trace.cs_6_5.hlsl's too and U6f's light volume's), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP
 // (X48, ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and FirstSkyOpen),
-// CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
-// (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
-// CONTROL_TRACE_NEAREST_65TH (Q5 row 7 (4), rt_scene.hlsli TRACE_NEAREST_PASSED: rt_trace's sun rays commit the 65th
-// candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
+// CONTROL_SURFACE_LEAVES_CULLED (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their
+// micromaps too), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
 // under RR too), CONTROL_TURNS_SWAPPED (R-2015, rt_trace.cs_6_5.hlsl and rt_lights_pixel.hlsli: the AO's and the
 // torches' turns in the other form each way);
 // CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),

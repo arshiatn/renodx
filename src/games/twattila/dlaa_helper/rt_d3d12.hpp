@@ -2951,6 +2951,11 @@ class RtScene12 {
     if (TestNoSetMicromaps()) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_NO_SET_MICROMAPS=1";
     }
+#if defined(RENODX_RECORDER)
+    if (TestNoMeshMicromaps()) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_NO_MESH_MICROMAPS=1";
+    }
+#endif
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_FLAGS_OFF", nullptr, 0) != 0) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_CLUSTER_FLAGS_OFF";
     }
@@ -5096,7 +5101,7 @@ class RtScene12 {
           .Triangles = triangles,
       };
       D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {};
-      if ((record.flags & MESH_MICROMAPS) != 0 && micromaps_) {
+      if ((record.flags & MESH_MICROMAPS) != 0 && micromaps_ && !TestNoMeshMicromaps()) {
         ComPtr<ID3D12Resource> inputs;
         uint64_t indices_offset = 0;
         if (!BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + transforms_bytes + vertices_bytes), std::addressof(mesh.micromaps), std::addressof(inputs), &indices_offset,
@@ -13107,14 +13112,7 @@ class RtScene12 {
   // rt_trace.cs_6_5.hlsl SHEETS_MET: a capture with RT_THIN seen (ht_1204 MUST 2: hosts without sheets skip its ray).
   static constexpr uint32_t TRACE_SHEETS = 1u << 25;
   static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags
-  // rt_scene.hlsli TEST_GRASS_BLOCKER_CAP (RENODX_TW_TEST_GRASS_BLOCKER_CAP, R-876's fix 1a arm) / GRASS_BLOCKER_FIRST (Grass
-  // Shadow Fix): bits masked out of the trace's flags (no trace shader reads RT_ONE_AT_A_PLACE: rt_place takes it in its own
-  // constants).
-  static constexpr uint32_t TRACE_TEST_GRASS_BLOCKER_CAP = 1u << 24;
-  static_assert(TRACE_TEST_GRASS_BLOCKER_CAP == dlaa_bridge::RT_AO_REBLUR);
-  static constexpr uint32_t TRACE_GRASS_BLOCKER_FIRST = 1u << 27;
-  static_assert(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
-  // rt_scene.hlsli SUN_NOISE_STILL: a bit masked out of the trace's flags too (no trace shader reads RT_GPU_MICROMAPS).
+  // rt_scene.hlsli SUN_NOISE_STILL: a bit masked out of the trace's flags (no trace shader reads RT_GPU_MICROMAPS).
   static constexpr uint32_t TRACE_SUN_NOISE_STILL = 1u << 11;
   static_assert(TRACE_SUN_NOISE_STILL == dlaa_bridge::RT_GPU_MICROMAPS);
   static constexpr uint32_t RECORD_GRASS = 8;
@@ -15941,6 +15939,17 @@ class RtScene12 {
     }();
     return on;
   }
+#if defined(RENODX_RECORDER)
+  // RENODX_TW_TEST_NO_MESH_MICROMAPS=1 (plays): a recording's leaves, fences and placed grass get no micromaps, so every hole asks its
+  // texture, as on a card without them. With TestNoSetMicromaps and RENODX_TW_PLAY_TRACE_FLAGS=0,0x80 (no new bakes) none has any.
+  static bool TestNoMeshMicromaps() {
+    static const bool on = [] {
+      std::array<wchar_t, 16> value = {};
+      return GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_MESH_MICROMAPS", value.data(), static_cast<DWORD>(value.size())) != 0 && _wtoi(value.data()) != 0;
+    }();
+    return on;
+  }
+#endif
   // Whether a draw's corners say what the game cuts off its men (RT_SEVERED). RENODX_TW_TEST_SEVERED=1 (recorder builds: plays of
   // Attila's recordings, whose soldiers' fourth number is 1 or a UV): every RT_UNIT draw does.
   static bool Severed(uint32_t flags) {
@@ -25237,14 +25246,6 @@ class RtScene12 {
     const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame, 0) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
     // Its pixels the ratio can't serve traced, their own bits (the addon's light shaders read them: RT_SCENE_LIGHT_BITS).
     const bool ratio_bits = light_ratio && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_BITS) != 0 || LightsInBounceTest() == 3u);
-    // Grass Shadow Fix (R-876 fix 1b; rt_trace.cs_6_5.hlsl, SIGMA's rays only): the grass ray's blocker distance from the first
-    // blade it met, unless the request has RT_SCENE_GRASS_NEAREST_BLOCKER (the addon's row off; recordings and harness runs
-    // made without the row have the fix). Test switches (R-876's arms; each turns the fix off on every request):
-    // RENODX_TW_TEST_GRASS_BLOCKER_NEAREST, NearestBlocker as before the fix (the control); RENODX_TW_TEST_GRASS_BLOCKER_CAP,
-    // NearestBlocker over fewer blades (fix 1a).
-    static const uint32_t grass_blocker_cap =
-        (GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_CAP", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_CAP : 0u;
-    static const bool grass_blocker_nearest = grass_blocker_cap != 0u || GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_NEAREST", nullptr, 0) != 0;
     // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input. Its reach
     // (R-2378 N20, R-2905): the player's own range or NVIDIA's 3 m where the add-on asks for them, both + 0.1 of the view depth
     // (RT_SCENE_AO_NRD_RANGE; not with a test's range, nor with REBLUR's AO under Ray Reconstruction, which NVIDIA does not run).
@@ -25259,8 +25260,6 @@ class RtScene12 {
         (rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
                              | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE | dlaa_bridge::RT_GPU_MICROMAPS
                              | (ao_checkerboard ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)))
-            | grass_blocker_cap
-            | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             // Not for the boxes alone: with the smoke's map every pixel would shoot an empty smoke ray at the sun.
@@ -25910,7 +25909,7 @@ class RtScene12 {
         nrd_ambient_.denoiser->ToWritten(list);  // the trace writes REBLUR's input (PATH_AO_SIGNAL)
       }
 #endif
-      // SIGMA takes this build with or without NRD's AO: its grass ray is one nearest-hit ray (rt_sun_pixel.hlsli).
+      // SIGMA takes this build with or without NRD's AO: its noise can stand still here (rt_sun_pixel.hlsli SUN_NOISE_FRAME).
       list->SetPipelineState(((ao_hit_distance || nrd_sun) ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
 #if defined(RENODX_RRG)
       if (rrg_runs) {
@@ -27139,8 +27138,8 @@ class RtScene12 {
       read.reset();
     }
     std::erase(micromap_reads_, nullptr);
-    // WorkersBesideGame bakes at once (one at a time, a battle's new grass sets waited seconds for theirs: without, dense grass met
-    // MAX_CANDIDATES and stayed dark, ATN 2026-10-29); grass sets first.
+    // WorkersBesideGame bakes at once (one at a time, a battle's new grass sets waited seconds for theirs, and until they come dense
+    // grass costs each ray its holes, ATN 2026-10-29); grass sets first.
     for (auto& baking : micromap_baking_) {
       if (Lockstep() && baking.valid()) {
         baking.wait();

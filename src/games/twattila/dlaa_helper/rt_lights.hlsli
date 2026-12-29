@@ -55,8 +55,7 @@ float PickWeight(uint light, float3 origin, float3 normal, bool planar) {
 }
 
 // Whether a ray from `from` reaches local light `light` (it ends at VisibilityReach); `soft`: to a point of
-// its sphere (light_size; LightPoint, as the DI passes), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's). Kind A
-// (D-3 O-2, R-710): OCCLUDED_KIND_A.
+// its sphere (light_size; LightPoint, as the DI passes), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's).
 bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index) {
   float3 light_point = lights[light].xyz;
   if (soft) {

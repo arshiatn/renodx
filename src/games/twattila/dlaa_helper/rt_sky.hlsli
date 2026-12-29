@@ -93,8 +93,7 @@ float3 SkyCalibration(float3 normal) {
 }
 
 // Path-Traced Ambient's sky test of a ray from the bounce texel's surface (a path's first ray): open with the row on and no
-// grass within GRASS_AMBIENT_RANGE (Occluded's cap beside OCCLUDED_KIND_A: GRASS_STILL, the grass windows the cap exists
-// for, as the trace pass's AO keeps it, D-3 1.2). A solid cut-out stops the ray in TRACE_SURFACE (X10), so no sky through
+// grass within GRASS_AMBIENT_RANGE. A solid cut-out stops the ray in TRACE_SURFACE (X10), so no sky through
 // one; CONTROL_SURFACE_CUT_OUTS_CULLED's TRACE_SURFACE culls them, and its sky test for the pixel itself stays with it
 // (asked of every ray that escapes, the bounce and the reflections cost 7 to 8% more, 4K harness).
 // MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN: inverted.
