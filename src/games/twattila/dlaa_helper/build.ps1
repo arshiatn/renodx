@@ -268,6 +268,8 @@ $module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_sh
 # And its passes that keep a bounce point as a triangle of its body (rt_body_place.hlsli; RENODX_TW_TEST_PT_BODIES).
 foreach ($pass in @(@('rt_pt_initial', '', $true), @('rt_pt_temporal', '', $true), @('rt_pt_spatial', '', $true), @('rt_pt_spatial', 'PT_MATCHED', $true), @('rt_pt_final', '', $true))) {
   $module_tests += , @($pass[0], "PT_BODY_POINTS=$(if ($env:RENODX_TW_TEST_PT_BODY_POINTS) { $env:RENODX_TW_TEST_PT_BODY_POINTS } else { 1 }) $($pass[1])", "$($pass[0])$(if ($pass[1]) { '_matched' })_bodies", $pass[2])
+  # Form 3 alone has the kept point's material (rt_pt_point_material.hlsli); the last pass reads no path's light.
+  if ($env:RENODX_TW_TEST_PT_BODY_POINTS -eq '3' -and $pass[0] -ne 'rt_pt_final') { $module_materials += $module_tests[-1][2] }
 }
 foreach ($module in $module_tests) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($env:RENODX_TW_RECORDER_BUILD) { $module_passes += $module_tests }

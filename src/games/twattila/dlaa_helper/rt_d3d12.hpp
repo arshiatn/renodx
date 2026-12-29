@@ -10650,7 +10650,8 @@ class RtScene12 {
           pt_frame.history = torches_same && (keep_shine || (pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_)) && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_) && last_faces_fit
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
 #if defined(RENODX_PT_REUSE_TESTS)
-          pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_;  // the kept paths' words are the other form's
+          // The kept paths' words are the other form's; a body's point with the hits' materials keeps other ones too (rt_pt_reservoir.hlsli).
+          pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_ && (!pt_bodies || PtReadsMaterials() == pt_bodies_materials_);
 #endif
           pt_frame.game_motion = gi_motion != nullptr && bounce_motion_views_[0] == gi_motion;
           pt_frame.game_depth = pt_frame.game_motion && MotionHasDepth(shared);
@@ -11504,6 +11505,7 @@ class RtScene12 {
           // Asked now, filled by the next trace. The pairs' passes and NRD's first one have no form with bodies.
           bodies_asked_ = TestBodies() && pt_frame.reuse.partners == 0 && !for_nrd;
           pt_bodies_ = pt_bodies;
+          pt_bodies_materials_ = PtReadsMaterials();
           pt_scene_ = body_table_.scene;
           if (PathsAskLastScene() && pt_passes.temporal) {
             last_scene_user_frame_ = frame;
@@ -34097,6 +34099,7 @@ class RtScene12 {
   uint32_t pt_smoothed_set_ = 0;            // the smoothed map its next frame writes
 #if defined(RENODX_PT_REUSE_TESTS)
   bool pt_bodies_ = false;                  // its last frame kept its points as triangles of their bodies
+  bool pt_bodies_materials_ = false;        // and with the hits' materials
   uint32_t pt_scene_ = 0;                   // the scene they are of (BodyTable::scene)
   bool bodies_asked_ = false;               // the next trace fills the table for it
   std::string_view pt_without_last_ = "not asked yet";  // why its last frame did not ask last frame's scene (empty: it did)
