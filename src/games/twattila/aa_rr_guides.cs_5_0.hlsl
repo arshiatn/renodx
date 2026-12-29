@@ -332,7 +332,8 @@ void main(uint3 id : SV_DispatchThreadID)
   const bool shines = colour.a > 0.f && ((skin && g_shine_marks != SHINE_MARKS_GAME) || any(material.rgb > 0.f));
   // SHINE_MARKS_FAINT: the larger of the specular albedo and of the material's Fresnel at the view, luminances, at most 0.01 [NV: RTX Remix
   // opaque_surface_material_interaction.slangh:1326-1337, rtx_options.h:816]. The Fresnel's far end is the material's own (material_shine.hlsli
-  // MaterialShineFresnel), not Remix's 1 [OURS OP-641: the ray's light is multiplied by that one]. SHINE_MARKS_SHARE: the shine's share of the reflectance
+  // MaterialShineFresnel), not Remix's 1, and the albedo's bias falls with it, where Remix keeps it (brdf.slangh:717-724) [OURS OP-641: the ray's
+  // light is multiplied by that Fresnel]. SHINE_MARKS_SHARE: the shine's share of the reflectance
   // under 0.005 [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:499-511]; its own program draws such a shine all the same (:521 holds the matte
   // lobe's chance at 0.75). Not from f0 (the note above `coded_f0`: test/tw_trace_guides T5).
   const float3 luminance = float3(0.2126f, 0.7152f, 0.0722f);

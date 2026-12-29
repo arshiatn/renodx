@@ -36,7 +36,7 @@
 #  over the reflections' own slices, and refused when it is smaller; B7: red alone, F0 in place of the
 #  specular colour under the game's look, F0 without its power, water's alpha left 0, a sheet without its mark; B8: the specular albedo
 #  asked alone, a limit of 0.001, a Fresnel that ends at 1, alpha in place of the roughness, a share of 0.05, the matte colour not squared, the specular albedo
-#  0 where faint, F0 read twice, skin asked for NVIDIA's 1 alone, the sky marked, water's -1 with 1 alone.
+#  0 where faint, F0 read twice (told, not judged: the driver's rounding), skin asked for NVIDIA's 1 alone, the sky marked, water's -1 with 1 alone.
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
 # -OutDir (so no build slot is held while the run waits for the GPU), refused if a source changed since. The run holds a shared
