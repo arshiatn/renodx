@@ -443,6 +443,17 @@ constexpr uint32_t RT_RESTIR_SKY_FORM_SHIFT = 17;
 // With RT_PATH_TRACING: the Rays step's one ray (Attila 64), not Path Tracing at 0 Bounces: neither the firefly filter nor the roulette
 // [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:111-161]. Older helpers ignore it.
 constexpr uint32_t RT_RESTIR_ONE_RAY = 2097152;
+// With RT_PATH_SHARC, Leaves Share Cells (Experimental): the leaves of a cell in one entry, whichever way they face, NRD-Sample's form
+// (dlaa_helper/rt_sharc_bits.h SHARC_LEAVES_ONE_CELL). Older helpers ignore it: by their triangle.
+constexpr uint32_t RT_RESTIR_SHARC_LEAVES_ONE_CELL = 4194304;
+// With RT_PATH_SHARC, three bits: `rt_bounce` holds a picture of the light cache this frame, alpha 0 (dlaa_helper/rt_sharc_bits.h
+// SHARC_VIEW_CELLS to SHARC_VIEW_LIGHT; 0: none, the light). Older helpers ignore them: the light.
+constexpr uint32_t RT_RESTIR_SHARC_VIEW_SHIFT = 23;
+// With RT_PATH_SHARC, Radiance Cache Form, two bits: whose numbers the light cache runs with, each NVIDIA program's set whole (the helper
+// has them; the scale, the depth and the records come from the add-on). 0, and every older helper: RTX Remix's.
+constexpr uint32_t RT_RESTIR_SHARC_FORM_SHIFT = 27;
+constexpr uint32_t RT_SHARC_FORM_GUIDE = 1;
+constexpr uint32_t RT_SHARC_FORM_RTXPT = 2;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;

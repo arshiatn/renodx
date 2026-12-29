@@ -478,7 +478,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   if (key == "RayTracedSharcUpdates") {
     // Wherever the cache's update runs [NV: RTXPT 303b408 Rtxpt\AdvancedSample.cpp:262 and its rows AdvancedSampleUI.cpp:508, one question for
     // both], under ReSTIR PT without traced reflections too: there it keeps the colours off the screen (rt_core.hpp, RT_PATH_SHARC).
-    return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f;
+    return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f && b.rt->sharc_form == 0.f;
   }
   if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
   if (key == "RayTracedNrdExact") {
@@ -2160,7 +2160,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseBalanced"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcForm", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcLeaves", "RayTracedSharcUpdates", "RayTracedReuseBalanced"}) {
       page.Keep(key);
     }
   } else {
@@ -2391,8 +2391,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the colours of what is off screen, and for reflections with rays of their own." : ""), .dxr12 = true});
+    page.Take({.match = "RayTracedSharcForm", .section = section, .shown = more_paths, .label = "Radiance Cache Form", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
+    page.Take({.match = "RayTracedSharcLeaves", .section = section, .shown = more_paths, .label = "Leaves Share Cells", .dxr12 = true});
     page.Take({.match = "RayTracedSharcUpdates", .section = section, .shown = more_paths, .label = "Radiance Cache Updates", .dxr12 = true});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});
 #if !defined(RENODX_TW_TRACED_GI_FORM)

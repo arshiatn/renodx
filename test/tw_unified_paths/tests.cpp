@@ -1668,8 +1668,42 @@ static bool NvidiaDefaults(Scene* scene) {
   rows.rays.light_bounce = 2.f;
   const core::Settings asked_for = core::SettingsOf(rows.rays, rows.aa, 1.f);
   const bool sent = asked_for.ambient_half && !asked_for.ambient_quarter && asked_for.ambient_rays == 1u && asked_for.sharc;
+  // Radiance Cache Form, hybrid and ReSTIR PT: RTX Remix's takes the cache's other rows, the guide's and RTXPT's their own size, depth and
+  // path a block whatever those say. (The harness and the helper's text: test/tw_sharc_update part 4.)
+  bool forms = true;
+  rows.rays.sharc_detail = 1.f;
+  rows.rays.sharc_leaves = 1.f;
+  rows.rays.sharc_updates = 1.f;
+  for (const bool unified : {false, true}) {
+    rows.rays.unified = unified ? 1.f : 0.f;
+    struct Form {
+      float scale;
+      bool depth_3;
+      uint32_t records;
+      uint32_t restir;
+    };
+    constexpr uint32_t REMIX = bridge_api::RT_RESTIR_SHARC_RECORDS_65536 | bridge_api::RT_RESTIR_SHARC_LEAVES_ONE_CELL;
+    constexpr std::array<Form, 3> FORMS = {{{40.f, false, 65536u, REMIX}, {50.f, false, 0u, 1u << 27}, {35.f, true, 0u, (2u << 27) | bridge_api::RT_RESTIR_SHARC_DEPTH_3}}};
+    for (size_t form = 0; form < FORMS.size(); ++form) {
+      rows.rays.sharc_form = static_cast<float>(form);
+      rows.rays.sharc_depth = (form == 1) ? 1.f : 0.f;  // the other way round from what the form wants
+      scene->settings = core::SettingsOf(rows.rays, rows.aa, 1.f);
+      BounceFrame(scene, {});
+      const Bounced shown = BounceFrame(scene, {});
+      const uint32_t restir = shown.bounce.has_value() ? (shown.bounce->restir & ((3u << 27) | REMIX | bridge_api::RT_RESTIR_SHARC_RECORDS_32768 | bridge_api::RT_RESTIR_SHARC_DEPTH_3)) : ~0u;
+      const Form& want = FORMS[form];
+      const bool right = scene->settings.sharc_form == form && scene->settings.sharc_scene_scale == want.scale && scene->settings.sharc_depth_3 == want.depth_3
+                         && scene->settings.sharc_records == want.records && scene->settings.sharc_leaves == (form == 0) && restir == want.restir;
+      if (tw_unified_mutant == 0 && !right) {
+        std::printf("  Radiance Cache Form %zu, ReSTIR PT %d: scale %g, depth 3 %d, records %u, rt_restir_flags 0x%X, want 0x%X\n", form, unified ? 1 : 0,
+                    scene->settings.sharc_scene_scale, scene->settings.sharc_depth_3 ? 1 : 0, scene->settings.sharc_records, restir, want.restir);
+      }
+      forms = forms && right;
+    }
+  }
+  rows.rays = {};
   renodx::utils::settings::settings = &Page().settings;
-  return first_start && reset && preset && torches_preset && torches_sent && again && sent;
+  return first_start && reset && preset && torches_preset && torches_sent && again && sent && forms;
 }
 
 #if defined(RENODX_TW_TRACED_GI_FORM)

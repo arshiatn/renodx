@@ -69,7 +69,8 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // one frame of picks a trace, loses (DLAA / Quality / Balanced / Performance / Ultra Performance) 1.0 / 1.5 / 1.7 / 3.5 / 9.2 %
 // with its mean light as the grey, 0.2 / 0.7 / 0.8 / 2.6 / 3.2 % with ten times that, 1.9 / 4.0 / 19 / 37 / 76 % with RTXPT's
 // automatic exposure, whose grey is 0.044 of it there (much of that floor is black).
-// SHaRC's training paths take none of these rows: SHARC_FIREFLY_FILTER and 1 ray in every mode [NV: SharcIntegration.h:56-58].
+// SHaRC's training paths take none of these rows: 1 ray in every mode, and under RTXPT's form of the cache SHARC_FIREFLY_FILTER, else no
+// filter (rt_d3d12.hpp) [NV: SharcIntegration.h:56-58].
 // [OURS OP-045: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
 // the output's width is nearer to Quality's 67 % than to 100 %.]
 // Every pixel traces, NVIDIA's rule beside ReSTIR GI: its presets' share of traced pixels (SampleUI.cpp:54-83 SubSamp) counts

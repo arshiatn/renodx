@@ -4,7 +4,7 @@
  */
 
 // PathConstants::sharc_flags' bits, the one list the shaders and rt_d3d12.hpp include (C++: twattila::dlaa_helper's
-// constants). 0 is RTX Remix's set, the default; each bit is another NVIDIA program's form (tests: RENODX_TW_SHARC_NUMBERS).
+// constants). 0 is RTX Remix's set, the default; each bit is another NVIDIA program's form (Radiance Cache Form; tests: RENODX_TW_SHARC_NUMBERS).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_BITS_H_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_BITS_H_
 
@@ -28,6 +28,17 @@ RT_SHARC_BIT SHARC_DEMODULATED = 8u;
 // The paths take the screen's light first at every hit the screen shows [OURS: a test arm; NVIDIA's programs ask the cache first with
 // Ray Reconstruction].
 RT_SHARC_BIT SHARC_SCREEN_FIRST = 16u;
+// Every leaf in a voxel under one normal, whichever way it faces: one entry for all of them (Leaves Share Cells) [NV: NRD-Sample a4f1be9
+// Shaders\Shared.hlsli:23 USE_SHARC_THIN_NORMAL_MERGING, RaytracingShared.hlsli:429]. A row's too, not the tests' alone.
+RT_SHARC_BIT SHARC_LEAVES_ONE_CELL = 32u;
+// From this bit on, three bits: the picture rt_sharc_view.hlsl makes, by NVIDIA's own debug functions (0: none). The add-on's Ray Tracing
+// Debug View has them from "Light Cache Cells" on, in this order.
+RT_SHARC_BIT SHARC_VIEW_SHIFT = 8u;
+RT_SHARC_BIT SHARC_VIEW_CELLS = 1u;    // each cell in a colour of its own
+RT_SHARC_BIT SHARC_VIEW_PLACES = 2u;   // the cache's places from its first on: filled green (or orange), empty black
+RT_SHARC_BIT SHARC_VIEW_SEARCHES = 3u;  // how many places a cell's search went on: blue none, then green, yellow, red five or more, or not there
+RT_SHARC_BIT SHARC_VIEW_HEAT = 4u;     // the Light Bounce's rays: green one, red two or more
+RT_SHARC_BIT SHARC_VIEW_LIGHT = 5u;    // the light a cell holds
 #undef RT_SHARC_BIT
 #if defined(__cplusplus)
 }  // namespace twattila::dlaa_helper

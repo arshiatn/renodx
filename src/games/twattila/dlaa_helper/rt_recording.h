@@ -197,7 +197,10 @@ struct BufferHeader {
 // recording without it is older than 12-22: the default values. A player whose voxels hold something else leaves the
 // recorded ones out and starts with an empty cache.
 constexpr std::string_view SHARC_CONTENT = "sharc_content";
-enum SharcNormal : uint32_t { SHARC_NORMAL_TRIANGLE };  // the key's normal
+enum SharcNormal : uint32_t {  // the key's normal
+  SHARC_NORMAL_TRIANGLE,
+  SHARC_NORMAL_LEAVES_ONE,  // the triangle's, all leaves under one (Leaves Share Cells)
+};
 enum SharcLight : uint32_t {
   SHARC_LIGHT_WHOLE,  // all light leaving the surface
   SHARC_LIGHT_LATER,  // only what came by later bounces (RTX Remix's)

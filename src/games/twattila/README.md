@@ -72,6 +72,18 @@
   with Off. (Not run in game.)
 - New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. It goes up to **4** again: 3 and 4 are
   slower, and seen at most with the Radiance Cache off. A 3 or 4 saved long ago, run as 2 until now, acts again. (Not run in game.)
+- New (Experimental): **Leaves Share Cells** (`RayTracedSharcLeaves`; Off / On; default Off; Global Illumination, More Options, with SHaRC): leaves in
+  one cell of the radiance cache share their light, as in NVIDIA's NRD sample. Calmer, less exact between a leaf's two sides. (Not run in game.)
+- New: **Ray Tracing Debug View** has NVIDIA's own check pictures of SHaRC Radiance Cache: **Light Cache Cells**, **Light Cache Places**, **Light Cache
+  Searches**, **Light Bounce Rays** and **Light Cache Light** (`dlaa_helper/rt_sharc_view.hlsl`; 10 to 20 % of the places in use is NVIDIA's normal).
+  They show with Path Tracing and SHaRC; **All** still tiles the first eight. Test: `test/tw_sharc_update` part V. (Not run in game.)
+- New: **Radiance Cache Form** (`RayTracedSharcForm`; RTX Remix / SHaRC Guide / RTX Path Tracing; default RTX Remix; Global Illumination, More
+  Options, with SHaRC): the radiance cache with all numbers of one of NVIDIA's own programs. They average light over 100, 32 and 10 frames;
+  fewer are meant to follow changing light faster (not measured). Equally calm and bright in NVIDIA's test room. Detail, Depth, Leaves Share
+  Cells and Updates belong to RTX Remix's form and rest under the other two. (Not run in game.)
+- Changed: the radiance cache learns bright lights as RTX Remix does. NVIDIA's path tracer cuts very bright samples while the cache learns; that
+  cut ran with every form, now only with Radiance Cache Form at RTX Path Tracing. Light near very bright torches can come out a little
+  brighter. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)

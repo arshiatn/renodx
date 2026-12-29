@@ -381,6 +381,8 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
     $sharc_regir = if ($sharc_shader[0] -eq 'rt_sharc_update') { @() } else { $regir }  # the updates without T2 (their twins below)
     DxcSharc $sharc_shader[0] $sharc_shader[2] $sharc_shader[3] @defines @sharc_regir
   }
+  # The Debug View's pictures of the cache (rt_d3d12.hpp sharc_view_pipeline_): its paths as rt_path_sharc_one's, their torches from the first 32.
+  DxcSharc rt_sharc_view rt_sharc_view RT_SHARC_VIEW -D SHARC_QUERY=1 -D PATH_ONE_SAMPLE @firefly
 } else {
   $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
 }
