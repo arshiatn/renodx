@@ -6058,14 +6058,16 @@ class RtScene12 {
     uint32_t water_row = 0;  // of the corners' texture, its last
     if (plays_water) {
       const auto corners = (corners_texture != playback_.textures.end()) ? corners_texture->second->GetDesc() : D3D12_RESOURCE_DESC{};
-      if (block->rt_values_generation == 0 || playback_.records == nullptr || corners.Format != DXGI_FORMAT_R32G32B32A32_FLOAT
-          || request.materials.materials != playback_.records || corners.Width != dlaa_bridge::RT_TRANSFER_WIDTH || block->rt_capture_count >= dlaa_bridge::RT_CAPTURES) {
-        *report = "RENODX_TW_PLAY_WATER asks a take with the hits' materials, a texture of corners and a free capture";
+      if (block->rt_values_generation == 0 || request.materials.materials == nullptr || corners.Format != DXGI_FORMAT_R32G32B32A32_FLOAT
+          || corners.Width != dlaa_bridge::RT_TRANSFER_WIDTH || block->rt_capture_count >= dlaa_bridge::RT_CAPTURES) {
+        *report = std::format("RENODX_TW_PLAY_WATER asks a take with the hits' materials ({}, {}), a texture of corners ({} wide, format {}) and a free capture ({} taken)", block->rt_values_generation,
+                              request.materials.materials != nullptr, corners.Width, static_cast<uint32_t>(corners.Format), block->rt_capture_count);
         return false;
       }
       water_row = corners.Height - 1;
       constexpr uint32_t MATERIAL = dlaa_bridge::RT_MATERIALS - 1;
-      playback_.records[MATERIAL] = {.form = MATERIAL_KIND_WATER | told_water.form};
+      // The request's own: the loading ahead may be at another set of them already.
+      std::const_pointer_cast<dlaa_bridge::RtMaterial[]>(request.materials.materials)[MATERIAL] = {.form = MATERIAL_KIND_WATER | told_water.form};
       block->rt_material_count = dlaa_bridge::RT_MATERIALS;
       surfaces.push_back({.material = MATERIAL, .places_row = static_cast<uint32_t>(constant_places.size()), .layout = 14, .instance_corners = 6});
       constant_places.emplace_back().fill(0xFF);
