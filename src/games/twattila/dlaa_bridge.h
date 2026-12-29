@@ -380,17 +380,15 @@ constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on th
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
 // Shared::rt_restir_flags (v32, a Light Bounce request's; the next trace reads the paths' reach out of it, RT_RESTIR_UNIFIED_RANGE_SHIFT,
-// for the sky in the torches' memory; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
-// compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
-// back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
+// for the sky in the torches' memory): Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that
+// stream alone back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free. COMPATIBLE, older ReSTIR GI's
+// neighbours, is gone: read by helpers of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_RESTIR_COMPATIBLE = 1;
 constexpr uint32_t RT_RESTIR_DECORRELATE = 2;
 constexpr uint32_t RT_RESTIR_UNIFIED = 4;
 constexpr uint32_t RT_RESTIR_UNIFIED_HYBRID = 16;
-// Bounce History Check (Experimental; neither bit: today's, the kept light with Validate's re-check; older helpers ignore
-// them): RTXDI GI's form, no re-check (its temporal reuse keeps the stored radiance and never traces it again:
-// RTXDI-Library GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); kajiya's, the re-check writing the light it
-// traced back (rtdgi diffuse_validate.rgen.hlsl:89-90). RTXDI's wins if both are set.
+// Bounce History Check: gone, RTXDI's own passes check nothing again; read by helpers of bridge 109 and before alone. The bits are never
+// used again.
 constexpr uint32_t RT_RESTIR_HISTORY_RTXDI = 32;
 constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // With RT_PATH_SHARC, Radiance Cache Depth 3 (Experimental; older helpers ignore it: depth 2): SHaRC's update carries its
@@ -790,13 +788,11 @@ constexpr uint32_t RT_PATH_SHARC = 256;
 // Reflection Reuse from ReSTIR GI (v19, a reflections request's, with the paths' ReSTIR GI this frame): the reflections'
 // rougher lobes resample the Light Bounce's reservoir at their texel with their own rays' light.
 constexpr uint32_t RT_REFLECTIONS_REUSE = 512;
-// Own ReSTIR (v19, a reflections request's; helpers before 55 ignore it): the reflections' rougher lobes resample their
-// own reservoirs (half resolution, reused over frames and between neighbours) with their own rays' light.
+// Own ReSTIR, a step of Reflection Reuse: gone; read by helpers of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_REFLECTIONS_OWN = 1024;
 // A reflections request's: `rt_light` holds the light buffer as the reflection pass reads it, at the render pixels.
 constexpr uint32_t RT_REFLECTIONS_LIGHT = 2048;
-// Own Sky Rays (with RT_PATH_AMBIENT; older helpers ignore it): Path-Traced AO's sky past ReSTIR GI's reservoirs, the
-// plain mean of each texel's rays.
+// Own Sky Rays: gone; read by helpers of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_PATH_SKY_APART = 4096;
 // Denoiser NRD (a Light Bounce's or reflections request's; helpers without NRD or before 73 ignore it): NVIDIA's REBLUR on
 // its light (the addon then leaves its Light Bounce denoiser out, or its reflections' SSR denoiser).
@@ -830,24 +826,20 @@ constexpr uint32_t RT_PATH_SUN_LIGHT = 2097152;
 // alone. The bits are never used again.
 constexpr uint32_t RT_PATH_LIGHTS_IN_BOUNCE = 1u << 22;
 constexpr uint32_t RT_PATH_LIGHT_RATIO = 1u << 23;
-// Lean ReSTIR Reuse (a Light Bounce request's with path tracing and RT_PATH_REUSE; helpers before 112 ignore it): the
-// reuse's neighbours by their positions and reservoirs' normals, not their whole surfaces.
+// Lean ReSTIR Reuse, Near ReSTIR Reuse and Balanced ReSTIR Light's own bit: the rows are gone, RTXDI's passes are ReSTIR GI's one form.
+// Every request with path tracing sends the three: helpers of bridge 109 and before take those passes with all of them alone.
 constexpr uint32_t RT_PATH_REUSE_LEAN = 1u << 24;
 // RT_PATH_LIGHT_RATIO's shorter history: gone with it, as those bits.
 constexpr uint32_t RT_PATH_RATIO_FOLLOW = 1u << 25;
-// Near ReSTIR Reuse (as RT_PATH_REUSE_LEAN's, older helpers ignore it; before it): three neighbours within half the reach.
 constexpr uint32_t RT_PATH_REUSE_NEAR = 1u << 26;
 // Torch Light in Path-Traced GI (Experimental; a path-traced Light Bounce request's with the trace's local lights, older
 // helpers ignore it): the local lights on the screen's surfaces a path meets too, not only on those nobody saw. A reflections
 // request's only with RT_PATH_SHARC.
 constexpr uint32_t RT_PATH_TORCH_LIGHT = 1u << 27;
-// Balanced ReSTIR Light (a path-traced Light Bounce request's with RT_PATH_REUSE, older helpers ignore it):
-// ReSTIR GI's spatial merge weighs the neighbours that could have made its sample (RTXDI's Basic bias correction), and
-// its history keeps a sample's stored light when it is checked again.
 constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
-// With RT_PATH_REUSE_BALANCED, Balanced ReSTIR Light Raytraced (older helpers ignore it: Basic): a neighbour could have made
-// the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour;
-// at the ReSTIR rows' defaults RTXDI's own passes, and the history's merge too).
+// Balanced ReSTIR Light at Ray Traced (a path-traced Light Bounce request's with RT_PATH_REUSE; without it Basic): a neighbour could have
+// made the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour), in the
+// history's merge too.
 constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
 // Retired (R-1815): Sky Light at Path End's bit. No add-on sends it since the row went (a path now ends with one more
 // ray, RTXPT's way); older add-ons may, and the helper's test-rows builds still read it. The value stays taken.
@@ -1008,7 +1000,7 @@ constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
 // light (ReSTIR GI in another form than RTXDI's, the test rows, the unified mode), or it failed (version 40).
 constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
 // The game's environment came with RT_REFLECTION_WHOLE and the rays could not take it (no memory for its copy, a specular occlusion
-// of 8 bits, Own ReSTIR): the add-on sends the split's request until the textures are made again.
+// of 8 bits): the add-on sends the split's request until the textures are made again.
 constexpr uint32_t RT_NRD_OFF_REFLECT_WHOLE = 16;
 // The denoiser that takes the torches and the paths together (RT_DI_NRD, or RT_DI_UNIFIED with NRD) could not be made: the add-on
 // asks neither until the textures are made again.

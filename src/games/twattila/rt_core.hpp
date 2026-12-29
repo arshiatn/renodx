@@ -174,7 +174,6 @@ struct Settings {
   // Path-Traced Ambient (with path_tracing): the paths bring the sky's light, the sun light draws lose the game's
   // ambient cube (rt_scene.hpp OnPathAmbientDraw), the ray-traced AO is off.
   bool path_ambient = false;
-  bool path_sky_apart = false;  // its sky averaged from each texel's rays, past ReSTIR GI's reservoirs (Raytraced reuse's choice)
   bool path_kept_cube = false;  // dlaa_bridge.h RT_PATH_KEPT_CUBE
   bool sky_picture = false;     // Sky Light at NVIDIA's: its sky is the game's own sky cube (dlaa_bridge.h RT_RESTIR_SKY_FORM_SHIFT 2)
   // Its sky from the game's environment maps as the game's light probes see them, where its Global Illumination is on
@@ -188,8 +187,6 @@ struct Settings {
   uint32_t reflection_samples = 1;
   // Reflection Reuse (bridge v19, with path tracing): the reflections' rougher lobes resample ReSTIR GI's reservoirs.
   bool reflection_reuse = false;
-  // Own ReSTIR (bridge v19, helpers 55 on): their own reservoirs instead.
-  bool reflection_own = false;
   // Steadier Water Reflections (RT_REFLECTIONS_STEADY): a mirror's within the range its neighbours show.
   bool water_steady = false;
   // Softer Water Reflections: the water's guide roughness at least WATER_SOFT_ROUGHNESS (the anti-aliasing's
@@ -266,34 +263,10 @@ struct Settings {
   // Radiance Cache Updates (with SHaRC; bridge RT_RESTIR_SHARC_RECORDS_*): the surfaces its update adds a frame, 32,768 or 65,536; 0: a path a
   // 4 x 4 block.
   uint32_t sharc_records = 0;
-  // Lean ReSTIR Reuse (Experimental, with Path Tracing; helper112, bridge RT_PATH_REUSE_LEAN): ReSTIR GI's reuse with fewer fetches.
-  bool reuse_lean = false;
-  // Near ReSTIR Reuse (Experimental, with Path Tracing; bridge RT_PATH_REUSE_NEAR): three neighbours within half the reach.
-  bool reuse_near = false;
-  // Balanced ReSTIR Light (with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
-  // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
-  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too; both of them RTXDI's own passes at the other
-  // ReSTIR rows' defaults, dlaa_helper/rt_gi_bridge.hlsli: the notes below are the helper's own reuse's). Basic by default (R-1817; Basic is RTXDI
-  // GI's default biasCorrectionMode, RTXDI-Library ReSTIRGI.cpp:38): what an add-on without the row traces with. The RT/PT
-  // preset takes Raytraced (rays_preset.hpp; ATN 12-22).
-  // Not RTXDI's Basic alone yet, in the helper:
-  // [OURS: Basic's second walk zeroes a neighbour whose Jacobian is outside 0.1-10 (rt_path.hlsli jacobian_cut, older code
-  // shared with the spatial merge); RTXDI's GI Basic has no Jacobian term there (GI/SpatialResampling.hlsli:122-177). No
-  // measurement behind it: moves to RTXDI's form in the helper (R-1812's J-kept arm).]
-  // [REF kajiya diffuse_validate.rgen.hlsl] Validate, the history's re-check with the light now (rt_path.hlsli Validate),
-  // runs in every mode; RTXDI GI has no validation pass. Off puts the light now in the stored light's place, kajiya's
-  // form too (its :89-90 write the re-traced radiance back); Basic and Raytraced keep the stored light (rt_d3d12.hpp
-  // "both or neither", 9d8b2708c), RTXDI GI's form: its reservoirs keep their stored radiance and never read it again
-  // (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229).
-  // [OURS: Validate reads HitLight at the stored hit, with no 20 % hit-distance gate.]
-  // [OURS: tying the kept / refreshed choice to the bias mode, with no measurement: R-1847's PIC-REF (kept, refreshed,
-  // no Validate) picks.]
+  // Balanced ReSTIR Light (with Path Tracing): ReSTIR GI by RTXDI's own passes (dlaa_helper/rt_gi_bridge.hlsli) with its bias correction
+  // 1 Basic, RTXDI GI's default [NV: RTXDI-Library ReSTIRGI.cpp:38], or 2 Ray Traced (RT_PATH_REUSE_BALANCED_RAYTRACED). Basic is what an
+  // add-on without the row traces with.
   uint32_t reuse_balanced = 1;
-  // Bounce History Check (Experimental, with Path Tracing; bridge RT_RESTIR_HISTORY_*, R-1847): 0 Default, the form above
-  // (Validate's re-check, the light kept with Basic and Raytraced); 1 RTXDI, RTXDI GI's form, no re-check
-  // [REF RTXDI GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229]; 2 kajiya, the re-check's light written back in
-  // every mode [REF kajiya diffuse_validate.rgen.hlsl:89-90].
-  uint32_t bounce_history = 0;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
   // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, with sharp edges.
@@ -8056,12 +8029,6 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const bool shares = !runtime.settings.path_one_ray
                       && (always_shares || dlaa_bridge::bridge.nrd_ask_bounce
                           || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame));
-#if defined(RENODX_TW_TRACED_GI_FORM)
-  // With nothing shared the paths keep their sky, as NVIDIA's [NV: RTXPT 1.9.0 PathTracer.hlsli:256-266].
-  const bool own_sky_rays = runtime.settings.path_sky_apart && shares;
-#else
-  const bool own_sky_rays = runtime.settings.path_sky_apart;
-#endif
   // The Light Bounce alone asks ReSTIR PT; refused, its bit goes on beside today's words, so that the helper keeps its answer.
   const bool bounce_pt_ask = runtime.bounce_pt_ask_frame == runtime.frame;
   const bool bounce_pt = bounce_pt_ask && runtime.settings.bounce_pt_full;
@@ -8094,13 +8061,6 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | (shares ? dlaa_bridge::RT_PATH_REUSE : 0u)
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
-                                                     // Own Sky Rays always with Balanced ReSTIR Light Off or Basic (ATN 2026-12-08, R-162 (c)): the sky
-                                                     // through the helper's own spatial merge reads up to 3 % dark beside taller faces (gq 58's T1
-                                                     // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
-                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared (ReSTIR PT asked: neither it nor
-                                                     // the paths in its place under Ray Reconstruction use that merge): no merge to keep it from.
-                                                     | ((runtime.path_ambient_on && !bounce_pt && (own_sky_rays || (shares && runtime.unified_ask_frame != runtime.frame && runtime.settings.reuse_balanced != 2)))
-                                                            ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.
                                                      | ((runtime.path_ambient_on && (runtime.settings.path_kept_cube || runtime.settings.unified)) ? dlaa_bridge::RT_PATH_KEPT_CUBE : 0u)
@@ -8110,9 +8070,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // While ReSTIR PT runs too, whose paths read none of its light: its update's hits keep the base colours of what is
                                                      // off the screen (dlaa_helper/rt_sharc_update.hlsli), which they read until R-2386.
                                                      | (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)
-                                                     | (runtime.settings.reuse_lean ? dlaa_bridge::RT_PATH_REUSE_LEAN : 0u)
-                                                     | (runtime.settings.reuse_near ? dlaa_bridge::RT_PATH_REUSE_NEAR : 0u)
-                                                     | ((runtime.settings.reuse_balanced != 0) ? dlaa_bridge::RT_PATH_REUSE_BALANCED : 0u)
+                                                     // Helpers of bridge 109 and before ask for these three.
+                                                     | dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED
                                                      | ((runtime.settings.reuse_balanced == 2) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED : 0u)
                                                      | ((runtime.settings.path_torch_light || internal::TorchReal()) ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)
                                                      | (runtime.settings.path_short_range ? dlaa_bridge::RT_PATH_SHORT_RANGE : 0u)
@@ -8125,9 +8084,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .sharc_scene_scale = runtime.settings.sharc_scene_scale,
       .guides = host.guides_written(),
       .restir_flags = runtime.settings.path_tracing
-                          ? (((runtime.settings.bounce_history == 1) ? dlaa_bridge::RT_RESTIR_HISTORY_RTXDI : 0u)
-                             | ((runtime.settings.bounce_history == 2) ? dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA : 0u)
-                             | ((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
+                          ? (((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 65536) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_65536 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 32768) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768 : 0u)
                              | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
@@ -8672,10 +8629,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | ((runtime.settings.specular_occlusion && !whole) ? dlaa_bridge::RT_SPECULAR_OCCLUSION : 0u)
                  | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_REFLECTIONS_RAW : 0u)
                  | (dlaa_bridge::bridge.nrd_ask_reflections ? dlaa_bridge::RT_PATH_NRD : 0u)
-                 // Whole: one fresh ray at a pixel, no reuse [NV: RTXPT IntroSample/RTReflections.hlsl:10-16]; the helper keeps the sky out of
-                 // Own ReSTIR.
+                 // Whole: one fresh ray at a pixel, no reuse [NV: RTXPT IntroSample/RTReflections.hlsl:10-16].
                  | ((runtime.settings.reflection_reuse && !whole) ? dlaa_bridge::RT_REFLECTIONS_REUSE : 0u)
-                 | ((runtime.settings.reflection_own && !whole) ? dlaa_bridge::RT_REFLECTIONS_OWN : 0u)
                  | (runtime.settings.water_steady ? dlaa_bridge::RT_REFLECTIONS_STEADY : 0u)
                  | (((runtime.settings.water_soft || runtime.settings.far_water) && runtime.water_traced) ? dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS : 0u)
                  | (runtime.settings.reflection_squared_lobe ? dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE : 0u)

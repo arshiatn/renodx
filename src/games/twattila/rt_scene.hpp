@@ -158,10 +158,7 @@ struct Sliders {
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float sharc_updates = 2.f;  // Radiance Cache Updates: 32,768 or 65,536 surfaces a frame, or a path a 4 x 4 block
-  float reuse_lean = 1.f;
-  float reuse_near = 1.f;
   float reuse_balanced = 2.f;
-  float bounce_history = 0.f;  // Bounce History Check: 0 Default (RTXDI's form), 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
   float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp
@@ -217,7 +214,6 @@ struct Sliders {
 #if !defined(RENODX_TW_TRACED_GI_FORM)  // there traced Global Illumination always brings the sky (PathsBringSky)
   float path_ambient = 0.f;  // Path-Traced Ambient (games InstallSunDraws gives the ambient cube's place)
 #endif
-  float path_sky_apart = 0.f;  // Own Sky Rays (the helper's own reuse alone): off, the sky's samples go through ReSTIR GI
 #if defined(RENODX_TW_TRACED_GI_FORM)
   float sky_light = 0.f;  // Sky Light (graphics_page.hpp's row): 0 Game's Look, 1 NVIDIA's
 #endif
@@ -228,7 +224,7 @@ struct Sliders {
   float specular_occlusion = 0.f;
   float water_reflections = 1.f;  // the water's from its own surface (games whose reflection pass OnReflectionDraw hooks)
   float reflection_samples = 1.f;
-  float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
+  float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI
   float reflection_fog = 0.f;    // the game's haze on the rays' ways (hosts with Host::fog_numbers)
   float water_steady = 1.f;  // Steadier Water Reflections
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -395,7 +391,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                               : (one_ray ? 0u : static_cast<uint32_t>(std::clamp(sliders.path_bounces, 0.f, 4.f))),
       .path_one_ray = one_ray,
       .path_ambient = path_ambient,
-      .path_sky_apart = sliders.path_sky_apart != 0.f,
 #if defined(RENODX_TW_TRACED_GI_FORM)
       // The sky is the game's own ambient light, known from the first sun draw on: nothing to learn from the view first
       // (rt_core.hpp TraceLightBounce), as NVIDIA's rays read their sky map from the first frame [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-157].
@@ -409,8 +404,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .water_reflections = sliders.water_reflections != 0.f,
       .reflection_samples = reflections_unified ? 1u : (static_cast<uint32_t>(sliders.reflection_samples) * rays_of(sliders.rays_reflections)),
       .reflection_reuse = !internal::WholeReflections() && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !restir_pt,
-      // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
-      .reflection_own = !internal::WholeReflections() && (sliders.reflection_reuse == 2.f || (restir_pt && sliders.reflection_reuse == 1.f)),
       .water_steady = sliders.water_steady != 0.f && !reflections_unified,
       .reflection_fog = sliders.reflection_fog != 0.f && !internal::host.fog_numbers.empty(),
       // Not in the shared paths: their water's layer is told by the guide's own roughness (dlaa_helper/rt_pt_water.hlsl WATER_GUIDE_ROUGHNESS).
@@ -467,10 +460,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
       .sharc_records = std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)],
-      .reuse_lean = sliders.reuse_lean != 0.f,
-      .reuse_near = sliders.reuse_near != 0.f,
-      .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
-      .bounce_history = static_cast<uint32_t>(sliders.bounce_history),
+      .reuse_balanced = static_cast<uint32_t>(std::clamp(sliders.reuse_balanced, 1.f, 2.f)),
 #if !defined(RT_LIGHT_LIST)
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
@@ -3433,17 +3423,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   });
   graphics_page::ClearSavedSunSoftness();
   graphics_page::ClearSavedOwnReflections();
-  // Steps that are gone, Balanced ReSTIR Light's Off (0) and Reflection Reuse's Own ReSTIR (2): nobody can choose them any more, so a saved one,
-  // an older build's after the update too, goes back to the default at every start: the lists' ends would make another step of it. No quality
-  // level holds a 0, so none turns into Custom by this.
-  for (const auto& [key, gone] : {std::pair{"RayTracedReuseBalanced", 0.f}, std::pair{"RayTracedReflectionReuse", 2.f}}) {
-    for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
-      const std::string preset = renodx::utils::settings::global_name + suffix;
-      if (float value = 0.f; reshade::get_config_value(nullptr, preset.c_str(), key, value) && value == gone) {
-        reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
-      }
-    }
-  }
+  graphics_page::ClearGoneStep("RayTracedReuseBalanced", 0.f);    // Off; no quality level holds a 0, so none turns into Custom by this
+  graphics_page::ClearGoneStep("RayTracedReflectionReuse", 2.f);  // Own ReSTIR
   // 2: Ray-Traced AO Range at NVIDIA's 50 m (R-2000, R-2171): a preset saved at the old default 6 m is cleared, another
   // value kept; not where the host has its own default (6 m was never its default there).
   if (ambient_range_default == AMBIENT_RANGE_DEFAULT) {

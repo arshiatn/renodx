@@ -240,10 +240,10 @@ int main() {
   // Gone in every game.
   for (const GoneRow& row : {
            GoneRow{"RayTracedGrassShadowFix", 1.f, [] { return false; }},  // the add-on always asks for the nearest blade
-           GoneRow{"RayTracedPathSkyApart", 1.f, [] { return AskedOfRays().path_sky_apart; }},
-           GoneRow{"RayTracedReuseLean", 0.f, [] { return !AskedOfRays().reuse_lean; }},
-           GoneRow{"RayTracedReuseNear", 0.f, [] { return !AskedOfRays().reuse_near; }},
-           GoneRow{"RayTracedBounceHistory", 2.f, [] { return AskedOfRays().bounce_history != 0; }},
+           GoneRow{"RayTracedPathSkyApart", 1.f, [] { return false; }},    // ReSTIR GI is RTXDI's alone: no setting reads these four
+           GoneRow{"RayTracedReuseLean", 0.f, [] { return false; }},
+           GoneRow{"RayTracedReuseNear", 0.f, [] { return false; }},
+           GoneRow{"RayTracedBounceHistory", 2.f, [] { return false; }},
        }) {
     config.clear();
     save(0, row.key, row.saved);

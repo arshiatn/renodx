@@ -10,7 +10,10 @@ The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain prox
 - Fixed: with Ray-Traced Reflections or Specular Occlusion on, path-traced bounce light no longer loses the sun, the sky and surface
   colours out of view. (Not run in game.)
 - Fixed: with either of them on, Path-Traced Ambient no longer goes black while Steady Bounce Light is off. (Not run in game.)
-- Changed: **Reflection Reuse** saved at **Own ReSTIR**, as the old RT/PT preset did, goes to Off once. (Not run in game.)
+- Removed: **Lean ReSTIR reuse**, **Near ReSTIR reuse**, **Bounce History Check** and the Own ReSTIR step of **Reflection Reuse**. NVIDIA's
+  ReSTIR GI, already the default, does their work. On a card without room for it bounce light has more noise, and the bounce's number
+  of rays counts again. (Not run in game.)
+- Changed: **Reflection Reuse** saved at **Own ReSTIR** goes to Off. (Not run in game.)
 
 ## Rendering modes
 

@@ -11,7 +11,7 @@
 //    where no ray is traced the hit distance of the water as the player set it (the sky's, 65504), however wide the waves.
 // B9 Softer Water off, row on, no Ray Reconstruction: the request has the water's positions, the lobe and the player's samples, and the next
 //    frame's compares with the water's places, not with the river bed's.
-// B13 the sky along the rays: row on, the request asks for whole reflections with the cube's size and a count that grows, no Own ReSTIR beside them, and
+// B13 the sky along the rays: row on, the request asks for whole reflections with the cube's size and a count that grows, no Reflection Reuse beside them, and
 //    the bridge's six slices are the cube's mip 0, every texel's bits. A refusal: split in the same frame, not asked again until the textures are made
 //    again. Row off, a cube over 512, or no depth of the water: split; without that depth its lobe is not asked either.
 // B16 the clouds' cover of the mirrored sky (rt_scene.hpp OnSkyDomeDraw, OnSkyCloudDraw), a cube drawn as the game draws it: the dome into each face, then
@@ -2493,7 +2493,7 @@ void RequestTests() {
   rt::internal::host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
   runtime.settings.reflection_squared_lobe = true;
   struct Asked {
-    bool whole, own, lobe, taken;
+    bool whole, shares, lobe, taken;
     uint32_t size, count;
     std::string text;
   };
@@ -2506,18 +2506,18 @@ void RequestTests() {
     runtime.frame = runtime.traced_frame = frame.number;
     runtime.settings.far_water = true;
     rt::internal::host.environment_copy = (on ? std::span<const uint8_t>(__rt_environment_copy) : std::span<const uint8_t>());
-    runtime.settings.reflection_own = true;
+    runtime.settings.reflection_reuse = true;
     shared.rt_path_flags = shared.rt_reflection_flags = shared.rt_environment_size = shared.rt_environment_count = 0;
     shared.rt_nrd_off = off;
     rt::Reflections(context.Get(), with_depth ? scene.bed_depth.Get() : nullptr, nullptr, cube);
-    Asked asked = {.whole = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WHOLE) != 0, .own = (shared.rt_path_flags & bridge_ns::RT_REFLECTIONS_OWN) != 0,
+    Asked asked = {.whole = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WHOLE) != 0, .shares = (shared.rt_path_flags & bridge_ns::RT_REFLECTIONS_REUSE) != 0,
                    .lobe = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WATER_LOBE) != 0, .taken = (rt::ReflectionForm() & 1u) != 0u, .size = shared.rt_environment_size,
                    .count = shared.rt_environment_count};
-    asked.text = std::format("whole {}, Own ReSTIR {}, a cube of {}, count {}, the passes take them as {}", asked.whole ? "asked" : "not asked", asked.own ? "asked" : "not asked",
+    asked.text = std::format("whole {}, Reflection Reuse {}, a cube of {}, count {}, the passes take them as {}", asked.whole ? "asked" : "not asked", asked.shares ? "asked" : "not asked",
                              asked.size, asked.count, asked.taken ? "whole" : "split");
     return asked;
   };
-  const auto split = [](const Asked& asked) { return !asked.whole && asked.own && !asked.taken && asked.size == 0 && asked.count == 0; };
+  const auto split = [](const Asked& asked) { return !asked.whole && asked.shares && !asked.taken && asked.size == 0 && asked.count == 0; };
   const auto judge = [&](ID3D11ShaderResourceView* cube) {
     const Asked first = ask_whole(true, cube);
     const Asked second = ask_whole(true, cube);
@@ -2530,7 +2530,7 @@ void RequestTests() {
         wrong += (slice[(size_t{at / SIDE} * bridge_ns::RT_ENVIRONMENT_SIZE) + (at % SIDE)] != as_half) ? 1 : 0;
       }
     }
-    return std::pair{first.whole && second.whole && !second.own && second.lobe && second.taken && second.size == SIDE && first.count != 0 && second.count > first.count && wrong == 0,
+    return std::pair{first.whole && second.whole && !second.shares && second.lobe && second.taken && second.size == SIDE && first.count != 0 && second.count > first.count && wrong == 0,
                      std::format("{}; {} texels of the six slices are not the cube's", second.text, wrong)};
   };
   const auto [sky_right, sky_text] = judge(sky.Get());
@@ -2558,7 +2558,7 @@ void RequestTests() {
   const Asked after = ask_whole(true, sky.Get(), true, bridge_ns::RT_NRD_OFF_REFLECT_WHOLE);
   make_slices();
   const Asked made_again = ask_whole(true, sky.Get());
-  Bar(refused.whole && !refused.taken && split(after) && made_again.whole && !made_again.own && made_again.taken,
+  Bar(refused.whole && !refused.taken && split(after) && made_again.whole && !made_again.shares && made_again.taken,
       std::format("B13 refused: {} | the next frame: {} | the helper takes it again: {}", refused.text, after.text, made_again.text));
   const Asked large = ask_whole(true, large_sky.Get());
   Bar(split(large) && large.lobe, "B13 a cube of 2048: " + large.text);
@@ -2592,7 +2592,7 @@ void RequestTests() {
           wrong += ((at / MAP_SIDE) >= room || (at % MAP_SIDE) >= room || slice[((at / MAP_SIDE) * room) + (at % MAP_SIDE)] != map_texels[face][at]) ? 1 : 0;
         }
       }
-      return std::pair{asked.whole && !asked.own && asked.taken && asked.size == MAP_SIDE && asked.count != 0 && wrong == 0,
+      return std::pair{asked.whole && !asked.shares && asked.taken && asked.size == MAP_SIDE && asked.count != 0 && wrong == 0,
                        std::format("{}; {} texels of the six slices are not the cube's", asked.text, wrong)};
     };
     const auto [map_right, map_text] = judge_map(bridge_ns::RT_ENVIRONMENT_SIZE);
@@ -2614,7 +2614,7 @@ void RequestTests() {
     make_slices();
   }
   const Asked dry = ask_whole(true, sky.Get(), false);
-  Bar(dry.whole && !dry.own && dry.taken && !dry.lobe, std::format("B13 no depth of the water: {}, its lobe {}", dry.text, dry.lobe ? "asked" : "not asked"));
+  Bar(dry.whole && !dry.shares && dry.taken && !dry.lobe, std::format("B13 no depth of the water: {}, its lobe {}", dry.text, dry.lobe ? "asked" : "not asked"));
   const Asked off = ask_whole(false, sky.Get());
   Bar(split(off) && off.lobe, "B13 a host without the cube: " + off.text);
 

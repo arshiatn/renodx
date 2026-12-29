@@ -24,8 +24,7 @@
 //    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_range`), one of the two always; Faster AO there exactly
 //    where it changes the rays (NRD's ambient occlusion: `ao_hit_distance`, not Half Resolution).
 // T11 The Light Bounce's samples shared (ReSTIR GI): never while Ray Reconstruction denoises them, turned with it in one frame, but
-//    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it. Own Sky Rays asked by their row: in
-//    Attila 64 with the samples shared alone (NVIDIA's paths keep their sky), in the other games always.
+//    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it. The sky's light always in them.
 //    And the sun's softness goes with every trace but a set's first under Ray Reconstruction: hard there.
 // T22 (Attila 64) The Range row's four steps in metres x the map's scale in the Light Bounce's request, ReSTIR GI and ReSTIR PT, battle and campaign.
 // T23 (Attila 64) That one row shown and clickable at every traced place of the Global Illumination slider, at no other; no row in metres.
@@ -464,7 +463,7 @@ static bool Rows(Scene* /*scene*/) {
     sliders.path_short_range = on(4);
     sliders.reflections = 1.f;
     sliders.reflection_reuse = static_cast<float>((set >> 5) & 3u);
-    if (sliders.reflection_reuse == 3.f) continue;
+    if (sliders.reflection_reuse > 1.f) continue;
     sliders.light_bounce_resolution = on(7);
 #if !defined(RENODX_TW_TRACED_GI_FORM)
     sliders.path_kept_cube = on(8);
@@ -524,7 +523,6 @@ static bool Rows(Scene* /*scene*/) {
     want.path_torch_light = true;
     want.path_short_range = false;
     want.reflection_reuse = false;
-    want.reflection_own = sliders.reflection_reuse != 0.f;
 #if defined(RT_LIGHT_LIST)
     want.torches_on_surfaces = true;  // its own, every one, whatever Path-Traced Torch Light says
     want.all_lights = true;
@@ -532,7 +530,7 @@ static bool Rows(Scene* /*scene*/) {
     EXPECT(map() == want);
   }
   // Far Water From Waves: beside the whole reflections alone, whose sky a river's rays bring; in ReSTIR PT, or without water reflections, the row
-  // changes nothing. Whole, neither reuse is asked, whatever the row says.
+  // changes nothing. Whole, no reuse is asked, whatever the row says.
   static constexpr std::array<uint8_t, 1> ANY_COPY = {};
   auto& copy = core::internal::host.environment_copy;
   const auto host_copy = copy;
@@ -551,20 +549,20 @@ static bool Rows(Scene* /*scene*/) {
       return core::SettingsOf(sliders, aa_sliders, 1.f);
     };
     core::Settings want = with(0.f);
-    EXPECT(!want.far_water && want.reflection_reuse == (!whole && reuse == 1.f) && want.reflection_own == (!whole && reuse == 2.f));
+    EXPECT(!want.far_water && want.reflection_reuse == (!whole && reuse == 1.f));
     want.far_water = whole;
     EXPECT(with(1.f) == want);
     want.flat_water = whole;  // Flatter Waves: the same request, another build of the water
     EXPECT(with(2.f) == want);
     sliders.unified = 1.f;
-    EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f) && with(1.f).reflection_own == (!whole && reuse != 0.f));
+    EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f) && !with(1.f).reflection_reuse);
     sliders.unified = 0.f;
     sliders.water_reflections = 0.f;
     EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f));
     return true;
   };
   bool rows_right = true;
-  for (const float reuse : {0.f, 1.f, 2.f}) {
+  for (const float reuse : {0.f, 1.f}) {
     for (const bool whole : {false, true}) rows_right &= row_right(reuse, whole);
   }
   copy = host_copy;
@@ -1429,8 +1427,6 @@ static bool SharingRows() {
   const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
   const bool whole_reflections = !sharing.is_enabled() && !(*reuse_row)->is_visible();
   core::internal::host.environment_copy = copy;
-  rows.rays.reflection_reuse = 2.f;
-  const bool own_reflections = !sharing.is_enabled();
   rows.rays.reflection_reuse = 0.f;
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   const bool in_the_mode = sharing.is_enabled();
@@ -1438,7 +1434,7 @@ static bool SharingRows() {
   rows.aa.ray_reconstruction = 0.f;
   const bool without = sharing.is_enabled();
   rows.aa.ray_reconstruction = 1.f;
-  return read_by_reflections && whole_reflections && own_reflections && in_the_mode && without;
+  return read_by_reflections && whole_reflections && in_the_mode && without;
 }
 
 // The Light Bounce's samples shared (RT_PATH_REUSE) without Ray Reconstruction and in ReSTIR PT, never else under Ray
@@ -1449,7 +1445,7 @@ static bool Sharing(Scene* scene) {
   Restart(scene);
   scene->settings.unified = false;
   scene->settings.ray_reconstruction = true;
-  scene->settings.reuse_balanced = 1;  // Basic: the paths' sky apart from the shared samples
+  scene->settings.reuse_balanced = 1;
   float sun_softness = -1.f;  // of the last frame's trace
   const auto word = [&](bool reconstructing) {
     const Bounced frame = BounceFrame(scene, {.reconstructing = reconstructing});
@@ -1460,7 +1456,7 @@ static bool Sharing(Scene* scene) {
   for (const bool reconstructing : {true, false, true, true, false, false, true}) {
     const uint32_t paths = word(reconstructing);
     EXPECT((paths & (REUSE | RECONSTRUCTED)) == (reconstructing ? RECONSTRUCTED : REUSE));
-    EXPECT((paths & bridge_api::RT_PATH_AMBIENT) != 0u && ((paths & bridge_api::RT_PATH_SKY_APART) != 0u) == !reconstructing);
+    EXPECT((paths & (bridge_api::RT_PATH_AMBIENT | bridge_api::RT_PATH_SKY_APART)) == bridge_api::RT_PATH_AMBIENT);
   }
   // The sun's softness goes with the trace in every frame but a set's first under Ray Reconstruction: hard there, no denoiser is made for it.
   const float softness = scene->settings.sun_softness;
@@ -1491,12 +1487,6 @@ static bool Sharing(Scene* scene) {
   const uint32_t without_reflections = word(true);
   scene->settings.reflection_reuse = false;
   EXPECT((read & REUSE) != 0u && (without_reflections & REUSE) == 0u);
-  scene->settings.reuse_balanced = 2;
-  scene->settings.path_sky_apart = true;
-  for (const bool reconstructing : {true, false, true}) {
-    EXPECT(((word(reconstructing) & bridge_api::RT_PATH_SKY_APART) != 0u) == (!ATTILA64 || !reconstructing));
-  }
-  scene->settings.path_sky_apart = false;
   scene->settings.unified = true;
   EXPECT((word(true) & (REUSE | RECONSTRUCTED)) == (REUSE | RECONSTRUCTED));
   scene->settings.unified = false;
@@ -1512,11 +1502,11 @@ static bool ReuseCheck(Scene* scene) {
   core::Sliders sliders;
   sliders.light_bounce = 2.f;
   scene->settings.unified = false;
-  for (const auto& [value, word] : {std::pair{0.f, 0u}, std::pair{1.f, BASIC}, std::pair{2.f, RAY_TRACED}}) {
+  for (const auto& [value, word] : {std::pair{0.f, BASIC}, std::pair{1.f, BASIC}, std::pair{2.f, RAY_TRACED}}) {
     sliders.reuse_balanced = value;
     scene->settings.reuse_balanced = core::SettingsOf(sliders, aa_sliders, 1.f).reuse_balanced;
     const Bounced frame = BounceFrame(scene, {});
-    EXPECT(frame.bounce.has_value() && (frame.bounce->paths & RAY_TRACED) == word);
+    EXPECT(scene->settings.reuse_balanced == ((value == 2.f) ? 2u : 1u) && frame.bounce.has_value() && (frame.bounce->paths & RAY_TRACED) == word);
   }
   EXPECT(SharingRows());
   PageRows& rows = Page();
@@ -1674,10 +1664,10 @@ static bool NvidiaDefaults(Scene* scene) {
   if (tw_unified_mutant == 0 && bounce.has_value()) std::printf("  RT/PT: rt_path_flags 0x%X\n", bounce->paths);
   press("Reset");
   const bool again = as_wanted("Reset after RT/PT", own);
-  // What the request gets of them: one ray of the half-size form, the cache on, no own sky rays.
+  // What the request gets of them: one ray of the half-size form, the cache on.
   rows.rays.light_bounce = 2.f;
   const core::Settings asked_for = core::SettingsOf(rows.rays, rows.aa, 1.f);
-  const bool sent = asked_for.ambient_half && !asked_for.ambient_quarter && asked_for.ambient_rays == 1u && asked_for.sharc && !asked_for.path_sky_apart;
+  const bool sent = asked_for.ambient_half && !asked_for.ambient_quarter && asked_for.ambient_rays == 1u && asked_for.sharc;
   renodx::utils::settings::settings = &Page().settings;
   return first_start && reset && preset && torches_preset && torches_sent && again && sent;
 }
@@ -2977,8 +2967,6 @@ static bool RaysWords(Scene* scene) {
     sliders.path_ser = 1.f;
     sliders.path_bounces = 2.f;
     sliders.unified_bounces = 3.f;
-    sliders.bounce_history = 2.f;
-    sliders.path_sky_apart = 1.f;
     sliders.torch_di = 0.f;
     sliders.path_short_range = 1.f;
     sliders.path_torch_light = 0.f;
@@ -2998,12 +2986,12 @@ static bool RaysWords(Scene* scene) {
     uint32_t paths = (denoiser == NRD) ? bridge_api::RT_PATH_NRD : 0u;
     uint32_t restir = 0u;
     if (ATTILA64) {
-      // The reuse's rows are sent as set, read only with RT_PATH_REUSE.
+      // The reuse's words go in every request, read only with RT_PATH_REUSE.
       paths |= bridge_api::RT_PATH_TRACING | bridge_api::RT_PATH_TORCH_LIGHT | bridge_api::RT_PATH_SER | bridge_api::RT_PATH_REUSE_LEAN
                | bridge_api::RT_PATH_REUSE_NEAR | bridge_api::RT_PATH_REUSE_BALANCED | bridge_api::RT_PATH_REUSE_BALANCED_RAYTRACED
                | (denoiser == RECONSTRUCTION ? bridge_api::RT_PATH_RECONSTRUCTED : 0u) | (sharc ? bridge_api::RT_PATH_SHARC : 0u)
                | (sky_known ? (SKY | bridge_api::RT_PATH_SUN_LIGHT) : 0u);
-      restir = bridge_api::RT_RESTIR_HISTORY_KAJIYA | bridge_api::RT_RESTIR_ONE_RAY | (sharc ? bridge_api::RT_RESTIR_SHARC_DEPTH_3 : 0u) | SkyForm(paths);
+      restir = bridge_api::RT_RESTIR_ONE_RAY | (sharc ? bridge_api::RT_RESTIR_SHARC_DEPTH_3 : 0u) | SkyForm(paths);
     }
     const uint32_t bounces = ATTILA64 ? 0u : 2u;
     if (!bounce || bounce->paths != paths || bounce->restir != restir || bounce->bounces != bounces) {
@@ -3046,7 +3034,6 @@ struct BouncePlayer {
     sliders.local_lights = 1.f;
     sliders.light_bounce = 2.f;
     sliders.light_bounce_resolution = 1.f;
-    sliders.path_sky_apart = 1.f;
     sliders.torch_di = 0.f;
     sliders.path_short_range = 1.f;
     sliders.reflections = 1.f;
@@ -3120,14 +3107,12 @@ static bool BouncePtWords(Scene* scene) {
         settings.path_bounces = 3u;
         settings.path_short_range = false;
         settings.reflection_reuse = false;
-        settings.reflection_own = true;
         settings.lights_collected = true;
         settings.torches_on_surfaces = false;  // their shadows were the bounce's
         settings.all_lights = true;
         bounce->restir |= bridge_api::RT_RESTIR_PT_BOUNCE | (2u << bridge_api::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (1u << bridge_api::RT_RESTIR_UNIFIED_RANGE_SHIFT);
-        bounce->paths &= ~(bridge_api::RT_PATH_SKY_APART | bridge_api::RT_PATH_LIGHTS_IN_BOUNCE | bridge_api::RT_PATH_LIGHT_RATIO | bridge_api::RT_PATH_RATIO_FOLLOW
-                           | bridge_api::RT_PATH_SHORT_RANGE | (denoiser == RECONSTRUCTION ? bridge_api::RT_PATH_REUSE : 0u));
-        bounce->flags &= ~(bridge_api::RT_LIGHTS_IN_BOUNCE | bridge_api::RT_LIGHT_RATIO | bridge_api::RT_LOCAL_LIGHTS);
+        bounce->paths &= ~(bridge_api::RT_PATH_SHORT_RANGE | (denoiser == RECONSTRUCTION ? bridge_api::RT_PATH_REUSE : 0u));
+        bounce->flags &= ~bridge_api::RT_LOCAL_LIGHTS;
         trace->light_count = bounce->light_count = 0u;
         bounce->bounces = 3u;
         bounce->scale = 1u;

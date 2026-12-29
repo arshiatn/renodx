@@ -108,7 +108,7 @@ $mutants = @(
   @{ N = 33; Gate = 9; File = 'graphics_page.hpp'; What = 'the RT/PT button at Basic'; Anchor = 'renodx::utils::settings::UpdateSettings(changes);'
      Edit = 'auto values = changes; if (tw_unified_mutant == 33) { for (auto& [key, value] : values) { if (key == "RayTracedReuseBalanced") value = 1.f; } } renodx::utils::settings::UpdateSettings(values);' },
   @{ N = 34; Gate = 9; File = 'rt_core.hpp'; What = 'Ray Traced asked as Basic'; Anchor = '((runtime.settings.reuse_balanced == 2) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED'
-     Edit = '((runtime.settings.reuse_balanced == 2 && tw_unified_mutant != 34) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED' },
+     Edit = '(((runtime.settings.reuse_balanced == 2 && tw_unified_mutant != 34) || tw_unified_mutant == 282) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED' },
   @{ N = 35; Gate = 10; File = 'rt_core.hpp'; What = 'real water asked at the game''s mirror'; Anchor = '(runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER'
      Edit = '((runtime.settings.river_real_water || tw_unified_mutant == 35) ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER' },
   @{ N = 272; Gate = 10; File = 'rt_core.hpp'; What = 'NRD Exact Light''s bit sent while it is off'; Anchor = '(runtime.settings.nrd_exact ? dlaa_bridge::RT_SCENE_NRD_EXACT'
@@ -133,7 +133,7 @@ $mutants = @(
      Edit = '((shares || tw_unified_mutant == 53) ? dlaa_bridge::RT_PATH_REUSE : 0u)' },
   @{ N = 44; Gate = 12; File = 'rt_core.hpp'; What = 'nothing shared without Ray Reconstruction'
      Anchor = 'return !reconstructed || unified || (settings.reflections && settings.reflection_reuse);'
-     Edit = 'return (!reconstructed && tw_unified_mutant != 44) || (unified && tw_unified_mutant != 45) || ((settings.reflections || tw_unified_mutant == 49) && settings.reflection_reuse && tw_unified_mutant != 48);' },
+     Edit = 'return tw_unified_mutant == 285 || (!reconstructed && tw_unified_mutant != 44) || (unified && tw_unified_mutant != 45) || ((settings.reflections || tw_unified_mutant == 49) && settings.reflection_reuse && tw_unified_mutant != 48);' },
   # 45, 48, 49: their edit is mutant 44's line.
   @{ N = 45; Gate = 12; File = 'rt_core.hpp'; What = 'ReSTIR PT without its reuse'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
      Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
@@ -150,8 +150,6 @@ $mutants = @(
   @{ N = 70; Gate = 12; File = 'rt_core.hpp'; What = 'a set''s first frame under Ray Reconstruction makes a denoiser for the sun'; Anchor = '((reconstructed && !dlaa_bridge::bridge.reconstructing) ? 0.f : runtime.settings.sun_softness)'
      Edit = '((reconstructed && !dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 70) ? 0.f : runtime.settings.sun_softness)' },
   # Gates 13, 14 and 16: Attila 64's program alone; 15: the other games'.
-  @{ N = 112; Gate = 16; File = 'rt_core.hpp'; What = 'the row''s own sky rays with nothing shared'; Anchor = 'own_sky_rays = runtime.settings.path_sky_apart && shares;'
-     Edit = 'own_sky_rays = runtime.settings.path_sky_apart && (shares || tw_unified_mutant == 112);' },
   @{ N = 113; Gate = 13; File = 'rt_scene.hpp'; What = 'the cache''s row at the other games'' default'; Anchor = '.default_value = SHARC_DEFAULT,'
      Edit = '.default_value = (tw_unified_mutant == 113 ? 0.f : SHARC_DEFAULT),' },
   @{ N = 57; Gate = 13; File = 'rt_scene.hpp'; What = 'the ambient rays'' row at the other games'' default'; Anchor = '.default_value = AMBIENT_RAYS_DEFAULT,'
@@ -179,8 +177,6 @@ $mutants = @(
      Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
   @{ N = 81; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask ReSTIR GI''s samples'; Anchor = '.reflection_reuse = !internal::WholeReflections() && '
      Edit = '.reflection_reuse = (!internal::WholeReflections() || tw_unified_mutant == 81 || tw_unified_mutant == 84) && ' },
-  @{ N = 82; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask their own ReSTIR'; Anchor = '.reflection_own = !internal::WholeReflections() && ('
-     Edit = '.reflection_own = (!internal::WholeReflections() || tw_unified_mutant == 82) && (' },
   @{ N = 83; Gate = 1; File = 'rt_scene.hpp'; What = 'Far Water From Waves without whole reflections'; Anchor = 'const bool far_water = internal::WholeReflections() && '
      Edit = 'const bool far_water = (internal::WholeReflections() || tw_unified_mutant == 83) && ' },
   # 84's edit is mutant 81's line.
@@ -395,8 +391,6 @@ $mutants = @(
      Edit = '(tw_unified_mutant == 130 && runtime.settings.bounce_pt)' },
   @{ N = 131; Gate = 30; File = 'rt_scene.hpp'; What = 'the row Half stays Half'; Anchor = ' || settings.bounce_pt_full);'
      Edit = ' || (settings.bounce_pt_full && tw_unified_mutant != 131));' },
-  @{ N = 132; Gate = 30; File = 'rt_core.hpp'; What = 'its sky by rays of its own'; Anchor = '&& !bounce_pt && (own_sky_rays'
-     Edit = '&& (!bounce_pt || tw_unified_mutant == 132) && (own_sky_rays' },
   @{ N = 133; Gate = 30; File = 'rt_scene.hpp'; What = 'the row runs under Ray Reconstruction'; Anchor = 'sliders.bounce_pt == 1.f && NrdChosen(sliders) && !ray_reconstruction)'
      Edit = 'sliders.bounce_pt == 1.f && (tw_unified_mutant == 152 ? HelperDenoises(sliders, false) : NrdChosen(sliders)) && (!ray_reconstruction || tw_unified_mutant == 133))' },
   @{ N = 262; Gate = 30; File = 'rt_scene.hpp'; What = 'ReSTIR PT kept from the players of AMD''s denoiser'; Anchor = '!= ray_regeneration::DENOISER_BUILT_IN;'
@@ -645,7 +639,22 @@ $mutants = @(
      Edit = '&& runtime.settings.reflection_squared_lobe && (runtime.settings.reflection_material || tw_unified_mutant == 265))' }
   @{ N = 266; Gate = 40; File = 'rt_scene.hpp'; What = 'the tester''s limit left out'; Anchor = '((sliders.reflection_limit_test > 0.f) ?'
      Edit = '((sliders.reflection_limit_test > 0.f && tw_unified_mutant != 266) ?' }
-  # Gate 42 (WIRING): which hosts get the paths' torch rows. Gate 41's own faults come with the code that takes the older reuse out.
+  # Gate 41 (WIRING): the words of the one reuse, and its row's steps.
+  @{ N = 279; Gate = 41; File = 'rt_core.hpp'; What = 'Near no longer asked: helpers of bridge 109 and before take their older reuse'; Anchor = '| dlaa_bridge::RT_PATH_REUSE_NEAR |'
+     Edit = '| (tw_unified_mutant == 279 ? 0u : dlaa_bridge::RT_PATH_REUSE_NEAR) |' }
+  @{ N = 280; Gate = 41; File = 'rt_core.hpp'; What = 'Lean no longer asked'; Anchor = '| dlaa_bridge::RT_PATH_REUSE_LEAN |'
+     Edit = '| (tw_unified_mutant == 280 ? 0u : dlaa_bridge::RT_PATH_REUSE_LEAN) |' }
+  @{ N = 281; Gate = 41; File = 'rt_core.hpp'; What = 'Balanced no longer asked'; Anchor = "| dlaa_bridge::RT_PATH_REUSE_BALANCED`n"
+     Edit = "| (tw_unified_mutant == 281 ? 0u : dlaa_bridge::RT_PATH_REUSE_BALANCED)`n" }
+  # 282's edit is mutant 34's line, 285's mutant 44's.
+  @{ N = 282; Gate = 41; File = 'rt_core.hpp'; What = 'Basic asks for Ray Traced'; Anchor = '((runtime.settings.reuse_balanced == 2'; Edit = '((runtime.settings.reuse_balanced == 2' }
+  @{ N = 283; Gate = 41; File = 'rt_scene.hpp'; What = 'the place of the step that is gone closed: a saved Basic reads Ray Traced'; Anchor = '.labels = {"", "Basic", "Ray Traced"},'
+     Edit = '.labels = (tw_unified_mutant == 283 ? std::vector<std::string>{"Basic", "Ray Traced"} : std::vector<std::string>{"", "Basic", "Ray Traced"}),' }
+  @{ N = 284; Gate = 9; File = 'rt_scene.hpp'; What = 'a 0 taken as it is'; Anchor = 'static_cast<uint32_t>(std::clamp(sliders.reuse_balanced, 1.f, 2.f))'
+     Edit = 'static_cast<uint32_t>(std::clamp(sliders.reuse_balanced, (tw_unified_mutant == 284 ? 0.f : 1.f), 2.f))' }
+  @{ N = 285; Gate = 41; File = 'rt_core.hpp'; What = 'the samples shared under Ray Reconstruction for nobody'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' }
+  # Gate 42 (WIRING): which hosts get the paths' torch rows.
   @{ N = 278; Gate = 42; File = 'graphics_page.hpp'; What = 'the torch rows of the paths in every game with ray tracing'
      Anchor = 'if (b.path_torches) {'
      Edit = 'if (b.path_torches || (b.rt != nullptr && tw_unified_mutant == 278)) {' }

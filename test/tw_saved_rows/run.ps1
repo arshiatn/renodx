@@ -25,7 +25,7 @@ Set-Location -LiteralPath $testBuild
 $scene = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\rt_scene.hpp')) -replace "`r`n", "`n"
 $clear = [regex]::Match($scene, '(?s)    graphics_page::ClearSavedRows\(2, \{"RayTracedSmokeQuality"\}.*?\n    \}\);\n').Value
 if ($clear -eq '') { throw "Smoke Shadow Quality's second clear is not in rt_scene.hpp" }
-$offClear = [regex]::Match($scene, '(?s)  // Steps that are gone, .*?\n  \}\n').Value
+$offClear = [regex]::Match($scene, '(?s)  graphics_page::ClearGoneStep\("RayTracedReuseBalanced", 0\.f\);.*?"RayTracedReflectionReuse", 2\.f\);[^\n]*\n').Value
 $steps = '.labels = {"", "Basic", "Ray Traced"},'
 if ($offClear -eq '' -or -not $scene.Contains($steps)) { throw "Balanced ReSTIR Light's clear or its steps are not in rt_scene.hpp" }
 $pages = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\settings_pages.hpp')) -replace "`r`n", "`n"
