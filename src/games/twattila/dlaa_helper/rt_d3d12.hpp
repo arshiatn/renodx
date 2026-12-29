@@ -258,6 +258,8 @@
 #include "rt_rrg_pack_trace.h"      // dxc -Fh (build.ps1)
 #include "rt_ao_half.h"           // dxc -Fh (build.ps1)
 #include "rt_ao_half_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_seen_cloth.h"        // dxc -Fh (build.ps1)
+#include "rt_seen_cloth_omm.h"    // dxc -Fh (build.ps1)
 #include "rt_ao_spatial.h"        // dxc -Fh (build.ps1)
 #include "rt_ao_temporal.h"       // dxc -Fh (build.ps1)
 // The blue noise of NRD's rays (R-1819 #5, R-2840): build.ps1's from blue_noise\ (Heitz et al. 2019, AMD, MIT: its notice in credits.hpp).
@@ -1906,8 +1908,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 180, .OffsetInDescriptorsFromTableStart = SPECULAR_ALBEDO_WRITTEN},
         // The count of the light cache's records (u186).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 186, .OffsetInDescriptorsFromTableStart = SHARC_RECORDS},
-        // What the Light Bounce's rays leave for the reflections (u194).
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 194, .OffsetInDescriptorsFromTableStart = SHINE_SAMPLE},
+        // What the Light Bounce's rays leave for the reflections (u194), the pixels that show table cloth (u195).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 2, .BaseShaderRegister = 194, .OffsetInDescriptorsFromTableStart = SHINE_SAMPLE},
         // The pair's history confidence (R-2760): u144-u147, u170-u173, u176-u178.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = TORCH_LUMINANCE - TORCH_CONFIDENCE, .BaseShaderRegister = 144,
          .OffsetInDescriptorsFromTableStart = TORCH_CONFIDENCE},
@@ -2788,7 +2790,7 @@ class RtScene12 {
           char* end = nullptr;
           drop_.masks |= std::strtoul(values, &end, 16);
           rest = end;
-          count = (end != values && drop_.masks <= 0xFF && (drop_.masks & SMOKE_INSTANCE) == 0) ? 1 : 0;  // the smoke stands in a scene of its own
+          count = (end != values && drop_.masks <= 0xFF) ? 1 : 0;  // 02: table cloth, for the smoke stands in a scene of its own
         } else {
           while (count < numbers.size()) {
             char* end = nullptr;
@@ -3487,6 +3489,9 @@ class RtScene12 {
     light_ratio_ = {};
     shine_sample_.Reset();
     shine_kept_ = {};
+    seen_cloth_.Reset();
+    seen_cloth_holds_ = false;
+    seen_cloth_refused_ = false;
     reflect_samples_ = {};
     reflect_data_ = {};
     rtxdi_reservoirs_.Reset();
@@ -4183,6 +4188,7 @@ class RtScene12 {
         UseName{"own_sky", OWN_SKY, [](RtScene12* scene) { return scene->own_sky_.data(); }, 2},
         UseName{"light_ratio", LIGHT_RATIO, [](RtScene12* scene) { return scene->light_ratio_.data(); }, 2},
         UseName{"shine_sample", SHINE_SAMPLE, [](RtScene12* scene) { return std::addressof(scene->shine_sample_); }},
+        UseName{"seen_cloth", SEEN_CLOTH, [](RtScene12* scene) { return std::addressof(scene->seen_cloth_); }},
         UseName{"reuse_surface_0", SURFACE_ORIGIN, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
         UseName{"reuse_surface_1", SURFACE_NORMAL, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }},
         UseName{"reuse_surface_0", SURFACE_ORIGINS, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
@@ -12107,7 +12113,7 @@ class RtScene12 {
         }
         if (nrd_light_ran && bounce_sh) {
           nrd_signal->denoiser->FinishSh(list, positions_.Get(), POSITIONS_VIEW, guide_normals_.Get(), bounce_.Get(), shared.rt_width, shared.rt_height,
-                                         std::max(shared.rt_bounce_scale, 1u), bounce_sheets);
+                                         std::max(shared.rt_bounce_scale, 1u), bounce_sheets, seen_cloth_holds_ ? seen_cloth_.Get() : nullptr);
         } else if (nrd_light_ran) {
           if (reflections) {
 #if defined(CONTROL_REFLECT_FINISH_NO_F0)  // tests only (test\tw_reflect_material_play): the light not multiplied by its own F0
@@ -12438,6 +12444,7 @@ class RtScene12 {
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
       if (passes) {
         DiPreamble(list, decided.di_pass);
+        if (seen_cloth_holds_) MarkSeenCloth(list, SEEN_CLOTH_MARK, decided.size[0], decided.size[1]);
         ID3D12PipelineState* shade = di_shade_pipeline_.Get();
 #if defined(RENODX_NRD_PAIR)
         if (by_nrd) {
@@ -13354,6 +13361,7 @@ class RtScene12 {
   // their own group; everything else solid.
   static constexpr UINT SOLID_INSTANCE = 0x01;
   static constexpr UINT SMOKE_INSTANCE = 0x02;
+  static constexpr UINT TABLE_CLOTH_INSTANCE = 0x02;  // in the main TLAS, beside a solid's (rt_scene.hlsli TABLE_CLOTH)
   static constexpr UINT SUN_CARDS_INSTANCE = 0x01;  // beside it in the smoke's TLAS (rt_scene.hlsli SUN_CARDS)
   static constexpr UINT SMOKE_BOXES_INSTANCE = 0x04;  // there too: the rays that do not go to the sun (rt_smoke_rays.hlsli SMOKE_BOXES)
   static constexpr UINT LEAF_INSTANCE = 0x04;
@@ -13369,6 +13377,7 @@ class RtScene12 {
   static constexpr uint32_t PLACE_LISTED = 64;
   static constexpr uint32_t PLACE_OMMS_OFF = 128;
   static constexpr uint32_t PLACE_SWAYS_WHOLE = 256;
+  static constexpr uint32_t PLACE_TABLE_CLOTH = 1024;
   // Opacity micromaps (NVIDIA's OMM SDK): a leaf mesh's data at most (the SDK makes micromaps coarser to fit), its
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
@@ -13684,6 +13693,8 @@ class RtScene12 {
     SHARC_RECORDS,
     // u194: what the Light Bounce's rays leave for the reflections (rt_path.hlsli shine_sample; null until such a request).
     SHINE_SAMPLE,
+    // u195: the pixels that show table cloth (rt_seen_cloth.hlsli; null until a trace looks for them).
+    SEEN_CLOTH,
     // t89, u185: Smooth Shadow Edges' lift as read (rt_camera.hlsli terminator_lift) and as written (rt_lift.hlsl); null with the row off.
     TERMINATOR_LIFT,
     TERMINATOR_LIFT_WRITTEN,
@@ -18111,7 +18122,7 @@ class RtScene12 {
     for (const UINT descriptor : std::initializer_list<UINT>{SPECULAR_ACCUMULATED, SPECULAR_HISTORY, SPECULAR_META, SPECULAR_META_HISTORY,
                                                              REFLECTION, SPECULAR_OCCLUSION, LIGHT_MASK, FOG, AMBIENT_HISTORY,
                                                              AMBIENT_HISTORY + 1, AMBIENT_POSITIONS, HIT_DISTANCE, LIGHT_HISTORY,
-                                                             LIGHT_HISTORY + 1, FOG_LIGHTS, TINT, SURFACE_ORIGIN, SURFACE_NORMAL, BOUNCE, SHINE_SAMPLE}) {
+                                                             LIGHT_HISTORY + 1, FOG_LIGHTS, TINT, SURFACE_ORIGIN, SURFACE_NORMAL, BOUNCE, SHINE_SAMPLE, SEEN_CLOTH}) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     // The reference build's slots (its run writes u60-u72 there).
@@ -25324,7 +25335,7 @@ class RtScene12 {
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | (swaying != swaying_rows.end() ? swaying->second : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
-                                                 | (mesh.thin ? PLACE_THIN : 0u) | (listed ? PLACE_LISTED : 0u) | (mesh.omms_off ? PLACE_OMMS_OFF : 0u),
+                                                 | (mesh.thin ? PLACE_THIN : 0u) | (mesh.table_cloth ? PLACE_TABLE_CLOTH : 0u) | (listed ? PLACE_LISTED : 0u) | (mesh.omms_off ? PLACE_OMMS_OFF : 0u),
 #if defined(RENODX_PT_REUSE_TESTS)
                                              mesh.record, bodies ? first_body : surface,
                                              bodies ? (std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end() ? BODY_RIGID_NEW : 0u)
@@ -26906,6 +26917,18 @@ class RtScene12 {
     constexpr bool di_sky = false;
     constexpr bool di_nrd_asked = false;
 #endif
+    // The table cloth that the screen shows, for all who let light through a seen sheet: the paths, the torches' memory, the game's own sun draw.
+    const bool cloth_asked = table_cloth_met_ && (di || (shared.rt_scene_flags & (dlaa_bridge::RT_SCENE_PATHS_FOLLOW | dlaa_bridge::RT_SCENE_SUN_SHEETS)) != 0);
+    if (cloth_asked && !seen_cloth_ && !seen_cloth_refused_) {
+      // One table for every slot: no list on the GPU may still use the view.
+      seen_cloth_refused_ = (!seen_cloth_pipeline_ && !MakePso((dxr12_ ? RT_SEEN_CLOTH_OMM : RT_SEEN_CLOTH), (dxr12_ ? std::size(RT_SEEN_CLOTH_OMM) : std::size(RT_SEEN_CLOTH)), &seen_cloth_pipeline_))
+                            || !WaitFor(own_value_) || !Texture(DXGI_FORMAT_R8_UNORM, &seen_cloth_);
+      if (seen_cloth_refused_) {
+        slow_report_ += std::format("{}[TW ray tracing] No room to find the awnings and tents on the screen: they show no light from behind.", slow_report_.empty() ? "" : "\n");
+      } else {
+        Written(seen_cloth_.Get(), DXGI_FORMAT_R8_UNORM, SEEN_CLOTH);
+      }
+    }
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
     const bool unified_primary = unified_ready && di;
 #else
@@ -27217,6 +27240,12 @@ class RtScene12 {
       lift_frame_ = frame;
     }
 #endif
+    // Before all who ask; the frame nobody does any more clears it.
+    if (seen_cloth_ && (cloth_asked || seen_cloth_holds_)) {
+      Mark(list, L"awnings and tents on the screen");
+      MarkSeenCloth(list, cloth_asked ? SEEN_CLOTH_FIND : SEEN_CLOTH_NONE, shared.rt_width, shared.rt_height);
+      seen_cloth_holds_ = cloth_asked;
+    }
     if (unified_primary) {
       // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks.
       // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
@@ -28108,6 +28137,19 @@ class RtScene12 {
       list->ResolveQueryData(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(slot_index * STAMPS), STAMPS, timestamp_readback_.Get(),
                              slot_index * STAMPS * sizeof(uint64_t));
     }
+  }
+  // rt_seen_cloth.hlsli's.
+  static constexpr uint32_t SEEN_CLOTH_NONE = 0;
+  static constexpr uint32_t SEEN_CLOTH_FIND = 1;
+  static constexpr uint32_t SEEN_CLOTH_MARK = 2;
+  // rt_seen_cloth.hlsl over `width` x `height` render pixels, its answer readable after it.
+  void MarkSeenCloth(ID3D12GraphicsCommandList4* list, uint32_t work, uint32_t width, uint32_t height) const {
+    const D3D12_RESOURCE_BARRIER written = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->SetComputeRoot32BitConstant(ROOT_DISPATCH, work, 0);
+    list->SetPipelineState(seen_cloth_pipeline_.Get());
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    list->ResourceBarrier(1, &written);
+    list->SetComputeRoot32BitConstant(ROOT_DISPATCH, 0, 0);
   }
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light's states and pass constants (b2: rt_di_surface.hlsli DiPass) before the DI
@@ -29393,11 +29435,12 @@ class RtScene12 {
     return placed_cut_out && micromaps_ && (hit_materials_.Made() || ((materials_wait_.Began() || hit_materials_asked_again_) && !hit_materials_refused_));
   }
 
-  // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid.
+  // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid, table cloth's bit beside it.
   static UINT InstanceMask(const Mesh& mesh) {
     if (mesh.grass) return GRASS_INSTANCE;
     if (mesh.solid_cut_out) return CUT_OUT_INSTANCE;
-    return mesh.foliage ? LEAF_INSTANCE : SOLID_INSTANCE;
+    if (mesh.foliage) return LEAF_INSTANCE;
+    return SOLID_INSTANCE | (mesh.table_cloth ? TABLE_CLOTH_INSTANCE : 0u);
   }
 
   // A world-space BLAS into the slot's TLAS instances (`foliage`, leaves or cloth: not opaque, the rays ask), its InstanceID its
@@ -29943,7 +29986,8 @@ class RtScene12 {
   // smoke's desc, its slot.
   // The drop tool (RENODX_TW_REF_DROP; rt_drop.cs_6_5.hlsl; R-2509, R-893 (c)): chosen instances left out of the scene for every
   // pass, the reference's and the player's alike. A list joined by +:
-  // - mask:<hex>: the instances with one of these mask bits (rt_scene.hlsli), the CPU's own too (0x10: the swaying grass, one instance);
+  // - mask:<hex>: the instances with one of these mask bits (rt_scene.hlsli), the CPU's own too (0x10: the swaying grass, one instance; 0x02:
+  //   table cloth, counted among the solids);
   // - box:<x0>,<y0>,<z0>,<x1>,<y1>,<z1>: the placed meshes whose place is in that box (box and outside: their swaying copies stay);
   // - outside:<c>: the placed meshes whose own box lies wholly outside |ndc| <= c (rt_kept_view.hlsli, RTX Remix's test; 1: the view);
   // - far:<metres>: the placed leaves and grass that far from the camera (their place's distance, never the depth along the view), each
@@ -32675,6 +32719,9 @@ class RtScene12 {
   ComPtr<ID3D12Resource> light_;   // the ray-traced Light Bounce's prepared light (v7)
   ComPtr<ID3D12Resource> bounce_;  // its output
   ComPtr<ID3D12Resource> shine_sample_;  // SHINE_SAMPLE
+  ComPtr<ID3D12Resource> seen_cloth_;    // SEEN_CLOTH
+  bool seen_cloth_holds_ = false;        // the last trace looked for table cloth: it may hold some
+  bool seen_cloth_refused_ = false;      // no memory for it, at these textures' size
   // The last Light Bounce that wrote it, and what its rays met that the reflections' must meet too.
   struct ShineKept {
     uint32_t frame = UINT32_MAX;
@@ -32734,6 +32781,7 @@ class RtScene12 {
   // Not recorded [OURS-H1R]: a recording's layout stays as the recorded ones' (B2), a played request starts it as RTXPT's
   // first frame does (no history).
   std::array<ComPtr<ID3D12PipelineState>, 3> ao_half_pipelines_;
+  ComPtr<ID3D12PipelineState> seen_cloth_pipeline_;
   std::array<ComPtr<ID3D12Resource>, 6> ao_half_textures_;
   uint32_t ao_half_used_ = 0;
   uint32_t ao_half_frame_ = UINT32_MAX;

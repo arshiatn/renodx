@@ -47,7 +47,7 @@
 #if defined(LIGHTS_DI)
   // Cloth and sails that light goes through: their torches are the memory's however few they are, for the game's own light knows the front alone,
   // whole [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:52, a reservoir at every surface]. (The light surface is written after this pass.)
-  const bool sheet = surface && (path_flags & PATH_TORCH_SHEETS) != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET);
+  const bool sheet = surface && (path_flags & PATH_TORCH_SHEETS) != 0u && ShowsSheet(id.xy, guide_normals[id.xy].a);
 #else
   const bool sheet = false;
 #endif

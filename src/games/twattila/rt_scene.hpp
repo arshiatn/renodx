@@ -452,7 +452,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_range = sliders.light_range,
 #endif
       // While paths run, the glow of a cloth's far side is all the sun it passes on: a straight ray beside it counts it twice
-      // [NV: RTXPT AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang]. Without paths, RTXDI's straight ray.
+      // [NV: RTXPT AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang]. Without paths, RTXDI's straight ray
+      // [NV: RTXDI FullSample RAB_RTShaders.hlsli ConsiderTransparentMaterial]. [OURS OP-683: one condition decides between the two. Each of those
+      // programs has one form alone; RTX Remix has both in one picture, its straight part a stand-in of at most .029 (a437ee8).]
       .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene() && !(PathsTraced(sliders) && bounce),
       .grass_sway = sliders.grass_sway != 0.f,
       .sway_range = sliders.sway_range,

@@ -1016,6 +1016,9 @@ constexpr uint32_t RT_SCENE_NRD_EXACT = 1u << 30;
 // alone, for the game's shadow map holds the cloth's own shadow. The sun in the torches' memory is weighed so too. An older helper leaves the
 // alpha at 0, or at 1 behind NRD's shadows, which the draw takes for none. 1 << 28 is held (skin_sun_colour_1226).
 constexpr uint32_t RT_SCENE_SUN_SHEETS = 1u << 29;
+// Paths follow this trace in its frame: it finds the awnings, tents and banners that the screen shows for them (dlaa_helper/rt_seen_cloth.hlsl).
+// Older helpers ignore it: that cloth is solid to their first surface.
+constexpr uint32_t RT_SCENE_PATHS_FOLLOW = 1u << 31;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

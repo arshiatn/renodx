@@ -146,7 +146,7 @@
         const uint own_record = own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex();
         const uint shown_flags = records[own_record].z >> 16;
         // The triangle's own normal: the depth's turns to the sun and away by pixel and frame near N.L 0 (ATN's debug33-34).
-        sun_unlit = ((shown_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (shown_flags & RECORD_GRASS) != 0u)
+        sun_unlit = ((shown_flags & RECORD_THIN) == 0u && ((shown_flags & RECORD_MASKED) == 0u || (shown_flags & RECORD_GRASS) != 0u))
                     && (!GuideHas(guide.a, GUIDE_GLINT)
                         || dot(HitSurfacePoint(own_record, own_query.CommittedPrimitiveIndex(), own_query.CommittedTriangleBarycentrics(), own_query.CommittedObjectToWorld3x4(), own.Direction).face_normal, toward_sun.xyz) <= -sun_cone);
       }
@@ -338,7 +338,7 @@
       // a: the share of the sun's matte light that goes through the cloth or sail the screen shows here, for the game's own sun draw
       // (screen_space_shadows.hpp Patch, `through_sheets`): the rest lights the side the sun stands on, this one the other. 0: a solid.
       // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:845-846, :216-221.
-      tint[id.xy] = float4(tint_out, ((path_flags & PATH_SUN_SHEETS) != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET)) ? THIN_TRANSMITTANCE : 0.f);
+      tint[id.xy] = float4(tint_out, ((path_flags & PATH_SUN_SHEETS) != 0u && ShowsSheet(id.xy, guide_normals[id.xy].a)) ? THIN_TRANSMITTANCE : 0.f);
     }
 #endif
     if (filtered) {

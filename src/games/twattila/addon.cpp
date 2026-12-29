@@ -2164,7 +2164,7 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
 // culling and no pixel shader asks for the side, a blade of grass has the ground's normal on both. Branches and cloth are culled: each
 // side has its own.
 constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShader::hash>(
-    std::array<twattila::material_id::MarkedShader, 38>{{
+    std::array<twattila::material_id::MarkedShader, 40>{{
     // Grass (shader models 5 and 4), leaves, branches.
     {.hash = 0xF3741248, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x01FA9CDE, .mark = twattila::material_id::MARK_STRAND},
@@ -2198,6 +2198,9 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x74AAF9AD, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0xA1170369, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0xA1534802, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    // Flags: cloth the game's own simulation writes, with the rigid objects' shader.
+    {.hash = 0x347F3DD9, .mark = twattila::material_id::MARK_SHEET, .when_written = true},
+    {.hash = 0xD830AD9B, .mark = twattila::material_id::MARK_SHEET, .when_written = true},
     // Soldiers and animals, and the soldiers drawn as cards.
     {.hash = 0x5F9CD405, .mark = twattila::material_id::MARK_UNIT},
     {.hash = 0x0ECFE74C, .mark = twattila::material_id::MARK_UNIT},

@@ -97,6 +97,17 @@ constexpr auto OnMarkedDraw = []<typename T, typename Context>(Context& command)
       || !asks_nothing(desc.FrontFace.StencilFunc) || !asks_nothing(desc.BackFace.StencilFunc)) {
     return {};
   }
+  if (shader.when_written) {
+    Microsoft::WRL::ComPtr<ID3D11Buffer> vertices;
+    UINT stride = 0;
+    UINT offset = 0;
+    native->IAGetVertexBuffers(0, 1, vertices.GetAddressOf(), &stride, &offset);
+    D3D11_BUFFER_DESC buffer = {};
+    if (vertices) {
+      vertices->GetDesc(&buffer);
+    }
+    if (buffer.Usage != D3D11_USAGE_DYNAMIC) return {};
+  }
   // Under a branch's mark the grass' own 0x40 goes out: with it the byte would be a sheet's.
   native->OMSetDepthStencilState(game_state.Get(), ((mark == MARK_STRAND_ONE_SIDED) ? (reference & ~(MARK_SHEET ^ mark)) : reference) | mark);
   // `game_reference`: as it was, for a game's own bit among the marks' (the grass' 65 has 0x40). MARK_SHEET is every mark's bits.
@@ -115,6 +126,7 @@ struct MarkedShader {
   uint32_t hash = 0;
   UINT mark = 0;
   const float* sheet_row = nullptr;  // the row that lets light through it (its capture's thin_row): not 0, MARK_SHEET
+  bool when_written = false;         // only the draws whose vertices the game writes itself: flags (their capture's thin_when_written)
 };
 
 // Before every callback that may draw such a draw itself: none after it would run. `shaders`: static.

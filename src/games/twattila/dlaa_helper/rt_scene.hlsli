@@ -870,12 +870,13 @@ static const float SMOKE_UNSEEN = 1.f / 1024.f;
 static const float SMOKE_FAINT = 0.05f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the leaves' meshes 4; the smoke's 2 is in a structure of its own,
-// smoke_scene): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
+// smoke_scene, and in this one table cloth has it beside its 1): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
 // a second ray, the sun's and the fog's the smoke with one in its structure. All at once (ALL_INSTANCES): the reference
 // alone. Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
+static const uint TABLE_CLOTH = 0x02u;  // in the main structure: awnings, tents and banners (TableCloth), solids besides, for rt_seen_cloth.hlsl's ray
 // In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
 static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;

@@ -23,6 +23,7 @@
 #include "./rt_camera.hlsli"
 #include "./rt_sun.hlsli"
 #include "../material_id.hlsli"
+#include "./rt_seen_cloth.hlsli"
 
 // World normals (x 0: none); a: with GUIDE_LIT_BEHIND, GUIDE_GLINT or GUIDE_SHEET (material_id.hlsli).
 Texture2D<float4> guide_normals : register(t12);

@@ -161,6 +161,9 @@ Dxc -nologo -T cs_6_5 -E main -O3 -D AO_SPATIAL -Fh "$out\rt_ao_spatial.h" -Vn R
 Dxc -nologo -T cs_6_5 -E main -O3 -D AO_TEMPORAL -Fh "$out\rt_ao_temporal.h" -Vn RT_AO_TEMPORAL "$PSScriptRoot\rt_ao_filter.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_lights.h" -Vn RT_LIGHTS "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_lights_omm.h" -Vn RT_LIGHTS_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
+# Which pixels show table cloth, for the paths, the torches and the game's own sun draw.
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_seen_cloth.h" -Vn RT_SEEN_CLOTH "$PSScriptRoot\rt_seen_cloth.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_seen_cloth_omm.h" -Vn RT_SEEN_CLOTH_OMM "$PSScriptRoot\rt_seen_cloth.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_fog_omm.h" -Vn RT_FOG_OMM "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_bounce.h" -Vn RT_BOUNCE "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"

@@ -101,6 +101,7 @@ Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Sha
 #if defined(REFLECT_WHOLE_FORM) || defined(SHINE_FROM_BOUNCE)
 RWTexture2D<uint2> shine_sample : register(u194);
 #endif
+#include "./rt_seen_cloth.hlsli"
 // LOBE_SHARES: both numbers of the table are read (LobeShares), where a surface's matte light and its shine share the light: the unified
 // path tracer's builds with the shine's code, and the reference, which stands for either (rt_reference.hlsli).
 #if defined(UNIFIED_PT) && !defined(PT_MATTE)
@@ -706,7 +707,7 @@ float3 PixelNormal(uint2 pixel, float4 position) {
   return SurfaceNormal(int2(pixel), position);
 }
 
-// Whether the pixel shows cloth or a sail that light goes through, by the add-on's mark (material_id.hlsli GUIDE_SHEET): its paths leave
+// Whether the pixel shows cloth or a sail that light goes through (rt_seen_cloth.hlsli ShowsSheet): its paths leave
 // from behind it as often as those that meet it on their way.
 // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:80-90 (one material for the seen surface and the later ones);
 // dxvk-remix a437ee8 opaque_surface_material_interaction.slangh:1304-1318, :1408-1411.
@@ -717,7 +718,7 @@ bool SeenSheet(uint2 pixel) {
 #if defined(CONTROL_STRANDS_ARE_SHEETS)
   return NrdMaterialId(guide_normals[pixel].a) == 2.f;  // tests only: a recording from before the mark. Tackle and far trees count as sheets too, in the exact picture alike
 #else
-  return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);
+  return ShowsSheet(pixel, guide_normals[pixel].a);
 #endif
 }
 
