@@ -233,8 +233,11 @@ class FrameGeneration12 {
       // eAllowOTA and eLoadDownloadedPlugins are Streamline's default [NV: sl_core_types.h:580; ProgrammingGuide.md 2.2.5
       // :415-433].
       preferences.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking
-                          | sl::PreferenceFlags::eUseDXGIFactoryProxy | sl::PreferenceFlags::eUseFrameBasedResourceTagging
-                          | sl::PreferenceFlags::eAllowOTA | sl::PreferenceFlags::eLoadDownloadedPlugins;
+                          | sl::PreferenceFlags::eUseDXGIFactoryProxy | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
+      // Tests go without both, for equal runs [NV: dx12_forest_ray_tracing upscale_streamline.cpp:611-627 SL_DISABLE_OTA].
+      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", nullptr, 0) == 0) {
+        preferences.flags |= sl::PreferenceFlags::eAllowOTA | sl::PreferenceFlags::eLoadDownloadedPlugins;
+      }
       preferences.featuresToLoad = features.data();
       preferences.numFeaturesToLoad = static_cast<uint32_t>(features.size());
       preferences.engine = sl::EngineType::eCustom;

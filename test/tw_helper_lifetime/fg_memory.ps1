@@ -20,6 +20,7 @@ param(
 # above the kind's first one (before frame generation), or more than 5 MiB more a cycle. Drives tools\tw\fg_child\fg_bridge_test.cpp, built here against this
 # tree's bridge. The adapter counts every process: run it alone, on a quiet PC.
 $ErrorActionPreference = 'Stop'
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'  # no newer models from NVIDIA between two runs (the helper it starts)
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $fgChild = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\fg_child'
 $build = if ($BuildDir) { $BuildDir } else { Join-Path $repairRoot 'build\tw_fg_memory' }

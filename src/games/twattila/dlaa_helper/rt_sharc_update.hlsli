@@ -14,7 +14,7 @@
 #error The cache's update is no ReSTIR GI pass: its paths have no roulette and no reservoir
 #endif
 #if defined(UNIFIED_PT) || defined(HIT_SHINE)
-#error The light cache holds matte light alone: an update that shines needs NVIDIA's least roughness of 0.4 first [NV: SHARC AGENTS.md:455-459]
+#error The light cache holds matte light alone: an update that shines needs NVIDIA's least roughness of 0.4 first [NV: SHARC AGENTS.md:313, :455-459]
 #endif
 
 #if defined(SHARC_ROOM)

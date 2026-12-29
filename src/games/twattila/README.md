@@ -26,9 +26,10 @@
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
   with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
   back to NRD by itself. Nothing changes on other cards.
-- New: **newer DLSS and Ray Reconstruction models from NVIDIA**: at the game's start the mod's helper asks NVIDIA's server for them, as NVIDIA
-  recommends and as Frame Generation already does. One that came runs from the next start on, without a new version of this mod. A model you chose
-  yourself stays; "NVIDIA's Default" can change. The lines with "Loaded module" in renodx-tw-dlaa64.log say which one runs. (Not run in game.)
+- New: **newer DLSS and Ray Reconstruction models from NVIDIA**: when DLSS has started, the mod's helper asks NVIDIA's server for them over
+  the internet, as NVIDIA recommends and as Frame Generation already does. It hands over this mod's number and the feature's name, nothing about you
+  or the game; what NVIDIA's own program adds NVIDIA does not say. Without internet everything runs as before. One that came runs from the next
+  start on, without a new version of this mod. A model you chose yourself stays; "NVIDIA's Default" can change. The lines with "Loaded module" in renodx-tw-dlaa64.log say which one runs. (Not run in game.)
 - Fixed (64-bit): sepia pictures, round highlights and a few more interface effects stop at the interface's white again, as in the
   game. (Not run in game.)
 - New (64-bit, Experimental): **Swaying Trees at Any Distance** (Ray Tracing, More Options, beside Swaying Shadows Range): every tree in the

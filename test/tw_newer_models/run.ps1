@@ -9,12 +9,15 @@ $backend = 'src\games\talesofarise_dlss\ngx_backend.hpp'
 $helper = 'src\games\twattila\dlaa_helper\main.cpp'
 $plants = [ordered]@{
   none      = $null
-  model     = @($backend, '.feature = NVSDK_NGX_Feature_RayReconstruction}', '.feature = NVSDK_NGX_Feature_SuperSampling}')
+  model     = @($backend, 'ask("Ray Reconstruction", NVSDK_NGX_Feature_RayReconstruction)', 'ask("Ray Reconstruction", NVSDK_NGX_Feature_SuperSampling)')
   program   = @($backend, '.EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM, .EngineVersion', '.EngineType = NVSDK_NGX_ENGINE_TYPE_UNREAL, .EngineVersion')
   switch    = @($backend, 'if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", nullptr, 0) != 0) {', 'if (false) {')
-  library   = @($backend, 'if (folder.empty() || GetFileAttributesW((folder / model.library).c_str()) == INVALID_FILE_ATTRIBUTES) continue;', '')
-  store     = @($backend, 'from_store = from_store || (', 'from_store = from_store && (')
-  harness   = @($helper, 'if (!warm_whole && !replayable) {', 'if (!replayable) {')
+  library   = @($backend, 'if (ray_reconstruction) {', 'if (true) {')
+  store     = @($backend, "from_store = from_store`r`n                   || (", 'from_store = from_store && (')
+  override  = @($backend, 'L"_override"', 'L"_other"')
+  harness   = @($helper, 'if (warm_whole || replayable || ', 'if (replayable || ')
+  behind    = @($helper, '((backend.Settled() && !backend.Failed()) ? ', '(true ? ')
+  recorder  = @($helper, "#if !defined(RENODX_RECORDER)`r`n    if (warm_whole || replayable || ", "#if 1`r`n    if (warm_whole || replayable || ")
   end       = @($helper, ' || asking_for_models.load(std::memory_order_acquire)) {', ') {')
 }
 $wrong = @()
@@ -44,3 +47,4 @@ foreach ($name in $plants.Keys) {
 }
 if ($wrong) { throw "newer models test failed: $($wrong -join ', ')" }
 'newer models test passed'
+exit 0  # not the last fault's 1, which the build cache's wrapper would hand on

@@ -116,7 +116,9 @@ inline std::string LoadedModels(const wchar_t* library, const wchar_t* store) {
     bool from_store = false;
     std::filesystem::path folder;
     for (const auto& part : path) {
-      from_store = from_store || (_wcsicmp(folder.c_str(), L"models") == 0 && _wcsicmp(part.c_str(), store) == 0);
+      from_store = from_store
+                   || (_wcsicmp(folder.c_str(), L"models") == 0
+                       && (_wcsicmp(part.c_str(), store) == 0 || _wcsicmp(part.c_str(), (std::wstring(store) + L"_override").c_str()) == 0));
       folder = part;
     }
     if (!from_store && _wcsicmp(path.filename().c_str(), library) != 0) continue;
@@ -211,36 +213,32 @@ inline bool CreatesAtActive(bool inside_range, uint32_t preset, uint32_t active_
 inline constexpr char PROJECT_ID[] = "1a688a59-20b4-48a1-9b9b-fd28bd910ec8";
 inline constexpr char ENGINE_VERSION[] = "1.0";
 
-// Asks NVIDIA over the internet for newer models of what lies beside the helper, DLSS and Ray Reconstruction [NV: DLSS Programming Guide 310.9.16
+// Asks NVIDIA over the internet for newer models of what runs here, DLSS and Ray Reconstruction [NV: DLSS Programming Guide 310.9.16
 // 2.4, "We recommend using this API"; Streamline 2.14.16 sl.common commonEntry.cpp:820-854, sl.dlss dlssEntry.cpp:974, sl.dlss_d
-// dlss_dEntry.cpp:1276]; the log's line comes back. It lasts as long as a download: "on its own dedicated thread" (2.4). A newer model counts from
-// NGX's next start on, and a preset that the player chose stays (3.12.1). RENODX_TW_TEST_NO_NEWER_MODELS (every test and recording sets it):
-// nothing is asked, so that two runs have the same models. `update`: NVSDK_NGX_UpdateFeature, or a test's own.
-inline std::string AskForNewerModels(decltype(&NVSDK_NGX_UpdateFeature) update) {
+// dlss_dEntry.cpp:1276]; the log's line comes back. After NGX's start alone (main.cpp ask_for_models). It lasts as long as a download: "on its own
+// dedicated thread" (2.4). A newer model counts from NGX's next start on, and a preset that the player chose stays (3.12.1).
+// RENODX_TW_TEST_NO_NEWER_MODELS (tests): nothing is asked; a model that came earlier runs all the same (the lines "Loaded module").
+// `update`: NVSDK_NGX_UpdateFeature, or a test's own.
+inline std::string AskForNewerModels(decltype(&NVSDK_NGX_UpdateFeature) update, bool super_resolution, bool ray_reconstruction) {
   if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", nullptr, 0) != 0) {
     return "Test: NVIDIA is not asked for newer models (RENODX_TW_TEST_NO_NEWER_MODELS).";
   }
-  struct Model {
-    const wchar_t* library;
-    const char* name;
-    NVSDK_NGX_Feature feature;
-  };
-  constexpr std::array<Model, 2> MODELS = {{
-      {.library = L"nvngx_dlss.dll", .name = "DLSS", .feature = NVSDK_NGX_Feature_SuperSampling},
-      {.library = L"nvngx_dlssd.dll", .name = "Ray Reconstruction", .feature = NVSDK_NGX_Feature_RayReconstruction},
-  }};
   const NVSDK_NGX_Application_Identifier identity = {
       .IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id,
       .v = {.ProjectDesc = {.ProjectId = PROJECT_ID, .EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM, .EngineVersion = ENGINE_VERSION}},
   };
-  const std::filesystem::path folder = FindDlssLibrary().folder;
   std::string answers;
-  for (const Model& model : MODELS) {
-    if (folder.empty() || GetFileAttributesW((folder / model.library).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-    answers += std::format("{}{} 0x{:08X}", (answers.empty() ? "" : ", "), model.name, static_cast<uint32_t>(update(&identity, model.feature)));
+  const auto ask = [&](const char* name, NVSDK_NGX_Feature feature) {
+    answers += std::format("{}{} 0x{:08X}", (answers.empty() ? "" : ", "), name, static_cast<uint32_t>(update(&identity, feature)));
+  };
+  if (super_resolution) {
+    ask("DLSS", NVSDK_NGX_Feature_SuperSampling);
+  }
+  if (ray_reconstruction) {
+    ask("Ray Reconstruction", NVSDK_NGX_Feature_RayReconstruction);
   }
   if (answers.empty()) return {};
-  return std::format("NVIDIA asked for newer models: {} (0x00000001: done; one that came runs from the next start on).", answers);
+  return std::format("NVIDIA asked for newer models: {} (0x00000001: asked; one that comes runs from the next start on).", answers);
 }
 
 // At process exit (addons unload, the game never released its device) NVIDIA's threads and module state are gone:

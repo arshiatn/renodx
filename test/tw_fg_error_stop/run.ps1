@@ -3,6 +3,7 @@
 # tools/tw's GPU lock. -Source: another tree (a commit before R-2382) with its -Helper: the control, whose E1 must fail.
 param([Parameter(Mandatory)][string]$Helper, [string]$Source = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'  # no newer models from NVIDIA between two runs (the helper it starts)
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sourceRoot = if ($Source -ne '') { (Resolve-Path -LiteralPath $Source).Path } else { $repairRoot }
 $realRoot = (Resolve-Path -LiteralPath $Helper).Path

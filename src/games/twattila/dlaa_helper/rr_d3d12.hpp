@@ -272,6 +272,8 @@ class RayReconstruction12 {
   // Initialize has nothing left to try: its device made (it can be lost since: Lost), or refused for good (main.cpp: the
   // side-by-side making then skips it, its render sizes are an answer).
   [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
+  // NVIDIA's runtime runs here and this card and driver have the feature.
+  [[nodiscard]] bool Started() const { return initialized_ && !failed_; }
   // A GPU reset removed its device (the helper makes a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }
