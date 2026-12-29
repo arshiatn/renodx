@@ -315,6 +315,110 @@ void TestMiddle() {
   Check(next[0].granted == 0 && next[1].granted == 0, "a card without room for the start lets nothing in");
 }
 
+// The card gets smaller under a full scene (the repairs' memory grows, a cape costs more, another program takes some): of those who stood as many
+// stay as fit, before anything new.
+void TestSmaller() {
+  const Card before = {.tiles = 1000, .cluster_bytes = 1000 * 51200};
+  std::vector<CardDraw> draws = {Soldiers(1, 1000)};
+  GrantRoom({}, Stood{}, CardSum{}, before, &draws);
+  Check(draws[0].granted == 1000, "(all 1,000 stood)");
+  std::vector<CardDraw> next;
+  for (uint64_t wall = 0; wall < 60; ++wall) next.push_back(Ground(100 + wall));
+  next.push_back(Soldiers(1, 1000));
+  Card now = before;
+  now.repair_bytes = 32 * 51200;
+  GrantRoom(Scene(draws), Stood{}, CardSum{}, now, &next);
+  Check(next.back().granted == 968 && std::all_of(next.begin(), next.end() - 1, [](const CardDraw& draw) { return draw.granted == 0; }),
+        "smaller: 32 of 1,000 men go, the others stay before every new wall");
+
+  // Random scenes on cards that lose up to a third of each measure from one request to the next. What an instance costs is its key's own, so who
+  // stood can be counted without the draws: one more of a kind that lost some must not fit beside those who stood and are still in.
+  std::mt19937 random(200);
+  const auto thing = [](uint64_t key, bool capture) {
+    CardDraw draw = {.key = key, .turn = static_cast<CardTurn>(key % 3), .capture = capture, .built = capture || key % 2 == 0, .clusters = 1 + ((key * 7) % 50)};
+    draw.built_triangles = (draw.built ? draw.clusters * 20 : 0);
+    draw.blocks = (draw.built ? 0 : draw.clusters * 10);
+    draw.still_triangles = (capture ? (key % 2) * 500 : 0);
+    return draw;
+  };
+  bool holds = true;
+  bool first = true;
+  bool most = true;
+  uint32_t lost = 0;
+  for (int round = 0; round < 3000; ++round) {
+    Card card = {.tiles = 20 + (random() % 60), .clusters = 2000 + (random() % 20000), .cluster_bytes = (4 + (random() % 30)) * MB};
+    StoodIn stood;
+    for (int request = 0; request < 6; ++request) {
+      std::vector<CardDraw> list;
+      for (uint32_t index = 0; index < 5 + (random() % 20); ++index) {
+        const bool capture = random() % 4 == 0;
+        CardDraw& draw = list.emplace_back(thing(random() % 12, capture));
+        if (!capture) {
+          draw.instances = random() % 60;
+        }
+      }
+      GrantRoom(stood, Stood{}, CardSum{}, card, &list);
+      holds = holds && card.HoldsDraws(list);
+      const StoodIn now = Scene(list);
+      std::vector<CardDraw> kept;
+      std::vector<size_t> shorter;
+      for (const bool captures : {false, true}) {
+        const auto& had = captures ? stood.captures : stood.sets;
+        const auto& has = captures ? now.captures : now.sets;
+        for (const auto& [key, asks] : Asked(list, captures)) {
+          const auto old = had.find(key);
+          if (old == had.end()) continue;
+          const auto found = has.find(key);
+          const uint64_t due = std::min(old->second, asks);
+          CardDraw& stays = kept.emplace_back(thing(key, captures));
+          stays.granted = static_cast<uint32_t>(std::min(due, found == has.end() ? uint64_t{0} : found->second));
+          if (stays.granted < due) shorter.push_back(kept.size() - 1);
+        }
+      }
+      for (const size_t index : shorter) {
+        std::vector<CardDraw> one_more = kept;
+        ++one_more[index].granted;
+        first = first && !card.HoldsDraws(one_more);
+      }
+      lost += static_cast<uint32_t>(shorter.size());
+      for (size_t index = 0; index < list.size(); ++index) {
+        if (list[index].granted == list[index].instances) continue;
+        std::vector<CardDraw> one_more = list;
+        ++one_more[index].granted;
+        most = most && !card.HoldsDraws(one_more);
+      }
+      stood = now;
+      card.tiles = card.tiles * (67 + (random() % 34)) / 100;
+      card.clusters = card.clusters * (67 + (random() % 34)) / 100;
+      card.cluster_bytes = card.cluster_bytes * (67 + (random() % 34)) / 100;
+      card.repair_bytes += random() % 100000;
+    }
+  }
+  Check(lost > 1000 && first, "smaller: 3,000 random cards that shrink, whoever stood goes only where the card has no room for him beside the others who stood");
+  Check(holds && most, "smaller: what is let in is held, and nothing is left out that still fits");
+}
+
+// The driver's answer for the clusters from triangles goes by how many there are and by the triangles told: ropes with few triangles a cluster are
+// cheap by the second. A new cloth that stays out must not make them dearer.
+void TestRefusedCloth() {
+  const auto cost = [](const CardSum& sum) { return std::min((sum.built * 1500) + 4096, (sum.built_triangles * 50) + (sum.built * 200)) + (sum.blocks * 128); };
+  std::vector<CardDraw> draws;
+  for (uint64_t rope = 0; rope < 40; ++rope) draws.push_back({.key = 1 + rope, .capture = true, .built = true, .clusters = 20, .built_triangles = 400});
+  draws.push_back(Soldiers(100, 200));
+  CardSum all;
+  for (const CardDraw& draw : draws) all.Add(draw, draw.instances);
+  const uint64_t card = cost(all);  // full to the last byte
+  const auto fits = [&](const CardSum& sum) { return cost(sum) <= card; };
+  GrantRoom({}, Stood{}, CardSum{}, fits, &draws);
+  const StoodIn stood = Scene(draws);
+  std::vector<CardDraw> next = {{.key = 900, .capture = true, .built = true, .clusters = 157, .built_triangles = 20000}};
+  next.insert(next.end(), draws.begin(), draws.end());
+  const CardSum sum = GrantRoom(stood, Stood{}, CardSum{}, fits, &next);
+  Check(next[0].granted == 0 && std::all_of(next.begin() + 1, next.end(), [](const CardDraw& draw) { return draw.granted == draw.instances; }),
+        "cloth: one of 20,000 triangles that finds no room takes no rope and no soldier with it");
+  Check(sum.built == 800 && sum.built_triangles == 16000, "cloth: the sum told to the driver is that of the ropes let in");
+}
+
 void TestRandom() {
   std::mt19937 random(34);
   bool holds = true;
@@ -352,7 +456,7 @@ void TestRandom() {
       std::ranges::shuffle(draws, random);
       for (CardDraw& draw : draws) {
         if (!draw.capture && random() % 2 == 0) draw.instances = random() % 60;
-        draw.own_first = 0;  // (a draw that moves in the own piece may cost more than it did: not asked here)
+        draw.own_first = 0;  // (a draw that moves in the own piece may cost more than it did: TestSmaller's)
         draw.own_corners = 0;
       }
     }
@@ -605,6 +709,8 @@ int main() {
   TestOwnPiece();
   TestTurns();
   TestMiddle();
+  TestSmaller();
+  TestRefusedCloth();
   TestRandom();
   TestLeaveOut();
   TestHoles();

@@ -16132,8 +16132,9 @@ class RtScene12 {
     }();
     return requests;
   }
-  // RENODX_TW_TEST_NEED=1 (GPU harness): every request says what it asked for and what is missing (NeedLine), so that a test sees who leaves the
-  // rays in one request and is back in the next.
+  // RENODX_TW_TEST_NEED=1 (GPU harness): every request says what it asked for and what is missing (NeedLine), how many of each set and of each
+  // captured mesh stand of those asked for, and what the driver was told of the clusters from triangles, so that a test sees who leaves the rays
+  // in one request and is back in the next.
   static bool TestNeed() {
     static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_NEED", nullptr, 0) != 0;
     return on;
@@ -16309,6 +16310,22 @@ class RtScene12 {
     }
     if (const std::optional<uint64_t> on_card = CardFree()) {
       room = {.bytes = std::min(room.bytes, *on_card), .card = true};
+    }
+    // RENODX_TW_TEST_FREE_MB=<MB>,<first> (GPU harness; the player's helper too, whose pools are mapped in tiles): no more than that free on the card
+    // from request <first> on.
+    static const std::array<uint64_t, 2> test_free = [] {
+      std::array<uint64_t, 2> numbers = {UINT64_MAX >> 20, 0};
+      if (std::array<wchar_t, 32> value = {}; GetEnvironmentVariableW(L"RENODX_TW_TEST_FREE_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        wchar_t* at = value.data();
+        numbers[0] = std::wcstoul(at, &at, 10);
+        if (*at == L',') {
+          numbers[1] = std::wcstoul(at + 1, nullptr, 10);
+        }
+      }
+      return numbers;
+    }();
+    if (own_value_ + 1 >= test_free[1]) {
+      room.bytes = std::min(room.bytes, test_free[0] << 20);
     }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB>[,<first>,<last>] (tests only): no more than that free on the card, in these traces (scene_) or
@@ -22648,6 +22665,7 @@ class RtScene12 {
       bool unit = false;
     };
     std::vector<PlacedDraw> placed_draws;
+    uint64_t built_triangles = 0;    // the most in the clusters from triangles that came in (TestNeed)
     bool soldiers_left_out = false;  // a draw from templates without a still copy, or some of its instances: no plant takes the gap
     bool built_left_out = false;     // the same of the draws from triangles, for the plants from triangles
     // rt_sway's cut, always on the add-on's pieces: its marks alone keep what is far off or not finite out of the rays there.
@@ -22853,6 +22871,7 @@ class RtScene12 {
         compact_flags.push_back(draw.flags);
         ++compact_drawn;
         compact_clusters += static_cast<uint32_t>(let_in.clusters);
+        built_triangles += (templated_run ? 0 : let_in.clusters * dlaa_bridge::RT_CLUSTER_TRIANGLES);
         dynamic_triangles_used += static_cast<uint32_t>(triangles);
         // A cut man's clusters ask too, so the soldiers' instance is not forced opaque [NV: vk_lod_clusters 5da505b
         // renderer_raytrace_clusters_lod.cpp:2139, instance flags 0]; every other solid cluster keeps its own opaque flag.
@@ -24186,6 +24205,7 @@ class RtScene12 {
             ++cluster_count;
             first += count;
           }
+          built_triangles += first;
           // The built room full: the capture ends at the clusters written (as a draw it counts where it is in, if any of it is).
           const uint32_t written = cluster_count - source_clusters;
           const uint64_t source_wanted = CapturedClusters(unit_triangles, thing_triangles);
@@ -24198,6 +24218,10 @@ class RtScene12 {
         }
         need_.templated_clusters = templated_clusters;
         need_.built_clusters = cluster_count - templated_clusters;
+        if (TestNeed()) {
+          slow_report_ += std::format("{}Built (request {}): {} clusters, at most {} triangles in them, {} told to the driver, in {} of {} bytes.", (slow_report_.empty() ? "" : "\n"),
+                                      own_value_ + 1, need_.built_clusters, built_triangles, built_inputs.trianglesDesc.maxTotalTriangleCount, built_bytes, clas_budget_.mapped);
+        }
         const uint32_t units_end = cluster_count;  // rt_sway's fourth run stays empty (CLUSTER_RUNS)
         // The cluster BLASes' runs of the CLASes' addresses (CLUSTER_BLASES: the rest's before the grass's, the grass's, the rest's
         // after it; without grass the rest's one).
@@ -25814,6 +25838,24 @@ class RtScene12 {
     if (!need_event_.empty()) {
       slow_report_ += std::format("{}{}", slow_report_.empty() ? "" : "\n", NeedLine(std::exchange(need_event_, {})));
       need_said_ = std::chrono::steady_clock::now();
+    }
+    if (TestNeed()) {
+      std::map<std::pair<bool, uint64_t>, uint64_t> asked;  // by capture or set, and its key; plants with a still copy stand either way
+      for (uint32_t index = 0; index < compact_count; ++index) {
+        if (has_still_copy(index)) continue;
+        asked[{false, shared.rt_compact[index].set}] += shared.rt_compact[index].instances;
+      }
+      for (uint32_t index = 0; index < capture_count; ++index) {
+        if ((shared.rt_captures[index].flags & dlaa_bridge::RT_DYNAMIC) == 0) continue;
+        ++asked[{true, shared.rt_captures[index].key}];
+      }
+      slow_report_ += std::format("{}Stands (request {}):", (slow_report_.empty() ? "" : "\n"), own_value_ + 1);
+      for (const auto& [thing, count] : asked) {
+        const auto& [captured, key] = thing;
+        const std::unordered_map<uint64_t, uint64_t>& standing = (captured ? stood_in_.captures : stood_in_.sets);
+        const auto stands = standing.find(key);
+        slow_report_ += std::format(" {}{:X}={}/{}", (captured ? "mesh" : "set"), key, ((stands == standing.end()) ? 0 : stands->second), count);
+      }
     }
     scene_traced_ = true;
     if (!std::exchange(pools_said_, true)) {
