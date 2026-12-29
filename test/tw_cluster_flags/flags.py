@@ -16,6 +16,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 NVAPI = "build/downloads/nvapi/r620_51e5aae4/extracted/nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e"
 PARTS = {
+    "buffers": r"\n(  static constexpr size_t CLUSTER_BLASES = .+?\n  static constexpr size_t CLUSTER_ROOM_BUFFERS = [^\n]+\n)",  # how many the room has
     "inputs": r"\n(      clas_inputs_ = [{]\n.+?\n)      // The test's limit after the operations' own",
     "allow": r"\n(      const auto allow_micromaps = .+?\n      [}];\n)",
     "count": r"\n(  static void SetRunCount[(].+?\n  [}]\n)",

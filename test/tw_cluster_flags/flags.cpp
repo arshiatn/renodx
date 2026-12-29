@@ -49,7 +49,7 @@ struct Helper {
   static constexpr UINT DYNAMIC_TRIANGLES = dlaa_bridge::RT_DYNAMIC_TRIANGLES;
   static constexpr uint32_t CLUSTER_TRIANGLES = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
   static constexpr uint32_t TEMPLATE_BUILDS = 16384;
-  static constexpr size_t CLUSTER_BLASES = 3;
+#include "buffers.inc"
 
   struct ClusterRoom {
     uint32_t room = 0;
@@ -60,7 +60,7 @@ struct Helper {
     Inputs repair_inputs = {};
     Inputs blas_inputs = {};
     uint64_t instantiated_bytes = 0;
-    std::array<uint64_t, 4 + CLUSTER_BLASES> bytes = {};
+    std::array<uint64_t, CLUSTER_ROOM_BUFFERS> bytes = {};
   };
 
   struct {
@@ -70,7 +70,7 @@ struct Helper {
   uint32_t cluster_limit_ = 1048576;
   bool tiled_pools_ = true;
   bool cluster_micromaps_ = false;
-  std::array<uint64_t, 4 + CLUSTER_BLASES> cluster_room_bytes_ = {};
+  std::array<uint64_t, CLUSTER_ROOM_BUFFERS> cluster_room_bytes_ = {};
   Inputs clas_inputs_ = {};
   Inputs cluster_blas_inputs_ = {};
   Inputs template_inputs_ = {};
