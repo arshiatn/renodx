@@ -5285,8 +5285,11 @@ class RtScene12 {
               .has_corner_values = playback_.materials && (record.flags & MESH_CORNER_VALUES) != 0,
               .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0, .listed = (record.flags & MESH_LISTED) != 0, .omms_off = (record.flags & MESH_OMMS_OFF) != 0};
       if (!mesh.omms_off && fading_records.contains(mesh.record)) {
-        *why = std::format("mesh {:016X} was built without ALLOW_DISABLE_OMMS, but a kept instance of it leaves its micromaps out", record.key);
-        break;
+        if (playback_.materials) {
+          *why = std::format("mesh {:016X} was built without ALLOW_DISABLE_OMMS, but a kept instance of it leaves its micromaps out", record.key);
+          break;
+        }
+        mesh.omms_off = true;  // a recorder before MATERIALS_FORMAT wrote no such flag: by the same rule its game had built the mesh for it
       }
       mesh.transforms.resize(record.transforms);
       std::memcpy(mesh.transforms.data(), chunk.data() + sizeof(record), transforms_bytes);
