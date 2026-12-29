@@ -29,7 +29,10 @@ struct TestInputs {
   float ShroudSight(float2 uv) { return 1.f; }
 };
 #define MATERIAL_INPUTS TestInputs
-#include "../../src/games/twattila/dlaa_helper/rt_material.hlsli"
+#if !defined(MATERIAL_FILE)
+#define MATERIAL_FILE "../../src/games/twattila/dlaa_helper/rt_material.hlsli"
+#endif
+#include MATERIAL_FILE  // or nvidia_tests.cpp's copy of it with a planted fault
 
 float4 TestInputs::Sample(uint map, float3 place, float unit_level) {
   if (map != MATERIAL_MAP_DIFFUSE && map != MATERIAL_MAP_BURNT) return 0.f;
@@ -72,23 +75,27 @@ float Largest(float3 a, float3 b) {
   return max(off.r, max(off.g, off.b));
 }
 
-// RTXPT's material of a specular-gloss one: Donut's conversion, then what its path tracer makes of it
-// (PathTracerSurfaceBridgeDonut.hlsli:447-456, its default index of refraction 1.5). `gloss`: as the texture stores it (:115).
+// NVIDIA's material of a specular-gloss one. The two lobes: Donut's diffuseAlbedo and specularF0 (scene_material.hlsli:182-183), the matte one over
+// 1 - F0 (at most 0.04), which the coupling of the two lobes takes off again. The metalness: Donut's. The base colour: the conversion that Donut's
+// is copied from (glTF's example babylon.pbrUtilities.js ConvertToMetallicRoughness, MIT, Copyright (c) 2016-2017 Gary Hsu: the shine less the
+// dielectric's part, both over the metalness); Donut's copy lost that pair of brackets (:115). `gloss`: as the texture stores it
+// (RTXPT PathTracerSurfaceBridgeDonut.hlsli:115).
 MaterialSurface NvidiaSurface(float3 diffuse, float3 specular, float gloss) {
   MaterialSurface surface;
-  float3 base;
-  float metalness;
-  ConvertSpecularGlossToMetalRough(diffuse, specular, base, metalness);
-  surface.base_colour = base;
-  surface.metalness = metalness;
-  surface.diffuse = lerp(base, 0.f, metalness);
-  const float f = (1.5f - 1.f) / (1.5f + 1.f);
-  surface.f0 = lerp((f * f).xxx, base, metalness);
+  float3 donuts_base;
+  ConvertSpecularGlossToMetalRough(diffuse, specular, donuts_base, surface.metalness);
+  const float strength = max(specular.r, max(specular.g, specular.b));
+  surface.diffuse = saturate(diffuse * (1.f - strength) / (1.f - min(strength, 0.04f)));
+  surface.f0 = specular;
+  const float3 from_diffuse = diffuse * ((1.f - strength) / (1.f - 0.04f) / max(1.f - surface.metalness, 1e-6f));
+  const float3 from_specular = (specular - 0.04f * (1.f - surface.metalness)) * (1.f / max(surface.metalness, 1e-6f));
+  surface.base_colour = saturate(lerp(from_diffuse, from_specular, surface.metalness * surface.metalness));
   surface.roughness = 1.f - gloss;
   return surface;
 }
 
-// 10 numbers a material: how far each part is off, whether the hybrid's colour has Donut's own bits, the two controls.
+// 16 numbers a material: how far each part is off, the controls, whether the share of metal has Donut's own bits, the game's own weight, and a
+// metal-rough material there and back, a half metal whose shine has a colour and that one's control.
 [numthreads(64, 1, 1)]
 void Convert(uint3 id : SV_DispatchThreadID) {
   uint state = Start(id.x);
@@ -98,30 +105,56 @@ void Convert(uint3 id : SV_DispatchThreadID) {
   // Ours gets what the game's sRGB view reads of it.
   const float gloss_read = (gloss <= 0.04045f) ? (gloss / 12.92f) : pow((gloss + 0.055f) / 1.055f, 2.4f);
   const MaterialSurface nvidia = NvidiaSurface(diffuse, specular, gloss);
-  const MaterialSurface ours = MaterialConvert(diffuse, specular, gloss_read);
-  const uint at = id.x * 10u;
-  test_results[at] = Largest(ours.base_colour, nvidia.base_colour);
+  const float strength = max(specular.r, max(specular.g, specular.b));
+  const float kept = 1.f - strength;
+  const MaterialSurface ours = MaterialConvert(diffuse, kept, specular, gloss_read);
+  const uint at = id.x * 16u;
+  // Under 0.04 glTF knows no shine: the thing's own F0 stands for it, and the colour stays whole.
+  test_results[at] = Largest(ours.base_colour, (strength < 0.04f) ? diffuse : nvidia.base_colour);
   test_results[at + 1u] = abs(ours.metalness - nvidia.metalness);
   test_results[at + 2u] = Largest(ours.diffuse, nvidia.diffuse);
   test_results[at + 3u] = Largest(ours.f0, nvidia.f0);
   test_results[at + 4u] = abs(ours.roughness - nvidia.roughness);
+  // The game's: the weight is its reflectance alone, the shine's colour takes nothing [NV: MDL-SDK libbsdf.cpp:6315-6344 weighted_layer].
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.colour = diffuse;
-  decoded.specular = specular;
-  decoded.reflectance = 1.f;
+  decoded.specular = 0.1f * specular;
+  decoded.reflectance = 0.3f;
   decoded.gloss = gloss_read;
-  test_results[at + 5u] = all(asuint(MaterialSurfaceOf(MATERIAL_KIND_RIGID, decoded).base_colour) == asuint(nvidia.base_colour)) ? 0.f : 1.f;
+  const MaterialSurface game = MaterialSurfaceOf(MATERIAL_KIND_RIGID, decoded);
+  const float3 game_matte = diffuse * (0.7f / (1.f - 0.03f * strength));
+  test_results[at + 5u] = max(max(Largest(game.base_colour, game_matte), Largest(game.diffuse, game_matte)), Largest(game.f0, 0.03f * specular));
   // CONTROLS: the energy taken off once more; no floor of 0.04 under the metalness.
   test_results[at + 6u] = Largest(ours.diffuse * (1.f - max(ours.f0.r, max(ours.f0.g, ours.f0.b))), nvidia.diffuse);
-  const float strength = 1.f - max(specular.r, max(specular.g, specular.b));
   const float bright = GetPerceivedBrightness(specular);
-  const float loose_metalness = saturate(bright / max(bright + GetPerceivedBrightness(diffuse) * strength, 1e-6f));
-  test_results[at + 7u] = Largest(lerp(0.f, nvidia.base_colour, loose_metalness), nvidia.f0);
+  test_results[at + 7u] = abs(saturate(bright / max(bright + GetPerceivedBrightness(diffuse) * kept, 1e-6f)) - nvidia.metalness);
   // The gilded wall: what the hybrid would lose with the unified's diffuse.
-  const MaterialSurface gilded = MaterialConvert(0.1f, 0.6f, 0.5f);
+  const MaterialSurface gilded = MaterialConvert(0.1f, 0.4f, 0.6f, 0.5f);
   const MaterialSurface nvidia_gilded = NvidiaSurface(0.1f, 0.6f, 0.5f);
   test_results[at + 8u] = Largest(gilded.base_colour, nvidia_gilded.base_colour);
   test_results[at + 9u] = Largest(gilded.diffuse, nvidia_gilded.base_colour) / nvidia_gilded.base_colour.r;
+  test_results[at + 10u] = (asuint(MaterialMetalness(MaterialBrightness(diffuse) * kept, MaterialBrightness(specular))) == asuint(nvidia.metalness)) ? 0.f : 1.f;
+  // CONTROL: by the whole colour, as if nothing were taken off.
+  test_results[at + 11u] = abs(MaterialMetalness(MaterialBrightness(diffuse), MaterialBrightness(specular)) - nvidia.metalness);
+  // Donut's own way from metal-rough (:119-127), and back by ours.
+  const float grey = 0.1f + 0.9f * Random(state);
+  const float metalness = Random(state);
+  float3 there;
+  float3 shine;
+  ConvertMetalRoughToSpecularGloss(grey, metalness, there, shine);
+  const MaterialSurface back = MaterialConvert(there, 1.f - shine.r, shine, gloss_read);
+  test_results[at + 12u] = Largest(back.base_colour, grey);
+  test_results[at + 13u] = abs(back.metalness - metalness);
+  // A coloured shine from F0 0.04 up: the same matte light handed to glTF's line as its diffuse. CONTROL: the weight 1 - the largest F0.
+  decoded.specular = specular;
+  decoded.reflectance = 0.5f;
+  const MaterialSurface coloured = MaterialSurfaceOf(MATERIAL_KIND_RIGID, decoded);
+  const MaterialSurface nvidia_coloured = NvidiaSurface(diffuse * (0.5f / (1.f - 0.5f * strength)), 0.5f * specular, gloss);
+  const bool half_metal = 0.5f * strength >= 0.04f;
+  // Skin keeps its colour whole beside a grey F0 of 0.5: glTF's line of that matte light.
+  const float skin_off = Largest(MaterialSurfaceOf(MATERIAL_KIND_UNIT | MATERIAL_SKIN, decoded).base_colour, NvidiaSurface(2.f * diffuse, 0.5f, gloss).base_colour);
+  test_results[at + 14u] = max(skin_off, half_metal ? max(Largest(coloured.base_colour, nvidia_coloured.base_colour), abs(coloured.metalness - nvidia_coloured.metalness)) : 0.f);
+  test_results[at + 15u] = half_metal ? Largest(MaterialConvert(diffuse, 1.f - 0.5f * strength, 0.5f * specular, gloss_read).base_colour, nvidia_coloured.base_colour) : 0.f;
 }
 
 // 12 distances x 3 slopes: what a hit reads through the table, RTXPT's own read, the level asked for, the controls' reads. The

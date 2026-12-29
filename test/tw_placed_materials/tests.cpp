@@ -1913,6 +1913,20 @@ class Ground {
     const auto& got = decoded.result;
     return {got[0], got[1], got[2], got[7], got[4], got[5], got[6], got[11], got[8], got[9], got[10], 0.f};
   }
+  // The one colour of a hit without metal against colour x (1 - reflectance) / (1 - F0), and how far the weight 1 - F0 would be from that.
+  static std::array<float, 2> SurfaceOff(const helper::HitReadDecoded& decoded) {
+    const auto& got = decoded.result;  // specular 8 to 10, reflectance 11, base colour 16 to 18, metalness 19
+    if (got[19] != 0.f) return {};
+    const float f0 = got[11] * std::max({got[8], got[9], got[10]});
+    const float rest = 1.f - std::min(f0, 0.04f);
+    std::array<float, 2> off = {};
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const float right = std::min(got[channel] * (1.f - got[11]) / rest, 1.f);
+      off[0] = std::max(off[0], std::abs(got[16 + channel] - right));
+      off[1] = std::max(off[1], std::abs(std::min(got[channel] * (1.f - f0) / rest, 1.f) - right));
+    }
+    return off;
+  }
   // The largest difference of a value, and the degrees between the normals.
   static std::array<float, 2> Apart(const Answer& a, const Answer& b) {
     float value = 0.f;
@@ -2165,12 +2179,20 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
     for (size_t part = 0; part < 2; ++part) off.spread[part] = ends[part][1] - ends[part][0];
     return off;
   };
+  float other_weight = 0.f;
   const auto judge = [&](const std::string& what, std::span<const helper::HitReadDecoded> answers, bool has_levels) {
     const Off off = compare(answers, ground.Truth(cast.places, has_levels));
     for (size_t part = 0; part < 2; ++part) {
       say(off.value[part] <= VALUE_BAR && off.degrees[part] <= NORMAL_BAR && off.spread[part] > 4.f * VALUE_BAR,
           std::format("{}, {}: {:.5f} off at most, normals {:.3f} degrees, the truth spans {:.3f}", what, part == 0 ? "the ground" : "the sea's bed", off.value[part], off.degrees[part], off.spread[part]));
     }
+    float surface_off = 0.f;
+    for (const auto& answer : answers.first(cast.places.size())) {
+      const auto [ours, other] = Ground::SurfaceOff(answer);
+      surface_off = std::max(surface_off, std::isfinite(ours) ? ours : 1.f);
+      other_weight = std::max(other_weight, other);
+    }
+    say(surface_off <= 1e-5f, std::format("{}: the matte light by the reflectance, {:.1e} off", what, surface_off));
     const Off game = compare(answers, ground.GameSea(cast.places));
     say(game.value[1] <= GAME_VALUE_BAR && game.degrees[1] <= GAME_NORMAL_BAR && game.spread[1] > 2.f * GAME_VALUE_BAR,
         std::format("{}, the sea's bed against the game's own shader: {:.5f} off at most, normals {:.3f} degrees, the truth spans {:.3f}", what, game.value[1], game.degrees[1], game.spread[1]));
@@ -2202,6 +2224,8 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
       ++state;
     }
   }
+
+  say(other_weight > VALUE_BAR, std::format("control, the matte light by 1 - F0: {:.4f} off", other_weight));
 
   // In the campaign's fog of war. Its world and inset put the first and last rows of rays .4 of an edge's ramp outside it, along z, and the second
   // and the last column but one, along x; the first and last columns see nothing at all.

@@ -8741,13 +8741,13 @@ class RtScene12 {
       // The lowest ranges are metres too: a campaign map's are that many of its units (a unit under a metre: as they were).
       const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), NO_RANGE_LIMIT);
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
-      // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and in the Game's Look the lobes' mean weight. The
-      // cube may wait for the queue, so before anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take
-      // its square as the lobe's width.
+      // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and the lobes' mean weight, by which the matte light
+      // beside the shine and, in the Game's Look, the shine itself are counted (LobeShares). The cube may wait for the queue, so before
+      // anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take its square as the lobe's width.
       // Not for NRD: the pair has the paths' matte light alone, their shine would go out without a denoiser.
       const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & dlaa_bridge::RT_SHINE_IN_PATHS) == dlaa_bridge::RT_SHINE_IN_PATHS && specular_f0_ && reflection_
                               && (requested & dlaa_bridge::RT_PATH_NRD) == 0
-                              && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
+                              && lobe_weight_ && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
 #if defined(RENODX_UNIFIED_PT_MODULE)
       // Made beside the paths' own, not first when they run: the water would keep the reflections' own rays that much longer.
@@ -17615,7 +17615,7 @@ class RtScene12 {
   ID3D12Resource* FogSky() const {
     return (environment_cube_ && environment_cube_->GetDesc().DepthOrArraySize >= 12) ? environment_cube_.Get() : nullptr;
   }
-  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC LOBE_WEIGHT_VIEW = {.Format = DXGI_FORMAT_R16_UNORM,
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC LOBE_WEIGHT_VIEW = {.Format = DXGI_FORMAT_R16G16_UNORM,
                                                                        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                        .Texture2D = {.MipLevels = 1}};
@@ -17965,13 +17965,19 @@ class RtScene12 {
   // equal-set pairs only). 1: to 12-23, three light models under one id (leaves and cloth in the sun's ray, real torches); 2: whole
   // reflections about the lobe's own normal; 3: the sun's angle by its drawn point, the pixel's sun and torch rays from their light's side; 4: the weather's fog
   // on torches, haze on every part of a path, the game's own material and fading things at the hits, leaves and cloth lit from both sides; 5: the hits' own shine and
-  // light by the game's materials.
-  static constexpr const char* REF_LIGHT_SET = "ref_paths_5";
-  // REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
-  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_5_environment";
+  // light by the game's materials; 7: a hit's matte light by the game's reflectance, half metals by glTF's own line (rt_material.hlsli
+  // MaterialConvert).
+  static constexpr const char* REF_LIGHT_SET = "ref_paths_7";
+  // With REF_UNIFIED_HITS: 6, those hits too, and a surface's matte light and its shine share the light (material_shine.hlsli
+  // MaterialSplitOf), at the first surface too.
+  static constexpr const char* REF_LIGHT_SET_UNIFIED = "ref_paths_6";
+  // Behind it, REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
+  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "_environment";
   // Behind it, with NVIDIA's material in the light (PATH_REFLECT_MATERIAL): the form of its many bounces. 1, to 12-27, wrote no name: RTXPT's
-  // teaching sample's; 2: her path tracer's (material_shine.hlsli MaterialShineBounces).
+  // teaching sample's; 2: her path tracer's (material_shine.hlsli MaterialShineBounces); 3, with REF_UNIFIED_HITS: her glTF renderer's, each
+  // part's by its own F0 (MaterialShineOwn).
   static constexpr const char* REF_LIGHT_SET_MATERIAL = "_material_2";
+  static constexpr const char* REF_LIGHT_SET_MATERIAL_UNIFIED = "_material_3";
   // Behind either, with the sky's map in the paths (RefSky): the form's number (rt_env.hlsli ENV_FORM_*).
   static constexpr const char* REF_LIGHT_SET_SKY_MAP = "_sky_map_";
   static constexpr const char* REF_LIGHT_SET_SKY_FOG = "_fog";  // behind the number: the game's fog in it (`sky_fog_`)
@@ -18331,12 +18337,16 @@ class RtScene12 {
       std::memcpy(&paths, run.frozen_constants.data() + sizeof(run.frozen_settings), REFERENCE_PATH_BYTES);
       uint32_t light_count = 0;
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + REFERENCE_PATH_BYTES + LIGHT_COUNT_OFFSET, sizeof(light_count));
-      std::string light_set = REF_LIGHT_SET;
+      std::string light_set = (run.unified_hits ? REF_LIGHT_SET_UNIFIED : REF_LIGHT_SET);
       if (run.effect == ReferenceEffect::REFLECT) {
-        light_set = (!run.light ? "none" : (((paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) ? REF_LIGHT_SET_ENVIRONMENT : REF_LIGHT_SET));
         constexpr uint32_t WITH_MATERIAL = PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL;
-        if (run.light && (paths.flags & WITH_MATERIAL) == WITH_MATERIAL) light_set += REF_LIGHT_SET_MATERIAL;
+        if (!run.light) light_set = "none";
+        if (run.light && (paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) light_set += REF_LIGHT_SET_ENVIRONMENT;
+        if (run.light && (paths.flags & WITH_MATERIAL) == WITH_MATERIAL) light_set += (run.unified_hits ? REF_LIGHT_SET_MATERIAL_UNIFIED : REF_LIGHT_SET_MATERIAL);
       }
+#if defined(MATTE_FORM) && MATTE_FORM != 0  // a test build's form of the matte light (material_shine.hlsli): another light
+      if (run.unified_hits && light_set != "none") light_set += std::format("_matte_form_{}", MATTE_FORM);
+#endif
       if (sky_form_ != 0 && light_set != "none") light_set += std::format("{}{}{}", REF_LIGHT_SET_SKY_MAP, sky_form_, (sky_fog_ ? REF_LIGHT_SET_SKY_FOG : ""));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
@@ -26075,7 +26085,7 @@ class RtScene12 {
         }
       }
     }
-    // The lobes' mean weight (t20, rt_lobe_weight.h; rt_path.hlsli LobeMeanWeight), made and uploaded once at a v37 host's
+    // The lobes' mean weight (t20, rt_lobe_weight.h; rt_path.hlsli LobeMeanWeight, LobeShares), made and uploaded once at a v37 host's
     // first trace as the masks above: RT_REFLECTION_WHOLE's form takes its shares over it (R-2322 Y12) and needs it before
     // its first reflections request decides its form. Not made (said once): that form stays off, the split with its
     // history and filter. A recorder at every version: a play may plant the environment or set the bit on an older take.
@@ -26086,10 +26096,11 @@ class RtScene12 {
 #endif
     if (lobe_weight_wanted && !lobe_weight_ && !lobe_weight_unmade_) {
       constexpr UINT PITCH = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
-      static_assert(lobe_weight::SIZE * sizeof(uint16_t) <= PITCH);
+      constexpr size_t ROW_NUMBERS = size_t{lobe_weight::SIZE} * 2;
+      static_assert(ROW_NUMBERS * sizeof(uint16_t) <= PITCH);
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = lobe_weight::SIZE, .Height = lobe_weight::SIZE, .DepthOrArraySize = 1,
-                                        .MipLevels = 1, .Format = DXGI_FORMAT_R16_UNORM, .SampleDesc = {.Count = 1}};
+                                        .MipLevels = 1, .Format = DXGI_FORMAT_R16G16_UNORM, .SampleDesc = {.Count = 1}};
       ComPtr<ID3D12Resource> upload = Buffer(uint64_t{PITCH} * lobe_weight::SIZE, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       ComPtr<ID3D12Resource> table;
       uint8_t* bytes = nullptr;
@@ -26112,18 +26123,18 @@ class RtScene12 {
         lobe_weight_unmade_ = true;
         // The HRESULT only where the step has one (Map, CreateCommittedResource; d7hd N2).
         slow_report_ += std::format("{}[TW ray tracing] Reflections: the lobes' mean weight could not be made ({} failed{}): RT_REFLECTION_WHOLE's "
-                                    "form off, the split with its history and filter until the ray tracing restarts.",
+                                    "form off, the split with its history and filter, and no shine in the paths until the ray tracing restarts.",
                                     (slow_report_.empty() ? "" : "\n"), failed,
                                     (FAILED(result) ? std::format(", 0x{:08X}", static_cast<uint32_t>(result)) : std::string()));
       } else {
         for (size_t row = 0; row < lobe_weight::SIZE; ++row) {
-          std::memcpy(bytes + (row * PITCH), lobe_weight::TEXELS.data() + (row * lobe_weight::SIZE), lobe_weight::SIZE * sizeof(uint16_t));
+          std::memcpy(bytes + (row * PITCH), lobe_weight::TEXELS.data() + (row * ROW_NUMBERS), ROW_NUMBERS * sizeof(uint16_t));
         }
         upload->Unmap(0, nullptr);
         const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = table.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
         const D3D12_TEXTURE_COPY_LOCATION from = {
             .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R16_UNORM, .Width = lobe_weight::SIZE, .Height = lobe_weight::SIZE, .Depth = 1, .RowPitch = PITCH}}};
+            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R16G16_UNORM, .Width = lobe_weight::SIZE, .Height = lobe_weight::SIZE, .Depth = 1, .RowPitch = PITCH}}};
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         const D3D12_RESOURCE_BARRIER to_read = Transition(table.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         list->ResourceBarrier(1, &to_read);

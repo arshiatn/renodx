@@ -31,6 +31,7 @@ float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed);
 #if defined(RT_HIT_MATERIALS)
 #define SLOT_FORM_ASKED  // the hits' materials in either form (rt_material_slot.hlsli slot_unified): REF_UNIFIED_HITS says which
 #endif
+#define LOBE_SHARES  // for REF_UNIFIED_HITS
 #include "./rt_path.hlsli"
 
 // A dispatch's constants (b1): the entry's word (REF_ACCUMULATE: the output; REF_CENSUS: the output; REF_DIGEST: its lane;

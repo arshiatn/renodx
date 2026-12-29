@@ -1,5 +1,5 @@
-# The reflections' mean lobe weight as a shader reads it (tests.cpp): dlaa_helper/rt_path.hlsli LobeMeanWeight over
-# rt_lobe_weight.h against the integral, on the GPU; its two CONTROLs must fail. amd64. Also the committed header
+# The reflections' mean lobe weight as a shader reads it (tests.cpp): dlaa_helper/rt_path.hlsli LobeMeanWeight and
+# LobeShares over rt_lobe_weight.h against the integral, and ../material_shine.hlsli's means, on the GPU; its CONTROLs must fail. amd64. Also the committed header
 # against its generator (rt_lobe_weight.py --check).
 # -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_8f54396\Shaders, as build.ps1's; CONTROL a's fit).
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket,

@@ -325,7 +325,7 @@ class SheetHybridTest : private SheetTest {
     if (!HangLight(&picture, at)) return Check(false, title + ": the scene");
     const Kept kept = Bind(&picture);
     const Setup setup = {.view = at.view, .ground = at.ground, .paths_sky = at.paths_sky};
-    const std::array<double, 2> right = {at.even ? 1. : LightOn(setup, true), at.even ? 1. : LightOn(setup, false)};
+    const std::array<double, 2> right = {at.even ? 1. : LightOn(setup, true).Both(), at.even ? 1. : LightOn(setup, false).Both()};
     const std::array<double, 2> limit = {(at.reuse && !at.even) ? 2. * LIMIT : LIMIT, 0.2 * LIMIT};
     std::vector<size_t> halves;
     std::array<size_t, 3> pixels = {};

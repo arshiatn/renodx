@@ -84,7 +84,16 @@ TextureCubeArray<float3> fog_sky : register(t34);  // the cube the game's fog re
 #if !defined(UNIFIED_PT)  // rt_pt_common.hlsli's there
 Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
 #endif
+// LOBE_SHARES: both numbers of the table are read (LobeShares), where a surface's matte light and its shine share the light: the unified
+// path tracer's builds with the shine's code, and the reference, which stands for either (rt_reference.hlsli).
+#if defined(UNIFIED_PT) && !defined(PT_MATTE)
+#define LOBE_SHARES
+#endif
+#if defined(LOBE_SHARES)
+Texture2D<unorm float2> reflect_lobe_weight : register(t20);
+#else
 Texture2D<unorm float> reflect_lobe_weight : register(t20);
+#endif
 #if !defined(NRD_SAMPLER_ARMS)  // rt_nrd_sampler.hlsli's there
 #endif
 // ReSTIR GI (Ouyang et al. 2021, "ReSTIR GI: Path Resampling for Real-Time Path Tracing"): each bounce texel's paths
@@ -1741,6 +1750,22 @@ float3x3 Basis(float3 normal) {
   const float3 tangent = normalize(cross(helper, normal));
   return float3x3(tangent, cross(normal, tangent), normal);
 }
+
+#if defined(LOBE_SHARES)
+// What a GGX lobe sends back with a Fresnel of 1 (x, LobeMeanWeight's), and the part of it that Schlick's (1 - v.h)^5 carries (y): the
+// table's two numbers, the second as rt_lobe_weight.py stores it. At most 0.0008 off the integral (tw_lobe_weight). y never over x: 16-bit
+// rounding lets it, and what is left for the matte light would fall under 0 at the rim.
+// [NV: vk_gltf_renderer 2026.12 bsdf_tables.h.slang:85-94]
+float2 LobeShares(float n_dot_v, float alpha) {
+  alpha = max(alpha, 0.0016f);
+  const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.04f) / 0.96f)) * 63.f;
+  const uint2 corner = min(uint2(place), 62u);
+  const float2 part = place - float2(corner);
+  const float2 read = lerp(lerp(reflect_lobe_weight[corner], reflect_lobe_weight[corner + uint2(1u, 0u)], part.x),
+                           lerp(reflect_lobe_weight[corner + uint2(0u, 1u)], reflect_lobe_weight[corner + 1u], part.x), part.y);
+  return float2(read.x, clamp(read.x * pow(max(1.f - n_dot_v, 0.f), 5.f) + read.y - 0.96f, 0.f, read.x));
+}
+#endif
 
 #if defined(RT_HIT_MATERIALS)
 #include "./rt_material_hits.hlsli"
@@ -4781,6 +4806,7 @@ float GgxSampleWeight(float n_dot_v, float n_dot_l, float alpha) {
 // loads, not s0: it wraps, and a sampler's 8-bit fractions differ between GPUs. [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794
 // divides by the lobe's mean before the denoiser] [OURS OP-101: the integral's table, not NVIDIA's fit (NRD.hlsli:535-562), which
 // is multiplied back there and not here.]
+#if !defined(LOBE_SHARES)
 float LobeMeanWeight(float n_dot_v, float alpha) {
   const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.04f) / 0.96f)) * 63.f;
   const uint2 corner = min(uint2(place), 62u);
@@ -4788,6 +4814,9 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
   return lerp(lerp(reflect_lobe_weight[corner], reflect_lobe_weight[corner + uint2(1u, 0u)], part.x),
               lerp(reflect_lobe_weight[corner + uint2(0u, 1u)], reflect_lobe_weight[corner + 1u], part.x), part.y);
 }
+#else
+float LobeMeanWeight(float n_dot_v, float alpha) { return LobeShares(n_dot_v, alpha).x; }
+#endif
 
 // What a ray that meets nothing brings: the game's environment along it, read as its own pass reads it (ssr00_0x66006BEA /
 // ssr01_0x47D75349 t4: LOD 0, no scale, y at least 0) [NV: RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-101: a

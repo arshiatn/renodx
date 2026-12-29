@@ -36,7 +36,7 @@
 
 #define MATERIAL_FACTION      0x10u    // a colour mask and three faction colours
 #define MATERIAL_BODY         0x20u    // a unit's skin: no colours of its own, a fourth faction colour over it
-#define MATERIAL_SKIN         0x40u    // MATERIAL_BODY that stores the skin mask and a linear colour: no reflectance of its own
+#define MATERIAL_SKIN         0x40u    // MATERIAL_BODY that stores the skin mask and a linear colour: its shine is grey
 #define MATERIAL_DECAL        0x80u
 #define MATERIAL_DECAL_ARRAY  0x100u   // MATERIAL_DECAL, one of an array's slices
 #define MATERIAL_DIRT         0x200u
