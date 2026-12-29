@@ -3055,7 +3055,7 @@ int main(int argc, char** argv) {
       };
       constexpr std::array<Fault, 3> FAULTS = {{
           {"the memory asks the front alone", BRIDGE, "((di_flags & DI_SUN_SHEETS) != 0u) ? surface.transmittance : 0.f", "0.f"},
-          {"the sun's rays start in front of cloth", L"rt_camera.hlsli", "const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;", "const float3 side = normal;"},
+          {"the sun's rays start in front of cloth", L"rt_camera.hlsli", "((dot(normal, toward) >= 0.f) ? normal : -normal) * QuarterPixel(position.xyz)", "normal * QuarterPixel(position.xyz)"},
           {"the share left out of the filter's alpha", L"rt_di_shade.hlsl", "? LightSurfaceThrough(light_surface[pixel]) : 0.f", "? 0.f : 0.f"},
       }};
       for (const Fault& fault : FAULTS) {
