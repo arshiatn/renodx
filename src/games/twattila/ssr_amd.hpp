@@ -28,14 +28,15 @@
 #include "./pass_timing.hpp"
 
 // AMD's screen-space reflections (ssr_amd.hlsli; Attila 64's Reflection Method "AMD FidelityFX", R-2815 S2): FidelityFX SSSR
-// 1.1.4 and its reflections denoiser, whole, in the SDK's own order of passes and of last frame's textures [FidelityFX SDK
-// v1.1.4 ffx_sssr.cpp sssrDispatch]. ssr_nvidia.hpp calls it at the game's reflection draw and lays the picture over the
+// 1.1.4 and its reflections denoiser, whole, in the SDK's own order of passes [FidelityFX SDK v1.1.4 ffx_sssr.cpp
+// sssrDispatch]. ssr_nvidia.hpp calls it at the game's reflection draw and lays the picture over the
 // game's environment. Every function here: with that file's lock held.
 //
 // The ping-pong of a frame `now`, the other one the last frame's: the rays into radiance[now]; the reprojection reads both,
 // writes variance, samples and average[now]; the prefilter from [now] into [last]; the temporal pass back into [now]: the
-// picture, and next frame's history. The last two read the last frame's sample count and average light: so binds the SDK's
-// host (its copies are named at the frame's start), where the older 1.3 sample gave the prefilter this frame's average.
+// picture, and next frame's history. The last two read this frame's average light and the temporal pass the last frame's sample
+// count, as AMD's 1.3 sample binds them [SSSR.cpp:1143, :1159, :1163]. The SDK's host names both once a frame, so that they read
+// the last frame's average: 0 after a camera cut, and the picture black for a frame.
 namespace twattila::ssr_amd {
 
 using Microsoft::WRL::ComPtr;
@@ -343,14 +344,14 @@ inline Built Build(ID3D11DeviceContext* native, ID3D11Device* device, const Inpu
         const pass_timing::OwnPass mark(native, "ssr_amd_prefilter", pass_timing::Stage::COMPUTE);
         pass(objects.prefilter_shader, view.size,
              {read(objects.roughness[now]), read(objects.tiles), read(depth), read(objects.normals[now]), read(objects.radiance[now]),
-              read(objects.variance[now]), read(objects.average[last])},
+              read(objects.variance[now]), read(objects.average[now])},
              {write(objects.radiance[last]), write(objects.variance[last])});
       }
       {
         const pass_timing::OwnPass mark(native, "ssr_amd_temporal", pass_timing::Stage::COMPUTE);
         pass(objects.temporal_shader, view.size,
              {read(objects.roughness[now]), read(objects.tiles), read(objects.radiance[last]), read(objects.reprojected),
-              read(objects.variance[last]), read(objects.samples[last]), read(objects.average[last])},
+              read(objects.variance[last]), read(objects.samples[last]), read(objects.average[now])},
              {write(objects.radiance[now]), write(objects.variance[now])});
       }
     }
