@@ -1243,6 +1243,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t material_records_generation = 0;
   uint32_t material_records_count = 0;
   const auto materials_of = [&](const twattila::dlaa_bridge::Shared& from) {
+    // The see-through layers' request names this frame's own draws of them, in what moves' places, and the materials that are new since the trace.
+    const bool layers = version >= twattila::dlaa_bridge::RT_LAYERS_VERSION && from.rt_request == 5 && from.rt_late_layer == twattila::dlaa_bridge::RT_LATE_SEE_THROUGH
+                        && from.rt_layer_draw_count != 0;
     twattila::dlaa_helper::MaterialTables tables;
     // The ground's sums are this process's from here on: 0 in the block says so (dlaa_bridge.hpp TraceScene closes what still stands there).
     if (version >= twattila::dlaa_bridge::GROUND_VERSION && from.rt_request == 1) {
@@ -1250,7 +1253,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         tables.ground_sums[sum].reset(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::exchange(shared->rt_ground_sums[sum], 0))));
       }
     }
-    if (material_data == nullptr || from.rt_request != 1 || (from.rt_surface_count == 0 && from.rt_moving_surface_count == 0)) return tables;
+    if (material_data == nullptr || (!layers && (from.rt_request != 1 || (from.rt_surface_count == 0 && from.rt_moving_surface_count == 0)))) return tables;
     const uint32_t count = std::min(from.rt_material_count, twattila::dlaa_bridge::RT_MATERIALS);
     if (material_records == nullptr || material_records_generation != from.rt_material_generation) {
       material_records = std::make_shared<twattila::dlaa_bridge::RtMaterial[]>(twattila::dlaa_bridge::RT_MATERIALS);
@@ -1262,10 +1265,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       material_records_count = count;
     }
     tables.materials = material_records;
-    tables.placed = std::min(from.rt_surface_count, twattila::dlaa_bridge::RT_SURFACES);
+    tables.placed = (layers ? 0u : std::min(from.rt_surface_count, twattila::dlaa_bridge::RT_SURFACES));
     tables.surfaces.assign(material_data->surfaces, material_data->surfaces + tables.placed);
     const twattila::dlaa_bridge::RtSurface* const moving = material_data->surfaces + twattila::dlaa_bridge::RT_SURFACES;
-    tables.surfaces.insert(tables.surfaces.end(), moving, moving + std::min(from.rt_moving_surface_count, twattila::dlaa_bridge::RT_MOVING_SURFACES));
+    tables.surfaces.insert(tables.surfaces.end(), moving, moving + (layers ? std::min(from.rt_layer_draw_count, twattila::dlaa_bridge::RT_LAYER_DRAWS)
+                                                                            : std::min(from.rt_moving_surface_count, twattila::dlaa_bridge::RT_MOVING_SURFACES)));
     tables.places.resize(std::min(from.rt_place_row_count, twattila::dlaa_bridge::RT_CONSTANT_ROWS));
     std::memcpy(tables.places.data(), material_data->places, tables.places.size() * twattila::dlaa_bridge::RT_CONSTANT_ROW_BYTES);
     return tables;
@@ -1415,7 +1419,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     // The DI request (v35): answered also in a helper built without RTXDI (Di's no-op there), never run as a paths request.
     if (version >= 72 && from.rt_request == 5) {
-      ran = scene->Late(from);
+      ran = scene->Late(from, std::move(materials));
     } else if (version >= 35 && from.rt_request == 4) {
       ran = scene->Di(from);
     } else if (version >= 7 && from.rt_request >= 2) {

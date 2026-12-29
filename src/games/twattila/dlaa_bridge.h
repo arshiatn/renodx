@@ -1832,6 +1832,7 @@ constexpr uint32_t RT_LATE_WATER = 0;
 constexpr uint32_t RT_LATE_SOLID = 1;  // what fades (R-2321)
 constexpr uint32_t RT_LATE_LAYERS = 2;
 constexpr uint32_t RT_LATE_SEE_THROUGH = 2;  // blended leaves and grass (rt_see_through): no surface, no sun denoiser
+constexpr uint32_t RT_LATE_REQUESTS = 3;     // RT_LATE_LAYERS and that one
 constexpr uint32_t RT_NO_CORNERS = 0xFFFFFFFFu;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].

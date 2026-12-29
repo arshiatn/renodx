@@ -68,6 +68,7 @@
 #include "./rt_corner_places.h"
 #include "./rt_full_card.hpp"
 #include "./rt_hit_material_data.hpp"
+#include "./rt_layer_scene.hpp"
 #include "./rt_request_corners.hpp"
 #include "./rt_scene_pieces.hpp"
 #include "./rt_hit_textures.hpp"
@@ -12563,7 +12564,9 @@ class RtScene12 {
   // trace. The queue waits for the addon's fence value and signals the next, also when nothing ran: another frame or size than the
   // trace's, none traced, its slot in use again, no late textures (the tint's alpha stays the addon's 0). False only when its list
   // could not be recorded or the device is lost.
-  bool Late(const dlaa_bridge::Shared& shared) {
+  // RT_LATE_SEE_THROUGH, the blended leaves and grass: their own scene (rt_layer_scene.hpp) from this frame's draws, whose surfaces are `tables`. No
+  // ray asks it yet, so the add-on's "no answer" stays.
+  bool Late(const dlaa_bridge::Shared& shared, MaterialTables tables = {}) {
 #if defined(RENODX_RRG)
     SeeFence();
 #endif
@@ -12576,22 +12579,64 @@ class RtScene12 {
     bool bounced = false;
     bool reflected = false;
     bool torched = false;
-    if (late_tint_ && layer < dlaa_bridge::RT_LATE_LAYERS && traced.frame == shared.rt_frame && traced.size == std::array{shared.rt_width, shared.rt_height}
+    const bool see_through = layer == dlaa_bridge::RT_LATE_SEE_THROUGH;
+    LayerScene::Plan layers;
+    if ((see_through ? see_through_ : late_tint_) && layer < dlaa_bridge::RT_LATE_REQUESTS && traced.frame == shared.rt_frame && traced.size == std::array{shared.rt_width, shared.rt_height}
         && slots_[traced.slot].value == traced.slot_value && !Lost()) {
       LateList& entry = late_lists_[traced.slot][SigmaFault(L"one_late_list") ? 0 : layer];
       if (MakeLateList(&entry) && WaitFor(entry.value) && !Lost()) {
         QueryPerformanceCounter(&cpu_waited);
         ReadLateTimes(traced.slot, layer);
-        list_table_ = SLOTS + (traced.slot * dlaa_bridge::RT_LATE_LAYERS) + layer;
+        list_table_ = SLOTS + (traced.slot * dlaa_bridge::RT_LATE_REQUESTS) + layer;
         TakePlaces(shared);
-        if (SUCCEEDED(entry.allocator->Reset()) && SUCCEEDED(entry.list->Reset(entry.allocator.Get(), nullptr))) recorded = &entry;
+        // Everything is known before the first command: the answer is all of the layers or none.
+        if ((!see_through || LayersReady(shared, tables, traced.slot, &layers)) && SUCCEEDED(entry.allocator->Reset()) && SUCCEEDED(entry.list->Reset(entry.allocator.Get(), nullptr))) recorded = &entry;
       }
     }
     if (recorded != nullptr) {
+      Stamp(recorded->list.Get(), LateStamp(traced.slot, layer));
+    }
+    if (recorded != nullptr && see_through) {
+      auto* list = recorded->list.Get();
+      Mark(list, L"see-through layers' scene");
+      BindHeaps(list);
+      BindTraced(list, slots_[traced.slot], traced.scene, traced.smoke, traced.settings, recorded->constants->GetGPUVirtualAddress());
+      layer_scene_.Copy(list, shared);
+      const HitMaterialData::LayerJobs jobs = hit_materials_.BeginLayers(list, layer_scene_.UploadOf(traced.slot), shared, tables);
+      hit_materials_.DrawsWritten(list, true);
+      list->SetPipelineState(material_draws_pipeline_.Get());
+      list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, jobs.jobs);
+      list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 2, jobs.constants.data(), 0);
+#if defined(RENODX_RECORDER)
+      list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, blend_changes_->GetGPUVirtualAddress());
+#endif
+      list->Dispatch((jobs.constants[1] + 63) / 64, 1, 1);
+      hit_materials_.DrawsWritten(list, false);
+
+      // The trace's own pass, unchanged: garbage goes empty, a record a draw, an entry an instance. No range cuts a blade: the game drew it.
+      constexpr uint32_t LEAF = RECORD_MASKED | RECORD_ENTRY;
+      const uint32_t triangles = layer_scene_.WriteTable(traced.slot, shared, tables, layers, LAYER_RECORDS, hit_materials_.FirstEntryLeft(), jobs.constants[0],
+                                                         {RecordWord(0, LEAF), RecordWord(0, LEAF | RECORD_GRASS)});
+      const std::array<uint32_t, 8> scene_dispatch = {static_cast<uint32_t>(layers.order.size()), triangles};
+      const uint32_t scene_groups = (triangles + 63) / 64;
+      hit_materials_.WordsWritten(list, true);
+      list->SetPipelineState(scene_data_materials_pipeline_.Get());
+      list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, layer_scene_.TableAddress(traced.slot));
+      list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(scene_dispatch.size()), scene_dispatch.data(), 0);
+      list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, layer_scene_.Corners()->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, layer_scene_.LeftOut()->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());
+      list->Dispatch(std::min(scene_groups, 65535u), (scene_groups + 65534) / 65535, 1);
+      hit_materials_.WordsWritten(list, false);
+      const std::array<D3D12_RESOURCE_BARRIER, 2> scene_written = {
+          Transition(records_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+          Transition(position_pool_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+      };
+      list->ResourceBarrier(static_cast<UINT>(scene_written.size()), scene_written.data());
+      layer_scene_.Build(list, traced.slot, shared, layers, LAYER_RECORDS, LAYER_DRAWN, eye_, BuildFlags(LAYER_BLAS_FLAGS), BuildFlags(LAYER_TLAS_FLAGS));
+    } else if (recorded != nullptr) {
       auto* list = recorded->list.Get();
       const Slot& slot = slots_[traced.slot];
-      const UINT first_stamp = LateStamp(traced.slot, layer);
-      Stamp(list, first_stamp);
       Mark(list, L"late light");
       // The trace's constants, then the rows the add-on's own positions pass takes this frame (rt_camera.hlsli late_unproject).
       PathConstants constants = traced.constants;
@@ -12842,6 +12887,10 @@ class RtScene12 {
         Mark(list, L"late torches");
         trace_again(late_torch_passes_, 3 * PATHS_BYTES, late_torches_.Get(), nullptr, [] {});
       }
+    }
+    if (recorded != nullptr) {
+      auto* list = recorded->list.Get();
+      const UINT first_stamp = LateStamp(traced.slot, layer);
       Stamp(list, first_stamp + 1);
       recorded->stamped = timestamps_ && details_;
       if (recorded->stamped) {
@@ -12849,6 +12898,9 @@ class RtScene12 {
       }
       if (const HRESULT closed = list->Close(); FAILED(closed)) {
         recorded = nullptr;
+        if (see_through) {
+          hit_materials_.LayersNotRun();
+        }
         hit_textures_.NotRun(own_value_ + 1);
         request_failed_ = true;
         status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
@@ -13345,6 +13397,14 @@ class RtScene12 {
   static_assert(LISTED_RECORDS <= CLUSTER_RECORDS && (uint64_t{CLUSTER_RECORDS} * 8) % POOL_MAP_STEP_BYTES == 0
                 && (uint64_t{MAX_CLUSTERS} * 8) % POOL_MAP_STEP_BYTES == 0);
   static_assert(RECORD_COUNT <= 1u << 24);  // an instance's InstanceID
+  // The see-through layers' draws (LayerScene), on the last map step of the listed ones, which every trace maps.
+  static constexpr UINT LAYER_RECORDS = LISTED_RECORDS;
+  static_assert(LAYER_RECORDS + dlaa_bridge::RT_LAYER_DRAWS <= CLUSTER_RECORDS
+                && (uint64_t{LAYER_RECORDS + dlaa_bridge::RT_LAYER_DRAWS - 1} * 16) / POOL_MAP_STEP_BYTES == (uint64_t{LISTED_RECORDS - 1} * 16) / POOL_MAP_STEP_BYTES
+                && (uint64_t{LAYER_RECORDS + dlaa_bridge::RT_LAYER_DRAWS - 1} * 8) / POOL_MAP_STEP_BYTES == (uint64_t{LISTED_RECORDS - 1} * 8) / POOL_MAP_STEP_BYTES);
+  static constexpr uint8_t LAYER_DRAWN = 0x01;  // rt_see_through.hlsl
+  static constexpr auto LAYER_BLAS_FLAGS = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+  static constexpr auto LAYER_TLAS_FLAGS = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
   static_assert((uint64_t{STATIC_UVS} * 4) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{MICROMAP_UVS} * 4) % POOL_MAP_STEP_BYTES == 0);
   static constexpr uint32_t RECORD_MASKED = 1;  // rt_scene.hlsli
   static constexpr uint32_t RECORD_THIN = 2;
@@ -14600,7 +14660,7 @@ class RtScene12 {
     return true;
   }
   static constexpr UINT LateStamp(size_t slot, uint32_t layer) {
-    return static_cast<UINT>((SLOTS * STAMPS) + (((slot * dlaa_bridge::RT_LATE_LAYERS) + layer) * 2));
+    return static_cast<UINT>((SLOTS * STAMPS) + (((slot * dlaa_bridge::RT_LATE_REQUESTS) + layer) * 2));
   }
   void ReadLateTimes(size_t slot, uint32_t layer) {
     LateList& entry = late_lists_[slot][layer];
@@ -14617,6 +14677,52 @@ class RtScene12 {
       profile_ << entry.profile << std::format(",,,,,{:.3f},,,,,,,", late_gpu_ms_[layer]) << ",," << std::string(PROFILE_NEEDS - 1, ',') << '\n';
     }
     entry.profile.clear();
+  }
+
+  // Whether the see-through layers' request can be answered: all it names is open, every number of it lies in its room and the card has the memory.
+  // Nothing is recorded yet. A no: the game's own leaves stay in this frame, one line in the log; without memory it is asked again 60, 120 and then
+  // every 240 frames later.
+  bool LayersReady(const dlaa_bridge::Shared& shared, MaterialTables& tables, size_t slot, LayerScene::Plan* plan) {
+    if (shared.rt_layer_draw_count == 0 || shared.rt_frame < layers_again_frame_) return false;
+    const auto refuse = [&](LayersRefused reason, const std::string& why) {
+      if ((layers_said_ & (1u << static_cast<uint32_t>(reason))) == 0) {
+        layers_said_ |= 1u << static_cast<uint32_t>(reason);
+        slow_report_ += std::format("{}[TW ray tracing] See-through layers: {}: the game's own leaves.", slow_report_.empty() ? "" : "\n", why);
+      }
+      return false;
+    };
+    if (!hit_materials_.TakesLayers(shared) || !material_draws_pipeline_ || !scene_data_materials_pipeline_) {
+      return refuse(LayersRefused::NO_MATERIALS, "this trace had no materials for its hits");
+    }
+    bool changed = false;
+    if (SigmaFault(L"layer_handles") || !layer_scene_.Open(device_.Get(), shared, [this] { return WaitFor(own_value_); }, &changed)) {
+      return refuse(LayersRefused::HANDLES, "their buffers would not open");
+    }
+    if (const std::string why = layer_scene_.Fit(device_.Get(), shared, tables, hit_materials_.EntriesLeft(), BuildFlags(LAYER_BLAS_FLAGS), BuildFlags(LAYER_TLAS_FLAGS), plan);
+        !why.empty()) {
+      return refuse(LayersRefused::NUMBERS, "numbers that do not fit: " + why);
+    }
+    ID3D12Resource* const corners = layer_scene_.Corners();
+    const bool room = plan->new_bytes == 0 || (!SigmaFault(L"layer_room") && MaterialsGrow(plan->new_bytes));
+    const bool made = room && !SigmaFault(L"layer_make")
+                      && layer_scene_.Make(*plan, slot, LEFT_OUT_BYTES, [this](auto... of) { return Buffer(of...); },
+                                           [this](ComPtr<ID3D12Resource> old) { releases_.push_back({.value = own_value_ + 1, .resource = std::move(old)}); });
+    if (!made) {
+      layers_wait_ = std::min(std::max(layers_wait_ * 2, 60u), 240u);
+      layers_again_frame_ = shared.rt_frame + layers_wait_;
+      return refuse(LayersRefused::MEMORY, std::format("no room (needs {} MB, {} MB free)", plan->new_bytes >> 20, FreeVideoRoom().bytes >> 20));
+    }
+    layers_wait_ = 0;
+    if (layer_scene_.Corners() != corners) {
+      if (!WaitFor(own_value_)) return false;
+      for (UINT table = 0; table < TABLES; ++table) WritePieceView(table, LayerScene::PIECE);
+    }
+    for (size_t index = 0; index < tables.surfaces.size(); ++index) {
+      dlaa_bridge::RtSurface& surface = tables.surfaces[index];
+      std::ranges::fill(surface.padding, 0u);
+      surface.first_vertex = (LayerScene::PIECE << CORNER_PIECE_SHIFT) + shared.rt_layer_draws[index].first_corner;
+    }
+    return true;
   }
 
   void ResetLateTextures() {
@@ -15865,7 +15971,7 @@ class RtScene12 {
   }
   // A table for each list that may be on the GPU at once (a slot's, its late requests'), so that views may name other textures from
   // one list to the next without a wait [NV: RTXDI FullSample LightingPasses.cpp:782-785: two binding sets, swapped each frame].
-  static constexpr size_t LIST_TABLES = SLOTS * (1 + dlaa_bridge::RT_LATE_LAYERS);
+  static constexpr size_t LIST_TABLES = SLOTS * (1 + dlaa_bridge::RT_LATE_REQUESTS);
   [[nodiscard]] UINT TableStart() const { return (list_table_ == 0 ? 0u : static_cast<UINT>(TABLES + list_table_ - 1)) * DESCRIPTOR_COUNT; }
   // The table of the list being recorded (list_table_, set once its last run is done).
   [[nodiscard]] D3D12_GPU_DESCRIPTOR_HANDLE LiveTable() const {
@@ -18219,9 +18325,10 @@ class RtScene12 {
   // scene_pieces' view in `table`, raw as RTXPT's [NV: DonutGeometryHelpers.hlsli:149-150]; without a buffer null. The helper's own piece is the first.
   void WritePieceView(UINT table, uint32_t view) {
     const bool streamed = view >= dlaa_bridge::RT_FIRST_PIECE;
-    ID3D12Resource* const own = (view == 0) ? vertex_buffer_.Get() : nullptr;
+    ID3D12Resource* const own = (view == 0) ? vertex_buffer_.Get() : layer_scene_.Corners();
+    static_assert(LayerScene::PIECE == 1 && dlaa_bridge::RT_FIRST_PIECE == 2);
     ID3D12Resource* const buffer = streamed ? pieces_.List()[view - dlaa_bridge::RT_FIRST_PIECE].buffer.Get() : own;
-    const uint32_t corners = (buffer == nullptr) ? 1u : (streamed ? pieces_.List()[view - dlaa_bridge::RT_FIRST_PIECE].corners : TRANSFER_VERTICES);
+    const uint32_t corners = (buffer == nullptr) ? 1u : (streamed ? pieces_.List()[view - dlaa_bridge::RT_FIRST_PIECE].corners : ((view == 0) ? TRANSFER_VERTICES : dlaa_bridge::RT_LAYER_CORNERS));
     const D3D12_SHADER_RESOURCE_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                   .Buffer = {.NumElements = corners * 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
@@ -21543,6 +21650,10 @@ class RtScene12 {
     }
     if (late_rays_ && late_rays_used_ + unused_frames < frame) {
       release("late light's rays", {std::addressof(late_rays_)}, {LATE_RAYS});
+    }
+    if (layer_scene_.Holds() && layer_scene_.UsedFrame() + LayerScene::FRAMES_UNUSED < frame) {
+      layer_scene_.LetGo([this](ComPtr<ID3D12Resource> old) { releases_.push_back({.value = own_value_ + 1, .resource = std::move(old)}); });
+      for (UINT table = 0; table < TABLES; ++table) WritePieceView(table, LayerScene::PIECE);
     }
     if (reuse_samples_[1] && reuse_copy_frame_ + unused_frames < frame) {
       release("Reflection Reuse's", {std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[1])}, {REUSE_SAMPLES + 1, REUSE_DATA + 1});
@@ -28695,7 +28806,7 @@ class RtScene12 {
     if (slot->stamped) {
       gpu_timings_ = std::format("GPU ms: scene {:.2f} (clusters {:.2f}), TLAS {:.2f}, trace {:.2f}, bounce {:.2f}, reflections {:.2f}, DI {:.2f}{}",
                                  gpu_ms_[0], gpu_ms_[5], gpu_ms_[1], gpu_ms_[2], gpu_ms_[3], gpu_ms_[4], gpu_ms_[6],
-                                 (late_gpu_ms_[0] + late_gpu_ms_[1] > 0.0) ? std::format(", late light {:.2f}", late_gpu_ms_[0] + late_gpu_ms_[1]) : std::string());
+                                 (late_gpu_ms_[0] + late_gpu_ms_[1] + late_gpu_ms_[2] > 0.0) ? std::format(", late light {:.2f}, layers {:.2f}", late_gpu_ms_[0] + late_gpu_ms_[1], late_gpu_ms_[2]) : std::string());
     }
     slot->status = status_;
     return true;
@@ -34496,10 +34607,15 @@ class RtScene12 {
     std::array<uint32_t, 8> di_pass = {};  // b2, the torches' (rt_di_surface.hlsli DiPass)
   };
   LatePaths late_paths_;
+  LayerScene layer_scene_;
+  enum class LayersRefused : uint32_t { NO_MATERIALS, HANDLES, NUMBERS, MEMORY };
+  uint32_t layers_said_ = 0;         // a bit for each reason that the log has
+  uint32_t layers_again_frame_ = 0;  // no memory: not asked before
+  uint32_t layers_wait_ = 0;
   LatePaths late_reflections_;
   LatePaths late_torch_passes_;
   uint32_t light_final_frame_ = UINT32_MAX;  // the last frame whose reflections request put the game's light buffer into `light_`
-  std::array<std::array<LateList, dlaa_bridge::RT_LATE_LAYERS>, SLOTS> late_lists_;
+  std::array<std::array<LateList, dlaa_bridge::RT_LATE_REQUESTS>, SLOTS> late_lists_;
   ComPtr<ID3D12Resource> sun_blue_noise_;    // the blue noise of NRD's rays (SUN_BLUE_NOISE, R-1819 #5; made at the first trace)
   // Not made: failed, or SigmaSunNoise=1 (said once; SIGMA's samples the gradient until Close).
   bool sun_blue_noise_unmade_ = false;
@@ -34680,7 +34796,7 @@ class RtScene12 {
   // The scene (captures, BLASes), the TLAS, the trace; the Light Bounce, the reflections; the scene's cluster build; the
   // DI request.
   std::array<double, 7> gpu_ms_ = {};
-  std::array<double, dlaa_bridge::RT_LATE_LAYERS> late_gpu_ms_ = {};  // each layer's last late request
+  std::array<double, dlaa_bridge::RT_LATE_REQUESTS> late_gpu_ms_ = {};  // each layer's last late request
   std::array<float, 16> current_view_projection_ = {};
   std::array<float, 16> previous_view_projection_ = {};
   uint32_t paths_frame_ = UINT32_MAX;     // the frame of the last path request (the history copied then)
