@@ -177,7 +177,9 @@
 //    light read again) and Own ReSTIR with its history: 0.4 x 0.5 + 0.6 + 0.5 = 1.3 within 1 %, in the fog 0.85. Planted: the smoke
 //    not kept with the light; the fog paid twice. And under the wall's black half, 25 m and more from the white one, where most of Own
 //    ReSTIR's reservoirs are black: the light of the rays without a reuse within 10 %. Planted: a black reservoir without a place, one
-//    not counted beside lit ones, none counted where all are black.
+//    not counted beside lit ones, none counted where all are black. And (12-29) the way of ReSTIR GI's sample to the pixel, by the Jacobian of
+//    RTXDI's Utils/Math.hlsli: a sample's back brings nothing, bit for bit; one from 1 m beside its closed form within 1 %. Planted: both sides
+//    lit, no Jacobian. No NVIDIA room: RTXPT's, RTXDI's and Khronos' show no single reservoir with a start of its own.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now [part]]
@@ -205,6 +207,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -6310,7 +6313,11 @@ int main(int argc, char** argv) {
     // ReSTIR GI's reservoirs for them, as the Light Bounce stores them: one ray with a cosine's density, the wall's light through the smoke
     // without its glow, W pi over the cosine.
     std::mt19937 rng(2207);
-    const auto fill_reservoirs = [&]() {
+    using Texel = std::array<float, 4>;
+    using Words = std::array<uint32_t, 4>;
+    // A line's own form of them: it changes a pixel's, given its distance from the camera, or writes it anew.
+    using ReservoirForm = std::function<void(float distance, Texel* start, Texel* sample, Words* data)>;
+    const auto fill_reservoirs = [&](const ReservoirForm& form) {
       std::uniform_real_distribution<double> range(0.0, 1.0);
       constexpr double START = 2.8;
       std::vector<std::array<float, 4>> origins(positions.size());
@@ -6329,6 +6336,7 @@ int main(int argc, char** argv) {
           samples[index] = {static_cast<float>(hit_across), WALL_HEIGHT, static_cast<float>(along + (reach * std::sqrt(across_ray) * std::sin(angle))), static_cast<float>(PI / cosine)};
           const uint32_t light = (hit_across > 0.0) ? 0x3C00u : 0x38CDu;  // halves of 1 and 0.6
           data[index] = {light | (light << 16), light | (1u << 16), 0x80010000u, 0x7FFF0000u};  // M 1, the normals down and up
+          if (form) form(positions[index][3], &origins[index], &samples[index], &data[index]);
         }
       }
       fill(origins_texture.Get(), origins.data(), 16);
@@ -6346,6 +6354,8 @@ int main(int argc, char** argv) {
       uint32_t brightness = 0;          // smoke_store's step of VFX Brightness
       ID3D12Resource* f0 = nullptr;     // PATH_REFLECT_MATERIAL's
       bool dark = false;                // the wall half black without a reuse too; judged under that half alone, 25 m from the white one
+      ReservoirForm reservoirs = nullptr;
+      std::vector<uint8_t>* picture = nullptr;  // takes the last frame's reflections, the whole form's
     };
     // The mean light the composite shows on those pixels, over eight frames.
     const auto shown = [&](Pass* reflect, Pass* reservoir, const SmokeRun& run) {
@@ -6395,7 +6405,7 @@ int main(int argc, char** argv) {
       const uint32_t warm = (reservoir != nullptr) ? 4 : 0;
       Stats light;
       for (uint32_t frame = 1; frame <= warm + FRAMES; ++frame) {
-        if ((run.flags & PATH_REFLECT_REUSE) != 0u && !fill_reservoirs()) return light;
+        if ((run.flags & PATH_REFLECT_REUSE) != 0u && !fill_reservoirs(run.reservoirs)) return light;
         for (Pass* pass : passes) {
           set_uint(pass, "Settings", "width", WIDTH);
           set_uint(pass, "Settings", "height", HEIGHT);
@@ -6417,6 +6427,7 @@ int main(int argc, char** argv) {
         }
         if (frame <= warm) continue;
         const std::vector<uint8_t> texels = read((whole ? reflection_texture : accumulated_texture).Get(), 16);
+        if (run.picture != nullptr) *run.picture = texels;
         for (uint32_t y = TOP; y < BOTTOM; ++y) {
           for (uint32_t x = LEFT; x < (run.dark ? (WIDTH / 2) - 50 : RIGHT); ++x) {
             std::array<float, 4> texel;
@@ -6546,6 +6557,73 @@ int main(int argc, char** argv) {
     expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6);
     expect(own_name, &share_form, &own_not_kept, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8, "the smoke not kept with the sample");
     expect(own_name, &own_fog_twice, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6, "the fog paid twice");
+    // The reservoir's way to the pixel (ReuseJacobian), the only holder of it for the reflections.
+    {
+      const std::vector<tw_test::Planted> both_sides = {{"rt_path.hlsli",
+                                                         "  return saturate(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other)\n"
+                                                         "         / max(saturate(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here), 9.998409e-9f);",
+                                                         "  return abs(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other)\n"
+                                                         "         / max(abs(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here), 9.998409e-9f);"}};
+      Pass both_sides_lit;
+      Pass no_jacobian;
+      CHECK(build(&both_sides_lit, L"REFLECT_WHOLE_FORM", both_sides));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_REUSE_NO_JACOBIAN"}, &no_jacobian));
+      // A sample whose surface turns its back brings nothing: the picture of reservoirs of weight 0, all else in them the same, bit for bit.
+      const ReservoirForm as_filled = [](float, Texel*, Texel*, Words*) {};
+      const ReservoirForm no_weight = [](float, Texel*, Texel* sample, Words*) { (*sample)[3] = 0.f; };
+      const ReservoirForm back = [](float, Texel*, Texel*, Words* data) { (*data)[2] = 0x7FFF0000u; };
+      const auto picture_of = [&](Pass* pass, const ReservoirForm& form) {
+        std::vector<uint8_t> picture;
+        rng.seed(2207);
+        shown(pass, nullptr, {.scene = &whole_wall, .flags = REUSE, .smoke = false, .reservoirs = form, .picture = &picture});
+        return picture;
+      };
+      for (Pass* pass : {&whole_form, &both_sides_lit}) {
+        const bool planted = pass == &both_sides_lit;
+        const std::vector<uint8_t> none = picture_of(pass, no_weight);
+        const std::vector<uint8_t> faced = picture_of(pass, as_filled);
+        const std::vector<uint8_t> turned = picture_of(pass, back);
+        const auto other_pixels = [&](const std::vector<uint8_t>& picture) {
+          size_t pixels = 0;
+          for (size_t at = 0; at + 16 <= std::min(none.size(), picture.size()); at += 16) pixels += (std::memcmp(none.data() + at, picture.data() + at, 16) != 0) ? 1 : 0;
+          return pixels;
+        };
+        const size_t lit = other_pixels(faced);
+        const size_t lit_from_behind = other_pixels(turned);
+        const bool passed = !none.empty() && lit > size_t{RIGHT - LEFT} * (BOTTOM - TOP) / 4 && (lit_from_behind == 0) == !planted;
+        std::printf("%s 28 a sample's back in Reflection Reuse%s: %zu pixels other than without a sample (0), %zu by its face\n", passed ? "PASS" : "FAIL",
+                    planted ? ", CONTROL both sides of it lit" : "", lit_from_behind, lit);
+        if (!passed) ++failures;
+      }
+      // Reservoirs of a ray that started 1 m beside the pixel's own start, their sample 2 m off toward the floor's mirror direction, facing down:
+      // their light over the same reservoirs' with the pixel's start is the Jacobian, (cosine here / 2^2) / (cosine there / (2^2 + 1^2)).
+      const auto from_start = [](float beside, float weight) {
+        return ReservoirForm([=](float distance, Texel* start, Texel* sample, Words* data) {
+          const float height = 0.0029994224f + (0.001f * distance);  // rt_scene.hlsli SurfaceOffset
+          const float half_way = 2.f * std::sqrt(0.5f);
+          (*start)[1] = height;
+          *sample = {(*start)[0], height + half_way, (*start)[2] + half_way, weight};
+          (*start)[0] += beside;
+          *data = {0x3C003C00u, 0x3C00u | (1u << 16), 0x80010000u, 0x7FFF0000u};
+        });
+      };
+      const double known = std::sqrt(0.5) / 4.0 / ((2.0 * std::sqrt(0.5) / std::sqrt(5.0)) / 5.0);
+      for (Pass* pass : {&whole_form, &no_jacobian}) {
+        const bool planted = pass == &no_jacobian;
+        // Their stored light, no environment: the rays, under no wall, bring nothing.
+        const auto light_of = [&](float beside, float weight) {
+          return shown(pass, nullptr, {.scene = &no_wall, .flags = PATH_REFLECT_WHOLE | PATH_REFLECT_REUSE | PATH_LIGHT, .smoke = false, .reservoirs = from_start(beside, weight)}).Mean();
+        };
+        const double none = light_of(0.f, 0.f);
+        const double here = light_of(0.f, 1.f) - none;
+        const double beside = light_of(1.f, 1.f) - none;
+        const bool close = here > 0.0 && std::abs((beside / here / known) - 1.0) <= 0.01;
+        const bool passed = here > 0.0 && close == !planted;
+        std::printf("%s 28 a sample from 1 m beside in Reflection Reuse%s: its light x %.4f, by its solid angles x %.4f (%.4g with the pixel's own start, %.4g without a sample)\n",
+                    passed ? "PASS" : "FAIL", planted ? ", CONTROL no Jacobian" : "", beside / here, known, here, none);
+        if (!passed) ++failures;
+      }
+    }
     // No flame where a reservoir's light goes, neither its light nor its shade: the wall, half of it black, as without smoke.
     Pass flame_kept;
     CHECK(build(&flame_kept, L"REFLECT_RESERVOIR", {{"rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {"}}));

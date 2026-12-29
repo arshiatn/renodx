@@ -74,7 +74,8 @@
 //    same request without the sign, and the Game's Look, bring it at MIP 0.
 // 26. The campaign map, 0.04 units a metre, its ground and a ceiling 2 m up two triangles of 678 x 556 units each, the camera 500 units
 //    from the map's corner: the furnace's light is 1 there and in the same room at full size (each visibility ray ends 0.02 m, not
-//    units, before its sample), and none comes through a wall 0.3 m (0.012 units) under the ceiling.
+//    units, before its sample), and none comes through a wall 0.3 m (0.012 units) under the ceiling, nor through one 0.5 m under a ceiling
+//    100 m up. (12-29. No NVIDIA room: the rooms of RTXPT, RTXDI and Khronos hold no wall that came between two frames so near a far sample.)
 // 27. The game's haze (R-2855): the furnace under a ceiling 6 m up with the battle fog on each first part, against the test's own sums over
 //    each texel's way from the camera and its rays'; and the copy the reflections take holds the bytes of a frame without the haze, for
 //    they put it on that light themselves.
@@ -94,6 +95,9 @@
 //     one-ray and their general build: ray by ray the haze up to the card, and by half the hit in the whole way's haze (the sky, which has its fog in it).
 //     The reservoirs of RTXDI's ReSTIR GI and of the older one, with a history that looks its light up again: (the ceiling x half) through the whole
 //     way's haze. All within 1 %.
+// 35. One set of shared samples (R-3741): the paths' own one in set 0 in every frame, none left where the sky shows now; what the reflections read in
+//     set 1, written where their request asks for it alone, and the bounce the same with it and without it, bit for bit. No NVIDIA room: which
+//     texture holds what, no light.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone | bits: no part, a hash of the bounce's bits where nothing fades, to be
@@ -928,6 +932,7 @@ int main(int argc, char** argv) {
     std::array<float, 4> eye = {};          // the camera's own place and the world's units a metre (PathConstants' eye); w 0: not sent
     bool history = true;
     bool haze = false;                      // the game's fog on the first parts (PATH_REFLECT_FOG)
+    uint32_t more_roles = 0;                // GiPass::roles' bits beside the host's
     float plant = 1.f;
     std::array<float, 3> direction = {0.f, 1.f, 0.f};
     std::array<float, 3> light = {1.f, 1.f, 1.f};
@@ -1011,7 +1016,7 @@ int main(int argc, char** argv) {
     };
     const GiPass gi_pass = [&] {
       GiPass filled = {.temporal = temporal, .spatial = spatial, .block_row_pitch = layout.reservoirBlockRowPitch, .array_pitch = layout.reservoirArrayPitch,
-                       .boil_strength = (step.boil >= 0.f) ? step.boil : boil_strength, .roles = roles};
+                       .boil_strength = (step.boil >= 0.f) ? step.boil : boil_strength, .roles = roles | step.more_roles};
       filled.temporal.uniformRandomNumber = rtxdi::JenkinsHash(frame);
       if (step.spatial_samples != UINT32_MAX) filled.spatial.numSamples = step.spatial_samples;
       if (step.moved) filled.roles |= GI_OBJECT_MOTION | (step.two_channels ? 0u : GI_OBJECT_DEPTH);
@@ -2338,6 +2343,10 @@ int main(int argc, char** argv) {
       const char* name;
       float units;
     };
+    // A ceiling far up: a visibility ray that ends by a share of its length stops before the wall there, 1 % of 100 m. The flattest rays end at the
+    // reach under both, their light the sky's: (100 / 2000)^2 of a cosine's.
+    constexpr float HIGH = 100.f;
+    constexpr double PAST_THE_REACH = 0.0025;
     bool holds = true;
     std::vector<double> means;
     for (const Room& room : {Room{"at full size", 1.f}, Room{"on the map", 0.04f}}) {
@@ -2354,6 +2363,8 @@ int main(int argc, char** argv) {
       };
       const Scene closed = scene_with(2.f);
       const Scene walled = scene_with(1.7f);
+      const Scene closed_high = scene_with(HIGH);
+      const Scene walled_high = scene_with(HIGH - 0.5f);
       const Step step = {.sample = Sample::Ceiling, .left = LEFT * room.units, .previous_left = LEFT * room.units, .height = height, .previous_height = height,
                          .range = 2000.f * room.units, .from_eye = true, .eye = eye, .ceiling = 2.f * room.units};
       bound_scene = nullptr;
@@ -2362,20 +2373,25 @@ int main(int argc, char** argv) {
       traced_step.ray_traced = true;
       const double traced = furnace(closed, traced_step);
       // Last frame's samples behind a wall that is new, as part 7's.
-      const auto arriving = [&](const Scene& scene) {
+      const auto arriving = [&](const Scene& before, const Scene& scene, float ceiling) {
         Step now = step;
+        now.ceiling = ceiling * room.units;
         now.history = false;
-        run_frame(closed, now);
+        run_frame(before, now);
         now.history = true;
         now.sample = Sample::None;
         run_frame(scene, now);
         return mean_bounce();
       };
-      const double through = arriving(walled);
-      const double open = arriving(closed);
+      const double through = arriving(closed, walled, 2.f);
+      const double open = arriving(closed, closed, 2.f);
+      const double through_high = arriving(closed_high, walled_high, HIGH);
+      const double open_high = arriving(closed_high, closed_high, HIGH);
       bound_scene = nullptr;
       std::printf("   the room %s: %.5f, Ray Traced %.5f (1 +- %.3f); through a wall 0.3 m before the samples %.7f (0), without it %.4f\n", room.name, basic, traced, FURNACE_TOLERANCE, through, open);
-      holds = holds && std::abs(basic - 1.0) <= FURNACE_TOLERANCE && std::abs(traced - 1.0) <= FURNACE_TOLERANCE && through < 1e-5 && open > 0.4;
+      std::printf("      %.0f m up, through a wall 0.5 m before the samples %.5f (the sky past the reach under it: %.4f at most), without it %.4f\n", HIGH, through_high, PAST_THE_REACH, open_high);
+      holds = holds && std::abs(basic - 1.0) <= FURNACE_TOLERANCE && std::abs(traced - 1.0) <= FURNACE_TOLERANCE && through < 1e-5 && open > 0.4
+              && through_high < 2.0 * PAST_THE_REACH && open_high > 0.4;
       means.insert(means.end(), {basic, traced});
     }
     return holds && std::abs(means[2] - means[0]) <= FURNACE_TOLERANCE && std::abs(means[3] - means[1]) <= FURNACE_TOLERANCE;
@@ -2828,7 +2844,133 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 34> parts = {{{"0 the host's settings", part_settings},
+  const auto part_one_set = [&]() {
+    // What no pass writes.
+    const std::vector<Float4> untouched_samples(TEXELS, {123.f, 456.f, 789.f, 7.f});
+    const std::vector<std::array<uint32_t, 4>> untouched_data(TEXELS, {1u, 2u, 3u, 4u});
+    const auto mark = [&]() {
+      for (size_t index = 0; index < 2; ++index) {
+        fill(samples[index].Get(), untouched_samples.data(), sizeof(Float4));
+        fill(data[index].Get(), untouched_data.data(), sizeof(untouched_data[0]));
+      }
+    };
+    struct Set {
+      std::vector<Float4> samples;
+      std::vector<std::array<uint32_t, 4>> data;
+    };
+    const auto read_set = [&](size_t index) {
+      Set held;
+      read(samples[index].Get(), &held.samples);
+      read(data[index].Get(), &held.data);
+      return held;
+    };
+    const auto written = [&](const Set& held) {
+      size_t texels = 0;
+      for (size_t index = 0; index < TEXELS; ++index) {
+        texels += (std::memcmp(&held.samples[index], &untouched_samples[index], sizeof(Float4)) != 0 || held.data[index] != untouched_data[index]) ? 1 : 0;
+      }
+      return texels;
+    };
+    bool holds = true;
+
+    // The real paths: their sample in set 0 at both parities of the frame, and none at a texel that shows the sky now and showed a surface then.
+    bind_pass(&paths, far_below.tlas.Get());
+    run_frame(far_below, {.sample = Sample::None, .history = false});  // the positions
+    set(&paths, "Settings", "width", WIDTH);
+    set(&paths, "Settings", "height", HEIGHT);
+    set(&paths, "Paths", "bounce_width", BOUNCE_WIDTH);
+    set(&paths, "Paths", "bounce_height", BOUNCE_HEIGHT);
+    set(&paths, "Paths", "bounce_scale", SCALE);
+    set(&paths, "Paths", "path_samples", 1u);
+    set(&paths, "Paths", "path_bounces", 1u);
+    set(&paths, "Paths", "bounce_range", 10.f);
+    set(&paths, "Paths", "sky_range", 10.f);
+    const auto trace = [&](uint32_t parity) {
+      set(&paths, "Settings", "frame", ++frame);
+      set(&paths, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_REUSE | PATH_AMBIENT | PATH_KEEP_CUBE | (parity != 0 ? PATH_REUSE_PARITY : 0u));
+      dispatch(&paths);
+    };
+    std::vector<Float4> ground;
+    read(positions.Get(), &ground);
+    std::vector<Float4> half_sky = ground;
+    for (size_t index = 0; index < half_sky.size(); ++index) {
+      if (index % WIDTH < WIDTH / 2) half_sky[index].w = 0.f;
+    }
+    for (const uint32_t parity : {0u, 1u}) {
+      mark();
+      trace(parity);
+      const size_t own = written(read_set(0));
+      const size_t other = written(read_set(1));
+      // A frame of surfaces of either parity, then this one's with the sky in its left half.
+      size_t left_behind = 0;
+      for (const uint32_t before : {0u, 1u}) {
+        mark();
+        trace(before);
+        fill(positions.Get(), half_sky.data(), sizeof(Float4));
+        trace(parity);
+        const Set now = read_set(0);
+        for (size_t index = 0; index < TEXELS; ++index) left_behind += (index % BOUNCE_WIDTH < BOUNCE_WIDTH / 2 && now.samples[index].w != 0.f) ? 1 : 0;
+        fill(positions.Get(), ground.data(), sizeof(Float4));
+      }
+      const bool right = own == TEXELS && other == 0 && left_behind == 0;
+      std::printf("   the paths, parity %u: %zu of %zu samples in set 0, %zu in set 1 (0); a sample left where the sky shows now: %zu (0)%s\n", parity, own, TEXELS, other, left_behind,
+                  right ? "" : ", WRONG");
+      holds = holds && right;
+    }
+
+    // The reflections' copy: in set 1, and only where the request asks for it; the bounce is the same with it and without it, bit for bit. The
+    // neighbours' table here is twice as long, its upper half other neighbours: who takes the bit for a part of the table's mask reads them.
+    std::vector<float> long_table = offset_table;
+    long_table.insert(long_table.end(), offset_table.rbegin(), offset_table.rend());
+    std::ranges::transform(long_table.begin() + static_cast<ptrdiff_t>(offset_table.size()), long_table.end(), long_table.begin() + static_cast<ptrdiff_t>(offset_table.size()), [](float value) { return -0.5f * value; });
+    const ComPtr<ID3D12Resource> long_offsets = buffer(long_table.size() * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const ComPtr<ID3D12Resource> table = upload(long_table.data(), long_table.size() * 4);
+    list->CopyBufferRegion(long_offsets.Get(), 0, table.Get(), 0, long_table.size() * 4);
+    execute();
+    bound["gi_offsets"] = {long_offsets.Get()};
+    bound_scene = nullptr;
+    constexpr uint32_t COPY_ASKED = 1u << 29;
+    for (const uint32_t parity : {0u, 1u}) {
+      std::array<Set, 2> own;
+      std::array<Set, 2> copy;
+      std::array<std::vector<uint32_t>, 2> light;
+      for (const bool asked : {false, true}) {
+        frame = 100 + parity;
+        for (int index = 0; index < 4; ++index) {
+          if (index == 3) mark();
+          run_frame(near_ceiling, {.sample = Sample::Ceiling, .ray_traced = true, .history = index > 0, .more_roles = asked ? COPY_ASKED : 0u});
+        }
+        own[asked ? 1 : 0] = read_set(0);
+        copy[asked ? 1 : 0] = read_set(1);
+        read(bounce.Get(), &light[asked ? 1 : 0]);
+      }
+      std::vector<Float4> starts;
+      read(origins[parity].Get(), &starts);
+      // The path's own sample by its form: W one over its cosine density. A merged one's is not.
+      size_t foreign = 0;
+      for (const Set& held : own) {
+        for (size_t index = 0; index < TEXELS; ++index) {
+          const double x = double{held.samples[index].x} - starts[index].x;
+          const double y = double{held.samples[index].y} - starts[index].y;
+          const double z = double{held.samples[index].z} - starts[index].z;
+          foreign += (std::abs(held.samples[index].w * y / std::sqrt(x * x + y * y + z * z) / PI - 1.0) < 1e-2) ? 0 : 1;
+        }
+      }
+      size_t other_light = 0;
+      for (size_t index = 0; index < light[0].size(); ++index) other_light += (light[0][index] != light[1][index]) ? 1 : 0;
+      const size_t unasked = written(copy[0]);
+      const size_t asked = written(copy[1]);
+      const bool right = foreign <= TEXELS / 1000 && unasked == 0 && asked == TEXELS && other_light == 0;
+      std::printf("   the copy, parity %u: written at %zu texels where nobody asks (0), at %zu where the reflections do (%zu); set 0 holds another sample than the path's at %zu of %zu;"
+                  " words of the bounce that differ by it: %zu (0)%s\n", parity, unasked, asked, TEXELS, foreign, 2 * TEXELS, other_light, right ? "" : ", WRONG");
+      holds = holds && right;
+    }
+    bound["gi_offsets"] = {offsets.Get()};
+    bound_scene = nullptr;
+    return holds;
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 35> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -2861,7 +3003,8 @@ int main(int argc, char** argv) {
                                                                                {"31 a plate that comes and goes", part_fading_moves},
                                                                                {"32 the paths' own number", part_fading_paths},
                                                                                {"33 the kept samples' numbers", part_fading_kept},
-                                                                               {"34 the haze and the smoke together", part_haze_and_smoke}}};
+                                                                               {"34 the haze and the smoke together", part_haze_and_smoke},
+                                                                               {"35 one set of samples", part_one_set}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -2949,6 +3092,7 @@ int main(int argc, char** argv) {
       {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(start, direction, FirstRange())", "", 7},
       {"2f RTXPT's end of the visibility ray", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
       {"2f the visibility ray's end in units", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END * UnitsPerMetre()", "GI_VISIBILITY_END", 26},
+      {"2f the visibility ray ends 1 % before its sample", "rt_gi_bridge.hlsli", "max(0.f, sample_distance - GI_VISIBILITY_END * UnitsPerMetre())", "sample_distance * 0.99f", 26},
       {"2f a hundredth of the end on the map", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END * UnitsPerMetre()", "GI_VISIBILITY_END * 0.01f * UnitsPerMetre()", 26},
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
       {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",

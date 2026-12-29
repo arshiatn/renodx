@@ -546,6 +546,10 @@ $mutants = @(
      Edit = 'if (fog_drawn && bridge.options.fog_sky && objects.fog_sky_faces && tw_unified_mutant != 244) {' }
   @{ N = 245; Gate = 38; File = 'rt_core.hpp'; What = 'the age of the cube''s copy taken for that of the fog''s draw'; Anchor = '|| tw_unified_mutant == 245)'
      Edit = '|| tw_unified_mutant == 245)' }
+  # Gate 40 (WIRING): which hosts get the paths' torch rows. Gate 39's own faults come with the code that takes the older reuse out.
+  @{ N = 278; Gate = 40; File = 'graphics_page.hpp'; What = 'the torch rows of the paths in every game with ray tracing'
+     Anchor = 'if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {'
+     Edit = 'if ((b.lights_in_bounce != nullptr && b.light_ratio != nullptr) || (b.rt != nullptr && tw_unified_mutant == 278)) {' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

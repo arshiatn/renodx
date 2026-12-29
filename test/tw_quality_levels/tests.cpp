@@ -14,6 +14,7 @@
 // G10 (12-26, low_level_1226) The ray-traced bounce's size: Low's Half is half of the rendered size on every card without Ray Reconstruction,
 //    whatever the render scale, and rests under it; the player's change of upscaler moves it without a press.
 // G11 (12-26) Auto RT/PT Quality: the helper's word (RTX Remix's level for this card) is the level written, nothing else.
+// G12 (12-29, R-3741) A file with Balanced ReSTIR Light's step Off: the default once, no level turns into Custom by it.
 // Water Caustics (12-26): Low takes them, and a level above gives back the strength that Low took; there they are the player's.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
@@ -1114,6 +1115,48 @@ static bool AutoLevel() {
   return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------- G12
+// A file of the version before, where Balanced ReSTIR Light had a step Off (R-3741). The levels keep their names over the clear of that step, and
+// where the row was at it, High and Ultra are themselves again.
+static bool LightReuseCleared() {
+  const auto next_start = [](uint32_t vendor, float method) {
+    config.erase({renodx::utils::settings::global_name, "LightReuseRevision"});
+    auto game = std::make_unique<Game>(vendor, method);
+    page::RunLevelRule();
+    return game;
+  };
+  bool right = true;
+  for (const auto& [vendor, method] : {std::pair{NVIDIA, DLSS}, std::pair{AMD, FSR}}) {
+    for (const int level : {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}) {
+      NewFile(vendor);
+      std::map<std::string, float> values;
+      std::string name;
+      {
+        const Game game(vendor, method);
+        game.Press("RT/PT");
+        game.Move(level);
+        values = game.Values();
+        name = game.Shown();
+        Save();
+      }
+      {
+        const auto game = next_start(vendor, method);
+        EXPECT(game->Values() == values && game->Shown() == name && name != "Custom");
+      }
+      // The step that is gone: the default, which is High's and Ultra's own.
+      config[{SLOT_1, BALANCED}] = "0";
+      const auto game = next_start(vendor, method);
+      const bool cleared = game->Value(BALANCED) == 2.f && (level < LEVEL_HIGH || game->Shown() == name);
+      if (!cleared && tw_level_mutant == 0) {
+        std::printf("  %s, %s, Balanced ReSTIR Light saved at 0: it stands at %g, the level reads %s\n", vendor == NVIDIA ? "NVIDIA" : "AMD", name.c_str(),
+                    game->Value(BALANCED), game->Shown().c_str());
+      }
+      right = right && cleared;
+    }
+  }
+  return right;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)();
@@ -1130,6 +1173,7 @@ static constexpr std::array GATES = std::to_array<Gate>({
     {"G9 only with rays", OnlyWithRays},
     {"G10 the bounce's size", BounceSize},
     {"G11 Auto", AutoLevel},
+    {"G12 the light reuse's step that is gone", LightReuseCleared},
 });
 
 int main() {
