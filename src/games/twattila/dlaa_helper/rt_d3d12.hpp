@@ -19645,16 +19645,19 @@ class RtScene12 {
     return bytes;
   }
   // What the torches' memory still takes of a frame that sends any, or the sun in it. Record makes it before a denoiser or ReSTIR PT is asked
-  // for, without a question for room (EnsureDi), and it goes HISTORY_FRAMES after the last trace that asked it: who looks for room for those
-  // counts it.
+  // for, and it goes HISTORY_FRAMES after the last trace that asked it: who looks for room for those counts it. The torches' part comes without
+  // a question for room (EnsureDi), the sun's asks: refused, it does not come before its next look (R-2545).
   [[nodiscard]] uint64_t TorchBytesToCome(const dlaa_bridge::Shared& shared, uint32_t version) const {
-    const bool sun = (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0;
+    const D3D12_RESOURCE_DESC size = positions_->GetDesc();
+    const RTXDI_ReservoirBufferParameters layout =
+        rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off);
+    // Two pages: the sun is never in the memory beside NVIDIA's NRD.
+    const bool sun = (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && !di_sun_refusal_.Waits(DiMissingBytes(true, true, layout, DiPages::Asked(false)), shared.rt_frame);
     bool sent = sun || SharedLightCount(shared, version) != 0;
 #if defined(RENODX_REGIR)
     sent = sent || !SentLights(shared, version).empty();
 #endif
     if (!sent) return 0;
-    const D3D12_RESOURCE_DESC size = positions_->GetDesc();
     // A page more where NVIDIA's NRD cleans them (Di's gradient): asked for, or to come with the pair, which only a frame without Ray
     // Reconstruction gets.
 #if defined(RENODX_NRD_PAIR)
@@ -19664,8 +19667,7 @@ class RtScene12 {
 #else
     constexpr bool gradient = false;
 #endif
-    return DiMissingBytes(true, sun, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off),
-                          DiPages::Asked(gradient));
+    return DiMissingBytes(true, sun, layout, DiPages::Asked(gradient));
   }
 
   // Path-Traced Torch Light's own memory for `layout`'s pixels, kept until no trace needs it for HISTORY_FRAMES (ExpireHistory); `rtxdi`:
