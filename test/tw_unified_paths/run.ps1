@@ -42,6 +42,10 @@ $mutants = @(
      Edit = '((runtime.settings.no_caustics && tw_unified_mutant != 347) ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS' },
   @{ N = 356; Gate = 1; File = 'rt_scene.hpp'; What = 'water bent at Medium too'; Anchor = '(sliders.unified_quality >= 2.f)'
      Edit = '(sliders.unified_quality >= (tw_unified_mutant == 356 ? 1.f : 2.f))' },
+  @{ N = 358; Gate = 1; File = 'rt_scene.hpp'; What = 'Light Reuse in New Areas on at Medium too'; Anchor = '(sliders.unified_quality < 1.f)'
+     Edit = '(sliders.unified_quality < (tw_unified_mutant == 358 ? 2.f : 1.f))' },
+  @{ N = 359; Gate = 2; File = 'rt_core.hpp'; What = 'Light Reuse in New Areas not told'; Anchor = '(runtime.settings.pt_fallback ? dlaa_bridge::RT_RESTIR_PT_FALLBACK'
+     Edit = '((runtime.settings.pt_fallback && tw_unified_mutant != 359) ? dlaa_bridge::RT_RESTIR_PT_FALLBACK' },
   @{ N = 354; Gate = 2; File = 'rt_core.hpp'; What = 'Water in Bounced Light not told'; Anchor = '(runtime.settings.water_bent ? dlaa_bridge::RT_RESTIR_WATER_BENT'
      Edit = '((runtime.settings.water_bent && tw_unified_mutant != 354) ? dlaa_bridge::RT_RESTIR_WATER_BENT' },
   @{ N = 348; Gate = 2; File = 'rt_core.hpp'; What = 'Bounced Light Distance not told'; Anchor = '.camera_range = runtime.settings.bounce_camera_range * RangeScale(),'

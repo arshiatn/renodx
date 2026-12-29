@@ -212,6 +212,9 @@
 - New (64-bit, Experimental, off by default): **Fewer Rays by DLSS Mode**: bounced light from half of the pixels in DLSS Performance and
   Ultra Performance, from three of four in the other modes, as in NVIDIA's path tracer. Faster on slow cards, a little more noise; the
   level Low turns it on. For Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
+- New (64-bit): **Light Reuse in New Areas**, for Path-Traced (ReSTIR PT): what a place starts with when it has just come into view.
+  On: light from the last picture, as in NVIDIA's RTXDI sample. Off: its own light only, as in NVIDIA's Falcor. Auto, the default: On at Path Tracing Quality Fast,
+  Off at Medium and Ultra, where new ground came out too dark for a moment while the camera moved. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path Tracing without Caustics**: Path-Traced (ReSTIR PT) leaves out the light that
   shiny things throw onto dull ones, for fewer bright specks. Mirrors, shine and Water Caustics stay. Needs Hit Materials on.
   (Not run in game.)

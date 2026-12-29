@@ -312,6 +312,7 @@ struct Settings {
   uint32_t unified_range = 0;
   bool no_caustics = false;  // RT_RESTIR_NO_CAUSTICS, for ReSTIR PT's paths
   bool water_bent = false;   // RT_RESTIR_WATER_BENT and RT_REFLECTION_WATER_BENT
+  bool pt_fallback = false;  // RT_RESTIR_PT_FALLBACK, for ReSTIR PT
   // With `unified`, Ray Reconstruction or NRD, and the whole reflections: shine, mirrors and water in ReSTIR PT's paths too (dlaa_bridge.h
   // RT_SHINE_IN_PATHS) [NV: RTXDI FullSample LightingPasses/PT/GenerateInitialSamples.hlsl:26-83: one path for matte and shine].
   bool reflections_unified = false;
@@ -8867,6 +8868,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                              | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
                                     ? ((bounce_pt_ask ? dlaa_bridge::RT_RESTIR_PT_BOUNCE : dlaa_bridge::RT_RESTIR_UNIFIED) | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
                                        | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT)
+                                       | (runtime.settings.pt_fallback ? dlaa_bridge::RT_RESTIR_PT_FALLBACK : 0u)
                                        | (runtime.settings.no_caustics ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS : 0u))
                                     : 0u)
 #if defined(RENODX_TW_TRACED_GI_FORM)

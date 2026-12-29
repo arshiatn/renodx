@@ -100,7 +100,9 @@ namespace twattila::dlaa_bridge {
 // v118 (R-3373): the light of the half see-through leaves and grass that the game mixes into its picture, at the block's end (rt_see_through).
 // v119 (R-3373): the corners of those leaves and grass as this frame draws them, at the block's end (rt_layer_corners).
 // v120 (no bytes, R-2386): Water in Bounced Light's bit in the paths' and the reflections' requests (RT_RESTIR_WATER_BENT, RT_REFLECTION_WATER_BENT).
-constexpr uint32_t VERSION = 120;
+// v121 (no bytes, R-3318): Light Reuse in New Areas' bit in the paths' request (RT_RESTIR_PT_FALLBACK).
+constexpr uint32_t VERSION = 121;
+constexpr uint32_t RT_PT_FALLBACK_VERSION = 121;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_BENT_VERSION = 120;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_LAYERS_VERSION = 119;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_SEE_THROUGH_VERSION = 118;  // its own landing's number; a later one moves VERSION alone
@@ -476,6 +478,10 @@ constexpr uint32_t RT_RESTIR_NO_CAUSTICS = 1u << 26;
 // With RT_PATH_TRACING or ReSTIR PT, and the hits' materials: water is a surface of the paths, which mirrors or bends them [NV: RTX Remix a437ee8
 // rtx_options.cpp:434, :492, :514, her Ultra]; else they go straight through it, as in her other levels. Older helpers know no water in the rays.
 constexpr uint32_t RT_RESTIR_WATER_BENT = 1u << 29;
+// With RT_RESTIR_UNIFIED or RT_RESTIR_PT_BOUNCE: where no place of the last frame fits, ReSTIR PT's temporal pass takes the path that lay at the
+// same pixel [NV: RTXDI ReSTIRPT.cpp:79 enableFallbackSampling, on there]; else it takes none [NV: her box, FullSample UserInterface.cpp:1299;
+// Falcor 759aad0 TemporalResampling.cs.slang:107-114]. From an older addon: by the preset (dlaa_helper/rt_pt_host.hpp SetPtQuality).
+constexpr uint32_t RT_RESTIR_PT_FALLBACK = 1u << 30;
 // (Attila 64's, helpers with RTXPT's preset table; older ones ignore it) The Light Bounce's own paths under Ray Reconstruction
 // take the share of the pixels that trace a frame and the first ray's numbers from the DLSS mode, as RTXPT's presets do.
 constexpr uint32_t RT_RESTIR_PRESET_PATHS = 65536;

@@ -193,6 +193,7 @@ struct Sliders {
   float unified_reflections = 0.f;  // Reflections in Path Tracing: 0 Shared Paths, 1 Own Pass
   float no_caustics = 0.f;          // Path Tracing without Caustics (graphics_page.hpp's row)
   float water_in_light = 0.f;       // Water in Bounced Light: 0 Auto, by Path Tracing Quality; 1 Straight, 2 Bend
+  float pt_fallback = 0.f;          // Light Reuse in New Areas: 0 Auto, by Path Tracing Quality; 1 On, 2 Off
   // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128 (RT_LIGHT_LIST: no such row, every torch)
@@ -514,6 +515,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .no_caustics = sliders.no_caustics != 0.f,
       // [NV: RTX Remix a437ee8 rtx_options.cpp:434, :492, :514: straight through at Low, Medium and High, a surface at Ultra]
       .water_bent = (sliders.water_in_light == 0.f) ? (sliders.unified_quality >= 2.f) : (sliders.water_in_light >= 2.f),
+      .pt_fallback = (sliders.pt_fallback == 0.f) ? (sliders.unified_quality < 1.f) : (sliders.pt_fallback < 2.f),
       .reflections_unified = reflections_unified,
       .bounce_pt = bounce_pt,
       .bounce_pt_full = bounce_pt_full,

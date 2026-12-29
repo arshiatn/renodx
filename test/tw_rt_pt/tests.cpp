@@ -311,6 +311,22 @@ void CheckPresets() {
     PtFrame other_water = frame;
     other_water.water_bent = !frame.water_bent;
     Check(MakePtConstants(other_water).flags == (with_sky.flags ^ PT_WATER_BENT), std::format("R-2386: {}, PLANTED the other form of water: flags {} for {}", preset.name, MakePtConstants(other_water).flags, with_sky.flags));
+    // Where no last place fits: the path of the same pixel at Fast alone; the row's other form, and the tests' one that takes it everywhere, change
+    // their one field each.
+    const uint32_t fallback = (preset.quality == PtQuality::FAST) ? 1u : 0u;
+    PtFrame other_start = neither;
+    other_start.temporal_fallback = 1u - fallback;
+    PtFrame shipped = neither;
+    shipped.temporal_fallback = 1;
+    PtFrame everywhere = neither;
+    everywhere.temporal_fallback = 2;
+    const PtConstants own = MakePtConstants(neither);
+    const PtConstants other = MakePtConstants(other_start);
+    Check(own.restirPT.temporalResampling.enableFallbackSampling == fallback && other.restirPT.temporalResampling.enableFallbackSampling == 1u - fallback
+              && DifferentFields(other, own) == std::set<std::string>{"restirPT.temporalResampling.enableFallbackSampling"}
+              && DifferentFields(MakePtConstants(everywhere), MakePtConstants(shipped)) == std::set<std::string>{"restirPT.temporalResampling.normalThreshold"},
+          std::format("R-3318: {}: the temporal pass's fallback {}, the row's other form {}", preset.name, own.restirPT.temporalResampling.enableFallbackSampling,
+                      other.restirPT.temporalResampling.enableFallbackSampling));
   }
   // Without caustics no path is joined at a surface that may lose its shine by the path before it (PT_NO_CAUSTICS): the library joins above its
   // threshold, the shine is lost up to PT_CAUSTIC_ROUGHNESS. Nothing else changes.

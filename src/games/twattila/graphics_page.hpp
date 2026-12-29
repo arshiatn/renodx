@@ -2266,6 +2266,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = restir_pt_on,
       });
       page.Add(new Setting{
+          .key = "PathTracedNewAreas",
+          .binding = &b.rt->pt_fallback,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Light Reuse in New Areas",
+          .section = section,
+          .tooltip = "What a place starts with when it has just come into view. On: light from the last picture: calmer in dark rooms,\n"
+                     "but new ground can be too dark for a moment. Off: its own light only. Auto: On at Fast, Off at Medium and Ultra.",
+          .labels = {"Auto", "On", "Off"},
+          .is_visible = restir_pt_on,
+      });
+      page.Add(new Setting{
           .key = "PathTracedNoCaustics",
           .binding = &b.rt->no_caustics,
           .value_type = SettingValueType::BOOLEAN,
