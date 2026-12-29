@@ -26166,15 +26166,11 @@ class RtScene12 {
     }
     bool di_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && lights_kept
                     && lights_di_pipelines_[0] && light_surface_ && di_light_[1];
-    // RTXDI's reservoir layout at the shared textures' size (one set's: the history keeps it at any render size).
-    const D3D12_RESOURCE_DESC di_size = positions_->GetDesc();
-    const RTXDI_ReservoirBufferParameters di_layout =
-        rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(di_size.Width), di_size.Height, rtxdi::CheckerboardMode::Off);
 #if defined(RENODX_NRD_PAIR)
     // The torches' memory and the denoiser their light waits for: one question for both, before anything of either is made [NV: dxvk-remix
     // rtx_opacity_micromap_manager.cpp:199-201, the free memory is looked at before a large block]. The whole mode asks in its own order (EnsurePair,
     // EnsurePt). Refused, requests still come until the add-on has heard: rt_lights draws their torches.
-    // Last frame's scene goes first here too (SceneGoesFirst): rt_lights draws them until then as well.
+    // Last frame's scene goes first here too [OURS OP-276] (SceneGoesFirst): rt_lights draws them until then as well.
     bool scene_goes_first = false;
     if (di_asked && di_nrd_asked && !nrd_pair_.failed && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) == 0) {
       if (const uint64_t needed = PairBytesToCome(PairTakesBounce(shared)) + TorchBytesToCome(shared, version); needed != 0) {
