@@ -3528,8 +3528,13 @@ inline void SetRayTraced(bool on, float resolution, bool paths, bool per_pixel) 
   if (!on) return;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.rays = true;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Half and Quarter of the size that is rendered [NV: "Beyond the High-End", slides 60, 61], whatever Effects at Output Resolution says.
+  internal::runtime.settings.scale = internal::PowerOfTwo((per_pixel ? 0.f : resolution), 3.f);
+#else
   internal::runtime.settings.scale =
       internal::PowerOfTwo((per_pixel ? 0.f : (resolution - frame_history::EffectSteps())), 3.f);
+#endif
   internal::runtime.settings.checkerboard = 0.f;
   if (paths) {
     internal::runtime.settings.bounces = 0.f;

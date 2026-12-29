@@ -47,6 +47,8 @@
 - Changed: half-size particles: at an edge (smoke behind a soldier) a pixel takes the one smoke texel nearest in depth, NVIDIA's
   way, instead of a mix: less smoke bleeds over edges.
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
+  old default, goes on once; turn it off again if you liked that better. (Not run in game.)
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too

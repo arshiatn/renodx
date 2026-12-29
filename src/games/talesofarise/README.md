@@ -15,6 +15,8 @@
   Game's GI Under the Open Sky, Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced (before, also
+  without rays). A saved Off, the old default, goes on once; turn it off again if you liked that better. (Not run in game.)
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 50 m and Path Tracing Bounces 1.
 - Fixed (Ray Tracing in the Helper): of things that look the same every one is in the rays, where it stands now, and what you
   turned away from keeps its shadow. Use the add-on and `renodx-tw-dlaa64.exe` of one download together: with an older helper

@@ -68,7 +68,7 @@ struct AaSliders {
   float dlss_mode = 0.f;       // DLAA's scale: DLSS_MODE_SCALES, then CUSTOM_MODE (render_scale), AUTO_MODE
   float render_scale = 100.f;  // Custom, in percent (below 100: DLSS)
   float effects_at_output = 1.f;   // DLSS: the effects keep their 100% detail (their resolutions follow the render scale)
-  float ray_reconstruction = 0.f;  // DLAA's: off, NVIDIA's default preset, F
+  float ray_reconstruction = 0.f;  // DLAA's: off (a game without the row: Rome Remastered), NVIDIA's default preset, F
   float reflection_distance_hint = 1.f;  // Ray Reconstruction's: the far distance without RT reflections
   float before_tone_map = 1.f;     // the upscaler before the tone mapper, where the game's readers of the scene are installed
   float frame_generation = 0.f;    // DLAA's: off, 2x-6x, Dynamic
@@ -219,7 +219,9 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
 // without one is not offered]; true while they are not known, and for Ultra Quality and Custom (player choices).
 inline bool OffersMode(const AaSliders& sliders, size_t mode) {
   if (sliders.method != 5.f || mode >= DLSS_MODE_SIZES.size() || DLSS_MODE_SIZES[mode] == dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY) return true;
-  const auto sizes = dlaa_bridge::NgxRenderSizes(anti_aliasing::internal::NgxSizesFeature(AaSettings(sliders)), anti_aliasing::DisplaySize());
+  // The model that runs: Ray Reconstruction is chosen by default and rests while nothing is ray-traced.
+  const auto sizes = dlaa_bridge::NgxRenderSizes((dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RENDER_SIZES_RR : dlaa_bridge::RENDER_SIZES_DLSS),
+                                                 anti_aliasing::DisplaySize());
   return !sizes || (*sizes)[DLSS_MODE_SIZES[mode]].width != 0;
 }
 
@@ -660,16 +662,18 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
     });
   }
   if (ray_reconstruction) {
+    // On by default and running only while something is ray-traced [NV: RTX UI Developer Guidelines, "DLSS Ray Reconstruction": Auto;
+    // dxvk-remix rtx_options.h:513] (ATN 2026-12-26: never off on a card that has it).
     // NVIDIA's advice is its default for every mode, the named ones for tests (DLSS-RR Integration Guide 310.9.16 3.13).
     // [OURS: F beside it, ATN 12-19. Values saved for the earlier longer list: settings_pages.hpp.]
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingRayReconstruction",
         .binding = &sliders->ray_reconstruction,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 0.f,
+        .default_value = 1.f,
         .label = "Ray Reconstruction (Experimental)",
         .section = AA_SECTION,
-        .tooltip = "NVIDIA's denoising DLAA / DLSS (Ray Reconstruction) in place of the usual one.\n"
+        .tooltip = "NVIDIA's denoising DLAA / DLSS (Ray Reconstruction) in place of the usual one, while something is ray-traced.\n"
                    "Needs nvngx_dlssd.dll next to nvngx_dlss.dll.",
         .labels = {"Off", "NVIDIA's Default", "F"},
         .is_enabled = [sliders] { return sliders->method == 5.f; },

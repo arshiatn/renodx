@@ -9,6 +9,8 @@
 // - the ray-traced bounce off: the screen-space trace's size (Update's) in every case. With no other ray effect Configure
 //   drops the request; with the sun shadows' rays it keeps it, and SetRayTraced's early return must leave the size alone;
 // - `look` (ReShade.ini [Total War] LightBounceResolutionUnderRR=1, ATN's look key): every case the not-requested size.
+// Built as Attila 64 is (RENODX_TW_TRACED_GI_FORM, run.ps1's second program): the steps stay out of the ray-traced bounce's size,
+// 2^resolution of the rendered one, also with Ray Reconstruction requested and refused (`rr_refused`); every other game keeps the two rows above.
 // The Checkerboard stays off while the rays trace, and where Ray Reconstruction evaluates (R-2142, ATN 12-18 Q11: none of our
 // history under it, whatever traces). The noise under Ray Reconstruction: white, new in each frame (R-3104).
 // run.ps1 also builds five mutants that must FAIL: rt_scene.hpp's gate
@@ -75,7 +77,11 @@ int main(int argc, char** argv) {
       for (int resolution = 0; resolution < 3; ++resolution) {
         for (int requested = 0; requested < 2; ++requested) {
           for (int evaluated = 0; evaluated < 2; ++evaluated) {
-            for (int nrd = 0; nrd < 2; ++nrd) {
+            for (int cell = 0; cell < 4; ++cell) {
+              const int nrd = cell % 2;
+              const bool refused = cell >= 2;
+              if (refused && evaluated != 0) continue;
+              twattila::dlaa_bridge::bridge.rr_refused = refused;
               twattila::dlaa_bridge::bridge.reconstructing = (evaluated != 0);
               twattila::dlaa_bridge::bridge.nrd_bounce = (nrd != 0);
               bounce::Update(nullptr, {.resolution = SCREEN_RESOLUTION, .checkerboard = 1.f, .denoise = 1.f});
@@ -87,11 +93,17 @@ int main(int argc, char** argv) {
               twattila::anti_aliasing::Settings aa = {.ray_reconstruction = (requested != 0)};
               twattila::rt_scene::Configure(settings, &aa);
               const auto& runtime = bounce::internal::runtime;
-              const float old_size = std::exp2(std::clamp(static_cast<float>(resolution - steps), 0.f, 3.f));
+#if defined(RENODX_TW_TRACED_GI_FORM)
+              const float own_size = std::exp2(static_cast<float>(resolution));
+              const bool per_pixel = requested != 0 && !refused;
+#else
+              const float own_size = std::exp2(std::clamp(static_cast<float>(resolution - steps), 0.f, 3.f));
+              const bool per_pixel = requested != 0;
+#endif
               const float screen_size = std::exp2(std::clamp(SCREEN_RESOLUTION - static_cast<float>(steps), 0.f, 3.f));
               float want_size = screen_size;
               if (rays == BOUNCE) {
-                want_size = ((requested != 0 && !look_key) ? 1.f : old_size);
+                want_size = ((per_pixel && !look_key) ? 1.f : own_size);
               }
               const bool want_denoise = (evaluated == 0);
               auto& objects = bounce::internal::runtime.objects;
@@ -109,9 +121,9 @@ int main(int argc, char** argv) {
               ++cases;
               if (!pass) {
                 ++failures;
-                std::printf("FAIL steps %d rays %d resolution %d requested %d evaluated %d nrd %d: size %g (want %g), "
+                std::printf("FAIL steps %d rays %d resolution %d requested %d refused %d evaluated %d nrd %d: size %g (want %g), "
                             "denoise %d (want %d), smooths rays %d screen %d, checkerboard %g (want %g), request %d (want %d)\n",
-                            steps, rays, resolution, requested, evaluated, nrd, runtime.settings.scale, want_size,
+                            steps, rays, resolution, requested, refused ? 1 : 0, evaluated, nrd, runtime.settings.scale, want_size,
                             runtime.denoise ? 1 : 0, want_denoise ? 1 : 0, smooths_rays ? 1 : 0, smooths_screen ? 1 : 0, runtime.settings.checkerboard,
                             want_checkerboard, aa.ray_reconstruction ? 1 : 0, want_request ? 1 : 0);
               }
@@ -121,6 +133,7 @@ int main(int argc, char** argv) {
       }
     }
   }
+  twattila::dlaa_bridge::bridge.rr_refused = false;
   // The noise: under Ray Reconstruction white noise (below 0), another number each frame, Temporal Smoothing on or off; else 0 to 63, which stands
   // still with it off.
   for (const bool evaluated : {false, true}) {

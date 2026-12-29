@@ -3,10 +3,12 @@
 ## Next release: notes draft
 
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
-  cards such as an RTX 3060: reflections from the screen, coarser bounced light and no Ray Reconstruction (it stays on with Path-Traced
-  (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
-  rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
-  (Not run in game.)
+  cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
+  or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
+  yours. A level shows only where it changes something on your card, "Custom" when you changed one of its rows. Your upscaler stays as it is.
+  A saved level follows this mod's later versions; rows you changed yourself stay. (Not run in game.)
+- Changed (64-bit): the ray-traced Light Bounce's **Resolution** Half and Quarter are now half and a quarter of the size your upscaler
+  renders, as NVIDIA does it. Full, the default, is as before. (Not run in game.)
 - New (64-bit): **NRD Exact Light (Experimental)** (`RayTracedNrdExact`; Off / On; default Off; Ray Tracing, More Options, with Ray Tracing Denoiser at
   NRD and Ray Reconstruction off): NRD loses about 2% of the bounced light it cleans; On keeps it. It costs up to 2% of the ray tracing time
   on a fast card and video memory: 150 MB at 1080p, 260 MB at 1440p, 560 MB at 4K, half as much again with ReSTIR PT. Without room for it NRD stays as
@@ -77,10 +79,15 @@
   start when all of them are ready, after 60 pictures at the latest; until then you see the game's own light. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m),
-  Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
+  Water Caustics 0.5 (was 1; 32-bit), Ray-Traced Shadow Softness, Rarer Objects in the
   Rays on (64-bit), and SHaRC, Own Sky Rays and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
+  old default, goes on once; turn it off again if you liked that better. (Not run in game.)
+- Changed (64-bit): **Water Caustics** are now the sunlight that the game's own waves bend onto the beds of battle rivers, lakes and
+  shallow seas, on by default at 1, as in nature. They cost about 1 ms near water at 4K; RT/PT Quality's Low and Reset turn them off.
+  (Not run in game.)
 - Changed: when NVIDIA's runtime refuses DLSS (not enough video memory, say), it is asked once more, then FSR is tried in its
   place and the Graphics page says why. Another upscaling mode, preset or resolution tries DLSS again. (Not run in game.)
 - Changed: another upscaling mode or preset lets the old DLSS go before the new one is made, so the change needs less video
@@ -251,6 +258,9 @@
   saved levels is `graphics_page.hpp` `RunLevelRule`. Radiance Cache Updates: `dlaa_helper/rt_sharc_host.hpp` `SharcTarget`, RTX Remix's grid
   that follows the number of records (`test/tw_sharc_update` part 4). A default of a row in a table changes through a new table, not through `ClearSavedRows`.
   Test: `test/tw_quality_levels`.
+- The levels are the same for every card (2026-12-26): what Low saves only without Ray Reconstruction (Light Bounce's Resolution at Half,
+  Balanced ReSTIR Light at Basic) does nothing while it runs. **Auto RT/PT Quality** writes the helper's `rt_volume_auto` (RTX Remix's rule by the
+  card, `rt_d3d12.hpp` `smoke_light_auto_`) as a level once, when pressed.
 
 ## Dev, trees in the wind (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -299,14 +309,15 @@
   Steadier Water Reflections and our own smoothing rest too.
 - Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17.
 
-## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game, off)
+## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game; on since 12-26)
 
-- New: **Water Caustics** can be the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
+- New: **Water Caustics** is the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
   lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed. NVIDIA's photon footprints
   ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 110 MB of video memory, 135 MB
   near rivers, given back about a minute after the last battle water.
-- Off until its look in the game is settled: `water_light.hpp` `SHOWN`. A start with `RENODX_TW_WATER_LIGHT=1` in the environment
-  shows it. Where it is shown the row's default is 1 (the light as it is), and a saved 0.5 becomes 1 once.
+- The row's default is 1 (the light as it is); a saved 0.5, the old pattern's default, becomes 1 once. RT/PT Quality's Low turns it off,
+  and a level above gives back what Low took. Measured at 4K on an RTX 5090: 0.8 ms at a lake, 1.1 ms at a river, 0.4 ms with no water in
+  the view.
 - Test: `test/tw_water_light`.
 
 ## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not installed, not run in game)

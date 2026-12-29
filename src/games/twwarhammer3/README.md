@@ -142,6 +142,8 @@
   Ultra quality: bounce light right beside objects is no longer a little dark. A little heavier than Basic. A preset saved at
   Basic, the old default, takes it once; pick Basic again under Global Illumination's More Options if you want it. Off stays.
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
+  old default, goes on once; turn it off again if you liked that better. (Not run in game.)
 - Changed: saved values of the denoiser (now NVIDIA's NRD), Light Through Banners, Coloured Shadows, Water Caustics and Sky
   Debanding go back to the standard once.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced

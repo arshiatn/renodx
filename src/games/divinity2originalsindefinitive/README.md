@@ -12,6 +12,8 @@ never mix its shaders with another build's.
 - Fixed: with Ray-Traced Reflections or Specular Occlusion on, path-traced bounce light no longer loses the sun, the sky and surface
   colours out of view. (Not run in game.)
 - Fixed: with either of them on, Path-Traced Ambient no longer goes black while Steady Bounce Light is off. (Not run in game.)
+- Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
+  old default, goes on once; turn it off again if you liked that better. (Not run in game.)
 
 ## Modes
 

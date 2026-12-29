@@ -43,10 +43,6 @@ namespace twattila::water_light {
 
 using Microsoft::WRL::ComPtr;
 
-// Whether the row shows it: false until its look in the game is settled, the row keeps the tile (water_effects::water_caustics). A
-// start with RENODX_TW_WATER_LIGHT in its environment shows it whatever this says.
-constexpr bool SHOWN = false;
-
 namespace internal {
 
 // water_light.hlsli's.

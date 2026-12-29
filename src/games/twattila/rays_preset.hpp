@@ -144,23 +144,21 @@ struct LevelTable {
   std::span<const LevelRow> rows;
 };
 
-// ATN's choice, this one line: Low switches Ray Reconstruction off [NV: "Beyond the High-End", slides 14, 18, 60: an 8 GB RTX 3060
-// with NRD, DLSS and half-size rays; Isaac Lab 2.2.0 performance.kit]. False: on at every level [NV: dxvk-remix rtx_options.h:513,
-// RTXPT CommandLine.h:51]; what only pays without it (half-size bounce, effects at the render size, Basic sharing) goes with it.
-constexpr bool LOW_WITHOUT_RAY_RECONSTRUCTION = true;
-
-// The two rows that a level does not simply write (graphics_page.hpp FitsLevel, WriteLevel).
+// The three rows that a level does not simply write (graphics_page.hpp FitsRow, WriteLevel).
 constexpr std::string_view RECONSTRUCTION_ROW = "AntiAliasingRayReconstruction";
 constexpr std::string_view REFLECTIONS_ROW = "RayTracedReflections";
+constexpr std::string_view CAUSTICS_ROW = "WaterCaustics";
 
 // Table 1. Which rows make up Low, and which step stands at which level: [OURS OP-434: no program's list can be taken whole].
 // Numbers, not RAYS_PRESET's: a released table stays as it is when the button changes (a test holds the newest High to the button).
+// The same for every card: a value for one card would be the wrong one as soon as the player takes another upscaler. What pays only
+// without Ray Reconstruction (Low's half-size bounce and Basic sharing) does nothing while it runs.
 inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
-    {RECONSTRUCTION_ROW, {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 2.f, 2.f, 2.f, 2.f}},  // 0: off, else on
-    {"RayTracedLightBounceResolution", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 0.f, 0.f, 0.f, 0.f}},  // [NV: the same talk, slides 60, 61]
-    {"AntiAliasingEffectsAtOutput", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 1.f, 1.f, 1.f, 1.f}},  // on, it takes the half size back
+    {RECONSTRUCTION_ROW, {1.f, 1.f, 1.f, 1.f}},  // [NV: dxvk-remix rtx_options.h:513, and none of her levels writes it; RTXPT CommandLine.h:51]
+    {"RayTracedLightBounceResolution", {1.f, 0.f, 0.f, 0.f}},  // half of the rendered size [NV: "Beyond the High-End", slides 60, 61]
+    {"AntiAliasingEffectsAtOutput", {1.f, 1.f, 1.f, 1.f}},
     {REFLECTIONS_ROW, {0.f, 1.f, 1.f, 1.f}},  // graphics_page.hpp WriteLevel: only where they are rays, back only where Low took them
-    {"RayTracedReuseBalanced", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 2.f, 1.f, 2.f, 2.f}},  // [NV: dxvk-remix rtx_options.cpp:440, :502, :521]
+    {"RayTracedReuseBalanced", {1.f, 1.f, 2.f, 2.f}},  // [NV: dxvk-remix rtx_options.cpp:440, :502, :521]
     {"PathTracingBounces", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXPT SampleUI.cpp:54-81], one less than hers: the surfaces past the first
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXDI FullSample UserInterface.cpp:366-426]
     {"RayTracedSharcUpdates", {0.f, 0.f, 1.f, 2.f}},  // [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.cpp:104-131], hers has no Low
@@ -168,6 +166,8 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     // Unbiased is held against it by picture (R-3267).
     {"RayTracedTorchQuality", {0.f, 0.f, 0.f, 2.f}},
     {"RayTracedNrdExact", {0.f, 0.f, 0.f, 0.f}},  // who runs NRD in Ray Reconstruction's place has a weak card (ATN 12-28)
+    // [OURS: about 1 ms near water that slower cards save (ATN 2026-12-26)] As the reflections: Low takes them, back only where it took them.
+    {CAUSTICS_ROW, {0.f, 1.f, 1.f, 1.f}},
 });
 
 // Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp

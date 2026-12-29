@@ -373,12 +373,14 @@ inline void ChooseReflections(int method) {
 constexpr const char* LEVEL_KEY = "RayTracingQuality";             // the level last chosen (QualityLevel); Custom is never saved
 constexpr const char* LEVEL_TABLE_KEY = "RayTracingQualityTable";  // the table its rows were written with; 0: no key yet
 constexpr const char* LEVEL_REFLECTIONS_KEY = "RayTracingQualityReflections";  // 1 at Low: it took the ray-traced reflections
+constexpr const char* LEVEL_CAUSTICS_KEY = "RayTracingQualityCaustics";  // at Low: Water Caustics' strength before it took them
 
-// RT/PT Quality's three saved rows, and what RunLevelRule needs. All of it on the present's thread, as the page.
+// RT/PT Quality's four saved rows, and what RunLevelRule needs. All of it on the present's thread, as the page.
 struct LevelState {
   float chosen = LEVEL_NONE;
   float table = 0.f;
   float took_reflections = 0.f;
+  float took_caustics = 0.f;
   bool rule_due = true;  // at the start and after each change of slot
   std::optional<Bindings> page;
 
@@ -386,21 +388,18 @@ struct LevelState {
 };
 static LevelState level_state;
 
-// Whether a row stands as `level` writes it. One the game or the card lacks is not asked. Ray Reconstruction: both of its steps are
-// on, and at Low it is ReSTIR PT's to have (WriteLevel). Reflections at Low alone: above it their method is the player's.
-inline bool FitsRow(const Bindings& b, const LevelRow& row, int level) {
+// Whether a row stands as `level` writes it. One the game or the card lacks is not asked. Ray Reconstruction: on, whichever model.
+// Reflections and Water Caustics at Low alone: above it they are the player's.
+inline bool FitsRow(const LevelRow& row, int level) {
   const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
   if (setting == nullptr) return true;
-  const float wanted = row.values[level - 1];
-  if (row.key == RECONSTRUCTION_ROW) {
-    return !dlaa_bridge::OnNvidia() || (wanted == 0.f && GiMethodOf(b) == GI_UNIFIED) || (wanted != 0.f) == (setting->GetValue() != 0.f);
-  }
-  return (row.key == REFLECTIONS_ROW && level != LEVEL_LOW) || setting->GetValue() == wanted;
+  if (row.key == RECONSTRUCTION_ROW) return !dlaa_bridge::OnNvidia() || setting->GetValue() != 0.f;
+  return (level != LEVEL_LOW && (row.key == REFLECTIONS_ROW || row.key == CAUSTICS_ROW)) || setting->GetValue() == row.values[level - 1];
 }
 
 // Whether the settings stand as `level` of `table` writes them.
-inline bool FitsLevel(const Bindings& b, const LevelTable& table, int level) {
-  return std::ranges::all_of(table.rows, [&](const LevelRow& row) { return FitsRow(b, row, level); });
+inline bool FitsLevel(const LevelTable& table, int level) {
+  return std::ranges::all_of(table.rows, [level](const LevelRow& row) { return FitsRow(row, level); });
 }
 
 // The newest table's rows for `level`, the level and the table's number.
@@ -410,13 +409,8 @@ inline void WriteLevel(const Bindings& b, int level) {
   for (const LevelRow& row : LEVEL_TABLES.front().rows) {
     const float value = row.values[level - 1];
     if (row.key == RECONSTRUCTION_ROW) {
-      if (!dlaa_bridge::OnNvidia()) continue;
-      // ReSTIR PT takes neither the half-size bounce nor the cheaper sun rays, all that Low saves without Ray Reconstruction, and
-      // NRD at full size costs more than it.
-      if (value == 0.f && GiMethodOf(b) != GI_UNIFIED) {
-        values.emplace_back(row.key, 0.f);
-      } else if (b.aa->ray_reconstruction == 0.f) {
-        values.emplace_back(row.key, 2.f);
+      if (dlaa_bridge::OnNvidia() && b.aa->ray_reconstruction == 0.f) {  // on, the model is the player's
+        values.emplace_back(row.key, value);
       }
     } else if (row.key == REFLECTIONS_ROW) {
       if (level == LEVEL_LOW && ReflectionMethodOf(b) == REFLECTION_RAYS) {
@@ -427,6 +421,16 @@ inline void WriteLevel(const Bindings& b, int level) {
           ChooseReflections(REFLECTION_RAYS);
         }
         values.emplace_back(LEVEL_REFLECTIONS_KEY, 0.f);
+      }
+    } else if (row.key == CAUSTICS_ROW) {
+      if (!FitsRow(row, level)) {  // at Low alone
+        values.emplace_back(LEVEL_CAUSTICS_KEY, renodx::utils::settings::FindSetting(std::string(row.key))->GetValue());
+        values.emplace_back(row.key, value);
+      } else if (leaves_low) {
+        if (level_state.took_caustics != 0.f && FitsRow(row, LEVEL_LOW)) {  // else turned on by hand at Low: they stay
+          values.emplace_back(row.key, level_state.took_caustics);
+        }
+        values.emplace_back(LEVEL_CAUSTICS_KEY, 0.f);
       }
     } else {
       values.emplace_back(row.key, value);
@@ -445,14 +449,11 @@ inline bool TorchQualityActs(const Bindings& b, bool reconstructs, bool restir_p
   return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && rt_scene::TorchDiOn(*b.rt, reconstructs) && !real && b.rt->light_count != 3.f;
 }
 
-// Whether a row does something, asked of what `level` would make of the page: at Low, without Ray Reconstruction, today's page would
-// offer a Medium that is High again once chosen.
+// Whether a row does something, asked of what `level` would make of the page: every level turns Ray Reconstruction on where it can run.
 inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   const int gi = GiMethodOf(b);
   const bool rays_reflect = ReflectionMethodOf(b) == REFLECTION_RAYS || level_state.took_reflections != 0.f;
-  const bool can_reconstruct = dlaa_bridge::OnNvidia() && b.aa->method == 5.f && !dlaa_bridge::DlssRefused() && !dlaa_bridge::bridge.rr_refused;
-  const float reconstruction = std::ranges::find(LEVEL_TABLES.front().rows, RECONSTRUCTION_ROW, &LevelRow::key)->values[level - 1];
-  const bool reconstructs = can_reconstruct && (reconstruction != 0.f || gi == GI_UNIFIED);
+  const bool reconstructs = dlaa_bridge::OnNvidia() && b.aa->method == 5.f && !dlaa_bridge::DlssRefused() && !dlaa_bridge::bridge.rr_refused;
   // The mode, or ReSTIR PT with NRD in ReSTIR GI's place (rt_scene::SettingsOf).
   const auto bounce_pt = [&b, reconstructs] {
     feature_settings::AaSliders aa = *b.aa;
@@ -463,7 +464,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
                        && rt_scene::UnifiedOn(*b.rt, AoMethodOf(b) == AO_PATHS && !screen_space_shadows::AmbientNotAsExpected(), reconstructs);
   const bool restir_pt = unified || bounce_pt();
   if (key == RECONSTRUCTION_ROW) {
-    return can_reconstruct
+    return reconstructs
            && (ShadowMethodOf(b) == SHADOW_RAYS || AoMethodOf(b) >= AO_RAYS || gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
   }
   if (key == "RayTracedLightBounceResolution") return gi >= GI_RAYS && !reconstructs && !restir_pt;
@@ -480,6 +481,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   if (key == "RayTracedNrdExact") {
     return !reconstructs && rt_scene::HelperDenoises(*b.rt, false) && (gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
   }
+  // Water Caustics is no ray's: Low is not offered for it alone.
   return key == "PathTracedUnifiedQuality" && restir_pt;
 }
 
@@ -502,9 +504,9 @@ inline std::vector<int> OfferedLevels(const Bindings& b) {
 // The level the page stands at: the saved one while its rows fit it; without one the offered level whose rows fit, those that do
 // something: ray-traced sun shadows alone are High's whatever the light cache's row says. LEVEL_NONE: Custom.
 inline int CurrentLevel(const Bindings& b, const std::vector<int>& offered) {
-  if (const int saved = level_state.Chosen(); saved != LEVEL_NONE) return FitsLevel(b, LEVEL_TABLES.front(), saved) ? saved : LEVEL_NONE;
+  if (const int saved = level_state.Chosen(); saved != LEVEL_NONE) return FitsLevel(LEVEL_TABLES.front(), saved) ? saved : LEVEL_NONE;
   const auto fits = [&b](int level) {
-    return std::ranges::all_of(LEVEL_TABLES.front().rows, [&](const LevelRow& row) { return FitsRow(b, row, level) || !RowActs(b, row.key, level); });
+    return std::ranges::all_of(LEVEL_TABLES.front().rows, [&](const LevelRow& row) { return FitsRow(row, level) || !RowActs(b, row.key, level); });
   };
   // High first: a page with nothing of the levels on it but defaults is High's.
   if (fits(LEVEL_HIGH)) return LEVEL_HIGH;
@@ -527,7 +529,7 @@ inline void RunLevelRule() {
   if (level_state.table == 0.f) {
     // No key yet: of the levels only the RT/PT button's can have been pressed. Its methods are asked too: most of High's rows stand
     // at their defaults, so ray-traced sun shadows alone would count.
-    const auto fitting = std::ranges::find_if(LEVEL_TABLES, [&b](const LevelTable& table) { return FitsLevel(b, table, LEVEL_HIGH); });
+    const auto fitting = std::ranges::find_if(LEVEL_TABLES, [](const LevelTable& table) { return FitsLevel(table, LEVEL_HIGH); });
     if (fitting != LEVEL_TABLES.end() && ShadowMethodOf(b) == SHADOW_RAYS && AoMethodOf(b) == AO_PATHS && GiMethodOf(b) == GI_PATHS
         && ReflectionMethodOf(b) == REFLECTION_RAYS) {
       own = &*fitting;
@@ -535,9 +537,9 @@ inline void RunLevelRule() {
     level = (own != nullptr) ? LEVEL_HIGH : LEVEL_NONE;
   } else if (level != LEVEL_NONE && level_state.table < static_cast<float>(newest.number)) {
     const auto written_with = std::ranges::find(LEVEL_TABLES, static_cast<int>(level_state.table), &LevelTable::number);
-    if (FitsLevel(b, newest, level)) {
+    if (FitsLevel(newest, level)) {
       own = &newest;
-    } else if (written_with != LEVEL_TABLES.end() && FitsLevel(b, *written_with, level)) {
+    } else if (written_with != LEVEL_TABLES.end() && FitsLevel(*written_with, level)) {
       own = &*written_with;
     }
     if (own == nullptr) return;  // changed by hand
@@ -546,11 +548,12 @@ inline void RunLevelRule() {
   }
   // A row that joined since: the slot's section holds it only if somebody wrote it there (every save writes every row). One that stood
   // before it joined is in every section: untouched while it is at its default.
-  const bool new_rows_untouched = own == nullptr || std::ranges::all_of(newest.rows, [own](const LevelRow& row) {
+  const bool new_rows_untouched = own == nullptr || std::ranges::all_of(newest.rows, [own, level](const LevelRow& row) {
     float saved = 0.f;
     const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
     return setting == nullptr || std::ranges::find(own->rows, row.key, &LevelRow::key) != own->rows.end()
            || (row.stood && setting->IsUsingDefault())
+           || (row.key == CAUSTICS_ROW && level != LEVEL_LOW)  // the player's there: WriteLevel leaves it
            || !reshade::get_config_value(nullptr, renodx::utils::settings::GetCurrentPresetName().c_str(), std::string(row.key).c_str(), saved);
   });
   if (own != nullptr && own != &newest && new_rows_untouched) {
@@ -697,6 +700,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   ClearSavedRows(1, {"AntiAliasingTextureLodBiasTrilinear", "ssao_auto_thickness", "light_bounce_auto_thickness"}, "GraphicsPageRevision");
   ClearSavedRows(2, {"Reflex"}, "GraphicsPageRevision");
   MoveSavedRayReconstruction();
+  // 2, on by default: a saved Off is the old default's, since every save writes every row. An Off chosen after this start stays.
+  ClearSavedRows(2, {"AntiAliasingRayReconstruction"}, "RayReconstructionRevision", [](const std::string& preset) {
+    float saved = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "AntiAliasingRayReconstruction", saved) && saved != 0.f;
+  });
   if (b.fog_shadows_defaulted_on) {
     ClearSavedRows(1, {"RayTracedFogShadows", "RayTracedSpecularOcclusion"}, "GraphicsPageFogRevision", [](const std::string& preset) {
       constexpr std::array<const char*, 5> TRACED_METHODS = {"RayTracedSunShadows", "RayTracedAmbientOcclusion", "RayTracedPathAmbient",
@@ -1017,7 +1025,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     page.Take({.match = "AntiAliasingRayReconstruction", .section = section, .shown = dlss, .label = "DLSS Ray Reconstruction",
                .tooltip = "NVIDIA's denoiser for everything ray-traced: much less noise, heavier than DLSS alone. Rests without ray tracing.\n"
-                          "NVIDIA's Default: the preset NVIDIA picks. F: the one the RT/PT button sets.\n"
+                          "NVIDIA's Default (default): the preset NVIDIA picks. F: always preset F.\n"
                           "Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
                .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. V-Sync works with it; off: less lag.\n"
@@ -1245,18 +1253,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           },
       };
     };
-    // The level a button leaves (RT/PT Quality), and what Low changed in Anti-Aliasing, which the page's defaults leave out: without
-    // it a player who tried Low once would have rays without Ray Reconstruction the next time.
+    // The level a button leaves (RT/PT Quality), and the row of High's that stands in Anti-Aliasing, which the page's defaults leave out.
     const auto with_level = [b](Setting* button, int level) {
       if (b.quality_levels) {
-        button->on_change = [apply = button->on_change, b, level] {
-          const bool undoes_low = LOW_WITHOUT_RAY_RECONSTRUCTION && level_state.Chosen() == LEVEL_LOW;
+        button->on_change = [apply = button->on_change, level] {
           apply();
           Values values = {{LEVEL_KEY, static_cast<float>(level)}, {LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number)}};
-          if (undoes_low && dlaa_bridge::OnNvidia() && b.aa->ray_reconstruction == 0.f) {
-            values.emplace_back("AntiAliasingRayReconstruction", 2.f);
-          }
-          if (undoes_low || level == LEVEL_HIGH) {
+          if (level == LEVEL_HIGH) {
             values.emplace_back("AntiAliasingEffectsAtOutput", 1.f);
           }
           renodx::utils::settings::UpdateSettings(values);
@@ -1298,12 +1301,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       if (key == "WaterCaustics") value = b.water_caustics_preset;
     }
     auto* rays_preset = preset_button("RT/PT", b.texts->rays_tooltip, rays_values);
-    // Ray Reconstruction where it was off: the presets leave the rest of the upscaler alone, and without it the rays have
-    // only the built-in denoisers (ATN 2026-11-01: grass shadows flickering when moving). 2: F, as ATN plays. It follows the
+    // Ray Reconstruction where the player had it off: the presets leave the rest of the upscaler alone, and without it the rays
+    // have only the built-in denoisers (ATN 2026-11-01: grass shadows flickering when moving). 1: the row's default. It follows the
     // GPU, not the method: RT/PT pressed under TAA with DLSS chosen later keeps it; it does nothing off DLSS (AaSettings).
     rays_preset->on_change = [apply = rays_preset->on_change, b, nvidia] {
       apply();
-      if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 2.f}});
+      if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 1.f}});
     };
     page.Add(with_level(rays_preset, LEVEL_HIGH));
     if (b.quality_levels) {
@@ -1340,19 +1343,28 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .max = 1.f,
       });
+      settings->push_back(new Setting{
+          .key = LEVEL_CAUSTICS_KEY,
+          .binding = &level_state.took_caustics,
+          .default_value = 0.f,
+          .label = "RT/PT Quality's Water Caustics",
+          .section = section,
+          .max = 2.f,  // Water Caustics' own
+      });
       page.Keep(LEVEL_KEY);
       page.Keep(LEVEL_TABLE_KEY);
       page.Keep(LEVEL_REFLECTIONS_KEY);
+      page.Keep(LEVEL_CAUSTICS_KEY);
       // Its places are made at each draw: the offered levels, the one in use, and Custom only while it is so. At a Low that took the
       // reflections it stays live with nothing left that is ray-traced: the way back to them.
       const auto live = [ray_traced] { return ray_traced() || level_state.took_reflections != 0.f; };
+      static constexpr std::array<const char*, 5> NAMES = {"Custom", "Low", "Medium", "High", "Ultra"};
       auto* quality = new Setting{
           .value_type = SettingValueType::CUSTOM,
           .label = "RT/PT Quality",
           .section = section,
           .is_enabled = live,
           .on_draw = [b, live, places = std::vector<int>(), held = false]() mutable {
-            constexpr std::array<const char*, 5> NAMES = {"Custom", "Low", "Medium", "High", "Ultra"};
             std::vector<int> offered = OfferedLevels(b);
             const int current = CurrentLevel(b, offered);
             // The places stay while the slider is held: ImGui sets it from the mouse at every draw, and in a list made anew (Custom, its
@@ -1376,23 +1388,48 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           },
       };
       quality->is_visible = [quality, live] {
-        quality->tooltip = !live() ? "Turn ray tracing on first: RT/PT above."
-                           : LOW_WITHOUT_RAY_RECONSTRUCTION
-                               ? "How much ray tracing costs and shows. High: the RT/PT button.\n"
-                                 "Low: for slower cards such as an RTX 3060: reflections from the screen, coarser bounced light, no Ray Reconstruction.\n"
-                                 "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
-                                 "Medium: close to High, bounced light follows changes a little later.\n"
-                                 "Ultra: one more light bounce, slower.\n"
-                                 "Your upscaler and DLSS Preset stay as they are."
-                               : "How much ray tracing costs and shows. High: the RT/PT button.\n"
-                                 "Low: for slower cards such as an RTX 3060: reflections from the screen.\n"
-                                 "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
-                                 "Medium: close to High, bounced light follows changes a little later.\n"
-                                 "Ultra: one more light bounce, slower.\n"
-                                 "Your upscaler and DLSS Preset stay as they are.";
+        // The pairing with DLSS's modes: [NV: dxvk-remix rtx_dlss.cpp:102-134].
+        quality->tooltip = (live() ? "How much ray tracing costs and shows. High: the RT/PT button.\n"
+                                     "Low: for slower cards: reflections from the screen, one light bounce less, no Water Caustics;\n"
+                                     "without Ray Reconstruction coarser bounced light too.\n"
+                                     "RTX Remix pairs it with Performance at 1080p and Ultra Performance above.\n"
+                                     "Medium: close to High, bounced light follows changes a little later.\n"
+                                     "Ultra: one more light bounce, slower.\n"
+                                     "Your upscaler stays as it is. NVIDIA: turns Ray Reconstruction on."
+                                   : "Turn ray tracing on first: RT/PT above.");
         return true;
       };
       page.Add(quality);
+      // RTX Remix's level for this card [NV: dxvk-remix rtx_gpu_profile.cpp:176-235], the helper's word that Smoke Light's Auto takes too.
+      // [OURS OP-434: hers is written at her first start; here nothing is ray-traced then, and RT/PT is High: a button.]
+      static_assert(dlaa_bridge::RT_VOLUME_AUTO == uint32_t{LEVEL_NONE} && dlaa_bridge::RT_VOLUME_LOW == uint32_t{LEVEL_LOW}
+                        && dlaa_bridge::RT_VOLUME_MEDIUM == uint32_t{LEVEL_MEDIUM} && dlaa_bridge::RT_VOLUME_HIGH == uint32_t{LEVEL_HIGH}
+                        && dlaa_bridge::RT_VOLUME_ULTRA == uint32_t{LEVEL_ULTRA},
+                    "the helper's word is a level");
+      // LEVEL_NONE: not known yet, or nothing is ray-traced.
+      const auto card_level = [live] {
+        const auto* shared = dlaa_bridge::bridge.shared;
+        const uint32_t found = ((live() && shared != nullptr) ? shared->rt_volume_auto : dlaa_bridge::RT_VOLUME_AUTO);
+        return (found <= dlaa_bridge::RT_VOLUME_ULTRA) ? static_cast<int>(found) : LEVEL_NONE;
+      };
+      auto* automatic = new Setting{
+          .value_type = SettingValueType::BUTTON,
+          .label = "Auto RT/PT Quality",
+          .section = section,
+          .is_enabled = [card_level] { return card_level() != LEVEL_NONE; },
+          .on_change = [b, card_level] {
+            if (const int level = card_level(); level != LEVEL_NONE) {
+              WriteLevel(b, level);
+            }
+          },
+      };
+      automatic->is_visible = [automatic, card_level] {
+        const int level = card_level();
+        automatic->tooltip = (level != LEVEL_NONE ? std::string("Sets the level RTX Remix picks for a card like yours: ") + NAMES[level] + "."
+                                                  : "Known a moment after ray tracing has started.");
+        return true;
+      };
+      page.Add(automatic);
     }
     // The slider's places: the methods this game has, in ShadowMethod's order.
     std::vector<int> shadow_methods = {SHADOW_GAME};
@@ -2192,7 +2229,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_restir_pt(gi_traced), .label = "Rays"});
 #if defined(RENODX_TW_TRACED_GI_FORM)
     page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_restir_pt(gi_traced), .label = "Resolution",
-               .more_tooltip = finer_at_output + "\nSmall contact shadows follow it."});
+               .more_tooltip = "\nSmall contact shadows follow it."});
     const auto range_shown = [unified_on, gi_traced] { return unified_on() || gi_traced(); };  // one row for both forms
 #else
     page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_restir_pt(gi_traced), .label = "Resolution",

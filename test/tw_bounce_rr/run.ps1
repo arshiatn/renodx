@@ -5,6 +5,8 @@
 # test folder, the repository untouched): the gate without its Ray Reconstruction term (forced on), and the gate on the
 # evaluated state (dlaa_bridge's `reconstructing`, the design's rejected input); our Denoiser beside NRD's bounce, and it
 # standing down for the screen-space trace too (light_bounce.hpp's DenoiserSmooths); the shared noise pattern under Ray Reconstruction.
+# amd64: the gate table again as Attila 64 compiles it (its own size for the ray-traced bounce), and one planted fault of it: the render
+# scale's steps off that size.
 # -Include: another folder with embed\shaders.h, for a tree without a build of its own.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '')
 # build_cache: side by side
@@ -25,12 +27,13 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
-function Build-Test([string]$Exe, [string[]]$Overlay = @()) {
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O1 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @Overlay /I $repairRoot /I $embed /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\tests.cpp" /Fe:$Exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+function Build-Test([string]$Exe, [string[]]$Overlay = @(), [string[]]$Form = @()) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @Form "--target=$triple" /nologo /std:c++20 /EHsc /O1 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @Overlay /I $repairRoot /I $embed /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\tests.cpp" /Fe:$Exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw "Light Bounce RR test compile failed ($Exe)" }
 }
+$attila64 = @('/DRENODX_TW_TRACED_GI_FORM', '/DRT_LIGHT_LIST=1')
 # The mutants: one line of a header rewritten. Exactly one place must match, else the mutant tests nothing.
-$gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction || mode_at_every_pixel)'
+$gate = 'RayTracedLightBouncePerPixel(reconstructs || mode_at_every_pixel)'
 $smooths = '!(rays && dlaa_bridge::bridge.nrd_bounce);'
 $mutants = [ordered]@{
   forced_on = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(true)'
@@ -39,15 +42,19 @@ $mutants = [ordered]@{
   screen_as_nrd = 'light_bounce.hpp', $smooths, '!dlaa_bridge::bridge.nrd_bounce;'
   shared_pattern = 'light_bounce.hpp', 'reconstructing ? -static_cast<float>(1u', 'reconstructing ? static_cast<float>(1u'
 }
+if ($Architecture -eq 'amd64') {
+  $mutants.attila64_steps = 'light_bounce.hpp', 'PowerOfTwo((per_pixel ? 0.f : resolution), 3.f);', 'PowerOfTwo((per_pixel ? 0.f : (resolution - frame_history::EffectSteps())), 3.f);'
+}
 # Every program, before the first of them runs.
 function Build-Programs([string]$Step) {
   Build-Test 'bounce_rr.exe'
+  if ($Architecture -eq 'amd64') { Build-Test 'bounce_rr_attila64.exe' -Form $attila64 }
   foreach ($mutant in $mutants.GetEnumerator()) {
     $file, $right, $wrong = $mutant.Value
     $header = Join-Path $repairRoot "src\games\twattila\$file"
     $changed = Join-Path $testBuild "$($mutant.Key).hpp"
     Write-ChangedText $header $changed $right $wrong
-    Build-Test "bounce_rr_mutant_$($mutant.Key).exe" (Get-OverlayWords $header $changed)
+    Build-Test "bounce_rr_mutant_$($mutant.Key).exe" (Get-OverlayWords $header $changed) $(if ($mutant.Key -like 'attila64*') { $attila64 } else { @() })
   }
 }
 Build-Programs -Step build
@@ -55,6 +62,12 @@ Build-Programs -Step build
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed' }
 & (Join-Path $testBuild 'bounce_rr.exe') look
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (look key)' }
+if ($Architecture -eq 'amd64') {
+  & (Join-Path $testBuild 'bounce_rr_attila64.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (as Attila 64 compiles it)' }
+  & (Join-Path $testBuild 'bounce_rr_attila64.exe') look
+  if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (as Attila 64 compiles it, look key)' }
+}
 foreach ($mutant in $mutants.Keys) {
   & (Join-Path $testBuild "bounce_rr_mutant_$mutant.exe") | Select-Object -Last 1
   if ($LASTEXITCODE -ne 1) { throw "The mutant $mutant did not FAIL (exit $LASTEXITCODE): the test does not see it" }

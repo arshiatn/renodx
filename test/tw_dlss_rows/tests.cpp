@@ -4,7 +4,7 @@
 // D2 Auto (7, new): NVIDIA's table by the display's size [NV: RTX UI Developer Guidelines]: Quality at 1080p and 1440p,
 //    Performance at 4K, Ultra Performance above; FSR takes the share alone.
 // D3 a mode NGX gives no size for is not offered; Ultra Quality and Custom stay; all while the sizes are not known, and
-//    under FSR.
+//    under FSR. The sizes are the running model's (12-26): Ray Reconstruction is chosen by default and rests without rays.
 // D4 the page: Attila's DLSS Mode has 8 values (default 0), a game without has_dlss_auto 7; DLSS Input and DLSS Sharpness 0 by
 //    default, only where asked for; DLSS Input (12-22: it could only be seen behind a hidden test switch) shown whenever DLSS is
 //    picked, its values DLSS's place and colour: before the tone mapper, after it linear, after it the root; FSR's place its own.
@@ -151,7 +151,10 @@ int main() {
   block->render_sizes[bridge_api::RENDER_SIZES_DLSS][bridge_api::RENDER_SIZES_BALANCED] = {};
   const std::string modes = offered(dlss);
   const std::string other = offered({.method = 6.f});
+  const std::string resting = offered({.method = 5.f, .ray_reconstruction = 1.f});
+  bridge.reconstructing = true;
   const std::string reconstructing = offered({.method = 5.f, .ray_reconstruction = 1.f});
+  bridge.reconstructing = false;
   bridge.shared = nullptr;
   bridge.width = 0;
   bridge.height = 0;
@@ -159,6 +162,7 @@ int main() {
   bridge.input_height = 0;
   Check(modes == "1110111", "D3 Balanced without a size: not offered (" + modes + "), Ultra Quality without one still is");
   Check(other == "1111111" && reconstructing == "1111111", "D3 FSR, and Ray Reconstruction before its own answer: every mode offered");
+  Check(resting == modes, "D3 Ray Reconstruction chosen, nothing ray-traced: DLSS's own modes");
   // D4.
   feature::AaSliders sliders;
   const auto find = [](const std::vector<Setting*>& settings, const char* key) -> const Setting* {
@@ -173,6 +177,9 @@ int main() {
   Check(input != nullptr && input->default_value == 0.f && input->labels == std::vector<std::string>{"Before Tone Mapping", "After, Linear", "After, Square Root"},
         "D4 DLSS Input: NVIDIA's place by default");
   Check(sharpness != nullptr && sharpness->default_value == 0.f && sharpness->max == 1.f, "D4 DLSS Sharpness: 0 by default");
+  const Setting* reconstruction = find(attila, "AntiAliasingRayReconstruction");
+  Check(reconstruction != nullptr && reconstruction->default_value == 1.f && reconstruction->labels == std::vector<std::string>{"Off", "NVIDIA's Default", "F"},
+        "D4 DLSS Ray Reconstruction: NVIDIA's Default by default");
   sliders.method = 5.f;
   aa::internal::before_tone_map.store(true);
   const bool shown_before = input != nullptr && input->is_visible();
