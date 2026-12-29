@@ -234,6 +234,7 @@ struct Sliders {
   float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts)
+  float reflection_faint = 0.f;     // Skip Faint Reflections (Test): 0 off, 1 RTX Remix's rule, 2 NRD-Sample's share
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
 };
@@ -409,6 +410,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflection_squared_lobe = internal::whole_ready.load(std::memory_order_relaxed),
       .reflection_graze = sliders.reflection_graze != 0.f && !reflections_unified,
       .reflection_material = sliders.reflection_material == 0.f,
+      .reflection_faint = static_cast<uint32_t>(std::clamp(sliders.reflection_faint, 0.f, 2.f)),
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
       // its paths know no other torch light [NV: RTXDI FullSample App/SceneRenderer.cpp:1476: every light, every frame].
@@ -526,7 +528,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->fog_sky = !internal::host.fog_numbers.empty() && (aa->whole_reflections || (settings.light_bounce && settings.reflection_fog));
   aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;
   if (aa->whole_reflections && settings.reflection_squared_lobe) {
-    aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
+    constexpr std::array NVIDIA_MARKS = {anti_aliasing::SHINE_MARKS_NVIDIA, anti_aliasing::SHINE_MARKS_FAINT, anti_aliasing::SHINE_MARKS_SHARE};
+    aa->shine_marks = (settings.reflection_material ? NVIDIA_MARKS[settings.reflection_faint] : anti_aliasing::SHINE_MARKS_GAME);
   }
   const bool unified_nrd = settings.nrd && settings.unified;  // by the rows alone, as trace_guides
   aa->torch_di = settings.torch_di && settings.local_lights
@@ -4278,6 +4281,22 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                        "Game's Look: the game's own brightness.",
             .labels = {"NVIDIA", "Game's Look"},
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_visible = internal::WholeReflections,
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedReflectionFaint",
+            .binding = &sliders->reflection_faint,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Skip Faint Reflections (Test)",
+            .section = section,
+            .tooltip = "No reflection ray where a surface reflects next to nothing: faster, that little shine is lost.",
+            .labels = {"Off", "RTX Remix's Rule", "NRD Sample's Rule"},
+            // The unified paths under Ray Reconstruction bring the shine without the marks (dlaa_helper/rt_path.hlsli ReflectPixel).
+            .is_enabled = [sliders, aa] {
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->reflection_material == 0.f
+                     && !SettingsOf(*sliders, *aa, 1.f).reflections_unified;
+            },
             .is_visible = internal::WholeReflections,
         },
         new renodx::utils::settings::Setting{

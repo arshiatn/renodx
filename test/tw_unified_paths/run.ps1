@@ -470,6 +470,11 @@ $mutants = @(
      Edit = '(shine || tw_unified_mutant != 191)' },
   @{ N = 192; Gate = 33; File = 'rt_core.hpp'; What = 'NVIDIA''s material at Game''s Look'; Anchor = '(runtime.settings.reflection_material || tw_unified_mutant == 192)'
      Edit = '(runtime.settings.reflection_material || tw_unified_mutant == 192)' },
+  @{ N = 267; Gate = 21; File = 'rt_scene.hpp'; What = 'faint reflections skipped with the game''s look'; Anchor = '(settings.reflection_material ? NVIDIA_MARKS[settings.reflection_faint] : anti_aliasing::SHINE_MARKS_GAME)'
+     Edit = '((settings.reflection_material || (tw_unified_mutant == 267 && settings.reflection_faint != 0u)) ? NVIDIA_MARKS[tw_unified_mutant == 268 ? 0u : settings.reflection_faint] : anti_aliasing::SHINE_MARKS_GAME)' },
+  # 268's edit is mutant 267's line.
+  @{ N = 268; Gate = 21; File = 'rt_scene.hpp'; What = 'Skip Faint Reflections does nothing'; Anchor = '[tw_unified_mutant == 268 ? 0u : settings.reflection_faint]'
+     Edit = '[tw_unified_mutant == 268 ? 0u : settings.reflection_faint]' },
   @{ N = 193; Gate = 33; File = 'rt_core.hpp'; What = 'the haze with its row off'; Anchor = '(runtime.settings.reflection_fog || tw_unified_mutant == 193)'
      Edit = '(runtime.settings.reflection_fog || tw_unified_mutant == 193)' },
   @{ N = 194; Gate = 34; File = 'graphics_page.hpp'; What = 'rows the shared paths never read'; Anchor = 'return rays() && !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified; };'

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * R-2538 H1: Attila's three reflection blur shaders against the game's bytecode, the sky cube's copy, and the guides' marks and F0
- * for the whole reflections (B7), on the GPU. The
+ * for the whole reflections (B7, B8), on the GPU. The
  * bars and the controls are run.ps1's header (written before any data).
  * The scene: a G-buffer of 16 x 16 tiles with random reflectance, colour, gloss and material flags, a random normal a pixel
  * around its 2 x 2 tiles', random depths under a perspective camera, random light in the reflection buffer and in t47; of the
@@ -171,8 +171,11 @@ struct Scene {
   ComPtr<ID3D11ShaderResourceView> traced;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> traced_material;  // water not traced, traced
   std::vector<Ground> ground;
-  std::vector<uint8_t> reflectances;  // the G-buffer's bytes B7 judges by
+  std::vector<uint8_t> reflectances;  // the G-buffer's bytes B7 and B8 judge by
   std::vector<uint32_t> speculars;
+  std::vector<uint32_t> facings;
+  std::vector<uint32_t> colours;
+  std::vector<std::array<float, 2>> faintness;  // B8: the larger of the specular albedo and the Fresnel; the shine's share of the reflectance
   std::vector<std::array<uint8_t, 2>> stencil;
   ComPtr<ID3D11ShaderResourceView> game_stencil;
   ComPtr<ID3D11Buffer> camera;
@@ -237,6 +240,9 @@ struct Scene {
                MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth)};
     traced = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, rays);
     game_stencil = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R8G8_UINT, stencil);
+    facings = first;
+    colours = second;
+    Measure();
     for (const bool water_traced : {false, true}) {
       for (UINT y = 0; y < HEIGHT; ++y) {
         for (UINT x = 0; x < WIDTH; ++x) {
@@ -314,6 +320,65 @@ struct Scene {
     desc.BindFlags = 0;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     Must(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()), "CreateTexture2D staging");
+  }
+
+  // B8's surfaces: a reflectance of 0 to 24 / 255, a matte colour from black to white, one tile in sixteen the sky; the rest as it is.
+  void Dull() {
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const size_t pixel = size_t(y) * WIDTH + x;
+        const UINT tile_x = x / TILE;
+        const UINT tile_y = y / TILE;
+        if (Hash(tile_x, tile_y, 60) % 16 == 0) facings[pixel] &= 0xFF000000u;
+        reflectances[pixel] = uint8_t(Hash(tile_x, tile_y, 61) % 25);
+        const uint32_t dark = Hash(tile_x, tile_y, 62) % 9;  // the colour over 2 ^ 0 to 8
+        const uint32_t matte = Hash(tile_x, tile_y, 63);
+        colours[pixel] = ((matte & 0xFFu) >> dark) | ((((matte >> 8) & 0xFFu) >> dark) << 8) | ((((matte >> 16) & 0xFFu) >> dark) << 16) | (uint32_t(reflectances[pixel]) << 24);
+      }
+    }
+    gbuffer[0] = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, facings);
+    gbuffer[1] = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, colours);
+    Measure();
+  }
+
+  // B8's two numbers of every pixel from the G-buffer's bytes, written apart from the shader: DLSS-RR's EnvBRDFApprox2 (the guide's appendix;
+  // its bias x saturate(50 x F0.g)) and Schlick from F0 up to saturate(50 x F0.g), at the view of JudgeGuides' camera (its eye 3 behind the picture).
+  void Measure() {
+    faintness.resize(facings.size());
+    const auto channel = [](uint32_t texel, int index) { return ((texel >> (8 * index)) & 255u) / 255.0; };
+    constexpr std::array<double, 3> LUMINANCE = {0.2126, 0.7152, 0.0722};
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const size_t pixel = size_t(y) * WIDTH + x;
+        const std::array<double, 3> facing = {channel(facings[pixel], 0) * 2 - 1, channel(facings[pixel], 1) * 2 - 1, channel(facings[pixel], 2) * 2 - 1};
+        const std::array<double, 3> way = {-((x + 0.5) / WIDTH * 2 - 1), (y + 0.5) / HEIGHT * 2 - 1, -3.5};
+        const double lengths = std::sqrt((facing[0] * facing[0] + facing[1] * facing[1] + facing[2] * facing[2]) * (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]));
+        const double facing_view = (facing[0] * way[0] + facing[1] * way[1] + facing[2] * way[2]) / lengths;
+        const double gloss = channel(facings[pixel], 3);
+        const double rough = 1 - ((gloss <= 0.0031308) ? (12.92 * gloss) : (1.055 * std::pow(gloss, 1 / 2.4) - 0.055));
+        const double a = (rough * rough < 0.0016) ? 0.0 : (rough * rough);  // under it a mirror, its guide 0
+        const double c = std::abs(facing_view);
+        const double bias = (0.99044 - 1.28514 * c + a * (1.29678 - 0.755907 * c))
+                            / (1 + 2.92338 * c + 59.4188 * c * c * c + a * (20.3225 - 27.0302 * c + 222.592 * c * c * c) + a * a * a * (121.563 + 626.13 * c + 316.627 * c * c * c));
+        const double scale = (0.0365463 + 3.32707 * c + a * (9.0632 - 9.04756 * c))
+                             / (1 + 3.59685 * c * c - 1.36772 * c * c * c + a * (9.04401 - 16.3174 * c * c + 9.22949 * c * c * c)
+                                + a * a * a * (5.56589 + 19.7886 * c * c - 20.2123 * c * c * c));
+        const bool skin = (stencil[pixel][1] & 15u) == 3u;
+        const double reflectance = reflectances[pixel] / 255.0;
+        const auto head_on = [&](int index) { return reflectance * (skin ? 1.0 : channel(speculars[pixel], index)); };
+        const double far_end = std::clamp(50 * head_on(1), 0.0, 1.0);
+        double shine = 0;
+        double fresnel = 0;
+        double matte = 0;
+        for (int index = 0; index < 3; ++index) {
+          const double colour = channel(colours[pixel], index);
+          shine += LUMINANCE[index] * std::clamp(head_on(index) * std::max(scale, 0.0) + std::max(bias * far_end, 0.0), 0.0, 1.0);
+          fresnel += LUMINANCE[index] * (head_on(index) + (far_end - head_on(index)) * std::pow(1 - std::clamp(facing_view, 0.0, 1.0), 5));
+          matte += LUMINANCE[index] * (skin ? colour : (colour * colour * (1 - reflectance)));
+        }
+        faintness[pixel] = {float(std::max(shine, fresnel)), (shine + matte > 0) ? float(shine / (shine + matte)) : 1.f};
+      }
+    }
   }
 
   // The pass over the target's top left `width` x `height`, read back.
@@ -498,16 +563,28 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
   return verdict;
 }
 
-// B7: the guides (aa_rr_guides_models) with g_shine_marks 0, 1 and 2; `factor`: the game's own second blur (half size) on a flat
-// reflection of 1 without occlusion.
+// B7, B8: the guides (aa_rr_guides_models) with g_shine_marks 0 to 4; `factor`: the game's own second blur (half size) on a flat
+// reflection of 1 without occlusion; `plain`: what the shader without the rules of 3 and 4 writes with 0 (GuidesOut).
+struct GuidesOut {
+  std::vector<uint32_t> diffuse;
+  std::vector<uint32_t> specular;
+  std::vector<Half4> normals;
+  std::vector<uint8_t> roughness;
+  std::vector<uint16_t> hit_distance;
+  std::vector<std::array<uint8_t, 4>> f0;
+};
 struct GuidesVerdict {
   size_t marks = 0;  // normals' fourth channel off
   size_t f0 = 0;     // the F0 texture off
-  std::array<size_t, 5> seen = {};  // water, no shine for NVIDIA and for the game's look, for the game's look alone (skin), shining
-  [[nodiscard]] size_t Total() const { return marks + f0; }
+  size_t others = 0;  // another guide than the marks not `plain`'s, byte for byte
+  size_t near_limit = 0;  // within a rounding of a limit: not asked
+  // Water, no shine for NVIDIA and for the game's look, for the game's look alone (skin), shining; B8: marked by RTX Remix's rule alone, by
+  // NRD-Sample's alone, black-masked skin over the 1 %, sky.
+  std::array<size_t, 9> seen = {};
+  [[nodiscard]] size_t Total() const { return marks + f0 + others; }
 };
 
-GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const Picture& factor) {
+GuidesOut DrawGuides(const Scene& scene, ID3D11ComputeShader* shader, uint32_t marks) {
   const auto storage = [](DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture) {
     const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
                                        .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
@@ -535,7 +612,7 @@ GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const
   };
   std::array<ComPtr<ID3D11Texture2D>, 7> textures;
   std::array<ComPtr<ID3D11UnorderedAccessView>, 7> outputs;
-  constexpr std::array<DXGI_FORMAT, 7> FORMATS = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM,
+  constexpr std::array<DXGI_FORMAT, 7> FORMATS = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM,
                                                   DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
   std::array<ID3D11UnorderedAccessView*, 7> bound = {};
   for (size_t slot = 0; slot < FORMATS.size(); ++slot) {
@@ -544,45 +621,57 @@ GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const
     bound[slot] = outputs[slot].Get();
   }
   const auto sun = MakeInput(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<Float4>{{0.3f, 0.8f, -0.52f, 0.f}});
+  context->ClearState();
+  constexpr Float4 UNTOUCHED = {0.5f, 0.5f, 0.5f, 0.5f};
+  for (auto* view : bound) {
+    if (view != nullptr) context->ClearUnorderedAccessViewFloat(view, UNTOUCHED.data());
+  }
+  // anti_aliasing.hpp GuidesCamera.
+  struct {
+    std::array<Float4, 4> inverse = {Float4{1.f, 0.f, 0.f, 0.f}, Float4{0.f, 1.f, 0.f, 0.f}, Float4{0.f, 0.f, 1.f, 0.f}, Float4{0.f, 0.f, 0.f, 1.f}};
+    Float4 eye = {0.f, 0.f, -3.f, 0.f};
+    std::array<float, 2> inverse_size = {1.f / WIDTH, 1.f / HEIGHT};
+    float water_roughness = 0.f;
+    uint32_t squared_lobe = 1;
+    std::array<uint32_t, 4> water = {};  // the guide, its motion, the census, the late layers
+    std::array<uint32_t, 4> marks = {};
+  } values;
+  values.marks[0] = marks;
+  static_assert(sizeof(values) == 128);
+  const ComPtr<ID3D11Buffer> constants = MakeConstants(&values, sizeof(values));
+  const std::array<ID3D11ShaderResourceView*, 3> inputs = {scene.gbuffer[0].Get(), scene.gbuffer[1].Get(), scene.gbuffer[2].Get()};
+  const std::array<ID3D11ShaderResourceView*, 2> own = {scene.game_stencil.Get(), sun.Get()};
+  context->CSSetShader(shader, nullptr, 0);
+  context->CSSetShaderResources(0, 3, inputs.data());
+  context->CSSetShaderResources(11, 2, own.data());
+  context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, UINT(bound.size()), bound.data(), nullptr);
+  context->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
+  GuidesOut out;
+  read(textures[0].Get(), &out.diffuse);
+  read(textures[1].Get(), &out.specular);
+  read(textures[2].Get(), &out.normals);
+  read(textures[3].Get(), &out.roughness);
+  read(textures[5].Get(), &out.hit_distance);
+  read(textures[6].Get(), &out.f0);
+  return out;
+}
+
+GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const Picture& factor, const GuidesOut& plain) {
   GuidesVerdict verdict;
   std::vector<Half4> without;
-  for (const uint32_t marks : {0u, 1u, 2u}) {
-    context->ClearState();
-    constexpr Float4 UNTOUCHED = {0.5f, 0.5f, 0.5f, 0.5f};
-    for (auto* view : bound) {
-      if (view != nullptr) context->ClearUnorderedAccessViewFloat(view, UNTOUCHED.data());
-    }
-    // anti_aliasing.hpp GuidesCamera.
-    struct {
-      std::array<Float4, 4> inverse = {Float4{1.f, 0.f, 0.f, 0.f}, Float4{0.f, 1.f, 0.f, 0.f}, Float4{0.f, 0.f, 1.f, 0.f}, Float4{0.f, 0.f, 0.f, 1.f}};
-      Float4 eye = {0.f, 0.f, -3.f, 0.f};
-      std::array<float, 2> inverse_size = {1.f / WIDTH, 1.f / HEIGHT};
-      float water_roughness = 0.f;
-      uint32_t squared_lobe = 1;
-      std::array<uint32_t, 4> water = {};  // the guide, its motion, the census, the late layers
-      std::array<uint32_t, 4> marks = {};
-    } values;
-    values.marks[0] = marks;
-    static_assert(sizeof(values) == 128);
-    const ComPtr<ID3D11Buffer> constants = MakeConstants(&values, sizeof(values));
-    const std::array<ID3D11ShaderResourceView*, 3> inputs = {scene.gbuffer[0].Get(), scene.gbuffer[1].Get(), scene.gbuffer[2].Get()};
-    const std::array<ID3D11ShaderResourceView*, 2> own = {scene.game_stencil.Get(), sun.Get()};
-    context->CSSetShader(shader, nullptr, 0);
-    context->CSSetShaderResources(0, 3, inputs.data());
-    context->CSSetShaderResources(11, 2, own.data());
-    context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
-    context->CSSetUnorderedAccessViews(0, UINT(bound.size()), bound.data(), nullptr);
-    context->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
-    std::vector<Half4> normals;
-    std::vector<std::array<uint8_t, 4>> f0;
-    read(textures[2].Get(), &normals);
-    read(textures[6].Get(), &f0);
+  for (const uint32_t marks : {0u, 1u, 2u, 3u, 4u}) {
+    const GuidesOut out = DrawGuides(scene, shader, marks);
+    const auto& [diffuse, specular_albedo, normals, roughness, hit_distance, f0] = out;
     if (marks == 0) without = normals;
     for (size_t pixel = 0; pixel < normals.size(); ++pixel) {
+      verdict.others += (diffuse[pixel] == plain.diffuse[pixel] && specular_albedo[pixel] == plain.specular[pixel] && roughness[pixel] == plain.roughness[pixel]
+                         && hit_distance[pixel] == plain.hit_distance[pixel] && f0[pixel] == plain.f0[pixel]) ? 0 : 1;
+      const bool sky = (scene.facings[pixel] & 0xFFFFFFu) == 0u;
       const uint32_t stencil = scene.stencil[pixel][1];
       const uint32_t model = stencil & 15u;  // aa_rr_guides.cs_5_0.hlsl `model`: the G-buffer's surface kinds
       const bool skin = model == 3u;
-      const bool water = scene.ground[pixel].water && model <= 1u;
+      const bool water = !sky && scene.ground[pixel].water && model <= 1u;
       const uint32_t colour = scene.speculars[pixel] & 0xFFFFFFu;
       const bool dark = scene.reflectances[pixel] == 0 || (!skin && colour == 0u);
       const bool game_dark = factor[pixel][0] == 0.f && factor[pixel][1] == 0.f && factor[pixel][2] == 0.f;
@@ -594,18 +683,32 @@ GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const
         expected = (skin && today == id + 4.f) ? today : id;
       } else if (water) {
         expected = -1.f;
+      } else if (sky) {
+        expected = today;
       } else {
-        expected = today + (((marks == 1u) ? dark : game_dark) ? 8.f : 0.f);
+        const auto& [largest, share] = scene.faintness[pixel];
+        const std::array<bool, 5> unlit = {false, dark, game_dark, dark || largest <= 0.01f, dark || share < 0.005f};
+        // The shader's single precision against this double: 0.2 % of either limit.
+        if (!dark && ((marks == 3u && std::abs(largest - 0.01f) <= 2.e-5f) || (marks == 4u && std::abs(share - 0.005f) <= 1.e-5f))) {
+          ++verdict.near_limit;
+          continue;
+        }
+        expected = today + (unlit[marks] ? 8.f : 0.f);
+        verdict.seen[5] += (marks == 3u && unlit[3] && !dark) ? 1 : 0;
+        verdict.seen[6] += (marks == 4u && unlit[4] && !dark) ? 1 : 0;
+        verdict.seen[7] += (marks == 3u && skin && colour == 0u && !unlit[3]) ? 1 : 0;
       }
       verdict.marks += (XMConvertHalfToFloat(normals[pixel][3]) == expected && normals[pixel][0] == without[pixel][0]
                         && normals[pixel][1] == without[pixel][1] && normals[pixel][2] == without[pixel][2]) ? 0 : 1;
       bool right = f0[pixel][3] == (water ? 255 : 0);
       for (int channel = 0; channel < 3; ++channel) {
-        const double specular = skin ? 1.0 : double((colour >> (8 * channel)) & 255u) / 255.0;
+        const double specular = sky ? 0.0 : (skin ? 1.0 : double((colour >> (8 * channel)) & 255u) / 255.0);
         right = right && std::abs(f0[pixel][channel] / 255.0 - std::pow(scene.reflectances[pixel] / 255.0 * specular, 1.0 / 2.2)) <= 1.0 / 255.0;
       }
       verdict.f0 += right ? 0 : 1;
-      if (marks == 0) {
+      if (marks == 0 && sky) {
+        ++verdict.seen[8];
+      } else if (marks == 0) {
         ++verdict.seen[water ? 0 : (dark ? 1 : 4)];
         verdict.seen[2] += (!water && game_dark) ? 1 : 0;
         verdict.seen[3] += (!water && game_dark && !dark) ? 1 : 0;
@@ -843,19 +946,31 @@ int main(int argc, char** argv) {
     }
     {
       const ComPtr<ID3D11PixelShader> game = LoadPixelShader(game_folder + cells[3].game + ".ps_4_0.cso");
-      const Picture factor = scene.Draw(game.Get(), cells[3], {.flat = true, .open = true}, WIDTH, HEIGHT);
-      for (const std::string name : {"guides", "guides.red", "guides.f0", "guides.gamma", "guides.water", "guides.sheet"}) {
+      const auto load_guides = [&](const std::string& name) {
         const std::vector<char> code = ReadFile(our_folder + name + ".cso");
         ComPtr<ID3D11ComputeShader> shader;
         Must(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()), name);
-        const GuidesVerdict verdict = JudgeGuides(scene, shader.Get(), factor);
-        const bool clean = verdict.Total() == 0 && *std::ranges::min_element(verdict.seen) >= 100000;
-        const bool right = (name == "guides") ? clean : (verdict.Total() != 0);
-        std::printf("%s B7 %s: marks %zu off, F0 %zu off (water %zu, no shine %zu, in the game's look %zu, there alone %zu, shining %zu)%s\n",
-                    right ? "PASS" : "FAIL", name.c_str(), verdict.marks, verdict.f0, verdict.seen[0], verdict.seen[1], verdict.seen[2], verdict.seen[3],
-                    verdict.seen[4], (name == "guides") ? "" : " (a control)");
-        failures += right ? 0 : 1;
-      }
+        return shader;
+      };
+      const auto judge = [&](const char* bar, const Scene& surfaces, size_t kinds, const std::vector<std::string>& names) {
+        const Picture factor = surfaces.Draw(game.Get(), cells[3], {.flat = true, .open = true}, WIDTH, HEIGHT);
+        const GuidesOut plain = DrawGuides(surfaces, load_guides("guides.plain").Get(), 0);
+        for (const std::string& name : names) {
+          const GuidesVerdict verdict = JudgeGuides(surfaces, load_guides(name).Get(), factor, plain);
+          const bool enough = *std::min_element(verdict.seen.begin(), verdict.seen.begin() + kinds) >= 100000 && verdict.near_limit <= WIDTH * HEIGHT / 100;
+          const bool right = (name == "guides") ? (verdict.Total() == 0 && enough) : (verdict.Total() != 0);
+          std::printf("%s %s %s: marks %zu off, F0 %zu off, the other guides %zu off, at a limit %zu (water %zu, no shine %zu, in the game's look %zu, there alone %zu, "
+                      "shining %zu; by the 1 %% alone %zu, by the share alone %zu, black-masked skin that shines %zu, sky %zu)%s\n",
+                      right ? "PASS" : "FAIL", bar, name.c_str(), verdict.marks, verdict.f0, verdict.others, verdict.near_limit, verdict.seen[0], verdict.seen[1],
+                      verdict.seen[2], verdict.seen[3], verdict.seen[4], verdict.seen[5], verdict.seen[6], verdict.seen[7], verdict.seen[8], (name == "guides") ? "" : " (a control)");
+          failures += right ? 0 : 1;
+        }
+      };
+      judge("B7", scene, 5, {"guides", "guides.red", "guides.f0", "guides.gamma", "guides.water", "guides.sheet"});
+      Scene dull = scene;
+      dull.Dull();
+      judge("B8", dull, 9, {"guides", "guides.faint_albedo", "guides.faint_limit", "guides.faint_far", "guides.faint_alpha", "guides.share_limit", "guides.share_matte",
+                            "guides.albedo_dark", "guides.f0_twice", "guides.skin", "guides.sky", "guides.water_left"});
     }
     for (const std::string& name : {"copy", "copy.face", "copy.side", "copy.seen_one", "copy.seen_face", "copy.block", "copy.first", "copy.slice", "copy.small"}) {
       const std::vector<char> code = ReadFile(our_folder + name + ".cso");

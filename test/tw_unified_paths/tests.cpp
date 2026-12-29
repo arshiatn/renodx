@@ -1750,6 +1750,18 @@ static bool WholeReflections(Scene* scene) {
     bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
     EXPECT(is_split(frame(true, depth.Get()), false));
     EXPECT(is_whole(frame(true, depth.Get()), true));
+    // Skip Faint Reflections: other marks in the guides behind the same request, never with the game's look.
+    const FrameOut every = frame(true, depth.Get());
+    for (const auto& [rule, marks] : {std::pair{1.f, aa::SHINE_MARKS_FAINT}, std::pair{2.f, aa::SHINE_MARKS_SHARE}}) {
+      sliders.reflection_faint = rule;
+      const FrameOut marked = frame(true, depth.Get());
+      EXPECT(marked.marks == marks && marked.asked && every.asked && marked.asked->reflections == every.asked->reflections && marked.asked->paths == every.asked->paths);
+      sliders.reflection_material = 1.f;
+      EXPECT(frame(true, depth.Get()).marks == aa::SHINE_MARKS_GAME);
+      sliders.reflection_material = 0.f;
+    }
+    sliders.reflection_faint = 0.f;
+    EXPECT(is_whole(frame(true, depth.Get()), true));
     // The surfaces a reflected path goes past its first: Path Tracing Bounces', all five of its steps.
     const auto asks = [&](uint32_t bounces) {
       const FrameOut out = frame(true, depth.Get());
@@ -1928,6 +1940,11 @@ static bool ShineInPaths(Scene* scene) {
   EXPECT(asks(frame({}), ASKED));
   sliders.reflection_material = 0.f;
   EXPECT(asks(frame({})));
+  // Skip Faint Reflections: the paths are asked for the same.
+  sliders.reflection_faint = 1.f;
+  EXPECT(asks(frame({})));
+  sliders.reflection_faint = 0.f;
+  EXPECT(asks(frame({})));
   // A frame without a cube: its own bounce still stands behind a whole one, the next two do not.
   EXPECT(asks(frame({.cube = false})));
   EXPECT(asks_none(frame({})) && asks_none(frame({})) && asks(frame({})));
@@ -2072,6 +2089,7 @@ static bool ShineRows(Scene* /*scene*/) {
   constexpr std::array TAKEN = {"RayTracedReflectionSamples", "RayTracedWaterSteady", "RayTracedWaterSoft"};
   constexpr const char* ROW = "PathTracedUnifiedReflections";
   constexpr const char* HAZE = "RayTracedReflectionFog";
+  constexpr const char* FAINT = "RayTracedReflectionFaint";
   PageRows& rows = Page();
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& { return **std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
   const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
@@ -2095,14 +2113,15 @@ static bool ShineRows(Scene* /*scene*/) {
     page::ChooseGi(rows.bindings, page::GI_UNIFIED);
     page::ChooseAo(rows.bindings, page::AO_PATHS);
     EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && std::ranges::none_of(TAKEN, shown));
+    EXPECT(row(FAINT).default_value == 0.f && row(FAINT).labels.size() == 3 && !row(FAINT).is_enabled());  // the paths bring the shine
     *row(ROW).binding = 1.f;
-    EXPECT(shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(shown(ROW) && std::ranges::all_of(TAKEN, shown) && row(FAINT).is_enabled());
     *row(ROW).binding = 0.f;
     rows.rays.reflections = 0.f;
     EXPECT(!shown(ROW));
     rows.rays.reflections = 1.f;
     rows.aa.ray_reconstruction = 0.f;  // NRD
-    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown) && row(FAINT).is_enabled());
     rows.aa.ray_reconstruction = 1.f;
     core::internal::host.environment_copy = {};
     EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));

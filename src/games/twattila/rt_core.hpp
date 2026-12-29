@@ -207,6 +207,7 @@ struct Settings {
   bool reflection_fog = false;
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   bool reflection_material = true;  // Shine on Rough Surfaces: NVIDIA's (dlaa_bridge.h RT_REFLECTION_MATERIAL), else the game's look
+  uint32_t reflection_faint = 0;    // Skip Faint Reflections (Test), with NVIDIA's shine: anti_aliasing.hpp SHINE_MARKS_NVIDIA, _FAINT, _SHARE
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
   // nearest and brightest go with the trace; their lit bits and positions for the light draws: BindLocalLights. At most
   // `light_count` of them (v31: up to RT_ALL_LIGHTS, each 8 x 8 tile its own RT_MAX_LIGHTS), those within `light_range`
