@@ -263,6 +263,7 @@ struct PathConstants {
   uint32_t bounce_field = 0;
   float reflection_limit = 0.f;
   uint32_t shine_kept = 0;
+  float bounce_camera_range = 0.f;
 };
 struct Words {
   struct List {
@@ -283,6 +284,7 @@ struct Words {
   uint32_t requested = dlaa_bridge::RT_REFLECTIONS_FOG | dlaa_bridge::RT_PATH_RECONSTRUCTED;
   bool path_traced = true;
   bool environment = false;
+  bool paths_in_lines = false;
   int path_pipeline_ = 0;
   int path_one_pipeline_ = 0;
   int sharc_path_one_pipeline_ = 0;
@@ -8077,6 +8079,8 @@ int main(int argc, char** argv) {
             {"two rays a texel", false, false, [](shine_ask::Ask* ask) { ask->path_build = &ask->path_pipeline_; }, nothing},
             {"a reach of 50 m", false, false, [](shine_ask::Ask* ask) { ask->constants.bounce_range = 50.f; }, nothing},
             {"the sky's reach alone 50 m", false, false, [](shine_ask::Ask* ask) { ask->constants.sky_range = 50.f; }, nothing},
+            {"no bounced light past 50 m from the camera", false, false, [](shine_ask::Ask* ask) { ask->constants.bounce_camera_range = 50.f; }, nothing},
+            {"fewer paths than pixels", false, false, [](shine_ask::Ask* ask) { ask->paths_in_lines = true; }, nothing},
             {"no matte sky, its reach 50 m", true, true, [](shine_ask::Ask* ask) {
                ask->constants.flags = 0;
                ask->constants.sky_range = 50.f;

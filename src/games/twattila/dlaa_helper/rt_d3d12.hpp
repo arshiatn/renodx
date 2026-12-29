@@ -11284,7 +11284,7 @@ class RtScene12 {
             ID3D12PipelineState* const hits = torches_build(path_state);
             if (one_ray && guides && specular_f0_ && !reuse && !pt_module && !unified_gi && !probe_frame && !denoised_light && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0
                 && constants.bounce_scale == 1 && constants.bounce_width == width && constants.bounce_height == height && constants.bounce_field == 0 && !paths_in_lines
-                && reach >= 1.0e4f  // the reflections' rays' (ReflectPixel)
+                && reach >= 1.0e4f && constants.bounce_camera_range == 0.f  // the reflections' rays' (ReflectPixel)
                 && WithMaterials(hits) != hits && EnsureShineSample()) {
               constants.shine_kept = 1;
               shine_kept_ = {.frame = frame, .haze = haze, .torches = torch_light};
