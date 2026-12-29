@@ -20,6 +20,8 @@
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
+#define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
+
 #include <windows.h>
 
 #include <d3d11_1.h>
@@ -2368,7 +2370,7 @@ std::string Changed(const char* file, std::string_view from, std::string_view to
     return text;
   };
   std::string text = read(shader_folder / file);
-  for (const char* included : {"late_light.hlsli", "forward_surface.hlsli"}) {
+  for (const char* included : {"late_light.hlsli", "forward_surface.hlsli", "game_ambient.hlsli"}) {
     const std::string line = std::format("#include \"./{}\"", included);
     if (const size_t include = text.find(line); include != std::string::npos) text.replace(include, line.size(), read(shader_folder / included));
   }
@@ -2630,7 +2632,7 @@ bool MakeWaves(const std::filesystem::path& dumps) {
     if (code.empty()) return false;
     const auto made = made_by_the_game::Make(&game_device, code, reshade::api::pipeline_stage::pixel_shader, hash, {builds::OnInitWater});
     const auto flat = twattila::water_effects::PatchFlatWaves(twattila::screen_space_shadows::WholeLight(hash), *std::ranges::find(WATER, hash, &twattila::water_effects::WaterShader::hash));
-    if (!made.patched[2] || !made.patched[5] || flat.empty() || FAILED(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, water.today.ReleaseAndGetAddressOf()))
+    if (!made.patched[3] || !made.patched[6] || flat.empty() || FAILED(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, water.today.ReleaseAndGetAddressOf()))
         || FAILED(device->CreatePixelShader(flat.data(), flat.size(), nullptr, wave_scene.own[hash].GetAddressOf()))) {
       std::printf("SETUP: %08X as the game gets it is not made (its flat whole-light build %zu bytes)\n", hash, flat.size());
       return false;

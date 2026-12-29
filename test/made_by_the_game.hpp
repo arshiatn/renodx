@@ -27,6 +27,7 @@
 
 #include <include/reshade.hpp>
 
+#include "../src/games/twattila/borrowed_draws.hpp"
 #include "../src/games/twattila/dxbc.hpp"
 #include "../src/games/twattila/forward_shadows.hpp"
 #include "../src/games/twattila/grass_fade.hpp"
@@ -43,7 +44,8 @@ struct Step {
   std::string_view installed_by;
   renodx::utils::pipeline::CreateCallback patch;
 };
-constexpr std::array<Step, 6> STEPS = {{
+constexpr std::array<Step, 7> STEPS = {{
+    {.installed_by = "    twattila::borrowed_draws::Install(", .patch = twattila::borrowed_draws::internal::OnCreatePipeline},  // never patches: makes its own build beside
     {.installed_by = "  twattila::anti_aliasing::Install(", .patch = twattila::view_share::internal::OnCreatePipeline},
     {.installed_by = "  twattila::screen_space_shadows::Install(", .patch = twattila::screen_space_shadows::internal::OnCreatePipeline},
     {.installed_by = "::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater)", .patch = twattila::water_effects::OnCreateWater},
@@ -52,7 +54,7 @@ constexpr std::array<Step, 6> STEPS = {{
     {.installed_by = "  twattila::drawn_surface::Install(", .patch = twattila::drawn_surface::internal::OnCreatePipeline},
 }};
 // The modules that register one, by their file.
-constexpr std::array<std::string_view, 6> PATCHING_FILES = {"addon.cpp", "grass_fade.hpp", "screen_space_shadows.hpp", "surface_targets.hpp", "ui_limit.hpp", "view_share.hpp"};
+constexpr std::array<std::string_view, 7> PATCHING_FILES = {"addon.cpp", "borrowed_draws.hpp", "grass_fade.hpp", "screen_space_shadows.hpp", "surface_targets.hpp", "ui_limit.hpp", "view_share.hpp"};
 
 // addon.cpp's tables (a test's run.ps1 cuts them out of it).
 struct Rows {
