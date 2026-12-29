@@ -87,6 +87,8 @@ std::vector<Value> Values(std::string_view option, UINT width, UINT height) {
     if (option == "color_format") return {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT};
   } else if constexpr (std::is_same_v<Value, uint32_t>) {
     if (option == "places") return {3, 2, 1};
+    // All, the smoke's squares alone, none (rt_core.hpp VertexRows).
+    if (option == "vertex_rows") return {bridge_api::RT_TRANSFER_HEIGHT, twattila::rt_pieces::SMOKE_CORNERS / bridge_api::RT_TRANSFER_WIDTH, 0};
   } else if constexpr (std::is_same_v<Value, std::array<UINT, 2>>) {
     if (option == "input_size") return {Value{width, height}, Value{width / 2, height / 2}};
   } else if constexpr (std::is_same_v<Value, std::array<uint32_t, 3>>) {

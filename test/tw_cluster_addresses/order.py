@@ -10,7 +10,7 @@ import re
 import sys
 
 FOLDER = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[2] / 'src/games/twattila/dlaa_helper'
-PLACED = 'place_cluster_blases(written);\n      }\n      const auto to_build'
+PLACED = 'place_cluster_blases(written);\n      }\n      const std::array<D3D12_RESOURCE_BARRIER, 2> to_build'
 COPIED = 'place_cluster_blases(written);\n        const auto to_build'
 PARTITIONED = 'place_cluster_blases(slot->ptlas_device.Get());'
 
@@ -24,7 +24,7 @@ ORDERS = {
         'say_refused(2048, ', 'list->ResourceBarrier(1, &uav_barrier);', 'if (cluster_sizes_ && slot->size_counts.written) {', 'units_clustered = cluster_built[0]',
         'const auto place_cluster_blases = '),
     'with placed meshes: behind rt_place, before rt_drop': (
-        'list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, placed_scratch_->GetGPUVirtualAddress());', 'place_dispatch.data(), 0);', PLACED,
+        'list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, tlas_scratch_->GetGPUVirtualAddress());', 'place_dispatch.data(), 0);', PLACED,
         'list->SetPipelineState(drop_.pipeline.Get());', 'instance_descs = written->GetGPUVirtualAddress();', 'placed_last_ = 1 - placed_last_;'),
     "rt_drop's own rows are bound behind that pass": (
         'list->SetPipelineState(drop_.pipeline.Get());', 'ROOT_MICROMAP_INDICES, build_rows_->GetGPUVirtualAddress()', 'const std::array<uint32_t, 6> drop_dispatch'),
@@ -50,7 +50,7 @@ RULES = {
     'a slice is built with the inputs it was asked with': 'fits ? build_blases(slice, 0, arg, start) : NVAPI_INSUFFICIENT_BUFFER',
     'partitioned: the drawn grass keeps its own': 'if (units_clustered && at >= MAX_INSTANCES && at < SMOKE_PLACE) {',
     'partitioned: one no longer wanted goes': ': written.flags != UINT32_MAX;',
-    'the pass is there or no Mega Geometry': 'clusters_ = clusters_ && MakePso(std::data(RT_SWAY)',
+    'the pass is there or no Mega Geometry': '!MakePso(std::data(RT_SWAY), std::size(RT_SWAY), &sway_pipeline_))) {\n      sway_pipeline_.Reset();\n      clusters_ = false;',
     'the digest names them by their place': '} else if (place >= MAX_INSTANCES && place < SMOKE_PLACE) {',
 }
 SHADER_RULES = {
@@ -59,7 +59,7 @@ SHADER_RULES = {
 # name: (text, what stands there instead, and so on). The rule it breaks has to be named.
 FAULTS = {
     'old addresses stay': ('std::memset(data + CLUSTER_DESTINATION_OFFSET, 0, CLUSTER_BLASES * 8);', ''),
-    'behind rt_drop': (PLACED, 'to_build_placeholder;\n      }\n      const auto to_build', 'instance_descs = written->GetGPUVirtualAddress();\n      tlas_instances',
+    'behind rt_drop': (PLACED, 'to_build_placeholder;\n      }\n      const std::array<D3D12_RESOURCE_BARRIER, 2> to_build', 'instance_descs = written->GetGPUVirtualAddress();\n      tlas_instances',
                        PLACED + ' = 0;\n      instance_descs = written->GetGPUVirtualAddress();\n      tlas_instances'),
     'the copy in front of WriteFrame': ('if (hit_materials_.Made()) {\n      // The camera', 'if (!places && has_address_place()) {\n      instance_descs = written->GetGPUVirtualAddress();\n    }\n    if (hit_materials_.Made()) {\n      // The camera'),
     'the copy turns the lists': (COPIED, 'placed_last_ = 1 - placed_last_;\n        ' + COPIED),

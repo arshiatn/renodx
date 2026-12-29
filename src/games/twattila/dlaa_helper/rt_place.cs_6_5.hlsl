@@ -51,7 +51,7 @@ static float4 drawn_rows[3];
 #endif
 
 ByteAddressBuffer instances_before : register(t0);  // the last dispatch's descs (the kept ones' source)
-ByteAddressBuffer vertex_positions : register(t7);  // the request's vertices, 16 bytes each: an instance's rows 0-2 in four of them
+ByteAddressBuffer rows_streamed : register(t7);  // the placed draws' rows, 16 bytes a texel: an instance's rows 0-2 in four of them
 // The records' BLAS addresses (two uints each: 0 not a placed mesh now, bit 0 drawn moving now, bit 1 grass, bit 2 drawn
 // this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out, bit 6 drawn in one
 // frame alone so far, bit 7 drawn, its turn rested this frame), then the jobs (two uint4 each: first drawn instance, instances,
@@ -66,7 +66,7 @@ StructuredBuffer<float4> kept_boxes : register(t18);
 // The counters (written, the last dispatch's written and CPU instances, this one's CPU instances), then the dedupe
 // table (a key each, 0 empty).
 RWByteAddressBuffer state : register(u8);
-// The dedupe's scratch (rt_d3d12.hpp PlacedRoom::scratch, written anew each request: its parts below SCRATCH_OWNERS).
+// The dedupe's scratch (rt_d3d12.hpp PlacedRoom::tlas_scratch, written anew each request: its parts below SCRATCH_OWNERS).
 // Coherent: the count pass's last groups read the other groups' counts.
 globallycoherent RWByteAddressBuffer scratch : register(u0, space1);
 
@@ -144,7 +144,7 @@ static const float MAX_SCALE = 1000.f;
 // How far outside the view's sides a grass patch still goes in (metres): the patch's size and its shadow at a low sun.
 static const float GRASS_VIEW_MARGIN = 16.f;
 // The scratch's parts (bytes from 0: a table entry's owner, an item's slot, a table entry's check, then the groups' and
-// blocks' uint4s and the blocks counted; rt_d3d12.hpp MakePlacedRoom's room for them): the table's slots' owners (~item, the
+// blocks' uint4s and the blocks counted; rt_place_scratch.hpp's room for them): the table's slots' owners (~item, the
 // lowest item's: InterlockedMax; 0 none), each item's slot + 1 (0: not placed; ITEM_UNSLOTTED: placed past a full run of the
 // table, as before without a dedupe), the second half of each slot's key (Insert), each group's of 64 items (its owners' bits,
 // their count, its place in its block), each block's of 64 groups (its groups counted, its owners, its place), then the
@@ -389,9 +389,9 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   const float4 build1 = build_rows[record * 3u + 1u];
   const float4 build2 = build_rows[record * 3u + 2u];
   const uint rows = (job.z + instance * 4u) * 16u;
-  const float4 now0 = asfloat(vertex_positions.Load4(rows));
-  const float4 now1 = asfloat(vertex_positions.Load4(rows + 16u));
-  const float4 now2 = asfloat(vertex_positions.Load4(rows + 32u));
+  const float4 now0 = asfloat(rows_streamed.Load4(rows));
+  const float4 now1 = asfloat(rows_streamed.Load4(rows + 16u));
+  const float4 now2 = asfloat(rows_streamed.Load4(rows + 32u));
 #if defined(RT_HIT_MATERIALS)
   const uint2 job_material = table.Load2(jobs + low * 32u + 20u);
   drawn_surface = job_material.x;

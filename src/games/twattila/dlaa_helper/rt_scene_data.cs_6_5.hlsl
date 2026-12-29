@@ -21,11 +21,13 @@
 #if defined(RT_HIT_MATERIALS)
 #define HIT_MATERIALS_WRITTEN
 #include "./rt_hit_materials.hlsli"
+#include "./rt_compact_draws.h"
 
 RWStructuredBuffer<HitEntry> entries_written : register(u0, space5);
 RWStructuredBuffer<uint2> hit_words_written : register(u2, space5);
 StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);
 StructuredBuffer<uint4> hit_instance_values : register(t14, space5);  // four an instance
+ByteAddressBuffer rows_streamed : register(t7);                        // the rows of what moves, 16 bytes a texel
 static const uint NO_INSTANCE_VALUES = 0xFFFFFFFFu;                   // dlaa_bridge.h RT_NO_CORNERS
 #endif
 
@@ -38,11 +40,13 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 static const uint CAPTURE_UPDATED = 0x80000000u;
 static const uint CAPTURE_CLUSTER_TRIANGLES = 85u;  // dlaa_bridge.h RT_CAPTURE_CLUSTER_TRIANGLES
 
-// Per capture, three each: first vertex, vertex count, its record's first triangle, UV offset (NO_UVS: it moves); record, its mask's id | flags << 16, its first
+// Per capture, three each: first vertex, vertex count, its record's first triangle, UV offset (NO_UVS: it moves; with RECORD_ENTRY, which only
+// what moves has, its first entry); record, its mask's id | flags << 16, its first
 // triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off, then the
 // triangles of each of its things << 16 (rt_cluster_places.hpp ThingTriangles; 0: it is not built from clusters) with RECORD_ENTRY's surface's
 // number in hit_surfaces below them,
-// and with RECORD_ENTRY its first entry and its first instance's values (NO_INSTANCE_VALUES: none).
+// its rows' first texel (rt_kept_boxes.cs_6_5.hlsl; what moves: RT_ROWS_IN_PIECE) and with RECORD_ENTRY its first instance's values
+// (NO_INSTANCE_VALUES: none).
 StructuredBuffer<uint4> capture_table : register(t8);
 
 cbuffer Dispatch : register(b1) {
@@ -64,9 +68,9 @@ bool AnyNaN(uint3 bits) {
 
 // Whether the triangle whose corners start at vertex `first` is one of the game's, and its first corner's bits.
 bool TriangleStands(uint first, float longest_edge, out uint3 corner) {
-  corner = vertices_written.Load3(first * 16u);
+  corner = BuildCorner(first).xyz;
   if (GarbageCorner(asfloat(corner))) return false;
-  return !GarbageTriangle(asfloat(corner), asfloat(vertices_written.Load3((first + 1u) * 16u)), asfloat(vertices_written.Load3((first + 2u) * 16u)), longest_edge);
+  return !GarbageTriangle(asfloat(corner), asfloat(BuildCorner(first + 1u).xyz), asfloat(BuildCorner(first + 2u).xyz), longest_edge);
 }
 
 // The second dispatch (`stage`), behind a barrier for the vertices. A cluster built from triangles with a NaN in it can lose others that stand
@@ -124,6 +128,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       }
     } else if (placed) {
       const bool masked = ((placement.y >> 16) & RECORD_MASKED) != 0u;
+      const bool has_entry = ((placement.y >> 16) & RECORD_ENTRY) != 0u;
+      const uint uvs = has_entry ? NO_UVS : capture.w;
       const bool updated = (placement.w & CAPTURE_UPDATED) != 0u;
       vertex = capture.x + local * 3u + uint3(0u, 1u, 2u);
       // [OURS OP-279: DXR leaves the place to us; NVIDIA: not all at the origin, which spoils the boxes (developer.nvidia.com/blog/
@@ -135,10 +141,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       }
       // A static capture stays as captured while the camera moves: only those captured every frame.
       if ((placement.w & (CAPTURE_DYNAMIC | CAPTURE_GRASS | CAPTURE_SUN_ONLY | CAPTURE_INSTANCED)) == (CAPTURE_DYNAMIC | CAPTURE_GRASS)
-          && !InViewRange(asfloat(vertices_written.Load3(vertex.x * 16u)), view_row3, grass_range)) {
+          && !InViewRange(asfloat(BuildCorner(vertex.x).xyz), view_row3, grass_range)) {
         left_out_triangle = true;
         // Past the range: where it stands, unless that is garbage too.
-        const uint3 first = vertices_written.Load3(vertex.x * 16u);
+        const uint3 first = BuildCorner(vertex.x).xyz;
         if (updated && !AnyNaN(first) && !any(abs(asfloat(first)) > MAX_COORDINATE)) {
           left_out_at = first;
         }
@@ -146,7 +152,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         float3 fourth;
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
                                           ((placement.w & CAPTURE_DYNAMIC) == 0u) ? capture.z + local : NO_SLOT,
-                                          (masked && capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS, fourth);
+                                          (masked && uvs != NO_UVS) ? uvs + local * 3u : NO_UVS, fourth);
         // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster:
         // POINTS_PASS).
         if (!left_out_triangle && Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked)) {
@@ -158,12 +164,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
         // shade (SmokeReach); its corners keep their UVs. A card with the game's picture stays whole.
         if (((placement.y >> 16) & RECORD_SMOKE) != 0u && ((placement.y >> 16) & RECORD_SMOKE_CARDS) == 0u && !left_out_triangle) {
-          const float3 middle = 0.5f * (asfloat(vertices_written.Load3(vertex.x * 16u))
-                                        + asfloat(vertices_written.Load3((((local & 1u) == 0u) ? vertex.z : vertex.y) * 16u)));
-          const float reach = SmokeReach(abs(UnpackUv(vertices_written.Load(vertex.x * 16u + 12u))).x - 1.f);
+          const float3 middle = 0.5f * (asfloat(BuildCorner(vertex.x).xyz) + asfloat(BuildCorner(((local & 1u) == 0u) ? vertex.z : vertex.y).xyz));
+          const float reach = SmokeReach(abs(UnpackUv(BuildCorner(vertex.x).w)).x - 1.f);
           [unroll]
           for (uint corner = 0u; corner < 3u; ++corner) {
-            const uint place = vertex[corner] * 16u;
+            const uint place = (vertex[corner] & CORNER_IN_PIECE) * 16u;
             vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), reach)));
           }
         }
@@ -173,30 +178,36 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         left_out_at = INACTIVE;
       }
       if (local == 0u) {
-        records_written[placement.x] = uint4(capture.w, capture.z, placement.y,
+        records_written[placement.x] = uint4(uvs, capture.z, placement.y,
                                              masked ? capture_table[low * 3u + 2u].x : (Severs(placement.w, false) ? RECORD_SEVERED : 0u));
         if ((placement.w & CAPTURE_DYNAMIC) != 0u) {
           position_pool_written.Store2(CORNER_PLACES_OFFSET + placement.x * 8u, uint2(capture.x, CORNERS_IN_ORDER));
         }
       }
 #if defined(RT_HIT_MATERIALS)
-      [branch] if (((placement.y >> 16) & RECORD_ENTRY) != 0u) {
-        const uint3 word = uint3(capture_table[low * 3u + 2u].y & 0xFFFFu, capture_table[low * 3u + 2u].zw);
-        const uint corners = hit_surfaces[word.x].instance_corners;
-        if (local == 0u) hit_words_written[placement.x] = word.xy;
-        // An instance's first triangle's thread writes its entry; a rigid one's rows stand behind all corners, four texels each.
+      [branch] if (has_entry) {
+        const uint3 drawn = capture_table[low * 3u + 2u].yzw;
+        const uint surface = drawn.x & 0xFFFFu;
+        const uint corners = hit_surfaces[surface].instance_corners;
+        if (local == 0u) hit_words_written[placement.x] = uint2(surface, capture.w);
+        // An instance's first triangle's thread writes its entry; a rigid one's rows are four texels.
         if ((local * 3u) % corners == 0u) {
           const uint instance = local * 3u / corners;
           HitEntry entry = (HitEntry)0;
-          entry.surface = word.x;
-          if (word.z != NO_INSTANCE_VALUES) {
+          entry.surface = surface;
+          if (drawn.z != NO_INSTANCE_VALUES) {
             uint i;
-            for (i = 0u; i < 4u; ++i) entry.instance[i] = hit_instance_values[(word.z + instance) * 4u + i];
-            [branch] if (hit_surfaces[word.x].layout == MATERIAL_LAYOUT_RIGID) {
-              for (i = 0u; i < 3u; ++i) entry.rows[i] = asfloat(vertices_written.Load4((capture.x + capture.y + instance * 4u + i) * 16u));
+            for (i = 0u; i < 4u; ++i) entry.instance[i] = hit_instance_values[(drawn.z + instance) * 4u + i];
+            [branch] if (hit_surfaces[surface].layout == MATERIAL_LAYOUT_RIGID) {
+              const uint rows = ((drawn.y & ~RT_ROWS_IN_PIECE) + (instance * 4u)) * 16u;
+              if ((drawn.y & RT_ROWS_IN_PIECE) != 0u) {
+                for (i = 0u; i < 3u; ++i) entry.rows[i] = asfloat(vertices_written.Load4(rows + (i * 16u)));
+              } else {
+                for (i = 0u; i < 3u; ++i) entry.rows[i] = asfloat(rows_streamed.Load4(rows + (i * 16u)));
+              }
             }
           }
-          entries_written[word.y + instance] = entry;
+          entries_written[capture.w + instance] = entry;
         }
       }
 #endif
