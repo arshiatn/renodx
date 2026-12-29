@@ -5334,8 +5334,10 @@ void Capture(Context& command, const SceneShader& shader) {
   // (rt_material_table.hpp). A mesh in the scene without its corners' values has none; neither has the shadow pass's draw.
   const auto* values = (rt_material::surfaces.On() && placed && !cascade_draw) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr;
   const rt_material::Surfaces::Streamed* corner_values = nullptr;
-  // The added values' draw needs its positions' room behind the rows for as long as it runs.
-  if (!place || room_answer != SCENE_IN || next_vertex + (sway ? block_texels : 0u) + row_texels + vertex_count > end_vertex) {
+  // The added values' draw needs its positions' room behind the rows for as long as it runs; in the pieces behind this draw's own corners.
+  const bool added_room = (in_pieces ? pieces.Next((sway ? block_texels : 0u) + vertex_count) != rt_pieces::NO_PLACE
+                                     : next_vertex + (sway ? block_texels : 0u) + row_texels + vertex_count <= end_vertex);
+  if (!place || room_answer != SCENE_IN || !added_room) {
     added_values = nullptr;
   }
   if (values != nullptr && place) {
@@ -6057,10 +6059,12 @@ void Capture(Context& command, const SceneShader& shader) {
     // The corners' values of a mesh that stands already, into their own place and without a build [NV: vk_gltf_renderer gltf_scene_vk.cpp:1323-1353,
     // RTX Remix rtx_scene_manager.cpp:737-748], streamed by its capture version once more [OURS OP-567: RTX Remix copies every attribute with the
     // mesh's first build; here that room is what the materials wait for, and the game's packed vertices are read by its vertex shader alone]. The
-    // positions land past this draw's own texels, where the next draw writes over them.
+    // positions land past this draw's own texels, or at the next place of the pieces, not taken: the next draw writes over them. Without a buffer
+    // for them Direct3D writes the values neither [REF: D3D11.3 functional spec 14.5, 14.6: an unbound target counts as full, a full one stops all].
     if (added_values != nullptr) {
-      const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(), rt_material::surfaces.VertexValues()};
-      const std::array<UINT, 2> value_offsets = {(rows_vertex + row_texels) * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
+      const uint32_t positions_place = (in_pieces ? pieces.Next(vertex_count) : (rows_vertex + row_texels));
+      const std::array<ID3D11Buffer*, 2> value_targets = {CornersBuffer(positions_place), rt_material::surfaces.VertexValues()};
+      const std::array<UINT, 2> value_offsets = {(positions_place & dlaa_bridge::RT_PIECE_CORNER) * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
       native->IASetPrimitiveTopology(shader.patch_triangles ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST : topology);
       native->VSSetShader(added_values->shader.Get(), nullptr, 0);
       native->GSSetShader(added_values->output.Get(), nullptr, 0);

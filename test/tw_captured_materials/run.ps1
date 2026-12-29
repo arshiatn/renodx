@@ -106,7 +106,7 @@ $Faults = @(
   # The materials come while the scene stands. Wiring: the values streamed a triangle behind the place the request names; a tree's other still copy; the
   # list keeps a mesh captured behind them. Formula: a resting mesh rests on; noted before the helper has taken the request; grass's turned words added
   # beside a draw; the share for new meshes, the budget and the player's pause left out; the scene forgotten by the helper's own word too.
-  @{ Name = 'a_triangle_off'; Cell = 'joins'; From = '(rows_vertex + row_texels) * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};'; To = '(rows_vertex + row_texels) * 16, (corners_first + 3u) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};' },
+  @{ Name = 'a_triangle_off'; Cell = 'joins'; From = 'RT_PIECE_CORNER) * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};'; To = 'RT_PIECE_CORNER) * 16, (corners_first + 3u) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};' },
   @{ Name = 'wrong_rest'; Cell = 'joins'; From = 'standing->rest[plant->upright ? 1 : 0]'; To = 'standing->rest[plant->upright ? 0 : 1]' },
   @{ Name = 'rests_on'; Cell = 'rests'; From = '      in_turn = in_turn || added_values != nullptr || seen.values_frame == trace_frame;'; To = '      in_turn = in_turn || added_values != nullptr;' },
   @{ Name = 'twice'; Cell = 'twice'; From = '  std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });'; To = '' },
@@ -144,7 +144,10 @@ $Faults = @(
   @{ Name = 'counts'; Cell = 'room'; From = 'static_cast<internal::FrameCounts&>(runtime) = std::exchange(runtime.late_counts, {});'; To = 'static_cast<internal::FrameCounts&>(runtime) = {}; runtime.late_counts = {};' }
   # Materials switched off in a present: the lists of the draws behind the last trace stay.
   @{ Name = 'late_kept'; Cell = 'loses'; From = "    internal::ForgetLostCaptures();`n    internal::ClearCaptures();`n    for (auto& known"; To = '    for (auto& known' }
-  # The shared pieces. Wiring: a draw behind the trace streams over what the frame's later requests read.
+  # The shared pieces. Wiring: the added values' positions go into the buffer of the way without pieces, which is not there; their room is asked of that
+  # way's texture; a draw behind the trace streams over what the frame's later requests read.
+  @{ Name = 'added_nowhere'; Cell = 'pieces'; From = '{CornersBuffer(positions_place), rt_material'; To = '{objects.captured.Get(), rt_material' },
+  @{ Name = 'texture_room'; Cell = 'pieces'; From = 'const bool added_room = (in_pieces ?'; To = 'const bool added_room = ((in_pieces && next_vertex + vertex_count <= end_vertex) ?' },
   @{ Name = 'late_in_pieces'; Cell = 'pieces_late'; From = "`n          || InPieces())) {"; To = ')) {' }
 )
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
