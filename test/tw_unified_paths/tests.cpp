@@ -4086,9 +4086,10 @@ static bool SunThroughSheets(Scene* scene) {
   sliders.coloured_shadows = 0.f;
   ok = asks("Coloured Shadows off", {}, SHEETS, true) && ok;
   sliders.coloured_shadows = 1.f;
-  sliders.light_bounce = 1.f;
+  sliders.light_bounce = 2.f;
   for (const float unified : {0.f, 1.f}) {
     sliders.unified = unified;
+    ok = settings_now().unified == (unified != 0.f) && ok;
     ok = asks((unified != 0.f) ? "path tracing, unified" : "path tracing, hybrid", {}, SHEETS, true) && ok;
     aa::Settings aa_settings;
     const core::Settings rt_settings = settings_now();

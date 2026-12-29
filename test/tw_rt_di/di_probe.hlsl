@@ -38,7 +38,8 @@ RWStructuredBuffer<float4> probe_out : register(u1, space9);
 float WholeSun(RAB_Surface surface) {
   const DiSun given = DiSunOf(false);
   if ((di_flags & DI_SUN) == 0u || given.toward.w == 0.f || !(given.light.w > 0.f)) return 0.f;
-  return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, given.light.rgb / given.light.w, sun[uint2(1, 0)].xyz, given.light.w);
+  return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, given.light.rgb / given.light.w, sun[uint2(1, 0)].xyz, given.light.w,
+                        ((di_flags & DI_SUN_SHEETS) != 0u) ? surface.transmittance : 0.f);
 }
 #endif
 
