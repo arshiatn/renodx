@@ -19,6 +19,10 @@
 #endif
 #if defined(PROBE_TORCH)
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
+#elif defined(LOBE_SHARES)  // PROBE_SKY beside the shading's build with it: its DiMatteLeft, which tw_torch_real part 8 judges
+#define main DiShadeMain
+#include "../../src/games/twattila/dlaa_helper/rt_di_shade.hlsl"
+#undef main
 #else
 #include "../../src/games/twattila/dlaa_helper/rt_scene.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_camera.hlsli"
@@ -233,9 +237,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 // values a pixel: (di_sky's sum, its squares', the sum of the torches' light and K times the whole sun's, its squares'), (FIRST_FRAME alone: the
 // exact sky, SKY_POINTS squared cosine rays from where the paths' first rays start, never from the memory's own start, on a sheet as many from
 // behind; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch, on a sheet by sheet_truth.hlsli; the share that cloth lets
-// through).
+// through; di_sky's mark). With LOBE_SHARES the torches stand over their surfaces, and a real one's matte light has what the shine leaves of it.
 #include "./sheet_truth.hlsli"
+#if !defined(LOBE_SHARES)
 RWTexture2D<float2> sun_share : register(u128);
+#endif
 static const uint DISK_POINTS = 16u;
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -297,7 +303,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint torch = 0u; in_memory && torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       bool behind;
+#if defined(LOBE_SHARES)
+      float3 matte, shine;
+      behind = false;
+      DiLight(uint4(surface.texel.xyz, surface.texel.w & 0xFFu), surface.position, lit, lit.place.xyz, matte, shine);
+      const float3 left = (lit.real ? DiMatteLeft(pixel, surface, normalize(lit.place.xyz - surface.position), true) : (float3)1.f) * (1.f - through);
+      const float arriving = Luminance(matte * left * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) + shine);
+#else
       const float arriving = Luminance(SheetLight(surface.texel, surface.position, lit, lit.place.xyz, behind));
+#endif
       float3 torch_start = behind ? surface.position - surface.normal * SurfaceOffset(surface.depth) : surface.origin;
       DrawnFace torch_side = surface.face;
       if (behind) torch_side.normal = -torch_side.normal;
@@ -307,7 +321,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   const uint at = 2u * (((frame - FIRST_FRAME) / EVERY / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
   probe_out[at] += float4(sky, sky * sky, rest, rest * rest);
-  probe_out[at + 1u] += float4(exact, 0.f);
+  probe_out[at + 1u] += float4(exact, (frame == FIRST_FRAME) ? di_sky[pixel].w : 0.f);
 }
 #elif defined(PROBE_LEAST)
 // Every pixel's kept pick, light 0, the sun or the sky: (RTXDI's weight, what rt_di_shade made of it, red, that light at the surface's real colour,

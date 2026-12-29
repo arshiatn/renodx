@@ -17,8 +17,8 @@
 //   cloth and sails the camera sees, through which a share of the light passes, in sheets.hpp, in the Light Bounce's own paths and ReSTIR GI in sheet_hybrid.hpp.
 // The drawn triangle's rules in the hybrid's passes, the exact picture and for a shining plant in faces.hpp, in the module's in sky.hpp (part overhang).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | overhang | nrd | shine | plants | hits | sheets | sheets_hybrid | dark | leaf | water | haze | two_slots | forms | faces |
-// cells | sky_pick | sky_kept | sky_same | sky_slots | sky_slots_kept | sky_slots_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | overhang | nrd | shine | plants | hits | sheets | sheets_hybrid | dark | leaf | water | water_waves [another tree] | haze | two_slots | forms | faces |
+// cells | sky_pick | sky_tiles | sky_kept | sky_same | sky_slots | sky_slots_kept | sky_slots_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
@@ -306,6 +306,19 @@ void CheckPresets() {
           std::format("R-2801: {} with the first ray's sky: flags {}, paths end below {}, shadow check {}, in arm k {}", preset.name, with_sky.flags,
                       with_sky.minimum_throughput, with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine,
                       unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
+  }
+  // Without caustics no path is joined at a surface that may lose its shine by the path before it (PT_NO_CAUSTICS): the library joins above its
+  // threshold, the shine is lost up to PT_CAUSTIC_ROUGHNESS. Nothing else changes.
+  {
+    PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true};
+    const PtConstants before = MakePtConstants(frame);
+    frame.no_caustics = true;
+    const PtConstants after = MakePtConstants(frame);
+    const std::set<std::string> changed = DifferentFields(after, before);
+    Check(after.restirPT.reconnection.roughnessThreshold == PT_CAUSTIC_ROUGHNESS && before.restirPT.reconnection.roughnessThreshold < PT_CAUSTIC_ROUGHNESS && after.flags == (before.flags | PT_NO_CAUSTICS)
+              && changed.contains("restirPT.reconnection.roughnessThreshold") && changed.size() <= 2,
+          std::format("nf-caustics-off-row: paths are joined at surfaces rougher than {} (before {}), flags {}, {} fields differ", after.restirPT.reconnection.roughnessThreshold,
+                      before.restirPT.reconnection.roughnessThreshold, after.flags, changed.size()));
   }
   // The direct light's memory brought the first surface's sky (PT_SKY_DIRECT): the paths hold none, so there is no shade to ask over time,
   // and the water's paths bring their own sky beside grass, as with PT_SKY_FIRST.
@@ -1156,7 +1169,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | overhang | nrd | shine | faces | plants | sheets [another tree] | sheets_hybrid [another tree] | dark | hits | slots | lights | level [another tree] | leaf | water | haze | two_slots | forms | cells | sky_pick | sky_kept | sky_same [another tree] | sky_slots [another tree] | sky_slots_kept | sky_slots_same | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | overhang | nrd | shine | faces | plants | sheets [another tree] | sheets_hybrid [another tree] | dark | hits | slots | lights | level [another tree] | leaf | water | water_waves [another tree] | haze | two_slots | forms | cells | sky_pick | sky_kept | sky_same [another tree] | sky_slots [another tree] | sky_slots_kept | sky_slots_same | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1166,7 +1179,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "caustics", "mirror_sky", "slots", "lights", "level", "leaf", "water", "water_smoke", "water_waves", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1208,6 +1221,8 @@ int main(int argc, char** argv) {
       if (wanted("sheets_hybrid")) SheetHybridTest(&gpu, argv[1], argv[3], (argc > 5) ? argv[5] : "").Run();
       if (wanted("dark")) SkyTest(&gpu, argv[1], argv[3]).RunDark();
       if (wanted("hits")) HitsTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("mirror_sky")) HitsTest(&gpu, argv[1], argv[3]).RunMirrorSky();
+      if (wanted("caustics")) HitsTest(&gpu, argv[1], argv[3]).RunCaustics();
       if (wanted("slots")) {
         SlotsTest(&gpu, argv[1], argv[3]).Run();
         LightsTest(&gpu, argv[1], argv[3]).RunHits();
@@ -1217,8 +1232,8 @@ int main(int argc, char** argv) {
       if (wanted("leaf")) LeafTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("forms")) FormsTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("cells")) CellsTest(&gpu, argv[1], argv[3]).Run();
-      for (const std::string water : {"water", "water_smoke", "forms"}) {
-        if (wanted(water)) WaterTest(&gpu, argv[1], argv[3]).Run(water);
+      for (const std::string water : {"water", "water_smoke", "water_waves", "forms"}) {
+        if (wanted(water)) WaterTest(&gpu, argv[1], argv[3]).Run(water, (argc > 5) ? argv[5] : "");
       }
       if (wanted("two_slots")) {
         Picture picture(&gpu, argv[1], argv[3]);
@@ -1227,6 +1242,7 @@ int main(int argc, char** argv) {
       if (wanted("haze")) ShineTest(&gpu, argv[1], argv[3], 0).RunHaze();
       if (wanted("smoke")) ShineTest(&gpu, argv[1], argv[3], 0).RunSmoke();
       if (wanted("sky_pick")) SkyPickTest(&gpu, argv[1], argv[3]).RunMean();
+      if (wanted("sky_tiles")) SkyPickTest(&gpu, argv[1], argv[3]).RunTiles();
       if (wanted("sky_kept")) SkyPickTest(&gpu, argv[1], argv[3]).RunKept();
       if (wanted("sky_same")) SkyPickTest(&gpu, argv[1], argv[3]).RunSame((argc > 5) ? argv[5] : "");
       if (wanted("sky_slots")) SkyPickTest(&gpu, argv[1], argv[3]).RunMaterials((argc > 5) ? argv[5] : "");

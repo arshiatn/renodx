@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -49,6 +50,7 @@ class PresetWriter {
             lock.lock();
             completed_ = generation;
             if (generation == requested_) result_ = result;
+            changed_.notify_all();
           }
         });
       } catch (...) {
@@ -61,6 +63,13 @@ class PresetWriter {
 
   [[nodiscard]] int Result() const {
     const std::shared_lock lock(mutex_);
+    return result_;
+  }
+
+  // The last selection's result, waited for at most `limit` (then PENDING; its save goes on).
+  [[nodiscard]] int WaitForResult(std::chrono::milliseconds limit) {
+    std::unique_lock lock(mutex_);
+    changed_.wait_for(lock, limit, [&] { return completed_ == requested_; });
     return result_;
   }
 

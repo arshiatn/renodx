@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The sky's tiles for the direct light's memory (R-2545; before each frame's rt_di_initial with the sky's map, rt_d3d12.hpp Di): picks of the
+// The sky's tiles for the direct light's memory (R-2545; before each frame's rt_di_initial with the sky's map, rt_d3d12.hpp Di) and, in
+// builds with CONTROL_SKY_TILES, for ReSTIR PT's new paths (before rt_pt_initial; the same map and frame give the same tiles): picks of the
 // map's texels by their importance (rt_env.hlsli env_importance), each with one over its chance. NVIDIA's RTXDI-Library 3.2
 // RTXDI_PresampleEnvironmentMap (NVIDIA RTX SDKs License, compiled from the unmodified copy build.ps1 finds: not part of this file).
 // This software contains source code provided by NVIDIA Corporation.

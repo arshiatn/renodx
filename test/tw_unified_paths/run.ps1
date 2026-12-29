@@ -38,6 +38,17 @@ $mutants = @(
      Edit = '(runtime.sun_frame == runtime.frame && (shows_last || tw_unified_mutant == 5))' },
   @{ N = 6; Gate = 2; File = 'rt_core.hpp'; What = 'after a gap the sky on top of the game''s'; Anchor = '(runtime.path_ambient_on && runtime.path_frames != 0)'
      Edit = '(runtime.path_ambient_on && (runtime.path_frames != 0 || tw_unified_mutant == 6))' },
+  @{ N = 347; Gate = 2; File = 'rt_core.hpp'; What = 'Path Tracing without Caustics not told'; Anchor = '(runtime.settings.no_caustics ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS'
+     Edit = '((runtime.settings.no_caustics && tw_unified_mutant != 347) ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS' },
+  @{ N = 348; Gate = 2; File = 'rt_core.hpp'; What = 'Bounced Light Distance not told'; Anchor = '.camera_range = runtime.settings.bounce_camera_range * RangeScale(),'
+     Edit = '.camera_range = (tw_unified_mutant == 348 ? 0.f : runtime.settings.bounce_camera_range * RangeScale()),' },
+  @{ N = 351; Gate = 16; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'fewer paths than pixels with shared samples'
+     Anchor = '((runtime.settings.preset_paths && !shares) ?'
+     Edit = '((runtime.settings.preset_paths && (tw_unified_mutant == 351 || !shares)) ?' },
+  @{ N = 352; Gate = 1; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'Fewer Rays by DLSS Mode asked for the Rays step'; Anchor = 'sliders.paths_by_dlss != 0.f && ray_reconstruction && !one_ray &&'
+     Edit = 'sliders.paths_by_dlss != 0.f && ray_reconstruction && (tw_unified_mutant == 352 || !one_ray) &&' },
+  @{ N = 349; Gate = 34; File = 'graphics_page.hpp'; What = 'Bounced Light Distance shown in ReSTIR PT'; Anchor = 'return path_gi() && ray_reconstruction() && !restir_pt_on(); };'
+     Edit = 'return path_gi() && ray_reconstruction() && (tw_unified_mutant == 349 || !restir_pt_on()); };'; AttilaOnly = $true },
   @{ N = 7; Gate = 2; File = 'rt_core.hpp'; What = 'the bounce asks without its frame''s trace'; Anchor = '| ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)'
      Edit = '| ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask || tw_unified_mutant == 7)' },
   @{ N = 8; Gate = 2; File = 'rt_core.hpp'; What = 'asked without a denoiser running'
@@ -156,6 +167,12 @@ $mutants = @(
      Edit = '.default_value = (tw_unified_mutant == 57 ? 2.f : AMBIENT_RAYS_DEFAULT),' },
   @{ N = 58; Gate = 13; File = 'rt_scene.hpp'; What = 'the slider starts with the cache off'; Anchor = 'float sharc = SHARC_DEFAULT;'
      Edit = 'float sharc = (tw_unified_mutant == 58 ? 0.f : SHARC_DEFAULT);' },
+  @{ N = 353; Gate = 13; File = 'rt_scene.hpp'; What = 'the records of Radiance Cache Updates kept under RTXPT''s form'; Anchor = '.sharc_records = (sharc_form == 0) ?'
+     Edit = '.sharc_records = (sharc_form == 0 || (tw_unified_mutant == 353 && sharc_form == 2)) ?' },
+  @{ N = 345; Gate = 13; File = 'rt_scene.hpp'; What = 'RTXPT''s form at depth 2'; Anchor = 'std::array{sliders.sharc_depth != 0.f, false, true}[sharc_form]'
+     Edit = 'std::array{sliders.sharc_depth != 0.f, false, tw_unified_mutant != 345}[sharc_form]' },
+  @{ N = 346; Gate = 13; File = 'rt_core.hpp'; What = 'the form not sent with the bounce'; Anchor = '(runtime.settings.sharc ? (runtime.settings.sharc_form <<'
+     Edit = '((runtime.settings.sharc && tw_unified_mutant != 346) ? (runtime.settings.sharc_form <<' },
   @{ N = 59; Gate = 15; File = 'rt_scene.hpp'; What = 'half resolution in the other games too'; Anchor = '.default_value = AMBIENT_RATE_DEFAULT,'
      Edit = '.default_value = (tw_unified_mutant == 59 ? 2.f : AMBIENT_RATE_DEFAULT),' },
   @{ N = 60; Gate = 14; File = 'addon.cpp'; What = 'the cache''s detail forgotten'; Anchor = 'if (at_old(key, old_value)) {'
@@ -178,7 +195,9 @@ $mutants = @(
   @{ N = 81; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask ReSTIR GI''s samples'; Anchor = '.reflection_reuse = !internal::WholeReflections() && '
      Edit = '.reflection_reuse = (!internal::WholeReflections() || tw_unified_mutant == 81 || tw_unified_mutant == 84) && ' },
   @{ N = 83; Gate = 1; File = 'rt_scene.hpp'; What = 'Far Water From Waves without whole reflections'; Anchor = 'const bool far_water = internal::WholeReflections() && '
-     Edit = 'const bool far_water = (internal::WholeReflections() || tw_unified_mutant == 83) && ' },
+     Edit = 'const bool far_water = (internal::WholeReflections() || tw_unified_mutant == 83) && (!unified || tw_unified_mutant != 344) && ' },
+  # 344's edit is mutant 83's line, as 84's is 81's.
+  @{ N = 344; Gate = 1; File = 'rt_scene.hpp'; What = 'Far Water rests with ReSTIR PT'; Anchor = '.flat_water = far_water && '; Edit = '.flat_water = far_water && ' },
   # 84's edit is mutant 81's line.
   @{ N = 84; Gate = 9; File = 'rt_scene.hpp'; What = 'the bounce shares its samples for whole reflections'; Anchor = '.far_water = far_water,'; Edit = '.far_water = far_water,' },
   @{ N = 90; Gate = 11; File = 'graphics_page.hpp'; What = 'Faster AO there at Half Resolution'; Anchor = 'b.rt->ambient_quarter != 2.f && '
@@ -615,6 +634,8 @@ $mutants = @(
   # Gate 39: Attila 64's program alone has the lines.
   @{ N = 240; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'the rays before the game''s decals'; Anchor = 'traces_here = !internal::TraceReadsNormals('
      Edit = 'traces_here = tw_unified_mutant == 240 ? true : tw_unified_mutant == 241 ? false : !internal::TraceReadsNormals(' },
+  @{ N = 350; Gate = 39; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'the guides not told for the AO at every pixel'; Anchor = '(((runtime.settings.ambient_half || AoTakesNormal(runtime.settings, reconstructed) ||'
+     Edit = '(((runtime.settings.ambient_half || (tw_unified_mutant != 350 && AoTakesNormal(runtime.settings, reconstructed)) ||' },
   # 241's edit is mutant 240's line.
   @{ N = 241; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'rays that read no normal left to the sun draw too'; Anchor = 'tw_unified_mutant == 241 ? false : '
      Edit = 'tw_unified_mutant == 241 ? false : ' },
@@ -688,6 +709,28 @@ $mutants = @(
   # 336's edit is mutant 335's line.
   @{ N = 336; Gate = 43; File = 'rt_core.hpp'; What = 'the same in the frame whose sun draw names it'; Anchor = '|| tw_unified_mutant == 336)'
      Edit = '|| tw_unified_mutant == 336)' }
+  # The graphics card's memory on the page.
+  @{ N = 338; Gate = 44; File = 'dlaa_bridge.hpp'; What = 'an evaluation reads the helper''s word on the memory'; Anchor = 'internal::ReadMemory(false);'
+     Edit = 'internal::ReadMemory(tw_unified_mutant == 338);' },
+  @{ N = 339; Gate = 44; File = 'dlaa_bridge.hpp'; What = 'the helper''s word stands for ten seconds'; Anchor = 'bridge.short_memory.Found(now, 1000);'
+     Edit = 'bridge.short_memory.Found(now, (tw_unified_mutant == 339 ? ShortMemory::WINDOW_MS : 1000));' },
+  @{ N = 340; Gate = 44; File = 'dlaa_bridge.hpp'; What = 'the cause read at the word''s end alone'; Anchor = 'word.find(RAYS_OFF_MEMORY) != std::string_view::npos'
+     Edit = '(tw_unified_mutant == 340 ? word.ends_with(RAYS_OFF_MEMORY) : word.find(RAYS_OFF_MEMORY) != std::string_view::npos)' },
+  @{ N = 341; Gate = 44; File = 'graphics_page.hpp'; What = 'a small card told to lower its rows'; Anchor = 'return dlaa_bridge::MemoryShort() && !(ray_traced() && dlaa_bridge::LowMemory());'
+     Edit = 'return dlaa_bridge::MemoryShort() && (tw_unified_mutant == 341 || !(ray_traced() && dlaa_bridge::LowMemory()));' },
+  @{ N = 342; Gate = 44; File = 'dlaa_bridge.hpp'; What = 'rays off latched'; Anchor = 'bridge.rays_off.store(word.starts_with(RAYS_OFF), std::memory_order_relaxed);'
+     Edit = 'if (tw_unified_mutant != 342 || word.starts_with(RAYS_OFF)) bridge.rays_off.store(word.starts_with(RAYS_OFF), std::memory_order_relaxed);' },
+  @{ N = 343; Gate = 44; File = 'dlaa_bridge.hpp'; What = 'a picture the card has not used yet called one without room'; Anchor = 'if (places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {'
+     Edit = 'if (tw_unified_mutant == 343 ? places[index] != DXGI_RESIDENCY_FULLY_RESIDENT : places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {' }
+  # Gate 45: Attila 64's program alone (Hit Materials' row). 247's edit makes its 5 s 60 ms in every copy: a gate runs once a fault.
+  @{ N = 246; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the materials'' row where nothing reads them'; Anchor = 'const auto more_hits = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && ('
+     Edit = 'const auto more_hits = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (tw_unified_mutant == 246 || ' }
+  @{ N = 247; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note at once'; Anchor = 'now - since >= std::chrono::seconds(5)'
+     Edit = 'now - since >= std::chrono::milliseconds(tw_unified_mutant == 247 ? 0 : 60)' }
+  @{ N = 248; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the leaves'' light without the materials'; Anchor = '{ return *b.rays_hit_materials != 0.f && more_hits(); }'
+     Edit = '{ return (tw_unified_mutant == 248 || *b.rays_hit_materials != 0.f) && more_hits(); }' }
+  @{ N = 249; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note with the row off'; Anchor = 'const bool refused = *b.rays_hit_materials != 0.f && dlaa_bridge::RefusesHitMaterials();'
+     Edit = 'const bool refused = (tw_unified_mutant == 249 || *b.rays_hit_materials != 0.f) && dlaa_bridge::RefusesHitMaterials();' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'

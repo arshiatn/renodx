@@ -30,6 +30,8 @@ struct Shipped {
   bool core_math = false;  // the 64-bit Attila plugin's atan2 rational (CORE-MATH)
   bool donut = false;      // Modded Auto Exposure's metering (scene_exposure.hpp)
   bool meshoptimizer = false;  // the soldiers' provoking index buffer (provoking_index.hpp), 64-bit Attila
+  bool sky_clean = false;  // Sky Debanding's filter (sky_clean.hpp)
+  bool dithering = false;  // SDR Dithering (output_dither.hlsli DitheredStore8Bit)
 };
 
 // About's line of those methods, with their authors and licences (Attila's texts; a game's own lines follow it).
@@ -59,6 +61,9 @@ inline std::string Methods(const Shipped& shipped) {
            std::pair{shipped.core_math, "Game-code atan2: CORE-MATH, Copyright (c) 2022-2026 Alexei Sibidanov and Paul Zimmermann, MIT License."},
            std::pair{shipped.donut, "Modded Auto Exposure: NVIDIA Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION, MIT License."},
            std::pair{shipped.meshoptimizer, "Soldiers' triangle numbers on RX 5000 cards: meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine, MIT License."},
+           std::pair{shipped.sky_clean, "Sky Debanding: Google's Adaptive Debanding Filter, Copyright 2021 Google LLC, Apache License 2.0, changed by us; "
+                                        "its noise: NVIDIA vk_forest_ray_tracing, Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES, Apache License 2.0."},
+           std::pair{shipped.dithering, "SDR Dithering: NVIDIA nvpro_core2, Copyright (c) 2022-2026 NVIDIA CORPORATION, Apache License 2.0, changed by us."},
        }) {
     if (on) libraries += (libraries.empty() ? "" : " ") + std::string(line);
   }

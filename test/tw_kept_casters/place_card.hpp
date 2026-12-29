@@ -4,7 +4,7 @@
  */
 
 // rt_place.cs_6_5.hlsl and rt_kept_boxes.cs_6_5.hlsl on the card, bound as rt_d3d12.hpp binds them: meshes with their build rows and
-// boxes, frames of draws, the instance list after each (card.cpp, tw_unreal_meshes). No ray structure is built and nothing is traced.
+// boxes, frames of draws, the instance list after each (card.cpp, tw_unreal_meshes). Nothing is traced here; scratch.hpp alone builds ray structures and traces them.
 #pragma once
 
 #include <windows.h>
@@ -19,11 +19,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "src/games/twattila/dlaa_helper/rt_place_scratch.hpp"
 #include "test/tw_device.hpp"
 #include "test/tw_end_if_asked.hpp"
 
@@ -196,7 +198,9 @@ class Card {
     const auto adapter = tw_test::Adapter();
     if (!adapter) std::exit(2);
 #if defined(KEPT_DEBUG_LAYER)
-    if (ComPtr<ID3D12Debug> debug; SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
+    ComPtr<ID3D12Debug> debug;
+    Need(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "the debug layer");
+    debug->EnableDebugLayer();
 #endif
     Need(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device_)), "device");
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE};
@@ -208,7 +212,7 @@ class Card {
     MakeRoots();
     descs_ = {Buffer(uint64_t{CAPACITY} * 64), Buffer(uint64_t{CAPACITY} * 64)};
     state_ = Buffer(16 + (uint64_t{ENTRIES} * 4));
-    scratch_ = Buffer((uint64_t{ENTRIES} * 13) + 4096);
+    scratch_ = Buffer(twattila::dlaa_helper::PlaceScratchBytes(CAPACITY));
     build_rows_ = Buffer(uint64_t{RECORDS} * 48);
     boxes_ = Buffer(uint64_t{RECORDS} * 32);
     vertices_ = Upload(uint64_t{VERTICES} * 16, &vertex_data_);
@@ -216,12 +220,16 @@ class Card {
     captures_ = Upload(uint64_t{CAPTURES} * 48, &capture_data_);
     rows_upload_ = Upload(uint64_t{RECORDS} * 48, &row_data_);
     readback_ = Resource(D3D12_HEAP_TYPE_READBACK, uint64_t{CAPACITY} * 64 + 65536, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1 + PIECES, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     Need(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap_)), "heap");
     const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                   .Buffer = {.NumElements = VERTICES * 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
-    device_->CreateShaderResourceView(vertices_.Get(), &view, heap_->GetCPUDescriptorHandleForHeapStart());
+    // The rows, then rt_scene_pieces.hlsli's array: the corners lie in one piece of the game's, the others are null.
+    D3D12_CPU_DESCRIPTOR_HANDLE place = heap_->GetCPUDescriptorHandleForHeapStart();
+    for (UINT index = 0; index < 1 + PIECES; ++index, place.ptr += device_->GetDescriptorHandleIncrementSize(heap_desc.Type)) {
+      device_->CreateShaderResourceView((index == 0 || index == 1 + PIECE) ? vertices_.Get() : nullptr, &view, place);
+    }
   }
 
   [[nodiscard]] ComPtr<ID3D12PipelineState> Pipeline(std::span<const BYTE> code) const {
@@ -253,7 +261,8 @@ class Card {
       for (size_t index = 0; index < count; ++index) {
         const Mesh& mesh = meshes[first + index];
         const auto& own = corners[first + index];
-        const std::array<uint32_t, 12> capture = {next, static_cast<uint32_t>(own.size()), 0, 0, mesh.record, 0, 0, flags};
+        const auto corner_count = static_cast<uint32_t>(own.size());
+        const std::array<uint32_t, 12> capture = {(PIECE << 26) + next, corner_count, 0, 0, mesh.record, 0, 0, flags, 0, 0, next + corner_count};
         std::memcpy(capture_data_ + (index * 48), capture.data(), 48);
         std::memcpy(vertex_data_ + (size_t{next} * 16), own.data(), own.size() * 16);
         std::memcpy(row_data_ + (index * 48), mesh.build.data(), 48);
@@ -261,7 +270,7 @@ class Card {
         std::memcpy(vertex_data_ + (size_t{next} * 16), mesh.build.data(), 48);
         next += 4;
         if (next > VERTICES) Need(E_FAIL, "vertices");
-        table_[mesh.record] = uint64_t{mesh.record + 1} << 16;
+        table_[mesh.record] = (blas_ != 0) ? blas_ : (uint64_t{mesh.record + 1} << 16);
       }
       Begin();
       for (size_t index = 0; index < count; ++index) {
@@ -276,9 +285,9 @@ class Card {
     }
   }
 
-  // A frame: its draws, its camera. What the scene holds after it: Scene().
+  // A frame: its draws, its camera. What the scene holds after it: Scene(). `behind`: recorded behind the placing, in its list.
   void Frame(ID3D12PipelineState* kernel, uint32_t frame, std::span<const Draw> draws, const View* view, uint32_t recent_frames, uint32_t flags,
-             const std::map<uint32_t, uint32_t>& bits = {}, float sway_range = 0.f) {
+             const std::map<uint32_t, uint32_t>& bits = {}, float sway_range = 0.f, const std::function<void()>& behind = {}) {
     std::vector<uint64_t> table = table_;
     for (const auto& [record, more] : bits) table[record] |= more;
     uint32_t instances = 0;
@@ -316,6 +325,7 @@ class Card {
       const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       list_->ResourceBarrier(1, &barrier);
     }
+    if (behind) behind();
     End();
     last_ = 1 - last_;
   }
@@ -324,6 +334,7 @@ class Card {
     std::vector<uint8_t> count_bytes = Read(state_.Get(), 16);
     uint32_t count = 0;
     std::memcpy(&count, count_bytes.data(), 4);
+    count = std::min(count, CAPACITY);  // the counter also has those that found no room
     std::vector<Desc> scene(count);
     if (count != 0) {
       const std::vector<uint8_t> bytes = Read(descs_[last_].Get(), uint64_t{count} * 64);
@@ -334,7 +345,7 @@ class Card {
 
   [[nodiscard]] std::vector<uint8_t> Boxes(uint32_t records) { return Read(boxes_.Get(), uint64_t{records} * 32); }
 
- private:
+ protected:
   [[nodiscard]] ComPtr<ID3D12Resource> Resource(D3D12_HEAP_TYPE type, uint64_t bytes, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) const {
     const D3D12_HEAP_PROPERTIES heap = {.Type = type};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = bytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
@@ -354,14 +365,19 @@ class Card {
     *data = static_cast<uint8_t*>(mapped);
     return buffer;
   }
+  static constexpr UINT PIECES = 33;  // rt_corner_places.h CORNER_PIECES
+  static constexpr UINT PIECE = 5;    // the one that holds the corners
   void MakeRoots() {
-    const D3D12_DESCRIPTOR_RANGE range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 7};
+    const std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 7},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = PIECES, .BaseShaderRegister = 53, .OffsetInDescriptorsFromTableStart = 1},
+    }};
     std::array<D3D12_ROOT_PARAMETER, 10> parameters = {};
     const auto view = [&](size_t index, D3D12_ROOT_PARAMETER_TYPE type, UINT shader_register, UINT space = 0) {
       parameters[index] = {.ParameterType = type, .Descriptor = {.ShaderRegister = shader_register, .RegisterSpace = space}};
     };
     view(0, D3D12_ROOT_PARAMETER_TYPE_SRV, 0);
-    parameters[1] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &range}};
+    parameters[1] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 2, .pDescriptorRanges = ranges.data()}};
     view(2, D3D12_ROOT_PARAMETER_TYPE_SRV, 8);
     view(3, D3D12_ROOT_PARAMETER_TYPE_UAV, 6);
     view(4, D3D12_ROOT_PARAMETER_TYPE_UAV, 7);
@@ -429,6 +445,7 @@ class Card {
   uint8_t* capture_data_ = nullptr;
   uint8_t* row_data_ = nullptr;
   std::vector<uint64_t> table_ = std::vector<uint64_t>(RECORDS);
+  uint64_t blas_ = 0;  // every mesh's (0: a number, for a scene nothing is built from)
   size_t last_ = 0;
 };
 

@@ -21,6 +21,7 @@
 
 #include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
+#include "./blended_foliage.hpp"
 #include "./dxbc.hpp"
 #include "./rt_material_form_table.hpp"
 #include "./rt_material_inputs.hpp"
@@ -300,13 +301,16 @@ struct Map {
   [[nodiscard]] uint8_t Slot(Role role) const { return textures[static_cast<size_t>(role)]; }
 };
 
+// Leaves and grass that the game blends (blended_foliage.hpp) are the plants of the G-buffer: one material near the camera and far from it.
 inline std::optional<Family> FamilyOf(uint32_t shader_hash) {
+  shader_hash = blended_foliage::SolidOf(shader_hash);
   const auto writer = std::ranges::lower_bound(WRITERS, shader_hash, {}, &Writer::hash);
   if (writer == WRITERS.end() || writer->hash != shader_hash) return {};
   return writer->family;
 }
 
 inline uint32_t FormOf(uint32_t shader_hash) {
+  shader_hash = blended_foliage::SolidOf(shader_hash);
   const auto writer = std::ranges::lower_bound(WRITER_FORMS, shader_hash, {}, &WriterForm::hash);
   return (writer != WRITER_FORMS.end() && writer->hash == shader_hash) ? writer->form : MATERIAL_KIND_FLOOR;
 }

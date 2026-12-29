@@ -41,7 +41,7 @@ std::string Replaced(std::string text, std::string_view from, std::string_view t
 // With SHaRC greyed (SHARC_READY false) a saved "On" of it must not leave its rows clickable: each asks it first.
 constexpr std::string_view READY = ".is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa)";
 constexpr std::string_view SLIDER = "float sharc_depth = 0.f;";
-constexpr std::string_view INTO_SETTINGS = ".sharc_depth_3 = sliders.sharc_depth != 0.f,";
+constexpr std::string_view INTO_SETTINGS = ".sharc_depth_3 = std::array{sliders.sharc_depth != 0.f, false, true}[sharc_form],";
 constexpr std::string_view SETTING_DEFAULT = "bool sharc_depth_3 = false;";
 constexpr std::string_view BIT_TERM = "((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)";
 constexpr std::string_view RESTIR_PATH_ONLY = ".restir_flags = runtime.settings.path_tracing";
@@ -54,7 +54,7 @@ bool SceneRules(const std::string& scene) {
   const std::string_view row = std::string_view(scene).substr(key, next - key);
   return row.find(".default_value = 0.f,") != std::string_view::npos && row.find(".labels = {\"2\", \"3\"},") != std::string_view::npos
          && row.find("sliders->sharc != 0.f") != std::string_view::npos && Count(scene, SLIDER) == 1 && Count(scene, INTO_SETTINGS) == 1
-         && Count(scene, READY) == 4;
+         && Count(scene, READY) == 6;
 }
 
 bool CoreRules(const std::string& core) {
@@ -83,7 +83,7 @@ bool TalesHides(const std::string& scene, const std::string& tales) {
     const size_t key = scene.find('"', at);
     if (Count(tales, scene.substr(key, scene.find(',', key) + 1 - key)) != 1) return false;
   }
-  return rows == 4;
+  return rows == 6;
 }
 constexpr std::string_view TALES_BOUNCES = "pt ? std::min(path_bounces.load(std::memory_order_relaxed), 8u) : 0u,";
 
@@ -134,8 +134,8 @@ int main(int argc, char** argv) {
   const std::string tales = ReadFile(repository + "/src/games/talesofarise/dlss_graphics.hpp");
   const std::string tales_rays = ReadFile(repository + "/src/games/talesofarise_dlss/rt_shadows.hpp");
   const bool tales_ok = TalesHides(scene, tales) && Count(tales_rays, TALES_BOUNCES) == 1;
-  std::printf("%s Tales of Arise: the light cache's four rows hidden, 0 bounces taken\n", tales_ok ? "PASS" : "FAIL");
-  const bool control_tales = !TalesHides(scene, Replaced(tales, "\"RayTracedSharcUpdates\",", ""))
+  std::printf("%s Tales of Arise: the light cache's six rows hidden, 0 bounces taken\n", tales_ok ? "PASS" : "FAIL");
+  const bool control_tales = !TalesHides(scene, Replaced(tales, "\"RayTracedSharcUpdates\",", "")) && !TalesHides(scene, Replaced(tales, "\"RayTracedSharcForm\",", ""))
                              && Count(Replaced(tales_rays, TALES_BOUNCES, "pt ? std::clamp(path_bounces.load(std::memory_order_relaxed), 1u, 8u) : 0u,"), TALES_BOUNCES) != 1;
   std::printf("%s CONTROL: one of them forgotten, 0 read as 1: %s (must fail)\n", control_tales ? "PASS" : "FAIL", control_tales ? "fail" : "PASS");
   return (bit_ok && scene_ok && core_ok && controls_ok && detail_ok && others_ok && control_detail && tales_ok && control_tales) ? 0 : 1;

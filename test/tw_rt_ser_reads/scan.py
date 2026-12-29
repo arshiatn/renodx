@@ -8,7 +8,7 @@ The helper has neither: PathTraceTexel holds the rays' start and the normal acro
 Each of build.ps1's three SER builds goes through dxc's preprocessor; in PathTraceTexel's text the textures that keep the start
 (surface_origin, surface_origins) and the normal (surface_normal) may then only be written; the last frame's set
 (surface_origins[1u - set]) is not this thread's and may be read. Rules:
-- each SER build: written, never read;
+- the SER build of ReSTIR GI's sample: written, never read; the other two (no pass behind them asks for either any more): neither;
 - the compute build of ReSTIR GI's sample (no reorder) reads them back, so the scan sees such a read;
 - planted: the smoke's start read back in every build of ReSTIR GI's sample: RED in the SER build that takes it, there alone.
 
@@ -67,9 +67,9 @@ if source.count(GUARD) != 1:
   sys.exit(f"FAIL the planted fault's text stands {source.count(GUARD)} times in rt_path.hlsli")
 (planted / 'rt_path.hlsli').write_text(source.replace(GUARD, GUARD.replace(' && !defined(PATH_REORDER)', '')), encoding='utf-8')
 (planted / 'rt_path_ser.lib_6_9.hlsl').write_text((helper / 'rt_path_ser.lib_6_9.hlsl').read_text(encoding='utf-8'), encoding='utf-8')
-for build in ('ser', 'ser_one', 'ser_gi'):
+for build, kept in (('ser', False), ('ser_one', False), ('ser_gi', True)):
   writes, lines = reads(build, helper)
-  report(writes >= 2 and not lines, f'{build}: {writes} writes, {len(lines)} reads behind them {lines}')
+  report((writes >= 2 if kept else writes == 0) and not lines, f'{build}: {writes} writes, {len(lines)} reads behind them {lines}')
 writes, lines = reads('compute_gi', helper)
 report(writes >= 2 and len(lines) >= 3, f'compute_gi, no reorder: {writes} writes, {len(lines)} reads (the start twice, the normal)')
 for build, wanted in (('ser', 0), ('ser_one', 0), ('ser_gi', 3)):  # the start, and the normal twice where it leaves a sheet by the back

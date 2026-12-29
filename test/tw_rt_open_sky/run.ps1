@@ -40,6 +40,8 @@ if (-not $NoCompile) {
     @("last frame's words read", 'shine_kept_.frame == frame && ', ''),
     @('a half-size bounce taken as full', 'constants.bounce_scale == 1 && constants.bounce_width == width && constants.bounce_height == height && ', ''),
     @('a reach of 50 m taken', 'reach >= 1.0e4f', 'reach > 0.f'),
+    @('a distance from the camera taken', ' && constants.bounce_camera_range == 0.f', ''),
+    @('fewer paths than pixels taken', ' && !paths_in_lines', ''),
     @("the bounce's reach asked alone", 'std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range', 'constants.bounce_range : constants.bounce_range'),
     @('haze in one request taken for both', 'shine_kept_.haze == haze && ', ''),
     @('the denoiser asked in place of the reuse', '!reuse && ', '')

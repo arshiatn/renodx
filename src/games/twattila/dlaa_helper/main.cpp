@@ -409,6 +409,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     }
   };
+#if defined(RENODX_RAY_VALIDATION)
+  twattila::dlaa_helper::ray_validation_log = LogWithTime;
+#endif
 #if defined(RENODX_RECORDER)
   if (play || serve) {
     // They share the card with other programs, which can hold it for more than the game's helper's 5 s (FENCE_TIMEOUT);
@@ -472,6 +475,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER,
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
+                                                   if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
                                                  },
                                                  // RENODX_TW_PLAY_FRAME_OFFSET: the resident's shift (a host snapshot, its
                                                  // fallback, then the reset to it `shift` frames later), one log line of
@@ -525,7 +529,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (serve) {
     if (log_file != nullptr) fclose(log_file);
     if (kept_log != INVALID_HANDLE_VALUE) CloseHandle(kept_log);
-    _wfopen_s(&log_file, (std::filesystem::path(play_arguments[4]) / L"resident.log").c_str(), L"w");
+    // Others may read it while the resident runs (test/tw_placed_materials waits for its lines).
+    log_file = _wfsopen((std::filesystem::path(play_arguments[4]) / L"resident.log").c_str(), L"w", _SH_DENYWR);
     twattila::dlaa_helper::serve::Resident::Options options = {
         .recording = play_arguments[3],
         .control = play_arguments[4],
@@ -535,6 +540,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             [](ID3D12CommandQueue* queue) {
               NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = queue};
               NGFX_FrameBoundary_D3D12(&boundary);
+              if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
             },
     };
     if (std::string why; !twattila::dlaa_helper::serve::Resident::ParseFlags(std::span(play_arguments).subspan(5), &options, &why)) {
@@ -868,7 +874,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   // Before v74 an add-on sent its opacity masks as slices of an atlas: no ray tracing for it.
   const auto scene_too_old = [&] { return version < twattila::dlaa_bridge::MASKS_VERSION; };
-  const auto scene_wanted = [&] { return !scene_too_old() && shared->rt_vertices != 0; };
+  const auto scene_wanted = [&] { return !scene_too_old() && shared->rt_positions != 0; };
   std::array<uint32_t, 7> upscale_said = {};
   // Ray tracing's set opened and nothing traced since; frames upscaled without a trace since the last one that ran. The first
   // trace of an open that follows such frames resets the upscale history once: it holds the game's own light [NV: RTX Remix
@@ -899,7 +905,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
   // A request failed, or stalled, in a scene that held memory for the hits' materials: the next scenes go without them, until an idle release
-  // (a later battle). The rays' own memory comes first, and that failure is none of the four; a stall stays one.
+  // (a later battle); after a GPU reset until the game restarts, as publish_room tells the add-on. The rays' own memory comes first, and that
+  // failure is none of the four; a stall stays one.
   bool hit_materials_left_out = false;
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
@@ -912,6 +919,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     made->SetGameProcess(game_id);
     if (hit_materials_left_out) {
       made->LeaveOutHitMaterials();
+    } else if (material_data != nullptr) {
+      made->ExpectHitMaterials();
     }
     return made;
   };
@@ -1031,6 +1040,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   uint32_t scene_failures = 0;
   uint32_t scene_stalls = 0;
+  bool scene_short_of_memory = false;  // as the last one ended
   auto scene_stalled = rt_used;
   auto scene_failed = rt_used;
   const auto scene_off = [&] { return scene_losses >= 2 || scene_failures >= 4 || scene_stalls >= 4; };
@@ -1041,9 +1051,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   constexpr uint32_t PAUSED_TRACE_FLAGS = twattila::dlaa_bridge::RT_GPU_MICROMAPS | twattila::dlaa_bridge::RT_SWAY_IN_VIEW;
   constexpr uint32_t PAUSED_PATH_FLAGS = twattila::dlaa_bridge::RT_PATH_SER | twattila::dlaa_bridge::RT_PATH_SHARC;
-  constexpr const char* RT_OFF = "Ray tracing off after repeated failures (renodx-tw-dlaa64.log): restart the game";
   const auto scene_status = [&]() -> std::string {
-    if (scene_off()) return RT_OFF;
+    if (scene_off()) return std::string(twattila::dlaa_bridge::RAYS_OFF) + (scene_short_of_memory ? twattila::dlaa_bridge::RAYS_OFF_MEMORY : "");
     if (scene_too_old()) return "Ray tracing needs a newer version of this game's add-on";
     // A refused device's remake shows the refusal until the new device stands: one line in the game's log, not two a second.
     if (scene_making.valid() && (!scene->Refused() || making_scene->DeviceReady())) {
@@ -1419,6 +1428,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // frame boundary (the helper never presents, its default delimiter).
       NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
       NGFX_FrameBoundary_D3D12(&boundary);
+#if defined(RENODX_RECORDER)
+      if (twattila::dlaa_helper::end_viewer_frame != nullptr) twattila::dlaa_helper::end_viewer_frame();
+#endif
       ran = scene->Trace(from, version, sets);
     }
     if (!ran && scene_lost != nullptr && scene->Lost()) {
@@ -1457,7 +1469,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= 16) {
       shared->rt_compact_ok = (cluster_data != nullptr) ? scene->CompactState() : 0u;
-      shared->rt_dynamic_uvs = scene->DynamicUvs();
+      shared->rt_dynamic_uvs = twattila::dlaa_bridge::RT_DYNAMIC_UVS;
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
     if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
@@ -1470,8 +1482,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (version >= twattila::dlaa_bridge::RT_VOLUME_SUN_VERSION) {
       std::atomic_ref(shared->rt_volume_sun_frame).store(scene->SmokeSunFrame(), std::memory_order_release);
     }
+    if (version >= twattila::dlaa_bridge::RT_PIECES_VERSION) {
+      std::atomic_ref(shared->rt_piece_answer).store(scene->PieceAnswer(), std::memory_order_release);
+      if (scene->TakeCaptureAgain()) {
+        publish_room(false);
+        ++shared->rt_device;
+      }
+    }
     if (version >= 32) {
-      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
+      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u)
+                        | (scene->MemoryShort() ? twattila::dlaa_bridge::RT_DI_OK_MEMORY_SHORT : 0u)
+                        | (scene->LowMemory() ? twattila::dlaa_bridge::RT_DI_OK_LOW_MEMORY : 0u);
       // What the card can not is known once the scene has its device: one not made yet, or given up, says neither.
       if (scene->Queue() != nullptr) {
         answer |= (scene->Sorts() ? 0u : twattila::dlaa_bridge::RT_DI_OK_NO_SORTING) | (scene->TakesMicromaps() ? 0u : twattila::dlaa_bridge::RT_DI_OK_NO_MICROMAPS);
@@ -1544,6 +1565,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A failed request's reason (its skip text or Close's HRESULT) goes with the scene.
     const std::string why = scene->Status();
     const bool removed = scene->Removed();
+    scene_short_of_memory = scene->MemoryShort();
     if (removed) {
 #if defined(RENODX_AFTERMATH)
       // RENODX_TW_AFTERMATH: its dump made before a new device (Aftermath's steps for a lost device: polled, ~3 s at most).
@@ -1564,7 +1586,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool stalled = !removed && scene->TimedOut();
     const auto stall = scene->LastStall();
     const bool held_materials = !removed && scene->HeldHitMaterials();
-    hit_materials_left_out = hit_materials_left_out || held_materials;
+    hit_materials_left_out = hit_materials_left_out || held_materials || removed;
 #if defined(RENODX_RRG)
     ID3D12Device* const lost_device = scene->TellRayRegenerationLost();
 #endif
@@ -1805,6 +1827,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (scene_wanted() && !scene_idle && shared->generation == opened_generation) {
       open_scene();
+    } else if (scene->Failed() && scene->Status().find(twattila::dlaa_bridge::RAYS_OFF_MEMORY) != std::string::npos) {
+      // Made ahead, without the memory for it: what it made goes back, and the first set that asks for the rays makes them anew.
+      if (const std::string reports = scene->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
+      scene = new_scene();
+      scene_tried = false;
+      scene_live = false;
     }
   };
   // The open set's objects in Ray Reconstruction and frame generation (their handles stay open: set_handles), the latter on a
@@ -2031,7 +2059,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           generation_resources = true;
         }
 #endif
-        generation_open = generation->Initialize(adapter.Get(), folder) && generation->Open(*shared, version);
+        generation_open = generation->Initialize(adapter.Get(), folder, (version >= 12 ? shared->fg_preset : 0u)) && generation->Open(*shared, version);
       } else {
         if (proxy_generation->Lost() || proxy_generation->Backend() != backend) {
           if (proxy_generation->Lost()) ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: a new one.");
@@ -2223,7 +2251,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
-      hit_materials_left_out = false;
+      hit_materials_left_out = scene_losses != 0;
       scene = new_scene();
       scene_tried = false;
       scene_open = false;
@@ -2606,7 +2634,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       wait_scene_device();
       const auto started = std::chrono::steady_clock::now();
       streamline_used = true;
-      const bool made = generation->Initialize(adapter.Get(), folder);
+      const bool made = generation->Initialize(adapter.Get(), folder, shared->fg_preset);
       LogWithTime(std::format("[TW DLAA helper] Warmed ahead (the settings): frame generation's Streamline in {} ms{}.", ms_since(started),
                               (made ? std::string() : " (" + generation->Status() + ")"))
                       .c_str());
@@ -2900,7 +2928,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!scene_open) strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
       } else {
         scene->Close();
-        if (scene_too_old() && version >= 4 && shared->rt_vertices != 0) {
+        if (scene_too_old() && version >= 4 && shared->rt_positions != 0) {
           strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
           LogWithTime(std::format("[TW ray tracing] {} (it sends version {}, this helper takes {} and newer).", scene_status(), version,
                                   twattila::dlaa_bridge::MASKS_VERSION).c_str());

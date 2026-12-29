@@ -41,6 +41,8 @@
 // FSR's and XeSS's Frame Generation too ("the application should always make the same slPCLSetMarker calls"); with DLSS's,
 // Streamline in the helper sends them.
 // On AMD's GPUs, in a game with the row, AMD Anti-Lag 2 waits in Sleep's place (anti_lag.hpp).
+// Reflex Sync (nvapi.h NvAPI_D3D_SetReflexSync) is not sent: only Streamline's frame generation fills it (sl.chi generic.cpp:1377-1405),
+// and NVIDIA has no text for a program without it.
 namespace twattila::reflex {
 
 namespace internal {

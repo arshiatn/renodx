@@ -46,6 +46,7 @@ float GlossReflectRoughness(float gloss, bool squared_lobe) {
 // reflections' rays, NRD's guide (rt_nrd_front.hlsl) and Ray Reconstruction's roughness guide (aa_rr_guides) all.
 // The fit: alpha = the standard deviation (radians) of the game's highlight over the reflection's angle: 0.95 to 1.05 of it at
 // gloss 0.25 to 0.8, 1.19 at 0.9, 1.35 at 0.95. Equal widths at half the height would be 0.915 of it.
+// The gloss of 0.25 in it is where the reflections' rays once ended, no width: a guide for a picture without those rays is GlossRoughness (rt_scene.hpp Configure).
 float ReflectAlphaOf(float roughness, bool squared_lobe) {
   if (squared_lobe) return max(roughness * roughness, MIRROR_ALPHA);
   const float gloss = 1.f - roughness;

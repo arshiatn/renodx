@@ -28,7 +28,7 @@ function Build-RrTest([string]$Folder, [string]$Program, [string]$Bin, [string]$
 }
 
 # The judge without the card; with -Real the arms on it, or a planted fault that must be red, or the debug layer's few frames.
-function Invoke-RrTest([string]$Program, [string]$Out, [string]$Real, [string]$Fault, [bool]$Layer, [double]$Minutes, [double]$RamGb) {
+function Invoke-RrTest([string]$Program, [string]$Out, [string]$Real, [string]$Fault, [bool]$Layer, [double]$Minutes, [double]$RamGb, [string]$What = 'run') {
   $exe = Join-Path $Out "$Program.exe"
   if ($Real -eq '') {
     if ($Fault -ne '' -or $Layer) { throw 'only with -Real <the folder of nvngx_dlssd.dll>' }
@@ -43,11 +43,11 @@ function Invoke-RrTest([string]$Program, [string]$Out, [string]$Real, [string]$F
     if ($LASTEXITCODE -ne 0) { throw "$Program`: the debug layer's frames failed" }
     return
   }
-  $arguments = @('run', $Real, $Out) + @($Fault | Where-Object { $_ })
+  $arguments = @($What, $Real, $Out) + @($Fault | Where-Object { $_ })
   $lines = @(Invoke-OnCard $exe -Arguments $arguments -Minutes $Minutes -VramGb 4 -RamGb $RamGb)
   $code = $LASTEXITCODE
   $lines
-  $lines | Set-Content -LiteralPath (Join-Path $Out "$Program$(if ($Fault) { "_$Fault" }).txt") -Encoding utf8
+  $lines | Set-Content -LiteralPath (Join-Path $Out "$Program$(if ($What -ne 'run') { "_$What" })$(if ($Fault) { "_$Fault" }).txt") -Encoding utf8
   if ($Fault -eq '') {
     if ($code -ne 0) { throw "$Program`: exit $code" }
   } elseif ($code -ne 1) {

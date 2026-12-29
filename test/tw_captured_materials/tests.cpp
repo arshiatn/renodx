@@ -69,6 +69,8 @@
 // awning  a mesh drawn with a picture of cloth_table.hpp (its key given: tw_hit_textures has how the card works it out): solid until the key is there,
 //        captured once more then, thin, one set of triangles, its row's mask and no alpha test, and never again in 200 frames; the next mesh with that
 //        picture at its first capture; one the shadow pass drew first is the same mesh; one whose picture the game alpha-tests has the table's mask.
+//        The carried flags' pictures, one a mask, give their mask by their key, and it parts cloth from pole: flag_row_missing, tdd_row_missing (a digit
+//        of a key), flag_whole_picture, tdd_whole_picture (the pole is cloth).
 //        CONTROL: the same shader with another picture stays solid. Faults: table_row (the picture's row is another's), whole_shader (all of that
 //        shader is cloth), twice_set, foliage_set, cut_out_wins, asked_late (only a mesh that stands is asked), asked_for_ever, shader_in_key.
 // refused  a house's second capture for which the helper had no room: its record says of its corners' values what it said before that capture.
@@ -77,7 +79,22 @@
 //        new scene's number (Shared::rt_device) under it, the row off. A request is done when the test opens the handles it named, as the helper
 //        does, and writes its frame. Every one opens; the buffers go in the first present behind the last that named them, and come back under a
 //        new number. CONTROL: once gone they open for nobody. Faults: go_at_once, go_early, go_at_device, go_by_answer, same_number.
-// tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
+// The leaves and grass that the game draws blended behind the light (Alpha Blend; SceneShader::blended_pixel_shaders), by the game's own pixel shaders:
+// blended  a leaf and a grass mesh drawn so behind a frame's trace stand in the next frame's request, with their own corners and the material of
+//        their G-buffer shader; the frame's values (snow) there are the next frame's own. CONTROLS: a blended shader that is not one of the 40, a leaf of
+//        the G-buffer behind the trace: nothing. A frame without a trace takes them along to its end. Faults: early_return, target_rule, emptied,
+//        any_blended, old_frame_values.
+// crosses  a tree that goes from the G-buffer's draws to the blended ones and back stays one mesh with one material, and each frame's request places
+//        it or tells it as drawn; of two trees of a mesh one crosses as the camera moves: the other's placement does not say that it is all of
+//        them, also where a third one comes into view and the count stays, nor after a frame without a trace. CONTROLS: a house's does; two trees'
+//        does where the camera stands, and one's alone too. Faults: two_meshes, two_materials, gone_once, whole, whole_by_count, whole_after_pause.
+// late_rests  two trees of one mesh, a far and a near one, in every phase of the mesh's turns: the far one goes, the near one stays told in each frame. CONTROL:
+//        both gone, it is not told. A leaf captured behind the trace waits for the answer to the next request. Fault: stamps.
+// room   a swaying leaf drawn behind the trace takes its room of the next frame's, not of this one's, and its cluster set is the far leaf's: not sent
+//        again. Fault: counts.
+// loses  the hits' materials switched off (the helper's word) in the present behind a leaf drawn after the trace: the leaf goes, no request names its
+//        corners, and drawn again with materials it comes in with them. Fault: late_kept.
+// tests.exe <cell> <folder of the game's shaders, *.cso>: that cell's bars alone; all: every one. Exit 1: a bar failed. 3: the test's own setup.
 
 // As addon.cpp.
 #define TWATTILA_HIT_MATERIALS
@@ -97,11 +114,15 @@
 #include <cstdlib>
 #include <deque>
 #include <format>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
 #include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -170,6 +191,14 @@ constexpr uint32_t OWN_CUT_OUT = 0x57EA4F09;
 constexpr uint32_t OWN_CUT_OUT_MS = 0x57EA4F0A;
 constexpr uint32_t OWN_TERRAIN_BLEND = 0x57EA4F0B;
 constexpr uint32_t OWN_WIND_BLEND = 0x57EA4F0C;
+// The pixel shaders that a draw can have bound, by their place in `writers`: from SOLID_LEAF on with the game's own code.
+constexpr size_t SOLID_LEAF = 6;
+constexpr size_t BLENDED_LEAF = 7;
+constexpr size_t SOLID_GRASS = 8;
+constexpr size_t BLENDED_GRASS = 9;
+constexpr size_t BLENDED_OTHER = 10;  // in no list
+constexpr std::array<uint32_t, 11> WRITER_HASHES = {UNKNOWN_WRITER, KNOWN_WRITER, FORM_WRITER, NO_MAP_WRITER, OWN_CONSTANTS_WRITER, SAIL_WRITER,
+                                                          0xC220BF1E, 0x1D1E0D36, 0x39F985CD, 0x0F7F49E2, 0x0000000B};
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
 
 std::string_view asked_cell;
@@ -237,7 +266,8 @@ const std::vector<Recorded> RECORDED = {
 }  // namespace
 
 int main(int argc, char** arguments) {
-  asked_cell = (argc > 1 ? arguments[1] : "");
+  REQUIRE(argc > 2);
+  asked_cell = (std::string_view(arguments[1]) != "all" ? arguments[1] : "");
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   REQUIRE(adapter);
   ComPtr<ID3D11Device> device;
@@ -380,6 +410,8 @@ int main(int argc, char** arguments) {
   REQUIRE(SUCCEEDED(device->CreateInputLayout(&element, 1, game_code->GetBufferPointer(), game_code->GetBufferSize(), &layout)));
   ComPtr<ID3D11InputLayout> other_layout;
   REQUIRE(SUCCEEDED(device->CreateInputLayout(&element, 1, game_code->GetBufferPointer(), game_code->GetBufferSize(), &other_layout)) && other_layout != layout);
+  ComPtr<ID3D11InputLayout> leaf_layout;
+  REQUIRE(SUCCEEDED(device->CreateInputLayout(&element, 1, game_code->GetBufferPointer(), game_code->GetBufferSize(), &leaf_layout)) && leaf_layout != layout);
 
   // The stand-in helper: every request taken; what it was given is read from the shared block once Trace is back.
   auto& bridge = bridge_api::bridge;
@@ -452,7 +484,8 @@ int main(int argc, char** arguments) {
   constexpr uint32_t BUSH_SHADER = 0x57EA4EDB;
   constexpr uint32_t PAINTED_SHADER = 0x57EA4EDC;  // Attila's 347F3DD9: houses, and flags out of a written buffer
   constexpr uint32_t AWNING_SHADER = 0x57EA4EDD;   // the same as a camp's or a market's
-  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SAILS_AT, TREES_AT, BLENDS_AT, GRASS_AT, BUSHES_AT, PAINTED_AT, AWNINGS_AT, SHADER_COUNT };
+  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SAILS_AT, TREES_AT, BLENDS_AT, GRASS_AT, BUSHES_AT, PAINTED_AT, AWNINGS_AT, FAR_LEAF, NEAR_LEAF, FAR_GRASS, NEAR_GRASS, SHADER_COUNT };
+  // The last four as addon.cpp's rows of leaves and grass, the far one's vertex shader first.
   static constexpr std::array<uint32_t, 1> SAILS = {SAIL_WRITER};
   const std::array<core::SceneShader, SHADER_COUNT> shaders = {{
       {.hash = HOUSE_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
@@ -471,8 +504,16 @@ int main(int argc, char** arguments) {
       {.hash = BUSH_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
       {.hash = PAINTED_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .cut_out_shader = code_of(capture_code), .thin_when_written = true},
       {.hash = AWNING_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .cut_out_shader = code_of(capture_code), .thin_when_written = true, .cloth_by_picture = true},
+      {.hash = 0x57EA4EE0, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .foliage = true, .key_family = 0x57EA4EE0,
+       .blended_pixel_shaders = twattila::blended_foliage::HASHES},
+      {.hash = 0x57EA4EE1, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .foliage = true, .key_family = 0x57EA4EE0,
+       .blended_pixel_shaders = twattila::blended_foliage::HASHES},
+      {.hash = 0x57EA4EE2, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .foliage = true, .grass = true, .key_family = 0x57EA4EE2,
+       .blended_pixel_shaders = twattila::blended_foliage::HASHES},
+      {.hash = 0x57EA4EE3, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .foliage = true, .grass = true, .key_family = 0x57EA4EE2,
+       .blended_pixel_shaders = twattila::blended_foliage::HASHES},
   }};
-  const std::array<material::ValuesShaders, 23> values = {{
+  const std::array<material::ValuesShaders, 27> values = {{
       {.hash = HOUSE_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = FLAG_SHADER, .layout = material::Layout::CLOTH, .capture = code_of(corner_values_code)},
       {.hash = ROPE_SHADER, .layout = material::Layout::ROPE, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
@@ -496,6 +537,10 @@ int main(int argc, char** arguments) {
       {.hash = OWN_CUT_OUT_MS, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_cut_out_sm41_values},
       {.hash = OWN_TERRAIN_BLEND, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_terrain_blend_sm3_values},
       {.hash = OWN_WIND_BLEND, .layout = material::Layout::BLEND, .capture = __rt_capture_rigid_blend_wind_sm3_values},
+      {.hash = shaders[FAR_LEAF].hash, .layout = material::Layout::LEAF, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = shaders[NEAR_LEAF].hash, .layout = material::Layout::LEAF, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = shaders[FAR_GRASS].hash, .layout = material::Layout::GRASS, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = shaders[NEAR_GRASS].hash, .layout = material::Layout::GRASS, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
   }};
   material::surfaces.row = 1.f;
   material::surfaces.Install(values, __rt_surface_constants);
@@ -505,13 +550,11 @@ int main(int argc, char** arguments) {
 
   // The bound pixel shader as ReShade's own list state has it.
   static state::internal::CommandListState<reshade::api::device_api::d3d11> bound;
-  static std::array<pipeline::PipelineInfo, 6> writers;
-  writers[0].shader_details.push_back({.shader_hash = UNKNOWN_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
-  writers[1].shader_details.push_back({.shader_hash = KNOWN_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
-  writers[2].shader_details.push_back({.shader_hash = FORM_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
-  writers[3].shader_details.push_back({.shader_hash = NO_MAP_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
-  writers[4].shader_details.push_back({.shader_hash = OWN_CONSTANTS_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
-  writers[5].shader_details.push_back({.shader_hash = SAIL_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
+  static std::array<pipeline::PipelineInfo, WRITER_HASHES.size()> writers;
+  for (size_t writer = 0; writer < writers.size(); ++writer) {
+    writers[writer].shader_details.push_back({.shader_hash = WRITER_HASHES[writer], .stage = reshade::api::pipeline_stage::pixel_shader});
+  }
+  ComPtr<ID3D11Buffer> weather;  // at each of a leaf's or grass draw's constant buffers
 
   const auto present = [] { core::Update({.sun_shadows = true, .reflections = true, .sprite_shadows = true}); };
   bool target = false;  // the draws are G-buffer draws, else depth draws
@@ -520,8 +563,9 @@ int main(int argc, char** arguments) {
                         D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3D11Buffer* bound_indices = nullptr) {
     constexpr UINT STRIDE = 16;
     constexpr UINT OFFSET = 0;
-    // Grass counts only where the game draws its colour.
-    context->OMSetRenderTargets((target || shaders[shader].grass) ? 1 : 0, colour.GetAddressOf(), depth.Get());
+    // Grass counts only where the game draws its colour, and what it blends has no colour target.
+    const bool blended = writer == BLENDED_LEAF || writer == BLENDED_GRASS || writer == BLENDED_OTHER;
+    context->OMSetRenderTargets(((target || shaders[shader].grass) && !blended) ? 1 : 0, colour.GetAddressOf(), depth.Get());
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
     context->VSSetConstantBuffers(0, 1, camera_buffer.GetAddressOf());
     context->IASetInputLayout(bound_layout != nullptr ? bound_layout : layout.Get());
@@ -530,7 +574,14 @@ int main(int argc, char** arguments) {
     context->IASetIndexBuffer(bound_indices != nullptr ? bound_indices : indices.Get(), DXGI_FORMAT_R16_UINT, 0);
     if (look != nullptr) {
       context->PSSetShaderResources(0, 1, look->view.GetAddressOf());
-      context->PSSetSamplers(0, 1, look->sampler.GetAddressOf());
+      std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> samplers;
+      samplers.fill(look->sampler.Get());
+      context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+    }
+    if (writer >= SOLID_LEAF) {
+      std::array<ID3D11Buffer*, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> constants;
+      constants.fill(weather.Get());
+      context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
     }
     bound.snapshot.bound_pipeline_infos[PIXEL_STAGE] = &writers[look != nullptr ? writer : 0];
     const auto captures = [&] {
@@ -546,9 +597,10 @@ int main(int argc, char** arguments) {
     context->ClearState();
     return captures() - before;
   };
+  core::Camera camera;  // it stands, but where a cell moves it
   const auto trace = [&] {
     runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
-    core::Trace(context.Get(), nullptr, core::Camera{});
+    core::Trace(context.Get(), nullptr, camera);
     const std::unique_lock lock(runtime.mutex);
     REQUIRE(runtime.traced_frame == runtime.frame);
   };
@@ -617,11 +669,14 @@ int main(int argc, char** arguments) {
   trace();
   // The stand-in helper never answers the textures' lists: the wait for the cut-outs' masks runs out before the first cell
   // (hit_texture_pages.hpp MasksOnTheirWay; test/tw_rt_mesh_reuse M1 has its length).
-  for (uint32_t list = 0; list < twattila::hit_textures::PROBE_LISTS; ++list) {
+  const auto masks_given_up = [&] {
+    for (uint32_t list = 0; list < twattila::hit_textures::PROBE_LISTS; ++list) {
+      present();
+      core::Trace(context.Get(), nullptr, core::Camera{});
+    }
     present();
-    core::Trace(context.Get(), nullptr, core::Camera{});
-  }
-  present();
+  };
+  masks_given_up();
   REQUIRE(material::surfaces.On());
 
   cell = "order";
@@ -918,6 +973,56 @@ int main(int argc, char** arguments) {
     trace();
     target = false;
     Bar("one whose picture the game alpha-tests: the table's mask, no alpha test", flags_of(cut_awning) == bridge_api::RT_THIN && mask_own(cut_awning));
+
+    // The carried flags: key and mask are written here as numbers, the places by the models' own coordinates.
+    struct Place {
+      float u = 0.f;
+      float v = 0.f;
+    };
+    struct Flag {
+      const char* what = nullptr;
+      uint64_t key = 0;
+      uint32_t width = 0;
+      uint32_t height = 0;
+      DXGI_FORMAT family = DXGI_FORMAT_UNKNOWN;
+      uint32_t mips = 0;
+      uint32_t mask = 0;
+      std::vector<Place> cloth;
+      std::vector<Place> solid;
+    };
+    const std::array<Flag, 16> flags = {{
+        {.what = "the standards with the Christ sign", .key = 0xF4D1063E1866D2A6, .width = 512, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 8, .cloth = {{0.42f, 0.2f}, {0.4f, 0.63f}}, .solid = {{0.1f, 0.5f}, {0.31f, 0.42f}}},
+        {.what = "the pennant spear", .key = 0x5BD909A8189F7FCD, .width = 256, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 9, .cloth = {{0.7f, 0.7f}}, .solid = {{0.2f, 0.2f}}},
+        {.what = "the quartered pennant spear", .key = 0xC3BB7FC45F70FC30, .width = 256, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 9, .cloth = {{0.7f, 0.7f}}, .solid = {{0.2f, 0.2f}}},
+        {.what = "The Dawnless Days: Isengard's knotted banner", .key = 0xE2E883F04EEAAF33, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 5, .cloth = {{0.5f, 0.4f}}},
+        {.what = "The Dawnless Days: Rohan's banner and its pole", .key = 0xE25CD986AD155266, .width = 2048, .height = 2048, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 12, .mask = 10, .cloth = {{0.5f, 0.4f}}, .solid = {{0.02f, 0.5f}}},
+        {.what = "The Dawnless Days: the 9 m flags", .key = 0x74B154C261D3077C, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC3_TYPELESS, .mips = 11, .mask = 11, .cloth = {{0.7f, 0.5f}}, .solid = {{0.5f, 0.99f}}},
+        {.what = "The Dawnless Days: Khazad-dum's banner", .key = 0x900518EAA4B98B84, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 12, .cloth = {{0.6f, 0.5f}}, .solid = {{0.9f, 0.1f}}},
+        {.what = "The Dawnless Days: the Anduin vale", .key = 0x9379DB50E690FFAE, .width = 1024, .height = 512, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 13, .cloth = {{0.8f, 0.4f}}, .solid = {{0.5f, 0.92f}}},
+        {.what = "The Dawnless Days: the raven", .key = 0x8CD8FDB43254AC26, .width = 512, .height = 256, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 10, .mask = 14, .cloth = {{0.75f, 0.4f}}, .solid = {{0.25f, 0.5f}}},
+        {.what = "The Dawnless Days: the hanging flag of the Scots", .key = 0x31A6464730375AF1, .width = 512, .height = 512, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 10, .mask = 15, .cloth = {{0.7f, 0.5f}}, .solid = {{0.02f, 0.5f}}},
+        {.what = "The Dawnless Days: the Welsh flag", .key = 0xC0CC36AE11740FBA, .width = 512, .height = 256, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 10, .mask = 16, .cloth = {{0.7f, 0.6f}}, .solid = {{0.6f, 0.92f}}},
+        {.what = "The Dawnless Days: Erebor's banner", .key = 0x0EDBD08490EEA96E, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 17, .cloth = {{0.4f, 0.3f}}, .solid = {{0.1f, 0.5f}}},
+        {.what = "The Dawnless Days: the Iron Hills", .key = 0x9A0567743CE7232A, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 18, .cloth = {{0.3f, 0.4f}}, .solid = {{0.9f, 0.5f}}},
+        {.what = "The Dawnless Days: the orcs' knotted banner", .key = 0xD2F29E61835D2184, .width = 2048, .height = 2048, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 12, .mask = 19, .cloth = {{0.5f, 0.5f}}, .solid = {{0.97f, 0.5f}}},
+        {.what = "The Dawnless Days: the Orocarni", .key = 0xF61B1AA54A496684, .width = 1024, .height = 512, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 20, .cloth = {{0.1f, 0.6f}}, .solid = {{0.3f, 0.17f}}},
+        {.what = "The Dawnless Days: the cloth under the camp's eagle", .key = 0xCB26EFC1B21165DF, .width = 512, .height = 512, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 10, .mask = 21, .cloth = {{0.67f, 0.65f}}, .solid = {{0.9f, 0.6f}}},
+    }};
+    for (const Flag& flag : flags) {
+      const uint32_t mask = twattila::cloth_table::MaskOf(flag.key, flag.width, flag.height, flag.family, flag.mips);
+      std::printf("  %s: mask %u\n", flag.what, mask);
+      Bar("its picture has its row and its mask", mask == flag.mask);
+      if (mask == twattila::cloth_table::NONE) continue;
+      const auto blocks = twattila::cloth_table::BlocksOf(mask);
+      const auto lets_light_through = [&](const Place& place) {
+        const auto column = static_cast<uint32_t>(place.u * twattila::cloth_table::MASK_SIZE);
+        const auto row = static_cast<uint32_t>(place.v * twattila::cloth_table::MASK_SIZE);
+        const uint64_t block = blocks.at(((row / 4) * twattila::cloth_table::MASK_BLOCKS) + (column / 4));
+        return ((block >> (16 + (3 * (((row % 4) * 4) + (column % 4))))) & 7u) == 0u;
+      };
+      Bar("its cloth lets light through", std::ranges::all_of(flag.cloth, lets_light_through));
+      Bar("its pole and metal do not", std::ranges::none_of(flag.solid, lets_light_through));
+    }
   }
 
   cell = "lost";
@@ -1831,6 +1936,238 @@ int main(int argc, char** arguments) {
     material::surfaces.row = 1.f;
     Bar("the row on: new ones", frame(false) && shared.rt_values_generation == generation + 3);
     Bar("the row on: every request found them", drain());
+  }
+
+  {
+  target = true;  // the leaves and the grass are G-buffer draws, but for the blended ones
+  const Object leaf = object_of(5000.f, 12);
+  const Object grass = object_of(5001.f, 15);
+  const Object other_leaf = object_of(5002.f, 18);
+  const Object tree = object_of(5003.f, 21);
+  const Object pair = object_of(5004.f, 24);
+  const Object swaying = object_of(5005.f, 27);
+  const Object losing = object_of(5006.f, 30);
+  cell = "blended";
+  masks_given_up();  // `let_go` had a new scene, with which the wait begins again
+  for (size_t writer = SOLID_LEAF; writer < BLENDED_OTHER; ++writer) {
+    std::vector<uint8_t> code;
+    for (const char* model : {"4_0", "5_0"}) {
+      std::ifstream file(std::format("{}\\0x{:08X}.ps_{}.cso", arguments[2], WRITER_HASHES[writer], model), std::ios::binary);
+      code.insert(code.end(), std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    REQUIRE(!code.empty());
+    reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+    const reshade::api::pipeline_subobject part = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = &desc};
+    pipeline::PipelineInfo info = {.device = &device_proxy};
+    info.shader_details = writers[writer].shader_details;
+    material::internal::OnInitPipeline(&info, 1, &part);
+  }
+  make(RECORDED[2].inputs, leaf_layout.Get());
+  {
+    const std::unique_lock lock(runtime.mutex);
+    core::internal::ForgetWaiting();
+  }
+  const auto weather_of = [&](float value) {
+    std::array<float, 1024> constants;
+    constants.fill(value);
+    return buffer_of(D3D11_BIND_CONSTANT_BUFFER, bytes_of(constants));
+  };
+  weather = weather_of(0.25f);
+  struct LeafDraw {
+    const Object& object;
+    size_t shader = 0;
+    size_t writer = 0;
+    UINT instances = 1;
+  };
+  bool all_placed = false;  // the camera moves: no mesh rests its turn
+  const auto draw_leaves = [&](std::initializer_list<LeafDraw> draws) {
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.camera_moving = all_placed;
+    }
+    for (const LeafDraw& leaves : draws) draw(leaves.object, leaves.shader, &wrapped, leaves.writer, leaf_layout.Get(), leaves.instances);
+  };
+  // A frame: what is drawn before its trace, and behind it. What the trace asked for stays in `shared`.
+  const auto leaf_frame = [&](std::initializer_list<LeafDraw> before, std::initializer_list<LeafDraw> behind) {
+    present();
+    draw_leaves(before);
+    trace();
+    draw_leaves(behind);
+  };
+  // The snow in the frame's values of the last request.
+  const auto snow = [&] {
+    ComPtr<ID3D11Buffer> constants;
+    REQUIRE(SUCCEEDED(device->OpenSharedResource(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(shared.rt_material_constants)), IID_PPV_ARGS(&constants))));
+    return std::bit_cast<float>(read_back(constants.Get(), bridge_api::RT_FRAME_CONSTANTS_FIRST / 16, 1)[0][bridge_api::RT_FRAME_SNOW]);
+  };
+  REQUIRE(material::FindMap(WRITER_HASHES[SOLID_LEAF])->constants[static_cast<size_t>(material::Constant::SNOW)].slot != material::NO_SLOT);
+  leaf_frame({}, {{other_leaf, NEAR_LEAF, BLENDED_OTHER}, {other_leaf, FAR_LEAF, SOLID_LEAF}});
+  leaf_frame({}, {});
+  Bar("CONTROL: another blended shader, or a G-buffer leaf behind the trace: nothing in the next frame", shared.rt_capture_count == 0 && shared.rt_placement_count == 0);
+  leaf_frame({}, {{leaf, NEAR_LEAF, BLENDED_LEAF}, {grass, NEAR_GRASS, BLENDED_GRASS}});
+  Bar("nor do the blended ones change their own frame's request", shared.rt_capture_count == 0 && shared.rt_placement_count == 0);
+  leaf_frame({}, {});
+  Bar("the leaf and the grass stand in the next frame's request", shared.rt_capture_count == 2);
+  for (const auto& [object, writer, flags] : {std::tuple{&leaf, SOLID_LEAF, bridge_api::RT_FOLIAGE}, std::tuple{&grass, SOLID_GRASS, bridge_api::RT_FOLIAGE | bridge_api::RT_GRASS}}) {
+    const char* const name = (object == &leaf ? "the leaf" : "the grass");
+    const uint32_t capture = capture_of(*object);
+    Bar(std::format("{}'s corners are its own", name).c_str(), corners_own(*object) && (shared.rt_captures[capture].flags & flags) == flags);
+    const uint32_t record = (capture != shared.rt_capture_count ? material_of(shared.rt_capture_surfaces[capture]) : UINT32_MAX);
+    Bar(std::format("{} has its G-buffer shader's form and its own colour map", name).c_str(),
+        record < shared.rt_material_count && material_data.materials[record].form == material::FormOf(WRITER_HASHES[writer]) && material_data.materials[record].form != MATERIAL_KIND_FLOOR
+            && material_data.materials[record].textures[MATERIAL_MAP_DIFFUSE] == wrapped.Word());
+  }
+  Bar("CONTROL: the snow is the blended draws', where no other draw came", snow() == 0.25f);
+  leaf_frame({}, {{leaf, NEAR_LEAF, BLENDED_LEAF}});
+  weather = weather_of(0.75f);
+  leaf_frame({{other_leaf, FAR_LEAF, SOLID_LEAF}}, {});
+  Bar("the snow is the frame's own, not that of the draws behind the last trace", snow() == 0.75f);
+  leaf_frame({}, {{tree, NEAR_LEAF, BLENDED_LEAF}});
+  present();
+  const auto taken = [&] {
+    const std::unique_lock lock(runtime.mutex);
+    return runtime.captures.size();
+  };
+  const size_t kept = taken();
+  present();
+  Bar("a frame without a trace takes them along to its end", kept == 1 && taken() == 0);
+
+  cell = "crosses";
+  const auto told = [&](uint64_t key) {
+    const auto end = shared.rt_drawn + shared.rt_drawn_count;
+    return placement_of(key) != nullptr || std::find(shared.rt_drawn, end, key) != end;
+  };
+  leaf_frame({{tree, FAR_LEAF, SOLID_LEAF}}, {});
+  REQUIRE(shared.rt_capture_count == 1);
+  const uint64_t tree_key = shared.rt_captures[0].key;
+  const uint32_t far_material = material_of(shared.rt_capture_surfaces[0]);
+  all_placed = true;
+  leaf_frame({}, {{tree, NEAR_LEAF, BLENDED_LEAF}});
+  leaf_frame({}, {});
+  Bar("near it is the same mesh, not captured again", shared.rt_capture_count == 0 && placement_of(tree_key) != nullptr);
+  Bar("with the same material", placement_of(tree_key) != nullptr && material_of(placement_of(tree_key)->surface) == far_material && far_material != UINT32_MAX);
+  all_placed = false;
+  leaf_frame({{tree, FAR_LEAF, SOLID_LEAF}}, {});
+  uint32_t missed = 0;
+  uint32_t captured_again = 0;
+  constexpr std::array<bool, 14> IS_NEAR = {false, true, true, true, true, true, false, false, false, true, false, true, false, false};
+  for (const bool is_near : IS_NEAR) {
+    if (is_near) {
+      leaf_frame({}, {{tree, NEAR_LEAF, BLENDED_LEAF}});
+    } else {
+      leaf_frame({{tree, FAR_LEAF, SOLID_LEAF}}, {});
+    }
+    missed += (told(tree_key) ? 0u : 1u);
+    captured_again += shared.rt_capture_count;
+  }
+  std::printf("  there and back in %zu frames: %u without the tree, %u captures\n", IS_NEAR.size(), missed, captured_again);
+  Bar("there and back it is told in each frame, and never captured again", missed == 0 && captured_again == 0);
+  all_placed = true;
+  const auto whole = [&](uint64_t key) { return placement_of(key) != nullptr && (placement_of(key)->flags & bridge_api::RT_PLACE_WHOLE) != 0u; };
+  leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 2}, {warm_up, 0, 1, 2}}, {});
+  const uint64_t pair_key = shared.rt_captures[capture_of(pair)].key;
+  leaf_frame({{warm_up, 0, 1, 2}}, {});
+  REQUIRE(shared.rt_placement_count == 1);
+  const uint64_t house_key = shared.rt_placements[0].key;
+  for (uint32_t frame = 0; frame < 3; ++frame) leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 2}, {warm_up, 0, 1, 2}}, {});
+  Bar("CONTROL: two trees where they were are all of their mesh", whole(pair_key) && whole(house_key));
+  camera.position[0] += 0.1f;
+  leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 1}, {warm_up, 0, 1, 1}}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
+  Bar("one of them crosses: the other alone is not all of them", placement_of(pair_key) != nullptr && !whole(pair_key));
+  Bar("CONTROL: a house whose second one went is", whole(house_key));
+  leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 1}}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
+  uint32_t pair_instances = 0;
+  for (uint32_t placement = 0; placement < shared.rt_placement_count; ++placement) {
+    pair_instances += (shared.rt_placements[placement].key == pair_key ? shared.rt_placements[placement].instances : 0u);
+  }
+  Bar("in the next frame both are placed, all of their mesh", pair_instances == 2 && whole(pair_key));
+  camera.position[0] += 0.1f;
+  leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 1}}, {{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
+  Bar("one crosses as another comes into view: as many as before are not all of them", placement_of(pair_key) != nullptr && !whole(pair_key));
+  leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
+  leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
+  Bar("CONTROL: where the camera stands, one fewer (another level of detail by the zoom) is all of them", whole(pair_key));
+  // The frame without a trace takes the near one of the frame before along to its end.
+  present();
+  leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 1}}, {});
+  Bar("nor is the far one after a frame without a trace, which lost the near one", placement_of(pair_key) != nullptr && !whole(pair_key));
+  all_placed = false;
+
+  cell = "late_rests";
+  uint32_t near_missed = 0;
+  uint32_t still_told = 0;
+  for (uint32_t phase = 0; phase < core::internal::PLACE_TURNS; ++phase) {
+    for (uint32_t frame = 0; frame < 9; ++frame) leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 1}}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
+    for (uint32_t frame = 0; frame < 6; ++frame) {
+      leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
+      near_missed += (told(pair_key) ? 0u : 1u);
+    }
+    // 18 and 19 frames a phase by turns: the far one goes in each of the four turns.
+    for (uint32_t frame = 0; frame < 3 + (phase & 1u); ++frame) leaf_frame({}, {});
+    still_told += (told(pair_key) ? 1u : 0u);
+  }
+  std::printf("  the far tree gone in %u phases: %u frames without the near one\n", static_cast<uint32_t>(core::internal::PLACE_TURNS), near_missed);
+  Bar("the far tree goes, the near one is told in each frame", near_missed == 0);
+  Bar("CONTROL: both gone, it is not", still_told == 0);
+  present();
+  trace();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    auto& mesh = runtime.known.at(pair_key);
+    mesh.gone = true;
+    mesh.captured_again = false;
+    mesh.reshaped = true;
+    runtime.waiting[pair_key] = {.first_frame = runtime.frame, .last_frame = runtime.frame, .triangles = 1};
+    runtime.granted.insert(pair_key);
+  }
+  draw_leaves({{pair, NEAR_LEAF, BLENDED_LEAF}});
+  {
+    const std::unique_lock lock(runtime.mutex);
+    Bar("a leaf captured behind the trace waits for the next request's answer", runtime.captures.size() == 1 && runtime.waiting.at(pair_key).asked_frame == runtime.frame + 1);
+    core::internal::ForgetWaiting();
+  }
+  leaf_frame({}, {});
+  REQUIRE(shared.rt_capture_count == 1);
+
+  cell = "room";
+  bridge.cluster_data = cluster_data.data();
+  shared.rt_compact_ok = 1;
+  // As the unit's above: its cluster set is made on a worker.
+  for (uint32_t frame = 0; frame < 400 && (frame == 0 || shared.rt_compact_count == 0); ++frame) {
+    leaf_frame({{swaying, FAR_LEAF, SOLID_LEAF}}, {});
+    Sleep(5);
+  }
+  REQUIRE(shared.rt_compact_count == 1);
+  const uint64_t far_set = shared.rt_compact[0].set;
+  const auto counts = [&] {
+    const std::unique_lock lock(runtime.mutex);
+    return std::array{runtime.dynamic_vertices, runtime.dynamic_triangles, runtime.dynamic_clusters, runtime.tree_vertices, runtime.tree_corners, runtime.tree_asked};
+  };
+  leaf_frame({{swaying, FAR_LEAF, SOLID_LEAF}}, {});
+  const auto of_leaf = counts();
+  leaf_frame({}, {{swaying, NEAR_LEAF, BLENDED_LEAF}});
+  constexpr std::array<uint32_t, 6> NOTHING = {};
+  Bar("the leaf behind the trace takes nothing of its own frame's room", std::ranges::find(of_leaf, 0u) == of_leaf.end() && counts() == NOTHING);
+  present();
+  Bar("but of the next one's, as before the trace", counts() == of_leaf);
+  trace();
+  Bar("it sways there with the far leaf's cluster set, not sent again", shared.rt_compact_count == 1 && shared.rt_compact[0].set == far_set && shared.rt_new_set_count == 0);
+  present();
+  Bar("CONTROL: the frame after that begins empty", counts() == NOTHING);
+  trace();
+  shared.rt_compact_ok = 0;
+  bridge.cluster_data = nullptr;
+
+  cell = "loses";
+  leaf_frame({}, {{losing, NEAR_LEAF, BLENDED_LEAF}});
+  shared.rt_room |= bridge_api::RT_ROOM_NO_MATERIALS;
+  leaf_frame({}, {});
+  Bar("materials switched off behind it: the late leaf is in no request", !material::surfaces.On() && shared.rt_capture_count == 0);
+  shared.rt_room &= ~bridge_api::RT_ROOM_NO_MATERIALS;
+  leaf_frame({}, {{losing, NEAR_LEAF, BLENDED_LEAF}});
+  leaf_frame({}, {});
+  Bar("materials again: it comes in with its corners", material::surfaces.On() && shared.rt_capture_count == 1 && corners_own(losing));
+  target = false;
   }
 
   cell = "full";

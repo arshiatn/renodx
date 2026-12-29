@@ -12,6 +12,16 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SLOT_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SLOT_LIGHT_HLSLI_
 
+#if defined(SEE_THROUGH)
+static float3 layers_left = 1.f;  // what the see-through things on the last light ray's way leave of it (rt_see_through.hlsl LayerOccluded)
+static bool layer_lit = false;    // the light of a surface that the camera sees: torches light it whatever the paths' hits get
+#define THROUGH_LAYERS * layers_left
+#define TORCHES_LIGHT_HIT (layer_lit || UnseenLocalLights())
+#else
+#define THROUGH_LAYERS
+#define TORCHES_LIGHT_HIT UnseenLocalLights()
+#endif
+
 // The sun's light sent on `view`, from the point `disk` of its disk: one point for the angle and for the ray [NV: RTXPT
 // IntroSample\IntroHitLighting.hlsli:98-111].
 float3 SlotSunLight(float3 surface, float3 behind, MaterialSlot slot, float3 view, float2 disk) {
@@ -24,7 +34,7 @@ float3 SlotSunLight(float3 surface, float3 behind, MaterialSlot slot, float3 vie
   const float3 light = light_kept[1].rgb * SlotValue(slot, view, toward_sun);
 #endif
   if (!any(light > 0.f) || NEE_OCCLUDED(SlotStart(slot, toward_sun, surface, behind), toward_sun, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
-  return light;
+  return light THROUGH_LAYERS;
 }
 
 // PickLocalLight's.
@@ -168,7 +178,7 @@ float3 HitTorchLight(float3 surface, float3 behind, MaterialSlot slot, float3 vi
 #if defined(MUTANT_SLOT_TORCH_NO_FOG)
       sum += pick.arriving * weight;  // tests only: the torch shines through the fog
 #else
-      sum += pick.arriving * weight * TorchFogLeft(real, surface + pick.direction * pick.light_distance, surface);
+      sum += pick.arriving * weight * TorchFogLeft(real, surface + pick.direction * pick.light_distance, surface) THROUGH_LAYERS;
 #endif
     }
   }
@@ -216,7 +226,7 @@ float3 NeeatTorchLight(float3 surface, float3 behind, MaterialSlot slot, float3 
 #if !defined(MUTANT_SLOT_NEEAT_NO_FOG)
     pick.arriving *= TorchFogLeft((ListedLightOf(pick.light, false).kind & TORCH_REAL) != 0u, pick.light_point, surface);
 #endif
-    light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
+    light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng) THROUGH_LAYERS;
   }
   return light;
 }
@@ -228,7 +238,7 @@ float3 UnseenLight(float3 surface, float3 behind, MaterialSlot slot, float3 view
 #if defined(PATH_FIREFLY)
   emitted *= FireflyShare(emitted, ComputeNewScatterFireflyFilterK((lpfloat)path_place.cone.firefly_k, 1e30f, 1.f));  // as HitSunLight
 #endif
-  if (UnseenLocalLights()) {
+  if (TORCHES_LIGHT_HIT) {
 #if defined(PATH_NEEAT)
     emitted += NeeatTorchLight(surface, behind, slot, view, light_seed);
 #else

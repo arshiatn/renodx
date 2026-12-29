@@ -8,9 +8,10 @@
 # header with it there (<name>.hpp), over what they all read, compiled once;
 # $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
+# -Step build -Fault none: the exe without a fault alone, all that a recording's cells need (takes.hpp has their lines: record, play, resident).
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late')
+      [string]$Cells = 'decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late,ahead')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 . (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
@@ -148,10 +149,11 @@ $HelperFaults = @(
       @("        write_surfaces(true);`n", ''),
       @("      if (has_moving) {`n        hit_materials_.WordsWritten(list, false);`n", "      if (has_moving) {`n        hit_materials_.WordsWritten(list, false);`n        write_surfaces(true);`n        list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());`n        list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());`n")) },
   @{ Name = 'moving_records'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("            cluster_words[cluster_count - compact_clusters] = word;`n", "            cluster_words[cluster_count - compact_clusters] = {word[0], 0u};`n")) },
-  @{ Name = 'moving_record'; Cells = 'moving_whole'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('if (local == 0u) hit_words_written[placement.x] = word.xy;', 'if (local == 0u) hit_words_written[placement.x] = uint2(word.x, 0u);')) },
-  @{ Name = 'moving_rows'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('(capture.x + capture.y + instance * 4u + i) * 16u', '(capture.x + capture.y + max(instance, 1u) * 4u - 4u + i) * 16u')) },
+  @{ Name = 'moving_record'; Cells = 'moving_whole'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('if (local == 0u) hit_words_written[placement.x] = uint2(surface, capture.w);', 'if (local == 0u) hit_words_written[placement.x] = uint2(surface, 0u);')) },
+  @{ Name = 'moving_rows'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('((drawn.y & ~RT_ROWS_IN_PIECE) + (instance * 4u)) * 16u', '((drawn.y & ~RT_ROWS_IN_PIECE) + (max(instance, 1u) * 4u - 4u)) * 16u')) },
   # The corners of the next draw taken for the rows of an instance that has none.
-  @{ Name = 'moving_rows_all'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('[branch] if (hit_surfaces[word.x].layout == MATERIAL_LAYOUT_RIGID) {', '{')) },
+  @{ Name = 'moving_rows_all'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(@('[branch] if (hit_surfaces[surface].layout == MATERIAL_LAYOUT_RIGID) {', '{'),
+      @('((drawn.y & ~RT_ROWS_IN_PIECE) + (instance * 4u)) * 16u', '((hit_surfaces[surface].layout == MATERIAL_LAYOUT_RIGID ? drawn.y & ~RT_ROWS_IN_PIECE : capture.x + capture.y) + (instance * 4u)) * 16u')) },
   @{ Name = 'moving_frame'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('shared_[2].Get(), dlaa_bridge::RT_FRAME_CONSTANTS_FIRST, sizeof(Frame::values));', 'shared_[2].Get(), uint64_t{dlaa_bridge::RT_SURFACES} * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES, sizeof(Frame::values));')) },
   @{ Name = 'moving_value'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.first_value = job.first_value;', 'surface.first_value = 0u;')) },
   # A cluster's corners stand as if every one before it were full: right for a capture that tells no things, wrong for one that does.
@@ -170,10 +172,38 @@ $HelperFaults = @(
   @{ Name = 'again_solid'; Cells = 'again'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("        hit_materials_asked_again_ = true;`n", '')) },
   @{ Name = 'again_order'; Cells = 'again_late'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(@("      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {`n        RefuseHitMaterials(`"no memory for their pools`");`n      }`n      if (!hit_materials_left_out_", '      if (!hit_materials_left_out_'),
       @("        hit_materials_asked_again_ = true;`n      }`n", "        hit_materials_asked_again_ = true;`n      }`n      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {`n        RefuseHitMaterials(`"no memory for their pools`");`n      }`n")) },
+  # The builds whose hits read the materials are not made at the start.
+  @{ Name = 'ahead_left_out'; Cells = 'ahead'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('made_ahead_.push_back({.code = materials});', '')) },
   # The add-on is never told that they are out; the word stays through a new battle; a new battle asks again for what a failed request left out.
   @{ Name = 'out_untold'; Cells = 'refused,refused_room'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('return !hit_materials_refused_ && !material_pools_refused_ && !materials_wait_.Waits();', 'return !material_pools_refused_ && !materials_wait_.Waits();')) },
   @{ Name = 'out_for_good'; Cells = 'refused,refused_room'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('if (!hit_materials_left_out_ && std::exchange(hit_materials_refused_, false)) {', 'if (false) {')) },
   @{ Name = 'left_out_again'; Cells = 'refused_rays'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('if (!hit_materials_left_out_ && std::exchange(hit_materials_refused_, false)) {', 'if (std::exchange(hit_materials_refused_, false)) {')) },
+  # A recording's play (takes.hpp), one helper for all: RENODX_TW_TEST_TAKE_FAULT names the one that is there, 0 none. Read into the state: 1 not
+  # the corners, 2 not the last trace's entries, 3 not where the blends of textures stand, 6 not which mesh has corners' values, 7 nor which was
+  # built to leave its micromaps out. 4 one slice of the ground's levels empty, 5 the add-on's own handles kept, 8 the materials left out of a
+  # resident's snapshot. That resident takes the rays' test switch and this one, which the product's refuses. The take `moving`: read into the play,
+  # 10 one placed draw too few before what moves, 11 the four buffers' handles closed after the load (the play must fail, exit code 3); set while it
+  # is recorded, 9 the moving corners' values of its first frame alone, 12 not the corners that came to a mesh later.
+  @{ Name = 'take'; Cells = 'take_play,take_resident'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(
+      @('  static constexpr uint32_t MESH_CORNER_VALUES = 512;  // Mesh::has_corner_values',
+        "  static constexpr uint32_t MESH_CORNER_VALUES = 512;`n  static int TakeFault() {`n    std::array<wchar_t, 8> text = {};`n    GetEnvironmentVariableW(L`"RENODX_TW_TEST_TAKE_FAULT`", text.data(), static_cast<DWORD>(text.size()));`n    return _wtoi(text.data());`n  }"),
+      @('        if (found == resources.end()) continue;  // it held nothing',
+        '        if (found == resources.end() || (TakeFault() == 1 && found->first == "material_corners") || (TakeFault() == 2 && found->first == "material_entries")) continue;'),
+      @('        if (moving_end != 0) {', '        if (moving_end != 0 && (TakeFault() != 9 || recording_.requests == 1)) {'),
+      @('        request.materials.placed = static_cast<uint32_t>(std::min<size_t>(block->rt_surface_count, request.materials.surfaces.size()));',
+        '        request.materials.placed = static_cast<uint32_t>(std::min<size_t>(block->rt_surface_count - ((TakeFault() == 10 && block->rt_surface_count != 0) ? 1u : 0u), request.materials.surfaces.size()));'),
+      @('      playback_.value_held[index].reset(opened.back());', "      if (TakeFault() == 11) continue;  // the load closes it`n      playback_.value_held[index].reset(opened.back());"),
+      @('(brought && version >= dlaa_bridge::ADDED_CORNERS_VERSION) ?', '(brought && version >= dlaa_bridge::ADDED_CORNERS_VERSION && TakeFault() != 12) ?'),
+      @('      materials_report = std::format("; hit materials: {} records',
+        "      if (TakeFault() == 3) hit_materials_.Load({.material_count = kept.material_count, .material_generation = kept.material_generation});`n      materials_report = std::format(`"; hit materials: {} records"),
+      @('playback_.materials && (record.flags & MESH_CORNER_VALUES) != 0', 'playback_.materials && (record.flags & MESH_CORNER_VALUES) != 0 && TakeFault() != 6'),
+      @('.omms_off = (record.flags & MESH_OMMS_OFF) != 0};', '.omms_off = (record.flags & MESH_OMMS_OFF) != 0 && TakeFault() != 7};'),
+      @('D3D12_RESOURCE_STATE_COMMON, bytes, &mask_uploads, why)) return false;',
+        "D3D12_RESOURCE_STATE_COMMON, [&] {`n              static std::vector<uint8_t> planted;`n              planted.assign(bytes.begin(), bytes.end());`n              if (TakeFault() == 4 && sum == 0) std::fill(planted.end() - static_cast<std::ptrdiff_t>((planted.size() - sizeof(texture)) / texture.slices), planted.end(), uint8_t{0});`n              return std::span<const uint8_t>(planted);`n            }(), &mask_uploads, why)) return false;"),
+      @('    block->rt_vertex_values = materials ? playback_.value_handles[0] : 0;', '    block->rt_vertex_values = !materials ? 0 : TakeFault() == 5 ? block->rt_vertex_values : playback_.value_handles[0];'),
+      @('    for (SavedResource& history : MaterialHistories()) {', '    for (SavedResource& history : (TakeFault() == 8 ? std::array<SavedResource, 3>{} : MaterialHistories())) {'))
+     And = @{ File = 'dlaa_helper\rt_serve.h'; Edits = @(, @('variable.starts_with("RENODX_TW_TEST_")) {',
+      '(variable.starts_with("RENODX_TW_TEST_") && variable != "RENODX_TW_TEST_HIT_READ" && variable != "RENODX_TW_TEST_TAKE_FAULT")) {')) } },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )
@@ -190,7 +220,7 @@ if ($Step -eq 'plant') {
   if (-not $planted) { throw "no fault '$Fault' in the helper: $($HelperFaults.Name -join ', ')" }
   New-Item -ItemType Directory -Force -Path $out | Out-Null
   Copy-Item -Recurse -Force (Join-Path $root 'src') $out
-  [IO.File]::WriteAllText((Join-Path $out "src\games\twattila\$($planted.File)"), (Get-Planted $planted))
+  foreach ($file in @($planted; if ($planted.And) { $planted.And })) { [IO.File]::WriteAllText((Join-Path $out "src\games\twattila\$($file.File)"), (Get-Planted $file)) }
   exit 0
 }
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
@@ -214,7 +244,7 @@ if ($Step -eq 'build') {
   $first = @('#define TWATTILA_HIT_MATERIALS') + ('test/no_dialogs.hpp', 'src/games/twattila/dlaa_bridge.hpp', 'src/games/twattila/dlaa_helper/rt_hit_read.hpp', 'src/games/twattila/kept_casters.hpp', 'src/games/twattila/rt_rock_key.hpp', 'test/tw_rt_material/bench.hpp' |
     ForEach-Object { "#include `"$_`"" })
   $part = @(New-PrecompiledPart $first "$out\part" ($flags + '/O1'))
-  foreach ($planted in @(@{ Name = '' }) + $Faults) {
+  foreach ($planted in @(@{ Name = '' }) + @($Faults | Where-Object { -not $Fault -or $_.Name -eq $Fault })) {
     $exe = 'placed_materials.exe'
     $own = @('/O2')
     if ($planted.Name) {

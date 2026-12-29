@@ -4,7 +4,7 @@
  */
 
 // NVIDIA's Ray Reconstruction library alone on D3D12, for tests of the library itself (tw_rr_forget, tw_rr_shine_factor): no add-on, no
-// helper, no bridge. A test's own shader writes the inputs (u0 to u7: Plane), then the library makes 3840 x 2160 of them.
+// helper, no bridge. A test's own shader writes the inputs (u0 to u7: Plane; to u13 for Unsaid), then the library makes 3840 x 2160 of them.
 // Creation and evaluation are the helper's, field for field (src/games/twattila/dlaa_helper/rr_d3d12.hpp Record: `create`, `parameters`),
 // the formats the bridge's (src/games/twattila/dlaa_bridge.hpp Prepare). What differs: the frame time is 16.6667 ms in every frame, as in the
 // maintainer's harness; one optional input more (Extra); each frame is waited for.
@@ -51,7 +51,7 @@ inline constexpr float NEAR_PLANE = 0.1f;
 inline constexpr float FAR_PLANE = 10000.f;
 inline constexpr double VIEW_DEGREES = 60.;  // from the picture's lower edge to its upper one
 
-// What the test's shader writes, u0 to u7.
+// What the test's shader writes, u0 to u7; from REFLECTED_ALBEDO on only for a Feature with `unsaid`.
 enum Plane : size_t {
   COLOR,
   DEPTH,
@@ -61,6 +61,12 @@ enum Plane : size_t {
   NORMALS,
   ROUGHNESS,
   EXTRA,
+  REFLECTED_ALBEDO,
+  SHINY_RAY,  // its distance in the fourth number
+  MATTE_RAY,  // the same
+  MATTE_DISTANCE,
+  BEFORE_FOG,
+  BEFORE_PARTICLES,
   PLANE_COUNT,
 };
 // What the library takes the plane EXTRA for.
@@ -70,12 +76,32 @@ enum class Extra {
   RESPONSIVITY_MASK,
   HIT_DISTANCE,
 };
+// The inputs that only Streamline's header explains (sl_core_types.h:142-198), one a frame.
+enum class Unsaid {
+  NONE,
+  REFLECTED_ALBEDO,
+  SPECULAR_DIRECTION,
+  SPECULAR_DIRECTION_DISTANCE,
+  DIFFUSE_DIRECTION,
+  DIFFUSE_DIRECTION_DISTANCE,
+  DIFFUSE_DISTANCE,
+  BEFORE_FOG,
+  BEFORE_PARTICLES,
+};
+// What a Frame has more than most tests ask.
+struct More {
+  float yaw = 0.f;    // of the camera, radians to the right
+  float pitch = 0.f;  // and up
+  float right = 0.f;  // its place, metres
+  Unsaid unsaid = Unsaid::NONE;
+};
 
 struct Feature {
   uint32_t preset = NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F;
   uint32_t width = OUTPUT_WIDTH;
   uint32_t height = OUTPUT_HEIGHT;
   DXGI_FORMAT roughness = DXGI_FORMAT_R8_UNORM;
+  bool unsaid = false;  // with the planes behind EXTRA
 };
 // A part of a picture; its width a multiple of 64, so that its rows lie close in the copy (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT).
 struct Box {
@@ -198,8 +224,11 @@ class Library {
       feature_ = nullptr;
     }
     const std::array<DXGI_FORMAT, PLANE_COUNT> formats = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT,
-                                                          DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, feature.roughness, DXGI_FORMAT_R16_FLOAT};
-    for (size_t plane = 0; plane < PLANE_COUNT; ++plane) {
+                                                          DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, feature.roughness, DXGI_FORMAT_R16_FLOAT,
+                                                          DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT,
+                                                          DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
+    planes_made_ = feature.unsaid ? PLANE_COUNT : REFLECTED_ALBEDO;
+    for (size_t plane = 0; plane < planes_made_; ++plane) {
       if (planes_[plane]) {
         const D3D12_RESOURCE_DESC made = planes_[plane]->GetDesc();
         if (made.Width == feature.width && made.Height == feature.height && made.Format == formats[plane]) continue;
@@ -245,7 +274,7 @@ class Library {
   // One frame: the test's shader with `constants` (b0), then the library; `boxes` of its output to read (Texel), one behind the other.
   // A new feature's first frame resets it, as the helper's.
   template <typename Constants>
-  bool Frame(const Constants& constants, const std::array<float, 2>& jitter, Extra extra, bool reset, std::span<const Box> boxes) {
+  bool Frame(const Constants& constants, const std::array<float, 2>& jitter, Extra extra, bool reset, std::span<const Box> boxes, const More& more = {}) {
     static_assert(sizeof(Constants) % 4 == 0 && sizeof(Constants) / 4 <= MOST_CONSTANTS);
     if (!Open()) return false;
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
@@ -256,12 +285,19 @@ class Library {
     list_->SetPipelineState(pipeline_.Get());
     list_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
     MovePlanes(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    // Row vectors, y up, the camera at 0 looking along +z (NVIDIA takes both as writable pointers).
-    std::array<float, 16> world_to_view = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+    // Row vectors, y up, the camera at 0 looking along +z, but for `more` (NVIDIA takes both as writable pointers).
+    const std::array<float, 2> cosines = {std::cos(more.yaw), std::cos(more.pitch)};
+    const std::array<float, 2> sines = {std::sin(more.yaw), std::sin(more.pitch)};
+    const std::array<float, 3> right = {cosines[0], 0.f, 0.f - sines[0]};
+    const std::array<float, 3> above = {0.f - (sines[1] * sines[0]), cosines[1], 0.f - (sines[1] * cosines[0])};
+    const std::array<float, 3> ahead = {cosines[1] * sines[0], sines[1], cosines[1] * cosines[0]};
+    std::array<float, 16> world_to_view = {right[0], above[0], ahead[0], 0.f, right[1], above[1], ahead[1], 0.f, right[2], above[2], ahead[2], 0.f,
+                                           0.f - (more.right * right[0]), 0.f - (more.right * above[0]), 0.f - (more.right * ahead[0]), 1.f};
     const auto up = static_cast<float>(1. / std::tan(VIEW_DEGREES * std::numbers::pi / 360.));
     constexpr float RANGE = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
     std::array<float, 16> view_to_clip = {up * OUTPUT_HEIGHT / OUTPUT_WIDTH, 0.f, 0.f, 0.f, 0.f, up, 0.f, 0.f, 0.f, 0.f, RANGE, 1.f, 0.f, 0.f, -NEAR_PLANE * RANGE, 0.f};
     const auto taken_as = [&](Extra what) { return (extra == what) ? planes_[EXTRA].Get() : nullptr; };
+    const auto said = [&](Unsaid what, Plane plane) { return (more.unsaid == what) ? planes_[plane].Get() : nullptr; };
     NVSDK_NGX_D3D12_DLSSD_Eval_Params parameters = {
         .pInDiffuseAlbedo = planes_[DIFFUSE_ALBEDO].Get(),
         .pInSpecularAlbedo = planes_[SPECULAR_ALBEDO].Get(),
@@ -277,7 +313,15 @@ class Library {
         .InReset = (reset || first_) ? 1 : 0,
         .InMVScaleX = 1.f,
         .InMVScaleY = 1.f,
+        .pInReflectedAlbedo = said(Unsaid::REFLECTED_ALBEDO, REFLECTED_ALBEDO),
+        .pInColorBeforeParticles = said(Unsaid::BEFORE_PARTICLES, BEFORE_PARTICLES),
+        .pInColorBeforeFog = said(Unsaid::BEFORE_FOG, BEFORE_FOG),
+        .pInDiffuseHitDistance = said(Unsaid::DIFFUSE_DISTANCE, MATTE_DISTANCE),
         .pInSpecularHitDistance = taken_as(Extra::HIT_DISTANCE),
+        .pInDiffuseRayDirection = said(Unsaid::DIFFUSE_DIRECTION, MATTE_RAY),
+        .pInSpecularRayDirection = said(Unsaid::SPECULAR_DIRECTION, SHINY_RAY),
+        .pInDiffuseRayDirectionHitDistance = said(Unsaid::DIFFUSE_DIRECTION_DISTANCE, MATTE_RAY),
+        .pInSpecularRayDirectionHitDistance = said(Unsaid::SPECULAR_DIRECTION_DISTANCE, SHINY_RAY),
         .pInWorldToViewMatrix = world_to_view.data(),
         .pInViewToClipMatrix = view_to_clip.data(),
         .InFrameTimeDeltaInMsec = 16.6667f,
@@ -387,8 +431,8 @@ class Library {
   }
   void MovePlanes(D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
     std::array<D3D12_RESOURCE_BARRIER, PLANE_COUNT> barriers = {};
-    for (size_t plane = 0; plane < PLANE_COUNT; ++plane) barriers[plane] = Moved(planes_[plane].Get(), before, after);
-    list_->ResourceBarrier(PLANE_COUNT, barriers.data());
+    for (size_t plane = 0; plane < planes_made_; ++plane) barriers[plane] = Moved(planes_[plane].Get(), before, after);
+    list_->ResourceBarrier(static_cast<UINT>(planes_made_), barriers.data());
   }
 
   void CopyOut(ID3D12Resource* texture, DXGI_FORMAT format, uint32_t texel_bytes, std::span<const Box> boxes) {
@@ -422,6 +466,7 @@ class Library {
   ComPtr<ID3D12PipelineState> pipeline_;
   ComPtr<ID3D12DescriptorHeap> heap_;
   std::array<ComPtr<ID3D12Resource>, PLANE_COUNT> planes_;
+  size_t planes_made_ = 0;
   ComPtr<ID3D12Resource> output_;
   ComPtr<ID3D12Resource> readback_;
   const std::byte* read_ = nullptr;

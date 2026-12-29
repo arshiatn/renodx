@@ -132,6 +132,7 @@ constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
 
 // Ray-Traced Smoke Shadow Quality's highest step, Rays: Maximum (Settings::smoke_quality).
 constexpr uint32_t SMOKE_QUALITY_MAXIMUM = 5;
+constexpr uint32_t DEBUG_VIEW_ALL = 9;  // Settings.debug_view
 
 struct Settings {
   bool sun_shadows = false;
@@ -164,6 +165,7 @@ struct Settings {
   bool light_bounce = false;
   uint32_t light_bounce_rays = 4;
   float light_bounce_range = 10.f;  // metres
+  float bounce_camera_range = 0.f;  // metres (dlaa_bridge.h rt_bounce_camera_range); 0: none
   float light_bounce_resolution = 1.f;  // its texels at 1 / 2^this of the render size
   // Path tracing (bridge v8, dlaa_helper/rt_path.hlsli): the ray-traced Light Bounce's rays become paths going on past
   // what the screen sees (`path_bounces` surfaces past the first), shaded from a world radiance cache and the game's
@@ -257,12 +259,16 @@ struct Settings {
   bool path_ser = false;
   // SHaRC Radiance Cache (with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
   bool sharc = false;
+  // Radiance Cache Form (with SHaRC; bridge RT_RESTIR_SHARC_FORM_SHIFT): 0 RTX Remix's, RT_SHARC_FORM_GUIDE, RT_SHARC_FORM_RTXPT.
+  uint32_t sharc_form = 0;
   // Radiance Cache Depth 3 (Experimental, with SHaRC; bridge RT_RESTIR_SHARC_DEPTH_3): SHaRC's update at propagation depth 3
   // with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26];
   // off: SHaRC's default depth 2 [NV: SHARC include\SharcCommon.h:94-99].
   bool sharc_depth_3 = false;
   // Radiance Cache Detail (Experimental): SHaRC's scene scale, its voxels' 1 / size (bridge rt_sharc_scene_scale).
   float sharc_scene_scale = dlaa_bridge::RT_SHARC_SCENE_SCALE;
+  // Leaves Share Cells (Experimental, with SHaRC; bridge RT_RESTIR_SHARC_LEAVES_ONE_CELL).
+  bool sharc_leaves = false;
   // Radiance Cache Updates (with SHaRC; bridge RT_RESTIR_SHARC_RECORDS_*): the surfaces its update adds a frame, 32,768 or 65,536; 0: a path a
   // 4 x 4 block.
   uint32_t sharc_records = 0;
@@ -297,6 +303,7 @@ struct Settings {
   bool unified = false;
   uint32_t unified_quality = 0;
   uint32_t unified_range = 0;
+  bool no_caustics = false;  // RT_RESTIR_NO_CAUSTICS, for ReSTIR PT's paths
   // With `unified`, Ray Reconstruction or NRD, and the whole reflections: shine, mirrors and water in ReSTIR PT's paths too (dlaa_bridge.h
   // RT_SHINE_IN_PATHS) [NV: RTXDI FullSample LightingPasses/PT/GenerateInitialSamples.hlsl:26-83: one path for matte and shine].
   bool reflections_unified = false;
@@ -333,6 +340,7 @@ struct Settings {
   bool faster_ao = false;
   bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)
   bool guides_rewritten = false;  // its colour guides hold more than the surfaces' colours after it ran (anti_aliasing.hpp LastGuidesAsked)
+  bool preset_paths = false;        // dlaa_bridge.h RT_RESTIR_PRESET_PATHS: where Ray Reconstruction gets the picture before the tone mapper
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
   uint32_t smooth_edges = 0;     // Smooth Shadow Edges: dlaa_bridge.h RT_SMOOTH_EDGES_VALUE
@@ -342,7 +350,7 @@ struct Settings {
   bool shadows_only = false;
   // The Debug View (DrawDebugView): 0 off, 1 sun shadows, 2 ambient occlusion, 3 Light Bounce, 4 reflections, 5 specular
   // occlusion, 6 point light shadows, 7 fog shadows, 8 the game's AO pass (screen space; a host's hook keeps it), 9 all
-  // eight tiled.
+  // eight tiled (DEBUG_VIEW_ALL), then the light cache's pictures (dlaa_helper/rt_sharc_bits.h SHARC_VIEW_CELLS and on).
   uint32_t debug_view = 0;
   // Its scene test (with the Debug View on): 0 everything, 1 the terrain alone, 2 objects and trees alone, 3 no leaves,
   // 4 none kept off-screen.
@@ -587,6 +595,9 @@ struct SceneShader {
   // A mesh's identity in place of `hash`: shaders that draw one mesh (the main pass's and the shadow pass's) share its BLAS and its
   // instances (0: its hash).
   uint32_t key_family = 0;
+  // Pixel shaders (sorted) with which the game draws it blended, behind the light and without a colour target: Attila's leaves and grass near the
+  // camera with Alpha Blend on. Such a draw comes after the frame's trace, so the next one takes it (Capture). Empty: none.
+  std::span<const uint32_t> blended_pixel_shaders;
   // In the scene only while this row is on (null: always): a family drawn in no trace (level B) behind an Experimental row.
   const float* held_row = nullptr;
   // A dynamic draw that is no character (a host that captures its houses and props anew each frame too: Divinity: Original Sin EE):
@@ -815,6 +826,12 @@ struct Host {
   // host after its own run (Attila; R.U.S.E. keeps its scene alive between its replays). A bench's RENODX_TW_SCENE_RELEASE=0
   // takes it out.
   bool scene_release = false;
+  // The corners and rows are streamed into shared buffers that the helper reads where they lie (rt_pieces.hpp), world positions alone. False: into one
+  // buffer, then through rt_vertices into the shared texture.
+  bool corner_pieces = false;
+  // With it: rt_smoke, and rt_smoke_cards where the host has it, into a shared buffer (RT_SMOKE_PIECE).
+  std::span<const uint8_t> smoke_piece_shader;
+  std::span<const uint8_t> smoke_cards_piece_shader;
   // Path-Traced Torch Light's ask for this frame (the host's light-draw state, torch_di.hpp AskRefusal: a passing light
   // draw seen, no lowdef draw lately); called under the runtime's lock, so it calls no public function of this file. Null:
   // no such row (the host does not pack the light surface).
@@ -905,6 +922,7 @@ constexpr UINT MAX_PARTICLES = 1u << 19;
 // An indirect particle draw's room (SmokeVertexShader::indirect; Warhammer II's sieges drew about 20000).
 constexpr UINT INDIRECT_PARTICLES = 1u << 16;
 constexpr UINT MAX_SMOKE_QUADS = 1u << 15;
+static_assert(rt_pieces::SMOKE_CORNERS == (MAX_SMOKE_QUADS << (SMOKE_QUALITY_MAXIMUM - 1u)) * 6u);
 constexpr float SMOKE_LEAST = 0.05f;  // the opacity over area (m^2) a particle needs for a quad, at the least
 constexpr uint64_t SMOKE_KEY = 0x534D4F4B45ull;
 // Tessellated draws: their triangles a frame at most (the hull shader decides how many, so past the draw), the draws (a
@@ -1138,6 +1156,8 @@ struct DeviceObjects {
   // Smoke Shadows: rt_smoke's quads from the lit particles (ParticleStream) and its count of those taken.
   ComPtr<ID3D11ComputeShader> smoke_shader;
   ComPtr<ID3D11ComputeShader> smoke_cards_shader;  // Host::smoke_cards_code
+  ComPtr<ID3D11ComputeShader> smoke_piece_shader;  // Host::smoke_piece_shader
+  ComPtr<ID3D11ComputeShader> smoke_cards_piece_shader;  // Host::smoke_cards_piece_shader
   ComPtr<ID3D11Buffer> smoke_quads;
   ComPtr<ID3D11UnorderedAccessView> smoke_quads_uav;
   ComPtr<ID3D11Buffer> smoke_quads_read;  // that count read back
@@ -1493,7 +1513,27 @@ struct SkyCover {
   ComPtr<ID3D11BlendState> blend;  // what stands there x (1 - the cloud's alpha)
 };
 
-struct Runtime {
+// What a frame's draws take of its room, and ask of it.
+struct FrameCounts {
+  uint32_t dynamic_vertices = 0;
+  uint32_t dynamic_triangles = 0;  // captures' and compact draws': the helper's RT_DYNAMIC_*
+  uint32_t dynamic_clusters = 0;
+  uint32_t unit_vertices = 0;  // of them the units' (skinned soldiers and horses), their triangles and clusters
+  uint32_t unit_triangles = 0;
+  uint32_t unit_clusters = 0;
+  uint32_t unit_corners = 0;      // and their alpha-tested corners (beards, fur), of tree_share
+  bool dynamic_left_out = false;  // a moving draw but grass (its share is its own) found no room
+  uint32_t grass_vertices = 0;    // and grass's (its swaying copies' with rows: placed grass)
+  uint32_t grass_asked = 0;       // the corners that asked for grass_share and tree_share, those left out too
+  uint32_t tree_asked = 0;
+  uint32_t capture_corners = 0;  // and those in neither share (cards, sprite soldiers, smoke)
+  uint32_t tree_vertices = 0;    // swaying leaves' texels and corners (their UVs)
+  uint32_t tree_corners = 0;
+  uint32_t trunk_vertices = 0;  // swaying trunks' texels (MAX_TRUNK_VERTICES)
+  uint32_t sets_on_way = 0;     // draws as triangles though they can be small: no cluster set yet, or no room to send it (not the placed: they stand still till then)
+};
+
+struct Runtime : FrameCounts {
   std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
   // The frame whose trace request carried RT_DI_LIGHTS (Path-Traced Torch Light: its light draws send the DI request);
@@ -1589,6 +1629,8 @@ struct Runtime {
   // their room, an eighth over for a moving camera.
   size_t size_captures = 0;
   size_t other_captures = 0;
+  std::vector<uint32_t> capture_rows;  // and where its rows start in the pieces' rows' buffer (dlaa_bridge::RT_NO_ROWS: none)
+  uint32_t pieces_emptied = 0;         // rt_pieces PieceTable::Emptied, as the frame's captures know it
   uint32_t captured_vertices = 0;
   uint32_t world_vertices = WORLD_BASE;  // their end in the captured buffer
   uint32_t tessellated_draws = 0;  // this frame's so far (DeviceObjects::tessellated)
@@ -1614,20 +1656,19 @@ struct Runtime {
   bool terrain_later = false;
   uint64_t tessellated_room_log_tick = 0;
   uint64_t terrain_count_log_tick = 0;
-  uint32_t dynamic_vertices = 0;
-  uint32_t unit_vertices = 0;   // of them the units' (skinned soldiers and horses), their triangles and clusters
-  uint32_t unit_triangles = 0;
-  uint32_t unit_clusters = 0;
-  uint32_t unit_corners = 0;      // and their alpha-tested corners (beards, fur), of tree_share
-  bool dynamic_left_out = false;  // a moving draw but grass (its share is its own) found no room
+  // SceneShader::blended_pixel_shaders: the last frame with such draws after its trace, whose lists the present then keeps for the next one,
+  // and the room they take of it.
+  uint64_t late_frame = UINT64_MAX;
+  FrameCounts late_counts;
+  // The scene has had such draws: a mesh fewer in this frame's draws may be drawn behind its trace, not gone. The placed meshes of those
+  // shaders that the coming trace takes, and that the last one took.
+  bool blended_scene = false;
+  std::vector<uint64_t> blended_meshes;
+  std::vector<uint64_t> blended_meshes_last;
   std::optional<soldier_reach::Room> unit_room;  // the last frame's (UnitRoom)
-  uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
   // The helper's alpha-tested corners a frame: grass's share, and the swaying leaves' with the soldiers' cut-outs (Update).
   uint32_t grass_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
   uint32_t tree_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
-  uint32_t grass_asked = 0;      // this frame's corners that asked for each, those left out too
-  uint32_t tree_asked = 0;
-  uint32_t capture_corners = 0;  // and those in neither share (cards, sprite soldiers, smoke)
   std::vector<uint64_t> drawn;
   bool drawn_full_logged = false;
   // This frame's draws of placed meshes in the scene: their instances' rows in the captured vertices (bridge v14).
@@ -1713,17 +1754,12 @@ struct Runtime {
   std::unordered_map<uint64_t, Plant> plants;
   uint32_t plant_reads = 0;
   bool plant_facts_lost_logged = false;
-  // This frame's compact draws (consecutive ones of a mesh joined), the sets its trace sends and their bytes, its
-  // dynamic triangles and clusters (captures' and compact draws': the helper's RT_DYNAMIC_*), the sets made.
+  // This frame's compact draws (consecutive ones of a mesh joined), the sets its trace sends and their bytes, the sets made.
   std::vector<dlaa_bridge::RtCompactDraw> compact;
   std::vector<float> compact_cutoffs;  // as `compact`: their masks'
+  std::vector<uint32_t> compact_rows;  // and as capture_rows: a swaying copy's placed rows, which its still copy is found by
   std::vector<uint64_t> new_sets;
   uint32_t new_set_bytes = 0;
-  uint32_t dynamic_triangles = 0;
-  uint32_t dynamic_clusters = 0;
-  uint32_t tree_vertices = 0;  // swaying leaves' texels and corners (their UVs)
-  uint32_t tree_corners = 0;
-  uint32_t trunk_vertices = 0;  // swaying trunks' texels (MAX_TRUNK_VERTICES)
   uint32_t set_builds = 0;
   int64_t set_main_ticks = 0;  // the game's thread's time for the frame's new sets: copies, read-backs, buffers (SetMainTicks)
   int64_t set_main_worst = 0;  // the most of it in a frame since the scene began, while `sets_wait`
@@ -1779,6 +1815,7 @@ struct Runtime {
     uint64_t traced_frame = 0;
     uint32_t traced_instances = 0;
     bool drawn_before_trace = false;
+    bool may_blend = false;  // of SceneShader::blended_pixel_shaders, in a scene that has shown such draws
     uint32_t triangles = 0;
     bool placed_mesh = false;
     // A buffer of its draw destroyed since (ForgetGoneBuffers: a later mesh's at the same address has this key too), or its mask written or
@@ -1997,8 +2034,8 @@ struct Runtime {
   std::unordered_set<uint32_t> reader_shaders;  // the forward passes given the rays' shadows (InstallShadowReaders)
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
+  uint64_t opening_frame = UINT64_MAX;    // the frame whose draws were not captured, for the opening helper may still read the pieces
   uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused or was not asked while it opens, or `uncounted_frame`
-  uint32_t sets_on_way = 0;               // the frame's draws as triangles though they can be small: no cluster set yet, or no room to send it (not the placed: they stand still till then)
   bool sets_wait = true;                  // from a new scene to its first traced frame without one: its draws keep the game's light (Trace)
   uint32_t sets_wait_frames = 0;          // its traced frames so far
   bool masks_wait = false;                // hit_textures' MasksOnTheirWay or `sets_wait` at the present: this frame's draws keep the game's light
@@ -2158,6 +2195,9 @@ inline UINT MaxUnitVertices() { return (world_captures ? WORLD_BASE : MAX_DYNAMI
 static bool cascade_captures = false;  // some capture the cascades' draws, with the camera of the last main-view draw before them
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
+// Whether the last captured draw came behind its frame's trace (SceneShader::blended_pixel_shaders) and the next trace's scene has it (see_through.hpp
+// asks behind each such draw, under another lock than runtime.mutex).
+static std::atomic_bool late_draw_in_rays = false;
 // This frame's reflection pass had all the whole reflections need: the next frame's lobe and marks are theirs (rt_scene.hpp SettingsOf
 // reads it before Update clears it).
 static std::atomic_bool whole_ready = false;
@@ -2499,19 +2539,30 @@ inline bool RequestDi(ID3D11DeviceContext* native, dlaa_bridge::DiRequest reques
 // Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
 // battles (R-2614). ReSTIR PT brings its own reuse (where it can not run the helper leaves the bit out: rt_d3d12.hpp pt_alone), and
 // Reflection Reuse reads the shared samples.
-// Not RTXPT whole yet: it traces three quarters of the pixels then (SampleUI.h:165, :231; ours all) and draws its directions from
-// low-discrepancy numbers (SampleUI.h:241; ours are white, R-1819).
+// Its three quarters of the pixels (SampleUI.h:165, :231) and its first directions from low-discrepancy numbers (SampleUI.h:241) are
+// Settings::preset_paths.
 inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
   return !reconstructed || unified || (settings.reflections && settings.reflection_reuse);
 }
 
-// Whether the trace request reads this frame's G-buffer normal: Half Resolution (NVIDIA)'s AO [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
+// Whether the rays' AO spreads its rays round the G-buffer's normal without NRD: Half Resolution (NVIDIA) and, in 64-bit Attila, Every pixel
+// under Ray Reconstruction [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66].
+inline bool AoTakesNormal(const Settings& settings, bool reconstructed) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  return settings.ambient_occlusion && (settings.ambient_half || reconstructed);
+#else
+  (void)reconstructed;
+  return settings.ambient_occlusion && settings.ambient_half;
+#endif
+}
+
+// Whether the trace request reads this frame's G-buffer normal: the AO's rays without NRD (AoTakesNormal),
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode; for the sun at Built-in too (BuiltInSoftSun's `reconstructed`).
 // AMD FSR Ray Regeneration reads the guides for every signal, the rays' Light Bounce too
 // [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
 inline bool TraceReadsNormals(const Settings& settings, bool nrd, bool reconstructed) {
-  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed)
+  return AoTakesNormal(settings, reconstructed) || BuiltInSoftSun(settings, reconstructed)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && (settings.path_tracing || settings.ray_regeneration))));
 }
 
@@ -2571,14 +2622,80 @@ inline void ForgetWaiting() {
 
 // A still mesh that would be captured now: does it wait? As long as one waits for room in the helper, each new one takes its place in the
 // list, too, and comes in with a plan's grant [NV: dxvk-remix rtx_blas_build_budget.cpp:66-99 admit: what has no grant asks].
-// runtime.mutex held.
-inline bool WaitsForRoom(uint64_t key, uint32_t triangles, uint32_t corners) {
+// `frame`: whose trace would take it. runtime.mutex held.
+inline bool WaitsForRoom(uint64_t frame, uint64_t key, uint32_t triangles, uint32_t corners) {
   if (runtime.waiting.empty() || runtime.granted.contains(key)) return false;
-  auto& mesh = runtime.waiting.try_emplace(key, Runtime::Waiting{.first_frame = runtime.frame}).first->second;
-  mesh.last_frame = runtime.frame;
+  auto& mesh = runtime.waiting.try_emplace(key, Runtime::Waiting{.first_frame = frame}).first->second;
+  mesh.last_frame = frame;
   mesh.triangles = triangles;
   mesh.corners = corners;
   return true;
+}
+
+// The frame's captures and all that goes with them: a trace has sent them, or none will. runtime.mutex held.
+inline void ClearCaptures() {
+#ifdef TWATTILA_HIT_MATERIALS
+  rt_material::surfaces.EndFrame();
+#endif
+  runtime.size_captures = 0;
+  runtime.captures.clear();
+  runtime.captured_keys.clear();
+  runtime.build_rows.clear();
+  runtime.pass_mesh_captures.clear();
+  runtime.pass_mesh_draws.clear();
+  runtime.uv_scales.clear();
+  runtime.world_uvs.clear();
+  runtime.masks.clear();
+  runtime.capture_rows.clear();
+  runtime.captured_vertices = 0;
+  runtime.world_vertices = WORLD_BASE;
+  runtime.tessellated_draws = 0;
+  runtime.drawn.clear();
+  runtime.placements.clear();
+  runtime.blended_meshes.clear();
+  runtime.compact.clear();
+  runtime.compact_cutoffs.clear();
+  runtime.compact_rows.clear();
+  runtime.new_sets.clear();
+  runtime.new_set_bytes = 0;
+  if (host.corner_pieces) dlaa_bridge::bridge.pieces.Rewind();
+}
+
+// Batched unit draws whose corners are made, or never will be.
+inline void ClearBatch() {
+  runtime.batch_draws.clear();
+  runtime.batch_mesh_texels = 0;
+  runtime.batch_instances = 0;
+  batch_pending.store(false, std::memory_order_relaxed);
+}
+
+// Host::corner_pieces: the helper reads the shared pieces right, the corners and rows go there.
+inline bool InPieces() { return host.corner_pieces && dlaa_bridge::bridge.pieces.Asked() == rt_pieces::Pieces::Word::GOOD; }
+// Whether it does is not known yet: no draw is captured, the scene requests ask.
+inline bool PiecesUntold() {
+  return host.corner_pieces && dlaa_bridge::bridge.pieces.Asked() != rt_pieces::Pieces::Word::GOOD
+         && dlaa_bridge::bridge.pieces.Asked() != rt_pieces::Pieces::Word::REFUSED;
+}
+// The rows of the shared vertex texture that the set is made with (dlaa_bridge PrepareOptions::vertex_rows): none while the pieces are asked
+// for or serve, the smoke's squares alone where the helper does not read a buffer that a shader wrote.
+inline uint32_t VertexRows() {
+  if (PiecesUntold()) return 0;
+  if (!InPieces()) return dlaa_bridge::RT_TRANSFER_HEIGHT;
+  return dlaa_bridge::bridge.pieces.SmokeGood() ? 0 : (rt_pieces::SMOKE_CORNERS / dlaa_bridge::RT_TRANSFER_WIDTH);
+}
+// The buffer that a place of the frame's corners lies in, its corner there (place & RT_PIECE_CORNER): a piece, or the captured one.
+inline ID3D11Buffer* CornersBuffer(uint32_t place) {
+  return InPieces() ? dlaa_bridge::bridge.pieces.At(place).buffer.Get() : runtime.objects.captured.Get();
+}
+// The set went in the middle of a frame and the pieces with it (dlaa_bridge.hpp Release): what the frame has streamed lies nowhere any more.
+// Before anything looks at the frame's captures. runtime.mutex held.
+inline void DropGoneCaptures() {
+  const uint32_t emptied = dlaa_bridge::bridge.pieces.Emptied();
+  if (std::exchange(runtime.pieces_emptied, emptied) == emptied) return;
+  runtime.refused_frame = runtime.frame;  // the rest of the frame alone would be a scene with holes
+  ForgetLostCaptures();
+  ClearCaptures();
+  ClearBatch();
 }
 
 // The resources destroyed since the last ForgetGoneBuffers, on any thread. A lock of its own: a final Release under
@@ -2818,15 +2935,24 @@ class BoundInput {
   bool index_read_ = false;
 };
 
+// The buffer the draws are streamed into where no shared piece takes them, and its view.
+inline HRESULT MakeCaptured() {
+  auto& objects = runtime.objects;
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = MAX_VERTICES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
+  D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+  view.Buffer.NumElements = MAX_VERTICES;
+  const HRESULT made = objects.device->CreateBuffer(&desc, nullptr, objects.captured.GetAddressOf());
+  return FAILED(made) ? made : objects.device->CreateShaderResourceView(objects.captured.Get(), &view, objects.captured_srv.GetAddressOf());
+}
+
 // The device's shaders and buffers (once); false: not available.
 inline bool PrepareDevice(ID3D11Device* device) {
   auto& objects = runtime.objects;
   if (objects.device.Get() == device) return static_cast<bool>(objects.constants);
   objects = {};
   objects.device = device;
-  runtime.batch_draws.clear();
-  runtime.batch_mesh_texels = 0;
-  runtime.batch_instances = 0;
+  if (host.corner_pieces) dlaa_bridge::bridge.pieces.LeaveOthers(device);
+  ClearBatch();
   const D3D11_SO_DECLARATION_ENTRY output = {.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 4};
   constexpr UINT STRIDE = 16;
   // The first call that failed, for the warning below.
@@ -2846,10 +2972,6 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC quads_read_desc = {.ByteWidth = 8, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
   D3D11_UNORDERED_ACCESS_VIEW_DESC quads_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
   quads_view.Buffer.NumElements = 2;
-  const D3D11_BUFFER_DESC captured_desc = {.ByteWidth = MAX_VERTICES * 16, .Usage = D3D11_USAGE_DEFAULT,
-                                           .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
-  D3D11_SHADER_RESOURCE_VIEW_DESC captured_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
-  captured_view.Buffer.NumElements = MAX_VERTICES;
   const D3D11_BUFFER_DESC captured_uv_desc = {.ByteWidth = MAX_VERTICES * 8, .Usage = D3D11_USAGE_DEFAULT,
                                               .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
   D3D11_SHADER_RESOURCE_VIEW_DESC captured_uv_view = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
@@ -2927,9 +3049,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC boxes_desc = {.ByteWidth = dlaa_bridge::RT_CAPTURES * 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
   const D3D11_UNORDERED_ACCESS_VIEW_DESC boxes_view = {
       .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = dlaa_bridge::RT_CAPTURES * 2}};
-  made = made && created(device->CreateBuffer(&captured_desc, nullptr, objects.captured.GetAddressOf()), "the captured vertices")
-         && created(device->CreateShaderResourceView(objects.captured.Get(), &captured_view, objects.captured_srv.GetAddressOf()),
-                    "the captured vertices' view")
+  made = made && (host.corner_pieces || created(MakeCaptured(), "the captured vertices"))
+         && (host.smoke_piece_shader.empty() || compute(host.smoke_piece_shader, &objects.smoke_piece_shader, "rt_smoke_piece"))
+         && (host.smoke_cards_piece_shader.empty() || compute(host.smoke_cards_piece_shader, &objects.smoke_cards_piece_shader, "rt_smoke_cards_piece"))
          && (!clip_captures
              || (created(device->CreateBuffer(&captured_uv_desc, nullptr, objects.captured_uv.GetAddressOf()), "the captured UVs")
                  && created(device->CreateShaderResourceView(objects.captured_uv.Get(), &captured_uv_view,
@@ -3657,6 +3779,7 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
 // (FlushUnitCaptures) and when a draw finds the streamed room full. The game's compute bindings it changes put back.
 // runtime.mutex held.
 inline void FlushBatch(ID3D11DeviceContext* native) {
+  DropGoneCaptures();
   auto& draws = runtime.batch_draws;
   batch_pending.store(false, std::memory_order_relaxed);
   if (draws.empty()) return;
@@ -3713,14 +3836,16 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
     if (objects.uav_overlap_end != nullptr) objects.uav_overlap_end(native);
     ID3D11UnorderedAccessView* no_uav = nullptr;
     native->CSSetUnorderedAccessViews(0, 1, &no_uav, nullptr);
-    // Into `captured`, a copy a stretch of draws whose places follow each other there.
+    // Into their piece or `captured`, a copy a stretch of draws whose places follow each other there.
+    if (InPieces()) dlaa_bridge::BeforePieceWrites(native);
     for (size_t copied = first; copied < end;) {
       size_t next = copied + 1;
       while (next < end && draws[next].captured_first == draws[next - 1].captured_first + (draws[next - 1].vertices * draws[next - 1].instances)) ++next;
       const uint32_t from = table[copied - first][4];
       const uint32_t to = table[next - 1 - first][4] + (draws[next - 1].vertices * draws[next - 1].instances);
       const D3D11_BOX stretch = {.left = from * 16, .top = 0, .front = 0, .right = to * 16, .bottom = 1, .back = 1};
-      native->CopySubresourceRegion(objects.captured.Get(), 0, draws[copied].captured_first * 16, 0, 0, objects.batch_output.Get(), 0, &stretch);
+      native->CopySubresourceRegion(CornersBuffer(draws[copied].captured_first), 0, (draws[copied].captured_first & dlaa_bridge::RT_PIECE_CORNER) * 16, 0, 0,
+                                    objects.batch_output.Get(), 0, &stretch);
       copied = next;
     }
     first = end;
@@ -3737,9 +3862,7 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
     runtime.batch_logged = true;
     renodx::utils::log::i(std::format("[Total War] Ray tracing: Batched Unit Capture applied: {} unit draws' corners made in one pass.", draws.size()));
   }
-  draws.clear();
-  runtime.batch_mesh_texels = 0;
-  runtime.batch_instances = 0;
+  ClearBatch();
 }
 
 // The cull mode of the rasterizer state bound now (none bound: D3D11's default).
@@ -3781,14 +3904,27 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   const CpuTime timed(runtime.timed ? &runtime.costs.capture_ticks : nullptr);
   // Draws after this frame's trace (past its pass: forward and transparent ones) stay out (Trace and Update run on this
-  // thread too).
-  if (runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame) {
+  // thread too), but the leaves and grass near the camera that the game blends (SceneShader::blended_pixel_shaders): they go into the next
+  // frame's trace [NV: what is alpha-blended stands in one scene with all else, Godot path tracing render_raytracing.cpp:4099-4103]. For grass
+  // there is no other way, it is drawn nowhere before the light. [OURS for the leaves: the sun map's draws of this frame have them too, without
+  // the materials of the hits and with another level of detail; one way for both, a frame late, holds the mesh, sway and material of the picture.]
+  // Not into the shared pieces: they start again at the front behind the trace, so these corners and rows would lie over those that this frame's
+  // later requests still read. They need the second set (rt_pieces.hpp Turn), which nothing makes yet.
+  const bool late = runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame;
+  late_draw_in_rays.store(false, std::memory_order_relaxed);
+  if (late
+      && (shader.blended_pixel_shaders.empty()
+          || !std::ranges::binary_search(
+              shader.blended_pixel_shaders,
+              renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache))
+          || InPieces())) {
     if (host.object_engine != nullptr && runtime.settings.debug_log) {
       const std::unique_lock lock(runtime.mutex);
       ++runtime.object_report.after_trace[shader.hash];
     }
     return;
   }
+  const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
   // The Debug View's scene test: a part of the scene alone.
   const uint32_t test = runtime.settings.scene_test;
   if ((test == 1 && !shader.terrain) || (test == 3 && shader.foliage)) return;
@@ -3814,7 +3950,7 @@ void Capture(Context& command, const SceneShader& shader) {
   if (traced && cascade_draw) {
     Count(CENSUS_CASCADE);
   }
-  if (!cascade_draw && ((shader.foliage && !shader.rows_shader.empty()) || thin)) {
+  if (!cascade_draw && !late && ((shader.foliage && !shader.rows_shader.empty()) || thin)) {
     ComPtr<ID3D11RenderTargetView> colour_target;
     native->OMGetRenderTargets(1, colour_target.GetAddressOf(), nullptr);
     if (!colour_target) return;
@@ -4061,7 +4197,8 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && !known->second.gone) {
         runtime.last_key = entry->second.key;
-        if (known->second.Drawn(runtime.frame)) {
+        late_draw_in_rays.store(late, std::memory_order_relaxed);
+        if (known->second.Drawn(trace_frame)) {
           AddDrawn(entry->second.key);
         }
         if (traced) {
@@ -4289,6 +4426,22 @@ void Capture(Context& command, const SceneShader& shader) {
   };
   uint64_t geometry = 0;  // a thing's mesh without its shape (Runtime::things)
   const std::unique_lock lock(runtime.mutex);
+  // A late draw takes of the next frame's room.
+  struct LateCounts {
+    explicit LateCounts(bool taken) : taken(taken) { Swap(); }
+    ~LateCounts() { Swap(); }
+    LateCounts(const LateCounts&) = delete;
+    LateCounts& operator=(const LateCounts&) = delete;
+    void Swap() const {
+      if (!taken) return;
+      std::swap(static_cast<FrameCounts&>(runtime), runtime.late_counts);
+    }
+    bool taken;
+  };
+  const LateCounts late_counts(late);
+  DropGoneCaptures();
+  auto& pieces = dlaa_bridge::bridge.pieces;
+  const bool in_pieces = InPieces();
 #ifdef TWATTILA_HIT_MATERIALS
   // What moves and is captured as drawn (cloth, sails, ropes, what comes from a dynamic vertex buffer): a surface for the rays' hits, one a draw [NV:
   // dxvk-remix rtx_accel_manager.cpp:1080, :1612], or that of the draw before it where nothing differs (Surfaces::MovingGoesOn). Not the cards that
@@ -4355,6 +4508,10 @@ void Capture(Context& command, const SceneShader& shader) {
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
+    if (late) {
+      runtime.late_frame = runtime.frame;
+      runtime.blended_scene = true;
+    }
     ForgetGoneBuffers();
     if constexpr (INDEXED) {
       if (shader.drawn_in_passes && dynamic) {
@@ -4646,7 +4803,7 @@ void Capture(Context& command, const SceneShader& shader) {
     // Grass and the campaign's plants without their corners' values: captured whole once more, over the one that stands, at the frame's first
     // draw [OURS OP-569: an instance's rows turned their vectors, so those words and the build rows must come from one capture].
     if (const auto known = ((placed && !dynamic && !cascade_draw && rt_material::surfaces.On()) ? runtime.known.find(key) : runtime.known.end());
-        known != runtime.known.end() && !known->second.gone && !known->second.held.corners && known->second.frame != runtime.frame && !runtime.captured_keys.contains(key)) {
+        known != runtime.known.end() && !known->second.gone && !known->second.held.corners && known->second.frame != trace_frame && !runtime.captured_keys.contains(key)) {
       const auto* const whole = rt_material::surfaces.ShadersOf(shader.hash);
       const uint32_t corners = ((mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0) ? mesh->second.kept_count : vertex_count);
       if (whole != nullptr && (cut_out ? whole->cut_out : whole->capture).output && !runtime.values_budget.Full()
@@ -4670,8 +4827,9 @@ void Capture(Context& command, const SceneShader& shader) {
         Count(placed ? CENSUS_PLACED : CENSUS_KNOWN);
       }
       if (!placed) {
+        late_draw_in_rays.store(late, std::memory_order_relaxed);
         // A thing's mesh is drawn where Trace places it.
-        if (!world_object.read && known->second.Drawn(runtime.frame)) {
+        if (!world_object.read && known->second.Drawn(trace_frame)) {
           AddDrawn(key);
         }
         return;
@@ -4680,13 +4838,17 @@ void Capture(Context& command, const SceneShader& shader) {
       if (mesh != runtime.cluster_meshes.end()) {
         seen.set_key = set_key;
       }
-      if (seen.counted_frame != runtime.frame) {
+      if (seen.counted_frame != trace_frame) {
+        seen.may_blend = runtime.blended_scene && !shader.blended_pixel_shaders.empty();
+        if (seen.may_blend) {
+          runtime.blended_meshes.push_back(key);
+        }
         seen.drawn_before_trace = seen.traced_frame == seen.counted_frame && seen.traced_instances == seen.instances;
         seen.all_draws = seen.instances != seen.last_instances;
         seen.last_instances = seen.instances;
         seen.instances = 0;
         seen.placed = 0;
-        seen.counted_frame = runtime.frame;
+        seen.counted_frame = trace_frame;
       }
       seen.instances += instances;
       // Its leaves sway within the trees' share, grass within its own (placed every frame then, hidden where drawn; past it
@@ -4723,37 +4885,41 @@ void Capture(Context& command, const SceneShader& shader) {
       // the frame's first draw of it. Without room for it its placed copies go on as they are, until a later frame has room.
       const bool once_wanted = mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0
                                && seen.triangles * 3 != mesh->second.kept_count && seen.instances == instances && runtime.captures.size() < dlaa_bridge::RT_CAPTURES
-                               && (clip_captures ? runtime.world_vertices : runtime.captured_vertices + runtime.tessellated_reserved) + mesh->second.kept_count + row_texels
-                                      <= MAX_VERTICES
+                               && (in_pieces ? (runtime.tessellated_reserved + mesh->second.kept_count <= pieces.OwnRoom()
+                                                && pieces.Next(mesh->second.kept_count) != rt_pieces::NO_PLACE && pieces.RowsFit(row_texels))
+                                             : (clip_captures ? runtime.world_vertices : runtime.captured_vertices + runtime.tessellated_reserved)
+                                                       + mesh->second.kept_count + row_texels
+                                                   <= MAX_VERTICES)
 #ifdef TWATTILA_HIT_MATERIALS
                                && (!rt_material::surfaces.On() || mesh->second.kept_count > dlaa_bridge::RT_VERTEX_VALUES
                                    || rt_material::surfaces.CornersFit(mesh->second.kept_count))
 #endif
                                && kept_mask != nullptr && runtime.objects.device != nullptr
                                && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0
-                               && !WaitsForRoom(key, mesh->second.kept_count / 3, mesh->second.kept_count);
+                               && !WaitsForRoom(trace_frame, key, mesh->second.kept_count / 3, mesh->second.kept_count);
       if (once_wanted) {
         sway = false;
         sway_answer = SCENE_NOT_ASKED;
       }
-      bool in_turn = (key + runtime.frame) % PLACE_TURNS == 0;
+      bool in_turn = (key + trace_frame) % PLACE_TURNS == 0;
 #ifdef TWATTILA_HIT_MATERIALS
       // It stands without its corners' values (the materials came after it): they are streamed beside this draw's rows, and this frame's
       // other draws of it bring their surfaces too.
       if (const auto* const standing = ((rt_material::surfaces.On() && !cascade_draw && !seen.held.corners) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr);
-          standing != nullptr && rt_material::OwnCorners(standing->layout) && !runtime.captured_keys.contains(key) && seen.values_frame != runtime.frame
+          standing != nullptr && rt_material::OwnCorners(standing->layout) && !runtime.captured_keys.contains(key) && seen.values_frame != trace_frame
           && seen.triangles * 3 == vertex_count && !runtime.values_budget.Full() && rt_material::surfaces.AddedFit(vertex_count)) {
         const auto& version = (plant != nullptr ? standing->rest[plant->upright ? 1 : 0] : (cut_out ? standing->cut_out : standing->capture));
         added_values = (version.output ? &version : nullptr);
       }
-      in_turn = in_turn || added_values != nullptr || seen.values_frame == runtime.frame;
+      in_turn = in_turn || added_values != nullptr || seen.values_frame == trace_frame;
 #endif
       // An Unreal draw goes in every frame: its fades run by time, not by the camera.
       if (!sway && !moving && !corners_wanted && !once_wanted && shader.layout == nullptr && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && !in_turn && !runtime.captured_keys.contains(key)) {
+        late_draw_in_rays.store(late, std::memory_order_relaxed);
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay; not in the frame that captures its mesh once more, which the helper
         // builds at another place).
-        if (seen.Drawn(runtime.frame)) {
+        if (seen.Drawn(trace_frame)) {
           AddDrawn(key);
         }
         if (traced) {
@@ -4770,7 +4936,10 @@ void Capture(Context& command, const SceneShader& shader) {
       if (traced) {
         Count(dynamic ? CENSUS_DYNAMIC_REDRAWN : CENSUS_NEW_AGAIN);
       }
-      if (!placed) return;
+      if (!placed) {
+        late_draw_in_rays.store(late, std::memory_order_relaxed);
+        return;
+      }
       place = true;
     } else if (!dynamic) {
       new_still = !shader.tessellated;
@@ -4795,17 +4964,17 @@ void Capture(Context& command, const SceneShader& shader) {
   // By its hash where CaptureDraw made a copy (a list of pixel shaders).
   const size_t listed_index = (shader.pixel_masks.empty() ? static_cast<size_t>(&shader - scene_shaders.data())
                                                          : static_cast<size_t>(std::ranges::find(scene_shaders, shader.hash, &SceneShader::hash) - scene_shaders.begin()));
-  // The first instance's corners from `first_vertex` of the captured buffer for a mesh whose indices are copied (PrepareClusterSet
-  // orders its set's triangles by place).
-  const auto copy_corners = [&]([[maybe_unused]] Runtime::ClusterMesh* mesh, [[maybe_unused]] UINT first_vertex) {
+  // The first instance's corners from `place` on for a mesh whose indices are copied (PrepareClusterSet orders its set's triangles
+  // by place).
+  const auto copy_corners = [&]([[maybe_unused]] Runtime::ClusterMesh* mesh, [[maybe_unused]] uint32_t place) {
     if constexpr (INDEXED) {
       const CpuTime timed(SetMainTicks());
       const D3D11_BUFFER_DESC corners_desc = {.ByteWidth = arguments.index_count * 16, .Usage = D3D11_USAGE_STAGING,
                                               .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
       if (SUCCEEDED(runtime.objects.device->CreateBuffer(&corners_desc, nullptr, mesh->corners.GetAddressOf()))) {
-        const D3D11_BOX range = {.left = first_vertex * 16, .top = 0, .front = 0,
-                                 .right = (first_vertex + arguments.index_count) * 16, .bottom = 1, .back = 1};
-        native->CopySubresourceRegion(mesh->corners.Get(), 0, 0, 0, 0, runtime.objects.captured.Get(), 0, &range);
+        const UINT first = (place & dlaa_bridge::RT_PIECE_CORNER) * 16;
+        const D3D11_BOX range = {.left = first, .top = 0, .front = 0, .right = first + corners_desc.ByteWidth, .bottom = 1, .back = 1};
+        native->CopySubresourceRegion(mesh->corners.Get(), 0, 0, 0, 0, CornersBuffer(place), 0, &range);
       }
     }
   };
@@ -4825,14 +4994,18 @@ void Capture(Context& command, const SceneShader& shader) {
       // Nothing more to do for a set that is made or never will be. The objects are this frame's captured draws' to prepare. A
       // clip-space game's sets wait for a full capture as before.
       const auto& objects = runtime.objects;
-      if (set_state != SET_NOT_YET || clip_captures || geometry_capture || shader.patch_triangles || objects.context != native
+      if ((in_pieces && dlaa_bridge::Opening())  // its late request may still read the pieces
+          || set_state != SET_NOT_YET || clip_captures || geometry_capture || shader.patch_triangles || objects.context != native
           || !objects.constants || listed_index >= objects.capture_shaders.size() || !objects.capture_shaders[listed_index]
           || !objects.capture_outputs[listed_index]) {
         return;
       }
       PrepareClusterSet(native, set_key, compact_indices.Get(), index_format, index_offset, arguments.first_index, arguments.index_count, true);
       auto& mesh = runtime.cluster_meshes.at(set_key);
-      if (!mesh.staging || mesh.corners || mesh.rewritten_frame != 0 || runtime.captured_vertices + arguments.index_count > MAX_VERTICES) return;
+      const uint32_t corners_place = (in_pieces ? pieces.Next(arguments.index_count) : runtime.captured_vertices);
+      const bool corner_room = (in_pieces ? corners_place != rt_pieces::NO_PLACE
+                                          : (objects.captured != nullptr && corners_place + arguments.index_count <= MAX_VERTICES));
+      if (!mesh.staging || mesh.corners || mesh.rewritten_frame != 0 || !corner_room) return;
       ComPtr<ID3D11VertexShader> game_vertex_shader;
       ComPtr<ID3D11GeometryShader> game_geometry_shader;
       ComPtr<ID3D11PixelShader> game_pixel_shader;
@@ -4841,18 +5014,20 @@ void Capture(Context& command, const SceneShader& shader) {
       native->GSGetShader(game_geometry_shader.GetAddressOf(), nullptr, nullptr);
       native->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
       native->SOGetTargets(1, game_output.GetAddressOf());
-      const UINT corners_offset = runtime.captured_vertices * 16;
+      ID3D11Buffer* const corners_target = CornersBuffer(corners_place);
+      const UINT corners_offset = (corners_place & dlaa_bridge::RT_PIECE_CORNER) * 16;
       constexpr UINT APPEND = UINT_MAX;
+      if (in_pieces) dlaa_bridge::BeforePieceWrites(native);
       native->PSSetShader(nullptr, nullptr, 0);
       native->VSSetShader(objects.capture_shaders[listed_index].Get(), nullptr, 0);
       native->GSSetShader(objects.capture_outputs[listed_index].Get(), nullptr, 0);
-      native->SOSetTargets(1, objects.captured.GetAddressOf(), &corners_offset);
+      native->SOSetTargets(1, &corners_target, &corners_offset);
       native->DrawIndexedInstanced(arguments.index_count, 1, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
       native->SOSetTargets(1, game_output.GetAddressOf(), &APPEND);
       native->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
       native->GSSetShader(game_geometry_shader.Get(), nullptr, 0);
       native->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
-      copy_corners(&mesh, runtime.captured_vertices);
+      copy_corners(&mesh, corners_place);
     }
   };
   // Left out here where the tests below could change nothing more: a draw before it told this frame's main view (and carried
@@ -4931,7 +5106,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // Behind the tests that leave a draw out for good [NV: rtx_blas_build_budget.h:41-46: what is not ready is not planned]; what the frame has
   // no room for comes later and lets the grant lapse.
-  if (new_still && WaitsForRoom(key, triangles, (foliage || cloth != cloth_table::NONE) ? vertex_count : 0u)) {
+  if (new_still && WaitsForRoom(trace_frame, key, triangles, (foliage || cloth != cloth_table::NONE) ? vertex_count : 0u)) {
     if (traced) {
       Count(CENSUS_LEFT_OUT);
     }
@@ -4940,7 +5115,7 @@ void Capture(Context& command, const SceneShader& shader) {
     const auto known = runtime.known.find(key);
     if (world_object.read || known == runtime.known.end() || !known->second.reshaped || known->second.triangles == 0) return;
     if (!placed) {
-      if (known->second.Drawn(runtime.frame)) {
+      if (known->second.Drawn(trace_frame)) {
         AddDrawn(key);
       }
       return;
@@ -4963,6 +5138,18 @@ void Capture(Context& command, const SceneShader& shader) {
     if (!prepared) return;
   }
   ID3D11Device* const device = runtime.objects.device.Get();
+  if (PiecesUntold()) return;
+  // Its late request may still read the pieces.
+  if (in_pieces && dlaa_bridge::Opening()) {
+    runtime.opening_frame = runtime.frame;
+    return;
+  }
+  // The helper does not read them: the buffer that the shared texture is written from is made only now.
+  if (!in_pieces && !runtime.objects.captured && FAILED(MakeCaptured())) {
+    renodx::utils::log::w("[Total War] Ray tracing: the captured vertices could not be made: no rays.");
+    runtime.objects.constants.Reset();
+    return;
+  }
   // The opacity mask of what is captured now, or of its swaying copy. No page for its format: a cut-out mesh stays solid (its holes
   // unknown, no ray would meet it), leaves and cards stay out (solid they were black boards). Its cut-off on its way: a still mesh waits
   // for it (solid once, it would stay so).
@@ -5080,7 +5267,7 @@ void Capture(Context& command, const SceneShader& shader) {
   if (moving_values != nullptr && moving_look.writer == nullptr) {
     ask_moving_look();
   }
-  // A rigid object's rows behind its corners, as a placed capture's: no other's hits read them, and the next draw's corners follow.
+  // A rigid object's rows, as a placed capture's: no other's hits read them.
   if (moving_values != nullptr && moving_values->layout == rt_material::Layout::RIGID && moving_values->instances.output) {
     row_texels = draw_instances * 4;
   }
@@ -5095,8 +5282,9 @@ void Capture(Context& command, const SceneShader& shader) {
   // A new Unreal mesh: its own space's build row behind its corners (its instances are a placement of the same frame).
   const UINT build_texels = ((shader.layout != nullptr && placed && !place) ? 4u : 0u);
   dlaa_bridge::RtCapture* joined = (runtime.captures.empty() ? nullptr : &runtime.captures.back());
-  if (!dynamic || joined == nullptr || joined->flags != flags || joined->first_vertex + joined->vertex_count != next_vertex
-      || joined->vertex_count % 3 != 0 || (foliage && !runtime.masks.back().SameCut(opacity))) {
+  if (!dynamic || joined == nullptr || joined->flags != flags
+      || joined->first_vertex + joined->vertex_count != (in_pieces ? pieces.Next(texels) : next_vertex) || joined->vertex_count % 3 != 0
+      || runtime.capture_rows.back() != dlaa_bridge::RT_NO_ROWS || (foliage && !runtime.masks.back().SameCut(opacity))) {
     joined = nullptr;
   }
 #ifdef TWATTILA_HIT_MATERIALS
@@ -5123,7 +5311,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // No room for the swaying copy: its placed copies alone.
   if (sway && runtime.compact.size() >= dlaa_bridge::RT_COMPACT_DRAWS) {
     sway_answer = MISSING_COMPACT_LIST;
-  } else if (sway && next_vertex + block_texels + row_texels > end_vertex) {
+  } else if (sway && !in_pieces && next_vertex + block_texels + row_texels > end_vertex) {
     sway_answer = MISSING_CORNER_ROOM;
   }
   sway = sway_answer == SCENE_IN;
@@ -5134,8 +5322,11 @@ void Capture(Context& command, const SceneShader& shader) {
     room_answer = MISSING_COMPACT_LIST;
   } else if (!place && !compact && joined == nullptr && runtime.captures.size() >= dlaa_bridge::RT_CAPTURES) {
     room_answer = MISSING_CAPTURE_LIST;
-  } else if (place ? next_vertex + row_texels > end_vertex
-                   : next_vertex + texels + build_texels + row_texels + (world_part ? 0u : runtime.tessellated_reserved) > end_vertex) {
+  } else if (!in_pieces
+             && (place ? next_vertex + row_texels > end_vertex
+                       : next_vertex + texels + build_texels + row_texels + (world_part ? 0u : runtime.tessellated_reserved) > end_vertex)) {
+    room_answer = MISSING_CORNER_ROOM;
+  } else if (in_pieces && !place && !compact && texels + runtime.tessellated_reserved > pieces.OwnRoom()) {
     room_answer = MISSING_CORNER_ROOM;
   }
 #ifdef TWATTILA_HIT_MATERIALS
@@ -5149,7 +5340,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   if (values != nullptr && place) {
     const auto known = runtime.known.find(key);
-    bool corners = known != runtime.known.end() && (known->second.held.corners || known->second.values_frame == runtime.frame || added_values != nullptr);
+    bool corners = known != runtime.known.end() && (known->second.held.corners || known->second.values_frame == trace_frame || added_values != nullptr);
     // Captured for the next trace already: that capture's count, not the mesh's before it.
     if (runtime.captured_keys.contains(key)) {
       const auto index = static_cast<size_t>(std::ranges::find(runtime.captures, key, &dlaa_bridge::RtCapture::key) - runtime.captures.begin());
@@ -5171,7 +5362,7 @@ void Capture(Context& command, const SceneShader& shader) {
     corner_values = &(cut_out ? moving_values->cut_out : moving_values->capture);
   }
 #endif
-  if (room_answer != SCENE_IN) {
+  const auto no_room = [&] {
     if (dynamic) {
       // A soldier the lists or the corners had no place for is left out as one past a share is (Soldiers Out of View).
       runtime.dynamic_left_out = runtime.dynamic_left_out || unit;
@@ -5184,6 +5375,9 @@ void Capture(Context& command, const SceneShader& shader) {
                                                       .small_corners = uint64_t{vertex_count} * instances});
       }
     }
+  };
+  if (room_answer != SCENE_IN) {
+    no_room();
     return;
   }
   auto& objects = runtime.objects;
@@ -5425,6 +5619,28 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
 
+  // Where its corners and its rows go (a tessellated draw's: Trace). A piece's are taken here, behind the last return but a full one's, so
+  // that the next draw's follow them.
+  uint32_t corners_vertex = next_vertex;
+  uint32_t rows_vertex = next_vertex + (sway ? block_texels : (place ? 0u : (vertex_count + build_texels)));
+  if (in_pieces) {
+    const bool streams = (!place || sway) && !shader.tessellated;
+    rows_vertex = (row_texels != 0) ? pieces.TakeRowTexels(row_texels) : dlaa_bridge::RT_NO_ROWS;
+    const bool rows_out = row_texels != 0 && rows_vertex == rt_pieces::NO_PLACE;
+    corners_vertex = (streams && !rows_out) ? pieces.TakeCorners(sway ? block_texels : texels) : rt_pieces::NO_PLACE;
+    const bool corners_out = streams && corners_vertex == rt_pieces::NO_PLACE;
+    if (rows_out || (corners_out && !place)) {
+      room_answer = MISSING_CORNER_ROOM;
+      no_room();
+      return;
+    }
+    if (corners_out) {
+      sway = false;
+      sway_answer = MISSING_CORNER_ROOM;
+    }
+    dlaa_bridge::BeforePieceWrites(native);
+  }
+
 #ifdef TWATTILA_HIT_MATERIALS
   rt_material::Surfaces::Draw surface;
   const rt_material::Surfaces::Streamed* instance_values = nullptr;
@@ -5514,9 +5730,9 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   if (!place || sway) {
     // A tessellated draw's triangles: how many is known only after it, so into their own buffer, after the frame's others.
-    const std::array<ID3D11Buffer*, 2> targets = {shader.tessellated ? objects.tessellated.Get() : objects.captured.Get(), objects.captured_uv.Get()};
-    const std::array<UINT, 2> stream_offsets = {shader.tessellated ? (runtime.tessellated_draws == 0 ? 0u : UINT_MAX) : (next_vertex * 16),
-                                                next_vertex * 8};
+    const UINT corners_offset = (corners_vertex & dlaa_bridge::RT_PIECE_CORNER) * 16;
+    const std::array<ID3D11Buffer*, 2> targets = {shader.tessellated ? objects.tessellated.Get() : CornersBuffer(corners_vertex), objects.captured_uv.Get()};
+    const std::array<UINT, 2> stream_offsets = {shader.tessellated ? (runtime.tessellated_draws == 0 ? 0u : UINT_MAX) : corners_offset, next_vertex * 8};
     // NaN vertices (inactive triangles) to empty a range of the capture with.
     const auto empty_vertices = [&] {
       if (!objects.tessellated_empty) {
@@ -5533,7 +5749,7 @@ void Capture(Context& command, const SceneShader& shader) {
       if (auto* empty = empty_vertices(); empty != nullptr) {
         for (UINT first = 0; first < vertex_count; first += TERRAIN_EMPTY_VERTICES) {
           const D3D11_BOX emptied = {.left = 0, .top = 0, .front = 0, .right = std::min(TERRAIN_EMPTY_VERTICES, vertex_count - first) * 16, .bottom = 1, .back = 1};
-          native->CopySubresourceRegion(objects.captured.Get(), 0, (next_vertex + first) * 16, 0, 0, empty, 0, &emptied);
+          native->CopySubresourceRegion(targets[0], 0, corners_offset + (first * 16), 0, 0, empty, 0, &emptied);
         }
       }
     }
@@ -5543,10 +5759,10 @@ void Capture(Context& command, const SceneShader& shader) {
       native->SOSetTargets(clip_uv ? 2 : 1, targets.data(), stream_offsets.data());
 #ifdef TWATTILA_HIT_MATERIALS
       if (corner_values != nullptr) {
-        const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(),
+        const std::array<ID3D11Buffer*, 2> value_targets = {targets[0],
                                                             moving_values != nullptr ? rt_material::surfaces.MovingValues() : rt_material::surfaces.VertexValues()};
         const std::array<UINT, 2> value_offsets = {
-            next_vertex * 16, (moving_values != nullptr ? surface.first_value : corners_first) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
+            corners_offset, (moving_values != nullptr ? surface.first_value : corners_first) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
         native->VSSetShader(corner_values->shader.Get(), nullptr, 0);
         native->GSSetShader(corner_values->output.Get(), nullptr, 0);
         native->SOSetTargets(static_cast<UINT>(value_targets.size()), value_targets.data(), value_offsets.data());
@@ -5742,7 +5958,6 @@ void Capture(Context& command, const SceneShader& shader) {
     native->SOSetTargets(0, nullptr, nullptr);
     native->CopySubresourceRegion(objects.captured.Get(), 0, (next_vertex + vertex_count) * 16, 0, 0, objects.unreal.identity.Get(), 0, nullptr);
   }
-  const UINT rows_vertex = next_vertex + (sway ? block_texels : (place ? 0u : (vertex_count + build_texels)));
   // A placement of a draw whose pixel shader fades its instances out: those rows left out. Not a new mesh's (its build rows), not a cascade's
   // draw (the shadow pass has no such pixel shader: what it draws casts in the game too).
   const uint32_t faded_pixel_shader =
@@ -5750,10 +5965,10 @@ void Capture(Context& command, const SceneShader& shader) {
           ? renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache)
           : 0u;
   const bool faded = faded_pixel_shader != 0u && std::ranges::binary_search(host.faded_pixel_shaders, faded_pixel_shader);
+  ID3D11Buffer* const rows_target = (in_pieces ? pieces.Rows().buffer.Get() : objects.captured.Get());
   if (placed) {
     // As points (under the game's triangle list one vertex an instance made no primitive: nothing was streamed, the
     // helper placed every placed mesh by stale texels: giant shapes, long lines, no shadows, ATN 2026-10-28).
-    ID3D11Buffer* rows_target = objects.captured.Get();
     const UINT rows_offset = rows_vertex * 16;
     // A new mesh's first rows go whole: its BLAS's build rows are its first instance's, in the view or not.
     if (cascade_draw && !place) native->VSSetConstantBuffers(host.cascade_view_slot, 1, objects.cascade_no_view.GetAddressOf());
@@ -5816,7 +6031,8 @@ void Capture(Context& command, const SceneShader& shader) {
 #endif
     // A plant's facts, once a mesh: streamed out past this draw's own texels (the next draw writes over them) and copied for the CPU.
     if (const UINT facts_vertex = rows_vertex + row_texels;
-        plant != nullptr && !shader.plant_facts_shader.empty() && !plant->read && !plant->staging && facts_vertex + vertex_count <= end_vertex) {
+        plant != nullptr && !shader.plant_facts_shader.empty() && !plant->read && !plant->staging
+        && (in_pieces ? pieces.RowsFit(vertex_count) : facts_vertex + vertex_count <= end_vertex)) {
       const D3D11_BUFFER_DESC facts_desc = {.ByteWidth = vertex_count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
       if (const HRESULT result = device->CreateBuffer(&facts_desc, nullptr, plant->staging.GetAddressOf()); SUCCEEDED(result)) {
         const UINT facts_offset = facts_vertex * 16;
@@ -5856,7 +6072,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       rt_material::surfaces.added_corners.push_back({.key = key, .first_corner = corners_first, .triangles = vertex_count / 3});
       runtime.values_budget.taken += vertex_count / 3;
-      runtime.known.at(key).values_frame = runtime.frame;
+      runtime.known.at(key).values_frame = trace_frame;
     }
 #endif
     native->IASetPrimitiveTopology(topology);
@@ -5865,7 +6081,7 @@ void Capture(Context& command, const SceneShader& shader) {
   if (moving_values != nullptr) {
     native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     if (instance_values != nullptr) {
-      const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(), rt_material::surfaces.InstanceValues()};
+      const std::array<ID3D11Buffer*, 2> value_targets = {rows_target, rt_material::surfaces.InstanceValues()};
       const std::array<UINT, 2> value_offsets = {rows_vertex * 16, surface.first_instance * dlaa_bridge::RT_INSTANCE_VALUE_BYTES};
       const size_t without_rows = (row_texels != 0 ? 0 : 1);
       native->VSSetShader(instance_values->shader.Get(), nullptr, 0);
@@ -5895,7 +6111,7 @@ void Capture(Context& command, const SceneShader& shader) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     native->SOSetTargets(0, nullptr, nullptr);
     if (SUCCEEDED(device->CreateBuffer(&read_desc, nullptr, read.GetAddressOf()))) {
-      native->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, objects.captured.Get(), 0, &range);
+      native->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, rows_target, 0, &range);
       if (SUCCEEDED(native->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
         const std::span<const std::array<float, 16>> rows(static_cast<const std::array<float, 16>*>(mapped.pData), instances);
         const auto left_out = std::ranges::count_if(rows, [](const std::array<float, 16>& row) { return row[3] > 1e29f; });
@@ -5955,24 +6171,25 @@ void Capture(Context& command, const SceneShader& shader) {
   // first full capture since.
   if (const auto mesh = (compactable && !blocks && !place) ? runtime.cluster_meshes.find(set_key) : runtime.cluster_meshes.end();
       mesh != runtime.cluster_meshes.end() && mesh->second.staging && !mesh->second.corners) {
-    copy_corners(&mesh->second, next_vertex);
+    copy_corners(&mesh->second, corners_vertex);
   }
-  // A compact draw's blocks (from the captured vertices' end): after the last compact draw of its mesh (its blocks right
+  // A compact draw's blocks (from `corners_vertex` on): after the last compact draw of its mesh (its blocks right
   // after), more of its instances; its set sent with this frame's trace when the helper lacks it.
   const auto add_blocks = [&] {
-    // A placed draw's swaying copy marked (its rows follow its blocks: never joined to another draw's).
+    // A placed draw's swaying copy marked, and never joined to another draw's: its own rows alone are hidden for it.
     const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT
                                              | dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_SEA_FLOOR))
                                    | (place ? dlaa_bridge::RT_INSTANCED : 0u) | (unit ? dlaa_bridge::RT_UNIT : 0u);
     if (auto* last = (runtime.compact.empty() ? nullptr : &runtime.compact.back());
-        last != nullptr && last->set == set_key && last->flags == compact_flags && last->slice == opacity.word
+        last != nullptr && !place && last->set == set_key && last->flags == compact_flags && last->slice == opacity.word
         && std::bit_cast<uint32_t>(runtime.compact_cutoffs.back()) == std::bit_cast<uint32_t>(opacity.cutoff)
-        && last->first_vertex + (last->instances * (block_texels / draw_instances)) == next_vertex) {
+        && last->first_vertex + (last->instances * (block_texels / draw_instances)) == corners_vertex) {
       last->instances += draw_instances;
     } else {
-      runtime.compact.push_back({.set = set_key, .first_vertex = next_vertex, .instances = draw_instances, .flags = compact_flags,
+      runtime.compact.push_back({.set = set_key, .first_vertex = corners_vertex, .instances = draw_instances, .flags = compact_flags,
                                  .slice = opacity.word});
       runtime.compact_cutoffs.push_back(opacity.cutoff);
+      runtime.compact_rows.push_back((in_pieces && place) ? rows_vertex : dlaa_bridge::RT_NO_ROWS);
     }
     auto& mesh = runtime.cluster_meshes.at(set_key);
     mesh.mask = opacity.word & dlaa_bridge::RT_MASK_ID;
@@ -5987,6 +6204,7 @@ void Capture(Context& command, const SceneShader& shader) {
       runtime.key_shaders[set_key] = shader.hash;
     }
   };
+  late_draw_in_rays.store(late, std::memory_order_relaxed);
   if (place) {
     count_scene(sway_answer);
     if (sway) {
@@ -6015,7 +6233,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     next_vertex += row_texels;
     if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
-      known->second.Drawn(runtime.frame);
+      known->second.Drawn(trace_frame);
       known->second.placed += instances;
 #ifdef TWATTILA_HIT_MATERIALS
       // One captured this frame: Trace holds the material in its new record. A gone one that waits for room is drawn with this draw's.
@@ -6032,7 +6250,7 @@ void Capture(Context& command, const SceneShader& shader) {
     add_blocks();
     if (batched) {
       runtime.batch_draws.push_back({.mesh_first = runtime.batch_mesh_texels, .vertices = block_vertices, .rows_first = runtime.batch_instances,
-                                     .instances = draw_instances, .captured_first = next_vertex, .shader = listed_index, .animation_map = animation_map,
+                                     .instances = draw_instances, .captured_first = corners_vertex, .shader = listed_index, .animation_map = animation_map,
                                      .animation_texture = animation_resource.Get(), .animation_width = animation_width});
       runtime.batch_mesh_texels += block_vertices * shader.batch_mesh_texels;
       runtime.batch_instances += draw_instances;
@@ -6042,12 +6260,13 @@ void Capture(Context& command, const SceneShader& shader) {
   } else if (joined != nullptr) {
     joined->vertex_count += vertex_count;
   } else {
-    runtime.captures.push_back({.key = key, .first_vertex = next_vertex, .vertex_count = vertex_count, .flags = flags,
+    runtime.captures.push_back({.key = key, .first_vertex = corners_vertex, .vertex_count = vertex_count, .flags = flags,
                                 .instances = ((placed && build_texels == 0) ? instances : captured_things)});
     if (opened_by_size) {
       ++runtime.size_captures;
     }
     runtime.masks.push_back(opacity);
+    runtime.capture_rows.push_back(in_pieces ? rows_vertex : dlaa_bridge::RT_NO_ROWS);
 #ifdef TWATTILA_HIT_MATERIALS
     if (corners_first != dlaa_bridge::RT_NO_CORNERS || moving_values != nullptr) {
       rt_material::surfaces.capture_surfaces.resize(runtime.captures.size(), 0u);
@@ -6080,7 +6299,7 @@ void Capture(Context& command, const SceneShader& shader) {
       known->second.captured_again = known->second.gone;
     }
     if (const auto waiting = runtime.waiting.find(key); waiting != runtime.waiting.end()) {
-      waiting->second.asked_frame = runtime.frame;
+      waiting->second.asked_frame = trace_frame;
     }
   }
   if (world_object.read) {
@@ -6128,6 +6347,9 @@ void Capture(Context& command, const SceneShader& shader) {
     runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);
   }
   next_vertex += texels + build_texels + row_texels;
+  if (in_pieces && !compact) {
+    pieces.TakeOwn(texels);
+  }
   if (dynamic) {
     count_scene(SCENE_IN);
     if (mixed && !compact) {
@@ -6795,7 +7017,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   // While the helper opens, its late request has yet to read the vertices and positions of its own frame: nothing goes over them, and
   // after its answer the game's GPU waits for those reads first (dlaa_bridge.hpp PollOpening).
-  if (!dlaa_bridge::PollOpening()) {
+  if (!dlaa_bridge::PollOpening() || runtime.opening_frame == runtime.frame) {
     NotTraced("the helper is still opening");
     runtime.refused_frame = runtime.frame;
     return false;
@@ -6820,6 +7042,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (render_size[0] == 0 || render_size[0] > dlaa_bridge::bridge.input_width || render_size[1] > dlaa_bridge::bridge.input_height) {
     NotTraced(std::format("render size {} x {}, the bridge's {} x {}", render_size[0], render_size[1], dlaa_bridge::bridge.input_width,
                           dlaa_bridge::bridge.input_height));
+    return false;
+  }
+  DropGoneCaptures();
+  auto& pieces = dlaa_bridge::bridge.pieces;
+  const bool in_pieces = InPieces();
+  // The last: the pieces are refused, and the set was made without the texture that takes the corners now (VertexRows makes it anew).
+  if (runtime.refused_frame == runtime.frame || (!in_pieces && !PiecesUntold() && !dlaa_bridge::bridge.rt_vertices.uav)) {
+    NotTraced("the shared buffers for its corners went in the middle of the frame");
+    runtime.refused_frame = runtime.frame;
     return false;
   }
   // The tessellated draws' triangles: their counts wait for the GPU to pass those draws, which it mostly has by now (they
@@ -6893,17 +7124,28 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         if (ComPtr<ID3D11Query> fresh; SUCCEEDED(query_device->CreateQuery(&statistics_desc, fresh.GetAddressOf()))) query = fresh;
       }
     } else {
-      const UINT room = std::min({(world_captures ? WORLD_BASE : MAX_VERTICES) - runtime.captured_vertices, MAX_DYNAMIC_VERTICES - std::min(runtime.dynamic_vertices, MAX_DYNAMIC_VERTICES),
+      const UINT room = std::min({in_pieces ? pieces.OwnRoom() : (world_captures ? WORLD_BASE : MAX_VERTICES) - runtime.captured_vertices, MAX_DYNAMIC_VERTICES - std::min(runtime.dynamic_vertices, MAX_DYNAMIC_VERTICES),
                                   (dlaa_bridge::RT_DYNAMIC_TRIANGLES - std::min(runtime.dynamic_triangles, dlaa_bridge::RT_DYNAMIC_TRIANGLES)) * 3,
                                   (dlaa_bridge::RT_DYNAMIC_CLUSTERS - std::min(runtime.dynamic_clusters, dlaa_bridge::RT_DYNAMIC_CLUSTERS)) * dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES * 3});
-      const UINT corners = static_cast<UINT>(std::min<uint64_t>(triangles * 3, room / 3 * 3));
+      UINT corners = static_cast<UINT>(std::min<uint64_t>(triangles * 3, room / 3 * 3));
+      uint32_t corners_vertex = runtime.captured_vertices;
+      if (in_pieces && corners != 0) {
+        corners_vertex = pieces.TakeCorners(corners);
+        if (corners_vertex == rt_pieces::NO_PLACE) {
+          corners = 0;
+        }
+      }
       if (corners != 0 && runtime.captures.size() < dlaa_bridge::RT_CAPTURES) {
         const D3D11_BOX written = {.left = 0, .top = 0, .front = 0, .right = corners * 16, .bottom = 1, .back = 1};
-        native->CopySubresourceRegion(objects.captured.Get(), 0, runtime.captured_vertices * 16, 0, 0, objects.tessellated.Get(), 0, &written);
-        runtime.captures.push_back({.key = TESSELLATED_KEY, .first_vertex = runtime.captured_vertices, .vertex_count = corners,
+        if (in_pieces) dlaa_bridge::BeforePieceWrites(native);
+        native->CopySubresourceRegion(CornersBuffer(corners_vertex), 0, (corners_vertex & dlaa_bridge::RT_PIECE_CORNER) * 16, 0, 0, objects.tessellated.Get(), 0,
+                                      &written);
+        runtime.captures.push_back({.key = TESSELLATED_KEY, .first_vertex = corners_vertex, .vertex_count = corners,
                                     .flags = dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_DYNAMIC});
         runtime.masks.emplace_back();
+        runtime.capture_rows.push_back(dlaa_bridge::RT_NO_ROWS);
         runtime.captured_vertices += corners;
+        if (in_pieces) pieces.TakeOwn(corners);
         runtime.dynamic_vertices += corners;
         runtime.dynamic_triangles += corners / 3;
         runtime.dynamic_clusters += ((corners / 3) + dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES - 1) / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
@@ -6952,7 +7194,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   };
   {
     const ComputeState kept(native);
-    if (runtime.captured_vertices != 0) {
+    // The pieces' corners go to the helper as they are: it finds what is not finite, and the skies.
+    if (runtime.captured_vertices != 0 && !in_pieces) {
       // Clip-space captures become world positions with the camera they were drawn with (this frame's).
       struct VertexConstants {
         std::array<uint32_t, 4> counts;
@@ -7050,6 +7293,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         *of_captures = std::move(ordered);
       };
       order(&runtime.masks);
+      order(&runtime.capture_rows);
 #ifdef TWATTILA_HIT_MATERIALS
       // A new mesh's surface and corner values go with its capture. The lists end with the last capture that has some.
       rt_material::surfaces.capture_surfaces.resize(runtime.captures.size(), 0u);
@@ -7071,8 +7315,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     // For the torches alone only while they shade by rays: the last trace asked it (Ray Reconstruction on, a torch in the view).
     const bool cards_for_rays = runtime.settings.smoke_cards && (runtime.di_frame + 1 == runtime.frame || SmokeInPaths(runtime.settings));
     uint32_t picture = HIT_TEXTURE_NONE;
-    if ((runtime.settings.smoke_shadows || (cards_for_rays && cards)) && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
-        && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.captured_vertices + (smoke_quads * 6) <= MAX_VERTICES) {
+    // Beside the pieces they lie alone from the front, in their own shared buffer or, where the helper does not read one that a shader wrote, in a
+    // small shared texture (VertexRows).
+    const bool smoke_wanted = (runtime.settings.smoke_shadows || (cards_for_rays && cards)) && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
+                              && runtime.captures.size() < dlaa_bridge::RT_CAPTURES;
+    const uint32_t smoke_first = (in_pieces ? 0u : runtime.captured_vertices);
+    const bool smoke_in_piece = in_pieces && pieces.SmokeGood();
+    ID3D11UnorderedAccessView* const smoke_target = (smoke_wanted && smoke_in_piece) ? pieces.SmokeView(smoke_room * 6) : dlaa_bridge::bridge.rt_vertices.uav.Get();
+    if (smoke_wanted && smoke_target != nullptr && smoke_first + (smoke_quads * 6) <= (in_pieces ? rt_pieces::SMOKE_CORNERS : MAX_VERTICES)) {
+      if (in_pieces) dlaa_bridge::BeforePieceWrites(native);
       if (cards) {
         picture = hit_textures::pages.Use(runtime.particle_stream.cards.pictures.Get(), hit_textures::DEFINE_KEEP_TOP);
         if (!hit_textures::pages.Keep(picture)) {
@@ -7080,11 +7331,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         }
       }
       const auto smoke_pass = [&](UINT particles, UINT items) {
-        const std::array<uint32_t, 6> smoke = {runtime.captured_vertices, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads,
+        const std::array<uint32_t, 6> smoke = {smoke_first, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads,
                                                std::bit_cast<uint32_t>(objects.smoke_least * RangeScale() * RangeScale()), picture};
-        Dispatch(native, (cards ? objects.smoke_cards_shader : objects.smoke_shader).Get(),
+        const auto& shaders = (smoke_in_piece ? std::tie(objects.smoke_piece_shader, objects.smoke_cards_piece_shader) : std::tie(objects.smoke_shader, objects.smoke_cards_shader));
+        Dispatch(native, (cards ? std::get<1>(shaders) : std::get<0>(shaders)).Get(),
                  {runtime.particle_stream.srv.Get(), dlaa_bridge::bridge.rt_sun.srv.Get(), (cards ? runtime.particle_stream.cards.srv.Get() : nullptr)},
-                 {dlaa_bridge::bridge.rt_vertices.uav.Get(), objects.smoke_quads_uav.Get()}, smoke.data(), sizeof(smoke), (items + 63) / 64, 1);
+                 {smoke_target, objects.smoke_quads_uav.Get()}, smoke.data(), sizeof(smoke), (items + 63) / 64, 1);
       };
       constexpr std::array<UINT, 4> NO_QUADS = {};
       // Past the room the smallest shadows give way: the first come took it, and which came first changes each frame (ATN
@@ -7122,10 +7374,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         native->CopyResource(objects.smoke_quads_read.Get(), objects.smoke_quads.Get());
         objects.smoke_read_waiting = true;
       }
-      runtime.captures.push_back({.key = SMOKE_KEY, .first_vertex = runtime.captured_vertices, .vertex_count = smoke_quads * 6,
+      runtime.captures.push_back({.key = SMOKE_KEY, .first_vertex = smoke_first, .vertex_count = smoke_quads * 6,
                                   .flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_SMOKE
                                            | (cards ? dlaa_bridge::RT_SMOKE_CARDS : 0u) | (runtime.settings.smoke_shadows ? 0u : dlaa_bridge::RT_SMOKE_NOT_SUN)});
       runtime.masks.emplace_back();
+      runtime.capture_rows.push_back(dlaa_bridge::RT_NO_ROWS);
       runtime.captured_vertices += smoke_quads * 6;
       runtime.dynamic_vertices += smoke_quads * 6;
       runtime.capture_corners += smoke_quads * 6;
@@ -7387,15 +7640,30 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     new_sets.push_back({.key = set_key, .vertices = mesh.vertices, .clusters = mesh.clusters, .triangles = mesh.triangles});
     new_set_data.emplace_back(mesh.data);
   }
+  // Leaves or grass that the game blends from this frame on (SceneShader::blended_pixel_shaders) are drawn behind this trace and come with the
+  // next: all of a mesh gone so, it is told as drawn once more, and the helper keeps its instances.
+  for (const uint64_t key : runtime.blended_meshes_last) {
+    if (const auto known = runtime.known.find(key); known != runtime.known.end() && !known->second.gone && known->second.frame + 1 == runtime.frame) {
+      AddDrawn(key);
+    }
+  }
+  runtime.blended_meshes_last.swap(runtime.blended_meshes);
   // A mesh whose instances this frame all went in: as many as last frame's (its draws after the trace are not in yet), or
   // fewer of a mesh the last frame drew wholly before its trace. Fewer never counted: while the camera zoomed, a level of
   // detail losing its places to the next kept its copies there beside the new ones, twice the grass in the sun's rays
   // until the count stood still (ATN's debug41: blades' shadows dark for half a second after a zoom).
+  // Leaves and grass that the game may blend: by the camera instead, however many they are. One that comes nearer than the game's distance for
+  // it stands in no list of this frame (last frame it was drawn before the trace, now it is behind this one), and no count tells: others of its
+  // mesh come into view in the same frame. The game measures from the camera's place alone, so none crosses while that stands, whatever the zoom,
+  // and last frame's draws behind the trace with this frame's before it are all of them, if last frame had a trace. [OURS: a scene with the frame's
+  // own blended draws in it, as NVIDIA's Godot path tracing has, knows no such frame; ours come one late (Capture).]
+  const bool none_crossed = (runtime.traced_frame + 1 == runtime.frame || runtime.uncounted_frame + 1 == runtime.frame) && camera.position == runtime.traced_position;
   for (dlaa_bridge::RtPlacement& placement : runtime.placements) {
     const auto known = runtime.known.find(placement.key);
     if (known == runtime.known.end() || known->second.counted_frame != runtime.frame) continue;
     Runtime::Known& seen = known->second;
-    if (seen.placed >= seen.instances && (seen.instances >= seen.last_instances || seen.drawn_before_trace)) {
+    const bool all_drawn = (seen.may_blend ? none_crossed : (seen.instances >= seen.last_instances || seen.drawn_before_trace));
+    if (seen.placed >= seen.instances && all_drawn) {
       placement.flags |= dlaa_bridge::RT_PLACE_WHOLE;
     }
     seen.traced_frame = runtime.frame;
@@ -7592,6 +7860,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .captures = runtime.captures,
       .slices = mask_words,
       .cutoffs = mask_cutoffs,
+      .capture_rows = runtime.capture_rows,
       .drawn = runtime.drawn,
       .lights = runtime.lights,
       .light_colours = runtime.light_colours,
@@ -7603,6 +7872,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .placements = runtime.placements,
       .compact = runtime.compact,
       .compact_cutoffs = runtime.compact_cutoffs,
+      .compact_rows = runtime.compact_rows,
       .new_sets = new_sets,
       .new_set_data = new_set_data,
       .light_size = runtime.settings.light_size * RangeScale(),
@@ -7617,7 +7887,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles || runtime.settings.sun_through_sheets) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (((runtime.settings.ambient_half || AoTakesNormal(runtime.settings, reconstructed) || nrd || built_in_soft_sun || torches_from_tiles || runtime.settings.sun_through_sheets) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
                      // Only where the game's own shadow map casts nothing on the sun draws of this frame (rt_scene.hpp CastersSkipped: a map it knows; none
                      // with the in-game shadows off): in it cloth shadows its own other side whole. [OURS OP-588: that look-up is the game's compiled code
                      // and can not be moved to the sun's side; NVIDIA's path tracers trace every shadow and need no such rule.]
@@ -7667,16 +7937,19 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   part_done(3);
   // The frame's first request that traces: the wait its pages need is the one that request makes anyway.
   hit_textures::pages.Write(native);
+  const bool pieces_untold = PiecesUntold();  // before the request, which brings the word
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  if (traced && in_pieces) pieces.Turn();
   // The first requests of the helper's scene bring the masks: they are traced (the pages and the scene go with them), the game's own
   // light stays on screen, and every history starts at the first frame that counts [NV: PageWriter::MasksOnTheirWay]. A wait that
-  // begins inside a frame starts with the next one: this one's AO and sun shadow maps were left out already (TracedLately).
+  // begins inside a frame starts with the next one: this one's AO and sun shadow maps were left out already (TracedLately). Those before
+  // the helper's word on the shared pieces hold no draw at all: no wait of a new scene counts them.
   // The same until every mesh of a new scene is in its small form: rays through loose triangles cost many times as much [NV: donut
   // ApplicationBase.cpp:54-68, no RenderScene before everything is ready; RTXPT Sample.cpp:1543-1570, every BLAS before the first
   // picture]. Both at once, as hers: a mesh first drawn while the masks still come is waited for too. Once over it stays over: a new
   // kind of soldier later in the battle takes no rays away.
   const bool masks_wait = hit_textures::pages.MasksOnTheirWay();
-  if (traced && runtime.sets_wait) {
+  if (traced && runtime.sets_wait && !pieces_untold) {
     ++runtime.sets_wait_frames;
     // Not before the third request [OURS OP-476: her scene is whole from its file]: the first one's draws were captured before its answer told
     // that the helper takes compact draws (rt_compact_ok, there as TraceScene returns), and a battle's first requests can come before its
@@ -7695,7 +7968,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                         static_cast<double>(std::max(runtime.set_main_worst, runtime.set_main_ticks)) * 1000.0 / static_cast<double>(frequency.QuadPart)));
     }
   }
-  const bool counts = traced && ((!masks_wait && !runtime.sets_wait) || TracedLately());
+  const bool counts = traced && !pieces_untold && ((!masks_wait && !runtime.sets_wait) || TracedLately());
   // The answer to this frame's request is still on its way: one of the last frames' stands for it, the torches' and the sun's each for itself
   // (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE, _SUN).
   const auto answered = [&](uint32_t* last_written, uint32_t since) {
@@ -7789,7 +8062,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!counts) {
     runtime.refused_frame = runtime.frame;
     if (traced) {
-      NotTraced(masks_wait ? "the cut-outs' masks are on their way to the helper" : "the meshes' small forms are being made");
+      NotTraced(pieces_untold ? "the helper tests the shared pieces"
+                : masks_wait  ? "the cut-outs' masks are on their way to the helper"
+                              : "the meshes' small forms are being made");
     } else if (dlaa_bridge::TraceStarting()) {
       // The wait for the masks begins with the scene: its lists are not used up while the helper makes its programs.
       hit_textures::pages.NewScene();
@@ -7889,28 +8164,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!traced) {
     ForgetLostCaptures();
   }
-#ifdef TWATTILA_HIT_MATERIALS
-  rt_material::surfaces.EndFrame();
-#endif
   runtime.other_captures = runtime.captures.size() - runtime.size_captures;
-  runtime.size_captures = 0;
-  runtime.captures.clear();
-  runtime.captured_keys.clear();
-  runtime.build_rows.clear();
-  runtime.pass_mesh_captures.clear();
-  runtime.pass_mesh_draws.clear();
-  runtime.uv_scales.clear();
-  runtime.world_uvs.clear();
-  runtime.masks.clear();
-  runtime.captured_vertices = 0;
-  runtime.world_vertices = WORLD_BASE;
-  runtime.tessellated_draws = 0;
-  runtime.drawn.clear();
-  runtime.placements.clear();
-  runtime.compact.clear();
-  runtime.compact_cutoffs.clear();
-  runtime.new_sets.clear();
-  runtime.new_set_bytes = 0;
+  ClearCaptures();
   return counts;
 }
 
@@ -8213,17 +8468,24 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .guides = host.guides_written(),
       .restir_flags = runtime.settings.path_tracing
                           ? (((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.sharc_leaves) ? dlaa_bridge::RT_RESTIR_SHARC_LEAVES_ONE_CELL : 0u)
+                             | (runtime.settings.sharc ? (runtime.settings.sharc_form << dlaa_bridge::RT_RESTIR_SHARC_FORM_SHIFT) : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.debug_view > DEBUG_VIEW_ALL)
+                                    ? ((runtime.settings.debug_view - DEBUG_VIEW_ALL) << dlaa_bridge::RT_RESTIR_SHARC_VIEW_SHIFT)
+                                    : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 65536) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_65536 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 32768) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768 : 0u)
                              | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
                                     ? ((bounce_pt_ask ? dlaa_bridge::RT_RESTIR_PT_BOUNCE : dlaa_bridge::RT_RESTIR_UNIFIED) | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
-                                       | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
+                                       | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT)
+                                       | (runtime.settings.no_caustics ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS : 0u))
                                     : 0u)
 #if defined(RENODX_TW_TRACED_GI_FORM)
                              // The sky as NVIDIA's map, the game's look kept (R-2383) or not (`sky_picture`). Not for a game whose six colours follow
                              // the camera (Warhammer III: a bake every frame) or that hands over finished light (R.U.S.E.).
                              | (runtime.path_ambient_on ? ((sky_picture ? 2u : 1u) << dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) : 0u)
                              | (runtime.settings.path_one_ray ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)
+                             | ((runtime.settings.preset_paths && !shares) ? dlaa_bridge::RT_RESTIR_PRESET_PATHS : 0u)
 #endif
                                  )
                           : 0u,
@@ -8234,6 +8496,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .environment_size = sky_sent ? runtime.environment_side : (haze ? runtime.fog_sky_size : 0u),
       .environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,
       .strength = draw.strength,
+      .camera_range = runtime.settings.bounce_camera_range * RangeScale(),
   };
   // The torches right before it, at a texel a render pixel: this request then adds the paths' light to theirs and cleans the sum
   // [NV: RTXDI FullSample SceneRenderer.cpp:1131-1135].
@@ -8567,6 +8830,8 @@ inline void ForgetScene() {
   runtime.new_set_bytes = 0;
   runtime.compact.clear();
   runtime.compact_cutoffs.clear();
+  runtime.compact_rows.clear();
+  runtime.blended_scene = false;
   runtime.cluster_meshes.clear();
   runtime.picture_sets.clear();
   runtime.plants.clear();
@@ -8588,13 +8853,8 @@ inline void ForgetScene() {
 // vertices, the textures shared with the helper). Whether Windows counts a shared texture in both processes is not known, so both
 // numbers stand by themselves. A call into Windows: a report's or a profile's start only.
 inline std::string GameMemory() {
-  ComPtr<IDXGIDevice> dxgi_device;
-  ComPtr<IDXGIAdapter> adapter;
-  ComPtr<IDXGIAdapter3> adapter3;
-  if (!runtime.objects.device || FAILED(runtime.objects.device.As(&dxgi_device)) || FAILED(dxgi_device->GetAdapter(adapter.GetAddressOf()))
-      || FAILED(adapter.As(&adapter3))) {
-    return "not known (no IDXGIAdapter3)";
-  }
+  const ComPtr<IDXGIAdapter3> adapter3 = dlaa_bridge::MemoryAdapter(runtime.objects.device.Get());
+  if (!adapter3) return "not known (no IDXGIAdapter3)";
   DXGI_QUERY_VIDEO_MEMORY_INFO local = {};
   DXGI_QUERY_VIDEO_MEMORY_INFO non_local = {};
   adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
@@ -8606,13 +8866,9 @@ inline std::string GameMemory() {
     buffer->GetDesc(&desc);
     captured_bytes += desc.ByteWidth;
   }
+  captured_bytes += dlaa_bridge::bridge.pieces.Bytes();
   uint64_t shared_bytes = 0;
-  for (const auto* shared : dlaa_bridge::SetTextures()) {
-    if (!shared->texture) continue;
-    D3D11_TEXTURE2D_DESC desc = {};
-    shared->texture->GetDesc(&desc);
-    shared_bytes += uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(desc.Format), desc.Width)} * desc.Height * desc.ArraySize;
-  }
+  for (const auto* shared : dlaa_bridge::SetTextures()) shared_bytes += dlaa_bridge::TextureBytes(*shared);
   return std::format("{} MB in video memory of a budget of {} MB, {} MB in shared system memory of {} MB; the add-on's own by their sizes: {} MB "
                      "captured vertices, {} MB of textures shared with the helper",
                      local.CurrentUsage >> 20, local.Budget >> 20, non_local.CurrentUsage >> 20, non_local.Budget >> 20, captured_bytes >> 20,
@@ -9007,7 +9263,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   return share ? objects.sun_occlusion_srv.Get() : objects.occlusion_srv.Get();
 }
 
-// The Debug View (Settings.debug_view; 9: all eight tiled) over `target`, the tone mapper's output (the bridge
+// The Debug View (Settings.debug_view; DEBUG_VIEW_ALL: the first eight tiled, over it the light cache's pictures) over `target`, the tone mapper's output (the bridge
 // textures' size, or the traced one with Host::depth_at_render_size; RGBA16F): that effect's result this frame as the
 // picture (rt_debug; magenta where it made none).
 inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) {
@@ -9055,6 +9311,8 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
                                     runtime.debug_ambient_frame == runtime.frame && objects.debug_ambient};
   uint32_t made_bits = 0;
   for (size_t index = 0; index < made.size(); ++index) made_bits |= made[index] ? (1u << index) : 0u;
+  // The pictures of the light cache, in the Light Bounce's place (alpha 0; a helper that makes none leaves its light there).
+  if (made[2] && view > DEBUG_VIEW_ALL && runtime.settings.sharc && runtime.settings.path_tracing) made_bits |= 1u << (view - 1);
   struct DebugConstants {
     std::array<uint32_t, 4> view;
     std::array<float, 4> size;
@@ -9263,6 +9521,9 @@ inline void Update(const Settings& settings) {
     internal::ForgetWaiting();
     runtime.things.Clear();
     runtime.short_keys.clear();
+    // What came after the last trace was placed in the scene that is gone.
+    runtime.late_frame = UINT64_MAX;
+    runtime.late_counts = {};
     hit_textures::pages.NewScene();
     // Its sets go again, more than one request takes, and a battle loaded behind another window (no ForgetScene) has all new ones.
     internal::WaitForSets();
@@ -9438,6 +9699,7 @@ inline void Update(const Settings& settings) {
     internal::ForgetScene();
     hit_textures::pages.Reset();
     runtime.objects = {};
+    if (internal::host.corner_pieces) dlaa_bridge::bridge.pieces.LetGoAll();
   }
   // Its full set pool dropped sets (v16): each sent again as it is drawn.
   if (const uint32_t state = dlaa_bridge::CompactState(); state != runtime.compact_state) {
@@ -9845,22 +10107,20 @@ inline void Update(const Settings& settings) {
     internal::index_buffers_held.store(!runtime.index_buffer_sets.empty(), std::memory_order_relaxed);
     std::erase_if(runtime.limit_reads, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
   }
-  internal::ForgetLostCaptures();
+  // The draws after its trace are the next frame's (SceneShader::blended_pixel_shaders): what they brought stays.
+  if (runtime.late_frame + 1 != runtime.frame) {
+    internal::ForgetLostCaptures();
+    internal::ClearCaptures();
+  }
+  if (internal::host.corner_pieces) {
+    auto& pieces = dlaa_bridge::bridge.pieces;
+    pieces.Sweep(dlaa_bridge::Opening(), dlaa_bridge::bridge.watchdog.freed.load());
+    if (internal::Enabled() && runtime.objects.device && dlaa_bridge::bridge.ray_tracing) pieces.Begin(runtime.objects.device.Get());
+    if (const std::string said = pieces.TakeSaid(); !said.empty()) renodx::utils::log::i("[Total War] Ray tracing: ", said);
+  }
 #ifdef TWATTILA_HIT_MATERIALS
-  rt_material::surfaces.EndFrame();
+  rt_material::surfaces.NewFrameValues();
 #endif
-  runtime.size_captures = 0;
-  runtime.captures.clear();
-  runtime.captured_keys.clear();
-  runtime.build_rows.clear();
-  runtime.pass_mesh_captures.clear();
-  runtime.pass_mesh_draws.clear();
-  runtime.uv_scales.clear();
-  runtime.world_uvs.clear();
-  runtime.masks.clear();
-  runtime.captured_vertices = 0;
-  runtime.world_vertices = internal::WORLD_BASE;
-  runtime.tessellated_draws = 0;
   runtime.unit_room.reset();
   // A picture that waits for its scene (uncounted_frame) tells it too: the soldiers out of view come while the game's light still hides
   // their loose triangles, not with the first pictures of the rays. Never is UINT64_MAX: 0 here.
@@ -9891,47 +10151,26 @@ inline void Update(const Settings& settings) {
   if (runtime.unit_room && runtime.sets_wait && (runtime.sets_wait_frames < 3 || runtime.sets_on_way != 0)) {
     runtime.unit_room = soldier_reach::Room{};
   }
-  runtime.dynamic_left_out = false;
-  runtime.dynamic_vertices = 0;
-  runtime.unit_vertices = 0;
-  runtime.unit_triangles = 0;
-  runtime.unit_clusters = 0;
-  runtime.unit_corners = 0;
-  runtime.grass_vertices = 0;
   // The last frame's cards, sprite soldiers and smoke keep their room: the helper serves the compact draws (grass, leaves) first, and
   // past the room a card is a solid board and the smoke is left out, while grass and leaves stand still there. Of what they leave, each
   // share is half, or all that the other did not ask for, at most half the helper's room: nothing is taken off while all of it fits.
   const uint32_t alpha_corners = dlaa_bridge::DynamicUvs();
-  const uint32_t shared_corners = alpha_corners - std::min(std::exchange(runtime.capture_corners, 0u), alpha_corners / 2);
+  const uint32_t shared_corners = alpha_corners - std::min(runtime.capture_corners, alpha_corners / 2);
   const auto share = [&](uint32_t other_asked) {
     return std::min(alpha_corners / 2, std::max(shared_corners / 2, shared_corners - std::min(other_asked, shared_corners)));
   };
-  runtime.grass_share = share(std::exchange(runtime.tree_asked, 0u));
-  runtime.tree_share = share(std::exchange(runtime.grass_asked, 0u));
-  runtime.dynamic_triangles = 0;
-  runtime.dynamic_clusters = 0;
-  runtime.tree_vertices = 0;
-  runtime.tree_corners = 0;
-  runtime.trunk_vertices = 0;
+  runtime.grass_share = share(runtime.tree_asked);
+  runtime.tree_share = share(runtime.grass_asked);
+  static_cast<internal::FrameCounts&>(runtime) = std::exchange(runtime.late_counts, {});
   runtime.set_builds = 0;
   if (runtime.sets_wait) {
     runtime.set_main_worst = std::max(runtime.set_main_worst, runtime.set_main_ticks);
   }
   runtime.set_main_ticks = 0;
-  runtime.sets_on_way = 0;
   runtime.scene = {};
   runtime.plant_reads = 0;
-  runtime.drawn.clear();
-  runtime.placements.clear();
-  runtime.compact.clear();
-  runtime.compact_cutoffs.clear();
-  runtime.new_sets.clear();
-  runtime.new_set_bytes = 0;
   // Batched unit draws of a frame without a trace: nothing reads their corners.
-  runtime.batch_draws.clear();
-  runtime.batch_mesh_texels = 0;
-  runtime.batch_instances = 0;
-  internal::batch_pending.store(false, std::memory_order_relaxed);
+  internal::ClearBatch();
   std::swap(runtime.lights_last, runtime.lights_drawn);
   runtime.lights_drawn.clear();
   // The list's most things (Tracker::Keep, once a trace) in a frame that came to none too: a moving thing is a new one each frame while no
@@ -10020,6 +10259,7 @@ inline void Update(const Settings& settings) {
                                                          runtime.settings.smooth_edges != 0 && (runtime.settings.sun_shadows || runtime.settings.local_lights),
                                                          dlaa_bridge::RefusesHitMaterials(), &fresh)) {
     if (fresh) {
+      internal::ClearCaptures();
       runtime.known.clear();
       internal::ForgetWaiting();
       runtime.short_keys.clear();
@@ -10027,11 +10267,17 @@ inline void Update(const Settings& settings) {
       runtime.things.Clear();
       runtime.mesh_ranges.clear();
     } else if (textures && rt_material::surfaces.CornersAlone()) {
-      // The corners stay for Smooth Shadow Edges; no hit reads the textures any more.
+      // The corners stay for Smooth Shadow Edges; no hit reads the textures any more. What was drawn behind the last trace (late_frame)
+      // names their materials: it goes as if no trace had come.
+      internal::ForgetLostCaptures();
+      internal::ClearCaptures();
       for (auto& known : std::views::values(runtime.known)) known.held.materials.clear();
     }
   } else if (carried) {
-    // No hit reads them any more: their textures are let go (rt_material_table.hpp KeepAll).
+    // No hit reads them any more: their textures are let go (rt_material_table.hpp KeepAll). What was drawn behind the last trace names
+    // corners in the buffers that go: it goes, too.
+    internal::ForgetLostCaptures();
+    internal::ClearCaptures();
     for (auto& known : std::views::values(runtime.known)) {
       known.held = {};
       known.corners_before = false;

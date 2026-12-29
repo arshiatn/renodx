@@ -173,6 +173,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(matte, colour), positions[pixel].w) : 0.f;
   // The memory's sky, past the dice above: it is no path's [NV: RTXDI FullSample UserInterface.cpp:359-360, its composite adds the two].
+#if defined(LOBE_SHARES)
+  if (di_sky[pixel].w > 0.f) sky_left = 1.f;  // its share by its own direction is in it (rt_di_shade.hlsl StoreSky)
+#endif
   if ((g_Const.flags & PT_SKY_DIRECT) != 0u && any(colour > 0.f)) bounce[pixel] = StoredHalf(bounce[pixel] + float4(di_sky[pixel].rgb * sky_left, 0.f));
 #if defined(MUTANT_SKY_TWICE)
   bounce[pixel] += float4(own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u][pixel].rgb, 0.f);  // tests only

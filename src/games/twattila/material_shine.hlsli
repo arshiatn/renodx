@@ -60,7 +60,7 @@ float3 MaterialShine(float3 view, float3 light, float alpha, float3 f0) {
 // that is no metal and the metal, each with its own F0. vk_gltf_renderer, Copyright (c) 2026 NVIDIA CORPORATION, Apache License 2.0
 // (docs/licenses/APACHE_LICENSE-2.0.txt), changed by this mod [NV: vk_gltf_renderer 2026.12 bsdf_math.h.slang:412-419, :447-474;
 // bsdf.h.slang:517-527; Kulla and Conty 2017, Turquin 2019].
-// S: what the lobe sends back with a Fresnel of 1; W: the part of it that Schlick's (1 - v.h)^5 carries (dlaa_helper/rt_path.hlsli
+// S: what the lobe sends back with a Fresnel of 1; W: the part of it that Schlick's (1 - v.h)^5 carries (dlaa_helper/rt_lobe_shares.hlsli
 // LobeShares). A white surface in white light then sends back 1, whatever its roughness, metal, half metal or none.
 
 // S and W, the mean over the view. By the roughness, not alpha.

@@ -68,6 +68,7 @@
 #include "./attila64_plugin/cpu_isa.hpp"
 #include "./attila64_plugin/perffix_module.hpp"
 #include "./attila64_plugin_link.hpp"
+#include "./blended_foliage.hpp"
 #include "./bloom_every_pixel.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
@@ -102,6 +103,7 @@
 #include "./rt_scene.hpp"
 #include "./scene_exposure.hpp"
 #include "./screen_space_shadows.hpp"
+#include "./see_through.hpp"
 #include "./shadow_pass.hpp"
 #include "./sharper_ground.hpp"
 #include "./start_files.hpp"
@@ -2086,6 +2088,12 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
 });
 #endif
 
+static_assert(std::ranges::equal(twattila::blended_foliage::HASHES,
+                                 twattila::forward_census::FORWARD_ROWS | std::views::filter([](const auto& row) {
+                                   return row.family == twattila::forward_census::ForwardFamily::OIT_FOLIAGE;
+                                 }),
+                                 {}, {}, &twattila::forward_census::ForwardRow::hash));
+
 constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::hash>(
     std::array<twattila::rt_scene::SceneShader, 44>{{
     {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true, .follows_camera = true},
@@ -2113,12 +2121,16 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
      .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch, .sways = true},
     {.hash = 0x6EEF4062, .capture_shader = __rt_capture_branch_sm5, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
      .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch, .sways = true},
+    // Leaves: with Alpha Blend on the near ones have another vertex shader and are blended (blended_foliage.hpp), one mesh all the same.
     {.hash = 0x46C616F0, .capture_shader = __rt_capture_leaf_sm3, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
-     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true,
+     .key_family = 0x46C616F0, .blended_pixel_shaders = twattila::blended_foliage::HASHES},
     {.hash = 0x5B880546, .capture_shader = __rt_capture_leaf_sm41, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
-     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true,
+     .key_family = 0x46C616F0, .blended_pixel_shaders = twattila::blended_foliage::HASHES},
     {.hash = 0xCABCB9D1, .capture_shader = __rt_capture_leaf_sm5, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
-     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true,
+     .key_family = 0x46C616F0, .blended_pixel_shaders = twattila::blended_foliage::HASHES},
     // Batched Unit Capture (on by default): the units' compact draws (weightedcommon vs30_main: 2 bones a vertex; main_4_bones: 4;
     // each with or without dismemberment) streamed as their mesh and rows, their corners their capture version's own code in one
     // pass (test/tw_rays_captures B).
@@ -2143,9 +2155,11 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x31B66A15, .capture_shader = __rt_capture_unit_4_bones_dismember_sm41, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out_sm41, .dynamic = true, .severed = true,
      .batch_mesh_shader = __rt_batch_unit_4_bones_mesh, .batch_mesh_texels = 3, .batch_rows_shader = __rt_batch_unit_4_bones_rows,
      .batch_compute = __rt_batch_unit_4_bones_dismember_sm41},
-    // Grass placed (its instance rows), swaying within its share, past it still (rt_rows_grass).
-    {.hash = 0xF3741248, .capture_shader = __rt_capture_grass_sm5, .rows_shader = __rt_rows_grass, .foliage = true, .grass = true},
-    {.hash = 0x01FA9CDE, .capture_shader = __rt_capture_grass_sm4, .rows_shader = __rt_rows_grass, .foliage = true, .grass = true},
+    // Grass placed (its instance rows), swaying within its share, past it still (rt_rows_grass); near and far one mesh, as the leaves.
+    {.hash = 0xF3741248, .capture_shader = __rt_capture_grass_sm5, .rows_shader = __rt_rows_grass, .foliage = true, .grass = true, .key_family = 0x01FA9CDE,
+     .blended_pixel_shaders = twattila::blended_foliage::HASHES},
+    {.hash = 0x01FA9CDE, .capture_shader = __rt_capture_grass_sm4, .rows_shader = __rt_rows_grass, .foliage = true, .grass = true, .key_family = 0x01FA9CDE,
+     .blended_pixel_shaders = twattila::blended_foliage::HASHES},
     // Cloth (banners, tents) and sails: thin, captured every frame (the CPU moves them).
     {.hash = 0x772B26FF, .capture_shader = __rt_capture_cloth_sm3, .dynamic = true, .thin = true},
     {.hash = 0x902253FD, .capture_shader = __rt_capture_cloth_sm41, .dynamic = true, .thin = true},
@@ -2761,6 +2775,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
 #endif
   if constexpr (ATTILA64) {
     twattila::late_light::OnPresent();
+    twattila::see_through::OnPresent();
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::borrowed_ground::OnPresent();
@@ -5902,6 +5917,12 @@ bool AttachAddon() {
   }
   host.scene_release = true;
   host.keep_placed = ATTILA64;
+  // A recording holds the shared texture, its numbers and its rows behind their corners: while one is asked for the draws go that way.
+  host.corner_pieces = ATTILA64 && !twattila::dlaa_bridge::RecorderAsked();
+  if (host.corner_pieces) {
+    host.smoke_piece_shader = __rt_smoke_piece;
+    host.smoke_cards_piece_shader = __rt_smoke_cards_piece;
+  }
   host.drawn_surface = [](ID3D11DeviceContext* native) {
     const auto drawn = twattila::object_motion::Target(native, twattila::camera_cut::frame_number.load(std::memory_order_relaxed));
     return std::array{drawn.drawn_depth, drawn.drawn_face};
@@ -6122,6 +6143,13 @@ bool AttachAddon() {
     });
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
+    if (twattila::see_through::Test() != twattila::see_through::Asked::OFF) {
+      twattila::see_through::Install({
+          .traced = [] { return twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && twattila::dlaa_bridge::bridge.ray_tracing; },
+          .in_rays = [] { return twattila::rt_scene::internal::late_draw_in_rays.load(std::memory_order_relaxed); },
+      });
+      reshade::register_event<reshade::addon_event::destroy_device>(twattila::see_through::OnDestroyDevice);
+    }
   }
   if constexpr (ATTILA64) {
     // What fades (208 builds, ps30_alpha_overlay*: missiles, soldiers, siege engines) writes depth after the reflection pass, into a picture of their
@@ -6240,6 +6268,10 @@ void DetachAddon() {
     reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
     reshade::unregister_event<reshade::addon_event::copy_resource>(OnLateLightCopy);
     twattila::late_light::Uninstall();
+    if (twattila::see_through::Test() != twattila::see_through::Asked::OFF) {
+      reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::see_through::OnDestroyDevice);
+      twattila::see_through::Uninstall();
+    }
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::borrowed_draws::OnDestroyDevice);

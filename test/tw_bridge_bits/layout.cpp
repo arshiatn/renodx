@@ -69,3 +69,6 @@ static_assert(offsetof(Shared, rt_jitter) == 964952 && sizeof(Shared::rt_jitter)
 static_assert(offsetof(Shared, rt_geo_normal) == 964968 && sizeof(Shared::rt_geo_normal) == 8);
 static_assert(RT_SCENE_MOTION_DEPTH == 16384 && RT_SCENE_RESET == 32768);
 static_assert(SharedBytes(SMOOTH_EDGES_VERSION - 1) == 1200352 && SharedBytes(SMOOTH_EDGES_VERSION) == 1200360 && offsetof(Shared, rt_smooth_edges) == 1200352);
+static_assert(SharedBytes(RT_PIECES_VERSION - 1) == 1200424 && SharedBytes(RT_PIECES_VERSION) == 1270624 && offsetof(Shared, rt_pieces) == 1200424);
+static_assert(offsetof(Shared, rt_rows_buffer) == 1200920 && offsetof(Shared, rt_piece_test) == 1200952 && offsetof(Shared, rt_piece_answer) == 1200988);
+static_assert(offsetof(Shared, rt_compact_rows) == 1200992 && offsetof(Shared, rt_capture_rows) == 1266528 && sizeof(RtPiece) == 16);

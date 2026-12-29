@@ -159,13 +159,23 @@ static MaterialDecoded hit_decoded;  // rt_hit_decoded.hlsl reads it
 
 struct HitMaterial {
   bool there;  // false: a surface that has none (water, soldiers and animals, flat soldiers' cards, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
+  bool from_cell;  // HitAlbedo's cell was asked, for its colour or a texture's stand-in: SHaRC's update keeps that cell (rt_sharc_update.hlsli)
   uint kind;   // MATERIAL_KIND_*
   float alpha;
   float opacity;  // MaterialDecoded's where the kind is a leaf's (SlotOf)
   float fade;
   MaterialSurface surface;
   MaterialNormals normals;
+#if defined(SEE_THROUGH)
+  bool layer_known;  // a leaf or a blade whose colour texture is on the card
+  float layer_alpha;  // MaterialDecoded's
+  float layer_left;
+  float layer_edge;  // under 0: a blade that the ray's start sees edge-on, which the game leaves out of its picture
+#endif
 };
+#if defined(SEE_THROUGH)
+static bool layers_asked = false;  // the hit is one of the see-through things' own scene (rt_see_through.hlsl)
+#endif
 
 // Whether the scene that is traced is the one this trace's entries are of: a place in last frame's TLAS is another thing's here.
 bool HitSceneIsNow() {
@@ -191,7 +201,11 @@ void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out Hi
       entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];
       triangle_place = surface.first_value + corner;
     } else {
+#if defined(SEE_THROUGH)
+      const uint first = hit_frame[layers_asked ? 1u : 0u].entries_first;
+#else
       const uint first = hit_frame[0].entries_first;
+#endif
       [branch] if (first != HIT_NO_ENTRIES) {
         const uint at = first + instance_index;
         entry = hit_entries[at];
@@ -237,6 +251,7 @@ void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
   result.surface.base_colour = HitColour(surface_point.position, surface_point.face_normal);
   result.surface.diffuse = result.surface.base_colour;
   result.surface.roughness = 1.f;
+  result.from_cell = true;
 }
 
 // Of a trace's hit: its `query` (SurfaceHit or RayQuery) committed it, `surface_point` is HitSurfacePoint's there, `ray` the direction it
@@ -356,7 +371,10 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
       missing = missing || (id != 0u && (id == MATERIAL_TEXTURE_NUMBER || hit_texture_table[id].mips == 0u));
       if (i == 0u) has_own_colour = !missing;
     }
-    [branch] if (missing) inputs.stand_in = HitAlbedo(surface_point.position, surface_point.face_normal);
+    [branch] if (missing) {
+      inputs.stand_in = HitAlbedo(surface_point.position, surface_point.face_normal);
+      result.from_cell = true;
+    }
 
     MaterialFrame now;
     now.camera = frame.camera;
@@ -378,6 +396,12 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
       result.alpha = decoded.alpha;
       result.opacity = decoded.opacity;
       result.fade = decoded.fade;
+#if defined(SEE_THROUGH)
+      result.layer_known = MaterialIsLeaf(kind) && IS_HIT_TEXTURE(colour_id) && has_own_colour;
+      result.layer_alpha = decoded.layer_alpha;
+      result.layer_left = decoded.layer_left;
+      if (kind == MATERIAL_KIND_GRASS) result.layer_edge = MaterialBladeLeft(inputs, hit, surface_point.face_normal, ray);
+#endif
       result.surface = MaterialSurfaceOf(form, decoded);
       result.normals = MaterialTurnNormals(surface_point.face_normal, PlacedNormal(words_kind, entry, hit.normal), decoded.normal, ray);
       return result;
