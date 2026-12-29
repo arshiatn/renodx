@@ -7,6 +7,8 @@
   The first was never NVIDIA's or Bend's, the other two never reached a banner in this game. The ray-traced Coloured Shadows stay.
 - Changed (64-bit): **Ray-Traced AO Rate** has two steps: Every pixel and Half Resolution (NVIDIA). A saved Quarter becomes Half Resolution:
   as many rays at 100% render scale, fewer and faster below it.
+- Changed (64-bit): **Grass Shadow Range** is gone: Grass Ray Tracing Range alone says how far grass counts, for reflections and bounced
+  light too. If you had set a Grass Shadow Range, grass casts shadows at every distance again, which is slower.
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
   cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
   or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like

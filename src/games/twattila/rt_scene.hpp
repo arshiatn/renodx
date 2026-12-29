@@ -3758,6 +3758,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_visible = sway_in_scene,
       },
 #endif
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
           .key = "RayTracedGrassShadowRange",
           .binding = &sliders->grass_shadow_range,
@@ -3772,6 +3773,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
           .is_visible = internal::GrassInScene,
       },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedGrassRange",
           .binding = &sliders->grass_range,

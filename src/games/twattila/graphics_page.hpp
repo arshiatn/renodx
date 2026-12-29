@@ -1969,7 +1969,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
 #if defined(RENODX_TW_TRACED_GI_FORM)
     page.Take({.match = "RayTracedTreeSway", .section = section, .shown = sway_rows, .label = "Swaying Trees at Any Distance"});
 #endif
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
+#endif
     // R-876 fix 1b: only a denoiser's soft sun shadows (SIGMA's, at NRD and at Built-in, and AMD's) search the grass for the nearest blade (greyed elsewhere:
     // nothing to fix).
     page.Add(new Setting{

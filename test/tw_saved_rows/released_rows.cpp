@@ -187,6 +187,7 @@ int main() {
            GoneRow{"ScreenSpaceShadowsColoured", 1.f, [] { return feature::SssSettings(*started_shadows).coloured; }},
            GoneRow{"RayTracedWaterSoft", 1.f, [] { return AskedOfRays().water_soft; }},
            GoneRow{"RayTracedPathShortRange", 1.f, [] { return AskedOfRays().path_short_range; }},
+           GoneRow{"RayTracedGrassShadowRange", 100.f, [] { return AskedOfRays().grass_shadow_range != AskedOfRays().grass_range; }},
        }) {
     config.clear();
     for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, row.key, row.saved);
