@@ -47,7 +47,8 @@ static const uint LAYER_KEPT = 0x02u;
 static const uint LAYER_PATHS = 64u;
 static const uint DIM_LAYER_SHADE = DIM_PATH_ROULETTE + 2048u;
 // The one path that goes on from all of a pixel's layers, and the number that says whether it does.
-static const uint LAYERS_PATH = LAYER_PATHS + 8u;
+static const uint MOST_LAYERS = 8u;  // whatever the request says (see_through_layers)
+static const uint LAYERS_PATH = LAYER_PATHS + MOST_LAYERS;
 static const uint DIM_LAYERS_ROULETTE = DIM_PATH_RELEARN + (LAYERS_PATH + 1u) * 32u;
 static const float LAYERS_ROULETTE = 0.1f;  // [NV: scene_raytracing_raygen.glsl:79-81, the first bounce's]
 
@@ -184,7 +185,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   LayerWay way = (LayerWay)0;
   float strengths = 0.f;
   [loop]
-  while (layers < see_through_layers && through > 1.f / 256.f && start < end) {
+  while (layers < min(see_through_layers, MOST_LAYERS) && through > 1.f / 256.f && start < end) {
     PathCone cone = CameraCone();
     Layer layer;
     if (!NextLayer(camera, direction, start, end, cone.angle, layer)) break;

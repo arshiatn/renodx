@@ -29,6 +29,7 @@ StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);
 StructuredBuffer<uint4> hit_instance_values : register(t14, space5);  // four an instance
 ByteAddressBuffer rows_streamed : register(t7);                        // the rows of what moves, 16 bytes a texel
 static const uint NO_INSTANCE_VALUES = 0xFFFFFFFFu;                   // dlaa_bridge.h RT_NO_CORNERS
+static const uint NO_ROWS = 0xFFFFFFFFu;                              // RT_NO_ROWS
 #endif
 
 static const uint CAPTURE_INSTANCED = 8u;  // dlaa_bridge.h RT_INSTANCED
@@ -199,7 +200,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           if (drawn.z != NO_INSTANCE_VALUES) {
             uint i;
             for (i = 0u; i < 4u; ++i) entry.instance[i] = hit_instance_values[(drawn.z + instance) * 4u + i];
-            [branch] if (hit_surfaces[surface].layout == MATERIAL_LAYOUT_RIGID) {
+            // A draw may have a rigid surface and no rows (a see-through layer's: its corners stand already). NO_ROWS has RT_ROWS_IN_PIECE's bit too, and
+            // as a place it lies 4 GB behind the buffer: a root view has no bounds, the read stopped the card.
+            [branch] if (hit_surfaces[surface].layout == MATERIAL_LAYOUT_RIGID && drawn.y != NO_ROWS) {
               const uint rows = ((drawn.y & ~RT_ROWS_IN_PIECE) + (instance * 4u)) * 16u;
               if ((drawn.y & RT_ROWS_IN_PIECE) != 0u) {
                 for (i = 0u; i < 3u; ++i) entry.rows[i] = asfloat(vertices_written.Load4(rows + (i * 16u)));

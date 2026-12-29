@@ -152,7 +152,12 @@ $HelperFaults = @(
   @{ Name = 'moving_record'; Cells = 'moving_whole'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('if (local == 0u) hit_words_written[placement.x] = uint2(surface, capture.w);', 'if (local == 0u) hit_words_written[placement.x] = uint2(surface, 0u);')) },
   @{ Name = 'moving_rows'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('((drawn.y & ~RT_ROWS_IN_PIECE) + (instance * 4u)) * 16u', '((drawn.y & ~RT_ROWS_IN_PIECE) + (max(instance, 1u) * 4u - 4u)) * 16u')) },
   # The corners of the next draw taken for the rows of an instance that has none.
-  @{ Name = 'moving_rows_all'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(@('[branch] if (hit_surfaces[surface].layout == MATERIAL_LAYOUT_RIGID) {', '{'),
+  # A layer's draw without rows reads some all the same, as before 12-30: here the buffer's first ones, for at the place that NO_ROWS names the read stops
+  # the card (never plant that).
+  @{ Name = 'layer_rows'; Cells = 'layers_still'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(
+      @('MATERIAL_LAYOUT_RIGID && drawn.y != NO_ROWS) {', 'MATERIAL_LAYOUT_RIGID) {'),
+      @('const uint rows = ((drawn.y & ~RT_ROWS_IN_PIECE) +', 'const uint rows = ((drawn.y == NO_ROWS ? 0u : drawn.y & ~RT_ROWS_IN_PIECE) +')) },
+  @{ Name = 'moving_rows_all'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(@('[branch] if (hit_surfaces[surface].layout == MATERIAL_LAYOUT_RIGID && drawn.y != NO_ROWS) {', 'if (drawn.y != NO_ROWS) {'),
       @('((drawn.y & ~RT_ROWS_IN_PIECE) + (instance * 4u)) * 16u', '((hit_surfaces[surface].layout == MATERIAL_LAYOUT_RIGID ? drawn.y & ~RT_ROWS_IN_PIECE : capture.x + capture.y) + (instance * 4u)) * 16u')) },
   @{ Name = 'moving_frame'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('shared_[2].Get(), dlaa_bridge::RT_FRAME_CONSTANTS_FIRST, sizeof(Frame::values));', 'shared_[2].Get(), uint64_t{dlaa_bridge::RT_SURFACES} * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES, sizeof(Frame::values));')) },
   @{ Name = 'moving_value'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.first_value = job.first_value;', 'surface.first_value = 0u;')) },
