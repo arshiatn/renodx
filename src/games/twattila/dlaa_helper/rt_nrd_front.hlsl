@@ -296,9 +296,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   // own input says which: rt_path.hlsli ReflectPixel's hit distance -1 at a pixel without traced rays (R-2322 Y14: no
   // second texture read a pixel; the sky's pixels read nothing more).
 #if defined(NRD_FRONT_REFLECT)
+  // ReSTIR PT's paths brought the land's shine and the pair cleaned it: this request's rays never went there (rt_path.hlsli ReflectPixel, the same
+  // question), so an older frame's light lies in `signal`.
+  const bool in_paths = (lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id.xy].a < 0.5f;
   float4 traced = 0.f;
-  if (position.w > 0.f) traced = signal[id.xy];
-  const bool left_out = traced.a < 0.f;
+  if (position.w > 0.f && !in_paths) traced = signal[id.xy];
+  const bool left_out = in_paths || traced.a < 0.f;
 #elif defined(NRD_FRONT_REFLECT_OCCLUSION)
   const bool left_out = reflection[id.xy].a > 0.f;
 #elif defined(NRD_FRONT_BOUNCE) && !defined(CONTROL_PT_NRD_BLACK)  // the control: tests only

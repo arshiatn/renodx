@@ -121,6 +121,7 @@ constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
 constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;  // rt_camera.hlsli
 constexpr uint32_t PATH_SQUARED_LOBE = 536870912u;      // rt_camera.hlsli
 constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384u;          // rt_camera.hlsli
+constexpr uint32_t LIGHTS_SHINE_IN_PATHS = 1u << 24;    // the same
 constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
 constexpr uint32_t PATH_AO_OPEN_SHARE = 512u;          // rt_trace.cs_6_5.hlsl
@@ -578,9 +579,10 @@ int main(int argc, char** argv) {
         device->CreateShaderResourceView(nullptr, &none, handle);
         continue;
       }
-      // A request without the surfaces' F0: 0.
-      if (std::string_view(bind.Name) == "specular_f0_guide" && !all.contains("specular_f0_guide")) {
-        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+      // A request without the surfaces' F0, or without table cloth in the view: 0.
+      const bool f0 = std::string_view(bind.Name) == "specular_f0_guide";
+      if ((f0 || std::string_view(bind.Name) == "seen_cloth") && !all.contains(bind.Name)) {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = f0 ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                       .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
         device->CreateShaderResourceView(nullptr, &none, handle);
         continue;
@@ -1998,8 +2000,32 @@ int main(int argc, char** argv) {
       });
       staging.clear();
     }
-    lights_in_bounce = 0u;
     lobe = 0u;
+    // The land's shine came with ReSTIR PT's paths: beyond NRD's range whatever lies in the signal; the water (the F0's alpha) as before.
+    if (wants("REFLECT_MATERIAL.in_paths")) {
+      std::map<std::string, ID3D12Resource*> inputs = lane_inputs;
+      inputs["specular_f0_guide"] = f0_texture.Get();
+      const auto front = [&](uint32_t bits, Result* made, std::vector<std::array<float, 4>>* packed) {
+        lights_in_bounce = bits;
+        const ComPtr<ID3D12Resource> signal_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, light.data(), 16);
+        if (!execute()) return false;
+        inputs["signal"] = signal_texture.Get();
+        *made = run({L"NRD_FRONT_REFLECT"}, inputs, Signal::OCCLUSION, true, PATH_GUIDES | PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL);
+        packed->resize(WIDTH * HEIGHT);
+        const bool read = made->ran && copy(signal_texture.Get(), packed->data(), 16, false);
+        staging.clear();
+        return read;
+      };
+      Result whole;
+      Result water;
+      std::vector<std::array<float, 4>> whole_packed;
+      std::vector<std::array<float, 4>> water_packed;
+      CHECK(front(0u, &whole, &whole_packed) && front(LIGHTS_SHINE_IN_PATHS, &water, &water_packed));
+      const auto land = [&](size_t index) { return positions[index][3] > 0.f && f0[index][3] != 255; };
+      expect("REFLECT_MATERIAL.in_paths.view_z", [&](size_t index) { return water.view_z[index] != (land(index) ? SKY_VIEW_Z : whole.view_z[index]); });
+      expect("REFLECT_MATERIAL.in_paths.light", [&](size_t index) { return water_packed[index] != (land(index) ? std::array<float, 4>{} : whole_packed[index]); });
+    }
+    lights_in_bounce = 0u;
   }
   return 0;
   };

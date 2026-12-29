@@ -182,8 +182,9 @@ $mutants = @(
   @('PAIR_FINISH.paths_four.bounce', 'matte * one_over_strength', 'matte', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.bounce_w', '(before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before', 'before', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.torch_light', 'if ((pair_flags & PAIR_PATHS) == 0u) light +=', 'light +=', 'rt_nrd_finish.hlsl'),
-  @('PAIR_FINISH.torches_r11g11b10.torch_light', '    if (torch_light_written) torch_light[id.xy] = 0.f;', '', 'rt_nrd_finish.hlsl'),
-  @('PAIR_FINISH.paths_shine_alone.torch_light', '(pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u', '(pair_flags & PAIR_TORCHES) != 0u', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.torches_r11g11b10.torch_light', "SKY_VIEW_Z) {`n    if (torches) torch_light[id.xy] = 0.f;", 'SKY_VIEW_Z) {', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.in_paths.view_z', 'const bool in_paths = (lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id.xy].a < 0.5f;', 'const bool in_paths = false;'),  # the land's old light cleaned with the water
+  @('REFLECT_MATERIAL.in_paths.view_z', ' && specular_f0_guide[id.xy].a < 0.5f;', ';'),  # the water left out too
   @('BOUNCE_FINISH.full', 'float4(REBLUR_BackEnd_UnpackRadiance(denoised[uint2(', 'float4((denoised[uint2(', 'rt_nrd_finish.hlsl'),
   # The half wide paths' own distances taken for the pixels': no light right of the middle.
   @('BOUNCE_FINISH.field1.lit', '(light_packed != 0u) ? positions[id.xy].w : written[id.xy].w', 'written[id.xy].w', 'rt_nrd_finish.hlsl'),

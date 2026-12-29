@@ -8871,14 +8871,16 @@ class RtScene12 {
       const bool history_refused = reflections && !rr_sole_denoiser && !(environment && denoised_light) && !EnsureHistory(HISTORY_SPECULAR, frame);
       const bool whole_outputs = reflections && (rr_sole_denoiser || (environment && denoised_light) || history_refused);
       // ReSTIR PT's paths brought the land's shine this frame: this request brings the water's alone. By the paths' own kernel, by the words
-      // they ran with (rt_pt_water.hlsl); without it the reflections' own rays do (rt_path.hlsli ReflectPixel).
-      const bool shine_in_paths = whole_outputs && !denoised_light && lobes_frame_ == frame && specular_f0_;
+      // they ran with (rt_pt_water.hlsl); without it, and for NRD, which that kernel leaves nothing, the reflections' own rays do (rt_path.hlsli
+      // ReflectPixel).
+      const bool shine_in_paths = whole_outputs && !rrg_runs && lobes_frame_ == frame && specular_f0_;
+      const bool own_water_kernel = !denoised_light || PairFault(L"water");
 #if defined(RENODX_UNIFIED_PT_MODULE)
-      if (shine_in_paths) {
+      if (shine_in_paths && own_water_kernel) {
         TakePipelines(&water_set_, "ReSTIR PT's water", true);
         TakePipelines(&water_material_set_, "ReSTIR PT's water with materials", HitsReadMaterials());
       }
-      const bool water_kernel = shine_in_paths && guide_normals_ && shared.rt_guides != 0 && !water_set_.pipelines.empty()
+      const bool water_kernel = shine_in_paths && own_water_kernel && guide_normals_ && shared.rt_guides != 0 && !water_set_.pipelines.empty()
                                 && pt_frame_ == frame && pt_words_.bounce_width == shared.rt_width && pt_words_.bounce_height == shared.rt_height
                                 && (requested & dlaa_bridge::RT_REFLECTIONS) != 0;
       if (shine_in_paths && water_kernel != std::exchange(water_ran_, water_kernel)) {
