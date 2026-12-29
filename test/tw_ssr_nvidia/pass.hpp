@@ -26,6 +26,7 @@
 #include <iterator>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -67,7 +68,14 @@ std::string reference_folder;
 std::string game_folder;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
-mock::Device mock_device;
+struct TestDevice : mock::Device {
+  reshade::api::resource get_resource_from_view(reshade::api::resource_view view) const override {
+    ComPtr<ID3D11Resource> of;
+    reinterpret_cast<ID3D11View*>(view.handle)->GetResource(of.GetAddressOf());
+    return {reinterpret_cast<uint64_t>(of.Get())};
+  }
+};
+TestDevice mock_device;
 mock::CommandList commands;
 
 bool Bar(bool passed, bool must_fail, const std::string& text) {
@@ -335,6 +343,16 @@ ComPtr<ID3D11SamplerState> linear_clamp;
 ComPtr<ID3D11ShaderResourceView> white;
 ComPtr<ID3D11ShaderResourceView> cube;
 ComPtr<ID3D11Buffer> injected;
+// What a test changes of the pass's inputs, for a while: the sun on the map (0: the map is black), the game's ambient occlusion (null: 1), its
+// sampler of the cube (null: linear), our shader of the pass, more bindings before the draw.
+std::array<float, 3> sun = {};
+ComPtr<ID3D11ShaderResourceView> game_occlusion;
+ComPtr<ID3D11SamplerState> sky_sampler;
+ComPtr<ID3D11PixelShader> planted_pass;
+std::function<void()> before_draw;
+
+// The sky the passes read of the game's cube (sky_filter.hpp), until the next one or the method's end.
+ID3D11ShaderResourceView* Filtered(ID3D11ShaderResourceView* of) { return twattila::sky_filter::Ready(context.Get(), device.Get(), of, linear_clamp.Get()); }
 
 void MakeShared() {
   constexpr char SOURCE[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1); }";
@@ -399,20 +417,22 @@ void BindReflectionPass(const Scene& scene, const Pass& pass) {
   BindTriangle(pass.view);
   const std::array<ID3D11ShaderResourceView*, 10> views = {
       scene.normal.srv.Get(), white.Get(), scene.material.srv.Get(), scene.depth.srv.Get(), cube.Get(),
-      white.Get(), scene.light.srv.Get(), white.Get(), scene.stencil.srv.Get(), white.Get()};
+      white.Get(), scene.light.srv.Get(), (game_occlusion ? game_occlusion : white).Get(), scene.stencil.srv.Get(), white.Get()};
   context->PSSetShaderResources(0, 10, views.data());
-  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
+  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f, 0.f, sun[0], sun[1], sun[2]});
   const std::array<ID3D11Buffer*, 3> buffers = {scene.camera.Get(), lighting.Get(), pass.constants.Get()};
   context->PSSetConstantBuffers(0, 3, buffers.data());
   context->PSSetConstantBuffers(13, 1, injected.GetAddressOf());
   std::array<ID3D11SamplerState*, 8> samplers = {};
   for (UINT slot = 0; slot < 8; ++slot) samplers[slot] = ((slot >= 2 && slot <= 5) ? point_clamp : linear_clamp).Get();
+  if (sky_sampler) samplers[0] = sky_sampler.Get();
   context->PSSetSamplers(0, 8, samplers.data());
+  if (before_draw) before_draw();
 }
 
 void Unbind() {
-  constexpr std::array<ID3D11ShaderResourceView*, 52> NONE = {};
-  context->PSSetShaderResources(0, 52, NONE.data());
+  constexpr std::array<ID3D11ShaderResourceView*, 54> NONE = {};
+  context->PSSetShaderResources(0, 54, NONE.data());
   context->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -428,7 +448,7 @@ bool DrawReflections(const Scene& scene, const Pass& pass, bool half_size, ID3D1
   static const auto HALF = Pixel(__0x66006BEA.data(), __0x66006BEA.size());
   SetRenderSize(scene.shot);
   BindReflectionPass(scene, pass);
-  context->PSSetShader((half_size ? HALF : FULL).Get(), nullptr, 0);
+  context->PSSetShader((planted_pass ? planted_pass : (half_size ? HALF : FULL)).Get(), nullptr, 0);
   const bool ours = nv::OnReflectionDraw(&commands, distance != nullptr);
   context->Draw(3, 0);
   nv::OnReflectionDrawn(&commands, distance, guide, false);

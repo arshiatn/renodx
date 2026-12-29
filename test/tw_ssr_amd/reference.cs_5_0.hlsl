@@ -66,8 +66,8 @@ float3 FFX_SSSR_LoadInputColor(int3 pixel)
 }
 float3 FFX_SSSR_SampleEnvironmentMap(float3 direction, float roughness)
 {
-  // The game's sky (its map from above is black in the test).
-  return t_environment.SampleLevel(s_linear, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f).rgb * (1.f - saturate(-direction.y));
+  // The game's sky filtered by roughness, in eight levels (its map from above is black in the test).
+  return t_environment.SampleLevel(s_linear, direction, roughness * 7.f).rgb;
 }
 void FFX_SSSR_StoreRadiance(uint2 pixel, float4 value) { t_rw_radiance[pixel] = value; }
 bool IsRayIndexValid(uint index) { return true; }

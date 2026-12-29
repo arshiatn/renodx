@@ -14,11 +14,12 @@
 //    wall: the hit within 1 pixel of the exact reflection for 99.9 % of what meets the wall.
 // P2 the chain against her blur, level by level on its own input: within 1e-4 of its size (at least 1), light x 1 and x 64;
 //    the host's own chain the same within its format (2e-3).
-// P3 the second blur, full and half size, 100 % and 67 %, no ray tracing objects: over a chain whose levels are numbered and
+// P3 (S5 for the blurs' own taps) the second blur, full and half size, 100 % and 67 %, no ray tracing objects: over a chain whose levels are numbered and
 //    ramped, 16 roughnesses (1 - the gloss as its texture stores it: R-3030) and water: the level roughness x last (half size:
 //    one less, at least 0) within 0.02, the ramp
 //    within half a texel of 1 / width of its level, the factor the pass's own without its occlusion within 1 %; with no
-//    confidence both blurs byte for byte the game's shaders; half size: what the pass leaves out (the sky) as without the chain.
+//    confidence, on water farther than the taps reach from land, both blurs byte for byte the game's shaders, and on land the first and (full size)
+//    the second the centre's light alone within 1e-3; half size: what the pass leaves out (the sky) as without the chain.
 // P5 20 switches on and off, a new size, the device's end: no reference of ours left on the device; a chain that can not be
 //    made: the game's march, one log line, asked for again after a wait (ask_again.hpp), at once when the row is switched or the
 //    device goes; the lengths alone refused: the picture without them, the same wait; one of the blurs' shaders refused: neither the pass
@@ -28,14 +29,32 @@
 //    sky, given a guide of either kind): 65504 under 0.25, 0 from there on. Full and half size. Water: the same with the bed's
 //    guide (1) under it.
 // P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
-// P9 the shine at a hit, in closed form: the light with it less the light without = the cube's colour x the pass's factor x the
-//    specular colour within 1e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
+// P9 (S6) the shine at a hit, in closed form: the light with it less the light without = the colour of the filtered sky at the hit's own roughness x 7
+//    x the pass's factor x the specular colour within 3e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
 // P10 the rays' whole reflections with no chain (HoldRays): the first blur gives the rays' own light, every bit, where their mark is 1 and no water is,
 //    and the game's blur elsewhere (water keeps it: ruled 12-25); full and half size.
 // P11 what the three blur draws have bound with whole ray-traced reflections (rt_scene.hpp's calls: HoldRays, then the chain's draw):
 //    the rays alone, over NVIDIA's chain and over AMD's picture: our shader, t47 the rays' light, t48 the material, b10's four words
-//    {the water's rays, the rays' form, the chain's kind, its last level}; without either: the draw untouched; after each draw and
-//    a frame later the game's own bindings, and none of the rays' views held.
+//    {the water's rays, the rays' form, the chain's kind, its last level}, with a chain the filtered sky at t52, the map at t53, the pass's lighting and
+//    parameters at b11 and b12; without either: the draw untouched; after each draw and a frame later the game's own bindings, and none of the
+//    rays' views held.
+// The sky filtered by roughness for the reflections without rays (R-2839: sky_filter.hpp; sky_reckon.hpp, sky.hpp, whose first lines name NVIDIA's rooms
+// looked at). Over a sky of ours and, with run.ps1 -Skies, four saved ones of the game:
+// S1 every texel of levels 1 to 7 within 1 % of NVIDIA's 64 draws reckoned on the processor, and level 0 of the held copy.
+// S2 against the exact mean of the lobe, texels above and below the horizon apart: levels 1 to 5 mean 1 %, worst 4.5 %; 6 and 7 mean 2.5 %, worst 5 %;
+//    the sum of the light 0.985 to 1.01 of the exact. S3 the map's share: mean 0.004, worst 0.012.
+// S4 16 roughnesses read the level roughness x 7 within 0.02, in the pass and behind the blurs, both sizes, with a wrapping, biased sampler at s0.
+// S5 with P3, S6 with P9.
+// S7 half size: a pixel at an outline within 1 % of its own occlusion. S9 brightness: a sky of 1 and a map of 1: every pixel of land is its occlusion
+//    within 0.5 %, the game's or a traced one, taken once; 16 roughnesses, both sizes (AMD's method: tw_ssr_amd); nothing where the pass draws nothing.
+// S8 the host: made once for a change (a draw into the cube, another cube, GenerateMips), not again without; the game's bindings back in every draw;
+//    refused or no cube: the game's march, one log line, asked again in the 60th frame; no reference on the game's cube left.
+// S10 a cube (256 and 1024 a side) whose own further levels are black: the same bits; one bright texel in each 4 x 4 of 1024: their mean within 2 %.
+// S11 rays on land, water marched: not a bit of the picture depends on the filtered sky.
+// Planted there ("arm"): the limit on the mixed colour, the lobe of a level more and less, the lower half not held, a left at 0 (S2, S3); the game's level
+// 2 copied (S10); the game's sampler, the decoded gloss, roughness x 8 (S4); the occlusion left out and taken twice, undrawn texels in the factor, the half-size
+// blur without its own read (S9, S7); nine taps on land (S5); the hit's sky at level 0 (S6); the condition without the rays (S11). In the host
+// (sky_host --planted <name>): plain_levels (S3), no_build, same_cube, slot_left (S8).
 // The game's haze between a surface and what its ray met (R-2893: ssr_haze.hlsli, battle_fog.hpp), on a mirror floor before a wall 60 m away in
 // a light of 1, the truth in doubles from the exact mirror (haze.hpp, whose first lines name NVIDIA's rooms looked at):
 // F1 the light with the haze over the light without = what the haze leaves + its own, in every channel within 0.4 % (half size 0.8 %) on
@@ -64,12 +83,13 @@
 // gloss as the G-buffer holds it for the stored one (roughness 1 - w);
 // P6 the march's lengths left out from 0.25 on, 65504 without a ray at every roughness; P8 the start on the surface (over 20 %);
 // P9 the specular colour left out; P10 the game's blur alone.
-// tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time | haze_host [--planted <name>]]
-// time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs). haze_host: H1 to H7 alone.
+// tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time | (haze_host | sky_host) [--planted <name>] | skies <folder>]
+// time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs). haze_host: H1 to H7 alone; sky_host: S8 and S3.
 #include <embed/rt_fog_numbers.h>
 
 #include "./haze.hpp"
 #include "./pass.hpp"
+#include "./sky.hpp"
 
 namespace {
 
@@ -453,6 +473,12 @@ void TestBlurs() {
       const Surface gbuffer_normal = MakeSurface(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0, normal.data(), 4);
       const Surface gbuffer_colour = MakeSurface(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0, colour.data(), 4);
       const Surface gbuffer_material = MakeSurface(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0, material.data(), 4);
+      // The first blur has no material of its own: ours reads the one the pass had.
+      std::vector<std::array<float, 4>> pass_material(material.size());
+      for (size_t index = 0; index < material.size(); ++index) {
+        for (int k = 0; k < 4; ++k) pass_material[index][k] = ((material[index] >> (8 * k)) & 255u) / 255.f;
+      }
+      context->UpdateSubresource(scene.material.texture.Get(), 0, nullptr, pass_material.data(), W * 16, 0);
       const UINT by = half_size ? 2 : 1;
       std::vector<std::array<float, 4>> environment(size_t{W / by} * (H / by));
       for (auto& texel : environment) texel = {next() / 64.f, next() / 64.f, next() / 64.f, 1.f};
@@ -520,9 +546,9 @@ void TestBlurs() {
           if (taken) result.finalize_callback(command, nullptr);
           ComPtr<ID3D11PixelShader> bound;
           context->PSGetShader(bound.GetAddressOf(), nullptr, nullptr);
-          std::array<ID3D11ShaderResourceView*, 5> left = {};
-          context->PSGetShaderResources(47, 5, left.data());
-          const bool clean = std::ranges::all_of(left, [](const auto* resource) { return resource == nullptr; }) && bound == game_blurs[index];
+          std::array<ID3D11ShaderResourceView*, 7> left = {};
+          context->PSGetShaderResources(47, 7, left.data());
+          const bool clean = std::ranges::all_of(left, [](const auto* view) { return view == nullptr; }) && bound == game_blurs[index];
           for (auto* resource : left) {
             if (resource != nullptr) resource->Release();
           }
@@ -537,19 +563,48 @@ void TestBlurs() {
       const Surface exact = MakeSurface(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
       const int second = half_size ? 2 : 1;
       fill_chain(0.f);
-      for (const int index : {0, second}) {
+      const auto no_confidence = [&](int index, bool must_fail) {
         const std::array<UINT, 2> size = (index == 0) ? pass.view : view;
+        const UINT scale = (index == 0) ? by : 1;
         draw(index, true, small_a, size);
         draw(index, false, small_b, size);
         const auto a = Read<uint32_t>(small_a.srv.Get());
         const auto b = Read<uint32_t>(small_b.srv.Get());
+        draw(index, true, exact, size);
+        const auto land = Read<std::array<float, 4>>(exact.srv.Get());
         size_t different = 0;
-        size_t lit = 0;
-        for (size_t texel = 0; texel < a.size(); ++texel) {
-          different += (a[texel] != b[texel]) ? 1 : 0;
-          lit += (b[texel] != 0u) ? 1 : 0;
+        size_t water = 0;
+        size_t off_centre = 0;
+        size_t dry = 0;
+        for (UINT y = 0; y < size[1]; ++y) {
+          for (UINT x = 0; x < size[0]; ++x) {
+            const size_t texel = size_t{y} * W + x;
+            if (y * scale >= view[1] * (BANDS - 1) / BANDS + 40u) {
+              different += (a[texel] != b[texel]) ? 1 : 0;
+              water += (b[texel] != 0u) ? 1 : 0;
+            } else if (index != 2 && (y + 1) * scale < view[1] * (BANDS - 1) / BANDS) {
+              const auto& light = environment[size_t{y} * (W / by) + x];
+              const double factor = (index == 0) ? 1. : width_factor[texel][1];
+              bool centre = true;
+              for (int k = 0; k < 3; ++k) {
+                const double expected = light[k] * factor * ((index == 0) ? 1. : ((material[texel] >> (8 * k)) & 255u) / 255.);
+                centre = centre && std::abs(land[texel][k] - expected) <= 1e-3 * expected + 1e-6;
+              }
+              off_centre += centre ? 0 : 1;
+              ++dry;
+            }
+          }
         }
-        Bar(different == 0 && lit > size_t{size[0]} * size[1] / 2, false, std::format("P3 {}: blur {} without confidence: {} pixels differ from the game's shader, {} lit", where, index == 0 ? "x" : "y", different, lit));
+        Bar(different == 0 && water > 10000 && off_centre == 0 && (dry > 500000) == (index != 2), must_fail,
+            std::format("P3 S5 {}{}: blur {} without confidence: {} of {} pixels of water differ from the game's shader, {} of {} of land are not the centre's light", where, must_fail ? ", nine taps left on land" : "", index == 0 ? "x" : "y",
+                        different, water, off_centre, dry));
+      };
+      for (const int index : {0, second}) no_confidence(index, false);
+      if (view[0] == W && !half_size) {
+        const auto taps = Compile(BLUR_FILES[1], "ps_4_0", {}, ChangedInclude("rt_reflection_blur.hlsli", "  if (RtFilteredSky((uint)floor(material * 255.f + 0.5f), pass_flags)) return RT_BLUR_CENTRE;", ""));
+        const auto ours = std::exchange(objects.game_blurs[1], Pixel(taps->GetBufferPointer(), taps->GetBufferSize()));
+        no_confidence(1, true);
+        objects.game_blurs[1] = ours;
       }
 
       const auto judge = [&](bool must_fail, const std::string& name) {
@@ -675,7 +730,7 @@ bool refuse = false;
 bool refuse_lengths = false;
 int refused = 0;
 HRESULT __stdcall RefusingCreate(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
-  if ((refuse && desc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT && desc->MipLevels > 1) || (refuse_lengths && desc->Format == DXGI_FORMAT_R16G16_FLOAT)) {
+  if ((refuse && desc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT && desc->MipLevels > 1 && desc->ArraySize == 1) || (refuse_lengths && desc->Format == DXGI_FORMAT_R16G16_FLOAT)) {
     ++refused;
     return E_OUTOFMEMORY;
   }
@@ -910,17 +965,19 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
   // The game's own things in our slots.
   const Surface other = MakeSurface(8, 8, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
   const ComPtr<ID3D11Buffer> games = Constants(std::array<uint32_t, 4>{});
-  const std::array<ID3D11ShaderResourceView*, 4> own = {other.srv.Get(), other.srv.Get(), other.srv.Get(), other.srv.Get()};
+  std::array<ID3D11ShaderResourceView*, 7> own = {};
+  own.fill(other.srv.Get());
   const auto bound = [&] {
-    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
-    for (UINT slot = 0; slot < 4; ++slot) context->PSGetShaderResources(47 + slot, 1, views[slot].GetAddressOf());
+    std::array<ComPtr<ID3D11ShaderResourceView>, 7> views;
+    for (UINT slot = 0; slot < 7; ++slot) context->PSGetShaderResources(47 + slot, 1, views[slot].GetAddressOf());
     return views;
   };
-  const auto flags_bound = [&] {
+  const auto buffer_bound = [&](UINT slot) {
     ComPtr<ID3D11Buffer> buffer;
-    context->PSGetConstantBuffers(10, 1, buffer.GetAddressOf());
+    context->PSGetConstantBuffers(slot, 1, buffer.GetAddressOf());
     return buffer;
   };
+  const auto flags_bound = [&] { return buffer_bound(10); };
   const auto shader_bound = [&] {
     ComPtr<ID3D11PixelShader> shader;
     context->PSGetShader(shader.GetAddressOf(), nullptr, nullptr);
@@ -937,9 +994,9 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
     bool as_said = true;
     for (const size_t index : {size_t{0}, half_size ? size_t{2} : size_t{1}}) {
       context->PSSetShader(game_shader.Get(), nullptr, 0);
-      context->PSSetShaderResources(47, 4, own.data());
+      context->PSSetShaderResources(47, 7, own.data());
       context->PSSetSamplers(8, 1, point_clamp.GetAddressOf());
-      context->PSSetConstantBuffers(10, 1, games.GetAddressOf());
+      for (const UINT slot : {10u, 11u, 12u}) context->PSSetConstantBuffers(slot, 1, games.GetAddressOf());
       BlurContext command = {.cmd_list = &commands, .matched_shader_hash = nv::BLUR_SHADERS[index]};
       const auto result = nv::internal::OnBlurDraw(command);
       as_said = as_said && (result.finalize_callback != nullptr) == taken;
@@ -955,11 +1012,15 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
         context->Unmap(staging.Get(), 0);
         as_said = as_said && shader_bound() == objects.game_blurs[index] && sampler_bound() == objects.trilinear_clamp
                   && views[0].Get() == (rays ? light.srv.Get() : nullptr) && views[1] == scene.material.srv
-                  && (views[2] != nullptr) == (drawn != nv::Method::GAME);
+                  && (views[2] != nullptr) == (drawn != nv::Method::GAME)
+                  && (views[5] != nullptr && views[5] == twattila::sky_filter::internal::state.filtered.view) == (drawn != nv::Method::GAME)
+                  && views[6].Get() == ((drawn != nv::Method::GAME) ? white.Get() : nullptr)
+                  && (buffer_bound(11) != nullptr && buffer_bound(11) != games) == (drawn != nv::Method::GAME)
+                  && buffer_bound(12) == ((drawn != nv::Method::GAME) ? pass.constants : ComPtr<ID3D11Buffer>{});
         result.finalize_callback(command, nullptr);
       }
       const auto left = bound();
-      as_said = as_said && std::ranges::all_of(left, [&](const auto& view) { return view == other.srv; }) && flags_bound() == games
+      as_said = as_said && std::ranges::all_of(left, [&](const auto& view) { return view == other.srv; }) && flags_bound() == games && buffer_bound(11) == games && buffer_bound(12) == games
                 && shader_bound() == game_shader && sampler_bound() == point_clamp;
     }
     return as_said;
@@ -1150,18 +1211,24 @@ void TestShine() {
   const Surface length = Storage(W, H, DXGI_FORMAT_R32G32_FLOAT);
   const std::pair<std::string, std::string> mirror = {"HalfVector(to_eye, normal, max(roughness * roughness, 1e-3f), random)", "normal"};
   const auto shader = Compute(Compile(MARCH, "cs_5_0", {mirror}));
-  const auto grey = Compute(Compile(MARCH, "cs_5_0", {mirror, {"* t_material.Load(int3(hit_pixel, 0)).rgb;", "* 1.f;"}}));
+  const auto grey = Compute(Compile(MARCH, "cs_5_0", {mirror, {"* hit_material.rgb;", "* 1.f;"}}));
+  const auto sharp = Compute(Compile(MARCH, "cs_5_0", {mirror, {"hit_place, SsrNvidiaRoughness(hit_normal_gloss.w, hit_material.w))", "hit_place, 0.f)"}}));
+  // The sky's level L: 1 + L times the cube's colour.
+  auto* const filtered = Filtered(cube.Get());
+  Paint(filtered, [&](UINT level) { return Rgba{static_cast<float>(CUBE[0] * (1. + level)), static_cast<float>(CUBE[1] * (1. + level)), static_cast<float>(CUBE[2] * (1. + level)), 0.f}; });
+  const double brightness = 1. + 7. * (1. - StoredGloss(Read<std::array<float, 4>>(scene.normal.srv.Get())[size_t{H / 2} * W + W / 2][3]));
   const auto run = [&](ID3D11ComputeShader* march, ID3D11ShaderResourceView* stencil) {
     March(shiny, march, false, 0, light, length,
-          {.colour = colour.srv.Get(), .environment = cube.Get(), .terrain = white.Get(), .stencil = stencil, .lighting = lighting.Get(), .parameters = pass.constants.Get()});
+          {.colour = colour.srv.Get(), .environment = filtered, .terrain = white.Get(), .stencil = stencil, .lighting = lighting.Get(), .parameters = pass.constants.Get()});
     return Read<std::array<float, 4>>(light.srv.Get());
   };
   const auto bare = run(shader.Get(), nullptr);
   const auto skins = run(shader.Get(), skin.srv.Get());
   const size_t skin_different = static_cast<size_t>(std::ranges::count_if(std::views::iota(size_t{0}, bare.size()), [&](size_t index) { return std::memcmp(&bare[index], &skins[index], sizeof(bare[index])) != 0; }));
   const Matrix view = View(shot);
-  for (const bool planted : {false, true}) {
-    const auto lit = run((planted ? grey : shader).Get(), scene.stencil.srv.Get());
+  for (const std::pair<const char*, ID3D11ComputeShader*> form : {std::pair{"", shader.Get()}, {", the specular colour left out", grey.Get()}, {", its sky at level 0", sharp.Get()}}) {
+    const bool planted = form.second != shader.Get();
+    const auto lit = run(form.second, scene.stencil.srv.Get());
     size_t judged = 0;
     size_t good = 0;
     double least = 1e9;
@@ -1183,16 +1250,16 @@ void TestShine() {
         most = std::max(most, factor);
         bool close = true;
         for (int k = 0; k < 3; ++k) {
-          const double expected = CUBE[k] * factor * SPECULAR[k];
+          const double expected = brightness * CUBE[k] * factor * SPECULAR[k];
           // The lit picture is 1, so what a float of 1 leaves of the shine counts too.
-          close = close && std::abs(lit[index][k] / static_cast<double>(bare[index][k]) - 1. - expected) <= 1e-3 * expected + 2.5e-7;
+          close = close && std::abs(lit[index][k] / static_cast<double>(bare[index][k]) - 1. - expected) <= 3e-3 * expected + 2.5e-7;
         }
         ++judged;
         good += close ? 1 : 0;
       }
     }
     Bar(judged > 100000 && most > 10. * least && good >= 0.999 * judged && skin_different == 0, planted,
-        std::format("P9 the shine at {} hits on a wall{}: {:.4f} % as the closed form, its factor {:.4f} to {:.4f}; skin: {} pixels other than without", judged, planted ? ", the specular colour left out" : "", 100. * good / std::max<size_t>(judged, 1), least, most, skin_different));
+        std::format("P9 S6 the shine at {} hits on a wall{}: {:.4f} % as the closed form, its factor {:.4f} to {:.4f}; skin: {} pixels other than without", judged, form.first, 100. * good / std::max<size_t>(judged, 1), least, most, skin_different));
   }
 }
 
@@ -1310,7 +1377,7 @@ void TestHaze() {
   const Surface colour = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, Float4{0.f, 0.f, 0.f, 0.3f});
   const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
   const Pass pass = MakePass(scene, false);
-  const Shine shine = {.colour = colour.srv.Get(), .environment = cube.Get(), .terrain = white.Get(), .stencil = scene.stencil.srv.Get(), .lighting = lighting.Get(), .parameters = pass.constants.Get()};
+  const Shine shine = {.colour = colour.srv.Get(), .environment = Filtered(cube.Get()), .terrain = white.Get(), .stencil = scene.stencil.srv.Get(), .lighting = lighting.Get(), .parameters = pass.constants.Get()};
   const auto lit = run(scene, mirror.Get(), false, {}, shine);
   const std::string through = "light = ThroughHaze(light, camera_position + mul(to_view, start), hit_place);";
   const std::string picture = "float3 light = t_light.Load(int3(hit_pixel, 0)).rgb;";
@@ -1594,7 +1661,7 @@ void Report() {
       const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
       const double shining = Milliseconds([&] {
         March(scene, march.Get(), half_size, 1, light, length,
-              {.colour = white.Get(), .environment = cube.Get(), .terrain = white.Get(), .stencil = scene.stencil.srv.Get(), .lighting = lighting.Get(), .parameters = pass.constants.Get()});
+              {.colour = white.Get(), .environment = Filtered(cube.Get()), .terrain = white.Get(), .stencil = scene.stencil.srv.Get(), .lighting = lighting.Get(), .parameters = pass.constants.Get()});
       });
       const double on_surface = Milliseconds([&] { March(scene, from_surface.Get(), half_size, 1, light, length); });
       const auto& chain = nv::internal::runtime.objects.chain;
@@ -1652,6 +1719,17 @@ int main(int argc, char** argv) {
     std::printf("HAZE HOST: %d failed\n", failures);
     return failures;
   }
+  if (argc > 4 && std::string(argv[4]) == "sky_host") {
+    TestSkyHost();
+    std::printf("SKY HOST: %d failed\n", failures);
+    return failures;
+  }
+  TestSkyFilter((argc > 5 && std::string(argv[4]) == "skies") ? argv[5] : "");
+  TestSkyCopy();
+  TestSkyLevels();
+  TestSkyBrightness();
+  TestSkyUnderRays();
+  TestSkyHost();
   TestHaze();
   TestHazeHost();
   TestPyramid();

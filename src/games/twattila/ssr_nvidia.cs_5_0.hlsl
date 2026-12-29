@@ -213,9 +213,11 @@ void main(uint2 texel : SV_DispatchThreadID)
   {
     const float4 hit_normal_gloss = t_normal.Load(int3(hit_pixel, 0));
     const float3 hit_normal = normalize(hit_normal_gloss.xyz * 2.f - 1.f);
-    light += Environment(reflect(direction_world, hit_normal), hit_place)
+    const float4 hit_material = t_material.Load(int3(hit_pixel, 0));
+    // By the hit's own roughness, without the 0.8 the ray's was made with [NV: SSRPasses.hlsl:594-606].
+    light += Environment(reflect(direction_world, hit_normal), hit_place, SsrNvidiaRoughness(hit_normal_gloss.w, hit_material.w))
              * Mirrored(t_colour.Load(int3(hit_pixel, 0)).w, hit_normal_gloss.w, hit_normal, -direction_world)
-             * t_material.Load(int3(hit_pixel, 0)).rgb;
+             * hit_material.rgb;
   }
   light = ThroughHaze(light, camera_position + mul(to_view, start), hit_place);
   // max: also a not-a-number of the game's to 0, which the chain would spread.

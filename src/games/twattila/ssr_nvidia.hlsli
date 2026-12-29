@@ -29,6 +29,8 @@ float SsrNvidiaRoughness(float gloss, float material) {
 // The chain (ssr_nvidia.hpp binds it at the game's second blur): light, and its confidence in a.
 Texture2D<float4> t_ssr_chain : register(t49);
 SamplerState s_ssr_chain : register(s8);  // linear, between the levels too, clamped
+// The filtered sky (sky_filter.hlsli), bound there and at the reflection pass, with that sampler.
+TextureCube<float4> t_filtered_sky : register(t52);
 
 // The chain's light at `uv` of the view, blurred as wide as `roughness` asks: level roughness x `last_level`, the full-size
 // view's last one [NV: DeferredLightingCombine.hlsl:86, IntroSample.cpp:1166]. `half_size`: the chain begins at half size, so

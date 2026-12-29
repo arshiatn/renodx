@@ -29,6 +29,8 @@ uint RtBlur(float2 render_pixel, float material, int pass_flags) {
   // The pixel's own mark before the chain's: the game's factor is over it already.
   if ((rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection.Load(int3(render_pixel, 0)).a > RT_MATERIAL_MARK && !games_water) return RT_BLUR_MATERIAL;
   if (rt_reflection_flags.z == 2u) return RT_BLUR_CENTRE;
+  // The filtered sky is as soft as the surface is rough: no blur behind it [NV: DeferredLightingCombine.hlsl:81-91].
+  if (RtFilteredSky((uint)floor(material * 255.f + 0.5f), pass_flags)) return RT_BLUR_CENTRE;
   if ((rt_reflection_flags.y & 1u) == 0u || RtWholeBarred(pass_flags)) return RT_BLUR_GAME;
   if (water) {
     const uint2 waves = RtRiverWaves(render_pixel);

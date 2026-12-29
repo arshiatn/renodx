@@ -18,6 +18,7 @@
 //    ends with 4096 steps.
 // P1c which pixels have a ray and whose light it is too: the rule on the processor, every pixel. AMD counts a tile's pixels
 //    outside the view as the sky (they read 0, the farthest).
+// S9 the brightness of the sky filtered by roughness in this method's picture (tw_ssr_nvidia/tests.cpp; sky.hpp).
 // P2 the denoiser over 32 frames of a moving camera, full size and half: the picture within one step of its 16 bits on every
 //    pixel AMD's own (same rays, the 1.3 sample's order of textures) shows, or on all but 1.1 x the share by which AMD's own without the
 //    optimizer differs from itself; its fourth value 1 on every pixel smoother than the threshold and 0 on every other.
@@ -46,6 +47,7 @@
 // time: no bar; the GPU time of each pass and the memory (a report, beside whatever else runs).
 #include "../tw_ssr_nvidia/haze.hpp"
 #include "../tw_ssr_nvidia/pass.hpp"
+#include "../tw_ssr_nvidia/sky.hpp"
 
 namespace {
 
@@ -361,7 +363,7 @@ void TestSteps(float quality, bool with_amds) {
     context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
     Dispatch(shader.Get(), {scene.camera.Get(), settings.Get(), lighting.Get(), pass.constants.Get()},
              {objects.roughness[now].view.Get(), objects.depth[now].view.Get(), objects.normals[now].view.Get(), objects.noise.view.Get(),
-              scene.light.srv.Get(), cube.Get(), white.Get(), objects.rays.view.Get()},
+              scene.light.srv.Get(), Filtered(cube.Get()), white.Get(), objects.rays.view.Get()},
              {Out(light), Out(length)}, size[0], size[1]);
     return Read<std::array<float, 2>>(length.view.Get());
   };
@@ -405,7 +407,7 @@ void TestMarch(const MarchCell& cell, Planted planted) {
   const auto matrices = Cameras(scene.camera.Get(), objects.settings.Get(), objects.last_camera.Get());
   const auto amd_constants = Constants(ConstantsFor(matrices, size, nv::internal::runtime.steps));
   const std::vector<ID3D11ShaderResourceView*> views = {objects.roughness[now].view.Get(), objects.depth[now].view.Get(), objects.normals[now].view.Get(),
-                                                        objects.noise.view.Get(), scene.light.srv.Get(), SKIES.Get(), white.Get(), objects.rays.view.Get()};
+                                                        objects.noise.view.Get(), scene.light.srv.Get(), Filtered(SKIES.Get()), white.Get(), objects.rays.view.Get()};
   struct Result {
     std::vector<std::array<float, 4>> light;
     std::vector<std::array<float, 2>> length;
@@ -480,7 +482,7 @@ void TestHaze(float yaw, bool half_size, float units) {
     context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
     Dispatch(shader, {scene.camera.Get(), objects.settings.Get(), lighting.Get(), pass.constants.Get()},
              {objects.roughness[now].view.Get(), objects.depth[now].view.Get(), objects.normals[now].view.Get(), objects.noise.view.Get(), scene.light.srv.Get(),
-              cube.Get(), white.Get(), objects.rays.view.Get(), haze.numbers.Get(), haze.sky.Get()},
+              Filtered(cube.Get()), white.Get(), objects.rays.view.Get(), haze.numbers.Get(), haze.sky.Get()},
              {Out(light), Out(length)}, size[0], size[1]);
     return Result{Read<Float4>(light.view.Get()), Read<std::array<float, 2>>(length.view.Get())};
   };
@@ -684,7 +686,6 @@ void TestDenoiser(bool half_size) {
   size_t wrong_marks = 0;
   bool passed = true;
   size_t least = SIZE_MAX;
-  ID3D11ShaderResourceView* const sky = cube.Get();
   for (uint32_t frame = 0; frame < FRAMES; ++frame) {
     const Scene scene = MakeScene({.name = "walk", .eye = {0.12f * frame, 8.f + 0.01f * frame, 0.2f * frame}, .yaw = 0.15f * frame, .roughness = 0.35f});
     const Pass pass = MakePass(scene, half_size);
@@ -704,6 +705,7 @@ void TestDenoiser(bool half_size) {
     const auto constants = Constants(ConstantsFor(Cameras(scene.camera.Get(), host.settings.Get(), last_camera.Get()), size, 128));
     last_camera = scene.camera;
     const auto ours = Read<std::array<uint16_t, 4>>(host.radiance[now].view.Get());
+    ID3D11ShaderResourceView* const sky = Filtered(cube.Get());
     const auto hers = Read<std::array<uint16_t, 4>>(amds->Run(frame, scene, constants.Get(), sky).view.Get());
     const auto other = Read<std::array<uint16_t, 4>>(strict->Run(frame, scene, constants.Get(), sky).view.Get());
     const auto roughness = Read<uint8_t>(host.roughness[now].view.Get());
@@ -795,6 +797,7 @@ void TestCut(bool half_size, float roughness) {
     return Read<std::array<uint16_t, 4>>(Ours().radiance[amd::internal::state.now].view.Get());
   };
   for (int frame = 0; frame < 3; ++frame) draw(false);
+  Paint(Filtered(cube.Get()), [](UINT) { return Rgba{ROOM[0], ROOM[1], ROOM[2], 0.f}; });  // below the horizon too
   struct Seen {
     size_t shown = 0;
     size_t right = 0;
@@ -824,7 +827,7 @@ void TestCut(bool half_size, float roughness) {
   const auto constants = Constants(ConstantsFor(Cameras(scene.camera.Get(), Ours().settings.Get(), scene.camera.Get()), size, 128));
   for (size_t form = 0; form < hers.size(); ++form) {
     Denoiser denoiser(size, true);
-    hers[form] = judge(Read<std::array<uint16_t, 4>>(denoiser.Run(0, scene, constants.Get(), cube.Get(), form == 1, form == 2).view.Get()), gloss);
+    hers[form] = judge(Read<std::array<uint16_t, 4>>(denoiser.Run(0, scene, constants.Get(), Filtered(cube.Get()), form == 1, form == 2).view.Get()), gloss);
   }
   const Seen first = judge(cut, gloss);
   const Seen second = judge(draw(false), gloss);
@@ -1242,6 +1245,8 @@ int main(int argc, char** argv) {
       for (const float units : {1.f, 0.04f}) TestHaze(yaw, half_size, units);
     }
   }
+  Start(1, true);
+  TestSkyBrightness();
   TestDenoiser(false);
   TestDenoiser(true);
   for (const bool half_size : {false, true}) {

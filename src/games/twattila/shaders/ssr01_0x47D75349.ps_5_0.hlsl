@@ -86,6 +86,10 @@ Texture2D<float4> t_jitter : register(t9);
 #include "../render_scale.hlsli"
 #include "../ssr_hiz.hlsli"
 #include "../rt_reflection.hlsli"
+#ifdef RENODX_ATTILA_REFLECT
+#include "../sky_filter.hlsli"
+#include "../ssr_nvidia.hlsli"
+#endif
 
 // 3Dmigoto declarations
 #define cmp -
@@ -150,6 +154,12 @@ void main(
   r5.xyz = r1.xyz * -r0.yyy + -r3.xyw;
   r0.y = 1 + -r1.w;
   r5.w = max(0, r5.y);
+#ifdef RENODX_ATTILA_REFLECT
+  const bool filtered_sky = RtFilteredSky((uint)r2.y, g_flags);
+  r1.xyz = float3(0,0,0);
+  [branch]
+  if (!filtered_sky)
+#endif
   r1.xyz = s_environment.SampleLevel(s_environment_s, r5.xwz, 0).xyz;
   r2.zw = r4.xz / g_terrain_offset_scale.wz;
   r2.zw = g_terrain_offset_scale.xy + r2.zw;
@@ -161,8 +171,19 @@ void main(
   r1.w = cmp(0 < g_hdr_on);
   r1.w = r1.w ? 0.00400000019 : 1;
   r2.z = saturate(-r5.y);
+#ifdef RENODX_ATTILA_REFLECT
+  const float3 sunlit_map = r6.xyz;
+#endif
   r6.xyz = r6.xyz * r1.www + -r1.xyz;
   r1.xyz = r2.zzz * r6.xyz + r1.xyz;
+#ifdef RENODX_ATTILA_REFLECT
+  // The same mix with the sky by this surface's roughness; the map's share is in its a.
+  [branch]
+  if (filtered_sky) {
+    const float4 sky = FilteredSky(t_filtered_sky, s_ssr_chain, r5.xyz, SsrNvidiaRoughness(1.f - r0.y, r2.y / 255.f));
+    r1.xyz = sky.rgb + (sky.a * r1.w) * sunlit_map;  // in this order the compiler keeps the mad above whole
+  }
+#endif
   // RenoDX: ray-traced reflections (rt_reflection.hlsli): with them the screen-space march is skipped (their light
   // where the rays met something, this environment for the rest); the specular occlusion dims the environment where
   // something blocks it (1 where the rays were traced: what they met stands in). Surfaces drawn after the G-buffer the

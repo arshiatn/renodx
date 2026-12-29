@@ -5,6 +5,7 @@
 // no occlusion: t5 is read between half-size texels, so a neighbour's (the sky's 0) would darken the outlines. Water keeps the
 // taps under t5's occlusion, a river only as much of them as RtRiverLight says.
 // NVIDIA's screen-space reflections, or AMD's, (ssr_nvidia.hlsli) are laid over the blurred environment, without the pass's occlusion.
+// Under them land takes no tap: it reads the sky filtered by its roughness here, at its own pixel [NV: DeferredLightingCombine.hlsl:81-91].
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -56,8 +57,32 @@ Texture2D<float4> s_blur_parameters_buffer : register(t5);
 #endif
 #include "../rt_reflection_blur.hlsli"
 #ifdef RENODX_ATTILA_REFLECT
+#include "../reflection_pixel.hlsli"
 #include "../ssr_nvidia.hlsli"
+#define SSR_ENVIRONMENT_SLOTS
+#define s_linear_clamp s_ssr_chain
+#include "../ssr_environment.hlsli"
 Texture2D<uint4> t_ssr_stencil : register(t50);  // the pass's: 1 what it draws
+
+// The pass's occlusion at a pixel: of the four half-size texels round `place` (SV_Position), as near as each is, those it drew. The others
+// hold 0, which the sampler's read would lay over every outline [OURS OP-671: her sample has no half size].
+float DrawnOcclusion(float2 place)
+{
+  float2 size;
+  s_blur_parameters_buffer.GetDimensions(size.x, size.y);
+  const float2 texels = place * 0.5f - 0.5f;
+  const float2 part = frac(texels);
+  float2 sum = 0.f;
+  for (int index = 0; index < 4; ++index) {
+    const int2 offset = int2(index & 1, index >> 1);
+    const int2 texel = clamp(int2(floor(texels)) + offset, 0, int2(size) - 1);
+    const float2 nearness = float2(offset) * part + (1.f - float2(offset)) * (1.f - part);
+    if ((t_ssr_stencil.Load(int3(ReflectionPixel(uint2(texel), 0.5f, g_viewport_dimensions.xy), 0)).y & 15u) == 1u) {
+      sum += float2(s_blur_parameters_buffer.Load(int3(texel, 0)).y, 1.f) * (nearness.x * nearness.y);
+    }
+  }
+  return (sum.y > 0.f) ? sum.x / sum.y : 1.f;
+}
 #endif
 
 
@@ -75,6 +100,9 @@ void main(
   r3.xyzw = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.zw, r0.w).xyzw;
 #ifdef RENODX_ATTILA_REFLECT
   const uint rt_blur = RtBlur(v0.xy, r3.w, g_flags);
+  const float material = gbuffer_channel_3_sampler.Load(int3(v0.xy, 0)).w;
+  const bool drawn = (t_ssr_stencil.Load(int3(v0.xy, 0)).y & 15u) == 1u;
+  const bool filtered_sky = rt_blur == RT_BLUR_CENTRE && RtFilteredSky((uint)floor(material * 255.f + 0.5f), g_flags);
   [branch]
   if (rt_blur == RT_BLUR_MATERIAL) {
     o0.xyz = t_rt_reflection.Load(int3(v0.xy, 0)).rgb;
@@ -103,7 +131,7 @@ void main(
 #endif
 #ifdef RENODX_ATTILA_REFLECT
   const int first_tap = (rt_blur == RT_BLUR_CENTRE) ? 4 : 0;
-  const int taps = (rt_blur == RT_BLUR_NONE) ? 0 : ((rt_blur == RT_BLUR_CENTRE) ? 5 : 9);
+  const int taps = (rt_blur == RT_BLUR_NONE || filtered_sky) ? 0 : ((rt_blur == RT_BLUR_CENTRE) ? 5 : 9);
 #else
   static const int first_tap = 0;
   static const int taps = 9;
@@ -166,6 +194,19 @@ void main(
   r0.w = dot(-r0.xyz, r1.xyz);
   r0.w = r0.w + r0.w;
   r1.xyz = r1.xyz * -r0.www + -r0.xyz;
+#ifdef RENODX_ATTILA_REFLECT
+  [branch]
+  if (filtered_sky) {
+    // Nothing where the pass draws nothing, as its own texel has at full size.
+    r3 = 0.f;
+    [branch]
+    if (drawn) {
+      // The place anew, by a read of its own: with a second use of the game's the driver rounds its way to the eye otherwise, on water too.
+      const float4 place = mul(float4(r4.xy, gbuffer_channel_4_sampler.Load(int3(v0.xy, 0)).x, 1.f), inv_view_projection);
+      r3 = float4(Environment(r1.xyz, place.xyz / place.w, SsrNvidiaRoughness(r1.w, material)), DrawnOcclusion(v0.xy)).xwyz;
+    }
+  }
+#endif
   r0.w = 1 + -r1.w;
   r0.x = dot(r1.xyz, -r0.xyz);
   r0.x = max(0, r0.x);
@@ -189,9 +230,8 @@ void main(
 #ifdef RENODX_ATTILA_REFLECT
   // Not where the rays reflect, nor on what the pass leaves out (the sky), by this pixel itself: the half-size pass's texel
   // is one of its four, and the chain's further levels reach over outlines.
-  const float material = gbuffer_channel_3_sampler.Load(int3(v0.xy, 0)).w;
   [branch]
-  if (SsrNvidiaBound() && (t_ssr_stencil.Load(int3(v0.xy, 0)).y & 15u) == 1u
+  if (SsrNvidiaBound() && drawn
       && !(RtReflectionsBound() && (!SsrNvidiaWater(material) || RtWaterReflections()) && !RtWholeBarred(g_flags))) {
     const float roughness = SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w, material);
     float4 chain;

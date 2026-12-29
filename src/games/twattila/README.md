@@ -128,7 +128,8 @@
   before. (Not run in game.)
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
-  Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
+  Reflection Denoiser are gone with the method they belonged to. Without rays rough ground, metal and wood now mirror a soft sky too.
+  (Not run in game.)
 - New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
   1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
   Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
