@@ -58,6 +58,7 @@ namespace flag {
 struct {
   struct {
     bool ambient_half;
+    bool sun_through_sheets;
   } settings;
 } runtime;
 struct {

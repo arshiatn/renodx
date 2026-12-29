@@ -267,7 +267,7 @@ static bool unified_installed = false;  // the host has ReSTIR PT's place and it
 
 // Cloth, sails or banners among the captures (thin): what Coloured Shadows colours. Without them it has nothing to do.
 inline bool ThinInScene() {
-  return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.thin || shader.thin_row != nullptr || shader.thin_sheets_row != nullptr; });
+  return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.thin || shader.thin_row != nullptr || shader.thin_when_written; });
 }
 
 // Grass among the captures. Without it the grass rows have nothing to do.
@@ -452,7 +452,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_range = sliders.light_range,
 #endif
       // While paths run, the glow of a cloth's far side is all the sun it passes on: a straight ray beside it counts it twice
-      // [NV: RTXPT AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang]. Without paths, RTXDI's straight ray.
+      // [NV: RTXPT AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang]. Without paths, RTXDI's straight ray
+      // [NV: RTXDI FullSample RAB_RTShaders.hlsli ConsiderTransparentMaterial]. [OURS OP-683: one condition decides between the two. Each of those
+      // programs has one form alone; RTX Remix has both in one picture, its straight part a stand-in of at most .029 (a437ee8).]
       .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene() && !(PathsTraced(sliders) && bounce),
       .grass_sway = sliders.grass_sway != 0.f,
       .sway_range = sliders.sway_range,
@@ -535,6 +537,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
+  // The cloth one looks at is lit from both its sides by its material, whether the sun also goes straight through it (coloured_shadows) or not
+  // [NV: RTXPT 303b408 BxDF.hlsli:845-846]. In the game's own shadow map cloth shadows its other side whole: only with the rays' shadows alone.
+  settings.sun_through_sheets = settings.shadows_only && internal::ambient_cube != 0 && internal::ThinInScene() && screen_space_shadows::SheetsSplit();
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
@@ -576,7 +581,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   const bool unified_nrd = settings.nrd && settings.unified;  // by the rows alone, as trace_guides
   aa->torch_di = settings.torch_di && settings.local_lights;
   aa->sun_share = aa->torch_di && settings.unified && settings.sun_shadows && internal::SunInMemory();
-  aa->sun_share_tint = aa->sun_share && settings.coloured_shadows;
+  aa->sun_share_tint = aa->sun_share && (settings.coloured_shadows || settings.sun_through_sheets);
   // With every denoiser [NV: RTXPT 303b408 Rtxpt\Sample.cpp:2271]. Read only where a game hands its tone mapper's points over (anti_aliasing.hpp
   // SceneReaders::exposure_shader): Attila 64 and Thrones, both {black, white}.
   aa->middle_grey = settings.path_tracing || settings.reflections || aa->torch_di;
@@ -1580,14 +1585,12 @@ constexpr auto OnAmbientBlurDraw = []<typename T, typename Context>(Context& com
 
 namespace internal {
 
-// Ray-Traced Shadows Only: the sun draws' shadow map (a square depth texture of theirs, 1024 and up), learned at each
-// frame's first sun draw; while it is bound alone for drawing, the casters are skipped (the game's clear leaves it
+// Ray-Traced Shadows Only: the sun draws' shadow map (rt_core.hpp shadow_map) is learned at each frame's first sun draw; while it is bound alone for drawing, the casters are skipped (the game's clear leaves it
 // shadowing nothing) as long as the sun draws took the rays' shadows the frame before (a sun shader without the
 // patch, screen_space_shadows.hpp, keeps the game's).
 static bool shadows_only_installed = false;
 // The Debug View: shown once the addon's tone mapper hook draws it (OnTonemapDrawn).
 static std::atomic_bool debug_view_drawn = false;
-static std::atomic<uint64_t> shadow_map = 0;
 
 }  // namespace internal
 
@@ -1627,7 +1630,10 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
         map = reinterpret_cast<uintptr_t>(resource.Get());
       }
     }
-    internal::shadow_map.store(map, std::memory_order_relaxed);
+    if (internal::shadow_map.exchange(map, std::memory_order_relaxed) != map) {
+      runtime.map_named_frame = runtime.frame;
+    }
+    runtime.sun_shadowless = draw.shadowless;
   }
   // Also where the ambient occlusion pass missed and drew the last frame's AO: the sun's visibility needs this frame's.
   if (runtime.traced_frame != runtime.frame) {

@@ -146,7 +146,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         float3 fourth;
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
                                           ((placement.w & CAPTURE_DYNAMIC) == 0u) ? capture.z + local : NO_SLOT,
-                                          (masked && capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS, fourth);
+                                          (capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS, fourth);
         // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster:
         // POINTS_PASS).
         if (!left_out_triangle && Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked)) {

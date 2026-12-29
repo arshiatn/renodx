@@ -149,6 +149,14 @@ class PageWriter {
     return found != writes_.end() ? found->second : 0;
   }
 
+  // The hash of the bytes of `id`'s first mip (Content), the same for the same picture in every start of the game. None: not worked out yet; it
+  // is a few frames after the texture's mips went to the helper.
+  [[nodiscard]] std::optional<uint64_t> KeyOf(uint32_t id) const {
+    const std::shared_lock lock(mutex_);
+    if (id >= textures_.size() || !textures_[id].content) return std::nullopt;
+    return std::get<0>(*textures_[id].content);
+  }
+
   // A material reads `related` where it reads `sampled`: a sample of the one asks for the other's mips too. Remix says it with
   // every texture it tracks and after every clear [RX rtx_texture_manager.cpp:1103-1108, :1182-1188], RTXTS with every update
   // [FeedbackManager.cpp:139-143 MatchPrimaryTexture]; here it goes whenever the helper hears of the second of the two.

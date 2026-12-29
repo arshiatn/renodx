@@ -22,6 +22,15 @@
 // before, bit for bit; where the driver fuses once the saturate is gone (any pixel apart), at most one 16-bit float step as shipped and bit
 // for bit without refactoringAllowed (rule of 12-25, before the first run). K 4: 4 times K 1's, relative 1e-4, the skins' light from behind
 // included. Must fail: the patch before at K 4.
+// The sun on cloth at the sun draws (R-2749; NVIDIA room: none has the game's own shader in it): the standard builds as the add-on patches them
+// for Attila 64 (`through_sheets`), t50's alpha the share s. The bars, before the first run: alpha 0 (nothing bound) and 1 (an older helper's)
+// as A3's K 0 to 1. Alpha 89 / 255: where the sun is in front, the picture without it less s x its matte light (the same surfaces without
+// channel 3's rgb: no shine); where it is behind, s x K x (1 - reflectance) x albedo^2 x |cosine| x the sun; each within one 16-bit step of the
+// game's value (at least 2^-20), at K 1 and 0.5; beside the ambient light the same light added, within two; at K 0 nothing. The memory's
+// function (TW_POINT_LIGHT_THROUGH) within one step of the drawn light. Must fail: the patch without the split; the whole light x (1 - s), its
+// shine too; the share x the cloth's colour, which the matte light has already.
+// "patches" in the place of the dxc folder: only what needs no card: in every standard build of addon.cpp's table (the multisampled and
+// low-definition ones too) the split is five instructions more and one operand changed; the water's two mirror views take no patch.
 // SunLightWeight: above 0 wherever the game adds light, 0 for a texel without a normal (NaN), never below 0.
 // Not drawn: the 12 multisampled builds (the same steps once a sample, read side by side with their twins here).
 
@@ -43,6 +52,8 @@
 #include <memory>
 #include <numbers>
 #include <random>
+#include <regex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -62,6 +73,7 @@ constexpr uint32_t PIXELS = WIDTH * HEIGHT;
 constexpr uint32_t SLM = 1;  // tw_point_light.hlsli's models
 constexpr uint32_t SKIN = 3;
 constexpr uint32_t NO_NORMAL = 5;  // this pixel's normal has no length
+constexpr float SHEET_SHARE = 89.f / 255.f;  // rt_scene.hlsli THIN_TRANSMITTANCE as the filter's 8 bits keep it
 
 struct Shader {
   uint32_t hash;
@@ -225,7 +237,7 @@ class Game {
   };
 
   // What the add-on makes of the shader for the sun's occlusion at t49 (screen_space_shadows.hpp OnCreatePipeline for this row).
-  enum class SunPatch { NONE, TO_ONE, ABOVE_ONE };
+  enum class SunPatch { NONE, TO_ONE, ABOVE_ONE, SHEETS };
 
   Loaded Load(const Shader& shader, bool as_shipped, SunPatch patch = SunPatch::NONE) {
     std::ifstream file(folder_ / std::format("0x{:08X}.{}.cso", shader.hash, shader.target), std::ios::binary);
@@ -236,7 +248,7 @@ class Game {
     if (patch != SunPatch::NONE) {
       const bool whole_light = shader.model == SKIN && shader.shadow;  // light_bounce::SunDraw::whole_light; without a shadow: shadowless
       bytes = twattila::screen_space_shadows::internal::Patch(bytes, false, 1, false, whole_light, whole_light || !shader.shadow, 0, {}, false,
-                                                              patch == SunPatch::ABOVE_ONE);
+                                                              patch != SunPatch::TO_ONE, patch == SunPatch::SHEETS);
       if (bytes.empty()) gpu::Fail(std::format("{:08X} takes no patch", shader.hash));
     }
     if (!as_shipped) {
@@ -254,8 +266,8 @@ class Game {
   // The shader's rgb over the case's surfaces. `cascades` 0: shadow 1; else every pixel in the first one, at the middle of a
   // map whose neighbours, columns and channels, have the two depths by turns: the builds average four neighbours, four channels
   // of one texel, or (BA04D236) take the map's own number for the shadow.
-  // `occlusion`: the patched builds' at t49 (0: the whole sun, as with nothing bound).
-  std::vector<Float4> Draw(const Loaded& shader, const Case& surfaces, float cascades, std::array<float, 2> map_depths, float occlusion = 0.f) {
+  // `occlusion`: the patched builds' at t49 (0: the whole sun, as with nothing bound), `sheet_share` t50's alpha (0: nothing bound).
+  std::vector<Float4> Draw(const Loaded& shader, const Case& surfaces, float cascades, std::array<float, 2> map_depths, float occlusion = 0.f, float sheet_share = 0.f) {
     context_->ClearState();
     std::vector<ComPtr<ID3D11Buffer>> buffers;
     std::vector<ComPtr<ID3D11SamplerState>> samplers;
@@ -311,6 +323,10 @@ class Game {
     if (occlusion != 0.f) {
       views.push_back(View(std::vector<Float4>(PIXELS, Float4{occlusion, occlusion, occlusion, occlusion}), false, true));
       context_->PSSetShaderResources(twattila::screen_space_shadows::internal::MASK_SLOT, 1, views.back().GetAddressOf());
+    }
+    if (sheet_share != 0.f) {
+      views.push_back(View(std::vector<Float4>(PIXELS, Float4{0.f, 0.f, 0.f, sheet_share}), false, false));
+      context_->PSSetShaderResources(twattila::screen_space_shadows::internal::TINT_SLOT, 1, views.back().GetAddressOf());
     }
     const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
     ComPtr<ID3D11Texture2D> target;
@@ -475,11 +491,112 @@ struct Tally {
   double most_shadow = 0.0;
 };
 
+std::string TextOf(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (text.empty()) gpu::Fail("no " + path.string());
+  std::erase(text, '\r');
+  return text;
+}
+
+// The instructions of a shader as text.
+std::vector<std::string> Instructions(const std::vector<uint8_t>& bytes) {
+  ComPtr<ID3DBlob> text;
+  if (FAILED(D3DDisassemble(bytes.data(), bytes.size(), 0, nullptr, &text))) gpu::Fail("no disassembly");
+  std::istringstream lines(static_cast<const char*>(text->GetBufferPointer()));
+  std::vector<std::string> result;
+  for (std::string line; std::getline(lines, line);) {
+    const size_t begin = line.find_first_not_of(" \r");
+    if (begin != std::string::npos && line[begin] != '/') result.push_back(line.substr(begin, line.find_last_not_of(" \r") + 1 - begin));
+  }
+  return result;
+}
+
+// What the split changes in each standard sun shader of the add-on's table.
+bool PatchesHold(const std::filesystem::path& addon, const std::filesystem::path& folder) {
+  const std::string text = TextOf(addon);
+  const std::regex row(R"(\{\.shader_hash = 0x([0-9A-F]{8}), \.standard = true([^\n]*))");
+  size_t rows = 0;
+  size_t split = 0;
+  size_t mirrors = 0;
+  size_t wrong = 0;
+  size_t ambient_too = 0;
+  for (std::sregex_iterator found(text.begin(), text.end(), row); found != std::sregex_iterator(); ++found) {
+    ++rows;
+    std::vector<uint8_t> bytes;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+      if (entry.path().extension() != ".cso" || !entry.path().filename().string().starts_with("0x" + (*found)[1].str() + ".ps_")) continue;
+      std::ifstream file(entry.path(), std::ios::binary);
+      bytes.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    }
+    if (bytes.empty()) gpu::Fail("no " + (*found)[1].str() + " in the dump");
+    const bool shadowless = (*found)[2].str().find(".shadowless = true") != std::string::npos;
+    const auto patch = [&](bool through_sheets) {
+      return twattila::screen_space_shadows::internal::Patch(bytes, false, 1, false, false, shadowless, 0, {}, false, true, through_sheets);
+    };
+    const std::vector<uint8_t> before = patch(false);
+    const std::vector<uint8_t> after = patch(true);
+    if (before.empty() || after.empty()) {
+      ++mirrors;
+      if (before.size() != after.size() || (*found)[2].str().find(".mirror_view = true") == std::string::npos) ++wrong;
+      continue;
+    }
+    const std::vector<std::string> shipped = Instructions(bytes);
+    const auto temps = std::ranges::find_if(shipped, [](const std::string& line) { return line.starts_with("dcl_temps "); });
+    const uint32_t temp = (temps == shipped.end()) ? 0u : static_cast<uint32_t>(std::stoul(temps->substr(10)));
+    const std::string shadow = std::format("r{}", temp);
+    const std::string share = std::format("r{}\\.w", temp + 1);
+    const std::array<std::regex, 5> added = {std::regex("lt " + shadow + "\\.y, " + share + ", l\\(0\\.500000\\)"),
+                                             std::regex("and " + share + ", " + share + ", " + shadow + "\\.yyyy"),
+                                             std::regex("max " + shadow + R"(\.y, -r\d+\.[xyzw], l\(0(\.0+)?\))"),
+                                             std::regex("mad " + shadow + "\\.z, -" + share + R"(, (r\d+\.[xyzw]), \1)"),
+                                             std::regex("mad " + shadow + "\\.y, " + shadow + "\\.y, " + share + ", " + shadow + "\\.z")};
+    const auto split_alone = [&](const std::vector<uint8_t>& from, const std::vector<uint8_t>& to) {
+      const std::vector<std::string> old_lines = Instructions(from);
+      size_t next = 0;     // of `added`, in this order
+      size_t changed = 0;  // operands
+      size_t at = 0;
+      bool holds = true;
+      for (const std::string& line : Instructions(to)) {
+        if (at < old_lines.size() && line == old_lines[at]) {
+          ++at;
+        } else if (next < added.size() && std::regex_match(line, added[next])) {
+          ++next;
+        } else if (at < old_lines.size() && next == added.size() && line.starts_with("mul ")
+                   && line == std::regex_replace(old_lines[at], std::regex(R"(r\d+\.([xyzw])\1\1\1)"), shadow + ".yyyy")) {
+          ++changed;
+          ++at;
+        } else {
+          if (holds) std::printf("INFO %s: %s\n", (*found)[1].str().c_str(), line.c_str());
+          holds = false;
+        }
+      }
+      return holds && at == old_lines.size() && next == added.size() && changed == 1;
+    };
+    // And with the ambient light's patch behind it, as the add-on makes the shader.
+    std::array<bool, 2> foliage = {};
+    const std::vector<uint8_t> ambient_before = twattila::screen_space_shadows::internal::PatchAmbient(before, std::addressof(foliage[0]));
+    const std::vector<uint8_t> ambient_after = twattila::screen_space_shadows::internal::PatchAmbient(after, std::addressof(foliage[1]));
+    ambient_too += ambient_after.empty() ? 0 : 1;
+    if (split_alone(before, after) && ambient_before.empty() == ambient_after.empty() && foliage[0] == foliage[1] && (ambient_after.empty() || split_alone(ambient_before, ambient_after))) {
+      ++split;
+    } else {
+      ++wrong;
+    }
+  }
+  const bool passed = rows == 26 && split == 24 && mirrors == 2 && wrong == 0;
+  std::printf("%s the split in the %zu standard sun shaders: %zu with five instructions more and one operand changed (%zu of them with the ambient light's patch behind it), %zu mirror views without a patch, %zu other\n", passed ? "PASS" : "FAIL", rows, split, ambient_too, mirrors, wrong);
+  return passed;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 4) gpu::Fail("usage: <sun_cs.hlsl> <dxc folder> <the dump's cso folder>");
   const std::string source = argv[1];
+  const std::filesystem::path twattila_folder = std::filesystem::path(source).parent_path() / "../../src/games/twattila";
+  const bool patches_hold = PatchesHold(twattila_folder / "addon.cpp", argv[3]);
+  if (std::string_view(argv[2]) == "patches") return patches_hold ? 0 : 1;
   Game game(argv[3]);
   gpu::Device device(argv[2]);
   const auto fxc = game.CompileProbe(source, nullptr);
@@ -496,7 +613,7 @@ int main(int argc, char** argv) {
   gpu::Pass dxc = device.Compile(source, "main", {});
   const auto output = device.Buffer(PIXELS * sizeof(LightRecord));
 
-  bool passed = true;
+  bool passed = patches_hold;
   const auto report = [&passed](bool ok, const std::string& text) {
     passed = passed && ok;
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", text.c_str());
@@ -697,6 +814,110 @@ int main(int argc, char** argv) {
     report(apart_wide == 0 && apart_unfused == 0 && not_four == 0 && lit >= PIXELS, std::format("A3 {:08X} the sun's share at the draw: {} pixels at K 0 to 1, {} not as before ({} channels by more than a 16-bit step, {} pixels without refactoringAllowed); {} channels at K 4, {} not 4 times K 1's, worst {:.2e}", shader.hash, compared, apart, apart_wide, apart_unfused, lit, not_four, worst));
   }
   report(cut_at_one > 0, std::format("planted, must be caught: the shadow still cut at 1: {} channels outside at K 4", cut_at_one));
+
+  // The memory's function of a cloth, with the helper's own cosine of both sides.
+  const std::string scene = TextOf(twattila_folder / "dlaa_helper/rt_scene.hlsli");
+  const size_t cosine_at = scene.find("float SideCosine(");
+  std::string side_cosine = scene.substr(cosine_at, scene.find("\n}", cosine_at) + 2 - cosine_at);
+  std::ranges::replace(side_cosine, '\n', ' ');
+  gpu::Pass cloth = device.Compile(source, "main", {"-D", "THROUGH_SHARE=(89.f / 255.f)", "-D", "SIDE_COSINE=" + side_cosine});
+  size_t unsplit_front = 0;  // channels each fault draws wrong
+  size_t unsplit_behind = 0;
+  size_t shine_through = 0;
+  size_t coloured_twice = 0;
+  for (const Shader& shader : SHADERS) {
+    if (shader.model != SLM || shader.hash == 0x9ECED7F8) continue;
+    const std::array<Game::Loaded, 2> before = {game.Load(shader, true, Game::SunPatch::ABOVE_ONE), game.Load(shader, false, Game::SunPatch::ABOVE_ONE)};
+    const std::array<Game::Loaded, 2> split = {game.Load(shader, true, Game::SunPatch::SHEETS), game.Load(shader, false, Game::SunPatch::SHEETS)};
+    size_t apart_wide = 0;  // without a share: channels of the shipped form more than a step off, pixels of the other not the same bits
+    size_t apart_unfused = 0;
+    size_t in_front = 0;
+    size_t behind = 0;
+    size_t outside = 0;
+    size_t not_beside = 0;
+    size_t function_outside = 0;
+    double worst = 0.0;
+    double function_worst = 0.0;
+    for (uint32_t seed = 0; seed < 4; ++seed) {
+      const Case surfaces = MakeCase(seed, SLM, seed % 4 != 3, false);
+      const Case beside_ambient = MakeCase(seed, SLM, seed % 4 != 3, true);
+      Case matte_only = surfaces;
+      for (SurfaceRecord& surface : matte_only.surfaces) surface.channel_3 = {};
+      for (const Case* one : {&surfaces, &beside_ambient}) {
+        for (const float alpha : {0.f, 1.f}) {
+          for (size_t form = 0; form < split.size(); ++form) {
+            const std::vector<Float4> old_picture = game.Draw(before[form], *one, 0.f, {1.f, 1.f});
+            const std::vector<Float4> picture = game.Draw(split[form], *one, 0.f, {1.f, 1.f}, 0.f, alpha);
+            for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+              if (std::memcmp(&old_picture[pixel], &picture[pixel], sizeof(Float4)) == 0) continue;
+              if (form == 1) ++apart_unfused;
+              if (pixel == NO_NORMAL) continue;
+              for (int channel = 0; channel < 4; ++channel) {
+                const double wanted = old_picture[pixel][channel];
+                if (!(std::abs(double(picture[pixel][channel]) - wanted) <= HalfStep(wanted))) ++apart_wide;
+              }
+            }
+          }
+        }
+      }
+      Probe probe;
+      probe.model = SLM;
+      probe.sun_direction = surfaces.sun_direction;
+      probe.sun_colour = surfaces.sun_colour;
+      probe.diffuse_scale = surfaces.hdr ? 0.004f : 1.f;
+      const auto input = device.Upload(surfaces.surfaces.data(), surfaces.surfaces.size() * sizeof(SurfaceRecord));
+      device.Bind(&cloth, {{"surfaces", {.resource = input.Get(), .elements = PIXELS, .stride = sizeof(SurfaceRecord)}}, {"lights", {.resource = output.Get(), .elements = PIXELS, .stride = sizeof(LightRecord)}}});
+      std::memcpy(cloth.constants["Probe"].data(), &probe, sizeof(probe));
+      device.Dispatch(&cloth, WIDTH / 8, HEIGHT / 8, 1);
+      device.Execute();
+      const std::vector<LightRecord> function = device.Read<LightRecord>(output.Get(), PIXELS);
+      const std::vector<Float4> ambient_alone = game.Draw(split[0], beside_ambient, 0.f, {1.f, 1.f}, 1.f, SHEET_SHARE);
+      const std::vector<Float4> ambient_before = game.Draw(split[0], beside_ambient, 0.f, {1.f, 1.f}, 1.f);
+      for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (std::memcmp(&ambient_alone[pixel], &ambient_before[pixel], sizeof(Float4)) != 0) ++not_beside;
+      }
+      for (const float share_of_sun : {1.f, 0.5f}) {
+        const float occlusion = 1.f - share_of_sun;
+        const std::vector<Float4> whole = game.Draw(before[0], surfaces, 0.f, {1.f, 1.f}, occlusion);
+        const std::vector<Float4> matte = game.Draw(before[0], matte_only, 0.f, {1.f, 1.f}, occlusion);
+        const std::vector<Float4> picture = game.Draw(split[0], surfaces, 0.f, {1.f, 1.f}, occlusion, SHEET_SHARE);
+        const std::vector<Float4> beside = game.Draw(split[0], beside_ambient, 0.f, {1.f, 1.f}, occlusion, SHEET_SHARE);
+        const std::vector<Float4> unsplit = game.Draw(before[0], surfaces, 0.f, {1.f, 1.f}, occlusion, SHEET_SHARE);
+        const std::vector<Float4> all_through = game.Draw(before[0], surfaces, 0.f, {1.f, 1.f}, 1.f - (share_of_sun * (1.f - SHEET_SHARE)));
+        // The matte term has the cloth's colour already: the share times a usual sail's (.19) in the alpha.
+        const std::vector<Float4> twice = game.Draw(split[0], surfaces, 0.f, {1.f, 1.f}, occlusion, SHEET_SHARE * 0.19f);
+        for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+          if (pixel == NO_NORMAL) continue;
+          const double cosine = function[pixel].n_dot_l;
+          const SurfaceRecord& surface = surfaces.surfaces[pixel];
+          for (int channel = 0; channel < 3; ++channel) {
+            const double albedo = double{surface.channel_2[channel]} * surface.channel_2[channel];
+            const double wanted = (cosine > 0.0) ? double(whole[pixel][channel]) - (double{SHEET_SHARE} * matte[pixel][channel])
+                                                 : double{SHEET_SHARE} * share_of_sun * (1.0 - surface.channel_2[3]) * albedo * -cosine * surfaces.sun_colour[channel] * probe.diffuse_scale;
+            const double step = std::max(HalfStep((cosine > 0.0) ? double(whole[pixel][channel]) : wanted), std::ldexp(1.0, -20));
+            const auto off = [&](const std::vector<Float4>& drawn) { return std::abs(double(drawn[pixel][channel]) - wanted) / step; };
+            if (wanted >= std::ldexp(1.0, -10)) ++((cosine > 0.0) ? in_front : behind);
+            worst = std::max(worst, off(picture));
+            if (!(off(picture) <= 1.0)) ++outside;
+            if (!(std::abs(double(beside[pixel][channel]) - ambient_before[pixel][channel] - wanted) <= 2.0 * std::max(HalfStep(beside[pixel][channel]), std::ldexp(1.0, -20)))) ++not_beside;
+            if (!(off(unsplit) <= 1.0)) ++((cosine > 0.0) ? unsplit_front : unsplit_behind);
+            if (!(off(all_through) <= 1.0)) ++shine_through;
+            if (!(off(twice) <= 1.0)) ++coloured_twice;
+            if (share_of_sun != 1.f) continue;
+            const double function_off = std::abs(double(function[pixel].light[channel]) - picture[pixel][channel]) / step;
+            function_worst = std::max(function_worst, function_off);
+            if (!(function_off <= 1.0) || (picture[pixel][channel] > 0.f && !(function[pixel].weight > 0.f))) ++function_outside;
+          }
+        }
+      }
+    }
+    report(apart_wide == 0 && apart_unfused == 0, std::format("the sun on cloth, {:08X}: without a share and at an older helper's 1 as before: {} channels by more than a 16-bit step, {} pixels without refactoringAllowed", shader.hash, apart_wide, apart_unfused));
+    report(outside == 0 && not_beside == 0 && in_front >= PIXELS && behind >= PIXELS, std::format("the sun on cloth, {:08X}: {} channels lit from in front, {} from behind, {} outside, worst {:.4f} steps; {} wrong beside the ambient light", shader.hash, in_front, behind, outside, worst, not_beside));
+    report(function_outside == 0, std::format("the sun on cloth, {:08X}: the memory's function against the drawn light: {} outside, worst {:.4f} steps", shader.hash, function_outside, function_worst));
+  }
+  report(unsplit_front > 0 && unsplit_behind > 0, std::format("planted, must be caught: the patch without the split: {} channels in front, {} behind outside", unsplit_front, unsplit_behind));
+  report(shine_through > 0, std::format("planted, must be caught: the shine x (1 - s) too: {} channels outside", shine_through));
+  report(coloured_twice > 0, std::format("planted, must be caught: the share x the cloth's colour: {} channels outside", coloured_twice));
   std::printf("INFO fxc and dxc apart by at most %llu ulp\n", static_cast<unsigned long long>(fxc_dxc_ulp));
   report(weights_wrong == 0 && weights > 0, std::format("SunLightWeight: {} surfaces, {} wrong", weights, weights_wrong));
   for (const Fault& fault : faults) report(fault.outside > 0, std::format("planted, must be caught: {}: {} surfaces outside", fault.name, fault.outside));

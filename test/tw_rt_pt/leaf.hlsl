@@ -38,7 +38,7 @@ float PathsLight(RAB_Surface surface, uint2 pixel) {
 float ExactLight(SurfacePoint hit, RAB_Surface surface, uint record) {
   uint overflow = 0u;
   hit.face_normal = surface.face_normal;
-  return SumOf(RefEmitted(hit, surface.normal, record, surface.albedo, false, 0.5f, overflow));
+  return SumOf(RefEmitted(hit, surface.normal, SCENE_RECORD(record).z >> 16, surface.albedo, false, 0.5f, overflow));
 }
 // The surface a ray meets, its own base colour taken out for `surface`'s: the same light whether the camera sees it or not.
 float RouteLight(RayDesc ray, RAB_Surface surface, uint2 pixel) {

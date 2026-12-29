@@ -24,8 +24,8 @@
 // rt_path.hlsli's SeenDiffuseLight calls it and RefLights needs rt_path.hlsli's LightArriving. CONTROL_REF_SEEN_TORCH_T2 (a
 // lab arm): T2 / T1 as before, the control that must still move.
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
-float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed);
-#define SEEN_TORCH_LIGHT(surface, normal, light_seed) RefSeenTorchLight(surface, normal, light_seed)
+float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed, float transmittance, float3 behind);
+#define SEEN_TORCH_LIGHT(surface, normal, light_seed, transmittance, behind) RefSeenTorchLight(surface, normal, light_seed, transmittance, behind)
 #endif
 
 #if defined(RT_HIT_MATERIALS)
@@ -501,7 +501,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
     const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
     if (!CANDIDATE_PASSES(query)) continue;
     const uint record_flags = records[record_index].z >> 16;
-    if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
+    if ((flags & CLOTH_LIGHT) != 0u && ClothAt(record_index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics())) {
       transmittance *= ThinFilter(record_flags, 1.f).x;
     } else {
       query.CommitNonOpaqueTriangleHit();
@@ -572,6 +572,8 @@ static RefMet ref_met = (RefMet)0;
 
 // The flat soldier RefNearest's last hit lies on (rt_scene.hlsli, NO_CARD: none): the rays that leave the hit pass over his card.
 static uint ref_met_card = NO_CARD;
+// Its record's flags at that point (rt_scene.hlsli FlagsAt).
+static uint ref_met_flags = 0u;
 
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
                 out SurfacePoint surface_point, out bool inside, inout uint overflow) {
@@ -607,6 +609,7 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   surface_point = (SurfacePoint)0;
   inside = false;
   ref_met_card = NO_CARD;
+  ref_met_flags = 0u;
   if (query.CommittedStatus() == COMMITTED_NOTHING) return false;
   hit_distance = query.CommittedRayT();
   record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
@@ -616,6 +619,7 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   // RTXPT's point, start and face normal at the hit, as the helper's paths (R-1974, R-2365, rt_scene.hlsli HitSurfacePoint).
   if (query.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT) {
     ref_met_card = CardName(record_index, query.CommittedInstanceContributionToHitGroupIndex());
+    ref_met_flags = records[record_index].z >> 16;
     float2 card_at;
     float card_t;
     uint card_picture;
@@ -637,6 +641,7 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(),
                                   direction);
   hit_normal = surface_point.face_normal;
+  ref_met_flags = COMMITTED_FLAGS(query);
 #if defined(RT_HIT_MATERIALS)
   ref_met.card = NO_CARD;
   ref_met.instance_id = record_index;
@@ -766,7 +771,8 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   // tests only: by the pixel's mark, as SeenSheet. A recording from before the ships' sails were thin has no RECORD_THIN on them.
   const bool sheet = (path_flags & PATH_GUIDES) != 0u && NrdMaterialId(guide_normals[pixel].a) == 2.f;
 #else
-  const bool sheet = ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
+  // A flag with an alpha test is masked, and blocks as a solid where it stands (RECORD_GRASS).
+  const bool sheet = (ref_met_flags & RECORD_THIN) != 0u && (ref_met_flags & (RECORD_MASKED | RECORD_GRASS)) != RECORD_MASKED;
 #endif
   if ((ref_word & REF_SHEET_SEEN) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;
 #if defined(REF_GRASS_HITS)
@@ -1085,10 +1091,12 @@ float3 RefSlotDraw(MaterialSlot slot, float3 view, SurfacePoint hit, uint2 texel
 // SeenDiffuseLight's arguments, which hold no overflow.
 static uint ref_seen_overflow = 0u;
 // A seen hit's torch term: RefLights over the lights TorchLight covers, its disk point drawn from SeenDiffuseLight's
-// `light_seed` (the hit's position, T2's own seed).
-float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed) {
+// `light_seed` (the hit's position, T2's own seed). A sheet's from both sides, as RefEmitted has them.
+float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed, float transmittance, float3 behind) {
   const float2 u = float2(Random(light_seed), Random(uint4(light_seed.xyz, light_seed.w + 1u)));
-  return RefLights(surface, normal, REF_ROUTE_WHOLE, true, u, ref_seen_overflow);
+  const float3 before = RefLights(surface, normal, REF_ROUTE_WHOLE, true, u, ref_seen_overflow);
+  if (transmittance <= 0.f) return before;
+  return (1.f - transmittance) * before + transmittance * RefLights(behind, -normal, REF_ROUTE_WHOLE, true, u, ref_seen_overflow);
 }
 #endif
 
@@ -1131,20 +1139,19 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
   return total;
 }
 
-// A record's share of light through it (the helper's model, 1.3): a leaf's, a sheet's, else none.
-float RefTransmittance(uint record_index) {
-  const uint record_flags = records[record_index].z >> 16;
+// The share of light through a surface by its record's flags at that point (the helper's model, 1.3): a leaf's, a sheet's, else none.
+float RefTransmittance(uint record_flags) {
   if ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) return LEAF_TRANSMITTANCE;
   return ((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f;
 }
 
-// The light leaving a surface at `hit` (normal `normal` facing the ray that met it, `record_index`'s flags) by its own
+// The light leaving a surface at `hit` (normal `normal` facing the ray that met it, its record's flags there) by its own
 // emission, as the game's model gives it (`full`): its base colour (HitColour, frozen) x the sun's light (from behind it
 // through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's alike; the furnace's a x E. Its
 // rays start at RTXPT's start on the light's face side (`hit`'s face normal and error scale, R-1974).
-float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 albedo, bool furnace, float2 u, inout uint overflow) {
+float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_flags, float3 albedo, bool furnace, float2 u, inout uint overflow) {
   if (furnace) return albedo * ref_parameters[0].y;
-  const float transmittance = RefTransmittance(record_index);
+  const float transmittance = RefTransmittance(record_flags);
   const float3 toward_sun = RefSunPoint(u);
 #if MUTANT_REF_SURFACE_LIGHT == 5  // tests only: a hit's angle to the disk's middle
   const float n_dot_l = dot(normal, sun[uint2(0, 0)].xyz);
@@ -1272,7 +1279,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
       const MaterialNormals flat = {normal, normal};
       left = MakeSlot(SLOT_SOLID, true, ref_parameters[0].xxx, 0.f, 1.f, 1.f, 0.f, 0.f, flat, left_view);
     } else {
-      left = SlotOf(material, records[record_index].z >> 16, left_view);
+      left = SlotOf(material, ref_met_flags, left_view);
     }
 #else
     const float3 albedo = furnace ? ref_parameters[0].xxx : HitColour(hit, normal);
@@ -1285,7 +1292,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     throughput *= RefSlotDraw(left, left_view, surface_point, texel, sample_index, dimension, cone, next_origin, next_direction, leaving_normal, mirrored);
     if (!any(throughput > 0.f)) break;
 #else
-    radiance += throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);
+    radiance += throughput * RefEmitted(surface_point, normal, ref_met_flags, albedo, furnace, sun_point, overflow);
     throughput *= albedo;
 #endif
     if (vertex + 1u >= REF_ROULETTE_FROM) {
@@ -1304,7 +1311,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     direction = next_direction;
 #else
     // Through a leaf or a sheet at its transmittance (the helper's model, 1.3): the path goes on from behind it.
-    const float transmittance = furnace ? 0.f : RefTransmittance(record_index);
+    const float transmittance = furnace ? 0.f : RefTransmittance(ref_met_flags);
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
 #if defined(CONTROL_REF_VERTEX_OFFSET)
@@ -1388,11 +1395,11 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #else
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #endif
-    const float transmittance = RefTransmittance(record_index);
+    const float transmittance = RefTransmittance(ref_met_flags);
 #if defined(CONTROL_THIN_SEEN)
     const bool lit_there = false;
 #else
-    const bool lit_there = vertex <= path_bounces && ThinHitRelit(records[record_index].z >> 16);  // rt_path.hlsli ThinHitLitThere
+    const bool lit_there = vertex <= path_bounces && ThinHitRelit(ref_met_flags);  // rt_path.hlsli ThinHitLitThere
 #endif
 #if defined(RT_HIT_MATERIALS)
     ConeReaches(hit_distance, cone);
@@ -1418,7 +1425,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
     left_view = -direction;
     BendHitNormal(material, left_view);
-    left = SlotOf(material, records[record_index].z >> 16, left_view);
+    left = SlotOf(material, ref_met_flags, left_view);
     const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
     const float3 behind = LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale);
     float3 emitted = SlotSunLight(front, behind, left, left_view, float2(RefRandom(texel, sample_index, dimension + 4u), RefRandom(texel, sample_index, dimension + 7u)));

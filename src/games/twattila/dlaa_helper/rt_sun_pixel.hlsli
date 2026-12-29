@@ -85,7 +85,7 @@
       }
       // Every sheet this ray meets while the sun's part runs (without the row an edge-on one too: its exact normal may
       // turn it away).
-      if (sun_part && ((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) {
+      if (sun_part && WholeSheet(records[record].z)) {
         sheet = record;
       }
     }
@@ -116,7 +116,7 @@
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass trace too (Attila's
-  // standard light gives them none from behind, its skin light does). So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
+  // standard light reaches cloth from behind by the share in the tint's alpha, below). So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
   // behind) [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491: the light tested is made with LIGHTING | SSS;
   // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry a bit for the surfaces whose light, by the game's own
   // formula, is not 0 (GUIDE_LIT_BEHIND). Where a game's highlight has no end at the horizon (GUIDE_GLINT): no ray only where the sun's whole disk is
@@ -146,7 +146,7 @@
         const uint own_record = own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex();
         const uint shown_flags = records[own_record].z >> 16;
         // The triangle's own normal: the depth's turns to the sun and away by pixel and frame near N.L 0 (ATN's debug33-34).
-        sun_unlit = ((shown_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (shown_flags & RECORD_GRASS) != 0u)
+        sun_unlit = ((shown_flags & RECORD_THIN) == 0u && ((shown_flags & RECORD_MASKED) == 0u || (shown_flags & RECORD_GRASS) != 0u))
                     && (!GuideHas(guide.a, GUIDE_GLINT)
                         || dot(HitSurfacePoint(own_record, own_query.CommittedPrimitiveIndex(), own_query.CommittedTriangleBarycentrics(), own_query.CommittedObjectToWorld3x4(), own.Direction).face_normal, toward_sun.xyz) <= -sun_cone);
       }
@@ -334,7 +334,12 @@
 #if defined(LATE_SURFACE)
     tint[id.xy] = float4(tint_out, 1.f);  // also without Coloured Shadows: alpha is the answer
 #else
-    if ((path_flags & PATH_TINT) != 0u) tint[id.xy] = float4(tint_out, 0.f);
+    if ((path_flags & PATH_TINT) != 0u) {
+      // a: the share of the sun's matte light that goes through the cloth or sail the screen shows here, for the game's own sun draw
+      // (screen_space_shadows.hpp Patch, `through_sheets`): the rest lights the side the sun stands on, this one the other. 0: a solid.
+      // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:845-846, :216-221.
+      tint[id.xy] = float4(tint_out, ((path_flags & PATH_SUN_SHEETS) != 0u && ShowsSheet(id.xy, guide_normals[id.xy].a)) ? THIN_TRANSMITTANCE : 0.f);
+    }
 #endif
     if (filtered) {
       sun_rays[id.xy] = float2(sun_visibility, blocker_distance);

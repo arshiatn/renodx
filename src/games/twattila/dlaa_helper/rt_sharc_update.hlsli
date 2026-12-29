@@ -147,13 +147,13 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
     path_place.cone = cone;
 #endif
 #if !defined(SLOT_UPDATE)
-    const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
+    const float transmittance = SurfaceTransmittance(COMMITTED_FLAGS(query));
 #endif
 #if defined(SHARC_ROOM) && !defined(SLOT_UPDATE)
     const float3 colour = RoomColour(position);
 #elif defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
-    const MaterialSlot slot = SlotOf(material, records[record_index].z >> 16, -direction);
+    const MaterialSlot slot = SlotOf(material, COMMITTED_FLAGS(query), -direction);
     const float3 colour = material.surface.base_colour;
 #else
     const float3 colour = HitColour(position, normal);

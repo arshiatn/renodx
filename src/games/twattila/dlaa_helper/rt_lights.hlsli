@@ -16,8 +16,8 @@ RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);  // the bits kept over frames
 
 #include "./rt_light_point.hlsli"
-#if defined(LIGHTS_DI)
-#include "../material_id.hlsli"
+#if defined(LIGHTS_DI) || defined(PT_PRIMARY)
+#include "./rt_seen_cloth.hlsli"
 Texture2D<float4> guide_normals : register(t12);  // a: with GUIDE_SHEET
 // path_flags in a trace: guide_normals hold this frame's marks, for the torches' picks (the paths' PATH_REUSE_PARITY: another request's word).
 static const uint PATH_TORCH_SHEETS = 4096u;

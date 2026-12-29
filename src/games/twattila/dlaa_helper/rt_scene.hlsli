@@ -225,8 +225,9 @@ static const float THIN_TRANSMITTANCE = 0.35f;  // cloth and sails
 // raytracer_interface.h.slang MIN_TRANSMISSION].
 static const float LEAST_LIGHT = 0.01f;
 // What one hit on cloth or a sail of `colour` lets straight through [NV: RTXDI RAB_RTShaders.hlsli
-// ConsiderTransparentMaterial, transmission x base colour]; the root of it where a ray crosses a sheet twice [NV: RTXPT
-// BxDF.hlsli:722-725, "Use square root if we can assume the shaded object is intersected twice"].
+// ConsiderTransparentMaterial, transmission x base colour]; the root of it where a ray crosses a sheet twice, by a triangle for each of its
+// sides in one place [NV: RTXPT BxDF.hlsli:723-727, "Use square root if we can assume the shaded object is intersected twice": the colour's root
+// alone. OURS OP-060: the share's too, and on RTXDI's straight product, so that both sides together give the sheet's share x its colour].
 float3 ThinFilter(uint record_flags, float3 colour) {
   const float3 share = THIN_TRANSMITTANCE * colour;
   return ((record_flags & RECORD_THIN_TWICE) != 0u) ? sqrt(share) : share;
@@ -662,6 +663,35 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
   return and(StandsAt(packed_uvs, leaf, barycentrics), or(!asks_mask, passes));
 }
 
+// Cloth that is one part of a mesh with its posts (awnings, tents, banners, standards): its record's texture is a picture of ours that says where
+// the mesh is cloth (cloth_table.hpp). `textures`: records[].z.
+bool TableCloth(uint textures) {
+  return ((textures >> 16) & (RECORD_THIN | RECORD_MASKED)) == RECORD_THIN && (textures & 0xFFFFu) != 0u;
+}
+
+// Whether this point of a thing is cloth that lets light through: sails and flags whole (a flag's holes are its alpha test's, asked before), of table
+// cloth what its picture says, at level 0 [NV: a transmission texture's texel at the hit: vk_gltf_renderer gltf_material_eval.h.slang:504-509,
+// pathtrace_functions.h.slang:346-353; RTXDI RAB_RTShaders.hlsli:41-52]. Solid until the picture is on the card.
+bool ClothAt(uint record_index, uint primitive, float2 barycentrics) {
+  const uint textures = SCENE_RECORD(record_index).z;
+  if (((textures >> 16) & RECORD_THIN) == 0u) return false;
+  if (!TableCloth(textures)) return true;
+  const HitTextureEntry mask = hit_texture_table[textures & 0xFFFFu];
+  if (mask.mips == 0u) return false;
+  const uint3 packed_uvs = TriangleUvs(record_index, primitive);
+  const float2 uv = UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y) + UnpackUv(packed_uvs.y) * barycentrics.x + UnpackUv(packed_uvs.z) * barycentrics.y;
+  const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
+  return view.SampleLevel(alpha_sampler, uv, 0.f).r >= 0.5f;
+}
+
+// A record's flags (records[].z >> 16) at a point of it: without RECORD_THIN where ClothAt says no.
+uint FlagsAt(uint record_index, uint primitive, float2 barycentrics) {
+  const uint record_flags = SCENE_RECORD(record_index).z >> 16;
+  return ClothAt(record_index, primitive, barycentrics) ? record_flags : (record_flags & ~RECORD_THIN);
+}
+#define COMMITTED_FLAGS(query) \
+  FlagsAt((query).CommittedInstanceID() + (query).CommittedGeometryIndex(), (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics())
+
 #define CANDIDATE_PASSES(query) \
   AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics(), \
               (query).CandidateInstanceContributionToHitGroupIndex())
@@ -840,12 +870,13 @@ static const float SMOKE_UNSEEN = 1.f / 1024.f;
 static const float SMOKE_FAINT = 0.05f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the leaves' meshes 4; the smoke's 2 is in a structure of its own,
-// smoke_scene): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
+// smoke_scene, and in this one table cloth has it beside its 1): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
 // a second ray, the sun's and the fog's the smoke with one in its structure. All at once (ALL_INSTANCES): the reference
 // alone. Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
+static const uint TABLE_CLOTH = 0x02u;  // in the main structure: awnings, tents and banners (TableCloth), solids besides, for rt_seen_cloth.hlsl's ray
 // In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
 static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;

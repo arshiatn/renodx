@@ -446,8 +446,8 @@ int main(int argc, char** argv) {
     constexpr std::array WIRES = {
         ".kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),",
         "((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr || host.object_engine != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)",
-        "seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});",
-        "        seen.set_key = set_key;", "seen.corners = (alpha_tested ? capture.vertex_count : 0u);", "seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;",
+        "seen.mask = (masked ? runtime.masks[index] : Mask{});",
+        "        seen.set_key = set_key;", "seen.corners = (masked ? capture.vertex_count : 0u);", "seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;",
     };
     // And the helper's, which card.cpp plays: the table's bits 64 and 128, the row's bit, the boxes' slot.
     std::ifstream helper_stream(std::string(argv[1]) + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp");
@@ -458,7 +458,7 @@ int main(int argc, char** argv) {
         "(mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u);", "          mesh.drawn_again = true;", "record_blas_[mesh.record] &= ~uint64_t{64};",
         "(((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u)",
         "const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;",
-        "camera_cut ? 0u : (too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames),",
+        "const uint32_t frames_unseen = camera_cut ? 0u : (too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames);",
         "SetComputeRootShaderResourceView(ROOT_POSITIONS, kept_boxes_->GetGPUVirtualAddress());",
         "SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, kept_boxes_->GetGPUVirtualAddress());",
     };

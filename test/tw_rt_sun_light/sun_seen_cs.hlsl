@@ -17,8 +17,10 @@
 #include "../../src/games/twattila/dlaa_helper/rt_camera.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_sun.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_sun_light.hlsli"
+#include "../../src/games/twattila/material_id.hlsli"
 
 RWStructuredBuffer<uint> probe : register(u131);
+Texture2D<float4> guide_normals : register(t12);  // rt_sun_pixel.hlsli's, as rt_trace.cs_6_5.hlsl binds them
 static const uint DIFFERENT_V = 0u;
 static const uint DIFFERENT_COLOUR = 1u;
 static const uint COMPARED = 2u;

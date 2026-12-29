@@ -1,12 +1,13 @@
 # The sun through cloth under NRD's SIGMA (tests.cpp, R-2916): the helper's trace, front and finish on the graphics card at 4K, with
 # NRD (build\downloads\nrd\NRD_94d2fa2, as build.ps1's). Its planted fault, NRD-Sample's own form, is an arm of the one run. amd64.
-# Then -Part skin: the sun's rays on skin turned from the sun, and -Part built_in: SIGMA without history, the sun at Built-in; their planted
+# Then -Part skin: the sun's rays on skin turned from the sun, -Part built_in: SIGMA without history, the sun at Built-in, and -Part seen: the
+# pixels that show an awning (rt_seen_cloth.hlsl); their planted
 # faults are arms of those runs (all parts by default).
 # The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the run. -Pictures: a folder for the pictures.
 # -Out: the folder of the programs, one a worktree by default.
 param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Pictures = '', [string]$Out = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile,
-      [ValidateSet('all', 'cloth', 'skin', 'built_in')][string]$Part = 'all')
+      [ValidateSet('all', 'cloth', 'skin', 'built_in', 'seen')][string]$Part = 'all')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
@@ -27,12 +28,24 @@ if (-not $NoCompile) {
                        @('always_lit', 'rt_sun_pixel.hlsli', $away, 'false'),
                        @('depth_normal', 'rt_sun_pixel.hlsli', $face, 'normal'),
                        @('no_disk', 'rt_sun_pixel.hlsli', '<= -sun_cone', '<= 0.f'),
-                       @('glint_8', 'rt_sun_pixel.hlsli', 'GuideHas(guide.a, GUIDE_GLINT)', 'GuideHas(guide.a, 8.f)'))) {
+                       @('glint_8', 'rt_sun_pixel.hlsli', 'GuideHas(guide.a, GUIDE_GLINT)', 'GuideHas(guide.a, 8.f)'),
+                       @('sheet', 'rt_sun_pixel.hlsli', 'ShowsSheet(id.xy, guide_normals[id.xy].a)', 'GuideHas(guide_normals[id.xy].a, GUIDE_GLINT)'),
+                       @('awning', 'rt_sun_pixel.hlsli', 'ShowsSheet(id.xy, guide_normals[id.xy].a)', 'GuideHas(guide_normals[id.xy].a, GUIDE_SHEET)'),
+                       @('holes', 'rt_sun_pixel.hlsli', '((shown_flags & RECORD_THIN) == 0u && ((shown_flags & RECORD_MASKED) == 0u || (shown_flags & RECORD_GRASS) != 0u))',
+                         '((shown_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (shown_flags & RECORD_GRASS) != 0u)'),
+                       @('seen_cull', 'rt_seen_cloth.hlsl', ' | RAY_FLAG_CULL_OPAQUE)', ')'),
+                       @('seen_whole', 'rt_seen_cloth.hlsl', '&& ClothAt(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics())', ''),
+                       @('seen_any', 'rt_seen_cloth.hlsl', 'RAY_FLAG_NONE, TABLE_CLOTH, shown', 'RAY_FLAG_NONE, SOLIDS, shown'),
+                       @('seen_skin', 'rt_seen_cloth.hlsl', 'if ((texel.w & 3u) == 1u) light_surface', 'light_surface'),
+                       @('seen_turned', 'rt_scene.hlsli', 'return view.SampleLevel(alpha_sampler, uv, 0.f).r >= 0.5f;', 'return view.SampleLevel(alpha_sampler, uv.yx, 0.f).r >= 0.5f;'),
+                       @('sheet', 'rt_nrd_finish.hlsl', ': 0.f, tint[id.xy].a);', ': 0.f, 1.f);'))) {
     $text = [IO.File]::ReadAllText("$helper\$($fault[1])")
     if ($text.Split([string[]]@($fault[2]), [StringSplitOptions]::None).Count -ne 2) { throw "$($fault[1]) must say once: $($fault[2])" }
     New-Item -ItemType Directory -Force -Path "$planted\$($fault[0])" | Out-Null
     [IO.File]::WriteAllText("$planted\$($fault[0])\$($fault[1])", $text.Replace($fault[2], $fault[3]))
-    Copy-Item -LiteralPath "$helper\rt_trace.cs_6_5.hlsl" -Destination "$planted\$($fault[0])" -Force
+    foreach ($kernel in 'rt_trace.cs_6_5.hlsl', 'rt_seen_cloth.hlsl') {
+      if ($kernel -ne $fault[1]) { Copy-Item -LiteralPath "$helper\$kernel" -Destination "$planted\$($fault[0])" -Force }
+    }
   }
   $shaders = @(
     @('truth', "$PSScriptRoot\truth.hlsl", @()),
@@ -47,6 +60,16 @@ if (-not $NoCompile) {
     @('trace_no_disk', "$planted\no_disk\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_glint_8', "$planted\glint_8\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_mark_fault', "$planted\mark\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
+    @('trace_sheet_fault', "$planted\sheet\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
+    @('trace_awning_fault', "$planted\awning\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
+    @('trace_holes_fault', "$planted\holes\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
+    @('seen', "$helper\rt_seen_cloth.hlsl", @()),
+    @('seen_cull', "$planted\seen_cull\rt_seen_cloth.hlsl", @('-I', $helper)),
+    @('seen_whole', "$planted\seen_whole\rt_seen_cloth.hlsl", @('-I', $helper)),
+    @('seen_any', "$planted\seen_any\rt_seen_cloth.hlsl", @('-I', $helper)),
+    @('seen_skin', "$planted\seen_skin\rt_seen_cloth.hlsl", @('-I', $helper)),
+    @('seen_turned', "$planted\seen_turned\rt_seen_cloth.hlsl", @('-I', $helper)),
+    @('finish_sheet_fault', "$planted\sheet\rt_nrd_finish.hlsl", @('-D', 'NRD_FINISH_SUN', '-D', 'NRD_FINISH_VIEW_Z', '-I', $helper)),
     @('front', "$helper\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN')),
     @('front_skin_fault', "$planted\skin\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN', '-I', $helper)),
     @('finish', "$helper\rt_nrd_finish.hlsl", @('-D', 'NRD_FINISH_SUN', '-D', 'NRD_FINISH_VIEW_Z')))
@@ -64,6 +87,12 @@ if (-not $NoCompile) {
   $words = [regex]::Matches([IO.File]::ReadAllText("$helper\rt_d3d12.hpp"), '(?s)\n(  static constexpr uint32_t RECORD_MASKED = 1;.+?\n  static constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS GeometryFlags\(.+?\n  \}\r?\n)')
   if ($words.Count -ne 1) { throw "rt_d3d12.hpp must say GeometryFlags once, not $($words.Count) times" }
   [IO.File]::WriteAllText("$testBuild\geometry_flags.inc", $words[0].Groups[1].Value)
+  # The helper's own answer to which words the trace gets for cloth, cut out; and with the texture asked for by the colour alone (S11's fault).
+  $words = [regex]::Matches([IO.File]::ReadAllText("$helper\rt_d3d12.hpp"), '(?s)\n(    constexpr uint32_t COLOURED = .+?\n    const bool tint_guides = [^\n]+\n)')
+  $asked = 'tint_ && (coloured || sun_sheets)'
+  if ($words.Count -ne 1 -or -not $words[0].Groups[1].Value.Contains($asked)) { throw 'rt_d3d12.hpp: the words for the sun through cloth not found' }
+  [IO.File]::WriteAllText("$testBuild\cloth_words.inc", $words[0].Groups[1].Value)
+  [IO.File]::WriteAllText("$testBuild\cloth_words_fault.inc", $words[0].Groups[1].Value.Replace($asked, 'tint_ && coloured'))
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $testBuild
@@ -95,6 +124,10 @@ try {
   if ($Part -in 'all', 'built_in') {
     & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin built_in
     if ($LASTEXITCODE -ne 0) { throw 'SIGMA without history: test failed' }
+  }
+  if ($Part -in 'all', 'seen') {
+    & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin seen
+    if ($LASTEXITCODE -ne 0) { throw 'The pixels that show an awning: test failed' }
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
