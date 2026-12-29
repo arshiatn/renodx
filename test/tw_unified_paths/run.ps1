@@ -662,7 +662,20 @@ $mutants = @(
   @{ N = 265; Gate = 40; File = 'rt_core.hpp'; What = 'the bounce''s limit at the game''s look'; Anchor = '&& runtime.settings.reflection_squared_lobe && runtime.settings.reflection_material)'
      Edit = '&& runtime.settings.reflection_squared_lobe && (runtime.settings.reflection_material || tw_unified_mutant == 265))' }
   @{ N = 266; Gate = 40; File = 'rt_scene.hpp'; What = 'the tester''s limit left out'; Anchor = '((sliders.reflection_limit_test > 0.f) ?'
-     Edit = '((sliders.reflection_limit_test > 0.f && tw_unified_mutant != 266) ?' }
+     Edit = '((sliders.reflection_limit_test > 0.f && tw_unified_mutant != 266) ?' },
+  # The graphics card's memory on the page.
+  @{ N = 338; Gate = 41; File = 'dlaa_bridge.hpp'; What = 'an evaluation reads the helper''s word on the memory'; Anchor = 'internal::ReadMemory(false);'
+     Edit = 'internal::ReadMemory(tw_unified_mutant == 338);' },
+  @{ N = 339; Gate = 41; File = 'dlaa_bridge.hpp'; What = 'the helper''s word stands for ten seconds'; Anchor = 'bridge.short_memory.Found(now, 1000);'
+     Edit = 'bridge.short_memory.Found(now, (tw_unified_mutant == 339 ? ShortMemory::WINDOW_MS : 1000));' },
+  @{ N = 340; Gate = 41; File = 'dlaa_bridge.hpp'; What = 'the cause read at the word''s end alone'; Anchor = 'word.find(RAYS_OFF_MEMORY) != std::string_view::npos'
+     Edit = '(tw_unified_mutant == 340 ? word.ends_with(RAYS_OFF_MEMORY) : word.find(RAYS_OFF_MEMORY) != std::string_view::npos)' },
+  @{ N = 341; Gate = 41; File = 'graphics_page.hpp'; What = 'a small card told to lower its rows'; Anchor = 'return dlaa_bridge::MemoryShort() && !(ray_traced() && dlaa_bridge::LowMemory());'
+     Edit = 'return dlaa_bridge::MemoryShort() && (tw_unified_mutant == 341 || !(ray_traced() && dlaa_bridge::LowMemory()));' },
+  @{ N = 342; Gate = 41; File = 'dlaa_bridge.hpp'; What = 'rays off latched'; Anchor = 'bridge.rays_off.store(word.starts_with(RAYS_OFF), std::memory_order_relaxed);'
+     Edit = 'if (tw_unified_mutant != 342 || word.starts_with(RAYS_OFF)) bridge.rays_off.store(word.starts_with(RAYS_OFF), std::memory_order_relaxed);' },
+  @{ N = 343; Gate = 41; File = 'dlaa_bridge.hpp'; What = 'a picture the card has not used yet called one without room'; Anchor = 'if (places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {'
+     Edit = 'if (tw_unified_mutant == 343 ? places[index] != DXGI_RESIDENCY_FULLY_RESIDENT : places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'

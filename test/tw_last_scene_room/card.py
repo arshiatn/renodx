@@ -139,7 +139,8 @@ VALID = '    if (last_scene_goes) {\n      GiveLastSceneBack();\n'
 MASK = '    di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN | dlaa_bridge::RT_DI_OK_SHORT_HISTORY\n'
 ENDS = '      EndClusterWaits();\n    }\n'
 DI_CLEARS = "the trace's other values stay.\n    di_ok_.fetch_and(~(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN));\n"
-PLACED = '    if (placed_growing_.valid() && placed_growing_.wait_for('
+PLACED = '    if (placed_growing_.valid() && (grows_now || Lockstep() || placed_growing_.wait_for('
+PLACED_NOW = '    const bool grows_now = placed_needs > placed_capacity_ && '
 LANDED = '        need_event_ = "a placed room growth";\n'
 CLUSTERS_LAND = '    if (cluster_growing_.valid() && cluster_growing_.wait_for('
 INSIDE = '    bool room_grows_now = tiled_pools_ && clusters_;\n'
@@ -236,6 +237,7 @@ LAB = (
     (ENDS, ENDS.replace('EndClusterWaits();', 'if (!LabFault(L"back")) EndClusterWaits();')),
     (DI_CLEARS, DI_CLEARS + '    if (LabFault(L"sun")) di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_SHORT_HISTORY);\n'),
     (PLACED, PLACED.replace('placed_growing_.valid() &&', 'placed_growing_.valid() && !(LabIs(L"late") && scene_turn_ != 1) &&')),
+    (PLACED_NOW, PLACED_NOW + '!(LabIs(L"late") && scene_turn_ != 1) && '),
     (LANDED, LANDED + '''        lab_landed_ = scene_;
         LabSay(std::format("a larger placed room in the turn of set {}", scene_turn_));
 '''),
