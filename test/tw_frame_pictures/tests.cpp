@@ -178,10 +178,12 @@ static int JudgeFrame(const std::string& folder, const std::string& arms, const 
   for (const auto& event : frame.manifest["events"]) {
     if (event["name"] != "draw") continue;
     const json& host = event["host"];
-    const auto& code = frame.copies[host["ps"]["shader"].get<size_t>()].subresources[0].data;
-    const uint32_t hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
-    if (std::ranges::find(nv::BLUR_SHADERS, hash) != nv::BLUR_SHADERS.end()) {
-      events.blurs[event["index"]] = hash;
+    if (const int shader = host["ps"]["shader"]; shader >= 0) {  // below 0: a draw into the depth alone
+      const auto& code = frame.copies[static_cast<size_t>(shader)].subresources[0].data;
+      const uint32_t hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
+      if (std::ranges::find(nv::BLUR_SHADERS, hash) != nv::BLUR_SHADERS.end()) {
+        events.blurs[event["index"]] = hash;
+      }
     }
     if (events.blurs.size() == 2 && events.fog < 0 && event["index"].get<int>() == events.blurs.rbegin()->first + 1) {
       events.fog = event["index"];
