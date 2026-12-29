@@ -26,13 +26,19 @@ float3 FFX_SSSR_LoadWorldSpaceNormal(int2 pixel) { return normalize(2.f * t_norm
 // The game's cube is not filtered by roughness: its sharpest level at every one, as its own pass reads it.
 float3 FFX_SSSR_SampleEnvironmentMap(float3 direction, float perceptual_roughness) { return Environment(direction, own_place); }
 
+// The world's place of what the depth holds at `pixel`, in the game's units.
+float3 PlaceAt(uint2 pixel)
+{
+  const float2 uv = (float2(pixel) + 0.5f) * InverseRenderSize();
+  const float4 place = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), t_pyramid.Load(int3(pixel, 0)), 1.f), InvViewProjection());
+  return camera_position + place.xyz / place.w * g_units_per_metre;
+}
+
 // Once per thread, before AMD's function.
 void PrepareThread(uint2 pixel)
 {
   own_pixel = pixel;
-  const float2 uv = (float2(pixel) + 0.5f) * InverseRenderSize();
-  const float4 place = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), t_pyramid.Load(int3(pixel, 0)), 1.f), InvViewProjection());
-  own_place = camera_position + place.xyz / place.w * g_units_per_metre;
+  own_place = PlaceAt(pixel);
 }
 
 #endif  // SRC_GAMES_TWATTILA_SSR_AMD_SCENE_HLSLI_
