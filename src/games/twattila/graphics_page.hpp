@@ -2010,9 +2010,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
 #endif
     page.Add(method_slider);
     add_rays_notes(section, [b] { return AoMethodOf(b) >= AO_RAYS; });
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     // Right under Path-Traced Ambient (ATN 2026-11-17): its reflections' occlusion (Attila, Thrones: ssr00 / ssr01 by the
     // rays' specular-occlusion lobe), its own conditions kept.
     page.Take({.match = "PathTracedReflectionOcclusion", .section = section, .shown = ao_is(AO_PATHS), .only_some_games = true});
+#endif
     page.Take({.match = "Darker shading behind trees and objects: raise Thickness. Lighter around spears: lower it.", .section = section, .shown = gtvbao,
                .label = "Darker shading behind trees and objects: raise Thickness (More Options). Lighter around spears: lower it."});
     page.Take({.match = "ao-presets", .section = section, .shown = gtvbao});
@@ -2376,7 +2378,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // In Attila 64 (ReSTIR PT is a method) the haze lies on the Light Bounce's paths too.
       page.Take({.match = "RayTracedReflectionFog", .section = section, .shown = [b, rays, gi_traced] { return rays() || (b.unified && gi_traced()); }, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionLobe", .section = section, .shown = rays, .only_some_games = true});
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       page.Take({.match = "RayTracedSpecularOcclusion", .section = section, .shown = always, .label = b.texts->specular_occlusion_label});
+#endif
       page.Take({.match = "RayTracedSkipGameReflections", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSharpReflections", .section = section, .shown = rays, .only_some_games = true});
     }

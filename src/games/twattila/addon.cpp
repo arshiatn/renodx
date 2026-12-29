@@ -996,7 +996,9 @@ static_assert(std::ranges::all_of(ANIMATION_PAGE_COUNTS, [](int pages) {
 float small_soldiers_as_sprites = 0.f;
 float sprite_size = 20.f;  // pixels on screen
 float ssr_denoiser = 1.f;  // ssr_hiz.hpp: the resolve's history
+#if !defined(RENODX_TW_TRACED_GI_FORM)
 float path_reflection_occlusion = 1.f;  // Path-Traced Reflection Occlusion (ssr00 / ssr01's reflection_occlusion)
+#endif
 // The game's sizes x 2^this (graphics_hooks.hpp shadow_map). The port: plugin_block.h INI_SHADOW_MAP_SIZE's numbers.
 float shadow_map_size = 0.f;
 constexpr float STEADY_SHADOW_MAPS_DEFAULT = 1.f;
@@ -2716,6 +2718,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::rt_material::surfaces.grass_fade = (1.f / twattila::grass_fade::internal::height_distance) - 1.f;
   twattila::rt_material::surfaces.leaf_light = rt_sliders.leaf_light * 0.01f;
 #endif
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  shader_injection.reflection_occlusion = 1.f;  // whole wherever it is traced (rt_scene.hpp SettingsOf)
+#else
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
   // row keeps it whole).
   // Not under whole reflections, whose rays bring what it stands for.
@@ -2723,6 +2728,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                     && !(rt_settings.reflections && rt_settings.reflection_squared_lobe);
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_occlusion = reflections_occluded ? path_reflection_occlusion : 1.f;
+#endif
   if constexpr (ATTILA64) {
     twattila::late_light::OnPresent();
   }
@@ -3609,6 +3615,7 @@ void ConfigureAddon() {
         .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
     });
   }
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
   // Path-Traced Ambient's AO is white, the game's reflections had no occlusion; ssr00 / ssr01 take the specular occlusion
   // at this strength (0: none, as the game, and nothing traced for it; test/tw_thrones_ssr part I).
@@ -3623,10 +3630,11 @@ void ConfigureAddon() {
       .max = 1.f,
       .format = "%.2f",
       .is_visible = [] {
-        return !(ATTILA64 && rt_sliders.reflections != 0.f) && twattila::rt_scene::PathsBringSky(rt_sliders) && rt_sliders.specular_occlusion == 0.f
+        return twattila::rt_scene::PathsBringSky(rt_sliders) && rt_sliders.specular_occlusion == 0.f
                && twattila::feature_settings::Upscaling(aa_sliders);
       },
   });
+#endif
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
           .key = "ssr_quality",
@@ -5620,18 +5628,15 @@ bool AttachAddon() {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedPathTorchLight", saved) && saved != 0.f;
     });
-    // On in every ray-traced preset until the rays reflected whole: nobody's own choice can be told from it.
-    twattila::graphics_page::ClearSavedRows(18, {"RayTracedSpecularOcclusion"}, "Attila64SettingsRevision", [](const std::string& preset) {
-      float saved = 0.f;
-      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSpecularOcclusion", saved) && saved != 1.f;
-    });
-    // A saved Game's Look is the old default's, as 17's.
+    // A saved Game's Look is the old default's, as 17's. (18 stood here: Ray-Traced Specular Occlusion, now ReflectionOcclusionRevision.)
     twattila::graphics_page::ClearSavedRows(19, {"RayTracedTorchLight"}, "Attila64SettingsRevision", [](const std::string& preset) {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedTorchLight", saved) && saved != 1.f;
     });
     // Light Through Leaves was a hidden Off / On that nothing read: whatever is saved is no choice of the player's.
     twattila::graphics_page::ClearSavedRows(1, {"RayTracedLeafLight"}, "LeafLightRevision");
+    // The reflections' occlusion has no setting any more: nothing reads what either row saved.
+    twattila::graphics_page::ClearSavedRows(1, {"RayTracedSpecularOcclusion", "PathTracedReflectionOcclusion"}, "ReflectionOcclusionRevision");
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).
     twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");

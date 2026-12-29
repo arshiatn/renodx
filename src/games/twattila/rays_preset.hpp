@@ -122,7 +122,7 @@ inline const Values RAYS_PRESET = {
     {"RayTracedWaterSteady", 1.f},
 #if !defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedWaterSoft", 1.f},
-    // Not in Attila 64: the whole reflections' rays bring what it stands for.
+    // No row in Attila 64 (rt_scene.hpp SettingsOf).
     {"RayTracedSpecularOcclusion", 1.f},
 #endif
     {"WaterClarity", 1.f},

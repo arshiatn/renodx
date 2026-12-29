@@ -501,13 +501,20 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
+#endif
   settings.lights_collected = settings.local_lights || bounce_pt_full || (PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light);
   // Without the rays' reflections, whose lobe comes first, the guides tell Ray Reconstruction the roughness real torches shine by
   // (tw_point_light.hlsli TwPointLightNvidiaShine) [NV: DLSS-RR guide 3.4.4: the surface's linear roughness].
   settings.reflection_squared_lobe = settings.reflection_squared_lobe
                                      || (settings.torch_real && settings.local_lights && !settings.reflections && dlaa_bridge::bridge.reconstructing && internal::TorchShines());
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The occlusion of the screen's reflections, while the paths bring the sky and no AO is drawn; the rays' own need none once they stand whole. No
+  // setting [NV: RTXPT 1.9.0 IntroSample.cpp:172, IntroSampleUI.cpp:50 and :394; DeferredLightingCombine.hlsl:82-87, always whole].
+  settings.specular_occlusion = path_ambient && !(settings.reflections && settings.reflection_squared_lobe);
+#endif
   return settings;
 }
 
@@ -4348,6 +4355,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
             .is_visible = [] { return !internal::WholeReflections(); },
         },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
         new renodx::utils::settings::Setting{
             .key = "RayTracedSpecularOcclusion",
             .binding = &sliders->specular_occlusion,
@@ -4367,6 +4375,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             // The whole reflections' rays bring what the occlusion stands for.
             .is_visible = [sliders] { return !internal::WholeReflections() || sliders->reflections == 0.f; },
         },
+#endif
     });
   }
   settings->insert(settings->end(), {

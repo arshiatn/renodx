@@ -5,6 +5,9 @@
 - Changed (64-bit): the **Vignette** slider is gone: this game never draws one.
 - Changed (64-bit): **Mirror Screen Edges**, **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows are gone.
   The first was never NVIDIA's or Bend's, the other two never reached a banner in this game. The ray-traced Coloured Shadows stay.
+- Changed (64-bit): **Path-Traced Reflection Occlusion** and **Ray-Traced Specular Occlusion** are gone. While Global Illumination is
+  ray-traced or path-traced, corners always mirror less sky, in full, as NVIDIA does it. With any other Global Illumination the Ambient
+  Occlusion you picked darkens the reflections; ray-traced reflections need none. (Not run in game.)
 - Changed (64-bit): **Ray-Traced AO Rate** has two steps: Every pixel and Half Resolution (NVIDIA). A saved Quarter becomes Half Resolution:
   as many rays at 100% render scale, fewer and faster below it.
 - Changed (64-bit): **Grass Shadow Range** is gone: Grass Ray Tracing Range alone says how far grass counts, for reflections and bounced
@@ -177,7 +180,7 @@
   its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
-- Changed: **Path-Traced Reflection Occlusion** and **Ray-Traced Specular Occlusion** look round the surface up to 50 m, as NVIDIA's
+- Changed: the ray-traced occlusion of reflections looks round the surface up to 50 m, as NVIDIA's
   RTXPT does, instead of 10 m along the reflection. Armour and walls seen from above keep much more of their shine (they lost
   nearly all of it to the ground under them); ground near a wall loses a little. Where rays draw the reflection nothing is
   darkened, as before. (Not run in game.)

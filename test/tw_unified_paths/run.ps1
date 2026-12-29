@@ -226,8 +226,10 @@ $mutants = @(
      Edit = '(tw_unified_mutant != 104 && PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)' },
   @{ N = 105; Gate = 19; File = 'rt_core.hpp'; What = 'the torches read, their list thrown away'; Anchor = '(settings.local_lights ? settings.all_lights : settings.lights_collected);'
      Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 105));' },
-  @{ N = 106; Gate = 14; File = 'addon.cpp'; What = 'Specular Occlusion''s old On left'; Anchor = '"RayTracedSpecularOcclusion", saved) && saved != 1.f;'
-     Edit = '"RayTracedSpecularOcclusion", saved) && (saved != 1.f || tw_unified_mutant == 106);' },
+  @{ N = 106; Gate = 14; File = 'addon.cpp'; What = 'a saved Specular Occlusion left'; Anchor = '{"RayTracedSpecularOcclusion", "PathTracedReflectionOcclusion"}, "ReflectionOcclusionRevision");'
+     Edit = '{(tw_unified_mutant == 106 ? "None" : "RayTracedSpecularOcclusion"), (tw_unified_mutant == 306 ? "None" : "PathTracedReflectionOcclusion")}, "ReflectionOcclusionRevision");' },
+  # 306's edit is mutant 106's line.
+  @{ N = 306; Gate = 14; File = 'addon.cpp'; What = 'a saved Path-Traced Reflection Occlusion left'; Anchor = '(tw_unified_mutant == 306 ? '; Edit = '(tw_unified_mutant == 306 ? ' },
   @{ N = 107; Gate = 21; File = 'rt_core.hpp'; What = 'the ground''s normals kept on water that was not traced'; Anchor = 'bridge.normals_bent && runtime.water_traced;'
      Edit = 'bridge.normals_bent && (runtime.water_traced || tw_unified_mutant == 107);' },
   @{ N = 108; Gate = 21; File = 'rt_core.hpp'; What = 'whole behind guides without their lobe and marks'; Anchor = 'environment_side != 0 && runtime.settings.reflection_squared_lobe && internal::host.guides_written();'

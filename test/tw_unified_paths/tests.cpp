@@ -1472,6 +1472,8 @@ static bool SavedFiles(Scene* /*scene*/) {
   constexpr const char* REFLECTION_RAYS_LAST = "1";
   constexpr const char* LEAF_LIGHT_REVISION = "LeafLightRevision";  // Light Through Leaves' own
   constexpr const char* LEAF_LIGHT_LAST = "1";
+  constexpr const char* REFLECTION_OCCLUSION_REVISION = "ReflectionOcclusionRevision";  // the reflections' occlusion's own
+  constexpr const char* REFLECTION_OCCLUSION_LAST = "1";
   const auto start = [&](const char* revision, const Saved& saved) {
     config.clear();
     if (revision != nullptr) {
@@ -1484,10 +1486,11 @@ static bool SavedFiles(Scene* /*scene*/) {
     }
     RunRevisions();
   };
-  // Every preset holds exactly `wanted`, all four revisions are the last ones, and the next start changes nothing.
+  // Every preset holds exactly `wanted`, all five revisions are the last ones, and the next start changes nothing.
   const auto left = [&](const char* what, const Saved& wanted) {
     std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}, {{global, BATTLE_REVISION}, BATTLE_LAST},
-                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}, {{global, LEAF_LIGHT_REVISION}, LEAF_LIGHT_LAST}};
+                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}, {{global, LEAF_LIGHT_REVISION}, LEAF_LIGHT_LAST},
+                                                                  {{global, REFLECTION_OCCLUSION_REVISION}, REFLECTION_OCCLUSION_LAST}};
     for (const auto& preset : presets) {
       for (const auto& [key, value] : wanted) {
         all[{preset, key}] = value;
@@ -1518,8 +1521,8 @@ static bool SavedFiles(Scene* /*scene*/) {
   // From revision 14 only the torches' row and the battle rows fall: a cache turned off since 13 was a choice.
   start("14", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"SoldiersAhead", "0"}});
   ok = left("the torches' old default", {{"RayTracedSharc", "0"}}) && ok;
-  // From revision 18 Torch Light alone.
-  start("18", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"RayTracedTorchLight", "1"}});
+  // From revision 18 Torch Light and the reflections' occlusion alone, the latter whatever is saved.
+  start("18", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"RayTracedTorchLight", "1"}, {"RayTracedSpecularOcclusion", "0"}, {"PathTracedReflectionOcclusion", "0.5"}});
   ok = left("Torch Light's old default", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}}) && ok;
   start(nullptr, {});
   ok = left("a new player", {}) && ok;
@@ -1539,7 +1542,8 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"Radiance Cache Detail 40", {{"RayTracedSharcDetail", "1"}}, {{"RayTracedSharcDetail", "1"}}},
            Case{"the torches on", {{"RayTracedPathTorchLight", "1"}}, {{"RayTracedPathTorchLight", "1"}}},
            Case{"the torches' real light", {{"RayTracedTorchLight", "0"}}, {{"RayTracedTorchLight", "0"}}},
-           Case{"Specular Occlusion off", {{"RayTracedSpecularOcclusion", "0"}}, {{"RayTracedSpecularOcclusion", "0"}}},
+           Case{"Specular Occlusion off", {{"RayTracedSpecularOcclusion", "0"}}, {}},
+           Case{"Path-Traced Reflection Occlusion off", {{"PathTracedReflectionOcclusion", "0"}}, {}},
            Case{"4 Light Bounce Rays, the old default", {{"RayTracedLightBounceRays", "4"}}, {}},
            Case{"2 Light Bounce Rays", {{"RayTracedLightBounceRays", "2"}}, {{"RayTracedLightBounceRays", "2"}}},
            Case{"Reflection Rays at every pixel, the old default", {{"ssr_rays", "0"}}, {}},
