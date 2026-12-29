@@ -992,12 +992,15 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
     return 0.f;
 #endif
   }
+  const float3 direction = to_vertex / max(vertex_distance, 1e-6f);
   // The matte sky from one place for every kind of surface: each place is a whole copy of it in the program, and a pass makes two moves.
-  const float3 sky_direction = PtSkyVertexDirection(vertex, surface);
+  // A shiny surface asks it by the direction of its shares: PtSkyVertexDirection's, divided by the bare length, has other last bits on the
+  // card, with every sum as written too (test\tw_rt_pt part sky_same).
+  float3 sky_direction = direction;
+  if (!PtShines(surface)) sky_direction = PtSkyVertexDirection(vertex, surface);
   float3 sky = 0.f;
   if (to_sky && (PT_FIRST_SKY || !PtShines(surface))) sky = PtSkyToward(surface, sky_direction);
   if (PtShines(surface)) {
-    const float3 direction = to_vertex / max(vertex_distance, 1e-6f);
     const PtShares shares = PtSharesOf(surface, PtLobesOf(surface), direction);
     float3 matte_light = radiance;
     float3 shine_light = radiance;
@@ -1005,7 +1008,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
     precise const float3 shiny_target = max((shares.matte * matte_light + shares.shine * shine_light) * left, 0.f);
     return shiny_target;
   }
-  float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f)) : 0.f;
+  float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, direction) : 0.f;
 #if !defined(MUTANT_SENDERS_SKY)
   if (to_sky) radiance = RAB_IsSurfaceValid(surface) ? sky : PtLeavingPart(sky, sky_direction, lobe);
 #endif
