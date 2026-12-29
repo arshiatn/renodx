@@ -1437,7 +1437,8 @@ constexpr uint64_t AMBIENT_REPLACED_FRAMES = 30;
 // the light without the game's ambient): 2 kept frames, 1 - (N / (N + 1))^2 unmoved light where the resolve's history
 // holds N frames (torch_pair::SunDraw::history_frames; 9.8% at 19, 7.5% at 25). Under Ray Reconstruction the resolve
 // keeps no history (light_bounce.hpp Update): a kept frame is the last raw bounce whole, the same noise to RR twice
-// (R-2142's hold line). Under AMBIENT_REPLACED_FRAMES: a kept run never resets PathFrames.
+// (R-2142's hold line). Under AMBIENT_REPLACED_FRAMES: a kept run never resets PathFrames. A bounce without the
+// paths' sky is kept for as many frames (Runtime::bounced_plain).
 constexpr uint64_t PATHS_KEPT_FRAMES = dlaa_bridge::PATH_KEEP_LIGHT_FRAMES - 1;
 
 // A held Light Bounce (TraceLightBounce `held`) repeats the frame before: the caller's history, which keeps N / (N + 1)
@@ -2029,6 +2030,7 @@ struct Runtime {
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
   std::vector<std::array<float, 4>> bounced_lights;  // the lights whose own light it holds (lights_in_bounce 1), else none
+  bool bounced_plain = false;             // it holds no light that the game draws itself in a missed frame: no paths' sky, not those lights'
   bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
   bool bounce_resolved = false;           // the last rays' bounce is in objects.resolved_bounce, not in the caller's `traced`
   uint64_t held_history_frame = UINT64_MAX;  // the frame that shows the caller's history though the bounce is there (TraceLightBounce)
@@ -7925,7 +7927,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       // ambient light in again (RaysBounceLately), shows it once more and the paths' sky comes a present later (`hold`).
       runtime.plain_resolves = UINT64_MAX;
     }
-    if (!traced_kept || (!replacing && !torches_dark) || !torches_once || runtime.bounce_size != std::array{width, height}
+    // A bounce without the paths' sky and those lights stands for a miss as long as one with them: the game draws both itself. Not where
+    // this frame's request was to bring the sky (path_ambient_on; a caller starts its average anew there), nor with the row off. [OURS, as
+    // the kept bounce itself: NVIDIA's samples trace in every frame they draw.]
+    const bool plain = runtime.settings.light_bounce && runtime.bounced_plain && !runtime.path_ambient_on && RaysBounceLately();
+    if (!traced_kept || (!replacing && !torches_dark && !plain) || !torches_once || runtime.bounce_size != std::array{width, height}
         || runtime.bounce_scale != scale) {
       return false;
     }
@@ -8121,6 +8127,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   runtime.bounce_resolved = resolved;
   runtime.bounced_frame = runtime.frame;
   runtime.applied_bounce_frame = runtime.frame;
+  runtime.bounced_plain = !runtime.path_ambient_on && runtime.lights_in_bounce != 1;
   runtime.bounced_lights.clear();
   if (runtime.lights_in_bounce == 1) {
     runtime.bounced_lights.assign(runtime.lights.begin(),

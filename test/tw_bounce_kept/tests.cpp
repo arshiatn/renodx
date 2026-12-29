@@ -16,7 +16,7 @@
 //   uncounted one); 350 REFUSE, 351 no rays, 352 REFUSE (the third miss: not kept). S4 400-403 REFUSE. S5 450-469 REFUSE.
 //   S6 520 the caller's target made again (flag false, cleared to 0), REFUSE. S11 540 the bounce 1600 x 900 (the render
 //   scale), REFUSE; 541 on traced at 1600 x 900; 545 REFUSE at scale 3 (the scale alone differs). S7 560-599
-//   Path-Traced Ambient off, 570 REFUSE, 600 on again. S8 650 a new helper scene (W2 = 799). S0 799 REFUSE (the
+//   Path-Traced Ambient off, 570 REFUSE (kept: no sky in it), 600 on again. S8 650 a new helper scene (W2 = 799). S0 799 REFUSE (the
 //   warm-up's last frame). S10 900 REFUSE through the direct callers' 6-argument call (traced_kept false). S13 902
 //   REFUSE. S14 910, 911, 912, 914, 916, 918 REFUSE. S15 row off 950-969, 970 on with the target made. S16 row off
 //   1050-1069, 1070 on at 1280 x 720 from 1070. S17 row off 1150-1169, no call at 1169, 1170 on. S18a row off
@@ -30,9 +30,9 @@
 // Part 1c (B11): no bounce kept from `traced` as the denoiser goes off where the last one was resolved at every pixel (M41).
 // Part 1d (R-2433): Torch and Fire Light from Path Tracing without Path-Traced Ambient, frames 1-60: while the rays'
 // bounce came the frame before, the trace makes the torches dark for the game's light draws (Trace's lights_in_bounce 1,
-// set here as it sets it). 10 REFUSE; 20-22 REFUSE; 30 no rays; 40-49 their shadow alone (3), 45 REFUSE. T1: a frame with
+// set here as it sets it). 10 REFUSE; 20-22 REFUSE; 30 no rays; 40-49 their shadow alone (3), 40 and 45 REFUSE. T1: a frame with
 // dark torches shows a rays' bounce, at most two frames old. T2: the misses with lit torches take the screen-space bounce:
-// 22, 30 and 45, no others. T3: the first miss counted, the second not. T4: no paths' sky counted from a bounce without it.
+// 22, 30 and 40, no others (45: the last bounce has none of their light, so it is kept). T3: the first miss counted, the second not. T4: no paths' sky counted from a bounce without it.
 // Part 1f (N1): 1 to 20 missed frames in a row, then traced again: how often the sky is in a frame's first sun draws (the game's, where
 // it stays in, and the share of the paths' in the history shown). Under Ray Reconstruction, and where the caller forgets the rays'
 // bounce as fast (SunDraw::forgets_rays): once, but for the frame after exactly two misses (the last one still showed the sky: twice).
@@ -45,6 +45,8 @@
 // Part 1g (C1): a missed bounce on a camera cut keeps nothing of the old view's: the game's ambient light stays.
 // Part 1h (N4): Path-Traced Ambient off for some frames while the rays' bounce goes on, then on again: that frame is held where the caller's
 // history holds no more than 46 % of the sky any more: behind 15 frames without it at 19 frames of history, 20 at 25, 39 at 50.
+// Part 1i (Q1): three misses (refused, no rays, refused) behind a bounce without the paths' sky: it stands for the first two, path traced
+// or ray traced; not one with the sky as its row goes off, nor any as the Light Bounce goes off.
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
@@ -417,6 +419,7 @@ int main() {
     core::runtime.bounce_call_frame = UINT64_MAX;
     core::runtime.bounce_call_layout = {};
     core::runtime.held_history_frame = UINT64_MAX;
+    core::runtime.bounced_plain = false;
   };
   start_again();
   uint64_t direct_b9 = 0;
@@ -446,7 +449,7 @@ int main() {
   // Part 1d.
   start_again();
   {
-    const std::set<uint64_t> torches_refused = {10, 20, 21, 22, 45};
+    const std::set<uint64_t> torches_refused = {10, 20, 21, 22, 40, 45};
     std::set<uint64_t> dark_unlit;
     std::set<uint64_t> screen_space;
     uint64_t dark_frames = 0;
@@ -494,7 +497,7 @@ int main() {
     Print("T1 dark torches without their light", dark_unlit);
     CHECK("T1", dark_unlit.empty() && dark_frames >= 40);
     Print("T2 the screen-space bounce shown", screen_space);
-    CHECK("T2", screen_space == (std::set<uint64_t>{22, 30, 45}));
+    CHECK("T2", screen_space == (std::set<uint64_t>{22, 30, 40}));
     CHECK("T3", applied_after == (std::array<uint64_t, 3>{10, 20, 20}));
     CHECK("T4", sky_counted == 0);
   }
@@ -697,6 +700,55 @@ int main() {
       std::printf("Part 1h: a history of %.0f frames, %llu without the sky: held %d\n", history_frames, off, held ? 1 : 0);
       CHECK("N4", held == (off >= first_held));
     }
+  }
+  // Part 1i (Q1).
+  struct NoSky {
+    const char* name;
+    bool path_tracing;
+    bool sky_before;             // the paths' sky in the bounces before the misses, its row off from the first miss on
+    bool bounce_off;             // the Light Bounce's row off in the misses
+    std::array<float, 3> shown;  // frames 6 to 8: the traced frame shown, -1 the screen-space stand-in
+  };
+  for (const NoSky& play : {NoSky{"path traced", true, false, false, {5.f, 5.f, -1.f}}, NoSky{"ray traced", false, false, false, {5.f, 5.f, -1.f}},
+                            NoSky{"the sky's row goes off", true, true, false, {-1.f, -1.f, -1.f}},
+                            NoSky{"the Light Bounce goes off", true, false, true, {-1.f, -1.f, -1.f}}}) {
+    start_again();
+    {
+      const std::unique_lock lock(core::runtime.mutex);
+      core::runtime.lights_in_bounce = 0;
+      core::runtime.bounced_lights.clear();
+      if (play.sky_before) {
+        core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
+        core::runtime.bounced_frame = 0;
+      }
+    }
+    clear_traced(-1.f);
+    bool traced_rays = false;
+    std::array<float, 3> shown = {};
+    for (uint64_t frame = 1; frame <= 8; ++frame) {
+      const bool miss = frame >= 6;
+      twattila::rt_scene::Settings settings = {};
+      settings.light_bounce = !(play.bounce_off && miss);
+      settings.path_tracing = play.path_tracing;
+      settings.path_ambient = play.sky_before && !miss;
+      twattila::rt_scene::Update(settings);
+      if (frame != 7) {
+        const std::unique_lock lock(core::runtime.mutex);
+        core::runtime.traced_frame = frame;
+      }
+      next_answer.store(miss ? Answer::REFUSE : Answer::TRACE);
+      request_sky.store(-1);
+      bool held = frame != 1;
+      traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held);
+      if (!traced_rays) clear_traced(-1.f);
+      if (miss) {
+        shown[frame - 6] = read_texel();
+      } else {
+        CHECK("Q1", traced_rays && request_sky.load() == (play.sky_before ? 1 : 0));
+      }
+    }
+    std::printf("Part 1i: %s: the misses show %.0f %.0f %.0f\n", play.name, shown[0], shown[1], shown[2]);
+    CHECK("Q1", shown == play.shown);
   }
   // Part 7 (P7, R-1652): the paths' sky and the game's, both or none, for the games whose own passes call TraceLightBounce.
   {
@@ -987,14 +1039,14 @@ int main() {
   Print("B2 kept", kept);
   Print("B2 not kept", not_kept);
   std::set<uint64_t> expected_kept = Frames({{300, 301}, {350, 351}, {400, 401}, {450, 451}, {910, 911}, {1450, 1451}});
-  expected_kept.insert({200, 250, 902, 914, 916, 918});
-  CHECK("B2", kept == expected_kept && kept.size() == 18);
+  expected_kept.insert({200, 250, 570, 902, 914, 916, 918});
+  CHECK("B2", kept == expected_kept && kept.size() == 19);
   for (const uint64_t frame : kept) {
     CHECK("B2", at(frame).a == static_cast<float>(at(frame).bounced));
   }
   std::set<uint64_t> expected_not_kept = Frames({{402, 403}, {452, 469}, {1452, 1465}});
-  expected_not_kept.insert({352, 520, 540, 545, 570, 799, 900, 912, 1566, 1664});
-  CHECK("B2", not_kept == expected_not_kept && not_kept.size() == 44);
+  expected_not_kept.insert({352, 520, 540, 545, 799, 900, 912, 1566, 1664});
+  CHECK("B2", not_kept == expected_not_kept && not_kept.size() == 43);
   std::printf("  B2 poison seen %llu\n", poison_seen);
   CHECK("B2", poison_seen == 0);
   Print("B3 dark before", dark_before);
@@ -1017,7 +1069,7 @@ int main() {
   std::printf("  B9 frames whose bounced_frame is not the last traced one: %llu\n", b9_violations);
   CHECK("B9", b9_violations == 0);
   Print("B10 RaysBounceLately off the old rule", lately_differs);
-  CHECK("B10", lately_differs == (std::set<uint64_t>{201, 251, 301, 351, 401, 451, 903, 911, 915, 917, 919, 1451}));
+  CHECK("B10", lately_differs == (std::set<uint64_t>{201, 251, 301, 351, 401, 451, 571, 903, 911, 915, 917, 919, 1451}));
 
   // R6, part 1b: the direct callers' request, R_pre and R_post as today's.
   uint64_t direct_request_mismatches = 0;
