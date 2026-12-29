@@ -1623,16 +1623,17 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .key = "RayTracedTorchDi",
             .binding = &b.rt->torch_di,
             .value_type = SettingValueType::BOOLEAN,
-            .default_value = 0.f,
-            .label = "Path-Traced Torch Light (Experimental)",
+            .default_value = rt_scene::TORCH_DI_DEFAULT,
+            .label = "Path-Traced Torch Light",
             .section = section,
-            .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few rays, picked among all of them.\n"
-                       "Set Torch and Fire Shadow Lights to 128 or All: at 32 it hardly changes the picture. Torch light then\n"
-                       "has no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
-                       "Needs DLSS Ray Reconstruction (NVIDIA RTX cards)."
+            .tooltip = "Torches, fires and lamps light the world by rays, NVIDIA's way (RTXDI): all of them, with soft shadows.\n"
+                       "Cleaned by DLSS Ray Reconstruction, else by NVIDIA's NRD, which loses some of their light and needs\n"
+                       "much more video memory. Corners near torches are lighter; a little grain can show where many fires burn.\n"
+                       "Off: the game lights them itself, without shadows.\n"
+                       "Not tested on AMD and Intel cards yet."
                        + part_of_unified,
             .labels = {"Off", "On"},
-            .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
+            .is_enabled = [torches_work, unified_on] { return torches_work() && !unified_on(); },
             .is_visible = more_lights,
         });
         page.Add(new Setting{

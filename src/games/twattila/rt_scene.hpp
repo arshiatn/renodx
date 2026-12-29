@@ -102,6 +102,8 @@ constexpr float SHARC_DEFAULT = 1.f;
 // Torch Light in Path-Traced GI: the lights asked at every surface a path meets, the cache's update too [NV: RTXPT 1.9.0
 // PathTracerHandleHit.hlsli:443 HandleNEE, PathTracerSHaRC.hlsli:360; RTXDI FullSample LightingPasses.cpp:58-59].
 constexpr float PATH_TORCH_LIGHT_DEFAULT = 1.f;
+// Path-Traced Torch Light: every light by rays, whichever denoiser runs [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:890-898, :1472-1480].
+constexpr float TORCH_DI_DEFAULT = 1.f;
 // Ray-Traced AO as NVIDIA's: one ray [NV: RTXPT 1.9.0 IntroSample/RTAOTrace.hlsl:88] for every 2 x 2 pixels [NV: AORenderer.cpp:189-190].
 constexpr float AMBIENT_RAYS_DEFAULT = 1.f;
 constexpr float AMBIENT_RATE_DEFAULT = 2.f;
@@ -109,6 +111,7 @@ constexpr float AMBIENT_RATE_DEFAULT = 2.f;
 // The other add-ons keep theirs: several send no G-buffer normal at the trace, and their own ambient filter runs over NVIDIA's.
 constexpr float SHARC_DEFAULT = 0.f;
 constexpr float PATH_TORCH_LIGHT_DEFAULT = 0.f;
+constexpr float TORCH_DI_DEFAULT = 0.f;
 constexpr float AMBIENT_RAYS_DEFAULT = 2.f;
 constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 #endif
@@ -168,7 +171,7 @@ struct Sliders {
   float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
   float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
-  float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
+  float torch_di = TORCH_DI_DEFAULT;  // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float torch_quality = 0.f;       // Torch Light Quality (the same hosts' row after it): 0 Standard, 1 Unbiased, 2 Ultra
   float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's
   float torch_brightness = graphics_page::TORCH_BRIGHTNESS_DEFAULT;  // Torch Brightness: its row after that one, percent

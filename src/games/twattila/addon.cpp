@@ -5641,6 +5641,11 @@ bool AttachAddon() {
     });
     // Light Through Leaves was a hidden Off / On that nothing read: whatever is saved is no choice of the player's.
     twattila::graphics_page::ClearSavedRows(1, {"RayTracedLeafLight"}, "LeafLightRevision");
+    // On by default since NVIDIA's torch light runs on every card: a saved Off is the old default's.
+    twattila::graphics_page::ClearSavedRows(1, {"RayTracedTorchDi"}, "TorchLightRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedTorchDi", saved) && saved != 0.f;
+    });
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).
     twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");

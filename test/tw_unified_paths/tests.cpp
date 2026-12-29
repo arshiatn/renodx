@@ -966,6 +966,28 @@ static bool PageInTheMode(Scene* /*scene*/) {
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   page::ChooseAo(rows.bindings, page::AO_PATHS);
   EXPECT(as_without() && enabled("RayTracedTorchDi") && enabled("RayTracedLightShadowRatio") && !enabled("RayTracedColouredShadows"));
+  // Path-Traced Torch Light can be switched whoever cleans its light, only not without rays.
+  for (const float chosen : {1.f, 0.f}) {
+    for (const bool refused : {false, true}) {
+      for (const float denoiser : {1.f, 0.f}) {
+        for (const float amd : {0.f, 1.f, 2.f}) {
+          rows.aa.ray_reconstruction = chosen;
+          bridge_api::bridge.rr_refused = refused;
+          rows.rays.denoiser = denoiser;
+          rows.rays.denoiser_fsr = amd;
+          const bool switches = enabled("RayTracedTorchDi");
+          rows.rays.sun_shadows = 0.f;
+          const bool without_rays = enabled("RayTracedTorchDi");
+          rows.rays.sun_shadows = 1.f;
+          bridge_api::bridge.rr_refused = false;
+          EXPECT(switches && !without_rays);
+        }
+      }
+    }
+  }
+  rows.aa.ray_reconstruction = 1.f;
+  rows.rays.denoiser = core::Sliders{}.denoiser;
+  rows.rays.denoiser_fsr = core::Sliders{}.denoiser_fsr;
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   EXPECT(!enabled("RayTracedColouredShadows"));
   EXPECT(std::ranges::none_of(GREYED, enabled));
@@ -1374,13 +1396,16 @@ static bool NvidiaDefaults(Scene* scene) {
   };
   const Wanted own = {{"RayTracedSharc", 1.f}, {"RayTracedSharcDetail", 2.f}, {"RayTracedPathSkyApart", 0.f}, {"RayTracedAORays", 1.f},
                       {"RayTracedAOQuarter", 2.f}, {"RayTracedWaterSoft", 1.f}, {"RayTracedLightBounceRays", 1.f},
-                      {"RayTracedPathTorchLight", 1.f}};
+                      {"RayTracedPathTorchLight", 1.f}, {"RayTracedTorchDi", 1.f}};
   const bool first_start = as_wanted("a first start", own);
   press("Reset");
   const bool reset = as_wanted("Reset", own);
   press("RT/PT");
   const bool preset = as_wanted("RT/PT", own)
-                      && as_wanted("RT/PT", {{"RayTracedSharcUpdates", 1.f}, {"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 0.f}, {"RayTracedTorchDi", 0.f}});
+                      && as_wanted("RT/PT", {{"RayTracedSharcUpdates", 1.f}, {"RayTracedReflectionReuse", 0.f}});
+  // Every torch with NVIDIA's own, in place of a count of the mod's.
+  const auto writes = [](std::string_view key) { return std::ranges::find(page::RAYS_PRESET, key, &std::pair<std::string, float>::first) != std::end(page::RAYS_PRESET); };
+  const bool torches_preset = writes("RayTracedTorchDi") && !writes("RayTracedLightCount") && !writes("RayTracedLightImportance");
   // What the helper gets of the button, once the paths bring the sky: the torches on what a path meets with it.
   scene->settings = core::SettingsOf(rows.rays, rows.aa, 1.f);
   std::optional<Words> bounce;
@@ -1396,7 +1421,7 @@ static bool NvidiaDefaults(Scene* scene) {
   const core::Settings asked_for = core::SettingsOf(rows.rays, rows.aa, 1.f);
   const bool sent = asked_for.ambient_half && !asked_for.ambient_quarter && asked_for.ambient_rays == 1u && asked_for.sharc && !asked_for.path_sky_apart;
   renodx::utils::settings::settings = &Page().settings;
-  return first_start && reset && preset && torches_sent && again && sent;
+  return first_start && reset && preset && torches_preset && torches_sent && again && sent;
 }
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -1417,6 +1442,8 @@ static bool SavedFiles(Scene* /*scene*/) {
   constexpr const char* REFLECTION_RAYS_LAST = "1";
   constexpr const char* LEAF_LIGHT_REVISION = "LeafLightRevision";  // Light Through Leaves' own
   constexpr const char* LEAF_LIGHT_LAST = "1";
+  constexpr const char* TORCH_LIGHT_REVISION = "TorchLightRevision";  // Path-Traced Torch Light's own
+  constexpr const char* TORCH_LIGHT_LAST = "1";
   const auto start = [&](const char* revision, const Saved& saved) {
     config.clear();
     if (revision != nullptr) {
@@ -1429,10 +1456,11 @@ static bool SavedFiles(Scene* /*scene*/) {
     }
     RunRevisions();
   };
-  // Every preset holds exactly `wanted`, all four revisions are the last ones, and the next start changes nothing.
+  // Every preset holds exactly `wanted`, all five revisions are the last ones, and the next start changes nothing.
   const auto left = [&](const char* what, const Saved& wanted) {
     std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}, {{global, BATTLE_REVISION}, BATTLE_LAST},
-                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}, {{global, LEAF_LIGHT_REVISION}, LEAF_LIGHT_LAST}};
+                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}, {{global, LEAF_LIGHT_REVISION}, LEAF_LIGHT_LAST},
+                                                                  {{global, TORCH_LIGHT_REVISION}, TORCH_LIGHT_LAST}};
     for (const auto& preset : presets) {
       for (const auto& [key, value] : wanted) {
         all[{preset, key}] = value;
@@ -1453,7 +1481,7 @@ static bool SavedFiles(Scene* /*scene*/) {
   const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedPathSkyApart", "1"}, {"RayTracedAORays", "2"},
                      {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}, {"RayTracedPathTorchLight", "0"},
                      {"RayTracedSpecularOcclusion", "1"}, {"RayTracedTorchLight", "1"}, {"SoldiersAhead", "0"}, {"CachedParticleCount", "0"}, {"StepPiecesFirst", "0"},
-                     {"PackRows", "0"}, {"EarlySoldierSort", "0"}, {"PartCopyWide", "0"}};
+                     {"PackRows", "0"}, {"EarlySoldierSort", "0"}, {"PartCopyWide", "0"}, {"RayTracedTorchDi", "0"}};
   const Saved others = {{"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}};
   // From every revision that was ever on a player's PC, and the one just before this block's.
   for (const char* revision : {"4", "8", "9", "10", "12"}) {
@@ -1483,6 +1511,10 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"the cache on", {{"RayTracedSharc", "1"}}, {{"RayTracedSharc", "1"}}},
            Case{"Radiance Cache Detail 40", {{"RayTracedSharcDetail", "1"}}, {{"RayTracedSharcDetail", "1"}}},
            Case{"the torches on", {{"RayTracedPathTorchLight", "1"}}, {{"RayTracedPathTorchLight", "1"}}},
+           Case{"Path-Traced Torch Light off, the old default", {{"RayTracedTorchDi", "0"}}, {}},
+           Case{"Path-Traced Torch Light on", {{"RayTracedTorchDi", "1"}}, {{"RayTracedTorchDi", "1"}}},
+           Case{"the rows of the mod's own torch rays", {{"RayTracedLightImportance", "1"}, {"RayTracedLightSteady", "1"}, {"RayTracedLightCount", "0"}, {"RayTracedLightRange", "50"}},
+                {{"RayTracedLightImportance", "1"}, {"RayTracedLightSteady", "1"}, {"RayTracedLightCount", "0"}, {"RayTracedLightRange", "50"}}},
            Case{"the torches' real light", {{"RayTracedTorchLight", "0"}}, {{"RayTracedTorchLight", "0"}}},
            Case{"Own Sky Rays off", {{"RayTracedPathSkyApart", "0"}}, {{"RayTracedPathSkyApart", "0"}}},
            Case{"Specular Occlusion off", {{"RayTracedSpecularOcclusion", "0"}}, {{"RayTracedSpecularOcclusion", "0"}}},
@@ -1502,9 +1534,11 @@ static bool SavedFiles(Scene* /*scene*/) {
   config[{presets[0], "SoldiersAhead"}] = "0";
   config[{presets[0], "ssr_rays"}] = "0";
   config[{presets[0], "RayTracedLeafLight"}] = "0";
+  config[{presets[0], "RayTracedTorchDi"}] = "0";
   RunRevisions();
   ok = config.contains({presets[0], "RayTracedSharc"}) && config.contains({presets[0], "RayTracedPathTorchLight"}) && config.contains({presets[0], "SoldiersAhead"})
-       && config.contains({presets[0], "ssr_rays"}) && config.contains({presets[0], "RayTracedLeafLight"}) && ok;
+       && config.contains({presets[0], "ssr_rays"}) && config.contains({presets[0], "RayTracedLeafLight"})
+       && config.contains({presets[0], "RayTracedTorchDi"}) && ok;
   // Each number higher than the one before it: a lower one would never run.
   ok = std::ranges::is_sorted(ATTILA64_REVISIONS, std::less_equal<int>{}) && std::ranges::rbegin(ATTILA64_REVISIONS)[0] == std::stoi(LAST) && ok;
   config.clear();
