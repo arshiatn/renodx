@@ -1882,7 +1882,7 @@ static bool SavedFiles(Scene* /*scene*/) {
   const std::string global = renodx::utils::settings::global_name;
   const std::array presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
   constexpr const char* REVISION = "Attila64SettingsRevision";
-  constexpr const char* LAST = "19";
+  constexpr const char* LAST = "21";
   constexpr const char* BATTLE_REVISION = "BattleRowsRevision";  // the battle rows' own
   constexpr const char* BATTLE_LAST = "2";
   constexpr const char* REFLECTION_RAYS_REVISION = "ReflectionRaysRevision";  // Reflection Rays' own
@@ -1944,6 +1944,13 @@ static bool SavedFiles(Scene* /*scene*/) {
   // From revision 18 Torch Light and the reflections' occlusion alone, the latter whatever is saved.
   start("18", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"RayTracedTorchLight", "1"}, {"RayTracedSpecularOcclusion", "0"}, {"PathTracedReflectionOcclusion", "0.5"}});
   ok = left("Torch Light's old default", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}}) && ok;
+  // From revision 19 the far trees' row alone: a saved On is no choice between Sun Only and Every Ray, a saved Off is one.
+  start("19", {{"RayTracedTorchLight", "1"}, {"RayTracedFarTreeShadows", "1"}});
+  ok = left("Far Tree Shadows on", {{"RayTracedTorchLight", "1"}}) && ok;
+  start("19", {{"RayTracedFarTreeShadows", "0"}});
+  ok = left("Far Tree Shadows off", {{"RayTracedFarTreeShadows", "0"}}) && ok;
+  start("21", {{"RayTracedFarTreeShadows", "1"}});
+  ok = left("Far Trees in Ray Tracing at Sun Only", {{"RayTracedFarTreeShadows", "1"}}) && ok;
   start(nullptr, {});
   ok = left("a new player", {}) && ok;
   struct Case {
