@@ -435,6 +435,11 @@ int main(int argc, char** arguments) {
   bridge.input_width = WIDTH;
   bridge.input_height = HEIGHT;
   bridge.ray_tracing = true;
+  // Where the corners go without the shared pieces, which this host does not ask for.
+  const D3D11_TEXTURE2D_DESC corners_desc = {.Width = bridge_api::RT_TRANSFER_WIDTH, .Height = bridge_api::RT_TRANSFER_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                             .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&corners_desc, nullptr, &bridge.rt_vertices.texture))
+          && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_vertices.texture.Get(), nullptr, &bridge.rt_vertices.uav)));
   static std::atomic_uint32_t helper_takes = 1;  // 0: a request it answers and does not carry out
   std::thread helper([&] {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0) {
