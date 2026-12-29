@@ -94,6 +94,11 @@
 //        again. Fault: counts.
 // loses  the hits' materials switched off (the helper's word) in the present behind a leaf drawn after the trace: the leaf goes, no request names its
 //        corners, and drawn again with materials it comes in with them. Fault: late_kept.
+// The corners go into the shared pieces (rt_pieces.hpp), as with every player of Attila 64; the stand-in helper says that it reads them:
+// pieces  a house stands, the materials come: its corners' values are its own, written beside its draw, also in a frame with more corners than the shared
+//        texture held, and the soldiers drawn around it keep their corners. No piece has room: nothing is told, the next frame brings them. Faults:
+//        added_nowhere, texture_room.
+// pieces_late  a blended leaf behind the trace writes over nothing that a later request of the frame reads, and is in no request. Fault: late_in_pieces.
 // tests.exe <cell> <folder of the game's shaders, *.cso>: that cell's bars alone; all: every one. Exit 1: a bar failed. 3: the test's own setup.
 
 // As addon.cpp.
@@ -434,6 +439,9 @@ int main(int argc, char** arguments) {
   std::thread helper([&] {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0) {
       shared.evaluated = helper_takes;
+      if (shared.rt_piece_test[0].number != 0) {
+        shared.rt_piece_answer = (shared.rt_piece_test[0].number << bridge_api::RT_PIECE_ANSWER_SHIFT) | bridge_api::RT_PIECE_READS;
+      }
       shared.done_value = shared.value;
       SetEvent(bridge.done);
     }
@@ -2167,7 +2175,86 @@ int main(int argc, char** arguments) {
   leaf_frame({}, {{losing, NEAR_LEAF, BLENDED_LEAF}});
   leaf_frame({}, {});
   Bar("materials again: it comes in with its corners", material::surfaces.On() && shared.rt_capture_count == 1 && corners_own(losing));
+
   target = false;
+  cell = "pieces";
+  const Object stood = object_of(5007.f, 33);
+  const Object near_leaf = object_of(5008.f, 24);
+  auto& pieces = bridge.pieces;
+  {
+    // As from the game's start: the buffer of the way without pieces is not there.
+    const std::unique_lock lock(runtime.mutex);
+    core::internal::host.corner_pieces = true;
+    runtime.objects.captured.Reset();
+    runtime.objects.captured_srv.Reset();
+  }
+  refuse(true);
+  for (uint32_t frame = 0; frame < 8 && !core::internal::InPieces(); ++frame) {
+    present();
+    trace();
+  }
+  present();
+  REQUIRE(core::internal::InPieces() && !material::surfaces.On());
+  // The corners of the last request's captures, one capture behind the other, are those of `objects`.
+  const auto streamed_own = [&](std::initializer_list<const Object*> objects) {
+    std::vector<std::array<uint32_t, 4>> rows;
+    for (const auto& capture : std::span(shared.rt_captures).first(shared.rt_capture_count)) {
+      const auto corners = read_back(pieces.At(capture.first_vertex).buffer.Get(), capture.first_vertex & bridge_api::RT_PIECE_CORNER, capture.vertex_count);
+      rows.insert(rows.end(), corners.begin(), corners.end());
+    }
+    size_t corners = 0;
+    size_t own = 0;
+    for (const Object* const object : objects) {
+      for (uint32_t corner = 0; corner < object->corners; ++corner, ++corners) {
+        const float x = (object->number * 100.f) + static_cast<float>(corner % 3 == 1);
+        own += (corners < rows.size() && rows[corners][0] == std::bit_cast<uint32_t>(x)) ? 1u : 0u;
+      }
+    }
+    std::printf("  %u captures with %zu corners in the pieces, %zu their own\n", shared.rt_capture_count, rows.size(), own);
+    return own == corners && rows.size() == corners;
+  };
+  REQUIRE(draw(stood, 0, &wrapped) == 1);
+  trace();
+  const uint64_t stood_key = shared.rt_captures[0].key;
+  REQUIRE(streamed_own({&stood}) && !held_of(stood_key).corners);
+  refuse(false);
+  present();
+  REQUIRE(material::surfaces.On());
+  REQUIRE(draw(unit, 2, nullptr) == 1 && draw(stood, 0, &wrapped) == 0);
+  draw(last_unit, 2, nullptr);  // into the first one's capture or its own
+  trace();
+  Bar("a mesh that stands gets its own corners' values beside its draw", added_own(stood, stood_key) && held_of(stood_key).corners);
+  Bar("the soldiers drawn before and behind it have their own corners", streamed_own({&unit, &last_unit}));
+  come_back();
+  {
+    // As in a large battle: more corners than the way without pieces has room for.
+    const std::unique_lock lock(runtime.mutex);
+    runtime.captured_vertices = core::internal::MAX_VERTICES;
+  }
+  REQUIRE(draw(stood, 0, &wrapped) == 0);
+  trace();
+  Bar("also in a frame with more corners than the shared texture held", added_own(stood, stood_key));
+  come_back();
+  for (uint32_t place = pieces.Next(stood.corners); place != twattila::rt_pieces::NO_PLACE; place = pieces.Next(stood.corners)) {
+    pieces.Take(pieces.At(place).corners - pieces.At(place).used);
+  }
+  REQUIRE(draw(stood, 0, &wrapped) == 0);
+  trace();
+  Bar("no piece has room for its positions: it stands in its place, no values are told", shared.rt_added_count == 0 && stands_bare(stood_key));
+  present();
+  REQUIRE(draw(stood, 0, &wrapped) == 0);
+  trace();
+  Bar("the next frame brings them", added_own(stood, stood_key));
+
+  cell = "pieces_late";
+  present();
+  REQUIRE(draw(unit, 2, nullptr) == 1);
+  trace();
+  Bar("CONTROL: the soldier's corners at the frame's trace are its own", streamed_own({&unit}));
+  draw_leaves({{near_leaf, NEAR_LEAF, BLENDED_LEAF}});
+  Bar("a blended leaf drawn behind the trace leaves them to the frame's later requests", streamed_own({&unit}));
+  leaf_frame({}, {});
+  Bar("and is in no request, for there is no second set to hold it", shared.rt_capture_count == 0);
   }
 
   cell = "full";

@@ -144,6 +144,8 @@ $Faults = @(
   @{ Name = 'counts'; Cell = 'room'; From = 'static_cast<internal::FrameCounts&>(runtime) = std::exchange(runtime.late_counts, {});'; To = 'static_cast<internal::FrameCounts&>(runtime) = {}; runtime.late_counts = {};' }
   # Materials switched off in a present: the lists of the draws behind the last trace stay.
   @{ Name = 'late_kept'; Cell = 'loses'; From = "    internal::ForgetLostCaptures();`n    internal::ClearCaptures();`n    for (auto& known"; To = '    for (auto& known' }
+  # The shared pieces. Wiring: a draw behind the trace streams over what the frame's later requests read.
+  @{ Name = 'late_in_pieces'; Cell = 'pieces_late'; From = "`n          || InPieces())) {"; To = ')) {' }
 )
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($Only.Count) {
