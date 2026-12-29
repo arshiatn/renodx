@@ -111,7 +111,9 @@ void TestBuffers() {
   if (ID3D11UnorderedAccessView* const larger = pieces.SmokeView(twattila::rt_pieces::SMOKE_CORNERS)) larger->GetDesc(&view);
   Check(view.Buffer.NumElements == twattila::rt_pieces::SMOKE_CORNERS * 4 && pieces.Smoke().corners == twattila::rt_pieces::SMOKE_CORNERS && pieces.Smoke().number != number,
         "a higher setting: a larger one with a number of its own");
+  ComPtr<ID3D11UnorderedAccessView> last_view = pieces.SmokeView(600);
   pieces.LetGoAll();
+  Check(last_view.Reset() == 0, "the smoke's view goes with the list: nothing but the wait for the last request holds its buffer");
   pieces.Tell(shared.get());
   bool empty = shared->rt_rows_buffer.number == 0 && shared->rt_smoke_buffer.number == 0;
   for (const auto& piece : shared->rt_pieces) empty = empty && piece.number == 0;

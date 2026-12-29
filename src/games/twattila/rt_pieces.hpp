@@ -308,6 +308,11 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     return (Smoke().corners >= corners) ? smoke_view_.Get() : nullptr;
   }
 
+  // The smoke's view with its buffer, which it would hold.
+  void LetGoAll() {
+    PieceTable::LetGoAll();
+    smoke_view_.Reset();
+  }
   // The game made its device anew: the old one's buffers go.
   void LeaveOthers(ID3D11Device* device) {
     if (device_ && device_.Get() != device) ForgetDevice();
