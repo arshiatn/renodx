@@ -27,7 +27,9 @@
 #include <include/reshade.hpp>
 
 #include "src/games/twattila/graphics_page.hpp"
+#include "src/games/twattila/lighting_settings.hpp"
 #include "src/games/twattila/rt_scene.hpp"
+#include "src/games/twattila/shared.h"
 
 namespace feature = twattila::feature_settings;
 namespace page = twattila::graphics_page;
@@ -212,6 +214,21 @@ int main() {
     check(as_expected, std::string(row.key) + " is gone: a saved value acts in no preset");
 #else
     check(as_expected, std::string(row.key) + " stays in the other games, with the saved value");
+#endif
+  }
+  // Exact Depth Samples, a row of the lighting's list.
+  {
+    config.clear();
+    for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, "ssao_exact_depth", 1.f);
+    auto* const data = new ShaderInjectData{};
+    auto* const rows = new std::vector<settings::Setting*>;
+    twattila::lighting_settings::Append(rows, data);
+    settings::settings = rows;
+    settings::LoadSettings(presets[0]);
+#if defined(TRACED_GI_FORM)
+    check(settings::FindSetting("ssao_exact_depth") == nullptr && data->ssao_exact_depth == 0.f, "ssao_exact_depth is gone: a saved value acts in no preset");
+#else
+    check(settings::FindSetting("ssao_exact_depth") != nullptr && data->ssao_exact_depth == 1.f, "ssao_exact_depth stays in the other games, with the saved value");
 #endif
   }
   // Gone in every game.

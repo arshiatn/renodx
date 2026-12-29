@@ -84,7 +84,13 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
             const std::function<bool()>& traced = {}) {
   constexpr bool AO_SCALES = requires(const ShaderInjection& injection) { injection.ssao_scale; };
   constexpr bool AO_TEMPORAL = requires(const ShaderInjection& injection) { injection.ssao_temporal; };
+  // Not in the 64-bit Attila: NVIDIA's bias in its GT-VBAO (bitmask_ssao.hlsli AO_NVIDIA_NORMAL) already keeps open ground from
+  // shading itself; the field stays 0.
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  constexpr bool AO_EXACT_DEPTH = false;
+#else
   constexpr bool AO_EXACT_DEPTH = requires(const ShaderInjection& injection) { injection.ssao_exact_depth; };
+#endif
   using renodx::utils::settings::Setting;
   using renodx::utils::settings::SettingValueType;
   using Values = std::vector<std::pair<std::string, float>>;

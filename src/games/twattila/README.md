@@ -343,6 +343,7 @@
 - Changed (64-bit): **Softer Water Reflections** is gone: calm water mirrors exactly, as NVIDIA does it, and costs one ray. (Not run in
   game.)
 - Changed (64-bit): **Short Ray Light Fix** is gone. SHaRC Radiance Cache, on by default, does this already.
+- Changed (64-bit): **Exact Depth Samples** is gone: NVIDIA's guard against ground shading itself is always on.
 - Changed (64-bit): **Water Ray Reconstruction Guide** is gone: always NVIDIA's.
 - **Rays a Pixel**: Ray-Traced AO's row hides without Ray-Traced AO and while traced Global Illumination brings the sky's light, Global
   Illumination's without traced Global Illumination and with ReSTIR PT, Reflections' where ReSTIR PT with Ray Reconstruction makes them too.

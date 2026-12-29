@@ -45,7 +45,10 @@ if (-not $scene.Contains($waterStart)) { throw 'the start value of Softer Water 
 # The rows of rt_scene.hpp and graphics_page.hpp by their keys: those files leave more than rows out of the 64-bit Attila.
 $graphics = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\graphics_page.hpp')) -replace "`r`n", "`n"
 $goneRays = 'RayTracedWaterSoft', 'RayTracedPathShortRange', 'RayTracedGrassShadowRange', 'RayTracedSpecularOcclusion'
-$goneRows = 3 + @($goneRays).Count
+$goneRows = 4 + @($goneRays).Count
+$lighting = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\lighting_settings.hpp')) -replace "`r`n", "`n"
+$exactGone = "#if defined(RENODX_TW_TRACED_GI_FORM)`n  constexpr bool AO_EXACT_DEPTH = false;"
+if (-not $lighting.Contains($exactGone)) { throw 'the gone row of lighting_settings.hpp is not found' }
 $place = "          .parse = [](float place) { return (place != 0.f) ? 2.f : 0.f; },`n"
 $rate = "          .default_value = 1.f,`n          .label = `"Ray-Traced AO Rate`","
 if (-not $scene.Contains($place) -or -not $scene.Contains($rate)) { throw 'the two places of Ray-Traced AO Rate are not found' }
@@ -58,14 +61,15 @@ foreach ($key in $goneRays) {
   $sceneBack = [regex]::Replace($sceneBack, $made, '#if 1')
   $graphicsBack = [regex]::Replace([regex]::Replace($graphicsBack, $made, '#if 1'), $taken, '#if 1')
 }
-foreach ($plant in @(@{ Name = 'fault_back'; Text = $sliders.Replace($gone, '#if 1'); Scene = $sceneBack; Graphics = $graphicsBack },
-    @{ Name = 'fault_start'; Text = $sliders.Replace($start, '  float banner_light = 0.35f;'); Scene = $scene.Replace($waterStart, '  float water_soft = 1.f;').Replace($rate, $rate.Replace('1.f', 'AMBIENT_RATE_DEFAULT')); Graphics = $graphics })) {
+foreach ($plant in @(@{ Name = 'fault_back'; Text = $sliders.Replace($gone, '#if 1'); Scene = $sceneBack; Graphics = $graphicsBack; Lighting = $lighting.Replace($exactGone, $exactGone.Replace('#if defined(RENODX_TW_TRACED_GI_FORM)', '#if 0')) },
+    @{ Name = 'fault_start'; Text = $sliders.Replace($start, '  float banner_light = 0.35f;'); Scene = $scene.Replace($waterStart, '  float water_soft = 1.f;').Replace($rate, $rate.Replace('1.f', 'AMBIENT_RATE_DEFAULT')); Graphics = $graphics; Lighting = $lighting })) {
   $folder = Join-Path $testBuild "$($plant.Name)\src\games\twattila"
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
   Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.hpp') -Destination $folder -Force
   Set-Content -LiteralPath (Join-Path $folder 'feature_settings.hpp') -Value $plant.Text -Encoding utf8
   Set-Content -LiteralPath (Join-Path $folder 'rt_scene.hpp') -Value $plant.Scene -Encoding utf8
   Set-Content -LiteralPath (Join-Path $folder 'graphics_page.hpp') -Value $plant.Graphics -Encoding utf8
+  Set-Content -LiteralPath (Join-Path $folder 'lighting_settings.hpp') -Value $plant.Lighting -Encoding utf8
 }
 foreach ($build in @(@{ Exe = 'saved_rows'; Source = 'tests.cpp'; Define = @() }, @{ Exe = 'rarer_rows'; Source = 'rarer_rows.cpp'; Define = @() },
     @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') },
