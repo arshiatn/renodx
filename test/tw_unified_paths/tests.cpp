@@ -2924,6 +2924,7 @@ static bool NrdTorches(Scene* scene) {
     bool stands = true;
     bool cut = false;                           // the game's word for a camera cut, at a move below the limit: none on the way back
     bool torch_refused = false;                 // the trace takes no torch: the game lights them
+    bool real_starts = false;                   // Torch Light has just become Real: the trace tells it as a cut (rt_core.hpp Update)
   };
   const auto passes = [&](const Row& row) {
     Present(scene, row.cut ? 1.f : 0.f);
@@ -2969,7 +2970,7 @@ static bool NrdTorches(Scene* scene) {
     const auto torch = Asked(4);
     const std::shared_lock lock(runtime.mutex);
     const bool game = runtime.lights_back_frame == runtime.frame || runtime.di_frame != runtime.frame;
-    const bool ok = trace.has_value() && trace->di == ((row.torch_refused ? uint32_t{bridge_api::RT_DI_UNIFIED} : TRACE) | (row.cut ? uint32_t{bridge_api::RT_DI_RESET} : 0u))
+    const bool ok = trace.has_value() && trace->di == ((row.torch_refused ? uint32_t{bridge_api::RT_DI_UNIFIED} : TRACE) | ((row.cut || row.real_starts) ? uint32_t{bridge_api::RT_DI_RESET} : 0u))
                     && kinds == row.kinds && strengths && told == row.light && game == row.game
                     && (torch.has_value() ? torch->di : 0u) == row.di && own == (row.light == TorchLight::OWN && runtime.di_frame == runtime.frame);
     if (tw_unified_mutant == 0) {
@@ -2980,6 +2981,7 @@ static bool NrdTorches(Scene* scene) {
   };
   constexpr Row FIRST = {.name = "first", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE, .stands = false};
   constexpr Row NORMAL = {.name = "N", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE};
+  constexpr Row REAL_STARTS = {.name = "N, the first with real torches", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE, .real_starts = true};
   // The light draws' list.
   for (int frame = 0; frame < 10; ++frame) {
     Present(scene);
@@ -3199,7 +3201,7 @@ static bool NrdTorches(Scene* scene) {
     core::internal::point_light_readback.frame = runtime.frame + 1;  // as DrawTorches
     return runtime.light_history.Lights().size();
   };
-  const auto view_with_list = [&] {
+  const auto view_with_list = [&](bool real_starts = false) {
     scene->settings.all_lights = true;
     torches = true;
     torches_refused = false;
@@ -3209,7 +3211,7 @@ static bool NrdTorches(Scene* scene) {
       core::internal::point_light_readback.frame = runtime.frame + 1;
     }
     for (int frame = 0; frame < 2; ++frame) {
-      if (!passes(NORMAL) || list_after(std::span(TORCHES).first<2>()) != 2) return false;
+      if (!passes((real_starts && frame == 0) ? REAL_STARTS : NORMAL) || list_after(std::span(TORCHES).first<2>()) != 2) return false;
     }
     return true;
   };
@@ -3228,7 +3230,7 @@ static bool NrdTorches(Scene* scene) {
   scene->settings.light_range = 0.f;
   // Real torches light the view from outside it too.
   scene->settings.torch_real = true;
-  EXPECT(view_with_list());
+  EXPECT(view_with_list(true));
   EXPECT(passes(NORMAL) && list_after({}) == 1);
   torches = false;
   EXPECT(empty_frame("real torches, their draws refused", false));
