@@ -190,13 +190,18 @@ class FaceTest {
     // an unbent one (252, 1.012 %).
     constexpr double LEAST_UNDER = 0.0045;
     const Fault no_rule = {"rt_path.hlsli", "if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {\n      // Under a solid's triangle: no ray", "if (false) {\n      // Under a solid's triangle: no ray"};
+    // The same rays from the camera's side of the triangle: they end on it.
+    const Fault onto_it = {"rt_path.hlsli", "const float3 start = RayStart(ray_origin, face, direction);\n    float3 sample_light = 0.f;\n    if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {\n      // Under a solid's triangle: no ray",
+                           "const float3 start = OffsetRay(ray_origin, face.normal, face.normal);\n    float3 sample_light = 0.f;\n    if (false) {\n      // Under a solid's triangle: no ray"};
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
     struct Look {
       const char* name;
       std::vector<std::string> picture;
       std::optional<Fault> fault;
     };
-    for (const Look& look : {Look{.name = "as it is"}, Look{.name = "the face's own normal", .picture = {"PICTURE_FLAT"}}, Look{.name = "PLANTED no face rule, is found", .fault = no_rule}}) {
+    size_t under = 0;  // of the picture as it is: what each planted fault has to send
+    for (const Look& look : {Look{.name = "as it is"}, Look{.name = "the face's own normal", .picture = {"PICTURE_FLAT"}}, Look{.name = "PLANTED no face rule, is found", .fault = no_rule},
+                             Look{.name = "PLANTED no face rule, onto the triangle, is found", .fault = onto_it}}) {
       Picture picture(gpu_, repository_, include_);
       picture.more_defines = look.picture;
       if (!picture.Create() || !picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P8: the picture");
@@ -236,15 +241,21 @@ class FaceTest {
         if (dark && way[axis] * side <= 0. && std::abs((std::hypot(way[0], way[1], way[2]) / 50000.) - 1.) <= 2e-3) {
           ++none;
         } else {
+          // Before the triangle by more than the numbers' own error, a sixteenth of a ray's step off it (rt_scene.hlsli OffsetRay: the eye's distance / 65536): the ray left it.
+          // A thing that stands on the ground is rightly met less than a millimetre over it.
           const double height = (double{hit[pixel][axis]} - positions[pixel][axis]) * side;
-          if (height >= 1e-3) continue;
-          ++own;
-          if (!look.fault) std::printf("     told: pixel %zu, axis %zu: %.6g m over its triangle, %.6g m long, its start %.6g m over it, light %08X %08X, place %.9g %.9g %.9g\n", pixel, axis, height, std::hypot(way[0], way[1], way[2]), (double{origin[pixel][axis]} - positions[pixel][axis]) * side, light[pixel][0], light[pixel][1], positions[pixel][0], positions[pixel][1], positions[pixel][2]);
+          const double length = std::hypot(way[0], way[1], way[2]);
+          const bool on_it = height <= (double{positions[pixel][3]} + length) / 1048576.;
+          own += on_it ? 1 : 0;
+          if (!look.fault && height < 1e-3) {
+            std::printf("     told: pixel %zu, axis %zu, %s its triangle, %.6g m over it, %.6g m long, from %.9g %.9g %.9g to %.9g %.9g %.9g\n", pixel, axis, on_it ? "on or behind" : "before", height, length, positions[pixel][0], positions[pixel][1], positions[pixel][2], hit[pixel][0], hit[pixel][1], hit[pixel][2]);
+          }
         }
       }
+      if (!look.fault && look.picture.empty()) under = none;
       const std::string text = std::format("P8 the hybrid's first rays, {}: {} of {} end on their own triangle or behind it, {} more would have and were not sent", look.name, own, rays, none);
       if (look.fault) {
-        Check(rays >= 10000 && static_cast<double>(own) > LEAST_UNDER * static_cast<double>(rays) && none == 0, text);
+        Check(rays >= 10000 && static_cast<double>(own) > LEAST_UNDER * static_cast<double>(rays) && own == under && none == 0, text);
       } else {
         Check(rays >= 10000 && own == 0 && (!look.picture.empty() || static_cast<double>(none) > LEAST_UNDER * static_cast<double>(rays)), text);
       }

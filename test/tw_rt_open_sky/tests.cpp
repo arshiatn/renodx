@@ -7130,12 +7130,14 @@ int main(int argc, char** argv) {
         ComPtr<ID3D12Resource> sun;
       };
       const std::array<float, 3> to_sun = {-0.6f, 0.8f, 0.f};
-      const auto look_from = [&](const Vec3& eye, const Vec3& toward, bool wide, bool haze) {
+      // `zero`: the point the places are told from, and the scene with them (a player's: the eye).
+      const auto look_from = [&](const Vec3& eye, const Vec3& toward, bool wide, bool haze, const Vec3& zero = {}) {
         Look look;
+        const Vec3 told_eye = {eye.x - zero.x, eye.y - zero.y, eye.z - zero.z};
         const Vec3 ahead = Normalize({toward.x - eye.x, toward.y - eye.y, toward.z - eye.z});
         const Vec3 right = Normalize(Cross((std::abs(ahead.y) > 0.999) ? Vec3{0.0, 0.0, 1.0} : Vec3{0.0, 1.0, 0.0}, ahead));
         const Vec3 above = Cross(ahead, right);
-        const auto row = [&](const Vec3& axis) { return Texel{static_cast<float>(axis.x), static_cast<float>(axis.y), static_cast<float>(axis.z), static_cast<float>(-Dot(axis, eye))}; };
+        const auto row = [&](const Vec3& axis) { return Texel{static_cast<float>(axis.x), static_cast<float>(axis.y), static_cast<float>(axis.z), static_cast<float>(-Dot(axis, told_eye))}; };
         look.view = {row(right), row(above), Texel{0.f, 0.f, 0.f, 1.f}, row(ahead)};
         look.at.resize(size_t{WIDTH} * HEIGHT);
         std::vector<Texel> normals(look.at.size(), Texel{0.f, 1.f, 0.f, 0.f});
@@ -7151,14 +7153,14 @@ int main(int argc, char** argv) {
               at = mix(eye, 1.0, ray, std::min(down, across));
             }
             const Vec3 way = {at.x - eye.x, at.y - eye.y, at.z - eye.z};
-            look.at[index] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(way, way)))};
+            look.at[index] = {static_cast<float>(at.x - zero.x), static_cast<float>(at.y - zero.y), static_cast<float>(at.z - zero.z), static_cast<float>(std::sqrt(Dot(way, way)))};
           }
         }
         look.places = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, look.at);
         look.normals = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, normals);
         std::vector<Texel> numbers(16);
         numbers[0] = {to_sun[0], to_sun[1], to_sun[2], 1.f};
-        numbers[1] = {static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z), 1.f};
+        numbers[1] = {static_cast<float>(told_eye.x), static_cast<float>(told_eye.y), static_cast<float>(told_eye.z), 1.f};
         numbers[2][3] = 1.f;                                                   // the sun's light is known (light_kept[1])
         for (size_t side = 3; side < 9; ++side) numbers[side] = {0.f, 1.f, 2.f, 1.f};  // the matte light's sky, texel 4's w its scale
         numbers[6][3] = 0.f;
@@ -7645,6 +7647,11 @@ int main(int argc, char** argv) {
         const auto grass_to_eye = tilted(-90.0, 0.0, 2.f);
         const auto behind = tilted(180.0, 0.0, 0.f);
         const auto drawn_plants = columns(DXGI_FORMAT_R32_UINT, [](uint32_t) { return tw_test::DrawnNormal({0.0, 1.0, 0.0}, true); });
+        // The solid's places told from the eye, as a player's, and a ground of the game's size: a ray off a drawn triangle leaves it by 1 / 65536 of its place's distance from
+        // the zero, 0.2 mm here, but 4 um at most in this part's other rooms, whose picture lies round the zero, and it begins 0.1 mm on (the reflections' own 1.4 mm).
+        const Vec3 eye = eye_at(45.0);
+        const Look told_look = look_from(eye, {}, false, false, eye);
+        const Scene told_from_eye = with_quads({}, {{{{-eye.x, -eye.y, -eye.z}, {20.0, 0.0, 0.0}, {0.0, 0.0, 20.0}}}, {{{4.0 - eye.x, 2500.0 - eye.y, -eye.z}, {0.0, 2500.0, 0.0}, {0.0, 0.0, 5000.0}}}});
         CHECK(execute());
         const Surfaces metals = surfaces_of({{0.3f, STONE, 0.4f}, {0.3f, METAL, 0.02f}, {0.6f, STONE, 0.4f}, {0.6f, METAL, 0.02f}});
         for (const Arm& arm : {Arm{nullptr, {}, {}}, Arm{"the shine about the plain normal", {{"const float3 normal = LobeNormal(pixel_normal, shine.plane, shine.view);", "const float3 normal = pixel_normal;"}}, {}},
@@ -7661,10 +7668,13 @@ int main(int argc, char** argv) {
           run.normals = grass_to_eye.Get();
           const double of_grass = shine_of();
           // A solid seen from behind, its triangle drawn: the matte light's normal is turned as the shine's, one ray serves both.
+          const ShineRun plain = run;
           run.normals = behind.Get();
           run.faces = drawn_ground.Get();
+          run.scene = &told_from_eye;
+          run.look = &told_look;
           const double of_solid = shine_of();
-          run.faces = nullptr;
+          run = plain;
           size_t moved = 0;
           for (ID3D12Resource* const triangles : {static_cast<ID3D12Resource*>(nullptr), drawn_plants.Get()}) {  // the game's near leaves and grass have theirs
             for (ID3D12Resource* const plant : {leaf.Get(), grass.Get()}) {
