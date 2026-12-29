@@ -73,7 +73,7 @@ struct MaterialPoint {
   float3 across;
   float3 along;
   float4 instance[4];
-  // The includer's: MaterialUnitLevel of the first UV, the second (MATERIAL_TILED_DIRT) and the world's xz. A map read at one times
+  // The includer's: MaterialUnitLevel of the first UV, the second (MATERIAL_TILED_DIRT, MATERIAL_SECOND_COLOUR) and the world's xz. A map read at one times
   // a scale is as much coarser as the scale's log2 (RTXPT's triangle value is that of the UV a texture is read at
   // [NV: TexLODHelpers.hlsli:146-160], and the game's own derivatives are too).
   float level;
@@ -433,6 +433,11 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     const float clean = inputs.Sample(MATERIAL_MAP_ALPHA_MASK, float3(hit.uv.zw, 0.f), hit.second_level).x;
     colour *= lerp(detail.rgb, 1.f, saturate(clean * lerp(1.f, detail.w, clean)));
   }
+  // As the game does (8F8DCCC5, C547A3BA): over the faction colours, under the fire, whose glow lies where the colour is dark, and the snow.
+  // [NV: Remix bakes the layers of a ground into one colour, as the game puts them together, and leaves a lightmap out where the game's own draw
+  // is told to, for the picture and the rays alike: dxvk-remix a437ee8 documentation/TerrainSystem.md:3, d3d9_device.cpp:7293-7316.] So here:
+  // whatever map the draw has bound, painted dirt or baked shade.
+  if ((form & MATERIAL_SECOND_COLOUR) != 0u) colour *= inputs.Sample(MATERIAL_MAP_SECOND_COLOUR, float3(hit.uv.zw, 0.f), hit.second_level).rgb;
   if ((form & MATERIAL_WIND) != 0u) {
     // Burning cloth: its damage, then each of its points burns in its turn, from the alpha's low end.
     const float damage = hit.instance[2].y;

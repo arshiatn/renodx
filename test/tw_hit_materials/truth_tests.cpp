@@ -2,7 +2,7 @@
 // vanilla's and TDD's, on the GPU: each drawn once from its pack's bytes over planted textures, constants and inputs.
 // P1 each shader draws: its inputs at their registers, a sixteenth of the texels or more written, every written one finite.
 // P2 the same values twice: the same texels within 1e-4 (the driver may run one of two compiled variants).
-// P3 the campaign's fog of war on, and s_ambient_map (baked light) not white: each changes only the colour, and only in
+// P3 the campaign's fog of war on, and s_ambient_map (the second colour map) white: each changes only the colour, and only in
 //    shaders that read it (vanilla 81 and 16, TDD 145 and 32: the design's section 1b), and the colour sum of 2 terrain
 //    accumulators, their first target (the design's "normal of 2": its count took every first target for a normal).
 // P4 CONTROL: the reflectance read from another channel differs on every decoded writer but the game's wireframe view's five
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
   size_t other_sums = 0;  // P5: writers the list and the shader disagree on
   std::array<std::array<size_t, 2>, 4> roles = {};  // P6: tried, and not as the name says
   size_t wrong_channel = 0;
-  // By set (vanilla, TDD): the writers whose colour the fog and the baked light change, and the accumulators whose colour sum
+  // By set (vanilla, TDD): the writers whose colour the fog and the second colour map change, and the accumulators whose colour sum
   // the fog does.
   std::array<size_t, 2> fog = {};
   std::array<size_t, 2> fog_sums = {};
@@ -237,14 +237,14 @@ int main(int argc, char** argv) {
     }
     for (const bool shroud : {true, false}) {
       const bool reads = reflection->FindBinding(shroud ? "s_shroud" : "s_ambient_map", twattila::dxbc::Reflection::KIND_TEXTURE) != nullptr;
-      const Change change = Between(drawn, painter.Draw(hash, code, {.seed = seed, .shroud = shroud, .ambient_white = shroud}));
+      const Change change = Between(drawn, painter.Draw(hash, code, {.seed = seed, .shroud = shroud, .ambient_white = !shroud}));
       const bool colour = change.albedo > SAME;
       const bool normal = change.normal > SAME;
       const bool sum = change.raw[0] > SAME;
       const bool other = std::max({change.gloss, change.reflectance, change.specular, change.raw[1], change.raw[2]}) > SAME || change.written != 0;
       if (!reads && (colour || normal || sum || other)) {
         ++wrong_channel;
-        std::printf("  0x%08X family %d: %s changes it, which it does not read\n", hash, static_cast<int>(family), shroud ? "the fog" : "the baked light");
+        std::printf("  0x%08X family %d: %s changes it, which it does not read\n", hash, static_cast<int>(family), shroud ? "the fog" : "the second colour map");
       }
       if (!reads) continue;
       for (size_t set = 0; set < 2; ++set) {
@@ -255,7 +255,7 @@ int main(int argc, char** argv) {
       if (normal || other || (sum && !shroud)) {
         ++wrong_channel;
         std::printf("  0x%08X family %d: %s changes albedo %.3f normal %.3f gloss %.3f reflectance %.3f specular %.3f raw %.3f %.3f %.3f, written %zu\n", hash,
-                    static_cast<int>(family), shroud ? "the fog" : "the baked light", change.albedo, change.normal, change.gloss, change.reflectance,
+                    static_cast<int>(family), shroud ? "the fog" : "the second colour map", change.albedo, change.normal, change.gloss, change.reflectance,
                     change.specular, change.raw[0], change.raw[1], change.raw[2], change.written);
       }
     }
@@ -266,7 +266,7 @@ int main(int argc, char** argv) {
                     drawn_count, failed, empty, not_finite, reseeded, fewest, scarce, FEWEST));
   Check(unrepeated == 0, std::format("P2 the same values again: {} differ", unrepeated));
   Check(wrong_channel == 0 && fog[0] == 81 && fog[1] == 145 && ambient[0] == 16 && ambient[1] == 32 && fog_sums[0] == 2 && fog_sums[1] == 2,
-        std::format("P3 the fog changes the colour of {} / {} (vanilla / TDD) and the sum of {} / {} accumulators, the baked light the colour of {} / {}; {} more",
+        std::format("P3 the fog changes the colour of {} / {} (vanilla / TDD) and the sum of {} / {} accumulators, the second colour map the colour of {} / {}; {} more",
                     fog[0], fog[1], fog_sums[0], fog_sums[1], ambient[0], ambient[1], wrong_channel));
   const std::set<uint32_t> wireframe(WIREFRAME.begin(), WIREFRAME.end());
   Check(control_same == std::set<uint32_t>(WHITE.begin(), WHITE.end()) && control_tried != 0 && blank == wireframe && blank_code == wireframe,

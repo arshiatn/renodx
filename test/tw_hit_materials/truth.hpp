@@ -40,7 +40,7 @@ constexpr float UNTOUCHED = -12345.f;  // the targets' clear: what the shader di
 struct Planted {
   uint32_t seed = 1;
   bool shroud = false;         // the campaign's fog of war on
-  bool ambient_white = true;   // s_ambient_map (baked light) white
+  bool ambient_white = false;  // s_ambient_map (the second colour map) white: none
   bool rain = true;
   float snow = 0.6f;
   float time = 123.4f;

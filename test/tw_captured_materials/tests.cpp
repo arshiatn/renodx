@@ -43,6 +43,8 @@
 //        words_unasked, cut_unasked, rope_rows, list_asked, run_first, cart_alone, full_goes_on, things_limit, look_early, sizes_as_others.
 // holes  one draw with its colour map in each block format: only BC1, whose clear texels are black, has the record's flag MATERIAL_BLACK_HOLES.
 //        CONTROL: a writer that cuts nothing has it with BC1 neither. Fault: any_format.
+// second  a writer's second colour map (s_ambient_map) is the one that is bound when the draw's material is taken: the game's, another one that
+//        stands in its place by then, the game's again; an empty slot is 0, which a hit reads as the game does. Fault: second_kept.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // sail   a sail among the soldiers' draws is known by its pixel shader: thin, each side its own triangles (RT_THIN, RT_THIN_TWICE), in the
 //        scene by its G-buffer draw alone. CONTROL: the ships' tackle, the same vertex shader with another pixel shader, stays solid.
@@ -130,6 +132,7 @@ constexpr uint32_t SAIL_WRITER = 0x00000005;
 constexpr uint32_t NO_MAP_WRITER = 0x00000003;   // a blend of textures' form without a colour map, drawn with a rigid mesh: the floor
 constexpr uint32_t CUT_WRITER = 0x00000006;      // the known one's map, and it cuts
 constexpr uint32_t OWN_CONSTANTS_WRITER = 0x00000004;  // a rope's with a register of its own
+constexpr uint32_t SECOND_WRITER = 0x00000007;   // the form one's with a second colour map at t5, s6 (8F8DCCC5's)
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
 
 std::string_view asked_cell;
@@ -366,6 +369,11 @@ int main(int argc, char** arguments) {
     material::internal::maps.insert_or_assign(CUT_WRITER, map);
     map.form = MATERIAL_KIND_RIGID;
     material::internal::maps.insert_or_assign(FORM_WRITER, map);
+    material::Map second = map;
+    second.form = MATERIAL_KIND_RIGID | MATERIAL_SECOND_COLOUR;
+    second.textures[static_cast<size_t>(material::Role::DETAIL)] = 5;
+    second.samplers[static_cast<size_t>(material::Role::DETAIL)] = 6;
+    material::internal::maps.insert_or_assign(SECOND_WRITER, second);
     map.form = MATERIAL_KIND_BLEND;
     map.textures[static_cast<size_t>(material::Role::DIFFUSE)] = material::NO_SLOT;
     material::internal::maps.insert_or_assign(NO_MAP_WRITER, map);
@@ -680,6 +688,30 @@ int main(int argc, char** arguments) {
   trace();
   Bar("a draw with the game's layout has its writer's form", record_of(exact_house).form == MATERIAL_KIND_RIGID);
   Bar("CONTROL: with a normal in another format the floor's, and its colour map", record_of(inexact_house).form == MATERIAL_KIND_FLOOR && record_of(inexact_house).textures[MATERIAL_MAP_DIFFUSE] == wrapped.Word());
+
+  cell = "second";
+  {
+    present();
+    const std::unique_lock lock(runtime.mutex);
+    const Look white = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFFFFFFFFu);
+    context->IASetInputLayout(layout.Get());
+    context->PSSetShaderResources(0, 1, wrapped.view.GetAddressOf());
+    context->PSSetSamplers(0, 1, wrapped.sampler.GetAddressOf());
+    const auto taken = [&](const Look& second) {
+      context->PSSetShaderResources(5, 1, second.view.GetAddressOf());
+      context->PSSetSamplers(6, 1, second.sampler.GetAddressOf());
+      const auto draw_taken = material::surfaces.Take(context.Get(), SECOND_WRITER, material::Layout::RIGID);
+      REQUIRE(draw_taken.number != 0);
+      const auto& record = material::surfaces.Request().materials[draw_taken.material];
+      REQUIRE(record.form == (MATERIAL_KIND_RIGID | MATERIAL_SECOND_COLOUR) && record.textures[MATERIAL_MAP_DIFFUSE] == wrapped.Word());
+      return record.textures[MATERIAL_MAP_SECOND_COLOUR];
+    };
+    Bar("the game's own map", taken(mirrored) == mirrored.Word());
+    Bar("another one bound in its place before the material is taken: that one", taken(white) == white.Word() && white.Word() != mirrored.Word());
+    Bar("the game's own again", taken(mirrored) == mirrored.Word());
+    Bar("an empty slot: 0", taken(hollow) == 0u);
+    context->ClearState();
+  }
 
   cell = "sail";
   present();

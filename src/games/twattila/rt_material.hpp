@@ -43,7 +43,7 @@ enum class Role : uint8_t {
   DAMAGED_DIFFUSE,
   DISSOLVE,
   ALPHA_MASK,       // rigidtileddirtmap*'s, at the second UV
-  DETAIL,
+  DETAIL,           // or MATERIAL_SECOND_COLOUR's: no writer has both
   ALPHA,
   SYMBOL,
   DECAL_MASK,
@@ -112,6 +112,7 @@ constexpr auto ROLE_NAMES = std::to_array<RoleName>({
     {"s_dissolve", Role::DISSOLVE},
     {"s_alpha_mask", Role::ALPHA_MASK},
     {"s_detail_map", Role::DETAIL},
+    {"s_ambient_map", Role::DETAIL},
     {"s_alpha_map", Role::ALPHA},
     {"s_symbol_map", Role::SYMBOL},
     {"s_decal_mask", Role::DECAL_MASK},
