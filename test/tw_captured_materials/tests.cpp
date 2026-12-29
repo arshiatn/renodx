@@ -69,6 +69,8 @@
 // awning  a mesh drawn with a picture of cloth_table.hpp (its key given: tw_hit_textures has how the card works it out): solid until the key is there,
 //        captured once more then, thin, one set of triangles, its row's mask and no alpha test, and never again in 200 frames; the next mesh with that
 //        picture at its first capture; one the shadow pass drew first is the same mesh; one whose picture the game alpha-tests has the table's mask.
+//        The carried flags' pictures, one a mask, give their mask by their key, and it parts cloth from pole: flag_row_missing, tdd_row_missing (a digit
+//        of a key), flag_whole_picture, tdd_whole_picture (the pole is cloth).
 //        CONTROL: the same shader with another picture stays solid. Faults: table_row (the picture's row is another's), whole_shader (all of that
 //        shader is cloth), twice_set, foliage_set, cut_out_wins, asked_late (only a mesh that stands is asked), asked_for_ever, shader_in_key.
 // refused  a house's second capture for which the helper had no room: its record says of its corners' values what it said before that capture.
@@ -918,6 +920,56 @@ int main(int argc, char** arguments) {
     trace();
     target = false;
     Bar("one whose picture the game alpha-tests: the table's mask, no alpha test", flags_of(cut_awning) == bridge_api::RT_THIN && mask_own(cut_awning));
+
+    // The carried flags: key and mask are written here as numbers, the places by the models' own coordinates.
+    struct Place {
+      float u = 0.f;
+      float v = 0.f;
+    };
+    struct Flag {
+      const char* what = nullptr;
+      uint64_t key = 0;
+      uint32_t width = 0;
+      uint32_t height = 0;
+      DXGI_FORMAT family = DXGI_FORMAT_UNKNOWN;
+      uint32_t mips = 0;
+      uint32_t mask = 0;
+      std::vector<Place> cloth;
+      std::vector<Place> solid;
+    };
+    const std::array<Flag, 16> flags = {{
+        {.what = "the standards with the Christ sign", .key = 0xF4D1063E1866D2A6, .width = 512, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 8, .cloth = {{0.42f, 0.2f}, {0.4f, 0.63f}}, .solid = {{0.1f, 0.5f}, {0.31f, 0.42f}}},
+        {.what = "the pennant spear", .key = 0x5BD909A8189F7FCD, .width = 256, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 9, .cloth = {{0.7f, 0.7f}}, .solid = {{0.2f, 0.2f}}},
+        {.what = "the quartered pennant spear", .key = 0xC3BB7FC45F70FC30, .width = 256, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 9, .cloth = {{0.7f, 0.7f}}, .solid = {{0.2f, 0.2f}}},
+        {.what = "The Dawnless Days: Isengard's knotted banner", .key = 0xE2E883F04EEAAF33, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 5, .cloth = {{0.5f, 0.4f}}},
+        {.what = "The Dawnless Days: Rohan's banner and its pole", .key = 0xE25CD986AD155266, .width = 2048, .height = 2048, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 12, .mask = 10, .cloth = {{0.5f, 0.4f}}, .solid = {{0.02f, 0.5f}}},
+        {.what = "The Dawnless Days: the 9 m flags", .key = 0x74B154C261D3077C, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC3_TYPELESS, .mips = 11, .mask = 11, .cloth = {{0.7f, 0.5f}}, .solid = {{0.5f, 0.99f}}},
+        {.what = "The Dawnless Days: Khazad-dum's banner", .key = 0x900518EAA4B98B84, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 12, .cloth = {{0.6f, 0.5f}}, .solid = {{0.9f, 0.1f}}},
+        {.what = "The Dawnless Days: the Anduin vale", .key = 0x9379DB50E690FFAE, .width = 1024, .height = 512, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 13, .cloth = {{0.8f, 0.4f}}, .solid = {{0.5f, 0.92f}}},
+        {.what = "The Dawnless Days: the raven", .key = 0x8CD8FDB43254AC26, .width = 512, .height = 256, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 10, .mask = 14, .cloth = {{0.75f, 0.4f}}, .solid = {{0.25f, 0.5f}}},
+        {.what = "The Dawnless Days: the hanging flag of the Scots", .key = 0x31A6464730375AF1, .width = 512, .height = 512, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 10, .mask = 15, .cloth = {{0.7f, 0.5f}}, .solid = {{0.02f, 0.5f}}},
+        {.what = "The Dawnless Days: the Welsh flag", .key = 0xC0CC36AE11740FBA, .width = 512, .height = 256, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 10, .mask = 16, .cloth = {{0.7f, 0.6f}}, .solid = {{0.6f, 0.92f}}},
+        {.what = "The Dawnless Days: Erebor's banner", .key = 0x0EDBD08490EEA96E, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 17, .cloth = {{0.4f, 0.3f}}, .solid = {{0.1f, 0.5f}}},
+        {.what = "The Dawnless Days: the Iron Hills", .key = 0x9A0567743CE7232A, .width = 1024, .height = 1024, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 18, .cloth = {{0.3f, 0.4f}}, .solid = {{0.9f, 0.5f}}},
+        {.what = "The Dawnless Days: the orcs' knotted banner", .key = 0xD2F29E61835D2184, .width = 2048, .height = 2048, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 12, .mask = 19, .cloth = {{0.5f, 0.5f}}, .solid = {{0.97f, 0.5f}}},
+        {.what = "The Dawnless Days: the Orocarni", .key = 0xF61B1AA54A496684, .width = 1024, .height = 512, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 11, .mask = 20, .cloth = {{0.1f, 0.6f}}, .solid = {{0.3f, 0.17f}}},
+        {.what = "The Dawnless Days: the cloth under the camp's eagle", .key = 0xCB26EFC1B21165DF, .width = 512, .height = 512, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 10, .mask = 21, .cloth = {{0.67f, 0.65f}}, .solid = {{0.9f, 0.6f}}},
+    }};
+    for (const Flag& flag : flags) {
+      const uint32_t mask = twattila::cloth_table::MaskOf(flag.key, flag.width, flag.height, flag.family, flag.mips);
+      std::printf("  %s: mask %u\n", flag.what, mask);
+      Bar("its picture has its row and its mask", mask == flag.mask);
+      if (mask == twattila::cloth_table::NONE) continue;
+      const auto blocks = twattila::cloth_table::BlocksOf(mask);
+      const auto lets_light_through = [&](const Place& place) {
+        const auto column = static_cast<uint32_t>(place.u * twattila::cloth_table::MASK_SIZE);
+        const auto row = static_cast<uint32_t>(place.v * twattila::cloth_table::MASK_SIZE);
+        const uint64_t block = blocks.at(((row / 4) * twattila::cloth_table::MASK_BLOCKS) + (column / 4));
+        return ((block >> (16 + (3 * (((row % 4) * 4) + (column % 4))))) & 7u) == 0u;
+      };
+      Bar("its cloth lets light through", std::ranges::all_of(flag.cloth, lets_light_through));
+      Bar("its pole and metal do not", std::ranges::none_of(flag.solid, lets_light_through));
+    }
   }
 
   cell = "lost";
