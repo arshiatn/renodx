@@ -733,8 +733,10 @@ $mutants = @(
      Edit = 'now - since >= std::chrono::milliseconds(tw_unified_mutant == 247 ? 0 : 60)' }
   @{ N = 248; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the leaves'' light without the materials'; Anchor = '{ return *b.rays_hit_materials != 0.f && more_hits(); }'
      Edit = '{ return (tw_unified_mutant == 248 || *b.rays_hit_materials != 0.f) && more_hits(); }' }
-  @{ N = 355; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Water in Bounced Light without the materials'; Anchor = '{ return more_hits() && *b.rays_hit_materials != 0.f; }'
-     Edit = '{ return more_hits() && (tw_unified_mutant == 355 || *b.rays_hit_materials != 0.f); }' }
+  @{ N = 355; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Water in Bounced Light without the materials'; Anchor = '(GiMethodOf(b) >= GI_FIRST_PATHS || reflections_are(REFLECTION_RAYS)()) && *b.rays_hit_materials != 0.f;'
+     Edit = '(tw_unified_mutant == 360 || GiMethodOf(b) >= GI_FIRST_PATHS || reflections_are(REFLECTION_RAYS)()) && (tw_unified_mutant == 355 || *b.rays_hit_materials != 0.f);' }
+  # 360's edit is 355's line.
+  @{ N = 360; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Water in Bounced Light where one bounce alone is traced'; Anchor = '(tw_unified_mutant == 360 ||'; Edit = '(tw_unified_mutant == 360 ||' }
   @{ N = 249; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note with the row off'; Anchor = 'const bool refused = *b.rays_hit_materials != 0.f && dlaa_bridge::RefusesHitMaterials();'
      Edit = 'const bool refused = (tw_unified_mutant == 249 || *b.rays_hit_materials != 0.f) && dlaa_bridge::RefusesHitMaterials();' }
 )

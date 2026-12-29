@@ -1692,9 +1692,11 @@ static bool HitMaterialRows(Scene* /*scene*/) {
         for (const int bounce : {page::GI_OFF, page::GI_RAYS, page::GI_PATHS, page::GI_UNIFIED}) {
           page::ChooseGi(rows.bindings, bounce);
           const bool read = reflections != 0.f || bounce != page::GI_OFF;
+          // Only a way that goes on past its first hit, or a mirror's, meets water: One Bounce reads the row nowhere (rt_scene.hpp PathsTraced), so it is not there.
+          const bool goes_on = reflections != 0.f || bounce >= page::GI_FIRST_PATHS;
           for (const float on : {0.f, 1.f}) {
             *row->binding = on;
-            EXPECT(rows.hit_materials == on && row->is_visible() == read && leaves->is_visible() == (read && on != 0.f) && water->is_visible() == leaves->is_visible() && !note->is_visible());
+            EXPECT(rows.hit_materials == on && row->is_visible() == read && leaves->is_visible() == (read && on != 0.f) && water->is_visible() == (goes_on && on != 0.f) && !note->is_visible());
           }
         }
       }

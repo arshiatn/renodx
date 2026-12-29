@@ -220,6 +220,8 @@
 - New (64-bit, Experimental, with **Hit Materials**): **Water in Bounced Light**: rivers and seas dim and colour the light that passes
   through them on its way between other things. At Bend they also mirror and bend it. Auto bends at the quality level Ultra and goes
   straight below it, which is faster. In mirrors the water is there at every level. (Not run in game.)
+- New (64-bit, Experimental): **River Mirror in Rays**: how much battle rivers and lakes mirror inside reflections and bounced light; the
+  game's (default) or real water's. (Not run in game.)
 - New (64-bit): **Light Through Leaves** is back, with Hit Materials on: sunlight and firelight glow through leaves and grass from
   behind. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
