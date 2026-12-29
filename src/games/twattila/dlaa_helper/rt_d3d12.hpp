@@ -16133,8 +16133,8 @@ class RtScene12 {
     return requests;
   }
   // RENODX_TW_TEST_NEED=1 (GPU harness): every request says what it asked for and what is missing (NeedLine), how many of each set and of each
-  // captured mesh stand of those asked for, and what the driver was told of the clusters from triangles, so that a test sees who leaves the rays
-  // in one request and is back in the next.
+  // captured mesh stand of those asked for, what the driver was told of the clusters from triangles, and which sets have their micromaps, so that a
+  // test sees who leaves the rays in one request and is back in the next.
   static bool TestNeed() {
     static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_NEED", nullptr, 0) != 0;
     return on;
@@ -22666,6 +22666,7 @@ class RtScene12 {
     };
     std::vector<PlacedDraw> placed_draws;
     uint64_t built_triangles = 0;    // the most in the clusters from triangles that came in (TestNeed)
+    uint32_t set_bakes_taken = 0;    // the sets that got their micromaps in this request (TestNeed)
     bool soldiers_left_out = false;  // a draw from templates without a still copy, or some of its instances: no plant takes the gap
     bool built_left_out = false;     // the same of the draws from triangles, for the plants from triangles
     // rt_sway's cut, always on the add-on's pieces: its marks alone keep what is far off or not finite out of the rays there.
@@ -23597,6 +23598,7 @@ class RtScene12 {
             set.micromap_inputs = std::move(made.inputs);
             set.micromap_indices = made.indices_offset;
             ++micromap_tally_[3];
+            ++set_bakes_taken;
 #if defined(RENODX_RECORDER)
             ++bake_counts_.sets_given;
             if (journal_on_) {
@@ -25856,6 +25858,8 @@ class RtScene12 {
         const auto stands = standing.find(key);
         slow_report_ += std::format(" {}{:X}={}/{}", (captured ? "mesh" : "set"), key, ((stands == standing.end()) ? 0 : stands->second), count);
       }
+      slow_report_ += std::format("\nBaked (request {}): {} of {} sets have micromaps, {} got them now.", own_value_ + 1,
+                                  std::ranges::count_if(sets_, [](const auto& entry) { return entry.second.micromaps != nullptr; }), sets_.size(), set_bakes_taken);
     }
     scene_traced_ = true;
     if (!std::exchange(pools_said_, true)) {
