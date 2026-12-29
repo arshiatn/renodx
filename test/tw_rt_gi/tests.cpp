@@ -3297,7 +3297,7 @@ int main(int argc, char** argv) {
        "  return (GiSampleIsSky(sample_distance) ? kept : ThroughFog(kept, surface.position, surface.position + direction * sample_distance)) * (", 34},
       {"NRD: the paths' rays ended at the Light Bounce Range", "rt_path.hlsli", "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;",
        "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? bounce_range : 0.f;", 20},
-      {"the light past 1,000 m left out", "rt_path.hlsli", "(vertex != 0u || query.CommittedRayT() <= range);", "(vertex != 0u || query.CommittedRayT() <= min(range, 1000.f));", 24},
+      {"the light past 1,000 m left out", "rt_path.hlsli", "(vertex != 0u || MET_WATER(met_water) || query.CommittedRayT() <= range);", "(vertex != 0u || MET_WATER(met_water) || query.CommittedRayT() <= min(range, 1000.f));", 24},
       {"NRD: the Rays step's ended at it", "rt_bounce.cs_6_5.hlsl", "? NRD_RAY_REACH : ambient_range;", "? ambient_range : ambient_range;", 20},
       {"NRD: the mean of the lengths compressed once", "rt_bounce.cs_6_5.hlsl", "hit_sum += ReblurCompressed((query.CommittedStatus() != COMMITTED_NOTHING) ? query.CommittedRayT() : 1e30f, hit_scale);",
        "hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : 1e5f; if (index + 1u == rays) hit_sum = rays * ReblurCompressed(hit_sum / rays, hit_scale);", 20},

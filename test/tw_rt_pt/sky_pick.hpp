@@ -594,7 +594,7 @@ class SkyPickTest {
   void LikeAPickingTree(const std::string& other_tree, const Material* material) const {
     constexpr uint32_t FRAMES = 4;
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
-    const Fault shared = {"the first ray's sky with a later ray's share", {{BRIDGE, "      } else if (!primary) {\n        if (!mirrored) sky", "      } else {\n        if (!mirrored) sky"}}};
+    const Fault shared = {"the first ray's sky with a later ray's share", {{BRIDGE, "      } else if (!primary) {\n#if defined(MUTANT_WATER_LEAVING_PART)", "      } else {\n#if defined(MUTANT_WATER_LEAVING_PART)"}}};
     const ComPtr<ID3D12Resource> lobe_weight = gpu_->Texture(1, 1, DXGI_FORMAT_R16_UNORM);
     for (const bool shines : {false, true}) {
       if (shines && material != nullptr) continue;

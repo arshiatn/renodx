@@ -49,7 +49,7 @@ $Faults = @(
   @{ Name = 'cut_unasked'; Cell = 'moving'; From = ' || (foliage && !runtime.masks.back().SameCut(opacity))'; To = '' },
   @{ Name = 'rope_rows'; Cell = 'moving'; From = 'moving_values->layout == rt_material::Layout::RIGID && '; To = '' },
   @{ Name = 'list_asked'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'if ((goes_on || !MovingListsFull(captures))'; To = 'if (!MovingListsFull(captures)' },
-  @{ Name = 'run_first'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = '.first_value = std::exchange(moving_corners_, moving_corners_ + corners)}'; To = '.first_value = (moving_corners_ += corners, moving_surfaces_.back().first_value)}' },
+  @{ Name = 'run_first'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'first_value = moving_ring_.Take(corners);'; To = 'first_value = moving_ring_.Take(corners) + corners;' },
   @{ Name = 'cart_alone'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'if (values.layout == Layout::RIGID) {'; To = 'if (values.capture.empty()) {' },
   @{ Name = 'full_goes_on'; Cell = 'moving'; From = 'runtime.captures.size(), false)) {'; To = 'runtime.captures.size(), true)) {' },
   @{ Name = 'things_limit'; Cell = 'moving'; From = 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES - 192;'; To = 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES / 4 * 3;' },

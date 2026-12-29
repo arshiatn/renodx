@@ -53,7 +53,7 @@ PICTURE = "const bool shown = (paths_frame_ == last_scene_user_frame_ || di_fram
 TO_COME = "const uint64_t to_come = frame_bytes + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);"
 KEPT = "const uint64_t kept = VIDEO_ROOM_KEPT + (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u);"
 ITS_ROOM = "last_scene_refused_ = room.bytes < LastSceneBytes() + (frame_bytes != 0 ? 0u : sun_bytes) + kept + corners_to_come;"
-ITS_STEP = "&& room.bytes >= LastSceneStepBytes(second, sized) + kept) {"
+ITS_STEP = "&& room.bytes >= LastSceneStepBytes(second, sized) + hits_bytes + kept) {"
 BEGINS = "} else if (!second.tlas && wanted && !asked_back && worker_free && "
 NEW_SCENE = "const bool row = version >= 24 && !new_scene && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0"
 SUN_ASKS = "    if (const uint64_t sun_bytes = (sun_asked ? DiMissingBytes("

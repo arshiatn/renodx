@@ -77,7 +77,7 @@ class WaterWayTest {
     SingleCrossings(RIVER, Mutant("MUTANT_WATER_OWN_WAY"));
     SingleCrossings(RIVER, Fault{WAY, "above ? (1.f / WATER_INDEX) : WATER_INDEX", "1.f"});
 
-    const Fault exact_no_loss = {EXACT, "water_left = BehindWater(met_water.water, direction, hit_distance);\n      way_crossed_water", "water_left = 1.f;\n      way_crossed_water"};
+    const Fault exact_no_loss = {EXACT, "    throughput *= fog.left * water_left;\n#if defined(RT_HIT_MATERIALS)\n    ConeReaches", "    throughput *= fog.left;\n#if defined(RT_HIT_MATERIALS)\n    ConeReaches"};
     const Fault wrong_angle = {WAY, "above ? dot(normal, view) : -dot(normal, bent)", "dot(normal, view)"};
     for (const By by : {By::EXACT, By::MODULE, By::MODULE_REUSE, By::MODULE_PICKS}) {
       for (const float f0 : {0.15f, 0.02f}) BedUnderBent({.f0 = f0}, by, {}, std::nullopt);
@@ -154,7 +154,7 @@ class WaterWayTest {
     UnderAnEvenSky(RIVER, By::MODULE_PICKS, true, pick_dry);
     UnderAnEvenSky(DARK_SEA, By::PATHS, true, Fault{WAY, " * WaterInSight(start + direction * sheet.at)", ""});
     HazeOverWater(std::nullopt);
-    HazeOverWater(Fault{PATHS, "radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);", "radiance += throughput * fog.light * water_left;"});
+    HazeOverWater(Fault{PATHS, "      radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);", "      radiance += throughput * fog.light * water_left;"});
     OwnPixel(std::nullopt);
     OwnPixel(Fault{PATHS, "water_dry_start = specular_f0_guide[id].a >= 0.5f;", ""});
     WithoutWater();
