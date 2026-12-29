@@ -26,7 +26,7 @@
 //    gives up to 17 %; without the least alpha four of five are off by more).
 //    Half of these are the game's slm model at a grazing angle with little reflectance, where the game's own shine is over the
 //    reflectance, so that its matte part would show.
-//    The same surfaces once more with LOBE_SHARES: the many bounces by ../tw_lobe_shares.hpp's sums over the lobe, each part of the material by its own F0
+//    The same surfaces once more with LOBE_SHARES (a mix of metal and 0.04 alone; where a colour's F0 fits no such mix, between one bounce and all of them): the many bounces by ../tw_lobe_shares.hpp's sums over the lobe, each part of the material by its own F0
 //    (bar, written before the first run: 0.5 %, the table being at most 0.0008 off the integral; 1 % at the least alpha is the lobe's, as above 25 %).
 // 7. the highlight of a lamp of 4 cm that a light draw aims at by its middle ("Decima Engine: Advances in Lighting and AA", SIGGRAPH 2017,
 //    pages 11 to 15 and 68: the lobe's density at the rim's point with the largest n.h, one Newton step, its lowering, its smaller lamp for
@@ -336,7 +336,7 @@ class Test {
       }
     };
     const Vector camera = {3., 8., -2.};  // sun_'s texel 1
-    size_t shines = 0, turned = 0, not_real = 0, no_f0 = 0;
+    size_t shines = 0, turned = 0, not_real = 0, no_f0 = 0, no_mix = 0;
     std::array<size_t, 5> wrong = {};  // the shine, F0 0, the matte part, the whole, the game's lobe
     size_t smooth = 0;
     double worst = 0., worst_smooth = 0.;
@@ -459,10 +459,15 @@ class Test {
         const bool least_alpha = index % 16 == 9;
         const auto f0_of = [&](int axis) { return channel(1, 3) * (skin ? 1. : channel(2, axis)); };
         std::array<double, 3> own = {};  // Fresnel x the many bounces of `split`
+        double metal = 0.;
+        double lost = 0.;  // the light that one bounce loses, over what it keeps
         if (split && n_v > 1e-6 && channel(1, 3) > 0.) {
           const auto bright = [](const auto& colour) { return std::sqrt((0.299 * colour(0) * colour(0)) + (0.587 * colour(1) * colour(1)) + (0.114 * colour(2) * colour(2))); };
           const double matte_bright = bright([&](int axis) { return skin ? channel(1, axis) : (channel(1, axis) * channel(1, axis) * (1. - channel(1, 3))); });
-          own = tw_lobe::Fresnel<3>({f0_of(0), f0_of(1), f0_of(2)}, f0_of(1), tw_lobe::MetalOf(matte_bright, bright(f0_of)), tw_lobe::SharesAt(std::max(roughness, 0.04), n_v).whole, v_h);
+          const double single = tw_lobe::SharesAt(std::max(roughness, 0.04), n_v).whole;
+          metal = tw_lobe::MetalOf(matte_bright, bright(f0_of));
+          lost = (1. / single) - 1.;
+          own = tw_lobe::Fresnel<3>({f0_of(0), f0_of(1), f0_of(2)}, f0_of(1), metal, single, v_h);
         }
         for (int axis = 0; axis < 3; ++axis) {
           const double arriving = double{colours[index][axis]} * DIFFUSE_SCALE * falloff;
@@ -475,6 +480,12 @@ class Test {
           if (channel(1, 3) == 0.) {
             no_f0 += (axis == 0) ? 1 : 0;
             wrong[1] += (found == 0.) ? 0 : 1;
+          } else if (split && metal > 0. && (f0 < 0.04 * (1. - metal) || f0 > (0.04 * (1. - metal)) + metal)) {
+            // Random bytes hold colours of F0 that no mix of a metal (at most 1) and 0.04 has: no right number there, only its bounds.
+            const double least = PI * fresnel * lobe * arriving;
+            const double bar = ((least_alpha ? 0.25 : shine_bar) * least) + (1e-6 * arriving);
+            ++no_mix;
+            wrong[0] += (std::isfinite(found) && found >= least - bar && found <= least + (PI * lost * std::max(f0, 0.04) * lobe * arriving) + bar) ? 0 : 1;
           } else {
             wrong[0] += (off <= ((least_alpha ? 0.25 : shine_bar) * shine) + (1e-6 * arriving)) ? 0 : 1;
             if (shine > 1e-4 * arriving) {
@@ -496,8 +507,8 @@ class Test {
       return static_cast<int>(all_wrong);
     }
     Report(wrong[0] == 0 && shines > 1000 && smooth > 100,
-           std::format("6 the shine is {} in {} lit values, at most {:.4f} % off (bar {:.1f} %), and in {} at the least alpha, at most {:.2f} % off (bar 25 %): {} outside",
-                       split ? "the unified paths'" : "RTXPT's", shines, worst * 100., shine_bar * 100., smooth, worst_smooth * 100., wrong[0]));
+           std::format("6 the shine is {} in {} lit values, at most {:.4f} % off (bar {:.1f} %), and in {} at the least alpha, at most {:.2f} % off (bar 25 %); {} more of no mix within their bounds: {} outside",
+                       split ? "the unified paths'" : "RTXPT's", shines, worst * 100., shine_bar * 100., smooth, worst_smooth * 100., no_mix, wrong[0]));
     Report(turned > 100, std::format("6 {} of the surfaces turn away from the view", turned));
     Report(wrong[1] == 0 && no_f0 > 50, std::format("6 {} surfaces without F0 do not shine ({} values wrong)", no_f0, wrong[1]));
     Report(wrong[2] == 0, std::format("6 the matte part beside it: {} values wrong", wrong[2]));

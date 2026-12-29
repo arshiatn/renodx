@@ -162,6 +162,7 @@ bool PagesGoFirst() {
   helper.regir_cells_ = helper.light_pdf_ = Made(1);
   helper.card.free = Helper::VIDEO_ROOM_KEPT;  // 126 MB less than nothing, were it not for the page that goes
   const bool comes = helper.SunComes(1);
+  const uint64_t stays = helper.MakeAll();
   // Two pages in place of two: only what lacks is asked for.
   Helper same;
   same.Hold(2);
@@ -174,8 +175,8 @@ bool PagesGoFirst() {
   same.card.free -= 1;
   const bool refused = !same.SunComes(1);
   std::printf("  three pages stand, %llu MB free: the sun %s, %llu MB stay; two stand: it asks for its %llu MB %s\n", helper.card.free >> 20, comes ? "comes" : "is REFUSED",
-              helper.MakeAll() >> 20, starts >> 20, (fits && refused) ? "to the byte" : "WRONGLY");
-  return comes && helper.MakeAll() >= Helper::VIDEO_ROOM_KEPT && fits && refused;
+              stays >> 20, starts >> 20, (fits && refused) ? "to the byte" : "WRONGLY");
+  return comes && stays >= Helper::VIDEO_ROOM_KEPT && fits && refused;
 }
 
 bool CellsAreAsked() {

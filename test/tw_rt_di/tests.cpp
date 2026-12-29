@@ -4395,13 +4395,13 @@ int main(int argc, char** argv) {
         "const RTXDI_DIBufferIndices di_arrays = di_pages_.Indices();",
         ".arrays = di_arrays,",
         ".output_page = di_arrays.shadingInputBufferIndex,",
-        "        di_frame_ = decided.frame;\n        di_pages_.last_output = decided.output_page;\n",
+        "        di_frame_ = decided.frame;\n        di_answers_kept_ = decided.answers_kept;\n        di_pages_.last_output = decided.output_page;\n",
         "    di_pages_ = objects.di_pages;\n",
         "      bytes += (di_pages_.held == pages ? 0u : uint64_t{layout.reservoirArrayPitch} * pages * DI_RESERVOIR_BYTES)",
         "NEE-AT's).\n    if (!WaitFor(own_value_)) return false;\n#if defined(RENODX_UNIFIED_PT_MODULE)",
         "    if (rtxdi && di_pages_.held != pages) {\n      di_reservoirs_.Reset();\n      di_pages_ = {};\n      di_frame_ = UINT32_MAX;\n"
         "      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));\n    }\n",
-        "&& pair_.cleaned_frame + 1 == decided.frame && arm != L'0'\n                                  && di_pages_.held == 3;",
+        "&& pair_.cleaned_frame + 1 == decided.frame && decided.change_for_denoiser && arm != L'0'\n                                  && di_pages_.held == 3;",
         "    if (di_reservoirs_ && neeat_frame_ != UINT32_MAX && neeat_frame_ + 1 == frame && (di_frame_ == UINT32_MAX || di_frame_ + unused_frames < frame)\n"
         "        && WaitFor(own_value_)) {\n      give_back_torches();\n",
         "          list->SetPipelineState(di_passes[pass]);\n          list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);\n          list->ResourceBarrier(1, &uav_barrier);\n"};

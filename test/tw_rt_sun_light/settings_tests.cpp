@@ -217,8 +217,9 @@ int main() {
     judge(count == 1, std::format("planted, {}: {} word", fault.what, count));
   }
 
-  // The sky by the surface's own ray (SurfaceRayAlone): the set without its try of the sky's map, all else NVIDIA's.
-  for (const NamedSet& set : {sets[1], sets[3]}) {
+  // The sky by the surface's own ray (SurfaceRayAlone): the set without its try of the sky's map, all else NVIDIA's. Not FULLSAMPLE_FAST: her fastest
+  // takes no surface ray (UI:204), and the sun's memory never takes that set.
+  for (const NamedSet& set : {sets[2], sets[3], sets[4]}) {
     Block words = Expected(set.preset, HISTORY_R, 0);
     words[INITIAL + 2] = 0;
     words[INITIAL + 8] = 0;
