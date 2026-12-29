@@ -14280,6 +14280,11 @@ class RtScene12 {
     const uint32_t read = (record_flags & RECORD_MASKED) != 0 ? (mask >> 16) & RECORD_MASK_BITS : 0u;
     return (mask & dlaa_bridge::RT_MASK_ID) | (record_flags << 16) | (read << RECORD_MASK_SHIFT);
   }
+  // Whether a still capture is cloth in one place and solid in another (the add-on's cloth_table.hpp): its mask is a picture of the add-on's own that
+  // says where, and no alpha test. A sail has none.
+  static constexpr bool TableCloth(uint32_t flags, uint32_t mask) {
+    return (flags & (dlaa_bridge::RT_THIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_DYNAMIC)) == dlaa_bridge::RT_THIN && (mask & dlaa_bridge::RT_MASK_ID) != 0;
+  }
   static constexpr uint32_t RecordMask(uint32_t word) { return (word & dlaa_bridge::RT_MASK_ID) | (((word >> RECORD_MASK_SHIFT) & RECORD_MASK_BITS) << 16); }
   // A captured draw's words for rt_scene_data.cs_6_5.hlsl and rt_kept_boxes.cs_6_5.hlsl.
   using CaptureEntry = std::array<uint32_t, 12>;
@@ -22888,7 +22893,7 @@ class RtScene12 {
         // What the pools and a room on the worker may still take in this request comes first: without the pools the scene is lost. Every
         // slot's share, as the next requests take the other slots'.
         uint64_t still_triangles = 0;
-        uint64_t still_corners = 0;  // alpha-tested
+        uint64_t still_corners = 0;  // with a mask's coordinates
         uint64_t vertices = vertex_end;
         for (uint32_t index = 0; index < compact_count; ++index) {
           const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
@@ -22901,7 +22906,7 @@ class RtScene12 {
           if ((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0) continue;
           const uint64_t capture_triangles = capture.vertex_count / 3;
           still_triangles += capture_triangles;
-          still_corners += (((capture.flags & dlaa_bridge::RT_FOLIAGE) != 0) ? capture_triangles * 3 : 0);
+          still_corners += (((capture.flags & dlaa_bridge::RT_FOLIAGE) != 0 || TableCloth(capture.flags, shared.rt_capture_slices[index])) ? capture_triangles * 3 : 0);
         }
         uint64_t tiles_ahead = 0;
         const auto add_pool = [&](size_t region, uint64_t end) {
@@ -23497,7 +23502,7 @@ class RtScene12 {
           refuse_still(index);
           continue;
         }
-        if (placement.masked && (TestStillNoRoom(3, index) || !free_uvs_.Take(triangles * 3, &placement.uv_offset))) {
+        if ((placement.masked || TableCloth(capture.flags, shared.rt_capture_slices[index])) && (TestStillNoRoom(3, index) || !free_uvs_.Take(triangles * 3, &placement.uv_offset))) {
           free_triangles_.Give(placement.normal_offset, triangles);
           placement = {};
           need_missing(capture.flags, NEED_STILL_POOLS, need);
