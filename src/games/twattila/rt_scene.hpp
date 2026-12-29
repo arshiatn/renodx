@@ -630,6 +630,11 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // Neither reflections nor real torches: the guides tell Ray Reconstruction the width of the highlight the game's own look gives the
   // torches [NV: DLSS-RR guide 3.4.4: the surface's linear roughness; RTXDI FullSample PT/FinalShading.hlsl:206, the one it shades by].
   aa->game_shine = settings.local_lights && !settings.reflections && !aa->reflection_squared_lobe && dlaa_bridge::bridge.reconstructing;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Nor any light of ours that shines: the surface's own roughness (GlossRoughness). The other lobe is as wide as the rays that are drawn from it
+  // and says 0.32 for all that is rougher [NV: DLSS-RR guide 310.9.16 3.4.4].
+  aa->reflection_squared_lobe = aa->reflection_squared_lobe || (!settings.reflections && !aa->game_shine && dlaa_bridge::bridge.reconstructing);
+#endif
 }
 
 // The TW games' view: DLAA's (anti_aliasing.hpp); a rigid draw DLAA's motion saw moving stays out of the scene.
