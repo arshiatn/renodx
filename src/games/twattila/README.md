@@ -350,7 +350,7 @@
 - **Shader Execution Reordering**, **Opacity Micromaps (Leaves)**, its GPU Baking and **Fast Leaf Shadows** show only on cards and drivers
   that can do them.
 - Fixed: **Opacity Micromaps (Leaves)** was grey with ray-traced reflections alone, which use them too.
-- Removed, in every game but Shogun 2 and Ryse: **Lean ReSTIR Reuse**, **Near ReSTIR Reuse**, **Bounce History Check**, **Own Sky Rays**,
+- Removed, in every game: **Lean ReSTIR Reuse**, **Near ReSTIR Reuse**, **Bounce History Check**, **Own Sky Rays**,
   the Off step of **Balanced ReSTIR Light** and the Own ReSTIR step of **Reflection Reuse**. NVIDIA's ReSTIR GI, already the default, does their work.
 - **Grass Shadow Fix** is gone, in every game: soft grass shadows always take the nearest blade, as with the row off. A saved On is
   ignored: a little slower, more exact.
