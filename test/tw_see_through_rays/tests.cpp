@@ -8,10 +8,11 @@
 //   mix    three plates of .3, .5 and .7 in all six orders, without light of their own, between things that count for nothing (an alpha under
 //          1 / 255, a cut, a blade seen edge-on, a copy out of the picture, a plate behind the drawn wall): light and let-through within 1e-3.
 //   cap    five plates at 4 and at 8 layers: the first four, then all.
+//   grass  two plates, each there twice, once for each side, as the game's blades: one layer each.
 //   none   pixels without an answer: nothing drawn, a draw the rays don't have, a plate the rays don't find, a texture that is not there.
 //   light  one plate of .999: the sun, the sun behind a leaf, a torch, the sun through fog, the game's ambient light.
 //   shade  a pole that shades the front plate alone, the front plate over the back one, a copy out of the picture over both, with the main
-//          scene's own copies of the plates in the way.
+//          scene's own copies of the plates in the way; the front one over the back one again, each there twice as in grass.
 //   bounce  the light of an even sky by the pixel's one path alone: three plates, the same nearly black (the roulette), a leaf from both sides
 //          with its own copy in the main scene, three plates through fog. The truth: each plate's integral over its half space, mixed.
 //   guides  the nearest layer's own, thin (.2) before thick (.8): colours, normal, roughness, the distance along its reflection where it is
@@ -69,10 +70,12 @@ struct Plate {
   bool leaf = false;
   float roughness = 1.f;
   float shine = 0.f;  // its F0
+  bool turned = false;  // its triangles run the other way round
 };
 
 struct Setup {
   std::vector<Plate> plates;
+  bool one_side = false;    // of each triangle, the side that the game draws
   std::vector<Plate> kept;  // at `kept_step` from the plates: a second instance of them all, out of the picture
   Vector kept_step = {};
   bool pole = false;
@@ -137,7 +140,10 @@ Mean Run(gpu::Device* gpu, gpu::Pass* pass, const Setup& setup, uint32_t frames,
   const uint32_t first_plate = static_cast<uint32_t>(triangles.size());
   std::vector<Triangle> plates;
   for (const Plate& plate : setup.plates) {
-    const std::vector<Triangle> sheet = Sheet(0.f, 0.f, plate.place, 3.f, 3.f);
+    std::vector<Triangle> sheet = Sheet(0.f, 0.f, plate.place, 3.f, 3.f);
+    for (Triangle& triangle : sheet) {
+      if (plate.turned) std::swap(triangle[1], triangle[2]);
+    }
     plates.insert(plates.end(), sheet.begin(), sheet.end());
   }
   add(plates);
@@ -151,6 +157,7 @@ Mean Run(gpu::Device* gpu, gpu::Pass* pass, const Setup& setup, uint32_t frames,
     const Vector& step = setup.kept_step;
     places.push_back({.Transform = {{1.f, 0.f, 0.f, step[0]}, {0.f, 1.f, 0.f, step[1]}, {0.f, 0.f, 1.f, step[2]}}, .InstanceID = 1, .InstanceMask = LAYER_KEPT});
   }
+  for (D3D12_RAYTRACING_INSTANCE_DESC& place : places) place.Flags = setup.one_side ? D3D12_RAYTRACING_INSTANCE_FLAG_NONE : D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
   const Scene layers = BuildScene(gpu, plates, 0, 0, places);
 
   const auto texture = [&](uint32_t width, uint32_t height, const std::vector<Texel>& data) {
@@ -207,7 +214,7 @@ Mean Run(gpu::Device* gpu, gpu::Pass* pass, const Setup& setup, uint32_t frames,
   set("Paths", "view_projection", std::array<Texel, 4>{{{1.f / LENS, 0.f, 0.f, 0.f}, {0.f, 1.f / LENS, 0.f, 0.f}, {}, {0.f, 0.f, 1.f, 0.f}}});
   set("Paths", "late_unproject", std::array<Texel, 4>{{{LENS, 0.f, 0.f, 0.f}, {0.f, LENS, 0.f, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, 0.f, -DEPTH_SCALE, DEPTH_SCALE}}});
   set("Paths", "path_flags", (setup.fog ? PATH_REFLECT_FOG : 0u) | (setup.paths ? (PATH_TRACING | PATH_AMBIENT) : 0u));
-  set("SeeThrough", "see_through_layers", setup.layers);
+  set("Paths", "see_through_layers", setup.layers);
   std::array<Texel, 8> colours = {};
   std::array<Texel, 8> cuts = {};
   std::array<Texel, 8> surfaces = {};
@@ -325,6 +332,23 @@ bool Mix(gpu::Device* gpu, gpu::Pass* flat, std::string* text) {
   *text = TextOf(mean, known);
   return Exact(mean, known);
 }
+// Each of `plates` and, behind it in the list, its other side.
+std::vector<Plate> BothSides(const std::vector<Plate>& plates) {
+  std::vector<Plate> sides;
+  for (const Plate& plate : plates) {
+    sides.push_back(plate);
+    sides.push_back(plate);
+    sides.back().turned = true;
+  }
+  return sides;
+}
+bool Grass(gpu::Device* gpu, gpu::Pass* flat, std::string* text) {
+  const std::vector<Plate> blades = {At(RED, 4.f), At(GREEN, 6.f)};
+  const std::array<double, 4> known = FlatMix(blades);
+  const Mean mean = Run(gpu, flat, {.plates = BothSides(blades), .one_side = true}, 1);
+  *text = TextOf(mean, known);
+  return Exact(mean, known);
+}
 bool Cap(gpu::Device* gpu, gpu::Pass* flat, std::string* text) {
   const std::vector<Plate> five = {At(RED, 3.f), At(GREEN, 4.f), At(RED, 5.f), At(BLUE, 6.f), At(GREEN, 7.f)};
   const Mean four_layers = Run(gpu, flat, {.plates = five, .layers = 4}, 1);
@@ -393,6 +417,7 @@ bool Shade(gpu::Device* gpu, gpu::Pass* pass, std::string* text) {
     passed = passed && good;
   };
   judge("the front one over the back one", {.plates = plates}, [&](size_t index, size_t channel) { return (index == 0) ? 1. : Left(plates[0], channel); });
+  judge("the same as grass", {.plates = BothSides(plates), .one_side = true}, [&](size_t index, size_t channel) { return (index == 0) ? 1. : Left(plates[0], channel); });
   judge("a pole over the front one", {.plates = plates, .pole = true}, [&](size_t index, size_t channel) { return (index == 0) ? 0. : Left(plates[0], channel); });
   // Behind the camera, over the ways from both to the sun: the copies of both.
   const std::vector<Plate> kept = {At(GREEN, -2.f), At(RED, -1.f)};
@@ -517,7 +542,7 @@ int main(int argc, char** argv) {
     Cell run;
     bool flat;  // the plates' colour is their light
   };
-  const std::map<std::string, Kind> cells = {{"mix", {Mix, true}}, {"cap", {Cap, true}}, {"none", {None, true}}, {"light", {Light, false}}, {"shade", {Shade, false}}, {"bounce", {Bounce, false}}, {"guides", {OwnGuides, false}}};
+  const std::map<std::string, Kind> cells = {{"mix", {Mix, true}}, {"grass", {Grass, true}}, {"cap", {Cap, true}}, {"none", {None, true}}, {"light", {Light, false}}, {"shade", {Shade, false}}, {"bounce", {Bounce, false}}, {"guides", {OwnGuides, false}}};
   std::map<bool, gpu::Pass> ours;
   for (const auto& [name, cell] : cells) {
     if (!ours.contains(cell.flat)) ours[cell.flat] = pass_of({}, cell.flat);
@@ -538,8 +563,10 @@ int main(int argc, char** argv) {
       {"two layers at most", "mix", kernel, "layers < see_through_layers", "layers < min(see_through_layers, 2u)"},
       {"start not moved on", "mix", kernel, "start = asfloat(asuint(layer.ray_t) + 1u);", ""},
       {"the drawn surface's distance left out", "mix", kernel, "(depth <= 0.f || depth >= 1.f) ? 1.0e4f", "true ? 1.0e4f"},
-      {"copies out of the picture seen", "mix", kernel, "RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN, ray", "RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN | LAYER_KEPT, ray"},
-      {"solid parts taken unasked", "mix", kernel, "RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN, ray", "RAY_FLAG_NONE, LAYER_DRAWN, ray"},
+      {"copies out of the picture seen", "mix", kernel, "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN, ray", "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN | LAYER_KEPT, ray"},
+      {"both copies of a blade seen", "grass", kernel, "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN, ray", "RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN, ray"},
+      {"both copies of a blade shade", "shade", kernel, "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN | LAYER_KEPT, ray", "RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN | LAYER_KEPT, ray"},
+      {"solid parts taken unasked", "mix", kernel, "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN, ray", "RAY_FLAG_NONE, LAYER_DRAWN, ray"},
       {"an alpha under 1 / 255 counts", "mix", kernel, "material.layer_alpha >= 1.f / 255.f && ", ""},
       {"the game's cut left out", "mix", kernel, " && material.layer_left >= 0.f", ""},
       {"blades seen edge-on", "mix", kernel, " || layer.material.layer_edge < 0.f", ""},
@@ -554,7 +581,7 @@ int main(int argc, char** argv) {
       {"fog left out", "light", kernel, "ThroughFog(lit, camera, layer.place.position)", "lit"},
       {"the layers' scene not asked", "shade", kernel, "if (blocked) return true;", "return blocked;"},
       {"the main scene's copies asked too", "shade", kernel, "blended_passed = true;", ""},
-      {"drawn ones alone throw shade", "shade", kernel, "RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN | LAYER_KEPT, ray", "RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN, ray"},
+      {"drawn ones alone throw shade", "shade", kernel, "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN | LAYER_KEPT, ray", "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN, ray"},
       {"no tint", "shade", kernel, "layers_left *= lerp(1.f, layer.material.surface.base_colour, alpha);", ""},
       {"one number for all on the way", "shade", kernel, "min(met++, 63u)", "0u * met"},
       {"no ambient light", "light", kernel, "if ((path_flags & PATH_AMBIENT) == 0u) lit +=", "if (false) lit +="},
