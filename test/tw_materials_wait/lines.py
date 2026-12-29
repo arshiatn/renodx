@@ -65,7 +65,7 @@ SUN_LIGHTS = "&& (lights_sent || sun_in || last_torch);"
 SUN_NEEAT = "&& !unified_ready && !sun_in && !di_nrd_asked && EnsureNeeat("
 SUN_MEMORY = "(listed_lights_ != 0 || sun_in || last_torch) && EnsureDi("
 SUN_TOLD = ".sun_left_out = sun_left_out || (sun_asked && !sun_in),"
-SUN_WAITED = "      if (di_sun_refusal_.Waits(sun_bytes, frame)) sun_bytes = 0;"
+SUN_WAITED = "      if (!di_sun_refusal_.Waits(DiMissingBytes(true, true, layout, DiPages::Asked(false)), frame)) {"
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {"
 STALE = "    stale_ = stale_ || (!(on && textures) && !refused);\n"
@@ -165,10 +165,10 @@ CHECKS = (
     ("nor while the torches' own memory waits for its next look", SCENE, lambda text: in_order(body(text, SUN_ASKS), SUN_WAITS, "|| di_sun_refusal_.Waits(sun_bytes, frame)) {", SUN_SAID),
      (SUN_WAITS, "      if (paths_first\n")),
     ("a sun that was refused does not count as coming memory", SCENE,
-     lambda text: in_order(body(text, "  [[nodiscard]] uint64_t TorchBytesToCome("), "const bool sun = (", SUN_REFUSED, "DiMissingBytes(true, sun, layout, "), (SUN_REFUSED, ";")),
+     lambda text: in_order(body(text, "  [[nodiscard]] uint64_t TorchBytesToCome("), "const bool sun = (", SUN_REFUSED, "DiRoomToTake(sun, layout, "), (SUN_REFUSED, ";")),
     ("a sun without room keeps no scene of last frame", SCENE,
      lambda text: in_order(text, SUN_SAID, SUN_KEEPS, SUN_MARKS) and text.count("last_scene_user_frame_ = frame;") == 2, (SUN_MARKS, "    last_scene_user_frame_ = frame;\n")),
-    ("nor does last frame's scene leave it room", SCENE, lambda text: SUN_WAITED in body(text, "  [[nodiscard]] bool DecideLastScene("), (SUN_WAITED, "")),
+    ("nor does last frame's scene leave it room", SCENE, lambda text: SUN_WAITED in body(text, "  [[nodiscard]] bool DecideLastScene("), (SUN_WAITED, "      {")),
     ("the lights, NEE-AT and the memory ask whether the sun is in, not whether it was asked for", SCENE,
      lambda text: in_order(text, SUN_LIGHTS, SUN_NEEAT, SUN_MEMORY, "    bool di_sun = di && sun_in;\n", SUN_TOLD), (SUN_NEEAT, SUN_NEEAT.replace("!sun_in", "!sun_asked"))),
     ("and what grows, else with the lower number", SCENE,

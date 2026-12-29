@@ -63,8 +63,9 @@ NEVER = "if (!pt_formats_ || pt_set_.NeverMade()"
 MADE = "!pt_set_.pipelines.empty() && (pt_hybrid || !unified_set_.pipelines.empty())"
 TO_COME = "  [[nodiscard]] uint64_t TorchBytesToCome(const dlaa_bridge::Shared& shared, uint32_t version) const {"
 THEIR_LIST = "    bytes += ((lights_all_ && light_maps_) ? 0u : (LIST_BYTES + MAP_BYTES) * 2);\n"
-THEIR_CELLS = "      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)\n"
-CELLS_MADE = "return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);"
+THEIR_CELLS = "      bytes += TorchCellsBytes();\n"
+CELLS_BYTES = "return (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)\n"
+CELLS_MADE = "if (!GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)) return refused();"
 MAKING = "&& EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0);"
 BEFORE = "request.di_flags |= dlaa_bridge::RT_DI_NRD | (before_bounce ? dlaa_bridge::RT_DI_BEFORE_BOUNCE : 0u);"
 # What, the file, whether it holds, the fault: a line (or how often it has to be there) and what stands there instead.
@@ -86,7 +87,7 @@ CHECKS = (
      lambda text: in_order(text[text.index(TRACE):], TRACE, QUESTION, BOTH_BYTES, "if (room < needed + VIDEO_ROOM_KEPT) {", "RefusePair(frame, needed, room);", NOT_ASKED, "cells_idle"),
      (BOTH_BYTES, "const uint64_t needed = PairBytesToCome(PairTakesBounce(shared)); needed != 0")),
     ("the torches' list is in it", SCENE, lambda text: THEIR_LIST in body(text, TO_COME), (THEIR_LIST, "")),
-    ("and their cells, as large as they are made", SCENE, lambda text: THEIR_CELLS in body(text, TO_COME) and CELLS_MADE in text,
+    ("and their cells, as large as they are made", SCENE, lambda text: THEIR_CELLS in body(text, TO_COME) and CELLS_BYTES in text and CELLS_MADE in text,
      (THEIR_CELLS, "      bytes += uint64_t{0}\n")),
     ("the making counts the Light Bounce's own denoiser by the trace's word, as the question does beside every denoiser", SCENE, lambda text: MAKING in text,
      (MAKING, "&& EnsurePair(decided.frame, false);")),

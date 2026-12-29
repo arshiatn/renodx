@@ -3531,6 +3531,7 @@ class RtScene12 {
     di_refusal_ = {};
     di_sun_refusal_ = {};
     di_sky_refusal_ = {};
+    torch_cells_refusal_ = {};
     torch_grid_entries_ = 0;
     torch_grid_frame_ = UINT32_MAX;
     lift_.Reset();
@@ -7886,6 +7887,7 @@ class RtScene12 {
       di_refusal_ = {};
       di_sun_refusal_ = {};
       di_sky_refusal_ = {};
+      torch_cells_refusal_ = {};
       // The hits' materials too, and they wait for ReSTIR PT once more; not where a failed request left them out. What the old scene's last
       // trace had no memory for is refused first: this scene's first trace would else refuse it for this whole scene.
       if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {
@@ -8049,6 +8051,7 @@ class RtScene12 {
         di_refusal_ = {};
         di_sun_refusal_ = {};
         di_sky_refusal_ = {};
+        torch_cells_refusal_ = {};
       }
       // The last trace's frame had a Light Bounce that asked it, and the mode it belongs to still stands.
       const bool pt_asked_last = pt_asked_frame_ != UINT32_MAX && pt_asked_frame_ == unified_last_.frame && (unified_asked || pt_asked_hybrid_);
@@ -10079,7 +10082,7 @@ class RtScene12 {
         const bool history_rtxdi = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_RTXDI) != 0;
         const bool history_kajiya = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA) != 0;
 #if defined(RENODX_REGIR)
-        const bool regir = torch_light && listed_lights_ != 0 && (neeat_paths || EnsureTorchCells());
+        const bool regir = torch_light && listed_lights_ != 0 && (neeat_paths || EnsureTorchCells(frame));
         // T1: the trace's torch light at the render pixels this frame (the last paths' row on); only with T2, which covers
         // the same lights (without ReGIR TorchLight is LocalLights: the first 32).
         if (torch_light) {
@@ -14683,9 +14686,27 @@ class RtScene12 {
     return onion;
   }
 
-  // The torches' powers' texture and their cells' buffer, the sky's tiles in it, made at the first request that picks from them; false: none.
-  bool EnsureTorchCells() {
+  // The bytes still to be made of the torches' powers' texture (its MIP chain: a third more) and their cells' buffer. 0: both stand, or no
+  // pipeline picks from them.
+  [[nodiscard]] uint64_t TorchCellsBytes() const {
+    if (!regir_pipeline_) return 0;
+    return (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)
+           + (light_pdf_ ? 0u : uint64_t{LIGHT_PDF_SIZE[0]} * LIGHT_PDF_SIZE[1] * sizeof(float) * 4 / 3);
+  }
+  // Those two, the sky's tiles in the buffer, made at the first request that picks from them. False: none, said once, tried again
+  // (MemoryRefusal).
+  bool EnsureTorchCells(uint32_t frame) {
     if (!regir_pipeline_) return false;
+    const uint64_t bytes = TorchCellsBytes();
+    if (bytes == 0) return true;
+    if (torch_cells_refusal_.Waits(bytes, frame)) return false;
+    const auto refused = [&] {
+      if (torch_cells_refusal_.failures == 0) {
+        slow_report_ += std::format("{}[TW ray tracing] The torches' cells could not be made ({} MB): tried again later.", (slow_report_.empty() ? "" : "\n"), bytes >> 20);
+      }
+      torch_cells_refusal_.Refused(TorchCellsBytes(), frame);
+      return false;
+    };
     if (!light_pdf_) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -14699,11 +14720,13 @@ class RtScene12 {
       if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
                                                   IID_PPV_ARGS(light_pdf_.GetAddressOf())))) {
         light_pdf_.Reset();
-        return false;
+        return refused();
       }
       Name(light_pdf_.Get());
     }
-    return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);
+    if (!GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)) return refused();
+    torch_cells_refusal_ = {};
+    return true;
   }
 
   void WriteCellsView() {
@@ -16794,9 +16817,11 @@ class RtScene12 {
     if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && positions_) {
       const D3D12_RESOURCE_DESC size = positions_->GetDesc();
       // Two pages: the sun is never in the memory with NVIDIA's NRD, whose change detector alone wants the third.
-      sun_bytes = DiMissingBytes(true, true, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off),
-                                 DiPages::Asked(false));
-      if (di_sun_refusal_.Waits(sun_bytes, frame)) sun_bytes = 0;  // refused: it does not come before its next look (as in TorchBytesToCome)
+      const RTXDI_ReservoirBufferParameters layout =
+          rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off);
+      if (!di_sun_refusal_.Waits(DiMissingBytes(true, true, layout, DiPages::Asked(false)), frame)) {  // refused: it does not come before its next look (as in TorchBytesToCome)
+        sun_bytes = DiRoomToTake(true, layout, DiPages::Asked(false));
+      }
     }
 #endif
     const auto say = [&](std::string_view what) {
@@ -20634,6 +20659,17 @@ class RtScene12 {
     }
     return bytes;
   }
+  // The free memory that RTXDI's part takes on its way there: the pages it holds in another count go before the new ones are made (EnsureDi), so
+  // their room is the new ones' [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201: the free memory plus what it holds itself]. With
+  // `sun` the cells beside it, which its torches and its sky are picked from (EnsureTorchCells).
+  [[nodiscard]] uint64_t DiRoomToTake(bool sun, const RTXDI_ReservoirBufferParameters& layout, uint32_t pages) const {
+    uint64_t bytes = DiMissingBytes(true, sun, layout, pages);
+    if (di_reservoirs_ && di_pages_.held != pages) bytes -= std::min(bytes, uint64_t{di_reservoirs_->GetDesc().Width});
+#if defined(RENODX_REGIR)
+    if (sun) bytes += TorchCellsBytes();
+#endif
+    return bytes;
+  }
   // What the torches' memory still takes of a frame that sends any, or the sun in it. Record makes it before a denoiser or ReSTIR PT is asked
   // for (EnsureDi; with NRD's pair behind one question for both), and it goes HISTORY_FRAMES after the last trace that asked it: who looks for
   // room for those counts it. The sun's part asks by itself: refused, it does not come before its next look (R-2545).
@@ -20657,14 +20693,13 @@ class RtScene12 {
     [[maybe_unused]] constexpr bool by_nrd = false;
     constexpr bool gradient = false;
 #endif
-    uint64_t bytes = DiMissingBytes(true, sun, layout, DiPages::Asked(gradient));
+    uint64_t bytes = DiRoomToTake(sun, layout, DiPages::Asked(gradient));
 #if defined(RENODX_REGIR)
-    // Their list (KeepListedLights), and the cells the picks take them from there, where NEE-AT never does (EnsureTorchCells; the powers'
-    // MIP chain: a third more).
+    // Their list (KeepListedLights), and the cells the picks take them from there, where NEE-AT never does (EnsureTorchCells; with the sun
+    // they are in the sum).
     bytes += ((lights_all_ && light_maps_) ? 0u : (LIST_BYTES + MAP_BYTES) * 2);
-    if (by_nrd && regir_pipeline_ && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty()) {
-      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)
-               + (light_pdf_ ? 0u : uint64_t{LIGHT_PDF_SIZE[0]} * LIGHT_PDF_SIZE[1] * sizeof(float) * 4 / 3);
+    if (!sun && by_nrd && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty()) {
+      bytes += TorchCellsBytes();
     }
 #endif
     return bytes;
@@ -25852,7 +25887,7 @@ class RtScene12 {
                                                                               : "the DI pipelines");
     }
     // All the room its memory still needs, asked before anything is made or kept for it: RTXDI's part, which torches alone take without
-    // asking, and its rays' starts. Without it the exact ray draws the sun, the paths bring the sky, and it is asked again later
+    // asking, its rays' starts and the cells (DiRoomToTake). Without it the exact ray draws the sun, the paths bring the sky, and it is asked again later
     // [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209]. Left out without a question or a word while ReSTIR PT, which goes first,
     // has no memory yet (dlaa_bridge.h RT_DI_UNIFIED_EXPECTED), and while the torches' own waits for its next look (EnsureDi, the same question).
     bool sun_left_out = false;
@@ -25866,6 +25901,7 @@ class RtScene12 {
           || di_sun_refusal_.Waits(sun_bytes, frame)) {
         sun_left_out = true;
       } else {
+        const uint64_t room = DiRoomToTake(true, di_layout, DiPages::Asked(di_gradient));
         uint64_t free_bytes = FreeVideoRoom().bytes;
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         // RENODX_TW_TEST_SUN_ROOM_MB=<MB> (tests only): no more than that free, for this question alone.
@@ -25873,11 +25909,11 @@ class RtScene12 {
           free_bytes = std::min(free_bytes, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
         }
 #endif
-        if (free_bytes < sun_bytes + VIDEO_ROOM_KEPT) {
+        if (free_bytes < room + VIDEO_ROOM_KEPT) {
           if (di_sun_refusal_.failures == 0) {
             slow_report_ += std::format("{}[TW ray tracing] The sun in the torches' memory has no room ({} MB with {} MB more left free, {} MB free): the exact ray "
                                         "draws it, tried again later.",
-                                        slow_report_.empty() ? "" : "\n", sun_bytes >> 20, VIDEO_ROOM_KEPT >> 20, free_bytes >> 20);
+                                        slow_report_.empty() ? "" : "\n", room >> 20, VIDEO_ROOM_KEPT >> 20, free_bytes >> 20);
           }
           di_sun_refusal_.Refused(sun_bytes, frame);
           sun_left_out = true;
@@ -26795,7 +26831,7 @@ class RtScene12 {
 #else
     constexpr bool cells_idle = false;
 #endif
-    bool lights_all = whole_list && (neeat || cells_idle || EnsureTorchCells());
+    bool lights_all = whole_list && (neeat || cells_idle || EnsureTorchCells(frame));
     KeepListedLights(list, shared, version, frame, !di_asked || lights_all, slot);
     lights_all = lights_all && listed_whole_;
 #if defined(RENODX_NEEAT)
@@ -27061,7 +27097,7 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
       const DiPreset& sun_preset = ((lights_all || listed_lights_ == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED);
       // The sky by a try of its map and by the surface's own ray; by that ray alone in a frame without the map, its tiles or their buffer.
-      bool sky_by_map = di_sky && sky_form_ != 0 && sky_tiles_pipeline_ && EnsureTorchCells();
+      bool sky_by_map = di_sky && sky_form_ != 0 && sky_tiles_pipeline_ && EnsureTorchCells(frame);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       sky_by_map = sky_by_map && TestDiSky() != DiSkyTest::RAY;
 #endif
@@ -33351,6 +33387,7 @@ class RtScene12 {
   MemoryRefusal di_refusal_;      // Path-Traced Torch Light's own memory (EnsureDi)
   MemoryRefusal di_sun_refusal_;  // all that the sun needs there (DiMissingBytes with the sun)
   MemoryRefusal di_sky_refusal_;  // its sky's plane
+  MemoryRefusal torch_cells_refusal_;  // the torches' cells and their powers (EnsureTorchCells)
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's
   // copy of the surface (the last DI trace's), the tiles' listed lights, RTXDI's reservoirs (di_pages_) and neighbour
@@ -34052,6 +34089,7 @@ class RtScene12 {
     di_refusal_ = {};
     di_sun_refusal_ = {};
     di_sky_refusal_ = {};
+    torch_cells_refusal_ = {};
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
