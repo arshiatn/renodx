@@ -34,6 +34,8 @@ COMMITS_BOX = re.compile(r'@dx\.op\.rayQuery_CommitProceduralPrimitiveHit\(i32 1
 SOLIDS, SKIP_TRIANGLES, SKIP_BOXES = 1, 256, 512
 KNOW_BOXES = ('rt_ao_half', 'rt_bounce', 'rt_di_shade', 'rt_fog', 'rt_gi_', 'rt_lights', 'rt_path', 'rt_pt_', 'rt_pt_primary', 'rt_reflect',
               'rt_sharc_update', 'rt_smoke_light', 'rt_trace')
+# their rays ask a structure of their own that holds one tree alone, never the scene (rt_tree_cards.hpp TOP_LEVEL)
+OWN_SCENE = ('tree_card_bake',)
 # the sun's rays with its own cards (rt_pt_primary: the trace's own sun part, rt_sun_pixel.hlsli), the smoke light's ray to the ground, and the
 # hit read again by its record
 PASS_OVER = ('rt_di_shade', 'rt_fog', 'rt_hit_', 'rt_late_sun', 'rt_probe', 'rt_pt_primary', 'rt_smoke_light', 'rt_trace')
@@ -48,6 +50,7 @@ def boxes(listings, fault=''):
   """The flat soldiers' boxes: what is wrong with a query, and the kernels whose rays meet them."""
   wrong, knowing = [], set()
   for stem, listing in listings.items():
+    if stem in OWN_SCENE: continue
     for body in listing.split('\ndefine ')[1:]:
       flags, masks = {query: int(value) for query, value in ALLOCATE.findall(body)}, collections.defaultdict(int)
       for query, given, mask in MEETS.findall(body):
