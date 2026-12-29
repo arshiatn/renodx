@@ -7,10 +7,14 @@
 //    shaders and reads per game are the bars (the listings' count, written before the first run).
 // 2. Every patched shader's last code still stands for the game's hash (OriginalHash). Water Caustics, behind both patches in
 //    Rome II and Warhammer, takes each of its waters.
-// Must fail in the six games: the render scale's row looked up by the patched bytes' hash (run.ps1 builds that form as `old`).
-// The last bytes of every shader go to a file: run.ps1 compares the two builds' (Attila: none differs; the other games:
-// those rows and those waters alone).
-// tests.exe <game's folder name> <file for the bytes' hashes> <folder of .cso files>...
+// 3. Attila: Fog Strength (fog_layers.hpp) is the first of all; it is in exactly its 606 shaders, in their last code too, and in the dark copies that
+//    the shadows' patch keeps of them (WholeLight). Every patch behind it takes the same shaders with the same counts as without it.
+// Must fail in every game (Attila: behind Fog Strength): the render scale's row looked up by the patched bytes' hash (run.ps1 builds that form as `old`).
+// Must fail in Attila: Fog Strength registered last (`twattila-fog_last`), and its code not handed on by the game's hash (run.ps1's `unnamed`).
+// The last bytes of every shader go to a file: run.ps1 compares the two builds' (Attila: the three battle rivers that have
+// Fog Strength and a row of the render scale; the other games: those rows and those waters alone).
+// tests.exe <game's folder name>[-no_fog | -fog_last] <file for the bytes' hashes> <folder of .cso files>... (Attila: `twattila-no_fog` first, its
+// counts stand in <file>.takes)
 #include <windows.h>
 #include <d3d11.h>
 
@@ -31,6 +35,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "src/games/twattila/fog_layers.hpp"
 #include "src/games/twattila/forward_shadows.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/screen_space_shadows.hpp"
@@ -40,6 +45,7 @@
 
 #include "games.h"
 
+namespace fog_layers = twattila::fog_layers;
 namespace shadows = twattila::screen_space_shadows;
 namespace view_share = twattila::view_share;
 namespace water_effects = twattila::water_effects;
@@ -72,7 +78,7 @@ struct Bar {
   uint32_t waters = LISTED;
 };
 constexpr std::array<Bar, 7> BARS = {{
-    {.game = "twattila"},
+    {.game = "twattila", .rows = 33, .reads = 33, .waters = 12},
     {.game = "twrome2", .rows = 32, .reads = 36, .waters = 17},
     {.game = "twthronesofbritannia", .rows = 26, .reads = 27},
     {.game = "twwarhammer", .rows = 19, .reads = 19, .waters = 1},
@@ -83,7 +89,8 @@ constexpr std::array<Bar, 7> BARS = {{
 
 int main(int argc, char** argv) {
   if (argc < 4) return 2;
-  const std::string_view name = argv[1];
+  const std::string_view asked = argv[1];
+  const std::string_view name = asked.substr(0, asked.find('-'));
   const auto game = std::ranges::find(GAMES, name, &Game::name);
   const auto bar = std::ranges::find(BARS, name, &Bar::game);
   if (game == GAMES.end() || bar == BARS.end()) {
@@ -91,12 +98,18 @@ int main(int argc, char** argv) {
     return 2;
   }
   game->install();
+  // Attila's Fog Strength: as the add-on has it, left out, or registered behind all others.
+  const bool has_fog = name == "twattila";
+  const bool without_fog = asked == "twattila-no_fog";
+  if (asked != name) renodx::utils::pipeline::UnregisterOnCreateCallback(fog_layers::internal::OnCreatePipeline);
+  if (asked == "twattila-fog_last") renodx::utils::pipeline::RegisterOnCreateCallback(fog_layers::internal::OnCreatePipeline);
   auto& scale = view_share::internal::runtime;
   const std::unordered_map<uint32_t, view_share::internal::Reads> rows = scale.region_reads;
   for (const auto callback : renodx::utils::pipeline::internal::shared.data->on_create_callbacks) {
     std::printf("%s ", callback == shadows::internal::OnCreatePipeline      ? "shadows"
                        : callback == view_share::internal::OnCreatePipeline ? "render-scale"
                        : callback == water_effects::OnCreateWater           ? "water"
+                       : callback == fog_layers::internal::OnCreatePipeline ? "fog-strength"
                                                                             : "other");
   }
   std::printf("(%s's order)\n", argv[1]);
@@ -115,6 +128,12 @@ int main(int argc, char** argv) {
     if (++failures <= 40) std::printf("FAIL: %08X %s\n", hash, what.c_str());
   };
   mock::Device device;
+  std::vector<std::string> takes;  // Attila's: what the patches behind Fog Strength took
+  uint32_t fogged = 0;
+  if (has_fog && !without_fog) {
+    const auto& callbacks = renodx::utils::pipeline::internal::shared.data->on_create_callbacks;
+    if (std::begin(callbacks) == std::end(callbacks) || *std::begin(callbacks) != fog_layers::internal::OnCreatePipeline) fail(0, "Fog Strength is not the first patch");
+  }
   std::ofstream bytes(argv[2]);
   uint32_t patched_rows = 0, region_reads = 0, patched = 0;
   for (const auto& [hash, path] : files) {
@@ -132,6 +151,21 @@ int main(int argc, char** argv) {
       ++patched;
       // 2.
       if (view_share::OriginalHash(desc.code) != hash) fail(hash, "is no longer known by the game's hash");
+    }
+    // 3.
+    if (has_fog) {
+      const auto shadow_code = shadows::internal::runtime.patched.find(hash);
+      const auto water_code = water_effects::water_patched.find(hash);
+      const auto twin = shadows::WholeLight(hash);
+      takes.push_back(std::format("{:08X} shadows {} reads {} water {} dark copy {}", hash, shadow_code != shadows::internal::runtime.patched.end() && !shadow_code->second.empty(),
+                                  logged_reads.contains(hash) ? logged_reads.at(hash) : 0, water_code != water_effects::water_patched.end() && !water_code->second.empty(), !twin.empty()));
+      const auto fog = fog_layers::internal::runtime.patched.find(hash);
+      const bool ours = fog != fog_layers::internal::runtime.patched.end() && !fog->second.after.empty();
+      fogged += ours ? 1 : 0;
+      if (!without_fog && ours != std::ranges::binary_search(fog_layers::LAYERS, hash)) fail(hash, "is a layer without Fog Strength, or no layer with it");
+      // A code that has the strength has a constant buffer at its slot, and takes no second one.
+      if (ours && !fog_layers::Patch({static_cast<const uint8_t*>(desc.code), desc.code_size}).empty()) fail(hash, "lost Fog Strength behind the later patches");
+      if (ours && !twin.empty() && !fog_layers::Patch(twin).empty()) fail(hash, "has a dark copy without Fog Strength");
     }
     // 1.
     const auto row = rows.find(hash);
@@ -176,7 +210,23 @@ int main(int argc, char** argv) {
     }
     std::printf("\n");
   };
+  if (has_fog) {
+    const std::string kept = std::string(argv[2]) + ".takes";
+    if (without_fog) {
+      std::ofstream file(kept);
+      for (const auto& take : takes) file << take << "\n";
+    } else {
+      std::ifstream file(kept);
+      std::vector<std::string> before;
+      for (std::string line; std::getline(file, line);) before.push_back(line);
+      if (before.size() != takes.size() || takes.empty()) fail(0, std::format("{} shaders without Fog Strength, {} with it", before.size(), takes.size()));
+      for (size_t at = 0; at < std::min(before.size(), takes.size()); ++at) {
+        if (before[at] != takes[at]) fail(0, std::format("Fog Strength changes what a later patch takes: {} was {}", takes[at], before[at]));
+      }
+    }
+  }
   std::printf("%zu pixel shaders, %u patched\n", files.size(), patched);
+  if (has_fog) count("shaders with Fog Strength", fogged, without_fog ? 0 : 606);
   count("shaders with a region row that the shadows patch", patched_rows, bar->rows);
   count("their region reads", region_reads, bar->reads);
   count("waters taken by Water Caustics", waters, bar->waters);

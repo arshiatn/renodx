@@ -4,7 +4,7 @@
 # (-River: prepare.py's folder; '-': none). Everything it writes goes to -OutDir, in the maintainer's excluded folder. 3840 x 2160, on the card
 # under a shared ticket of tools\tw's GPU lock (never WARP). -Time: no bars, what a frame costs, without the debug layer (a report).
 param([string]$Include = '', [string]$Lab = '', [string]$OutDir = '', [string]$Waves = '', [string]$River = '',
-  [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [switch]$Time, [switch]$NoBuild, [switch]$NoJudge)
+  [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [switch]$Time, [switch]$BuildOnly, [switch]$NoBuild, [switch]$NoJudge)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -32,6 +32,7 @@ if (-not $NoBuild) {
     d3dcompiler.lib dxguid.lib | Out-Host
   if ($LASTEXITCODE -ne 0) { throw 'tests.cpp did not build' }
 }
+if ($BuildOnly) { return }
 Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_water_light (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 5
 try {

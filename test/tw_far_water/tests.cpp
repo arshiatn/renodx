@@ -1390,9 +1390,10 @@ void MakeAsTheGame() {
     const auto made = made_by_the_game::Make(&game_device, GameCode(game_folder, hash), reshade::api::pipeline_stage::pixel_shader, hash,
                                              {builds::OnInitWater, faults_p34::OnInitWater, faults_p35::OnInitWater, faults_p36::OnInitWater, faults_p37::OnInitWater});
     const bool shadowed = std::ranges::find(twattila::forward_shadows::BATTLE_WATER, hash) != twattila::forward_shadows::BATTLE_WATER.end();
-    Bar(made.patched[1] == shadowed && made.patched[2] && !made.patched[3] && made.patched[4],
-        std::format("B24 {:08X} as the game gets it: render scale {}, sun shadow {}, water {}, grass {}, drawn surface {}", hash, made.patched[0], made.patched[1], made.patched[2],
-                    made.patched[3], made.patched[4]));
+    using namespace made_by_the_game;
+    Bar(made.patched[FOG_STRENGTH] == std::ranges::binary_search(twattila::fog_layers::LAYERS, hash) && made.patched[SUN_SHADOW] == shadowed && made.patched[WATER] && !made.patched[GRASS] && made.patched[DRAWN_SURFACE],
+        std::format("B24 {:08X} as the game gets it: fog strength {}, render scale {}, sun shadow {}, water {}, grass {}, drawn surface {}", hash, made.patched[FOG_STRENGTH],
+                    made.patched[RENDER_SCALE], made.patched[SUN_SHADOW], made.patched[WATER], made.patched[GRASS], made.patched[DRAWN_SURFACE]));
     Must(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, scene.pixels[hash].ReleaseAndGetAddressOf()), "a river shader as the game gets it");
   }
   scene.bind_more = BindStanding;

@@ -3,6 +3,8 @@
 # (-Rtxpt, -Donut: reference.py compiles her march and blur from them; nothing of hers is kept but the compiled shaders in
 # -OutDir) and the game's own shaders (-GameShaders, the pack's .cso dump; never in the repository). 3840 x 2160, on the card
 # under a shared ticket of tools\tw's GPU lock (never WARP); -NoLock: the caller holds it. -BuildOnly, then -NoBuild: apart. -Time: no bars, the passes' cost.
+# Two programs: the test, and the same with the haze's host faults (planted.exe: copies of battle_fog.hpp and ssr_nvidia.hpp with
+# tw_fault_switch.hpp's PLANTED; never in src), of which every one has to be caught at its own bar.
 param([string]$Include = '', [string]$OutDir = '', [string]$Rtxpt = '', [string]$Donut = '',
   [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [switch]$Time, [switch]$NoLock, [switch]$NoBuild, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
@@ -19,18 +21,44 @@ foreach ($path in @((Join-Path $Include 'embed\ssr_nvidia.h'), (Join-Path $Rtxpt
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'ssr_nvidia.exe'
+$plantedExe = Join-Path $OutDir 'planted.exe'
+# name, file, the text found once there, what stands there instead, the bar that has to fail
+$faults = @(
+  @('plain_cube', 'battle_fog.hpp', '           && SUCCEEDED(device->CreateShaderResourceView(cube.Get(), &sky_desc, objects.views.sky.GetAddressOf()));',
+    '           && SUCCEEDED(device->CreateShaderResourceView(cube.Get(), PLANTED(plain_cube) ? &game_desc : &sky_desc, objects.views.sky.GetAddressOf()));', 'H1 the view'),
+  @('first_level', 'battle_fog.hpp', '.MostDetailedMip = game_desc.TextureCube.MostDetailedMip,', '.MostDetailedMip = PLANTED(first_level) ? 0u : game_desc.TextureCube.MostDetailedMip,', 'H1 through the hooks'),
+  @('every_draw', 'battle_fog.hpp', 'if (!runtime.wanted || runtime.written) return {};', 'if (!runtime.wanted || (runtime.written && !PLANTED(every_draw))) return {};', 'H4 '),
+  @('kept', 'battle_fog.hpp', 'if (!runtime.written || !wanted) {', 'if ((!runtime.written && !PLANTED(kept)) || !wanted) {', 'H2 '),
+  @('strength', 'battle_fog.hpp', 'strength = {runtime.strength};', 'strength = {PLANTED(strength) ? 1.f : runtime.strength};', 'H6 '),
+  @('asked_always', 'battle_fog.hpp', 'if (objects.again.Waits(runtime.frame)) return {};', 'if (objects.again.Waits(runtime.frame) && !PLANTED(asked_always)) return {};', 'H7 '),
+  @('eight_views', 'ssr_nvidia.hpp', 'const ComputeBindings<MARCH_VIEWS, 4, 2> game_bindings(native);',
+    "std::unique_ptr<ComputeBindings<MARCH_VIEWS, 4, 2>> all;`n  std::unique_ptr<ComputeBindings<8, 4, 2>> eight;`n  if (PLANTED(eight_views)) { eight = std::make_unique<ComputeBindings<8, 4, 2>>(native); } else { all = std::make_unique<ComputeBindings<MARCH_VIEWS, 4, 2>>(native); }", 'H4 '))
 if (-not $NoBuild) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $OutDir
   & python -I (Join-Path $PSScriptRoot 'reference.py') $Rtxpt $Donut $OutDir | Out-Host
   if ($LASTEXITCODE -ne 0) { throw 'the reference did not compile' }
-  & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj `
-    /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $root /I $Include /I "$external\reshade" `
-    /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" `
-    /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
-    d3dcompiler.lib dxguid.lib | Out-Host
-  if ($LASTEXITCODE -ne 0) { throw 'tests.cpp did not build' }
+  $faultRoot = Join-Path $OutDir 'fault_src'
+  New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot 'src\games\twattila') | Out-Null
+  foreach ($name in 'battle_fog.hpp', 'ssr_nvidia.hpp') {
+    $text = [IO.File]::ReadAllText((Join-Path $root "src\games\twattila\$name")).Replace("`r`n", "`n")
+    foreach ($fault in @($faults | Where-Object { $_[1] -eq $name })) {
+      if ($text.Split([string[]]@($fault[2]), [StringSplitOptions]::None).Count -ne 2) { throw "the line of the fault $($fault[0]) is not once in $name" }
+      $text = $text.Replace($fault[2], $fault[3])
+    }
+    $text = $text.Replace('#pragma once', "#pragma once`n#include <memory>").Replace('#include "./', '#include "src/games/twattila/').Replace('#include "../../', '#include "src/')
+    [IO.File]::WriteAllText((Join-Path $faultRoot "src\games\twattila\$name"), $text)
+  }
+  foreach ($program in @($exe, @()), @($plantedExe, @("/I$faultRoot", '/FI', "$root\test\tw_fault_switch.hpp"))) {
+    $front = $program[1]
+    & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj `
+      /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @front /I $root /I $Include /I "$external\reshade" `
+      /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$($program[0])" `
+      /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
+      d3dcompiler.lib dxguid.lib | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "tests.cpp did not build ($($program[0]))" }
+  }
 }
 if ($BuildOnly) { exit 0 }
 $record = $null
@@ -42,6 +70,14 @@ try {
   $mode = @(if ($Time) { 'time' })
   & $exe $root $OutDir $GameShaders @mode | Tee-Object -FilePath (Join-Path $OutDir $(if ($Time) { 'last_time.txt' } else { 'last_run.txt' }))
   $code = $LASTEXITCODE
+  if (-not $Time) {
+    foreach ($fault in $faults) {
+      $said = @(& $plantedExe $root $OutDir $GameShaders haze_host --planted $fault[0])
+      $caught = @($said -match "^FAIL $($fault[4])").Count -gt 0
+      if (-not $caught) { ++$code }
+      "$(if ($caught) { 'PASS' } else { 'FAIL' }) planted $($fault[0]): $(@($said -match '^FAIL') -join ' | ')" | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt') -Append
+    }
+  }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }

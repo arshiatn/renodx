@@ -25,6 +25,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "./ask_again.hpp"
+#include "./battle_fog.hpp"
 #include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
 #include "./levelled_texture.hpp"
@@ -62,6 +63,7 @@ constexpr UINT CHAIN_SAMPLER_SLOT = 8;  // ssr_nvidia.hlsli s_ssr_chain
 constexpr float MOST_STEPS = 512.f;     // the march's, at Reflection Quality 1 [NV: RTXPT IntroSample/ReflectionRenderer.cpp RenderSSR]
 constexpr uint32_t IDLE_FRAMES = 600;   // without a chain, then its textures go (made again at the next one)
 constexpr UINT TOP_LEVEL = 11;          // the march's highest level at most [NV: SSRPasses.hlsl:490]
+constexpr UINT MARCH_VIEWS = 10;        // ssr_nvidia.cs's t0 to t9
 
 // ssr_nvidia.cs's ssr_nvidia.
 struct MarchSettings {
@@ -237,9 +239,10 @@ inline bool PrepareMark(std::array<UINT, 2> size) {
 }
 
 // This frame's pyramid, march and chain, from the draw's own: `game_constants` its camera, lighting and parameters (b0-b2),
-// `inputs` its normals, the pyramid's place, its light, material, colours, environment, terrain map and stencil.
+// `inputs` its normals, the pyramid's place, its light, material, colours, environment, terrain map and stencil, then the fog
+// (battle_fog.hpp LastFrames).
 inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_view, const std::array<ID3D11Buffer*, 3>& game_constants,
-                  std::array<ID3D11ShaderResourceView*, 8> inputs, const MarchSettings& settings, bool measure) {
+                  std::array<ID3D11ShaderResourceView*, MARCH_VIEWS> inputs, const MarchSettings& settings, bool measure) {
   auto& objects = runtime.objects;
   // Pass dump (test only): the inputs and the outputs before and after.
   const pass_dump::Pass dump(native, "ssr.nvidia");
@@ -252,10 +255,10 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
     pass_dump::Resource(native, "ssr.chain", objects.chain.view.Get());
   }
   native->UpdateSubresource(objects.march_settings.Get(), 0, nullptr, &settings, 0, 0);
-  const ComputeBindings<8, 4, 2> game_bindings(native);
-  constexpr std::array<ID3D11ShaderResourceView*, 8> NO_VIEWS = {};
+  const ComputeBindings<MARCH_VIEWS, 4, 2> game_bindings(native);
+  constexpr std::array<ID3D11ShaderResourceView*, MARCH_VIEWS> NO_VIEWS = {};
   constexpr std::array<ID3D11UnorderedAccessView*, 2> NO_UAVS = {};
-  native->CSSetShaderResources(0, 8, NO_VIEWS.data());
+  native->CSSetShaderResources(0, MARCH_VIEWS, NO_VIEWS.data());
   native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), nullptr);
   const std::array<ID3D11Buffer*, 4> constants = {game_constants[0], objects.march_settings.Get(), game_constants[1], game_constants[2]};
   native->CSSetConstantBuffers(0, 4, constants.data());
@@ -283,9 +286,9 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
                                                                (measure ? objects.lengths.level_uavs[0].Get() : nullptr)};
     inputs[1] = objects.pyramid.view.Get();
     native->CSSetShader(objects.march.Get(), nullptr, 0);
-    native->CSSetShaderResources(0, 8, NO_VIEWS.data());
+    native->CSSetShaderResources(0, MARCH_VIEWS, NO_VIEWS.data());
     native->CSSetUnorderedAccessViews(0, 2, outputs.data(), nullptr);
-    native->CSSetShaderResources(0, 8, inputs.data());
+    native->CSSetShaderResources(0, MARCH_VIEWS, inputs.data());
     native->Dispatch((settings.chain_size[0] + 7) / 8, (settings.chain_size[1] + 7) / 8, 1);
     native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), nullptr);
   }
@@ -419,6 +422,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
     native->GetDevice(device.GetAddressOf());
     runtime.half_size = target_desc.Width < depth_desc.Width;
     const bool amd = runtime.method == Method::AMD;
+    const auto fog = battle_fog::LastFrames();
     const float buffers_scale = runtime.half_size ? 0.5f : 1.f;
     bool made = internal::PrepareDevice(device.Get())
                 && (runtime.half_size || internal::PrepareMark({target_desc.Width, target_desc.Height}));
@@ -431,7 +435,9 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
                                                 .map = views[5].Get(),
                                                 .light = views[6].Get(),
                                                 .depth_stencil = views[8].Get(),
-                                                .constants = {constants[0].Get(), constants[1].Get(), constants[2].Get()}},
+                                                .constants = {constants[0].Get(), constants[1].Get(), constants[2].Get()},
+                                                .fog_numbers = fog.numbers.Get(),
+                                                .fog_sky = fog.sky.Get()},
                                                {.view_size = view_size,
                                                 .size = chain_size,
                                                 .buffers_scale = buffers_scale,
@@ -471,7 +477,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
     if (!amd) {
       internal::Build(native, views[3].Get(), {constants[0].Get(), constants[1].Get(), constants[2].Get()},
                       {views[0].Get(), nullptr, views[6].Get(), views[2].Get(), views[1].Get(), views[4].Get(), views[5].Get(),
-                       views[8].Get()},
+                       views[8].Get(), fog.numbers.Get(), fog.sky.Get()},
                       {.view_size = view_size,
                        .chain_size = chain_size,
                        .buffers_scale = buffers_scale,

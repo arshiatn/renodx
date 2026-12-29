@@ -10,7 +10,7 @@ Texture2D<float> t_depth : register(t2);
 Texture2D<float4> t_normal : register(t3);
 Texture2D<float4> t_radiance : register(t4);
 Texture2D<float> t_variance : register(t5);
-Texture2D<float3> t_average : register(t6);  // the last frame's, as the SDK's host binds it (ssr_amd.hpp)
+Texture2D<float3> t_average : register(t6);  // this frame's, as AMD's 1.3 sample binds it (ssr_amd.hpp)
 RWTexture2D<float4> t_rw_radiance : register(u0);
 RWTexture2D<float> t_rw_variance : register(u1);
 

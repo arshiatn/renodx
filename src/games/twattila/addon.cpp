@@ -78,6 +78,7 @@
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
+#include "./fog_layers.hpp"
 #include "./forward_census.hpp"
 #include "./forward_shadows.hpp"
 #include "./credits.hpp"
@@ -1647,20 +1648,20 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 // diffuse_rule 1: the skin model's 24 (ps30_skinlm_* / ps41_skinlm_*), whose G-buffer colour is no square root (light_bounce.hlsli).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
-    {.shader_hash = 0x4816852C, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0x73310E1D, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0x4816852C, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
+    {.shader_hash = 0x73310E1D, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
     {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .ao_slot = 4, .sky_slot = 5, .shadowless = true, .overlay_slot = 6, .overlay_sampler_slot = 7, .overlay_constants_slot = 3},
-    {.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0x9A79AB20, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
+    {.shader_hash = 0x9A79AB20, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
     {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1, .mirror_view = true},
-    {.shader_hash = 0xB01BD600, .standard = true, .ao_slot = 4, .sky_slot = 5, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xB6DA03C5, .standard = true, .ao_slot = 4, .sky_slot = 5, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4, .sky_slot = 5, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0xB01BD600, .standard = true, .ao_slot = 4, .sky_slot = 5, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 8},
+    {.shader_hash = 0xB6DA03C5, .standard = true, .ao_slot = 4, .sky_slot = 5, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 8},
+    {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4, .sky_slot = 5, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 8},
     {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .ao_slot = 4, .sky_slot = 5, .shadowless = true, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 7, .overlay_constants_slot = 3},
     {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1, .low_definition = true, .mirror_view = true},
-    {.shader_hash = 0xE7BAB48E, .standard = true, .ao_slot = 4, .sky_slot = 5, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xFAD02810, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xFE8DFAA1, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0xE7BAB48E, .standard = true, .ao_slot = 4, .sky_slot = 5, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 8},
+    {.shader_hash = 0xFAD02810, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
+    {.shader_hash = 0xFE8DFAA1, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
     {.shader_hash = 0x00D1F51E, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f},
     {.shader_hash = 0x085807B8, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
     {.shader_hash = 0x23E4B7D8, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
@@ -1674,18 +1675,18 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xD620D623, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
     {.shader_hash = 0xDF104626, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
-    {.shader_hash = 0x32539E8C, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0x54C48CB4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0x60D325D6, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0x32539E8C, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 4},  // slm_highdef
+    {.shader_hash = 0x54C48CB4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_highdef
+    {.shader_hash = 0x60D325D6, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 4},  // slm_lowdef
     {.shader_hash = 0x66A4E910, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true, .overlay_slot = 2, .overlay_sampler_slot = 3, .overlay_constants_slot = 3},  // slm_highdef
-    {.shader_hash = 0x7B036C94, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0x7B036C94, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_lowdef
     {.shader_hash = 0xB3D8781B, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 3, .overlay_constants_slot = 3},  // slm_lowdef
-    {.shader_hash = 0xC7E46DDE, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0xCE8427DD, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
-    {.shader_hash = 0xCF85CE09, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
-    {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
-    {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
+    {.shader_hash = 0xC7E46DDE, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_highdef
+    {.shader_hash = 0xCE8427DD, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_lowdef
+    {.shader_hash = 0xCF85CE09, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_lowdef
+    {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_highdef
+    {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 4},  // slm_lowdef
+    {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 4},  // slm_highdef
     {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f},  // skinlm_highdef
     {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
     {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
@@ -2730,11 +2731,13 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::dlaa_bridge::bridge.reconstructing)),
        .denoise = ssr_denoiser != 0.f && !twattila::dlaa_bridge::bridge.reconstructing,
        .units_per_metre = shader_injection.units_per_metre});
+  twattila::battle_fog::Update(rt_sliders.reflection_fog != 0.f && reflection_method != twattila::ssr_nvidia::Method::GAME, shader_injection.fog_strength);
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
   rt_settings.screen_chain = reflection_method != twattila::ssr_nvidia::Method::GAME && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
   rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
 #endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
+  twattila::fog_layers::Update(shader_injection.fog_strength);
 #ifdef TWATTILA_HIT_MATERIALS
   twattila::rt_material::surfaces.grass_fade = (1.f / twattila::grass_fade::internal::height_distance) - 1.f;
   twattila::rt_material::surfaces.leaf_light = rt_sliders.leaf_light * 0.01f;
@@ -3632,9 +3635,9 @@ void ConfigureAddon() {
         .section = twattila::feature_settings::AA_SECTION,
         .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.\n"
                    "With Sky Light at NVIDIA's also over the sky that lights the ground.\n"
-                   "Takes about 100 MB of video memory; nothing extra with ray-traced reflections on.",
+                   "About 100 MB of video memory when only the bounced light is ray-traced; else nothing extra.",
         .labels = {"Off", "On"},
-        .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
+        .is_enabled = [] { return ((rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders)) || shader_injection.ssr_hierarchical != 0.f; },
     });
   }
 #if !defined(RENODX_TW_TRACED_GI_FORM)
@@ -5533,6 +5536,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::battle_fog::Install(twattila::rt_scene::FOG_SHADERS, __rt_fog_numbers);
   twattila::ssr_nvidia::Install();
 #endif
   if constexpr (ATTILA64) {
@@ -5542,6 +5546,9 @@ bool AttachAddon() {
     twattila::anti_aliasing::last_guides_shader = __aa_rr_guides_last;
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::fog_layers::OnDestroyDevice);
+  }
 
   // Rows saved at an old default (a preset saves every row, hidden ones too), each cleared once. 1 (before v149): NRD when
   // Ray Reconstruction is off, the banners' light and colour on. 2 (the render_mt defaults): the rows whose default changed
@@ -5718,6 +5725,11 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::present>(twattila::rt_scene::OnPresentAddressSpace);
 #endif
 
+  if constexpr (ATTILA64) {
+    // The first of all patches of the game's shaders and of all hooks at their draws: the others stand on it, and the second draws they make have
+    // the strength too.
+    twattila::fog_layers::Install();
+  }
   // Before every other hook of the sun draws, and before the replacements (ao_at_sun.hpp Install).
   twattila::ao_at_sun::Install({.game_passes = GAME_AO_PASSES, .pass = &AO_AT_SUN_DRAW}, LIGHT_BOUNCE_DRAWS);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
@@ -5773,6 +5785,14 @@ bool AttachAddon() {
   twattila::screen_space_shadows::share_above_one = true;
 #endif
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
+  if constexpr (ATTILA64) {
+    // Behind the hook that binds the mask at t49: what the sun draw reads of the shade, for the light on the waters' beds.
+    for (const auto& draw : LIGHT_BOUNCE_DRAWS) {
+      if (!draw.standard || draw.mirror_view) continue;
+      renodx::utils::command_action::Register(
+          twattila::water_light::OnSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
+    }
+  }
   twattila::screen_space_shadows::InstallFoliage(FOLIAGE_VERTEX_SHADERS, AFTER_FOLIAGE_VERTEX_SHADERS);
   // The G-buffer's colour squared (gamma 2).
   twattila::screen_space_shadows::InstallThin(THIN_SHADERS, 2.f);
@@ -6138,8 +6158,12 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::ssr_nvidia::Uninstall();
+  twattila::battle_fog::Uninstall();
 #endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::fog_layers::OnDestroyDevice);
+  }
   twattila::engine_tests::StopAtStart(&at_start_stop);
   if constexpr (ATTILA64) {
     // The next image makes its own cells: only the game's memory is kept for it.
@@ -6188,6 +6212,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   if constexpr (ATTILA64) {
     renodx::utils::command_action::Unregister(twattila::water_light::OnWaterLightDraw);
+    renodx::utils::command_action::Unregister(twattila::water_light::OnSunDraw);
     renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
     renodx::utils::command_action::Unregister(twattila::anti_aliasing::OnLateDepthDraw);
   }
@@ -6209,6 +6234,9 @@ void DetachAddon() {
   twattila::screen_space_shadows::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Uninstall();
+  if constexpr (ATTILA64) {
+    twattila::fog_layers::Uninstall();
+  }
   if constexpr (ATTILA64) {
     twattila::ui_limit::Uninstall();
   }

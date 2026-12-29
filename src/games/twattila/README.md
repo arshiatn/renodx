@@ -194,7 +194,7 @@
 - Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground
   (Ray-Traced Shadow Softness), with ReSTIR PT too. (Not run in game.)
 - New (64-bit, on by default): **Fog on Reflected and Bounced Light**: the weather's haze also lies over what ray-traced water and armour
-  reflect, and over ray-traced and path-traced bounced light. Far hills are as misty in a river as they are themselves; in streets
+  reflect (with Reflection Method NVIDIA or AMD FidelityFX too, without rays), and over ray-traced and path-traced bounced light. Far hills are as misty in a river as they are themselves; in streets
   nothing changes. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
@@ -375,7 +375,8 @@
 ## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game; on since 12-26)
 
 - New: **Water Caustics** is the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
-  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed. NVIDIA's photon footprints
+  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed (with the game's own shadows
+  too since 12-29, whichever water is drawn first; in half shade as strong as the sun that is left). NVIDIA's photon footprints
   ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 110 MB of video memory, 135 MB
   near rivers, given back about a minute after the last battle water.
 - The row's default is 1 (the light as it is); a saved 0.5, the old pattern's default, becomes 1 once. RT/PT Quality's Low turns it off,
@@ -695,6 +696,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   glow, like the fog behind it (the glow needs Smoke Light above Simple). (Not run in game.)
 - Fixed: **Fog Strength** also changes the fog in front of smoke and dust. Before, only the fog behind them: at 0 far smoke still turned
   grey. (Not run in game.)
+- Fixed (64-bit): **Fog Strength** also changes the fog on rivers, ropes, nets, sails' edges, ship wakes, dust on ground and water, and the
+  battle's 3D markers. Before, at 0 they stayed hazy and at 2 ropes stood out of the fog. (Not run in game.)
 - Fixed: a hill more than 1 km away before a low sun also shades smoke, dust and the light shafts of **Ray-Traced Fog Shadows**, as it does
   the ground. (Not run in game.)
 - Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
@@ -1704,7 +1707,7 @@ A kept placed instance can go where another mesh is placed and it is not (`rt_pl
 
 `rt_core.hpp` can read a tessellated draw's triangle count a frame or more late (Settings::terrain_count_later, WH3 batch 6 P5; Warhammer III's row Terrain Without Waiting). Attila has no tessellated scene shader and no such row: its captures and its trace are the same calls as before. No helper change (helper98 stays the newest).
 
-The helper's reflections can put a game's fog between a pixel and what its ray met (`rt_leg_fog.hlsli`, flag `RT_REFLECTIONS_FOG`, numbers in the sun texture's texels 9-13). Attila 64 (R-2417): its battle fog, `rt_battle_fog.hlsli`, numbers in texels 10-13 by `rt_fog_numbers` at the fog draw, the cube its fog reads in `rt_environment`'s slices 6-11; the same haze on every part of a Light Bounce path (R-2673), with the reflections off too; row Fog on Reflected and Bounced Light, on. Slices 0-5 hold in their alpha how much of the bare sky is seen past the clouds (`rt_core.hpp` SkyCover, the game's own cloud draws drawn a second time into it): the fog lies on that share of the mirrored sky alone, as on the screen; 0 where it is not known (the campaign map's cube is a photograph). Bridge v30 as before; the newest helper is build/tw_dlaa_helper97 and ships with the addons. Checked without the game: all_modes.sh on helper97 (wh3_batch6/reports/all_modes_P3.txt), mode `reflect_fog_unasked` (numbers written, flag not set: nothing changes). Build: `cmake --build build32 --config Release --target renodx-twattila.addon32`.
+The helper's reflections can put a game's fog between a pixel and what its ray met (`rt_leg_fog.hlsli`, flag `RT_REFLECTIONS_FOG`, numbers in the sun texture's texels 9-13). Attila 64 (R-2417): its battle fog, `rt_battle_fog.hlsli`, numbers in texels 10-13 by `rt_fog_numbers` at the fog draw, the cube its fog reads in `rt_environment`'s slices 6-11; the same haze on every part of a Light Bounce path (R-2673), with the reflections off too; row Fog on Reflected and Bounced Light, on. Slices 0-5 hold in their alpha how much of the bare sky is seen past the clouds (`rt_core.hpp` SkyCover, the game's own cloud draws drawn a second time into it): the fog lies on that share of the mirrored sky alone, as on the screen; 0 where it is not known (the campaign map's cube is a photograph). Bridge v30 as before; the newest helper is build/tw_dlaa_helper97 and ships with the addons. NVIDIA's and AMD's reflections from the screen have the same haze between mirror and hit, without rays too (R-2893: ssr_haze.hlsli; numbers and cube of the last fog draw: battle_fog.hpp). Checked without the game: all_modes.sh on helper97 (wh3_batch6/reports/all_modes_P3.txt), mode `reflect_fog_unasked` (numbers written, flag not set: nothing changes). Build: `cmake --build build32 --config Release --target renodx-twattila.addon32`.
 
 ### Sprite soldiers' captures last (WH3 batch 6 P2, 2026-11-10; not run in game)
 
