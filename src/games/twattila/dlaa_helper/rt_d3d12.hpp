@@ -2933,6 +2933,11 @@ class RtScene12 {
     if (TestNoSetMicromaps()) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_NO_SET_MICROMAPS=1";
     }
+#if defined(RENODX_RECORDER)
+    if (TestNoMeshMicromaps()) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_NO_MESH_MICROMAPS=1";
+    }
+#endif
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_FLAGS_OFF", nullptr, 0) != 0) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_CLUSTER_FLAGS_OFF";
     }
@@ -5073,7 +5078,7 @@ class RtScene12 {
           .Triangles = triangles,
       };
       D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {};
-      if ((record.flags & MESH_MICROMAPS) != 0) {
+      if ((record.flags & MESH_MICROMAPS) != 0 && !TestNoMeshMicromaps()) {
         ComPtr<ID3D12Resource> inputs;
         uint64_t indices_offset = 0;
         if (!BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + transforms_bytes + vertices_bytes), std::addressof(mesh.micromaps), std::addressof(inputs), &indices_offset,
@@ -15885,6 +15890,17 @@ class RtScene12 {
     }();
     return on;
   }
+#if defined(RENODX_RECORDER)
+  // RENODX_TW_TEST_NO_MESH_MICROMAPS=1 (plays): a recording's leaves, fences and placed grass get no micromaps, so every hole asks its
+  // texture, as on a card without them. With TestNoSetMicromaps and RENODX_TW_PLAY_TRACE_FLAGS=0,0x80 (no new bakes) none has any.
+  static bool TestNoMeshMicromaps() {
+    static const bool on = [] {
+      std::array<wchar_t, 16> value = {};
+      return GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_MESH_MICROMAPS", value.data(), static_cast<DWORD>(value.size())) != 0 && _wtoi(value.data()) != 0;
+    }();
+    return on;
+  }
+#endif
   // Whether a draw's corners say what the game cuts off its men (RT_SEVERED). RENODX_TW_TEST_SEVERED=1 (recorder builds: plays of
   // Attila's recordings, whose soldiers' fourth number is 1 or a UV): every RT_UNIT draw does.
   static bool Severed(uint32_t flags) {
