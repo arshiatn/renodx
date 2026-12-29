@@ -16,6 +16,7 @@
 
 #include "src/games/twattila/dlaa_bridge.h"
 #include "src/games/twattila/dlaa_helper/rt_cluster_places.hpp"
+#include "src/games/twattila/dlaa_helper/rt_corner_places.h"
 
 using namespace twattila;
 using namespace twattila::dlaa_helper;
