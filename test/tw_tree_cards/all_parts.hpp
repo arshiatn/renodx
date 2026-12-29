@@ -64,6 +64,7 @@ class AllParts {
     const std::array<bridge_api::RtPlacement, 1> placed = {
         {{.key = trees::CardMeshKey(host_.own[1].head.species), .first_vertex = CARD_ROWS, .instances = 1, .flags = bridge_api::RT_PLACE_CARD}}};
     const std::array<float, 4> eye = {MIDDLE[0], EYE_HEIGHT, MIDDLE[1], 1.f};
+    const bool without_materials = bridge_api::RefusesHitMaterials();  // the helper lets them wait, as for the add-on
     ++host_.frame;
     Until("an answer to the trace", [&] {
       return bridge_api::TraceScene(host_.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_AMBIENT_OCCLUSION | bridge_api::RT_DETAILS | bridge_api::RT_MICROMAPS
@@ -73,22 +74,22 @@ class AllParts {
                                                           .view_projection = host_.view_projection, .eye = eye, .placements = std::span(placed).first(with_card ? 1 : 0),
                                                           .light_size = 0.1f,
                                                           .scene_flags = bridge_api::RT_SCENE_KEEP_LAST | bridge_api::RT_SCENE_PATHS_FOLLOW | (with_card ? bridge_api::RT_SCENE_CARDS : 0u),
-                                                          .di_flags = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD, .all_lights = torches_, .middle_grey = 0.18f,
-                                                          .materials = bridge_api::RefusesHitMaterials() ? bridge_api::MaterialRequest{} : materials_});
+                                                          .di_flags = DI_FLAGS, .all_lights = torches_, .middle_grey = 0.18f,
+                                                          .materials = without_materials ? bridge_api::MaterialRequest{} : materials_});
     });
     const bool torches = bridge_api::TraceDi(host_.context.Get(), {.frame = host_.frame, .width = size_[0], .height = size_[1],
-                                                                   .di_flags = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD | bridge_api::RT_DI_BEFORE_BOUNCE});
+                                                                   .di_flags = DI_FLAGS | bridge_api::RT_DI_BEFORE_BOUNCE});
     const bool paths = bridge_api::TraceBounce(host_.context.Get(), {.frame = host_.frame, .width = size_[0], .height = size_[1], .bounce_width = size_[0], .bounce_height = size_[1],
                                                                      .rays = 1, .range = 60.f, .view_projection = host_.view_projection, .eye = eye,
                                                                      .path_flags = bridge_api::RT_PATH_TRACING | bridge_api::RT_PATH_NRD | bridge_api::RT_PATH_AMBIENT
                                                                                    | bridge_api::RT_PATH_SUN_LIGHT | bridge_api::RT_PATH_SHARC | bridge_api::RT_PATH_TORCH_LIGHT
                                                                                    | bridge_api::RT_REFLECTIONS_LIGHT | bridge_api::RT_REFLECTIONS_SQUARED_LOBE,
-                                                                     .path_bounces = 2, .path_samples = 1, .guides = true, .restir_flags = 1u << bridge_api::RT_RESTIR_SKY_FORM_SHIFT,
+                                                                     .path_bounces = 2, .path_samples = 1, .guides = true, .restir_flags = bridge_api::RT_RESTIR_UNIFIED | (1u << bridge_api::RT_RESTIR_SKY_FORM_SHIFT),
                                                                      .reflection_flags = bridge_api::RT_SHINE_IN_PATHS | bridge_api::RT_REFLECTION_WHOLE | bridge_api::RT_REFLECTION_MATERIAL,
                                                                      .environment_size = bridge_api::RT_ENVIRONMENT_SIZE, .environment_count = 1});
     host_.writer.Present();
     host_.Look();  // it waits: a steady request comes back before the helper has run it
-    return torches && paths && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & bridge_api::RT_DI_OK_LIGHTS) != 0;
+    return torches && paths && !without_materials && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & bridge_api::RT_DI_OK_LIGHTS) != 0;
   }
 
   // Frames until `reached`; false: not in `minutes`.
@@ -102,10 +103,12 @@ class AllParts {
   void Counted(const char* where) {
     uint32_t whole = 0;
     for (uint32_t frame = 0; frame < COUNTED; ++frame) whole += Frame(KEPT_FRAMES, true) ? 1 : 0;
-    Check(whole == COUNTED, std::format("{}: {} of {} frames have the torch, the paths and the cards", where, whole, COUNTED));
+    Check(whole == COUNTED, std::format("{}: {} of {} frames have the materials, the torch, the paths and the cards", where, whole, COUNTED));
   }
 
  private:
+  // One path for the matte light and the shine, as the add-on asks it behind NRD (rt_core.hpp unified_ask).
+  static constexpr uint32_t DI_FLAGS = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD | bridge_api::RT_DI_UNIFIED;
   static constexpr float EYE_HEIGHT = 5.f;
   static constexpr std::array<float, 2> MIDDLE = {WIDTH * PIXEL / 2.f, HEIGHT * PIXEL / 2.f};
 
