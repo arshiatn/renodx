@@ -241,7 +241,7 @@ int main(int argc, char** argv) {
         }
       }
       corners[index] = Captured(std::move(corners[index]), meshes[index].build);
-      if (any) expected[index] = {low[0], low[1], low[2], 1.f, high[0], high[1], high[2], 0.f};
+      if (any) expected[index] = {low[0], low[1], low[2], 1.f, high[0], high[1], high[2], static_cast<float>(triangles)};  // all of the mesh's, the left-out ones too (rt_fire_inputs.hlsli)
     }
     const auto wrong = [&](ID3D12PipelineState* kernel) {
       card.Clear();
