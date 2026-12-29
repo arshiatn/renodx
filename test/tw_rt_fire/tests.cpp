@@ -469,6 +469,7 @@ class FirePasses {
     if (!faults.empty()) {
       const std::filesystem::path copy = std::filesystem::path(paths.scratch) / "fault";
       std::filesystem::create_directories(copy);
+      std::filesystem::copy_file(folder.parent_path() / "torch_falloff.hlsli", copy.parent_path() / "torch_falloff.hlsli", std::filesystem::copy_options::overwrite_existing);
       for (const char* file : {"rt_fire_lights.hlsl", "rt_fire_inputs.hlsli", "rt_fire_weight.hlsli", "rt_fire_pack.hlsli"}) {
         std::ifstream input(folder / file);
         std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -508,6 +509,7 @@ std::string ProbeFile(const Paths& paths, const std::vector<Fault>& faults) {
   const std::filesystem::path helper = "src/games/twattila/dlaa_helper";
   std::filesystem::create_directories(copy / helper);
   std::filesystem::create_directories((copy / probe).parent_path());
+  std::filesystem::copy_file(root / helper.parent_path() / "torch_falloff.hlsli", copy / helper.parent_path() / "torch_falloff.hlsli", std::filesystem::copy_options::overwrite_existing);
   for (const char* file : {"rt_neeat.hlsli", "rt_fire_hits.hlsli", "rt_fire_inputs.hlsli", "rt_fire_weight.hlsli"}) {
     std::ifstream input(root / helper / file);
     std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
