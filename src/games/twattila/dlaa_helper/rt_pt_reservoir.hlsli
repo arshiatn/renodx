@@ -340,7 +340,7 @@ void PtTurnToLight(inout RTXDI_PTReservoir reservoir, RAB_Surface surface, float
 // new path's shares: the picked one with the pick's, the one its own ray left to with the ray's.
 // src: Falcor@759aad0:Source/Modules/ReSTIRPathTracing/HybridShiftTraceRays.slang:205-291 TraceTemporalUpdate (Falcor's licence;
 // written for our scene, not copied).
-// With the hits' materials: rt_pt_point_material.hlsli's PtArrivesAnew, the same walk.
+// With the hits' materials: the same walk in rt_pt_point_material.hlsli's PtShiftToPoint.
 #if !defined(PT_POINT_VALUES)
 void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from, float2 light_point, float odds) {
   reservoir.radiance = 0.f;
