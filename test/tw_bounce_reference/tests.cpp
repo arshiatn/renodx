@@ -21,6 +21,12 @@
 // from the camera, past it on surfaces seen flatter than that: the same bits, and on those texels the exact light found both ways and by formula, and each
 // form against it. CONTROLS there: the snapshot's receiver, its normal turned toward the camera, and an exact light with that turn.
 // At last the campaign map's scale: a room of 1 / 32 unit a metre lights as the same room in metres, to the bit, in each entry.
+// NVIDIA's bias (OP-316): on open white ground no texel may be lit by the ground itself (NVIDIA room: none, hers are all rooms with walls),
+// and beside a corner the bias may take 2 % of the light at most; the shipped text without it, and with a bias of 0.5, must fail.
+// `--quality N` (32, the default; 64, 128): the trace's samples a side in those rooms and on a recorded frame (`--shipped` with `--frame`,
+// `--radiosity`, `--plants`; `--facing`, `--lines`). The bars are the same, the known misses' numbers are 32's alone, every room must
+// differ from 32's, and light x 0.8 must still fail. Beside it, at any N, the march that ends a slice once both sides are off the view (SSRT3's
+// SSRTCS.compute:253-254): the same bits.
 // `--wall` [`--pictures <folder>`]: no gate; one change at a time to S with the growing count, on the side wall of the room with
 // its floor in strips (or that room's bounce as today's, the published and the own form find it, and the exact one).
 // `--motion` [`--frame <planes folder>`] [`--take name`] [`--speed metres a frame`]: no gate; the forms' flicker while the camera or
@@ -95,6 +101,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "../../src/games/twattila/light_bounce.h"
 
 using Microsoft::WRL::ComPtr;
@@ -126,6 +133,7 @@ ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 std::string shader_folder;
 UINT frames = 64;
+UINT samples = 32;  // --quality: a side of a slice
 int invalid = 0;
 bool compile_only = false;  // --compile: nothing is drawn
 
@@ -413,6 +421,7 @@ using Views = std::vector<std::pair<UINT, ID3D11ShaderResourceView*>>;
 void Draw(ID3D11PixelShader* shader, const std::vector<ID3D11RenderTargetView*>& targets, const Views& views, UINT width, UINT height,
           ID3D11BlendState* blend = nullptr) {
   if (compile_only) return;
+  tw_test::EndIfAsked([] { context->Flush(); });
   std::array<ID3D11ShaderResourceView*, 64> none = {};
   context->PSSetShaderResources(0, static_cast<UINT>(none.size()), none.data());
   context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
@@ -499,6 +508,7 @@ struct Geometry {
   double slope = 0;  // G9g: the floor's strips' slope (radians; 0 flat)
   double near_plane = 0;  // G9d: the depth buffer D24 UNORM, standard z, this near / G9D_FAR (0: float 1 / z)
   bool d16 = false;       // C10: that depth as D16 UNORM
+  bool open = false;      // the floor alone, without an end, under an empty sky
 };
 
 // RoomHit's surface ids, the scenes' too: 0 none, 1 the side wall, 2 the floor, 3 the pole, 4 the back wall.
@@ -531,6 +541,11 @@ int RoomHit(const Geometry& room, V3 origin, V3 dir, double* t) {
   const auto take = [&](double hit, int id) {
     if (hit > 1e-6 && hit < nearest) nearest = hit, surface = id;
   };
+  if (room.open) {
+    if (std::abs(dir.y) > 1e-12) take((-1.2 * size - origin.y) / dir.y, 2);
+    *t = nearest;
+    return surface;
+  }
   if (std::abs(dir.z) > 1e-12) {
     const double hit = (6 * size - origin.z) / dir.z;
     const V3 h = origin + (dir * hit);
@@ -613,7 +628,10 @@ Scene Build(const Geometry& room) {
         double t = 0;
         const int surface = RoomHit(room, {}, ray, &t);
         scene.surface[i] = static_cast<uint8_t>(surface);
-        if (surface == 0) continue;  // nothing (none in these rooms): depth 0, the sky
+        if (surface == 0) {  // the sky: depth 0, the standard-z depth's 1
+          if (!scene.d24.empty()) scene.d24[i] = 0xFFFFFFu;
+          continue;
+        }
         const double z = t * ray.z;
         V3 n = SurfaceNormal(room, surface, ray * t);
         if (room.lean > 0) n = Unit((n * std::cos(room.lean)) + (Unit(ray - (n * Dot(ray, n))) * std::sin(room.lean)));
@@ -1140,10 +1158,14 @@ const std::vector<Mutation> NVIDIA_QUESTION = {
      "          float visibility_weight;\n"
      "          iiValueFromPositionsAndNormalsAndLambertian(sample_texel, center.position, normal, source.position, source.normal, 1.f, irradiance, weight, visibility_weight);\n"
      "          if (LB.backface > 0.f && weight == 0.f) fresh = 0u;"}};
-// The shipped samples as points again, as the snapshot's forms have them; and their patches without the test where the surface ends.
+// NVIDIA's bias against a surface's own plane (OP-316) in the shipped screen reach, and what replaces it.
+const std::string SHIPPED_BIAS = "if (dot(center_face, front) < 0.1f) {";
+const Mutation NO_BIAS = {"light_bounce_trace.hlsli", SHIPPED_BIAS, "if (false) {"};
+// The shipped samples as points again and without that bias, as the snapshot's forms have them; and their patches without the test where the surface ends.
 const std::vector<Mutation> SAMPLE_POINTS = {
     {"light_bounce_trace.hlsli", "const float3 place = goes_on ? (ray * place_depth) : source.position;", "const float3 place = source.position;"},
-    {"light_bounce_trace.hlsli", "const float3 end_front = normalize(to_end);", "const float3 end_front = front;"}};
+    {"light_bounce_trace.hlsli", "const float3 end_front = normalize(to_end);", "const float3 end_front = front;"},
+    NO_BIAS};
 const std::vector<Mutation> TORN_PATCHES = {{"light_bounce_trace.hlsli", " && abs(next_ratio - 1.f) * length(next) <= thickness", ""}};
 const std::vector<Mutation> TURNED_QUESTION = {{"light_bounce_trace.hlsli", "dot(-front, source.normal) > 0.01f", "dot(front, source.normal) > 0.01f"}};
 const std::vector<Mutation> NVIDIA_PLANES = {{"light_bounce_planes.hlsli", "#include \"./depth_normal.hlsli\"", "#include \"../../../test/nvidia_viewnormal.hlsli\""}};
@@ -2783,6 +2805,7 @@ int main(int argc, char** argv) {
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--frames" && i + 1 < argc) frames = std::max(2u, static_cast<UINT>(std::atoi(argv[++i])));
+    if (arg == "--quality" && i + 1 < argc) samples = std::clamp(std::atoi(argv[++i]), 1, 256);
     if (arg == "--shipped" && i + 1 < argc) shipped = argv[++i];
     if (arg == "--frame" && i + 1 < argc) recorded = argv[++i];
     if (arg == "--dense") dense = true;
@@ -2868,7 +2891,7 @@ int main(int argc, char** argv) {
   // One frame of a trace, its raw output.
   const auto trace_frame = [&](const Prepared& prepared, ID3D11PixelShader* shader, Inputs inputs, LightBounceConstants lb, UINT frame, LightForm form = LightForm::MEAN) {
     lb.frame = static_cast<float>(frame);
-    SetCamera(0);
+    SetCamera(prepared.near_plane);
     SetConstants(12, &lb, sizeof(lb));
     Draw(shader, {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, inputs, form), TRACE_WIDTH, TRACE_HEIGHT);
     return ReadBack(prepared.traced);
@@ -3018,6 +3041,16 @@ int main(int argc, char** argv) {
       planted[name] = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", {change}, &matched));
       Invalid(planted[name] != nullptr && matched, "source text of %s found and compiled", name);
     }
+    const auto changed = [&](const char* what, const Mutation& change) {
+      bool matched = true;
+      const auto shader = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", {change}, &matched));
+      Invalid(shader != nullptr && matched, "source text of %s found and compiled", what);
+      return shader;
+    };
+    const auto no_bias = changed("no bias", NO_BIAS);
+    const auto least_bias = changed("a bias of 1 / 16384", {NO_BIAS.file, SHIPPED_BIAS, "if (dot(center_face, front) < 1.f / 16384.f) {"});
+    const auto wide_bias = changed("a bias of 0.5", {NO_BIAS.file, SHIPPED_BIAS, "if (dot(center_face, front) < 0.5f) {"});
+    const auto shipped_ends = changed("the slices that end off the view", ENDS);
     if (!as_drawn.prepare || invalid != 0) return 3;
     if (compile_only && !radiosity) {
       std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
@@ -3191,12 +3224,13 @@ int main(int argc, char** argv) {
         std::vector<Form> forms;
         bool whole = true;
         if (plants.empty()) {
-          forms = {{"vbgi", shipped_published, 20, planes}, {"vbgi_points", shipped_points, 20, planes}, {"vbgi_stored", shipped_published, 20, stored}};
+          forms = {{"vbgi", shipped_published, 20, planes}, {"vbgi_ends", shipped_ends, 20, planes}, {"vbgi_points", shipped_points, 20, planes}, {"vbgi_stored", shipped_published, 20, stored}};
         } else {
           const Mutation as_deep = {"light_bounce_trace.hlsli", "if (leaf) body *= 0.17f", "if (false) body *= 0.17f"};
           const Mutation own_too = {"light_bounce_trace.hlsli", "center.lit_alike && abs(", "false && abs("};
           const std::vector<std::pair<const char*, std::vector<Mutation>>> leaf_forms = {
               {"thin", {}},
+              {"thin_ends", {ENDS}},
               {"no_own", {as_deep}},
               {"today", {{"light_bounce_trace.hlsli", "const bool leaf = LB.backface > 0.f && source.lit_alike;", "const bool leaf = false;"}}},
               {"whole", {as_deep, own_too}},
@@ -3211,7 +3245,7 @@ int main(int argc, char** argv) {
             forms.push_back({name, shader, 20, planes});
           }
           const Mutation no_leaf = {"light_bounce_trace.hlsli", "const bool leaf = source.lit_alike;", "const bool leaf = false;"};
-          for (const auto& [name, changes] : {std::pair<const char*, std::vector<Mutation>>{"one", {}}, {"one_no_own", {as_deep}}, {"one_no_leaf", {no_leaf}}}) {
+          for (const auto& [name, changes] : {std::pair<const char*, std::vector<Mutation>>{"one", {}}, {"one_ends", {ENDS}}, {"one_no_own", {as_deep}}, {"one_no_leaf", {no_leaf}}}) {
             bool matched = true;
             const auto shader = PixelShader(Compile("light_bounce_trace_open.ps_5_0.hlsl", "ps_5_0", changes, &matched));
             whole = whole && shader != nullptr && matched;
@@ -3245,7 +3279,7 @@ int main(int argc, char** argv) {
         if (!whole || compile_only) return whole ? 0 : 3;
         SetCamera(prepared.near_plane);
         const auto constants = [](double radius, UINT frame) {
-          LightBounceConstants lb = Settings(radius, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true);
+          LightBounceConstants lb = Settings(radius, SHIPPED_BACKFACE.thickness, samples, SHIPPED_BACKFACE.auto_thickness, true);
           lb.frame = static_cast<float>(frame);
           SetConstants(12, &lb, sizeof(lb));
         };
@@ -3318,6 +3352,8 @@ int main(int argc, char** argv) {
           }
         }
         const Texture open_share = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
+        std::vector<std::array<double, 3>> last_mean;  // the form's before this one
+        std::vector<double> last_open;
         for (const Form& form : forms) {
           std::vector<double> open(form.open ? sky.size() : 0);
           std::vector<std::array<double, 3>> mean(sky.size());
@@ -3353,9 +3389,12 @@ int main(int argc, char** argv) {
           write(form.name, mean.data(), mean.size() * sizeof(mean[0]));
           write(form.name + "_noise", squares.data(), squares.size() * sizeof(double));
           if (form.open) write(form.name + "_open", open.data(), open.size() * sizeof(double));
-          Invalid(finite, "   %s: mean bounce %.5f, every texel of every frame finite", form.name.c_str(), light_sum / static_cast<double>(mean.size()));
+          Invalid(finite, "   %s, %u samples: mean bounce %.5f, every texel of every frame finite", form.name.c_str(), samples, light_sum / static_cast<double>(mean.size()));
+          if (form.name.ends_with("_ends")) Invalid(mean == last_mean && open == last_open, "   %s: the same bits as the form before it", form.name.c_str());
+          last_mean = std::move(mean);
+          last_open = std::move(open);
         }
-        return 0;
+        return (invalid == 0) ? 0 : 1;
       }
       if (!dense) {
         std::printf("%s, radius 20 m, %s:\n", recorded.c_str(), SHIPPED_BACKFACE.name);
@@ -3364,7 +3403,7 @@ int main(int argc, char** argv) {
           // As Attila draws it, and the two planted faults the judges must refuse (the points in a room, the torn patches at a bush).
           for (const auto& [name, shader] : {std::pair{"nvidia", shipped_published.Get()}, std::pair{"point", shipped_points.Get()}, std::pair{"torn", torn_patches.Get()},
                                               std::pair{"moments", moments.Get()}, std::pair{"moments_covered", moments_covered.Get()}}) {
-            keep(Trace(prepared, passes, shader, Inputs::SHIPPED_PLANES, Settings(20, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true), every), name);
+            keep(Trace(prepared, passes, shader, Inputs::SHIPPED_PLANES, Settings(20, SHIPPED_BACKFACE.thickness, samples, SHIPPED_BACKFACE.auto_thickness, true), every), name);
           }
         }
       }
@@ -3395,12 +3434,13 @@ int main(int argc, char** argv) {
         // Back-Face Rejection's cost: the shipped trace without it, with it by the G-buffer's normals (no other pass) and by the planes,
         // whose pass comes beside it (their levels take the place of the geometry's).
         const auto shipped_trace = [&](const char* name, Inputs inputs, bool backface) {
-          timed.push_back({name, shipped_published.Get(), TraceViews(prepared, inputs), 32, backface, prepared.traced.rtvs[0].Get()});
+          timed.push_back({name, shipped_published.Get(), TraceViews(prepared, inputs), samples, backface, prepared.traced.rtvs[0].Get()});
         };
         shipped_trace("shipped, rejection off", Inputs::SHIPPED_LEVELS, false);
         shipped_trace("shipped, by the G-buffer", Inputs::SHIPPED_LEVELS, true);
         shipped_trace("shipped, by the planes", Inputs::SHIPPED_PLANES, true);
-        timed.push_back({"its samples as points", shipped_points.Get(), TraceViews(prepared, Inputs::SHIPPED_PLANES), 32, true, prepared.traced.rtvs[0].Get()});
+        timed.push_back({"its samples as points", shipped_points.Get(), TraceViews(prepared, Inputs::SHIPPED_PLANES), samples, true, prepared.traced.rtvs[0].Get()});
+        timed.push_back({"its slices ended off the view", shipped_ends.Get(), TraceViews(prepared, Inputs::SHIPPED_PLANES), samples, true, prepared.traced.rtvs[0].Get()});
         const Texture planes_target = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT);
         timed.push_back({"the planes' own pass", passes.shipped_planes.Get(), {{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}}, 32, true, planes_target.rtvs[0].Get()});
         for (int round = -8; round < timed_rounds; ++round) {
@@ -3482,7 +3522,7 @@ int main(int argc, char** argv) {
         return 0;
       }
       for (const Config& config : {SHIPPED, OFF_OFF}) {
-        const LightBounceConstants lb = Settings(20, config.thickness, 32, config.auto_thickness, config.backface);
+        const LightBounceConstants lb = Settings(20, config.thickness, samples, config.auto_thickness, config.backface);
         std::printf("%s, radius 20 m, %s, frames 0-%u: %zu of %zu texels sky\n", recorded.c_str(), config.name, frames - 1, sky_count, sky.size());
         const Traced before = Trace(prepared, passes, shipped_today.Get(), Inputs::TODAY, lb, every);
         double before_mean = 0;
@@ -3521,6 +3561,7 @@ int main(int argc, char** argv) {
     }
     std::vector<Geometry> rooms = four;
     rooms.push_back({.name = "room x5 r20, normals leaning 20 degrees away", .size = 5, .radius = 20, .lean = 20 * PI / 180});
+    if (samples != 32) rooms.clear();  // the text's own checks, asked at 32
     for (const Geometry& room : rooms) {
       const Scene scene = Build(room);
       const Prepared prepared = Prepare(scene, LightSet::NORMAL, room, passes);
@@ -3680,7 +3721,7 @@ int main(int argc, char** argv) {
     // NVIDIA room: none can ask it. Her pictures hold all of the light, also from what the camera does not see, and this pass sees the
     // picture alone (in these rooms the light no radius cuts is 20 to 109 % more). No bar moves. What the pass was seen to miss on 12-28
     // (R-1959: too dark in every room with a reach of 20 m, by 7 to 48 %, and over a floor in strips) stands as KNOWN MISS, of the light's
-    // bars alone (G1, G2, G4), with that day's numbers: one more than 0.01 away from them, better or worse, is INVALID, as is a known miss
+    // bars alone (G1, G2, G4), with the numbers of 12-29 (the bias of 0.1 moved them): one more than 0.01 away from them, better or worse, is INVALID, as is a known miss
     // that holds its bars and every other miss. 0.01: NVIDIA's bar for a mean light (Falcor's HairChiang16Tests.cpp:142-145, the white
     // furnace), and the gate's own for what a second seed moves a surface. Whoever changes the light on purpose plays it and writes the new numbers.
     //   G1 the light within 10 %, G2 the mean error at most 20 %, G3 finite, G4 each surface (100 texels or more) within 12 %, G6 no texel of any frame over the brightest light
@@ -3691,60 +3732,62 @@ int main(int argc, char** argv) {
       // Each configuration's bias, error, and the bias of the side wall, the floor and the back wall.
       const std::map<std::string, std::array<std::array<double, 5>, CONFIGS.size()>> known_misses = {
           {"room x5 r20",
-           {{{-0.1128, 0.1184, -0.086, -0.045, -0.183},
-             {-0.1635, 0.1636, -0.180, -0.119, -0.199},
-             {-0.1113, 0.1173, -0.079, -0.044, -0.183},
-             {-0.1626, 0.1627, -0.176, -0.118, -0.199}}}},
+           {{{-0.1159, 0.1213, -0.089, -0.051, -0.183},
+             {-0.1694, 0.1695, -0.186, -0.131, -0.200},
+             {-0.1156, 0.1210, -0.088, -0.051, -0.183},
+             {-0.1693, 0.1693, -0.186, -0.131, -0.200}}}},
           {"room+pole x5 r20",
-           {{{-0.0709, 0.0930, -0.088, -0.009, -0.127},
-             {-0.1420, 0.1424, -0.179, -0.093, -0.183},
-             {-0.0691, 0.0917, -0.080, -0.008, -0.127},
-             {-0.1411, 0.1414, -0.174, -0.092, -0.183}}}},
+           {{{-0.0744, 0.0945, -0.091, -0.016, -0.128},
+             {-0.1487, 0.1490, -0.185, -0.106, -0.184},
+             {-0.0739, 0.0940, -0.089, -0.015, -0.128},
+             {-0.1485, 0.1488, -0.184, -0.105, -0.184}}}},
           {"room r3, floor in strips 0.1 rad",
-           {{{-0.1039, 0.1124, -0.105, -0.016, -0.184},
-             {-0.1080, 0.1114, -0.225, -0.043, -0.127},
-             {-0.0991, 0.1095, -0.096, -0.012, -0.179},
-             {-0.1038, 0.1079, -0.219, -0.040, -0.123}}}},
+           {{{-0.1055, 0.1136, -0.106, -0.019, -0.184},
+             {-0.1113, 0.1141, -0.230, -0.049, -0.128},
+             {-0.1027, 0.1115, -0.104, -0.018, -0.180},
+             {-0.1088, 0.1120, -0.228, -0.048, -0.123}}}},
           {"room r3, floor in strips 0.2 rad",
-           {{{-0.1061, 0.1138, -0.124, -0.018, -0.184},
-             {-0.1365, 0.1404, -0.363, -0.042, -0.144},
-             {-0.0934, 0.1121, -0.105, -0.011, -0.168},
-             {-0.1274, 0.1379, -0.353, -0.036, -0.133}}}},
+           {{{-0.1070, 0.1146, -0.126, -0.020, -0.185},
+             {-0.1389, 0.1425, -0.368, -0.046, -0.144},
+             {-0.0964, 0.1135, -0.113, -0.015, -0.169},
+             {-0.1318, 0.1410, -0.362, -0.042, -0.133}}}},
           {"room x5 r20, normals tilted",
-           {{{-0.1148, 0.1198, -0.088, -0.047, -0.185},
-             {-0.1663, 0.1664, -0.181, -0.121, -0.203},
-             {-0.0894, 0.1191, 0.063, -0.039, -0.182},
-             {-0.1418, 0.1504, -0.035, -0.113, -0.200}}}},
+           {{{-0.1176, 0.1228, -0.090, -0.053, -0.185},
+             {-0.1726, 0.1727, -0.189, -0.133, -0.204},
+             {-0.0953, 0.1215, 0.045, -0.047, -0.182},
+             {-0.1503, 0.1575, -0.053, -0.128, -0.201}}}},
           {"room x5 r20, floor in strips 0.1 rad",
-           {{{-0.1763, 0.1816, -0.166, -0.042, -0.300},
-             {-0.2627, 0.2628, -0.503, -0.110, -0.324},
-             {-0.1715, 0.1779, -0.156, -0.038, -0.295},
-             {-0.2594, 0.2596, -0.498, -0.107, -0.321}}}},
+           {{{-0.1782, 0.1836, -0.167, -0.046, -0.300},
+             {-0.2672, 0.2673, -0.508, -0.120, -0.324},
+             {-0.1754, 0.1811, -0.164, -0.045, -0.295},
+             {-0.2656, 0.2657, -0.507, -0.119, -0.321}}}},
           {"room x5 r20, floor in strips 0.2 rad",
-           {{{-0.1676, 0.1719, -0.164, -0.047, -0.282},
-             {-0.2644, 0.2645, -0.542, -0.107, -0.320},
-             {-0.1558, 0.1663, -0.144, -0.041, -0.267},
-             {-0.2585, 0.2591, -0.535, -0.102, -0.314}}}},
+           {{{-0.1692, 0.1736, -0.165, -0.050, -0.282},
+             {-0.2688, 0.2688, -0.547, -0.116, -0.320},
+             {-0.1589, 0.1690, -0.152, -0.045, -0.268},
+             {-0.2643, 0.2648, -0.543, -0.112, -0.314}}}},
           {"room x5 r20, D24 depth",
-           {{{-0.1130, 0.1186, -0.086, -0.045, -0.183},
-             {-0.1636, 0.1637, -0.179, -0.119, -0.200},
-             {-0.1115, 0.1175, -0.079, -0.044, -0.183},
-             {-0.1627, 0.1628, -0.175, -0.118, -0.200}}}},
+           {{{-0.1161, 0.1215, -0.089, -0.052, -0.184},
+             {-0.1696, 0.1696, -0.185, -0.131, -0.200},
+             {-0.1158, 0.1212, -0.088, -0.051, -0.184},
+             {-0.1694, 0.1694, -0.185, -0.131, -0.200}}}},
           {"room x20 r20, D24 depth",
-           {{{-0.1625, 0.1709, -0.109, -0.099, -0.216},
-             {-0.1879, 0.1950, -0.171, -0.144, -0.221},
-             {-0.1608, 0.1696, -0.093, -0.098, -0.216},
-             {-0.1869, 0.1941, -0.162, -0.144, -0.221}}}},
+           {{{-0.1665, 0.1744, -0.118, -0.108, -0.216},
+             {-0.1932, 0.1993, -0.186, -0.155, -0.222},
+             {-0.1661, 0.1741, -0.117, -0.107, -0.216},
+             {-0.1930, 0.1991, -0.185, -0.155, -0.222}}}},
           {"room x20 r20, D24 depth as coarse as Attila's far away",
-           {{{-0.4787, 0.4794, -0.177, -0.400, -0.579},
-             {-0.4782, 0.4783, -0.294, -0.488, -0.498},
-             {-0.4678, 0.4735, -0.090, -0.392, -0.577},
-             {-0.4690, 0.4717, -0.226, -0.482, -0.495}}}},
+           {{{-0.4814, 0.4819, -0.200, -0.402, -0.579},
+             {-0.4824, 0.4824, -0.318, -0.494, -0.498},
+             {-0.4746, 0.4768, -0.154, -0.397, -0.577},
+             {-0.4760, 0.4769, -0.274, -0.490, -0.496}}}},
       };
-      const std::map<std::string, std::array<double, 2>> known_white = {{OFF_ON.name, {-0.1464, 0.1465}}, {OFF_OFF.name, {-0.1458, 0.1458}}};  // room x5 r20
+      const std::map<std::string, std::array<double, 2>> known_white = {{OFF_ON.name, {-0.1525, 0.1525}}, {OFF_OFF.name, {-0.1524, 0.1524}}};  // room x5 r20
       const auto cell = [&](const char* what, const Prepared& prepared, const Reference& reference, double radius, const Config& config, bool white, ID3D11PixelShader* shader, Inputs inputs, Expect expect, std::span<const double> stood = {}) {
+        // What a fault other than the light's own size costs was seen at 32 samples.
+        if (expect == Expect::CONTROL && samples != 32 && !std::string(what).starts_with("C2")) return;
         WaitQuiet();
-        const Traced traced = Trace(prepared, passes, shader, inputs, Settings(radius, config.thickness, 32, config.auto_thickness, config.backface), reference.texels);
+        const Traced traced = Trace(prepared, passes, shader, inputs, Settings(radius, config.thickness, samples, config.auto_thickness, config.backface), reference.texels);
         const auto light = Lum(traced.mean);
         const auto exact = Values(reference, DISK_VIS, config.backface, white ? WHITE_LUMINANCE : NORMAL_LUMINANCE);
         const Score all = Compare(light, exact, reference.surface);
@@ -3771,7 +3814,11 @@ int main(int argc, char** argv) {
         if (!traced.finite) missed += " G3";
         bool right = missed.empty() == (expect == Expect::HOLDS);
         std::string moved;
-        if (expect == Expect::KNOWN_MISS) {
+        if (expect == Expect::KNOWN_MISS && samples != 32) {
+          // More samples than 32 may not end farther from the exact light than 32 did (0.01 as below).
+          right = missed.empty() || (light_alone && !stood.empty() && std::abs(numbers[0]) <= std::abs(stood[0]) + 0.01);
+          moved = std::format("; at {} samples", samples);
+        } else if (expect == Expect::KNOWN_MISS) {
           double most = (stood.size() == numbers.size()) ? 0 : std::numeric_limits<double>::infinity();
           for (size_t i = 0; i < std::min(stood.size(), numbers.size()); ++i) most = std::max(most, std::abs(numbers[i] - stood[i]));
           right = right && light_alone && most <= 0.01;
@@ -3804,11 +3851,52 @@ int main(int argc, char** argv) {
         const Score noise = Compare(Values(MakeReference(room, scene, prepared, 1000003), DISK_VIS, true, NORMAL_LUMINANCE), Values(reference, DISK_VIS, true, NORMAL_LUMINANCE), reference.surface);
         std::printf("\n%s, the shipped pass against the exact light  [%.0f s]\n", room.name.c_str(), elapsed());
         Invalid(noise.error <= 0.05, "   V1 the exact light against its second seed: error %.4f (at most 0.05)", noise.error);
+        // Texels that differ from the drawn pass's over frames 0-3.
+        const auto apart = [&](ID3D11PixelShader* shader, UINT count) {
+          size_t texels = 0;
+          for (UINT frame = 0; frame < 4; ++frame) {
+            const auto one = trace_frame(prepared, drawn, Inputs::SHIPPED_PLANES, Settings(room.radius, SHIPPED_BACKFACE.thickness, samples, SHIPPED_BACKFACE.auto_thickness, true), frame);
+            const auto other = trace_frame(prepared, shader, Inputs::SHIPPED_PLANES, Settings(room.radius, SHIPPED_BACKFACE.thickness, count, SHIPPED_BACKFACE.auto_thickness, true), frame);
+            for (size_t i = 0; i < one.size(); ++i) texels += (one[i] != other[i]) ? 1 : 0;
+          }
+          return texels;
+        };
+        const size_t ended = apart(shipped_ends.Get(), samples);
+        Invalid(ended == 0, "   the march whose slices end once both sides are off the view: %zu texels differ", ended);
+        if (samples != 32) {
+          const size_t fewer = apart(drawn, 32);
+          Invalid(fewer > 0, "   CONTROL %u samples against 32 must differ: %zu texels", samples, fewer);
+        }
         const auto known = known_misses.find(room.name);
         for (size_t i = 0; i < CONFIGS.size(); ++i) {
           const bool misses = known != known_misses.end();
           cell("G1 to G6", prepared, reference, room.radius, CONFIGS[i], false, drawn, Inputs::SHIPPED_PLANES, misses ? Expect::KNOWN_MISS : Expect::HOLDS,
                misses ? std::span<const double>(known->second[i]) : std::span<const double>());
+        }
+        if (room.slope == 0 && room.bump == 0 && room.near_plane == 0) {
+          // The texels within half a `size` of a surface that meets theirs: the light with the bias against the light without it.
+          std::vector<size_t> beside;
+          for (size_t k = 0; k < reference.texels.size(); ++k) {
+            const auto x = static_cast<UINT>(reference.texels[k] % TRACE_WIDTH) * SCALE;
+            const auto y = static_cast<UINT>(reference.texels[k] / TRACE_WIDTH) * SCALE;
+            const V3 place = Position(x, y, scene.depth[(size_t{y} * WIDTH) + x]);
+            const std::array<double, 5> away = {1e9, place.x + room.size, place.y + (1.2 * room.size), 1e9, (6 * room.size) - place.z};
+            const int own = reference.surface[k];
+            double nearest = 1e9;
+            for (const int surface : GATED_SURFACES) {
+              if (surface != own && own != 3) nearest = std::min(nearest, away[surface]);
+            }
+            if (nearest < 0.5 * room.size) beside.push_back(reference.texels[k]);
+          }
+          const auto lit = [&](const ComPtr<ID3D11PixelShader>& shader) {
+            const auto light = Lum(Trace(prepared, passes, shader.Get(), Inputs::SHIPPED_PLANES, Settings(room.radius, SHIPPED_BACKFACE.thickness, samples, SHIPPED_BACKFACE.auto_thickness, true), beside).mean);
+            return std::accumulate(light.begin(), light.end(), 0.0) / static_cast<double>(std::max<size_t>(light.size(), 1));
+          };
+          const double without = lit(no_bias);
+          Invalid(beside.size() >= 100 && lit(shipped_published) >= 0.98 * without, "   beside its corners (%zu texels) the bias leaves x %.4f of the light (at least 0.98); a bias of 1 / 16384 x %.4f",
+                  beside.size(), lit(shipped_published) / without, lit(least_bias) / without);
+          const double wide = lit(wide_bias) / without;
+          Invalid(wide < 0.98, "   CONTROL a bias of 0.5: x %.4f", wide);
         }
         if (room.name == four[0].name) {
           for (const auto& [name, shader] : planted) {
@@ -3829,7 +3917,7 @@ int main(int argc, char** argv) {
           for (const bool old : {false, true}) {
             if (old && config.backface) continue;  // its rejection leaves nothing to find in a room that faces itself
             const Traced traced = Trace(channels, passes, old ? shipped_today.Get() : drawn, old ? Inputs::TODAY : Inputs::SHIPPED_PLANES,
-                                        Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface), reference.texels);
+                                        Settings(room.radius, config.thickness, samples, config.auto_thickness, config.backface), reference.texels);
             std::array<double, SURFACES> own = {};
             std::array<int, SURFACES> count = {};
             for (size_t k = 0; k < traced.mean.size(); ++k) {
@@ -3850,6 +3938,18 @@ int main(int argc, char** argv) {
       const Scene scene = Build(coarse);
       const Prepared prepared = Prepare(scene, LightSet::NORMAL, coarse, as_drawn);
       cell("C10 a D16 depth", prepared, MakeReference(coarse, scene, prepared, 7), coarse.radius, OFF_OFF, false, drawn, Inputs::SHIPPED_PLANES, Expect::CONTROL);
+      // Open ground 6 m below the eye, white, its depth as fine as Attila's (near 1 m): the light a texel gets there is its own ground's. The bar,
+      // written before the first run: no texel's mean over 1 / 256. Back-Face Rejection off: it refuses that light by itself.
+      const Geometry ground = {.name = "open ground", .size = 5, .radius = 20, .near_plane = 1, .open = true};
+      const Prepared white_ground = Prepare(Build(ground), LightSet::WHITE, ground, as_drawn);
+      std::printf("\n%s\n", ground.name.c_str());
+      for (const Config& config : {SHIPPED, OFF_OFF}) {
+        const LightBounceConstants lb = Settings(ground.radius, config.thickness, samples, config.auto_thickness, config.backface);
+        const Traced with = Trace(white_ground, passes, drawn, Inputs::SHIPPED_PLANES, lb, {});
+        const Traced without = Trace(white_ground, passes, no_bias.Get(), Inputs::SHIPPED_PLANES, lb, {});
+        Invalid(with.finite && with.largest_mean <= 1. / 256, "   %s: a texel gets %.5f of its own ground's light at most (1 / 256)", config.name, with.largest_mean);
+        Invalid(without.largest_mean > 1. / 256, "   CONTROL without the bias: %.5f", without.largest_mean);
+      }
     }
     // The campaign map's scale (R-2707, step B): a room of 1 / 32 unit a metre (exact in floats), its settings by light_bounce.hpp
     // Update's rule, lights as the same room in metres.
@@ -4202,7 +4302,7 @@ int main(int argc, char** argv) {
     };
     for (const Arm& arm : arms) {
       for (const Config& config : {SHIPPED, SHIPPED_BACKFACE, OFF_OFF, OFF_ON}) {
-        const auto traced = Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(20, config.thickness, 32, config.auto_thickness, config.backface), every, arm.light);
+        const auto traced = Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(20, config.thickness, samples, config.auto_thickness, config.backface), every, arm.light);
         Invalid(traced.finite, "%s, %s: finite", arm.name.c_str(), config.name);
         write(arm.name + (config.auto_thickness ? " shipped" : " hand") + (config.backface ? " on" : " off"), traced.mean);
       }
@@ -4275,7 +4375,7 @@ int main(int argc, char** argv) {
     for (const Config& config : {SHIPPED, OFF_OFF}) {
       std::vector<std::vector<double>> light = {rows(Values(reference, DISK_VIS, false, NORMAL_LUMINANCE))};
       for (const Arm& arm : cells) {
-        light.push_back(rows(Lum(Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface),
+        light.push_back(rows(Lum(Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(room.radius, config.thickness, samples, config.auto_thickness, config.backface),
                                        reference.texels, arm.light)
                                      .mean)));
       }

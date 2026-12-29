@@ -8,6 +8,7 @@
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Sharc = '', [string]$Rtxpt = '', [string]$Out = '', [string]$Triangles = '-',
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '123456789S', [int]$Seconds = 300)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -32,7 +33,7 @@ try {
   $test = Start-Process -FilePath (Join-Path $Out 'sharc_update.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
   $null = $test.Handle
   $stopped = -not $test.WaitForExit($Seconds * 1000)
-  if ($stopped) { $test.Kill() }
+  if ($stopped) { Stop-CardProgram $test }
   Get-Content -LiteralPath $log
   if ($stopped) { throw "SHaRC update test stopped after $Seconds s" }
   if ($test.ExitCode -ne 0) { throw 'SHaRC update test failed' }

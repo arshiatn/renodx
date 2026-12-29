@@ -1,3 +1,4 @@
+// NVIDIA room: none: rows of the page, no picture.
 // The DLSS rows (R-2382, R-2387; feature_settings.hpp, graphics_page.hpp), CPU only. Bars (12-21 22:0x, before the first run):
 // D1 every value saved before (DLSS Mode 0-6, DLSS Preset 0-2) gives the share, the mode and the preset it gave; Ultra Quality
 //    keeps 77 % with NGX's mode beside it; NVIDIA's (3) is NGX's Default, its rules at the guide's preset for the mode.
@@ -8,6 +9,7 @@
 // D4 the page: Attila's DLSS Mode has 8 values (default 0), a game without has_dlss_auto 7; DLSS Input and DLSS Sharpness 0 by
 //    default, only where asked for; DLSS Input (12-22: it could only be seen behind a hidden test switch) shown whenever DLSS is
 //    picked, its values DLSS's place and colour: before the tone mapper, after it linear, after it the root; FSR's place its own.
+//    DLSS / XeSS Sharpness (12-29) shown while DLSS or XeSS runs, never with FSR (it sharpens by itself) or without an upscaler.
 // D5 a game without the DLSS Input row keeps the square root after the tone mapper.
 // D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
 // D7 (12-24) whatever DLSS Input says, FSR, XeSS and FSR in a refused DLSS's place ask for the place before the tone mapper (they
@@ -15,7 +17,7 @@
 // D8 (12-25) other cards. Without DXR 1.1 (the helper's NO_RAY_TRACING): no ray-traced effect asked for, one line under each of
 //    the four methods and no other reason beside it (without an upscaler either), no scene for a game's own Settings; with it no such
 //    line. DLSS refused: Ray Reconstruction counts as off,
-//    the page says why FSR runs. The rows of swaying copies (Mega Geometry's) under More Options on NVIDIA alone.
+//    the page says why FSR runs, FSR Sharpening is shown and DLSS / XeSS Sharpness is not. The rows of swaying copies (Mega Geometry's) under More Options on NVIDIA alone.
 // D9 (12-24, OLD25 S1) Grass Shadow Fix, NRD's: greyed while Ray Reconstruction denoises, not where it is only chosen (nothing ray-traced,
 //    its DLL missing, DLSS refused).
 // D10 (12-24, OLD25 S2) one Custom Render Scale, shown under Custom alone; the live slider of its key, which made the upscaler start again
@@ -176,7 +178,15 @@ int main() {
   Check(mode != nullptr && mode->labels.size() == 8 && mode->labels[7] == "Auto" && mode->default_value == 0.f, "D4 DLSS Mode: Auto is value 7, the default stays 0");
   Check(input != nullptr && input->default_value == 0.f && input->labels == std::vector<std::string>{"Before Tone Mapping", "After, Linear", "After, Square Root"},
         "D4 DLSS Input: NVIDIA's place by default");
-  Check(sharpness != nullptr && sharpness->default_value == 0.f && sharpness->max == 1.f, "D4 DLSS Sharpness: 0 by default");
+  Check(sharpness != nullptr && sharpness->default_value == 0.f && sharpness->max == 1.f, "D4 DLSS / XeSS Sharpness: 0 by default");
+  std::string sharpness_shown;
+  std::string sharpens;
+  for (int method = 0; method < 8; ++method) {
+    sliders.method = static_cast<float>(method);
+    sharpness_shown += (sharpness != nullptr && sharpness->is_visible()) ? '1' : '0';
+    sharpens += aa::HostSharpens(static_cast<aa::Method>(method)) ? '1' : '0';
+  }
+  Check(sharpness_shown == "00000101" && sharpens == sharpness_shown, "D4 DLSS / XeSS Sharpness: shown and run with DLSS and XeSS alone (" + sharpness_shown + ", " + sharpens + ")");
   const Setting* reconstruction = find(attila, "AntiAliasingRayReconstruction");
   Check(reconstruction != nullptr && reconstruction->default_value == 1.f && reconstruction->labels == std::vector<std::string>{"Off", "NVIDIA's Default", "F"},
         "D4 DLSS Ray Reconstruction: NVIDIA's Default by default");
@@ -274,7 +284,11 @@ int main() {
   Check(reconstructs && reasons_dlss == 0 && !feature::Reconstructing(sliders) && lines("DLSS can't start") == 1
             && denoiser != nullptr && !denoiser_before && denoiser->is_visible(),
         "D8 DLSS refused: Ray Reconstruction is off, the denoiser's row and one line on the page");
+  const Setting* const fsr_sharpening = find(attila, "AntiAliasingFsrSharpening");
+  Check(sharpness != nullptr && !sharpness->is_visible() && fsr_sharpening != nullptr && fsr_sharpening->is_visible(),
+        "D8 DLSS refused, FSR in its place: FSR Sharpening shown, DLSS / XeSS Sharpness not");
   bridge.dlss_refusal.refused = 0;
+  Check(sharpness != nullptr && sharpness->is_visible() && fsr_sharpening != nullptr && !fsr_sharpening->is_visible(), "D8 DLSS runs: the other way round");
   // The rows' own conditions (rt_scene.hpp sway_in_scene, grass_placed, grass_in_scene): swaying trees and placed grass in the scene.
   static constexpr std::array<uint8_t, 1> ROWS_VERSION = {};
   static const std::array<twattila::rt_scene::SceneShader, 2> PLANTS = {

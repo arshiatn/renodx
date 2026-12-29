@@ -45,6 +45,7 @@
 #include "./camera_cut.hpp"
 #include "./dxbc.hpp"
 #include "./dlaa_bridge.hpp"
+#include "./fog_layers.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./nvapi.hpp"
@@ -3925,7 +3926,8 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
       replaced = std::exchange(pixel_shaders.shaders[info->pipeline.handle],
                                GamePixelShader{.hash = (details != info->shader_details.end() ? details->shader_hash : 0u),
                                                .code = {code.begin(), code.end()},
-                                               .surface_code = surface_export::AddTargets(code)});
+                                               // The ropes are known by the game's own bytes; Fog Strength then goes on this copy too.
+                                               .surface_code = fog_layers::Patch(surface_export::AddTargets(fog_layers::CodeBefore(code)))});
       pixel_shaders.generation.fetch_add(1, std::memory_order_release);
     }
   }

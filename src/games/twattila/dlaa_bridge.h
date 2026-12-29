@@ -958,7 +958,7 @@ constexpr uint32_t RT_SCENE_KEEP_LAST = 65536;
 // NRD Exact Light (off without it; older helpers ignore it): NRD's denoisers that hold light, the Light Bounce's, the torches' and the
 // reflections', keep it in 32 bits [NV: NRDIntegration.h:203-204 promoteFloat16to32; NRD issue 83], and where NRD cleans ReSTIR GI with
 // the ray-traced bias correction, its shares are weighed by RTXDI's ReSTIR PT rule and its bright spots held back by RTXDI's own filter
-// (rt_gi_bridge.hlsli). [OURS: the three as one row; together they bring that light to .2 % of exact.]
+// (rt_gi_bridge.hlsli). [OURS OP-642: the three as one row; together they bring that light to .2 % of exact.]
 // It holds for every request of the frame: they read their frame's trace's.
 constexpr uint32_t RT_SCENE_NRD_EXACT = 1u << 30;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
@@ -1548,7 +1548,9 @@ struct Shared {
   // v94, the materials of what moves: how many surfaces it has this frame, and the stream-output buffer of its corners' values (as
   // rt_vertex_values, under the same rt_values_generation).
   uint32_t rt_moving_surface_count = 0;
-  uint32_t rt_moving_padding = 0;
+  // The helper's (in v94's padding; an older one leaves it 0): how many GPU resets took ray tracing's device in this game session. The
+  // addon hands the count on to the next helper (dlaa_bridge.hpp StopSession, Start).
+  uint32_t rt_losses = 0;
   uint64_t rt_moving_values = 0;
   // RR_LAST_GUIDES_VERSION. The addon's, with Ray Reconstruction: b0 of its last pass over the two colour guides (aa_rr_guides_last.cs_5_0.hlsl
   // guides_camera), and which of its parts the helper runs behind what the mirrors show (RR_LAST_*; 0: none, or the addon has run it itself).

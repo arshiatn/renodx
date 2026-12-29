@@ -1,7 +1,8 @@
 # Path-Traced Torch Light's host half in the add-on: torch_di_host.hpp's Install and Uninstall run on the 64-bit port alone, once
 # each, after the light draws' own hooks (their callback binds the trace's mask at the same draw first; ours takes it off a frame that
 # gets no torch light), InstallFirstSunDraw between the ray tracing's own sun draw hooks and the screen-space shadows' (it writes what
-# they bind), and every handler the two register Uninstall takes back (review M-1: command_action keeps its
+# they bind), the water's light on its bed behind the shadows' (it keeps the mask they bind), and every handler the two register
+# Uninstall takes back (review M-1: command_action keeps its
 # registrations in data shared by every RenoDX module, so a handler left there would point into an unloaded one).
 # And every handler addon.cpp registers itself, and every one rt_terrain_bake.hpp's Install does, is taken back: there, or, of
 # addon.cpp's, in rt_scene.hpp's Uninstall, which DetachAddon calls.
@@ -22,6 +23,7 @@ INSTALL = 'twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);'
 UNINSTALL = 'twattila::torch_di_host::Uninstall();'
 FIRST = 'twattila::torch_di_host::InstallFirstSunDraw(LIGHT_BOUNCE_DRAWS);'
 SUN_HOOKS = ('twattila::rt_scene::InstallSunDraws(LIGHT_BOUNCE_DRAWS, 8, 4);', 'twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);')
+BED_SHADE = 'twattila::water_light::OnSunDraw, {.shader_hash = draw.shader_hash'
 PORT_ONLY = '#if defined(RENODX_TW_TRACED_GI_FORM)\n'
 ASK = 'host.torch_di_ask = twattila::torch_di_host::Ask;'
 
@@ -83,7 +85,7 @@ def named_on_every_port(addon):
 
 def problems(addon, host):
     found = []
-    for line in HOOKS + SUN_HOOKS + (INSTALL, UNINSTALL, ASK, FIRST):
+    for line in HOOKS + SUN_HOOKS + (INSTALL, UNINSTALL, ASK, FIRST, BED_SHADE):
         if addon.count(line) != 1:
             found.append('%d x %s' % (addon.count(line), line))
     if not found:
@@ -91,6 +93,8 @@ def problems(addon, host):
             found.append('Install before the light draws\' hooks')
         if not addon.index(SUN_HOOKS[0]) < addon.index(FIRST) < addon.index(SUN_HOOKS[1]):
             found.append('InstallFirstSunDraw not between the sun draws\' hooks')
+        if addon.index(BED_SHADE) < addon.index(SUN_HOOKS[1]):
+            found.append('the water\'s bed asks for its shade ahead of the shadows\' hook')
         found += ['not the 64-bit port alone: ' + line for line in (INSTALL, UNINSTALL, ASK, FIRST) if not in_port_branch(addon, line)]
         if addon.index(INSTALL) > addon.index('void DetachAddon() {') or addon.index(UNINSTALL) < addon.index('void DetachAddon() {'):
             found.append('attach and detach')
@@ -121,6 +125,7 @@ controls.append(('Install between the hooks', addon.replace(INSTALL, '').replace
 controls.append(('on every port', addon.replace(PORT_ONLY + '  ' + INSTALL, 'if constexpr (ATTILA64) {\n  ' + INSTALL), host))
 controls.append(('the first sun draw behind the shadows\' hook', addon.replace(FIRST, '').replace(SUN_HOOKS[1], SUN_HOOKS[1] + FIRST), host))
 controls.append(('the first sun draw on every port', addon.replace(PORT_ONLY + '  ' + FIRST, 'if constexpr (ATTILA64) {\n  ' + FIRST), host))
+controls.append(('the bed\'s shade ahead of the shadows\' hook', addon.replace(BED_SHADE, '').replace(SUN_HOOKS[1], BED_SHADE + SUN_HOOKS[1]), host))
 controls.append(('its switch on every port', addon.replace('#if defined(_WIN64)\n', '', 1), host))
 uninstall = body(host, 'Uninstall')
 for line in uninstall.splitlines():
@@ -145,4 +150,4 @@ for name, text, elsewhere in (('addon.cpp', addon, in_scene), ('rt_terrain_bake.
     missed = [line.strip() for line in lines if not left_in(name, text.replace(line, ''), elsewhere)]
     print('CONTROL %s: each of %d take-backs in %s left out%s' % ('PASSED (wrong)' if missed or not lines else 'FAILS as it must', len(lines), name, ''.join('\n  ' + line for line in missed)))
     ok = ok and bool(lines) and not missed
-sys.exit(0 if ok and len(controls) == 15 else 1)
+sys.exit(0 if ok and len(controls) == 16 else 1)

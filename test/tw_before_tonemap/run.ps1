@@ -260,11 +260,14 @@ $mutantList = @(
   @{ Name = 'S28'; Arguments = 'SIZES'; Kills = 'S9b'; Old = " && bridge.device == device5`n                        && (!bridge.fence"; New = "`n                        && (!bridge.fence" },
   @{ Name = 'M18'; Kills = 'B8b'; Old = '    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {'; New = '    if (false) {' },
   @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw && rgba16);'; New = '  const bool later = (runtime.applied_frame == runtime.frame && rgba16);' },
-  # DLSS Sharpness on the tone mapper's own output (12-21's place), after the HUD-less image, twice; DLSS Input: the frame's
+  # DLSS / XeSS Sharpness on the tone mapper's own output (12-21's place), after the HUD-less image, twice; DLSS Input: the frame's
   # gamma taken off t00's light at Linear, the choice not read; the exposure by the asked preset, not the one that runs.
   @{ Name = 'M23'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (!later) {`n    // DLSS's result" },
   @{ Name = 'M24'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (later) {`n    frame_generation::KeepOutput(native, target.Get());`n    // DLSS's result" },
   @{ Name = 'M25'; Kills = 'B19'; Old = 'runtime.sharpened_frame != runtime.frame && '; New = '' },
+  # XeSS left out; FSR, which brings its own, sharpened twice.
+  @{ Name = 'M92'; Kills = 'B19'; Old = 'return method == Method::DLAA || method == Method::XESS;'; New = 'return method == Method::DLAA;' },
+  @{ Name = 'M93'; Kills = 'B19'; Old = 'return method == Method::DLAA || method == Method::XESS;'; New = 'return Upscales(method);' },
   @{ Name = 'M26'; Kills = 'B20'; Old = '(method == Method::DLAA && !runtime.settings.tone_mapped_root && !runtime.settings.encoded_frame)'; New = '(false)' },
   @{ Name = 'M27'; Kills = 'B20'; Old = 'method == Method::DLAA, runtime.settings.tone_mapped_root),'; New = 'method == Method::DLAA, true),' },
   @{ Name = 'M28'; Kills = 'B8c'; Old = '&& upscaler_feed::NamedPreset(settings.dlaa_preset, settings.render_scale) == upscaler_feed::PRESET_K));'; New = '&& settings.dlaa_preset == upscaler_feed::PRESET_K));' },

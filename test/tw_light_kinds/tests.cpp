@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -164,6 +165,7 @@ int main(int argc, char** argv) {
     list->CopyResource(readback.Get(), output.Get());
     if (FAILED(list->Close())) return results;
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     void* mapped = nullptr;
     if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr)) || FAILED(device->GetDeviceRemovedReason())

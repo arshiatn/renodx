@@ -7,6 +7,7 @@
 # -Tools: the folder of dxc.exe, fxc.exe and clang-cl.exe (default: bin\ and LLVM's).
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Shaders = '', [string]$Tools = '', [ValidateSet('all', 'build', 'card')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $testRoot = $PSScriptRoot
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $bin = if ($Tools) { $Tools } else { Join-Path $repairRoot 'bin' }
@@ -45,7 +46,7 @@ if ($Step -in 'all', 'card') {
     foreach ($name in 'unreal_meshes', 'unreal_faults', 'unreal_rays') {
       $run = Start-Process -FilePath (Join-Path $OutDir "$name.exe") -ArgumentList ($Shaders -split ';' | ForEach-Object { "`"$_`"" }) -WorkingDirectory $OutDir -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $OutDir "$name.txt")
       $null = $run.Handle
-      if (-not $run.WaitForExit(120000)) { $run.Kill(); $failed += "$name (over 2 minutes)" } elseif ($run.ExitCode -ne 0) { $failed += "$name (exit $($run.ExitCode))" }
+      if (-not $run.WaitForExit(120000)) { Stop-CardProgram $run; $failed += "$name (over 2 minutes)" } elseif ($run.ExitCode -ne 0) { $failed += "$name (exit $($run.ExitCode))" }
     }
   } finally {
     if ($record) { Exit-GpuLock -Record $record }

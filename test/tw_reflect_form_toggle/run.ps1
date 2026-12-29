@@ -16,6 +16,7 @@
 param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Control, [Parameter(Mandatory)][string]$Take,
       [Parameter(Mandatory)][string]$Cube, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 foreach ($folder in @($Helper, $Control)) {
   if (-not (Test-Path -LiteralPath (Join-Path $folder 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $folder" }
 }
@@ -41,7 +42,7 @@ try {
                             -RedirectStandardOutput "$dump.txt" -RedirectStandardError "$dump.err.txt" -ArgumentList @('0', 'play', $Take, $dump, '--no-dred')
       $null = $play.Handle
       if (-not $play.WaitForExit(210000)) {
-        $play.Kill()
+        Stop-CardProgram $play
         throw "$($arm[0]) $($off[0]): the play ran past 210 s"
       }
       if ($play.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dump 'complete.txt'))) { throw "$($arm[0]) $($off[0]): the play failed (exit $($play.ExitCode))" }

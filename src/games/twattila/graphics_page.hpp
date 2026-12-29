@@ -220,7 +220,7 @@ struct Bindings {
   bool has_scale_rows = true;
   bool has_dlss_auto = false;       // With the scale rows: DLSS's Auto mode (feature_settings.hpp AUTO_MODE).
   bool has_dlss_input = false;      // DLSS Input: a game whose readers of the lit scene are installed (InstallSceneReaders).
-  bool has_dlss_sharpness = false;  // DLSS Sharpness (anti_aliasing.hpp InstallSharpener).
+  bool has_dlss_sharpness = false;  // DLSS / XeSS Sharpness (anti_aliasing.hpp InstallSharpener).
   bool has_object_motion = false;  // Without the scale rows: Object Motion Vectors still has an effect.
   bool lod_bias_at_game_scale = false;  // Without the scale rows: Texture LOD Bias follows the game's own scale.
   bool has_foliage_light = true;  // Screen-space shadows know grass and leaves.
@@ -962,12 +962,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "AntiAliasingDlssSharpness",
           .binding = &b.aa->dlss_sharpness,
           .default_value = 0.f,
-          .label = "DLSS Sharpness (Experimental)",
+          .label = "DLSS / XeSS Sharpness (Experimental)",
           .section = section,
-          .tooltip = "Sharpens DLSS's image (NVIDIA Image Scaling's sharpening; 0: off).",
+          .tooltip = "Sharpens DLSS's or XeSS's image (NVIDIA Image Scaling's sharpening; 0: off).",
           .max = 1.f,
           .format = "%.2f",
-          .is_visible = dlss,
+          .is_visible = [b] { return anti_aliasing::HostSharpens(feature_settings::AaSettings(*b.aa).method); },
       });
     }
     page.Take({.match = "AntiAliasingDlssMode", .section = section, .shown = [] { return false; }});

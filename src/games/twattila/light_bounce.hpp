@@ -158,6 +158,7 @@ struct SunDraw {
   UINT overlay_constants_slot = 0;
   // Warhammer III: which of its last steps the light added after it takes, and at which slots (its light_bounce_last_steps.hlsli; 0: none).
   float last_steps = 0.f;
+  UINT sun_map_slot = UINT_MAX;  // the game's sun shadow map (its shadowmap_PS at b1), for water_light.hpp; UINT_MAX: this draw reads none
 };
 
 // The Light Bounce sliders, as the addon's settings hold them (strength 0: off).

@@ -9417,15 +9417,18 @@ class RtScene12 {
           return std::pair{(arm[0] != 0) ? static_cast<PtArm>(arm[0]) : PtArm::SHIPPED, (length != 0) ? std::wcstof(factor.data(), nullptr) : 0.4f};
         }();
         std::tie(pt_frame.arm, pt_frame.decorrelation_factor) = pt_arm;
-        // RENODX_TW_TEST_PT_CUT=<value> and RENODX_TW_TEST_PT_BOOST=<count> (tests only): the paths' minimum throughput and the
-        // uncovered places' neighbours in place of the preset's. Without the sky's map no cut is above 0.01 (rt_rtxdi_pt_bridge.hlsli).
+        // RENODX_TW_TEST_PT_CUT=<value>, RENODX_TW_TEST_PT_ROULETTE=<chance> and RENODX_TW_TEST_PT_BOOST=<count> (tests only): the paths'
+        // minimum throughput, their chance to go on from the second bounce (1: no roulette) and the uncovered places' neighbours in place of
+        // the preset's. Without the sky's map no cut is above 0.01 (rt_rtxdi_pt_bridge.hlsli).
         static const auto pt_number = [](const wchar_t* name) {
           std::array<wchar_t, 16> value = {};
           return (GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size())) != 0) ? std::optional(std::wcstof(value.data(), nullptr)) : std::nullopt;
         };
         static const std::optional<float> pt_cut = pt_number(L"RENODX_TW_TEST_PT_CUT");
+        static const std::optional<float> pt_roulette = pt_number(L"RENODX_TW_TEST_PT_ROULETTE");
         static const std::optional<float> pt_boost = pt_number(L"RENODX_TW_TEST_PT_BOOST");
         pt_frame.minimum_throughput = pt_cut.value_or(pt_frame.minimum_throughput);
+        pt_frame.roulette_continue = pt_roulette.value_or(pt_frame.roulette_continue);
         pt_frame.disocclusion_samples = static_cast<uint32_t>(pt_boost.value_or(static_cast<float>(pt_frame.disocclusion_samples)));
         static const bool pt_probe = GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", nullptr, 0) != 0;
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -9511,6 +9514,9 @@ class RtScene12 {
             }
 #endif
             words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? " sky picked" : "");
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+            words += std::format(" roulette={}", pt_frame.roulette_continue);
+#endif
           } else {
             words.insert(0, "off:");
           }
@@ -31149,8 +31155,8 @@ class RtScene12 {
   NrdSignal nrd_bounce_sh_;  // the Light Bounce's in SH mode (RT_SCENE_BOUNCE_SH), in nrd_bounce_'s place
   bool nrd_exact_ = false;   // RT_SCENE_NRD_EXACT of the last trace request
   bool nrd_exact_short_said_ = false;
-  // The pair or ReSTIR PT found no room: the 32 bits that were there before them go back to 16, until a new scene or the row moves. [OURS: ReSTIR PT's
-  // place comes before the exact light's.]
+  // The pair or ReSTIR PT found no room: the 32 bits that were there before them go back to 16, until a new scene or the row moves.
+  // [OURS OP-643: ReSTIR PT's place comes before the exact light's.]
   bool nrd_exact_yields_ = false;
   NrdSignal nrd_pair_;       // the torches' light and the paths' together (R-2412; RunPair), in nrd_bounce_'s place at the render size
   ComPtr<ID3D12PipelineState> nrd_gi_final_pipeline_;  // rt_gi_final_nrd (_omm)
