@@ -10,7 +10,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late')
+      [string]$Cells = 'decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late,ahead')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 . (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
@@ -170,6 +170,8 @@ $HelperFaults = @(
   @{ Name = 'again_solid'; Cells = 'again'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("        hit_materials_asked_again_ = true;`n", '')) },
   @{ Name = 'again_order'; Cells = 'again_late'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(@("      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {`n        RefuseHitMaterials(`"no memory for their pools`");`n      }`n      if (!hit_materials_left_out_", '      if (!hit_materials_left_out_'),
       @("        hit_materials_asked_again_ = true;`n      }`n", "        hit_materials_asked_again_ = true;`n      }`n      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {`n        RefuseHitMaterials(`"no memory for their pools`");`n      }`n")) },
+  # The builds whose hits read the materials are not made at the start.
+  @{ Name = 'ahead_left_out'; Cells = 'ahead'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('made_ahead_.push_back({.code = materials});', '')) },
   # The add-on is never told that they are out; the word stays through a new battle; a new battle asks again for what a failed request left out.
   @{ Name = 'out_untold'; Cells = 'refused,refused_room'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('return !hit_materials_refused_ && !material_pools_refused_ && !materials_wait_.Waits();', 'return !material_pools_refused_ && !materials_wait_.Waits();')) },
   @{ Name = 'out_for_good'; Cells = 'refused,refused_room'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('if (!hit_materials_left_out_ && std::exchange(hit_materials_refused_, false)) {', 'if (false) {')) },

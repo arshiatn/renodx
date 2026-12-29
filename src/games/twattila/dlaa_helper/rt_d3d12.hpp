@@ -2221,6 +2221,17 @@ class RtScene12 {
         add_ahead(RT_OMM_MASK);
       }
 #endif
+      // And of each build on the list the one whose hits read the materials: they come with the scene and go with their row, so both
+      // forms, but none where no request can ever bring them [NV: RTX Remix a437ee8 rtx_pathtracer_integrate_indirect.cpp:509 (height
+      // textures on and off), :455].
+      if (hit_materials_expected_ && shader_model_6_6_) {
+        const size_t plain = made_ahead_.size();
+        for (size_t index = 0; index < plain; ++index) {
+          if (const auto materials = TwinOf(MATERIAL_TWINS, made_ahead_[index].code.data()); !materials.empty()) {
+            made_ahead_.push_back({.code = materials});
+          }
+        }
+      }
       programs_.fetch_add(uint64_t{made_ahead_.size()} << 32);
       OnCompilerThreads(made_ahead_.size(), [&](size_t index) {
         MadeAhead& ahead = made_ahead_[index];
@@ -3887,6 +3898,8 @@ class RtScene12 {
   }
   // False: the add-on stops sending them (dlaa_bridge.h RT_ROOM_NO_MATERIALS).
   [[nodiscard]] bool TakesHitMaterials() const { return !hit_materials_refused_ && !material_pools_refused_ && !materials_wait_.Waits(); }
+  // Before Initialize, for an add-on whose draws can bring materials: the builds whose hits read them are made ahead too.
+  void ExpectHitMaterials() { hit_materials_expected_ = true; }
   // Before its first request: the rays without the hits' materials, in every battle that this object sees.
   void LeaveOutHitMaterials() {
     hit_materials_left_out_ = true;
@@ -29521,8 +29534,8 @@ class RtScene12 {
   // Whether ReSTIR PT runs its kernels that read them: once they are made.
   [[nodiscard]] bool PtReadsMaterials() const { return HitsReadMaterials() && !pt_material_set_.pipelines.empty(); }
 #endif
-  // `own`, or while the hits read the placed draws' materials its twin whose hits read them (build.ps1 DxcMaterials), made at its first
-  // need. Builds apart, as NVIDIA's sample compiles its passes anew for a material feature [NV: RTXPT 303b408 PTPipelineBaker.cpp:571].
+  // `own`, or while the hits read the placed draws' materials its twin whose hits read them (build.ps1 DxcMaterials), which Initialize
+  // made ahead (ExpectHitMaterials). Builds apart, as NVIDIA's sample compiles its passes anew for a material feature [NV: RTXPT 303b408 PTPipelineBaker.cpp:571].
   ID3D12PipelineState* WithMaterials(ID3D12PipelineState* own) {
     const auto found = material_twins_.find(own);
     if (!HitsReadMaterials() || found == material_twins_.end()) return own;
@@ -33273,6 +33286,7 @@ class RtScene12 {
   std::unordered_map<ID3D12PipelineState*, HitTwin> material_twins_;  // WithMaterials
   bool material_hits_said_ = false;
   bool hit_materials_refused_ = false;
+  bool hit_materials_expected_ = false;
   bool hit_materials_left_out_ = false;  // refused for as long as this object lives (LeaveOutHitMaterials)
   bool hit_materials_asked_again_ = false;  // from a new scene on until they are made: the add-on's first traces do not know yet (OmmsOff)
   ComPtr<ID3D12Resource> material_corners_;  // the pools' buffers of the hits' materials: they outlive a refusal (OpenHitMaterials)

@@ -45,6 +45,9 @@
 //                own again, the corners' words too, and a cut-out that came with that battle's first trace fades. Faults: again_corners, again_solid.
 //   again_late   the memory lacks in the old battle's last trace alone: the same. Fault: again_order.
 //   row_off      the row off and on again, under the debug layer: as told; then new buffers, every hit right. Fault: held_open.
+//   ahead        path-traced and ray-traced bounce light and reflections in turn, without torches and with NEE-AT's, without SHaRC and with it, the row off
+//                and on: the start made every program that they run (R-3403), the asked rays' own (RT_HIT_READ) is the only one a request makes.
+//                Fault: ahead_left_out. (Own scene: it asks which programs a request makes, no light; NVIDIA's rooms have none of the game's materials.)
 // placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
 // (the add-on's headers, the helper) are run.ps1's.
 
@@ -300,6 +303,7 @@ class Scene {
   bool soldier = true;                   // false: a frame without one capture where nothing is new
   const Mesh* without_values = nullptr;  // its draws have no surface at a hit: the caller has seen to it that the helper has no values of it
   std::vector<Moving> moving;            // the next traces'
+  std::vector<bridge_api::RtLight> torches;  // the next traces', for Path-Traced Torch Light
   std::function<void()> before_request;  // right before each trace's request
 
   void Open(const std::filesystem::path& shaders) {
@@ -637,7 +641,14 @@ class Scene {
     std::ranges::sort(drawn);
     const auto repeated = std::ranges::unique(drawn);
     drawn.erase(repeated.begin(), repeated.end());
+    std::vector<std::array<float, 4>> lights;
+    std::vector<std::array<float, 4>> light_colours;
+    for (const auto& torch : torches) {
+      lights.push_back({torch.place[0], torch.place[1], torch.place[2], torch.reach});
+      light_colours.push_back({torch.colour[0], torch.colour[1], torch.colour[2], 1.f});
+    }
     const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u)
+                                                                        | (torches.empty() ? 0u : bridge_api::RT_LOCAL_LIGHTS)
                                                                         | (keeps_undrawn ? 0u : bridge_api::RT_NO_KEPT),
                                                                .kept_frames = kept_frames,
                                                                .frame = frame,
@@ -647,8 +658,13 @@ class Scene {
                                                                .slices = slices,
                                                                .cutoffs = cutoffs,
                                                                .drawn = drawn,
+                                                               .lights = lights,
+                                                               .light_colours = light_colours,
                                                                .view_projection = VIEW_PROJECTION,
                                                                .placements = placements,
+                                                               .di_flags = (torches.empty() ? 0u : bridge_api::RT_DI_LIGHTS),
+                                                               .all_lights = torches,
+                                                               .middle_grey = 0.18f,
                                                                .materials = surfaces.Request()});
     if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
     surfaces.EndFrame();
@@ -3559,14 +3575,95 @@ int AgainCell(Scene* scene, const std::filesystem::path& shaders, std::string_vi
   return failed == 0 ? 0 : 1;
 }
 
+int AheadCell(Scene* scene) {
+  constexpr uint32_t COMES_IN = 200;  // frames until the first materials must be there
+  uint32_t failed = 0;
+  const auto bar = [&failed](const std::string& what, bool good) {
+    std::printf("%s %s\n", (good ? "PASS" : "FAIL"), what.c_str());
+    failed += good ? 0u : 1u;
+  };
+  Mesh house = {.key = 100, .seed = 1};
+  const std::vector<Draw> draws = {{.mesh = &house, .textures = 1, .constants = 3, .copies = {MakeCopy(300.f, 100.f, 10), MakeCopy(300.f, 160.f, 11)}}};
+  const std::vector<helper::HitReadRay> rays = {Scene::RayOnto(draws[0].copies[0].rows, 0)};
+  const std::array<float, 4> eye = {Scene::EYE[0], Scene::EYE[1], Scene::EYE[2], 1.f};
+  std::vector<bridge_api::RtLight> torches;
+  for (uint32_t torch = 0; torch < 200; ++torch) {  // more than the 128 of the light grid
+    torches.push_back({.place = {Scene::EYE[0] + static_cast<float>(torch % 20) - 10.f, 1.5f, Scene::EYE[2] + static_cast<float>(torch / 20) - 5.f}, .reach = 9.f, .colour = {8.f, 5.f, 3.f}});
+  }
+  // One frame of the game; whether the ray's hit had its material. `path_flags`: 0 = no bounce light of paths, ray-traced bounce light in its place.
+  const auto frame = [&](uint32_t path_flags) {
+    scene->Ask(rays, 0u);
+    if (!scene->Trace(draws, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    const bool there = scene->Answers(rays.size())[0].entry_surface != 0;
+    auto* const context = scene->context.Get();
+    if (!scene->torches.empty() && !bridge_api::TraceDi(context, {.frame = scene->frame, .width = WIDTH, .height = HEIGHT, .di_flags = bridge_api::RT_DI_LIGHTS})) End("the torches were not traced");
+    if (!bridge_api::TraceBounce(context, {.frame = scene->frame, .width = WIDTH, .height = HEIGHT, .bounce_width = WIDTH / 2, .bounce_height = HEIGHT / 2, .scale = 2, .rays = 1, .range = 50.f,
+                                           .view_projection = Scene::VIEW_PROJECTION, .eye = eye, .path_flags = path_flags})) {
+      End("the bounce light was not traced");
+    }
+    if (!bridge_api::TraceReflections(context, {.frame = scene->frame, .width = WIDTH, .height = HEIGHT, .flags = bridge_api::RT_REFLECTIONS | (path_flags & ~bridge_api::RT_PATH_TRACING),
+                                                .view_projection = Scene::VIEW_PROJECTION, .eye = eye})) {
+      End("the reflections were not traced");
+    }
+    ++scene->frame;
+    Sleep(20);
+    return there;
+  };
+  uint32_t waited = 0;
+  while (waited < COMES_IN && !frame(bridge_api::RT_PATH_TRACING)) ++waited;
+  bar(std::format("CONTROL: the hits' materials came ({} frames)", waited), waited < COMES_IN);
+  const auto turns = [&] {
+    for (const uint32_t cache : {0u, bridge_api::RT_PATH_SHARC}) {
+      for (const bool lit : {false, true}) {
+        scene->torches = (lit ? torches : std::vector<bridge_api::RtLight>());
+        const uint32_t paths = bridge_api::RT_PATH_TRACING | cache | (lit ? bridge_api::RT_PATH_TORCH_LIGHT : 0u);
+        for (const uint32_t path_flags : {paths, paths, paths, 0u, 0u, 0u, paths, paths, paths}) frame(path_flags);
+      }
+    }
+  };
+  turns();
+  scene->asks_materials = false;
+  for (uint32_t off = 0; off < 3; ++off) frame(bridge_api::RT_PATH_TRACING);
+  scene->asks_materials = true;
+  // New buffers of the add-on, and what stands gets its textures with its next draw.
+  for (waited = 0; waited < COMES_IN && !frame(bridge_api::RT_PATH_TRACING);) ++waited;
+  bar("CONTROL: the row on again, its materials too", waited < COMES_IN);
+  turns();
+
+  const std::string helper_log = tw_test::ReadHelperLog();
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");  // the set-up's end, no bar (main)
+  uint32_t inside = 0;
+  uint32_t not_made = 0;
+  bool read = false;
+  bool neeat = false;
+  std::istringstream log(helper_log);
+  for (std::string line; std::getline(log, line);) {
+    const bool late = line.find("A program was made inside a request") != std::string::npos;
+    inside += late ? 1u : 0u;
+    not_made += line.find("a build of the paths' hits failed") != std::string::npos ? 1u : 0u;
+    read = read || line.find("Hit materials: the paths' hits read them") != std::string::npos;
+    neeat = neeat || line.find("NEE-AT picks the torches at the paths' hits") != std::string::npos;
+    if (late || line.find("Hit materials") != std::string::npos || line.find("NEE-AT") != std::string::npos || line.find("the pipelines") != std::string::npos
+        || line.find("Memory at ray tracing opened") != std::string::npos) {
+      std::printf("  helper: %s\n", line.substr(0, 400).c_str());
+    }
+  }
+  bar("CONTROL: the paths' hits read them", read);
+  bar("CONTROL: NEE-AT picked the torches at the hits", neeat);
+  bar(std::format("one program was made inside a request, the asked rays' own ({})", inside), inside == 1);
+  bar("every build of the paths' hits was made", not_made == 0);
+  std::printf("ahead: %s\n", (failed == 0 ? "PASS" : "FAIL"));
+  return failed == 0 ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 30> CELLS = {"decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late"};
+  constexpr std::array<std::string_view, 31> CELLS = {"decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late | ahead [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
   const bool steps = cell == "refused_steps";
   const bool lets_go = cell == "told" || cell == "told_failed" || cell == "row_off";
@@ -3617,8 +3714,8 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
-  if (cell == "added") {
-    const int code = AddedCell(&scene);
+  if (cell == "added" || cell == "ahead") {
+    const int code = (cell == "added" ? AddedCell(&scene) : AheadCell(&scene));
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);
