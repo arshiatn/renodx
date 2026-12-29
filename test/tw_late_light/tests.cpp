@@ -2118,8 +2118,24 @@ Result RopeShadow(const Rope& rope) {
 // unfogged rope at the same depth, at every strength. At most 2 codes. `battle_strength`: another one is a fault. The battle fog's opacity is
 // read as 32-bit floats: the card's blend into the 16-bit light cuts it to 11 bits first, up to 5 % of the light that a dense fog leaves. The
 // text says how far that blend is from the ropes' fog, and from the same opacity so cut (at most 2 codes: the cut is all of it).
+// Both rope pictures are drawn into 32-bit floats too, and those are compared: the game's 16-bit light rounds the unfogged one before the
+// fog takes its part and the fogged one behind it, which alone is up to 2 codes and leaves the two fogs none of theirs. The text tells that comparison too.
 Result FogAgainstFog(const Rope& rope, float battle_strength) {
   MakeScene(FULL);
+  static const Texture exact = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+  const auto drawn_exactly = [&rope](int fog) {
+    BindRope(fog, true);
+    Clear();
+    context->OMSetRenderTargets(1, exact.rtv.GetAddressOf(), scene.depth.dsv.Get());
+    context->PSSetShader(rope.today.Get(), nullptr, 0);
+    BindShadow(nullptr, nullptr);
+    BindStrength(true);
+    context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
+    BindStrength(false);
+    return Read<std::array<float, 4>>(exact.texture.Get());
+  };
+  const auto exactly_fogged = drawn_exactly(3);
+  const auto exactly_clear = drawn_exactly(0);
   const auto fogged = DrawnRope(rope.today.Get(), 3, true, nullptr, nullptr);
   static const auto depth_shader = PixelShader("float main(float4 position : SV_Position) : SV_Target0 { return position.z; }");
   constexpr std::array<float, 4> FAR_AWAY = {1.f, 1.f, 1.f, 1.f};
@@ -2169,12 +2185,11 @@ Result FogAgainstFog(const Rope& rope, float battle_strength) {
   const auto battle = Read<std::array<float, 4>>(opacity.texture.Get());
   const auto blended = Read<Half4>(rope_scene.light.texture.Get());
   // The black fog over the unfogged rope, as a half.
-  const auto fog_over = [](uint16_t light, float amount) {
-    return HalfCode(DirectX::PackedVector::XMConvertFloatToHalf(DirectX::PackedVector::XMConvertHalfToFloat(light) * (1.f - amount)));
-  };
+  const auto code_of = [](float light) { return HalfCode(DirectX::PackedVector::XMConvertFloatToHalf(light)); };
+  const auto fog_over = [&code_of](uint16_t light, float amount) { return code_of(DirectX::PackedVector::XMConvertHalfToFloat(light) * (1.f - amount)); };
   // On the ropes' pixels alone (the battle fog lies on the empty frame too).
   size_t drawn = 0, over_two = 0, hidden = 0;
-  int most = 0, most_blended = 0, most_cut = 0, most_nearest = 0;
+  int most = 0, most_rounded = 0, most_blended = 0, most_cut = 0, most_nearest = 0;
   for (size_t at = 0; at < PIXELS; ++at) {
     if (clear[at][3] == clear[0][3]) continue;
     ++drawn;
@@ -2184,7 +2199,8 @@ Result FogAgainstFog(const Rope& rope, float battle_strength) {
     const float cut = std::ldexp(std::floor(std::ldexp(digits, 11)), power - 11);
     const float nearest = DirectX::PackedVector::XMConvertHalfToFloat(DirectX::PackedVector::XMConvertFloatToHalf(battle[at][3]));
     for (size_t channel = 0; channel < 3; ++channel) {
-      codes = std::max(codes, std::abs(fog_over(clear[at][channel], battle[at][3]) + HalfCode(DirectX::PackedVector::XMConvertFloatToHalf(battle[at][channel])) - HalfCode(fogged[at][channel])));
+      codes = std::max(codes, std::abs(code_of(exactly_clear[at][channel] * (1.f - battle[at][3])) + code_of(battle[at][channel]) - code_of(exactly_fogged[at][channel])));
+      most_rounded = std::max(most_rounded, std::abs(fog_over(clear[at][channel], battle[at][3]) + code_of(battle[at][channel]) - HalfCode(fogged[at][channel])));
       most_blended = std::max(most_blended, std::abs(HalfCode(blended[at][channel]) - HalfCode(fogged[at][channel])));
       most_cut = std::max(most_cut, std::abs(HalfCode(blended[at][channel]) - fog_over(clear[at][channel], cut)));
       most_nearest = std::max(most_nearest, std::abs(HalfCode(blended[at][channel]) - fog_over(clear[at][channel], nearest)));
@@ -2194,7 +2210,7 @@ Result FogAgainstFog(const Rope& rope, float battle_strength) {
     hidden += fogged[at] != clear[at] ? 1 : 0;
   }
   return {drawn > 100000 && over_two == 0 && (fog_strength == 0.f ? hidden == 0 : hidden * 10 >= drawn * 9),
-          std::format("{} pixels, {} fogged, {} over 2 codes (at most {}); the card's 16-bit blend at most {}, {} from the opacity cut to a half, {} from the nearest half", drawn, hidden, over_two, most, most_blended, most_cut, most_nearest)};
+          std::format("{} pixels, {} fogged, {} over 2 codes (at most {}; between the 16-bit pictures {}); the card's 16-bit blend at most {}, {} from the opacity cut to a half, {} from the nearest half", drawn, hidden, over_two, most, most_rounded, most_blended, most_cut, most_nearest)};
 }
 // C10, the same of a water: in full shadow the game's own shader without the sun (no fog, no picture of the orders); behind nothing
 // but fog, which three rivers' builds have, the game's own picture, at a Fog Strength of 0 the one without the sun. At most 1 code; the
