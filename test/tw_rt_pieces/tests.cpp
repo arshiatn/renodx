@@ -354,6 +354,34 @@ using Corners = twattila::dlaa_helper::RequestCorners<Opened>;
 
 constexpr uint32_t Place(uint32_t piece, uint32_t corner) { return ((piece + dlaa_bridge::RT_FIRST_PIECE) << dlaa_bridge::RT_PIECE_SHIFT) + corner; }
 
+// A rope's ribbon (RT_ROPE): room for twice its corners and the line's points in the own piece, itself read where the add-on wrote it.
+void TestRopes() {
+  constexpr uint32_t VERSION = dlaa_bridge::RT_PIECES_VERSION;
+  constexpr uint32_t ROPE = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_ROPE;
+  auto shared = std::make_unique<dlaa_bridge::Shared>();
+  Opened opened;
+  opened.pieces[0] = {.buffer = true, .corners = PIECE};
+  // Cloth of 6 corners, then 3 ropes of 8 triangles: 12 pieces. Then the same ropes as an older add-on tells them, and what is no strip of pairs.
+  shared->rt_captures[0] = {.key = 1, .first_vertex = Place(0, 0), .vertex_count = 6, .flags = dlaa_bridge::RT_DYNAMIC};
+  shared->rt_captures[1] = {.key = 2, .first_vertex = Place(0, 6), .vertex_count = 72, .flags = ROPE, .instances = 8};
+  shared->rt_captures[2] = {.key = 3, .first_vertex = Place(0, 78), .vertex_count = 72, .flags = ROPE, .instances = 0};
+  shared->rt_captures[3] = {.key = 4, .first_vertex = Place(0, 150), .vertex_count = 9, .flags = ROPE, .instances = 3};
+  Corners corners(*shared, VERSION, 4, true, opened, 0);
+  Check(corners.ropes.size() == 2 && corners.copies.size() == 2 && corners.copies[0].capture == 0 && corners.copies[1].capture == 3, "ropes: two become strips, the ribbon is not copied");
+  if (corners.ropes.size() != 2) return;
+  const Corners::Rope& told = corners.ropes[0];
+  const Corners::Rope& alone = corners.ropes[1];
+  Check(told.source == Place(0, 6) && told.pieces == 12 && told.thing_pieces == 4 && told.strips == 6 && told.points == 6 + 144, "ropes of 4 pieces: strips, then points");
+  Check(corners.captures[1].first_vertex == 6 && corners.captures[1].vertex_count == 144 && corners.capture_ends[1] == 6 + 144 + 15, "3 ropes of 4 pieces have 15 points");
+  Check(alone.thing_pieces == 1 && alone.strips == 165 && alone.points == 165 + 144 && corners.capture_ends[2] == 165 + 144 + 24, "not told: every piece has two points of its own");
+  Check((corners.captures[3].flags & dlaa_bridge::RT_ROPE) == 0 && corners.captures[3].first_vertex == 333 && corners.end == 342, "an odd ribbon stays one");
+  corners.LeaveOut(1);
+  Check(corners.ropes.size() == 1 && corners.ropes[0].capture == 2, "a rope without room on the card is not made");
+  const Corners texture(*shared, VERSION, 4, false, opened, 0);
+  Check(texture.ropes.empty() && std::ranges::none_of(texture.captures, [](const auto& capture) { return (capture.flags & dlaa_bridge::RT_ROPE) != 0; }),
+        "out of the shared texture ropes stay ribbons");
+}
+
 // What the request asks of the helper's gates; each planted fault is the gate as it stood before the pieces, on the same request.
 void TestGates() {
   constexpr uint32_t VERSION = dlaa_bridge::RT_PIECES_VERSION;
@@ -506,6 +534,7 @@ void TestLastCorners() {
 int main() {
   TestPlaces();
   TestGates();
+  TestRopes();
   TestLastCorners();
   TestRules();
   const std::string kept = KeptScene(false);

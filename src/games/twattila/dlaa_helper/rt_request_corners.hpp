@@ -64,13 +64,13 @@ class RequestCorners {
       // A listed thing's capture has no instance, but its build rows (rt_kept_boxes).
       const uint64_t rows = (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) ? uint64_t{std::max(capture.instances, 1u)} * 4 : 0;
       if (!in_pieces) {
+        capture.flags &= ~dlaa_bridge::RT_ROPE;
         // Past the texture's end: whoever builds it leaves it out and tells, and no memory is asked for it.
         if (uint64_t{capture.first_vertex} + capture.vertex_count > OWN_CORNERS) continue;
         // An add-on that streams into the shared texture has the rows right behind the corners: this rule stands here, in CompactRows and in TakeMovingRows alone.
         if (rows != 0) capture_rows[index] = capture.first_vertex + capture.vertex_count;
         capture_ends[index] = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{capture.first_vertex} + capture.vertex_count + rows, OWN_CORNERS));
         end = std::max(end, capture_ends[index]);
-        capture.flags &= ~dlaa_bridge::RT_ROPE;
         continue;
       }
       const bool smoke = (capture.flags & dlaa_bridge::RT_SMOKE) != 0;
