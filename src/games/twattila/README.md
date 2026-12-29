@@ -638,7 +638,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Fixed (64-bit): **Fog Strength** also changes the fog on rivers, ropes, nets, sails' edges, ship wakes, dust on ground and water, and the
   battle's 3D markers. Before, at 0 they stayed hazy and at 2 ropes stood out of the fog. (Not run in game.)
 - Fixed: **VFX Brightness** on the campaign map: waterfalls follow the slider for fire and smoke, blood mist and sandstorms follow their
-  own. With a Recommended button waterfalls there are about twice as bright as before. Battles are unchanged. (Not run in game.)
+  own. With the three Recommended buttons that brighten fire waterfalls there are about twice as bright as before. Battles are
+  unchanged. (Not run in game.)
 - Fixed: with **Particle Resolution** at Half or Quarter sparks, rain, snow and far flames stay sharp: they are drawn at full size, soft
   smoke stays at the lower resolution. With **Full-Resolution Particle Edges** off this takes about 33 MB more video memory at 4K
   (calculated). (Not run in game.)
