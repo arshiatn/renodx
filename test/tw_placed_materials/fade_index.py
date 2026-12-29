@@ -11,7 +11,7 @@ OTHERS = {
     # The update's first ray stands for RTX Remix's G-buffer pass, which asks at the pixel (gbuffer.slang:72-83); the rays after it are the
     # update's own dispatch (integrate_indirect.slangh:172-180).
     "rt_sharc_update.hlsl": ["pixel"],
-    "rt_sharc_update.hlsli": ["cell"],
+    "rt_sharc_update.hlsli": ["cell", "pixel"],  # the second: the same first ray in the paths' own dispatch (SharcOnePassThread)
 }
 # Kernels that take in rt_scene.hlsli and ask no ray whether it meets something.
 NO_RAYS = {"rt_ao_filter.hlsl", "rt_cache_resolve.cs_6_5.hlsl", "rt_compact.cs_6_5.hlsl", "rt_di_confidence.hlsl", "rt_light_pdf.hlsl", "rt_neeat_inputs.hlsl",
@@ -21,6 +21,7 @@ SAID = re.compile(r"(?<!static uint2 )\bfade_pixel = ([^;]+);")
 FAULTS = {
     "the update's first number for its whole path": ("rt_sharc_update.hlsli", "fade_pixel = cell;", "fade_pixel = pixel;"),
     "the update's block handed over as its pixel": ("rt_sharc_update.hlsl", "CacheUpdatePath(pixel, cell.xy,", "CacheUpdatePath(pixel, pixel,"),
+    "the same in the paths' own dispatch": ("rt_sharc_update.hlsli", "CacheUpdatePath(pixel, cell,", "CacheUpdatePath(pixel, pixel,"),
     "a fog cell by its depth too": ("rt_fog_cells.hlsl", "fade_pixel = id.xy;", "fade_pixel = seed;"),
     "a torch's change at the pixel of its pick": ("rt_di_gradient.hlsl", "fade_pixel = id.xy;", "fade_pixel = uint2(picked);"),
     "a kernel that does not say its place": ("rt_late_sun.hlsl", "fade_pixel = id.xy;", ""),
@@ -50,10 +51,12 @@ def wrong(texts):
         if name.endswith(".hlsli"):
             own.append("id.xy")  # its kernels hand their id over
         if ".lib_" in name:
-            own.append("DispatchRaysIndex().xy")
+            own += ["DispatchRaysIndex().xy"] + re.findall(r"uint2 (\w+) = DispatchRaysIndex\(\)\.xy;", text)
         faults += [f"{name}: {place}" for place in said if place not in own]
     if "CacheUpdatePath(pixel, cell.xy," not in texts["rt_sharc_update.hlsl"]:
         faults.append("rt_sharc_update.hlsl: the path's rays do not get the block")
+    if "CacheUpdatePath(pixel, cell," not in texts["rt_sharc_update.hlsli"]:
+        faults.append("rt_sharc_update.hlsli: the path's rays do not get the block")
     return faults
 
 
