@@ -41,7 +41,8 @@
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
-  with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
+  with "AMD FSR Ray Regeneration"). Path-Traced (ReSTIR PT) works beside it: NVIDIA's NRD cleans that light and the torches, AMD's the
+  rest. If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
   back to NRD by itself. Nothing changes on other cards.
 - Fixed (64-bit): sepia pictures, round highlights and a few more interface effects stop at the interface's white again, as in the
   game. (Not run in game.)

@@ -390,8 +390,10 @@ $mutants = @(
      Edit = ' || (settings.bounce_pt_full && tw_unified_mutant != 131));' },
   @{ N = 132; Gate = 30; File = 'rt_core.hpp'; What = 'its sky by rays of its own'; Anchor = '&& !bounce_pt && (own_sky_rays'
      Edit = '&& (!bounce_pt || tw_unified_mutant == 132) && (own_sky_rays' },
-  @{ N = 133; Gate = 30; File = 'rt_scene.hpp'; What = 'the row runs under Ray Reconstruction'; Anchor = 'sliders.bounce_pt == 1.f && HelperDenoises(sliders, false) && !ray_reconstruction)'
-     Edit = 'sliders.bounce_pt == 1.f && (tw_unified_mutant == 152 ? sliders.denoiser != 0.f : HelperDenoises(sliders, false)) && (!ray_reconstruction || tw_unified_mutant == 133))' },
+  @{ N = 133; Gate = 30; File = 'rt_scene.hpp'; What = 'the row runs under Ray Reconstruction'; Anchor = 'sliders.bounce_pt == 1.f && NrdChosen(sliders) && !ray_reconstruction)'
+     Edit = 'sliders.bounce_pt == 1.f && (tw_unified_mutant == 152 ? HelperDenoises(sliders, false) : NrdChosen(sliders)) && (!ray_reconstruction || tw_unified_mutant == 133))' },
+  @{ N = 262; Gate = 30; File = 'rt_scene.hpp'; What = 'ReSTIR PT kept from the players of AMD''s denoiser'; Anchor = '!= ray_regeneration::DENOISER_BUILT_IN;'
+     Edit = '!= ray_regeneration::DENOISER_BUILT_IN && (tw_unified_mutant != 262 || NrdChosen(sliders));' },
   # 152's edit is mutant 133's line.
   @{ N = 152; Gate = 30; File = 'rt_scene.hpp'; What = 'the row runs beside AMD''s own denoiser'; Anchor = '(tw_unified_mutant == 152 ? '
      Edit = '(tw_unified_mutant == 152 ? ' },

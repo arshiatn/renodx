@@ -477,7 +477,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   }
   if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
   if (key == "RayTracedNrdExact") {
-    return !reconstructs && rt_scene::HelperDenoises(*b.rt, false) && (gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
+    return !reconstructs && rt_scene::NrdChosen(*b.rt) && (gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
   }
   // Water Caustics is no ray's: Low is not offered for it alone.
   return key == "PathTracedUnifiedQuality" && restir_pt;
@@ -2136,7 +2136,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           return ((able() && !screen_space_shadows::AmbientNotAsExpected()) || bounce_asks()) && rt_scene::UnifiedStateNow() == state;
         }));
       };
-      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above) or Ray Tracing Denoiser at NRD. ReSTIR GI runs instead.", section,
+      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above) or a Ray Tracing Denoiser other than Built-in. ReSTIR GI runs instead.", section,
                     WARNING_TINT, [chosen, denoised] { return chosen() && !denoised(); }));
       page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
@@ -2169,7 +2169,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Off", "On"},
           // Not in the mode, which NRD cleans too: it brings the bounced light itself.
           .is_visible = [b, ray_reconstruction, unified_on] {
-            return GiMethodOf(b) >= GI_PATHS && feature_settings::Upscaling(*b.aa) && rt_scene::HelperDenoises(*b.rt, false) && !ray_reconstruction() && !unified_on();
+            return GiMethodOf(b) >= GI_PATHS && feature_settings::Upscaling(*b.aa) && rt_scene::NrdChosen(*b.rt) && !ray_reconstruction() && !unified_on();
           },
       });
       page.Add(new Setting{
@@ -2427,7 +2427,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .section = section,
         .tooltip = std::string("Cleans the ray-traced light. AMD FSR Ray Regeneration: AMD's denoiser for Radeon RX 9000 and newer.\n"
                                "New and not tested on a real AMD card yet: pick NRD if anything looks wrong.")
-                   + (b.torch_di ? "\nTorches are always cleaned by NRD." : ""),
+                   + (b.torch_di ? "\nTorches and ReSTIR PT's light are always cleaned by NRD." : ""),
         .labels = {"Built-in", "NRD", "AMD FSR Ray Regeneration"},
         .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && ray_regeneration::Offered(); },
     };

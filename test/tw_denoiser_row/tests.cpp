@@ -239,6 +239,8 @@ static bool SentSettings() {
           const int runs = (offered ? own : old);
           EXPECT(sent.nrd == (runs != regeneration::DENOISER_BUILT_IN));
           EXPECT(!sent.nrd_exact);
+          // Whether ReSTIR PT's light has a denoiser: NRD, also beside AMD's.
+          EXPECT(core::HelperDenoises(game.rays, false) == (runs != regeneration::DENOISER_BUILT_IN) && core::HelperDenoises(game.rays, true));
           EXPECT(sent.torch_di && sent.local_lights && TorchesToNrd(sent));  // whoever cleans the rest
           game.rays.nrd_exact = 1.f;
           EXPECT(core::SettingsOf(game.rays, game.aa, 1.f).nrd_exact == (runs == regeneration::DENOISER_NRD));

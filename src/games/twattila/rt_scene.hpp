@@ -266,11 +266,16 @@ inline bool GrassInScene() {
 }
 }  // namespace internal
 
-// A denoiser in the helper takes light as raw as RTXDI's and ReSTIR PT's: Ray Reconstruction, or without it Ray Tracing Denoiser at
-// NRD [NV: RTXDI FullSample SceneRenderer.cpp:890-898]. "Built-in" has none, and AMD's Ray Regeneration takes neither; the torches go
-// to NRD beside them (rt_core.hpp torch_pair_wanted).
+// Ray Tracing Denoiser at NRD, for the rows that are NRD's own.
+inline bool NrdChosen(const Sliders& sliders) {
+  return ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) == ray_regeneration::DENOISER_NRD;
+}
+
+// A denoiser in the helper takes light as raw as ReSTIR PT's: Ray Reconstruction, or without it NRD [NV: RTXDI FullSample
+// SceneRenderer.cpp:890-898], also beside AMD's Ray Regeneration, which gets the rest (dlaa_helper rt_d3d12.hpp: the BOUNCE's `unified`,
+// `rrg_asked`). "Built-in" has none. The torches go to NRD beside all of them (rt_core.hpp torch_pair_wanted).
 inline bool HelperDenoises(const Sliders& sliders, bool ray_reconstruction) {
-  return ray_reconstruction || ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) == ray_regeneration::DENOISER_NRD;
+  return ray_reconstruction || ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) != ray_regeneration::DENOISER_BUILT_IN;
 }
 
 // The helper's paths make the Light Bounce: Path Tracing, and in Attila 64 the Rays step too [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl].
@@ -316,7 +321,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   const bool ray_reconstruction = feature_settings::Reconstructing(aa);
   const bool unified = sliders.light_bounce == 2.f && UnifiedOn(sliders, path_ambient, ray_reconstruction);
   const bool bounce_pt = internal::unified_installed && !unified && sliders.light_bounce == 2.f && bounce
-                         && (sliders.bounce_pt == 2.f || (sliders.bounce_pt == 1.f && HelperDenoises(sliders, false) && !ray_reconstruction));  // DENOISER_NRD chosen
+                         && (sliders.bounce_pt == 2.f || (sliders.bounce_pt == 1.f && NrdChosen(sliders) && !ray_reconstruction));
   const bool bounce_pt_full = bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);
   const bool restir_pt = unified || bounce_pt_full;  // it makes the bounced light: the rows ReSTIR GI has for it stand still
   // The shine, mirrors and water in ReSTIR PT's paths [NV: RTXDI FullSample: no reflection pass beside them]. Under Ray Reconstruction alone:
@@ -489,7 +494,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // NRD beside AMD's: it draws until AMD's picture may be shown, and where AMD's can not run.
       .nrd = ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) != ray_regeneration::DENOISER_BUILT_IN,
       // As the page shows it: NRD cleans too where the helper refused the chosen Ray Reconstruction.
-      .nrd_exact = sliders.nrd_exact != 0.f && HelperDenoises(sliders, false) && (!ray_reconstruction || dlaa_bridge::bridge.rr_refused),
+      .nrd_exact = sliders.nrd_exact != 0.f && NrdChosen(sliders) && (!ray_reconstruction || dlaa_bridge::bridge.rr_refused),
       .ray_regeneration = ray_regeneration::row != nullptr && dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == ray_regeneration::AMD_VENDOR
                           && static_cast<int>(sliders.denoiser_fsr) == ray_regeneration::DENOISER_RAY_REGENERATION,
       .faster_ao = sliders.faster_ao != 0.f,

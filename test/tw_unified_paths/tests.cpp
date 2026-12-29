@@ -2703,6 +2703,7 @@ static bool RaysWords(Scene* scene) {
 struct BouncePlayer {
   core::Sliders sliders;
   twattila::feature_settings::AaSliders aa_sliders = {.method = 5.f};
+  uint32_t vendor = 0;  // the card's maker, as the settings are read
 
   BouncePlayer() {
     sliders.sun_shadows = 1.f;
@@ -2724,7 +2725,9 @@ struct BouncePlayer {
   }
 
   Bounced Frame(Scene* scene) const {
+    const uint32_t before = bridge_api::gpu_vendor.exchange(vendor);
     scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    bridge_api::gpu_vendor.store(before);
     aa::Settings configured = twattila::feature_settings::AaSettings(aa_sliders);
     core::Configure(scene->settings, &configured);
     const bool reconstructing = aa_sliders.ray_reconstruction != 0.f;
@@ -2839,9 +2842,34 @@ static bool BouncePtWords(Scene* scene) {
       sliders.denoiser_fsr = static_cast<float>(denoiser);
       asks[denoiser] = core::SettingsOf(sliders, {.method = 5.f, .ray_reconstruction = 0.f}, 1.f).bounce_pt;
     }
+    // ReSTIR PT itself runs beside AMD's as at NRD, not at Built-in: its bounce is the unified one, which the helper gives to NRD's pair with
+    // the torches (rt_d3d12.hpp pair_takes), and AMD's is asked for the rest.
+    BouncePlayer mode;
+    mode.sliders.unified = 1.f;
+    mode.vendor = twattila::ray_regeneration::AMD_VENDOR;
+    std::array<Bounced, 3> shown;
+    std::array<core::Settings, 3> settings;
+    for (size_t denoiser = 0; denoiser < shown.size(); ++denoiser) {
+      mode.sliders.denoiser_fsr = static_cast<float>(denoiser);
+      shown[denoiser] = mode.Steady(scene, 0.f);
+      settings[denoiser] = scene->settings;
+    }
     bridge_api::bridge.shared->rt_di_ok = answer;
     EXPECT(!asks[twattila::ray_regeneration::DENOISER_BUILT_IN] && asks[twattila::ray_regeneration::DENOISER_NRD]
            && !asks[twattila::ray_regeneration::DENOISER_RAY_REGENERATION]);
+    const auto runs = [&](int denoiser) {
+      const Bounced& frame = shown[denoiser];
+      return settings[denoiser].unified && frame.trace.has_value() && (frame.trace->di & bridge_api::RT_DI_UNIFIED) != 0u && frame.bounce.has_value()
+             && (frame.bounce->restir & (bridge_api::RT_RESTIR_UNIFIED | bridge_api::RT_RESTIR_UNIFIED_HYBRID)) == bridge_api::RT_RESTIR_UNIFIED
+             && (frame.bounce->paths & bridge_api::RT_PATH_NRD) != 0u;
+    };
+    EXPECT(!runs(twattila::ray_regeneration::DENOISER_BUILT_IN) && runs(twattila::ray_regeneration::DENOISER_NRD) && runs(twattila::ray_regeneration::DENOISER_RAY_REGENERATION));
+    const Bounced& amd = shown[twattila::ray_regeneration::DENOISER_RAY_REGENERATION];
+    const Bounced& nrd = shown[twattila::ray_regeneration::DENOISER_NRD];
+    const core::Settings& amd_settings = settings[twattila::ray_regeneration::DENOISER_RAY_REGENERATION];
+    EXPECT(amd_settings.nrd && amd_settings.ray_regeneration && amd_settings.reflections && !amd_settings.reflections_unified);
+    EXPECT(amd.trace->scene == (nrd.trace->scene | bridge_api::RT_SCENE_RAY_REGENERATION) && amd.trace->di == nrd.trace->di
+           && amd.bounce->restir == nrd.bounce->restir && amd.bounce->paths == nrd.bounce->paths);
   }
   // A battle that begins with the row on: its first trace says so, before any bounce asked.
   player.sliders.bounce_pt = 2.f;
