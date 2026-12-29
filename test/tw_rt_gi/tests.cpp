@@ -1164,9 +1164,9 @@ int main(int argc, char** argv) {
     std::vector<Float4> hits;
     std::vector<Float4> starts;
     std::vector<std::array<uint32_t, 4>> lights;
-    read(samples[1].Get(), &hits);
+    read(samples[0].Get(), &hits);
     read(origins[0].Get(), &starts);
-    read(data[1].Get(), &lights);
+    read(data[0].Get(), &lights);
     double worst_distance = 0.0;
     double worst_weight = 0.0;
     double worst_light = 0.0;
@@ -1212,11 +1212,11 @@ int main(int argc, char** argv) {
     const double traced = furnace(high_ceiling, {.sample = Sample::Ceiling, .ray_traced = true, .haze = true, .ceiling = 6.f});
     // One frame's samples as the reflections take them, without a history: each texel's own.
     frame = 100;
-    const uint32_t kept_set = run_frame(high_ceiling, {.sample = Sample::Ceiling, .history = false, .haze = true, .ceiling = 6.f});
+    run_frame(high_ceiling, {.sample = Sample::Ceiling, .history = false, .haze = true, .more_roles = GI_COPY, .ceiling = 6.f});
     std::vector<Float4> places;
     std::vector<std::array<uint32_t, 4>> lights;
-    read(samples[kept_set].Get(), &places);
-    read(data[kept_set].Get(), &lights);
+    read(samples[1].Get(), &places);
+    read(data[1].Get(), &lights);
     double worst = 0.0;
     size_t lit = 0;
     for (size_t index = 0; index < TEXELS; ++index) {
@@ -1290,10 +1290,9 @@ int main(int argc, char** argv) {
     const double body_share_without = body_found(true);
     std::printf("   a body 2 m nearer: %.4f find it (> 0.99), %.4f by the camera's change of depth (< 0.01)\n", body_share, body_share_without);
     // The history's length: this frame's one sample over the most a kept reservoir counts.
-    uint32_t counted_set = 0;
-    for (int index = 0; index < 24; ++index) counted_set = run_frame(far_below, {.sample = Sample::Own, .history = index > 0});
+    for (int index = 0; index < 24; ++index) run_frame(far_below, {.sample = Sample::Own, .history = index > 0, .more_roles = GI_COPY});
     std::vector<std::array<uint32_t, 4>> counts;
-    read(data[counted_set].Get(), &counts);
+    read(data[1].Get(), &counts);
     std::map<uint32_t, size_t> lengths;
     for (const std::array<uint32_t, 4>& texel : counts) ++lengths[(texel[1] >> 16) & 1023u];
     const auto longest = std::ranges::max_element(lengths, {}, &std::pair<const uint32_t, size_t>::second);
@@ -1334,9 +1333,9 @@ int main(int argc, char** argv) {
   const auto part_boil = [&]() {
     // The share of the planted groups' plants that are gone after the temporal pass: {the reflections' copy, the bounce's own}.
     const auto gone = [&](float plant, float strength) {
-      const uint32_t kept_set = run_frame(far_below, {.sample = Sample::Plant, .history = false, .plant = plant, .boil = strength});
+      run_frame(far_below, {.sample = Sample::Plant, .history = false, .more_roles = GI_COPY, .plant = plant, .boil = strength});
       std::vector<Float4> hits;
-      read(samples[kept_set].Get(), &hits);
+      read(samples[1].Get(), &hits);
       const std::vector<RTXDI_PackedGIReservoir> own = read_reservoirs(GI_TEMPORAL_OUTPUT);
       size_t plants = 0;
       std::array<size_t, 2> dropped = {};
@@ -1653,10 +1652,10 @@ int main(int argc, char** argv) {
     run_frame(far_below, {.sample = Sample::Own, .history = false, .spatial_samples = 0, .boil = 0.f});
     std::map<int, double> alive;
     for (int age = 1; age <= 51; ++age) {
-      const uint32_t set = run_frame(far_below, {.sample = Sample::None, .spatial_samples = 0, .boil = 0.f});
+      run_frame(far_below, {.sample = Sample::None, .more_roles = GI_COPY, .spatial_samples = 0, .boil = 0.f});
       if (age != 25 && age != 34 && age != 51) continue;
       std::vector<Float4> hits;
-      read(samples[set].Get(), &hits);
+      read(samples[1].Get(), &hits);
       alive[age] = static_cast<double>(std::ranges::count_if(hits, [](const Float4& hit) { return hit.w > 0.f; })) / TEXELS;
     }
     std::printf("   alive after 25 frames %.4f (1), 34 %.4f (some), 51 %.4f (0)\n", alive[25], alive[34], alive[51]);
@@ -2150,9 +2149,9 @@ int main(int argc, char** argv) {
       std::vector<Float4> hits;
       std::vector<Float4> starts;
       std::vector<std::array<uint32_t, 4>> lights;
-      read(samples[1u - set_now].Get(), &hits);
+      read(samples[0].Get(), &hits);
       read(origins[set_now].Get(), &starts);
-      read(data[1u - set_now].Get(), &lights);
+      read(data[0].Get(), &lights);
       size_t under = 0;
       size_t wrong = 0;
       for (size_t index = 0; index < TEXELS; ++index) {
@@ -3165,7 +3164,6 @@ int main(int argc, char** argv) {
     execute();
     bound["gi_offsets"] = {long_offsets.Get()};
     bound_scene = nullptr;
-    constexpr uint32_t COPY_ASKED = 1u << 29;
     for (const uint32_t parity : {0u, 1u}) {
       std::array<Set, 2> own;
       std::array<Set, 2> copy;
@@ -3174,7 +3172,7 @@ int main(int argc, char** argv) {
         frame = 100 + parity;
         for (int index = 0; index < 4; ++index) {
           if (index == 3) mark();
-          run_frame(near_ceiling, {.sample = Sample::Ceiling, .ray_traced = true, .history = index > 0, .more_roles = asked ? COPY_ASKED : 0u});
+          run_frame(near_ceiling, {.sample = Sample::Ceiling, .ray_traced = true, .history = index > 0, .more_roles = asked ? GI_COPY : 0u});
         }
         own[asked ? 1 : 0] = read_set(0);
         copy[asked ? 1 : 0] = read_set(1);
@@ -3409,6 +3407,13 @@ int main(int argc, char** argv) {
        "  if (gi_history_moved) return", 29},
       {"fading: the neighbours' way back asks its pixel's number (WIRING)", "rt_gi_bridge.hlsli", "  fade_number = GiFadeOf(gi_fade);\n  return GiSampleVisible(surface, sample_position, sample_normal, REUSE_RAY_OFFSET);",
        "  return GiSampleVisible(surface, sample_position, sample_normal, REUSE_RAY_OFFSET);", 29},
+      {"one set: the copy's bit read as a part of the neighbours' mask", "rt_gi_bridge.hlsli", "(gi_roles >> 16) & 0x1FFFu;", "gi_roles >> 16;", 37},
+      {"one set: the copy laid over the paths' samples", "rt_gi_temporal.hlsl", "StoreReservoir(reuse_samples[COPY_SET], reuse_data[COPY_SET],", "StoreReservoir(reuse_samples[SAMPLE_SET], reuse_data[SAMPLE_SET],", 37},
+      {"one set: the copy made though nobody asks", "rt_gi_temporal.hlsl", "copied = (gi_roles & GI_COPY) != 0u;", "copied = true;", 37},
+      {"one set: a texel that shows the sky empties last frame's set", "rt_path.hlsli", "if (reuse) StoreReservoir(reuse_samples[SAMPLE_SET], reuse_data[SAMPLE_SET],",
+       "if (reuse) StoreReservoir(reuse_samples[1u - REUSE_SET], reuse_data[1u - REUSE_SET],", 37},
+      {"one set: the paths' samples by turns", "rt_path.hlsli", "    StoreReservoir(reuse_samples[SAMPLE_SET], reuse_data[SAMPLE_SET], id, reservoir, 0.f);\n    return;",
+       "    StoreReservoir(reuse_samples[1u - REUSE_SET], reuse_data[1u - REUSE_SET], id, reservoir, 0.f);\n    return;", 37},
   });
   const bool every_part = argc == 5 && std::strcmp(argv[4], "all") == 0;
   const bool bits_alone = argc == 5 && std::strcmp(argv[4], "bits") == 0;

@@ -3234,6 +3234,7 @@ class RtScene12 {
     gi_reservoirs_.Reset();
     gi_offsets_.Reset();
     gi_refusal_ = {};
+    reuse_copy_refusal_ = {};
     gi_views_written_ = false;
     gi_frame_ = UINT32_MAX;
     DropPt();
@@ -3781,9 +3782,7 @@ class RtScene12 {
         history("specular_meta_history", [](RtScene12* scene) { return std::addressof(scene->specular_meta_history_); }, HISTORY_SPECULAR, BY_REFLECTIONS,
                 {"specular_history_valid"}),
         history("reuse_samples_0", [](RtScene12* scene) { return std::addressof(scene->reuse_samples_[0]); }, HISTORY_REUSE, BY_BOUNCE, {"reuse_parity"}),
-        history("reuse_samples_1", [](RtScene12* scene) { return std::addressof(scene->reuse_samples_[1]); }, HISTORY_REUSE, BY_BOUNCE, {"reuse_parity"}),
         history("reuse_data_0", [](RtScene12* scene) { return std::addressof(scene->reuse_data_[0]); }, HISTORY_REUSE, BY_BOUNCE, {"reuse_parity"}),
-        history("reuse_data_1", [](RtScene12* scene) { return std::addressof(scene->reuse_data_[1]); }, HISTORY_REUSE, BY_BOUNCE, {"reuse_parity"}),
         history("reuse_surface_0", [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }, HISTORY_REUSE, BY_BOUNCE, {"reuse_parity"}),
         history("reuse_surface_1", [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }, HISTORY_REUSE, BY_BOUNCE, {"reuse_parity"}),
         history("own_sky_0", [](RtScene12* scene) { return std::addressof(scene->own_sky_[0]); }, HISTORY_SKY, BY_BOUNCE, {"sky_parity"}),
@@ -5178,6 +5177,7 @@ class RtScene12 {
     load_rooms_[LOAD_LIST] = {};  // the state's lists are done: their memory goes before the inputs come
     *first_frame = header.frame;
     gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs are not recorded: its first frame starts without a history
+    reuse_copy_asked_ = reuse_frame_;  // whether the reflections ask is known behind the first bounce alone: it makes their copy
     pt_frame_ = UINT32_MAX;
     // F-T1K: the first ReSTIR GI history hop reads set 1 - reuse_parity_ of the kept ray starts; only set 0 is recorded
     // (reuse_surface_0), set 1 is made zero (rt_path.hlsli: this frame's start, J 1, no move).
@@ -7580,6 +7580,7 @@ class RtScene12 {
       fog_march_refused_ = false;
       sharc_refused_ = false;
       gi_refusal_ = {};
+      reuse_copy_refusal_ = {};
       di_refusal_ = {};
       di_sun_refusal_ = {};
       di_sky_refusal_ = {};
@@ -7735,6 +7736,7 @@ class RtScene12 {
       }
       if (mode_change) {
         gi_refusal_ = {};
+        reuse_copy_refusal_ = {};
         di_refusal_ = {};
         di_sun_refusal_ = {};
         di_sky_refusal_ = {};
@@ -9109,10 +9111,13 @@ class RtScene12 {
         if (reflections && !whole_outputs && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
         if (denoised_light) flags |= PATH_NRD;
         if (reflections && !whole_outputs && specular_history_valid_ && specular_frame_ + 1 == frame) flags |= PATH_SPECULAR_HISTORY;
-        // Reflection Reuse from ReSTIR GI (v19): this frame's reservoirs (the Light Bounce's request before this one used set
-        // reuse_parity_ then and turned it).
-        if (reflections && version >= 19 && (requested & dlaa_bridge::RT_REFLECTIONS_REUSE) != 0 && reuse_frame_ == frame) {
-          flags |= PATH_REFLECT_REUSE | (reuse_parity_ == 0 ? PATH_REUSE_PARITY : 0u) | reuse_way_;
+        // Reflection Reuse from ReSTIR GI (v19): the copy of this frame's reservoirs (the Light Bounce's request before this one used
+        // the surfaces' set reuse_parity_ then and turned it). The next frames' bounce makes one because it is asked for here.
+        if (reflections && version >= 19 && (requested & dlaa_bridge::RT_REFLECTIONS_REUSE) != 0) {
+          reuse_copy_asked_ = frame;
+          if (reuse_frame_ == frame && reuse_copy_frame_ == frame) {
+            flags |= PATH_REFLECT_REUSE | (reuse_parity_ == 0 ? PATH_REUSE_PARITY : 0u) | reuse_way_;
+          }
         }
         // Grazing-Angle Reflections (in v33's padding; older addons leave it 0): the reflection passes' twins
         // (BACK_FACING_COSINE 0.05), taken by the first request that asks (Initialize made them ahead), all or none; none:
@@ -9413,6 +9418,7 @@ class RtScene12 {
         if (reuse) {
           gi_refusal_ = {};
         }
+        const bool reuse_copied = reuse && reuse_copy_asked_ != UINT32_MAX && reuse_copy_asked_ + 2 >= frame && EnsureReuseCopy(gi_scale, frame);
         if (shares && !reuse && !std::exchange(gi_none_said_, true)) {
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI has no memory: paths without reuse.", (slow_report_.empty() ? "" : "\n"));
         }
@@ -10773,7 +10779,7 @@ class RtScene12 {
           uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u)
                            | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? (GI_OBJECT_MOTION | (MotionHasDepth(shared) ? GI_OBJECT_DEPTH : 0u)) : 0u)
                            | (((gi_off & (2u | 64u | 128u)) == 0 && !gi_exact) ? GI_FILTER_SHOWN : 0u)
-                           | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u);
+                           | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u) | (reuse_copied ? GI_COPY : 0u);
 #if defined(CONTROL_GI_FRESH)
           if ((gi_off & 128u) != 0) {
             roles |= GI_FILTER_FRESH;
@@ -10815,6 +10821,9 @@ class RtScene12 {
           gi_frame_ = frame;
           gi_field_ = bounce_field;
           reuse_frame_ = frame;
+          if (reuse_copied) {
+            reuse_copy_frame_ = frame;
+          }
           reuse_way_ = PATH_REUSE_SMOKE | (((constants.flags & PATH_REFLECT_FOG) != 0) ? PATH_REUSE_HAZE : 0u);
           reuse_reach_ = ((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range;
           reuse_parity_ ^= 1u;
@@ -12490,7 +12499,7 @@ class RtScene12 {
     REFLECTION,
     SPECULAR_OCCLUSION,
     LIGHT_MASK,  // u22 (v9)
-    REUSE_SAMPLES,  // u23-u24: ReSTIR GI's reservoirs, two sets
+    REUSE_SAMPLES,  // u23-u24: ReSTIR GI's samples, the paths' own (EnsureHistory) and the reflections' copy (EnsureReuseCopy)
     REUSE_DATA = REUSE_SAMPLES + 2,  // u25-u26
     FOG = REUSE_DATA + 2,  // u27 (v11)
     AMBIENT_HISTORY,  // u28-u29: the ambient visibility kept over frames, two sets (v11)
@@ -18931,6 +18940,34 @@ class RtScene12 {
     return true;
   }
 
+  // The reflections' copy of ReSTIR GI's samples (rt_gi_temporal.hlsl GI_COPY), 32 bytes a bounce texel: only while they ask for it (no
+  // history kind: history_used_ is recorded). False: no memory (said; the caller asks again by reuse_copy_refusal_), the reflections' own
+  // rays alone then.
+  bool EnsureReuseCopy(uint32_t scale, uint32_t frame) {
+    if (reuse_samples_[1]) return true;
+    const D3D12_RESOURCE_DESC desc = reuse_samples_[0]->GetDesc();
+    const uint64_t bytes = desc.Width * desc.Height * 32;
+    if (reuse_copy_refusal_.Waits(bytes, frame)) return false;
+    bool made = Texture(RESERVOIR_POINTS, &reuse_samples_[1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)
+                && Texture(RESERVOIR_DATA, &reuse_data_[1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
+#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
+    made = made && !PtPieceRefused(L"copy", scene_);
+#endif
+    if (!made) {
+      reuse_samples_[1].Reset();
+      reuse_data_[1].Reset();
+      if (reuse_copy_refusal_.failures == 0) {
+        slow_report_ += std::format("{}[TW ray tracing] Reflection Reuse has no memory ({} MB): the reflections' own rays alone.", (slow_report_.empty() ? "" : "\n"), bytes >> 20);
+      }
+      reuse_copy_refusal_.Refused(bytes, frame);
+      return false;
+    }
+    Written(reuse_samples_[1].Get(), RESERVOIR_POINTS, REUSE_SAMPLES + 1);
+    Written(reuse_data_[1].Get(), RESERVOIR_DATA, REUSE_DATA + 1);
+    reuse_copy_refusal_ = {};
+    return true;
+  }
+
   // The sky bake's programs, their root signatures and descriptors, once. A driver that does not know them needs seconds (3.2 s against 7 ms
   // from its cache), so Initialize makes them on the compiler threads too [NVIDIA RTX Remix, RtxOptions.md :776: what a
   // menu's row asks for is made ahead] and no Light Bounce request waits for them.
@@ -19271,8 +19308,8 @@ class RtScene12 {
         trace_positions_slice_ = NO_SLICE;
         return true;
       case HISTORY_REUSE:
-        // ReSTIR GI's two sets of reservoirs (the path-traced Light Bounce's) and the bounce texels' surfaces, ~133 MB each
-        // at 4K: the rays' origins, two sets (F-T1K, rt_path.hlsli surface_origins at u86-u87; set 0 is also surface_origin
+        // ReSTIR GI's samples (the path-traced Light Bounce's; the reflections' copy: EnsureReuseCopy) and the bounce texels' surfaces,
+        // ~133 MB each at 4K: the rays' origins, two sets (F-T1K, rt_path.hlsli surface_origins at u86-u87; set 0 is also surface_origin
         // at u58, the temporal controls' only set) and the normals (surface_normal: this frame's only). All made zero (no
         // start: the history is invalid until a frame's paths write a set, reuse_frame_ below), then viewed, so a failure
         // leaves no view on a released texture.
@@ -19285,10 +19322,8 @@ class RtScene12 {
             slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR GI looked for its samples' memory at frame {} (trace {}).", (slow_report_.empty() ? "" : "\n"), frame, scene_);
           }
 #endif
-          for (UINT set = 0; set < 2; ++set) {
-            made = made && Texture(RESERVOIR_POINTS, &reuse_samples_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)
-                   && Texture(RESERVOIR_DATA, &reuse_data_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
-          }
+          made = made && Texture(RESERVOIR_POINTS, &reuse_samples_[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)
+                 && Texture(RESERVOIR_DATA, &reuse_data_[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
           for (ComPtr<ID3D12Resource>& surface : reuse_surface_) {
             made = made && Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &surface, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
           }
@@ -19299,10 +19334,8 @@ class RtScene12 {
             return false;
           }
         }
-        for (UINT set = 0; set < 2; ++set) {
-          Written(reuse_samples_[set].Get(), RESERVOIR_POINTS, REUSE_SAMPLES + set);
-          Written(reuse_data_[set].Get(), RESERVOIR_DATA, REUSE_DATA + set);
-        }
+        Written(reuse_samples_[0].Get(), RESERVOIR_POINTS, REUSE_SAMPLES);
+        Written(reuse_data_[0].Get(), RESERVOIR_DATA, REUSE_DATA);
         Written(reuse_surface_[0].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_ORIGIN);
         Written(reuse_surface_[1].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_NORMAL);
         Written(reuse_surface_[0].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_ORIGINS);
@@ -20308,6 +20341,9 @@ class RtScene12 {
     }
     if (late_rays_ && late_rays_used_ + unused_frames < frame) {
       release("late light's rays", {std::addressof(late_rays_)}, {LATE_RAYS});
+    }
+    if (reuse_samples_[1] && reuse_copy_frame_ + unused_frames < frame) {
+      release("Reflection Reuse's", {std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[1])}, {REUSE_SAMPLES + 1, REUSE_DATA + 1});
     }
     if (reuse_samples_[0] && unused(HISTORY_REUSE)) {
       release("ReSTIR GI", {std::addressof(reuse_samples_[0]), std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[0]), std::addressof(reuse_data_[1]),
@@ -31810,6 +31846,7 @@ class RtScene12 {
     uint32_t roles;  // rt_reuse_bits.h GI_*
   };
   static_assert(sizeof(GiPass) == 20 * sizeof(uint32_t));
+  static_assert(NEIGHBOR_OFFSETS <= 8192);  // rt_gi_bridge.hlsli takes 13 bits of GiPass::roles for their mask
   std::array<ComPtr<ID3D12Resource>, 2> gi_surfaces_;
   ComPtr<ID3D12Resource> gi_reservoirs_;
   ComPtr<ID3D12Resource> gi_offsets_;
@@ -32190,6 +32227,7 @@ class RtScene12 {
   MemoryRefusal di_sun_refusal_;  // all that the sun needs there (DiMissingBytes with the sun)
   MemoryRefusal di_sky_refusal_;  // its sky's plane
   MemoryRefusal gi_refusal_;      // ReSTIR GI's, its samples and RTXDI's part (EnsureGi's bytes)
+  MemoryRefusal reuse_copy_refusal_;  // the reflections' copy of its samples (EnsureReuseCopy)
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's
   // copy of the surface (the last DI trace's), the tiles' listed lights, RTXDI's reservoirs (di_pages_) and neighbour
@@ -32405,18 +32443,20 @@ class RtScene12 {
   // RT_RESERVOIR_COMPACT).
   static constexpr DXGI_FORMAT RESERVOIR_POINTS = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
   static constexpr DXGI_FORMAT RESERVOIR_DATA = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32G32B32A32_UINT);
-  std::array<ComPtr<ID3D12Resource>, 2> reuse_samples_;
+  std::array<ComPtr<ID3D12Resource>, 2> reuse_samples_;  // [0] the paths' own samples, [1] the reflections' copy; reuse_data_ too
   std::array<ComPtr<ID3D12Resource>, 2> reuse_data_;
   // The bounce texels' rays' origins and normals (SURFACE_ORIGIN, SURFACE_NORMAL), and the origins' set 1 (F-T1K:
   // SURFACE_ORIGINS + 1; not recorded, so a recording's layout stays: RestoreResources zeroes it, and a history hop
   // reading it takes this frame's start, rt_path.hlsli; set 0, [0], is recorded and restored).
   std::array<ComPtr<ID3D12Resource>, 3> reuse_surface_;
   uint32_t reuse_frame_ = UINT32_MAX;  // the frame the reservoirs were last made in
+  uint32_t reuse_copy_frame_ = UINT32_MAX;  // the reflections' copy's last frame
+  uint32_t reuse_copy_asked_ = UINT32_MAX;  // the last reflections that asked for it
   uint32_t reuse_way_ = 0;             // what their light has of its way (PATH_REUSE_SMOKE, PATH_REUSE_HAZE)
   // Their first rays' reach then (rt_path.hlsli FirstRange): the samples Reflection Reuse from ReSTIR GI can take. Not
-  // recorded: read in the frame that set it alone (its flag needs reuse_frame_ == frame).
+  // recorded: read in the frame that set it alone (its flag needs reuse_copy_frame_ == frame).
   float reuse_reach_ = 0.f;
-  uint32_t reuse_parity_ = 0;          // this frame's set
+  uint32_t reuse_parity_ = 0;          // this frame's set of its surfaces
   std::array<uint32_t, 3> reuse_size_ = {};  // the bounce's size and scale they are at
   std::array<ComPtr<ID3D12Resource>, 2> own_sky_;  // Path-Traced Ambient's own sky at the bounce texels (rt_path.hlsli ScreenSky)
   uint32_t sky_frame_ = UINT32_MAX;          // the frame the paths last wrote it in
@@ -32843,6 +32883,7 @@ class RtScene12 {
     di_sun_refusal_ = {};
     di_sky_refusal_ = {};
     gi_refusal_ = {};
+    reuse_copy_refusal_ = {};
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);

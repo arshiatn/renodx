@@ -196,10 +196,10 @@ class FaceTest {
       picture.fault = look.fault;
       picture.more_path_flags = PATH_REUSE;
       if (!picture.Run("rt_path.cs_6_5.hlsl", {"PATH_ONE_SAMPLE", "GI_RTXDI"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P8: the paths");
-      // Without PATH_REUSE_PARITY this frame's set is 0: the new samples lie in the other one, the origins in this one.
-      const std::vector<Row4> hit = gpu_->ReadTexture<Row4>(hits[1].Get(), sizeof(Row4));
+      // The paths' own samples lie in set 0, and without PATH_REUSE_PARITY this frame's origins too.
+      const std::vector<Row4> hit = gpu_->ReadTexture<Row4>(hits[0].Get(), sizeof(Row4));
       const std::vector<Row4> origin = gpu_->ReadTexture<Row4>(starts[0].Get(), sizeof(Row4));
-      const std::vector<std::array<uint32_t, 4>> light = gpu_->ReadTexture<std::array<uint32_t, 4>>(lights[1].Get(), 16);
+      const std::vector<std::array<uint32_t, 4>> light = gpu_->ReadTexture<std::array<uint32_t, 4>>(lights[0].Get(), 16);
       size_t rays = 0;
       size_t none = 0;  // directions under the triangle, marked as the paths mark them: no light, a point as far on as a miss's (rt_path.hlsli GI_SKY_DISTANCE)
       size_t own = 0;

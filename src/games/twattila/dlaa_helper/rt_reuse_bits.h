@@ -20,7 +20,7 @@ namespace twattila::dlaa_helper {
 RT_REUSE_BIT REUSE_TEST_SEEN_LIGHTS_FRAME = 16u;
 // ReSTIR GI in RTXDI's form (R-2377; rt_gi_bridge.hlsli gi_roles): the reservoir array each pass reads or writes, set: 1
 // (RTXDI_GIBufferIndices), the final shading's two parts (RTXDI_GIFinalShadingParameters) and its filter of the shown
-// light. Bits 16-31: the neighbour offsets' mask.
+// light. Bits 16-28: the neighbour offsets' mask.
 RT_REUSE_BIT GI_TEMPORAL_INPUT = 1u;
 RT_REUSE_BIT GI_TEMPORAL_OUTPUT = 2u;
 RT_REUSE_BIT GI_SPATIAL_INPUT = 4u;
@@ -32,6 +32,7 @@ RT_REUSE_BIT GI_OBJECT_MOTION = 128u;  // render_motion holds this frame's motio
 RT_REUSE_BIT GI_OBJECT_DEPTH = 32768u;  // and its z the change of the view depth (dlaa_bridge.h RT_SCENE_MOTION_DEPTH)
 RT_REUSE_BIT GI_FILTER_SHOWN = 256u;  // RTX Remix's filter of the light the final shading shows (rt_gi_final.hlsl)
 RT_REUSE_BIT GI_FILTER_RECONSTRUCTED = 512u;  // its limits for Ray Reconstruction
+RT_REUSE_BIT GI_COPY = 1u << 29;  // the temporal pass writes the reflections' copy (rt_path.hlsli COPY_SET)
 #if defined(CONTROL_GI_FRESH)
 RT_REUSE_BIT GI_FILTER_FRESH = 1024u;  // tests: RTXDI's firefly replacement in the place of that filter
 #endif

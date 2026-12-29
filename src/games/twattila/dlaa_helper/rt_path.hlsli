@@ -115,8 +115,8 @@ Texture2D<unorm float> reflect_lobe_weight : register(t20);
 #endif
 // ReSTIR GI (Ouyang et al. 2021, "ReSTIR GI: Path Resampling for Real-Time Path Tracing") in RTXDI's own form (rt_gi_bridge.hlsli):
 // each bounce texel's path becomes a reservoir of one surface its first ray met (its position, normal and the light leaving it
-// toward the texel; PathTraceTexel with GI_RTXDI), in the set PATH_REUSE_PARITY leaves free; the other takes the temporal pass's
-// result for the reflections.
+// toward the texel; PathTraceTexel with GI_RTXDI), in SAMPLE_SET; COPY_SET takes the temporal pass's result for the reflections, while
+// they ask for it (GI_COPY).
 #include "./rt_reuse_bits.h"  // RT_RESERVOIR_COMPACT; reuse_tests' bit
 // RT_RESERVOIR_COMPACT (G4): the position's bits, f16 sqrt(W) (W past f16's 65504 kept) | M; the light RGB9E5, its
 // normal | the texel's (8 + 8 octahedral, SNORM). A non-finite light or W is stored empty (W 0, M 0), never as a bright
@@ -154,9 +154,11 @@ static const uint PATH_RAW = 512u;            // Ray Reconstruction denoises the
 static const uint PATH_REUSE = 1024u;         // ReSTIR GI
 static const uint PATH_REUSE_HISTORY = 2048u; // last frame's reservoirs are last frame's
 static const uint PATH_REUSE_PARITY = 4096u;  // this frame's set: 1 (else 0)
-#define REUSE_SET (((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u)  // this frame's ReSTIR GI set
+#define REUSE_SET (((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u)  // this frame's set of ReSTIR GI's surfaces
+#define SAMPLE_SET 0u  // reuse_samples, reuse_data: this frame's paths' own samples
+#define COPY_SET   1u  // and the reflections' copy
 static const uint PATH_LOCAL_LIGHTS = 8192u;  // the local lights light the surfaces the screen never saw (b4, v11)
-static const uint PATH_REFLECT_REUSE = 4194304u;  // the reflections resample ReSTIR GI's reservoirs (PATH_REUSE_PARITY: its set)
+static const uint PATH_REFLECT_REUSE = 4194304u;  // the reflections resample ReSTIR GI's reservoirs (PATH_REUSE_PARITY: its surfaces' set)
 static const float REFLECT_REUSE_ALPHA = 0.09f;  // the lobes broad enough for the bounce's samples to land in
 // The reservoir's weight in those lobes, the rays' 1 - it: RTXDI GI's final MIS at its kMISRoughness 0.3 (alpha 0.09), where
 // the roughened BRDF is the true one, the initial sample's weight (1/2)^3 (RTXDI b67f61c FullSample GI/FinalShading.hlsl
@@ -2687,7 +2689,7 @@ void PathTraceTexel(uint2 id) {
   if (position.w <= 0.f) {
     bounce[packed_id] = 0.f;
 #if defined(GI_RTXDI)
-    if (reuse) StoreReservoir(reuse_samples[REUSE_SET], reuse_data[REUSE_SET], id, reservoir, 0.f);
+    if (reuse) StoreReservoir(reuse_samples[SAMPLE_SET], reuse_data[SAMPLE_SET], id, reservoir, 0.f);
 #endif
     if (sky_kept) own_sky[sky_set][id] = 0.f;
 #if defined(SHINE_FROM_BOUNCE)
@@ -3020,7 +3022,7 @@ void PathTraceTexel(uint2 id) {
     reservoir.light = ray_light;
     reservoir.count = 1.f;
     reservoir.weight = (cosine > 0.f) ? 3.14159265f / cosine : 0.f;
-    StoreReservoir(reuse_samples[1u - REUSE_SET], reuse_data[1u - REUSE_SET], id, reservoir, 0.f);
+    StoreReservoir(reuse_samples[SAMPLE_SET], reuse_data[SAMPLE_SET], id, reservoir, 0.f);
     return;
   }
 #endif
@@ -3770,11 +3772,10 @@ void ReflectPixel(uint2 id) {
         if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
             && Luminance(((path_flags & PATH_REUSE_HAZE) != 0u) ? shown_light : (((path_flags & PATH_REUSE_SMOKE) != 0u) ? sample_light * smoke + smoke_light : sample_light)) > 0.f
             && !FollowsWaves(id, view)) {
-          const uint set = REUSE_SET;
           const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
           const float3 to_point = origin + direction * first_distance - start.xyz;
-          if (start.w > 0.f && dot(LoadReceiverNormal(reuse_data[REUSE_SET], bounce_texel), to_point) > 0.f
+          if (start.w > 0.f && dot(LoadReceiverNormal(reuse_data[COPY_SET], bounce_texel), to_point) > 0.f
 #if !defined(MUTANT_REFLECT_REUSE_NO_REACH)
               && dot(to_point, to_point) <= sky_range * sky_range
 #endif
@@ -3879,9 +3880,8 @@ void ReflectPixel(uint2 id) {
   // must-fail).
   // Not past the limit, where no ray was sent.
   if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !past && !served && !mirror && alpha >= REFLECT_REUSE_ALPHA && !waves) {
-    const uint set = REUSE_SET;
     const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
-    const Reservoir bounce = LoadReservoir(reuse_samples[REUSE_SET], reuse_data[REUSE_SET], bounce_texel);
+    const Reservoir bounce = LoadReservoir(reuse_samples[COPY_SET], reuse_data[COPY_SET], bounce_texel);
     const float3 start = THIS_SURFACE_ORIGIN[bounce_texel].xyz;
     const float3 hit = EyePlace(bounce.hit);
     const float3 to_hit = hit - origin;
