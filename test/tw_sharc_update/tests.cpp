@@ -1566,8 +1566,8 @@ int main(int argc, char** argv) {
          "          constants.neeat_firefly_training = firefly.paths;\n"
          "        }\n"},
         {"the cache's own paths are cut under RTXPT's form alone",
-         "        constants.neeat_firefly_training = (sharc_form == dlaa_bridge::RT_SHARC_FORM_RTXPT) ? firefly.training : 0.f;\n#endif\n",
-         "        constants.neeat_firefly_training = firefly.training;\n#endif\n"},
+         "        constants.neeat_firefly_training = (sharc_form == dlaa_bridge::RT_SHARC_FORM_RTXPT) ? firefly.training : 0.f;\n",
+         "        constants.neeat_firefly_training = firefly.training;\n"},
         {"NEE-AT's lists leave their threshold as it is",
          "    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), &lists.firefly_threshold, sizeof(lists.firefly_threshold));\n",
          "    const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};\n"
