@@ -36,7 +36,7 @@ RT_SHARC_BIT SHARC_LEAVES_ONE_CELL = 32u;
 RT_SHARC_BIT SHARC_VIEW_SHIFT = 8u;
 RT_SHARC_BIT SHARC_VIEW_CELLS = 1u;    // each cell in a colour of its own
 RT_SHARC_BIT SHARC_VIEW_PLACES = 2u;   // the cache's places from its first on: filled green (or orange), empty black
-RT_SHARC_BIT SHARC_VIEW_SEARCHES = 3u;  // how many places a cell's search went on: blue none, then green, yellow, red five or more, or not there
+RT_SHARC_BIT SHARC_VIEW_SEARCHES = 3u;  // how many places a cell's search went on: blue none, then green, yellow, red five or more; not there: yellow at the least
 RT_SHARC_BIT SHARC_VIEW_HEAT = 4u;     // the Light Bounce's rays: green one, red two or more
 RT_SHARC_BIT SHARC_VIEW_LIGHT = 5u;    // the light a cell holds
 #undef RT_SHARC_BIT
