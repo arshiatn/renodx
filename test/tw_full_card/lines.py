@@ -72,13 +72,15 @@ BAKES_STAY = "          micromap_uvs_most = pool_regions_[POOL_MICROMAP_UVS].map
 STEP_WHOLE = "&& heap_count_.Fits(heaps * POOL_HEAP_BYTES, allowed)) {"
 ROOM_FIRST = "UseClusterRoom(&made, (heap_ahead ? POOL_HEAP_TILES : pools_need()))"
 STOOD_FIRST = "(tiled_pools_ && (full_card_requests_ != 0 || !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare))) ? &stood_in_.captures : nullptr);"
+ROOM_WAITS = "(cluster_needed_retry_.Waits(frame) && clusters_wanted_ > cluster_room_)"
+NO_CLUSTERS = "        if (count == 0) return uint64_t{0};\n"
 ROOM_REFUSED = "      const bool heap_ahead = spare || (cluster_needed_retry_.failures == 0 && heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare));\n"
 BUILT_BYTES = "        built_bytes = built_run(card_grants.built, card_grants.built_triangles);\n        built_need = built_bytes;\n"
 TOLD_SUM = "        built_inputs = run_of(built_fit, card_grants.built_triangles);\n"
 TOLD_LEAST = "std::max<uint64_t>(triangles, run.maxTriangleCountPerArg)));\n"
 DRAW_FULL = "(templated ? 0 : uint64_t{set.clusters} * dlaa_bridge::RT_CLUSTER_TRIANGLES);"
 CAPTURE_OWN = "                            .built_triangles = (clustered ? capture.vertex_count / 3 : 0u),\n"
-BAKES_WAIT = "    const bool set_bakes_wait = card_short || card_full;\n    if (set_bakes_wait) {\n      set_micromap_room = 0;\n    }\n"
+BAKES_WAIT = "    const bool set_bakes_wait = card_short || card_full || full_card_requests_ != 0;\n    if (set_bakes_wait) {\n      set_micromap_room = 0;\n    }\n"
 BAKED_SETS = "        for (std::unique_ptr<MicromapBake>& baked : micromaps_baked_) {\n"
 BAKED_WAIT = "            if (set_bakes_wait) {\n"
 ASKED_AGAIN = "              AskMicromapsAgain(baked->key, baked->build, own_value_ + 1 + STILL_REQUESTS);\n              baked.reset();\n"
@@ -121,6 +123,7 @@ CHECKS = (
     ("the clusters from triangles count as those let in, not as all asked", SCENE, lambda text: BUILT in part(text, HOLDS, "\n      };\n"), (BUILT, BUILT.replace("sum.built,", "built_fit,"))),
     ("and their triangles: a cape that stays out makes nobody else dearer", SCENE, lambda text: BUILT in part(text, HOLDS, "\n      };\n"), (BUILT, BUILT.replace("sum.built_triangles", "UINT64_MAX"))),
     ("the driver is told the same sum for the build", SCENE, lambda text: BUILT_BYTES + TOLD_SUM in text, (TOLD_SUM, "        built_inputs = run_of(built_fit);\n")),
+    ("and is not asked about none", SCENE, lambda text: NO_CLUSTERS in part(text, "      const auto built_run = [&]", "\n      };\n"), (NO_CLUSTERS, "")),
     ("never less than one cluster's", SCENE, lambda text: TOLD_LEAST in text, (TOLD_LEAST, "triangles));\n")),
     ("a draw from triangles counts full clusters: how many triangles its set has is the add-on's word", SCENE, lambda text: DRAW_FULL in text, (DRAW_FULL, "(templated ? 0 : set.triangles);")),
     ("a capture its own triangles", SCENE, lambda text: CAPTURE_OWN in text, (CAPTURE_OWN, "")),
@@ -156,7 +159,10 @@ CHECKS = (
     ("also where the card refused such a room", SCENE, lambda text: in_order(text, ROOM_REFUSED, ROOM_FIRST), (ROOM_REFUSED, ROOM_REFUSED.replace("cluster_needed_retry_.failures == 0 && ", ""))),
     ("captures that stand have the front of the own piece on a full card", SCENE, lambda text: STOOD_FIRST in text, (STOOD_FIRST, "nullptr);")),
     ("also while somebody is left out, whatever its free memory says", SCENE, lambda text: STOOD_FIRST in text, (STOOD_FIRST, STOOD_FIRST.replace("full_card_requests_ != 0 || ", ""))),
-    ("no set is sent to the baker on a full card", SCENE, lambda text: in_order(text, CLUSTERS, BAKES_WAIT, LOOP, "          --set_micromap_room;\n"), (BAKES_WAIT, "    const bool set_bakes_wait = card_short || card_full;\n")),
+    ("no set is sent to the baker on a full card", SCENE, lambda text: in_order(text, CLUSTERS, BAKES_WAIT, LOOP, "          --set_micromap_room;\n"), (BAKES_WAIT, "    const bool set_bakes_wait = card_short || card_full || full_card_requests_ != 0;\n")),
+    ("nor while a set without templates would be built from triangles", SCENE, lambda text: BAKES_WAIT in text, (BAKES_WAIT, BAKES_WAIT.replace(" || full_card_requests_ != 0", ""))),
+    ("a refused room counts only while it waits and is wanted, else no set is baked for the rest of a battle", SCENE, lambda text: ROOM_WAITS in part(text, CLUSTERS, "heaps_allowed_.needed));\n"),
+     (ROOM_WAITS, "cluster_needed_retry_.failures != 0")),
     ("a set whose bake is back keeps the templates it stands with", SCENE, lambda text: in_order(part(text, BAKED_SETS, "\n        }\n"), BAKED_WAIT, ASKED_AGAIN, "          if (own_value_ + 1 < baked->value"),
      (BAKED_WAIT, "            if (false) {\n")),
     ("and is baked again with room, it is not forgotten", SCENE, lambda text: ASKED_AGAIN in text, (ASKED_AGAIN, "              baked.reset();\n")),

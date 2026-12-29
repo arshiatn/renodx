@@ -23,9 +23,9 @@ PARTS = {
     "without": r"\n(  bool ClusterRequirements[(].+?\n)  // Room for `room` clusters a frame",
     "size": r"\n(  bool SizeClusterRoom[(].+?\n  [}]\n)",
     "use": r"\n(    clas_inputs_ = made->clas_inputs;\n.+?\n    cluster_blas_inputs_ = [^\n]+\n    repair_inputs_ = [^\n]+\n)",
-    "built": r"\n(    auto built_inputs = .+?\n    [}]\n)    if [(]clusters_[)]",
-    "run": r"\n(      const auto run_of = .+?\n      [}];\n)",
-    "batch": r"\n(      const auto built_batch = .+?\n      [}];\n)",
+    "built": r"\n(    auto built_inputs = [^\n]+\n    if [^\n]+\n[^\n]+\n    [}]\n)",
+    "run": r"\n(    const auto run_of = .+?\n    [}];\n)",
+    "batch": r"\n(    const auto built_batch = .+?\n    [}];\n)",
 }
 TAKEN = {  # what the lists run with them, no part of the lines above, and how often it stands there
     r"_DESC clas_desc = [{]\n +[.]inputs = built_inputs,\n": 1,
@@ -34,8 +34,9 @@ TAKEN = {  # what the lists run with them, no part of the lines above, and how o
     r"\n        auto instantiate_inputs = instantiate_inputs_;\n": 1,
     r"_DESC templates_desc = [{]\n +[.]inputs = template_inputs_,\n": 2,  # a recording's load, a request
     r"[.]inputs = SizeQuestionInputs[(][)],\n": 1,
-    r"\bbuilt_inputs = ": 2,  # nothing puts the flag back behind the room's question: the second is the run that fits, a copy of them (run_of)
+    r"\bbuilt_inputs = ": 3,  # nothing puts the flag back behind the room's question: the others are the run that fits, copies of them (run_of)
     r"\bbuilt_inputs = run_of[(]built_fit[)];": 1,
+    r"\bbuilt_inputs = run_of[(]built_fit, card_grants[.]built_triangles[)];": 1,  # a full card's
     r"\bbuilt_inputs[.]flags\b": 0,
     r"[.]opacityMicromapArray = ": 1,  # TemplateArguments: the captures' clusters name no micromap
     # Every cluster operation is one of those above. A new one: its flag, and its room asked with the same inputs, belong into this test.

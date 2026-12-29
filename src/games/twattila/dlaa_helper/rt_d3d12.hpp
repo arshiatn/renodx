@@ -22560,7 +22560,9 @@ class RtScene12 {
         clas_budget_.refused = false;
       }
       card_short = !ChecksPlaces() && (card_short || clusters_wanted_ > cluster_room_ || memory.known + memory.waiting > clas_budget_.mapped);
-      card_full = card_full || clas_budget_.refused || cluster_needed_retry_.failures != 0 || (tiled_pools_ && !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.needed));
+      // A refused room counts while it waits and is still wanted: steps may have been enough, or fewer soldiers, and nothing asks for more then.
+      card_full = card_full || clas_budget_.refused || (cluster_needed_retry_.Waits(frame) && clusters_wanted_ > cluster_room_)
+                  || (tiled_pools_ && !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.needed));
       // Both runs take their bytes from one memory and their clusters from one room, first come, first served, and what passes the end is left out [NV: vk_tessellated_clusters
       // 6cebbf7 cluster_classify_transient_lowtess.comp.glsl:283-335, :714-726; host renderer_raytrace_clusters_tess.cpp:372-377, :692-730].
       // The order (Turn, OP-381): the ground, walls and cloth from templates with known sizes, draws from triangles, captures, soldiers, grass
@@ -22587,9 +22589,10 @@ class RtScene12 {
     constexpr auto built_batch = [](uint32_t, uint64_t) { return uint64_t{0}; };
 #endif
     // With its micromaps a set gets new templates, which count at the driver's most until their sizes are back: on a full card it would leave the
-    // rays, and what is new take its place. So the sets' bakes wait for room, those on their way too [NV: dxvk-remix a437ee8
-    // rtx_opacity_micromap_manager.cpp:157-209, micromaps are what gives way].
-    const bool set_bakes_wait = card_short || card_full;
+    // rays, and what is new take its place. So the sets' bakes wait for room, those on their way too, and until the log says that nobody is left out
+    // any more: till then a set without templates is built from triangles (above) [NV: dxvk-remix a437ee8 rtx_opacity_micromap_manager.cpp:157-209,
+    // micromaps are what gives way].
+    const bool set_bakes_wait = card_short || card_full || full_card_requests_ != 0;
     if (set_bakes_wait) {
       set_micromap_room = 0;
     }
@@ -22603,6 +22606,7 @@ class RtScene12 {
       const uint64_t clusters_free = (clusters_ ? std::min(cluster_room_, planted_room) : 0u);
       std::array<uint64_t, 3> built_answer = {};  // the driver's last one: a count, its triangles, its bytes
       const auto built_run = [&](uint64_t count, uint64_t triangles) {
+        if (count == 0) return uint64_t{0};
         if (count != built_answer[0] || triangles != built_answer[1]) {
           built_answer = {count, triangles, built_batch(static_cast<uint32_t>(count), triangles)};
         }
