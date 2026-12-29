@@ -37,22 +37,24 @@ ComPtr<ID3D11PixelShader> CreateWater(const std::vector<uint8_t>& code) {
 
 // scene's shaders, and what else stands at the game's draws, behind MakeScene and with the caustics chosen (water::light_from_waves).
 // M0 the patches are the add-on's, in its order, and each water has the ones it has in the game: the sun's shadow the two that take the
-// rays' (forward_shadows::BATTLE_WATER), the render scale's, its own and the drawn surface's every one, the grass's none. Planted: the surface's left out.
+// rays' (forward_shadows::BATTLE_WATER), the render scale's, its own and the drawn surface's every one, the grass's and the interface's none. Planted: the surface's left out.
 void MakeWaters(const fs::path& game_shaders, const fs::path& sources) {
   const std::string fault = made::OrderFault(sources);
   Bar(fault.empty(), "M0 the add-on's patches are made_by_the_game.hpp's" + (fault.empty() ? fault : ": " + fault));
-  made::Start({.render_scale = RENDER_SCALE_READS, .waters = WATERS});
+  made::Start({.render_scale = RENDER_SCALE_READS, .waters = WATERS, .interface_limit = UI_LIMIT_SHADERS});
   const auto as_in_game = [](uint32_t hash, const made::Made& water) {
     const bool shadowed = std::ranges::find(twattila::forward_shadows::BATTLE_WATER, hash) != twattila::forward_shadows::BATTLE_WATER.end();
     return water.patched[made::FOG_STRENGTH] == std::ranges::binary_search(twattila::fog_layers::LAYERS, hash) && water.patched[made::RENDER_SCALE]
-           && water.patched[made::SUN_SHADOW] == shadowed && water.patched[made::WATER] && !water.patched[made::GRASS] && water.patched[made::DRAWN_SURFACE];
+           && water.patched[made::SUN_SHADOW] == shadowed && water.patched[made::WATER] && !water.patched[made::GRASS] && !water.patched[made::INTERFACE_LIMIT]
+           && water.patched[made::DRAWN_SURFACE];
   };
   for (const auto& shader : WATERS) {
     if (shader.hash == OWN) continue;
     const auto water = MadeWater(game_shaders, shader.hash);
     Bar(as_in_game(shader.hash, water),
-        std::format("M0 {:08X}: fog strength {}, render scale {}, sun shadow {}, water {}, grass {}, drawn surface {}", shader.hash, water.patched[made::FOG_STRENGTH],
-                    water.patched[made::RENDER_SCALE], water.patched[made::SUN_SHADOW], water.patched[made::WATER], water.patched[made::GRASS], water.patched[made::DRAWN_SURFACE]));
+        std::format("M0 {:08X}: fog strength {}, render scale {}, sun shadow {}, water {}, grass {}, interface {}, drawn surface {}", shader.hash, water.patched[made::FOG_STRENGTH],
+                    water.patched[made::RENDER_SCALE], water.patched[made::SUN_SHADOW], water.patched[made::WATER], water.patched[made::GRASS],
+                    water.patched[made::INTERFACE_LIMIT], water.patched[made::DRAWN_SURFACE]));
     scene.pixels[shader.hash] = CreateWater(water.code);
   }
   Bar(!as_in_game(PLANE, MadeWater(game_shaders, PLANE, SURFACE_STEP)), "M0 planted fault, the drawn surface's patch left out, must be red");

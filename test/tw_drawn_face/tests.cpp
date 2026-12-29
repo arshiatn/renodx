@@ -484,6 +484,7 @@ int main(int count, char** arguments) {
         + Between(ReadText(twattila / "dlaa_helper" / "rt_di_surface.hlsli"), "#if defined(LAST_SCENE_PASS) || defined(DI_GRADIENT)\nbool DiVisible(", "\n}\n")
         + Between(camera, "bool SampleHidden(", "\n}\n") + "struct RAB_Surface {\n  float3 position;\n  float3 origin;\n  float3 behind;\n  float3 normal;\n  DrawnFace face;\n};\n"
         + Between(module, "#if !defined(PT_VERTEX_CLEARANCE)", "#endif")
+        + Between(module, "float3 PtVertexStart(RAB_Surface surface, float3 position) {", "\n}\n")
         + Between(module, "bool PtVertexVisible(RAB_Surface surface, float3 position, float3 vertex_normal) {", "\n}\n")
         + Between(paths, "bool LightReaches(float3 surface, float3 direction, float light_distance, float t_min = 0.f) {", "\n}\n")
         // PathTraceTexel's torch from its pick on, the way and the length as the pick gives them.
