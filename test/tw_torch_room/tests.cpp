@@ -264,11 +264,15 @@ int Shades(const ShadeCase& at) {
   } shared = {at.flags};
   const bool neeat = at.neeat, di_nrd_asked = at.nrd, pt_lobes_ = at.lobes, lobe_weight_ = at.table, lights_all = at.whole_list, di_sun = at.sun;
   const uint32_t pt_frame_ = at.pt_frame, frame = at.frame;
-  const struct {
+  struct {
     bool matte_shares;
+    ID3D12PipelineState* neeat = nullptr;
   } decided = {
 #include "torch_room_shares.inc"
   };
+  // The two parts for the add-on's own draw come behind a developer's switch alone, never beside unified paths.
+  constexpr bool in_parts = false;
+  constexpr ID3D12PipelineState* parts_program = nullptr;
   struct Denoiser {
     static void ToWritten(const int* /*list*/) {}
   } denoiser;
