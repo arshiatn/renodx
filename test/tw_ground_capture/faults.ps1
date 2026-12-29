@@ -1,8 +1,9 @@
 # The planted faults of tests.cpp's second ride (the ground out of view): each a changed copy of the add-on's source, built and run. A fault
 # that is not found or stays green fails.
-# -Step build | run as run.ps1's (build: the build queue's part; run: a shared ticket of tools/tw's GPU lock for all of them).
+# -Only: these alone (P17). -Step build | run as run.ps1's (build: the build queue's part; run: a shared ticket of tools/tw's GPU lock for all of them).
 param([Parameter(Mandatory = $true)][string]$OutDir, [Parameter(Mandatory = $true)][string]$Include,
-      [string]$Code = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [ValidateSet('build', 'run')][string]$Step)
+      [string]$Code = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [ValidateSet('build', 'run')][string]$Step,
+      [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $source = Join-Path $repairRoot 'src\games\twattila'
@@ -22,6 +23,7 @@ $faults = @(
   @('P17', 'off', 'rt_core.hpp', 'if (shader.drawn_in_passes && dynamic && !ground) {', 'if (shader.drawn_in_passes && dynamic && ground) {'),
   @('P18', 'shipped', 'rt_core.hpp', 'key = *ground;', 'key = *ground; mix(0u);')
 )
+if ($Only.Count -ne 0) { $faults = @($faults | Where-Object { $_[0] -in $Only }) }
 if ($Step -eq 'build') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null

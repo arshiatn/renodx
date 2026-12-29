@@ -803,7 +803,8 @@ int main(int argc, char** argv) {
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if (FAILED(context->Map(told_rows.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) std::exit(2);
         std::vector<UINT> row_of;
-        UINT row = 0;
+        // As the game: the rows of each pass of the custom tiles lie in other bytes of the buffer.
+        UINT row = (is_custom ? pass * 64 : 0);
         for (const Instance& one : instances) {
           if (!one.drawn || one.is_custom != is_custom) continue;
           if (one.place % 5 == 2) {
