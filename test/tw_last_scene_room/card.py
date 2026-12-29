@@ -6,8 +6,9 @@ rules without a card are model.py's; here the C++ itself runs, in the live harne
   python -I card.py self                                 the judge on made-up logs: right ones green, each fault red
 
 THE BARS, written before the first run (12-27). "Page" is RT_DI_OK_SHORT_HISTORY, what the page's line reads. A trace is a frame here, but for the
-harness's repeats: it sends a frame's request again until it is traced (tw_rt_harness.cpp, "attempts"; 8 times at the first run's opening), and each one
-is a trace of the helper's. So waits, which the C++ counts in frames, are counted in frames, and a start may hold at most 20 such repeats.
+harness's repeats, each a trace of the helper's too: it asks its second frame again until the cut-outs' masks are there (tw_rt_harness.cpp,
+MasksOnTheirWay: as often as the PC's load wants it, 8 times at the first run), any other only until it is traced ("attempts"). So waits, which the
+C++ counts in frames, are counted in frames; the second frame's repeats are free, a start may hold at most 20 others.
  first   D3D12's debug layer on, small: no error of it, and a set stands. Red: nothing else is started.
  grass   Each second buffer of the drawn grass is refused, so each set is given back a trace after it came. The set comes back after 60 frames at the
          earliest, then 120, 240, 480 (RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-224), at most 30 later than that; the page says so
@@ -26,7 +27,7 @@ THE BARS of the starts behind these (12-27, before their first run; brief_K2_K3_
 "Fault (judge only)": no start of its own, the right start stands in the very state it needs; model.py plants those of less, plants and
 day_late too.
  layer    12 traces, the sun and the box as clusters, D3D12's debug layer: no error. The first start of a new helper, alone.
- sun      The same for 90 traces: no error of the layer, and a set that stays, with the sun in its memory.
+ sun      The same for 90 traces: no error of the layer, and a set that stays, with the sun in its memory in 4 of 5 frames behind it, 20 at least.
  step     The set wants one step more 20 traces after it stands: "its clusters have more room", no error of the layer, the page silent, the set stays,
           the step is in at most 5 traces behind its begin. The layer does not see NVIDIA's cluster builds (they name addresses, no buffer): its
           silence says nothing about a tile mapping on another queue beside them. A step is mapped on the queue that builds, by rule.
@@ -262,7 +263,8 @@ class Log:
             self.traces.get(int(found[-1]), {}).update(zip(names, map(int, found)))
         # Each trace told once, one behind the other, and its frame the one before's or the next.
         steps = [(after[8] - before[8], after[0] - before[0]) for before, after in zip(numbers, numbers[1:])]
-        self.repeats = steps.count((1, 0))
+        self.masks = max([found[0] for found in numbers].count(numbers[0][0] + 1) - 1, 0) if numbers else 0  # the second frame's repeats
+        self.repeats = steps.count((1, 0)) - self.masks
         self.steady = bool(numbers) and set(steps) <= {(1, 0), (1, 1)} and self.repeats <= REPEATS
         self.frames = len({found[0] for found in numbers})
         self.begun = self.at(r'Lab: a set begun')
@@ -348,9 +350,11 @@ def judge_layer(log, traces):
 
 
 def judge_sun(log, traces):
-    kept, sun = (log.kept or [0])[0], log.told('sun')
+    kept = (log.kept or [0])[0]
+    sun = {log.traces[trace]['frame']: stands for trace, stands in log.told('sun', kept).items()}
+    there = sum(sun.values())
     return {**judge_layer(log, traces), 'set': (log.stays(kept), f'kept at {log.kept}, given back at {log.left}'),
-            'sun': (sum(sun.values()) >= 30, f'the sun in the memory in {sum(sun.values())} traces')}
+            'sun': (there >= max(20, len(sun) * 4 // 5), f'the sun in the memory in {there} of the {len(sun)} frames behind the set')}
 
 
 def judge_step(log, traces):
@@ -521,7 +525,7 @@ def judge(name, text):
     log = Log(text)
     rules = JUDGES[name.removesuffix('_fault')](log, traces)
     rules['told'] = ((log.steady and log.frames >= traces * 9 // 10) or name == 'restart',  # its scene counts anew
-                      f'{log.frames} of {traces} frames told, {log.repeats} asked again, frames and traces in step: {log.steady}')
+                      f'{log.frames} of {traces} frames told, asked again {log.masks} times for the masks and {log.repeats} times else, frames and traces in step: {log.steady}')
     red = [rule for rule, (right, _) in rules.items() if not right]
     ready = rules['told'][0] and rules['set-up'][0]
     good = ready and (RED[name] in red if name in RED else not red)
@@ -690,6 +694,14 @@ def self_test():
             bad.append(f'{name}: a heap a trace is not seen')
         if judge(name, '')[0]:
             bad.append(f'{name}: an empty log is green')
+    # The second frame may be asked as often as the masks need, another one at most REPEATS times more.
+    asked = lambda frame, more: Log('\n'.join(f'Lab: frame {at} page 0 kept 1 row 1 asked 1 crowd 9 room 9 of 9 at trace {trace}.'
+                                              for trace, at in enumerate([*range(100, frame), *[frame] * more, *range(frame, 200)], 1))).steady
+    if not (asked(101, 150) and asked(140, REPEATS)) or asked(140, REPEATS + 1):
+        bad.append("the harness's repeats are not told apart")
+    # The sun that leaves its memory while the set stays.
+    if judge('sun', re.sub(r'sun 1( di \d maps \d+ at trace (?:7[5-9]|8\d|90)\.)', r'sun 0\1', made_up('sun', False)))[0]:
+        bad.append('sun: a sun that leaves is not seen')
     print('\n'.join(bad) if bad else 'PASS the judge: right logs green, each fault red, empty logs red')
     return 1 if bad else 0
 
