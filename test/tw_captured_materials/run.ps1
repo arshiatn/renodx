@@ -148,7 +148,8 @@ $Faults = @(
   # way's texture; a draw behind the trace streams over what the frame's later requests read.
   @{ Name = 'added_nowhere'; Cell = 'pieces'; From = '{CornersBuffer(positions_place), rt_material'; To = '{objects.captured.Get(), rt_material' },
   @{ Name = 'texture_room'; Cell = 'pieces'; From = 'const bool added_room = (in_pieces ?'; To = 'const bool added_room = ((in_pieces && next_vertex + vertex_count <= end_vertex) ?' },
-  @{ Name = 'late_in_pieces'; Cell = 'pieces_late'; From = "`n          || InPieces())) {"; To = ')) {' }
+  @{ Name = 'late_in_pieces'; Cell = 'pieces_late'; From = '|| InPieces() || dlaa_bridge::RecorderAsked())) {'; To = '|| dlaa_bridge::RecorderAsked())) {' },
+  @{ Name = 'recorded_late'; Cell = 'recording'; From = '|| InPieces() || dlaa_bridge::RecorderAsked())) {'; To = '|| InPieces())) {' }
 )
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($Only.Count) {
@@ -198,6 +199,8 @@ $bad = @()
 try {
   & "$out\captured_materials.exe" 'all' $GameShaders
   if ($LASTEXITCODE -ne 0) { $bad += "the tree's (exit $LASTEXITCODE)" }
+  & "$out\captured_materials.exe" 'recording' $GameShaders  # a process of its own
+  if ($LASTEXITCODE -ne 0) { $bad += "the tree's while a recording is made (exit $LASTEXITCODE)" }
   foreach ($fault in $Faults) {
     "FAULT $($fault.Name) (cell $($fault.Cell) must fail):"
     & "$out\captured_materials_$($fault.Name).exe" $fault.Cell $GameShaders

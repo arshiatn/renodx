@@ -99,6 +99,8 @@
 //        texture held, and the soldiers drawn around it keep their corners. No piece has room: nothing is told, the next frame brings them. Faults:
 //        added_nowhere, texture_room.
 // pieces_late  a blended leaf behind the trace writes over nothing that a later request of the frame reads, and is in no request. Fault: late_in_pieces.
+// recording  asked for by its name alone (RENODX_TW_RECORD is the process's): a blended leaf behind the trace is in no request of a recording, as in none
+//        of the game's. CONTROL: a leaf of the G-buffer is. Fault: recorded_late.
 // tests.exe <cell> <folder of the game's shaders, *.cso>: that cell's bars alone; all: every one. Exit 1: a bar failed. 3: the test's own setup.
 
 // As addon.cpp.
@@ -273,6 +275,14 @@ const std::vector<Recorded> RECORDED = {
 int main(int argc, char** arguments) {
   REQUIRE(argc > 2);
   asked_cell = (std::string_view(arguments[1]) != "all" ? arguments[1] : "");
+  if (asked_cell == "recording") {
+    REQUIRE(SetEnvironmentVariableW(L"RENODX_TW_RECORD", L"1") != FALSE);  // before RecorderAsked's first answer, which stays
+  }
+  const auto end = [] {
+    std::printf("CAPTURED MATERIALS %s%s%s\n", std::string(asked_cell).c_str(), asked_cell.empty() ? "" : ": ", failures == 0 ? "PASS" : "FAIL");
+    std::fflush(stdout);
+    std::_Exit(failures == 0 ? 0 : 1);
+  };
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   REQUIRE(adapter);
   ComPtr<ID3D11Device> device;
@@ -2014,6 +2024,15 @@ int main(int argc, char** arguments) {
     return std::bit_cast<float>(read_back(constants.Get(), bridge_api::RT_FRAME_CONSTANTS_FIRST / 16, 1)[0][bridge_api::RT_FRAME_SNOW]);
   };
   REQUIRE(material::FindMap(WRITER_HASHES[SOLID_LEAF])->constants[static_cast<size_t>(material::Constant::SNOW)].slot != material::NO_SLOT);
+  if (asked_cell == "recording") {
+    cell = "recording";
+    leaf_frame({}, {{leaf, NEAR_LEAF, BLENDED_LEAF}});
+    leaf_frame({}, {});
+    Bar("a blended leaf behind the trace is not in the next request", shared.rt_capture_count == 0);
+    leaf_frame({{leaf, FAR_LEAF, SOLID_LEAF}}, {});
+    Bar("CONTROL: the G-buffer's leaf is in its frame's", shared.rt_capture_count == 1);
+    end();
+  }
   leaf_frame({}, {{other_leaf, NEAR_LEAF, BLENDED_OTHER}, {other_leaf, FAR_LEAF, SOLID_LEAF}});
   leaf_frame({}, {});
   Bar("CONTROL: another blended shader, or a G-buffer leaf behind the trace: nothing in the next frame", shared.rt_capture_count == 0 && shared.rt_placement_count == 0);
@@ -2306,7 +2325,5 @@ int main(int argc, char** arguments) {
     context->ClearState();
   }
 
-  std::printf("CAPTURED MATERIALS %s%s%s\n", std::string(asked_cell).c_str(), asked_cell.empty() ? "" : ": ", failures == 0 ? "PASS" : "FAIL");
-  std::fflush(stdout);
-  std::_Exit(failures == 0 ? 0 : 1);
+  end();
 }
