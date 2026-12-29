@@ -4303,6 +4303,10 @@ static void TestSoldierNumbers() {
         context->DrawIndexedInstanced(6, instances, first_index, base_vertex, first_instance);
         if (by_the_games) context->GSSetShader(nullptr, nullptr, 0);
       };
+      write_page(0, 1.f + static_cast<float>(frame));
+      if (frame == 0) write_page(1, 100.f);  // rests from here on
+      draw_other(RIGID);
+      // Behind the first moving draw, which makes the add-on's passes: a table before them is dropped (SetSoldierKeys).
       if (arm.keys && !(arm.last_at_rest && last_frame)) {
         namespace plugin = twattila::attila64_plugin;
         constexpr uint32_t WHO = 512;  // more than the frame's things
@@ -4324,9 +4328,6 @@ static void TestSoldierNumbers() {
         }
         om::SetSoldierKeys(table_frame, keys, std::vector<std::array<float, 4>>(WHO, {-0.02f, 0.f, 0.f, (frame == 0 ? 0.f : 1.f)}));
       }
-      write_page(0, 1.f + static_cast<float>(frame));
-      if (frame == 0) write_page(1, 100.f);  // rests from here on
-      draw_other(RIGID);
       draw_soldiers(0, 5, 0, 0);
       draw_soldiers(0, 3, 0, 1);
       draw_soldiers(0, 2, 1, 0, true, false, UNITS, Special::TWIN);
