@@ -44,7 +44,7 @@ function Invoke-RrTest([string]$Program, [string]$Out, [string]$Real, [string]$F
     return
   }
   $arguments = @('run', $Real, $Out) + @($Fault | Where-Object { $_ })
-  $lines = @(Invoke-OnCard $exe -Arguments $arguments -Minutes $Minutes -VramGb 4 -RamGb 3)
+  $lines = @(Invoke-OnCard $exe -Arguments $arguments -Minutes $Minutes -VramGb 4 -RamGb 5)
   $code = $LASTEXITCODE
   $lines
   $lines | Set-Content -LiteralPath (Join-Path $Out "$Program$(if ($Fault) { "_$Fault" }).txt") -Encoding utf8

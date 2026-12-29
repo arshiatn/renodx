@@ -258,8 +258,9 @@ Verdict Judge(const std::string& title, const Run& run) {
     const std::string by = std::format(" [{}]", words);
     const std::array<double, 2> forgotten = {forgets(arm, 2), forgets(arm, 4)};
     const auto [least, most] = std::ranges::minmax(forgotten);
-    say("4 forgets" + by, (least >= 0.9) ? "yes" : (most <= 0.1) ? "no"
-                                                                 : "partly",
+    say("4 forgets" + by, !std::isfinite(forgotten[0] + forgotten[1]) ? "no answer, the reset changed nothing" : (least >= 0.9) ? "yes"
+                                                                                                             : (most <= 0.1)    ? "no"
+                                                                                                                                : "partly",
         std::format("{:.3f} in {}, {:.3f} in {}", forgotten[0], SQUARES[2], forgotten[1], SQUARES[4]));
     for (const size_t square : {0u, 1u, 3u, 2u}) {
       const bool there = ghost(a0, square, AFTER_2) > 0.10;
