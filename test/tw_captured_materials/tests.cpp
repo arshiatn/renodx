@@ -335,13 +335,6 @@ int main(int argc, char** arguments) {
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&colour_desc, nullptr, &colour_texture)));
   REQUIRE(SUCCEEDED(device->CreateRenderTargetView(colour_texture.Get(), nullptr, &colour)));
 
-  ComPtr<ID3D11Texture2D> colour_texture;
-  ComPtr<ID3D11RenderTargetView> colour;
-  const D3D11_TEXTURE2D_DESC colour_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
-                                            .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&colour_desc, nullptr, &colour_texture)));
-  REQUIRE(SUCCEEDED(device->CreateRenderTargetView(colour_texture.Get(), nullptr, &colour)));
-
   const auto game_code = Compile("float4 main(float4 p : POSITION) : SV_Position { return p; }", "vs_5_0");
   const auto capture_code = Compile("void main(float4 p : POSITION, out float4 o : SV_Position, out float4 w : TEXCOORD0) { o = 0.f; w = float4(p.xyz, 1.f); }", "vs_5_0");
   const auto rows_code = Compile(

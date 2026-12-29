@@ -1812,7 +1812,6 @@ struct Runtime {
     bool over_old = false;
     uint32_t triangles_before = 0;
 #ifdef TWATTILA_HIT_MATERIALS
-    bool corners_before = false;  // held.corners before that capture
     rt_material::Surfaces::Held held;  // its materials
     uint64_t values_frame = 0;         // its corners' values were streamed beside a draw in this frame
     bool corners_before = false;       // held.corners before its last capture that went out
@@ -7756,7 +7755,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
 #ifdef TWATTILA_HIT_MATERIALS
-        seen.corners_before = corners_before;
         // A request without one surface brings no materials (Surfaces::Request): the helper took no corners from it.
         seen.held = {.corners = !(request.materials.surfaces.empty() && request.materials.moving_surfaces.empty()) && index < rt_material::surfaces.capture_values.size()
                                 && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
