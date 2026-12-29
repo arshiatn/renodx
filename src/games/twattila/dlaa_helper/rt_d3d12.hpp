@@ -33,6 +33,7 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -74,6 +75,7 @@
 #include "./rt_light_list.hpp"
 #include "./rt_materials_wait.hpp"
 #include "./rt_micromap_texels.hpp"
+#include "./rt_tree_cards.hpp"
 #include "./rt_lobe_weight.h"  // reflect_lobe_weight (t20)
 #include "./rt_pair_room.hpp"
 #include "./rt_place_scratch.hpp"
@@ -174,6 +176,7 @@
 #include "rt_cards.h"             // dxc -Fh (build.ps1)
 #include "rt_omm_mask.h"          // dxc -Fh (build.ps1)
 #include "rt_omm_uvs.h"           // dxc -Fh (build.ps1)
+#include "tree_card_bake.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_filter.h"    // dxc -Fh (build.ps1)
 #include "rt_reflect_omm.h"       // dxc -Fh (build.ps1)
@@ -869,6 +872,7 @@ class RtScene12 {
     std::optional<uint32_t> noise_seed;
     if (std::string why; !ReadWholeNumber("RENODX_TW_NOISE_SEED", &noise_seed, &why)) return Fail(why);
     noise_seed_ = noise_seed.value_or(0u);
+    if (noise_seed_ > 0xFFFFFFu) return Fail("RENODX_TW_NOISE_SEED: 16777215 at most (b0's last word holds the rays' instances above it).");
 #endif
     // RENODX_TW_TEST_DRAWN_GRASS_RELEASE=<frames> (the GPU harness's KAT, R-1867): the drawn grass's versions released
     // after that many unused frames (Record), 1..RELEASE_FRAMES. Unset: RELEASE_FRAMES. Anything else: RELEASE_FRAMES,
@@ -1926,6 +1930,9 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 185, .OffsetInDescriptorsFromTableStart = TERMINATOR_LIFT_WRITTEN},
         // The corners' pieces (rt_scene.hlsli scene_pieces): t53 to t85.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = ScenePieces::VIEWS, .BaseShaderRegister = 53, .OffsetInDescriptorsFromTableStart = SCENE_PIECES},
+        // The far trees' cards (rt_tree_cards.hpp): t24 their rows, t25 their blocks and records, of space 5.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 24, .RegisterSpace = 5,
+         .OffsetInDescriptorsFromTableStart = TREE_ROWS},
 #if defined(RENODX_PT_REUSE_TESTS)
         // Path reuse in pairs: u152 to u154. The truth's sum: u161, with u162 and u163 kept null.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_TRUTH - PT_PAIR_SLOTS, .BaseShaderRegister = 152,
@@ -2828,6 +2835,7 @@ class RtScene12 {
     device_->CreateShaderResourceView(uvs_.Get(), &uvs_view, Descriptor(UVS));
     device_->CreateShaderResourceView(nullptr, &uvs_view, Descriptor(UNUSED_T5));
     device_->CreateShaderResourceView(set_pool_.Get(), &CLUSTER_SETS_VIEW, Descriptor(CLUSTER_SETS));
+    WriteTreeCardViews(0);
     const auto records_written = buffer_uav(DXGI_FORMAT_R32G32B32A32_UINT, RECORD_COUNT);
     const auto uvs_written = buffer_uav(DXGI_FORMAT_R32_UINT, UV_POOL);
     device_->CreateUnorderedAccessView(records_.Get(), nullptr, &records_written, Descriptor(RECORDS_WRITTEN));
@@ -4295,8 +4303,14 @@ class RtScene12 {
       snapshot_waited_ = std::max<uint64_t>(own_value_, 1);
       return false;
     }
+    if (const uint32_t species = tree_cards_.Unwhole(); species != 0) {
+      *why = std::format("waiting for far tree {}'s leaves at their finest size", species);
+      snapshot_waited_ = std::max<uint64_t>(own_value_, 1);
+      return false;
+    }
     *refused = true;
     for (const auto& [key, mesh] : meshes_) {
+      if (mesh.card != 0) continue;  // its tree goes in, not its corners (below)
       const auto kept = journal_.find(key);
       if (kept == journal_.end() || kept->second.vertices.size() != uint64_t{mesh.triangles} * 3) {
         *why = std::format("mesh {:016X} has no journal (captured before RENODX_TW_RECORD was set?)", key);
@@ -4347,6 +4361,13 @@ class RtScene12 {
     }
     AddChunk(&chunks, recording::CHUNK_FIELD, "pending_set_frees", std::as_bytes(std::span(set_frees)));
     for (const auto& [key, mesh] : meshes_) {
+      if (mesh.card != 0) {
+        const TreeRecord record = {.record = mesh.record, .normal_offset = mesh.normal_offset, .drawn_frame = mesh.drawn_frame};
+        const auto [head, data] = tree_cards_.Standing(mesh.card);
+        AddChunk(&chunks, recording::CHUNK_FIELD, std::format("{}{}", RECORDED_TREE, mesh.card),
+                 JoinBytes({std::as_bytes(std::span(&record, 1)), std::as_bytes(std::span(head, 1)), std::as_bytes(data)}, nullptr));
+        continue;
+      }
       const Journal& kept = journal_.at(key);
       const auto baked = micromap_journal_.find(key);
       const Journal* micromaps = (baked != micromap_journal_.end() && baked->second.build == mesh.build) ? &baked->second : nullptr;
@@ -4793,6 +4814,11 @@ class RtScene12 {
       }
     }
 #endif
+    for (const auto& [name, bytes] : fields) {
+      if (name.starts_with(RECORDED_TREE) && bytes.size() >= sizeof(TreeRecord) + sizeof(tree_species::Head)) {
+        playback_.trees.emplace_back(bytes.begin(), bytes.end());
+      }
+    }
     why->clear();
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr) {
@@ -5811,7 +5837,7 @@ class RtScene12 {
       return false;
     }
     // The bakes made again read the first request's masks.
-    if (opened_scene && rebake.block != nullptr) {
+    const auto put_first_masks = [&] {
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       std::vector<HitTextures::Played> masks;
@@ -5828,7 +5854,10 @@ class RtScene12 {
         *report = "the first request's masks could not be uploaded";
         return false;
       }
-    }
+      return true;
+    };
+    // The far trees' bakes read them too, behind the state's load: in front of it here, for the inputs take the first request's file away.
+    if (opened_scene && (rebake.block != nullptr || !playback_.trees.empty()) && !put_first_masks()) return false;
     // The inputs beside the state's load: both mostly wait, for files, for memory and for the card. A bake made again reads the first
     // request's file in it: the inputs after it then, as before.
     std::string inputs_why;
@@ -5843,6 +5872,62 @@ class RtScene12 {
       return false;
     }
     PlayStamp("state loaded");
+    // The far trees come as the add-on sends them, through a block of this process's own, one after the other.
+    if (!playback_.trees.empty()) {
+      const uint32_t process = GetCurrentProcessId();
+      const HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(tree_species::Block), tree_species::BlockName(process).c_str());
+      auto* const block = (mapping != nullptr ? static_cast<tree_species::Block*>(MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(tree_species::Block))) : nullptr);
+      if (block != nullptr) {
+        block->version = tree_species::BLOCK_VERSION;  // the rest is 0, as Windows hands it out
+      }
+      const bool open = block != nullptr && tree_cards_.Open(process);  // it keeps the block, whatever is let go of here
+      const auto waits = [&](uint32_t species) {
+        const uint32_t state = std::atomic_ref(block->states[species - 1]).load(std::memory_order_acquire);
+        return state != tree_species::STATE_BAKED && state != tree_species::STATE_REFUSED;
+      };
+      std::string missing;
+      const auto lost = [&missing](uint32_t species) { missing += std::format("{}{}", missing.empty() ? "" : ", ", species); };
+      for (const std::vector<uint8_t>& tree : playback_.trees) {
+        if (!open) break;
+        TreeRecord record;
+        std::memcpy(&record, tree.data(), sizeof(record));
+        std::memcpy(&block->head, tree.data() + sizeof(record), sizeof(block->head));
+        const uint32_t species = block->head.species;
+        const std::span data = std::span(tree).subspan(sizeof(record) + sizeof(block->head));
+        // A broken chunk is never baked from what the last tree left in the block.
+        if (species == 0 || species > tree_species::MAX_SPECIES || data.size() > block->data.size()
+            || data.size() != tree_species::DataBytes(block->head.vertices, block->head.indices)) {
+          lost(species);
+          continue;
+        }
+        std::ranges::copy(data, block->data.begin());
+        std::atomic_ref(block->sent).fetch_add(1, std::memory_order_release);
+        // Its record is the recording's: the kept instances name it. Its triangles' place is the first that fits (nobody names it).
+        free_triangles_.Give(record.normal_offset, TreeCards::CARDS);
+        free_records_.push_back(record.record);
+        constexpr uint32_t ROUNDS = 16;  // the pipeline's, then four a tree
+        for (uint32_t round = 0; round < ROUNDS && waits(species); ++round) {
+          ID3D12GraphicsCommandList4* list = RecorderList();
+          if (list == nullptr) break;
+          AdvanceTreeCards(list);
+          if (!RunRecorderList(list)) break;
+          if (tree_cards_making_.valid()) {
+            tree_cards_making_.wait();
+          }
+        }
+        if (const auto card = meshes_.find(tree_species::CardMeshKey(species)); card != meshes_.end()) {
+          card->second.drawn_frame = record.drawn_frame;
+        } else {
+          lost(species);
+        }
+      }
+      if (block != nullptr) UnmapViewOfFile(block);
+      if (mapping != nullptr) CloseHandle(mapping);
+      if (!open || !missing.empty()) {
+        *report = std::format("the recording's far trees could not be baked again ({})", open ? "species " + missing : "no block for them");
+        return false;
+      }
+    }
     playback_.last_frame = std::get<0>(requests.back());
     if (!inputs.get()) {
       *report = inputs_why;
@@ -7285,6 +7370,7 @@ class RtScene12 {
     std::vector<uint64_t> parts;
     const auto add = [&](const auto& value) { parts.push_back(HashBytes(std::as_bytes(std::span(&value, 1)))); };
     for (const auto& [key, mesh] : meshes_) {
+      if (mesh.card != 0) continue;
       const std::array<uint64_t, 6> fields = {key, mesh.build, mesh.first_instance, mesh.record, mesh.triangles,
                                               HashBytes(std::as_bytes(std::span(mesh.transforms)))};
       add(fields);
@@ -7336,9 +7422,9 @@ class RtScene12 {
 #else
     const bool growing = placed_growing_.valid() || LastSceneOnItsWay();
 #endif
-    if (bakes != 0 || growing) {
-      *why = std::format("waiting for {} micromap bakes{} (no new bakes meanwhile)", bakes,
-                         growing ? ", a room growing" : "");
+    if (bakes != 0 || growing || tree_cards_.Baking()) {
+      *why = std::format("waiting for {} micromap bakes{}{} (no new bakes meanwhile)", bakes, growing ? ", a room growing" : "",
+                         tree_cards_.Baking() ? ", a far tree's cards" : "");
       return false;
     }
     return true;
@@ -8215,6 +8301,20 @@ class RtScene12 {
         }
       }
 #endif
+      // Other trees come under the same numbers: the cards go here, also those the last frame drew, with their states in the add-on's table.
+#if defined(RENODX_RECORDER)
+      const bool told = tree_cards_test_ != L"states";  // RENODX_TW_TEST_TREE_CARDS=states (tests only, a planted fault): the add-on is not told
+#else
+      constexpr bool told = true;
+#endif
+      if (told) {
+        tree_cards_.Forget(own_value_);
+      }
+      std::erase_if(meshes_, [&](auto& entry) {
+        if (entry.second.card == 0) return false;
+        ReleaseMesh(&entry.second, 0);  // no still mesh of the add-on's
+        return true;
+      });
       // A set sent again now replaces its last one also where its bytes are the same: its mask may be another texture.
       for (auto& [key, set] : sets_) set.bytes_hash = 0;
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
@@ -8662,6 +8762,7 @@ class RtScene12 {
       slot.repairs = 0;
       slot.capture_keys.clear();
       hit_textures_.NotRun(own_value_ + 1);
+      tree_cards_.NotRun(own_value_ + 1);
     }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     if (life_ && !recorded) life_->Line(std::format("unsubmitted {}", scene_));
@@ -9407,10 +9508,8 @@ class RtScene12 {
           1u,
           0u,
           std::bit_cast<uint32_t>(nrd_reach),  // rt_scene.hlsli ReblurHitDistanceParameters
-#if defined(NOISE_SEED_TERM)
           0u,
-          noise_seed_,
-#endif
+          SettingsLast(shared),
       };
       uint32_t light_field = 0;  // the checkerboard field this request's paths ran on (PathConstants::bounce_field)
       std::array<uint32_t, 20> bounce = {};
@@ -13056,6 +13155,7 @@ class RtScene12 {
     }
     if (placed_growing_.valid()) placed_growing_.wait();
     if (last_scene_making_.valid()) last_scene_making_.wait();
+    if (tree_cards_making_.valid()) tree_cards_making_.wait();
     if (pool_heaps_coming_.valid()) pool_heaps_coming_.wait();
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (cluster_growing_.valid()) cluster_growing_.wait();
@@ -13488,6 +13588,7 @@ class RtScene12 {
   static constexpr uint32_t RECORD_SMOKE_CARDS = 128;  // with RECORD_SMOKE, whose record reads no mask: a mask's RECORD_KEPT_BELOW
   static constexpr uint32_t RECORD_THIN_TWICE = 16384;
   static constexpr uint32_t RECORD_SEVERED = 0x80000000u;  // in a record's last word
+  static constexpr uint32_t RECORD_CARD = 128;  // with neither RECORD_MASKED nor RECORD_SMOKE: a far tree's cards, x their row (t24 of space 5)
   // A geometry's flags by its record's (RecordFlags; `asks`: a man the game may cut). The rays ask about alpha-tested triangles and about cloth,
   // which lets light through [NV: Donut builds every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial]. Each hit once only
   // where light is multiplied at it: smoke and cloth (rt_scene.hlsli SmokeTransmittance, rt_sun.hlsli SunRay). A cut-out is only asked yes or no,
@@ -13509,16 +13610,25 @@ class RtScene12 {
   static constexpr UINT GRASS_INSTANCE = 0x08;       // placed grass (most rays pass it)
   static constexpr UINT GRASS_SWAY_INSTANCE = 0x10;  // the swaying grass's cluster BLAS
   static constexpr UINT CUT_OUT_INSTANCE = 0x40;     // static solid cut-outs (rt_scene.hlsli CUT_OUTS)
+  static constexpr UINT GRASS_STILL_INSTANCE = 0x20;  // a swaying blade's still copy (rt_place.cs_6_5.hlsl)
+  // What a ray without colour meets (rt_scene.hlsli SceneRays): Grass in Ray Tracing at Sun and Contact, and at Every Ray.
+  static constexpr uint32_t SOLID_THINGS = 0xC5;
+  static constexpr uint32_t EVERY_RAY = SOLID_THINGS | GRASS_INSTANCE | GRASS_SWAY_INSTANCE;
+  static_assert(EVERY_RAY == 0xDD && (EVERY_RAY & (GRASS_STILL_INSTANCE | SMOKE_INSTANCE)) == 0);
   static constexpr float LEAF_ALPHA_CUTOFF = 0.5f;
   static constexpr uint32_t PLACE_FOLIAGE = 1;  // rt_place.cs_6_5.hlsl
   static constexpr uint32_t PLACE_HIDDEN = 2;
   static constexpr uint32_t PLACE_GRASS = 4;
   static constexpr uint32_t PLACE_CUT_OUT = 8;
   static constexpr uint32_t PLACE_THIN = 16;
+  static constexpr uint32_t PLACE_CARD = 32;
   static constexpr uint32_t PLACE_LISTED = 64;
   static constexpr uint32_t PLACE_OMMS_OFF = 128;
   static constexpr uint32_t PLACE_SWAYS_WHOLE = 256;
   static constexpr uint32_t PLACE_TABLE_CLOTH = 1024;
+  static constexpr uint32_t PLACE_CARDS = 64;  // beside the sway's flags
+  static constexpr uint32_t SWAY_TREES_WHOLE = 128;  // rt_compact.cs_6_5.hlsl
+  static constexpr uint64_t CARD_ADDRESS = uint64_t{1} << 63;  // of a record's BLAS address: a far tree's cards
   // Opacity micromaps (NVIDIA's OMM SDK): a leaf mesh's data at most (the SDK makes micromaps coarser to fit), its
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
@@ -13860,6 +13970,9 @@ class RtScene12 {
     // u176: the blocks' surfaces; u177, u178: the confidence held for the next trace (tests).
     BLOCK_SURFACE = TORCH_GRADIENT + 2,
     HELD_CONFIDENCE,
+    // t24, t25 of space 5: the far trees' cards (WriteTreeCardViews; null until the first tree comes).
+    TREE_ROWS,
+    TREE_STORE,
     // Space 5 (HitMaterialData::MakeViews; empty until a request with materials).
     HIT_MATERIALS = HELD_CONFIDENCE + 2,
     SCENE_PIECES = HIT_MATERIALS + HitMaterialData::DESCRIPTORS,
@@ -13922,9 +14035,9 @@ class RtScene12 {
   static_assert(TRANSFER_VERTICES * 4 == 1u << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP);
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 51;
+  static constexpr size_t TABLE_RANGES = 52;
 #else
-  static constexpr size_t TABLE_RANGES = 49;
+  static constexpr size_t TABLE_RANGES = 50;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -15478,6 +15591,7 @@ class RtScene12 {
     bool listed = false;  // RT_PLACE_LISTED once: none of its instances outlives its request
     bool omms_off = false;  // its BLAS lets an instance leave its micromaps out: rt_place does while the game fades that one (OmmsOff)
     uint64_t rested_frame = UINT64_MAX;  // named in the drawn list: drawn, its turn rested
+    uint32_t card = 0;  // a far tree's cards (tree_cards_): its species. Kept, drawn or not, until a new scene
 #if defined(RENODX_RECORDER)
     bool baked = false;  // its BLAS built with its micromaps' indices (R-1968's bake census)
 #endif
@@ -18494,6 +18608,17 @@ class RtScene12 {
     }
     return opened;
   }
+  // The far trees' rows, blocks and records in the table that starts at `table`; null views before tree_cards_ has made them.
+  void WriteTreeCardViews(UINT table) {
+    const auto write = [&](ID3D12Resource* buffer, uint64_t bytes, UINT descriptor) {
+      const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                    .Buffer = {.NumElements = static_cast<UINT>(bytes / 4), .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+      device_->CreateShaderResourceView(buffer, &view, Descriptor(table + descriptor));
+    };
+    write(tree_cards_ready_ ? tree_cards_.Rows() : nullptr, TreeCards::ROWS_BYTES, TREE_ROWS);
+    write(tree_cards_ready_ ? tree_cards_.Store() : nullptr, TreeCards::STORE_BYTES, TREE_STORE);
+  }
   // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
   // EnsureCache makes it).
   void WriteNullPathDescriptors() {
@@ -19372,6 +19497,7 @@ class RtScene12 {
         const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
                                   || (slot >= SMOKE_LIGHT_WRITTEN && slot < PT_NEIGHBOUR_PAIRS)
                                   || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN) && slot != TERMINATOR_LIFT
+                                      && slot != TREE_ROWS && slot != TREE_STORE
                                       && (slot < SCENE_PIECES || slot >= SCENE_PIECES + ScenePieces::VIEWS));
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
@@ -19402,6 +19528,7 @@ class RtScene12 {
       for (uint32_t view = 0; view < ScenePieces::VIEWS; ++view) WritePieceView(1, view);
       device_->CreateShaderResourceView(set_pool_.Get(), &CLUSTER_SETS_VIEW, Descriptor(DESCRIPTOR_COUNT + CLUSTER_SETS));
       device_->CreateShaderResourceView(nullptr, &uvs_view, Descriptor(DESCRIPTOR_COUNT + UNUSED_T5));
+      WriteTreeCardViews(DESCRIPTOR_COUNT);
       device_->CreateShaderResourceView(nullptr, &uvs_view, Descriptor(DESCRIPTOR_COUNT + UNUSED_T6));
       std::vector<D3D12_RESOURCE_BARRIER> to_copy;
       for (ReferenceFrozen& frozen : run.frozen) {
@@ -19498,6 +19625,7 @@ class RtScene12 {
       run.constants->Unmap(0, nullptr);
       std::array<uint32_t, 12> hashed_settings = run.frozen_settings;
       hashed_settings[0] = 0;
+      hashed_settings[11] &= 0xFFFFFFu;  // SceneRays' instances: no reference ray reads them, so its picture stays the one it was
       run.frozen_constants.assign(reinterpret_cast<const uint8_t*>(hashed_settings.data()), reinterpret_cast<const uint8_t*>(hashed_settings.data() + 12));
       run.frozen_constants.insert(run.frozen_constants.end(), reinterpret_cast<const uint8_t*>(&frozen_paths),
                                   reinterpret_cast<const uint8_t*>(&frozen_paths) + REFERENCE_PATH_BYTES);
@@ -19743,6 +19871,17 @@ class RtScene12 {
   // The world's units a metre: 1, on the campaign its scale (version 33's metres_per_unit).
   static float UnitsPerMetre(const dlaa_bridge::Shared& shared, uint32_t version) {
     return (version >= 33 && shared.metres_per_unit > 0.f) ? 1.f / shared.metres_per_unit : 1.f;
+  }
+
+  // b0's last word (rt_scene.hlsli settings_last), in both fills of b0: the trace request's, and the Light Bounce's and
+  // reflections'. Bits 24 to 31 what a ray without colour meets; below them the trace's Smooth Shadow Edges, or a lab build's noise seed.
+  uint32_t SettingsLast(const dlaa_bridge::Shared& shared, [[maybe_unused]] uint32_t smooth_edges = 0) const {
+    const uint32_t instances = (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_EVERY_RAY) != 0) ? EVERY_RAY : SOLID_THINGS);
+#if defined(NOISE_SEED_TERM)
+    return (instances << 24u) | noise_seed_;
+#else
+    return (instances << 24u) | smooth_edges;
+#endif
   }
 
 #if defined(RENODX_RRG)
@@ -21985,6 +22124,129 @@ class RtScene12 {
     list->ResourceBarrier(1, &to_read);
   }
 #endif
+  // The far trees' cards: one tree's bake goes a step on, after the pictures' work in `list` and before its first root view.
+  void AdvanceTreeCards(ID3D12GraphicsCommandList4* list) {
+    if (tree_cards_.Open(game_process_)) {
+      if (!std::exchange(tree_cards_asked_, true)) {
+        if (const std::string refusal = TreeCards::Refusal(device_.Get(), dxr12_ && bake_micromaps_); !refusal.empty()) {
+          slow_report_ += std::format("{}[TW ray tracing] Far trees: no cards for the rays on this device ({}): their sun cards stay.",
+                                      slow_report_.empty() ? "" : "\n", refusal);
+        } else {
+          tree_cards_making_ = std::async(std::launch::async, [this] {
+            return tree_cards_.Create(
+                device_.Get(), queue_.Get(), descriptors_.Get(), TREE_BAKE_VIEWS, HitTextures::RANGES, {std::data(TREE_CARD_BAKE), std::size(TREE_CARD_BAKE)},
+                {
+                    .whole = [this](uint32_t picture) { return hit_textures_.Whole(picture).resource != nullptr; },
+                    .bind =
+                        [this](ID3D12GraphicsCommandList* bake) {
+                          D3D12_GPU_DESCRIPTOR_HANDLE pictures = descriptors_->GetGPUDescriptorHandleForHeapStart();
+                          pictures.ptr += uint64_t{HIT_TEXTURES_FIRST} * descriptor_size_;
+                          bake->SetComputeRootDescriptorTable(TreeCards::ROOT_PICTURES, pictures);
+                        },
+                    .place =
+                        [this](uint32_t species, uint64_t bytes) {
+                          BlasPlace& place = tree_card_places_[species];
+                          place = PlaceBlas(bytes, KEPT_POOL);
+                          return place.address;
+                        },
+                    .unplace =
+                        [this](uint32_t species) {
+                          if (auto place = tree_card_places_.extract(species)) {
+                            ReleaseBlas(&place.mapped());
+                          }
+                        },
+                    // Its mesh: like every placed one its corners lie in the pool; its record, build rows and kept box
+                    // (rt_kept_boxes) stand before its first placement, no draw's corners bring them.
+                    .stands =
+                        [this](ID3D12GraphicsCommandList* upload_list, TreeCards::Card&& card) {
+                          constexpr uint32_t CARDS = TreeCards::CARDS;
+                          BlasPlace blas = std::move(tree_card_places_.extract(card.species).mapped());
+                          uint32_t first = 0;
+                          const bool room = !free_records_.empty() && free_triangles_.Take(CARDS, &first);
+                          struct Beside {  // behind the corners
+                            std::array<uint32_t, 4> record = {};
+                            std::array<float, 12> build_rows = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};  // the cards are in the tree's own space
+                            std::array<float, 8> box = {};
+                          };
+                          constexpr uint64_t BESIDE_AT = CARDS * 36;
+                          ComPtr<ID3D12Resource> upload = Buffer(BESIDE_AT + sizeof(Beside), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+                          uint8_t* data = nullptr;
+                          const uint64_t taken = TakenEnd(free_triangles_, STATIC_TRIANGLES);
+                          if (!room || !upload || FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&data)))
+                              || !MapPools(std::array<PoolWant, 1>{{{.region = POOL_STATIC_POSITIONS, .end = taken * 36}}}, "a far tree's cards",
+                                           (scene_traced_ ? heaps_allowed_.needed : HeapAllowance{}))) {
+                            if (room) {
+                              free_triangles_.Give(first, CARDS);
+                            }
+                            ReleaseBlas(&blas);
+                            return false;
+                          }
+                          std::memcpy(data, card.corners.data(), sizeof(card.corners));
+                          const uint32_t record = free_records_.back();
+                          const Beside beside = {.record = {card.species, first, RECORD_CARD << 16, 0},
+                                                 .box = {card.box_low[0], card.box_low[1], card.box_low[2], 1.f, card.box_high[0], card.box_high[1], card.box_high[2], 0.f}};
+                          std::memcpy(data + BESIDE_AT, &beside, sizeof(beside));
+                          const std::array<D3D12_RESOURCE_BARRIER, 4> to_copy = {
+                              Transition(position_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                              Transition(records_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                              Transition(build_rows_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST),
+                              Transition(kept_boxes_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)};
+                          const std::array<D3D12_RESOURCE_BARRIER, 4> copied = {
+                              Transition(position_pool_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                              Transition(records_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                              Transition(build_rows_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                              Transition(kept_boxes_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)};
+                          upload_list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+                          upload_list->CopyBufferRegion(position_pool_.Get(), uint64_t{first} * 36, upload.Get(), 0, sizeof(card.corners));
+                          upload_list->CopyBufferRegion(records_.Get(), uint64_t{record} * sizeof(beside.record), upload.Get(), BESIDE_AT + offsetof(Beside, record), sizeof(beside.record));
+                          upload_list->CopyBufferRegion(build_rows_.Get(), uint64_t{record} * sizeof(beside.build_rows), upload.Get(), BESIDE_AT + offsetof(Beside, build_rows), sizeof(beside.build_rows));
+                          upload_list->CopyBufferRegion(kept_boxes_.Get(), uint64_t{record} * sizeof(beside.box), upload.Get(), BESIDE_AT + offsetof(Beside, box), sizeof(beside.box));
+                          upload_list->ResourceBarrier(static_cast<UINT>(copied.size()), copied.data());
+                          releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
+                          free_records_.pop_back();
+                          Mesh& mesh = meshes_[tree_species::CardMeshKey(card.species)];
+                          if (mesh.blas.address != 0) {
+                            ReleaseMesh(&mesh, 0);
+                          }
+                          mesh = {.blas = std::move(blas), .micromaps = std::move(card.micromaps), .build = ++builds_, .bytes = card.bytes, .triangles = CARDS,
+                                  .record = record, .normal_offset = first, .foliage = true, .placed = true, .card = card.species};
+                          return true;
+                        },
+                    .say = [this](const std::string& line) { slow_report_ += (slow_report_.empty() ? "" : "\n") + line; },
+                });
+          });
+        }
+      }
+      if (tree_cards_making_.valid() && tree_cards_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        // The table's null views change: no list on the GPU may still read them.
+        if (tree_cards_making_.get() && WaitFor(own_value_)) {
+          tree_cards_ready_ = true;
+          for (UINT table = 0; table < TABLES; ++table) {
+            WriteTreeCardViews(table * DESCRIPTOR_COUNT);
+          }
+        } else {
+          slow_report_ += std::format("{}[TW ray tracing] Far trees: their bake could not be made: their sun cards stay.", slow_report_.empty() ? "" : "\n");
+        }
+      }
+#if defined(RENODX_REFERENCE)
+      const bool still = reference_.phase == ReferencePhase::WINDOW || reference_.phase == ReferencePhase::SLICES || reference_.phase == ReferencePhase::DUMPING;  // its scene is frozen, the trees' store is not
+#else
+      constexpr bool still = false;
+#endif
+#if defined(RENODX_RECORDER)
+      const bool new_bakes = !recording_.on && !SnapshotWaiting();  // a snapshot holds whole cards, and a play has none that came after it
+#else
+      constexpr bool new_bakes = true;
+#endif
+      if (tree_cards_ready_ && !still && tree_cards_.Advance(list, own_value_ + 1, own_fence_->GetCompletedValue(), new_bakes)) {
+        ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetComputeRootSignature(root_signature_.Get());
+        BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
+      }
+    }
+  }
+
   // The request's commands into the slot's list (closed); false: nothing usable recorded.
   bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data,
               size_t slot_index, Slot* slot) {
@@ -22062,6 +22324,7 @@ class RtScene12 {
       hit_materials_.CloseShared([this] { return WaitFor(own_value_); });
     }
     ReadHitTextures(list, shared.value);
+    AdvanceTreeCards(list);
     // The last requests' rays read what this list builds over [NV: RTXDI FullSample SampleScene.cpp:283-289].
     list->ResourceBarrier(1, &uav_barrier);
     // The set this trace writes: with two the one the last trace did not. Decided before any address of it is taken, for good once the
@@ -22898,6 +23161,7 @@ class RtScene12 {
 #else
     constexpr bool drops_far = false;
 #endif
+    const bool cards_placed = tree_cards_ready_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_CARDS) != 0;
     // Swaying Trees at Any Distance (the sign set, the range for the grass): what the game draws of them is in the picture (it leaves out each
     // tree by itself), and what is in the picture has the same shape in the rays, else it shadows itself [NV: vk_lod_clusters 5da505b
     // docs/raster_hybrid.md:39-46]. No range and no view is asked of them, neither in the compact pass nor in the place pass. With the
@@ -23734,8 +23998,9 @@ class RtScene12 {
     // rt_sway's cut, always on the add-on's pieces: its marks alone keep what is far off or not finite out of the rays there.
     uint32_t sway_flags = 0;
     if (clusters_ && version >= 18
-        && (in_pieces || sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)) {
-      sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u);
+        && (cards_placed || in_pieces || sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)) {
+      sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u)
+                   | (cards_placed ? (PLACE_CARDS | (trees_sway ? SWAY_TREES_WHOLE : 0u)) : 0u);
       need_.units_range = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<DirectX::PackedVector::HALF>(units_range));
       need_.grass_range = grass_range;
       need_.sway_range = sway_range;
@@ -23897,7 +24162,7 @@ class RtScene12 {
             RecordWord(draw.slice, RecordFlags({.flags = draw.flags | dlaa_bridge::RT_DYNAMIC}, masked, version)), capture_count + compact_drawn,
             draw.flags | (severed ? dlaa_bridge::RT_SEVERED : 0u),
             templated_run ? set.template_first : 0u,
-            (sway_flags != 0 && still_copy && !sways_whole(draw.flags)) ? (compact_rows[index] | (in_pieces ? 0u : RT_ROWS_IN_PIECE)) : UINT32_MAX,
+            (sway_flags != 0 && still_copy && (cards_placed || !sways_whole(draw.flags))) ? (compact_rows[index] | (in_pieces ? 0u : RT_ROWS_IN_PIECE)) : UINT32_MAX,
             masked ? std::bit_cast<uint32_t>(cutoff) : 0u,
 #if defined(RENODX_PT_REUSE_TESTS)
             bodies ? body_records.compact[index] : 0u, bodies ? static_cast<uint32_t>(set.generation) : 0u,
@@ -26081,10 +26346,13 @@ class RtScene12 {
       list->ResourceBarrier(1, &to_written);
     }
 #endif
+    if (tree_cards_ready_ && !(places && cards_placed)) {
+      tree_cards_.Head(list, nullptr, 0);
+    }
     if (places) {
       // The records' BLAS addresses (bit 0: drawn moving now, bit 1: grass, bit 2: drawn this frame: from the drawn list
       // when it holds the placed meshes (RT_DRAWN_PLACED) and is not full, else every one; bit 3: all its instances in this
-      // request's placements), then the jobs. The table is built in record_blas_ and copied once: its ORs would read the
+      // request's placements; CARD_ADDRESS), then the jobs. The table is built in record_blas_ and copied once: its ORs would read the
       // write-combined upload memory, which Microsoft's Map remarks say to avoid (reads work but are prohibitively slow).
       CpuMark(L"BLAS table");
       std::ranges::fill(record_blas_, uint64_t{0});
@@ -26092,7 +26360,8 @@ class RtScene12 {
       for (const auto& [key, mesh] : meshes_) {
         if (mesh.placed) {
           record_blas_[mesh.record] = mesh.blas.address | (mesh.listed ? 1u : 0u) | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
-                                      | (mesh.solid_cut_out ? 32u : 0u) | (mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u);
+                                      | (mesh.solid_cut_out ? 32u : 0u) | (mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u)
+                                      | (mesh.card != 0 ? CARD_ADDRESS : 0u);
         }
       }
       CpuMark(L"place jobs");
@@ -26129,7 +26398,8 @@ class RtScene12 {
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | (swaying != swaying_rows.end() ? swaying->second : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
-                                                 | (mesh.thin ? PLACE_THIN : 0u) | (mesh.table_cloth ? PLACE_TABLE_CLOTH : 0u) | (listed ? PLACE_LISTED : 0u) | (mesh.omms_off ? PLACE_OMMS_OFF : 0u),
+                                                 | (mesh.thin ? PLACE_THIN : 0u) | (mesh.table_cloth ? PLACE_TABLE_CLOTH : 0u) | (listed ? PLACE_LISTED : 0u) | (mesh.omms_off ? PLACE_OMMS_OFF : 0u)
+                                                 | (mesh.card != 0 ? PLACE_CARD : 0u),
 #if defined(RENODX_PT_REUSE_TESTS)
                                              mesh.record, bodies ? first_body : surface,
                                              bodies ? (std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end() ? BODY_RIGID_NEW : 0u)
@@ -26218,7 +26488,7 @@ class RtScene12 {
       // that for every ray).
       // rt_place's PLACE_ONE_AT_A_PLACE and PLACE_OWN_MOTION beside the sway's, then Grass Ray Tracing Range (grass past it stays out too).
       const std::array<uint32_t, 4> place_sway = {sway_flags | (((shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0) ? 4u : 0u)
-                                                      | (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u),
+                                                      | (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u) | (cards_placed ? PLACE_CARDS : 0u),
                                                   std::bit_cast<uint32_t>(sway_range), placed_capacity_ * 2,
                                                   std::bit_cast<uint32_t>(grass_range)};
       list->SetComputeRoot32BitConstants(ROOT_BOUNCE, 16, shared.rt_view_projection, 0);
@@ -26265,6 +26535,13 @@ class RtScene12 {
       list->CopyBufferRegion(slot->left_out_readback.Get(), LEFT_OUT_BYTES, placed_state_.Get(), 0, sizeof(uint32_t));
       const auto read_done = Transition(placed_state_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       list->ResourceBarrier(1, &read_done);
+      if (cards_placed) {
+        const auto cards_to_read = Transition(tlas_scratch_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &cards_to_read);
+        tree_cards_.Head(list, tlas_scratch_.Get(), PlaceCardsOffset(placed_capacity_));
+        const auto cards_read = Transition(tlas_scratch_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(1, &cards_read);
+      }
       placed_recorded_ = true;
       if (hit_materials_.Made()) {
         hit_materials_.EntriesWritten(list, false);
@@ -27391,11 +27668,7 @@ class RtScene12 {
         std::bit_cast<uint32_t>((version >= 18) ? std::clamp(shared.rt_grass_shadow_range, 0.f, 1.0001666e4f) : 0.f),
         // v31: the light mask's tiles' first row (rt_lights).
         (version >= 31) ? shared.rt_light_tile_row : 0u,
-#if defined(NOISE_SEED_TERM)
-        noise_seed_,  // rt_scene.hlsli noise_seed (lab builds)
-#else
-        smooth_edges,
-#endif
+        SettingsLast(shared, smooth_edges),
     };
     list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
     list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress());
@@ -28832,7 +29105,13 @@ class RtScene12 {
     // Meshes unseen for long give their BLAS (and micromaps, record, pool ranges) back once the GPU is past this request.
     // Kept frames 1 (v24, a new scene): the addon forgot every mesh, so the static ones it did not draw go too (rvm_ n3; they
     // held records for RELEASE_FRAMES).
+#if defined(RENODX_RECORDER)
+    const bool cards_stay = tree_cards_test_ != L"sweep";  // RENODX_TW_TEST_TREE_CARDS=sweep (tests only, a planted fault): they go with the unseen meshes
+#else
+    constexpr bool cards_stay = true;
+#endif
     std::erase_if(meshes_, [&](auto& entry) {
+      if (cards_stay && entry.second.card != 0) return false;  // its tree is not sent again while its state says "baked"
       const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && entry.second.placed;
       uint64_t release_frames = new_scene_ ? 1u : (kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES);
       // Room for the meshes that wait: whole meshes go, the kept instances of the others stay [NV: dxvk-remix
@@ -28844,6 +29123,13 @@ class RtScene12 {
       ReleaseMesh(&entry.second, frame);
       return true;
     });
+#if defined(RENODX_RECORDER)
+    // With RENODX_TW_TEST_TREE_CARDS set (tests only) the log has the number of far trees' cards that stand, each time it changes.
+    if (const auto standing = std::ranges::count_if(meshes_, [](const auto& entry) { return entry.second.card != 0; });
+        !tree_cards_test_.empty() && std::exchange(tree_cards_told_, standing) != standing) {
+      slow_report_ += std::format("{}[TW ray tracing] Far trees: {} cards stand (frame {}).", slow_report_.empty() ? "" : "\n", standing, scene_frame);
+    }
+#endif
     // The drawn grass's versions unused for as long go too (R-1867: a burst of first-sight draws held its size for the
     // session; drawn_grass_release_frames_: RELEASE_FRAMES, or the KAT's switch, Initialize).
     for (DynamicBlas& idle : drawn_grass_) {
@@ -30497,6 +30783,14 @@ class RtScene12 {
     uint32_t flags = 0;
     uint32_t transforms = 0;
   };
+  // A far tree's cards: a CHUNK_FIELD RECORDED_TREE + its species, this, then its tree as the add-on sent it (tree_species.h Head, its data).
+  // The player bakes it again (PlayRecording); an older recording has none.
+  struct TreeRecord {
+    uint32_t record = 0;
+    uint32_t normal_offset = 0;
+    uint32_t drawn_frame = 0;
+  };
+  static constexpr std::string_view RECORDED_TREE = "tree_";
   static constexpr uint32_t MESH_TERRAIN = 1;
   static constexpr uint32_t MESH_FOLIAGE = 2;
   static constexpr uint32_t MESH_GRASS = 4;
@@ -31326,6 +31620,7 @@ class RtScene12 {
   struct Playback {
     std::unordered_map<std::string, ComPtr<ID3D12Resource>> textures;
     std::vector<ComPtr<ID3D12Resource>> slices;  // PlaySlices'
+    std::vector<std::vector<uint8_t>> trees;     // the far trees whose cards the recorded scene holds (TreeRecord), baked before the first request
     std::array<uint64_t, PLAYER_HANDLES.size()> handles = {};
     std::array<uint64_t, DI_LIGHT_NAMES.size()> di_light_handles = {};
     std::array<uint64_t, 2> sun_share_handles = {};  // RENODX_TW_PLAY_SUN_SHARE's
@@ -34276,7 +34571,8 @@ class RtScene12 {
 #else
   static constexpr UINT NEEAT_PASS_VIEW_COUNT = 0;
 #endif
-  static constexpr UINT HIT_TEXTURES_FIRST = NEEAT_PASS_VIEWS + NEEAT_PASS_VIEW_COUNT;  // hit_textures_' views, to the heap's end
+  static constexpr UINT TREE_BAKE_VIEWS = NEEAT_PASS_VIEWS + NEEAT_PASS_VIEW_COUNT;         // tree_cards_', for a bake under way
+  static constexpr UINT HIT_TEXTURES_FIRST = TREE_BAKE_VIEWS + TreeCards::DESCRIPTORS;  // hit_textures_' views, to the heap's end
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
   uint32_t sharc_uncleared_ = 0;  // a bit a buffer to clear before its next update (ClearSharc)
@@ -34929,7 +35225,7 @@ class RtScene12 {
   uint32_t cache_frame_ = UINT32_MAX;     // the frame the cache was last filled
   uint32_t specular_frame_ = UINT32_MAX;  // the frame of the last reflections
 #if defined(NOISE_SEED_TERM)
-  uint32_t noise_seed_ = 0;  // RENODX_TW_NOISE_SEED (Initialize, lab builds): b0's last word, rt_scene.hlsli noise_seed (0: the game's noise)
+  uint32_t noise_seed_ = 0;  // RENODX_TW_NOISE_SEED (Initialize, lab builds): b0's last word (SettingsLast), rt_scene.hlsli noise_seed (0: the game's noise)
 #endif
 #if defined(NRD_SAMPLER_ARMS)
   uint32_t nrd_sampler_arms_ = 0;        // RENODX_TW_NRD_SAMPLER (Initialize): the sites' arms, a byte each
@@ -34976,6 +35272,19 @@ class RtScene12 {
   // The game's textures the hits read: the add-on's pages, found by its process.
   uint32_t game_process_ = 0;
   HitTextures hit_textures_;
+  // The far trees' cards: made on a worker when the add-on's block is there (its first far tree), one bake a few requests.
+  TreeCards tree_cards_;
+  std::future<bool> tree_cards_making_;
+  bool tree_cards_asked_ = false;  // made, or refused: once a device
+  bool tree_cards_ready_ = false;
+#if defined(RENODX_RECORDER)
+  const std::wstring tree_cards_test_ = [] {  // RENODX_TW_TEST_TREE_CARDS (test\tw_tree_cards\helper.cpp)
+    std::array<wchar_t, 16> text = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_TREE_CARDS", text.data(), static_cast<DWORD>(text.size()));
+    return std::wstring(text.data());
+  }();
+  ptrdiff_t tree_cards_told_ = 0;
+#endif
   static constexpr uint32_t SHORT_MASKS_LISTS = 600;  // lists in a row with a mask that has no room (some seconds)
   uint32_t short_masks_lists_ = 0;
   ComPtr<ID3D12PipelineState> omm_mask_pipeline_;  // rt_omm_mask
@@ -34985,6 +35294,7 @@ class RtScene12 {
   bool scene_traced_ = false;  // a request of this scene had its pools; its heaps outlive the sets that Open brings
   ComPtr<ID3D12Fence> fence_;
   std::unordered_map<uint64_t, Mesh> meshes_;
+  std::unordered_map<uint32_t, BlasPlace> tree_card_places_;  // of a species whose cards' copy is on its way
   // The placed meshes' BLAS table, built here and copied whole into a slot's jobs upload; one serves every slot, as one
   // trace records at a time.
   std::vector<uint64_t> record_blas_ = std::vector<uint64_t>(STATIC_RECORDS);
@@ -35222,9 +35532,10 @@ class RtScene12 {
     ForgetDynamicBlases();
     ForgetLastScene();
     for (const auto& [key, drawn_frame, moved] : objects.meshes) {
-      Mesh& mesh = meshes_.at(key);
-      mesh.drawn_frame = shifted(drawn_frame);
-      mesh.moved = moved;
+      const auto found = meshes_.find(key);
+      if (found == meshes_.end()) continue;  // a far tree's cards, let go of since (Structure leaves them out)
+      found->second.drawn_frame = shifted(drawn_frame);
+      found->second.moved = moved;
     }
     // R-1867: a reset goes back in frames (the resident's seed 0 replays the same frame numbers), so the versions' last
     // block's stamps would rank them wrong (least recently used) until the frames pass them.

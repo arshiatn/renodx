@@ -94,6 +94,7 @@ constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 50.f;
 constexpr float LIGHT_BOUNCE_RANGE_MAX = 50.f;
 #endif
 constexpr float PATH_BOUNCES_DEFAULT = 1.f;
+constexpr float FAR_TREES_EVERY_RAY = 2.f;  // Far Trees in Ray Tracing, Attila's Far Tree Shadows: Off, Sun Only, this
 // Ray-Traced AO Range's default, metres: NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]. Before: 6 m.
 constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -143,6 +144,7 @@ struct Sliders {
   float leaf_light = 0.f;          // Attila 64: percent; elsewhere nothing reads it
   float coloured_shadows = 1.f;    // Attila (its sun light shaders' colour)
   float grass_sway = 1.f;          // placed grass's swaying copies (Attila)
+  float grass_every_ray = 0.f;     // Grass in Ray Tracing (Attila 64): 0 Sun and Contact, 1 Every Ray
   float sway_range = 0.f;          // metres (0: everywhere)
   float sway_off_screen = 1.f;
   float trees_sway = graphics_page::TREES_SWAY_DEFAULT;  // whatever the two above (Attila 64)
@@ -448,6 +450,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // programs has one form alone; RTX Remix has both in one picture, its straight part a stand-in of at most .029 (a437ee8).]
       .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene() && !(PathsTraced(sliders) && bounce),
       .grass_sway = sliders.grass_sway != 0.f,
+      .grass_every_ray = sliders.grass_every_ray != 0.f,
       .sway_range = sliders.sway_range,
       .sway_off_screen = sliders.sway_off_screen != 0.f,
       .trees_sway = sliders.trees_sway != 0.f,
@@ -529,6 +532,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sprite_shadows = sliders.sprite_shadows != 0.f,
       .sprite_every_ray = sliders.sprite_shadows == 2.f,
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
+#ifdef TWATTILA_HIT_MATERIALS
+      .far_tree_species = sliders.far_tree_shadows == FAR_TREES_EVERY_RAY,
+#endif
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
   // The cloth one looks at is lit from both its sides by its material, whether the sun also goes straight through it (coloured_shadows) or not
@@ -3780,6 +3786,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedFarTreeShadows",
           .binding = &sliders->far_tree_shadows,
+#ifdef TWATTILA_HIT_MATERIALS
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Far Trees in Ray Tracing",
+          .section = section,
+          .tooltip = "Distant trees cast shadows and show up in reflections and bounced light. Sun Only: shadows, faster.",
+          .labels = {"Off", "Sun Only", "Every Ray"},
+          .is_enabled = [sliders, aa] {
+            return feature_settings::Upscaling(*aa)
+                   && (sliders->sun_shadows != 0.f || sliders->ambient_occlusion != 0.f || sliders->light_bounce != 0.f || sliders->reflections != 0.f);
+          },
+#else
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
           .default_value = 0.f,
           .label = "Far Tree Shadows",
@@ -3787,6 +3805,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "The flat far trees cast ray-traced shadows too.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
+#endif
           .is_visible = [] { return internal::far_tree_shadows_installed; },
       },
       new renodx::utils::settings::Setting{
@@ -3858,6 +3877,22 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
           .is_visible = grass_placed,
       },
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedGrassEveryRay",
+          .binding = &sliders->grass_every_ray,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Grass in Ray Tracing (Experimental)",
+          .section = section,
+          .tooltip = "Every Ray: grass also blocks torch and fire light and Ray-Traced Ambient Occlusion at any distance.\n"
+                     "Sun and Contact: only sunlight and close shade, faster. Bounced light and reflections still pass grass.\n"
+                     "Every Ray needs an NVIDIA RTX card and Swaying Grass Shadows for the whole view (Swaying Shadows Range 0 m).",
+          .labels = {"Sun and Contact", "Every Ray"},
+          .is_enabled = [sliders, dlaa_on] { return dlaa_on() && sliders->grass_sway != 0.f && sliders->sway_range <= 0.f; },
+          .is_visible = grass_placed,
+      },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedSwayRange",
           .binding = &sliders->sway_range,

@@ -718,7 +718,7 @@ CensusCrossing CensusCrossingAlong(float3 from, float3 side, float reach) {
   ray.TMin = 0.f;
   ray.TMax = reach;
   SCENE_QUERY(RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, scene_ray_flags, NO_GRASS_SMOKE, ray);
+  query.TraceRayInline(scene, scene_ray_flags, PATH_RAYS_UNTIL_ROUND_2, ray);
   while (query.Proceed()) {
     if (!NeeCensusOwn(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(), query.CandidateObjectToWorld3x4())
         && CANDIDATE_PASSES(query)) {
@@ -814,13 +814,13 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
   const CensusStarts starts = CensusStartsAt(face_side, leaving_normal);
   const float3 posw = vertex.surface.position;
   if (mode == CENSUS_PC) {
-    nee_census += uint4(1u + NeeCensusSelf(posw, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u),
-                        NeeCensusSelf(starts.f, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 1u)
-                            + NeeCensusSelf(starts.o, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u),
-                        NeeCensusPast(posw, face_side, distance(starts.f, posw), NO_GRASS_SMOKE, 1u)
-                            + NeeCensusPast(vertex.ray_point, leaving_normal, distance(starts.hab, vertex.ray_point), NO_GRASS_SMOKE, 32u),
-                        NeeCensusPast(posw, face_side, 10.f * SurfaceOffset(distance(posw, Camera())), NO_GRASS_SMOKE, 1u)
-                            + NeeCensusSelf(starts.hab, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u));
+    nee_census += uint4(1u + NeeCensusSelf(posw, direction, NEE_CENSUS_REACH, PATH_RAYS_UNTIL_ROUND_2, 32u),
+                        NeeCensusSelf(starts.f, direction, NEE_CENSUS_REACH, PATH_RAYS_UNTIL_ROUND_2, 1u)
+                            + NeeCensusSelf(starts.o, direction, NEE_CENSUS_REACH, PATH_RAYS_UNTIL_ROUND_2, 32u),
+                        NeeCensusPast(posw, face_side, distance(starts.f, posw), PATH_RAYS_UNTIL_ROUND_2, 1u)
+                            + NeeCensusPast(vertex.ray_point, leaving_normal, distance(starts.hab, vertex.ray_point), PATH_RAYS_UNTIL_ROUND_2, 32u),
+                        NeeCensusPast(posw, face_side, 10.f * SurfaceOffset(distance(posw, Camera())), PATH_RAYS_UNTIL_ROUND_2, 1u)
+                            + NeeCensusSelf(starts.hab, direction, NEE_CENSUS_REACH, PATH_RAYS_UNTIL_ROUND_2, 32u));
     return;
   }
   // Census v3: base P = posw, base Q = vertex.ray_point. Hab's chord from P has one direction value and one length, both
@@ -836,8 +836,8 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
     const CensusCrossing hab_from_q = CensusSegment(vertex.ray_point, starts.hab);
     nee_census += uint4(1u + 32u * uint(wide_hab_from_p.met), uint(f_from_p.met) + 32u * uint(hab_from_p.met),
                         uint(f_from_q.met) + 32u * uint(hab_from_q.met),
-                        NeeCensusPast(posw, face_side, distance(starts.f, posw), NO_GRASS_SMOKE, 1u)
-                            + NeeCensusPast(vertex.ray_point, leaving_normal, distance(starts.hab, vertex.ray_point), NO_GRASS_SMOKE, 32u));
+                        NeeCensusPast(posw, face_side, distance(starts.f, posw), PATH_RAYS_UNTIL_ROUND_2, 1u)
+                            + NeeCensusPast(vertex.ray_point, leaving_normal, distance(starts.hab, vertex.ray_point), PATH_RAYS_UNTIL_ROUND_2, 32u));
     return;
   }
   const bool d1 = f_from_p.met && !hab_from_p.met;
@@ -895,7 +895,7 @@ struct LightPick {
 // control, tests only, unified builds): inverted.
 bool LightReaches(float3 surface, float3 direction, float light_distance, float t_min = 0.f) {
   const bool reaches = !NEE_OCCLUDED_FROM(surface, direction, t_min,
-                                          (t_min > 0.f) ? PlaceReach(light_distance, t_min) : VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE);
+                                          (t_min > 0.f) ? PlaceReach(light_distance, t_min) : VisibilityReach(light_distance, REUSE_RAY_OFFSET), PATH_RAYS_UNTIL_ROUND_2);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
 #else
@@ -984,7 +984,7 @@ float3 LocalLight(float3 surface, float3 normal, float u, float transmittance, f
 // `behind` it where that point is at its back (leaves, cloth and sails pass it through). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH (U9-0's
 // per-function control, tests only, unified builds): inverted.
 bool SunReaches(float3 surface, float3 behind, float3 normal, float3 toward_sun, float t_min = 0.f) {
-  const bool reaches = !NEE_OCCLUDED_FROM((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, t_min, 1.0e4f, NO_GRASS_SMOKE);
+  const bool reaches = !NEE_OCCLUDED_FROM((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, t_min, 1.0e4f, PATH_RAYS_UNTIL_ROUND_2);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
 #else
@@ -3857,7 +3857,7 @@ void ReflectPixel(uint2 id) {
       const float3 around = CosineDirection(facing_normal, draw.x, draw.y);
       draws += 1.f;
       lobe += 1.f;
-      if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A_FROM(origin, around, ray_begin, reflection_range, NO_GRASS_SMOKE)) open += 1.f;
+      if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A_FROM(origin, around, ray_begin, reflection_range, SceneRays())) open += 1.f;
       continue;
     }
     // Read again for each sample: nothing of it lives across PathRadiance (R-1629: registers).
@@ -3920,7 +3920,7 @@ void ReflectPixel(uint2 id) {
       // DeferredLightingCombine.hlsl:75-91].
       const uint pair = DIM_SHINE_LIMIT + 2u + sample * 2u;
       const float3 around = CosineDirection(facing_normal, Random(uint4(id, frame, pair)), Random(uint4(id, frame, pair + 1u)));
-      if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A_FROM(origin, around, ray_begin, reflection_range, NO_GRASS_SMOKE)) {
+      if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A_FROM(origin, around, ray_begin, reflection_range, SceneRays())) {
         float3 open_light = SkyOverGround(origin, direction);
 #if defined(PATH_FIREFLY)
         open_light *= FireflyShare(open_light, path_start.firefly_k);  // as a missed ray's below
@@ -4021,11 +4021,11 @@ void ReflectPixel(uint2 id) {
         occlusion_ray.TMin = ray_begin;
         const bool compressed = (flags & NRD_AMBIENT) != 0u;
         occlusion_ray.TMax = compressed ? NRD_RAY_REACH : reflection_range;
-        TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
+        TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, SceneRays())
         open += (occlusion_hit.CommittedStatus() != COMMITTED_NOTHING)
                     ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
                     : 1.f;
-      } else if (!OCCLUDED_KIND_A_FROM(origin, direction, ray_begin, reflection_range, NO_GRASS_SMOKE)) {
+      } else if (!OCCLUDED_KIND_A_FROM(origin, direction, ray_begin, reflection_range, SceneRays())) {
         open += weight;
       }
     }

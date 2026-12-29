@@ -45,7 +45,8 @@ struct KeptQuery {
 #define GiToSample(surface, sample_position) (EyePlace(sample_position) - (surface).position)
 #define RAB_DISTANT_LIGHT_DISTANCE 1.0e7f
 #define RAB_IsSurfaceValid(surface) true
-#define NO_GRASS_SMOKE 0u
+#define PATH_RAYS_UNTIL_ROUND_2 0u
+uint SceneRays() { return 0u; }
 #define RAY_FLAG_NONE 0u
 #define COMMITTED_TRIANGLE_HIT 1u
 #define DIM_LIGHT_DISK 0u

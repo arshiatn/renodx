@@ -920,10 +920,10 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
   if (light_sample.light == PT_PICKED_SKY) {
     reaches = !SURFACE_OCCLUDED_FROM(start, direction, begin, range);
   } else {
-    reaches = !NEE_OCCLUDED_FROM(start, direction, begin, range, NO_GRASS_SMOKE);
+    reaches = !NEE_OCCLUDED_FROM(start, direction, begin, range, PATH_RAYS_UNTIL_ROUND_2);
   }
 #else
-  bool reaches = !Occluded(start, direction, range, NO_GRASS_SMOKE, begin);
+  bool reaches = !Occluded(start, direction, range, PATH_RAYS_UNTIL_ROUND_2, begin);
 #endif
   start_card = card_before;
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH)

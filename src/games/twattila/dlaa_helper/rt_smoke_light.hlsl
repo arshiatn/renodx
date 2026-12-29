@@ -60,7 +60,7 @@ static const uint DIM_SMOKE_LIGHT_PICK = 52u << 12;
 bool UnderGround(uint record, bool front) { return ((records[record].z >> 16u) & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND && front; }
 
 // The ray to a lamp `way` away, `lamp_distance` metres, from the place `at` of the air. As the fog's own ray to a torch (rt_fog.cs_6_5.hlsl
-// FogLightAt): nothing of grass or smoke stops it. To its nearest hit, which tells a place under the ground.
+// FogLightAt): no smoke stops it, grass only at Every Ray (SceneRays). To its nearest hit, which tells a place under the ground.
 RayDesc LampRay(float3 at, float3 way, float lamp_distance) {
   RayDesc ray;
   ray.Origin = at;
@@ -116,7 +116,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float held = min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);
       if (light_distance > 1e-3f) {
         const RayDesc ray = LampRay(at, picked_way, light_distance);
-        TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)
+        TRACE_NEAREST_REACHING(query, ray, SceneRays())
         bool in_air = true;
         if (query.CommittedStatus() == COMMITTED_NOTHING) {
           // The brightness is the number `whole` takes too, so both averages round alike in their half floats: where no torch is hidden their
@@ -150,7 +150,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       bool seen = true;
       if (lamp_distance > LIGHT_RAY_FLOOR) {
         const RayDesc ray = LampRay(at, way, lamp_distance);
-        TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)
+        TRACE_NEAREST_REACHING(query, ray, SceneRays())
         seen = query.CommittedStatus() == COMMITTED_NOTHING;  // a flat soldier's card hides the torch too, and is no ground
         if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedTriangleFrontFace())) whole = 0.f;
       }
@@ -179,7 +179,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       ray.TMin = 0.f;
       ray.TMax = AIR_SUN_RANGE;
       sun_cards_only = true;  // SunCardsBlock below asks the flat soldiers' own cards, turned to the sun
-      TRACE_NEAREST_REACHING(sun_query, ray, NO_GRASS_SMOKE)
+      TRACE_NEAREST_REACHING(sun_query, ray, SUN_RAYS_GRASS_APART)
       sun_cards_only = false;
       if (sun_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         sunlit = UnderGround(sun_query.CommittedInstanceID() + sun_query.CommittedGeometryIndex(), sun_query.CommittedTriangleFrontFace()) ? 0.f : float2(0.f, 1.f);

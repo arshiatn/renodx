@@ -48,7 +48,7 @@ float3 FogLightAt(float3 at, float u) {
   const float3 to_light = lights[picked].xyz - at;
   const float light_distance = length(to_light);
   const float reach = VisibilityReach(light_distance, SHADE_RAY_OFFSET);
-  if (light_distance <= LIGHT_CENTRE_FLOOR || OCCLUDED_KIND_A(at, to_light / light_distance, reach, NO_GRASS_SMOKE)) {
+  if (light_distance <= LIGHT_CENTRE_FLOOR || OCCLUDED_KIND_A(at, to_light / light_distance, reach, SceneRays())) {
     return 0.f;
   }
   const float falloff = saturate(1.f - (light_distance / max(lights[picked].w, 1e-3f)));
@@ -115,7 +115,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float along = (index + jitter) / FOG_SAMPLES;
     const float3 at = camera + direction * min(along * along * range, last);
     sun_cards_only = true;  // the sun's own cards of the flat soldiers are asked below
-    const bool sun_open = toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, AIR_SUN_RANGE, NO_GRASS_SMOKE);
+    const bool sun_open = toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, AIR_SUN_RANGE, SUN_RAYS_GRASS_APART);
     sun_cards_only = false;
     if (sun_open) {
       if ((flags & FOG_SMOKE_RAYS) == FOG_SMOKE_RAYS) {

@@ -140,7 +140,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
     SurfacePoint hit_point;
     bool inside;
     float hit_t;
-    if (RefNearest(ask.origin, ask.direction, ask.reach, NO_GRASS_SMOKE, hit_t, record_index, normal, hit_point, inside, overflow)) {
+    if (RefNearest(ask.origin, ask.direction, ask.reach, SOLID_THINGS, hit_t, record_index, normal, hit_point, inside, overflow)) {
       answer.status = 1u;
       answer.card = ref_met_card;
       answer.t = hit_t;
@@ -148,7 +148,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
       answer.normal = hit_point.face_normal;
       if (ask.kind == KIND_AGAIN) {
         start_card = ref_met_card;
-        answer.status = RefBlocked(hit_point.position, ask.stored_normal, 1e5f, NO_GRASS_SMOKE, overflow) ? 1u : 2u;
+        answer.status = RefBlocked(hit_point.position, ask.stored_normal, 1e5f, SOLID_THINGS, overflow) ? 1u : 2u;
       }
     }
 #else
@@ -176,11 +176,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
   } else if (ask.kind == KIND_BLOCKED) {
 #if defined(ASK_REFERENCE)
     uint overflow = 0u;
-    answer.status = RefBlocked(ask.origin, ask.direction, ask.reach, NO_GRASS_SMOKE, overflow) ? 1u : 0u;
+    answer.status = RefBlocked(ask.origin, ask.direction, ask.reach, SOLID_THINGS, overflow) ? 1u : 0u;
 #else
-    answer.status = Occluded(ask.origin, ask.direction, ask.reach, NO_GRASS_SMOKE) ? 1u : 0u;
+    answer.status = Occluded(ask.origin, ask.direction, ask.reach, SOLID_THINGS) ? 1u : 0u;
     // The torches' and the fog's name for it says the same.
-    if ((OCCLUDED_KIND_A(ask.origin, ask.direction, ask.reach, NO_GRASS_SMOKE) ? 1u : 0u) != answer.status) answer.status = 3u;
+    if ((OCCLUDED_KIND_A(ask.origin, ask.direction, ask.reach, SOLID_THINGS) ? 1u : 0u) != answer.status) answer.status = 3u;
 #endif
 #if !defined(ASK_REFERENCE)
   } else if (ask.kind == KIND_SUN) {

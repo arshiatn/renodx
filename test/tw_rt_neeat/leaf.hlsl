@@ -71,7 +71,7 @@ void LeafTruth(uint3 id : SV_DispatchThreadID) {
       if (!any(given > 0.f)) continue;
       const float3 to_aim = aim - place.front;
       const float aim_distance = length(to_aim);
-      if (!NEE_OCCLUDED((to_aim.x < 0.f) ? place.behind : place.front, to_aim / aim_distance, VisibilityReach(aim_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) seen += given;
+      if (!NEE_OCCLUDED((to_aim.x < 0.f) ? place.behind : place.front, to_aim / aim_distance, VisibilityReach(aim_distance, REUSE_RAY_OFFSET), PATH_RAYS_UNTIL_ROUND_2)) seen += given;
     }
     light += seen / 256.f;
   }

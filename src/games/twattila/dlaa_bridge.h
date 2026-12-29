@@ -636,6 +636,9 @@ constexpr uint32_t RT_PLACE_WHOLE = 4;
 // Rows from the shadow pass: rt_place takes them after every other draw's, so an instance both passes drew is the main
 // pass's (its swaying copy's hidden one), the same every frame.
 constexpr uint32_t RT_PLACE_CASCADE = 8;
+// A far tree's cards (RT_SCENE_CARDS; the key is tree_species.h CardMeshKey): no corners come with it, the helper baked them. The helper
+// knows them by the key's mesh and does not read this.
+constexpr uint32_t RT_PLACE_CARD = 16;
 // The add-on's list says where all instances of this mesh are, in every request: none is kept from an earlier one, and two whose rows
 // put the mesh's first copy at one place (one turned round the world's origin) are two things [NV: dxvk-remix builds the scene from its
 // list each frame, rtx_scene_manager.cpp:2750-2771]. Sent with RT_PLACE_MOVING: an older helper keeps none either.
@@ -703,7 +706,7 @@ constexpr uint32_t RT_SMOKE = 32;
 // ambient's rays meet it (a blade blocks the sun), the others (point lights, fog, Light Bounce, path tracing,
 // reflections) pass it (most of a frame's rays crossed whole fields of it, ATN's 2026-10-29 profile).
 constexpr uint32_t RT_GRASS = 64;
-// Met by the sun's rays alone (with RT_DYNAMIC | RT_FOLIAGE | RT_GRASS): sprite soldiers and far trees, in the smoke's BLAS
+// Met by the sun's rays alone (with RT_DYNAMIC | RT_FOLIAGE | RT_GRASS): sprite soldiers and far trees without baked cards (RT_PLACE_CARD), in the smoke's BLAS
 // (among the units every ray crossed them: far trees took bounce from 5.5 to 11 ms, reflections from 1.9 to 3.8).
 constexpr uint32_t RT_SUN_ONLY = 128;
 // Its quads scattered over the map (far trees): a cluster each (85 triangles' boxes reached across whole tiles, trace 2.4 ->
@@ -1026,6 +1029,12 @@ constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
 // too, NVIDIA's at once (:563). At a jump of the camera everything stays, where NVIDIA drops all it does not see (:549, :565):
 // it is the same battle; a new one is told by the loading screen.] Without it (Warhammer III's kept meshes) the old rules.
 constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
+// Grass in Ray Tracing at Every Ray (R-2509; older helpers ignore it): the frame's rays without colour (torches, also in fog and
+// smoke, the AO, a reflection's blocked or not) meet the blades as everything else, and no short ray of the AO's own asks them
+// (dlaa_helper/rt_scene.hlsli SceneRays). Without it they are met by the sun's rays and that short one alone. The add-on sends it
+// only where every blade in view is traced as it is drawn (rt_core.hpp GrassInEveryRay). It holds for every ray of the frame: a
+// Light Bounce or reflections request reads its frame's trace's.
+constexpr uint32_t RT_SCENE_GRASS_EVERY_RAY = 1u << 21;
 // The camera moved more than 3 m since the last traced frame in a host of Unreal's (rt_core Host::unreal; older helpers ignore it):
 // a placed instance this frame does not draw is gone, seen or not, where the Total War games keep it (RT_SCENE_OWN_MOTION) [NV:
 // dxvk-remix rtx_draw_call_tracker.cpp:549, its cut rtx_camera.cpp:126-128]. A mesh captured as drawn stays its 300 frames.
@@ -1071,6 +1080,9 @@ constexpr uint32_t RT_SCENE_SUN_SHEETS = 1u << 29;
 // Paths follow this trace in its frame: it finds the awnings, tents and banners that the screen shows for them (dlaa_helper/rt_seen_cloth.hlsl).
 // Older helpers ignore it: that cloth is solid to their first surface.
 constexpr uint32_t RT_SCENE_PATHS_FOLLOW = 1u << 31;
+// Far trees whose species the helper has baked (tree_species.h) come as placed cards every ray meets, and the 4th texel's w of a tree's rows
+// is how much of it the game does not show, a float's bits: 0 is whole. Without it their cards stay out, kept ones too.
+constexpr uint32_t RT_SCENE_CARDS = 1u << 24;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

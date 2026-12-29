@@ -6,7 +6,7 @@ build.ps1 writes into its headers (their #if 0 blocks). No GPU.
 A leaf without a micromap, or with its solid parts unknown opaque, is a non-opaque candidate: a query that culls those
 (RAY_FLAG_CULL_NON_OPAQUE, 128 in its template flags) and never asks again goes through it. RTXPT culls none
 (PathTracerBridgeDonut.hlsli:119-182); RTXDI only its conservative ray (RAB_VisibilityTest.hlsli:37).
-1. No culled query over all the solids and leaves (instance mask 197, NO_GRASS_SMOKE) in any kernel, but the direct light's
+1. No culled query over all the solids and leaves (instance mask 197, SOLID_THINGS, or one read at run time, SceneRays) in any kernel, but the direct light's
    conservative ray, which ends at its first hit (644, no other flags: rt_di_*, and rt_late_torches, whose reuse asks as the ground's
    picks were asked). It only picks: each kernel that lights by such a pick (LIGHTS) has a last ray to it that culls nothing.
 2. Must fail 1: the control build's paths, bounce, reflections and SHaRC (640) and its trace (644).
@@ -21,15 +21,15 @@ import re
 import sys
 
 ALLOCATE = re.compile(r'(%\d+) = call i32 @dx\.op\.allocateRayQuery2?\(i32 \d+, i32 (\d+)')
-TRACE = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle %\d+, i32 [%\w.]+, i32 (\d+),')
+TRACE = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle %\d+, i32 [%\w.]+, i32 (\d+|%[\w.]+),')
 CULL_NON_OPAQUE = 128
-NO_GRASS_SMOKE = 197
+SOLID_THINGS = 197
 CONSERVATIVE = ('rt_di_', 'rt_late_torches')
 CONSERVATIVE_FLAGS = 644
 LIGHTS = ('rt_di_shade', 'rt_late_torches')
 FIRST_HIT = 4
 FAULTY = ('rt_bounce', 'rt_path', 'rt_reflect', 'rt_sharc_update', 'rt_trace')
-MEETS = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle %\d+, i32 ([%\w.]+), i32 (\d+),')
+MEETS = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle %\d+, i32 ([%\w.]+), i32 (\d+|%[\w.]+),')
 COMMITS_BOX = re.compile(r'@dx\.op\.rayQuery_CommitProceduralPrimitiveHit\(i32 183, i32 (%\d+),')
 SOLIDS, SKIP_TRIANGLES, SKIP_BOXES = 1, 256, 512
 KNOW_BOXES = ('rt_ao_half', 'rt_bounce', 'rt_di_shade', 'rt_fog', 'rt_gi_', 'rt_lights', 'rt_path', 'rt_pt_', 'rt_pt_primary', 'rt_reflect',
@@ -39,6 +39,11 @@ KNOW_BOXES = ('rt_ao_half', 'rt_bounce', 'rt_di_shade', 'rt_fog', 'rt_gi_', 'rt_
 PASS_OVER = ('rt_di_shade', 'rt_fog', 'rt_hit_', 'rt_late_sun', 'rt_probe', 'rt_pt_primary', 'rt_smoke_light', 'rt_trace')
 
 
+def instances(mask):
+  """A ray's instance mask; one read at run time (SceneRays) holds at least the solids and leaves."""
+  return int(mask) if mask.isdigit() else SOLID_THINGS
+
+
 def boxes(listings, fault=''):
   """The flat soldiers' boxes: what is wrong with a query, and the kernels whose rays meet them."""
   wrong, knowing = [], set()
@@ -46,7 +51,7 @@ def boxes(listings, fault=''):
     for body in listing.split('\ndefine ')[1:]:
       flags, masks = {query: int(value) for query, value in ALLOCATE.findall(body)}, collections.defaultdict(int)
       for query, given, mask in MEETS.findall(body):
-        if not (given.isdigit() and int(given) & SKIP_BOXES): masks[query] |= int(mask)
+        if not (given.isdigit() and int(given) & SKIP_BOXES): masks[query] |= instances(mask)
       commits = set(COMMITS_BOX.findall(body))
       asked = {query for query in commits if masks[query] & SOLIDS}
       if fault in ('skipped', 'passed'): flags.update({query: flags[query] | SKIP_BOXES for query in asked})
@@ -68,7 +73,7 @@ def without_last_ray(listings, fault=False):
   for stem, listing in listings.items():
     if not stem.startswith(LIGHTS): continue
     flags = {query: int(value) | (CULL_NON_OPAQUE if fault else 0) for query, value in ALLOCATE.findall(listing)}
-    if not any(int(mask) == NO_GRASS_SMOKE and flags.get(query, 0) & (FIRST_HIT | CULL_NON_OPAQUE) == FIRST_HIT for query, mask in TRACE.findall(listing)):
+    if not any(instances(mask) == SOLID_THINGS and flags.get(query, 0) & (FIRST_HIT | CULL_NON_OPAQUE) == FIRST_HIT for query, mask in TRACE.findall(listing)):
       wrong.append(f'{stem}: lights by a pick without a last ray that asks the leaves')
   return wrong
 
@@ -81,7 +86,7 @@ def culled(folder):
     flags = dict(ALLOCATE.findall(listing))
     kernels += bool(flags)
     for handle, mask in TRACE.findall(listing):
-      if handle in flags and int(flags[handle]) & CULL_NON_OPAQUE and int(mask) == NO_GRASS_SMOKE:
+      if handle in flags and int(flags[handle]) & CULL_NON_OPAQUE and instances(mask) == SOLID_THINGS:
         found[header.stem] += 1
         others[header.stem] += int(flags[handle]) != CONSERVATIVE_FLAGS
   return found, others, kernels

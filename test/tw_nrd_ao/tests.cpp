@@ -31,8 +31,17 @@
 // With the drawn triangles' normals (R-2725, rt_scene.hlsli DrawnFace; runs "drawn", "drawn_open_share" and "half_drawn", the solid at 60
 // degrees at 45): a ray leaves the place itself on its own side, 1 / 65536 of the place's distance off it; a solid's under its triangle
 // counts as blocked, so 45 degrees leave (1 + cos 45) / 2 = 0.854 of the sky, and a plant's goes on from the other side.
+// Grass in Ray Tracing at Every Ray (R-2509, rt_scene.hlsli SceneRays: b0's word 0xDD): each blade a swaying one (0x10) with its still copy
+// (0x20) 10 cm behind it, still in front of where the wall's rays start (a blade 60 cm, the starts 45 cm off it). Runs "every_ray",
+// "every_ray_open_share", "drawn_every_ray", "half_every_ray": the blades met by the one ray over
+// its whole range and never the still copies; "sun_every_ray", with the blades once more 45 m toward the sun, past its grass ray's
+// 40 m: bit for bit the lower step's; "torch": a torch behind one card of each instance mask, by the light list's ray, RTXDI's (its quick
+// one and its last) and the fog's, and behind 4000 cards that let the ray through (NVIDIA's rays have no cap), there by the ambient's too; "blades": rays that leave a blade 2, 5 and 30 cm wide at 5, 30 and 60 m, traced as it is
+// drawn: at most 1 % meet that blade first; the traced one 1 cm off must show in every cell (5 %), a still copy 3 cm off in the
+// torches' at 5 and 30 m (4 %).
 // Prints FAIL <run>/<patch>: a line each. run.ps1 also runs it over changed copies of the shaders (its mutants).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [a run's name: that one alone, on the small picture]
+// RTXDI_INCLUDE: RTXDI's include folder (the "torch" run's DI kernels).
 // On the graphics card.
 #include <windows.h>
 #include <d3d12.h>
@@ -50,6 +59,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <future>
 #include <iterator>
 #include <limits>
@@ -83,6 +93,9 @@ constexpr uint8_t SOLIDS = 0x01;
 constexpr uint8_t LEAVES = 0x04;
 constexpr uint8_t PLACED_GRASS = 0x08;
 constexpr uint8_t CUT_OUTS = 0x40;
+constexpr uint8_t SWAYING_GRASS = 0x10;
+constexpr uint8_t STILL_COPY = 0x20;
+constexpr uint32_t EVERY_RAY = 0xDD000000u;  // b0's last word at Grass in Ray Tracing's Every Ray (rt_d3d12.hpp SettingsLast)
 constexpr uint32_t RECONSTRUCTED = 256u;
 constexpr uint32_t PATH_GUIDES = 64u;
 constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128u;
@@ -180,7 +193,8 @@ double SurfaceOffset(double camera_distance) { return 0.0029994224 + camera_dist
 Vec3 Across(const Vec3& normal) { return Normalize(Cross((std::abs(normal.y) < 0.9) ? UP : Vec3{0.0, 0.0, 1.0}, normal)); }
 
 constexpr double LEAF_THROUGH = 0.25;        // [NV: NRD-Sample Shared.hlsli:108]
-constexpr double GRASS_REACH = 0.5;  // rt_sun.hlsli GRASS_AMBIENT_RANGE
+constexpr double GRASS_REACH = 0.5;  // rt_scene.hlsli GRASS_AMBIENT_RANGE
+double grass_reach = GRASS_REACH;    // how far a run's rays meet grass (Every Ray: everywhere)
 
 // rt_scene.hlsli Random: pcg4d's second lane, 24 bits.
 double Random(uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
@@ -244,7 +258,7 @@ double Ray(const Patch& patch, const Vec3& drawn, double camera_distance, const 
     if (std::abs(closing) <= 1e-9) continue;
     const Vec3 to_middle = Add(square.middle, Scale(origin, -1.0));
     const double met = Dot(to_middle, square.normal) / closing;
-    if (met <= 0.0 || met >= nearest || (square.mask == PLACED_GRASS && met > GRASS_REACH)) continue;
+    if (met <= 0.0 || met >= nearest || (square.mask == PLACED_GRASS && met > grass_reach)) continue;
     const Vec3 off = Add(Scale(direction, met), Scale(to_middle, -1.0));
     if (std::abs(Dot(off, square.u)) <= square.half && std::abs(Dot(off, square.v)) <= square.half) nearest = met;
   }
@@ -326,7 +340,7 @@ double ExpectedHalf(const Patch& patch, const Vec3& normal, double range, bool g
   const Vec3 v = Cross(patch.side, u);
   const bool planar = std::max(std::abs(Dot(normal, u)), std::abs(Dot(normal, v))) <= 0.2;  // rt_scene.hlsli Planar
   const bool in_scene = grass || patch.mask != PLACED_GRASS;
-  const auto reach = [range](uint8_t mask) { return (mask == PLACED_GRASS) ? GRASS_REACH : range; };
+  const auto reach = [range](uint8_t mask) { return (mask == PLACED_GRASS) ? std::min(grass_reach, range) : range; };
   const auto part = [](double value) { return value - std::floor(value); };
   uint64_t open = 0;
   for (int index = 0; index < GRID * GRID; ++index) {
@@ -498,7 +512,7 @@ int main(int argc, char** argv) {
     return texels;
   };
 
-  // A pass of the helper's: its shader `file` (dlaa_helper's) with `defines`, its bindings from its reflection; the named
+  // A pass of the helper's: its shader `file` (dlaa_helper's; with a folder: the repository's, a test's probe) with `defines`, its bindings from its reflection; the named
   // ones bound to the given resources, the others null.
   struct Pass {
     ComPtr<ID3D12ShaderReflection> reflection;
@@ -509,11 +523,15 @@ int main(int argc, char** argv) {
     std::map<std::string, uint8_t*> mapped;
   };
   const auto make_pass = [&](const wchar_t* file, const std::vector<std::wstring>& defines, Pass* pass) {
-    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
+    const bool probe = std::wcschr(file, L'\\') != nullptr;
+    const std::wstring path = std::wstring(repository.begin(), repository.end()) + (probe ? L"\\" : L"\\src\\games\\twattila\\dlaa_helper\\") + file;
     ComPtr<IDxcBlobEncoding> source;
     if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return false;
     std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3"};
     for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
+    const char* const rtxdi = std::getenv("RTXDI_INCLUDE");
+    const std::wstring rtxdi_folder = (rtxdi != nullptr) ? std::wstring(rtxdi, rtxdi + std::strlen(rtxdi)) : L"";
+    if (probe && !rtxdi_folder.empty()) arguments.insert(arguments.end(), {L"-I", rtxdi_folder.c_str()});
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
     compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
@@ -636,7 +654,7 @@ int main(int argc, char** argv) {
                            .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = 1};
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / (components * 4)) : 1u};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = (resource != nullptr) ? resource->GetDesc().DepthOrArraySize : 1u};
@@ -752,6 +770,18 @@ int main(int argc, char** argv) {
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
   for (const auto& [key, corners] : triangles) instances.push_back(make_instance(corners, key.mask, key.mask == SOLIDS, key.clear));
   const ComPtr<ID3D12Resource> tlas = make_scene(instances);
+  // The same with every blade a swaying one and its still copy 10 cm behind it.
+  std::vector<D3D12_RAYTRACING_INSTANCE_DESC> swaying;
+  for (D3D12_RAYTRACING_INSTANCE_DESC instance : instances) {
+    const bool grass = instance.InstanceMask == PLACED_GRASS;
+    if (grass) instance.InstanceMask = SWAYING_GRASS;
+    swaying.push_back(instance);
+    if (!grass) continue;
+    instance.InstanceMask = STILL_COPY;
+    instance.Transform[2][3] += 0.1f;
+    swaying.push_back(instance);
+  }
+  const ComPtr<ID3D12Resource> swaying_tlas = make_scene(swaying);
 
   // The picture: a column a patch, its texels evenly over the patch's middle half.
   const uint32_t column = WIDTH / static_cast<uint32_t>(patches.size());
@@ -834,8 +864,9 @@ int main(int argc, char** argv) {
     bool mask = true;
     bool amd = false;
     bool at_place = false;  // with the drawn triangles' normals
+    bool every_ray = false;  // Grass in Ray Tracing: Every Ray, the blades swaying ones
   };
-  const std::array<Run, 14> runs = {{
+  const std::array<Run, 17> runs = {{
       {.name = "nvidia"},
       {.name = "quarter", .flags = AMBIENT_QUARTER},
       {.name = "campaign", .range = 0.12f},
@@ -850,6 +881,9 @@ int main(int argc, char** argv) {
       {.name = "amd", .amd = true},
       {.name = "drawn", .at_place = true},
       {.name = "drawn_open_share", .path_flags = PATH_AO_OPEN_SHARE, .range = 2.f, .at_place = true},
+      {.name = "every_ray", .every_ray = true},
+      {.name = "every_ray_open_share", .path_flags = PATH_AO_OPEN_SHARE, .range = 2.f, .every_ray = true},
+      {.name = "drawn_every_ray", .at_place = true, .every_ray = true},
   }};
   constexpr std::array<float, 16> VIEW_PROJECTION = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, -0.5f, 0.f, 0.f, 1.f, 0.f};  // view z: world z
   constexpr uint16_t BEFORE = 12345;  // what the signal held
@@ -865,8 +899,9 @@ int main(int argc, char** argv) {
     fill(ambient_signal.Get(), before.data(), 2);
     CHECK(execute());
     CHECK(turn_solid(run.at_place));
+    grass_reach = run.every_ray ? std::numeric_limits<double>::infinity() : GRASS_REACH;
     Pass* const pass = run.amd ? &amd_trace : &trace;
-    std::map<std::string, ID3D12Resource*> bound = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()},
+    std::map<std::string, ID3D12Resource*> bound = {{"scene", run.every_ray ? swaying_tlas.Get() : tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()},
                                                     {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()}, {"ambient_signal", ambient_signal.Get()},
                                                     {"geo_normals", run.at_place ? drawn_normals.Get() : nullptr}};
     if (!run.amd) bound["sun_blue_noise"] = run.mask ? mask.Get() : nullptr;  // AMD's build reads none: its rays are white
@@ -877,6 +912,7 @@ int main(int argc, char** argv) {
     set_uint(pass, "Settings", "ambient_rays", RAYS);
     set_uint(pass, "Settings", "width", WIDTH);
     set_uint(pass, "Settings", "height", HEIGHT);
+    set_uint(pass, "Settings", "settings_last", run.every_ray ? EVERY_RAY : 0u);
     set_constant(pass, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
     set_uint(pass, "Paths", "path_flags", run.path_flags);
     CHECK(dispatch(pass, WIDTH, HEIGHT));
@@ -962,16 +998,44 @@ int main(int argc, char** argv) {
     }
   }
 
+  // A square 2 m wide around the origin, facing z: the torch's cards and the blades, each an instance of it.
+  constexpr std::array<std::array<float, 3>, 6> CARD = {{{-1.f, -1.f, 0.f}, {1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, 1.f, 0.f}}};
+  kept.push_back(upload(CARD.data(), sizeof(CARD)));
+  const D3D12_RAYTRACING_GEOMETRY_DESC card_geometry = {
+      .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+      .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+      .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = kept.back()->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
+  const ComPtr<ID3D12Resource> card_structure = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &card_geometry});
+  // Cards that let every ray through (their record says smoke, rt_scene.hlsli AlphaPasses) one behind the other toward the camera from
+  // `first` on, then one that stops it: more than a ray with a cap of 64 or 256 would ask (past them the last card is culled with the others).
+  constexpr uint32_t DEEP_CARDS = 4000;
+  constexpr std::array<std::array<uint32_t, 4>, 2> RECORDS = {{{}, {0u, 0u, 4u << 16, 0u}}};
+  const ComPtr<ID3D12Resource> records = upload(RECORDS.data(), sizeof(RECORDS));
+  const auto deep_cards = [&](const Vec3& first, double half, uint8_t card) {
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> cards;
+    for (uint32_t index = 0; index <= DEEP_CARDS; ++index) {
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = (index < DEEP_CARDS) ? 1u : 0u, .InstanceMask = card, .Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE, .AccelerationStructure = card_structure->GetGPUVirtualAddress()};
+      instance.Transform[0][0] = instance.Transform[1][1] = static_cast<float>(half);
+      instance.Transform[2][2] = 1.f;
+      instance.Transform[0][3] = static_cast<float>(first.x);
+      instance.Transform[1][3] = static_cast<float>(first.y);
+      instance.Transform[2][3] = static_cast<float>(first.z - (index * 0.00005));
+      cards.push_back(instance);
+    }
+    return cards;
+  };
+
+
   // The sun under SIGMA: the nearest thing met, and the same bits from the build without NRD_AO_HIT_DISTANCE (rt_pt_primary has no
   // other one, and can be asked for SIGMA's distance too).
-  if (argc <= 3 || std::string(argv[3]) == "sun" || std::string(argv[3]) == "sun_cards") {
+  if (argc <= 3 || std::string(argv[3]) == "sun" || std::string(argv[3]) == "sun_cards" || std::string(argv[3]) == "sun_every_ray") {
     constexpr std::array<std::array<float, 4>, 3> SUN_BEHIND_CAMERA = {{{0.f, 0.f, -1.f, 1.f}}};
     fill(sun.Get(), SUN_BEHIND_CAMERA.data(), 16);
     CHECK(execute());
     const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
     // `smoke`: the smoke's scene (nullptr: none in the frame).
-    const auto sun_texels = [&](Pass* pass, ID3D12Resource* smoke) {
-      std::map<std::string, ID3D12Resource*> bound = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()},
+    const auto sun_texels = [&](Pass* pass, ID3D12Resource* smoke, ID3D12Resource* scene = nullptr, uint32_t settings_last = 0u) {
+      std::map<std::string, ID3D12Resource*> bound = {{"scene", (scene != nullptr) ? scene : tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()},
                                                       {"sun_rays", sun_rays.Get()}, {"sun_blue_noise", mask.Get()}};
       if (smoke != nullptr) bound["smoke_scene"] = smoke;
       bind_pass(pass, bound);
@@ -980,6 +1044,7 @@ int main(int argc, char** argv) {
       set_float(pass, "Settings", "sun_cone", 0.005f);
       set_uint(pass, "Settings", "width", WIDTH);
       set_uint(pass, "Settings", "height", HEIGHT);
+      set_uint(pass, "Settings", "settings_last", settings_last);
       set_constant(pass, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));  // the rays' start takes the depth buffer's error from it
       dispatch(pass, WIDTH, HEIGHT);
       const std::vector<uint8_t> bytes = read(sun_rays.Get(), 8);
@@ -1066,7 +1131,209 @@ int main(int argc, char** argv) {
                   lit / static_cast<double>(count), static_cast<unsigned long long>(count));
       failures += ok ? 0u : 1u;
     }
+    // Every Ray leaves the sun alone: its grass has a ray of its own, 40 m long, so blades 45 m on stop neither step's.
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> far_blades = instances;
+    for (D3D12_RAYTRACING_INSTANCE_DESC instance : instances) {
+      if (instance.InstanceMask != PLACED_GRASS) continue;
+      instance.Transform[2][3] = -45.f;
+      far_blades.push_back(instance);
+    }
+    if (plain_build.pipeline == nullptr) CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &plain_build));
+    const ComPtr<ID3D12Resource> far_scene = make_scene(far_blades);
+    const std::array<std::vector<std::array<float, 2>>, 2> lower = {sun_texels(&trace, nullptr, far_scene.Get()), sun_texels(&plain_build, nullptr, far_scene.Get())};
+    const std::array<std::vector<std::array<float, 2>>, 2> every = {sun_texels(&trace, nullptr, far_scene.Get(), EVERY_RAY), sun_texels(&plain_build, nullptr, far_scene.Get(), EVERY_RAY)};
+    for (size_t index = 0; index < patches.size(); ++index) {
+      uint64_t unlike = 0;
+      double lit = 0.0;
+      uint64_t count = 0;
+      for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
+        for (uint32_t x = static_cast<uint32_t>(index) * column + 2; x < (index + 1) * column - 2; ++x) {
+          const size_t texel = (size_t{y} * WIDTH) + x;
+          for (size_t form = 0; form < 2; ++form) unlike += (std::memcmp(&lower[form][texel], &every[form][texel], sizeof(lower[form][texel])) != 0) ? 1u : 0u;
+          lit += every[0][texel][0];
+          ++count;
+        }
+      }
+      // This one is in the open: a scene all in shade could not show a ray that meets the far blades.
+      const bool ok = unlike == 0 && (patches[index].name != "solid_with_grass_behind" || lit > 0.99 * static_cast<double>(count));
+      std::printf("%s sun_every_ray/%s: %llu texels unlike the lower step's, lit %.4f\n", ok ? "ok  " : "FAIL", patches[index].name.c_str(),
+                  static_cast<unsigned long long>(unlike), lit / static_cast<double>(count));
+      failures += ok ? 0u : 1u;
+    }
   }
+
+  if (argc <= 3 || std::string(argv[3]) == "torch") {
+    struct Kind {
+      const char* name;
+      const wchar_t* define;
+      const wchar_t* conservative = nullptr;
+    };
+    const ComPtr<ID3D12Resource> answers = texture(8, 8, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    for (const Kind& kind : {Kind{"list", L"PROBE_LIST"}, Kind{"rtxdi_quick", L"PROBE_DI", L"DI_CONSERVATIVE"}, Kind{"rtxdi_last", L"PROBE_DI"}, Kind{"fog", L"PROBE_FOG"}}) {
+      Pass probe;
+      std::vector<std::wstring> defines = {kind.define};
+      if (kind.define == std::wstring(L"PROBE_DI")) defines.insert(defines.end(), {L"PATH_REGIR", L"PATH_DI"});
+      if (kind.conservative != nullptr) defines.push_back(kind.conservative);
+      CHECK(make_pass(L"test\\tw_nrd_ao\\grass_probe.hlsl", defines, &probe));
+      const auto ask = [&](ID3D12Resource* scene, uint32_t word) {
+        constexpr std::array<float, 4> TORCH = {0.f, 0.f, 10.f, 5.f};
+        constexpr std::array<float, 4> WHITE = {1.f, 1.f, 1.f, 0.f};
+        std::map<std::string, ID3D12Resource*> bound = {{"scene", scene}, {"probe_answers", answers.Get()}};
+        if (kind.conservative == nullptr) bound["records"] = records.Get();
+        bind_pass(&probe, bound);
+        set_uint(&probe, "Settings", "settings_last", word);
+        set_uint(&probe, "Lights", "light_count", 1u);
+        set_constant(&probe, "Lights", "lights", TORCH.data(), sizeof(TORCH));
+        set_constant(&probe, "Lights", "light_colours", WHITE.data(), sizeof(WHITE));
+        std::array<std::array<float, 4>, 64> texels = {};  // not dispatched: no answer, which counts as wrong
+        if (!dispatch(&probe, 8, 8)) return texels;
+        const std::vector<uint8_t> bytes = read(answers.Get(), 16);
+        std::memcpy(texels.data(), bytes.data(), sizeof(texels));
+        return texels;
+      };
+      uint32_t wrong = 0;
+      uint32_t still_met = 0;
+      // 0x02, the smoke's: among the rays' instances at neither step.
+      for (const uint8_t card : {SOLIDS, uint8_t{0x02}, LEAVES, PLACED_GRASS, SWAYING_GRASS, STILL_COPY}) {
+        D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = card, .AccelerationStructure = card_structure->GetGPUVirtualAddress()};
+        instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
+        instance.Transform[2][3] = 10.25f;  // halfway between the torch and the places
+        const ComPtr<ID3D12Resource> scene = make_scene({instance});
+        for (const uint32_t word : {0u, EVERY_RAY, 0xFD000000u}) {
+          const std::array<std::array<float, 4>, 64> texels = ask(scene.Get(), word);
+          const bool blocked = (((word == 0u) ? 0xC5u : (word >> 24)) & card) != 0u;
+          const auto unlike = static_cast<uint32_t>(std::count_if(texels.begin(), texels.end(), [&](const auto& texel) { return texel[3] != 1.f || (texel[0] == 0.f) != blocked; }));
+          if (word == 0xFD000000u) {
+            still_met += (card == STILL_COPY && unlike == 0) ? 1u : 0u;  // the wrong byte, which must show
+          } else {
+            wrong += unlike;
+          }
+        }
+      }
+      const bool ok = wrong == 0 && still_met == 1;
+      std::printf("%s torch/%s: %u of 768 answers wrong; the still copy named by the byte 0xFD: %s\n", ok ? "ok  " : "FAIL", kind.name, wrong, (still_met == 1) ? "met" : "not met");
+      failures += ok ? 0u : 1u;
+      if (kind.conservative != nullptr) continue;  // its ray culls every card with an alpha test
+      // The deep cards between the torch and the places: a ray that meets such cards asks them all, the leaves' at both steps, the grass's at Every Ray alone.
+      uint32_t deep_wrong = 0;
+      for (const uint8_t card : {SWAYING_GRASS, LEAVES}) {
+        const ComPtr<ID3D12Resource> scene = make_scene(deep_cards({0.0, 0.0, 10.4}, 1.0, card));
+        for (const uint32_t word : {0u, EVERY_RAY}) {
+          const std::array<std::array<float, 4>, 64> texels = ask(scene.Get(), word);
+          deep_wrong += static_cast<uint32_t>(std::ranges::count_if(texels, [&](const auto& texel) { return texel[3] != 1.f || (texel[0] == 0.f) != (word != 0u || card == LEAVES); }));
+        }
+      }
+      std::printf("%s torch/%s_deep: %u of 256 answers wrong behind %u cards that let the ray through and one that does not\n", (deep_wrong == 0) ? "ok  " : "FAIL", kind.name, deep_wrong, DEEP_CARDS);
+      failures += (deep_wrong == 0) ? 0u : 1u;
+    }
+    // The same for the ambient's rays, by hit distance and by the open share: 64 texels of the first patch, under cards 1 km wide.
+    const ComPtr<ID3D12Resource> scene = make_scene(deep_cards(Add(Centre(0), {0.0, 0.0, -2.0}), 500.0, SWAYING_GRASS));
+    for (const bool share : {false, true}) {
+      uint32_t wrong = 0;
+      for (const uint32_t word : {0u, EVERY_RAY}) {
+        bind_pass(&trace, {{"scene", scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"ambient", ambient.Get()}, {"sun_blue_noise", mask.Get()}, {"records", records.Get()}});
+        set_uint(&trace, "Settings", "frame", FRAME);
+        set_uint(&trace, "Settings", "flags", AMBIENT_OCCLUSION | NRD_AMBIENT);
+        set_float(&trace, "Settings", "ambient_range", 1000.f);  // a hit 2 m away counts as next to nothing
+        set_uint(&trace, "Settings", "ambient_rays", RAYS);
+        set_uint(&trace, "Settings", "width", WIDTH);
+        set_uint(&trace, "Settings", "height", HEIGHT);
+        set_uint(&trace, "Settings", "settings_last", word);
+        set_constant(&trace, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
+        set_uint(&trace, "Paths", "path_flags", share ? PATH_AO_OPEN_SHARE : 0u);
+        CHECK(dispatch(&trace, 16, 16));
+        const std::vector<uint8_t> shown = read(ambient.Get(), 1);
+        for (uint32_t y = 2; y < 10; ++y) {
+          for (uint32_t x = 2; x < 10; ++x) {
+            const uint8_t value = shown[(size_t{y} * WIDTH) + x];
+            wrong += ((word == 0u) ? (value >= 250) : (value <= 25)) ? 0u : 1u;
+          }
+        }
+      }
+      std::printf("%s torch/ambient_%s_deep: %u of 128 texels wrong\n", (wrong == 0) ? "ok  " : "FAIL", share ? "share" : "distance", wrong);
+      failures += (wrong == 0) ? 0u : 1u;
+    }
+  }
+
+  if (argc <= 3 || std::string(argv[3]) == "blades") {
+    constexpr std::array<double, 3> WIDTHS = {0.02, 0.05, 0.3};
+    constexpr std::array<double, 3> DEPTHS = {5.0, 30.0, 60.0};
+    constexpr double HALF_HEIGHT = 0.3;
+    constexpr uint32_t PROBE_SIZE = 1152;  // 147456 rays of each kind a blade
+    const Vec3 side = LEANING;
+    const Vec3 across = Normalize(Cross(UP, side));
+    std::array<std::array<float, 4>, 9> middles = {};
+    std::array<std::array<float, 4>, 9> sides = {};
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> drawn;
+    for (uint32_t blade = 0; blade < 9; ++blade) {
+      const double half_width = WIDTHS[blade % 3] / 2.0;
+      const Vec3 middle = {3.0 * ((blade % 3) - 1.0), 0.4, DEPTHS[blade / 3]};
+      middles[blade] = {static_cast<float>(middle.x), static_cast<float>(middle.y), static_cast<float>(middle.z), static_cast<float>(half_width)};
+      sides[blade] = {static_cast<float>(side.x), static_cast<float>(side.y), static_cast<float>(side.z), static_cast<float>(HALF_HEIGHT)};
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = blade, .InstanceMask = SWAYING_GRASS, .AccelerationStructure = card_structure->GetGPUVirtualAddress()};
+      const std::array<Vec3, 4> columns = {Scale(across, half_width), Scale(UP, HALF_HEIGHT), side, middle};
+      for (size_t axis = 0; axis < 4; ++axis) {
+        instance.Transform[0][axis] = static_cast<float>(columns[axis].x);
+        instance.Transform[1][axis] = static_cast<float>(columns[axis].y);
+        instance.Transform[2][axis] = static_cast<float>(columns[axis].z);
+      }
+      drawn.push_back(instance);
+    }
+    const auto moved = [&](double metres) {
+      std::vector<D3D12_RAYTRACING_INSTANCE_DESC> all = drawn;
+      for (D3D12_RAYTRACING_INSTANCE_DESC& instance : all) {
+        instance.Transform[0][3] += static_cast<float>(side.x * metres);
+        instance.Transform[2][3] += static_cast<float>(side.z * metres);
+      }
+      return all;
+    };
+    Pass probe;
+    CHECK(make_pass(L"test\\tw_nrd_ao\\grass_probe.hlsl", {}, &probe));
+    const ComPtr<ID3D12Resource> counts = texture(3, 9, DXGI_FORMAT_R32_UINT);
+    // Each blade's share of a torch's rays and of the ambient's that meet the blade itself first.
+    const auto own_hits = [&](const std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& all, uint32_t word) {
+      constexpr std::array<uint32_t, 27> NONE = {};
+      const ComPtr<ID3D12Resource> scene = make_scene(all);
+      fill(counts.Get(), NONE.data(), 4);
+      execute();
+      bind_pass(&probe, {{"scene", scene.Get()}, {"probe_counts", counts.Get()}});
+      set_uint(&probe, "Settings", "frame", FRAME);
+      set_uint(&probe, "Settings", "settings_last", word);
+      set_constant(&probe, "Blades", "blade_middle", middles.data(), sizeof(middles));
+      set_constant(&probe, "Blades", "blade_side", sides.data(), sizeof(sides));
+      dispatch(&probe, PROBE_SIZE, PROBE_SIZE);
+      const std::vector<uint8_t> bytes = read(counts.Get(), 4);
+      std::array<std::array<uint32_t, 3>, 9> met = {};
+      std::memcpy(met.data(), bytes.data(), sizeof(met));
+      std::array<std::array<double, 2>, 9> shares = {};
+      for (size_t blade = 0; blade < 9; ++blade) {
+        for (size_t kind = 0; kind < 2; ++kind) shares[blade][kind] = (met[blade][0] != 0u) ? static_cast<double>(met[blade][kind + 1]) / met[blade][0] : -1.0;
+      }
+      return shares;
+    };
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> with_still = drawn;
+    for (D3D12_RAYTRACING_INSTANCE_DESC instance : moved(0.03)) {
+      instance.InstanceMask = STILL_COPY;
+      with_still.push_back(instance);
+    }
+    const auto same = own_hits(with_still, EVERY_RAY);
+    const auto off = own_hits(moved(0.01), EVERY_RAY);
+    const auto still = own_hits(with_still, 0xFD000000u);
+    CHECK(device->GetDeviceRemovedReason() == S_OK);
+    for (size_t blade = 0; blade < 9; ++blade) {
+      const bool ok = same[blade][0] >= 0.0 && same[blade][0] <= 0.01 && same[blade][1] <= 0.01 && off[blade][0] >= 0.05 && off[blade][1] >= 0.05;
+      std::printf("%s blades/%.0f cm at %.0f m: own blade first %.2f %% of a torch's rays, %.2f %% of the ambient's; fault, traced 1 cm off: %.2f %%, %.2f %%\n", ok ? "ok  " : "FAIL",
+                  WIDTHS[blade % 3] * 100.0, DEPTHS[blade / 3], same[blade][0] * 100.0, same[blade][1] * 100.0, off[blade][0] * 100.0, off[blade][1] * 100.0);
+      failures += ok ? 0u : 1u;
+    }
+    for (size_t depth = 0; depth < 3; ++depth) {
+      const double torch = (still[depth * 3][0] + still[depth * 3 + 1][0] + still[depth * 3 + 2][0]) / 3.0;
+      const bool ok = torch >= 0.04 || depth == 2;
+      std::printf("%s blades/fault, the still copies 3 cm off met too, at %.0f m: %.2f %% of a torch's rays\n", ok ? "ok  " : "FAIL", DEPTHS[depth], torch * 100.0);
+      failures += ok ? 0u : 1u;
+    }
+  }
+
   // The half-size pass.
   constexpr double HALF_RANGE = 10.0;
   constexpr uint32_t HALF_RAYS = 64;
@@ -1078,12 +1345,15 @@ int main(int argc, char** argv) {
     bool grass = true;
     bool at_place = false;
     bool every = false;
+    bool every_ray = false;
   };
   Pass every_pixel;
-  for (const auto& [run, grass, at_place, every] : {HalfRun{.name = "half"}, HalfRun{.name = "half_no_grass", .grass = false}, HalfRun{.name = "half_drawn", .at_place = true},
-                                                    HalfRun{.name = "every", .every = true}, HalfRun{.name = "every_no_grass", .grass = false, .every = true}, HalfRun{.name = "every_drawn", .at_place = true, .every = true}}) {
+  for (const auto& [run, grass, at_place, every, every_ray] : {HalfRun{.name = "half"}, HalfRun{.name = "half_no_grass", .grass = false}, HalfRun{.name = "half_drawn", .at_place = true},
+                                                    HalfRun{.name = "every", .every = true}, HalfRun{.name = "every_no_grass", .grass = false, .every = true}, HalfRun{.name = "every_drawn", .at_place = true, .every = true},
+                                                    HalfRun{.name = "half_every_ray", .every_ray = true}}) {
     if (argc > 3 && run != argv[3]) continue;
     CHECK(turn_solid(at_place));
+    grass_reach = every_ray ? std::numeric_limits<double>::infinity() : GRASS_REACH;
     if (half.pipeline == nullptr) {
       CHECK(make_pass(L"rt_ao_half.hlsl", {}, &half));
       CHECK(make_pass(L"rt_ao_half.hlsl", {L"MUTANT_AO_HALF_ONE_START"}, &half_one_start));
@@ -1102,7 +1372,7 @@ int main(int argc, char** argv) {
     std::copy_if(instances.begin(), instances.end(), std::back_inserter(seen), [&, with_grass = grass](const auto& instance) {
       return (with_grass || instance.InstanceMask != PLACED_GRASS) && (instance.InstanceMask != LEAVES || instance.InstanceContributionToHitGroupIndex != CLEAR_INSTANCE);
     });
-    const ComPtr<ID3D12Resource> half_scene = make_scene(seen);
+    const ComPtr<ID3D12Resource> half_scene = make_scene(every_ray ? swaying : seen);
     const uint32_t half_width = WIDTH / 2;
     const uint32_t half_height = HEIGHT / 2;
     const ComPtr<ID3D12Resource> ao_raw = texture(half_width, half_height, DXGI_FORMAT_R16_UNORM);
@@ -1112,7 +1382,7 @@ int main(int argc, char** argv) {
       const Patch& patch = patches[index];
       if (patch.sun_alone) continue;
       const std::array<std::array<float, 4>, 3> camera = {{{}, {static_cast<float>(Centre(index).x), 0.f, 0.f, 1.f}, {}}};
-      const auto texels = [&, normals = at_place ? drawn_normals.Get() : nullptr](Pass* pass) {
+      const auto texels = [&, normals = at_place ? drawn_normals.Get() : nullptr, settings_last = every_ray ? EVERY_RAY : 0u](Pass* pass) {
         fill(sun.Get(), camera.data(), 16);
         execute();
         bind_pass(pass, {{"scene", half_scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ao_raw", ao_raw.Get()}, {"geo_normals", normals}});
@@ -1121,6 +1391,7 @@ int main(int argc, char** argv) {
         set_uint(pass, "Settings", "ambient_rays", HALF_RAYS);
         set_uint(pass, "Settings", "width", WIDTH);
         set_uint(pass, "Settings", "height", HEIGHT);
+        set_uint(pass, "Settings", "settings_last", settings_last);
         set_constant(pass, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
         set_uint(pass, "AoHalf", "half_width", half_width);
         set_uint(pass, "AoHalf", "half_height", half_height);

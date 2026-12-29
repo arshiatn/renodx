@@ -2076,6 +2076,9 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
     {.hash = 0xCABCB9D1, .layout = twattila::rt_material::Layout::LEAF, .rest = {__rt_capture_leaf_rest_ground_values, __rt_capture_leaf_rest_upright_values}, .rows = __rt_rows_tree_values, .upright_rows = __rt_rows_tree_upright_values},
     {.hash = 0xF3741248, .layout = twattila::rt_material::Layout::GRASS, .capture = __rt_capture_grass_sm5_values, .rows = __rt_rows_grass_values},
     {.hash = 0x01FA9CDE, .layout = twattila::rt_material::Layout::GRASS, .capture = __rt_capture_grass_sm4_values, .rows = __rt_rows_grass_values},
+    {.hash = 0x4D50E1C7, .layout = twattila::rt_material::Layout::BILLBOARD, .rows = __rt_rows_far_tree_values},
+    {.hash = 0x398BD3DF, .layout = twattila::rt_material::Layout::BILLBOARD, .rows = __rt_rows_far_tree_values},
+    {.hash = 0xB2585ABA, .layout = twattila::rt_material::Layout::BILLBOARD, .rows = __rt_rows_far_tree_values},
     {.hash = 0x924D7813, .layout = twattila::rt_material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
     {.hash = 0x819A414C, .layout = twattila::rt_material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
     {.hash = 0x4657DA8A, .layout = twattila::rt_material::Layout::CAMPAIGN_TREE, .capture = __rt_capture_campaign_tree_values, .rows = __rt_rows_campaign_tree_values},
@@ -2175,10 +2178,10 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     // token and dcl_globalFlags differ (tools/tw/attila_gaps/atg_cards_bytes.txt; no trace drew them: level B).
     {.hash = 0x1B9E7692, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .standing_cards = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
     {.hash = 0xE42AE09F, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .standing_cards = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
-    // Far trees' billboards: the same, each showing the tree from the sun.
-    {.hash = 0x4D50E1C7, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
-    {.hash = 0x398BD3DF, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
-    {.hash = 0xB2585ABA, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
+    // Far trees' billboards: the same, each showing the tree from the sun; a tree with baked cards placed (Far Trees in Ray Tracing at Every Ray).
+    {.hash = 0x4D50E1C7, .capture_shader = __rt_capture_billboard, .card_rows_shader = __rt_rows_far_tree, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
+    {.hash = 0x398BD3DF, .capture_shader = __rt_capture_billboard, .card_rows_shader = __rt_rows_far_tree, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
+    {.hash = 0xB2585ABA, .capture_shader = __rt_capture_billboard, .card_rows_shader = __rt_rows_far_tree, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
     // The campaign's plants and forests, and its trees: placed like the battle's, no wind.
     {.hash = 0x924D7813, .capture_shader = __rt_capture_campaign_vegetation, .rows_shader = __rt_rows_campaign_vegetation, .foliage = true, .still = true},
     {.hash = 0x819A414C, .capture_shader = __rt_capture_campaign_vegetation, .rows_shader = __rt_rows_campaign_vegetation, .foliage = true, .still = true},
@@ -5605,7 +5608,8 @@ bool AttachAddon() {
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
   // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. 17, Torch Light in Path-Traced GI on (15
-  // and 16 were never used). 18 is gone (ReflectionOcclusionRevision clears its key). 19, Torch Light at Real.
+  // and 16 were never used). 18 is gone (ReflectionOcclusionRevision clears its key). 19, Torch Light at Real. 21, Far Trees in Ray Tracing
+  // (its line; 20 is another branch's and comes into a build before it or with it, or it never runs where 21 has).
   // A later port default change takes the next number, its line after the last one's: a lower number
   // after a higher one never runs. The battle rows measured in the game (R-1542) count under a key of
   // their own, BattleRowsRevision, by the same rule: 1, the first three on; 2, Soldier Pack on Several Cores, Early Soldier Sort
@@ -5716,6 +5720,11 @@ bool AttachAddon() {
     });
     // The reflections' occlusion has no setting any more: nothing reads what either row saved.
     twattila::graphics_page::ClearSavedRows(1, {"RayTracedSpecularOcclusion", "PathTracedReflectionOcclusion"}, "ReflectionOcclusionRevision");
+    // 21, Far Tree Shadows became Far Trees in Ray Tracing: a saved On is no choice between Sun Only and Every Ray, a saved Off stays.
+    twattila::graphics_page::ClearSavedRows(21, {"RayTracedFarTreeShadows"}, "Attila64SettingsRevision", [](const std::string& preset) {
+      float saved = 1.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedFarTreeShadows", saved) && saved == 0.f;
+    });
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).
     twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");
@@ -5911,6 +5920,10 @@ bool AttachAddon() {
       host.record_surface = twattila::torch_di_host::RecordSurface;
     }
 #endif
+    // The game's blades shrink with their distance, to nothing at 100 m x Grass Height Distance (grass00_0xF3741248.vs_5_0.hlsl), and
+    // leave the rays there [NV: dx12_forest_ray_tracing scattered_objects_write_instances.comp.hlsl:870-875, shrunk toward its own end,
+    // then gone]. Under 5 % of their height a traced copy, pressed down as a whole, lies under the ground [OURS OP-455: that share].
+    host.grass_end = [] { return 95.f * twattila::grass_fade::internal::height_distance.load(std::memory_order_relaxed); };
     // With the page's `.unified` (the slider's place).
     twattila::rt_scene::internal::unified_installed = twattila::dlaa_bridge::RT_UNIFIED_PATHS;
   } else {

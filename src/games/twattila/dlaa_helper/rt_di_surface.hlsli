@@ -299,7 +299,7 @@ bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
     start_card = face.soldier - 1u;
     const bool blocked = OCCLUDED_KIND_A_FROM(start, to_point / max(reach, 1e-6f), RayBegin(face, SHADE_RAY_OFFSET),
                                               any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET),
-                                              NO_GRASS_SMOKE);
+                                              SceneRays());
     start_card = card_before;
     return !blocked;
   }
@@ -329,12 +329,12 @@ bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
 #if defined(LAST_SCENE_PASS) || defined(DI_GRADIENT)
   if (last) {
     ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
-    query.TraceRayInline(scene_previous, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+    query.TraceRayInline(scene_previous, RAY_FLAG_NONE, SceneRays(), ray);
   } else {
-    query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+    query.TraceRayInline(scene, RAY_FLAG_NONE, SceneRays(), ray);
   }
 #else
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, SceneRays(), ray);
 #endif
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
@@ -347,7 +347,7 @@ bool DiVisibleExact(float3 origin, float3 light_point) {
   const float3 to_light = light_point - origin;
   const float light_distance = length(to_light);
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
-  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), SceneRays());
 }
 #endif
 

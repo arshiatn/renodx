@@ -81,7 +81,20 @@ $mutants = @(
   @('campaign/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '        ao_ray.TMax = NRD_RAY_REACH;', ''),  # rays ended at the range
   @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '        reached += 0.5f * ReblurCompressed(met ? ao_ray.TMax : 1e30f, ray_range);', '        reached += ao_ray.TMax / ray_range;'),  # the old library's
   @('amd/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '        reached += ao_ray.TMax / ray_range;', '        reached += 0.5f * ReblurCompressed(ao_ray.TMax, ray_range);'),  # AMD's own changed with NRD's
-  @('amd/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'nrd_signal = reached_nrd / ambient_rays;', 'nrd_signal = 2.f * ambient_visibility;')
+  @('amd/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'nrd_signal = reached_nrd / ambient_rays;', 'nrd_signal = 2.f * ambient_visibility;'),
+  # Grass in Ray Tracing (R-2509).
+  @('every_ray/solid_before_grass', 'rt_scene.hlsli', 'return (instances != 0u) ? instances : SOLID_THINGS;', 'return SOLID_THINGS;'),  # the lower step called Every Ray
+  @('torch/fog', 'rt_scene.hlsli', 'return (instances != 0u) ? instances : SOLID_THINGS;', 'return (instances == 1u) ? instances : SOLID_THINGS;'),  # as above, b0's word still read: this run writes it
+  @('every_ray/solid_before_grass', 'rt_scene.hlsli', 'return (instances != 0u) ? instances : SOLID_THINGS;', 'return (instances != 0u) ? (instances | 0x20u) : SOLID_THINGS;'),  # the still copies too
+  @('torch/list', 'rt_lights.hlsli', 'VisibilityReach(reach, SHADE_RAY_OFFSET), SceneRays());', 'VisibilityReach(reach, SHADE_RAY_OFFSET), ((SceneRays() == 1u) ? SceneRays() : SOLID_THINGS));'),  # one kind of ray left at the lower step
+  @('every_ray/solid_before_grass', 'rt_trace.cs_6_5.hlsl', 'if (AMBIENT_GRASS && !GrassInEveryRay()) {', 'if (AMBIENT_GRASS) {'),  # the short ray to the still copies beside it
+  @('half_every_ray/blade_up_normal', 'rt_ao_half.hlsl', ' && !GrassInEveryRay()', ''),
+  @('sun_every_ray/solid_with_grass_behind', 'rt_sun_pixel.hlsli', 'SUN_RAYS_GRASS_APART, unselfed ? sheet : NO_SHEET, start_t_min)', 'SceneRays(), unselfed ? sheet : NO_SHEET, start_t_min)'),  # the sun's ray given the row
+  @('torch/list_deep', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  for (uint query##_asked = 0u; query##_asked < 256u && query.Proceed(); ++query##_asked) { \'),  # a cap of 256 candidates again
+  @('torch/fog_deep', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  for (uint query##_asked = 0u; query##_asked < 256u && query.Proceed(); ++query##_asked) { \'),  # a cap of 256 candidates again
+  @('torch/ambient_distance_deep', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  for (uint query##_asked = 0u; query##_asked < 256u && query.Proceed(); ++query##_asked) { \'),  # a cap of 256 candidates again
+  @('torch/ambient_share_deep', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  for (uint query##_asked = 0u; query##_asked < 256u && query.Proceed(); ++query##_asked) { \'),  # a cap of 256 candidates again
+  @('blades/2 cm at 5 m', 'rt_scene.hlsli', '((dot(direction, face) >= 0.f) ? face : -face)', '((dot(direction, face) >= 0.f) ? -face : face)')  # from the wrong side of the drawn triangle
 )
 
 $mutants = @($mutants | Where-Object { $_[0].StartsWith($Only) })
@@ -96,6 +109,8 @@ function Invoke-Mutants([scriptblock]$Each) {
     New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
     Copy-Item -LiteralPath $file.FullName -Destination $target -Force
   }
+  New-Item -ItemType Directory -Force -Path (Join-Path $tree 'test\tw_nrd_ao') | Out-Null
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'grass_probe.hlsl') -Destination (Join-Path $tree 'test\tw_nrd_ao') -Force
   foreach ($mutant in $mutants) {
     $patch = $mutant[0]
     for ($at = 1; $at -lt $mutant.Count; $at += 3) {
@@ -111,6 +126,8 @@ function Invoke-Mutants([scriptblock]$Each) {
     }
   }
 }
+$env:RTXDI_INCLUDE = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd\Include'  # grass_probe.hlsl's DI kernels
+if (-not (Test-Path -LiteralPath $env:RTXDI_INCLUDE)) { throw "No $env:RTXDI_INCLUDE`: configure the build first (it fetches RTXDI)" }
 if ($CompileOnly) {
   $env:RENODX_TW_TRANSLATE_AHEAD = '1'
   $all = Join-Path $testBuild 'ahead_every_run.txt'

@@ -132,14 +132,14 @@ cbuffer Settings : register(b0) {
   // reflections' request, which reads no such range: ReblurHitDistanceParameters' A.
   float grass_shadow_range;
   uint light_tile_row;       // the light mask's tiles' first row (v31, rt_lights; 0: none)
-  uint settings_last;        // bits 0 to 7: `smooth_edges`; lab builds: a harness seed
+  uint settings_last;        // bits 24 to 31: SceneRays' instances (0: nobody wrote them); 0 to 7: `smooth_edges`; lab builds: a harness seed in 0 to 23
 };
 
 // `smooth_edges`: Smooth Shadow Edges (SMOOTH_EDGES_*, 0: off), read only in a helper built for it (SMOOTH_EDGES_BUILD through build.ps1's
 // RENODX_TW_CONTROL_DEFINES) until the row is a player's: the constant 0 takes the lift out of the rays' kernels.
 #if defined(NOISE_SEED_TERM)
 #define smooth_edges 0u
-#define noise_seed settings_last  // lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED (0: the game's noise), InterleavedGradientNoise's term
+#define noise_seed (settings_last & 0xFFFFFFu)  // lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED (0: the game's noise), InterleavedGradientNoise's term
 static const float NOISE_SEED_SLOPE = 1.f / 128.f;  // a seed's IGN tilt: at most half this many cycles a pixel each way (igs_spec.md)
 #elif defined(SMOOTH_EDGES_BUILD) || defined(TEST_LIFT_PLANTED)
 #define smooth_edges (settings_last & 0xFFu)
@@ -874,32 +874,41 @@ static const float SMOKE_UNSEEN = 1.f / 1024.f;
 static const float SMOKE_FAINT = 0.05f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the leaves' meshes 4; the smoke's 2 is in a structure of its own,
-// smoke_scene, and in this one table cloth has it beside its 1): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
-// a second ray, the sun's and the fog's the smoke with one in its structure. All at once (ALL_INSTANCES): the reference
-// alone. Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
+// smoke_scene, and in this one table cloth has it beside its 1). The rays without colour meet what SceneRays says; the sun's meet grass with a second ray, the sun's and the fog's
+// the smoke with one in its structure. All at once (ALL_INSTANCES): the reference alone. Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
 static const uint TABLE_CLOTH = 0x02u;  // in the main structure: awnings, tents and banners (TableCloth), solids besides, for rt_seen_cloth.hlsl's ray
-// In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
+// In the smoke's own TLAS beside it: the sprite soldiers and the far trees without baked cards, which only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
 static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;
-// Grass's instances (0x08 placed and shown, 0x10 the swaying grass's cluster BLAS, 0x20 the still copies of what sways there)
-// met only by the sun's rays (GRASS) and the ambient's short ones (GRASS_STILL: contact shade needs no sway, and these
-// blades' rays cost a quarter of the clusters', ATN's river: 4 ms of the paths): the point lights', the fog's, the Light
-// Bounce's, the paths' and the reflections' pass it (most of a frame's rays crossed whole fields of it: ATN's 2026-10-29
-// profile, a 4K harness field of 3721 patches: reflections 11 ms). [OURS OP-267, until one ray meets everything as in RTXPT.]
+// Grass's instances: 0x08 placed and shown, 0x10 the swaying grass's cluster BLAS, 0x20 the still copies of what sways there.
+// Grass in Ray Tracing at Sun and Contact: met only by the sun's rays (GRASS) and the ambient's short ones (GRASS_STILL: contact
+// shade needs no sway, and these blades' rays cost a quarter of the clusters', ATN's river: 4 ms of the paths); the other rays pass
+// it (most of a frame's rays crossed whole fields of it: ATN's 2026-10-29 profile, a 4K harness field of 3721 patches: reflections
+// 11 ms) [OURS OP-267: at that step, and the rays of PATH_RAYS_UNTIL_ROUND_2 at both]. At Every Ray: SceneRays, below.
 static const uint NO_GRASS = 0xC7u;
-static const uint NO_GRASS_SMOKE = 0xC5u;
 // Metres toward the sun from a point in the air (the fog's, the smoke's), as from the ground (rt_sun.hlsli SunRay): a hill 1,500 m away shades both
 // [NV: dx12_forest_ray_tracing 86e32b7 fog_common.h:335; RTX Remix a437ee8 distant_light.slangh:78 has 100,000].
 static const float AIR_SUN_RANGE = 10000.f;
 static const uint GRASS = 0x18u;
 static const uint GRASS_STILL = 0x28u;
+// Everything but grass and smoke, by the reason a ray asks for it. SOLID_THINGS: it never means grass (what a surface stands on,
+// the lower step's rays). SUN_RAYS_GRASS_APART: the sun's at both steps, whose grass has a ray of its own (25 cm late, 2.5 m high, 40 m
+// long: the game's grass shadows; own_parts.md OP-063). PATH_RAYS_UNTIL_ROUND_2: the paths', the Light Bounce's and the reflections' rays with colour, their checks
+// and their hits' sun and torch rays, which meet grass all together or not at all: else dark ground without the blades' own light
+// [OURS OP-267 until then; NV: every ray, dx12_forest_ray_tracing raytrace_cull_mask.h:73-74].
+static const uint SOLID_THINGS = 0xC5u;
+static const uint SUN_RAYS_GRASS_APART = SOLID_THINGS;
+static const uint PATH_RAYS_UNTIL_ROUND_2 = SOLID_THINGS;
 // A static solid cut-out's instances (rt_d3d12.hpp CUT_OUT_INSTANCE: a rigid mesh the game alpha-tests): every ray that
 // meets the solids meets them, alpha-tested; the rays that cull alpha tests ask them apart (OccludedSolid).
 static const uint CUT_OUTS = 0x40u;
 static const uint SOLIDS = 0x01u;  // the flat soldiers' boxes among them
+// A far tree's three still cards (rt_place CARD_INSTANCE): every ray that meets solids meets them, their micromaps decide. Only a ray that looks
+// for the solid shape a pixel shows leaves them out: the game draws one card turned to the camera there, these stand elsewhere.
+static const uint CARDS = 0x80u;
 // Metres: grass's share of the ambient's rays (the AO's and PT AO's). LAB_GRASS_AMBIENT_RANGE=<metres> (tests only, a lab
 // helper's RENODX_TW_CONTROL_DEFINES): NR11's truth for the screen AO, which sees grass at its real size (R-2354).
 #if defined(LAB_GRASS_AMBIENT_RANGE)
@@ -907,6 +916,16 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 #else
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
+
+// The instances a ray without colour meets (a torch's shadow, in the fog and smoke too, the ambient's, a reflection's blocked or
+// not): b0's byte (rt_d3d12.hpp SettingsLast). Every Ray: all but the smoke's and the still copy of a swaying blade, which stands
+// there once already [NV: dx12_forest_ray_tracing raytrace_cull_mask.h:73-74, every ray meets the grass; RTXPT
+// PathTracerBridgeDonut.hlsli:119-182]. 0: a dispatch nobody told, the lower step.
+static uint SceneRays() {
+  const uint instances = settings_last >> 24u;
+  return (instances != 0u) ? instances : SOLID_THINGS;
+}
+static bool GrassInEveryRay() { return (SceneRays() & GRASS) != 0u; }
 
 // How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_UNSEEN, less far for a thin puff.
 // rt_scene_data makes its square only as large, so that few rays ask what lets all light through [NVIDIA: 3D Gaussian Ray Tracing,
@@ -1093,13 +1112,17 @@ bool OccludedSolid(float3 origin, float3 direction, float range, float t_min = 0
   ray.TMin = t_min;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, PATH_RAYS_UNTIL_ROUND_2, ray);
   query.Proceed();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS, t_min);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS | CARDS, t_min);
 }
 
 // The rays of the Light Bounce, the paths and the reflections: the nearest pass, by the micromaps' four states whatever Fast Leaf Shadows says.
-#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, RAY_FLAG_NONE, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE)
+#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, RAY_FLAG_NONE, ray, RAY_FLAG_NONE, PATH_RAYS_UNTIL_ROUND_2)
+// The same among `instances` alone.
+#define TRACE_SURFACE_OF(query, ray, instances) TRACE_TESTED(query, RAY_FLAG_NONE, ray, RAY_FLAG_NONE, instances)
+// The surface the pixel itself shows, asked by a short ray across it: no far tree's cards.
+#define TRACE_SHOWN_SURFACE(query, ray) TRACE_SURFACE_OF(query, ray, SOLID_THINGS & ~CARDS)
 
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
 // found, the paths' and the reflections' (their validation, reuse, shift and final rays). src: Lin et al. 2022, "Generalized
@@ -1111,8 +1134,8 @@ bool OccludedSolid(float3 origin, float3 direction, float range, float t_min = 0
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
 #define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) OccludedSolid((origin), (direction), (range), (t_min))
 #else
-#define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
-#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE, (t_min))
+#define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), PATH_RAYS_UNTIL_ROUND_2)
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) Occluded((origin), (direction), (range), PATH_RAYS_UNTIL_ROUND_2, (t_min))
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
@@ -1224,13 +1247,13 @@ SurfaceHit TraceSurface(RayDesc ray) {
   }
 #else
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
-  solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  solid.TraceRayInline(scene, RAY_FLAG_NONE, PATH_RAYS_UNTIL_ROUND_2, ray);
   solid.Proceed();
   if (solid.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, solid)
     ray.TMax = hit.ray_t;
   }
-  TRACE_NEAREST(cut_out, ray, CUT_OUTS)
+  TRACE_NEAREST(cut_out, ray, CUT_OUTS | CARDS)
   if (cut_out.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, cut_out)
   }
@@ -1247,7 +1270,7 @@ SurfaceHit TraceSurface(RayDesc ray) {
 #define HIT_CARD(query) NO_CARD  // its query skips the boxes
 #define TRACE_SURFACE(query, ray)                                                    \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query; \
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, (ray));                 \
+  query.TraceRayInline(scene, RAY_FLAG_NONE, PATH_RAYS_UNTIL_ROUND_2, (ray));        \
   query.Proceed();
 #endif
 
