@@ -392,7 +392,7 @@ class Cards {
       uint32_t first_vertex, cards, record, first_instance, box_low, box_high;
     } const dispatch = {FIRST_WORD, count, 1, first, static_cast<uint32_t>(box_->GetGPUVirtualAddress()), static_cast<uint32_t>(box_->GetGPUVirtualAddress() >> 32)};
     const std::array<float, 4> places = {static_cast<float>(eye_[0]), static_cast<float>(eye_[1]), static_cast<float>(eye_[2]), 0.f};
-    if (!gpu_->Run(Built("src\\games\\twattila\\dlaa_helper\\rt_cards.hlsl", {}), {{"vertex_positions", {corners_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(corners.size() * 4)}},
+    if (!gpu_->Run(Built("src\\games\\twattila\\dlaa_helper\\rt_cards.hlsl", {}), {{"scene_pieces[0]", {corners_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(corners.size() * 4)}},
                               {"instances", {instances_.Get(), DXGI_FORMAT_UNKNOWN, first + count, 64}}},
                    {{"Dispatch", Bytes(dispatch)}, {"Places", Bytes(places)}}, {(count + 63) / 64, 1, 1})) {
       Stop("rt_cards did not run");
@@ -456,7 +456,7 @@ class Cards {
         {"records", {records_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, 2}},
         {"position_pool", {pool_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(pool_->GetDesc().Width / 4)}},
         {"uv_pool", {words_.Get(), DXGI_FORMAT_R32_UINT, static_cast<UINT>(words_->GetDesc().Width / 4)}},
-        {"scene_vertices", {corners_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(corners_->GetDesc().Width / 4)}},
+        {"scene_pieces[0]", {corners_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(corners_->GetDesc().Width / 4)}},
         {"hit_texture_table", {table_.Get(), DXGI_FORMAT_UNKNOWN, 2, sizeof(HitTextureEntry)}},
         {"hit_texture_views", {picture_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM}},
         {"positions", {positions_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},

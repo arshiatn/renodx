@@ -1,6 +1,5 @@
 # The helper's shaders of the test: rt_place and rt_kept_boxes as they are, rt_place with one planted fault and as it was before
-# RT_PLACE_LISTED (B16). rt_kept_boxes must be the same bytes as before. And rt_core.hpp as it was before, for streams.cpp's second program
-# (base.yaml, the compiler's file overlay).
+# RT_PLACE_LISTED (B16). And rt_core.hpp as it was before, for streams.cpp's second program (base.yaml, the compiler's file overlay).
 # shaders.py <repository> <out folder> <dxc.exe>
 import json, os, pathlib, re, shutil, subprocess, sys
 
@@ -10,7 +9,6 @@ FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsl
 BASE = "462df8f7a"  # the last commit without RT_PLACE_LISTED
 BUILDS = [
     ("KEPT_BOXES", "rt_kept_boxes", None),
-    ("KEPT_BOXES_BASE", "rt_kept_boxes", BASE),
     ("PLACE", "rt_place", None),
     ("PLACE_BASE", "rt_place", BASE),
     # B6: the claim asked for things of the list, too.
@@ -23,11 +21,10 @@ def compiled(name, kernel, cache=True):
     return (out / f"{name.lower()}.cso").read_bytes()
 
 
-made = {}
 for name, kernel, change in BUILDS:
     folder = out / "shaders" / name
     folder.mkdir(parents=True, exist_ok=True)
-    for file in FILES + ([] if change == BASE else ["rt_fade_word.hlsli"]):  # BASE has none
+    for file in FILES + ([] if change == BASE else ["rt_fade_word.hlsli", "rt_scene_pieces.hlsli", "rt_corner_places.h"]):  # BASE has none
         if change == BASE:
             (folder / file).write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:{FOLDER}/{file}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
         else:
@@ -37,28 +34,16 @@ for name, kernel, change in BUILDS:
         # left to differ is RT_PLACE_LISTED's.
         text = (folder / f"{kernel}.cs_6_5.hlsl").read_text(encoding="utf-8")
         text, typed = re.subn(r"\bBuffer<float4>( vertex_positions)", r"ByteAddressBuffer\1", text)
-        text, threes = re.subn(r"vertex_positions\[([^\]]+)\]\.xyz", r"asfloat(vertex_positions.Load3((\1) * 16u))", text)
         text, fours = re.subn(r"vertex_positions\[([^\]]+)\]", r"asfloat(vertex_positions.Load4((\1) * 16u))", text)
-        if (typed, threes, fours) != (1, 1 if kernel == "rt_kept_boxes" else 0, 3):
-            sys.exit(f"{name}: {typed} declarations, {threes} and {fours} reads of its vertices")
+        if (typed, fours) != (1, 3):
+            sys.exit(f"{name}: {typed} declarations and {fours} reads of its vertices")
         (folder / f"{kernel}.cs_6_5.hlsl").write_text(text, encoding="utf-8")
     if isinstance(change, tuple):
         text = (folder / f"{kernel}.cs_6_5.hlsl").read_text(encoding="utf-8")
         if text.count(change[0]) != 1:
             sys.exit(f"{name}: its text is {text.count(change[0])} times there")
         (folder / f"{kernel}.cs_6_5.hlsl").write_text(text.replace(*change), encoding="utf-8")
-    made[name] = {compiled(name, kernel)}
-# dxc 1.9.2609.5 does not always give the same bytes for the same text: sides that differ are compiled a second and a third time. One
-# answer that both give is the same shader; a real change never has one.
-sides = "KEPT_BOXES", "KEPT_BOXES_BASE"
-flip = made[sides[0]] != made[sides[1]]
-for _ in range(2):
-    if not made[sides[0]] & made[sides[1]]:
-        for name in sides:
-            made[name].add(compiled(name, "rt_kept_boxes", False))
-if not made[sides[0]] & made[sides[1]]:
-    sys.exit("B16 FAIL: rt_kept_boxes is not the bytes it was, in three builds")
-print("B16 PASS rt_kept_boxes is the bytes it was" + (" (a flip of the compiler: other bytes at first, the same when compiled again)" if flip else ""))
+    compiled(name, kernel)
 # And the last one where a mesh without room was forgotten (parent.yaml): B27 and S27 must fail over it.
 core = "src/games/twattila/rt_core.hpp"
 for name, commit in (("base", BASE), ("parent", "405fd55fc")):

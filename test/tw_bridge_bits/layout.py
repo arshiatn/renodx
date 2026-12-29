@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v106's block read as v100's", "  if (version >= 106) return sizeof(Shared);\n", ""),
+  ("v107's block read as v106's", "  if (version >= 107) return sizeof(Shared);\n", ""),
+  ("v106's block read as v100's", "  if (version >= 106) return offsetof(Shared, rt_pieces);\n", ""),
   ("v100's block read as v96's", "  if (version >= 100) return offsetof(Shared, rt_smooth_edges);\n", ""),
   ("v96's block read as v94's", "  if (version >= 96) return offsetof(Shared, fg_hud_alpha);\n", ""),
   ("v94's block read as v91's", "  if (version >= MOVING_VERSION) return offsetof(Shared, rr_last_camera);  // v95: no bytes\n", ""),
@@ -62,6 +63,7 @@ FAULTS = [
   ("a field after the fog march's without a version", "  uint32_t rt_air_fill = 0;\n", "  uint32_t rt_air_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v99's without a version", "  uint32_t rt_bounce_strength_fill = 0;\n", "  uint32_t rt_bounce_strength_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v106's without a version", "  uint32_t rt_smooth_edges_end = 0;  // the block ends on 8 bytes\n", "  uint32_t rt_smooth_edges_end = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v107's without a version", "  uint32_t rt_capture_rows[RT_CAPTURES] = {};\n", "  uint32_t rt_capture_rows[RT_CAPTURES] = {};\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 # turns.cpp's: the formula, and what the add-on names for a request.

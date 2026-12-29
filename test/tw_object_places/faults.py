@@ -135,7 +135,7 @@ if texts[PLACES].count(mapped) == 1:
 else:
     sys.exit(f"fault 19: its text is {texts[PLACES].count(mapped)} times in {PLACES}")
 # 47: Update's clearing of the captures, its lines from the first to the last.
-first, last = "  internal::ForgetLostCaptures();\n", "  runtime.captured_vertices = 0;\n  runtime.world_vertices = internal::WORLD_BASE;\n"
+first, last = "  internal::ForgetLostCaptures();\n", "  internal::ClearCaptures();\n"
 if texts[CORE].count(first) != 1 or texts[CORE].count(last) != 1:
     sys.exit(f"fault 47: its lines are {texts[CORE].count(first)} and {texts[CORE].count(last)} times in {CORE}")
 cleared = texts[CORE][texts[CORE].index(first):texts[CORE].index(last) + len(last)]

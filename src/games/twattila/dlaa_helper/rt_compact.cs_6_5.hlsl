@@ -14,7 +14,7 @@
 // InViewRange, or a unit's (RT_UNIT, no rows: its block's first vertex) past Units Ray Tracing Range: its clusters'
 // arguments marked in their last word (rt_sway.cs_6_5.hlsl leaves them out), its triangles not written (but its first
 // instance's: the set's micromap bake reads those UVs). A soldier's cut (RT_SEVERED): a cluster with a cut corner asks at a ray's hit
-// (rt_scene.hlsli AlphaPasses), one with nothing left goes empty at its first corner and is left out as those are.
+// (rt_scene.hlsli AlphaPasses), one with nothing left is left out as those are, and goes empty at its first corner where the corners are the helper's own.
 // A cluster with a garbage triangle (rt_scene.hlsli) is built from its triangles in this frame, with a list of its own in which that
 // triangle has one index three times: then it is none and its corners don't count, and its number stays used up (DirectX-Specs
 // Raytracing2.md:257, :961), so records, corners, UVs, micromaps and motion stay right. A template's list is fixed and each corner it
@@ -37,9 +37,11 @@ ByteAddressBuffer sets : register(t0);
 // RT_DRAW_ROWS per draw: its first cluster (of the request's), first vertex, its set's place in the pool (bytes) and clusters;
 // its block's vertices, its set's triangles, its first triangle's number (rt_corner_places.h), its first instance's UVs' offset (NO_UVS: no bake reads them); its record's mask's
 // id | flags << 16, its index for the garbage count, its bridge flags, its set's first template; a swaying placed
-// draw's instances' rows (four texels each; NO_ROWS: none), its alpha cut-off, with BODIES its first instance's record of the
-// add-on's (BODY_NONE: none) and its set's number; RT_DRAW_PLACE; RT_DRAW_MICROMAPS; behind them all RT_DRAW_HEAD.
+// draw's instances' rows (four texels each, RT_ROWS_IN_PIECE; NO_ROWS: none), its alpha cut-off, with BODIES its first instance's record of the
+// add-on's (BODY_NONE: none) and its set's number; RT_DRAW_PLACE; RT_DRAW_MICROMAPS; RT_DRAW_BLOCK; behind them all
+// RT_DRAW_HEAD.
 StructuredBuffer<uint4> draws : register(t8);
+ByteAddressBuffer rows_streamed : register(t7);  // the placed draws' rows, 16 bytes a texel
 // Each template's cluster's first block in an instance of its set. In rt_scene.hlsli's position_pool's slot, which this pass writes
 // (u0, space1) and never reads.
 ByteAddressBuffer template_offsets : register(t18);
@@ -52,8 +54,7 @@ cbuffer Dispatch : register(b1) {
   uint cluster_count;
   uint first_record;  // the units' instance's InstanceID (a cluster's record: its geometry index past it)
   uint body_list;  // BODIES: which of body_map's lists by record is this frame's
-  uint2 vertices_address;  // GPU addresses (low, high): the vertex buffer's, the pool's
-  uint2 sets_address;
+  uint2 sets_address;  // the pool's GPU address (low, high)
 };
 
 cbuffer Templates : register(b2) {
@@ -98,6 +99,18 @@ groupshared uint staged_list[SCENE_GROUP];
 groupshared uint repair_place;
 groupshared uint repair_argument;
 
+// The word `offset` bytes into an instance's rows.
+uint RowsWord(uint rows, uint instance, uint offset) {
+  const uint word = ((rows & ~RT_ROWS_IN_PIECE) + (instance * 4u)) * 16u + offset;
+  if ((rows & RT_ROWS_IN_PIECE) != 0u) return vertices_written.Load(word);
+  return rows_streamed.Load(word);
+}
+
+// Where an instance stands: its rows' translation, as rt_place reads it.
+float3 PlacedAt(uint rows, uint instance) {
+  return asfloat(uint3(RowsWord(rows, instance, 12u), RowsWord(rows, instance, 28u), RowsWord(rows, instance, 44u)));
+}
+
 // `bytes` past the GPU address `base`.
 uint2 Address(uint2 base, uint bytes) {
   const uint low = base.x + bytes;
@@ -114,9 +127,9 @@ uint IdFlags(uint cluster, uint record_flags, bool cut) {
 // it is, so its rays ask: the flag in a built one's arguments [NV: vk_lod_clusters 5da505b stream_update_scene.comp.glsl:221,
 // render_rayquery.glsl:50-66], an instantiated one's template [NV: vk_tessellated_clusters 6cebbf7
 // cluster_classify_combined_lowtess.comp.glsl:316, :431]. `drops`: marked for rt_sway to leave out. `place`: its
-// draw's RT_DRAW_PLACE, one for both of its set's templates.
+// draw's RT_DRAW_PLACE, one for both of its set's templates. `vertices_address`: `first_vertex`'s, on the card.
 void WriteCluster(uint cluster, uint template_place, uint instance, uint set_cluster, uint4 place,
-                  uint4 desc, uint4 block, uint4 kind, uint cutoff, uint first_vertex, uint first_triangle, uint corners,
+                  uint4 desc, uint4 block, uint4 kind, uint cutoff, uint first_vertex, uint2 vertices_address, uint first_triangle, uint corners,
                   bool cut, bool drops) {
   const bool masked = ((kind.x >> 16) & RECORD_MASKED) != 0u;
   // The last word is the high half of a 64-bit stride (nvapi.h: the vertices', a built one's micromap indices' address): only with
@@ -126,7 +139,7 @@ void WriteCluster(uint cluster, uint template_place, uint instance, uint set_clu
     // Its cluster id and geometry index past the template's (0), the template, its vertices (16-byte stride).
     const uint arguments = cluster * 32u;
     cluster_args.Store4(arguments, uint4(cluster, cluster, Address(templates_address, template_place * template_bytes)));
-    cluster_args.Store4(arguments + 16u, uint4(Address(vertices_address, first_vertex * 16u), 16u, last_word));
+    cluster_args.Store4(arguments + 16u, uint4(vertices_address, 16u, last_word));
     const uint instance_blocks = instance * place.z;
     const uint blocks = instance_blocks + template_offsets.Load((kind.w + set_cluster) * 4u);
     uint2 address = Address(place.xy, blocks << 7u);
@@ -136,7 +149,7 @@ void WriteCluster(uint cluster, uint template_place, uint instance, uint set_clu
     const uint arguments = built_arguments + (cluster - templated_clusters) * 64u;
     cluster_args.Store4(arguments, uint4(cluster, 0u, desc.w | (desc.y << 9) | (INDEX_FORMAT_8BIT << 24), IdFlags(cluster, kind.x >> 16, cut)));
     cluster_args.Store4(arguments + 16u, uint4(1u | (16u << 16), 0u, Address(sets_address, corners)));
-    cluster_args.Store4(arguments + 32u, uint4(Address(vertices_address, first_vertex * 16u), 0u, 0u));
+    cluster_args.Store4(arguments + 32u, uint4(vertices_address, 0u, 0u));
     cluster_args.Store4(arguments + 48u, uint4(0u, 0u, 0u, last_word));
   }
   records_written[first_record + cluster] = uint4(NO_UVS, block.z + first_triangle, kind.x,
@@ -204,28 +217,23 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint twin = clas_place.w;
   const uint local = cluster - draw.x;
   const uint instance = local / draw.w;
-  // Its instance's origin (its rows' translation, as rt_place reads it).
   bool left_out = false;
   if ((sway_flags & SWAY_CUT) != 0u && rows != NO_ROWS) {
-    const uint row = (rows + (instance * 4u)) * 16u;
-    const float3 origin = asfloat(uint3(vertices_written.Load(row + 12u), vertices_written.Load(row + 28u), vertices_written.Load(row + 44u)));
+    const float3 origin = PlacedAt(rows, instance);
     left_out = !SwayTraced(origin, sway_view[0], sway_view[1], sway_view[2], sway_range, sway_flags)
                || ((kind.z & DRAW_GRASS) != 0u && !InViewRange(origin, sway_view[2], grass_range));
   } else if ((sway_flags & SWAY_CUT) != 0u && (sway_flags >> 16) != 0u && (kind.z & DRAW_UNIT) != 0u) {
     // A garbage corner says nothing about where he stands: he stays in, or one torn corner would take the whole soldier.
-    const uint3 place = vertices_written.Load3((draw.y + instance * block.x) * 16u);
+    const uint3 place = BuildCorner(draw.y + instance * block.x).xyz;
     left_out = !GarbageCorner(asfloat(place)) && !InViewRange(asfloat(place), sway_view[2], f16tof32(sway_flags >> 16));
   }
 #if defined(SCENE_DROP)
-  if (rows != NO_ROWS) {
-    const uint row = (rows + (instance * 4u)) * 16u;
-    const float3 place = asfloat(uint3(vertices_written.Load(row + 12u), vertices_written.Load(row + 28u), vertices_written.Load(row + 44u)));
-    left_out = left_out || distance(place, drop_camera) > drop_far;
-  }
+  if (rows != NO_ROWS) left_out = left_out || distance(PlacedAt(rows, instance), drop_camera) > drop_far;
 #endif
   const uint set_cluster = local - instance * draw.w;
   const uint4 desc = sets.Load4(draw.z + set_cluster * 16u);
   const uint first_vertex = draw.y + instance * block.x + desc.x;
+  const uint2 vertices_address = Address(draws[draw_row + RT_DRAW_BLOCK].xy, (instance * block.x + desc.x) * 16u);
   const uint first_triangle = instance * block.y + desc.z;  // of the draw's
   const uint corners = draw.z + draw.w * 16u + desc.z * 3u;
   const bool masked = ((kind.x >> 16) & RECORD_MASKED) != 0u;
@@ -238,7 +246,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   // A copy left out says nothing about a cut, but last frame's addresses must not stand in its arguments. A soldier who may be cut
   // gets his behind the barrier.
   if (thread.x == 0u && (!severs || !written)) {
-    WriteCluster(cluster, kind.w + set_cluster, instance, set_cluster, clas_place, desc, block, kind, rest.y, first_vertex, first_triangle, corners, false, left_out);
+    WriteCluster(cluster, kind.w + set_cluster, instance, set_cluster, clas_place, desc, block, kind, rest.y, first_vertex, vertices_address, first_triangle, corners, false, left_out);
 #if defined(BODIES)
     LinkBody(rest.zw, cluster, instance, set_cluster, left_out, true);
 #endif
@@ -293,15 +301,16 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
       ::left_out.InterlockedAdd(80u, cut ? 1u : 0u);  // recorder builds (rt_d3d12.hpp CUT_CLUSTERS_WORD)
       ::left_out.InterlockedAdd(84u, gone ? 1u : 0u);
 #endif
-      WriteCluster(cluster, ((cut && twin != NO_TWIN) ? twin : kind.w) + set_cluster, instance, set_cluster, clas_place, desc, block, kind, rest.y, first_vertex, first_triangle, corners, cut,
+      WriteCluster(cluster, ((cut && twin != NO_TWIN) ? twin : kind.w) + set_cluster, instance, set_cluster, clas_place, desc, block, kind, rest.y, first_vertex, vertices_address, first_triangle, corners, cut,
                    left_out || (gone && (sway_flags & SWAY_CUT) != 0u));
 #if defined(BODIES)
       LinkBody(rest.zw, cluster, instance, set_cluster, left_out, !gone);
 #endif
     }
-    if (gone && thread.x < desc.w) {
-      // All at the cluster's own first corner: no triangle left, and the boxes stay small (OP-279, rt_scene_data.cs_6_5.hlsl).
-      StoreEmpty(vertex, vertices_written.Load3(first_vertex * 16u));
+    if (gone && thread.x < desc.w && (first_vertex >> CORNER_PIECE_SHIFT) < CORNER_STREAMED_PIECE) {
+      // All at the cluster's own first corner: no triangle left, and the boxes stay small (OP-279, rt_scene_data.cs_6_5.hlsl). In the game's
+      // pieces, which no shader writes, the mark alone takes it out: rt_sway runs behind every such request (rt_d3d12.hpp sway_flags).
+      StoreEmpty(vertex, vertices_written.Load3((first_vertex & CORNER_IN_PIECE) * 16u));
     }
   }
   const uint garbage = garbage_count;
@@ -346,7 +355,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
       while (first_word < 3u && corners_used[first_word] == 0u) ++first_word;
       from = first_word * 32u + firstbitlow(corners_used[first_word]);
     }
-    cluster_args.Store4(corner_copies + thread.x * 16u, vertices_written.Load4((first_vertex + from) * 16u));
+    cluster_args.Store4(corner_copies + thread.x * 16u, BuildCorner(first_vertex + from));
   }
   if (thread.x < RT_REPAIR_LIST_BYTES / 4u) {
     // Four bytes of the list, a word a thread: three bytes a thread would tear words.
