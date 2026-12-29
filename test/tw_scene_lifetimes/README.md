@@ -96,3 +96,6 @@ For each kind take its `held` lines out of a copy: the checker must fail by "nev
 - a place in a chunk that nobody lets go of (a leak): its memory stays, the log says nothing;
 - the partitioned top level (`RENODX_TW_PTLAS`): its requests have no `request` line, so "asked a scene that is over" can't show;
 - the smoke's bottom and top level: no scene's, they go by request number.
+
+`python -I tables.py <rt_d3d12.hpp>`: every list reads its own copy of the views, and both heaps stand again behind the passes of others
+(the far trees' bake); three planted faults.
