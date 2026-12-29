@@ -63,6 +63,8 @@
 #include "../tw_lobe_shares.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
+namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
+
 namespace {
 
 constexpr double PI = 3.14159265358979323846;
