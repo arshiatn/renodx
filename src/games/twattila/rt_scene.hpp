@@ -3886,6 +3886,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedAOQuarter",
           .binding = &sliders->ambient_quarter,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+          // The place, not the slider's value: `parse` gives that. A saved Quarter (1) and a saved Half Resolution (2, held at the last place)
+          // both start at Half Resolution.
+          .default_value = 1.f,
+          .label = "Ray-Traced AO Rate",
+          .section = section,
+          .tooltip = "Half Resolution (NVIDIA): one pixel of each 2 x 2 is traced, cleaned over neighbours and frames.\n"
+                     "With AMD Ray Regeneration: every second pixel.",
+          .labels = {"Every pixel", "Half Resolution (NVIDIA)"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
+          .parse = [](float place) { return (place != 0.f) ? 2.f : 0.f; },
+#else
           .default_value = AMBIENT_RATE_DEFAULT,
           .label = "Ray-Traced AO Rate",
           .section = section,
@@ -3893,6 +3905,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Half Resolution (NVIDIA): one ray for every 2 x 2 pixels, cleaned over neighbours and frames.",
           .labels = {"Every pixel", "Quarter", "Half Resolution (NVIDIA)"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
+#endif
       },
 #if defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{

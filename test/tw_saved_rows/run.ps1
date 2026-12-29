@@ -2,7 +2,8 @@
 # (rarer_rows.cpp; its control without the clear must fail), and the rows Attila's released versions saved (released_rows.cpp, for the 64-bit
 # Attila and for the other games; its control: rt_scene.hpp without Smoke Shadow Quality's second clear, and settings_pages.hpp that keeps
 # Own ReSTIR and clears the rest, must fail in both rows; released_rows_back: the rows that left the 64-bit Attila are there again;
-# released_rows_start: Light Through Banners and Softer Water Reflections start at their old values; each must fail in exactly those rows). addon_rows.py: the add-ons' own text. CPU only.
+# released_rows_start: Light Through Banners and Softer Water Reflections start at their old values; each must fail in exactly those rows, and in
+# Ray-Traced AO Rate's: the first without the line that turns its place into the rays' number, the second with that number as its default's place). addon_rows.py: the add-ons' own text. CPU only.
 # -Include: the embedded shaders of a twattila build (build\twattila.include).
 # The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows\<worktree>.
 param([string]$Include = '', [string]$OutDir = '')
@@ -41,7 +42,10 @@ if (-not $scene.Contains($waterStart)) { throw 'the start value of Softer Water 
 $graphics = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\graphics_page.hpp')) -replace "`r`n", "`n"
 $goneRays = 'RayTracedWaterSoft', 'RayTracedPathShortRange'
 $goneRows = 3 + @($goneRays).Count
-$sceneBack = $scene
+$place = "          .parse = [](float place) { return (place != 0.f) ? 2.f : 0.f; },`n"
+$rate = "          .default_value = 1.f,`n          .label = `"Ray-Traced AO Rate`","
+if (-not $scene.Contains($place) -or -not $scene.Contains($rate)) { throw 'the two places of Ray-Traced AO Rate are not found' }
+$sceneBack = $scene.Replace($place, '')
 $graphicsBack = $graphics
 foreach ($key in $goneRays) {
   $made = '(?m)^#if !defined\(RENODX_TW_TRACED_GI_FORM\)[^\n]*(?=\n[^\n]*new [^\n]*\{\n\s*\.key = "' + $key + '")'
@@ -51,7 +55,7 @@ foreach ($key in $goneRays) {
   $graphicsBack = [regex]::Replace([regex]::Replace($graphicsBack, $made, '#if 1'), $taken, '#if 1')
 }
 foreach ($plant in @(@{ Name = 'fault_back'; Text = $sliders.Replace($gone, '#if 1'); Scene = $sceneBack; Graphics = $graphicsBack },
-    @{ Name = 'fault_start'; Text = $sliders.Replace($start, '  float banner_light = 0.35f;'); Scene = $scene.Replace($waterStart, '  float water_soft = 1.f;'); Graphics = $graphics })) {
+    @{ Name = 'fault_start'; Text = $sliders.Replace($start, '  float banner_light = 0.35f;'); Scene = $scene.Replace($waterStart, '  float water_soft = 1.f;').Replace($rate, $rate.Replace('1.f', 'AMBIENT_RATE_DEFAULT')); Graphics = $graphics })) {
   $folder = Join-Path $testBuild "$($plant.Name)\src\games\twattila"
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
   Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.hpp') -Destination $folder -Force
@@ -83,11 +87,14 @@ $released | Select-Object -Last 1
 foreach ($row in 'RayTracedSmokeQuality', 'RayTracedReflectionReuse') {
   if (@($released | Select-String "^FAIL: $row ").Count -eq 0) { throw "the control released_rows_no_clear: $row passed" }
 }
-foreach ($control in @(@{ Exe = 'released_rows_back'; Rows = $goneRows }, @{ Exe = 'released_rows_start'; Rows = 2 })) {
+foreach ($control in @(@{ Exe = 'released_rows_back'; Rows = $goneRows; Rate = 6 }, @{ Exe = 'released_rows_start'; Rows = 2; Rate = 3 })) {
   $red = @(& (Join-Path $testBuild "$($control.Exe).exe") | Select-String '^FAIL')
   $own = @($red | Select-String ' is gone: ').Count
-  if ($red.Count -ne $control.Rows -or $own -ne $control.Rows) { throw "the control $($control.Exe): $($red.Count) red lines, $own of gone rows, not $($control.Rows)" }
-  "the control $($control.Exe): $own gone rows caught"
+  $rates = @($red | Select-String '^FAIL: RayTracedAOQuarter ').Count
+  if ($red.Count -ne $control.Rows + $control.Rate -or $own -ne $control.Rows -or $rates -ne $control.Rate) {
+    throw "the control $($control.Exe): $($red.Count) red lines, $own of gone rows, not $($control.Rows), $rates of the AO's rate, not $($control.Rate)"
+  }
+  "the control $($control.Exe): $own gone rows and $rates lines of the AO's rate caught"
 }
 & python -I -B (Join-Path $PSScriptRoot 'addon_rows.py')
 if ($LASTEXITCODE -ne 0) { throw 'addon_rows.py failed' }

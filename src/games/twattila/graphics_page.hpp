@@ -2042,8 +2042,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedAONvidiaReach", .section = section, .shown = rays, .label = "NVIDIA Reach"});
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate"});
+#else
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate",
                .more_tooltip = (finer_at_output.empty() ? "" : "\nBelow 100% render scale with Effects at Output Resolution on, Quarter can trace every pixel.")});
+#endif
     page.Take({.match = "RayTracedAOForm", .section = section, .shown = [gtvbao, rays] { return gtvbao() || rays(); }, .label = "Darkens", .only_some_games = true});
     page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_restir_pt([b, path_gi] { return AoMethodOf(b) == AO_PATHS && path_gi(); }), .label = "Own Sky Rays"});
 #if !defined(RENODX_TW_TRACED_GI_FORM)

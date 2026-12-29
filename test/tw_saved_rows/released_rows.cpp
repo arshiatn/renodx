@@ -206,6 +206,58 @@ int main() {
     check(as_expected, std::string(row.key) + " stays in the other games, with the saved value");
 #endif
   }
+  // Ray-Traced AO Rate: the 64-bit Attila's row lost its middle place, Quarter; what the rays read (0, 1 or 2) stands behind its two places.
+  const std::string rate = "RayTracedAOQuarter ";
+  const auto rate_is = [&](int place, float value) {
+    const auto* const row = settings::FindSetting("RayTracedAOQuarter");
+    return row->value_as_int == place && static_cast<size_t>(place) < row->labels.size() && *row->binding == value;
+  };
+#if defined(TRACED_GI_FORM)
+  struct SavedRate {
+    float saved;  // below 0: none
+    int place;
+    float value;
+  };
+  for (const auto& [saved, place, value] : {SavedRate{0.f, 0, 0.f}, SavedRate{1.f, 1, 2.f}, SavedRate{2.f, 1, 2.f}, SavedRate{-1.f, 1, 2.f}}) {
+    config.clear();
+    for (size_t preset = 0; saved >= 0.f && preset < presets.size(); ++preset) save(preset, "RayTracedAOQuarter", saved);
+    Start();
+    bool as_expected = true;
+    for (const std::string& preset : presets) {
+      settings::LoadSettings(preset);
+      const auto asked = AskedOfRays();
+      as_expected = as_expected && rate_is(place, value) && asked.ambient_half == (value == 2.f) && !asked.ambient_quarter;
+    }
+    check(as_expected && settings::FindSetting("RayTracedAOQuarter")->labels.size() == 2,
+          rate + (saved < 0.f ? std::string("not saved") : std::to_string(saved)) + " -> place " + std::to_string(place) + " of two");
+  }
+  // A button sets the default's place without holding it to the list: past the last name the page's next drawing ends the game.
+  for (const char* button : {"Reset", "No RT/PT (Recommended)", "RT/PT"}) {
+    config.clear();
+    save(0, "RayTracedAOQuarter", 0.f);
+    Start();
+    settings::LoadSettings(presets[0]);
+    const auto found = std::ranges::find_if(*settings::settings, [button](const settings::Setting* setting) {
+      return setting->value_type == settings::SettingValueType::BUTTON && setting->label == button;
+    });
+    const bool started_at_every_pixel = rate_is(0, 0.f);
+    if (found != settings::settings->end()) {
+      (*found)->on_change();
+    }
+    check(started_at_every_pixel && rate_is(1, 2.f), rate + "after " + button + ": a place with a name, Half Resolution");
+  }
+#else
+  for (const float saved : {0.f, 1.f, 2.f}) {
+    config.clear();
+    for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, "RayTracedAOQuarter", saved);
+    Start();
+    check(std::ranges::all_of(presets, [&](const std::string& preset) {
+            settings::LoadSettings(preset);
+            return rate_is(static_cast<int>(saved), saved);
+          }) && settings::FindSetting("RayTracedAOQuarter")->labels.size() == 3,
+          rate + std::to_string(saved) + ": as before in the other games");
+  }
+#endif
   config.clear();
   const auto* const fresh = Start();
   for (const Row& row : rows) {
