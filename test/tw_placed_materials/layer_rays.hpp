@@ -20,7 +20,8 @@
 //                  layer or with the mark of a draw left out: no answer. No late bounce was asked for, so the layers do without it.
 //   layers_tree    the crown with the most leaves of the packs (tw_plant_rays' meshes.py, RENODX_TW_TEST_PLANTS) and a patch of grass whose blades are
 //                  there twice, once for each side, before it, 5 and 20 m off, at most 8 layers. What is let through within 2/255 of the list's at
-//                  99 % of the pixels that have a list; none without an answer whose eight neighbours have a list too.
+//                  99 % of the pixels that have a list; none without an answer whose eight neighbours have a list too. Then, told without a bar, the
+//                  crown with leaves cut out of its cards: the rasterizer mixes the map's mips by the pixel, the rays read one level by their cone.
 //   layers_lists   the sun's rays, the torches, the bounced light, the reflections, late light on water and on solid things and the plates in one
 //                  frame, 600 times, another alpha for each plate in each: every pixel within 1e-3 of its own frame's.
 // The debug layer finds no error in any of them. Faults of the test's own, each must fail its cell: cap (one layer less), end (the wall is not
@@ -47,6 +48,7 @@ struct LayerThing {
   size_t maps = 0;     // LayerMaps::maps
   bool blades = false;
   bool flat = false;  // the same words at every corner
+  std::vector<std::array<float, 2>> uvs;  // the corners', of a map with leaves cut out (LEAF_MAP); empty: the alpha is the same all over
 };
 
 class RasterLists {
@@ -54,24 +56,31 @@ class RasterLists {
   struct Fragment {
     float along = 0.f;  // metres from the eye
     uint32_t thing = 0;
+    float alpha = 0.f;
   };
   static constexpr float DISSOLVE = 0.6f;  // the maps' (LayerMaps)
 
   RasterLists(ID3D11Device* device, ID3D11DeviceContext* context) : device_(device), context_(context) {
-    constexpr char PLACES[] = R"(StructuredBuffer<float3> places : register(t0);
-      void main(uint id : SV_VertexID, out float3 place : PLACE, out float4 clip : SV_Position) {
-        place = places[id];
+    constexpr char PLACES[] = R"(struct Corner { float3 place; float2 uv; };
+      StructuredBuffer<Corner> corners : register(t0);
+      void main(uint id : SV_VertexID, out float3 place : PLACE, out float2 uv : UV, out float4 clip : SV_Position) {
+        place = corners[id].place;
+        uv = corners[id].uv;
         clip = float4(place.x / ACROSS, place.y / DOWN, place.z - 0.1f, place.z);
       })";
-    constexpr char FRAGMENT[] = R"(struct Node { uint next; float along; uint thing; };
-      cbuffer Draw : register(b0) { uint thing; uint blades; };
+    constexpr char FRAGMENT[] = R"(struct Node { uint next; float along; uint thing; float alpha; };
+      cbuffer Draw : register(b0) { uint thing; uint blades; float alpha; uint mapped; };
+      Texture2D<float4> map : register(t0);
+      SamplerState filter : register(s0);
       RWStructuredBuffer<Node> nodes : register(u0);
       RWTexture2D<uint> heads : register(u1);
-      void main(float3 place : PLACE, float4 at : SV_Position) {
+      void main(float3 place : PLACE, float2 uv : UV, float4 at : SV_Position) {
+        const float own = (mapped != 0u) ? map.Sample(filter, uv).a : alpha;
+        if (own < 1.f / 255.f) return;
         // The game's cut of grass that its camera sees edge-on.
         if (blades != 0u && saturate(2.f * abs(dot(normalize(cross(ddx(place), ddy(place))), normalize(place)))) - DISSOLVE < 0.f) return;
         const uint number = nodes.IncrementCounter();
-        Node node = {0u, length(place), thing};
+        Node node = {0u, length(place), thing, own};
         InterlockedExchange(heads[uint2(at.xy)], number, node.next);
         nodes[number] = node;
       })";
@@ -85,7 +94,9 @@ class RasterLists {
                                           .FrontCounterClockwise = (flags & bridge_api::RT_LAYER_COUNTER_CLOCKWISE) != 0 ? TRUE : FALSE, .DepthClipEnable = TRUE};
       Check(device->CreateRasterizerState(&desc, &sides_[flags]), "the lists' rasterizer state");
     }
-    const D3D11_BUFFER_DESC node_desc = {.ByteWidth = NODES * 12, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 12};
+    const D3D11_SAMPLER_DESC filter = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+    Check(device->CreateSamplerState(&filter, &filter_), "the lists' sampler");
+    const D3D11_BUFFER_DESC node_desc = {.ByteWidth = NODES * NODE_BYTES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = NODE_BYTES};
     Check(device->CreateBuffer(&node_desc, nullptr, &nodes_), "the lists' nodes");
     const D3D11_UNORDERED_ACCESS_VIEW_DESC node_view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = NODES, .Flags = D3D11_BUFFER_UAV_FLAG_COUNTER}};
     Check(device->CreateUnorderedAccessView(nodes_.Get(), &node_view, &node_view_), "the lists' nodes' view");
@@ -95,7 +106,7 @@ class RasterLists {
   }
 
   // Each pixel's fragments, the nearest first.
-  std::vector<std::vector<Fragment>> Of(std::span<const LayerThing> things) const {
+  std::vector<std::vector<Fragment>> Of(std::span<const LayerThing> things, ID3D11ShaderResourceView* map = nullptr) const {
     constexpr std::array<UINT, 4> NO_NODE = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
     context_->ClearUnorderedAccessViewUint(head_view_.Get(), NO_NODE.data());
     const std::array<ID3D11UnorderedAccessView*, 2> views = {node_view_.Get(), head_view_.Get()};
@@ -109,19 +120,24 @@ class RasterLists {
     context_->GSSetShader(nullptr, nullptr, 0);
     context_->PSSetShader(pixel_.Get(), nullptr, 0);
     for (uint32_t index = 0; index < things.size(); ++index) {
-      auto places = things[index].places;
-      for (auto& place : places) {
-        for (size_t axis = 0; axis < 3; ++axis) place[axis] -= LayerView::EYE[axis];
+      const LayerThing& thing = things[index];
+      std::vector<std::array<float, 5>> given;
+      for (size_t corner = 0; corner < thing.places.size(); ++corner) {
+        const auto& [x, y, z] = thing.places[corner];
+        const std::array<float, 2> uv = (thing.uvs.empty() ? std::array<float, 2>{} : thing.uvs[corner]);
+        given.push_back({x - LayerView::EYE[0], y - LayerView::EYE[1], z - LayerView::EYE[2], uv[0], uv[1]});
       }
-      const auto corners = MakeBuffer(places.data(), static_cast<UINT>(places.size() * 12), 12);
+      const auto corners = MakeBuffer(given.data(), static_cast<UINT>(given.size() * 20), 20);
       ComPtr<ID3D11ShaderResourceView> view;
       Check(device_->CreateShaderResourceView(corners.Get(), nullptr, &view), "the lists' corners' view");
-      const std::array<uint32_t, 4> words = {index, things[index].blades ? 1u : 0u};
+      const std::array<uint32_t, 4> words = {index, thing.blades ? 1u : 0u, std::bit_cast<uint32_t>(static_cast<float>(thing.alpha) / 255.f), thing.uvs.empty() ? 0u : 1u};
       const auto constants = MakeBuffer(words.data(), 16, 0);
       context_->VSSetShaderResources(0, 1, view.GetAddressOf());
       context_->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
-      context_->RSSetState(sides_[things[index].flags].Get());
-      context_->Draw(static_cast<UINT>(places.size()), 0);
+      context_->PSSetShaderResources(0, 1, &map);
+      context_->PSSetSamplers(0, 1, filter_.GetAddressOf());
+      context_->RSSetState(sides_[thing.flags].Get());
+      context_->Draw(static_cast<UINT>(given.size()), 0);
     }
     context_->ClearState();
 
@@ -133,9 +149,9 @@ class RasterLists {
       std::memcpy(&number, heads.first.data() + (size_t{pixel / WIDTH} * heads.second) + (size_t{pixel % WIDTH} * 4), 4);
       while (number != UINT32_MAX) {
         if (number >= NODES) End("the lists have no room");
-        std::array<uint32_t, 3> node = {};
-        std::memcpy(node.data(), nodes.first.data() + (size_t{number} * 12), 12);
-        lists[pixel].push_back({.along = std::bit_cast<float>(node[1]), .thing = node[2]});
+        std::array<uint32_t, NODE_BYTES / 4> node = {};
+        std::memcpy(node.data(), nodes.first.data() + (size_t{number} * NODE_BYTES), NODE_BYTES);
+        lists[pixel].push_back({.along = std::bit_cast<float>(node[1]), .thing = node[2], .alpha = std::bit_cast<float>(node[3])});
         number = node[0];
       }
       std::ranges::sort(lists[pixel], {}, &Fragment::along);
@@ -159,7 +175,7 @@ class RasterLists {
       Check(device_->CreateTexture2D(&desc, nullptr, &copy), "a read-back texture");
       staging = copy;
     } else {
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = NODES * 12, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = NODES * NODE_BYTES, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
       ComPtr<ID3D11Buffer> copy;
       Check(device_->CreateBuffer(&desc, nullptr, &copy), "a read-back buffer");
       staging = copy;
@@ -168,13 +184,14 @@ class RasterLists {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     Check(context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a read-back");
     const auto* const bytes = static_cast<const uint8_t*>(mapped.pData);
-    std::pair<std::vector<uint8_t>, UINT> read = {{bytes, bytes + (rows == 1 ? size_t{NODES} * 12 : size_t{mapped.RowPitch} * rows)}, mapped.RowPitch};
+    std::pair<std::vector<uint8_t>, UINT> read = {{bytes, bytes + (rows == 1 ? size_t{NODES} * NODE_BYTES : size_t{mapped.RowPitch} * rows)}, mapped.RowPitch};
     context_->Unmap(staging.Get(), 0);
     return read;
   }
 
  private:
   static constexpr UINT NODES = 4u << 20;
+  static constexpr UINT NODE_BYTES = 16;
   // Structured by `stride`; 0: a constant buffer.
   [[nodiscard]] ComPtr<ID3D11Buffer> MakeBuffer(const void* data, UINT bytes, UINT stride) const {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = static_cast<UINT>(stride != 0 ? D3D11_BIND_SHADER_RESOURCE : D3D11_BIND_CONSTANT_BUFFER),
@@ -189,6 +206,7 @@ class RasterLists {
   ComPtr<ID3D11VertexShader> vertex_;
   ComPtr<ID3D11PixelShader> pixel_;
   std::array<ComPtr<ID3D11RasterizerState>, 4> sides_;  // by RT_LAYER_*
+  ComPtr<ID3D11SamplerState> filter_;
   ComPtr<ID3D11Buffer> nodes_;
   ComPtr<ID3D11UnorderedAccessView> node_view_;
   ComPtr<ID3D11Texture2D> heads_;
@@ -241,7 +259,7 @@ class LayerRays {
     std::vector<float> depths(PIXELS);
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       depths[pixel] = depth(pixel);
-      alphas[pixel] = {static_cast<uint8_t>(drawn[pixel].empty() ? 0u : things[drawn[pixel].front().thing].alpha), static_cast<uint8_t>(left_out(pixel) ? 255 : 0)};
+      alphas[pixel] = {static_cast<uint8_t>(drawn[pixel].empty() ? 0l : std::lround(255. * AlphaOf(things, drawn[pixel].front()))), static_cast<uint8_t>(left_out(pixel) ? 255 : 0)};
     }
     auto& bridge = bridge_api::bridge;
     scene_->context->UpdateSubresource(bridge.rt_see_through_alpha.texture.Get(), 0, nullptr, alphas.data(), WIDTH * 2, 0);
@@ -254,7 +272,11 @@ class LayerRays {
     for (const LayerThing& thing : things) {
       const auto count = static_cast<uint32_t>(thing.places.size());
       Layer& layer = layers.emplace_back(Layer{.thing = {.instance_corners = count, .places = thing.places, .copies = {thing.writer->copy}, .writer = thing.writer->given.hash, .layout = thing.writer->given.layout}, .flags = thing.flags});
-      for (uint32_t corner = 0; corner < count; ++corner) layer.thing.corners.push_back(thing.writer->given.corners[thing.flat ? 0 : corner % 3]);
+      for (uint32_t corner = 0; corner < count; ++corner) {
+        auto& words = layer.thing.corners.emplace_back(thing.writer->given.corners[thing.flat ? 0 : corner % 3]);
+        using DirectX::PackedVector::XMConvertFloatToHalf;
+        if (!thing.uvs.empty()) words[0] = XMConvertFloatToHalf(thing.uvs[corner][0]) | (uint32_t{XMConvertFloatToHalf(thing.uvs[corner][1])} << 16u);  // rt_material_inputs.hpp LEAF_INPUTS
+      }
       const auto& view = views_.try_emplace({thing.maps, thing.alpha}).first->second;
       if (!view) views_[{thing.maps, thing.alpha}] = Flat({COLOURS[thing.maps][0], COLOURS[thing.maps][1], COLOURS[thing.maps][2], static_cast<uint8_t>(thing.alpha)});
       layer.bind = [this, &thing] {
@@ -314,16 +336,52 @@ class LayerRays {
     End(std::format("{} pixels have no answer after {} frames: {}", missing, FRAMES, bridge_api::bridge.shared->rt_status));
   }
 
+  // Of a frame whose things are drawn where the lists' stood, with alphas of their own.
+  static double AlphaOf(std::span<const LayerThing> things, const RasterLists::Fragment& fragment) {
+    const LayerThing& thing = things[fragment.thing];
+    return thing.uvs.empty() ? thing.alpha / 255. : fragment.alpha;
+  }
   // What is let through, and the layers it took.
   static std::pair<double, uint32_t> Through(std::span<const LayerThing> things, std::span<const RasterLists::Fragment> list, uint32_t cap) {
     double through = 1.;
     uint32_t layers = 0;
     for (const auto& fragment : list) {
       if (layers == cap || through <= 1. / 256.) break;
-      through *= 1. - (things[fragment.thing].alpha / 255.);
+      through *= 1. - AlphaOf(things, fragment);
       ++layers;
     }
     return {through, layers};
+  }
+
+  // Leaves cut out of a card, 4 x 4 of them, each mip the mean of the finer one's four texels.
+  static constexpr size_t LEAF_MAP = 4;
+  static constexpr uint32_t LEAF_MAP_ALPHA = 256;  // the map's name in `views_`: no thing without a map has it
+  [[nodiscard]] ID3D11ShaderResourceView* LeafMap() {
+    auto& view = views_[{LEAF_MAP, LEAF_MAP_ALPHA}];
+    if (view) return view.Get();
+    std::vector<std::vector<std::array<uint8_t, 4>>> mips;
+    std::vector<D3D11_SUBRESOURCE_DATA> data;
+    std::vector<double> alphas(size_t{LEAF_SIDE} * LEAF_SIDE);
+    for (size_t texel = 0; texel < alphas.size(); ++texel) {
+      const double x = (static_cast<double>(texel % LEAF_SIDE % (LEAF_SIDE / 4)) + 0.5) / (LEAF_SIDE / 4) - 0.5;
+      const double y = (static_cast<double>(texel / LEAF_SIDE % (LEAF_SIDE / 4)) + 0.5) / (LEAF_SIDE / 4) - 0.5;
+      alphas[texel] = std::clamp((0.45 - std::hypot(x * 1.6, y)) * 8., 0., 1.);
+    }
+    for (UINT side = LEAF_SIDE; side != 0; side /= 2) {
+      if (side != LEAF_SIDE) {
+        std::vector<double> coarse(size_t{side} * side);
+        for (size_t texel = 0; texel < coarse.size(); ++texel) {
+          const size_t first = (texel / side * 4 * side) + (texel % side * 2);
+          coarse[texel] = (alphas[first] + alphas[first + 1] + alphas[first + (side * 2)] + alphas[first + (side * 2) + 1]) / 4.;
+        }
+        alphas = std::move(coarse);
+      }
+      auto& texels = mips.emplace_back();
+      for (const double alpha : alphas) texels.push_back({40, 150, 50, static_cast<uint8_t>(std::lround(255. * alpha))});
+      data.push_back({.pSysMem = texels.data(), .SysMemPitch = side * 4});
+    }
+    view = MapOf(LEAF_SIDE, data);
+    return view.Get();
   }
 
   WriterCase leaf;
@@ -333,17 +391,21 @@ class LayerRays {
  private:
   static constexpr uint32_t LEAF_WRITER = 0x75F9138C;
   static constexpr uint32_t GRASS_WRITER = 0x39F985CD;
+  static constexpr UINT LEAF_SIDE = 512;
 
   [[nodiscard]] ComPtr<ID3D11ShaderResourceView> Flat(const std::array<uint8_t, 4>& texel) const {
     const std::vector<std::array<uint8_t, 4>> texels(size_t{TEXTURE_SIDE} * TEXTURE_SIDE, texel);
     std::array<D3D11_SUBRESOURCE_DATA, TEXTURE_MIPS> data;
     data.fill({.pSysMem = texels.data(), .SysMemPitch = TEXTURE_SIDE * 4});
-    const D3D11_TEXTURE2D_DESC desc = {.Width = TEXTURE_SIDE, .Height = TEXTURE_SIDE, .MipLevels = TEXTURE_MIPS, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {1, 0},
+    return MapOf(TEXTURE_SIDE, data);
+  }
+  [[nodiscard]] ComPtr<ID3D11ShaderResourceView> MapOf(UINT side, std::span<const D3D11_SUBRESOURCE_DATA> data) const {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = static_cast<UINT>(data.size()), .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {1, 0},
                                        .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> view;
-    Check(scene_->device->CreateTexture2D(&desc, data.data(), &texture), "a map of one colour");
-    Check(scene_->device->CreateShaderResourceView(texture.Get(), nullptr, &view), "a map of one colour's view");
+    Check(scene_->device->CreateTexture2D(&desc, data.data(), &texture), "a map");
+    Check(scene_->device->CreateShaderResourceView(texture.Get(), nullptr, &view), "a map's view");
     return view;
   }
 
@@ -509,7 +571,7 @@ int LayerPlatesCell(Scene* scene, LayerRays* rays, std::string_view fault) {
 }
 
 // The leaves of the packs' fullest crown, their two sets of rows an upright tree's, its middle at `middle`.
-std::vector<std::array<float, 3>> Crown(const std::array<float, 3>& middle) {
+std::vector<std::array<float, 3>> Crown(const std::array<float, 3>& middle, std::vector<std::array<float, 2>>* uvs) {
   std::array<char, MAX_PATH> path = {};
   GetEnvironmentVariableA("RENODX_TW_TEST_PLANTS", path.data(), static_cast<DWORD>(path.size()));
   std::ifstream file(path.data(), std::ios::binary);
@@ -526,12 +588,14 @@ std::vector<std::array<float, 3>> Crown(const std::array<float, 3>& middle) {
     at += sizeof(head) + (size_t{head[1]} * STRIDE) + (size_t{head[2]} * 2);
     if (head[0] != LEAVES || head[2] <= crown.size() || at > bytes.size()) continue;
     crown.clear();
+    uvs->clear();
     for (uint32_t index = 0; index < head[2]; ++index) {
       uint16_t vertex = 0;
       std::memcpy(&vertex, indices + (size_t{index} * 2), 2);
       std::array<uint16_t, 30> halves = {};
       std::memcpy(halves.data(), vertices + (size_t{vertex} * STRIDE), STRIDE);
       const auto value = [&](size_t half) { return DirectX::PackedVector::XMConvertHalfToFloat(halves[half]); };
+      uvs->push_back({value(20), value(21)});
       auto& corner = crown.emplace_back();
       for (size_t axis = 0; axis < 3; ++axis) corner[axis] = (value(axis) * value(22)) + (value(4 + axis) * value(23));
     }
@@ -561,42 +625,23 @@ std::vector<std::array<float, 3>> Blades(const std::array<float, 3>& middle, flo
   return blades;
 }
 
-int LayerTreeCell(Scene* scene, LayerRays* rays, std::string_view fault) {
-  constexpr uint32_t CAP = 8;
-  scene->layer_cap = CAP;
-  bool passed = true;
-  for (const float off : {5.f, 20.f}) {
-    constexpr auto EYE = LayerView::EYE;
-    std::vector<LayerThing> things = {
-        {.places = Crown({EYE[0], EYE[1], EYE[2]}), .writer = &rays->leaf, .flags = bridge_api::RT_LAYER_BOTH_SIDES, .alpha = 90, .maps = 1},
-        {.places = Blades({EYE[0], EYE[1] - (LayerView::DOWN * off * 0.9f), EYE[2] + off}, LayerView::ACROSS * off), .writer = &rays->grass, .alpha = 191, .maps = 3, .blades = true}};
-    float nearest = 1.e9f;
-    for (const auto& place : things[0].places) nearest = std::min(nearest, place[2] - EYE[2]);
-    for (auto& place : things[0].places) place[2] += off - nearest;
-    const auto drawn = rays->lists.Of(things);
-    rays->Draw(things, drawn, [](size_t) { return false; }, [](size_t) { return 1.f; });
-    if (off == 5.f) rays->Wait(things, drawn);
-    if (fault == "both") {
-      things[1].flags = bridge_api::RT_LAYER_BOTH_SIDES;
-    } else if (fault == "cull") {
-      things[0].flags = 0;
-    }
-    rays->Frame(things);
-    const auto answer = rays->Answer();
-    size_t with_list = 0;
-    size_t within = 0;
-    size_t deeper = 0;  // more layers than a pixel gets
-    size_t most = 0;
-    size_t grass_first = 0;
-    std::array<size_t, 2> holes = {};  // at an edge, inside
-    double apart = 0;
+// How one frame of `things` agrees with `drawn`.
+struct Agreement {
+  size_t with_list = 0;
+  size_t within = 0;  // 2 / 255
+  size_t deeper = 0;  // more layers than a pixel gets
+  size_t most = 0;
+  size_t blades_first = 0;
+  std::array<size_t, 2> holes = {};  // no answer: at an edge, inside
+  double apart = 0;                  // the sum
+  Agreement(std::span<const LayerThing> things, const LayerRays::Lists& drawn, std::span<const std::array<float, 4>> answer, uint32_t cap) {
     for (size_t pixel = 0; pixel < LayerRays::PIXELS; ++pixel) {
       const auto& list = drawn[pixel];
       if (list.empty()) continue;
       ++with_list;
       most = std::max(most, list.size());
-      deeper += list.size() > CAP ? 1 : 0;
-      grass_first += list.front().thing;
+      deeper += list.size() > cap ? 1 : 0;
+      blades_first += things[list.front().thing].blades ? 1 : 0;
       if (answer[pixel][3] < 0.f) {
         const size_t x = pixel % WIDTH;
         const size_t y = pixel / WIDTH;
@@ -605,14 +650,59 @@ int LayerTreeCell(Scene* scene, LayerRays* rays, std::string_view fault) {
         ++holes[inside ? 1 : 0];
         continue;
       }
-      const double difference = std::abs(answer[pixel][3] - LayerRays::Through(things, list, CAP).first);
+      const double difference = std::abs(answer[pixel][3] - LayerRays::Through(things, list, cap).first);
       apart += difference;
       within += difference <= 2. / 255. ? 1 : 0;
     }
-    const double share = static_cast<double>(within) / static_cast<double>(with_list);
-    std::printf("  %2.0f m: %zu pixels with a list (%zu a blade first), up to %zu deep, %zu over %u: what is let through within 2/255 at %.3f %%, %.5f off in the mean; no answer at %zu pixels of an edge, %zu inside\n", off,
-                with_list, grass_first, most, deeper, CAP, 100. * share, apart / static_cast<double>(with_list), holes[0], holes[1]);
-    passed = passed && share >= 0.99 && holes[1] == 0 && with_list > LayerRays::PIXELS / 4 && grass_first > 5000;
+  }
+  [[nodiscard]] double Share() const { return static_cast<double>(within) / static_cast<double>(std::max<size_t>(with_list, 1)); }
+  void Print(std::string_view what, float off) const {
+    std::printf("  %s, %2.0f m: %zu pixels with a list (%zu a blade first), up to %zu deep, %zu deeper than a pixel gets; what is let through within 2/255 at %.3f %%, %.5f off in the mean; no answer at %zu pixels of an edge, %zu inside\n",
+                std::string(what).c_str(), off, with_list, blades_first, most, deeper, 100. * Share(), apart / static_cast<double>(std::max<size_t>(with_list, 1)), holes[0], holes[1]);
+  }
+};
+
+int LayerTreeCell(Scene* scene, LayerRays* rays, std::string_view fault) {
+  constexpr uint32_t CAP = 8;
+  constexpr auto EYE = LayerView::EYE;
+  constexpr auto WHOLE = [](size_t) { return false; };
+  constexpr auto SKY = [](size_t) { return 1.f; };
+  scene->layer_cap = CAP;
+  bool passed = true;
+  std::vector<std::array<float, 2>> uvs;
+  const std::vector<std::array<float, 3>> crown = Crown(EYE, &uvs);
+  const float nearest = std::ranges::min(crown, {}, [](const auto& corner) { return corner[2]; })[2] - EYE[2];
+  for (const float off : {5.f, 20.f}) {
+    std::vector<LayerThing> things = {
+        {.places = crown, .writer = &rays->leaf, .flags = bridge_api::RT_LAYER_BOTH_SIDES, .alpha = 90, .maps = 1},
+        {.places = Blades({EYE[0], EYE[1] - (LayerView::DOWN * off * 0.9f), EYE[2] + off}, LayerView::ACROSS * off), .writer = &rays->grass, .alpha = 191, .maps = 3, .blades = true}};
+    for (auto& place : things[0].places) place[2] += off - nearest;
+    const auto drawn = rays->lists.Of(things);
+    rays->Draw(things, drawn, WHOLE, SKY);
+    if (off == 5.f) rays->Wait(things, drawn);
+    if (fault == "both") {
+      things[1].flags = bridge_api::RT_LAYER_BOTH_SIDES;
+    } else if (fault == "cull") {
+      things[0].flags = 0;
+    }
+    rays->Frame(things);
+    const Agreement agreed(things, drawn, rays->Answer(), CAP);
+    agreed.Print("cards", off);
+    passed = passed && agreed.Share() >= 0.99 && agreed.holes[1] == 0 && agreed.with_list > LayerRays::PIXELS / 4 && agreed.blades_first > 5000;
+    if (!fault.empty()) continue;
+
+    std::vector<LayerThing> leaves = {things[0]};
+    leaves[0].uvs = uvs;
+    leaves[0].maps = LayerRays::LEAF_MAP;
+    leaves[0].alpha = LayerRays::LEAF_MAP_ALPHA;
+    const auto cut_out = rays->lists.Of(leaves, rays->LeafMap());
+    rays->Draw(leaves, cut_out, WHOLE, SKY);
+    // Its map comes in steps, the finest mip last: no answer says when it is there.
+    for (uint32_t frame = 0; frame < 200; ++frame) {
+      rays->Frame(leaves);
+      Sleep(5);
+    }
+    Agreement(leaves, cut_out, rays->Answer(), CAP).Print("told: leaves cut out", off);
   }
   return HelperWasQuiet() && passed ? 0 : 1;
 }
