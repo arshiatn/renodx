@@ -16,7 +16,8 @@
 //   record  Two frames with the leafy tree's cards placed are recorded (RENODX_TW_RECORD, renodx_record_now) and played by the same program with
 //           no game: the play ends with exit 0, its log says that both trees' cards stand, and the last frame's sun and AO are the live
 //           helper's, byte for byte. VOID unless the placed cards darken the ground (as in `undrawn`). Planted in the take, each must end the play
-//           with "far trees could not be baked again": the leafy tree's data 16 bytes shorter; its leaves under a number that was not recorded.
+//           with "far trees could not be baked again" and its own reason: the leafy tree's data 16 bytes shorter; its leaves under a number that
+//           was not recorded.
 //   all     (all_parts.hpp) The cards beside the hits' materials, water, a torch and the paths with NVIDIA's denoiser pair, another size, a new scene.
 //   All with no message of D3D12's debug layer where RENODX_TW_D3D12_DEBUG asks for it (picture, scene and all in run.ps1).
 // Planted faults, by RENODX_TW_TEST_TREE_CARDS in the helper: `fault=states` (scene: the add-on is not told that the cards went) and
@@ -455,19 +456,19 @@ void JudgeTake(const std::filesystem::path& take) {
     Check(false, "the leafy tree stands in the take");
     return;
   }
-  const auto refused = [&](const char* fault) {
+  const auto refused = [&](const char* fault, std::string_view reason) {
     const Played faulty = Play(take, dump);
-    Check(faulty.code != 0 && faulty.Says("far trees could not be baked again"), std::format("planted fault, {}: refused by name (exit {})", fault, faulty.code));
+    Check(faulty.code != 0 && faulty.Says("far trees could not be baked again (species 2: ") && faulty.Says(reason), std::format("planted fault, {}: refused by name (exit {})", fault, faulty.code));
   };
   // Its last 16 bytes become a chunk that nobody reads, so the file stays whole.
   const recording::ChunkHeader shorter = {.kind = tree->kind, .name_bytes = static_cast<uint32_t>(tree->name.size()), .bytes = tree->bytes - sizeof(recording::ChunkHeader)};
   const std::vector<char> header = Swap(state, tree->header_at, CharsOf(shorter));
   const std::vector<char> tail = Swap(state, tree->at + shorter.bytes, CharsOf(recording::ChunkHeader{.kind = recording::CHUNK_NOTE}));
-  refused("the leafy tree's data 16 bytes shorter");
+  refused("the leafy tree's data 16 bytes shorter", "its data is not whole");
   Swap(state, tree->header_at, header);
   Swap(state, tree->at + shorter.bytes, tail);
   Swap(state, tree->at + TREE_RECORD + offsetof(trees::Head, leaf_texture), CharsOf(NOT_RECORDED));
-  refused("the leaves under a number that was not recorded");
+  refused("the leaves under a number that was not recorded", "its leaves' picture is not in the recording");
 }
 }  // namespace
 
