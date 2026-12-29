@@ -772,6 +772,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto frame_generation = [b] { return feature_settings::Upscaling(*b.aa) && b.aa->frame_generation != 0.f; };
   const auto dlss_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_DLSS; };
   const auto composing_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_FSR; };
+  // What takes the HUD's own opacity (dlaa_bridge.hpp `fg_hud_alpha`).
+  const auto layered_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_XESS; };
   const auto ao_is = [b](int method) { return [b, method] { return AoMethodOf(b) == method; }; };
   const auto shadows_are = [b](int method) { return [b, method] { return ShadowMethodOf(b) == method; }; };
   const auto gi_is = [b](int method) { return [b, method] { return GiMethodOf(b) == method; }; };
@@ -1219,6 +1221,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "FrameGenerationHudRecomposition", .section = section, .shown = more(&more_aa, composing_generation)});
     page.Take({.match = "FrameGenerationHudRecompositionXess", .section = section, .shown = more(&more_aa, composing_generation)});
     if (b.hud_layer != nullptr) {
+      // FSR takes the HUD as its own picture, without HUD Recomposition (feature_settings.hpp AaSettings `.hud_layer`).
+      const auto takes_hud_layer = [b] { return b.aa->hud_recomposition != 0.f || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_FSR; };
       page.Add(new Setting{
           .key = "FrameGenerationHudLayer",
           .binding = b.hud_layer,
@@ -1227,10 +1231,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Smooth Battle Behind HUD (Experimental)",
           .section = section,
           .tooltip = "Keeps text and icons on see-through panels sharper in the generated frames, and the battle around them cleaner.\n"
-                     "DLSS Frame Generation with HUD Recomposition on; NVIDIA's presets A and C have none.",
+                     "With DLSS (HUD Recomposition on; NVIDIA's presets A and C have none) or FSR Frame Generation.",
           .labels = {"Off", "On"},
-          .is_enabled = [b] { return b.aa->hud_recomposition != 0.f; },
-          .is_visible = more(&more_aa, dlss_generation),
+          .is_enabled = takes_hud_layer,
+          .is_visible = more(&more_aa, layered_generation),
       });
       page.Add(new Setting{
           .key = "FrameGenerationHudLayerOpacity",
@@ -1244,8 +1248,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "HDR-Matched: worked out for the HDR picture, as NVIDIA's guide asks. Cleaner; plain strong blue or red panels can get a "
                      "little worse in some scenes.",
           .labels = {"Game's Value", "HDR-Matched"},
-          .is_enabled = [b] { return b.aa->hud_recomposition != 0.f && b.aa->hud_layer != 0.f; },
-          .is_visible = more(&more_aa, dlss_generation),
+          .is_enabled = [b, takes_hud_layer] { return takes_hud_layer() && b.aa->hud_layer != 0.f; },
+          .is_visible = more(&more_aa, layered_generation),
       });
     }
     page.Take({.match = "FrameGenerationPreset", .section = section, .shown = more(&more_aa, dlss_generation)});

@@ -33,6 +33,8 @@
 // D17 (12-29) AMD Anti-Lag 2 on a Radeon, with ReShade's menu open (it pauses frame generation): the row where AMD's driver takes it, in a
 //    game that has it, off by default; Frame Rate Limit shown where Anti-Lag 2 holds it in play, not with FSR's Frame Generation chosen,
 //    again where that failed.
+// D18 (12-29, R-2402) Smooth Battle Behind HUD and See-Through Panels, under More Options: shown with DLSS's and FSR's Frame Generation, not with
+//    XeSS's; to be set with FSR without HUD Recomposition too, with DLSS only with it; the panels' row only while the first is on.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -392,6 +394,36 @@ int main() {
   const bool bias_without = bias != nullptr && bias->is_visible();
   Check(bias != nullptr && bias->default_value == 2.f && !bias_closed && bias_shown && !bias_without,
         "D14 Texture LOD Bias: Sharper by default, under More Options while an upscaler runs");
+  // D18.
+  const auto layered = Rows(&sliders, {.hud_layer = &sliders.hud_layer});
+  const Setting* const hud_layer = find(layered, "FrameGenerationHudLayer");
+  const Setting* const panels = find(layered, "FrameGenerationHudLayerOpacity");
+  Check(hud_layer != nullptr && panels != nullptr && find(attila, "FrameGenerationHudLayer") == nullptr, "D18 the HUD layer's two rows, in a game that has it alone");
+  if (hud_layer != nullptr && panels != nullptr) {
+    sliders.method = 5.f;
+    sliders.frame_generation = 1.f;
+    bridge.shared = block.get();
+    for (const auto& [backend, name, shown] : {std::tuple{bridge_api::FG_BACKEND_DLSS, "DLSS", true}, std::tuple{bridge_api::FG_BACKEND_FSR, "FSR", true},
+                                               std::tuple{bridge_api::FG_BACKEND_XESS, "XeSS", false}}) {
+      block->fg_running = backend;
+      bool as_expected = hud_layer->is_visible() == shown && panels->is_visible() == shown;
+      for (const float recomposition : {0.f, 1.f}) {
+        for (const float layer : {0.f, 1.f}) {
+          sliders.hud_recomposition = recomposition;
+          sliders.hud_layer = layer;
+          const bool can_be_set = recomposition != 0.f || backend == bridge_api::FG_BACKEND_FSR;
+          as_expected = as_expected && (!shown || (hud_layer->is_enabled() == can_be_set && panels->is_enabled() == (can_be_set && layer != 0.f)));
+        }
+      }
+      Check(as_expected, std::string("D18 the HUD layer's two rows with Frame Generation by ") + name);
+    }
+    sliders.frame_generation = 0.f;
+    const bool without = hud_layer->is_visible() || panels->is_visible();
+    Check(!without, "D18 no Frame Generation: neither row");
+    sliders.hud_layer = 0.f;
+    block->fg_running = bridge_api::FG_BACKEND_DLSS;
+    bridge.shared = nullptr;
+  }
   twattila::rt_scene::internal::scene_shaders = {};
   draw_more_options(owned, false);
   }
