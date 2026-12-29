@@ -25987,12 +25987,16 @@ class RtScene12 {
     // decals), or this frame's before its decals where the add-on wrote the guides at the trace point (RT AO at Half
     // Resolution (NVIDIA), RT_SCENE_AO_GUIDES; `rt_guides` set by the last bounce or reflections request).
     constexpr uint32_t COLOURED = dlaa_bridge::RT_COLOURED_SHADOWS | dlaa_bridge::RT_LEAF_LIGHT;
-    const bool tint = tint_ && version >= 19 && (shared.rt_flags & COLOURED) == COLOURED;
-    const bool tint_guides = tint && guide_albedo_ && shared.rt_guides != 0;
+    const bool coloured = version >= 19 && (shared.rt_flags & COLOURED) == COLOURED;
+    const bool guides_sent = guide_normals_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_GUIDES) != 0;
+    // The share cloth and sails let through, for the game's own sun draw, under every denoiser (rt_sun_pixel.hlsli, rt_di_shade.hlsl).
+    const bool sun_sheets = guides_sent && tint_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SUN_SHEETS) != 0;
+    const bool tint = tint_ && (coloured || sun_sheets);
+    const bool tint_guides = coloured && tint_ && guide_albedo_ && shared.rt_guides != 0;
     if (tint) textures.emplace_back(tint_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 #if defined(RENODX_RTXDI_DI)
     if (static bool said = false; sun_in && tint && !sun_share_tint_ && !std::exchange(said, true)) {
-      slow_report_ += std::format("{}[TW ray tracing] The sun in the torches' memory has no texture for its colour (rt_sun_share_tint): no Coloured Shadows with it.",
+      slow_report_ += std::format("{}[TW ray tracing] The sun in the torches' memory has no texture for its colour (rt_sun_share_tint): no Coloured Shadows and no sun through cloth with it.",
                                   slow_report_.empty() ? "" : "\n");
     }
 #endif
@@ -26070,15 +26074,12 @@ class RtScene12 {
     // Its normal: the G-buffer's where the request carries this frame's guides (RT_SCENE_AO_GUIDES, R-1994 4.2 step 0, not
     // rt_guides: that stays Coloured Shadows' last frame's albedo; t12 bound as the paths bind it), else the depth's (OURS-5).
     // NRD's too, without Ray Reconstruction: IN_NORMAL and the AO rays' hemisphere (rt_nrd_front.hlsl, rt_trace.cs_6_5.hlsl).
-    const bool guides_sent = guide_normals_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_GUIDES) != 0;
     const bool ao_guides = ao_half && guides_sent;
     const bool nrd_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == dlaa_bridge::RT_NRD;
     // The sun's SIGMA at Built-in reads the normal too (rt_nrd_front.hlsl, rt_sun_pixel.hlsli); the built-in AO keeps the depth's.
     const bool sun_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == 0 && !SigmaFault(L"guides_dropped");
     // The torches' picks read the cloth's mark in them, under Ray Reconstruction too (rt_lights_pixel.hlsli `sheet`).
     const bool torch_guides = guides_sent && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
-    // So does the sun's light through cloth and sails, under every denoiser (rt_sun_pixel.hlsli, rt_di_shade.hlsl).
-    const bool sun_sheets = guides_sent && tint && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SUN_SHEETS) != 0;
     if (ao_guides || nrd_guides || sun_guides || torch_guides || sun_sheets) {
       textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
@@ -27737,7 +27738,7 @@ class RtScene12 {
                                             shared.rt_width, shared.rt_height, units_per_metre, &sigma, nrd_motion, MotionHasDepth(shared));
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM,
-                                  tint ? tint_.Get() : nullptr);
+                                  coloured ? tint_.Get() : nullptr);
       }
     }
 #endif

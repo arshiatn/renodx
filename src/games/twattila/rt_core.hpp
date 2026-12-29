@@ -2035,6 +2035,8 @@ struct Runtime {
   uint64_t occlusion_frame = UINT64_MAX;  // the frame `occlusion` was made in
   uint64_t sun_frame = UINT64_MAX;        // the frame the sun was written in
   uint64_t sun_drawn_frame = UINT64_MAX;  // the last frame the game drew its sun, also without the bridge (RaysShadowTheSun)
+  bool sun_shadowless = false;            // that sun has no shadow map (light_bounce::SunDraw::shadowless, the in-game shadows off)
+  uint64_t map_named_frame = UINT64_MAX;  // the frame whose sun draw named another shadow map than the last: its casters were drawn
   uint64_t combined_frame = UINT64_MAX;   // the frame `combined` was made in
   uint64_t ambient_frame = UINT64_MAX;    // the frame an ambient occlusion pass took the traced ambient visibility
   uint64_t trace_left_frame = UINT64_MAX;  // the frame whose ambient occlusion pass left the trace to the first sun draw
@@ -2593,9 +2595,14 @@ struct GoneBuffers {
 };
 static GoneBuffers gone_buffers;
 static std::atomic_bool buffers_gone = false;
+// Ray-Traced Shadows Only: the sun draws' shadow map (a square depth texture of theirs, 1024 and up; rt_scene.hpp OnSunDraw), 0: not known.
+static std::atomic<uint64_t> shadow_map = 0;
 
 // [OFFICIAL: ReShade examples/09-depth/generic_depth_addon.cpp on_destroy_resource: what is kept by a resource's address goes with it.]
 inline void OnDestroyMeshBuffer(reshade::api::device*, reshade::api::resource resource) {
+  // The casters of the map the game makes next are drawn until a sun draw has named it.
+  uint64_t gone = resource.handle;
+  shadow_map.compare_exchange_strong(gone, 0, std::memory_order_relaxed);
   const std::unique_lock lock(gone_buffers.mutex);
   gone_buffers.handles.push_back(resource.handle);
   buffers_gone.store(true, std::memory_order_release);
@@ -7571,9 +7578,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
                      | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles || runtime.settings.sun_through_sheets) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
-                     // Only where the game's own shadow map casts nothing on the sun draws of this frame (rt_scene.hpp CastersSkipped; none with the
-                     // in-game shadows off): in it cloth shadows its own other side whole. [OURS OP-588: NVIDIA's programs have no such map beside.]
-                     | ((runtime.settings.sun_through_sheets && !runtime.masks_wait && runtime.occlusion_frame + 1 >= runtime.frame && host.guides_written()) ? dlaa_bridge::RT_SCENE_SUN_SHEETS : 0u)
+                     // Only where the game's own shadow map casts nothing on the sun draws of this frame (rt_scene.hpp CastersSkipped: a map it knows; none
+                     // with the in-game shadows off): in it cloth shadows its own other side whole. [OURS OP-588: that look-up is the game's compiled code
+                     // and can not be moved to the sun's side; NVIDIA's path tracers trace every shadow and need no such rule.]
+                     | ((runtime.settings.sun_through_sheets && !runtime.masks_wait
+                         && ((shadow_map.load(std::memory_order_relaxed) != 0 && runtime.map_named_frame != runtime.frame) || runtime.sun_shadowless)
+                         && runtime.occlusion_frame + 1 >= runtime.frame && host.guides_written()) ? dlaa_bridge::RT_SCENE_SUN_SHEETS : 0u)
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
@@ -8952,9 +8962,10 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   auto& objects = runtime.objects;
   const auto& bridge = dlaa_bridge::bridge;
   const bool share = high_definition && screen_space == nullptr && runtime.sun_share_frame == runtime.frame;
-  // Coloured Shadows' filter at t50 (screen_space_shadows' TINT_SLOT) with this frame's trace, else none.
+  // Coloured Shadows' filter at t50 (screen_space_shadows' TINT_SLOT), and in its alpha the share cloth lets through (RT_SCENE_SUN_SHEETS), with
+  // this frame's trace, else none.
   ID3D11ShaderResourceView* tint = nullptr;
-  if (runtime.settings.coloured_shadows && runtime.traced_frame == runtime.frame) {
+  if ((runtime.settings.coloured_shadows || runtime.settings.sun_through_sheets) && runtime.traced_frame == runtime.frame) {
     // The share's own colour once the helper says that it writes the share; until then, and where it refuses the sun, the exact ray's.
     tint = ((share && runtime.sun_ok) ? bridge.rt_sun_share_tint.srv.Get() : bridge.rt_tint.srv.Get());
   }

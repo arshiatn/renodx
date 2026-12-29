@@ -116,7 +116,7 @@
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass trace too (Attila's
-  // standard light gives them none from behind, its skin light does). So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
+  // standard light reaches cloth from behind by the share in the tint's alpha, below). So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
   // behind) [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491: the light tested is made with LIGHTING | SSS;
   // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry a bit for the surfaces whose light, by the game's own
   // formula, is not 0 (GUIDE_LIT_BEHIND). Where a game's highlight has no end at the horizon (GUIDE_GLINT): no ray only where the sun's whole disk is

@@ -1012,7 +1012,7 @@ constexpr uint32_t RT_SCENE_KEEP_LAST = 65536;
 // It holds for every request of the frame: they read their frame's trace's.
 constexpr uint32_t RT_SCENE_NRD_EXACT = 1u << 30;
 // The game's own sun draw takes the matte light of both sides of cloth and sails, by the share the helper writes into the alpha of rt_tint and
-// rt_sun_share_tint (0: a solid, or cloth without the bit): with Coloured Shadows, this frame's guides (RT_SCENE_AO_GUIDES) and the rays' sun shadows
+// rt_sun_share_tint (0: a solid, or cloth without the bit): with this frame's guides (RT_SCENE_AO_GUIDES) and the rays' sun shadows
 // alone, for the game's shadow map holds the cloth's own shadow. The sun in the torches' memory is weighed so too. An older helper leaves the
 // alpha at 0, or at 1 behind NRD's shadows, which the draw takes for none. 1 << 28 is held (skin_sun_colour_1226).
 constexpr uint32_t RT_SCENE_SUN_SHEETS = 1u << 29;

@@ -24,7 +24,7 @@
   does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory, turns itself off when memory
   runs low, and makes room for the torches first. It works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
 - Changed: with path tracing on, sunlight that comes through cloth, sails and awnings lights what is near them softly; their shadow is
-  darker than before.
+  darker than before. Sails with the sun behind them glow in their own colour, and their sunny side is a little darker.
   **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - New (64-bit, Experimental): **AMD Anti-Lag 2** (Anti-Aliasing; Off / On; default Off): less input lag on Radeon RX 5000 and newer with
   driver 24.6.1 or newer, as NVIDIA Reflex does on GeForce cards. **Frame Rate Limit** works with it too. It rests while Frame Generation
