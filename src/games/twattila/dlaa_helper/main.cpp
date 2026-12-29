@@ -2451,8 +2451,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       WaitForSingleObject(game, delay_ms);
     }
   };
-  // The game goes on without the helper from here on (READY_WARMING). False: a request came first, it is answered first.
+  // The game goes on without the helper from here on (READY_WARMING). False: not now, the next idle wake asks again (a request came first and
+  // is answered first, or the GPU is not done with the last one).
   const auto hold_requests = [&] {
+    // The addon's watcher knows the fence as told here, nothing is told while this thread is busy, and 30 s of that on unfinished work look
+    // like a stuck GPU (dlaa_bridge.hpp Start).
+    if (fence && fence->GetCompletedValue() < shared->done_value) return false;
+    publish_fence();
     std::atomic_ref ready(shared->ready);
     const bool answered_before = ready.exchange(twattila::dlaa_bridge::READY_WARMING) == twattila::dlaa_bridge::READY_WARMED;
     // A request that came as this wait ended goes first (a steady one's GPU wait is queued already); made at the next idle

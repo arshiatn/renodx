@@ -475,6 +475,67 @@ int RunCase(std::string_view name) {
     std::printf("  the longest Release while it warmed: %.1f ms\n", longest);
     return end();
   }
+  if (name == "held_request") {
+    // A steady request whose event comes 150 ms after the helper began another warm-ahead (RENODX_TW_TEST_WARM_DELAY_MS=40000, past
+    // the watcher's 30 s and an opening's time here): the game's GPU waits for nothing of it, DLSS stays on and answers behind it.
+    menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
+    menus.EvaluateSoon(false, "the battle");
+    for (unsigned frame = 0; frame < 30; ++frame) menus.Evaluate(false);
+    Check(bridge.steady[EVALUATE], "its evaluations are steady");
+    const uint64_t open_budget = std::exchange(OPEN_BUDGET_MS, 4000);
+    menus.features = WARM_DLSS | WARM_RECONSTRUCTION;
+    menus.Present();
+    bool crossed = false;
+    // The last evaluation once more, held up inside its fill.
+    internal::Request(menus.game.context.Get(), EVALUATE, [&](Shared* shared) {
+      crossed = Reached([&] { return std::atomic_ref(shared->ready).load() == READY_WARMING; }, nullptr, 5000);
+      Sleep(150);
+    });
+    Check(crossed && bridge.shared->ready == READY_WARMING, "the request came into the warm-ahead");
+    menus.game.QueueTail();
+    Check(Reached([&] { return menus.game.tail->GetCompletedValue() >= menus.game.tail_value; }, nullptr, 2000), "the game's GPU does not wait for the warm-ahead");
+    Check(menus.PresentUntil([&] {
+            if (Opening()) PollOpening();  // frame_generation.hpp OnReshadePresent
+            return bridge.failed || bridge.watchdog.failed.load() || bridge.shared->ready == READY_WARMED;
+          }) && !bridge.failed && !bridge.watchdog.failed.load(),
+          "DLSS stays on through the warm-ahead");
+    OPEN_BUDGET_MS = open_budget;
+    menus.EvaluateSoon(false, "DLSS answers behind it");
+    for (unsigned frame = 0; frame < 30; ++frame) menus.Evaluate(false);
+    Check(bridge.steady[EVALUATE], "its evaluations are steady again");
+    return end();
+  }
+  if (name == "held_slow_gpu") {
+    // The game's GPU comes to the last request 3 s late (a fence that a second device signals): no warm-ahead on unfinished work, then
+    // one of 40 s (RENODX_TW_TEST_WARM_DELAY_MS=40000) that the watcher does not take for a stuck GPU.
+    menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
+    menus.EvaluateSoon(false, "the battle");
+    for (unsigned frame = 0; frame < 30; ++frame) menus.Evaluate(false);
+    Game other;
+    MakeGame(&other);
+    ComPtr<ID3D11Fence> gate;
+    ComPtr<ID3D11Fence> gate_opener;
+    HANDLE shared_gate = nullptr;
+    Check(SUCCEEDED(menus.game.device5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(gate.GetAddressOf())))
+              && SUCCEEDED(gate->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &shared_gate))
+              && SUCCEEDED(other.device5->OpenSharedFence(shared_gate, IID_PPV_ARGS(gate_opener.GetAddressOf()))),
+          "the gate");
+    CloseHandle(shared_gate);
+    menus.features = WARM_DLSS | WARM_RECONSTRUCTION;
+    menus.Present();
+    Check(SUCCEEDED(menus.game.context4->Wait(gate.Get(), 1)), "the game's GPU held up");
+    Check(internal::Request(menus.game.context.Get(), EVALUATE, [](Shared*) {}), "a request behind it");
+    menus.PresentFor(3000);
+    const bool waited = bridge.shared->ready == READY_WARMED;
+    Check(SUCCEEDED(other.context4->Signal(gate_opener.Get(), 1)), "the game's GPU goes on");
+    other.context->Flush();
+    Check(waited, "no warm-ahead on unfinished GPU work");
+    Check(menus.PresentUntil([&] { return bridge.shared->ready == READY_WARMING; }, 10000), "then the warm-ahead");
+    Check(menus.PresentUntil([&] { return bridge.watchdog.failed.load() || bridge.shared->ready == READY_WARMED; }) && !bridge.watchdog.failed.load(),
+          "the watcher leaves the helper alone");
+    menus.EvaluateSoon(false, "DLSS answers behind it");
+    return end();
+  }
   if (name == "never_ends" || name == "never_ends_off") {
     // A warm-up far past the time a slow start is said after (RENODX_TW_TEST_WARM_DELAY_MS=30000): waited for, said in the log
     // and the status, then DLSS runs. `never_ends_off`: everything turned off meanwhile, then on again.
