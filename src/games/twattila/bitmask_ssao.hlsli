@@ -230,6 +230,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     [loop]
     for (uint slice = 0; slice < slices; ++slice) {
       const BitmaskSlice slice_info = BitmaskSliceAt((slice + noise) / slices, normal, view, position);
+#if defined(AO_NVIDIA_NORMAL)
+      const float3 surface_edge = normalize(cross(cross(view, slice_info.direction), normal));  // the pixel's own surface where the slice cuts it, to side 1
+#endif
       const float slice_jitter = frac(jitter + 0.618034f * slice);
       const float2 step_uv = slice_info.screen_direction * radius_uv;
       // Auto thickness: each side's occluder, the slice's random scale.
@@ -327,9 +330,13 @@ float4 BitmaskAmbientOcclusion(float4 v0)
             const float3 back = delta + normalize(sample_position) * thickness;
             cosines.y = dot(back, view) * rsqrt(dot(back, back));
           }
+#if defined(AO_NVIDIA_NORMAL)
+          // The bias below, of the same two cosines.
+          if (dot(normal, delta) < 0.1f * delta_length) cosines = min(cosines, side * dot(surface_edge, view));
+#endif
           occluded |= BitmaskSectorsOfCosines(cosines, side, slice_info, share_terms, slice_jitter);
 #else
-          const float3 front = delta / delta_length;
+          float3 front = delta / delta_length;
           // Its thickness along its own camera ray (auto thickness: its occluder's).
           float3 back;
           [branch]
@@ -338,6 +345,16 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           } else {
             back = normalize(delta + normalize(sample_position) * thickness);
           }
+#if defined(AO_NVIDIA_NORMAL)
+          // A sample that stands no higher than 0.1 over the pixel's own surface hides nothing over it [NV: vk_animated_clusters
+          // hbao_calc.comp.glsl:66, hbao_pass.hpp:95]: the pixel a sample reads lies up to half a pixel beside the slice's line, and seen at a
+          // flat angle the ground's own pixels stood over its horizon: open ground lost 2 to 8 % under Ray Reconstruction's white noise.
+          // [OURS OP-316: its arc ends at the surface, as in the one march (light_bounce_trace.hlsli).]
+          if (dot(normal, front) < 0.1f) {
+            if (dot(front, view) > dot(side * surface_edge, view)) front = side * surface_edge;
+            if (dot(back, view) > dot(side * surface_edge, view)) back = side * surface_edge;
+          }
+#endif
           occluded |= BitmaskSectors(front, back, view, side, slice_info, slice_jitter);
 #endif
         }
