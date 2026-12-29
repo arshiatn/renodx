@@ -6339,8 +6339,14 @@ class RtScene12 {
     std::optional<uint32_t> piece_corners;
     std::optional<uint32_t> piece_sets;
     if (!ReadWholeNumber("RENODX_TW_PLAY_PIECES", &piece_corners, report) || !ReadWholeNumber("RENODX_TW_PLAY_PIECE_SETS", &piece_sets, report)) return false;
-    played_pieces_.corners = std::min(piece_corners.value_or(0), TRANSFER_VERTICES);
-    played_pieces_.sets = std::clamp(piece_sets.value_or(1), 1u, 2u);
+#if defined(RENODX_PT_LAST_SCENE)
+    // ReSTIR PT asks last frame's scene: its corners stand only where two sets take turns, in held frames too, whose request names one set for ever.
+    const bool last_scene = TestBodies();
+#else
+    constexpr bool last_scene = false;
+#endif
+    played_pieces_.corners = std::min(piece_corners.value_or(last_scene ? (8u << 20) : 0u), TRANSFER_VERTICES);  // the add-on's size (rt_pieces.hpp)
+    played_pieces_.sets = std::clamp(piece_sets.value_or(last_scene ? 2u : 1u), 1u, 2u);
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
