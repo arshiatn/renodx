@@ -5682,6 +5682,8 @@ class RtScene12 {
             texture.height = render_height + dlaa_bridge::LightTileRows(render_height);
           }
         }
+        // RENODX_TW_PLAY_WATER's row behind the recorded corners.
+        if (name == "vertices" && GetEnvironmentVariableW(L"RENODX_TW_PLAY_WATER", nullptr, 0) != 0) texture.height = dlaa_bridge::RT_TRANSFER_HEIGHT;
         if (!make(name, texture, handle)) return false;
       }
     }
@@ -6031,6 +6033,51 @@ class RtScene12 {
       sky_fog_ = false;
     }
     edit(block.get());
+    // RENODX_TW_PLAY_WATER=<x>,<y>,<z>,<half a side>,<rt_material_forms.h MATERIAL_WATER_ bits> (tests, takes with the hits' materials): a level sheet
+    // of water around that place in every trace. It has no constants: a sea's (0x20) takes no light, a river's (0) all but a ten-thousandth a metre.
+    struct ToldWater {
+      std::array<float, 3> place = {};
+      float half = 0.f;  // 0: none
+      uint32_t form = 0;
+    };
+    static const ToldWater told_water = [] {
+      std::array<char, 96> value = {};
+      ToldWater told;
+      if (GetEnvironmentVariableA("RENODX_TW_PLAY_WATER", value.data(), static_cast<DWORD>(value.size())) != 0
+          && sscanf_s(value.data(), "%f,%f,%f,%f,%i", &told.place[0], &told.place[1], &told.place[2], &told.half, reinterpret_cast<int*>(&told.form)) != 5) {
+        told.half = 0.f;
+      }
+      return told;
+    }();
+    std::vector<dlaa_bridge::RtSurface> surfaces = request.materials.surfaces;
+    std::vector<std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES>> constant_places = request.materials.places;
+    const auto corners_texture = playback_.textures.find("vertices");
+    const bool plays_water = request.header.request == 1 && told_water.half != 0.f;
+    uint32_t water_row = 0;  // of the corners' texture, its last
+    if (plays_water) {
+      const auto corners = (corners_texture != playback_.textures.end()) ? corners_texture->second->GetDesc() : D3D12_RESOURCE_DESC{};
+      if (block->rt_values_generation == 0 || playback_.records == nullptr || corners.Format != DXGI_FORMAT_R32G32B32A32_FLOAT
+          || request.materials.materials != playback_.records || corners.Width != dlaa_bridge::RT_TRANSFER_WIDTH || block->rt_capture_count >= dlaa_bridge::RT_CAPTURES) {
+        *report = "RENODX_TW_PLAY_WATER asks a take with the hits' materials, a texture of corners and a free capture";
+        return false;
+      }
+      water_row = corners.Height - 1;
+      constexpr uint32_t MATERIAL = dlaa_bridge::RT_MATERIALS - 1;
+      playback_.records[MATERIAL] = {.form = MATERIAL_KIND_WATER | told_water.form};
+      block->rt_material_count = dlaa_bridge::RT_MATERIALS;
+      surfaces.push_back({.material = MATERIAL, .places_row = static_cast<uint32_t>(constant_places.size()), .layout = 14, .instance_corners = 6});
+      constant_places.emplace_back().fill(0xFF);
+      const uint32_t capture = block->rt_capture_count++;
+      block->rt_captures[capture] = {.key = 0x5741544552FFFFFFull, .first_vertex = water_row * dlaa_bridge::RT_TRANSFER_WIDTH, .vertex_count = 6,
+                                     .flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_WATER};
+      block->rt_capture_slices[capture] = 0;
+      block->rt_capture_bodies[capture] = 0;
+      block->rt_capture_cutoffs[capture] = 0.f;
+      block->rt_capture_surfaces[capture] = dlaa_bridge::RT_SURFACES + static_cast<uint32_t>(surfaces.size()) - request.materials.placed;
+      block->rt_capture_values[capture] = dlaa_bridge::RT_NO_CORNERS;
+      block->rt_capture_rows[capture] = dlaa_bridge::RT_NO_ROWS;
+      block->rt_moving_surface_count = static_cast<uint32_t>(surfaces.size()) - request.materials.placed;
+    }
     // The add-on's turns (dlaa_bridge.hpp TakePlaces, TraceScene, TraceBounce, TraceReflections).
     ID3D12Resource* places = nullptr;
     if (playback_.places_count > 1) {
@@ -6055,6 +6102,7 @@ class RtScene12 {
     ID3D12GraphicsCommandList4* list = RecorderList();
     ComPtr<ID3D12Resource> sun_upload;
     ComPtr<ID3D12Resource> fog_upload;
+    ComPtr<ID3D12Resource> water_upload;
     const UnsubmittedList unsubmitted = {.scene = this};
     const auto sun_texture = playback_.textures.find("sun");
     if (list != nullptr) {
@@ -6068,28 +6116,28 @@ class RtScene12 {
                                                                && !PlaySlices(list, report)) {
         return false;
       }
-      // `texels` over the sun texture's from `first` on, in the first row.
-      const auto write_sun = [&](ComPtr<ID3D12Resource>* upload, UINT first, std::span<const std::array<float, 4>> texels) {
+      // `texels` over the texture's from `first` on, in one row.
+      const auto write_texels = [&](ID3D12Resource* texture, ComPtr<ID3D12Resource>* upload, UINT first, UINT row, std::span<const std::array<float, 4>> texels) {
         *upload = Buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         void* mapped = nullptr;
-        if (!*upload || sun_texture->second->GetDesc().Format != DXGI_FORMAT_R32G32B32A32_FLOAT || FAILED((*upload)->Map(0, nullptr, &mapped))) {
-          *report = "the sun texture's texels could not be written (not RGBA32F, or no memory)";
+        if (!*upload || texture->GetDesc().Format != DXGI_FORMAT_R32G32B32A32_FLOAT || FAILED((*upload)->Map(0, nullptr, &mapped))) {
+          *report = "the sun's or the water's texels could not be written (not RGBA32F, or no memory)";
           return false;
         }
         std::memcpy(mapped, texels.data(), texels.size_bytes());
         (*upload)->Unmap(0, nullptr);
-        const auto to_copy = Transition(sun_texture->second.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        const auto to_copy = Transition(texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         list->ResourceBarrier(1, &to_copy);
-        const D3D12_TEXTURE_COPY_LOCATION destination = {.pResource = sun_texture->second.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        const D3D12_TEXTURE_COPY_LOCATION destination = {.pResource = texture, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
         const D3D12_TEXTURE_COPY_LOCATION source = {
             .pResource = upload->Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = static_cast<UINT>(texels.size()), .Height = 1, .Depth = 1, .RowPitch = 256}}};
-        list->CopyTextureRegion(&destination, first, 0, 0, &source, nullptr);
-        const auto copied = Transition(sun_texture->second.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        list->CopyTextureRegion(&destination, first, row, 0, &source, nullptr);
+        const auto copied = Transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &copied);
         return true;
       };
-      if (sun != nullptr && sun_texture != playback_.textures.end() && !write_sun(&sun_upload, 0, {sun, 1})) return false;
+      if (sun != nullptr && sun_texture != playback_.textures.end() && !write_texels(sun_texture->second.Get(), &sun_upload, 0, 0, {sun, 1})) return false;
       // RENODX_TW_PLAY_BATTLE_FOG=<a file of 64 bytes>: the battle fog's four texels (rt_battle_fog.hlsli) in every request, for a
       // recording made without them. Another size: a run without its fog would read as one with it.
       if (std::array<wchar_t, MAX_PATH> fog_path = {};
@@ -6100,7 +6148,14 @@ class RtScene12 {
           *report = "RENODX_TW_PLAY_BATTLE_FOG: not a file of 64 bytes";
           return false;
         }
-        if (!write_sun(&fog_upload, 10, fog)) return false;
+        if (!write_texels(sun_texture->second.Get(), &fog_upload, 10, 0, fog)) return false;
+      }
+      if (plays_water) {
+        const auto& [x, y, z] = told_water.place;
+        const float half = told_water.half;
+        const std::array<std::array<float, 4>, 6> sheet = {{{x - half, y, z - half, 1.f}, {x - half, y, z + half, 1.f}, {x + half, y, z + half, 1.f},
+                                                           {x - half, y, z - half, 1.f}, {x + half, y, z + half, 1.f}, {x + half, y, z - half, 1.f}}};
+        if (!write_texels(corners_texture->second.Get(), &water_upload, 0, water_row, sheet)) return false;
       }
       ServeStamp(list, SERVE_END);
     }
@@ -6207,8 +6262,8 @@ class RtScene12 {
     switch (request.header.request) {
       case 1: {
         if (played_pieces_.corners != 0 && !StreamIntoPieces(block.get(), report)) return false;
-        MaterialTables tables = {.materials = request.materials.materials, .surfaces = request.materials.surfaces, .placed = request.materials.placed,
-                                 .places = request.materials.places};
+        MaterialTables tables = {.materials = request.materials.materials, .surfaces = std::move(surfaces), .placed = request.materials.placed,
+                                 .places = std::move(constant_places)};
         // Handles made anew: OpenGround closes those it took. Only where the scene holds other levels, as the add-on sends them.
         for (size_t sum = 0; block->rt_ground_size != 0 && hit_materials_.GroundGeneration() != block->rt_ground_generation && sum < request.ground.size(); ++sum) {
           HANDLE handle = nullptr;
