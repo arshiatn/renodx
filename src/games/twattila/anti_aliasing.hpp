@@ -2588,7 +2588,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     // looks cloth's colour up in them: rt_core.hpp TraceTakesGuides has them written before it.
     // Where this frame's shared paths brought what the mirrors show, the helper paints that into the guides (rr_psr.hlsl), so it runs this
     // pass itself behind it (rr_guides.hpp): never both.
-    // Behind the fog RTX Remix's roughness factor, over the shine guide alone. The rays read that one only in a request whose guides were written
+    // Before the fog RTX Remix's roughness factor, over the shine guide alone. The rays read that one only in a request whose guides were written
     // in its own frame (dlaa_bridge.h rt_guides), so before this pass: TraceTakesGuides needs nothing for it.
     dlaa_bridge::RayReconstruction reconstruction = {.preset = runtime.settings.ray_reconstruction_preset};
     const bool gray_guides = LastGuidesAsked().gray;

@@ -26,8 +26,8 @@ $programs = @(@{ Name = 'rr_psr'; Define = @(); Line = '' },
                  Old = 't_roughness[id.xy] + 0.1f'; New = 't_roughness[id.xy] * t_roughness[id.xy] + 0.1f' },
               @{ Name = 'rr_psr_shine_no_end'; Define = @(); Line = 'FAIL Shine Detail at five roughnesses, R11G11B10_FLOAT: '
                  Old = 'shine = saturate(shine * ('; New = 'shine = (shine * (' },
-              @{ Name = 'rr_psr_shine_end_first'; Define = @(); Line = 'FAIL Shine Detail behind the fog over what nothing is painted on, R11G11B10_FLOAT: '
-                 Old = 'shine *= left;'; New = 'shine = min(shine, 1.f / (factored ? 0.15f * pow(1.f / (t_roughness[id.xy] + 0.1f), 1.5f) : 1.f)) * left;' },
+              @{ Name = 'rr_psr_shine_end_last'; Define = @(); Line = 'FAIL Shine Detail under the fog over what nothing is painted on, R11G11B10_FLOAT: '
+                 Old = 'shine *= left;'; New = 'shine = saturate(specular_albedo[id.xy].rgb * (factored ? 0.15f * pow(1.f / (t_roughness[id.xy] + 0.1f), 1.5f) : 1.f) * left);' },
               @{ Name = 'rr_psr_shine_needs_fog'; Define = @(); Line = 'FAIL Shine Detail at five roughnesses, R11G11B10_FLOAT: ', 'FAIL Shine Detail over what nothing is painted on, R11G11B10_FLOAT: '
                  Old = 'roughness_size.x != 0u;'; New = 'roughness_size.x != 0u && t_sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)].w == BATTLE_FOG_MARK;' })
 $last = Join-Path $root 'src\games\twattila\aa_rr_guides_last.cs_5_0.hlsl'

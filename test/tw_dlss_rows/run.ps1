@@ -2,7 +2,9 @@
 # by default build\twattila.include. The exe in tools\tw\testbin\tw_dlss_rows\<worktree>, or -OutDir. -Root: another tree's src (a
 # planted fault's: it must fail). The control: graphics_page.hpp asking for the chosen shadows, not for the rays that run, beside its
 # folder's own headers as in tw_saved_rows; it must fail in its one line. Shine Detail's row is addon.cpp's text; two more controls: the row on
-# by default, and without its empty condition (a setting's own default shows it always), each caught at D19.
+# by default, and without its empty condition (a setting's own default shows it always), each caught at D19. And two questions to the text alone,
+# of lines that no program here runs: Shine Detail's row is handed to the settings; every row that Attila and Warhammer 3 give to rr_inputs names
+# its is_visible (without it the page shows the row without Ray Reconstruction too). Each with its planted faults.
 param([string]$Include = '', [string]$Root = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -23,6 +25,36 @@ New-Item -ItemType Directory -Force -Path (Join-Path $fault 'src\games\twattila'
 Copy-Item -Path (Join-Path $Root 'src\games\twattila\*.hpp') -Destination (Join-Path $fault 'src\games\twattila') -Force
 [IO.File]::WriteAllText((Join-Path $fault 'src\games\twattila\graphics_page.hpp'), $page.Replace($running, 'return ShadowMethodOf(b) != SHADOW_RAYS || b.rays_multiply_maps'))
 $addon = [IO.File]::ReadAllText((Join-Path $Root 'src\games\twattila\addon.cpp')).Replace("`r`n", "`n")
+$handed = 'aa_settings.shine_detail = shine_detail_row != 0.f;'
+function Test-Handed([string]$Text) {
+  $given = @([regex]::Matches($Text, '(?m)^ +(\S+\.shine_detail = .*)$') | ForEach-Object { $_.Groups[1].Value })
+  return $given.Count -eq 1 -and $given[0] -ceq $handed
+}
+if (-not (Test-Handed $addon)) { throw "addon.cpp does not hand Shine Detail's row to the settings, once" }
+foreach ($wrong in '', $handed.Replace('!=', '=='), "// $handed") {
+  if (Test-Handed $addon.Replace($handed, $wrong)) { throw "the control of Shine Detail's hand-over is not seen: '$wrong'" }
+}
+"Shine Detail's row is handed to the settings; the control without the line, turned round and as a comment: caught"
+$setting = 'new renodx::utils::settings::Setting{'
+function Get-InputRows([string]$Text) {
+  $pushed = @([regex]::Matches($Text, '(?ms)^( +)rr_inputs\.push_back\((.*?)^\1\}\);') | ForEach-Object { $_.Groups[2].Value })
+  $listed = @([regex]::Matches($Text, '(?ms)^( +)\.rr_inputs = \{\n(.*?)^\1\},') | ForEach-Object { $_.Groups[2].Value })
+  if ($pushed.Count -ne [regex]::Matches($Text, 'rr_inputs\.(push_back|emplace_back|insert)\(').Count) { throw 'a row of rr_inputs is given in a form this test does not read' }
+  return @($pushed + $listed | ForEach-Object { $_.Split([string[]]@($setting), [StringSplitOptions]::None) | Select-Object -Skip 1 })
+}
+$named = '(?m)^ +\.is_visible = .*\n'
+foreach ($game in @{ Name = 'twattila'; Rows = 2 }, @{ Name = 'twwarhammer3'; Rows = 4 }) {
+  $text = [IO.File]::ReadAllText((Join-Path $Root "src\games\$($game.Name)\addon.cpp")).Replace("`r`n", "`n")
+  $inputs = @(Get-InputRows $text)
+  if ($inputs.Count -lt $game.Rows) { throw "$($game.Name): $($inputs.Count) rows of rr_inputs found, at least $($game.Rows) are there" }
+  foreach ($one in $inputs) {
+    $key = [regex]::Match($one, '\.key = "(\w+)"').Groups[1].Value
+    if ($one -notmatch $named) { throw "$($game.Name): $key names no is_visible: the page shows it without Ray Reconstruction too" }
+    $red = @(Get-InputRows $text.Replace($one, [regex]::Replace($one, $named, '')) | Where-Object { $_ -notmatch $named })
+    if ($red.Count -ne 1 -or $red[0] -notmatch "\.key = `"$key`"") { throw "the control $($game.Name) $key without its is_visible: $($red.Count) rows, not its own alone" }
+  }
+  "$($game.Name): $($inputs.Count) rows of rr_inputs name their is_visible; the control without it: each caught"
+}
 $row = [regex]::Matches($addon, '(?s)rr_inputs\.push_back\((new renodx::utils::settings::Setting\{\s*\.key = "RayReconstructionShineDetail".*?\n    \})\);')
 if ($row.Count -ne 1) { throw "Shine Detail's row is not once in addon.cpp" }
 $row = "static renodx::utils::settings::Setting* ShineDetailRow() { return $($row[0].Groups[1].Value); }`n"

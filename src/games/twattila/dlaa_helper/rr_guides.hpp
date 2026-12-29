@@ -25,8 +25,8 @@ namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
 
-// The add-on's last pass over Ray Reconstruction's two colour guides (aa_rr_guides_last.cs_5_0.hlsl, built for this device too): the battle
-// fog in the picture lies over them, with the same opacity, then RTX Remix's roughness factor over the shine one. Its owner has waited for the
+// The add-on's last pass over Ray Reconstruction's two colour guides (aa_rr_guides_last.cs_5_0.hlsl, built for this device too): RTX
+// Remix's roughness factor over the shine one, then the battle fog in the picture over both, with the same opacity. Its owner has waited for the
 // slot's GPU work before Record.
 class RrLastGuides {
  public:
@@ -111,7 +111,8 @@ class RrLastGuides {
 // in a frame that painted nothing [NV: dx12_forest_ray_tracing renderer.cpp:2466-2475, :2491-2495; fog_apply.comp.hlsl:22, :226-254]. The join of the
 // two is OURS: the forest's guides hold the water alone (raytrace_beauty_gi.rgen.hlsl:1316-1319). The other way round rr_psr.hlsl takes the water's own
 // shine out of a guide that the fog has dimmed already, and what a mirror shows has none. Each pass gives them back in COMMON: that orders the two.
-// RTX Remix's factor behind both, by the roughness of what a mirror shows [NV: dxvk-remix a437ee8 prepare_ray_reconstruction.comp.slang:246-281].
+// RTX Remix's factor between the two, by the roughness that the mirrors' pass left [NV: dxvk-remix a437ee8 prepare_ray_reconstruction.comp.slang:
+// 246-281] [OURS OP-678: one factor by the pixel's one mixed roughness; RTX Remix lays one on each surface by its own and adds them (:281, :291)].
 struct RrGuides {
   RrPsr mirrors;
   RrLastGuides last;

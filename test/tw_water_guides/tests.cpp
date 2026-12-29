@@ -79,9 +79,10 @@
 //    F11 DLSS 50 %. fog_time: the pass's GPU time, no bar. Each with its planted faults ("arm", named by the bar that must catch it).
 // S (12-29, R-3741; tests.exe ... fog_shine; bars written before any number) RTX Remix's roughness factor over the shine guide (Settings::
 //    shine_detail), by the bytes the helper has at the evaluation, against her line in double: at most a step off, the matte guide's bytes as without
-//    it, the sky 0. S1 without fog, over ground, ropes and water; S2 behind the fog; S3 a frame whose shared paths brought what the mirrors show: the
+//    it, the sky 0. S1 without fog, over ground, ropes and water; S2 under the fog; S3 a frame whose shared paths brought what the mirrors show: the
 //    helper is told, and lays it itself; S4 the row off, Ray Reconstruction refused (NRD cleans then) and Ray Reconstruction off: the bytes as
-//    without the pass; S5 the rays' requests, before the evaluation and in the next frame, meet the guide without it; S6 DLSS 50 %.
+//    without the pass; S5 the rays' requests, before the evaluation and in the next frame, meet the guide without it; S6 DLSS 50 %. NVIDIA room:
+//    none. Looked at: RTXPT's rooms, Khronos' and RTXDI's (tools\nvsdk\nv_rooms): they end in a picture, none has a guide to read back or a fog.
 // B31 (12-25, R-2060) a frame whose shared paths brought the shine (a bounce request with RT_REFLECTION_UNIFIED): the lengths they left
 //    stay through RewriteGuides, at every pixel, on the land and on the water (after the sun light draws' guides it writes the water alone:
 //    WATER_ALONE); without that bit nothing of the last frame's paths is left anywhere, every pixel has the guides' own; the upscaler is told
@@ -2349,7 +2350,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     };
     // The judged rows' cells of `stripe` (none: all) against the CPU's copy. The card works in single precision: a cell may have what the
     // depth half a step nearer or farther gives, and the height off by the rounding of the camera's own height (over w, far away).
-    // `rough`: the roughness guide, the whole texture, with Shine Detail behind the fog; every cell counts then.
+    // `rough`: the roughness guide, the whole texture, with Shine Detail under the fog; every cell counts then.
     const auto judge_fog = [&](const Place& place, const GuideWords& before, const GuideWords& after, const Weather& weather, double strength, const Vec& eye = EYE,
                                std::optional<Stripe> stripe = {}, const std::vector<uint8_t>* rough = nullptr) {
       const auto camera = camera_at(eye);
@@ -2462,7 +2463,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       };
       const GuideWords own = shine_rows("S1 the factor alone", stripes[0], bare, nullptr, false);
       Bar(own != bare, false, "S1 it changes the shine guide");
-      const GuideWords own_fogged = shine_rows("S2 behind the fog", stripes[0], bare, &near_fog, false);
+      const GuideWords own_fogged = shine_rows("S2 under the fog", stripes[0], bare, &near_fog, false);
       Bar(own_fogged != own && own_fogged != fogged, false, "S2 it is neither of the two alone");
       // S3, and its planted faults: both of them lay it, none does.
       handed_row("S3 the helper lays the factor", stripes[0], bare, own, parts::RR_LAST_ROUGHNESS, false);
@@ -2492,7 +2493,9 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       last_mutant({{"roughness_size.x != 0u;", "roughness_size.x != 0u && t_sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)].w == BATTLE_FOG_MARK;"}});
       shine_rows("no factor without fog (S1)", stripes[0], bare, nullptr, true);
       last_mutant({{"if (factored) shine = saturate(", "if (false) shine = saturate("}});
-      shine_rows("the factor left out behind the fog (S2)", stripes[0], bare, &near_fog, true);
+      shine_rows("the factor left out under the fog (S2)", stripes[0], bare, &near_fog, true);
+      last_mutant({{"shine *= left;", "shine = saturate(specular_albedo[id.xy].rgb * (0.15f * pow(1.f / (t_roughness[id.xy] + 0.1f), 1.5f)) * left);"}});
+      shine_rows("the end at 1 behind the fog (S2)", stripes[0], bare, &near_fog, true, {}, OVER_WATER);  // the ground's shine never comes to it
       runtime.objects.rr_last_guides = last_shader;
       const GuideWords before = shoot_stripes(stripes[0], nullptr);
       settings.ray_reconstruction = false;

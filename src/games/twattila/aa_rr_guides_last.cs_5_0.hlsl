@@ -8,8 +8,9 @@
 // fog's light over a bare surface's colour "wears the surface texture and blows up on dark albedo" [NV:
 // dx12_forest_ray_tracing fog_apply.comp.hlsl:39, :226-254]. Written in place as there (typed unordered access loads: every
 // card that runs Ray Reconstruction has them; without them the shader is not made and the guides stay).
-// Behind the fog, with the row Shine Detail (RTX Remix) alone: RTX Remix's roughness factor on the shine guide [NV: dxvk-remix a437ee8
-// prepare_ray_reconstruction.comp.slang:87-92, :277-281]. Ray Reconstruction alone may read it so: every other reader has the guide from before.
+// With the row Shine Detail (RTX Remix) alone, before the fog: RTX Remix's roughness factor on the shine guide [NV: dxvk-remix a437ee8
+// prepare_ray_reconstruction.comp.slang:87-92, :277-281]. Water has one factor [OURS OP-678: by the pixel's one mixed roughness; RTX Remix lays
+// one on each surface by its own and adds them (:281, :291)]. Ray Reconstruction alone may read it so: every other reader has the guide from before.
 // cs_5_0 for the add-on (fxc); in a frame whose mirrors the helper paints into the guides, cs_6_0 there, behind them (dlaa_helper/rr_guides.hpp;
 // dxc, -D RR_LAST_GUIDES_ROOT).
 #include "./rt_battle_fog.hlsli"
@@ -49,6 +50,10 @@ void main(uint3 id : SV_DispatchThreadID)
   const bool factored = roughness_size.x != 0u;
   bool changed = factored;
   float3 shine = specular_albedo[id.xy].rgb;
+  // Her constants, and her end at 1: her guide's ten bits hold no more [NV: rtx_resources.cpp:1445], R11G11B10_FLOAT would. The sky's 0 stays.
+  // Before the fog [OURS OP-677: no program of NVIDIA has both; RTX Remix takes every dimming out of this guide before the factor (:269-273), the
+  // forest scales the finished guide (fog_apply.comp.hlsl:250-253)].
+  if (factored) shine = saturate(shine * (0.15f * pow(1.f / (t_roughness[id.xy] + 0.1f), 1.5f)));
   const float4 numbers = t_sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)];
   if (numbers.w == BATTLE_FOG_MARK) {
     // The point the fog's own draw takes: what is drawn after it and writes depth (the alpha overlays: ropes, nets, sail edges,
@@ -69,7 +74,5 @@ void main(uint3 id : SV_DispatchThreadID)
       changed = true;
     }
   }
-  // Her constants, and her end at 1: her guide's ten bits hold no more [NV: rtx_resources.cpp:1445], R11G11B10_FLOAT would. The sky's 0 stays.
-  if (factored) shine = saturate(shine * (0.15f * pow(1.f / (t_roughness[id.xy] + 0.1f), 1.5f)));
   if (changed) specular_albedo[id.xy] = float4(shine, 1.f);
 }

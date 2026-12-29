@@ -7,7 +7,7 @@
 // at 1920 x 1080: what the add-on tells (RayReconstruction::last_guides, last_camera), the shared depth and the shared fog numbers reach the
 // pass behind what the mirrors show (rr_guides.hpp), and the guides that NVIDIA reads are, within one step of the format, those of the
 // add-on's own pass (aa_rr_guides_last.cs_5_0.hlsl on D3D11) over the same guides. Without the word, or without the fog's mark: every byte
-// stays. The same for RTX Remix's roughness factor on the shine guide (Shine Detail), alone and behind the fog, over 256 roughnesses. The order
+// stays. The same for RTX Remix's roughness factor on the shine guide (Shine Detail), alone and under the fog, over 256 roughnesses. The order
 // behind the mirrors' pass itself: tests.cpp. run.ps1 -Helper <folder>. No window.
 
 #include <windows.h>
@@ -258,7 +258,7 @@ int main() {
   constexpr uint32_t SHINE = bridge_api::RR_LAST_ROUGHNESS;
   laid("Shine Detail, a frame without paths", frame(WIDTH, HEIGHT, SHINE, NO_PATHS), WIDTH, HEIGHT, SHINE);
   laid("Shine Detail, a frame whose paths brought what the mirrors show", frame(WIDTH, HEIGHT, SHINE, 11u), WIDTH, HEIGHT, SHINE);
-  laid("Shine Detail behind the fog", frame(WIDTH, HEIGHT, SHINE | bridge_api::RR_LAST_FOG, 12u), WIDTH, HEIGHT, SHINE | bridge_api::RR_LAST_FOG);
+  laid("Shine Detail under the fog", frame(WIDTH, HEIGHT, SHINE | bridge_api::RR_LAST_FOG, 12u), WIDTH, HEIGHT, SHINE | bridge_api::RR_LAST_FOG);
   // What must be seen: a helper that lays nothing, and one that takes other numbers than these.
   const Difference neither = Compare(untold, own_pass(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG), WIDTH, HEIGHT);
   const Difference turned = Compare(own_pass(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG | bridge_api::RR_LAST_GRAY), own_pass(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG), WIDTH, HEIGHT);
@@ -270,7 +270,7 @@ int main() {
   number(true);
   look(1280, 720);
   laid("1280 x 720 in the same textures", frame(1280, 720, bridge_api::RR_LAST_FOG, 10u), 1280, 720, bridge_api::RR_LAST_FOG);
-  laid("Shine Detail behind the fog at 1280 x 720", frame(1280, 720, SHINE | bridge_api::RR_LAST_FOG, 13u), 1280, 720, SHINE | bridge_api::RR_LAST_FOG);
+  laid("Shine Detail under the fog at 1280 x 720", frame(1280, 720, SHINE | bridge_api::RR_LAST_FOG, 13u), 1280, 720, SHINE | bridge_api::RR_LAST_FOG);
   same("not told again", frame(1280, 720, 0u, NO_PATHS));
   bridge_api::Shutdown();
   Sleep(500);  // the helper's last lines

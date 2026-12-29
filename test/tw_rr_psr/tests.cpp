@@ -17,7 +17,7 @@
 // against NVIDIA's lines in doubles [NV: dx12_forest_ray_tracing fog_apply.comp.hlsl:226-254]: the guide without fog, then what the mirrors show, then the fog. Bar: one step of the format more than without the fog. A frame without
 // paths: the fog alone. The gray arm under the fog. Numbers without the fog's mark, or none: every byte as without the pass.
 // And RTX Remix's roughness factor over the shine guide (Shine Detail; bars written before any number) [NV: dxvk-remix a437ee8
-// prepare_ray_reconstruction.comp.slang:87-92, :281]: over the same texels without fog, without paths and behind the fog, by the roughness that the
+// prepare_ray_reconstruction.comp.slang:87-92, :281]: over the same texels without fog, without paths and under the fog, by the roughness that the
 // pass before left; and at five roughnesses over a sky, dull things and a metal. Bar: her line in doubles, one step of the format more than
 // without it, and 4e-6 of the value for the card's log2 and exp2 [D3D11.3 functional spec 22.10.7, 22.10.11: 2^-21 each]; it ends at 1; the
 // matte guide, the roughness and everything beside the rect keep every byte.
@@ -27,9 +27,10 @@
 // frame earlier: nothing painted), CONTROL_PSR_NONE_IS_A_FAULT (no planes yet taken for a fault: nothing painted after the ten frames), and
 // the shader's MUTANT_WATER_KEPT (the formula: the water keeps the share its mirrored layer takes), MUTANT_WATER_COLOURS_TURNED (the
 // wiring: that layer's two colours taken for each other) and MUTANT_WATER_SKY_FIRST (the order: the sky mixed in before the sum).
-// The factor's faults (run.ps1 plants them in the shader's text): roughness squared, no end at 1, that end before the fog, none without fog; and
+// The factor's faults (run.ps1 plants them in the shader's text): roughness squared, no end at 1, that end behind the fog, none without fog; and
 // the three CONTROL_FOG_* above, which misplace the whole pass.
-// NVIDIA room: none: texels of guides against closed forms, no light and no picture.
+// NVIDIA room: none. Looked at: RTXPT's rooms, Khronos' and RTXDI's (tools\nvsdk\nv_rooms). They end in a picture; these are texels of guides against
+// closed forms, no light and no picture.
 // usage: rr_psr.exe
 
 #include <windows.h>
@@ -372,7 +373,7 @@ enum class Over : uint8_t { NOTHING,
                             GRAY,         // the gray arm under the fog
                             SHINE,        // Shine Detail
                             SHINE_ALONE,  // in a frame without paths
-                            SHINE_FOG };  // behind the fog
+                            SHINE_FOG };  // under the fog
 // RTX Remix's factor at a perceptual roughness [NV: dxvk-remix a437ee8 prepare_ray_reconstruction.comp.slang:87-92, rtx_ray_reconstruction.h].
 double ShineFactor(double roughness) { return 0.15 * std::pow(1. / (roughness + 0.1), 1.5); }
 constexpr double SHINE_ROUNDING = 4e-6;
@@ -446,7 +447,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
   };
   const auto lay = [&](double value, size_t part, bool specular, size_t pixel) {
     const double left = fogged ? left_of(pixel) : 1.;
-    if (specular) return shone ? std::min(value * left * factors[pixel], 1.) : value * left;
+    if (specular) return (shone ? std::min(value * factors[pixel], 1.) : value) * left;
     if (!fogged) return value;
     if (over == Over::GRAY) value = grayed(value, pixel);
     const double reflectance = std::clamp(std::lerp(static_cast<double>(FOG_COLOUR[part]), 1., std::min(2. * (1. - left) * FOG_BLEND, 1.)), 1. / 1023., 1.);
@@ -665,7 +666,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
         case Over::GRAY:        return "the gray arm and the fog over ";
         case Over::SHINE:       return "Shine Detail over ";
         case Over::SHINE_ALONE: return "a frame without paths, Shine Detail over ";
-        case Over::SHINE_FOG:   return "Shine Detail behind the fog over ";
+        case Over::SHINE_FOG:   return "Shine Detail under the fog over ";
         default:                return "a frame without paths, the fog over ";
       }
     }();

@@ -4308,8 +4308,8 @@ void ConfigureAddon() {
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
         .default_value = 0.f,
         .label = "Shine Detail (RTX Remix)",
-        .tooltip = "RTX Remix's own way to tell Ray Reconstruction how much a surface shines. In our test hard edges got a little\n"
-                   "cleaner at 4K, but fine patterns on metal came out wrong.",
+        .tooltip = "RTX Remix's own way to tell Ray Reconstruction how much a surface shines. In our test the edge between\n"
+                   "smooth and rough things got a little cleaner at 4K without upscaling, but fine patterns on metal came out wrong.",
         .labels = {"Off", "On"},
         .is_visible = nullptr,
     });

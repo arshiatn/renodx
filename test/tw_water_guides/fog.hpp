@@ -108,8 +108,8 @@ struct GuideWords {
 // RTX Remix's factor on the shine guide at a perceptual roughness [NV: dxvk-remix a437ee8 prepare_ray_reconstruction.comp.slang:87-92].
 inline double ShineFactor(double roughness) { return 0.15 * std::pow(1. / (roughness + 0.1), 1.5); }
 
-// The codes a pixel's guides (red, green, blue of the diffuse, then of the specular) may have after the fog, then `factor` on the specular with
-// its end at 1 (none: Shine Detail off); `Add` widens them.
+// The codes a pixel's guides (red, green, blue of the diffuse, then of the specular) may have after `factor` on the specular with its end at 1
+// (none: Shine Detail off), then the fog; `Add` widens them.
 struct Expected {
   std::array<std::pair<uint32_t, uint32_t>, 6> codes;
   bool fogged = false;
@@ -122,8 +122,8 @@ struct Expected {
       codes[index] = {std::min(codes[index].first, code), std::max(codes[index].second, code)};
     };
     const auto shine = [&](int k, double share) {
-      const double value = FromCode(CodeOf(specular, k), k) * share;
-      return ToCode(factor ? Saturate(value * *factor) : value, k);
+      const double value = FromCode(CodeOf(specular, k), k);
+      return ToCode((factor ? Saturate(value * *factor) : value) * share, k);
     };
     constexpr double ROUNDING = 1e-6;  // on which side of 0.999 a single-precision number falls
     for (int k = 0; k < 3; ++k) {
