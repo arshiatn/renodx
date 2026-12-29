@@ -26,6 +26,9 @@ $mutants = @(
   @('half/blade_up_normal', 'rt_ao_half.hlsl', 'if (card) start = position.xyz', 'if (false) start = position.xyz'),  # every ray from the near side
   @('half/sail_from_behind', 'rt_ao_half.hlsl', 'NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : depth_normal)'),  # not turned: its front's
   @('half_no_grass/blade_up_normal', 'rt_ao_half.hlsl', 'if (card) start = position.xyz', "if (!card) continue;`n      start = position.xyz"),  # blocked without a ray
+  @('every/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'if (card) ray_start = position.xyz', 'if (false) ray_start = position.xyz'),  # every ray from the near side
+  @('every/sail_from_behind', 'rt_trace.cs_6_5.hlsl', 'rays_normal = NrdNormal(guide_normals[id.xy].xyz, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);', 'rays_normal = normalize(guide_normals[id.xy].xyz);'),  # not turned: its front's
+  @('every/solid_at_60', 'rt_trace.cs_6_5.hlsl', 'rays_normal = NrdNormal(guide_normals[id.xy].xyz, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);', 'rays_normal = depth_normal + (1e-30f * guide_normals[id.xy].xyz);'),  # the depth's normal, as before; the guide stays bound
   @('half_drawn/solid_at_45', 'rt_ao_half.hlsl', 'if (UnderFace(face, direction)) continue;', ''),  # a solid's ray under its triangle from the other side: 1
   @('half_drawn/blade_up_normal', 'rt_scene.hlsli', 'return !face.plant && UnderTriangle(face, direction);', 'return UnderTriangle(face, direction);'),  # the plant's bit not asked
   @('drawn/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'blade = face.plant;', 'blade = false;'),

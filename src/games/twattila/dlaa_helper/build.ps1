@@ -83,6 +83,13 @@ $neeat_files = @{
   "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.h"       = '520D3CD1B2A4D5D5C6A3B40822F7B8BB317C6B2EE7886A0A209218B6B556339C'
   "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli"   = 'BC0CAA26353AD39C5CADB47AAE23DEBB910E915FE557533F719E23C9AE8C37FC'
   "$donut\include\donut\shaders\binding_helpers.hlsli"                = '90E57D553434B61FAE56E08DA0CB2FAE0090A44F2A94033090D185715095F988'
+  # Fewer paths than pixels and the even first direction under Ray Reconstruction (rt_sub_sampling.hlsli, rt_first_ray.hlsli).
+  "$rtxpt\Rtxpt\Shaders\Misc\SubSampling.h"                          = 'F7AA37948C362E4B43EABF5369330B0FF658957B60B232FD4209882E2A10617D'
+  "$rtxpt\Rtxpt\Shaders\Libraries\MicroRng.hlsli"                     = 'FF29D095C989C213040E18C1A029668766905162BC775B4C64061508BD857A03'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Utils\SampleGenerators.hlsli"      = 'FF688B1F3866A82AD67A47CC294DFC79925FC9AE75CAAC44B1DD3DBFEB8115C4'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Utils\StatelessSampleGenerators.hlsli" = 'BCDAC1016DE50CBAE69A9A2CA8A6D6E2D29EF2D462B387CE4A011F681C4E2552'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Utils\NoiseAndSequences.hlsli"     = 'CFAADE0F491C0E7E12AE8B289B908BE72A99286FC55BDF7F594D26690387F115'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Utils\Math\MathHelpers.hlsli"      = '92DE9DEEB018E51F8DB3FD2BA70640F90C739AEB0D8C9A67B241A5D7302868DB'
 }
 $neeat_found = $rtxdi_found
 foreach ($file in $neeat_files.Keys) {
@@ -441,7 +448,9 @@ if ($rtxdi_found) {
 # without RTXDI's include path (rt_path_ser.lib_6_9.hlsl's way). The initial samples' and the reuse passes' rays are RTXDI's
 # conservative ones, the shading's exact (DI_CONSERVATIVE, rt_di_surface.hlsli) [NV: RTXDI FullSample
 # RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37, :82]. rt_di_shade_pair (DI_PAIR): the shading for NVIDIA's NRD, the
-# light in two parts without the material's colours (R-2412). rt_di_shade_parts (DI_PARTS): the finished light in two parts for the addon (R-3372). rt_di_gradient: how much the torches' light changed, for its history
+# light in two parts without the material's colours (R-2412). rt_di_shade_parts (DI_PARTS): the finished light in two parts for the addon (R-3372).
+# rt_di_shade_shares (LOBE_SHARES): the shading beside unified paths that carry the shine, its torches and its sky share the light with it
+# as the paths' own do (R-2386). rt_di_gradient: how much the torches' light changed, for its history
 # confidence (R-2760; rt_di_confidence.hlsl, with NRD's builds below). rt_late_torches (LATE_SURFACE): the torches on the solid things the
 # game draws forward over its finished light (R-3372).
 $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'), @('rt_lights.cs_6_5', 'LIGHTS_DI TORCH_IRRADIANCE', 'rt_lights_di_torch', 'RT_LIGHTS_DI_TORCH'),
@@ -450,6 +459,7 @@ $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'
                @('rt_di_spatial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_spatial', 'RT_DI_SPATIAL'),
                @('rt_di_shade', 'PATH_DI', 'rt_di_shade', 'RT_DI_SHADE'),
                @('rt_di_shade', 'PATH_DI DI_PAIR', 'rt_di_shade_pair', 'RT_DI_SHADE_PAIR'),
+               @('rt_di_shade', 'PATH_DI LOBE_SHARES', 'rt_di_shade_shares', 'RT_DI_SHADE_SHARES'),
                @('rt_di_shade', 'PATH_DI DI_PARTS', 'rt_di_shade_parts', 'RT_DI_SHADE_PARTS'),
                @('rt_di_gradient', 'PATH_DI DI_PAIR', 'rt_di_gradient', 'RT_DI_GRADIENT'),
                @('rt_late_torches', 'PATH_DI LATE_SURFACE', 'rt_late_torches', 'RT_LATE_TORCHES'))
@@ -521,7 +531,8 @@ foreach ($shader in @(@('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_C
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_material_draws.h" -Vn RT_MATERIAL_DRAWS "$PSScriptRoot\rt_material_draws.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_place_materials.h" -Vn RT_PLACE_MATERIALS "$PSScriptRoot\rt_place.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_scene_data_materials.h" -Vn RT_SCENE_DATA_MATERIALS "$PSScriptRoot\rt_scene_data.cs_6_5.hlsl"
-# A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
+# Plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_own_skies.h" -Vn RT_OWN_SKIES "$PSScriptRoot\rt_own_skies.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_cards.h" -Vn RT_CARDS "$PSScriptRoot\rt_cards.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {

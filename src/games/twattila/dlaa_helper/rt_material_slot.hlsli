@@ -19,10 +19,10 @@
 // TEACHING sample for a game's own picture beside rays: the base colour whole and no shine [NV: RTXPT IntroSample\IntroHitLighting.hlsli:37,
 // :114, :117]. For the light cache that is NVIDIA's production text too (path tracing performance paper, Table 3). For the paths, the
 // reflections and ReSTIR PT without the shine's code it is a step: RTXDI FullSample, RTXPT, RTX Remix and NRD-Sample light such a hit with
-// its shine (R-2386). The reference stands for either (SLOT_FORM_ASKED).
+// its shine (R-2386). The reference stands for either (SLOT_FORM_ASKED). HITS_SHINE: the hybrid's paths with that step, so far in tests alone.
 #if defined(SLOT_FORM_ASKED)
 static bool slot_unified = false;
-#elif defined(UNIFIED_PT) && !defined(PT_MATTE)
+#elif (defined(UNIFIED_PT) && !defined(PT_MATTE)) || defined(HITS_SHINE)
 static const bool slot_unified = true;
 #else
 static const bool slot_unified = false;
@@ -122,6 +122,12 @@ float SlotFrostbite(float roughness, float n_dot_v, float n_dot_l, float l_dot_h
   const float light_scatter = 1.f + (grazing * pow(max(1.f - n_dot_l, 0.f), 5.f));
   const float view_scatter = 1.f + (grazing * pow(max(1.f - n_dot_v, 0.f), 5.f));
   return light_scatter * view_scatter * lerp(1.f, 1.f / 1.51f, roughness);
+}
+
+// Its matte part alone, as it is beside the shine: the shine is neither drawn nor counted.
+void SlotWithoutShine(inout MaterialSlot slot) {
+  slot.matte = 1.f;
+  slot.mirror = true;
 }
 
 // SlotValue's two lobes. A mirror's shine is not here: it is no light sample's direction (SlotDraw).

@@ -15,12 +15,19 @@
 //    and in the fog, by the word that the helper's own lines give the pass (run.ps1 cuts them out of rt_d3d12.hpp), with the wiring's and the
 //    formula's planted faults; without the smoke's boxes every byte is the pass's without its lines.
 // A Range of 3 m, nearer than every wall, takes nothing out of the water (MUTANT_MIRROR_PLAYER_RANGE: the mirrored ray ends there too).
+//  - part water_waves: Far Water From Waves on every pixel of the strip, two rivers of different waves, Flatter Waves and near water in turn, under a
+//    sky that changes with the direction: the light's mean over the frames is the sum over the facets in doubles, each by the area it shows (the
+//    reflections' own rays are held to that sum in tw_rt_open_sky part 17), the planes hold the waves' roughness, amount and colour, by the words
+//    the helper's own lines give the pass. Without the row every byte is the pass's of another tree. NVIDIA room: none has open water in a pixel's
+//    footprint (nv_rooms: glass balls, a pool of still water); an even ground under a known sky gives the closed sum.
 // The land keeps every byte of the passes before. Planted faults: Schlick's share and no fog (the formulas), the sky with a layer's
 // colours, without any, and with the share left out (the wiring), the land lit too, no guard against what is no light, and the paths' torches missing in the words the pass runs with or the land's word for
 // grass left in them (the wiring).
 // The part `forms` (BothForms): the pass as the helper runs it, NVIDIA's ray generation shader, against the same file as a compute shader (forms.hpp).
 
 #pragma once
+
+#include <DirectXPackedVector.h>
 
 #include <algorithm>
 #include <array>
@@ -51,8 +58,8 @@ class WaterTest {
  public:
   WaterTest(Gpu* gpu, std::string repository, std::string include) : gpu_(gpu), repository_(std::move(repository)), include_(std::move(include)) {}
 
-  // `part`: water, water_smoke or forms.
-  void Run(const std::string& part) {
+  // `part`: water, water_smoke, water_waves or forms. `other`: another tree, whose pass knows no waves (water_waves).
+  void Run(const std::string& part, const std::string& other) {
     environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     three_strengths_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
@@ -63,6 +70,11 @@ class WaterTest {
     }
     if (!gpu_->Execute()) return Check(false, "Water: the cube");
     if (part == "water_smoke") return ThroughTheSmoke();
+    if (part == "water_waves") {
+      const ComPtr<ID3D12Resource> sky = SkyOfDirections();
+      for (const bool low : {false, true}) OverTheWaves(sky.Get(), low, other);
+      return;
+    }
     if (part == "forms") return BothForms();
     KnownShares();
     AsPolishedMetal("");
@@ -531,7 +543,7 @@ class WaterTest {
     constexpr uint32_t REFLECTIONS_OWN = 512;
     const host::PathConstants paths = {.flags = PATHS_OWN | host::PATH_LOCAL_LIGHTS, .lights_in_bounce = host::LIGHTS_IN_PATHS | host::LIGHTS_REGIR};
     const host::PathConstants reflections = {.flags = REFLECTIONS_OWN | host::PATH_REFLECT_FOG, .smoke_store = SMOKE_STORE_BOXES};
-    const host::PathConstants words = host::WaterWords(paths, reflections, true, true, true, left_out);
+    const host::PathConstants words = host::WaterWords(paths, reflections, true, true, true, left_out, false);
     if (!left_out) {
       Check(words.smoke_store == SMOKE_STORE_BOXES && words.flags == (paths.flags | host::PATH_REFLECT_FOG) && words.lights_in_bounce == paths.lights_in_bounce,
             std::format("Water in the smoke, the helper's own words: smoke {} (the reflections' {}), flags {:#x} (the paths' {:#x} and the fog)", words.smoke_store, reflections.smoke_store, words.flags, paths.flags));
@@ -784,6 +796,262 @@ class WaterTest {
     } else {
       Check(enough && off == pixels && black[0] == 0 && black[1] == 0, text + ": seen in the green");
     }
+  }
+
+  // The sky of water_waves along a direction.
+  static Vector SkyAlong(const Vector& direction) { return {1. + (0.8 * direction[0]), 0.2 + (4. * direction[1] * direction[1]), 1. + (0.9 * direction[2])}; }
+  ComPtr<ID3D12Resource> SkyOfDirections() const {
+    constexpr uint32_t SIDE = 128;
+    ComPtr<ID3D12Resource> cube = gpu_->Texture(SIDE, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
+    for (uint32_t side = 0; side < 6; ++side) {
+      std::vector<std::array<uint16_t, 4>> texels;
+      for (uint32_t y = 0; y < SIDE; ++y) {
+        for (uint32_t x = 0; x < SIDE; ++x) {
+          const double u = ((2. * x) + 1.) / SIDE - 1.;
+          const double v = ((2. * y) + 1.) / SIDE - 1.;
+          const std::array<Vector, 6> ways = {{{1., -v, -u}, {-1., -v, u}, {u, 1., v}, {u, -1., -v}, {u, -v, 1.}, {-u, -v, -1.}}};
+          Vector way = ways[side];
+          const double length = std::sqrt(Dot(way, way));
+          for (double& part : way) part /= length;
+          const Vector light = SkyAlong(way);
+          std::array<uint16_t, 4> texel;
+          for (size_t part = 0; part < 4; ++part) texel[part] = DirectX::PackedVector::XMConvertFloatToHalf(part == 3 ? 1.f : static_cast<float>(light[part]));
+          texels.push_back(texel);
+        }
+      }
+      gpu_->Fill(cube.Get(), side, texels.data(), 8);
+    }
+    Check(gpu_->Execute(), "Water over the waves: the sky");
+    return cube;
+  }
+
+  // A pixel's waves: the mean normal and the slopes' spread (water_lobe.hlsli), as the two words hold them.
+  struct Waves {
+    std::array<uint32_t, 2> words = {};
+    Vector normal = {0., 1., 0.};
+    Vector spread = {};
+    bool Near() const { return words[0] == 0; }
+    bool Flat() const { return !Near() && spread[0] == 0.; }
+  };
+  static Waves WavesOf(double slope_x, double slope_z, const Vector& spread) {
+    const double up = 1. / std::sqrt(1. + (slope_x * slope_x) + (slope_z * slope_z));
+    const auto side = [&](double slope) { return static_cast<uint32_t>(std::lround(slope * up * 32767.) + 32768); };
+    Waves waves;
+    waves.words = {side(slope_x) | (side(slope_z) << 16), static_cast<uint32_t>(std::lround(spread[0] * 4094.)) | (static_cast<uint32_t>(std::lround(spread[1] * 2046.) + 1024) << 11) | (static_cast<uint32_t>(std::lround(spread[2] * 2046.)) << 22)};
+    waves.normal[0] = ((waves.words[0] & 0xFFFFu) - 32768.) / 32767.;
+    waves.normal[2] = ((waves.words[0] >> 16) - 32768.) / 32767.;
+    waves.normal[1] = std::sqrt(1. - (waves.normal[0] * waves.normal[0]) - (waves.normal[2] * waves.normal[2]));
+    waves.spread = {(waves.words[1] & 0x7FFu) / 4094., (((waves.words[1] >> 11) & 0x7FFu) - 1024.) / 2046., (waves.words[1] >> 22) / 2046.};
+    return waves;
+  }
+  // `view` mirrored at the facet `up` (any length), turned up at the level water.
+  static Vector MirroredUp(const Vector& view, const Vector& up) {
+    const double twice = 2. * Dot(view, up) / Dot(up, up);
+    return {(twice * up[0]) - view[0], std::abs((twice * up[1]) - view[1]), (twice * up[2]) - view[2]};
+  }
+  // The mean over `side` x `side` slopes `step` deviations apart, each by the area it shows, none by less than a thousandth, of what `value` says of its mirrored ray.
+  static Vector OverTheFacets(const Waves& waves, const Vector& view, int side, double step, const auto& value) {
+    Vector sum = {};
+    double weights = 0.;
+    for (int index = 0; index < side * side; ++index) {
+      const double t = ((index % side) - ((side - 1) / 2)) * step;
+      const double u = ((index / side) - ((side - 1) / 2)) * step;
+      const Vector up = {(waves.normal[0] / waves.normal[1]) + (waves.spread[0] * t), 1., (waves.normal[2] / waves.normal[1]) + (waves.spread[1] * t) + (waves.spread[2] * u)};
+      const double weight = std::exp(-0.5 * ((t * t) + (u * u))) * std::max(Dot(view, up), 0.001);
+      const Vector part = value(MirroredUp(view, up));
+      for (size_t axis = 0; axis < 3; ++axis) sum[axis] += weight * part[axis];
+      weights += weight;
+    }
+    for (double& part : sum) part /= weights;
+    return sum;
+  }
+
+  // What the pass has to leave a pixel of the strip.
+  struct River {
+    Vector light;
+    double share = 0.;
+    double roughness = WATER_ROUGHNESS;
+    double colour = 0.;
+  };
+  static River RiverOf(const Waves& waves, const Vector& view, const Vector& normal, double f0) {
+    River river;
+    double n_dot_v = Dot(normal, view);
+    river.share = ShareOf(f0, n_dot_v);
+    if (waves.Near()) {
+      river.light = SkyAlong(MirroredUp(view, normal));
+    } else {
+      // The game's curve over the waves; Flatter Waves have it once, before the ray is turned up.
+      const double rise = (1. - f0) * std::sqrt(std::cos(1.53938 * 0.88));
+      river.light = OverTheFacets(waves, view, 61, 0.2, SkyAlong);
+      river.share = OverTheFacets(waves, view, 5, 0.9, [&](const Vector& ray) {
+        const double amount = f0 + (rise * std::pow(std::max(-Dot(view, ray), 0.), 10.));
+        return Vector{amount, amount, amount};
+      })[0];
+      river.roughness = std::pow(2. * std::max(waves.spread[0] * waves.spread[0], (waves.spread[1] * waves.spread[1]) + (waves.spread[2] * waves.spread[2])), 0.25);
+      if (waves.Flat()) {
+        n_dot_v = std::max(Dot(waves.normal, view), 0.0001);
+        river.share = ShareOf(f0, n_dot_v);
+      } else {
+        const Vector mirrored = MirroredUp(view, waves.normal);
+        Vector half;
+        for (size_t axis = 0; axis < 3; ++axis) half[axis] = view[axis] + mirrored[axis];
+        n_dot_v = Dot(half, view) / std::sqrt(Dot(half, half));
+      }
+    }
+    river.colour = SpecularAlbedoOf(f0, river.roughness, n_dot_v);
+    return river;
+  }
+
+  struct WavesFault {
+    std::string name;
+    std::vector<TextChange> changes;
+    bool bit_left_out = false;  // the helper's line that hands the waves on
+    bool guides = false;        // seen in the planes, else in the light
+    bool flat_angles = false;   // asked there alone: steeper than 45 degrees the game's curve is its floor, whatever the waves
+  };
+  void OverTheWaves(ID3D12Resource* sky, bool low, const std::string& other) const {
+    const std::string title = std::format("Water over the waves, {}: ", low ? "flat angles" : "from above");
+    const std::array<Waves, 4> kinds = {WavesOf(0.02, -0.01, {0.03, 0.01, 0.04}), WavesOf(-0.05, 0.08, {0.15, -0.04, 0.12}), WavesOf(0.03, 0.05, {}), Waves{}};
+    constexpr std::array<const char*, 4> NAMES = {"small waves", "high waves", "Flatter Waves", "near water"};
+    const auto kind_of = [](size_t pixel) { return (pixel % PICTURE_WIDTH) % 4; };
+    std::vector<std::array<uint32_t, 2>> texels(PICTURE_PIXELS);
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) texels[pixel] = kinds[kind_of(pixel)].words;
+    const ComPtr<ID3D12Resource> lobes = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32_UINT);
+    const ComPtr<ID3D12Resource> none = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32_UINT);
+    gpu_->Fill(lobes.Get(), 0, texels.data(), 8);
+    gpu_->Fill(none.Get(), 0, std::vector<std::array<uint32_t, 2>>(PICTURE_PIXELS).data(), 8);
+    if (!gpu_->Execute()) return Check(false, title + "the waves");
+    const auto words = [](bool left_out) {
+      static_assert(offsetof(host::PathConstants, lights_in_bounce) == offsetof(PathConstants, lights_in_bounce));
+      return host::WaterWords({.lights_in_bounce = host::LIGHTS_REGIR}, {.lights_in_bounce = host::LIGHTS_WATER_LOBE | host::LIGHTS_IN_PATHS}, true, true, true, false, left_out).lights_in_bounce;
+    };
+    Check(words(false) == (host::LIGHTS_REGIR | host::LIGHTS_WATER_LOBE), std::format("{}the helper's own words hand the waves on and nothing else ({:#x})", title, words(false)));
+
+    // A picture with the waves and that sky, its frame drawn as far as the water's pass.
+    const auto open = [&](Picture* picture, Planes* planes, std::optional<Chain>* chain) {
+      if (!Fill(picture, {}, planes)) return false;
+      picture->added["environment"] = {.resource = sky, .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+      picture->added["water_lobe"] = {.resource = lobes.Get(), .format = DXGI_FORMAT_R32G32_UINT};
+      chain->emplace(picture);
+      Set({}, &**chain);
+      (*chain)->Restart(FIRST_INDEX);
+      return (*chain)->WholeFrame(low ? PictureCameraAt({0., 0.4, 0.}, 0., -0.1) : PictureCameraAt({0., 3., 0.}, 0., -1.0));
+    };
+    Picture picture(gpu_, repository_, include_);
+    Planes planes;
+    std::optional<Chain> chain;
+    if (!open(&picture, &planes, &chain)) return Check(false, title + "the scene");
+
+    // The row off: whatever lies in the texture, the pass is the one that knows no waves.
+    if (!Pass(&*chain)) return Check(false, title + "the pass with the row off");
+    const Shown off = Look(&picture, planes);
+    picture.more_lights_in_bounce = words(false) & host::LIGHTS_WATER_LOBE;
+    picture.added["water_lobe"] = {.resource = none.Get(), .format = DXGI_FORMAT_R32G32_UINT};
+    if (!Pass(&*chain)) return Check(false, title + "the pass without waves");
+    Check(SameBytes(off, Look(&picture, planes)), title + "with the row on and no river in the picture every byte is the pass's with the row off");
+    if (!other.empty()) {
+      Picture before(gpu_, other, include_);
+      Planes planes_before;
+      std::optional<Chain> chain_before;
+      if (!open(&before, &planes_before, &chain_before) || !Pass(&*chain_before)) return Check(false, title + "the other tree");
+      Check(SameBytes(off, Look(&before, planes_before)), title + "with the row off every byte is the other tree's");
+    } else {
+      std::printf("     %sno other tree given: the row off is not held against one\n", title.c_str());
+    }
+    picture.added["water_lobe"] = {.resource = lobes.Get(), .format = DXGI_FORMAT_R32G32_UINT};
+
+    const std::vector<Row4> positions = picture.Positions();
+    const std::vector<Row4> normals = picture.Normals();
+    const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
+    std::vector<std::optional<River>> rivers(PICTURE_PIXELS);
+    std::array<Vector, 4> right = {};
+    std::array<size_t, 4> pixels = {};
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      if (HalfOf(positions[pixel]) == 0) continue;
+      const size_t kind = kind_of(pixel);
+      rivers[pixel] = RiverOf(kinds[kind], ViewFrom(positions[pixel], chain->Now().eye), Of(normals[pixel]), std::pow(strength[pixel][0] / 255., 2.2));
+      for (size_t part = 0; part < 3; ++part) right[kind][part] += rivers[pixel]->light[part];
+      ++pixels[kind];
+    }
+
+    constexpr const char* WATER = "rt_pt_water.hlsl";
+    const std::vector<WavesFault> faults = {
+        {},
+        {.name = "the waves' bit left out of the water's words", .bit_left_out = true},
+        {.name = "the waves twice as wide", .changes = {{"rt_water_facet.hlsli", "const float3 spread = lobe.spread;", "const float3 spread = 2.f * lobe.spread;"}}},
+        {.name = "near water's roughness the least of the guide's", .changes = {{WATER, "roughness = WaterGuideRoughness(lobe);", "roughness = max(WATER_GUIDE_ROUGHNESS, WaterGuideRoughness(lobe));"}}, .guides = true},
+        {.name = "near water's amount", .changes = {{WATER, "share = WaterAmount(lobe, view, f0.r, WATER_GAME_GLOSS);", ""}}, .guides = true, .flat_angles = true}};
+    for (const WavesFault& fault : faults) {
+      if (fault.flat_angles && !low) continue;
+      const bool planted = !fault.name.empty();
+      const std::string name = planted ? std::format("planted fault, {}: {}", fault.name, title) : title;
+      picture.changes = fault.changes;
+      picture.more_lights_in_bounce = words(fault.bit_left_out) & host::LIGHTS_WATER_LOBE;
+      // A frame's light of each kind over what is right, by channel.
+      std::array<std::array<std::vector<double>, 3>, 4> shares;
+      const uint32_t most = fault.guides ? 1 : (planted ? 64 : 4096);
+      uint32_t frames = 0;
+      size_t off_guides = 0;
+      size_t judged = 0;
+      size_t far_away = 0;  // no sky met
+      std::array<double, 3> worst = {};
+      while (frames < most) {
+        ++chain->frame.index;
+        if (!Pass(&*chain)) return Check(false, name + "the pass");
+        const std::vector<Row4> reflection = picture.Reflection();
+        std::array<Vector, 4> sums = {};
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (!rivers[pixel]) continue;
+          for (size_t part = 0; part < 3; ++part) sums[kind_of(pixel)][part] += reflection[pixel][part];
+        }
+        for (size_t kind = 0; kind < 4; ++kind) {
+          for (size_t part = 0; part < 3; ++part) shares[kind][part].push_back(sums[kind][part] / right[kind][part]);
+        }
+        if (frames++ == 0) {
+          const Shown shown = Look(&picture, planes);
+          for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+            if (!rivers[pixel]) continue;
+            const River& river = *rivers[pixel];
+            const bool near_water = kinds[kind_of(pixel)].Near();
+            const double roughness = std::abs(shown.motion[pixel][2] - (near_water ? 0. : 1. + river.roughness));
+            const double share = std::abs((shown.motion[pixel][0] / river.share) - 1.);
+            const double colour = std::abs((shown.normal[pixel][1] / river.colour) - 1.);
+            worst = {std::max(worst[0], roughness), std::max(worst[1], share), std::max(worst[2], colour)};
+            ++judged;
+            off_guides += (roughness <= 1. / 255. && share <= LIMIT && colour <= LIMIT) ? 0 : 1;
+            far_away += (shown.distance[pixel] == 65504.f) ? 0 : 1;
+          }
+        }
+        if (frames >= 64 && frames % 32 == 0 && std::ranges::all_of(shares, [](const auto& kind) { return std::ranges::all_of(kind, [](const auto& part) { return MeanOf(part).error * 3. <= LIMIT; }); })) break;
+      }
+      const std::string guides = std::format("{}the planes of {} of {} pixels off (the roughness by at most {:.1e}, the amount by {:.1e} and the colour by {:.1e} of themselves)", name, off_guides, judged, worst[0], worst[1], worst[2]);
+      if (fault.guides) {
+        Check(off_guides * 8 >= judged && judged > 0, guides + ": seen");
+        continue;
+      }
+      if (!planted) Check(judged >= 1000 && off_guides == 0 && far_away == 0, std::format("{}; {} rays met no sky", guides, far_away));
+      size_t seen = 0;
+      for (size_t kind = 0; kind < 4; ++kind) {
+        std::array<Mean, 3> means;
+        double most_off = 0.;
+        double error = 0.;
+        for (size_t part = 0; part < 3; ++part) {
+          means[part] = MeanOf(shares[kind][part]);
+          most_off = std::max(most_off, std::abs(means[part].value - 1.));
+          error = std::max(error, means[part].error);
+        }
+        const std::string text = std::format("{}{}: the light is {:.4f}, {:.4f}, {:.4f} of the facets' sum +- {:.4f} (limit {}; {} pixels, {} frames)", name, NAMES[kind], means[0].value, means[1].value, means[2].value, error, LIMIT, pixels[kind], frames);
+        if (planted) {
+          std::printf("     %s\n", text.c_str());
+          seen += (kind < 2 && most_off > 3. * LIMIT && most_off > 5. * error) ? 1 : 0;
+        } else {
+          Check(pixels[kind] >= 250 && most_off <= LIMIT && error * 3. <= LIMIT, text);
+        }
+      }
+      // From above small waves move the light by less than the bar tells apart.
+      if (planted) Check(seen >= (low ? 2u : 1u), std::format("{}seen in {} of the two rivers with waves", name, seen));
+    }
+    picture.changes.clear();
   }
 
   Gpu* gpu_;

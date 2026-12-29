@@ -10,10 +10,15 @@
 // sphere toward the sun of its middle: all a soft sphere can shadow is behind
 // it. Only particles with opacity over area enough to show take a quad; a second dispatch (y 0) empties those left (a NaN x,
 // which DXR skips). rt_smoke_least: past the room the smallest shadows give way (rt_core.hpp), fading in up to twice that.
+// With RT_SMOKE_PIECE (rt_smoke_cards_piece.cs_5_0.hlsl): as rt_smoke.cs_5_0.hlsl's.
 #include "./smoke_card.hlsli"
 #include "./smoke_words.hlsli"
 Texture2D<float4> sun : register(t1);     // texel 0: toward the sun (w 0: none yet)
+#if defined(RT_SMOKE_PIECE)
+RWByteAddressBuffer vertices : register(u0);
+#else
 RWTexture2D<float4> vertices : register(u0);
+#endif
 RWBuffer<uint> quads_taken : register(u1);
 
 cbuffer rt_smoke : register(b0)
@@ -29,7 +34,11 @@ static const float2 CORNERS[6] = {float2(-1.f, -1.f), float2(1.f, -1.f), float2(
 void WriteCorner(uint quad, uint corner, float4 vertex)
 {
   const uint texel = rt_smoke.x + quad * 6u + corner;
+#if defined(RT_SMOKE_PIECE)
+  vertices.Store4(texel * 16u, asuint(vertex));
+#else
   vertices[uint2(texel % rt_smoke.z, texel / rt_smoke.z)] = vertex;
+#endif
 }
 
 [numthreads(64, 1, 1)]

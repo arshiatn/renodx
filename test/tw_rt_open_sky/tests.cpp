@@ -263,6 +263,7 @@ struct PathConstants {
   uint32_t bounce_field = 0;
   float reflection_limit = 0.f;
   uint32_t shine_kept = 0;
+  float bounce_camera_range = 0.f;
 };
 struct Words {
   struct List {
@@ -283,6 +284,7 @@ struct Words {
   uint32_t requested = dlaa_bridge::RT_REFLECTIONS_FOG | dlaa_bridge::RT_PATH_RECONSTRUCTED;
   bool path_traced = true;
   bool environment = false;
+  bool paths_in_lines = false;
   int path_pipeline_ = 0;
   int path_one_pipeline_ = 0;
   int sharc_path_one_pipeline_ = 0;
@@ -4974,7 +4976,7 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_start_place.hlsli", "query.CommittedInstanceID()", 1},  // and no more behind the second ray query
                                            {"dlaa_helper\\rt_start_place.hlsli", "SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) onward;", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
-                                           {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},
+                                           {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, START_NORMAL,", 1},
                                            {"dlaa_helper\\rt_ao_half.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "+ (picture_words.xy + picture_jitter.zw / clip.w) / float2(width, height);", 1},
@@ -7254,6 +7256,11 @@ int main(int argc, char** argv) {
         bool haze = false;
         bool screen = false;                   // the picture's own light is bound (a kernel that reads it)
         bool open = false;                     // the kept sky wanted
+        float camera_range = 0.f;              // Bounced Light Distance
+        std::array<uint32_t, 3> traced = {1, 1, 1};  // Fewer Rays by DLSS Mode (rt_neeat_host.hpp NEEAT_PICKS): of x * y pixels so many
+        bool even_first_ray = false;
+        uint32_t mirrors = 0;                  // shine_room.hlsli room_mirrors
+        uint32_t bounces = 1;
       };
       struct Brought {
         std::vector<Texel> matte;
@@ -7272,7 +7279,7 @@ int main(int argc, char** argv) {
           set_uint(pass, "Paths", "bounce_width", WIDTH);
           set_uint(pass, "Paths", "bounce_height", HEIGHT);
           set_uint(pass, "Paths", "bounce_scale", 1);
-          set_uint(pass, "Paths", "path_bounces", 1);
+          set_uint(pass, "Paths", "path_bounces", run.bounces);
           set_uint(pass, "Paths", "path_samples", 1);
           set_float(pass, "Paths", "bounce_range", 1.0e4f);
           set_float(pass, "Paths", "sky_range", 1.0e4f);
@@ -7283,6 +7290,8 @@ int main(int argc, char** argv) {
           set_uint(pass, "Paths", "shine_kept", run.served ? 1u : 0u);
           set_uint(pass, "ShineRoom", "room_light", run.light);
           set_float(pass, "ShineRoom", "room_level", run.level);
+          if (run.camera_range > 0.f) set_float(pass, "Paths", "bounce_camera_range", run.camera_range);
+          set_uint(pass, "ShineRoom", "room_mirrors", run.mirrors);
         };
         const auto take = [&](ID3D12Resource* source, auto* texels) {
           const std::vector<uint8_t> bytes = read(source, sizeof((*texels)[0]));
@@ -7318,7 +7327,11 @@ int main(int argc, char** argv) {
           if (run.screen) its["light"] = screen_texture.Get();
           bind(bounce, its);
           common(bounce, PATH_TRACING | (run.ambient ? PATH_AMBIENT : 0u) | (run.screen ? PATH_LIGHT : 0u), run.served);
-          if (!dispatch(bounce, WIDTH, HEIGHT)) return out;
+          const uint32_t block = run.traced[0] * run.traced[1];
+          const bool lines = run.traced[2] != block;
+          if (lines || run.even_first_ray) set_uint(bounce, "Paths", "sub_sampling", (lines ? run.traced[0] | (run.traced[1] << 8) | (run.traced[2] << 16) : 0u) | (run.even_first_ray ? 1u << 24 : 0u));
+          // One line of threads a block of 8 x 8 pixels, as rt_d3d12.hpp's launch; `dispatch` counts in 8 x 8.
+          if (!(lines ? dispatch(bounce, ((((WIDTH + 7) / 8 * (64 * run.traced[2] / block)) + 63) / 64) * 8, (HEIGHT + 7) / 8 * 8) : dispatch(bounce, WIDTH, HEIGHT))) return out;
           const std::vector<uint8_t> halves = read(bounce_texture.Get(), 8);
           out.matte.resize(halves.size() / 8);
           DirectX::PackedVector::XMConvertHalfToFloatStream(out.matte.data()->data(), 4, reinterpret_cast<const DirectX::PackedVector::HALF*>(halves.data()), 2, out.matte.size() * 4);
@@ -7510,6 +7523,89 @@ int main(int argc, char** argv) {
         const ShineRun run = {.scene = &near_wall, .look = &low_look, .surfaces = &grid, .light = 2, .level = 0.f, .ambient = false};
         const double shine = apart(sums_of(bounce, reflect, run, 8, everywhere).shine, sums_of(nullptr, &reflect_pass, alone(run), 4, everywhere).shine);
         told((shine <= 0.01) == (arm.fault == nullptr), "E4 a black wall, no matte sky: the shine at most " + percent(shine) + " off" + control(arm.fault));
+      }
+
+      // L7, Bounced Light Distance: past it a pixel has what it would have if nothing its rays meet gave light, its sky too; nearer, and with the
+      // row at 0, every pixel is as before. The ray is the same one: compared pixel by pixel.
+      for (const Arm& arm : {Arm{nullptr, {}, {}}, Arm{"the ray's length taken for the camera's distance", {{"    if (past_bounce_range) {", "    if (bounce_camera_range > 0.f && query.CommittedRayT() > bounce_camera_range) {"}}, {}},
+                             Arm{"the sky lost too", {{"if (EscapedSky(throughput,", "if (!past_bounce_range && EscapedSky(throughput,"}}, {}},
+                             Arm{"every pixel past it", {{" && position.w > bounce_camera_range;", ";"}}, {}}}) {
+        Pair own_pair;
+        Pass* bounce = nullptr;
+        Pass* reflect = nullptr;
+        CHECK(planted(arm, &own_pair, &bounce, &reflect));
+        const float edge = 14.f;  // the eye's distance from the middle of the ground it sees
+        ShineRun run = alone({.scene = &near_wall, .look = &low_look, .surfaces = &grid, .open = true});
+        const Brought whole = bring(&bounce_pass, nullptr, run);
+        run.level = 0.f;
+        const Brought unlit = bring(&bounce_pass, nullptr, run);
+        run.level = 1.f;
+        run.camera_range = edge;
+        const Brought now = bring(bounce, nullptr, run);
+        std::array<size_t, 2> pixels = {};
+        std::array<size_t, 2> off = {};
+        size_t changed = 0;
+        size_t sky = 0;
+        for (size_t index = 0; index < whole.matte.size(); ++index) {
+          const size_t far_one = (low_look.at[index][3] > edge) ? 1 : 0;
+          ++pixels[far_one];
+          const Texel& wanted = (far_one != 0) ? unlit.matte[index] : whole.matte[index];
+          off[far_one] += (now.matte[index] == wanted && now.open[index] == whole.open[index]) ? 0 : 1;
+          changed += (far_one != 0 && unlit.matte[index] != whole.matte[index]) ? 1 : 0;
+          sky += (far_one != 0 && whole.open[index][1] + whole.open[index][2] + unlit.matte[index][1] + unlit.matte[index][2] > 0.f) ? 1 : 0;
+        }
+        const bool asked = pixels[0] * 10 > whole.matte.size() && pixels[1] * 10 > whole.matte.size() && changed * 20 > pixels[1] && sky * 20 > pixels[1];
+        told((asked && off[0] + off[1] == 0) == (arm.fault == nullptr),
+             "L7 Bounced Light Distance: " + std::to_string(off[0]) + " of " + std::to_string(pixels[0]) + " nearer pixels changed, " + std::to_string(off[1]) + " of " + std::to_string(pixels[1])
+                 + " farther ones not without the surfaces' light alone (" + std::to_string(changed) + " had such light, " + std::to_string(sky) + " the sky)" + control(arm.fault));
+      }
+
+      // L8, Fewer Rays by DLSS Mode [NV: RTXPT SubSampling.h, SampleUI.cpp:54-88]: the bars F1 and F2 of its brief. At most half or three of four
+      // pixels have light, and as many of those that would have some, within half a point (the roulette lets more of the brighter paths go on); the
+      // mean of the light and of the kept sky is every pixel's within 1 %.
+      {
+        constexpr uint32_t FRAMES = 8;  // two rounds of the pattern
+        // The light's mean, the sky's, and the share of the pixels that had any.
+        const auto means_of = [&](Pass* pass, std::array<uint32_t, 3> traced, bool even) {
+          std::array<double, 3> sums = {};
+          for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+            ShineRun run = alone({.scene = &near_wall, .look = &low_look, .surfaces = &grid, .open = true});
+            run.frame = frame;
+            run.traced = traced;
+            run.even_first_ray = even;
+            const Brought now = bring(pass, nullptr, run);
+            for (size_t index = 0; index < now.matte.size(); ++index) {
+              const double light = double{now.matte[index][0]} + now.matte[index][1] + now.matte[index][2];
+              const double sky = double{now.open[index][0]} + now.open[index][1] + now.open[index][2];
+              sums[0] += light;
+              sums[1] += sky;
+              sums[2] += (light + sky > 0.0) ? 1.0 : 0.0;
+            }
+          }
+          for (double& sum : sums) sum /= static_cast<double>(FRAMES) * WIDTH * HEIGHT;
+          return sums;
+        };
+        const std::array<double, 3> all = means_of(&bounce_pass, {1, 1, 1}, false);
+        for (const Arm& arm : {Arm{nullptr, {}, {}}, Arm{"no scale for the others", {{"(float)SubSamplingCycle() / (float)SubSamplingTraced() : 1.f;", "1.f : 1.f;"}}, {}},
+                               Arm{"the others left as they were", {{"      if (!UntracedPixel(id, place, hole)) continue;\n", "      if (!UntracedPixel(id, place, hole) || frame > 1u) continue;\n"}}, {}},
+                               Arm{"the threads as pixels", {{"    id = traced_pixel;\n", ""}}, {}}}) {
+          Pair own_pair;
+          Pass* bounce = nullptr;
+          Pass* reflect = nullptr;
+          CHECK(planted(arm, &own_pair, &bounce, &reflect));
+          bool right = all[0] > 0.0 && all[1] > 0.0 && all[2] > 0.5;
+          std::string text;
+          for (const auto& [traced, even] : {std::pair{std::array<uint32_t, 3>{2, 1, 1}, false}, std::pair{std::array<uint32_t, 3>{2, 2, 3}, true}, std::pair{std::array<uint32_t, 3>{1, 1, 1}, true}}) {
+            if (arm.fault != nullptr && traced[2] == traced[0] * traced[1]) continue;
+            const std::array<double, 3> now = means_of(bounce, traced, even);
+            const double share = static_cast<double>(traced[2]) / (traced[0] * traced[1]);
+            const std::array<double, 2> off = {(now[0] / all[0]) - 1.0, (now[1] / all[1]) - 1.0};
+            right = right && std::abs(off[0]) <= 0.01 && std::abs(off[1]) <= 0.01 && now[2] <= share + 0.005 && now[2] >= share * all[2] - 0.005;
+            text += (text.empty() ? "" : "; ") + percent(share) + (even ? ", even numbers" : "") + ": light " + percent(off[0]) + " and sky " + percent(off[1]) + " off, " + percent(now[2]) + " of the pixels lit (of all "
+                    + percent(all[2]) + ")";
+          }
+          told(right == (arm.fault == nullptr), "L8 Fewer Rays by DLSS Mode, " + text + control(arm.fault));
+        }
       }
 
       // E5: cloth, from its front and from its other side.
@@ -7800,10 +7896,88 @@ int main(int argc, char** argv) {
         }
       }
 
+      // E15: Ray Reconstruction's hit distance through mirrors (rt_path.hlsli HITS_SHINE, which no shipped build has yet): between a wall 4 m to the
+      // right and one 6 m to the left, against the way by the walls' places. The bar, written before the first run: no pixel further off than a
+      // thousandth (the served ones, whose direction is kept in 32 bits, two). NVIDIA room: none. Khronos' and RTXPT's rooms come with pictures of
+      // light, no program of hers saves these lengths; hers by the source: PathTracerHandleHit.hlsli:118-147.
+      {
+        const Scene two_walls = with_quads(ground, {{{{4.0, 2500.0, 0.0}, {0.0, 2500.0, 0.0}, {0.0, 0.0, 5000.0}}}, {{{-6.0, 2500.0, 0.0}, {0.0, 2500.0, 0.0}, {0.0, 0.0, 5000.0}}}});
+        const Vec3 eye = {-10.0, 3.0, 0.0};
+        const Look across = look_from(eye, {}, false, false);
+        const Surfaces mirror = surfaces_of({{0.f, METAL, 0.02f}});
+        const Surfaces smooth_metal = surfaces_of({{0.3f, METAL, 0.02f}});
+        constexpr double APART = 10.0;
+        struct Way {
+          const char* name;
+          const Scene* scene;
+          uint32_t mirrors;
+          uint32_t bounces;
+          double more;  // behind the first wall; under 0: the sky
+        };
+        const std::array<Way, 5> ways = {{{"a matte wall", &two_walls, 0, 1, 0.0}, {"a mirror", &two_walls, 1, 1, APART}, {"a mirror under the open sky", &near_wall, 1, 1, -1.0},
+                                          {"mirrors on both sides, eight bounces", &two_walls, 2, 8, 4.0 * APART}, {"a mirror with a matte coat", &two_walls, 3, 1, 0.0}}};
+        const Edit no_roulette = {"roulette_runs = (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = false;"};
+        const std::vector<Arm> arms = {{nullptr, {}, {}},
+                                       {"the first ray alone", {}, {{"shine_goes_on = shine_goes_on && slot.mirror", "shine_goes_on = false && slot.mirror"}}},
+                                       {"mirrors without an end", {}, {{" && vertex < SHINE_MIRRORS;", ";"}}},
+                                       {"a coated mirror too", {}, {{"slot.mirror && slot.matte <= 1e-5f &&", "slot.mirror &&"}}},
+                                       {"the first ray's length handed over", {}, {{"specular_hit_distance[id] = shine_nearest;", "specular_hit_distance[id] = nearest;"}}},
+                                       {"the first ray's length kept by the bounce", {{"(shine.drew && first_distance > 0.f) ? shine_way : 0.f", "shine.drew ? min(first_distance, 65504.f) : 0.f"}}, {}}};
+        for (const Arm& arm : arms) {
+          Pass bounce;
+          Pass reflect;
+          std::vector<Edit> bounce_edits = arm.bounce;
+          bounce_edits.push_back(no_roulette);
+          CHECK(shine_pass(&bounce, false, bounce_edits, {L"HITS_SHINE"}) && shine_pass(&reflect, true, arm.reflect, {L"HITS_SHINE"}));
+          std::string line;
+          size_t wrong_in_all = 0;
+          for (const Way& way : ways) {
+            const Brought brought = bring(nullptr, &reflect, {.scene = way.scene, .look = &across, .surfaces = &mirror, .served = false, .light = 0, .mirrors = way.mirrors, .bounces = way.bounces});
+            size_t wrong = 0;
+            for (size_t index = 0; index < brought.distance.size(); ++index) {
+              const Texel& at = across.at[index];
+              const double along = (at[0] - eye.x) / at[3];
+              const double wanted = (way.more < 0.0) ? SKY_HIT_DISTANCE : ((WALL - at[0] + way.more) / along);
+              wrong += (std::abs(brought.distance[index] / wanted - 1.0) <= 1e-3) ? 0 : 1;
+            }
+            CHECK(!brought.distance.empty());
+            line += std::string("; ") + way.name + " " + std::to_string(wrong);
+            wrong_in_all += wrong;
+          }
+          // The Light Bounce's ray serves: its direction is read back.
+          const Brought served = bring(&bounce, &reflect, {.scene = &two_walls, .look = &across, .surfaces = &smooth_metal, .light = 0, .mirrors = 1});
+          const std::vector<uint8_t> kept = read(kept_texture.Get(), 8);
+          size_t wrong = 0;
+          std::array<size_t, 2> sides = {};
+          for (size_t index = 0; index < served.distance.size(); ++index) {
+            std::array<int16_t, 2> packed;
+            std::memcpy(packed.data(), kept.data() + index * 8, sizeof(packed));
+            // rt_scene.hlsli OctahedralDecode
+            Vec3 direction = {packed[0] / 32767.0, packed[1] / 32767.0, 0.0};
+            direction.z = 1.0 - std::abs(direction.x) - std::abs(direction.y);
+            if (direction.z < 0.0) {
+              const Vec3 folded = direction;
+              direction.x = (1.0 - std::abs(folded.y)) * ((folded.x >= 0.0) ? 1.0 : -1.0);
+              direction.y = (1.0 - std::abs(folded.x)) * ((folded.y >= 0.0) ? 1.0 : -1.0);
+            }
+            direction = Normalize(direction);
+            if (served.distance[index] <= 0.f || std::abs(direction.x) < 0.05) continue;
+            const bool right = direction.x > 0.0;
+            ++sides[right ? 0 : 1];
+            const double wanted = (right ? (WALL - across.at[index][0] + APART) : (across.at[index][0] + APART - WALL)) / std::abs(direction.x);
+            wrong += (std::abs(served.distance[index] / wanted - 1.0) <= 2e-3) ? 0 : 1;
+          }
+          wrong_in_all += wrong;
+          const bool there = sides[0] * 2 > served.distance.size();
+          told((wrong_in_all == 0 && there) == (arm.fault == nullptr), "E15 the hit distance through mirrors, wrong pixels" + line + "; the bounce's own ray " + std::to_string(wrong) + " of "
+                                                                          + std::to_string(sides[0]) + " toward the mirror and " + std::to_string(sides[1]) + " away" + control(arm.fault));
+        }
+      }
+
       // L6: the radiance cache's own paths have no word of the limit: no entry can hang on it.
       for (const bool given : {false, true}) {
         std::vector<Edit> edits;
-        if (given) edits = {{"#if defined(REFLECT_WHOLE_FORM) || defined(SHINE_FROM_BOUNCE) || defined(LATE_SURFACE)\n  float free_88;", "#if 1\n  float free_88;"}, {"(float2(cell) + sharc_jitter)", "(float2(cell) + sharc_jitter + reflection_limit)"}};
+        if (given) edits = {{"#if defined(REFLECT_WHOLE_FORM) || defined(BOUNCE_CAMERA_RANGE) || defined(LATE_SURFACE)\n  float free_88;", "#if 1\n  float free_88;"}, {"(float2(cell) + sharc_jitter)", "(float2(cell) + sharc_jitter + reflection_limit)"}};
         Pass cache;
         CHECK(make_pass(L"rt_sharc_update.hlsl", {L"SHARC", L"SHARC_UPDATE=1", L"SHARC_PROPAGATION_DEPTH=2", L"RT_HIT_MATERIALS", L"PATH_FIREFLY", L"TARGET_D3D12", room}, &cache, Fault(edits)));
         D3D12_SHADER_BUFFER_DESC words = {};
@@ -7842,6 +8016,8 @@ int main(int argc, char** argv) {
             {"two rays a texel", false, false, [](shine_ask::Ask* ask) { ask->path_build = &ask->path_pipeline_; }, nothing},
             {"a reach of 50 m", false, false, [](shine_ask::Ask* ask) { ask->constants.bounce_range = 50.f; }, nothing},
             {"the sky's reach alone 50 m", false, false, [](shine_ask::Ask* ask) { ask->constants.sky_range = 50.f; }, nothing},
+            {"no bounced light past 50 m from the camera", false, false, [](shine_ask::Ask* ask) { ask->constants.bounce_camera_range = 50.f; }, nothing},
+            {"fewer paths than pixels", false, false, [](shine_ask::Ask* ask) { ask->paths_in_lines = true; }, nothing},
             {"no matte sky, its reach 50 m", true, true, [](shine_ask::Ask* ask) {
                ask->constants.flags = 0;
                ask->constants.sky_range = 50.f;

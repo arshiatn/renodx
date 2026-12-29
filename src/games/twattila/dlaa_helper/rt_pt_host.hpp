@@ -107,6 +107,7 @@ struct PtFrame {
   bool sky_first = false;           // PT_SKY_FIRST; before SetPtQuality, whose cut asks it
   bool sky_direct = false;          // PT_SKY_DIRECT
   bool sky_picked = false;          // this frame has the sky's map: every path's surface picks the sky too; before SetPtQuality as well
+  bool no_caustics = false;         // PT_NO_CAUSTICS
   bool lobes = false;               // PT_LOBES
   bool shine_whole = false;         // PT_SHINE_WHOLE
   bool sky_unread = false;          // PT_SKY_UNREAD
@@ -295,6 +296,11 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
   if (frame.bodies == 3) {
     temporal.enableVisibilityBeforeCombine = 1;
   }
+  // The library joins at surfaces rougher than this.
+  RTXDI_PTReconnectionParameters reconnection = rtxdi::GetDefaultReSTIRPTReconnectionParameters();
+  if (frame.no_caustics) {
+    reconnection.roughnessThreshold = std::max(reconnection.roughnessThreshold, PT_CAUSTIC_ROUGHNESS);
+  }
 
   // The reservoir's one age field is the duplication map's stagnancy too, so its age limit is off whenever the map runs.
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:992-997.
@@ -316,7 +322,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
               .bufferIndices = context.GetBufferIndices(),
               .initialSampling = initial,
               .decorrelation = decorrelation,
-              .reconnection = rtxdi::GetDefaultReSTIRPTReconnectionParameters(),
+              .reconnection = reconnection,
               .temporalResampling = context.GetTemporalResamplingParameters(),
               .hybridShift = shift,
               .boilingFilter = rtxdi::GetDefaultReSTIRPTBoilingFilterParams(reconstructed),
@@ -332,7 +338,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
                | (frame.game_depth ? PT_GAME_DEPTH : 0u)
                | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.sky_direct ? PT_SKY_DIRECT : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u)
-               | (frame.sky_unread ? PT_SKY_UNREAD : 0u) | (frame.psr ? PT_PSR | PT_PSR_RESAMPLED : 0u),
+               | (frame.sky_unread ? PT_SKY_UNREAD : 0u) | (frame.no_caustics ? PT_NO_CAUSTICS : 0u) | (frame.psr ? PT_PSR | PT_PSR_RESAMPLED : 0u),
       .extra_mirror_bounces = frame.mirror_bounces,
       .torch_tries = frame.torch_tries,
   };

@@ -77,13 +77,20 @@
 - New: **Ray Tracing Debug View** has NVIDIA's own check pictures of SHaRC Radiance Cache: **Light Cache Cells**, **Light Cache Places**, **Light Cache
   Searches**, **Light Bounce Rays** and **Light Cache Light** (`dlaa_helper/rt_sharc_view.hlsl`; 10 to 20 % of the places in use is NVIDIA's normal).
   They show with Path Tracing and SHaRC; **All** still tiles the first eight. Test: `test/tw_sharc_update` part V. (Not run in game.)
+- New: **Radiance Cache Form** (`RayTracedSharcForm`; RTX Remix / SHaRC Guide / RTX Path Tracing; default RTX Remix; Global Illumination, More
+  Options, with SHaRC): the radiance cache with all numbers of one of NVIDIA's own programs. They average light over 100, 32 and 10 frames;
+  fewer are meant to follow changing light faster (not measured). Equally calm and bright in NVIDIA's test room. Detail, Depth, Leaves Share
+  Cells and Updates belong to RTX Remix's form and rest under the other two. (Not run in game.)
+- Changed: the radiance cache learns bright lights as RTX Remix does. NVIDIA's path tracer cuts very bright samples while the cache learns; that
+  cut ran with every form, now only with Radiance Cache Form at RTX Path Tracing. Light near very bright torches can come out a little
+  brighter. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Medium traces them in the same pass as
   the picture's own paths, as RTX Remix does, so what they learn shows one frame later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
-- New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Unbiased and
-  Ultra for how many torches each spot tries. It works only without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's
-  Ultra takes Ultra. (Not run in game.)
+- New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Fast, Medium,
+  Unbiased and Ultra for how many torches each spot tries. Fast and Medium need fewer rays, but torch light is darker beside shadows and
+  under trees. It works only without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's Ultra takes Ultra. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
@@ -117,6 +124,8 @@
 - Fixed (64-bit): when Windows refuses AMD's frame generation memory, the helper keeps running in most cases. (Not run in game.)
 - New (64-bit): with **Frame Generation Method** Auto on an RTX 40 or 50, the menu says what to do when DLSS Frame Generation can't start (GPU
   scheduling off in Windows, old driver, old Windows). (Not run in game.)
+- Changed (64-bit): DLSS **Frame Generation** set to Dynamic on an RTX 40 runs as NVIDIA's Auto: 2x, off by itself where the game is faster
+  without; the menu says so. A newly picked model counts from its first start. The tooltip names the video memory it takes. (Not run in game.)
 - Log: with **Log Details** on, AMD's and Intel's own messages stand in the helper's log; Intel's driver version too.
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
@@ -185,6 +194,19 @@
   Graphics page says so under Anti-Aliasing. What the driver refuses is no longer tried again every minute. (Not run in game.)
 - Removed: **Torch and Fire Light / Shadows from Path Tracing** and **Torch Shadows Follow the Camera** (all experimental, off unless you
   turned them on). **Path-Traced Torch Light** does this better (64-bit). (Not run in game.)
+- New (64-bit, Experimental, off by default): **Bounced Light Distance**: surfaces farther from the camera get no light from other
+  surfaces, only sun, torches and sky. Faster on slow cards, but far places look flat and dark; NVIDIA's forest demo uses 50 m. For
+  Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
+- New (64-bit, Experimental, off by default): **Fewer Rays by DLSS Mode**: bounced light from half of the pixels in DLSS Performance and
+  Ultra Performance, from three of four in the other modes, as in NVIDIA's path tracer. Faster on slow cards, a little more noise; the
+  level Low turns it on. For Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
+- New (64-bit, Experimental, off by default): **Path Tracing without Caustics**: Path-Traced (ReSTIR PT) leaves out the light that
+  shiny things throw onto dull ones, for fewer bright specks. Mirrors, shine and Water Caustics stay. Needs Hit Materials on.
+  (Not run in game.)
+- New (64-bit, Experimental, off by default): **Hit Materials**: ray-traced reflections and bounced light show the real textures of
+  buildings, ground, trees and grass instead of average colours. Costs some fps. (Not run in game.)
+- New (64-bit): **Light Through Leaves** is back, with Hit Materials on: sunlight and firelight glow through leaves and grass from
+  behind. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
@@ -350,6 +372,7 @@
 - Changed (64-bit): **Softer Water Reflections** is gone: calm water mirrors exactly, as NVIDIA does it, and costs one ray. (Not run in
   game.)
 - Changed (64-bit): **Short Ray Light Fix** is gone. SHaRC Radiance Cache, on by default, does this already.
+- Changed (64-bit): **Exact Depth Samples** is gone: NVIDIA's guard against ground shading itself is always on.
 - Changed (64-bit): **Water Ray Reconstruction Guide** is gone: always NVIDIA's.
 - **Rays a Pixel**: Ray-Traced AO's row hides without Ray-Traced AO and while traced Global Illumination brings the sky's light, Global
   Illumination's without traced Global Illumination and with ReSTIR PT, Reflections' where ReSTIR PT with Ray Reconstruction makes them too.
@@ -403,7 +426,7 @@
 
 - New: **Far Water From Waves (Experimental)**, under Ray-Traced Water Reflections, off by default: rivers and water planes far away reflect as
   rough water, with all the waves a pixel holds, instead of one random wave a pixel, which glitters. NVIDIA WaveWorks' way to filter
-  waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT.
+  waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. With ReSTIR PT too (since 2026-12-29).
   How much a far river reflects is the mean over the same waves too (the game's own curve), so it is about as bright as before (in some
   directions up to a fifth brighter), without the glitter. Near water, lakes and the sea keep the game's blur; on a river it fades out
   where a pixel holds many waves.
@@ -419,7 +442,7 @@
   dark rings can show on them. The sun's glitter stays the game's, on the same flatter waves: its path ends nearer to you. The river's bed looks as before.
 - Seas and lakes keep their waves. While the row is on, Ray Reconstruction, NRD or AMD's denoiser cleans all reflections alone:
   Steadier Water Reflections and our own smoothing rest too.
-- Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17.
+- Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17; with ReSTIR PT `test/tw_rt_pt` part water_waves and `test/tw_rr_psr`.
 
 ## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game; on since 12-26)
 

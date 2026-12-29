@@ -33,6 +33,8 @@
 //   next    pages that are to follow are opened beside those in use, and let go of where they do not come any more or others do.
 //   roles   the decoded route: a texture of one channel is read in all of them from now on, and its new bytes come in the list that
 //           takes its old ones: its row is written once in that list, and it is the new texture's, not the empty one.
+//   side    a texture of 4096 x 4096 whose finest mip every ray asks for, room for all of it, sized by Remix's policy: 2048 x 2048 on a
+//           card of 8 GB or less (SetLargestSide), all of it on every other one, and on both for an opacity source.
 //   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
 //   found   the random rows that showed a fault once.
 // table.exe [threads] [every so many of the rows] [from this row on; after 0 the rows alone] [only rows with this event]
@@ -74,7 +76,8 @@ using Microsoft::WRL::ComPtr;
 constexpr uint64_t KIB = 1ull << 10;
 constexpr uint64_t MIB = 1ull << 20;
 constexpr uint64_t NO_MEMORY_LEFT = 1ull << 40;
-constexpr uint32_t PAGE_STEP = 600;  // units between two runs of a list on their page: more than a run is wide
+constexpr uint32_t PAGE_STEP = 600;        // units between two runs of a list on their page: more than a run is wide
+constexpr uint32_t WIDE_PAGE_STEP = 2048;  // the same for a texture of 4096, 1024 units and its smaller mips beside them
 
 // What a random row may have beside its events.
 enum Arm : uint32_t {
@@ -132,6 +135,7 @@ struct World {
   uint32_t send_later = 0;  // the add-on's pages are full: what the helper asks for comes so many lists later
   uint32_t arms = 0;
   uint32_t route = hit::ROUTE_BYTES;
+  uint32_t page_step = PAGE_STEP;
   uint64_t game_bytes = 0;
   uint64_t budget = 1ull << 34;
   uint32_t next_id = hit::FIRST_ID;
@@ -220,8 +224,8 @@ struct World {
   void Write() {
     Again(std::exchange(written, {}));  // of a frame whose request never went out
     const auto add_run = [&](hit::Run run) {
-      run.page_x = static_cast<uint16_t>(PAGE_STEP * written.runs.size());  // which run a copy is of, see JudgeBytes
-      if (written.runs.size() >= 65536 / PAGE_STEP) Broke("more runs than the test can tell apart");
+      run.page_x = static_cast<uint16_t>(page_step * written.runs.size());  // which run a copy is of, see JudgeBytes
+      if (written.runs.size() >= 65536 / page_step) Broke("more runs than the test can tell apart");
       written.runs.push_back(run);
     };
     if (probing) {
@@ -436,7 +440,7 @@ struct World {
     if (card.wrong_places != 0) Broke("a place not at its alignment");
     const auto content = [](ID3D12Resource* resource) -> auto& { return static_cast<no_card::Resource*>(resource)->content; };
     for (const auto& copy : manager->copies_) {
-      const hit::Run& run = block->to_helper.runs[copy.from[0] / PAGE_STEP];
+      const hit::Run& run = block->to_helper.runs[copy.from[0] / page_step];
       content(copy.to)[copy.mip] = {run.id, run.version, copy.mip + run.target_first};
     }
     for (const auto& move : manager->moves_) std::ranges::copy(std::span(content(move.from)).subspan(move.from_mip, move.mips), content(move.to).begin() + move.to_mip);
@@ -1116,6 +1120,30 @@ std::string First(uint32_t number, uint32_t process, bool trace) {
   return world.broken;
 }
 
+constexpr uint32_t SIDE_ROWS = 4;
+std::string Side(uint32_t number, uint32_t process, bool trace) {
+  const bool small_card = number % 2 != 0;
+  const bool opacity = number >= 2;
+  World world(process, 32768 * MIB);
+  const uint32_t finest = (small_card && !opacity) ? 1 : 0;
+  world.trace = trace;
+  world.page_step = WIDE_PAGE_STEP;
+  world.manager->test_targets_ = false;
+  world.manager->SetLargestSide(small_card ? 2048 : 0);
+  world.Add({.width = 4096, .height = 4096, .mips = 13, .target = finest, .keep_top = opacity});
+  for (uint32_t list = 0; list < 200; ++list) {
+    for (auto& readback : world.manager->readbacks_) {
+      if (readback.data != nullptr) {
+        const_cast<uint32_t*>(readback.data)[size_t{world.textures[0].id} * HIT_TEXTURE_FEEDBACK_LEVELS] = 1000;
+      }
+    }
+    world.Step();
+  }
+  if (world.End(0) != static_cast<int>(finest)) world.Broke("the wrong finest mip: " + std::to_string(world.End(0)));
+  world.Close();
+  return world.broken;
+}
+
 // What is taken on a card, in MiB: the numbers of stored plays, or made up beside them (N\vrm2\result.md has their sources).
 struct Taken {
   uint64_t card = 0;
@@ -1307,6 +1335,7 @@ int main(int count, char** arguments) {
   };
   const std::array groups = {Group{"probes", PROBE_ROWS, Probes}, Group{"ahead", AHEAD_ROWS, Ahead}, Group{"jitter", AHEAD_ROWS, Jitter}, Group{"refused", REFUSED_ROWS, Refused}, Group{"first", FIRST_ROWS, First},
                              Group{"other", OTHER_ROWS, Other}, Group{"next", NEXT_ROWS, Next}, Group{"roles", ROLE_ROWS, Roles}, Group{"budget", BUDGET_ROWS + BUDGET_FAULTS.size(), BudgetRow},
+                             Group{"side", SIDE_ROWS, Side},
                              Group{"random", 6000, [](uint32_t number, uint32_t process, bool trace) { return Random(number, process, std::nullopt, trace); }},
                              Group{"found", FOUND.size(), [](uint32_t number, uint32_t process, bool trace) { return Random(FOUND[number].first, process, FOUND[number].second, trace); }}};
   if (const auto group = std::ranges::find(groups, mode, &Group::name); group != groups.end()) {

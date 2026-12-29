@@ -59,6 +59,8 @@ def faults(text):
         bad.append('the list is not made on the compiler threads')
     if 'made_ahead_.push_back({.code = twin});' not in listing:
         bad.append("the builds' NEE-AT twins are not on the list")
+    if 'made_ahead_.push_back({.code = materials});' not in listing:
+        bad.append("the builds whose hits read the materials are not on the list")
     if not re.search(r'if \(dxr12_reported\) \{\s*make_ahead\(\);', rest):
         bad.append('a card that refuses a DXR 1.2 kernel makes the DXR 1.1 ones one after another')
     whole = plain(text)
@@ -112,6 +114,7 @@ def main():
         "the whole reflections' kernel nobody takes": ('std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE))', 'std::span<const uint8_t>(RT_REFLECT_ONE))'),
         'a pair turned round': ('add_query_ahead(RT_PATH, RT_PATH_OMM)', 'add_query_ahead(RT_PATH_OMM, RT_PATH)'),
         'the NEE-AT twins not ahead': ('made_ahead_.push_back({.code = twin});', ''),
+        "the materials' builds not ahead": ('made_ahead_.push_back({.code = materials});', ''),
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
         'made and not taken': ('*state = std::move(ahead->state);', ''),
         'a late request\'s program not ahead': ('add_query_ahead(RT_LATE_PATH, RT_LATE_PATH_OMM);', ''),

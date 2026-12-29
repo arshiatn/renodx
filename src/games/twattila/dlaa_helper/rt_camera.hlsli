@@ -45,7 +45,9 @@ cbuffer Paths : register(b3) {
 // rt_neeat_host.hpp NeeatFrame's, in every request; 0: no filter. No register of their own: the root signature has no word left.
   float neeat_firefly_threshold;
   float neeat_firefly_training;
-  uint paths_free_60;  // a free word of the shared layout
+  // Fewer paths than pixels under Ray Reconstruction (rt_sub_sampling.hlsli): NVIDIA's scale, x | y << 8, and the pixels of it that trace
+  // << 16; 0: every pixel. Bit 24 (SUB_SAMPLING_EVEN_FIRST_RAY): the first direction by NVIDIA's even numbers (rt_first_ray.hlsli).
+  uint sub_sampling;
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
   // The Light Bounce's paths at every second pixel under NVIDIA's denoiser: RTXDI's checkerboard field, Black's (1 in odd frames, 2 in
   // even ones of the number NRD gets), 0: every pixel [NV: RTXDI-Library ReSTIRDI.cpp:257-271, Checkerboard.hlsli:16-26].
@@ -61,11 +63,11 @@ cbuffer Paths : register(b3) {
   float4 last_jitter;   // the frame before's
   float4 jitter_words;  // xy: the part of jitter.xy `view_projection` does not hold, zw: of last_jitter.xy `previous_view_projection`
 // Only in the builds that ask it: the row's size is in a build's bytes.
-#if defined(REFLECT_WHOLE_FORM) || defined(SHINE_FROM_BOUNCE) || defined(LATE_SURFACE)
+#if defined(REFLECT_WHOLE_FORM) || defined(BOUNCE_CAMERA_RANGE) || defined(LATE_SURFACE)
   float free_88;
   float reflection_limit;  // the linear roughness from which on a pixel sends no reflection ray of its own (PastShineLimit); 0: none
   uint shine_kept;         // 1: this frame's Light Bounce keeps its rays' shine (rt_path.hlsli shine_sample)
-  uint free_91;
+  float bounce_camera_range;  // Bounced Light Distance, as `positions`' w: a surface past it gets only the sky from the Light Bounce's own paths; 0: none
 #endif
 #if defined(LATE_SURFACE)
   // Behind PathConstants, in the late request's own buffer (rt_d3d12.hpp Late): rt_positions' rows, then which surfaces.

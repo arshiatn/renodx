@@ -25,7 +25,8 @@
 // water's shine is taken out of a guide that is dimmed already), CONTROL_FOG_TWICE (before and behind it, as the add-on's own pass and the
 // helper's), CONTROL_FOG_NEEDS_PATHS (no fog in a frame without paths), CONTROL_PSR_FRAME_BEFORE (the frame's number of one
 // frame earlier: nothing painted), CONTROL_PSR_NONE_IS_A_FAULT (no planes yet taken for a fault: nothing painted after the ten frames), and
-// the shader's MUTANT_WATER_KEPT (the formula: the water keeps the share its mirrored layer takes), MUTANT_WATER_COLOURS_TURNED (the
+// the shader's MUTANT_WATER_KEPT (the formula: the water keeps the share its mirrored layer takes), MUTANT_WATER_WAVES_SMOOTH (near water's
+// roughness taken out where a river's waves were put in), MUTANT_WATER_COLOURS_TURNED (the
 // wiring: that layer's two colours taken for each other) and MUTANT_WATER_SKY_FIRST (the order: the sky mixed in before the sum).
 // The factor's faults (run.ps1 plants them in the shader's text): roughness squared, no end at 1, that end behind the fog, none without fog; and
 // the three CONTROL_FOG_* above, which misplace the whole pass.
@@ -210,7 +211,7 @@ struct Planes {
     for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
       const auto number = [&] { return static_cast<float>(Random(&seed) % 2048u) / 64.f; };
       const size_t kind = pixel % 6;
-      motion.push_back({number() - 16.f + 0.0123f, number() - 16.f, number(), kind == 4 ? stamp - 1.f : (kind == 5 ? -stamp : stamp)});
+      motion.push_back({number() - 16.f + 0.0123f, number() - 16.f + 0.0123f, number(), kind == 4 ? stamp - 1.f : (kind == 5 ? -stamp : stamp)});
       const float up = static_cast<float>(Random(&seed) % 1024u) / 1024.f;
       normal.push_back({up, -up, 0.5f, static_cast<float>(Random(&seed) % 256u) / 255.f});
       albedo.push_back(pixel < 2 ? 0u : Random(&seed) * 257u);  // two painted ones black: their guides must not both be 0
@@ -487,7 +488,8 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
   size_t skies = 0;
   size_t wrong_skies = 0;
   double worst_sky = 0.;
-  for (uint32_t round = 0; round < 11; ++round) {
+  Tally solid;  // a solid mirror that shows the sky
+  for (uint32_t round = 0; round < 14; ++round) {
     Planes planes;
     struct Layers {
       double through = 0.;
@@ -497,6 +499,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       bool sky = false;
       double bed_roughness = 0.;
       double seen_roughness = 0.;
+      double water_roughness = WATER_ROUGHNESS;
     };
     std::vector<Layers> layers(PIXELS);
     std::array<Bytes, 5> before;
@@ -529,14 +532,18 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       }
       at.bed_roughness = random();
       at.seen_roughness = sky ? 0. : half(random());
-      // Water with a record, thrice in turn; then water of another frame, a surface of the game's and what was drawn since, which stay; and a
-      // mirror on land.
-      constexpr std::array<float, 7> MARKS = {-1.f, -1.f, -1.f, -1.f, 0.f, -2.f, 0.f};
-      const size_t kind = (pixel / 3) % 7;
-      planes.motion.push_back({static_cast<float>(at.share), sky ? 1.f : 0.f, 0.f, kind == 3 ? 1.f - STAMP : (kind == 6 ? STAMP : -STAMP)});
+      // Every third texel a river's waves (Far Water From Waves), in turn Flatter Waves' 0: 1 + their roughness in the motion's z.
+      const bool waves = (pixel / WIDTH) % 3 == 1;
+      if (waves) at.water_roughness = (pixel % 5 == 0) ? 0. : 0.8 * random();
+      // Water with a record, thrice in turn; then water of another frame, a surface of the game's and what was drawn since, which stay; a
+      // mirror on land; and one on land that shows the sky, whose mark also lies under half of what was drawn since.
+      constexpr std::array<float, 8> MARKS = {-1.f, -1.f, -1.f, -1.f, 0.f, -2.f, 0.f, 0.f};
+      const size_t kind = (pixel / 3) % 8;
+      const bool solid_sky = kind == 7 || (kind == 5 && pixel % 2 == 0);
+      planes.motion.push_back({static_cast<float>(at.share), solid_sky ? 2.f : (sky ? 1.f : 0.f), waves ? static_cast<float>(1. + at.water_roughness) : 0.f, kind == 3 ? 1.f - STAMP : (kind == 6 ? STAMP : -STAMP)});
       planes.normal.push_back({static_cast<float>(at.water[0]), static_cast<float>(at.water[1]), static_cast<float>(at.water[2]), static_cast<float>(at.seen_roughness)});
       if (sky) at.seen_diffuse = {};
-      planes.albedo.push_back(plane(sky ? &at.stable : &at.seen_diffuse, false));
+      planes.albedo.push_back(plane((sky || solid_sky) ? &at.stable : &at.seen_diffuse, false));
       planes.specular.push_back(plane(&at.seen_specular, sky));
       const double bed = ((0.2 * at.through) + 0.01) / 0.27;
       const std::array<float, 2> motion = {static_cast<float>(random()), static_cast<float>(random())};
@@ -544,7 +551,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       std::array<uint16_t, 4> normal = {};
       for (size_t part = 0; part < 4; ++part) normal[part] = DirectX::PackedVector::XMConvertFloatToHalf(part == 3 ? MARKS[kind] : static_cast<float>(random()));
       std::memcpy(&before[1][pixel * 8], normal.data(), 8);
-      before[2][pixel] = static_cast<uint8_t>((((1. - bed) * WATER_ROUGHNESS) + (bed * at.bed_roughness)) * 255. + 0.5);
+      before[2][pixel] = static_cast<uint8_t>((((1. - bed) * at.water_roughness) + (bed * at.bed_roughness)) * 255. + 0.5);
       for (const bool specular : {false, true}) {
         std::array<double, 3> sum = {};
         for (size_t part = 0; part < 3; ++part) sum[part] = specular ? ((1. - bed) * at.water[part]) + (bed * at.bed_specular[part]) : bed * at.bed_diffuse[part];
@@ -582,7 +589,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
     }
     for (size_t pixel = 0; shone && pixel < PIXELS; ++pixel) factors[pixel] = ShineFactor(after[2][pixel] / 255.);
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-      const size_t kind = (pixel / 3) % 7;
+      const size_t kind = (pixel / 3) % 8;
       const bool inside = pixel % WIDTH < RECT_WIDTH && pixel / WIDTH < RECT_HEIGHT;
       const auto kept = [&](size_t guide) { return std::memcmp(&after[guide][pixel * TEXELS[guide]], &before[guide][pixel * TEXELS[guide]], TEXELS[guide]) == 0; };
       const Layers& at = layers[pixel];
@@ -598,6 +605,24 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
         continue;
       }
       changed += (kept(0) && kept(1)) ? 0 : 1;
+      if (kind == 7 && inside && paths) {
+        // Neither colours nor roughness of its own, and RTXPT's mix (DenoisingGuidesBaker.hlsl:475-479) of a matte colour of 0.
+        const double mean = (at.stable[0] + at.stable[1] + at.stable[2]) / 3.;
+        bool right = after[2][pixel] == 0;
+        double worst_part = 0.;
+        for (const bool specular : {false, true}) {
+          const std::array<double, 3> found = parts_of(after[specular ? 4 : 3], pixel);
+          for (size_t part = 0; part < 3; ++part) {
+            const double mixed = specular ? 0. : std::lerp(at.stable[part], 0.5, 0.2) * (mean / (std::sqrt(mean) + 1e-7));
+            const double truth = lay(mixed, part, specular, pixel);
+            const double without = eight_bits ? 0.61 / 255. : step(fogged ? mixed : std::max(truth, found[part]), part) + (0.11 / 255.);
+            right = right && std::abs(found[part] - truth) <= bar(without, mixed, truth, found[part], part, specular, pixel);
+            worst_part = std::max(worst_part, std::abs(found[part] - truth));
+          }
+        }
+        solid.Add(right, worst_part);
+        continue;
+      }
       if (kind > 2 || !inside || !paths) {
         ++others;
         changed += (kept(2) && ((fogged && inside) || kept(3)) && (((fogged || shone) && inside) || kept(4))) ? 0 : 1;
@@ -617,8 +642,8 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       };
       // At most 1.25 of eight bits' steps off: 0.5 the guide's own, 0.48 the sum of two's, 0.09 the halves'. In R11G11B10_FLOAT a step of the
       // format for each of the two, and 0.1 of eight bits' for the rest.
-      bool right = std::abs((after[2][pixel] / 255.) - sum(WATER_ROUGHNESS, at.bed_roughness, at.seen_roughness)) <= 1.25 / 255.;
-      worst = std::max(worst, std::abs(after[2][pixel] - (255. * sum(WATER_ROUGHNESS, at.bed_roughness, at.seen_roughness))));
+      bool right = std::abs((after[2][pixel] / 255.) - sum(at.water_roughness, at.bed_roughness, at.seen_roughness)) <= 1.25 / 255.;
+      worst = std::max(worst, std::abs(after[2][pixel] - (255. * sum(at.water_roughness, at.bed_roughness, at.seen_roughness))));
       for (const bool specular : {false, true}) {
         const std::array<double, 3> given = parts_of(before[specular ? 4 : 3], pixel);
         const std::array<double, 3> found = parts_of(after[specular ? 4 : 3], pixel);
@@ -679,12 +704,14 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       row("a mirror on land", land, 10000);
       row("water and what it mirrors", {.judged = judged, .wrong = wrong, .worst = worst}, 8000);
       row("a sky in the water", {.judged = skies, .wrong = wrong_skies, .worst = worst_sky}, 1000);
+      row("a sky in a mirror on land", solid, 1000);
     }
     Check(others >= 1000 && changed == 0, std::format("{}the guides, {}: {} texels changed beside the rect, in the roughness, the motion or the normals", what, name, changed));
     return all;
   }
   Check(land.judged >= 10000 && land.wrong == 0, std::format("a mirror on land, {}: {} of {} parts off what it shows (the worst by {:.2f} of eight bits' steps)", name, land.wrong, land.judged, land.worst));
   Check(judged >= 8000 && wrong == 0, std::format("the water's third layer, {}: {} of {} texels off RTXPT's sum (the worst by {:.2f} of eight bits' steps, limit 1.25)", name, wrong, judged, worst));
+  Check(solid.judged >= 1000 && solid.wrong == 0, std::format("a sky in a mirror on land, {}: {} of {} texels off RTXPT's matte colour (the worst by {:.2f} of eight bits' steps)", name, solid.wrong, solid.judged, solid.worst));
   Check(skies >= 1000 && wrong_skies == 0, std::format("a sky in the water, {}: {} of {} texels off RTXPT's matte colour (the worst by {:.2f} of eight bits' steps{})", name, wrong_skies, skies, worst_sky, eight_bits ? ", limit 0.61" : ""));
   Check(others >= 1000 && changed == 0, std::format("the water's third layer, {}: {} texels changed that keep their guides, of {} and of every motion and normal", name, changed, others));
   return all;

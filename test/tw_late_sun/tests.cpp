@@ -63,6 +63,8 @@
 //              size by the one denoiser that torches and paths share (rt_d3d12.hpp RunPair), under a sky brighter on one side. No reflections.
 //              Every row but write=1 is held against that one's bounce, by the bars above.
 //              The helper's log says "NRD pair at frame". A helper that keeps the z from the pair must not see fault=depth.
+//   case=bounce limit=1 (route=rr, without reuse=1): both surfaces lie past Bounced Light Distance (1 m): the bars are the same, so the late one gets the sky
+//              alone as the other does. A helper whose rt_late_path.hlsl does not set past_bounce_range must fail.
 //   case=bounce (route=rr; R-3372, L5): the light that bounces onto a solid late surface (bridge v111, `rt_late_bounce`), a path a pixel in twelve
 //              frames, beside the Light Bounce's own on a G-buffer surface of the same place, triangle, normal and colour. A wall in the sun and
 //              the solid plate stand off the picture; the sky's six colours differ. The bar, for each colour in each part of 240 x 240 pixels: the
@@ -73,7 +75,9 @@
 //              one. bed=1 reuse=1: those frames with ReSTIR GI, whose reservoirs the late surface has no part in. sharc=1: with the SHaRC
 //              Radiance Cache. reflect=1: a reflections request in
 //              between, as the game has it. slope=1: the late surface's drawn normal 40 degrees off its triangle's, away from the camera, on what
-//              is seen at 15 degrees or less; the G-buffer surface has that normal bent by the reflection's height alone (BentTilt).
+//              is seen at 15 degrees or less; the G-buffer surface has that normal and its triangle's (rt_geo_normal), as every solid the game
+//              draws: the helper bends it itself, for its rays and its denoiser. Without its triangle its rays went on below it, where the late
+//              surface's end.
 //              fault=bed must fail here too (the light of the surface behind). So must slope=1 with a helper of CONTROL_LATE_NORMAL_NOT_BENT.
 //              route=nrd | builtin | amd (bridge v112): the late surface's light behind a REBLUR of its own (NVIDIA's one denoiser a layer, RTXPT 303b408
 //              Sample.cpp:3598-3633), beside the G-buffer surface's behind the ground's. That one runs at NRD alone: at Built-in and with AMD's word
@@ -300,7 +304,8 @@ int main(int argc, char** argv) {
   const bool striped = bounces && HasWord(argc, argv, "stripes=1");
   const bool behind = lit && HasWord(argc, argv, "behind=1");
   const bool leaf = in_parts && HasWord(argc, argv, "leaf=1");
-  const bool drawn_faces = leaf || (lit && HasWord(argc, argv, "drawn=1"));
+  const bool leaning_paths = leaning && !lit && !reflects;  // case=bounce slope=1
+  const bool drawn_faces = leaf || leaning_paths || (lit && HasWord(argc, argv, "drawn=1"));
   const bool watered = lit && HasWord(argc, argv, "water=1");
   const bool walled = reflects && HasWord(argc, argv, "wall=1");
   const bool unbounced = reflects && HasWord(argc, argv, "bounce=0");
@@ -309,6 +314,7 @@ int main(int argc, char** argv) {
   const bool with_torches = lit || torch_hits;
   const bool with_materials = paths_alone && HasWord(argc, argv, "materials=1");
   const bool smoky = paths_alone && HasWord(argc, argv, "smoke=1");
+  const bool limited = paths_alone && HasWord(argc, argv, "limit=1");
   const bool roofed = paths_alone && HasWord(argc, argv, "roof=1");
   const bool cut = paths_alone && HasWord(argc, argv, "cut=1");
   if (const std::string_view units = ValueOf(argc, argv, "units="); !units.empty()) bridge.metres_per_unit = static_cast<float>(std::atof(std::string(units).c_str()));
@@ -1112,7 +1118,7 @@ int main(int argc, char** argv) {
             Vector to_camera = {-positions[pixel][0], -positions[pixel][1], -positions[pixel][2]};
             const double away = std::sqrt(Dot(to_camera, to_camera));
             for (double& part : to_camera) part /= std::max(away, 1e-6);
-            const double tilt = BentTilt(to_camera, LEANING);
+            const double tilt = (leaning_paths ? LEANING : BentTilt(to_camera, LEANING));
             normal = {0.0, std::cos(tilt), std::sin(tilt)};
             counted[pixel] = static_cast<uint8_t>(counted[pixel] != 0 && to_camera[1] < std::sin(15.0 * 3.14159265358979 / 180.0));
           }
@@ -1150,7 +1156,8 @@ int main(int argc, char** argv) {
                                               .path_bounces = (pt_bounce ? 1u : 2u), .path_samples = 1, .guides = true,
                                               .restir_flags = (1u << RT_RESTIR_SKY_FORM_SHIFT) | (by_pt ? RT_RESTIR_PT_BOUNCE : 0u),
                                               // The haze comes with its cube alone (rt_d3d12.hpp FogSky). Black here: this haze takes no colour from it.
-                                              .environment_size = (smoky ? RT_ENVIRONMENT_SIZE : 0u), .environment_count = (smoky ? 1u : 0u)});
+                                              .environment_size = (smoky ? RT_ENVIRONMENT_SIZE : 0u), .environment_count = (smoky ? 1u : 0u),
+                                              .camera_range = limited ? 1.f : 0.f});
     };
     // case=bounce reflect=1's, or the whole ones as the add-on asks for them under Ray Reconstruction (rt_core.hpp Reflections).
     const auto reflect = [&] {
@@ -1170,7 +1177,7 @@ int main(int argc, char** argv) {
       }
       return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (burning ? RT_LOCAL_LIGHTS : 0u) | route, .kept_frames = (new_scene ? 1u : 0u), .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
                                              .captures = captures, .lights = (burning ? std::span(torch_places) : std::span<std::array<float, 4>>()), .light_colours = torch_colours, .light_kinds = torch_kinds,
-                                             .view_projection = view.view_projection, .eye = eye_now(), .light_size = (burning ? 0.1f : 0.f), .scene_flags = amd_word,
+                                             .view_projection = view.view_projection, .eye = eye_now(), .light_size = (burning ? 0.1f : 0.f), .scene_flags = amd_word | (in_memory ? RT_SCENE_KEEP_LAST : 0u),
                                              .di_flags = (burning ? (RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u) | ((in_parts && by_nrd) ? RT_DI_NRD : 0u)) : 0u) | (camera_cut ? RT_DI_RESET : 0u),
                                              .all_lights = ((tiles || !burning) ? std::span<const RtLight>() : std::span<const RtLight>(torch_list)), .middle_grey = middle_grey,
                                              .materials = (dressed ? black : MaterialRequest{})});
@@ -1282,6 +1289,16 @@ int main(int argc, char** argv) {
         }
         if (walled && (step == first_step || step == WARM_FRAMES)) {
           light_picture((step < WARM_FRAMES) ? PICTURE_LIGHT_BEFORE : PICTURE_LIGHT);
+        }
+        if (in_memory && step == first_step) {
+          // The sun is in that memory only while last frame's scene is kept, which the helper makes beside these frames (dlaa_bridge.h RT_DI_SUN).
+          constexpr uint32_t SCENE_FRAMES = 60;
+          frame -= SCENE_FRAMES;
+          for (uint32_t before = 0; before < SCENE_FRAMES; ++before) {
+            Check(traced() && own_light(reuse), "a frame before the counted ones");
+            finished();
+          }
+          Check((std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_SUN) != 0, "the sun is in the torches' memory before the counted frames");
         }
         // The light without and with the torches or the materials, each from an empty cache: its cells keep what an unseen surface sent before.
         new_scene = (torch_hits || with_materials || smoky) && step == first_step;

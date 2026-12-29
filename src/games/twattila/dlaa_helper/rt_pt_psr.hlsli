@@ -34,8 +34,8 @@ RWTexture2D<float4> pt_psr_picture : register(u183);
 #else
 RWTexture2D<float> pt_psr_depth : register(u183);      // Matched ReSTIR Neighbours alone (else null): the picture's view depth
 #endif
-// Minus the stamp: the water's (rt_pt_water.hlsl), whose planes hold the share of the mirrored light in motion.x, the water's own specular
-// albedo in the normal's place, and what it mirrors in the others.
+// Minus the stamp: the water's (rt_pt_water.hlsl), whose planes hold the share of the mirrored light in motion.x, 1 + the roughness
+// of a river's waves in motion.z (0: near water), the water's own specular albedo in the normal's place, and what it mirrors in the others.
 #define PT_PSR_STAMP float((g_Const.runtime.frameIndex & 0x7FFFFFu) + 1u)
 
 struct PtPsr {
@@ -48,7 +48,23 @@ struct PtPsr {
   bool enabled;          // this walk records
   bool active;           // every draw so far was a mirror's
   bool recorded;
+#if defined(PT_PICTURE_KEPT)
+  float3 sky;            // the sky's light that a path of lone mirrors alone brings the pixel (PtStoreMirroredSky); 0: none
+#endif
 };
+
+// Light without noise for the matte colour's guide, below 1 by its brightest channel (ReinhardMax) and its root taken, in the albedo plane's bits.
+// src: spec:rtxpt@303b408:Rtxpt/ProcessingPasses/DenoisingGuidesBaker.hlsl:354-357; Shaders/PathTracer/Utils/Utils.hlsli:97-102.
+uint PtPackSteadyLight(float3 light) {
+  const uint3 colour = uint3(sqrt(light / (max(light.r, max(light.g, light.b)) + 1.f)) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
+  return colour.r | (colour.g << 11) | (colour.b << 22);
+}
+
+// A solid mirror that shows the sky, itself or by other such mirrors: 2 in the motion's y, minus the stamp as the water's. Its light has no noise, so
+// rr_psr.hlsl lays it into the matte colour [NV: RTXPT 303b408 PathTracer.hlsli:141-142, DenoisingLayers.hlsli:137-141 StoreStableRadiance]. A
+// surface that has a matte lobe beside its mirror has no such record [OURS OP-692: which of the two a frame draws would flicker in the guide;
+// RTXPT follows its mirrors apart from the draws].
+static const float PT_PSR_SOLID_SKY = 2.f;
 
 // Whether the pixel has a record of this frame.
 bool PtPsrStands(uint2 pixel) { return PT_PSR_ON && pt_psr_motion[pixel].w == PT_PSR_STAMP; }

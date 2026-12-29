@@ -17,6 +17,8 @@
 // A sky in the water (1 in the record's motion.y) has no layer's colours; its light, without noise, is mixed into the matte colour of the
 // three's sum: the root of what ReinhardMax leaves of it stands in the albedo's place.
 // src: DenoisingGuidesBaker.hlsl:354-357, :475-479 (MIX_STABLE_RADIANCE, on as shipped).
+// A solid mirror that shows the sky alone (2 there, rt_pt_psr.hlsli PT_PSR_SOLID_SKY) has no other layer: no colours, no roughness, and that light in
+// the matte colour (a sky's layer is left out :428-429, the mix :475-479). Normal, motion and depth stay the mirror's.
 #include "../rr_specular.hlsli"
 
 Texture2D<float4> psr_motion : register(t0);
@@ -44,6 +46,17 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const float4 seen_motion = psr_motion[pixel];
   const float mark = normals[pixel].w;
   const float4 seen_normal = psr_normal[pixel];
+#if !defined(MUTANT_SOLID_SKY_LEFT)  // tests only: the mirror keeps its own guides
+  if (seen_motion.w == -stamp && seen_motion.y == 2.f) {
+    if (mark < 0.f) return;
+    const float3 stable = Colour(psr_albedo[pixel]).rgb;
+    const float mean = dot(stable, 1.f / 3.f);
+    diffuse_albedo[pixel] = float4(RrDiffuseAlbedo(lerp(stable, (float3)0.5f, 0.2f) * (mean / (sqrt(mean) + 1e-7f)), 0.f), 1.f);
+    specular_albedo[pixel] = float4((float3)0.f, 1.f);
+    roughness[pixel] = 0.f;
+    return;
+  }
+#endif
   if (seen_motion.w == -stamp && mark == -1.f) {
     const float share = seen_motion.x;
     const bool sky = seen_motion.y != 0.f;
@@ -53,6 +66,12 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     const float taken = 0.2f * share;
 #endif
     const float brought = 0.2f * share + 0.01f;
+    // The water's own as aa_rr_guides.cs_5_0.hlsl gave it: a river's waves (1 + theirs in the record's motion.z), else without Softer Water.
+#if defined(MUTANT_WATER_WAVES_SMOOTH)
+    const float water_roughness = 0.0300061f;  // tests only: near water's for the waves too
+#else
+    const float water_roughness = (seen_motion.z != 0.f) ? (seen_motion.z - 1.f) : 0.0300061f;
+#endif
 #if defined(MUTANT_WATER_COLOURS_TURNED)
     const float3 mirrored_diffuse = Colour(psr_specular[pixel]).rgb;  // tests only: the two planes taken for each other
     const float3 mirrored_specular = Colour(psr_albedo[pixel]).rgb;
@@ -74,8 +93,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     }
     diffuse_albedo[pixel] = float4(max(diffuse, 0.f), 1.f);
     specular_albedo[pixel] = float4(max((0.27f * specular_albedo[pixel].rgb - taken * seen_normal.rgb + brought * mirrored_specular) / 0.28f, 0.f), 1.f);
-    // The water's own: aa_rr_guides.cs_5_0.hlsl water_roughness without Softer Water.
-    roughness[pixel] = max((0.27f * roughness[pixel] - taken * 0.0300061f + brought * seen_normal.w) / 0.28f, 0.f);
+    roughness[pixel] = max((0.27f * roughness[pixel] - taken * water_roughness + brought * seen_normal.w) / 0.28f, 0.f);
     return;
   }
   if (seen_motion.w != stamp || mark < 0.f) return;

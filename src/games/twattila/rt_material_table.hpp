@@ -311,6 +311,9 @@ class Surfaces {
     ground_sums_ = {};
   }
 
+  // At the present: the next draw brings the frame's values (time, wind, weather) again, over those that a draw after the last trace brought.
+  void NewFrameValues() { frame_written_ = 0; }
+
   [[nodiscard]] const Shaders* ShadersOf(uint32_t vertex_shader) const {
     const auto found = shaders_.find(vertex_shader);
     return found != shaders_.end() ? &found->second : nullptr;

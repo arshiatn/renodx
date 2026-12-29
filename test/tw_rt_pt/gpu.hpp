@@ -418,7 +418,10 @@ class Gpu {
     const D3D12_ROOT_PARAMETER table = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                                         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
     const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = 1, .pParameters = &table, .NumStaticSamplers = static_cast<UINT>(samplers.size()), .pStaticSamplers = samplers.data(), .Flags = D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED};
-    if (FAILED(twattila::dlaa_helper::MakeRootSignature(device_.Get(), desc, &kernel->root))) return false;
+    if (const HRESULT made = twattila::dlaa_helper::MakeRootSignature(device_.Get(), desc, &kernel->root); FAILED(made)) {
+      std::printf("no root signature of %s: 0x%08X\n", path.c_str(), static_cast<unsigned>(made));
+      return false;
+    }
     if (ray_generation) {
       kernel->record = Buffer(twattila::dlaa_helper::RAY_RECORD, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* record = nullptr;
@@ -434,7 +437,11 @@ class Gpu {
     }
     const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = kernel->root.Get(),
                                                         .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
-    return SUCCEEDED(device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&kernel->pipeline)));
+    const HRESULT made = device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&kernel->pipeline));
+    if (FAILED(made)) {
+      std::printf("no pipeline of %s: 0x%08X\n", path.c_str(), static_cast<unsigned>(made));
+    }
+    return SUCCEEDED(made);
   }
 
   // Dispatches `kernel` with its resources by name (an array's elements as name[i]) and its cbuffers' bytes, and waits. `groups`: thread groups, a

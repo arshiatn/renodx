@@ -12,13 +12,13 @@
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cards.h -Vn RT_CARDS.
 
 #include "../rt_capture_imposter_picture.hlsli"
+#include "./rt_scene_pieces.hlsli"
 
 // D3D12_RAYTRACING_INSTANCE_DESC, as bits.
 struct Instance {
   uint4 rows[3];
   uint4 rest;
 };
-ByteAddressBuffer vertex_positions : register(t7);  // 16 bytes a corner
 RWStructuredBuffer<Instance> instances : register(u0, space1);
 
 cbuffer Dispatch : register(b1) {
@@ -44,9 +44,9 @@ static const uint NOT_LEVEL = 4u;
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= card_count) return;
   const uint first = first_vertex + id.x * 6u;
-  const float3 a = asfloat(vertex_positions.Load3(first * 16u));
-  const float3 b = asfloat(vertex_positions.Load3((first + 1u) * 16u));
-  const float3 c = asfloat(vertex_positions.Load3((first + 2u) * 16u));
+  const float3 a = asfloat(SceneCorner(first).xyz);
+  const float3 b = asfloat(SceneCorner(first + 1u).xyz);
+  const float3 c = asfloat(SceneCorner(first + 2u).xyz);
   const float width = distance(b, c);
   const float height = distance(a, b);
   uint left_out = 0u;
@@ -71,7 +71,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // [REF: the game's own vertex shader: side = (-w.z, 0, w.x), w the way to who sees the card], here the sun; from there back by the turn between
   // the two (its first picture begins an eighth of a circle's half before where he looks).
   const float2 toward_sun = normalize(float2(c.z - b.z, b.x - c.x));
-  const uint card_word = vertex_positions.Load(((first + 5u) * 16u) + 12u);
+  const uint card_word = SceneCorner(first + 5u).w;
   const float angle = ((float((card_word >> 16) & 0x1FFFu) + 0.5f) / 8192.f - 0.0625f) * 6.28318531f;
   const float2 ahead = float2(toward_sun.x * cos(angle) - toward_sun.y * sin(angle), toward_sun.y * cos(angle) + toward_sun.x * sin(angle));
   const float deeper = f16tof32(card_word);

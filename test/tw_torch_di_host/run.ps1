@@ -228,6 +228,8 @@ $mutants = @(
      Edit = "  std::unique_lock bounce_lock(internal::runtime.mutex, std::defer_lock);`n  if (tw_host_mutant == 96) bounce_lock.lock();`n  internal::SeeLight(device.Get(), light.Get(), desc);" },
   @{ N = 98; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides stop at 0.32 beside the game''s own torch look'; Anchor = 'aa->game_shine = settings.local_lights && !settings.reflections &&'
      Edit = 'aa->game_shine = tw_host_mutant != 98 && (settings.local_lights || tw_host_mutant == 100) && (!settings.reflections || tw_host_mutant == 99) &&' },
+  @{ N = 140; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides stop at 0.32 where no light of ours shines'; Anchor = '(!settings.reflections && !aa->game_shine && dlaa_bridge::bridge.reconstructing);'
+     Edit = '(tw_host_mutant != 140 && !settings.reflections && !aa->game_shine && dlaa_bridge::bridge.reconstructing);' },
   @{ N = 99; Gate = 19; What = 'rule 6: the torches'' width in the guide of the rays'' reflections' },
   @{ N = 100; Gate = 19; What = 'rule 6: the torches'' width where the rays do not light them' },
   @{ N = 110; Gate = 17; What = 'the place table of the last frame''s list' },

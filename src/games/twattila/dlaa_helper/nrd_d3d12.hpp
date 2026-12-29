@@ -28,7 +28,7 @@
 namespace twattila::dlaa_helper {
 
 #if __has_include("rt_recorder_build.h")
-// Tests: a planted fault of SIGMA's wiring (RENODX_TW_TEST_SIGMA_FAULT=<name>), one build for them all.
+// Tests: a planted fault of SIGMA's wiring and of the pair's inputs (RENODX_TW_TEST_SIGMA_FAULT=<name>; pair_*), one build for them all.
 inline bool SigmaFault(std::wstring_view name) {
   static const std::wstring planted = [] {
     std::array<wchar_t, 64> value = {};
@@ -252,7 +252,7 @@ class Nrd12 {
       common.accumulationMode = nrd::AccumulationMode::CONTINUE;  // NRD's own first use clears all the same [NV: InstanceImpl.cpp:258-259]
     }
 #if __has_include("rt_recorder_build.h")
-    if (passthrough) common.splitScreen = 1.f;
+    AddTestSettings(&common);
 #endif
     const bool confident = confidence[0] != nullptr && confidence[1] != nullptr;
     common.isHistoryConfidenceAvailable = confident;
@@ -574,7 +574,47 @@ class Nrd12 {
 #if __has_include("rt_recorder_build.h")
   // RENODX_TW_PLAY_NRD_PASSTHROUGH (tests): NRD gives its input back [NV: Reblur.cpp "SPLIT_SCREEN (passthrough)"; NRD-Sample
   // NRDSample.cpp:3478 runs it so for its reference]: what our passes before and after it do to the light, without its filter.
+  // A number between 0 and 1: that share of the picture from the left stays raw, the rest is denoised.
   bool passthrough = false;
+
+  // The tests' part of a frame's settings: the raw share above, and for the pair (the one denoiser with both lobes), with
+  // RENODX_TW_PLAY_NRD_INPUTS, NVIDIA's validation picture beside its inputs [NV: NRD 8f54396 README.md:541-578, NRDDescs.h:147-149,
+  // NRDSettings.h:206-207; NRD-Sample NRDSample.cpp:2548, :3484]. A whole raw picture has none (Reblur.cpp:122-127 leaves before it).
+  // RENODX_TW_TEST_SIGMA_FAULT=pair_*: wrong inputs that this picture must show.
+  void AddTestSettings(nrd::CommonSettings* common) {
+    static const float raw_share = [] {
+      std::array<wchar_t, 16> value = {};
+      GetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_PASSTHROUGH", value.data(), static_cast<DWORD>(value.size()));
+      const float share = std::wcstof(value.data(), nullptr);
+      return (share > 0.f && share < 1.f) ? share : 1.f;
+    }();
+    if (passthrough) {
+      common->splitScreen = raw_share;
+    }
+    static const bool inputs_kept = GetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_INPUTS", nullptr, 0) != 0;
+    if (!inputs_kept || Added(nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST) == nullptr || Added(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST) == nullptr) return;
+    // Once, before the first list that writes it: without a texture here Run would name an empty one of its own.
+    if (Added(nrd::ResourceType::OUT_VALIDATION) == nullptr) {
+      Add(nrd::ResourceType::OUT_VALIDATION, DXGI_FORMAT_R8G8B8A8_UNORM);
+    }
+    common->enableValidation = Added(nrd::ResourceType::OUT_VALIDATION) != nullptr;
+    if (SigmaFault(L"pair_motion_sign")) {
+      common->motionVectorScale[0] *= -1.f;
+      common->motionVectorScale[1] *= -1.f;
+    }
+    if (SigmaFault(L"pair_matrix_jitter")) {  // the camera's jitter in the matrices, which must be free of it [NV: NRDSettings.h:97 "non jittered!"]
+      common->viewToClipMatrix[8] += 2.f * common->cameraJitter[0] / static_cast<float>(common->rectSize[0]);
+      common->viewToClipMatrix[9] -= 2.f * common->cameraJitter[1] / static_cast<float>(common->rectSize[1]);
+      common->viewToClipMatrixPrev[8] += 2.f * common->cameraJitterPrev[0] / static_cast<float>(common->rectSizePrev[0]);
+      common->viewToClipMatrixPrev[9] -= 2.f * common->cameraJitterPrev[1] / static_cast<float>(common->rectSizePrev[1]);
+    }
+    if (SigmaFault(L"pair_depth_unit")) {
+      common->viewZScale = 25.f;
+    }
+    if (SigmaFault(L"pair_no_history")) {
+      common->accumulationMode = nrd::AccumulationMode::CLEAR_AND_RESTART;
+    }
+  }
 
   // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
   // fields; a play-back's denoiser takes them again with NRD's first use spent (a first use clears the history).

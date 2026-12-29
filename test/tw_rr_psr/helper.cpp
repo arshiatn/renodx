@@ -9,6 +9,11 @@
 // add-on's own pass (aa_rr_guides_last.cs_5_0.hlsl on D3D11) over the same guides. Without the word, or without the fog's mark: every byte
 // stays. The same for RTX Remix's roughness factor on the shine guide (Shine Detail), alone and under the fog, over 256 roughnesses. The order
 // behind the mirrors' pass itself: tests.cpp. run.ps1 -Helper <folder>. No window.
+//
+// fog_guides_helper.exe pictures [<fault>] (R-3741; a helper built with RENODX_TW_RECORDER_BUILD): Ray Reconstruction's inputs and its output as
+// files (rr_pictures.hpp), two evaluations in a row, each with textures and a jitter of its own. Every file must hold, bit for bit, what the
+// bridge's texture held for that evaluation, the two colour guides behind the fog's pass, and the text the numbers. <fault>: one of
+// RENODX_TW_TEST_RR_FAULT's, which must then fail the line run.ps1 names.
 
 #include <windows.h>
 
@@ -23,7 +28,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -87,8 +95,19 @@ Difference Compare(const Guides& found, const Guides& wanted, UINT width, UINT h
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  // The helper inherits them.
+  const bool pictures = argc > 1 && std::string_view(argv[1]) == "pictures";
+  const std::filesystem::path folder = std::filesystem::current_path() / "rr_pictures";
+  if (pictures) {
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / "take").put('1');
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_PICTURES", folder.c_str());
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_FRAME_MS", L"16.5");
+    SetEnvironmentVariableA("RENODX_TW_TEST_RR_FAULT", (argc > 2) ? argv[2] : nullptr);
+  }
   ComPtr<IDXGIFactory1> factory;
   ComPtr<IDXGIAdapter1> adapter;
   CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
@@ -163,7 +182,7 @@ int main() {
   }
   std::vector<uint8_t> rough(size_t{WIDTH} * HEIGHT);
   for (size_t pixel = 0; pixel < rough.size(); ++pixel) rough[pixel] = static_cast<uint8_t>((pixel * 37) + (pixel / WIDTH));
-  const auto read = [&](ID3D11Texture2D* texture) {
+  const auto read_bytes = [&](ID3D11Texture2D* texture, size_t texel_size) {
     D3D11_TEXTURE2D_DESC desc = {};
     texture->GetDesc(&desc);
     desc.Usage = D3D11_USAGE_STAGING;
@@ -172,13 +191,18 @@ int main() {
     desc.MiscFlags = 0;
     ComPtr<ID3D11Texture2D> staging;
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    Words words;
-    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return words;
+    std::string bytes;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return bytes;
     context->CopyResource(staging.Get(), texture);
-    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return words;
-    words.resize(size_t{WIDTH} * HEIGHT);
-    for (UINT row = 0; row < HEIGHT; ++row) std::memcpy(&words[size_t{row} * WIDTH], static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), WIDTH * sizeof(uint32_t));
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return bytes;
+    for (UINT row = 0; row < HEIGHT; ++row) bytes.append(static_cast<const char*>(mapped.pData) + (size_t{row} * mapped.RowPitch), WIDTH * texel_size);
     context->Unmap(staging.Get(), 0);
+    return bytes;
+  };
+  const auto read = [&](ID3D11Texture2D* texture) {
+    const std::string bytes = read_bytes(texture, sizeof(uint32_t));
+    Words words(bytes.size() / sizeof(uint32_t));
+    std::memcpy(words.data(), bytes.data(), bytes.size());
     return words;
   };
 
@@ -250,6 +274,74 @@ int main() {
   constexpr uint32_t NO_PATHS = UINT32_MAX;
   look(WIDTH, HEIGHT);
   number(true);
+  if (pictures) {
+    struct Given {
+      const char* name;
+      ID3D11Texture2D* texture;
+      uint32_t format;
+      size_t texel_size;
+    };
+    std::array<std::vector<std::string>, 2> wanted;
+    constexpr std::array<std::array<float, 2>, 2> JITTERS = {{{0.25f, -0.125f}, {-0.375f, 0.0625f}}};
+    std::vector<Given> given;
+    Guides fogged_guides;
+    for (size_t picture = 0; picture < wanted.size(); ++picture) {
+      answered = prepare() && answered;
+      given = {{"color", bridge.color.texture.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 8}, {"normals", bridge.normals.texture.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 8},
+               {"roughness", bridge.roughness.texture.Get(), DXGI_FORMAT_R8_UNORM, 1}, {"motion", bridge.motion.texture.Get(), DXGI_FORMAT_R16G16_FLOAT, 4},
+               {"depth", bridge.depth.texture.Get(), DXGI_FORMAT_R32_FLOAT, 4}, {"diffuse_albedo", bridge.diffuse_albedo.texture.Get(), DXGI_FORMAT_R11G11B10_FLOAT, 4},
+               {"specular_albedo", bridge.specular_albedo.texture.Get(), DXGI_FORMAT_R11G11B10_FLOAT, 4}, {"output", bridge.output.texture.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 8}};
+      for (size_t index = 0; index < 4; ++index) {
+        // Halves between 0 and 1, bytes of any value.
+        std::vector<uint8_t> texels(size_t{WIDTH} * HEIGHT * given[index].texel_size);
+        uint32_t state = static_cast<uint32_t>((picture * 8) + index + 1);
+        for (size_t at = 0; at < texels.size(); at += (given[index].texel_size == 1) ? 1 : 2) {
+          state = (state * 1664525u) + 1013904223u;
+          texels[at] = static_cast<uint8_t>(state >> 24);
+          if (given[index].texel_size != 1) texels[at + 1] = static_cast<uint8_t>((state >> 16) % 0x3C);
+        }
+        context->UpdateSubresource(given[index].texture, 0, nullptr, texels.data(), static_cast<UINT>(WIDTH * given[index].texel_size), 0);
+      }
+      context->UpdateSubresource(bridge.diffuse_albedo.texture.Get(), 0, nullptr, bare.diffuse.data(), WIDTH * sizeof(uint32_t), 0);
+      context->UpdateSubresource(bridge.specular_albedo.texture.Get(), 0, nullptr, bare.specular.data(), WIDTH * sizeof(uint32_t), 0);
+      const bridge_api::RayReconstruction reconstruction = tell(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG);
+      answered = bridge_api::Evaluate(context.Get(), WIDTH, HEIGHT, JITTERS[picture][0], JITTERS[picture][1], false, 0, &reconstruction) && bridge.reconstructing && answered;
+      for (const Given& texture : given) wanted[picture].push_back(read_bytes(texture.texture, texture.texel_size));
+      fogged_guides = {.diffuse = read(bridge.diffuse_albedo.texture.Get()), .specular = read(bridge.specular_albedo.texture.Get())};
+    }
+    laid("the fog in the guides of the pictures", fogged_guides, WIDTH, HEIGHT, bridge_api::RR_LAST_FOG);
+    const ULONGLONG until = GetTickCount64() + 60000;
+    while (std::filesystem::exists(folder / "take") && GetTickCount64() < until) Sleep(20);
+    Check(!std::filesystem::exists(folder / "take"), "both pictures written, `take` removed");
+    const auto contents = [&](const std::string& name) {
+      std::ifstream stream(folder / name, std::ios::binary);
+      return std::string{std::istreambuf_iterator<char>(stream), {}};
+    };
+    for (size_t picture = 0; picture < wanted.size(); ++picture) {
+      const char letter = static_cast<char>('a' + picture);
+      const std::string text = "\n" + contents(std::format("{}.txt", letter));
+      for (size_t index = 0; index < given.size(); ++index) {
+        const Given& texture = given[index];
+        const bool said = text.find(std::format("\n{} {} {} {} {}\n", texture.name, texture.format, WIDTH, HEIGHT, WIDTH * texture.texel_size)) != std::string::npos;
+        const bool holds = !wanted[picture][index].empty() && contents(std::format("{}_{}.raw", letter, texture.name)) == wanted[picture][index];
+        Check(said && holds, std::format("picture {}, {}: the file {} what the evaluation was given, its line {}", letter, texture.name, holds ? "holds" : "does NOT hold", said ? "right" : "WRONG"));
+      }
+      std::string missing;
+      const std::string matrix = " 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1\n";
+      for (const std::string& line : {std::format("jitter {} {}\n", JITTERS[picture][0], JITTERS[picture][1]), std::string("mv_scale 1 1\n"), std::format("reset {}\n", (picture == 0) ? 1 : 0),
+                                      std::format("render {} {}\n", WIDTH, HEIGHT), std::format("output_size {} {}\n", WIDTH, HEIGHT), std::string("preset 0\n"), std::string("frame_ms 16.5\n"),
+                                      std::format("paths_frame {}\n", NO_PATHS), "world_to_view" + matrix, "view_to_clip" + matrix, std::string("specular_hit_distance none\n"),
+                                      std::string("transparency_layer none\n"), std::string("mirror_motion none\n")}) {
+        if (text.find("\n" + line) == std::string::npos) missing += line;
+      }
+      Check(missing.empty(), std::format("picture {}, its numbers{}{}", letter, missing.empty() ? "" : ": not said: ", missing));
+    }
+    Check(contents("a_color.raw") != contents("b_color.raw"), "the two pictures are two evaluations");
+    std::filesystem::remove_all(folder);
+    bridge_api::Shutdown();
+    std::printf("%d FAIL\n", failures);
+    return (failures == 0) ? 0 : 1;
+  }
   const Guides untold = frame(WIDTH, HEIGHT, 0u, NO_PATHS);
   same("not told, the fog's numbers there", untold);
   laid("the fog, a frame without paths", frame(WIDTH, HEIGHT, bridge_api::RR_LAST_FOG, NO_PATHS), WIDTH, HEIGHT, bridge_api::RR_LAST_FOG);

@@ -155,6 +155,7 @@ struct Sliders {
   float keep_seen_casters = 0.f;   // Keep Buildings and Trees Out of View (graphics_page.hpp's row)
   float path_ser = 0.f;
   float sharc = SHARC_DEFAULT;
+  float sharc_form = 0.f;  // Radiance Cache Form: RTX Remix, SHaRC Guide, RTX Path Tracing
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float sharc_leaves = 0.f;  // Leaves Share Cells
@@ -166,7 +167,7 @@ struct Sliders {
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = TORCH_DI_DEFAULT;  // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float keep_last_scene = 1.f;     // Keep Last Frame's Scene (the same hosts' row after it)
-  float torch_quality = 0.f;       // Torch Light Quality (the same hosts' row after it): 0 Standard, 1 Unbiased, 2 Ultra
+  float torch_quality = 0.f;       // Torch Light Quality (the same hosts' row after it): 0 Standard, 1 Fast, 2 Medium, 3 Unbiased, 4 Ultra
   float torch_lists = 0.f;         // Torch Lists (the same hosts' row after it): 0 Low, 1 High, 2 Ultra
   float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's
   float torch_brightness = graphics_page::TORCH_BRIGHTNESS_DEFAULT;  // Torch Brightness: its row after that one, percent
@@ -176,6 +177,7 @@ struct Sliders {
   float unified_bounces = 1.f;  // lit surfaces past the first: 1 (RTXDI's default) to 3
   float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m; Attila 64: both forms' Range (LIGHT_RANGE_METRES)
   float unified_reflections = 0.f;  // Reflections in Path Tracing: 0 Shared Paths, 1 Own Pass
+  float no_caustics = 0.f;          // Path Tracing without Caustics (graphics_page.hpp's row)
   // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128 (RT_LIGHT_LIST: no such row, every torch)
@@ -217,6 +219,8 @@ struct Sliders {
 #endif
 #if defined(RENODX_TW_TRACED_GI_FORM)
   float sky_light = 0.f;  // Sky Light (graphics_page.hpp's row): 0 Game's Look, 1 NVIDIA's
+  float bounce_camera_range = 0.f;  // Bounced Light Distance (graphics_page.hpp's row): metres, 0 no limit
+  float paths_by_dlss = 0.f;        // Fewer Rays by DLSS Mode (graphics_page.hpp's row)
 #endif
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
@@ -347,6 +351,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   // Real torches: where the helper lights them.
   const bool torch_real = sliders.torch_light == 0.f && (sliders.torch_di != 0.f || unified);
 #endif
+  const auto sharc_form = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.sharc_form), 0, 2));
   const auto rays_of = [density](float on) { return (on != 0.f) ? density : 1u; };
   // Smoke Light's step: the row's own, or what the helper calls Auto on this card (0 until its first trace said so).
   uint32_t smoke_light = 0;
@@ -358,7 +363,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
     }
   }
   // Both forms: the split's sky is the environment along the pixel's one random wave: a river's rays bring theirs only whole.
-  const bool far_water = internal::WholeReflections() && sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified;
+  const bool far_water = internal::WholeReflections() && sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa;
   Settings settings = {
       .sun_shadows = sliders.sun_shadows != 0.f && dlaa,
       .ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && !path_ambient,
@@ -381,6 +386,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_bounce_rays = std::min(static_cast<uint32_t>(sliders.light_bounce_rays) * rays_of(sliders.rays_paths), 16u),
 #if defined(RENODX_TW_TRACED_GI_FORM)
       .light_bounce_range = LIGHT_RANGE_METRES[std::clamp(static_cast<int>(sliders.unified_range), 0, 3)],
+      .bounce_camera_range = sliders.bounce_camera_range,
 #else
       .light_bounce_range = sliders.light_bounce_range,
 #endif
@@ -460,10 +466,13 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .river_real_water = sliders.river_mirror != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = SHARC_READY && sliders.sharc != 0.f,
-      .sharc_depth_3 = sliders.sharc_depth != 0.f,
-      .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
-      .sharc_leaves = sliders.sharc_leaves != 0.f,
-      .sharc_records = std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)],
+      // The guide's form [NV: SHARC AGENTS.md:309, :312; docs\Integration.md:173] and RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:45-46;
+      // Shaders\Bindings\SharcBindings.hlsli:23-26] have a size, a depth and a path a block of their own; RTX Remix's takes the rows.
+      .sharc_form = sharc_form,
+      .sharc_depth_3 = std::array{sliders.sharc_depth != 0.f, false, true}[sharc_form],
+      .sharc_scene_scale = SharcSceneScale(std::array{sliders.sharc_detail, 2.f, 0.f}[sharc_form]),
+      .sharc_leaves = sharc_form == 0 && sliders.sharc_leaves != 0.f,
+      .sharc_records = (sharc_form == 0) ? std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)] : 0u,
       .reuse_balanced = static_cast<uint32_t>(std::clamp(sliders.reuse_balanced, 1.f, 2.f)),
 #if !defined(RT_LIGHT_LIST)
       .light_importance = sliders.light_importance != 0.f,
@@ -475,7 +484,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .path_short_range = !one_ray && sliders.path_short_range != 0.f && !restir_pt,
       .torch_di = sliders.torch_di != 0.f || unified,
       .keep_last_scene = sliders.keep_last_scene != 0.f,
-      .torch_quality = std::array<uint32_t, 3>{0u, 3u, 4u}[std::clamp(static_cast<int>(sliders.torch_quality), 0, 2)],
+      .torch_quality = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.torch_quality), 0, 4)),
       .torch_lists = static_cast<uint32_t>(std::clamp(sliders.torch_lists, 0.f, 2.f)),
 #if defined(RT_LIGHT_LIST)
       .torch_real = torch_real,
@@ -484,6 +493,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .unified = unified,
       .unified_quality = std::array<uint32_t, 3>{1u, 0u, 2u}[std::clamp(static_cast<int>(sliders.unified_quality), 0, 2)],
       .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
+      .no_caustics = sliders.no_caustics != 0.f,
       .reflections_unified = reflections_unified,
       .bounce_pt = bounce_pt,
       .bounce_pt_full = bounce_pt_full,
@@ -505,6 +515,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .ray_reconstruction = ray_reconstruction,
       .guides_rewritten = ray_reconstruction && !anti_aliasing::last_guides_shader.empty()
                           && (anti_aliasing::LastGuidesAsked().fogged || anti_aliasing::LastGuidesAsked().gray),
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      // Before the tone mapper, RTXPT's place: behind its curve the untraced pixels and the others' scale no longer meet in the mean.
+      .preset_paths = sliders.paths_by_dlss != 0.f && ray_reconstruction && !one_ray && anti_aliasing::internal::BeforeToneMap(feature_settings::AaSettings(aa)),
+#endif
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .smooth_edges = static_cast<uint32_t>(sliders.smooth_edges),
@@ -545,9 +559,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // no surface (Settings::cheap_fog_alone).
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
-  // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the Denoiser row alone: whether Ray
-  // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
-  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
+  // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the rows alone: whether Ray Reconstruction denoises is known only
+  // at the trace (NrdAsked), so both ways are asked.
+  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false) || internal::TraceTakesGuides(settings, settings.nrd, settings.ray_reconstruction);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
   aa->sky_picture = settings.sky_picture;
@@ -606,11 +620,17 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   aa->water_lobe = settings.far_water;
+  aa->vertex_rows = internal::VertexRows();
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain || settings.torch_real);
   // Neither reflections nor real torches: the guides tell Ray Reconstruction the width of the highlight the game's own look gives the
   // torches [NV: DLSS-RR guide 3.4.4: the surface's linear roughness; RTXDI FullSample PT/FinalShading.hlsl:206, the one it shades by].
   aa->game_shine = settings.local_lights && !settings.reflections && !aa->reflection_squared_lobe && dlaa_bridge::bridge.reconstructing;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Nor any light of ours that shines: the surface's own roughness (GlossRoughness). The other lobe is as wide as the rays that are drawn from it
+  // and says 0.32 for all that is rougher [NV: DLSS-RR guide 310.9.16 3.4.4].
+  aa->reflection_squared_lobe = aa->reflection_squared_lobe || (!settings.reflections && !aa->game_shine && dlaa_bridge::bridge.reconstructing);
+#endif
 }
 
 // The TW games' view: DLAA's (anti_aliasing.hpp); a rigid draw DLAA's motion saw moving stays out of the scene.
@@ -4210,6 +4230,21 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders); },
       },
+      // Three of NVIDIA's programs, each with all of its numbers (dlaa_helper/rt_d3d12.hpp, RT_RESTIR_SHARC_FORM_SHIFT). Equally calm: the grain
+      // of 16 frames on NVIDIA's balls at 4K without a denoiser is 10.4, 10.3 and 10.4 %. How fast each follows a light that changes is not measured.
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcForm",
+          .binding = &sliders->sharc_form,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Radiance Cache Form",
+          .section = section,
+          .tooltip = "Which of NVIDIA's own setups the radiance cache uses. Each averages light over a number of frames:\n"
+                     "RTX Remix 100, SHaRC Guide 32, RTX Path Tracing 10. Fewer are meant to follow changing light faster.\n"
+                     "All three were equally calm in a test room with steady light.",
+          .labels = {"RTX Remix", "SHaRC Guide", "RTX Path Tracing"},
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+      },
       // SHaRC's sceneScale: 50 by default, RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113] and the SDK guide's
       // start (SHARC AGENTS.md:312); 35 RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46]; 40 kept as an option (ATN 12-12).
       new renodx::utils::settings::Setting{
@@ -4222,7 +4257,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
                      "slower to fill. 50: RTX Remix's, 35: NVIDIA's path tracer's.",
           .labels = {"35", "40", "50"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharcDepth",
@@ -4234,7 +4269,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default. 3: NVIDIA's path tracer's;\n"
                      "in tests the same at first, mixed once settled, slightly heavier.",
           .labels = {"2", "3"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },
       // NRD-Sample's, on there; the SDK's guide, RTXPT and RTX Remix keep a leaf's own side [NV: SHARC AGENTS.md:502; RTXPT 303b408
       // PathTracerSHaRC.hlsli:223; dxvk-remix a437ee8 sharc_integrator_utilities.slangh:251, :292].
@@ -4248,7 +4283,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Leaves in one cell of the radiance cache share their light, as in NVIDIA's NRD sample.\n"
                      "Calmer, less exact between a leaf's two sides.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },
       // RTX Remix's three, its default Ultra too [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:49, .cpp:104-131].
       new renodx::utils::settings::Setting{
@@ -4262,7 +4297,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Fewer: a little faster, bounced light follows changes later.\n"
                      "Medium also saves a pass: it shows what they learned one frame later.",
           .labels = {"Medium", "High", "Ultra"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseBalanced",
@@ -4507,11 +4542,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .tooltip = "How rivers reflect when you look low over them.\n"
                        "From Waves: no specks far away, soft up close, the sun's path up to the horizon.\n"
                        "Flatter Waves: a calm mirror far away, sharper up close.\n"
-                       "Heavier. Not with ReSTIR PT.",
+                       "Heavier.",
             .labels = {"Off", "From Waves", "Flatter Waves"},
             .is_enabled = [sliders, aa] {
-              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f
-                     && !SettingsOf(*sliders, *aa, 1.f).unified;
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f;
             },
             .is_visible = [] { return internal::water_lobe_written != nullptr; },
         },

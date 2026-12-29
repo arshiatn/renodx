@@ -51,6 +51,7 @@
 #include "../twattila/credits.hpp"
 #include "../twattila/old_addon_files.hpp"
 #include "../twattila/screen_space_shadows.hpp"
+#include "../twattila/sky_clean.hpp"
 #include "../twattila/particle_layer.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/smoke_map.hpp"
@@ -200,6 +201,7 @@ void ApplyResetPreset() {
       {"vfx_fire_brightness", 1.f},
       {"vfx_base_brightness", 1.f},
       {"sky_deband", 0.f},
+      {"sdr_dither", 1.f},
       {"filmgrain", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
@@ -1362,10 +1364,21 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Sky Debanding",
         .section = "Extra (Experimental)",
-        .tooltip = "Dithering to reduce banding in the battle sky (not the campaign map's).\n"
-                   "Higher levels destroy more sky details while fixing banding.",
+        .tooltip = "Removes blocks and color steps from the battle sky.\n"
+                   "Higher levels remove more, but soften faint clouds.",
         .labels = {"Off", "Low", "Medium", "High"},
-        .is_enabled = IsHDRMode,
+    },
+    new renodx::utils::settings::Setting{
+        .key = "sdr_dither",
+        .binding = &shader_injection.sdr_dither,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "SDR Dithering",
+        .section = "Extra (Experimental)",
+        .tooltip = "Hides the last color steps in skies and walls with a very fine, still grain.\n"
+                   "Only for SDR output on an 8-bit display.",
+        .labels = {"Off", "On"},
+        .is_enabled = [] { return shader_injection.sdr_display_8_bit != 0.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "VfxHalfResolution",
@@ -1758,7 +1771,8 @@ constexpr std::array<uint32_t, 1> PARTICLE_LAYER_DISPATCH_READERS = {0xBAF987B3}
 constexpr twattila::rt_scene::LightInstances PARTICLE_LIGHTS = {.stream_shader = __rt_particle_lights, .enabled = &particle_light_shadows_row};
 
 // Ray Reconstruction's guides again after the water (water_troy 833E7963 writes the G-buffer after the sun draws, and the
-// sky dome draws after it, once a frame in every data-run trace: 9CF980D0 in battle, 0EB1D26A on the campaign map): from the first sun draw's channels.
+// sky dome draws after it, once a frame in every data-run trace: 9CF980D0 in battle, 0EB1D26A on the campaign map; 5AF21C6C, the battle sky
+// with a flow map, is in no trace): from the first sun draw's channels.
 constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
@@ -1767,6 +1781,13 @@ constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renod
   twattila::anti_aliasing::RewriteSunGuides(native);
   return {};
 };
+
+// Sky Debanding: the battle sky's two materials (skydome, and skydome with a flow map at t1, which stays). The campaign's painted skies
+// (0EB1D26A, 71531108 and its haze) stay the game's: the filter would take the paint's roughness.
+constexpr std::array<twattila::sky_clean::SkyDraw, 2> SKY_DRAWS = {{
+    {.shader_hash = 0x9CF980D0, .view_slot = 0, .sampler_slot = 0},
+    {.shader_hash = 0x5AF21C6C, .view_slot = 0, .sampler_slot = 0},
+}};
 
 // The rays replace the per-frame shadow maps' sun shadow, always (one method: ATN 2026-11-16, no Multiply row; sun_test V54
 // below: P1-P3 0 of 2,752,512 values, CONTROL P3c 1,486,680): the sun draws reading the per-frame atlas (g_tShadowBuffer_SM50 t3 through
@@ -3203,7 +3224,8 @@ void ConfigureAddon() {
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyResetPreset,
-        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}},
+        .sdr_dither = &shader_injection.sdr_display_8_bit,
+        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}, {"sdr_dither", 0.f}},
     });
     settings.push_back(setting);
   }
@@ -3213,7 +3235,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .detours = true}),
+                                               .cmaa2 = true, .detours = true, .sky_clean = true, .dithering = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -3598,10 +3620,12 @@ bool AttachAddon() {
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
-  for (const uint32_t sky_dome : {0x9CF980D0u, 0x0EB1D26Au}) {
+  for (const uint32_t sky_dome : {0x9CF980D0u, 0x5AF21C6Cu, 0x0EB1D26Au}) {
     renodx::utils::command_action::Register(
         OnSkyDomeGuides, {.shader_hash = sky_dome, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  twattila::sky_clean::Install({.draws = SKY_DRAWS, .level = &shader_injection.sky_deband, .rounds = 2,
+                                .sums_code = __sky_clean_sums, .filter_code = __sky_clean});
   // Last on the particle draws: the smoke's capture and the fires' lights see the game's targets and camera; the camera's
   // target size at c31 (as Troy's).
   twattila::particle_layer::Install(PARTICLE_LAYER_SHADERS, PARTICLE_LAYER_READERS,
@@ -3655,6 +3679,7 @@ void DetachAddon() {
   twattila::screen_space_shadows::Uninstall();
   twattila::contact_shadows_off::Uninstall();
   twattila::sun_replace_maps::Uninstall();
+  twattila::sky_clean::Uninstall();
   twattila::light_bounce::Uninstall();
   twattila::ao_readers::Uninstall();
   twattila::rt_scene::Uninstall();

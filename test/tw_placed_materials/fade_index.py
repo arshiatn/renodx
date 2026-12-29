@@ -12,6 +12,9 @@ OTHERS = {
     # update's own dispatch (integrate_indirect.slangh:172-180).
     "rt_sharc_update.hlsl": ["pixel"],
     "rt_sharc_update.hlsli": ["cell", "pixel"],  # the second: the same first ray in the paths' own dispatch (SharcOnePassThread)
+    # Fewer paths than pixels: a thread becomes the pixel it traces, and every number of the path is that pixel's [NV: RTXPT 303b408
+    # PathTracerSample.hlsl:251-261, ThreadToPixel writes pixelPos over itself in front of EmptyPathInitialize].
+    "rt_path.hlsli": ["id"],
 }
 # Kernels that take in rt_scene.hlsli and ask no ray whether it meets something.
 NO_RAYS = {"rt_ao_filter.hlsl", "rt_cache_resolve.cs_6_5.hlsl", "rt_compact.cs_6_5.hlsl", "rt_di_confidence.hlsl", "rt_light_pdf.hlsl", "rt_neeat_inputs.hlsl",

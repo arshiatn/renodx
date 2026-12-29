@@ -53,8 +53,9 @@ NEVER = "if (!pt_formats_ || pt_set_.NeverMade()"
 MADE = "!pt_set_.pipelines.empty() && (pt_hybrid || !unified_set_.pipelines.empty())"
 TO_COME = "  [[nodiscard]] uint64_t TorchBytesToCome(const dlaa_bridge::Shared& shared, uint32_t version) const {"
 THEIR_LIST = "    bytes += ((lights_all_ && light_maps_) ? 0u : (LIST_BYTES + MAP_BYTES) * 2);\n"
-THEIR_CELLS = "      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)\n"
-CELLS_MADE = "return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);"
+THEIR_CELLS = "      bytes += TorchCellsBytes();\n"
+CELLS_BYTES = "return (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)\n"
+CELLS_MADE = "if (!GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)) return refused();"
 MAKING = "&& EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0)"
 LATE = "      if (bounced && late_paths_.denoised) {\n        // Its denoiser, made at the first request"
 LATE_END = "\n#else\n      bounced = bounced && !late_paths_.denoised;\n"
@@ -75,7 +76,7 @@ CHECKS = (
      and "FreeVideoRoom" not in text[text.index(TRACE):text.index(NOT_ASKED) + len(NOT_ASKED)],
      (NOT_ASKED, "    di_asked = di_asked && !(di_nrd_asked && (nrd_pair_.failed || FreeVideoRoom().bytes < VIDEO_ROOM_KEPT));\n")),
     ("the torches' list is in it", SCENE, lambda text: THEIR_LIST in body(text, TO_COME), (THEIR_LIST, "")),
-    ("and their cells, as large as they are made", SCENE, lambda text: THEIR_CELLS in body(text, TO_COME) and CELLS_MADE in text,
+    ("and their cells, as large as they are made", SCENE, lambda text: THEIR_CELLS in body(text, TO_COME) and CELLS_BYTES in text and CELLS_MADE in text,
      (THEIR_CELLS, "      bytes += uint64_t{0}\n")),
     ("the torches' request says whether the Light Bounce's light is the pair's too", SCENE, lambda text: MAKING in text,
      (MAKING, "&& EnsurePair(decided.frame, false)")),

@@ -43,6 +43,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint samples = max(path_samples, 1u);
   const float3 sky_calibration = SkyCalibration(normal);
   const float first_range = FirstRange();
+#if defined(BOUNCE_CAMERA_RANGE)
+  past_bounce_range = bounce_camera_range > 0.f && late.position.w > bounce_camera_range;
+#endif
   float3 arriving = 0.f;
 #if defined(NRD_HIT_CLAMP)
   float hit_sum = 0.f;

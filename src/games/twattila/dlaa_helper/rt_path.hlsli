@@ -38,6 +38,13 @@ static bool probe_running = false;
 #define MUTANT_LIVE true
 #endif
 
+// The Light Bounce's builds whose paths are each pixel's own, for a denoiser that takes them as they come (Ray Reconstruction): Bounced Light
+// Distance can end them at the first surface they meet (past_bounce_range). [OURS: not with ReSTIR GI or ReSTIR PT, whose neighbours would
+// carry light over the edge; NVIDIA has no program with both.]
+#if defined(PATH_ROULETTE) && !defined(GI_RTXDI) && !defined(NRD_HIT_CLAMP) && !defined(PATH_TEST_ROWS)
+#define BOUNCE_CAMERA_RANGE
+#endif
+
 // The Light Bounce's builds whose one ray also serves the shine of a pixel past the player's limit for reflection rays (PathTraceTexel, ReflectPixel
 // `served`): one ray a texel, its hits with their own materials and light, nothing between the ray and the picture that is not the shine's too
 // (samples shared with neighbours, NRD's own distances, the test rows).
@@ -116,7 +123,7 @@ RWTexture2D<uint2> shine_sample : register(u194);
 #define LOBE_SHARES
 #endif
 #if defined(LOBE_SHARES)
-Texture2D<unorm float2> reflect_lobe_weight : register(t20);
+#include "./rt_lobe_shares.hlsli"
 #else
 Texture2D<unorm float> reflect_lobe_weight : register(t20);
 #endif
@@ -861,6 +868,10 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
   nee_census += uint4(1u + 32u * uint(fr_from_q.met), uint(d1_far) + 32u * uint(d1_far && large_extent),
                       uint(d1 && other) + 32u * uint(d2 && other), uint(d1 && coplanar) + 32u * uint(d2 && coplanar));
 }
+#elif defined(SEE_THROUGH)
+bool LayerOccluded(float3 origin, float3 direction, float range, uint instances, float t_min);  // rt_see_through.hlsl
+#define NEE_OCCLUDED(origin, direction, range, instances) LayerOccluded(origin, direction, range, instances, 0.f)
+#define NEE_OCCLUDED_FROM(origin, direction, t_min, range, instances) LayerOccluded(origin, direction, range, instances, t_min)
 #else
 #define NEE_OCCLUDED(origin, direction, range, instances) OCCLUDED_KIND_A(origin, direction, range, instances)
 #define NEE_OCCLUDED_FROM(origin, direction, t_min, range, instances) OCCLUDED_KIND_A_FROM(origin, direction, t_min, range, instances)
@@ -1526,22 +1537,6 @@ float3x3 Basis(float3 normal) {
   return float3x3(tangent, cross(normal, tangent), normal);
 }
 
-#if defined(LOBE_SHARES)
-// What a GGX lobe sends back with a Fresnel of 1 (x, LobeMeanWeight's), and the part of it that Schlick's (1 - v.h)^5 carries (y): the
-// table's two numbers, the second as rt_lobe_weight.py stores it. At most 0.0008 off the integral (tw_lobe_weight). y never over x: 16-bit
-// rounding lets it, and what is left for the matte light would fall under 0 at the rim.
-// [NV: vk_gltf_renderer 2026.12 bsdf_tables.h.slang:85-94]
-float2 LobeShares(float n_dot_v, float alpha) {
-  alpha = max(alpha, 0.0016f);
-  const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.04f) / 0.96f)) * 63.f;
-  const uint2 corner = min(uint2(place), 62u);
-  const float2 part = place - float2(corner);
-  const float2 read = lerp(lerp(reflect_lobe_weight[corner], reflect_lobe_weight[corner + uint2(1u, 0u)], part.x),
-                           lerp(reflect_lobe_weight[corner + uint2(0u, 1u)], reflect_lobe_weight[corner + 1u], part.x), part.y);
-  return float2(read.x, clamp(read.x * pow(max(1.f - n_dot_v, 0.f), 5.f) + read.y - 0.96f, 0.f, read.x));
-}
-#endif
-
 #if defined(RT_HIT_MATERIALS)
 #include "./rt_material_hits.hlsli"
 #include "./rt_slot_light.hlsli"
@@ -1995,6 +1990,15 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 }
 #endif
 
+// Fewer paths than pixels and the even first direction under Ray Reconstruction: in the builds a request of theirs can reach
+// (rt_d3d12.hpp, PathConstants::sub_sampling): one path a pixel, nothing shared, RTXPT's files compiled in.
+#if defined(PATH_ROULETTE) && defined(PATH_FIREFLY) && defined(PATH_ONE_SAMPLE) && !defined(GI_RTXDI) && !defined(NRD_HIT_CLAMP) && !defined(PATH_TEST_ROWS)
+#define PATH_SUB_SAMPLING
+#include "./rt_sub_sampling.hlsli"
+#include "./rt_first_ray.hlsli"
+static const uint SUB_SAMPLING_EVEN_FIRST_RAY = 1u << 24;  // of `sub_sampling`
+#endif
+
 #if defined(PATH_ROULETTE)
 // RTXPT's realtime Russian roulette after a path vertex's scatter (R-1950's; the Light Bounce's paths in RTXDI's ReSTIR GI
 // form and those without reuse, PathTraceTexel's `roulette_runs`; the unified mode and the reflections'
@@ -2050,12 +2054,39 @@ static float3 roulette_colour;
 static float nrd_reach = 0.f;
 static float nrd_first_hit = 1e30f;
 #endif
+#if defined(HITS_SHINE)
+// How long the last path's way is to the first surface that is not a mirror alone, for Ray Reconstruction's hit distance: a mirror shows what
+// stands behind it. Through SHINE_MIRRORS of them at the most; the sky's where nothing stops it. A path that ends before gives its way so far
+// [OURS OP-693: RTXPT hands on a hole there, which her next pass fills (DenoisingGuidesBaker.hlsl:61-103); a length known to be short beats it].
+// src: [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:118-147 (hasNonDeltaLobes, maxHitTSpecBounces), PathTracer.hlsli:242-246,
+// PathTracerBridgeDonut.hlsli:316-341]. NRD takes the first ray's own [NV: NRD 8f54396 README.md:516].
+static const uint SHINE_MIRRORS = 4u;
+static float shine_way = 0.f;
+static bool shine_goes_on = false;
+// The ray of `vertex` is `ray_length` long, SKY_HIT_DISTANCE where it met nothing.
+void ShineReaches(uint vertex, float ray_length) {
+  if (vertex == 0u) {
+    shine_way = 0.f;
+    shine_goes_on = true;
+  }
+  if (shine_goes_on) shine_way = min(shine_way + ray_length, SKY_HIT_DISTANCE);
+}
+void ShineMeets(uint vertex, MaterialSlot slot) {
+  shine_goes_on = shine_goes_on && slot.mirror && slot.matte <= 1e-5f && vertex < SHINE_MIRRORS;
+}
+#endif
 // PATH_SORT's: a hit past the last lit one, or of a path the roulette ended, is the path's last. It gives what is known there or
 // nothing; where SHaRC knows it without its own light (not SHARC_WHOLE_LIGHT) its sun and torch rays still run.
 #if defined(PATH_ROULETTE)
 #define PATH_ENDS_HERE (vertex > PATH_BOUNCES || roulette_ended)
 #else
 #define PATH_ENDS_HERE (vertex > PATH_BOUNCES)
+#endif
+#if defined(BOUNCE_CAMERA_RANGE)
+// The pixel's surface lies past the player's Bounced Light Distance: its rays are sent all the same, and one that meets nothing brings the sky, but
+// what one meets gives no light [NV: dx12_forest_ray_tracing 86e32b7 shaders\renderer\raytrace_beauty_gi.rgen.hlsl:1168-1187 no bounce past
+// giMaxDistance, :1507-1519 the sky of the ray that is left; its default 50 m: renderer_settings.hpp:49].
+static bool past_bounce_range = false;
 #endif
 #if defined(SHARC)
 #include "./rt_sharc_path.hlsli"
@@ -2111,6 +2142,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
 #endif
+#if defined(HITS_SHINE)
+    ShineReaches(vertex, hit ? query.CommittedRayT() : SKY_HIT_DISTANCE);
+#endif
     if (!hit) {
       SER_CHECK(0u)
 #if defined(PATH_PROBE)
@@ -2131,6 +2165,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
       }
       break;
     }
+#if defined(BOUNCE_CAMERA_RANGE)
+    if (past_bounce_range) {
+      SER_CHECK(0u)
+      first_distance = query.CommittedRayT();
+      break;
+    }
+#endif
     PATH_SORT(PATH_ENDS_HERE)
     if (vertex == 0u) first_distance = query.CommittedRayT();
 #if defined(PATH_CONE)
@@ -2229,6 +2270,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
     const MaterialSlot slot = SlotOf(material, record_flags, -direction);
+#if defined(HITS_SHINE)
+    ShineMeets(vertex, slot);
+#endif
 #else
     const float3 albedo = lit_there ? HitColour(position, normal) : HitAlbedo(position, normal);
 #endif
@@ -2687,9 +2731,35 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin, out DrawnFac
   return position;
 }
 
+// With the game's sun light the sky a texel's rays bring is kept for the light this surface sends back as the next frame's
+// paths meet it (ScreenSky), in this set.
+bool SkyKept() { return (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT); }
+uint SkySet() { return ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u; }
+
 // Path tracing: a bounce texel's arriving light (the Light Bounce's trace output); with ReSTIR GI its path's reservoir
 // for RTXDI's passes (GI_RTXDI).
 void PathTraceTexel(uint2 id) {
+#if defined(PATH_SUB_SAMPLING)
+  // `id` is a thread of the launch then. The pixels nobody traces have no light, as RTXPT's build pass leaves them [NV:
+  // StablePlanes, DenoisingLayers.hlsli:175], and the rest a traced one has. Before the thread's own pixel: one outside the picture
+  // still owes them.
+  if (SubSampled()) {
+    for (uint place = FirstUntracedPlace(id); place < SUB_SAMPLING_BLOCK_PIXELS; place += SubSamplingThreads()) {
+      uint2 hole;
+      if (!UntracedPixel(id, place, hole)) continue;
+      const float4 hole_position = positions[hole];  // the bounce is at the render size (rt_d3d12.hpp)
+      const bool hole_seen = hole_position.w > 0.f;
+      bounce[hole] = hole_seen ? float4(0.f, 0.f, 0.f, distance(hole_position.xyz, Camera())) : 0.f;
+      // [OURS OP-329: last frame's kept sky and the lit picture are read with their holes: right in the mean from 4 pixels away (2 at a half); a
+      // path that reads the pixel beside its start gets 1.02 / .98 of it, at a half 1.25.]
+      if (SkyKept()) own_sky[SkySet()][hole] = hole_seen ? float4(0.f, 0.f, 0.f, 1.f) : 0.f;  // w 0: ScreenSky's open-sky fallback
+    }
+    uint2 traced_pixel;
+    if (!TracedPixel(id, traced_pixel)) return;
+    id = traced_pixel;
+    fade_pixel = id;
+  }
+#endif
   // Every second pixel: the threads lie as the reservoirs, half as wide [NV: ReservoirAddressing.hlsli:24-32]; the raw light and its hit
   // distance stay there, at (x >> 1, y), as NRD's checkerboard wants them [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:403-416].
   const uint2 packed_id = id;
@@ -2708,10 +2778,8 @@ void PathTraceTexel(uint2 id) {
     surface_normal[id] = float4(normal, 0.f);
   }
 #endif
-  // With the game's sun light the sky its rays bring is kept for the light this surface sends back as the next frame's
-  // paths meet it (ScreenSky).
-  const bool sky_kept = (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
-  const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
+  const bool sky_kept = SkyKept();
+  const uint sky_set = SkySet();
 #if defined(GI_RTXDI)
   Reservoir reservoir = (Reservoir)0;
 #endif
@@ -2732,38 +2800,9 @@ void PathTraceTexel(uint2 id) {
 #endif
     return;
   }
-#if defined(CONTROL_SUBSAMPLE) && !defined(GI_RTXDI)
-  // U0r's Q2 arm (unified_pt.md A5.3; a control build's define, never a player's): paths at 3 of 4 texels a frame, a
-  // white-noise coin per texel and frame, the traced texels' light x 4 / 3 (the sky they keep too), the others none.
-  // src: RTXPT 1.9.0 Rtxpt\Shaders\Misc\SubSampling.h:14-23 (the traced pixels' throughput scaled by the rate's inverse,
-  // the others left with no radiance), :44 (rate 3 of 2 x 2), :55-60 (SubSampling_IsPixelSelected: STOCHASTIC_COMPACTED's
-  // white-noise coin); the scale as RTXPT applies it: PathTracerSample.hlsli:79-80 (the path's throughput); RTXPT turns
-  // sub-sampling off with ReSTIR DI or GI: SampleUI.h:165. deviation: no compaction (a skipped thread returns here); the
-  // bounce reaches RR through the game's lighting, so the holes are multiplied by its albedo (A5.3's note). Without reuse
-  // only (arm R0, as RTXPT pairs it), never with GI_RTXDI. A skipped texel keeps its
-  // guide (w) as a traced one and its kept-sky mark (own_sky w 1, light 0: w 0 would send the next frame's ScreenSky on
-  // to its next place, a bias). Not REBLUR-correct: its NRD hit distance is a miss (FirstRange), a traced texel's its
-  // rays' mean. Three more deviations, so a "not worth it" Q2 verdict covers this arm only (R-1799 S1 / S2):
-  // (a) the white-noise pattern alone: RTXPT's default is Sobol per 8 x 8 block, exactly 3 of 4 a block
-  // (SampleUI.h:232-233); (b) RTXPT sub-samples at 1 spp only (SubSampling.h:28), this arm skips a texel's whole
-  // path_samples; (c) the kept sky's holes travel: next frame every ScreenSky reader in the same build (the paths' screen
-  // hits, the reflections' HitLight, rt_cache_fill) reads 0 at 1 texel in 4 and 4 / 3 elsewhere: unbiased, but noise
-  // RTXPT's arm has not, so Q2's noise and RR numbers for the reflections and the cache are not the bounce's alone.
-  const float subsample_scale = 4.f / 3.f;
-  if (Random(uint4(id, frame, DIM_SUBSAMPLE)) >= 0.75f) {
-#if defined(NRD_HIT_TRACE)
-    bounce[id] = float4(0.f, 0.f, 0.f, FirstRange());
-#else
-    bounce[id] = float4(0.f, 0.f, 0.f, distance(position.xyz, Camera()));
-#endif
-#if defined(NRD_HIT_CLAMP)
-    if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = 2.f;
-#else
-    if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = FirstRange();
-#endif
-    if (sky_kept) own_sky[sky_set][id] = float4(0.f, 0.f, 0.f, 1.f);  // kept, no light (w 0: ScreenSky goes to the next place)
-    return;
-  }
+#if defined(PATH_SUB_SAMPLING)
+  // A traced pixel's path counts for the ones not traced from its start on, after every clamp of its light [NV: PathTracerSample.hlsl:79-81].
+  const float subsample_scale = SubSampled() ? (float)SubSamplingCycle() / (float)SubSamplingTraced() : 1.f;
 #else
   const float subsample_scale = 1.f;
 #endif
@@ -2776,6 +2815,9 @@ void PathTraceTexel(uint2 id) {
   const uint samples = max(path_samples, 1u);
 #endif
   const float first_range = FirstRange();
+#if defined(BOUNCE_CAMERA_RANGE)
+  past_bounce_range = bounce_camera_range > 0.f && position.w > bounce_camera_range;
+#endif
 #if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
   // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl has none]; Path Tracing at 0 Bounces has it after the
   // screen's surface [NV: PathTracerHandleHit.hlsli:490].
@@ -2783,6 +2825,9 @@ void PathTraceTexel(uint2 id) {
   roulette_colour = ((path_flags & PATH_GUIDES) != 0u)
                         ? guide_albedo[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
                         : UNSEEN_ALBEDO;
+#if defined(PATH_SUB_SAMPLING)
+  roulette_colour *= subsample_scale;  // the roulette and the torch votes see it, as RTXPT's throughput; the cache's `throughput` does not
+#endif
 #endif
 #if defined(PATH_NEEAT)
   path_place.pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
@@ -2868,6 +2913,11 @@ void PathTraceTexel(uint2 id) {
     float3 direction = CosineDirection(leaving_normal, first_pair.x, first_pair.y);
 #else
     float3 direction = CosineDirection(leaving_normal, Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)), Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+#if defined(PATH_SUB_SAMPLING)
+    if ((sub_sampling & SUB_SAMPLING_EVEN_FIRST_RAY) != 0u) {
+      direction = FirstRayDirection(leaving_normal, FirstRayNumbers(id));
+    }
+#endif
 #endif
     float first_distance;
     float3 first_normal;
@@ -3049,7 +3099,11 @@ void PathTraceTexel(uint2 id) {
       shine_sample[id] = words;
 #else
       const uint2 halves = f32tof16(NearestHalf(float4((first_distance >= 1e29f) ? max(-first_weight * shine_factor, -65504.f) : shine_factor,
+#if defined(HITS_SHINE)
+                                                       (shine.drew && first_distance > 0.f) ? shine_way : 0.f, 0.f, 0.f)).xy);
+#else
                                                        shine.drew ? min(first_distance, 65504.f) : 0.f, 0.f, 0.f)).xy);
+#endif
       shine_sample[id] = shine_asked ? uint2(OctahedralEncode(direction), halves.x | (halves.y << 16)) : 0u;
 #endif
     }
@@ -3125,7 +3179,7 @@ void PathTraceTexel(uint2 id) {
 #elif defined(SHINE_FROM_BOUNCE)
   // Where the shine reads it back: never infinite (first_weight has no upper end, and black x infinity is no number), and to the nearest half
   // (at the peak of a narrow lobe the stored light is a small part of the ray's). [OURS OP-665: the light is stored without its albedo.]
-  bounce[packed_id] = float4(shine_asked ? StoredHalf(float4(min(arriving, 65504.f), 0.f)).rgb : arriving, distance(position.xyz, Camera()));
+  bounce[packed_id] = float4(shine_asked ? StoredHalf(float4(min(arriving, 65504.f), 0.f)).rgb : arriving * subsample_scale, distance(position.xyz, Camera()));
 #else
   bounce[packed_id] = float4(arriving / samples * subsample_scale, distance(position.xyz, Camera()));
 #endif
@@ -3704,6 +3758,9 @@ void ReflectPixel(uint2 id) {
 #else
   float nearest = whole ? 0.f : SKY_HIT_DISTANCE;
 #endif
+#if defined(HITS_SHINE)
+  float shine_nearest = nearest;  // the same by the ways through mirrors, Ray Reconstruction's alone
+#endif
 #if defined(SMOKE_LIT)
   // The smoke's light on the rays that met nothing, which no reservoir holds, each by its whole weight [Lin et al. 2022 Eq. 20: what one
   // technique alone can make keeps its whole weight]. And what the smoke covers of the environment the add-on puts behind them.
@@ -3740,6 +3797,9 @@ void ReflectPixel(uint2 id) {
 #else
       const float factor = f16tof32(kept.y);
       nearest = f16tof32(kept.y >> 16);  // the shine ray's own length; 0: the matte lobe drew it
+#if defined(HITS_SHINE)
+      shine_nearest = nearest;
+#endif
       const float n_dot_l = dot(normal, direction);
       if (n_dot_l > 0.f && dot(plane, direction) >= 0.f) {
         const float3 facet = normalize(view + direction);
@@ -3922,8 +3982,14 @@ void ReflectPixel(uint2 id) {
 #endif
         weights += weight;
         nearest = (whole && nearest == 0.f) ? first_distance : min(nearest, first_distance);
+#if defined(HITS_SHINE)
+        shine_nearest = (whole && shine_nearest == 0.f) ? shine_way : min(shine_nearest, shine_way);
+#endif
       } else if (whole) {
         if (nearest == 0.f) nearest = SKY_HIT_DISTANCE;
+#if defined(HITS_SHINE)
+        if (shine_nearest == 0.f) shine_nearest = SKY_HIT_DISTANCE;
+#endif
         // Through the game's fog, as the eye sees the sky. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
         // counted in red and green. MUTANT_REFLECT_MIRROR_ENVIRONMENT (tests): read along the mirror direction.
 #if defined(CONTROL_REFLECT_HORIZON)
@@ -4002,6 +4068,9 @@ void ReflectPixel(uint2 id) {
 #else
     // Past the limit no ray went along the lobe either.
     specular_hit_distance[id] = traced ? (sent ? (past ? RrHitDistanceWithoutRay(sqrt(alpha)) : nearest) : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
+#endif
+#if defined(HITS_SHINE)
+    if (traced && sent && !past) specular_hit_distance[id] = shine_nearest;
 #endif
   }
   // Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE, rougher lobes): the Light Bounce's reservoir at this pixel's

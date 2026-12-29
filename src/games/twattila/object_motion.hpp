@@ -172,6 +172,25 @@ struct View {
 // The host's view for a draw with the camera constants `camera`; false: no motion for it.
 using MakeView = bool (*)(ID3D11Buffer* camera, View* view);
 
+// A draw of the main view that the game puts into lists of its own in place of a picture, and what it has bound for its tests (the main depth and its
+// state, neither null).
+struct LayerDraw {
+  uint32_t kind = 0;  // LayerPass::kind's answer
+  ID3D11DepthStencilView* depth = nullptr;
+  D3D11_TEXTURE2D_DESC depth_texture = {};
+  ID3D11DepthStencilState* depth_state = nullptr;
+  UINT stencil_reference = 0;
+};
+
+// Such draws (swaying ones, with Shaders::past_compute_shader) drawn once more behind the game's with their in-draw vertex shader: into what `begin` binds
+// (targets, depth, blend state, pixel shader), never into the motion's own targets. All of that is put back here, with the game's lists and their
+// counts; what else `begin` changed, `end` puts back. `begin` false: nothing bound, nothing drawn. All three run under this module's lock.
+struct LayerPass {
+  std::optional<uint32_t> (*kind)(reshade::api::command_list* cmd_list) = nullptr;  // of the bound draw; none: it is no such draw
+  bool (*begin)(ID3D11DeviceContext* native, const LayerDraw& draw) = nullptr;
+  void (*end)(ID3D11DeviceContext* native) = nullptr;
+};
+
 // A draw's mesh: its index buffer (as bound, with its offset) and range (a soldier's body, shield, horse... each its own).
 template <typename Arguments>
 uint32_t MeshKey(ID3D11Buffer* index_buffer, UINT index_offset, const Arguments& arguments) {
@@ -831,6 +850,7 @@ struct State {
 static State state;
 // The host's view (Install, before its draws are registered; Uninstall clears it), read by every moving draw.
 static std::atomic<MakeView> make_view = nullptr;
+static std::atomic<const LayerPass*> layer_pass = nullptr;  // SetLayerPass; none: no draw is a layer
 
 // In-draw: the vertex shaders' outputs (as Shaders::shaders) and the game's pixel shaders that can follow one (by their
 // pipeline handle: the shader). Their own lock, never held across a D3D11 call or a release: the pipeline callbacks
@@ -1922,12 +1942,19 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     return false;
   };
+  // A layer: the game's draw as it is, its own behind it.
+  const LayerPass* const pass = ((has_word && shader.kind == MotionKind::WIND && objects.draw_shaders[index]) ? layer_pass.load(std::memory_order_relaxed) : nullptr);
+  const std::optional<uint32_t> layer = (pass != nullptr ? pass->kind(command.cmd_list) : std::nullopt);
+  if (in_draw && layer) {
+    *draw_again = true;
+    return false;
+  }
   if (in_draw && !objects.draw_shaders[index]) return not_in_draw();
   // A card's soldier is known by his number alone: until the plugin hands its table over (ROW_SOLDIER_ID) the draw stays the game's.
   if (shader.kind == MotionKind::SPRITE && (!objects.soldiers.passes || objects.soldiers.key_frame == 0)) return false;
   const bool tabled = (shader.kind == MotionKind::UNIT || shader.kind == MotionKind::RIGID || shader.kind == MotionKind::DEFORMED);
-  // With the word the redraw is never asked for (not_in_draw), nor drawn.
-  if (!in_draw && has_word) {
+  // With the word the redraw is never asked for (not_in_draw), nor drawn, but for a layer's.
+  if (!in_draw && has_word && !layer) {
     return false;
   }
   const bool by_place = has_word && shader.kind == MotionKind::RIGID;
@@ -2114,7 +2141,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   // render_forward_clustered.cpp:2701-2702; Donut ForwardShadingPass.cpp:304-328: a blended material writes neither depth nor motion]. At EQUAL it is the
   // surface of the pass before it.
   const bool final_surface = depth_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO || depth_desc.DepthFunc == D3D11_COMPARISON_EQUAL;
-  if (!in_draw && !final_surface) {
+  if (!in_draw && !final_surface && !layer) {
     census.no_depth += (traced ? 1u : 0u);
     redraw = false;
     // A rigid mesh is recorded all the same: solid in the next frame, it finds its last place [NV: Donut SceneGraph.cpp:984 keeps every node's].
@@ -2247,7 +2274,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       return not_in_draw();
     }
   }
-  if (drawn_pixel_shader == nullptr && !objects.motion_shaders[index]) {
+  if (drawn_pixel_shader == nullptr && !layer && !objects.motion_shaders[index]) {
     static bool said = false;
     if (!said) {
       renodx::utils::log::i("[Total War] Object motion: a moving draw whose pixel shader cannot be patched has no motion of its own.");
@@ -2264,14 +2291,14 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   const bool captures = shader.kind == MotionKind::DEFORMED;
   const bool unit_stream = shader.kind == MotionKind::UNIT && !numbered && objects.unit_records_compute && objects.record_outputs[index];
   const bool unit_table = shader.kind == MotionKind::UNIT && !numbered && !unit_stream;
-  const bool pixel_constants = !drawn || captures;
+  const bool pixel_constants = (!drawn && !layer) || captures;
   // The last failed creation's result below, for its fallback's line (SayFallback).
   HRESULT failure = S_OK;
   const auto succeeded = [&failure](HRESULT result) {
     if (FAILED(result)) failure = result;
     return SUCCEEDED(result);
   };
-  if (!MakeMotionTargets(texture_desc, frame)) {
+  if (!layer && !MakeMotionTargets(texture_desc, frame)) {
     release_targets();
     return false;
   }
@@ -2280,7 +2307,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     release_targets();
     return not_in_draw();
   }
-  BeginMotionFrame(native, frame);
+  if (!layer) {
+    BeginMotionFrame(native, frame);
+  }
   // The placement tables (made at the first such draw; rigid objects: and their records and flags; deformed meshes: and
   // their positions and anchors), this frame's cleared at the frame's first.
   uint32_t draw_word = 0;  // units: the animation texture's key; rigid objects, deformed meshes: the draw's slot
@@ -2861,7 +2890,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   }
   ID3D11DepthStencilState* motion_depth_state = nullptr;
   ID3D11RasterizerState* motion_rasterizer = nullptr;
-  if (redraw && !drawn) {
+  if (redraw && !drawn && !layer) {
     const bool reversed = depth_desc.DepthFunc == D3D11_COMPARISON_GREATER || depth_desc.DepthFunc == D3D11_COMPARISON_GREATER_EQUAL;
     D3D11_COMPARISON_FUNC comparison = depth_desc.DepthFunc;
     if (comparison == D3D11_COMPARISON_LESS) {
@@ -3657,6 +3686,12 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
                      std::memory_order_relaxed);
     kept_buffers.store(1u | (has_word ? (1u << CAMERA_SLOT) : 0u) | (soldier_bound ? (1u << RECORD_SLOT) : 0u) | (1u << MOTION_SLOT),
                        std::memory_order_relaxed);
+  } else if (layer) {
+    if (pass->begin(native, {.kind = *layer, .depth = depth_stencil, .depth_texture = texture_desc, .depth_state = game_depth_state.Get(), .stencil_reference = stencil_reference})) {
+      native->VSSetShader(drawn_vertex_shader, nullptr, 0);
+      frame_history::DrawAgain(native, arguments);
+      pass->end(native);
+    }
   } else if (redraw) {
     census.equal_redraws += (traced && depth_desc.DepthFunc == D3D11_COMPARISON_EQUAL ? 1u : 0u);
     ID3D11RenderTargetView* motion_target = objects.motion_rtv.Get();
@@ -3706,6 +3741,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     ID3D11Buffer* vs_constants = game_vs_constants;
     native->VSSetConstantBuffers(MOTION_SLOT, 1, &vs_constants);
   }
+  if (layer) {
+    native->VSSetConstantBuffers(CAMERA_SLOT, 1, &game_vs_camera);
+  }
   if (pixel_constants) {
     ID3D11Buffer* ps_constants = game_ps_constants.Get();
     native->PSSetConstantBuffers(MOTION_SLOT, 1, &ps_constants);
@@ -3747,6 +3785,8 @@ constexpr auto OnMovingDraw = []<typename T, typename Context>(
       }
     }
     if (!draw_again) return {};
+    // With the word it is a layer: behind the rays' capture of the same draw (a post callback), which tells whether they have it.
+    if (by_past.load(std::memory_order_relaxed)) return {.finalize_callback = RedrawObjectMotion<Context>};
     return {.post_callback = RedrawObjectMotion<Context>};
   }
 };
@@ -4708,6 +4748,9 @@ inline void Install(const Shaders& shaders, MakeView make_view) {
     }
   }
 }
+
+// The layers' pass (kept while set); null: none.
+inline void SetLayerPass(const LayerPass* pass) { internal::layer_pass.store(pass, std::memory_order_relaxed); }
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnMovingDraw);

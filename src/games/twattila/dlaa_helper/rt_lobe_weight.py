@@ -34,7 +34,7 @@ import numpy as np
 
 SIZE = 64
 LEAST_ALPHA = 0.0016  # rr_specular.hlsli MIRROR_ALPHA, the smoothest lobe of either form
-STORED_ABOVE = 0.96  # keeps the second number between 0 and 1 (rt_path.hlsli LobeShares takes it off)
+STORED_ABOVE = 0.96  # keeps the second number between 0 and 1 (rt_lobe_shares.hlsli LobeShares takes it off)
 HEADER = pathlib.Path(__file__).with_suffix(".h")
 
 

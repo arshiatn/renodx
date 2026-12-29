@@ -134,12 +134,11 @@ if texts[PLACES].count(mapped) == 1:
     swaps[PLACES, mapped] = "content->second.valid = tw_fault == 19;"
 else:
     sys.exit(f"fault 19: its text is {texts[PLACES].count(mapped)} times in {PLACES}")
-# 47: Update's clearing of the captures, its lines from the first to the last.
-first, last = "  internal::ForgetLostCaptures();\n", "  runtime.captured_vertices = 0;\n  runtime.world_vertices = internal::WORLD_BASE;\n"
-if texts[CORE].count(first) != 1 or texts[CORE].count(last) != 1:
-    sys.exit(f"fault 47: its lines are {texts[CORE].count(first)} and {texts[CORE].count(last)} times in {CORE}")
-cleared = texts[CORE][texts[CORE].index(first):texts[CORE].index(last) + len(last)]
-swaps[CORE, cleared] = f"  if (tw_fault != 47 || runtime.traced_frame + 1 == runtime.frame) {{\n{cleared}  }}\n"
+# 47: Update's clearing of the captures.
+cleared = "  if (runtime.late_frame + 1 != runtime.frame) {\n    internal::ForgetLostCaptures();\n"
+if texts[CORE].count(cleared) != 1:
+    sys.exit(f"fault 47: its text is {texts[CORE].count(cleared)} times in {CORE}")
+swaps[CORE, cleared] = cleared.replace(") {", " && (tw_fault != 47 || runtime.traced_frame + 1 == runtime.frame)) {", 1)
 swaps[PLACES, "#pragma once\n"] = ADDED
 for (name, text), new in swaps.items():
     if texts[name].count(text) != 1:

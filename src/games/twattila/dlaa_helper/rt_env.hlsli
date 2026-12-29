@@ -46,6 +46,10 @@ static const uint ENV_FORM_NVIDIA = 2u;
 // [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapImportanceSamplingBaker.hlsl:15 EMISB_IMPORTANCE_MAP_DIM]. rt_d3d12.hpp makes it.
 static const uint ENV_IMPORTANCE_MIPS = 10u;  // below MIP 0
 static const uint ENV_IMPORTANCE_SIZE = 1u << ENV_IMPORTANCE_MIPS;
+// A sky sample's density over solid angle: one over the angle of a texel of the map's importance, the same for each (the square below is
+// equal-area) [NV: RTXPT PolymorphicLight.hlsli:596; RTXDI FullSample PolymorphicLight.hlsli:764-765].
+// [OURS OP-559: without a map too, where FullSample's is a whole sphere's: last frame's weights hold it, and the map comes and goes.]
+static const float SKY_TEXEL_DENSITY = ENV_IMPORTANCE_SIZE * ENV_IMPORTANCE_SIZE / 12.5663706f;
 
 // The MIP a path reads by the diffuse bounces behind it: from the second on two MIPs down [NV: RTXPT
 // Rtxpt\Shaders\PathTracer\PathTracer.hlsli:276-277, its offset 2: Rtxpt\SampleUI.h:280].
