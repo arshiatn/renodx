@@ -618,6 +618,9 @@ struct SceneShader {
   // A mesh's identity in place of `hash`: shaders that draw one mesh (the main pass's and the shadow pass's) share its BLAS and its
   // instances (0: its hash).
   uint32_t key_family = 0;
+  // Pixel shaders (sorted) with which the game draws it blended, behind the light and without a colour target: Attila's leaves and grass near the
+  // camera with Alpha Blend on. Such a draw comes after the frame's trace, so the next one takes it (Capture). Empty: none.
+  std::span<const uint32_t> blended_pixel_shaders;
   // In the scene only while this row is on (null: always): a family drawn in no trace (level B) behind an Experimental row.
   const float* held_row = nullptr;
   // A dynamic draw that is no character (a host that captures its houses and props anew each frame too: Divinity: Original Sin EE):
@@ -1519,7 +1522,27 @@ struct SkyCover {
   ComPtr<ID3D11BlendState> blend;  // what stands there x (1 - the cloud's alpha)
 };
 
-struct Runtime {
+// What a frame's draws take of its room, and ask of it.
+struct FrameCounts {
+  uint32_t dynamic_vertices = 0;
+  uint32_t dynamic_triangles = 0;  // captures' and compact draws': the helper's RT_DYNAMIC_*
+  uint32_t dynamic_clusters = 0;
+  uint32_t unit_vertices = 0;  // of them the units' (skinned soldiers and horses), their triangles and clusters
+  uint32_t unit_triangles = 0;
+  uint32_t unit_clusters = 0;
+  uint32_t unit_corners = 0;      // and their alpha-tested corners (beards, fur), of tree_share
+  bool dynamic_left_out = false;  // a moving draw but grass (its share is its own) found no room
+  uint32_t grass_vertices = 0;    // and grass's (its swaying copies' with rows: placed grass)
+  uint32_t grass_asked = 0;       // the corners that asked for grass_share and tree_share, those left out too
+  uint32_t tree_asked = 0;
+  uint32_t capture_corners = 0;  // and those in neither share (cards, sprite soldiers, smoke)
+  uint32_t tree_vertices = 0;    // swaying leaves' texels and corners (their UVs)
+  uint32_t tree_corners = 0;
+  uint32_t trunk_vertices = 0;  // swaying trunks' texels (MAX_TRUNK_VERTICES)
+  uint32_t sets_on_way = 0;     // draws as triangles though they can be small: no cluster set yet, or no room to send it (not the placed: they stand still till then)
+};
+
+struct Runtime : FrameCounts {
   std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
   // The frame whose trace request carried RT_DI_LIGHTS (Path-Traced Torch Light: its light draws send the DI request);
@@ -1640,20 +1663,19 @@ struct Runtime {
   bool terrain_later = false;
   uint64_t tessellated_room_log_tick = 0;
   uint64_t terrain_count_log_tick = 0;
-  uint32_t dynamic_vertices = 0;
-  uint32_t unit_vertices = 0;   // of them the units' (skinned soldiers and horses), their triangles and clusters
-  uint32_t unit_triangles = 0;
-  uint32_t unit_clusters = 0;
-  uint32_t unit_corners = 0;      // and their alpha-tested corners (beards, fur), of tree_share
-  bool dynamic_left_out = false;  // a moving draw but grass (its share is its own) found no room
+  // SceneShader::blended_pixel_shaders: the last frame with such draws after its trace, whose lists the present then keeps for the next one,
+  // and the room they take of it.
+  uint64_t late_frame = UINT64_MAX;
+  FrameCounts late_counts;
+  // The scene has had such draws: a mesh fewer in this frame's draws may be drawn behind its trace, not gone. The placed meshes of those
+  // shaders that the coming trace takes, and that the last one took.
+  bool blended_scene = false;
+  std::vector<uint64_t> blended_meshes;
+  std::vector<uint64_t> blended_meshes_last;
   std::optional<soldier_reach::Room> unit_room;  // the last frame's (UnitRoom)
-  uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
   // The helper's alpha-tested corners a frame: grass's share, and the swaying leaves' with the soldiers' cut-outs (Update).
   uint32_t grass_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
   uint32_t tree_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
-  uint32_t grass_asked = 0;      // this frame's corners that asked for each, those left out too
-  uint32_t tree_asked = 0;
-  uint32_t capture_corners = 0;  // and those in neither share (cards, sprite soldiers, smoke)
   std::vector<uint64_t> drawn;
   bool drawn_full_logged = false;
   // This frame's draws of placed meshes in the scene: their instances' rows in the captured vertices (bridge v14).
@@ -1739,17 +1761,11 @@ struct Runtime {
   std::unordered_map<uint64_t, Plant> plants;
   uint32_t plant_reads = 0;
   bool plant_facts_lost_logged = false;
-  // This frame's compact draws (consecutive ones of a mesh joined), the sets its trace sends and their bytes, its
-  // dynamic triangles and clusters (captures' and compact draws': the helper's RT_DYNAMIC_*), the sets made.
+  // This frame's compact draws (consecutive ones of a mesh joined), the sets its trace sends and their bytes, the sets made.
   std::vector<dlaa_bridge::RtCompactDraw> compact;
   std::vector<float> compact_cutoffs;  // as `compact`: their masks'
   std::vector<uint64_t> new_sets;
   uint32_t new_set_bytes = 0;
-  uint32_t dynamic_triangles = 0;
-  uint32_t dynamic_clusters = 0;
-  uint32_t tree_vertices = 0;  // swaying leaves' texels and corners (their UVs)
-  uint32_t tree_corners = 0;
-  uint32_t trunk_vertices = 0;  // swaying trunks' texels (MAX_TRUNK_VERTICES)
   uint32_t set_builds = 0;
   int64_t set_main_ticks = 0;  // the game's thread's time for the frame's new sets: copies, read-backs, buffers (SetMainTicks)
   int64_t set_main_worst = 0;  // the most of it in a frame since the scene began, while `sets_wait`
@@ -1805,6 +1821,7 @@ struct Runtime {
     uint64_t traced_frame = 0;
     uint32_t traced_instances = 0;
     bool drawn_before_trace = false;
+    bool may_blend = false;  // of SceneShader::blended_pixel_shaders, in a scene that has shown such draws
     uint32_t triangles = 0;
     bool placed_mesh = false;
     // A buffer of its draw destroyed since (ForgetGoneBuffers: a later mesh's at the same address has this key too), or its mask written or
@@ -2025,7 +2042,6 @@ struct Runtime {
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
   uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused or was not asked while it opens, or `uncounted_frame`
-  uint32_t sets_on_way = 0;               // the frame's draws as triangles though they can be small: no cluster set yet, or no room to send it (not the placed: they stand still till then)
   bool sets_wait = true;                  // from a new scene to its first traced frame without one: its draws keep the game's light (Trace)
   uint32_t sets_wait_frames = 0;          // its traced frames so far
   bool masks_wait = false;                // hit_textures' MasksOnTheirWay or `sets_wait` at the present: this frame's draws keep the game's light
@@ -2572,14 +2588,40 @@ inline void ForgetWaiting() {
 
 // A still mesh that would be captured now: does it wait? As long as one waits for room in the helper, each new one takes its place in the
 // list, too, and comes in with a plan's grant [NV: dxvk-remix rtx_blas_build_budget.cpp:66-99 admit: what has no grant asks].
-// runtime.mutex held.
-inline bool WaitsForRoom(uint64_t key, uint32_t triangles, uint32_t corners) {
+// `frame`: whose trace would take it. runtime.mutex held.
+inline bool WaitsForRoom(uint64_t frame, uint64_t key, uint32_t triangles, uint32_t corners) {
   if (runtime.waiting.empty() || runtime.granted.contains(key)) return false;
-  auto& mesh = runtime.waiting.try_emplace(key, Runtime::Waiting{.first_frame = runtime.frame}).first->second;
-  mesh.last_frame = runtime.frame;
+  auto& mesh = runtime.waiting.try_emplace(key, Runtime::Waiting{.first_frame = frame}).first->second;
+  mesh.last_frame = frame;
   mesh.triangles = triangles;
   mesh.corners = corners;
   return true;
+}
+
+// The frame's captures and all that goes with them: a trace has sent them, or none will. runtime.mutex held.
+inline void ClearCaptures() {
+#ifdef TWATTILA_HIT_MATERIALS
+  rt_material::surfaces.EndFrame();
+#endif
+  runtime.size_captures = 0;
+  runtime.captures.clear();
+  runtime.captured_keys.clear();
+  runtime.build_rows.clear();
+  runtime.pass_mesh_captures.clear();
+  runtime.pass_mesh_draws.clear();
+  runtime.uv_scales.clear();
+  runtime.world_uvs.clear();
+  runtime.masks.clear();
+  runtime.captured_vertices = 0;
+  runtime.world_vertices = WORLD_BASE;
+  runtime.tessellated_draws = 0;
+  runtime.drawn.clear();
+  runtime.placements.clear();
+  runtime.blended_meshes.clear();
+  runtime.compact.clear();
+  runtime.compact_cutoffs.clear();
+  runtime.new_sets.clear();
+  runtime.new_set_bytes = 0;
 }
 
 // The resources destroyed since the last ForgetGoneBuffers, on any thread. A lock of its own: a final Release under
@@ -3728,14 +3770,23 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   const CpuTime timed(runtime.timed ? &runtime.costs.capture_ticks : nullptr);
   // Draws after this frame's trace (past its pass: forward and transparent ones) stay out (Trace and Update run on this
-  // thread too).
-  if (runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame) {
+  // thread too), but the leaves and grass near the camera that the game blends (SceneShader::blended_pixel_shaders): they go into the next
+  // frame's trace [NV: what is alpha-blended stands in one scene with all else, Godot path tracing render_raytracing.cpp:4099-4103]. For grass
+  // there is no other way, it is drawn nowhere before the light. [OURS for the leaves: the sun map's draws of this frame have them too, without
+  // the materials of the hits and with another level of detail; one way for both, a frame late, holds the mesh, sway and material of the picture.]
+  const bool late = runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame;
+  if (late
+      && (shader.blended_pixel_shaders.empty()
+          || !std::ranges::binary_search(
+              shader.blended_pixel_shaders,
+              renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache)))) {
     if (host.object_engine != nullptr && runtime.settings.debug_log) {
       const std::unique_lock lock(runtime.mutex);
       ++runtime.object_report.after_trace[shader.hash];
     }
     return;
   }
+  const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
   // The Debug View's scene test: a part of the scene alone.
   const uint32_t test = runtime.settings.scene_test;
   if ((test == 1 && !shader.terrain) || (test == 3 && shader.foliage)) return;
@@ -3761,7 +3812,7 @@ void Capture(Context& command, const SceneShader& shader) {
   if (traced && cascade_draw) {
     Count(CENSUS_CASCADE);
   }
-  if (!cascade_draw && ((shader.foliage && !shader.rows_shader.empty()) || thin)) {
+  if (!cascade_draw && !late && ((shader.foliage && !shader.rows_shader.empty()) || thin)) {
     ComPtr<ID3D11RenderTargetView> colour_target;
     native->OMGetRenderTargets(1, colour_target.GetAddressOf(), nullptr);
     if (!colour_target) return;
@@ -4036,7 +4087,7 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && !known->second.gone) {
         runtime.last_key = entry->second.key;
-        if (known->second.Drawn(runtime.frame)) {
+        if (known->second.Drawn(trace_frame)) {
           AddDrawn(entry->second.key);
         }
         if (traced) {
@@ -4263,6 +4314,19 @@ void Capture(Context& command, const SceneShader& shader) {
   };
   uint64_t geometry = 0;  // a thing's mesh without its shape (Runtime::things)
   const std::unique_lock lock(runtime.mutex);
+  // A late draw takes of the next frame's room.
+  struct LateCounts {
+    explicit LateCounts(bool taken) : taken(taken) { Swap(); }
+    ~LateCounts() { Swap(); }
+    LateCounts(const LateCounts&) = delete;
+    LateCounts& operator=(const LateCounts&) = delete;
+    void Swap() const {
+      if (!taken) return;
+      std::swap(static_cast<FrameCounts&>(runtime), runtime.late_counts);
+    }
+    bool taken;
+  };
+  const LateCounts late_counts(late);
 #ifdef TWATTILA_HIT_MATERIALS
   // What moves and is captured as drawn (cloth, sails, ropes, what comes from a dynamic vertex buffer): a surface for the rays' hits, one a draw [NV:
   // dxvk-remix rtx_accel_manager.cpp:1080, :1612], or that of the draw before it where nothing differs (Surfaces::MovingGoesOn). Not the cards that
@@ -4329,6 +4393,10 @@ void Capture(Context& command, const SceneShader& shader) {
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
+    if (late) {
+      runtime.late_frame = runtime.frame;
+      runtime.blended_scene = true;
+    }
     ForgetGoneBuffers();
     if constexpr (INDEXED) {
       if (shader.drawn_in_passes && dynamic) {
@@ -4591,7 +4659,7 @@ void Capture(Context& command, const SceneShader& shader) {
     // Grass and the campaign's plants without their corners' values: captured whole once more, over the one that stands, at the frame's first
     // draw [OURS OP-569: an instance's rows turned their vectors, so those words and the build rows must come from one capture].
     if (const auto known = ((placed && !dynamic && !cascade_draw && rt_material::surfaces.On()) ? runtime.known.find(key) : runtime.known.end());
-        known != runtime.known.end() && !known->second.gone && !known->second.held.corners && known->second.frame != runtime.frame && !runtime.captured_keys.contains(key)) {
+        known != runtime.known.end() && !known->second.gone && !known->second.held.corners && known->second.frame != trace_frame && !runtime.captured_keys.contains(key)) {
       const auto* const whole = rt_material::surfaces.ShadersOf(shader.hash);
       const uint32_t corners = ((mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0) ? mesh->second.kept_count : vertex_count);
       if (whole != nullptr && (cut_out ? whole->cut_out : whole->capture).output && !runtime.values_budget.Full()
@@ -4616,7 +4684,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       if (!placed) {
         // A thing's mesh is drawn where Trace places it.
-        if (!world_object.read && known->second.Drawn(runtime.frame)) {
+        if (!world_object.read && known->second.Drawn(trace_frame)) {
           AddDrawn(key);
         }
         return;
@@ -4625,13 +4693,17 @@ void Capture(Context& command, const SceneShader& shader) {
       if (mesh != runtime.cluster_meshes.end()) {
         seen.set_key = set_key;
       }
-      if (seen.counted_frame != runtime.frame) {
+      if (seen.counted_frame != trace_frame) {
+        seen.may_blend = runtime.blended_scene && !shader.blended_pixel_shaders.empty();
+        if (seen.may_blend) {
+          runtime.blended_meshes.push_back(key);
+        }
         seen.drawn_before_trace = seen.traced_frame == seen.counted_frame && seen.traced_instances == seen.instances;
         seen.all_draws = seen.instances != seen.last_instances;
         seen.last_instances = seen.instances;
         seen.instances = 0;
         seen.placed = 0;
-        seen.counted_frame = runtime.frame;
+        seen.counted_frame = trace_frame;
       }
       seen.instances += instances;
       // Its leaves sway within the trees' share, grass within its own (placed every frame then, hidden where drawn; past it
@@ -4676,29 +4748,29 @@ void Capture(Context& command, const SceneShader& shader) {
 #endif
                                && kept_mask != nullptr && runtime.objects.device != nullptr
                                && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0
-                               && !WaitsForRoom(key, mesh->second.kept_count / 3, mesh->second.kept_count);
+                               && !WaitsForRoom(trace_frame, key, mesh->second.kept_count / 3, mesh->second.kept_count);
       if (once_wanted) {
         sway = false;
         sway_answer = SCENE_NOT_ASKED;
       }
-      bool in_turn = (key + runtime.frame) % PLACE_TURNS == 0;
+      bool in_turn = (key + trace_frame) % PLACE_TURNS == 0;
 #ifdef TWATTILA_HIT_MATERIALS
       // It stands without its corners' values (the materials came after it): they are streamed beside this draw's rows, and this frame's
       // other draws of it bring their surfaces too.
       if (const auto* const standing = ((rt_material::surfaces.On() && !cascade_draw && !seen.held.corners) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr);
-          standing != nullptr && rt_material::OwnCorners(standing->layout) && !runtime.captured_keys.contains(key) && seen.values_frame != runtime.frame
+          standing != nullptr && rt_material::OwnCorners(standing->layout) && !runtime.captured_keys.contains(key) && seen.values_frame != trace_frame
           && seen.triangles * 3 == vertex_count && !runtime.values_budget.Full() && rt_material::surfaces.AddedFit(vertex_count)) {
         const auto& version = (plant != nullptr ? standing->rest[plant->upright ? 1 : 0] : (cut_out ? standing->cut_out : standing->capture));
         added_values = (version.output ? &version : nullptr);
       }
-      in_turn = in_turn || added_values != nullptr || seen.values_frame == runtime.frame;
+      in_turn = in_turn || added_values != nullptr || seen.values_frame == trace_frame;
 #endif
       // An Unreal draw goes in every frame: its fades run by time, not by the camera.
       if (!sway && !moving && !corners_wanted && !once_wanted && shader.layout == nullptr && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && !in_turn && !runtime.captured_keys.contains(key)) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay; not in the frame that captures its mesh once more, which the helper
         // builds at another place).
-        if (seen.Drawn(runtime.frame)) {
+        if (seen.Drawn(trace_frame)) {
           AddDrawn(key);
         }
         if (traced) {
@@ -4876,7 +4948,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // Behind the tests that leave a draw out for good [NV: rtx_blas_build_budget.h:41-46: what is not ready is not planned]; what the frame has
   // no room for comes later and lets the grant lapse.
-  if (new_still && WaitsForRoom(key, triangles, foliage ? vertex_count : 0u)) {
+  if (new_still && WaitsForRoom(trace_frame, key, triangles, foliage ? vertex_count : 0u)) {
     if (traced) {
       Count(CENSUS_LEFT_OUT);
     }
@@ -4885,7 +4957,7 @@ void Capture(Context& command, const SceneShader& shader) {
     const auto known = runtime.known.find(key);
     if (world_object.read || known == runtime.known.end() || !known->second.reshaped || known->second.triangles == 0) return;
     if (!placed) {
-      if (known->second.Drawn(runtime.frame)) {
+      if (known->second.Drawn(trace_frame)) {
         AddDrawn(key);
       }
       return;
@@ -5088,7 +5160,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   if (values != nullptr && place) {
     const auto known = runtime.known.find(key);
-    bool corners = known != runtime.known.end() && (known->second.held.corners || known->second.values_frame == runtime.frame || added_values != nullptr);
+    bool corners = known != runtime.known.end() && (known->second.held.corners || known->second.values_frame == trace_frame || added_values != nullptr);
     // Captured for the next trace already: that capture's count, not the mesh's before it.
     if (runtime.captured_keys.contains(key)) {
       const auto index = static_cast<size_t>(std::ranges::find(runtime.captures, key, &dlaa_bridge::RtCapture::key) - runtime.captures.begin());
@@ -5794,7 +5866,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       rt_material::surfaces.added_corners.push_back({.key = key, .first_corner = corners_first, .triangles = vertex_count / 3});
       runtime.values_budget.taken += vertex_count / 3;
-      runtime.known.at(key).values_frame = runtime.frame;
+      runtime.known.at(key).values_frame = trace_frame;
     }
 #endif
     native->IASetPrimitiveTopology(topology);
@@ -5953,7 +6025,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     next_vertex += row_texels;
     if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
-      known->second.Drawn(runtime.frame);
+      known->second.Drawn(trace_frame);
       known->second.placed += instances;
 #ifdef TWATTILA_HIT_MATERIALS
       // One captured this frame: Trace holds the material in its new record. A gone one that waits for room is drawn with this draw's.
@@ -6018,7 +6090,7 @@ void Capture(Context& command, const SceneShader& shader) {
       known->second.captured_again = known->second.gone;
     }
     if (const auto waiting = runtime.waiting.find(key); waiting != runtime.waiting.end()) {
-      waiting->second.asked_frame = runtime.frame;
+      waiting->second.asked_frame = trace_frame;
     }
   }
   if (world_object.read) {
@@ -7335,15 +7407,30 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     new_sets.push_back({.key = set_key, .vertices = mesh.vertices, .clusters = mesh.clusters, .triangles = mesh.triangles});
     new_set_data.emplace_back(mesh.data);
   }
+  // Leaves or grass that the game blends from this frame on (SceneShader::blended_pixel_shaders) are drawn behind this trace and come with the
+  // next: all of a mesh gone so, it is told as drawn once more, and the helper keeps its instances.
+  for (const uint64_t key : runtime.blended_meshes_last) {
+    if (const auto known = runtime.known.find(key); known != runtime.known.end() && !known->second.gone && known->second.frame + 1 == runtime.frame) {
+      AddDrawn(key);
+    }
+  }
+  runtime.blended_meshes_last.swap(runtime.blended_meshes);
   // A mesh whose instances this frame all went in: as many as last frame's (its draws after the trace are not in yet), or
   // fewer of a mesh the last frame drew wholly before its trace. Fewer never counted: while the camera zoomed, a level of
   // detail losing its places to the next kept its copies there beside the new ones, twice the grass in the sun's rays
   // until the count stood still (ATN's debug41: blades' shadows dark for half a second after a zoom).
+  // Leaves and grass that the game may blend: by the camera instead, however many they are. One that comes nearer than the game's distance for
+  // it stands in no list of this frame (last frame it was drawn before the trace, now it is behind this one), and no count tells: others of its
+  // mesh come into view in the same frame. The game measures from the camera's place alone, so none crosses while that stands, whatever the zoom,
+  // and last frame's draws behind the trace with this frame's before it are all of them, if last frame had a trace. [OURS: a scene with the frame's
+  // own blended draws in it, as NVIDIA's Godot path tracing has, knows no such frame; ours come one late (Capture).]
+  const bool none_crossed = (runtime.traced_frame + 1 == runtime.frame || runtime.uncounted_frame + 1 == runtime.frame) && camera.position == runtime.traced_position;
   for (dlaa_bridge::RtPlacement& placement : runtime.placements) {
     const auto known = runtime.known.find(placement.key);
     if (known == runtime.known.end() || known->second.counted_frame != runtime.frame) continue;
     Runtime::Known& seen = known->second;
-    if (seen.placed >= seen.instances && (seen.instances >= seen.last_instances || seen.drawn_before_trace)) {
+    const bool all_drawn = (seen.may_blend ? none_crossed : (seen.instances >= seen.last_instances || seen.drawn_before_trace));
+    if (seen.placed >= seen.instances && all_drawn) {
       placement.flags |= dlaa_bridge::RT_PLACE_WHOLE;
     }
     seen.traced_frame = runtime.frame;
@@ -7827,28 +7914,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!traced) {
     ForgetLostCaptures();
   }
-#ifdef TWATTILA_HIT_MATERIALS
-  rt_material::surfaces.EndFrame();
-#endif
   runtime.other_captures = runtime.captures.size() - runtime.size_captures;
-  runtime.size_captures = 0;
-  runtime.captures.clear();
-  runtime.captured_keys.clear();
-  runtime.build_rows.clear();
-  runtime.pass_mesh_captures.clear();
-  runtime.pass_mesh_draws.clear();
-  runtime.uv_scales.clear();
-  runtime.world_uvs.clear();
-  runtime.masks.clear();
-  runtime.captured_vertices = 0;
-  runtime.world_vertices = WORLD_BASE;
-  runtime.tessellated_draws = 0;
-  runtime.drawn.clear();
-  runtime.placements.clear();
-  runtime.compact.clear();
-  runtime.compact_cutoffs.clear();
-  runtime.new_sets.clear();
-  runtime.new_set_bytes = 0;
+  ClearCaptures();
   return counts;
 }
 
@@ -8531,6 +8598,7 @@ inline void ForgetScene() {
   runtime.new_set_bytes = 0;
   runtime.compact.clear();
   runtime.compact_cutoffs.clear();
+  runtime.blended_scene = false;
   runtime.cluster_meshes.clear();
   runtime.picture_sets.clear();
   runtime.plants.clear();
@@ -9230,6 +9298,9 @@ inline void Update(const Settings& settings) {
     internal::ForgetWaiting();
     runtime.things.Clear();
     runtime.short_keys.clear();
+    // What came after the last trace was placed in the scene that is gone.
+    runtime.late_frame = UINT64_MAX;
+    runtime.late_counts = {};
     hit_textures::pages.NewScene();
     // Its sets go again, more than one request takes, and a battle loaded behind another window (no ForgetScene) has all new ones.
     internal::WaitForSets();
@@ -9812,22 +9883,14 @@ inline void Update(const Settings& settings) {
     internal::index_buffers_held.store(!runtime.index_buffer_sets.empty(), std::memory_order_relaxed);
     std::erase_if(runtime.limit_reads, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
   }
-  internal::ForgetLostCaptures();
+  // The draws after its trace are the next frame's (SceneShader::blended_pixel_shaders): what they brought stays.
+  if (runtime.late_frame + 1 != runtime.frame) {
+    internal::ForgetLostCaptures();
+    internal::ClearCaptures();
+  }
 #ifdef TWATTILA_HIT_MATERIALS
-  rt_material::surfaces.EndFrame();
+  rt_material::surfaces.NewFrameValues();
 #endif
-  runtime.size_captures = 0;
-  runtime.captures.clear();
-  runtime.captured_keys.clear();
-  runtime.build_rows.clear();
-  runtime.pass_mesh_captures.clear();
-  runtime.pass_mesh_draws.clear();
-  runtime.uv_scales.clear();
-  runtime.world_uvs.clear();
-  runtime.masks.clear();
-  runtime.captured_vertices = 0;
-  runtime.world_vertices = internal::WORLD_BASE;
-  runtime.tessellated_draws = 0;
   runtime.unit_room.reset();
   // A picture that waits for its scene (uncounted_frame) tells it too: the soldiers out of view come while the game's light still hides
   // their loose triangles, not with the first pictures of the rays. Never is UINT64_MAX: 0 here.
@@ -9858,42 +9921,24 @@ inline void Update(const Settings& settings) {
   if (runtime.unit_room && runtime.sets_wait && (runtime.sets_wait_frames < 3 || runtime.sets_on_way != 0)) {
     runtime.unit_room = soldier_reach::Room{};
   }
-  runtime.dynamic_left_out = false;
-  runtime.dynamic_vertices = 0;
-  runtime.unit_vertices = 0;
-  runtime.unit_triangles = 0;
-  runtime.unit_clusters = 0;
-  runtime.unit_corners = 0;
-  runtime.grass_vertices = 0;
   // The last frame's cards, sprite soldiers and smoke keep their room: the helper serves the compact draws (grass, leaves) first, and
   // past the room a card is a solid board and the smoke is left out, while grass and leaves stand still there. Of what they leave, each
   // share is half, or all that the other did not ask for, at most half the helper's room: nothing is taken off while all of it fits.
   const uint32_t alpha_corners = dlaa_bridge::DynamicUvs();
-  const uint32_t shared_corners = alpha_corners - std::min(std::exchange(runtime.capture_corners, 0u), alpha_corners / 2);
+  const uint32_t shared_corners = alpha_corners - std::min(runtime.capture_corners, alpha_corners / 2);
   const auto share = [&](uint32_t other_asked) {
     return std::min(alpha_corners / 2, std::max(shared_corners / 2, shared_corners - std::min(other_asked, shared_corners)));
   };
-  runtime.grass_share = share(std::exchange(runtime.tree_asked, 0u));
-  runtime.tree_share = share(std::exchange(runtime.grass_asked, 0u));
-  runtime.dynamic_triangles = 0;
-  runtime.dynamic_clusters = 0;
-  runtime.tree_vertices = 0;
-  runtime.tree_corners = 0;
-  runtime.trunk_vertices = 0;
+  runtime.grass_share = share(runtime.tree_asked);
+  runtime.tree_share = share(runtime.grass_asked);
+  static_cast<internal::FrameCounts&>(runtime) = std::exchange(runtime.late_counts, {});
   runtime.set_builds = 0;
   if (runtime.sets_wait) {
     runtime.set_main_worst = std::max(runtime.set_main_worst, runtime.set_main_ticks);
   }
   runtime.set_main_ticks = 0;
-  runtime.sets_on_way = 0;
   runtime.scene = {};
   runtime.plant_reads = 0;
-  runtime.drawn.clear();
-  runtime.placements.clear();
-  runtime.compact.clear();
-  runtime.compact_cutoffs.clear();
-  runtime.new_sets.clear();
-  runtime.new_set_bytes = 0;
   // Batched unit draws of a frame without a trace: nothing reads their corners.
   runtime.batch_draws.clear();
   runtime.batch_mesh_texels = 0;
@@ -9987,6 +10032,7 @@ inline void Update(const Settings& settings) {
                                                          runtime.settings.smooth_edges != 0 && (runtime.settings.sun_shadows || runtime.settings.local_lights),
                                                          dlaa_bridge::RefusesHitMaterials(), &fresh)) {
     if (fresh) {
+      internal::ClearCaptures();
       runtime.known.clear();
       internal::ForgetWaiting();
       runtime.short_keys.clear();
@@ -9994,11 +10040,17 @@ inline void Update(const Settings& settings) {
       runtime.things.Clear();
       runtime.mesh_ranges.clear();
     } else if (textures && rt_material::surfaces.CornersAlone()) {
-      // The corners stay for Smooth Shadow Edges; no hit reads the textures any more.
+      // The corners stay for Smooth Shadow Edges; no hit reads the textures any more. What was drawn behind the last trace (late_frame)
+      // names their materials: it goes as if no trace had come.
+      internal::ForgetLostCaptures();
+      internal::ClearCaptures();
       for (auto& known : std::views::values(runtime.known)) known.held.materials.clear();
     }
   } else if (carried) {
-    // No hit reads them any more: their textures are let go (rt_material_table.hpp KeepAll).
+    // No hit reads them any more: their textures are let go (rt_material_table.hpp KeepAll). What was drawn behind the last trace names
+    // corners in the buffers that go: it goes, too.
+    internal::ForgetLostCaptures();
+    internal::ClearCaptures();
     for (auto& known : std::views::values(runtime.known)) {
       known.held = {};
       known.corners_before = false;

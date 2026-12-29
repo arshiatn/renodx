@@ -68,6 +68,7 @@
 #include "./attila64_plugin/cpu_isa.hpp"
 #include "./attila64_plugin/perffix_module.hpp"
 #include "./attila64_plugin_link.hpp"
+#include "./blended_foliage.hpp"
 #include "./bloom_every_pixel.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
@@ -2082,6 +2083,12 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
 });
 #endif
 
+static_assert(std::ranges::equal(twattila::blended_foliage::HASHES,
+                                 twattila::forward_census::FORWARD_ROWS | std::views::filter([](const auto& row) {
+                                   return row.family == twattila::forward_census::ForwardFamily::OIT_FOLIAGE;
+                                 }),
+                                 {}, {}, &twattila::forward_census::ForwardRow::hash));
+
 constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::hash>(
     std::array<twattila::rt_scene::SceneShader, 44>{{
     {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true, .follows_camera = true},
@@ -2111,12 +2118,16 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
      .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch, .sways = true},
     {.hash = 0x6EEF4062, .capture_shader = __rt_capture_branch_sm5, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
      .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch, .sways = true},
+    // Leaves: with Alpha Blend on the near ones have another vertex shader and are blended (blended_foliage.hpp), one mesh all the same.
     {.hash = 0x46C616F0, .capture_shader = __rt_capture_leaf_sm3, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
-     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true,
+     .key_family = 0x46C616F0, .blended_pixel_shaders = twattila::blended_foliage::HASHES},
     {.hash = 0x5B880546, .capture_shader = __rt_capture_leaf_sm41, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
-     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true,
+     .key_family = 0x46C616F0, .blended_pixel_shaders = twattila::blended_foliage::HASHES},
     {.hash = 0xCABCB9D1, .capture_shader = __rt_capture_leaf_sm5, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
-     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true,
+     .key_family = 0x46C616F0, .blended_pixel_shaders = twattila::blended_foliage::HASHES},
     // Batched Unit Capture (on by default): the units' compact draws (weightedcommon vs30_main: 2 bones a vertex; main_4_bones: 4;
     // each with or without dismemberment) streamed as their mesh and rows, their corners their capture version's own code in one
     // pass (test/tw_rays_captures B).
@@ -2141,9 +2152,11 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x31B66A15, .capture_shader = __rt_capture_unit_4_bones_dismember_sm41, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out_sm41, .dynamic = true, .severed = true,
      .batch_mesh_shader = __rt_batch_unit_4_bones_mesh, .batch_mesh_texels = 3, .batch_rows_shader = __rt_batch_unit_4_bones_rows,
      .batch_compute = __rt_batch_unit_4_bones_dismember_sm41},
-    // Grass placed (its instance rows), swaying within its share, past it still (rt_rows_grass).
-    {.hash = 0xF3741248, .capture_shader = __rt_capture_grass_sm5, .rows_shader = __rt_rows_grass, .foliage = true, .grass = true},
-    {.hash = 0x01FA9CDE, .capture_shader = __rt_capture_grass_sm4, .rows_shader = __rt_rows_grass, .foliage = true, .grass = true},
+    // Grass placed (its instance rows), swaying within its share, past it still (rt_rows_grass); near and far one mesh, as the leaves.
+    {.hash = 0xF3741248, .capture_shader = __rt_capture_grass_sm5, .rows_shader = __rt_rows_grass, .foliage = true, .grass = true, .key_family = 0x01FA9CDE,
+     .blended_pixel_shaders = twattila::blended_foliage::HASHES},
+    {.hash = 0x01FA9CDE, .capture_shader = __rt_capture_grass_sm4, .rows_shader = __rt_rows_grass, .foliage = true, .grass = true, .key_family = 0x01FA9CDE,
+     .blended_pixel_shaders = twattila::blended_foliage::HASHES},
     // Cloth (banners, tents) and sails: thin, captured every frame (the CPU moves them).
     {.hash = 0x772B26FF, .capture_shader = __rt_capture_cloth_sm3, .dynamic = true, .thin = true},
     {.hash = 0x902253FD, .capture_shader = __rt_capture_cloth_sm41, .dynamic = true, .thin = true},
