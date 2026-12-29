@@ -144,9 +144,9 @@ $Faults = @(
   @{ Name = 'counts'; Cell = 'room'; From = 'static_cast<internal::FrameCounts&>(runtime) = std::exchange(runtime.late_counts, {});'; To = 'static_cast<internal::FrameCounts&>(runtime) = {}; runtime.late_counts = {};' }
   # Materials switched off in a present: the lists of the draws behind the last trace stay.
   @{ Name = 'late_kept'; Cell = 'loses'; From = "    internal::ForgetLostCaptures();`n    internal::ClearCaptures();`n    for (auto& known"; To = '    for (auto& known' }
-  # The shared pieces. Wiring: the added values' positions go into the buffer of the way without pieces, which is not there; their room is asked of that
-  # way's texture; a draw behind the trace streams over what the frame's later requests read.
-  @{ Name = 'added_nowhere'; Cell = 'pieces'; From = '{CornersBuffer(positions_place), rt_material'; To = '{objects.captured.Get(), rt_material' },
+  # The shared pieces. Wiring: the added values' room is asked of the texture of the way without pieces; a draw behind the trace streams over what the
+  # frame's later requests read. Not here: the positions' target left empty. Direct3D 11's functional spec (14.5, 14.6) ends all writes at such a target,
+  # but the RTX 5090 on driver 595.79 still wrote the values (12-29), so this test can't show it there.
   @{ Name = 'texture_room'; Cell = 'pieces'; From = 'const bool added_room = (in_pieces ?'; To = 'const bool added_room = ((in_pieces && next_vertex + vertex_count <= end_vertex) ?' },
   @{ Name = 'late_in_pieces'; Cell = 'pieces_late'; From = '|| InPieces() || dlaa_bridge::RecorderAsked())) {'; To = '|| dlaa_bridge::RecorderAsked())) {' },
   @{ Name = 'recorded_late'; Cell = 'recording'; From = '|| InPieces() || dlaa_bridge::RecorderAsked())) {'; To = '|| InPieces())) {' }

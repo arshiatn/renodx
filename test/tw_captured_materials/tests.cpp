@@ -96,8 +96,8 @@
 //        corners, and drawn again with materials it comes in with them. Fault: late_kept.
 // The corners go into the shared pieces (rt_pieces.hpp), as with every player of Attila 64; the stand-in helper says that it reads them:
 // pieces  a house stands, the materials come: its corners' values are its own, written beside its draw, also in a frame with more corners than the shared
-//        texture held, and the soldiers drawn around it keep their corners. No piece has room: nothing is told, the next frame brings them. Faults:
-//        added_nowhere, texture_room.
+//        texture held, and the soldiers drawn around it keep their corners. No piece has room: nothing is told, the next frame brings them. Fault:
+//        texture_room.
 // pieces_late  a blended leaf behind the trace writes over nothing that a later request of the frame reads, and is in no request. Fault: late_in_pieces.
 // recording  asked for by its name alone (RENODX_TW_RECORD is the process's): a blended leaf behind the trace is in no request of a recording, as in none
 //        of the game's. CONTROL: a leaf of the G-buffer is. Fault: recorded_late.
@@ -2213,9 +2213,10 @@ int main(int argc, char** arguments) {
     runtime.objects.captured_srv.Reset();
   }
   refuse(true);
+  // No frame is traced until the helper has said that it reads them.
   for (uint32_t frame = 0; frame < 8 && !core::internal::InPieces(); ++frame) {
     present();
-    trace();
+    core::Trace(context.Get(), nullptr, camera);
   }
   present();
   REQUIRE(core::internal::InPieces() && !material::surfaces.On());
