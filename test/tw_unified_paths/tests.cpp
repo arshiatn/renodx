@@ -1348,7 +1348,7 @@ static bool NvidiaDefaults(Scene* scene) {
     }))->on_change();
   };
   const Wanted own = {{"RayTracedSharc", 1.f}, {"RayTracedSharcDetail", 2.f}, {"RayTracedPathSkyApart", 0.f}, {"RayTracedAORays", 1.f},
-                      {"RayTracedAOQuarter", 2.f}, {"RayTracedWaterSoft", 1.f}, {"RayTracedLightBounceRays", 1.f},
+                      {"RayTracedAOQuarter", 2.f}, {"RayTracedLightBounceRays", 1.f},
                       {"RayTracedPathTorchLight", 1.f}};
   const bool first_start = as_wanted("a first start", own);
   press("Reset");
@@ -2069,7 +2069,8 @@ static bool ShineInPaths(Scene* scene) {
 
 static bool ShineRows(Scene* /*scene*/) {
   static constexpr std::array<uint8_t, 1> ANY_COPY = {};
-  constexpr std::array TAKEN = {"RayTracedReflectionSamples", "RayTracedWaterSteady", "RayTracedWaterSoft"};
+  constexpr const char* TAKEN = "RayTracedReflectionSamples";
+  constexpr const char* STEADY = "RayTracedWaterSteady";
   constexpr const char* ROW = "PathTracedUnifiedReflections";
   constexpr const char* HAZE = "RayTracedReflectionFog";
   PageRows& rows = Page();
@@ -2094,24 +2095,38 @@ static bool ShineRows(Scene* /*scene*/) {
     }
     page::ChooseGi(rows.bindings, page::GI_UNIFIED);
     page::ChooseAo(rows.bindings, page::AO_PATHS);
-    EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && std::ranges::none_of(TAKEN, shown));
+    EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && !shown(TAKEN) && !shown(STEADY));
     *row(ROW).binding = 1.f;
-    EXPECT(shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(shown(ROW) && shown(TAKEN));
     *row(ROW).binding = 0.f;
     rows.rays.reflections = 0.f;
     EXPECT(!shown(ROW));
     rows.rays.reflections = 1.f;
     rows.aa.ray_reconstruction = 0.f;  // NRD
-    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(!shown(ROW) && shown(TAKEN));
     rows.aa.ray_reconstruction = 1.f;
     core::internal::host.environment_copy = {};
-    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(!shown(ROW) && shown(TAKEN));
     core::internal::host.environment_copy = ANY_COPY;
     page::ChooseGi(rows.bindings, page::GI_PATHS);
-    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(!shown(ROW) && shown(TAKEN));
+    // Steadier Water: under whole reflections with the Built-in denoiser alone, elsewhere always.
+    for (const bool whole : {true, false}) {
+      core::internal::host.environment_copy = whole ? std::span<const uint8_t>(ANY_COPY) : std::span<const uint8_t>();
+      for (const float denoiser : {0.f, 1.f}) {
+        rows.rays.denoiser = denoiser;
+        for (const bool reconstructing : {false, true}) {
+          bridge_api::bridge.reconstructing = reconstructing;
+          EXPECT(shown(STEADY) == (!whole || (denoiser == 0.f && !reconstructing)));
+        }
+      }
+    }
     return true;
   };
+  const bool reconstructed_before = bridge_api::bridge.reconstructing;
   const bool passed = passes();
+  bridge_api::bridge.reconstructing = reconstructed_before;
+  rows.rays.denoiser = core::Sliders{}.denoiser;
   rows.rays.unified_reflections = 0.f;
   core::internal::water_pass = water_pass;
   core::internal::host.environment_copy = copy;

@@ -476,6 +476,8 @@ $mutants = @(
      Edit = 'return rays() && (tw_unified_mutant == 194 || !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified); };' },
   @{ N = 195; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with NRD'; Anchor = 'return unified_on() && ray_reconstruction() && ReflectionMethodOf(b) == REFLECTION_RAYS && rt_scene::internal::WholeReflections();'
      Edit = 'return unified_on() && (ray_reconstruction() || tw_unified_mutant == 195) && (ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196) && rt_scene::internal::WholeReflections();' },
+  @{ N = 298; Gate = 34; File = 'graphics_page.hpp'; What = 'Steadier Water shown where the whole reflections never read it'; Anchor = '(!rt_scene::internal::WholeReflections() || (!denoised() && denoiser() == ray_regeneration::DENOISER_BUILT_IN));'
+     Edit = '(tw_unified_mutant == 298 || !rt_scene::internal::WholeReflections() || (!denoised() && denoiser() == ray_regeneration::DENOISER_BUILT_IN));' },
   # 196's edit is mutant 195's line.
   @{ N = 196; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with the reflections off'; Anchor = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)'
      Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' },

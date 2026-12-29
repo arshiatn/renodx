@@ -120,8 +120,9 @@ inline const Values RAYS_PRESET = {
     {"RayTracedReflectionReuse", 0.f},  // not Own ReSTIR (2): its weight is wrong
     {"RayTracedWaterReflections", 1.f},
     {"RayTracedWaterSteady", 1.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedWaterSoft", 1.f},
-#if !defined(RENODX_TW_TRACED_GI_FORM)  // the whole reflections' rays bring what it stands for
+    // Not in Attila 64: the whole reflections' rays bring what it stands for.
     {"RayTracedSpecularOcclusion", 1.f},
 #endif
     {"WaterClarity", 1.f},

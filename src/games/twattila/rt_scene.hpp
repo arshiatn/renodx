@@ -230,7 +230,12 @@ struct Sliders {
   float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
   float reflection_fog = 0.f;    // the game's haze on the rays' ways (hosts with Host::fog_numbers)
   float water_steady = 1.f;  // Steadier Water Reflections
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // No row: calm water is an exact mirror, one ray [NV: dxvk-remix translucent_surface_material_interaction.slangh:380-382].
+  float water_soft = 0.f;
+#else
   float water_soft = 1.f;    // Softer Water Reflections
+#endif
   float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts)
@@ -4287,8 +4292,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 1.f,
             .label = "Ray-Traced Reflection Samples",
             .section = section,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+            .tooltip = "More rays per pixel smooth rough metal and armour.\n"
+                       "Mirrors and calm water take one ray. Heavier.",
+#else
             .tooltip = "More rays per pixel smooth rough metal and armour, and water while Softer Water Reflections is on.\n"
                        "Mirrors take one ray. Heavier.",
+#endif
             .min = 1.f,
             .max = 8.f,
             .format = "%d",
@@ -4334,6 +4344,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             },
             .is_visible = [] { return internal::water_pass; },
         },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
         new renodx::utils::settings::Setting{
             .key = "RayTracedWaterSoft",
             .binding = &sliders->water_soft,
@@ -4349,6 +4360,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             },
             .is_visible = [] { return internal::water_pass; },
         },
+#endif
         new renodx::utils::settings::Setting{
             .key = "RayTracedFarWater",
             .binding = &sliders->far_water,

@@ -2,7 +2,7 @@
 # (rarer_rows.cpp; its control without the clear must fail), and the rows Attila's released versions saved (released_rows.cpp, for the 64-bit
 # Attila and for the other games; its control: rt_scene.hpp without Smoke Shadow Quality's second clear, and settings_pages.hpp that keeps
 # Own ReSTIR and clears the rest, must fail in both rows; released_rows_back: the rows that left the 64-bit Attila are there again;
-# released_rows_start: Light Through Banners starts at its old value; each must fail in exactly those rows). addon_rows.py: the add-ons' own text. CPU only.
+# released_rows_start: Light Through Banners and Softer Water Reflections start at their old values; each must fail in exactly those rows). addon_rows.py: the add-ons' own text. CPU only.
 # -Include: the embedded shaders of a twattila build (build\twattila.include).
 # The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows\<worktree>.
 param([string]$Include = '', [string]$OutDir = '')
@@ -33,14 +33,31 @@ Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\rt_scene.hpp') -V
 Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\settings_pages.hpp') -Value $pages.Replace($kept, $kept.Replace('!=', '==')) -Encoding utf8
 $sliders = Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\feature_settings.hpp')
 $gone = '#if !defined(RENODX_TW_TRACED_GI_FORM)'
-$goneRows = 3
 $start = '  float banner_light = 0.f;'
+$waterStart = '  float water_soft = 0.f;'
 if (-not $sliders.Contains($gone) -or -not $sliders.Contains($start)) { throw 'the gone rows of feature_settings.hpp are not found' }
-foreach ($plant in @(@{ Name = 'fault_back'; Text = $sliders.Replace($gone, '#if 1') }, @{ Name = 'fault_start'; Text = $sliders.Replace($start, '  float banner_light = 0.35f;') })) {
+if (-not $scene.Contains($waterStart)) { throw 'the start value of Softer Water Reflections is not in rt_scene.hpp' }
+# The rows of rt_scene.hpp and graphics_page.hpp by their keys: those files leave more than rows out of the 64-bit Attila.
+$graphics = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\graphics_page.hpp')) -replace "`r`n", "`n"
+$goneRays = 'RayTracedWaterSoft'
+$goneRows = 3 + @($goneRays).Count
+$sceneBack = $scene
+$graphicsBack = $graphics
+foreach ($key in $goneRays) {
+  $made = '(?m)^#if !defined\(RENODX_TW_TRACED_GI_FORM\)[^\n]*(?=\n[^\n]*new [^\n]*\{\n\s*\.key = "' + $key + '")'
+  $taken = '(?m)^#if !defined\(RENODX_TW_TRACED_GI_FORM\)[^\n]*(?=\n\s*page\.Take\(\{\.match = "' + $key + '")'
+  if ([regex]::Matches($sceneBack, $made).Count + [regex]::Matches($graphicsBack, $made).Count -ne 1) { throw "the gone row $key is not found once" }
+  $sceneBack = [regex]::Replace($sceneBack, $made, '#if 1')
+  $graphicsBack = [regex]::Replace([regex]::Replace($graphicsBack, $made, '#if 1'), $taken, '#if 1')
+}
+foreach ($plant in @(@{ Name = 'fault_back'; Text = $sliders.Replace($gone, '#if 1'); Scene = $sceneBack; Graphics = $graphicsBack },
+    @{ Name = 'fault_start'; Text = $sliders.Replace($start, '  float banner_light = 0.35f;'); Scene = $scene.Replace($waterStart, '  float water_soft = 1.f;'); Graphics = $graphics })) {
   $folder = Join-Path $testBuild "$($plant.Name)\src\games\twattila"
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
   Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.hpp') -Destination $folder -Force
   Set-Content -LiteralPath (Join-Path $folder 'feature_settings.hpp') -Value $plant.Text -Encoding utf8
+  Set-Content -LiteralPath (Join-Path $folder 'rt_scene.hpp') -Value $plant.Scene -Encoding utf8
+  Set-Content -LiteralPath (Join-Path $folder 'graphics_page.hpp') -Value $plant.Graphics -Encoding utf8
 }
 foreach ($build in @(@{ Exe = 'saved_rows'; Source = 'tests.cpp'; Define = @() }, @{ Exe = 'rarer_rows'; Source = 'rarer_rows.cpp'; Define = @() },
     @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') },
@@ -66,7 +83,7 @@ $released | Select-Object -Last 1
 foreach ($row in 'RayTracedSmokeQuality', 'RayTracedReflectionReuse') {
   if (@($released | Select-String "^FAIL: $row ").Count -eq 0) { throw "the control released_rows_no_clear: $row passed" }
 }
-foreach ($control in @(@{ Exe = 'released_rows_back'; Rows = $goneRows }, @{ Exe = 'released_rows_start'; Rows = 1 })) {
+foreach ($control in @(@{ Exe = 'released_rows_back'; Rows = $goneRows }, @{ Exe = 'released_rows_start'; Rows = 2 })) {
   $red = @(& (Join-Path $testBuild "$($control.Exe).exe") | Select-String '^FAIL')
   $own = @($red | Select-String ' is gone: ').Count
   if ($red.Count -ne $control.Rows -or $own -ne $control.Rows) { throw "the control $($control.Exe): $($red.Count) red lines, $own of gone rows, not $($control.Rows)" }

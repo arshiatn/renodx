@@ -60,6 +60,18 @@ __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char* secti
 }
 
 static feature::SssSliders* started_shadows = nullptr;  // the last start's
+static twattila::rt_scene::Sliders* started_rays = nullptr;
+
+// What the last start's rays ask for with DLSS, path tracing and reflections on.
+static twattila::rt_scene::Settings AskedOfRays() {
+  twattila::rt_scene::Sliders rays = *started_rays;
+  rays.light_bounce = 2.f;
+  rays.reflections = 1.f;
+  rays.water_reflections = 1.f;
+  feature::AaSliders sliders;
+  sliders.method = 5.f;
+  return twattila::rt_scene::SettingsOf(rays, sliders, 1.f);
+}
 
 // One start of the add-on. The rows keep pointers into what is made here: it stays until the process ends.
 static twattila::rt_scene::Sliders* Start() {
@@ -67,6 +79,7 @@ static twattila::rt_scene::Sliders* Start() {
   auto& shadows = *new feature::SssSliders{};
   started_shadows = &shadows;
   auto& rays = *new twattila::rt_scene::Sliders{};
+  started_rays = &rays;
   auto* const others = new float[3]{1.f, 1.f, 0.f};
   auto* const rows = new std::vector<settings::Setting*>;
   feature::AppendSss(rows, &shadows);
@@ -172,6 +185,7 @@ int main() {
            GoneRow{"ScreenSpaceShadowsMirrorEdges", 1.f, [] { return feature::SssSettings(*started_shadows).mirror_edges; }},
            GoneRow{"ScreenSpaceShadowsBannerLight", 1.f, [] { return feature::SssSettings(*started_shadows).thin_light != 0.f; }},
            GoneRow{"ScreenSpaceShadowsColoured", 1.f, [] { return feature::SssSettings(*started_shadows).coloured; }},
+           GoneRow{"RayTracedWaterSoft", 1.f, [] { return AskedOfRays().water_soft; }},
        }) {
     config.clear();
     for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, row.key, row.saved);

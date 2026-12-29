@@ -244,8 +244,8 @@
   their ray-traced shadows. (Not run in game.)
 - Changed (64-bit): with **Ray-Traced Shadows Only** the shadows of hills and trees go on over the campaign map's lakes. (Not run in
   game.)
-- Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. Seen with
-  **Softer Water Reflections** off. (Not run in game.)
+- Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. Shows only
+  with Ray Tracing Denoiser at Built-in and Ray Reconstruction off (64-bit). (Not run in game.)
 - Fixed: **Screen-Space Shadows** with Resolution below Full lay up to half a pixel too far left and up. (Not run in game.)
 - Changed: **Torch and Fire Shadows** choose their lights the way NVIDIA does: bright and near ones first, those behind you last.
   (Not run in game.)
@@ -256,6 +256,8 @@
 ## Dev, fewer rows on the Graphics pages (2026-12-29; 64-bit; built only, not installed, not run in game)
 
 - Fixed (64-bit): **Steady Shadow Maps** and **Soldiers Out of View** stand on Graphics 1 of 2, with the other shadow rows. (Not run in
+  game.)
+- Changed (64-bit): **Softer Water Reflections** is gone: calm water mirrors exactly, as NVIDIA does it, and costs one ray. (Not run in
   game.)
 
 ## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)

@@ -2360,8 +2360,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse",
                  .more_tooltip = (b.unified ? "\nWith ReSTIR PT: Own ReSTIR in place of From ReSTIR GI." : "")});
       page.Take({.match = "RayTracedWaterReflections", .section = section, .shown = rays, .label = b.texts->water_reflections_label, .tooltip = b.texts->water_reflections_tooltip});
-      page.Take({.match = "RayTracedWaterSteady", .section = section, .shown = own_rays});
+      // Under whole reflections the helper asks it of its Built-in denoiser alone (rt_d3d12.hpp whole_outputs).
+      page.Take({.match = "RayTracedWaterSteady", .section = section, .shown = [own_rays, denoised, denoiser] {
+                   return own_rays() && (!rt_scene::internal::WholeReflections() || (!denoised() && denoiser() == ray_regeneration::DENOISER_BUILT_IN));
+                 }});
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       page.Take({.match = "RayTracedWaterSoft", .section = section, .shown = own_rays});
+#endif
       page.Take({.match = "RayTracedFarWater", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionGraze", .section = section, .shown = rays});
       page.Take({.match = "RayTracedReflectionLight", .section = section, .shown = rays, .only_some_games = true});

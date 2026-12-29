@@ -8539,7 +8539,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
           const auto drawn = (internal::host.drawn_surface != nullptr && runtime.eye[3] != 0.f ? internal::host.drawn_surface(native)
                                                                                                : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
           const internal::ComputeState kept(native);
-          dlaa_bridge::TakePlaces(static_cast<uint32_t>(runtime.frame), true, runtime.settings.water_soft);
+          dlaa_bridge::TakePlaces(static_cast<uint32_t>(runtime.frame), true, runtime.settings.water_soft || runtime.settings.far_water);
           internal::Dispatch(native, (runtime.eye[3] != 0.f ? objects.positions_eye_shader : objects.positions_shader).Get(),
                              {objects.surface_depth.Get(), drawn[0].Get(), drawn[1].Get()},
                              {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get(), bridge.rt_geo_normal.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
