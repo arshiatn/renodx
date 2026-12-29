@@ -113,6 +113,14 @@
 //            whose shader has no constants, share a surface and a capture, the others' have their own.
 //            Faults: moving_triangle, moving_instance, moving_order, moving_records, moving_rows, moving_rows_all, moving_frame, moving_value.
 //   moving_whole   the same without Mega Geometry (RENODX_TW_NO_CLUSTERS). Fault: moving_record.
+// What the game mixes into its picture (see-through layers, R-3373), streamed once more for a late request with a scene of its own:
+//   layers   240 frames of three or four draws in another order each, their corners, instances' values, constants, materials another frame's in none:
+//            each ray meets the triangle it is sent to, from the side that the draw's flags say, once where a blade is there twice, and finds that
+//            draw's own words; two triangles of garbage are left out and hurt nobody. Under the debug layer.
+//            Faults: turned (a draw's side told wrong); piece, order, constants, values, garbage (the helper's: RENODX_TW_TEST_SIGMA_FAULT).
+//   layers_refused   for 30 frames numbers that do not fit, then a scene too large, then handles of nothing, 30 good frames between: no answer, one
+//            line each reason in the log, and every hit right again.
+//   layers_room      the card has no room for that scene: never an answer, one line.
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
 
@@ -284,6 +292,12 @@ struct Moving {
   bool told = false;  // its capture tells the triangles of a thing (RtCapture::instances): clusters of its own for each
 };
 
+// A draw of the see-through layers.
+struct Layer {
+  Moving thing;
+  uint32_t flags = 0;  // dlaa_bridge.h RT_LAYER_*
+};
+
 struct Program {
   material::Map map;
   std::vector<uint8_t> code;
@@ -310,6 +324,8 @@ class Scene {
   std::vector<Moving> moving;            // the next traces'
   std::vector<bridge_api::RtLight> torches;  // the next traces', for Path-Traced Torch Light
   std::function<void()> before_request;  // right before each trace's request
+  std::function<void()> behind_trace;    // while the frame's table still stands
+  bool layers = false;                   // the add-on was started with the see-through layers' rays; before Open
   uint32_t values_shift = 0;             // onto the number of the table's buffers: a table made anew
   bool sends_materials = true;           // false: this trace names none, the table keeps its buffers (the row off for one frame)
   bool traces_light = false;             // before Open: the set has the bounce light's, the reflections' and the torches' textures, each trace names its eye
@@ -326,6 +342,13 @@ class Scene {
     read_ = static_cast<helper::HitReadBlock*>(mapping_ != nullptr ? MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, 0) : nullptr);
     if (read_ == nullptr) End("the rays' mapping");
     SetEnvironmentVariableW(L"RENODX_TW_TEST_HIT_READ", READ_NAME.c_str());
+    if (layers) {
+      const std::wstring name = READ_NAME + L"_layers";
+      const HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(helper::HitReadBlock), name.c_str());
+      layer_read_ = static_cast<helper::HitReadBlock*>(mapping != nullptr ? MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0) : nullptr);
+      if (layer_read_ == nullptr) End("the layers' rays' mapping");
+      SetEnvironmentVariableW(L"RENODX_TW_TEST_LAYER_READ", name.c_str());
+    }
 
     for (const auto& [hash, model] : {std::pair{RIGID_WRITER, "ps_4_1"}, std::pair{BLEND_WRITER, "ps_4_0"}}) {
       Program& program = programs_[hash == BLEND_WRITER ? 1 : 0];
@@ -354,7 +377,7 @@ class Scene {
     const auto bytes = [](const ComPtr<ID3DBlob>& blob) { return std::span(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize()); };
     values_[0] = {.hash = VALUES_SHADER, .layout = material::Layout::RIGID, .capture = bytes(corner_code_), .rows = bytes(rows_code_)};
     surfaces.row = 1.f;
-    surfaces.Install(values_, __rt_surface_constants);
+    surfaces.Install(values_, __rt_surface_constants, layers);
 
     MakeTextures();
     for (uint32_t set = 0; set < CONSTANT_SETS; ++set) {
@@ -383,9 +406,9 @@ class Scene {
     if (!UseSet()) End("the bridge's set");
   }
 
-  bool Prepare() {
+  bool Prepare() const {
     return bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true, DXGI_FORMAT_UNKNOWN, traces_light, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
-                               {.torch_di = traces_light});
+                               {.torch_di = traces_light, .late_light = layers, .see_through = layers});
   }
   // As the add-on in each frame: a GPU reset leaves the set's fence at all ones, and the bridge makes a new set, empty. False: not yet.
   bool UseSet() {
@@ -685,6 +708,7 @@ class Scene {
                                                                .middle_grey = 0.18f,
                                                                .materials = materials});
     if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
+    if (traced && behind_trace) behind_trace();
     surfaces.EndFrame();
     hit::pages.Present();
     frame_values_known_ = false;
@@ -744,6 +768,65 @@ class Scene {
     return true;
   }
   [[nodiscard]] uint32_t RingFirst() const { return read_->ring_first; }
+
+  // The see-through layers' draws of this frame, as see_through_capture.hpp streams the game's (test/tw_captured_materials has that), and the request
+  // that asks their light; `change`: what the helper is told otherwise.
+  void TraceLayers(std::span<const Layer> drawn, const std::function<void(bridge_api::LayerScene*, std::vector<bridge_api::RtLayerDraw>*)>& change) {
+    if (!layer_values_) {
+      layer_corners_ = MakeShared(16, &layer_handles_[0]);
+      layer_values_ = MakeShared(bridge_api::RT_VERTEX_VALUE_BYTES, &layer_handles_[1]);
+    }
+    std::vector<bridge_api::RtLayerDraw> draws;
+    std::vector<bridge_api::RtSurface> own;
+    std::vector<std::array<uint32_t, 4>> words;
+    std::vector<std::array<uint32_t, 4>> values;
+    layer_expected_.clear();
+    uint32_t corners = 0;
+    for (const auto& [thing, flags] : drawn) {
+      Expected& expected = layer_expected_.emplace_back(Bind(*thing.draw, programs_[0]));
+      expected.surface = true;
+      const auto look = surfaces.LookOf(context.Get(), RIGID_WRITER, material::Layout::RIGID);
+      if (look.writer == nullptr) End("a layer's draw got no material");
+      const auto count = static_cast<uint32_t>(thing.corners.size());
+      draws.push_back({.first_corner = corners, .corners = count, .first_instance = surfaces.TakeInstances(static_cast<uint32_t>(thing.copies.size())), .flags = flags});
+      own.push_back(surfaces.LayerSurface(look, static_cast<uint32_t>(own.size()), corners, thing.instance_corners));
+      surfaces.WriteConstants(context.Get(), *look.writer, own.back());
+      for (uint32_t corner = 0; corner < count; ++corner) {
+        const auto& [x, y, z] = thing.places[corner];
+        words.push_back(std::bit_cast<std::array<uint32_t, 4>>(std::array{x, y, z, 0.f}));
+        for (size_t half = 0; half < 2; ++half) words.push_back({thing.corners[corner][half * 4], thing.corners[corner][(half * 4) + 1], thing.corners[corner][(half * 4) + 2], thing.corners[corner][(half * 4) + 3]});
+      }
+      for (const Copy& copy : thing.copies) values.insert(values.end(), copy.words.begin(), copy.words.end());
+      corners += count;
+    }
+    hit::pages.Write(context.Get());
+    bridge_api::BeforeSharedWrites(context.Get());
+    const auto& shaders = *surfaces.ShadersOf(VALUES_SHADER);
+    Give(words);
+    Stream(shaders.capture, layer_values_.Get(), corners, 16, layer_corners_.Get());
+    Give(values);
+    Stream(shaders.rows, surfaces.InstanceValues(), static_cast<UINT>(values.size() / 4), 64, nullptr, draws.front().first_instance * bridge_api::RT_INSTANCE_VALUE_BYTES);
+    bridge_api::LayerScene request = {.corners = layer_handles_[0], .values = layer_handles_[1], .generation = 1, .corner_count = corners, .materials = surfaces.LayerRequest()};
+    if (change) change(&request, &draws);
+    request.draws = draws;
+    request.surfaces = own;
+    bridge_api::TraceLate(context.Get(), {.frame = frame, .size = {WIDTH, HEIGHT}, .layer = bridge_api::RT_LATE_SEE_THROUGH, .see_through_layers = 4, .layers = request});
+    if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
+  }
+  // What the last TraceLayers' draws have at a hit.
+  [[nodiscard]] const std::vector<Expected>& Layered() const { return layer_expected_; }
+  void AskLayers(std::span<const helper::HitReadRay> rays) const {
+    std::ranges::copy(rays, layer_read_->rays.begin());
+    layer_read_->ray_count = static_cast<uint32_t>(rays.size());
+    std::atomic_ref(layer_read_->asked_frame).store(frame, std::memory_order_release);
+  }
+  [[nodiscard]] bool LayersAnswered(ULONGLONG limit_ms) const {
+    for (const ULONGLONG until = GetTickCount64() + limit_ms; std::atomic_ref(layer_read_->answered_frame).load(std::memory_order_acquire) != frame; Sleep(0)) {
+      if (GetTickCount64() > until) return false;
+    }
+    return true;
+  }
+  [[nodiscard]] std::span<const helper::HitReadAnswer> LayerAnswers() const { return layer_read_->answers; }
 
   // Down onto the middle of `triangle` of the copy.
   static helper::HitReadRay RayOnto(const Rows& rows, uint32_t triangle) {
@@ -849,6 +932,19 @@ class Scene {
     }
     const uint32_t cell = corner / 6;
     return {-1.f + static_cast<float>(cell % 2) + SQUARE[corner % 6][0], 0.f, -1.f + static_cast<float>(cell / 2) + SQUARE[corner % 6][1]};
+  }
+  // As see_through_capture.hpp HasBuffers.
+  ComPtr<ID3D11Buffer> MakeShared(UINT stride, uint64_t* shared) const {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bridge_api::RT_LAYER_CORNERS * stride, .Usage = D3D11_USAGE_DEFAULT,
+                                    .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_SHARED};
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<IDXGIResource> resource;
+    HANDLE handle = nullptr;
+    Check(device->CreateBuffer(&desc, nullptr, &buffer), "a layer buffer");
+    Check(buffer.As(&resource), "a layer buffer's resource");
+    Check(resource->GetSharedHandle(&handle), "a layer buffer's handle");
+    *shared = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+    return buffer;
   }
   ComPtr<ID3D11Buffer> MakeBuffer(const void* data, UINT bytes, UINT bind, UINT stride) const {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind, .MiscFlags = stride != 0 ? UINT{D3D11_RESOURCE_MISC_BUFFER_STRUCTURED} : 0u, .StructureByteStride = stride};
@@ -1015,18 +1111,19 @@ class Scene {
     context->VSSetShaderResources(0, 1, given_view_.GetAddressOf());
   }
   // As rt_core.hpp's capture: the first target the vertices, the second the values, from the frame's first on.
-  void Stream(const material::Surfaces::Streamed& shaders, ID3D11Buffer* values, UINT count, UINT stride) {
+  // `first`: the first target, one of the scene's own where the test needs none; `offset`: the second one's first byte.
+  void Stream(const material::Surfaces::Streamed& shaders, ID3D11Buffer* values, UINT count, UINT stride, ID3D11Buffer* first = nullptr, UINT offset = 0) {
     if (!shaders.output) End("the table has no shader for this");
     if (first_target_ == nullptr || first_target_bytes_ < count * stride) {
       first_target_bytes_ = std::max(count * stride, 1u << 20);
       const D3D11_BUFFER_DESC desc = {.ByteWidth = first_target_bytes_, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
       Check(device->CreateBuffer(&desc, nullptr, first_target_.ReleaseAndGetAddressOf()), "the first target");
     }
-    const std::array<ID3D11Buffer*, 2> targets = {first_target_.Get(), values};
-    constexpr std::array<UINT, 2> OFFSETS = {0, 0};
+    const std::array<ID3D11Buffer*, 2> targets = {first != nullptr ? first : first_target_.Get(), values};
+    const std::array<UINT, 2> offsets = {0, offset};
     context->VSSetShader(shaders.shader.Get(), nullptr, 0);
     context->GSSetShader(shaders.output.Get(), nullptr, 0);
-    context->SOSetTargets(static_cast<UINT>(targets.size()), targets.data(), OFFSETS.data());
+    context->SOSetTargets(static_cast<UINT>(targets.size()), targets.data(), offsets.data());
     context->Draw(count, 0);
     context->SOSetTargets(0, nullptr, nullptr);
     context->GSSetShader(nullptr, nullptr, 0);
@@ -1075,6 +1172,11 @@ class Scene {
   UINT first_target_bytes_ = 0;
   HANDLE mapping_ = nullptr;
   helper::HitReadBlock* read_ = nullptr;
+  helper::HitReadBlock* layer_read_ = nullptr;
+  ComPtr<ID3D11Buffer> layer_corners_;
+  ComPtr<ID3D11Buffer> layer_values_;
+  std::array<uint64_t, 2> layer_handles_ = {};
+  std::vector<Expected> layer_expected_;
   std::vector<Expected> expected_;
   std::vector<Expected> moving_expected_;
   bool tiles_captured_ = false;
@@ -2750,6 +2852,171 @@ static_assert(sizeof(FADE_MASKS) == size_t{128} * 128 * 64);
 
 constexpr size_t RIGID_FADE_WORD = 3;  // rt_material_inputs.hpp's layout RIGID: the fade in thousandths among an instance's words
 // A thing with an opacity mask, its colour map's alpha, which the pattern of a fade cuts in the mask's place; no micromap is made of it.
+// ---------------------------------------------------------------- the see-through layers' own scene (layers, layers_refused, layers_room)
+// Its bars ask for no light: NVIDIA's rooms have none of the game's draws in a shared buffer.
+struct LayerDraws {
+  std::vector<Layer> layers;
+  std::vector<helper::HitReadRay> rays;
+  struct Onto {
+    size_t layer = 0;
+    std::optional<uint32_t> triangle;  // not set: nothing is met there
+  };
+  std::vector<Onto> onto;
+};
+// Four draws in another order each frame: a sheet that is drawn from both sides, with two triangles that are garbage; flags of the counter-clockwise
+// side; blades whose every triangle stands there twice, once for each side; a second sheet of both sides. Every corner's words have the frame in them.
+LayerDraws DrawLayers(uint32_t index) {
+  constexpr uint32_t GARBAGE = 7;
+  constexpr uint32_t FAR_OUT = 9;
+  constexpr uint32_t DRAWS = 4;
+  static const std::array<Moving, DRAWS> things = [] {
+    std::array<Moving, DRAWS> made = {Rowed(310, 3, 40, 3000.f, 0.f), Rowed(311, 60, 2, 3000.f, 40.f), Rowed(312, 10, 40, 3000.f, 400.f), Rowed(313, 2, 130, 3000.f, 600.f)};
+    made[0].places[(GARBAGE * 3) + 1][0] = std::numeric_limits<float>::quiet_NaN();
+    made[0].places[(FAR_OUT * 3) + 2][2] = 200000.f;
+    for (size_t corner = 0; corner < made[2].places.size(); corner += 6) {
+      auto* const pair = &made[2].places[corner];
+      pair[3] = pair[0];
+      pair[4] = pair[2];
+      pair[5] = pair[1];
+    }
+    return made;
+  }();
+  constexpr std::array<uint32_t, DRAWS> FLAGS = {bridge_api::RT_LAYER_BOTH_SIDES, bridge_api::RT_LAYER_COUNTER_CLOCKWISE, 0u, bridge_api::RT_LAYER_BOTH_SIDES};
+  static Mesh solid = {.key = 300};
+  LayerDraws drawn;
+  std::vector<uint32_t> which;
+  for (uint32_t turn = 0; turn < DRAWS; ++turn) {
+    if (index % 5 == 4 && turn == 1) continue;
+    const uint32_t thing = (turn + index) % DRAWS;
+    which.push_back(thing);
+    Layer& layer = drawn.layers.emplace_back(Layer{.thing = things[thing], .flags = FLAGS[thing]});
+    layer.thing.draw = Draw{.mesh = &solid, .textures = 20 + (thing * 7) + (index % 11), .constants = (thing * 11) + index};
+    for (auto& place : layer.thing.places) place[0] += static_cast<float>(index % 7);
+    for (auto& words : layer.thing.corners) words[7] ^= index;
+  }
+  for (uint32_t ray = 0; ray < 200; ++ray) {
+    const size_t layer = ray % drawn.layers.size();
+    const uint32_t thing = which[layer];
+    const auto& places = drawn.layers[layer].thing.places;
+    const uint32_t noise = Noise((index * 200u) + ray);
+    auto triangle = static_cast<uint32_t>((noise >> 1) % (places.size() / 3));
+    const bool below = (noise & 1u) != 0;
+    if (ray < drawn.layers.size() * 2 && thing == 0) triangle = (ray < drawn.layers.size() ? GARBAGE : FAR_OUT);
+    if (thing == 2) triangle &= ~1u;  // the one that runs as every other draw's
+    // From above each triangle's corners run counter-clockwise [spec: DirectX-Specs d3d\Raytracing.md, instance flags: the front is clockwise from
+    // the ray's origin, in left-handed space]: x to the right, z up.
+    std::optional<uint32_t> met = triangle;
+    if (thing == 0 && (triangle == GARBAGE || triangle == FAR_OUT)) met.reset();
+    if (thing == 1 && below) met.reset();
+    if (thing == 2 && !below) met = triangle + 1;
+    const size_t instance_corner = size_t{triangle} * 3;
+    const float x = 3000.f + static_cast<float>(index % 7) + (3.f * static_cast<float>(triangle % (drawn.layers[layer].thing.instance_corners / 3)));
+    drawn.onto.push_back({layer, met});
+    drawn.rays.push_back({.origin = {x + (4.f / 3.f), below ? 4.f : 6.f, places[instance_corner][2] + (2.f / 3.f)}, .reach = 2.f, .direction = {0.f, below ? 1.f : -1.f, 0.f}});
+  }
+  return drawn;
+}
+int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
+  const bool refuses = cell == "layers_refused";
+  const bool room = cell == "layers_room";
+  constexpr uint32_t FRAMES = 240;
+  constexpr uint32_t REFUSED = 30;   // frames of each of the three refusals, that many good ones behind each
+  const bool turned = fault == "turned";
+  uint32_t asked = 0;
+  uint32_t wrong = 0;
+  uint32_t answered = 0;
+  uint32_t expected_answers = 0;
+  std::array<uint32_t, 4> hits = {};
+  uint32_t missed = 0;
+  for (uint32_t index = 0; index < FRAMES; ++index) {
+    LayerDraws drawn = DrawLayers(index);
+    const uint32_t part = index / REFUSED;
+    const bool refused = room || (refuses && part % 2 == 1);
+    scene->behind_trace = [&] {
+      if (turned) {
+        for (Layer& layer : drawn.layers) layer.flags = (layer.flags == bridge_api::RT_LAYER_COUNTER_CLOCKWISE ? 0u : layer.flags);
+      }
+      scene->AskLayers(drawn.rays);
+      scene->TraceLayers(drawn.layers, [&](bridge_api::LayerScene* request, std::vector<bridge_api::RtLayerDraw>* draws) {
+        if (!refused || room) {
+          request->generation += (refuses ? part : 0u);
+          return;
+        }
+        // An odd corner, a scene past the buffers' end, two handles of nothing.
+        if (part % 6 == 1) {
+          draws->back().corners -= 1;
+        } else if (part % 6 == 3) {
+          request->corner_count = bridge_api::RT_LAYER_CORNERS + 3;
+        } else {
+          request->corners = 0;
+          request->values = 0;
+        }
+        request->generation += part;
+      });
+    };
+    if (!scene->Trace({}, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    scene->behind_trace = {};
+    expected_answers += refused ? 0u : 1u;
+    if (refused) {
+      // The next good one's answer comes behind this request's, so it is known by then whether this one was answered.
+      answered += scene->LayersAnswered(50) ? 1u : 0u;
+      ++scene->frame;
+      continue;
+    }
+    if (!scene->LayersAnswered(30000)) End(std::format("no answer to frame {}'s layers: {}", scene->frame, bridge_api::bridge.shared->rt_status));
+    ++answered;
+    const auto answers = scene->LayerAnswers();
+    for (size_t ray = 0; ray < drawn.onto.size(); ++ray) {
+      const auto& [number, triangle] = drawn.onto[ray];
+      const Moving& thing = drawn.layers[number].thing;
+      helper::HitReadAnswer got = answers[ray];
+      ++asked;
+      std::string differs;
+      if (!triangle) {
+        differs = (got.hit[0] == 0 ? "" : "met");
+        missed += differs.empty() ? 1 : 0;
+      } else {
+        Mesh truth;
+        for (size_t corner = 0; corner < 3; ++corner) truth.words[corner] = thing.corners[(size_t{*triangle} * 3) + corner];
+        Expected want = scene->Layered()[number];
+        want.mesh = &truth;
+        want.copy = thing.copies[*triangle / (thing.instance_corners / 3)];
+        want.copy.rows = {};
+        if (got.hit[0] == 1 && got.hit[3] != *triangle) {
+          differs = std::format("triangle {}", got.hit[3]);
+        }
+        got.hit[3] = 0;
+        const std::string others = scene->Differs(want, got, false, false);
+        differs += (differs.empty() || others.empty() ? "" : ", ") + others;
+        hits[thing.key - 310] += differs.empty() ? 1 : 0;
+      }
+      if (!differs.empty() && wrong++ < 12) std::printf("  frame %u, draw %llu, triangle %d: %s\n", index, static_cast<unsigned long long>(thing.key), triangle ? static_cast<int>(*triangle) : -1, differs.c_str());
+    }
+    ++scene->frame;
+  }
+  std::printf("  %u rays into the layers' scene (right: %u, %u, %u, %u; nothing met %u), %u wrong; %u frames of %u answered, %u expected; helper: %s\n", asked, hits[0], hits[1], hits[2], hits[3],
+              missed, wrong, answered, FRAMES, expected_answers, bridge_api::bridge.shared->rt_status);
+  bool passed = wrong == 0 && answered == expected_answers;
+  passed = passed && (room || (std::ranges::all_of(hits, [](uint32_t right) { return right > 1000; }) && missed > 1000));
+  bridge_api::Shutdown();
+  const std::string helper_log = tw_test::ReadHelperLog();
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");
+  const auto lines = [&helper_log](std::string_view text) {
+    uint32_t count = 0;
+    for (size_t at = helper_log.find(text); at != std::string::npos; at = helper_log.find(text, at + 1)) ++count;
+    return count;
+  };
+  const uint32_t numbers = lines("See-through layers: numbers that do not fit");
+  const uint32_t handles = lines("See-through layers: their buffers would not open");
+  const uint32_t memory = lines("See-through layers: no room");
+  const uint32_t errors = lines("D3D12: ERROR") + lines("D3D12: CORRUPTION");
+  const bool layer = lines("(D3D12 debug layer on") != 0;
+  std::printf("  the helper's log: %u times numbers, %u handles, %u memory, %u errors of the debug layer (%s)\n", numbers, handles, memory, errors, layer ? "on" : "OFF");
+  passed = passed && numbers == (refuses ? 1u : 0u) && handles == (refuses ? 1u : 0u) && memory == (room ? 1u : 0u) && layer && errors == 0;
+  std::printf("%s: %s\n", passed ? "PASS" : "FAIL", std::string(cell).c_str());
+  return passed ? 0 : 1;
+}
+
 void GiveMask(WriterCase* one, const SmoothMaps& maps) {
   one->given.mask = hit::pages.Use(maps.View(MATERIAL_MAP_DIFFUSE), hit::DEFINE_KEEP_TOP) | (3u << bridge_api::RT_MASK_CHANNEL_SHIFT) | bridge_api::RT_MASK_REWRITTEN;
   for (size_t corner = 0; corner < 3; ++corner) {
@@ -3804,13 +4071,13 @@ int main(int argc, char** arguments) {
   }
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 33> CELLS = {"decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead", "battles_full", "battles_room"};
-  constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late | ahead | battles_full | battles_room [half | ring | gone | late]");
+  constexpr std::array<std::string_view, 36> CELLS = {"layers", "layers_refused", "layers_room", "decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead", "battles_full", "battles_room"};
+  constexpr std::array<std::string_view, 11> FAULTS = {"", "half", "ring", "gone", "late", "turned", "piece", "order", "constants", "values", "garbage"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> layers | layers_refused | layers_room | decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late | ahead | battles_full | battles_room [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
   const bool steps = cell == "refused_steps";
   const bool lets_go = cell == "told" || cell == "told_failed" || cell == "row_off";
-  const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth" || cell == "row_off";
+  const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth" || cell == "row_off" || cell.starts_with("layers");
   const bool refuses = cell.starts_with("refused");
   const bool restarts = cell == "refused_rays" || cell == "refused_reset";
   constexpr uint32_t REFUSED_AFTER = 40;  // frames of the loop
@@ -3850,10 +4117,19 @@ int main(int argc, char** arguments) {
     scene.shows_leaf = true;
   }
   scene.traces_light = cell == "ahead" || cell.starts_with("battles");
+  scene.layers = cell.starts_with("layers");
+  if (cell == "layers_room" || (scene.layers && !fault.empty() && fault != "turned")) {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", (L"layer_" + (fault.empty() ? L"room" : std::wstring(fault.begin(), fault.end()))).c_str());
+  }
   scene.Open(arguments[1]);
 
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
   scene.WaitForTraces();
+  if (scene.layers) {
+    const int code = LayersCell(&scene, cell, fault);
+    std::fflush(stdout);
+    std::_Exit(code);
+  }
   if (cell == "added" || cell == "ahead" || cell.starts_with("battles")) {
     const int code = (cell == "added" ? AddedCell(&scene) : cell == "ahead" ? AheadCell(&scene) : BattlesCell(&scene, cell == "battles_full"));
     bridge_api::Shutdown();

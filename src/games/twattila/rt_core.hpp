@@ -86,6 +86,7 @@
 #ifdef TWATTILA_HIT_MATERIALS
 #include "./rt_material_table.hpp"
 #include "./rt_water.hpp"
+#include "./see_through_capture.hpp"
 #endif
 #include "./soldier_reach.hpp"
 #include "./torch_pair.hpp"
@@ -4003,23 +4004,29 @@ void Capture(Context& command, const SceneShader& shader, std::optional<uint64_t
   // frame's trace [NV: what is alpha-blended stands in one scene with all else, Godot path tracing render_raytracing.cpp:4099-4103]. For grass
   // there is no other way, it is drawn nowhere before the light. [OURS for the leaves: the sun map's draws of this frame have them too, without
   // the materials of the hits and with another level of detail; one way for both, a frame late, holds the mesh, sway and material of the picture.]
-  // Not into the shared pieces: they start again at the front behind the trace, so these corners and rows would lie over those that this frame's
-  // later requests still read. They need the second set (rt_pieces.hpp Turn), which nothing makes yet. Nor into a recording until then, which has no
-  // pieces: its play traces what the game traces.
   const bool late = runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame;
   late_draw_in_rays.store(false, std::memory_order_relaxed);
   if (late
       && (shader.blended_pixel_shaders.empty()
           || !std::ranges::binary_search(
               shader.blended_pixel_shaders,
-              renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache))
-          || InPieces() || dlaa_bridge::RecorderAsked())) {
+              renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache)))) {
     if (host.object_engine != nullptr && runtime.settings.debug_log) {
       const std::unique_lock lock(runtime.mutex);
       ++runtime.object_report.after_trace[shader.hash];
     }
     return;
   }
+#ifdef TWATTILA_HIT_MATERIALS
+  if (late && see_through_capture::Asked()) {
+    const std::unique_lock lock(runtime.mutex);
+    see_through_capture::Capture(&command, native, shader.hash, runtime.positions.inverse_view_projection);
+  }
+#endif
+  // Not into the shared pieces: they start again at the front behind the trace, so these corners and rows would lie over those that this frame's
+  // later requests still read. They need the second set (rt_pieces.hpp Turn), which nothing makes yet. The layers' own buffers above need none.
+  // Nor into a recording until then, which has no pieces: its play traces what the game traces.
+  if (late && (InPieces() || dlaa_bridge::RecorderAsked())) return;
   const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
   // The Debug View's scene test: a part of the scene alone.
   const uint32_t test = runtime.settings.scene_test;
@@ -11403,6 +11410,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   internal::ForgetScene();
 #ifdef TWATTILA_HIT_MATERIALS
   rt_material::surfaces.ForgetDevice();
+  see_through_capture::Release();
 #endif
   internal::runtime.trees.Reset();
   hit_textures::pages.Reset();

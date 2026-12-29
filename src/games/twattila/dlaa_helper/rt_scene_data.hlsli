@@ -55,7 +55,8 @@ groupshared uint staged_slots[SCENE_GROUP];
 
 // SceneCorner for these passes: the helper's own piece is no shader resource while it is written.
 uint4 BuildCorner(uint place) {
-  if ((place >> CORNER_PIECE_SHIFT) >= CORNER_STREAMED_PIECE) return SceneCorner(place);
+  const uint piece = place >> CORNER_PIECE_SHIFT;
+  if (piece >= CORNER_STREAMED_PIECE && piece != CORNER_LAYERS_PIECE) return SceneCorner(place);
   return vertices_written.Load4((place & CORNER_IN_PIECE) * 16u);
 }
 

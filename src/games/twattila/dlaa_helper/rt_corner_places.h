@@ -28,10 +28,11 @@ RT_CORNER_NUMBER CORNERS_IN_ORDER = 0xFFFFFFFFu;  // no such bytes: three vertic
 // number, never this; as one number it is finite.
 RT_CORNER_NUMBER RT_SEVERED_UV = 0x7C017C01u;
 // A vertex's place: its piece << CORNER_PIECE_SHIFT + its number there. Pieces 0 and 1 are the helper's own, one a scene in turn while ReSTIR PT
-// asks last frame's (rt_d3d12.hpp OwnPiece; else 1 is empty), then the game's (dlaa_bridge.h RtPiece).
+// asks last frame's (rt_d3d12.hpp OwnPiece; else 1 is empty), then the game's (dlaa_bridge.h RtPiece), then the see-through layers' (rt_layer_scene.hpp).
 // A draw never crosses two pieces, so its first vertex's place plus a number is the place of another of its own.
-RT_CORNER_NUMBER CORNER_PIECES = 33u;
+RT_CORNER_NUMBER CORNER_PIECES = 34u;
 RT_CORNER_NUMBER CORNER_STREAMED_PIECE = 2u;
+RT_CORNER_NUMBER CORNER_LAYERS_PIECE = CORNER_PIECES - 1u;
 RT_CORNER_NUMBER CORNER_PIECE_SHIFT = 26u;
 RT_CORNER_NUMBER CORNER_IN_PIECE = (1u << 26u) - 1u;
 

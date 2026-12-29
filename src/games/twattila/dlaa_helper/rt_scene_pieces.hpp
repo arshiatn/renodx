@@ -57,10 +57,10 @@ class LastCorners {
 
 class ScenePieces {
  public:
-  // The views' array (rt_scene_pieces.hlsli scene_pieces): the helper's own piece, an empty one, then the list's.
+  // The views' array (rt_scene_pieces.hlsli scene_pieces): the helper's own two, the list's, the see-through layers'.
   static constexpr uint32_t VIEWS = CORNER_PIECES;
   static constexpr uint32_t ROWS_VIEW = VIEWS;  // for `write_view` alone: the rows' buffer's, a view of its own (t7)
-  static_assert(VIEWS == dlaa_bridge::RT_FIRST_PIECE + dlaa_bridge::RT_PIECES && CORNER_STREAMED_PIECE == dlaa_bridge::RT_FIRST_PIECE
+  static_assert(VIEWS == dlaa_bridge::RT_FIRST_PIECE + dlaa_bridge::RT_PIECES + 1 && CORNER_STREAMED_PIECE == dlaa_bridge::RT_FIRST_PIECE
                 && CORNER_PIECE_SHIFT == dlaa_bridge::RT_PIECE_SHIFT && CORNER_IN_PIECE == dlaa_bridge::RT_PIECE_CORNER);
 
   struct Piece {
@@ -131,7 +131,7 @@ class ScenePieces {
   // `count` corners from `place` lie in a piece of this request's list: an address, unlike a texel, can be read past its end.
   [[nodiscard]] bool Holds(uint32_t place, uint64_t count) const {
     const uint32_t piece = place >> dlaa_bridge::RT_PIECE_SHIFT;
-    if (piece < dlaa_bridge::RT_FIRST_PIECE || piece >= VIEWS) return false;
+    if (piece < dlaa_bridge::RT_FIRST_PIECE || piece >= dlaa_bridge::RT_FIRST_PIECE + dlaa_bridge::RT_PIECES) return false;
     const Piece& held = pieces_[piece - dlaa_bridge::RT_FIRST_PIECE];
     return held.buffer && (place & dlaa_bridge::RT_PIECE_CORNER) + count <= held.corners;
   }

@@ -27,6 +27,7 @@
 
 #include "../dlaa_bridge.h"
 #include "../rt_material_forms.h"
+#include "./nrd_d3d12.hpp"  // SigmaFault
 
 namespace twattila::dlaa_helper {
 
@@ -64,6 +65,11 @@ class HitMaterialData {
   template <typename T>
   using ComPtr = Microsoft::WRL::ComPtr<T>;
 
+  struct Upload {
+    ComPtr<ID3D12Resource> buffer;
+    uint8_t* data = nullptr;
+  };
+
   static constexpr size_t SLOTS = 3;
   static constexpr UINT VIEWS_READ = 27;
   static constexpr UINT VIEWS_WRITTEN = 6;
@@ -83,8 +89,8 @@ class HitMaterialData {
   static constexpr uint64_t PLACES_OFFSET = JOBS_OFFSET + (uint64_t{dlaa_bridge::RT_ALL_SURFACES} * sizeof(dlaa_bridge::RtSurface));
   static constexpr uint64_t MATERIALS_OFFSET = PLACES_OFFSET + PLACES_BYTES;
   static constexpr uint64_t UPLOAD_BYTES = MATERIALS_OFFSET + (uint64_t{dlaa_bridge::RT_MATERIALS} * sizeof(dlaa_bridge::RtMaterial));
-  // Its first is never given: a surface's number 0 is none.
-  static_assert(1 + (dlaa_bridge::RT_ALL_SURFACES * (SLOTS + 1)) + dlaa_bridge::RT_ALL_SURFACES <= RING_SURFACES);
+  // Its first is never given: a surface's number 0 is none. A request's: a trace's and the see-through layers' behind it (BeginLayers).
+  static_assert(1 + ((dlaa_bridge::RT_ALL_SURFACES + dlaa_bridge::RT_LAYER_DRAWS) * (SLOTS + 1)) + dlaa_bridge::RT_ALL_SURFACES <= RING_SURFACES);
 
   // For a room of `capacity` placed instances, two halves each, the entries with what moves behind them.
   struct Room {
@@ -273,7 +279,6 @@ class HitMaterialData {
   // The request's surfaces (none: it brings no materials) for `slot`, whose last list is done: their new materials and where each shader
   // keeps which constant go to the card in `list`. Then MovingSurface for each capture that has one, and SurfaceNumber for each placed draw.
   void Begin(ID3D12GraphicsCommandList* list, size_t slot, const dlaa_bridge::Shared& shared, MaterialTables tables) {
-    uint8_t* const data = uploads_[slot].data;
     surface_count_ = static_cast<uint32_t>(tables.surfaces.size());
     placed_count_ = tables.placed;
     moving_entries_ = 0;
@@ -285,24 +290,30 @@ class HitMaterialData {
     ring_first_ = std::exchange(ring_next_, ring_next_ + surface_count_);
     jobs_ = std::move(tables.surfaces);
     materials_sent_ = std::move(tables.materials);
-    if (material_generation_ != shared.rt_material_generation) {
-      material_generation_ = shared.rt_material_generation;
-      material_count_ = 0;
-    }
-    const size_t places_bytes = tables.places.size() * dlaa_bridge::RT_CONSTANT_ROW_BYTES;
-    std::memcpy(data + PLACES_OFFSET, tables.places.data(), places_bytes);
-    list->CopyBufferRegion(places_.Get(), 0, uploads_[slot].buffer.Get(), PLACES_OFFSET, places_bytes);
-    std::vector<ID3D12Resource*> copied = {places_.Get()};
-    if (const uint32_t count = std::min(shared.rt_material_count, dlaa_bridge::RT_MATERIALS); count > material_count_) {
-      constexpr uint64_t BYTES = sizeof(dlaa_bridge::RtMaterial);
-      const uint64_t offset = MATERIALS_OFFSET + (material_count_ * BYTES);
-      std::memcpy(data + offset, materials_sent_.get() + material_count_, (count - material_count_) * BYTES);
-      list->CopyBufferRegion(materials_.Get(), material_count_ * BYTES, uploads_[slot].buffer.Get(), offset, (count - material_count_) * BYTES);
-      copied.push_back(materials_.Get());
-      material_count_ = count;
-    }
-    Barriers(list, copied, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE);
+    SendMaterials(list, uploads_[slot], shared, materials_sent_.get(), tables.places);
   }
+
+  // The see-through layers' surfaces (rt_layer_scene.hpp), behind a trace and with nothing of what is kept here for it: the new materials go to
+  // the card by the caller's `upload`, a WriteJobs of its own and rt_material_draws' constants come back. The caller has looked that each fits.
+  struct LayerJobs {
+    D3D12_GPU_VIRTUAL_ADDRESS jobs = 0;
+    std::array<uint32_t, 2> constants = {};  // the first in the ring, how many
+  };
+  LayerJobs BeginLayers(ID3D12GraphicsCommandList* list, const Upload& upload, const dlaa_bridge::Shared& shared, const MaterialTables& tables) {
+    const auto count = static_cast<uint32_t>(tables.surfaces.size());
+    if (ring_next_ + count > RING_SURFACES) {
+      ring_next_ = 1;
+    }
+    const uint32_t first = std::exchange(ring_next_, ring_next_ + count);
+    SendMaterials(list, upload, shared, tables.materials.get(), tables.places);
+    std::memcpy(upload.data + JOBS_OFFSET, tables.surfaces.data(), count * sizeof(dlaa_bridge::RtSurface));
+    return {.jobs = upload.buffer->GetGPUVirtualAddress() + JOBS_OFFSET, .constants = {first, count}};
+  }
+  // That list did not run: its materials are not on the card.
+  // For them: whether the add-on's buffers that they need are open, and the entries behind the trace's own moving ones.
+  [[nodiscard]] bool TakesLayers(const dlaa_bridge::Shared& shared) const { return frame_ && room_.entries && shared_[0] && shared_generation_ == shared.rt_values_generation; }
+  [[nodiscard]] uint32_t EntriesLeft() const { return MOVING_ENTRIES - moving_entries_; }
+  [[nodiscard]] uint32_t FirstEntryLeft() const { return (capacity_ * 2) + moving_entries_; }
 
   // The ring's number for a placed draw's RtPlacement::surface, 0: none. A blend of textures takes its place among the blends' constants,
   // one for each mesh (its record) and material [OURS OP-290: Remix's surface holds every constant itself; a blend's 416 bytes beside each placed
@@ -494,10 +505,28 @@ class HitMaterialData {
   static_assert(sizeof(Frame) == 64);
   static_assert(GROUND_OFFSET + (GROUND_CONSTANTS * 16) <= JOBS_OFFSET);
   static_assert(GROUND_CONSTANT_REGISTERS * 16 == dlaa_bridge::RT_GROUND_CONSTANT_BYTES && GROUND_MAP_COUNT == dlaa_bridge::RT_GROUND_MAPS);
-  struct Upload {
-    ComPtr<ID3D12Resource> buffer;
-    uint8_t* data = nullptr;
-  };
+  // The places and the materials that are new since the last request, by `upload` (UPLOAD_BYTES at least).
+  void SendMaterials(ID3D12GraphicsCommandList* list, const Upload& upload, const dlaa_bridge::Shared& shared, const dlaa_bridge::RtMaterial* materials,
+                     const std::vector<std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES>>& places) {
+    if (material_generation_ != shared.rt_material_generation) {
+      material_generation_ = shared.rt_material_generation;
+      material_count_ = 0;
+    }
+    const size_t places_bytes = places.size() * dlaa_bridge::RT_CONSTANT_ROW_BYTES;
+    std::memcpy(upload.data + PLACES_OFFSET, places.data(), places_bytes);
+    list->CopyBufferRegion(places_.Get(), 0, upload.buffer.Get(), PLACES_OFFSET, places_bytes);
+    std::vector<ID3D12Resource*> copied = {places_.Get()};
+    if (const uint32_t count = std::min(shared.rt_material_count, dlaa_bridge::RT_MATERIALS); count > material_count_) {
+      constexpr uint64_t BYTES = sizeof(dlaa_bridge::RtMaterial);
+      const uint64_t offset = MATERIALS_OFFSET + (material_count_ * BYTES);
+      std::memcpy(upload.data + offset, materials + material_count_, (count - material_count_) * BYTES);
+      list->CopyBufferRegion(materials_.Get(), material_count_ * BYTES, upload.buffer.Get(), offset, (count - material_count_) * BYTES);
+      copied.push_back(materials_.Get());
+      material_count_ = count;
+    }
+    Barriers(list, copied, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE);
+  }
+
   static constexpr D3D12_RESOURCE_STATES READ_STATE = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
   // rt_material_draws.hlsl Job's in RtSurface::padding.
   static constexpr size_t JOB_BLEND = 0;
@@ -569,7 +598,8 @@ class HitMaterialData {
   // Those of the add-on's buffers that a shader reads.
   void ReadShared() const {
     Read(14, shared_[1].Get(), 16, dlaa_bridge::RT_INSTANCE_VALUES * (dlaa_bridge::RT_INSTANCE_VALUE_BYTES / 16));
-    Read(15, shared_[2].Get(), 16, dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES / 16);
+    // As long as the add-on made it: the see-through layers' stand behind the ground's (RT_LAYER_CONSTANTS_FIRST).
+    Read(15, shared_[2].Get(), 16, static_cast<UINT>(((shared_[2] && !SigmaFault(L"layer_constants")) ? shared_[2]->GetDesc().Width : dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES) / 16));
     Read(26, shared_[3].Get(), dlaa_bridge::RT_VERTEX_VALUE_BYTES, dlaa_bridge::RT_MOVING_VALUES);
   }
   void Written(UINT shader_register, ID3D12Resource* resource, UINT stride, UINT count) const {

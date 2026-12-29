@@ -74,6 +74,9 @@ cbuffer Paths : register(b3) {
   float4 late_unproject[4];
   uint late_layer;  // rt_late_surface.hlsli LATE_SOLID
 #endif
+#if defined(SEE_THROUGH)
+  uint see_through_layers;  // the most of them a pixel gets: 4 or 8 (rt_see_through.hlsl)
+#endif
 };
 
 // Whether this thread's path fills SHaRC's cache (rt_sharc_update.hlsli) or reads it: a word of the build, but where one dispatch traces

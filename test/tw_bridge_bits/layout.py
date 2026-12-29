@@ -8,7 +8,9 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v116's block read as v114's", "  if (version >= 116) return sizeof(Shared);\n", ""),
+  ("v119's block read as v118's", "  if (version >= RT_LAYERS_VERSION) return sizeof(Shared);\n", ""),
+  ("v118's block read as v116's", "  if (version >= RT_SEE_THROUGH_VERSION) return offsetof(Shared, rt_layer_corners);\n", ""),
+  ("v116's block read as v114's", "  if (version >= RT_PIECES_VERSION) return offsetof(Shared, rt_see_through);\n", ""),
   ("v114's block read as v113's", "  if (version >= 114) return offsetof(Shared, rt_pieces);  // RT_LATE_TORCHES_VERSION's; v115: no bytes\n", ""),
   ("v113's block read as v111's", "  if (version >= RT_LATE_REFLECTION_VERSION) return offsetof(Shared, rt_late_torches);\n", ""),
   ("v111's block read as v107's", "  if (version >= RT_LATE_BOUNCE_VERSION) return offsetof(Shared, rt_late_reflection);  // v112: no bytes\n", ""),

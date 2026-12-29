@@ -89,6 +89,7 @@ namespace {
 namespace dlaa_bridge = twattila::dlaa_bridge;
 using twattila::dlaa_helper::ArgumentsLayout;
 using twattila::dlaa_helper::CORNER_PIECE_SHIFT;
+using twattila::dlaa_helper::CORNER_LAYERS_PIECE;
 using twattila::dlaa_helper::CORNER_PIECES;
 using twattila::dlaa_helper::CORNER_PLACES_OFFSET;
 using twattila::dlaa_helper::CORNER_STREAMED_PIECE;
@@ -639,7 +640,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
     std::vector<bool> left_out;  // by instance
   };
   const std::span<const Draw> kinds = severed ? std::span<const Draw>(SEVERED_DRAWS) : std::span<const Draw>(DRAWS);
-  Scene scene = {.compact = true, .piece = (seed % 3 == 1) ? 0u : Pick(CORNER_STREAMED_PIECE, CORNER_PIECES - 1), .severed = severed};
+  Scene scene = {.compact = true, .piece = (seed % 3 == 1) ? 0u : Pick(CORNER_STREAMED_PIECE, CORNER_LAYERS_PIECE - 1), .severed = severed};
   std::vector<uint8_t> sets;
   std::vector<Made> draws;
   uint32_t slots = 3;

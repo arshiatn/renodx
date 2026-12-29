@@ -9,8 +9,8 @@
 
 #include "./rt_corner_places.h"
 
-// 16 bytes a corner: x, y, z, and a leaf's UV as two halves or a soldier's cut (../rt_capture.hlsli RtSevered). The helper's own piece, an empty
-// one, then the game's [NV: RTXPT DonutGeometryHelpers.hlsli:149-150: raw buffers of one array, by a non-uniform index].
+// 16 bytes a corner: x, y, z, and a leaf's UV as two halves or a soldier's cut (../rt_capture.hlsli RtSevered). The helper's own
+// two, the game's, then the see-through layers' [NV: RTXPT DonutGeometryHelpers.hlsli:149-150: raw buffers of one array, by a non-uniform index].
 ByteAddressBuffer scene_pieces[CORNER_PIECES] : register(t53);
 
 // The four words of the corner at `place`.

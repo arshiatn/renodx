@@ -55,6 +55,7 @@ struct ValuesShaders {
   std::array<std::span<const uint8_t>, 2> rest;  // a tree's still copy: along the ground, upright
   std::span<const uint8_t> rows;
   std::span<const uint8_t> upright_rows;
+  std::span<const uint8_t> drawn;  // what the game may blend, as it draws it, sway and shrink included (see_through_capture.hpp)
   bool is_depth_draw = false;  // the material comes with a later draw of the same thing, whose pixel shader is one of ROCK_MATERIALS
 };
 
@@ -91,6 +92,8 @@ class Surfaces {
     Streamed rows;
     Streamed upright_rows;
     Streamed instances;  // of what moves: `rows`, but of a layout whose hits need no rows their values alone
+    Streamed drawn;      // with Install's `layers` alone, as the next
+    Streamed drawn_instances;
     bool is_depth_draw = false;
   };
   struct Writer {
@@ -133,11 +136,12 @@ class Surfaces {
   // Light Through Leaves, every present: 0 to 1.
   std::atomic<float> leaf_light = 0.f;
 
-  // Before the game makes its shaders.
-  void Install(std::span<const ValuesShaders> values, std::span<const uint8_t> constants_shader) {
+  // Before the game makes its shaders. `layers`: the see-through layers are streamed for rays of their own (see_through_capture.hpp).
+  void Install(std::span<const ValuesShaders> values, std::span<const uint8_t> constants_shader, bool layers = false) {
     rt_material::Install();
     values_ = values;
     constants_code_ = constants_shader;
+    layers_ = layers;
   }
 
   // Whether this frame's draws carry their materials: `hits`: its request has paths or reflections; `corners`: Smooth Shadow Edges needs the triangles'
@@ -522,13 +526,26 @@ class Surfaces {
     return kept;
   }
 
+  // Of a see-through layer's draw, the `number`th of its frame: its corners' values start at `first_value`, `instance_corners` an instance.
+  [[nodiscard]] static dlaa_bridge::RtSurface LayerSurface(const Look& look, uint32_t number, uint32_t first_value, uint32_t instance_corners) {
+    return {.material = look.material,
+            .constants_first = (dlaa_bridge::RT_LAYER_CONSTANTS_FIRST / 16) + (number * dlaa_bridge::RT_SURFACE_REGISTERS),
+            .registers = look.registers,
+            .places_row = look.writer->places_row,
+            .layout = static_cast<uint32_t>(look.layout),
+            .first_value = first_value,
+            .instance_corners = instance_corners};
+  }
+
   // Streams the draw's constants out, and copies those of the frame that no draw of it has brought yet. The game's topology is a point
   // list already, no pixel shader is bound; the shaders and the stream output are left to the caller to put back.
   void WriteConstants(ID3D11DeviceContext* native, const Draw& draw) {
-    if (draw.writer == nullptr) return;  // none, or a rock's until its material draw
-    const Map& map = draw.writer->map;
-    if (const auto& surface = SurfaceOf(draw.number); surface.registers != 0) {
-      StreamRegisters(native, *draw.writer, constants_.Get(), surface.constants_first * 16);
+    if (draw.writer != nullptr) WriteConstants(native, *draw.writer, SurfaceOf(draw.number));  // null: none, or a rock's until its material draw
+  }
+  void WriteConstants(ID3D11DeviceContext* native, const Writer& writer, const dlaa_bridge::RtSurface& surface) {
+    const Map& map = writer.map;
+    if (surface.registers != 0) {
+      StreamRegisters(native, writer, constants_.Get(), surface.constants_first * 16);
     }
     if ((frame_written_ & OWN_VALUES_WRITTEN) == 0) {
       frame_written_ |= OWN_VALUES_WRITTEN;
@@ -582,6 +599,11 @@ class Surfaces {
             .capture_values = capture_values,
             .added_corners = added_corners,
             .ground = ground_};
+  }
+
+  // Beside a late request, for the see-through layers' surfaces: the lists alone, the buffers are those of the frame's trace.
+  [[nodiscard]] dlaa_bridge::MaterialRequest LayerRequest() const {
+    return {.values_generation = values_generation_, .material_generation = material_generation_, .materials = records_, .places = place_rows_};
   }
 
   // As the frame's captures (Shared::rt_capture_surfaces, rt_capture_values).
@@ -737,7 +759,7 @@ class Surfaces {
     };
     share(dlaa_bridge::RT_VERTEX_VALUES * dlaa_bridge::RT_VERTEX_VALUE_BYTES, &vertex_values_, &handles_[0]);
     share(dlaa_bridge::RT_INSTANCE_VALUES * dlaa_bridge::RT_INSTANCE_VALUE_BYTES, &instance_values_, &handles_[1]);
-    share(dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES, &constants_, &handles_[2]);
+    share(dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES + (layers_ ? dlaa_bridge::RT_LAYER_DRAWS * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES : 0u), &constants_, &handles_[2]);
     share(dlaa_bridge::RT_MOVING_VALUES * dlaa_bridge::RT_VERTEX_VALUE_BYTES, &moving_values_, &handles_[3]);
     ++values_generation_;
     if (has_shaders && SUCCEEDED(failure)) return true;
@@ -776,6 +798,10 @@ class Surfaces {
       stream(values.rest[1], CORNER, CORNER_STRIDES, &made.rest[1]);
       stream(values.rows, ROWS, ROWS_STRIDES, &made.rows);
       stream(values.upright_rows, ROWS, ROWS_STRIDES, &made.upright_rows);
+      if (layers_ && !values.drawn.empty()) {
+        stream(values.drawn, CORNER, CORNER_STRIDES, &made.drawn);
+        stream(values.rows, INSTANCE, INSTANCE_STRIDE, &made.drawn_instances);
+      }
       if (values.layout == Layout::RIGID) {
         made.instances = made.rows;
       } else if (!values.capture.empty()) {
@@ -936,6 +962,7 @@ class Surfaces {
 
   std::span<const ValuesShaders> values_;
   std::span<const uint8_t> constants_code_;
+  bool layers_ = false;
   bool on_ = false;
   bool stale_ = false;  // off by the player in this scene: it comes in anew with the materials (Begin)
   uint32_t helper_ = 0;

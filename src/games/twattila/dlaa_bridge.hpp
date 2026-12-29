@@ -227,6 +227,17 @@ struct DiRequest {
 
 // A late request (v72, late_light.hpp): the frame's trace, its render size, rt_positions.cs_5_0.hlsl's inverse_view_projection of
 // the frame, RT_LATE_*.
+// The see-through layers' draws of the frame (Shared::rt_layer_corners and on), of `materials` the lists alone.
+struct LayerScene {
+  uint64_t corners = 0;
+  uint64_t values = 0;
+  uint32_t generation = 0;
+  uint32_t corner_count = 0;
+  std::span<const RtLayerDraw> draws;
+  std::span<const RtSurface> surfaces;  // as `draws`
+  MaterialRequest materials;
+};
+
 struct LateRequest {
   uint64_t frame = 0;
   std::array<uint32_t, 2> size = {};
@@ -235,6 +246,8 @@ struct LateRequest {
   bool bounced = false;  // the bounce on them too (Shared::rt_late_bounced), into `rt_late_bounce`
   bool reflected = false;  // the reflection on them too (Shared::rt_late_reflected), into `rt_late_reflection`
   bool torched = false;  // the torches on them too (Shared::rt_late_torched), into `rt_late_torches`
+  uint32_t see_through_layers = 0;  // RT_LATE_SEE_THROUGH's (Shared::rt_see_through_layers), into `rt_see_through`
+  LayerScene layers;
 };
 
 // A reflections request (v8, rt_scene.hpp at the game's reflection pass): the render size, RT_REFLECTIONS and / or
@@ -340,6 +353,7 @@ struct PrepareOptions {
   bool late_bounce = false;
   bool late_reflection = false;
   bool late_torches = false;
+  bool see_through = false;  // with `late_light`: `bridge.rt_see_through` and the two behind it (Shared::rt_see_through)
   bool water_lobe = false;  // `bridge.rt_water_lobe` (Far Water From Waves), with ray tracing
   // `bridge.rt_volume_light` and the three after it (torch light for smoke), with ray tracing: the store's cells across and down
   // and its slices (VolumeCells; 0: none).
@@ -634,6 +648,10 @@ struct Bridge {
   Texture rt_late_bounce;
   Texture rt_late_reflection;
   Texture rt_late_torches;
+  // PrepareOptions::see_through's (v118), all three or none.
+  Texture rt_see_through;
+  Texture rt_see_through_alpha;
+  Texture rt_see_through_depth;
   DrawnTexture rt_water_lobe;  // PrepareOptions::water_lobe's (v79); empty where it could not be made
   // Ray Reconstruction's optional inputs (v25), the bits of `rr_extra` that asked for them.
   std::array<Texture, RR_EXTRA_INPUTS> rr_extra_textures;
@@ -1407,6 +1425,9 @@ struct SharedSet {
   uint64_t rt_late_bounce = 0;
   uint64_t rt_late_reflection = 0;
   uint64_t rt_late_torches = 0;
+  uint64_t rt_see_through = 0;
+  uint64_t rt_see_through_alpha = 0;
+  uint64_t rt_see_through_depth = 0;
   uint64_t rt_water_lobe = 0;
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
@@ -1495,6 +1516,9 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_late_bounce = set.rt_late_bounce;
   shared.rt_late_reflection = set.rt_late_reflection;
   shared.rt_late_torches = set.rt_late_torches;
+  shared.rt_see_through = set.rt_see_through;
+  shared.rt_see_through_alpha = set.rt_see_through_alpha;
+  shared.rt_see_through_depth = set.rt_see_through_depth;
   shared.rt_water_lobe = set.rt_water_lobe;
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
@@ -1647,7 +1671,8 @@ inline auto SetTextures() {
                                         &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze, &bridge.fg_hud_alpha,
                                         &bridge.rt_late_depth, &bridge.rt_late_surface,
                                         &bridge.rt_late_visibility, &bridge.rt_late_tint, &bridge.rt_water_lobe,
-                                        &bridge.rt_late_material, &bridge.rt_late_drawn, &bridge.rt_late_bounce, &bridge.rt_late_reflection, &bridge.rt_late_torches});
+                                        &bridge.rt_late_material, &bridge.rt_late_drawn, &bridge.rt_late_bounce, &bridge.rt_late_reflection, &bridge.rt_late_torches,
+                                        &bridge.rt_see_through, &bridge.rt_see_through_alpha, &bridge.rt_see_through_depth});
 }
 
 // The bridge's device is going away (OnDestroyDevice checks that it is): the shared objects with it (the helper reopens the
@@ -1722,6 +1747,9 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_late_bounce = {};
   bridge.rt_late_reflection = {};
   bridge.rt_late_torches = {};
+  bridge.rt_see_through = {};
+  bridge.rt_see_through_alpha = {};
+  bridge.rt_see_through_depth = {};
   bridge.rt_water_lobe = {};
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
@@ -1870,6 +1898,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.late_bounce = options.late_bounce && options.late_light;
   options.late_reflection = options.late_reflection && options.late_light && guides;
   options.late_torches = options.late_torches && options.late_light && options.torch_di;
+  options.see_through = options.see_through && options.late_light;
   options.bounce = (options.bounce || RecorderAsked()) && ray_tracing;
   options.light_mask = (options.light_mask || RecorderAsked()) && ray_tracing;
   options.tint = (options.tint || RecorderAsked()) && ray_tracing;
@@ -2023,6 +2052,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_late_bounce = {};
     bridge.rt_late_reflection = {};
     bridge.rt_late_torches = {};
+    bridge.rt_see_through = {};
+    bridge.rt_see_through_alpha = {};
+    bridge.rt_see_through_depth = {};
     bridge.rt_water_lobe = {};
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
@@ -2580,6 +2612,16 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       let_handles_go({&shared.rt_late_material, &shared.rt_late_drawn});
     }
   }
+  if (options.see_through
+      && (!bridge.rt_late_tint.texture || !make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_see_through, &shared.rt_see_through)
+          || !make(DXGI_FORMAT_R8G8_UNORM, &bridge.rt_see_through_alpha, &shared.rt_see_through_alpha)
+          || !make(DXGI_FORMAT_R32_FLOAT, &bridge.rt_see_through_depth, &shared.rt_see_through_depth))) {
+    bridge.rt_see_through = {};
+    bridge.rt_see_through_alpha = {};
+    bridge.rt_see_through_depth = {};
+    let_handles_go({&shared.rt_see_through, &shared.rt_see_through_alpha, &shared.rt_see_through_depth});
+    renodx::utils::log::w("[Total War] DLAA: the see-through layers' textures could not be made: blended leaves and grass keep the game's light.", unmade);
+  }
   if (options.water_lobe) {
     const size_t transferred_before = transferred_count;
     if (!make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_water_lobe, &shared.rt_water_lobe)) {
@@ -2898,6 +2940,19 @@ inline void ReadMemory(bool traced) {
   }
 }
 
+// The materials and rows of places that the helper's block does not hold yet: a material stays as it is under its number.
+inline void WriteMaterials(const MaterialRequest& materials) {
+  auto& data = *bridge.material_data;
+  if (std::exchange(bridge.material_generation, materials.material_generation) != materials.material_generation) {
+    bridge.material_count = 0;
+  }
+  const auto count = static_cast<uint32_t>(std::min<size_t>(materials.materials.size(), RT_MATERIALS));
+  const uint32_t known = std::min(bridge.material_count, count);
+  std::copy_n(materials.materials.begin() + known, count - known, data.materials + known);
+  bridge.material_count = count;
+  std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
+}
+
 }  // namespace internal
 
 // Before the game's GPU writes the shared textures (the DLAA inputs, the frame generation frames) on `context`: the
@@ -3038,14 +3093,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     const bool has_materials = bridge.material_data != nullptr && !(materials.surfaces.empty() && materials.moving_surfaces.empty());
     if (has_materials) {
       auto& data = *bridge.material_data;
-      if (std::exchange(bridge.material_generation, materials.material_generation) != materials.material_generation) {
-        bridge.material_count = 0;
-      }
-      const auto count = static_cast<uint32_t>(std::min<size_t>(materials.materials.size(), RT_MATERIALS));
-      const uint32_t known = std::min(bridge.material_count, count);
-      std::copy_n(materials.materials.begin() + known, count - known, data.materials + known);
-      bridge.material_count = count;
-      std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
+      internal::WriteMaterials(materials);
       std::copy_n(materials.surfaces.begin(), std::min<size_t>(materials.surfaces.size(), RT_SURFACES), data.surfaces);
       std::copy_n(materials.moving_surfaces.begin(), std::min<size_t>(materials.moving_surfaces.size(), RT_MOVING_SURFACES), data.surfaces + RT_SURFACES);
     }
@@ -3379,9 +3427,11 @@ inline bool TraceDi(ID3D11DeviceContext* context, const DiRequest& request) {
 
 // The sun on the late surfaces drawn into `bridge.rt_late_depth` / `rt_late_surface`, in the helper into `rt_late_visibility` /
 // `rt_late_tint`, which the game's GPU then waits for; false: no answer in this frame. Where the request asks the bounce, the
-// reflection or the torches, the add-on has cleared `rt_late_bounce`, `rt_late_reflection` or `rt_late_torches` before it.
+// reflection or the torches, the add-on has cleared `rt_late_bounce`, `rt_late_reflection` or `rt_late_torches` before it. RT_LATE_SEE_THROUGH:
+// the see-through layers' light, from `rt_see_through_alpha` and `rt_see_through_depth` into `rt_see_through`, which says itself where it is one.
 inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) {
-  if (!bridge.ray_tracing || !bridge.rt_late_tint.texture) return false;
+  const Texture& answer = (request.layer == RT_LATE_SEE_THROUGH ? bridge.rt_see_through : bridge.rt_late_tint);
+  if (!bridge.ray_tracing || !answer.texture) return false;
   const bool reflected = request.reflected && bridge.rt_late_reflection.texture;
   const bool traced = internal::Request(context, TRACE_LATE, [&](Shared* shared) {
     shared->fg_request = 0;
@@ -3394,6 +3444,24 @@ inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) 
     shared->rt_late_bounced = (request.bounced && bridge.rt_late_bounce.texture) ? 1u : 0u;
     shared->rt_late_reflected = reflected ? 1u : 0u;
     shared->rt_late_torched = (request.torched && bridge.rt_late_torches.texture) ? 1u : 0u;
+    shared->rt_see_through_layers = request.see_through_layers;
+    const LayerScene& layers = request.layers;
+    const bool has_layers = bridge.material_data != nullptr && !layers.draws.empty();
+    shared->rt_layer_draw_count = has_layers ? static_cast<uint32_t>(layers.draws.size()) : 0u;
+    if (has_layers) {
+      // The trace's own moving surfaces, which stood there, the helper has copied before it answered it.
+      std::ranges::copy(layers.surfaces, bridge.material_data->surfaces + RT_SURFACES);
+      internal::WriteMaterials(layers.materials);
+      shared->rt_values_generation = layers.materials.values_generation;
+      shared->rt_material_generation = layers.materials.material_generation;
+      shared->rt_material_count = bridge.material_count;
+      shared->rt_place_row_count = static_cast<uint32_t>(std::min<size_t>(layers.materials.places.size(), RT_CONSTANT_ROWS));
+      shared->rt_layer_corners = layers.corners;
+      shared->rt_layer_values = layers.values;
+      shared->rt_layer_generation = layers.generation;
+      shared->rt_layer_corner_count = layers.corner_count;
+      std::ranges::copy(layers.draws, shared->rt_layer_draws);
+    }
   });
   bridge.late_reflection_written = bridge.late_reflection_written || (traced && reflected);
   return traced;

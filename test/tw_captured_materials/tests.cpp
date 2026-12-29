@@ -41,6 +41,11 @@
 //        whole one it is a compact draw without a surface. CONTROL: a unit is a compact draw by then. Faults: joins, joins_surface, flag_compact,
 //        flag_corners, cart_corners, cart_rows, flag_limit, flag_share, corners_unasked, material_unasked, layout_unasked, constants_unasked,
 //        words_unasked, cut_unasked, rope_rows, list_asked, run_first, cart_alone, full_goes_on, things_limit, look_early, sizes_as_others.
+// layers  the same draws once more for the see-through layers' own rays (see_through_capture.hpp): corners, values, instances' words and constants of a
+//        leaf's draw and a grass one, the request, all bindings back, no room, a helper that opens, the buffers' end; not asked for: nothing.
+//        NVIDIA room: none, it asks for the wiring of Attila's own draws. Faults: layer_place, layer_constants, layer_state, layer_mark, layer_opening, layer_always.
+//        With the corners in the shared pieces (rt_pieces.hpp), as with every player of Attila 64: the layers have the draw, the main scene has it not.
+//        Fault: layer_pieces.
 // The materials come while the scene stands (R-2987), by the helper's word:
 // joins  twelve houses, two trees (one stands upright, one along the ground) and a blend stand without them, then they come: no capture goes out,
 //        each mesh gets its own corners' values once, beside its draw, and its material in that frame. Faults: a_triangle_off, wrong_rest.
@@ -561,12 +566,12 @@ int main(int argc, char** arguments) {
       {.hash = OWN_TERRAIN_BLEND, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_terrain_blend_sm3_values},
       {.hash = OWN_WIND_BLEND, .layout = material::Layout::BLEND, .capture = __rt_capture_rigid_blend_wind_sm3_values},
       {.hash = shaders[FAR_LEAF].hash, .layout = material::Layout::LEAF, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
-      {.hash = shaders[NEAR_LEAF].hash, .layout = material::Layout::LEAF, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = shaders[NEAR_LEAF].hash, .layout = material::Layout::LEAF, .capture = code_of(corner_values_code), .rows = code_of(row_values_code), .drawn = code_of(corner_values_code)},
       {.hash = shaders[FAR_GRASS].hash, .layout = material::Layout::GRASS, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
-      {.hash = shaders[NEAR_GRASS].hash, .layout = material::Layout::GRASS, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = shaders[NEAR_GRASS].hash, .layout = material::Layout::GRASS, .capture = code_of(corner_values_code), .rows = code_of(row_values_code), .drawn = code_of(corner_values_code)},
   }};
   material::surfaces.row = 1.f;
-  material::surfaces.Install(values, __rt_surface_constants);
+  material::surfaces.Install(values, __rt_surface_constants, true);
   core::InstallScene(shaders, {.camera = [](ID3D11Buffer*, core::Camera*) { return true; },
                                .render_size = [] { return std::array<UINT, 2>{WIDTH, HEIGHT}; }});
   auto& runtime = core::internal::runtime;
@@ -581,6 +586,7 @@ int main(int argc, char** arguments) {
 
   const auto present = [] { core::Update({.sun_shadows = true, .reflections = true, .sprite_shadows = true}); };
   bool target = false;  // the draws are G-buffer draws, else depth draws
+  bool pipeline_kept = true;  // what the game had bound at each draw stands behind its capture
   // One draw of `object` by shaders[`shader`], with `look` and writers[`writer`] or (null) the unknown writer: the captures it added.
   const auto draw = [&](const Object& object, size_t shader, const Look* look, size_t writer = 1, ID3D11InputLayout* bound_layout = nullptr, UINT instances = 1,
                         D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3D11Buffer* bound_indices = nullptr) {
@@ -616,7 +622,42 @@ int main(int argc, char** arguments) {
         .cmd_list = &cmd_list,
         .arguments = {.index_count = object.corners, .instance_count = instances, .first_index = 0, .vertex_offset = object.first_vertex, .first_instance = 0},
         .bound_state_cache = &bound.handle};
+    const auto pipeline_now = [&] {
+      std::array<ComPtr<IUnknown>, 13> now;
+      D3D11_PRIMITIVE_TOPOLOGY now_topology = {};
+      const auto keep = [](ComPtr<IUnknown>* kept, auto* object) { kept->Attach(object); };
+      ID3D11VertexShader* vertex = nullptr;
+      ID3D11GeometryShader* geometry = nullptr;
+      ID3D11PixelShader* pixel = nullptr;
+      ID3D11InputLayout* input = nullptr;
+      ID3D11RasterizerState* raster = nullptr;
+      ID3D11DepthStencilView* depth_view = nullptr;
+      ID3D11RenderTargetView* target_view = nullptr;
+      std::array<ID3D11Buffer*, 4> buffers = {};
+      UINT stride = 0;
+      UINT offset = 0;
+      DXGI_FORMAT format = {};
+      context->VSGetShader(&vertex, nullptr, nullptr);
+      context->GSGetShader(&geometry, nullptr, nullptr);
+      context->PSGetShader(&pixel, nullptr, nullptr);
+      context->IAGetInputLayout(&input);
+      context->RSGetState(&raster);
+      context->OMGetRenderTargets(1, &target_view, &depth_view);
+      context->SOGetTargets(1, &buffers[0]);
+      context->VSGetConstantBuffers(0, 1, &buffers[1]);
+      context->IAGetVertexBuffers(0, 1, &buffers[2], &stride, &offset);
+      context->IAGetIndexBuffer(&buffers[3], &format, &offset);
+      context->IAGetPrimitiveTopology(&now_topology);
+      std::array<ID3D11Buffer*, 1> last = {};
+      context->VSGetConstantBuffers(8, 1, last.data());
+      keep(&now[0], vertex); keep(&now[1], geometry); keep(&now[2], pixel); keep(&now[3], input); keep(&now[4], raster); keep(&now[5], depth_view); keep(&now[6], target_view);
+      for (size_t index = 0; index < buffers.size(); ++index) keep(&now[7 + index], buffers[index]);
+      keep(&now[11], last[0]);
+      return std::pair{now, now_topology};
+    };
+    const auto pipeline_before = pipeline_now();
     core::internal::Capture(command, shaders[shader]);
+    pipeline_kept = pipeline_kept && pipeline_now() == pipeline_before;
     context->ClearState();
     return captures() - before;
   };
@@ -2202,6 +2243,108 @@ int main(int argc, char** arguments) {
   leaf_frame({}, {});
   Bar("materials again: it comes in with its corners", material::surfaces.On() && shared.rt_capture_count == 1 && corners_own(losing));
 
+  cell = "layers";
+  {
+    namespace layers = twattila::see_through_capture;
+    const auto& scene = layers::internal::drawn;
+    const auto left_out = [&](layers::LeftOut reason) { return scene.left_out[static_cast<size_t>(reason)]; };
+    auto& bridge = bridge_api::bridge;
+    Bar("not asked for: no draw of all these is taken, no buffer made", scene.draws.empty() && !layers::internal::buffers.corners && scene.left_out == decltype(scene.left_out){});
+    layers::Install(true);
+    leaf_frame({}, {{leaf, NEAR_LEAF, BLENDED_LEAF}});
+    Bar("no textures for the answer: left out, no buffer", left_out(layers::LeftOut::NO_BUFFERS) == 1 && !layers::LastDrawTaken() && !layers::internal::buffers.corners);
+    const D3D11_TEXTURE2D_DESC answer_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&answer_desc, nullptr, bridge.rt_see_through.texture.ReleaseAndGetAddressOf())));
+    layers::OnPresent();
+    // Each draw streamed as it is drawn: its corners, their values, its instances' words and its constants at the places its record names.
+    const auto taken_whole = [&](uint32_t number, const Object& object, uint32_t instances, float constant) {
+      if (scene.draws.size() <= number) return false;
+      const auto& taken = scene.draws[number];
+      const auto& surface = scene.surfaces[number];
+      const uint32_t corners = object.corners * instances;
+      if (taken.corners != corners || surface.first_value != taken.first_corner || surface.instance_corners != object.corners) return false;
+      if (!values_own(object, number, layers::internal::buffers.values.Get(), taken.first_corner, instances)) return false;
+      const auto places = read_back(layers::internal::buffers.corners.Get(), taken.first_corner, corners);
+      const auto words = read_back(layers::internal::buffers.values.Get(), taken.first_corner * 2, corners * 2);
+      const auto rows = read_back(material::surfaces.InstanceValues(), taken.first_instance * 4, instances * 4);
+      const auto constants = read_back(material::surfaces.constants_.Get(), surface.constants_first, surface.registers);
+      uint32_t wrong = 0;
+      for (uint32_t corner = 0; corner < corners; ++corner) {
+        for (size_t axis = 0; axis < 3; ++axis) wrong += places[corner][axis] != words[(size_t{corner} * 2) + 1][axis] ? 1u : 0u;
+      }
+      for (uint32_t row = 0; row < rows.size(); ++row) wrong += (rows[row][0] != std::bit_cast<uint32_t>(object.number) || rows[row][1] != row % 4 || rows[row][2] != row / 4) ? 1u : 0u;
+      for (const auto& reg : constants) wrong += std::ranges::count_if(reg, [&](uint32_t word) { return word != std::bit_cast<uint32_t>(constant); });
+      std::printf("  layer %u: %u corners from %u, instances from %u, %u registers from %u, %u words wrong\n", number, taken.corners, taken.first_corner, taken.first_instance, surface.registers,
+                  surface.constants_first, wrong);
+      return wrong == 0 && surface.registers != 0;
+    };
+    pipeline_kept = true;
+    weather = weather_of(0.25f);
+    leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
+    const bool taken_leaf = layers::LastDrawTaken();
+    weather = weather_of(0.5f);
+    draw_leaves({{grass, NEAR_GRASS, BLENDED_GRASS, 3}});
+    Bar("a leaf's draw of two instances and a grass one of three, as drawn", taken_leaf && layers::LastDrawTaken() && scene.draws.size() == 2 && taken_whole(0, pair, 2, 0.25f) && taken_whole(1, grass, 3, 0.5f));
+    Bar("all that the game had bound stands behind them", pipeline_kept);
+    const std::vector<bridge_api::RtLayerDraw> drawn(scene.draws);
+    const auto request = [&] {
+      const bool traced = bridge_api::TraceLate(context.Get(), {.frame = runtime.frame, .size = {WIDTH, HEIGHT}, .layer = bridge_api::RT_LATE_SEE_THROUGH, .see_through_layers = 4, .layers = layers::Scene()});
+      layers::EndScene();
+      return traced;
+    };
+    const uint32_t moving_before = shared.rt_moving_surface_count;
+    const uint32_t surfaces_before = shared.rt_surface_count;
+    const bool traced = request();
+    const auto same_draw = [](const bridge_api::RtLayerDraw& a, const bridge_api::RtLayerDraw& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; };
+    Bar("the request names them, their surfaces and materials, and leaves the trace's own counts", traced && shared.rt_layer_draw_count == 2 && shared.rt_layer_corner_count == (pair.corners * 2) + (grass.corners * 3)
+        && std::ranges::equal(drawn, std::span(shared.rt_layer_draws).first(2), same_draw) && shared.rt_layer_corners != 0 && shared.rt_layer_values != 0 && shared.rt_layer_generation == 1
+        && material_data.surfaces[bridge_api::RT_SURFACES].instance_corners == pair.corners && material_data.surfaces[bridge_api::RT_SURFACES + 1].instance_corners == grass.corners
+        && material_data.surfaces[bridge_api::RT_SURFACES + 1].material < shared.rt_material_count && shared.rt_moving_surface_count == moving_before && shared.rt_surface_count == surfaces_before);
+    draw_leaves({{grass, NEAR_GRASS, BLENDED_GRASS}});
+    Bar("the next scene starts at the buffers' start", scene.draws.size() == 1 && scene.draws[0].first_corner == 0);
+    bridge.rt_late_tint.texture = bridge.rt_see_through.texture;
+    Bar("a request for a solid surface names no layer", bridge_api::TraceLate(context.Get(), {.frame = runtime.frame, .size = {WIDTH, HEIGHT}}) && shared.rt_layer_draw_count == 0);
+    bridge.rt_late_tint = {};
+
+    // No room for the draw, its corners or its instances: that one is left out, the others stay.
+    auto& open_scene = layers::internal::drawn;
+    const auto refused = [&](const char* what) {
+      const auto before = scene.draws.size();
+      const uint32_t left = left_out(layers::LeftOut::NO_ROOM);
+      draw_leaves({{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
+      Bar(what, !layers::LastDrawTaken() && scene.draws.size() == before && left_out(layers::LeftOut::NO_ROOM) == left + 1);
+    };
+    open_scene.corners = bridge_api::RT_LAYER_CORNERS - (pair.corners * 2) + 3;
+    refused("a corner too many");
+    open_scene.corners = 0;
+    open_scene.instances = bridge_api::RT_LAYER_INSTANCES - 1;
+    refused("an instance too many");
+    open_scene.instances = 0;
+    open_scene.draws.resize(bridge_api::RT_LAYER_DRAWS);
+    refused("a draw too many");
+    layers::EndScene();
+    open_scene.corners = bridge_api::RT_LAYER_CORNERS - (pair.corners * 2);
+    draw_leaves({{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
+    Bar("CONTROL: the last that fits is taken, to the buffer's end", layers::LastDrawTaken() && taken_whole(0, pair, 2, 0.5f));
+    layers::EndScene();
+    bridge.opening.active = true;
+    draw_leaves({{leaf, NEAR_LEAF, BLENDED_LEAF}});
+    bridge.opening.active = false;
+    Bar("while the helper opens nothing is written", !layers::LastDrawTaken() && scene.draws.empty() && left_out(layers::LeftOut::HELPER_BUSY) == 1);
+    for (uint32_t frame = 0; frame <= 601; ++frame) layers::OnPresent();
+    Bar("600 frames without a draw: the buffers go", !layers::internal::buffers.corners);
+    core::internal::host.corner_pieces = true;
+    for (uint32_t frame = 0; frame < 8 && !core::internal::InPieces(); ++frame) leaf_frame({}, {});
+    REQUIRE(core::internal::InPieces());
+    leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
+    Bar("with the shared pieces: the layers have the draw", layers::LastDrawTaken() && scene.draws.size() == 1 && taken_whole(0, pair, 2, 0.5f));
+    layers::EndScene();
+    leaf_frame({}, {});
+    Bar("and the main scene's next request has it not", shared.rt_capture_count == 0);
+    core::internal::host.corner_pieces = false;
+    layers::Install(false);
+    bridge.rt_see_through = {};
+  }
   target = false;
   cell = "pieces";
   const Object stood = object_of(5007.f, 33);

@@ -70,5 +70,9 @@ static_assert(offsetof(Shared, rt_geo_normal) == 964968 && sizeof(Shared::rt_geo
 static_assert(RT_SCENE_MOTION_DEPTH == 16384 && RT_SCENE_RESET == 32768);
 static_assert(SharedBytes(SMOOTH_EDGES_VERSION - 1) == 1200352 && SharedBytes(SMOOTH_EDGES_VERSION) == 1200360 && offsetof(Shared, rt_smooth_edges) == 1200352);
 static_assert(SharedBytes(RT_PIECES_VERSION - 1) == 1200424 && SharedBytes(RT_PIECES_VERSION) == 1270624 && offsetof(Shared, rt_pieces) == 1200424);
+static_assert(SharedBytes(RT_SEE_THROUGH_VERSION - 1) == 1270624 && SharedBytes(RT_SEE_THROUGH_VERSION) == 1270656 && offsetof(Shared, rt_see_through) == 1270624
+              && offsetof(Shared, rt_see_through_layers) == 1270648);
+static_assert(SharedBytes(RT_LAYERS_VERSION - 1) == 1270656 && SharedBytes(RT_LAYERS_VERSION) == 1287072 && offsetof(Shared, rt_layer_corners) == 1270656
+              && offsetof(Shared, rt_layer_draws) == 1270688 && sizeof(RtLayerDraw) == 16);
 static_assert(offsetof(Shared, rt_rows_buffer) == 1200920 && offsetof(Shared, rt_piece_test) == 1200952 && offsetof(Shared, rt_piece_answer) == 1200988);
 static_assert(offsetof(Shared, rt_compact_rows) == 1200992 && offsetof(Shared, rt_capture_rows) == 1266528 && sizeof(RtPiece) == 16);

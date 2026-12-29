@@ -124,6 +124,15 @@ $Faults = @(
   @{ Name = 'not_asked'; Cell = 'layouts'; File = 'rt_material_table.hpp'; From = 'LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)'; To = 'LayoutOf(writer->map.family) != layout' },
   # Leaves and grass that the game blends. Wiring: they are left out behind the trace, or for their missing target; the present empties the lists; every
   # blended shader comes along; the frame's values stay those of the draws behind the last trace.
+  # The see-through layers' draws: each from the buffers' start on; the constants where the draw before has its; the stream output left bound; a draw
+  # that has no place is said to be in the rays; written while the helper opens; taken though nobody asks for them.
+  @{ Name = 'layer_place'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = 'const uint32_t first_corner = std::exchange(drawn.corners, drawn.corners + static_cast<uint32_t>(corners));'; To = 'const uint32_t first_corner = 0; drawn.corners += static_cast<uint32_t>(corners);' },
+  @{ Name = 'layer_constants'; Cell = 'layers'; File = 'rt_material_table.hpp'; From = '(number * dlaa_bridge::RT_SURFACE_REGISTERS),'; To = '((number / 2) * dlaa_bridge::RT_SURFACE_REGISTERS),' },
+  @{ Name = 'layer_state'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = '    native_->SOSetTargets(1, output_.GetAddressOf(), &APPEND);'; To = '' },
+  @{ Name = 'layer_mark'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = 'last_taken.store(false, std::memory_order_relaxed);'; To = 'last_taken.store(true, std::memory_order_relaxed);' },
+  @{ Name = 'layer_opening'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = 'if (dlaa_bridge::Opening()) return'; To = 'if (false) return' },
+  @{ Name = 'layer_always'; Cell = 'layers'; From = 'if (late && see_through_capture::Asked()) {'; To = 'if (late) {' },
+  @{ Name = 'layer_pieces'; Cell = 'layers'; From = 'if (late && see_through_capture::Asked()) {'; To = 'if (late && !InPieces() && see_through_capture::Asked()) {' },
   @{ Name = 'early_return'; Cell = 'blended'; From = '      && (shader.blended_pixel_shaders.empty()'; To = '      && (true || shader.blended_pixel_shaders.empty()' },
   @{ Name = 'target_rule'; Cell = 'blended'; From = '  if (!cascade_draw && !late && (('; To = '  if (!cascade_draw && ((' },
   @{ Name = 'emptied'; Cell = 'blended'; From = '  if (runtime.late_frame + 1 != runtime.frame) {'; To = '  {' },
@@ -148,8 +157,8 @@ $Faults = @(
   # frame's later requests read. Not here: the positions' target left empty. Direct3D 11's functional spec (14.5, 14.6) ends all writes at such a target,
   # but the RTX 5090 on driver 595.79 still wrote the values (12-29), so this test can't show it there.
   @{ Name = 'texture_room'; Cell = 'pieces'; From = 'const bool added_room = (in_pieces ?'; To = 'const bool added_room = ((in_pieces && next_vertex + vertex_count <= end_vertex) ?' },
-  @{ Name = 'late_in_pieces'; Cell = 'pieces_late'; From = '|| InPieces() || dlaa_bridge::RecorderAsked())) {'; To = '|| dlaa_bridge::RecorderAsked())) {' },
-  @{ Name = 'recorded_late'; Cell = 'recording'; From = '|| InPieces() || dlaa_bridge::RecorderAsked())) {'; To = '|| InPieces())) {' }
+  @{ Name = 'late_in_pieces'; Cell = 'pieces_late'; From = 'if (late && (InPieces() || dlaa_bridge::RecorderAsked())) return;'; To = 'if (late && dlaa_bridge::RecorderAsked()) return;' },
+  @{ Name = 'recorded_late'; Cell = 'recording'; From = 'if (late && (InPieces() || dlaa_bridge::RecorderAsked())) return;'; To = 'if (late && InPieces()) return;' }
 )
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($Only.Count) {

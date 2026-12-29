@@ -16,7 +16,7 @@ HELPER = "src/games/twattila/dlaa_helper/rt_d3d12.hpp"
 PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "rt_restir_flags"),
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
           ("RT_PIECE_ANSWER_SHIFT", "rt_piece_answer"), ("RT_PIECE_SHIFT", "piece_place"),
-          ("RT_LATE_", "enum:late_layer"), ("RT_VOLUME_", "enum:volume_quality"),
+          ("RT_LATE_", "enum:late_layer"), ("RT_LAYER_", "layer_flags"), ("RT_VOLUME_", "enum:volume_quality"),
           ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("DLSS_REFUSED_", "enum:dlss_refused"), ("FG_BACKEND_", "enum:fg_backend"),  ("FSR_INPUT_", "fsr_inputs"),
           ("RR_LAST_FOG", "rr_last_guides"), ("RR_LAST_GRAY", "rr_last_guides"), ("RR_LAST_ROUGHNESS", "rr_last_guides"),
           ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features"),
@@ -32,7 +32,7 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_
              "RT_SMOKE_TABLE_HEIGHT", "RT_SMOKE_START_ROW", "RT_SMOKE_TORCH_ROW", "RT_SMOKE_ENTRY_ROW", "RT_SMOKE_ROW_WORDS", "RT_SMOKE_ENTRIES",
              # v77's: the two fields of RtPlacement::surface (one holds the word's low 12 bits, the other the rest), sizes, places.
              "ROOM_VERSION", "RT_REFUSED",
-             "MATERIALS_VERSION", "RT_WATER_LOBE_VERSION", "RT_PIECES_VERSION", "RT_PIECES", "RT_FIRST_PIECE", "RT_PIECE_CORNER", "RT_NO_ROWS", "RT_PIECE_TEST_BYTES", "RT_SHARC_FORM_GUIDE", "RT_SHARC_FORM_RTXPT",
+             "MATERIALS_VERSION", "RT_WATER_LOBE_VERSION", "RT_PIECES_VERSION", "RT_SEE_THROUGH_VERSION", "RT_LATE_LAYERS", "RT_LAYERS_VERSION", "RT_LAYER_DRAWS", "RT_LAYER_CORNERS", "RT_LAYER_INSTANCES", "RT_LAYER_CONSTANTS_FIRST", "RT_PIECES", "RT_FIRST_PIECE", "RT_PIECE_CORNER", "RT_NO_ROWS", "RT_PIECE_TEST_BYTES", "RT_SHARC_FORM_GUIDE", "RT_SHARC_FORM_RTXPT",
              "RT_SURFACE_NUMBER", "RT_VALUES_FIRST_SHIFT", "RT_NO_VALUES", "RT_NO_CORNERS", "RT_MATERIALS", "RT_SURFACES",
              "RT_CONSTANT_ROWS", "RT_CONSTANT_ROW_BYTES", "RT_SURFACE_REGISTERS", "RT_VERTEX_VALUE_BYTES", "RT_VERTEX_VALUES",
              "RT_INSTANCE_VALUE_BYTES", "RT_INSTANCE_VALUES", "RT_SURFACE_CONSTANT_BYTES", "RT_MATERIAL_CONSTANT_BYTES", "RT_FRAME_TIME",

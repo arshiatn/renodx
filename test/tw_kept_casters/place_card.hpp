@@ -387,7 +387,7 @@ class Card {
     *data = static_cast<uint8_t*>(mapped);
     return buffer;
   }
-  static constexpr UINT PIECES = 33;  // rt_corner_places.h CORNER_PIECES
+  static constexpr UINT PIECES = 34;  // rt_corner_places.h CORNER_PIECES
   static constexpr UINT PIECE = 5;    // the one that holds the corners
   void MakeRoots() {
     const std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{

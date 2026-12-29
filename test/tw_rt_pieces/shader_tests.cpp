@@ -313,7 +313,7 @@ uint32_t WrongCorners(uint32_t (*corner)(const PlacePool&, uint32_t, uint32_t, u
     const uint32_t first = roll(1u << 25);
     const uint32_t cluster = 3 * roll(1000);
     const uint32_t triangle = roll(128);
-    const uint32_t piece = (own ? half : CORNER_STREAMED_PIECE + roll(CORNER_PIECES - CORNER_STREAMED_PIECE)) << CORNER_PIECE_SHIFT;
+    const uint32_t piece = (own ? half : CORNER_STREAMED_PIECE + roll(CORNER_LAYERS_PIECE - CORNER_STREAMED_PIECE)) << CORNER_PIECE_SHIFT;
     wrong += (corner({.place = piece + first + cluster}, roll(1000), own ? first : piece + first, triangle) != cluster + (3 * triangle)) ? 1 : 0;
   }
   return wrong;
