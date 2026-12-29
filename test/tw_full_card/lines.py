@@ -52,6 +52,31 @@ UVS = "      shared->rt_dynamic_uvs = twattila::dlaa_bridge::RT_DYNAMIC_UVS;\n"
 LOOP = "    // The templates' instances so far, in blocks: the two runs behind the one from triangles.\n"
 GIVEN_BACK = "pool_heaps_.clear();"
 TILES_FIRST = "      if (sets_have_tiles()) return true;\n      free_templates_.Give("
+SHARES = "      for (size_t slot_share = 0; slot_share < SLOTS; ++slot_share) {\n        tiles += PoolTilesFor(POOL_CLUSTER_RECORDS + slot_share, clusters * 16).taken + PoolTilesFor(POOL_CLUSTER_PLACES + slot_share, clusters * 8).taken;\n"
+SHARE_IN = "      uint64_t tiles = share_tiles(sum.clusters);\n"
+STAND = "PoolTilesFor(POOL_SETS, sets_end()).taken + share_tiles(clusters_last);"
+LAST = "    const uint64_t clusters_last = std::exchange(cluster_records_used_, {})[1];"
+BAKES = "      if (ahead) {\n        add_pool(POOL_MICROMAP_UVS, uint64_t{MICROMAP_UVS} * 4);\n"
+BAKED = "micromap_uvs_used + (set.triangles * 3) <= micromap_uvs_most) {"
+BAKES_MOST = "    uint64_t micromap_uvs_most = (card_short ? pool_regions_[POOL_MICROMAP_UVS].mapped / 4 : MICROMAP_UVS);\n"
+HOLE = ".still_triangles = (dynamic ? 0u : still_triangles.Behind(capture.vertex_count / 3)),"
+HOLE_UVS = "? still_uvs.Behind(capture.vertex_count / 3 * 3) : 0u)});"
+BOUND = """        if (card_short
+            && (TakenEnd(free_triangles_, STATIC_TRIANGLES) > still_triangles.taken + card_grants.still_triangles
+                || TakenEnd(free_uvs_, STATIC_UVS) > still_uvs.taken + card_grants.still_corners)) {
+"""
+STEP_FIRST = "        const bool step_first = needed_steps != 0 && !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare);\n"
+STEP_AHEAD = "const uint64_t heap_ahead = (step_first ? 0u : POOL_HEAP_TILES); FreePoolTiles() < tiles + heap_ahead) {"
+BAKES_WAY = "          pools_ahead -= PoolTilesFor(POOL_MICROMAP_UVS, uint64_t{MICROMAP_UVS} * 4).taken;\n"
+BAKES_STAY = "          micromap_uvs_most = pool_regions_[POOL_MICROMAP_UVS].mapped / 4;\n"
+STEP_WHOLE = "&& heap_count_.Fits(heaps * POOL_HEAP_BYTES, allowed)) {"
+ROOM_FIRST = "UseClusterRoom(&made, (heap_ahead ? POOL_HEAP_TILES : pools_need()))"
+STOOD_FIRST = "(tiled_pools_ && !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare)) ? &stood_in_.captures : nullptr);"
+OWED = "        sets_owed_.Refused(frame, (let_go ? own_value_ + 1 : 0));\n"
+OWED_ASKS = "      if (sets_owed_.AskAgain(frame, oldest_held)) {\n        ++set_drops_;\n"
+LET_GO = "        if (let_go) {\n          ++set_drops_;\n        }\n"
+GRANTED_ENDS = "      for (const uint32_t index : card_captures) vertex_end = std::max(vertex_end, request_corners.capture_ends[index]);\n"
+AGAIN = "    } else if (left_out_triangles == 0 && full_card_requests_ != 0 && --full_card_requests_ == 0) {\n"
 PAUSE = "[[nodiscard]] bool OfNeed() const { return FAILED(failure) || (kept != 0 && kept != VIDEO_ROOM_KEPT); }"
 
 
@@ -87,6 +112,33 @@ CHECKS = (
     ("a capture too", SCENE, lambda text: CAPTURE_IN in text, (CAPTURE_IN, "")),
     ("what the scene needs is asked for before what is to spare", SCENE, lambda text: in_order(text, NEEDED_FIRST, "            make(tiles, heaps_allowed_.spare);\n"), (NEEDED_FIRST, "")),
     ("sets on a card without tiles for them: the pool is full, the scene stays", SCENE, lambda text: TILES_FIRST in text, ("      if (sets_have_tiles()) return true;\n", "      return true;\n")),
+    ("every slot's share is asked for, so nobody who comes in by one slot is out again in the next", SCENE,
+     lambda text: SHARES in text and SHARE_IN in part(text, WANT, "\n    };\n"), (SHARES, SHARES.replace("slot_share < SLOTS", "slot_share < 1"))),
+    ("and counts in the sum", SCENE, lambda text: SHARE_IN in part(text, WANT, "\n    };\n"), (SHARE_IN, "      uint64_t tiles = 0;\n")),
+    ("new sets leave those who stand their tiles", SCENE, lambda text: STAND in text and in_order(text, LAST, STAND, "      const uint64_t tiles = pools_need();\n"),
+     (STAND, STAND.replace(" + share_tiles(clusters_last)", ""))),
+    ("nobody leaves the rays for the bakes' UVs", SCENE, lambda text: BAKES in part(text, WANT, "\n    };\n") and text.count("add_pool(POOL_MICROMAP_UVS") == 1,
+     (BAKES, "      add_pool(POOL_MICROMAP_UVS, uint64_t{MICROMAP_UVS} * 4);\n      if (ahead) {\n")),
+    ("the bakes keep to the tiles that are mapped then", SCENE, lambda text: in_order(text, SHORT, BAKES_MOST, BAKED), (BAKED, BAKED.replace("micromap_uvs_most", "MICROMAP_UVS"))),
+    ("by the pools' need alone, before the clusters' is known", SCENE, lambda text: in_order(text, SHORT, BAKES_MOST, CLUSTERS), (BAKES_MOST, "")),
+    ("a still mesh that finds a hole asks for no tile", SCENE, lambda text: HOLE in text, (HOLE, ".still_triangles = (dynamic ? 0u : capture.vertex_count / 3),")),
+    ("nor its UVs", SCENE, lambda text: HOLE_UVS in text, (HOLE_UVS, "? capture.vertex_count : 0u)});")),
+    ("and none is placed behind what was granted", SCENE, lambda text: in_order(text, "free_uvs_.Take(triangles * 3, &placement.uv_offset)", BOUND, "        placement.record = free_records_.back();\n"),
+     (BOUND, "        if (false) {\n")),
+    ("a step for those who wait goes before the pools' heap ahead", SCENE, lambda text: in_order(text, STEP_FIRST, STEP_AHEAD), (STEP_AHEAD, STEP_AHEAD.replace("step_first ? 0u : ", ""))),
+    ("on a card without a heap to spare alone", SCENE, lambda text: STEP_FIRST in text, (STEP_FIRST, "        const bool step_first = needed_steps != 0;\n")),
+    ("and before the bakes' UVs", SCENE, lambda text: in_order(text, STEP_FIRST, BAKES_WAY, "TilesKept(pools_ahead,"), (BAKES_WAY, "")),
+    ("which then stay where they are: else the pools' mapping asks for tiles that the step took, and the scene is lost", SCENE,
+     lambda text: BAKES_WAY + BAKES_STAY in text, (BAKES_STAY, "")),
+    ("its heaps all or none", SCENE, lambda text: STEP_WHOLE in text, (STEP_WHOLE, "&& heap_count_.Fits(POOL_HEAP_BYTES, allowed)) {")),
+    ("the count's room too", SCENE, lambda text: ROOM_FIRST in text, (ROOM_FIRST, "UseClusterRoom(&made)")),
+    ("captures that stand have the front of the own piece on a full card", SCENE, lambda text: STOOD_FIRST in text, (STOOD_FIRST, "nullptr);")),
+    ("a set without a place is remembered", SCENE, lambda text: OWED in text, (OWED, "")),
+    ("and asked for again", SCENE, lambda text: in_order(text, OWED_ASKS, "    for (uint32_t index = 0; index < new_set_count; ++index) {\n"), (OWED_ASKS, OWED_ASKS.replace("        ++set_drops_;\n", ""))),
+    ("the count changes at once only where something was let go", SCENE, lambda text: LET_GO in text, (LET_GO, "        ++set_drops_;\n")),
+    ("the own piece is mapped as far as the captures let in go", SCENE, lambda text: GRANTED_ENDS in text,
+     (GRANTED_ENDS, "      for (const uint32_t capture_end : request_corners.capture_ends) vertex_end = std::max(vertex_end, capture_end);\n")),
+    ("the log says that nothing is left out only when nothing is", SCENE, lambda text: AGAIN in text, (AGAIN, AGAIN.replace("left_out_triangles == 0 && ", ""))),
     ("no heap is given back while the scene lives: nothing that a structure lies in goes away under the rays", SCENE,
      lambda text: not any(f"pool_heaps_{word}" in text for word in (".clear", ".erase", ".pop_back", ".resize", " = ")), (ASKED, ASKED + "      " + GIVEN_BACK + "\n")),
     ("no count by the card's size", SCENE, lambda text: LIMIT in text, (LIMIT, LIMIT.replace("tiled_pools_ || ", ""))),

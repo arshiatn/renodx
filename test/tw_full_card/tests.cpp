@@ -362,6 +362,150 @@ void TestRandom() {
   Check(most, "nothing is left out that still fits");
 }
 
+// A card without a free tile: what is mapped of the still meshes' pool is all there is (36 bytes a triangle, steps of 2 MB).
+void TestHoles() {
+  constexpr uint32_t POOL = 16u << 20;
+  Ranges pool = {.free = {{0, POOL}}};
+  std::vector<uint32_t> towers(20);
+  for (uint32_t& tower : towers) pool.Take(200000, &tower);
+  const uint32_t mapped = 2 * MB * ((uint64_t{TakenEnd(pool, POOL)} * 36 + (2 * MB) - 1) / (2 * MB)) / 36;
+  pool.Give(towers[7], 200000);  // it falls
+  const uint32_t taken = TakenEnd(pool, POOL);
+  const auto fits = [&](const CardSum& sum) { return taken + sum.still_triangles <= mapped; };
+  PoolTrial trial = {.free = pool, .taken = taken};
+  std::vector<CardDraw> ruins;
+  for (const uint32_t triangles : {80000u, 100000u, 60000u}) {
+    ruins.push_back({.key = triangles, .capture = true, .still_triangles = trial.Behind(triangles)});
+  }
+  GrantRoom({}, Stood{}, CardSum{}, fits, &ruins);
+  Check(ruins[0].granted == 1 && ruins[1].granted == 1, "holes: two ruins come into the fallen tower's place on a card without a free tile");
+  Check(ruins[2].granted == 0, "holes: the third finds none left and stays out");
+
+  // Whatever holes a pool has: what the trial counts is the end that first fit really makes, no more and no less.
+  std::mt19937 random(187);
+  bool same = true;
+  for (int round = 0; round < 3000; ++round) {
+    constexpr uint32_t SMALL = 100000;
+    Ranges real = {.free = {{0, SMALL}}};
+    std::vector<std::pair<uint32_t, uint32_t>> held;
+    for (int step = 0; step < 60; ++step) {
+      if (!held.empty() && random() % 100 < 45) {
+        std::swap(held[random() % held.size()], held.back());
+        real.Give(held.back().first, held.back().second);
+        held.pop_back();
+        continue;
+      }
+      const uint32_t count = 1 + (random() % 1500);
+      if (uint32_t place = 0; real.Take(count, &place)) {
+        held.emplace_back(place, count);
+      }
+    }
+    PoolTrial tried = {.free = real, .taken = TakenEnd(real, SMALL)};
+    uint64_t behind = 0;
+    for (uint32_t index = 0; index < 1 + (random() % 6); ++index) {
+      const uint32_t count = 1 + (random() % 1500);
+      uint32_t place = 0;
+      behind += tried.Behind(count);
+      real.Take(count, &place);
+    }
+    same = same && TakenEnd(real, SMALL) == tried.taken + behind;
+  }
+  Check(same, "holes: 3,000 random pools, the end counted is the end that first fit makes");
+}
+
+// The add-on sends every set again when the helper's count changes, all in its next frame; a set in view that finds no place comes each time.
+void TestSetsOwed() {
+  struct Said {
+    uint32_t asked = 0;   // how often all sets were asked for again
+    uint32_t in = 0;      // the frame at which the set found its place (0: never)
+  };
+  const auto play = [](uint32_t frames, uint32_t room_from, uint32_t freed_after) {
+    Said said;
+    SetsOwed owed;
+    bool comes = true;
+    uint64_t held = UINT64_MAX;  // the request whose sets let go the card may still read
+    bool unused = freed_after != 0;
+    for (uint32_t frame = 1; frame <= frames && said.in == 0; ++frame) {
+      if (held != UINT64_MAX && frame >= held + freed_after) held = UINT64_MAX;
+      bool again = false;
+      if (owed.AskAgain(frame, held)) {
+        ++said.asked;
+        again = true;
+      }
+      if (comes) {
+        const bool room = frame >= room_from || (freed_after != 0 && !unused && held == UINT64_MAX);
+        if (room) {
+          owed.retry.Given(frame);
+          said.in = frame;
+        } else {
+          if (unused) {
+            held = frame;
+            ++said.asked;
+            again = true;
+          }
+          owed.Refused(frame, unused ? frame : 0);
+          unused = false;
+        }
+      }
+      comes = again;
+    }
+    return said;
+  };
+  const Said full = play(400, UINT32_MAX, 0);
+  Check(full.asked >= 1 && full.asked <= 3, "sets: one that never fits has all sent again three times at most in 400 frames");
+  const Said late = play(1000, 100, 0);
+  Check(late.in >= 100 && late.in <= 190, "sets: with room again it stands behind the wait, it is not forgotten");
+  const Said freed = play(400, UINT32_MAX, 3);
+  Check(freed.in != 0 && freed.in <= 8, "sets: where unused ones went for it, it stands as soon as their place is free");
+}
+
+// Many plants, none or few of which fit: a mesh is asked for once, whatever number of draws it has.
+void TestPlantsWork() {
+  struct CountedStood {
+    std::set<uint64_t> keys;
+    uint32_t* looks = nullptr;
+    [[nodiscard]] bool contains(uint64_t key) const {
+      ++*looks;
+      return keys.contains(key);
+    }
+  };
+  std::mt19937 random(186);
+  std::vector<CardDraw> draws;
+  for (int index = 0; index < 1000; ++index) draws.push_back({.key = random() % 60, .still_copy = true, .clusters = 1});
+  uint32_t looks = 0;
+  uint32_t asked = 0;
+  GrantRoom({}, CountedStood{.keys = {1, 2, 3}, .looks = &looks}, CardSum{}, [&](const CardSum&) { ++asked; return false; }, &draws);
+  Check(asked <= 60 && looks <= 120, "plants: 1,000 draws of 60 meshes on a short card, each mesh is asked for once");
+
+  // The same draws as mesh after mesh in the order of the first draws, worked out here by itself.
+  bool same = true;
+  for (int round = 0; round < 400; ++round) {
+    std::vector<CardDraw> list;
+    for (uint32_t index = 0; index < 1 + (random() % 60); ++index) list.push_back({.key = random() % 12, .still_copy = true, .clusters = 1 + (random() % 3)});
+    std::set<uint64_t> stood;
+    for (uint64_t key = 0; key < 12; ++key) {
+      if (random() % 5 < 2) stood.insert(key);
+    }
+    const uint64_t most = 1 + (random() % 90);
+    GrantRoom({}, stood, CardSum{}, [&](const CardSum& sum) { return sum.clusters <= most; }, &list);
+    std::set<uint64_t> in;
+    uint64_t clusters = 0;
+    for (const bool before : {false, true}) {
+      std::set<uint64_t> tried;
+      for (const CardDraw& first : list) {
+        if (stood.contains(first.key) != before || !tried.insert(first.key).second) continue;
+        uint64_t mesh = 0;
+        for (const CardDraw& draw : list) mesh += (draw.key == first.key ? draw.clusters : 0);
+        if (clusters + mesh > most) continue;
+        clusters += mesh;
+        in.insert(first.key);
+      }
+    }
+    same = same && std::ranges::all_of(list, [&](const CardDraw& draw) { return draw.granted == (in.contains(draw.key) ? 1u : 0u); });
+  }
+  Check(same, "plants: 400 random lists, the meshes that come in are those of the simple count");
+}
+
 struct NoPieces {
   struct Piece {
     bool buffer = false;
@@ -399,6 +543,59 @@ void TestLeaveOut() {
   }
 }
 
+// The captures' own piece on a full card: mapped to its end by the capes that stand, no tile is free, and new captures come in front of them.
+void TestCapesStay() {
+  using Corners = RequestCorners<NoPieces>;
+  constexpr uint32_t CAPES = 40;
+  constexpr uint32_t CORNERS = 6000;
+  constexpr uint32_t MAPPED = CAPES * CORNERS;
+  const NoPieces pieces = {.held = true};
+  auto shared = std::make_unique<bridge::Shared>();
+  std::unordered_map<uint64_t, uint64_t> stood;
+  for (uint32_t cape = 0; cape < CAPES; ++cape) stood[100 + cape] = 1;
+  for (const uint32_t new_corners : {3000u, 99999u}) {
+    shared->rt_captures[0] = {};
+    shared->rt_captures[0].key = 1;
+    shared->rt_captures[0].vertex_count = new_corners;
+    for (uint32_t cape = 0; cape < CAPES; ++cape) {
+      shared->rt_captures[cape + 1] = {};
+      shared->rt_captures[cape + 1].key = 100 + cape;
+      shared->rt_captures[cape + 1].first_vertex = new_corners + (cape * CORNERS);
+      shared->rt_captures[cape + 1].vertex_count = CORNERS;
+      shared->rt_captures[cape + 1].flags = bridge::RT_DYNAMIC;
+    }
+    const Corners corners(*shared, bridge::RT_PIECES_VERSION, CAPES + 1, true, pieces, 0, &stood);
+    std::vector<CardDraw> draws;
+    for (uint32_t index = 0; index <= CAPES; ++index) {
+      draws.push_back({.key = corners.captures[index].key, .capture = true, .own_first = corners.captures[index].first_vertex, .own_corners = corners.captures[index].vertex_count});
+    }
+    GrantRoom({.captures = stood}, Stood{}, CardSum{}, [](const CardSum& sum) { return sum.own_end <= MAPPED; }, &draws);
+    Check(draws[0].granted == 0 && std::ranges::all_of(draws.begin() + 1, draws.end(), [](const CardDraw& draw) { return draw.granted == 1; }),
+          "capes: all 40 that stand stay in, whatever comes in front of them in the list (" + std::to_string(new_corners) + " corners)");
+  }
+  // Two of one mesh are asked, one stood: the first of them has the front, as GrantRoom counts them.
+  shared->rt_captures[1].key = shared->rt_captures[2].key = 100;
+  const Corners twice(*shared, bridge::RT_PIECES_VERSION, 3, true, pieces, 0, &stood);
+  Check(twice.captures[1].first_vertex == 0 && twice.captures[0].first_vertex == CORNERS && twice.captures[2].first_vertex > twice.captures[0].first_vertex,
+        "capes: of two of one mesh the one that stood has the front");
+  const Corners room(*shared, bridge::RT_PIECES_VERSION, 3, true, pieces, 0);
+  Check(room.captures[0].first_vertex == 0 && room.captures[1].first_vertex < room.captures[2].first_vertex, "capes: on a card with room the places are the request's order");
+}
+
+// The old shared texture: a capture that runs past its end is left out by whoever builds it, and no memory is asked for it.
+void TestPastTheTexture() {
+  using Corners = RequestCorners<NoPieces>;
+  auto shared = std::make_unique<bridge::Shared>();
+  shared->rt_captures[0] = {};
+  shared->rt_captures[0].vertex_count = 300;
+  shared->rt_captures[1] = {};
+  shared->rt_captures[1].first_vertex = Corners::OWN_CORNERS - 3;
+  shared->rt_captures[1].vertex_count = 300;
+  const NoPieces pieces;
+  const Corners corners(*shared, bridge::RT_PIECES_VERSION, 2, false, pieces, 0);
+  Check(corners.end == 300 && corners.capture_ends[1] == 0, "texture: a capture past its end asks for no memory, the end is the others'");
+}
+
 }  // namespace
 
 int main() {
@@ -410,6 +607,11 @@ int main() {
   TestMiddle();
   TestRandom();
   TestLeaveOut();
+  TestHoles();
+  TestSetsOwed();
+  TestPlantsWork();
+  TestCapesStay();
+  TestPastTheTexture();
   std::printf(failures == 0 ? "FULL CARD: ALL PASSED\n" : "FULL CARD: %d FAILED\n", failures);
   return failures != 0;
 }

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <numeric>
+#include <unordered_map>
 #include <vector>
 
 #include "../dlaa_bridge.h"
@@ -28,14 +30,31 @@ class RequestCorners {
   };
 
   // `in_pieces`: the request names the add-on's pieces; else everything lies in the shared texture. `texture_corners`: that one's room, for the smoke
-  // of an add-on whose device shares no buffer that shaders write.
-  RequestCorners(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t capture_count, bool in_pieces, const Pieces& pieces, uint64_t texture_corners)
+  // of an add-on whose device shares no buffer that shaders write. `stood`, on a full card: how many captures of each mesh the last scene had. They
+  // get the first places in the own piece, else a new one in front of them would push them past the memory that is there.
+  RequestCorners(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t capture_count, bool in_pieces, const Pieces& pieces, uint64_t texture_corners,
+                 const std::unordered_map<uint64_t, uint64_t>* stood = nullptr)
       : captures(shared.rt_captures, shared.rt_captures + capture_count), capture_rows(capture_count, dlaa_bridge::RT_NO_ROWS), capture_ends(capture_count, 0u), in_pieces_(in_pieces), pieces_(pieces) {
-    for (uint32_t index = 0; index < capture_count; ++index) {
+    std::vector<uint32_t> order(capture_count);
+    std::iota(order.begin(), order.end(), 0u);
+    if (in_pieces && stood != nullptr) {
+      std::unordered_map<uint64_t, uint64_t> left = *stood;
+      std::vector<bool> stays(capture_count);
+      for (uint32_t index = 0; index < capture_count; ++index) {
+        const auto had = left.find(captures[index].key);
+        if (had == left.end() || had->second == 0) continue;
+        --had->second;
+        stays[index] = true;
+      }
+      std::ranges::stable_partition(order, [&](uint32_t index) { return stays[index]; });
+    }
+    for (const uint32_t index : order) {
       dlaa_bridge::RtCapture& capture = captures[index];
       // A listed thing's capture has no instance, but its build rows (rt_kept_boxes).
       const uint64_t rows = (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) ? uint64_t{std::max(capture.instances, 1u)} * 4 : 0;
       if (!in_pieces) {
+        // Past the texture's end: whoever builds it leaves it out and tells, and no memory is asked for it.
+        if (uint64_t{capture.first_vertex} + capture.vertex_count > OWN_CORNERS) continue;
         // An add-on that streams into the shared texture has the rows right behind the corners: this rule stands here, in CompactRows and in TakeMovingRows alone.
         if (rows != 0) capture_rows[index] = capture.first_vertex + capture.vertex_count;
         capture_ends[index] = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{capture.first_vertex} + capture.vertex_count + rows, OWN_CORNERS));

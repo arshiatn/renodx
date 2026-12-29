@@ -2,13 +2,17 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
+#include <map>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 #include <vector>
 
-// A graphics card without memory for all that a trace asks for: how many heaps the ray scene may still make, and which of its draws come into the
-// rays then. Without Direct3D (test/tw_full_card).
+#include "./rt_cluster_places.hpp"
+
+// A graphics card without memory for all that a trace asks for: how many heaps the ray scene may still make, what a pool has room for, and which
+// draws come into the rays then. Without Direct3D (test/tw_full_card).
 namespace twattila::dlaa_helper {
 
 // What stays free beside anything optional that is made, and where last frame's scene goes [NV: dxvk-remix
@@ -24,8 +28,9 @@ struct HeapAllowance {
 // By one reading of the card's free memory: heaps for what nothing stands in for are made while VIDEO_ROOM_FLOOR stays free, the others (the one
 // made ahead, room to spare, plants with a still copy) while VIDEO_ROOM_KEPT does [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:187-201, a budget
 // of what is held and what is free past the reserve; two reserves: Blender Cycles intern/cycles/device/device.cpp GPUDevice::generic_alloc]
-// [OURS OP-491: RTX Remix asks nothing for her scene, her renderer owns the card; ours shares it with a game]. Heaps are never given back, so
-// nothing swings here and her band between the two is not needed.
+// [OURS OP-491: RTX Remix asks for the free memory for her micromaps alone. Of her scene, new replacement meshes wait under a ceiling by the card's
+// size and show their original meanwhile, what is skinned never waits (rtx_blas_build_budget.h:40-48); ours shares the card with a game and has no
+// original to show]. Heaps are never given back, so nothing swings here and her band between the two is not needed.
 struct HeapsAllowed {
   HeapAllowance needed;
   HeapAllowance spare;
@@ -69,6 +74,86 @@ class HeapCount {
   mutable std::shared_mutex mutex_;
   uint64_t made_ = 0;
   uint64_t making_ = 0;
+};
+
+// A pool's free ranges (offset -> count), first fit (as Tales of Arise's rt_shadows.hpp).
+struct Ranges {
+  std::map<uint32_t, uint32_t> free;
+
+  bool Take(uint32_t count, uint32_t* offset) {
+    for (auto range = free.begin(); range != free.end(); ++range) {
+      if (range->second < count) continue;
+      *offset = range->first;
+      const uint32_t left = range->second - count;
+      free.erase(range);
+      if (left != 0) free.emplace(*offset + count, left);
+      return true;
+    }
+    return false;
+  }
+
+  void Give(uint32_t offset, uint32_t count) {
+    auto next = free.lower_bound(offset);
+    if (next != free.end() && offset + count == next->first) {
+      count += next->second;
+      next = free.erase(next);
+    }
+    if (next != free.begin()) {
+      auto previous = std::prev(next);
+      if (previous->first + previous->second == offset) {
+        previous->second += count;
+        return;
+      }
+    }
+    free.emplace(offset, count);
+  }
+};
+
+// The end of a first-fit pool's taken units (everything taken lies under it): the free range reaching its end starts it.
+inline uint32_t TakenEnd(const Ranges& ranges, uint32_t size) {
+  if (ranges.free.empty()) return size;
+  const auto& [offset, count] = *ranges.free.rbegin();
+  return (offset + count == size) ? offset : size;
+}
+
+// Where first fit would put a request's new ones in a pool, tried on a copy of it. What finds a hole costs the pool no memory, only what comes to
+// lie behind `taken`, the pool's end before them [NV: vk_lod_clusters 5da505b scene_streaming.cpp:1012-1038: whether a load fits is the
+// allocator's own answer].
+struct PoolTrial {
+  Ranges free;
+  uint32_t taken = 0;
+
+  // The units of the next `count` ones that lie behind the end: none or all, for a hole lies whole in front of it.
+  [[nodiscard]] uint32_t Behind(uint32_t count) {
+    uint32_t place = 0;
+    return (count != 0 && free.Take(count, &place) && place < taken) ? 0 : count;
+  }
+};
+
+// A cluster set that found no place counts as sent with the add-on, so all sets are asked for again: once what was let go for it is free, and where
+// nothing could go behind AllocationRetry's wait, else a full card has every set sent and checked anew in each frame [NV: RTX Remix a437ee8
+// rtx_geometry_initializer.cpp:190-194, :215-224].
+struct SetsOwed {
+  AllocationRetry retry;
+  bool owed = false;
+  uint64_t let_go = 0;  // the request that let unused sets go for it (0: none)
+
+  // `request`: this one, which let some go; 0: there was nothing to let go.
+  constexpr void Refused(uint32_t frame, uint64_t request) {
+    owed = true;
+    if (request != 0) {
+      let_go = request;
+    } else if (let_go == 0) {
+      retry.Refused(frame, 0, 0);
+    }
+  }
+  // Whether all are asked for again now, once for each refusal. `oldest_held`: the first request whose sets let go are still held (UINT64_MAX: none).
+  [[nodiscard]] constexpr bool AskAgain(uint32_t frame, uint64_t oldest_held) {
+    if (!owed || (let_go != 0 ? oldest_held <= let_go : retry.Waits(frame))) return false;
+    owed = false;
+    let_go = 0;
+    return true;
+  }
 };
 
 // Who comes first where the room is short, of what nothing stands in for: the ground, walls and cloth (with the captures: ships' sails and
@@ -180,22 +265,23 @@ CardSum GrantRoom(const StoodIn& stood, const StoodStill& stood_still, const Car
     left_out = left_out || draw->granted != draw->instances;
   }
   if (left_out) return sum;
+  std::vector<std::vector<CardDraw*>> meshes;  // each plant mesh's draws, in the order of their first ones
+  std::unordered_map<uint64_t, size_t> mesh_of;
+  for (CardDraw* const draw : plants) {
+    const auto [place, first] = mesh_of.try_emplace(draw->key, meshes.size());
+    if (first) {
+      meshes.emplace_back();
+    }
+    meshes[place->second].push_back(draw);
+  }
   for (const bool stood_before : {false, true}) {
-    for (CardDraw* const first : plants) {
-      if (first->granted != 0 || stood_still.contains(first->key) != stood_before) continue;
+    for (const std::vector<CardDraw*>& mesh : meshes) {
+      if (stood_still.contains(mesh.front()->key) != stood_before) continue;
       CardSum with = sum;
-      for (const CardDraw* const draw : plants) {
-        if (draw->key == first->key) {
-          with.Add(*draw, draw->instances);
-        }
-      }
+      for (const CardDraw* const draw : mesh) with.Add(*draw, draw->instances);
       if (!fits(with)) continue;
       sum = with;
-      for (CardDraw* const draw : plants) {
-        if (draw->key == first->key) {
-          draw->granted = draw->instances;
-        }
-      }
+      for (CardDraw* const draw : mesh) draw->granted = draw->instances;
     }
   }
   return sum;

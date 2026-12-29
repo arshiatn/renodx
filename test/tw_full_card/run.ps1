@@ -36,13 +36,26 @@ $Faults = @(
   @{ Name = 'grass_before_soldiers'; File = $Card; From = 'CardTurn::GRASS) return 3;'; To = 'CardTurn::GRASS) return 0;' },
   @{ Name = 'whole_draws_only'; File = $Card; From = ' : more / 2);'; To = ' : 0u);' },
   @{ Name = 'left_out_yet_copied'; File = $Corners; From = '    std::erase_if(copies, [index](const Copy& copy) { return copy.capture == index; });'; To = '' },
-  @{ Name = 'left_out_keeps_its_end'; File = $Corners; From = '    capture_ends[index] = 0;'; To = '' }
+  @{ Name = 'left_out_keeps_its_end'; File = $Corners; From = '    capture_ends[index] = 0;'; To = '' },
+  # With `Bar`: the bar that must be among those that fail.
+  @{ Name = 'holes_not_seen'; File = $Card; Bar = 'holes: two ruins'; From = 'place < taken) ? 0 : count'; To = 'false) ? 0 : count' },
+  @{ Name = 'one_hole_for_all'; File = $Card; Bar = 'holes: the third'; From = 'free.Take(count, &place) &&'; To = 'Ranges(free).Take(count, &place) &&' },
+  @{ Name = 'behind_counts_as_a_hole'; File = $Card; Bar = 'holes: 3,000 random pools'; From = 'place < taken) ? 0 : count'; To = 'place <= taken) ? 0 : count' },
+  @{ Name = 'sets_asked_every_frame'; File = $Card; Bar = 'sets: one that never fits'; From = ': retry.Waits(frame))) return false;'; To = ': false)) return false;' },
+  @{ Name = 'sets_forgotten'; File = $Card; Bar = 'sets: with room again'; From = '    owed = true;'; To = '' },
+  @{ Name = 'sets_asked_before_their_place_is_free'; File = $Card; Bar = 'sets: where unused ones went'; From = 'oldest_held <= let_go'; To = 'false' },
+  @{ Name = 'plants_draw_by_draw'; File = $Card; Bar = 'plants: 1,000 draws'; From = 'mesh_of.try_emplace(draw->key, meshes.size())'; To = 'mesh_of.try_emplace(mesh_of.size(), meshes.size())' },
+  @{ Name = 'plants_by_key_not_by_place'; File = $Card; Bar = 'plants: 400 random lists'; From = '  for (const bool stood_before : {false, true}) {'; To = '  std::ranges::sort(meshes, std::ranges::less{}, [](const auto& mesh) { return mesh.front()->key; });  for (const bool stood_before : {false, true}) {' },
+  @{ Name = 'new_captures_in_front'; File = $Corners; Bar = 'capes: all 40'; From = '        stays[index] = true;'; To = '' },
+  @{ Name = 'every_one_of_the_mesh_stood'; File = $Corners; Bar = 'capes: of two of one mesh'; From = '        --had->second;'; To = '' },
+  @{ Name = 'past_the_texture_asks'; File = $Corners; Bar = 'texture: a capture past its end'; From = '        if (uint64_t{capture.first_vertex} + capture.vertex_count > OWN_CORNERS) continue;'; To = '' }
 )
 $twattila = Join-Path $repoRoot 'src\games\twattila'
 foreach ($fault in $Faults) {
   $changed = Join-Path $Out "$($fault.Name)\src\games\twattila"
   New-Item -ItemType Directory -Force -Path "$changed\dlaa_helper" | Out-Null
   Copy-Item -LiteralPath (Join-Path $twattila 'dlaa_bridge.h') -Destination $changed -Force
+  Copy-Item -LiteralPath (Join-Path $twattila 'dlaa_helper\rt_cluster_places.hpp'), (Join-Path $twattila 'dlaa_helper\rt_compact_draws.h') -Destination "$changed\dlaa_helper" -Force
   foreach ($file in $Card, $Corners) {
     $text = [IO.File]::ReadAllText((Join-Path $twattila "dlaa_helper\$file"))
     if ($file -eq $fault.File) {
@@ -55,7 +68,9 @@ foreach ($fault in $Faults) {
   if ($LASTEXITCODE -ne 0) { throw "Full card fault does not compile ($($fault.Name))" }
   $said = @(& (Join-Path $Out "full_card_$($fault.Name).exe"))
   if ($LASTEXITCODE -ne 1) { throw "Full card fault not caught ($($fault.Name), exit $LASTEXITCODE)" }
-  "FAULT $($fault.Name) caught: $($said | Where-Object { $_ -match '^FAIL' } | Select-Object -First 1)"
+  $failed = @($said | Where-Object { $_ -match '^FAIL' -and (-not $fault.Bar -or $_ -match [regex]::Escape($fault.Bar)) })
+  if ($failed.Count -eq 0) { throw "Full card fault not caught by its own bar ($($fault.Name): $($fault.Bar))" }
+  "FAULT $($fault.Name) caught: $($failed[0])"
 }
 & python -I -B "$PSScriptRoot\lines.py" $repoRoot
 if ($LASTEXITCODE -ne 0) { throw 'Full card lines failed' }
