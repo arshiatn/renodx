@@ -453,7 +453,7 @@ float RefErrorStep(float3 position, float ray_t) {
 
 // Whether an opaque or alpha-passing surface among `instances` lies along a ray within `range`: every candidate
 // alpha-tested, no cap but REF_MAX_CANDIDATES (past it blocked and counted in `overflow`). Its queries and the ones below
-// are SCENE_QUERY's: in the DXR 1.2 build (rt_reference_*_omm) on the micromapped TLAS the micromaps' known states answer
+// (but the smoke's scene's) are SCENE_QUERY's: in the DXR 1.2 build (rt_reference_*_omm) on the micromapped TLAS the micromaps' known states answer
 // before any alpha test, as for the helper's rays (without the flag such a query is undefined, X18).
 bool RefBlocked(float3 origin, float3 direction, float range, uint instances, inout uint overflow) {
   RayDesc ray;
@@ -507,7 +507,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
   }
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0.f;
   if ((flags & SMOKE_MET) == 0u) return transmittance;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) cards;
+  SMOKE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) cards;
   cards.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   while (cards.Proceed()) {
     if (CANDIDATE_PASSES(cards)) cards.CommitNonOpaqueTriangleHit();

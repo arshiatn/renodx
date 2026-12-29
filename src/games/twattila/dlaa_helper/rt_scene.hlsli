@@ -434,6 +434,11 @@ float3 LightArriving(uint index, float3 surface, float3 normal, float3 light_poi
 #else
 #define SCENE_QUERY(query_flags) RayQuery<(query_flags)>
 #endif
+// A query on the smoke's own scene: its smoke, its sun-only cards and its boxes never have micromaps (rt_d3d12.hpp build_sun_alone),
+// and without the flag a query is cheaper [Microsoft: DirectX-Specs Raytracing.md:1436]. Never on `scene` nor on `scene_previous`, which
+// is t15 as well in some builds: a query without the flag that meets a micromap is undefined. Without smoke t15 is the main scene: ask
+// SMOKE_MET, SMOKE_STORE_BOXES or DI_SMOKE first.
+#define SMOKE_QUERY(query_flags) RayQuery<(query_flags)>
 
 float2 UnpackUv(uint packed) {
   return f16tof32(uint2(packed, packed >> 16));
@@ -726,7 +731,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = range;
-  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  SMOKE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE | SUN_CARDS, ray);
   float transmittance = 1.f;
   const float dark = max(SMOKE_OPAQUE, faint * chance);
@@ -800,7 +805,7 @@ bool SunCardsBlock(float3 origin, float3 direction, float range) {
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = range;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  SMOKE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   while (query.Proceed()) {
     if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
