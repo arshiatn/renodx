@@ -2314,6 +2314,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedBounceHistory", .section = section, .shown = more_reuse});
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     page.Add(new Setting{
         .key = "RayTracedPathShortRange",
         .binding = &b.rt->path_short_range,
@@ -2326,6 +2327,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .labels = {"Off", "On"},
         .is_visible = more_reuse,
     });
+#endif
     page.Add(EmptyLine(section));
   }
 

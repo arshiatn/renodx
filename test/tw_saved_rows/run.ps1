@@ -39,7 +39,7 @@ if (-not $sliders.Contains($gone) -or -not $sliders.Contains($start)) { throw 't
 if (-not $scene.Contains($waterStart)) { throw 'the start value of Softer Water Reflections is not in rt_scene.hpp' }
 # The rows of rt_scene.hpp and graphics_page.hpp by their keys: those files leave more than rows out of the 64-bit Attila.
 $graphics = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\graphics_page.hpp')) -replace "`r`n", "`n"
-$goneRays = 'RayTracedWaterSoft'
+$goneRays = 'RayTracedWaterSoft', 'RayTracedPathShortRange'
 $goneRows = 3 + @($goneRays).Count
 $sceneBack = $scene
 $graphicsBack = $graphics

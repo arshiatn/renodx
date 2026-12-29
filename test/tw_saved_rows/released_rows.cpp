@@ -186,6 +186,7 @@ int main() {
            GoneRow{"ScreenSpaceShadowsBannerLight", 1.f, [] { return feature::SssSettings(*started_shadows).thin_light != 0.f; }},
            GoneRow{"ScreenSpaceShadowsColoured", 1.f, [] { return feature::SssSettings(*started_shadows).coloured; }},
            GoneRow{"RayTracedWaterSoft", 1.f, [] { return AskedOfRays().water_soft; }},
+           GoneRow{"RayTracedPathShortRange", 1.f, [] { return AskedOfRays().path_short_range; }},
        }) {
     config.clear();
     for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, row.key, row.saved);
