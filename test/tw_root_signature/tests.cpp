@@ -92,7 +92,7 @@ using QueryInterfaceCall = HRESULT(STDMETHODCALLTYPE*)(IUnknown*, REFIID, void**
 }
 
 using CreateStateObjectCall = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device5*, const D3D12_STATE_OBJECT_DESC*, REFIID, void**);
-constexpr size_t CREATE_STATE_OBJECT = 62;  // its place in ID3D12Device5's method table (d3d12.h); at another one P1 notes no call
+[[maybe_unused]] constexpr size_t CREATE_STATE_OBJECT = 62;  // its place in ID3D12Device5's method table (d3d12.h); at another one P1 notes no call
 [[maybe_unused]] CreateStateObjectCall real_create = nullptr;
 [[maybe_unused]] std::vector<D3D12_RAYTRACING_PIPELINE_CONFIG1> pipelines_asked;
 

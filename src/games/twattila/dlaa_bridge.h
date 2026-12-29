@@ -341,7 +341,8 @@ constexpr float VolumeFar(const float* view_projection) {
 //   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
 //   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
 // - RT_DI_OK_VOLUME (v90): the last trace request ran the fog march (RT_DI_LIGHT_VOLUME) into rt_fog_march.
-// - RT_DI_OK_NO_SORTING, RT_DI_OK_NO_MICROMAPS (no version; an older helper says neither): what this card and driver can not, no request's:
+// - RT_DI_OK_NO_SORTING, RT_DI_OK_NO_MICROMAPS (no version; an older helper says neither, nor one whose ray tracing has no device yet): what this card
+//   and driver can not, no request's:
 //   neither the trace request's clear nor Close touches them. Sorted rays (Shader Execution Reordering) and opacity micromaps.
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.

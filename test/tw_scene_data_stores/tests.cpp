@@ -1540,7 +1540,7 @@ int main(int argc, char** argv) {
             if (word % 4 == 3) continue;
             const float place = std::bit_cast<float>(vertices[(size_t{first} * 4) + word]);
             const auto own = [&](size_t corner) { return std::bit_cast<float>(scene.vertices[first + corner][word % 4]); };
-            farthest = std::max({farthest, std::min({own(0), own(1), own(2)}) - place, place - std::max({own(0), own(1), own(2)})});
+            farthest = std::isnan(place) ? FLT_MAX : std::max({farthest, std::min({own(0), own(1), own(2)}) - place, place - std::max({own(0), own(1), own(2)})});
           }
         }
         return farthest;
@@ -1554,6 +1554,7 @@ int main(int argc, char** argv) {
         if (!run(plant.kernels, scene, &wrong)) return false;
         const std::string wrong_off = differing(scene, wrong, output, nullptr);
         expect(wrong_off == ((&plant == &captured_plants[1]) ? " records" : " vertices"), "PLANTED " + plant.name, "differ:" + wrong_off);
+        if (&plant == &captured_plants[2]) expect(outside(wrong.vertices) > 0.f, "at the camera is outside the soldier's box", std::to_string(outside(wrong.vertices)) + " m");
       }
     }
     if (!other_helper.empty() && scene.updated_vertices.empty() && scene.capture_clusters.empty() && !scene.severed && !test.severed_captures) {
