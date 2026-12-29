@@ -56,13 +56,17 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     ray.TMin = (vertex == 0u) ? first_t_min : 0.f;
 #if defined(NRD_HIT_CLAMP)
     ray.TMax = (vertex == 0u) ? max(range, nrd_reach) : SHARC_RAY_LENGTH;
-    TRACE_SURFACE(query, ray)
+    TRACE_PATH_SURFACE(query, ray, met_water, vertex == 0u, range, SHARC_RAY_LENGTH, vertex > 0u, Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u + 1u)))
     const bool met = query.CommittedStatus() != COMMITTED_NOTHING;
+#if defined(RT_HIT_MATERIALS)
+    if (vertex == 0u) nrd_first_hit = met_water.behind ? met_water.length : (met ? query.CommittedRayT() : 1e30f);
+#else
     if (vertex == 0u) nrd_first_hit = met ? query.CommittedRayT() : 1e30f;
-    const bool hit = met && (vertex != 0u || query.CommittedRayT() <= range);
+#endif
+    const bool hit = met && (vertex != 0u || MET_WATER(met_water) || query.CommittedRayT() <= range);
 #else
     ray.TMax = (vertex == 0u) ? range : SHARC_RAY_LENGTH;
-    TRACE_SURFACE(query, ray)
+    TRACE_PATH_SURFACE(query, ray, met_water, vertex == 0u, range, SHARC_RAY_LENGTH, vertex > 0u, Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u + 1u)))
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
 #endif
 #if defined(PATH_COUNTS_RAYS)
@@ -71,10 +75,27 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if defined(HITS_SHINE)
     ShineReaches(vertex, hit ? query.CommittedRayT() : SKY_HIT_DISTANCE);
 #endif
+#if defined(RT_HIT_MATERIALS)
+    // The path's first surface is the water then, as for every reader of the first hit: the light that goes from it toward the ray's start, whatever sends it
+    // [NV: RTXDI fdbd9b3 FullSample BrdfRayTracing.hlsl:146-186, the secondary surface of ReSTIR GI, mirrors among them].
+    if (vertex == 0u && met_water.behind) {
+      first_distance = met_water.length;
+      first_normal = met_water.normal;
+#if defined(GI_RTXDI)
+      first_position = met_water.position;
+#endif
+    }
+#endif
     if (!hit) {
       SER_CHECK(0u)
 #if defined(PATH_FIREFLY)
       path_place.cone = cone;
+#endif
+#if defined(RT_HIT_MATERIALS)
+      if (met_water.behind) {
+        radiance += throughput * SkyBehindWater(met_water, vertex, origin, direction, ray.TMax, sky_calibration, leaving_normal, KeptShade(), cone);
+        break;
+      }
 #endif
       float3 sky;
       if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky * WATER_LEFT(vertex == 0u, origin, direction, ray.TMax);
@@ -100,8 +121,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     path_place.cone = cone;
     path_place.throughput = throughput;
 #endif
-    const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, ray_length);
-    if (vertex == 0u) {
+    const float3 water_left = PART_WATER_LEFT(met_water, vertex == 0u, origin, direction, ray_length);
+    if (vertex == 0u && !MET_WATER(met_water)) {
       first_distance = ray_length;
 #if defined(GI_RTXDI)
       first_position = position;
@@ -126,7 +147,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
       radiance += throughput * light_there;
       break;
     }
-    if (vertex == 0u) first_normal = normal;
+    if (vertex == 0u && !MET_WATER(met_water)) first_normal = normal;
 #if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
     const MaterialSlot slot = SlotOf(material, COMMITTED_FLAGS(query), -direction);

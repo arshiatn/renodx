@@ -478,7 +478,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float ray_begin = RayBegin(face, BounceRayTMin(position.w / UnitsPerMetre()));  // ReflectPixel's; (RefNearest begins at 0)
 #endif
 #if defined(RT_HIT_MATERIALS) && !defined(REF_PATHS)
-    ref_mirror_start = mirror;
+    water_mirror_start = mirror;
 #endif
     // The texel's and group's Sobol seeds. RefRandom hashes (texel, sample, dimension ^ the seed word), so it meets this
     // input only for dimension 0xFFFFFFFF, which none uses.

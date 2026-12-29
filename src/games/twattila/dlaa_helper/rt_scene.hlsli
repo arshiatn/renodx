@@ -1235,8 +1235,10 @@ SurfaceHit TraceSurface(RayDesc ray, uint instances) {
 }
 #if defined(SURFACE_HIT_OBJECT)
 #define TRACE_SURFACE_OF(query, ray, instances) dx::HitObject query##_object; SurfaceHit query = TraceSurface(ray, instances, query##_object);
+#define TRACE_SURFACE_AGAIN(query, ray, instances) query = TraceSurface(ray, instances, query##_object);  // the way goes on: another ray's hit in its place
 #else
 #define TRACE_SURFACE_OF(query, ray, instances) SurfaceHit query = TraceSurface(ray, instances);
+#define TRACE_SURFACE_AGAIN(query, ray, instances) query = TraceSurface(ray, instances);
 #endif
 #define HIT_CARD(query) query.card
 #else
@@ -1244,6 +1246,9 @@ SurfaceHit TraceSurface(RayDesc ray, uint instances) {
 #define TRACE_SURFACE_OF(query, ray, instances)                                      \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query; \
   query.TraceRayInline(scene, RAY_FLAG_NONE, instances, (ray));                      \
+  query.Proceed();
+#define TRACE_SURFACE_AGAIN(query, ray, instances)              \
+  query.TraceRayInline(scene, RAY_FLAG_NONE, instances, (ray)); \
   query.Proceed();
 #endif
 #define TRACE_SURFACE(query, ray) TRACE_SURFACE_OF(query, ray, NO_GRASS_SMOKE)

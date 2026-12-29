@@ -104,7 +104,39 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
     ray.Direction = direction;
     ray.TMin = 0.f;
     ray.TMax = SHARC_RAY_LENGTH;
+#if defined(RT_HIT_MATERIALS)
+    // Water by the paths' own form: a cell under it has the light that comes to it there [NV: dxvk-remix a437ee8 integrator_indirect.slangh, one integrator
+    // for the paths and the cache]. The camera's ray goes to the bed that the picture shows. What the crossings leave goes into both carriers, below.
+    float3 radiance = 0.f;
+    const float3 before = throughput;
+    throughput = 1.f;
+    WaterMet met_water = (WaterMet)0;
+    const uint asks = WaterIsSurface(false, (lights_in_bounce & LIGHTS_WATER_BENT) != 0u && vertex != 0u, false) ? (NO_GRASS_SMOKE | WATER_AT_HITS) : NO_GRASS_SMOKE;
+    TRACE_SURFACE_OF(query, ray, asks)
+    [loop]
+    for (uint sheet = 0u; sheet < WATER_SHEETS && asks != NO_GRASS_SMOKE && query.CommittedStatus() != COMMITTED_NOTHING
+                          && RecordIsWater(query.CommittedInstanceID() + query.CommittedGeometryIndex()); ++sheet) {
+      const uint sheet_record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+      ConeReaches(query.CommittedRayT(), cone);
+      CrossSheet(met_water, sheet_record, HitSurfacePoint(sheet_record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction, HIT_CARD(query)),
+                 query.CommittedRayT(), true, false, Random(uint4(seed, DIM_SHARC_THROUGH + vertex * 2u + 1u)), origin, direction, radiance, throughput);
+      ray.Origin = origin;
+      ray.Direction = direction;
+      TRACE_SURFACE_AGAIN(query, ray, asks)
+    }
+    const float3 crossings_left = throughput;
+    throughput = before * crossings_left;
+    if (met_water.behind) {
+      const float3 haze = SharcInput(radiance);
+      arriving += before * haze;
+      if (writes) {
+        if ((path_flags & PATH_REFLECT_FOG) != 0u) SharcUpdateMiss(sharc, state, haze);
+        SharcSetThroughput(state, crossings_left);
+      }
+    }
+#else
     TRACE_SURFACE(query, ray)
+#endif
     fade_pixel = cell;
     if (query.CommittedStatus() == COMMITTED_NOTHING) {
       SER_CHECK(0u)
@@ -116,7 +148,7 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
         // Rtxpt\Shaders\IntroSample\SHaRCUpdate.hlsl:144].
         float3 sky = SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal));
 #endif
-        sky *= WATER_LEFT(false, origin, direction, ray.TMax);
+        sky *= PART_WATER_LEFT(met_water, false, origin, direction, ray.TMax);
 #if defined(PATH_FIREFLY)
         sky *= FireflyShare(sky, cone.firefly_k);  // as in the paths (rt_path.hlsli EscapedSky), at the training paths' threshold
 #endif
@@ -204,7 +236,7 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
     if (vertex != 0u) {
       const FogOnWay fog = FogBetween(origin, position, false);
       // The water on it too, as in the paths (rt_path.hlsli); never on the camera's own part.
-      const float3 water_left = WATER_LEFT(false, origin, direction, query.CommittedRayT());
+      const float3 water_left = PART_WATER_LEFT(met_water, false, origin, direction, query.CommittedRayT());
       const float3 haze = SharcInput(fog.light) * ((direction.y > 0.f) ? water_left : 1.f);
       arriving += throughput * haze;
       throughput *= fog.left * water_left;

@@ -1613,6 +1613,88 @@ float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
   return light_there * fog.left + fog.light;
 }
 
+#if defined(RT_HIT_MATERIALS)
+// A way that met water as a surface (rt_water_way.hlsli WaterIsSurface) and goes on behind it.
+struct WaterMet {
+  bool behind;
+  Water water;    // the first sheet's: a second one behind it is no second surface [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:252-269, false hits]
+  float3 matte;   // what the matte lobe has of the answer that sent the ray there; the rest is a shine's or a mirror's
+  float length;   // to the first sheet
+  float3 position;
+  float3 normal;
+};
+// The way goes on behind the sheet at `sheet`, `length` metres from `origin`: mirrored or bent by `pick` (WaterDraw), its weight 1. `haze`: the part to the
+// sheet has the haze here, not at the caller.
+void CrossSheet(inout WaterMet met, uint record_index, SurfacePoint sheet, float length, bool haze, bool seen, float pick, inout float3 origin, inout float3 direction,
+                inout float3 radiance, inout float3 throughput) {
+  float3 water_left = 1.f;
+  if (met.behind) water_left = BehindWater(met.water, direction, length);
+  if (haze || met.behind) {
+    const FogOnWay fog = FogBetween(origin, sheet.position, seen && !met.behind);
+    radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);
+    throughput *= fog.left;
+  }
+  throughput *= water_left;
+  if (!met.behind) {
+    const WaterFace face = WaterFaceOf(record_index);
+    met.behind = true;
+    met.water = face.water;
+    met.length = length;
+    met.position = sheet.position;
+    met.normal = sheet.face_normal;
+    direction = WaterDraw(sheet.face_normal, -direction, face.f0, pick);
+  }
+  origin = LeavingOrigin(sheet.position, (dot(direction, sheet.face_normal) < 0.f) ? -sheet.face_normal : sheet.face_normal, sheet.error_scale);
+  way_crossed_water = true;
+}
+static bool water_mirror_start = false;  // the path's first ray is a mirror's: the water it shows is a surface at every level
+static const uint WATER_SHEETS = 8u;     // on one way
+// TRACE_SURFACE for a path's ray, whose way through water ends at what stands behind it: `ray`, `origin` and `direction` are the last part's then. Past
+// `first_range` a first ray's sheet is met by nobody, as every surface there.
+#define TRACE_PATH_SURFACE(query, ray, met_water, first, first_range, later_range, haze, pick)                                                               \
+  WaterMet met_water = (WaterMet)0;                                                                                                                          \
+  met_water.matte = 1.f;                                                                                                                                     \
+  const uint query##_asks = WaterIsSurface(first, (lights_in_bounce & LIGHTS_WATER_BENT) != 0u, (first) && water_mirror_start) ? (NO_GRASS_SMOKE | WATER_AT_HITS) : NO_GRASS_SMOKE; \
+  TRACE_SURFACE_OF(query, ray, query##_asks)                                                                                                                 \
+  [loop]                                                                                                                                                     \
+  for (uint query##_sheet = 0u; query##_sheet < WATER_SHEETS && query##_asks != NO_GRASS_SMOKE && query.CommittedStatus() != COMMITTED_NOTHING               \
+                                && (!(first) || met_water.behind || query.CommittedRayT() <= (first_range))                                                  \
+                                && RecordIsWater(query.CommittedInstanceID() + query.CommittedGeometryIndex()); ++query##_sheet) {                           \
+    const uint query##_record = query.CommittedInstanceID() + query.CommittedGeometryIndex();                                                                \
+    const SurfacePoint query##_point = HitSurfacePoint(query##_record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),               \
+                                                       query.CommittedObjectToWorld3x4(), direction, HIT_CARD(query));                                       \
+    ConeReaches(query.CommittedRayT(), cone);                                                                                                                \
+    CrossSheet(met_water, query##_record, query##_point, query.CommittedRayT(), haze, false, pick, origin, direction, radiance, throughput);                 \
+    ray.Origin = origin;                                                                                                                                     \
+    ray.Direction = direction;                                                                                                                               \
+    ray.TMin = 0.f;                                                                                                                                          \
+    ray.TMax = later_range;                                                                                                                                  \
+    TRACE_SURFACE_AGAIN(query, ray, query##_asks)                                                                                                            \
+  }
+
+float3 SkyThroughFog(float3 start, float3 direction, bool seen);
+// The sky of a way that met nothing behind water: whole, for no pick goes through a sheet and the crossing has no density [NV: RTXPT 303b408
+// PathTracer.hlsli HandleMiss]. By the normal of the last surface that was no water, as EscapedSky's; a reflection's first ray brings the sky it mirrors.
+float3 SkyBehindWater(WaterMet met, uint vertex, float3 origin, float3 direction, float range, float3 first_calibration, float3 leaving_normal, float3 shade, PathCone cone) {
+  float3 sky = 0.f;
+  if (vertex == 0u && (path_flags & PATH_REFLECTIONS) != 0u) {
+    sky = SkyThroughFog(origin, direction, false);
+  } else if (vertex > 0u || (path_flags & PATH_AMBIENT) != 0u) {
+    sky = SkyLight(direction, shade, EnvMip(vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u))) * ((vertex > 0u) ? SkyCalibration(leaving_normal) : first_calibration);
+  }
+#if defined(PATH_FIREFLY)
+  sky *= FireflyShare(sky, cone.firefly_k);
+#endif
+  return sky * BehindWater(met.water, direction, range);
+}
+#define PART_WATER_LEFT(met_water, first, start, direction, length) (met_water.behind ? BehindWater(met_water.water, direction, length) : WATER_LEFT(first, start, direction, length))
+#define MET_WATER(met_water) met_water.behind
+#else
+#define TRACE_PATH_SURFACE(query, ray, met_water, first, first_range, later_range, haze, pick) TRACE_SURFACE(query, ray)
+#define PART_WATER_LEFT(met_water, first, start, direction, length) WATER_LEFT(first, start, direction, length)
+#define MET_WATER(met_water) false
+#endif
+
 // The screen's light a reflection's ray takes whole at a hit, `light_there`: what RTXPT's firefly filter leaves of it at this ray's part of
 // the threshold, not where only mirrors sent it on (the cone's roughness 0). One cut on the sum of what a hit gives off, at the arriving ray's part,
 // before the throughput [NV: RTXPT 303b408a PathTracerHandleHit.hlsli:299-352, PathTracerHelpers.hlsli:187-212; one cut a hit too: RTXDI fdbd9b3
@@ -2151,17 +2233,32 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     ray.TMin = (vertex == 0u) ? first_t_min : 0.f;
 #if defined(NRD_HIT_CLAMP)
     ray.TMax = (vertex == 0u) ? max(range, nrd_reach) : bounce_range;
-    TRACE_SURFACE(query, ray)
+    TRACE_PATH_SURFACE(query, ray, met_water, vertex == 0u, range, bounce_range, vertex > 0u, Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u + 1u)))
     const bool met = query.CommittedStatus() != COMMITTED_NOTHING;
+#if defined(RT_HIT_MATERIALS)
+    if (vertex == 0u) nrd_first_hit = met_water.behind ? met_water.length : (met ? query.CommittedRayT() : 1e30f);
+#else
     if (vertex == 0u) nrd_first_hit = met ? query.CommittedRayT() : 1e30f;
-    const bool hit = met && (vertex != 0u || query.CommittedRayT() <= range);
+#endif
+    const bool hit = met && (vertex != 0u || MET_WATER(met_water) || query.CommittedRayT() <= range);
 #else
     ray.TMax = (vertex == 0u) ? range : bounce_range;
-    TRACE_SURFACE(query, ray)
+    TRACE_PATH_SURFACE(query, ray, met_water, vertex == 0u, range, bounce_range, vertex > 0u, Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u + 1u)))
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
 #endif
 #if defined(HITS_SHINE)
     ShineReaches(vertex, hit ? query.CommittedRayT() : SKY_HIT_DISTANCE);
+#endif
+#if defined(RT_HIT_MATERIALS)
+    // The path's first surface is the water then, as for every reader of the first hit: the light that goes from it toward the ray's start, whatever sends it
+    // [NV: RTXDI fdbd9b3 FullSample BrdfRayTracing.hlsl:146-186, the secondary surface of ReSTIR GI, mirrors among them].
+    if (vertex == 0u && met_water.behind) {
+      first_distance = met_water.length;
+      first_normal = met_water.normal;
+#if defined(GI_RTXDI)
+      first_position = met_water.position;
+#endif
+    }
 #endif
     if (!hit) {
       SER_CHECK(0u)
@@ -2173,6 +2270,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #endif
 #if defined(PATH_FIREFLY)
       path_place.cone = cone;
+#endif
+#if defined(RT_HIT_MATERIALS)
+      if (met_water.behind) {
+        radiance += throughput * SkyBehindWater(met_water, vertex, origin, direction, ray.TMax, sky_calibration, leaving_normal, shade.rgb, cone);
+        break;
+      }
 #endif
       float3 sky_there;
       if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, shade.rgb, sky_there)) {
@@ -2192,7 +2295,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     }
 #endif
     PATH_SORT(PATH_ENDS_HERE)
-    if (vertex == 0u) first_distance = query.CommittedRayT();
+    if (vertex == 0u && !MET_WATER(met_water)) first_distance = query.CommittedRayT();
 #if defined(PATH_CONE)
     ConeReaches(query.CommittedRayT(), cone);
 #endif
@@ -2211,13 +2314,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
 #if defined(GI_RTXDI)
-    if (vertex == 0u) first_position = position;
+    if (vertex == 0u && !MET_WATER(met_water)) first_position = position;
 #endif
     // The haze on this part, as on every one after the first [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1191-1206]: its
     // own light with the weight so far, then all behind it dims. The first part's is the caller's. Then the water on it, on the first
     // too (rt_water_way.hlsli); on a way up the haze stands behind the water [NV: dxvk-remix a437ee8 integrator_indirect.slangh:388-393].
-    const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, query.CommittedRayT());
-    if (vertex > 0u) {
+    const float3 water_left = PART_WATER_LEFT(met_water, vertex == 0u, origin, direction, query.CommittedRayT());
+    if (vertex > 0u || MET_WATER(met_water)) {
       const FogOnWay fog = FogBetween(origin, position, false);
       radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);
       throughput *= fog.left;
@@ -2234,7 +2337,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     // The Light Bounce's paths (`may_relearn`): a first surface the screen answers keeps its normal too. Without it ReSTIR GI
     // moved such a sample with a Jacobian of 1, as if it were the sky (PT DI step 2's reference suite, G0). The reflections' keep
     // none, but on a flat soldier.
-    if (vertex == 0u && KeepsHitNormal(may_relearn)) first_normal = normal;
+    if (vertex == 0u && !MET_WATER(met_water) && KeepsHitNormal(may_relearn)) first_normal = normal;
     // KnownLight: the screen's or the own cache's (from a cell's size away) light.
     // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than SHORT_RANGE skips the screen's light, which lacks
     // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
@@ -2267,7 +2370,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #endif
       break;
     }
-    if (vertex == 0u) first_normal = normal;
+    if (vertex == 0u && !MET_WATER(met_water)) first_normal = normal;
 #if defined(PATH_SEGMENT)
     // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
@@ -3959,6 +4062,9 @@ void ReflectPixel(uint2 id) {
     if (traced) {
       float first_distance;
       float3 first_normal;
+#if defined(RT_HIT_MATERIALS)
+      water_mirror_start = mirror;
+#endif
       const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, ray_begin, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction))) : 1.f);
       // The smoke on the way, as the Light Bounce's (PathTraceTexel).
