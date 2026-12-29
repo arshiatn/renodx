@@ -5988,6 +5988,8 @@ bool AttachAddon() {
                            .tint_target = bridge.rt_late_tint.uav.Get(), .width = bridge.width, .height = bridge.height}};
         },
         .whole_light = twattila::screen_space_shadows::WholeLight,
+        .waves = twattila::water_builds::DrawnWaves,
+        .with_waves = twattila::water_builds::WithWaves,
         .before_shared_writes = twattila::dlaa_bridge::BeforeSharedWrites,
         .trace = [](ID3D11DeviceContext* native, uint32_t layer) {
           twattila::dlaa_bridge::LateRequest request;
