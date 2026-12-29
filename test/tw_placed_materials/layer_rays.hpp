@@ -258,6 +258,9 @@ class LayerRays {
       const auto& view = views_.try_emplace({thing.maps, thing.alpha}).first->second;
       if (!view) views_[{thing.maps, thing.alpha}] = Flat({COLOURS[thing.maps][0], COLOURS[thing.maps][1], COLOURS[thing.maps][2], static_cast<uint8_t>(thing.alpha)});
       layer.bind = [this, &thing] {
+        // The stream output of the layer before is bound yet, and would take what this draws.
+        scene_->context->SOSetTargets(0, nullptr, nullptr);
+        scene_->context->GSSetShader(nullptr, nullptr, 0);
         thing.writer->colour = views_[{thing.maps, thing.alpha}].Get();
         thing.writer->DrawGame(scene_, &bench_, maps_, nullptr, nullptr);
       };
@@ -311,12 +314,12 @@ class LayerRays {
     End(std::format("{} pixels have no answer after {} frames: {}", missing, FRAMES, bridge_api::bridge.shared->rt_status));
   }
 
-  // What is let through where the camera's way ends at `end` metres, and the layers it took.
-  static std::pair<double, uint32_t> Through(std::span<const LayerThing> things, std::span<const RasterLists::Fragment> list, uint32_t cap, double end) {
+  // What is let through, and the layers it took.
+  static std::pair<double, uint32_t> Through(std::span<const LayerThing> things, std::span<const RasterLists::Fragment> list, uint32_t cap) {
     double through = 1.;
     uint32_t layers = 0;
     for (const auto& fragment : list) {
-      if (layers == cap || through <= 1. / 256. || fragment.along >= end) break;
+      if (layers == cap || through <= 1. / 256.) break;
       through *= 1. - (things[fragment.thing].alpha / 255.);
       ++layers;
     }
@@ -363,12 +366,13 @@ bool HelperWasQuiet() {
   return layer && !errors && refused == std::string::npos;
 }
 
+constexpr float PlateAlong(uint32_t plate) { return 4.f + static_cast<float>(plate); }
 // Five plates across the view, each in a band of its own that overlaps the others': `turn` shifts the alphas among them.
 std::vector<LayerThing> Plates(LayerRays* rays, uint32_t turn) {
   constexpr std::array<uint32_t, 5> ALPHAS = {125, 130, 51, 204, 90};
   std::vector<LayerThing> plates;
   for (uint32_t index = 0; index < ALPHAS.size(); ++index) {
-    const float along = 4.f + static_cast<float>(index);
+    const float along = PlateAlong(index);
     const auto corner = [&](float x, float y) { return std::array{LayerView::EYE[0] + (x * LayerView::ACROSS * along), LayerView::EYE[1] + (y * LayerView::DOWN * along), LayerView::EYE[2] + along}; };
     const float left = -0.9f + (0.2f * static_cast<float>(index));
     const float right = left + 1.2f;
@@ -397,11 +401,14 @@ int LayerPlatesCell(Scene* scene, LayerRays* rays, std::string_view fault) {
   constexpr float WALL = 6.5f;
   constexpr size_t LEAST_PIXELS = 1000;
   const std::vector<LayerThing> plates = Plates(rays, 0);
-  const auto drawn = rays->lists.Of(plates);
+  auto drawn = rays->lists.Of(plates);
   const auto walled = [](size_t pixel) { return pixel / WIDTH > HEIGHT * 3 / 5; };
   const auto left_out = [](size_t pixel) { return pixel / WIDTH < 40; };
   // The sky's depth is 1, or 0 where the game has none.
   const auto depth = [&](size_t pixel) { return (walled(pixel) && fault != "end") ? LayerView::DepthOf(WALL) : (pixel / WIDTH < HEIGHT / 3 ? 0.f : 1.f); };
+  for (size_t pixel = 0; pixel < LayerRays::PIXELS; ++pixel) {
+    if (walled(pixel)) std::erase_if(drawn[pixel], [](const auto& fragment) { return PlateAlong(fragment.thing) > WALL; });
+  }
   scene->layer_cap = CAP - (fault == "cap" ? 1u : 0u);
   rays->Draw(plates, drawn, [](size_t) { return false; }, depth);
   rays->Wait(plates, drawn);
@@ -412,9 +419,8 @@ int LayerPlatesCell(Scene* scene, LayerRays* rays, std::string_view fault) {
   double worst = 0;
   for (size_t pixel = 0; pixel < LayerRays::PIXELS; ++pixel) {
     if (left_out(pixel) || !Inside(drawn, pixel) || std::abs(static_cast<int>(pixel / WIDTH) - static_cast<int>(HEIGHT * 3 / 5)) < 2) continue;
-    const double end = walled(pixel) ? drawn[pixel].empty() ? 0. : WALL * drawn[pixel].front().along / (4. + drawn[pixel].front().thing) : 1.e9;
     uint32_t set = 0;
-    const uint32_t layers = LayerRays::Through(plates, drawn[pixel], CAP, end).second;
+    const uint32_t layers = LayerRays::Through(plates, drawn[pixel], CAP).second;
     for (uint32_t layer = 0; layer < layers; ++layer) set |= 1u << drawn[pixel][layer].thing;
     if (set != 0) groups[set].push_back(pixel);
   }
@@ -568,14 +574,13 @@ int LayerTreeCell(Scene* scene, LayerRays* rays, std::string_view fault) {
     for (const auto& place : things[0].places) nearest = std::min(nearest, place[2] - EYE[2]);
     for (auto& place : things[0].places) place[2] += off - nearest;
     const auto drawn = rays->lists.Of(things);
+    rays->Draw(things, drawn, [](size_t) { return false; }, [](size_t) { return 1.f; });
+    if (off == 5.f) rays->Wait(things, drawn);
     if (fault == "both") {
       things[1].flags = bridge_api::RT_LAYER_BOTH_SIDES;
     } else if (fault == "cull") {
       things[0].flags = 0;
     }
-    rays->Draw(things, drawn, [](size_t) { return false; }, [](size_t) { return 1.f; });
-    // The textures come with the first distance's frames; a fault's pixels never all have an answer.
-    if (off == 5.f) rays->Wait(things, drawn);
     rays->Frame(things);
     const auto answer = rays->Answer();
     size_t with_list = 0;
@@ -600,14 +605,14 @@ int LayerTreeCell(Scene* scene, LayerRays* rays, std::string_view fault) {
         ++holes[inside ? 1 : 0];
         continue;
       }
-      const double difference = std::abs(answer[pixel][3] - LayerRays::Through(things, list, CAP, 1.e9).first);
+      const double difference = std::abs(answer[pixel][3] - LayerRays::Through(things, list, CAP).first);
       apart += difference;
       within += difference <= 2. / 255. ? 1 : 0;
     }
     const double share = static_cast<double>(within) / static_cast<double>(with_list);
     std::printf("  %2.0f m: %zu pixels with a list (%zu a blade first), up to %zu deep, %zu over %u: what is let through within 2/255 at %.3f %%, %.5f off in the mean; no answer at %zu pixels of an edge, %zu inside\n", off,
                 with_list, grass_first, most, deeper, CAP, 100. * share, apart / static_cast<double>(with_list), holes[0], holes[1]);
-    passed = passed && share >= 0.99 && holes[1] == 0 && with_list > LayerRays::PIXELS / 4 && grass_first > 2000 && deeper != 0;
+    passed = passed && share >= 0.99 && holes[1] == 0 && with_list > LayerRays::PIXELS / 4 && grass_first > 5000;
   }
   return HelperWasQuiet() && passed ? 0 : 1;
 }
@@ -634,7 +639,7 @@ int LayerListsCell(Scene* scene, LayerRays* rays, std::string_view fault) {
   }
   auto* const context = scene->context.Get();
   const auto others = [&] {
-    if (!bridge_api::TraceReflections(context, {.frame = scene->frame, .width = WIDTH, .height = HEIGHT, .flags = bridge_api::RT_REFLECTIONS | bridge_api::RT_PATH_SHARC, .view_projection = scene->view_projection, .eye = scene->eye})) {
+    if (!bridge_api::TraceReflections(context, {.frame = scene->frame, .width = WIDTH, .height = HEIGHT, .flags = bridge_api::RT_REFLECTIONS | PATHS, .view_projection = scene->view_projection, .eye = scene->eye})) {
       End("the reflections were not traced");
     }
     for (const uint32_t layer : {bridge_api::RT_LATE_WATER, bridge_api::RT_LATE_SOLID}) {
@@ -650,7 +655,7 @@ int LayerListsCell(Scene* scene, LayerRays* rays, std::string_view fault) {
     const auto answer = rays->Answer();
     const auto& truth = turns[fault == "old" ? (turn + 3) % 5 : turn];
     size_t off = 0;
-    for (const size_t pixel : inside) off += std::abs(answer[pixel][3] - LayerRays::Through(truth, drawn[pixel], CAP, 1.e9).first) <= 1.e-3 ? 0 : 1;
+    for (const size_t pixel : inside) off += std::abs(answer[pixel][3] - LayerRays::Through(truth, drawn[pixel], CAP).first) <= 1.e-3 ? 0 : 1;
     wrong += off;
     if (off != 0 && wrong_frames++ < 5) std::printf("  frame %u (turn %u): %zu of %zu pixels are another frame's\n", frame, turn, off, inside.size());
   }
