@@ -336,8 +336,14 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     MaterialPoint hit = ReadHitPoint(entry, surface, triangle_place, words_kind, weights, object_to_world, place, words);
     if (rope) {
       // The ribbon as if it were turned to this ray: the place across it comes from the round normal, which the decode then makes again out of it
-      // [NV: RTX Remix a437ee8 resolve.slangh:1027-1038]. `along` points against the ribbon's own way (rt_capture_rope_rigid_sm3), so that this is the
-      // side at which its picture has its right edge.
+      // [NV: RTX Remix a437ee8 resolve.slangh:1027-1038]. The rope's way is its strips' [NV: RTXCR samples/pathtracer/shaders/morphTargetAnimation.cs.hlsl:200-208,
+      // the frame out of the moved piece]: the game's word has it as the ship's mesh does, not turned with the ship (3926A823), and only tells which of
+      // the two ways it is, so that `across` points to the side at which the picture has its right edge.
+      float4 start;
+      float4 end;
+      RopePiece(record_index, primitive, start, end);
+      const float3 way = normalize(mul(object_to_world, end.xyz - start.xyz));
+      hit.along = (dot(hit.along, way) < 0.f) ? -way : way;
       hit.across = normalize(cross(ray, hit.along));
       hit.normal = normalize(cross(hit.across, hit.along));
       if (dot(hit.normal, ray) > 0.f) hit.normal = -hit.normal;

@@ -13,10 +13,13 @@
 //             10 cm beside it: dark at most 1 point more often than on round ropes, and at most 1 point less often.
 //   between   ropes 5 cm before sails darken them as round ones do (1 point, over 256 ropes and suns); a wall darkens the rope.
 //   surface   the hit's place stands on the round body (2e-4 m), its light under random suns is the round one's (2 % in the mean of the differences).
+//   picture   what a path reads at the hit (rt_hit_decoded.hlsl), of ropes on a ship turned by 40 degrees whose corners hold the game's words: a frame in
+//             the ship's own space, its normal away from the camera (3926A823). The round normal (its light within 2 %) and the picture's place (.01).
 // The bars of width, headings and start stood before the code did. Every planted fault must fail its own cell; so must the game's ribbon in the
 // rays (width, headings). tests.exe <repository> <folder of dxcompiler.dll> <scratch folder>; with RTXCR_GEOMETRY the corners' cell runs.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +31,9 @@
 #include <utility>
 #include <vector>
 
+#include "../../src/games/twattila/hit_textures.h"
+#include "../../src/games/twattila/rt_material_forms.h"
+#include "../../src/games/twattila/rt_material_inputs.hpp"
 #include "../tw_ray_scene.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 #include "rt_corner_places.h"
@@ -152,6 +158,14 @@ class Lab {
     return {.name = name, .strips = gpu->Compile(folder + "\\rt_rope_strips.hlsl", "main", flags), .widths = gpu->Compile(rays, "Widths", flags), .rays = gpu->Compile(rays, "Rays", flags)};
   }
 
+  // The paths' own reading of a hit, recorder builds' kernel.
+  gpu::Pass Reader(tw_ray_scene::Files changes) {
+    for (const char* file : {"rt_hit_decoded.hlsl", "rt_path.hlsli", "rt_material_hits.hlsli"}) changes.try_emplace(file);
+    const std::string folder = variants_.Copy(changes);
+    return gpu->Compile(folder + "\\rt_hit_decoded.hlsl", "main",
+                        {"-T", "cs_6_6", "-I", folder, "-I", helper_, "-I", helper_ + "\\..\\..\\..\\..\\build\\downloads\\rtxdi\\extracted\\RTXDI-Library-b67f61cd\\Include", "-D", "PATH_REGIR", "-D", "RT_HIT_MATERIALS"});
+  }
+
   // The ribbons, one behind the other, `thing_pieces` a rope, through the pass, then its structure, `eye` in its middle, with solid triangles beside it.
   RopeScene Build(Kernels* kernels, const std::vector<Corner>& ribbons, uint32_t thing_pieces, const Real& eye, Form form = Form::STRIPS, const std::vector<std::array<Real, 3>>& solids = {}) {
     RopeScene scene;
@@ -177,7 +191,8 @@ class Lab {
     const Resource places_upload = gpu->Upload(places.data(), sizeof(places));
     gpu->list->CopyBufferRegion(position_pool_.Get(), CORNER_PLACES_OFFSET, places_upload.Get(), 0, sizeof(places));
     constexpr uint32_t RECORD_STRIPS = 512;
-    const std::array<uint32_t, 8> records = {0u, CORNER_STATIC_TRIANGLES, (form == Form::RIBBON) ? 0u : RECORD_STRIPS << 16, 0u, 0u, CORNER_STATIC_TRIANGLES, 0u, 0u};
+    constexpr uint32_t RECORD_ENTRY = 4096;
+    const std::array<uint32_t, 8> records = {0u, CORNER_STATIC_TRIANGLES, (form == Form::RIBBON) ? 0u : (RECORD_STRIPS | RECORD_ENTRY) << 16, 0u, 0u, CORNER_STATIC_TRIANGLES, 0u, 0u};
     scene.records = gpu->Upload(records.data(), sizeof(records));
     gpu->Finish();
 
@@ -231,6 +246,75 @@ class Lab {
   }
 
   std::vector<Corner> Own(const RopeScene& scene) { return gpu->Read<Corner>(scene.own.Get(), scene.own_corners); }
+
+  // rt_hit_decoded.hlsl's.
+  struct Asked {
+    std::array<float, 3> origin;
+    float reach;
+    std::array<float, 3> direction;
+    uint32_t last_scene;
+  };
+  struct Decoded {
+    std::array<float, 4> colour;
+    std::array<std::array<float, 4>, 6> between;
+    std::array<float, 3> shading;
+    uint32_t form;
+    std::array<uint32_t, 8> last;
+  };
+  struct HitCorner {
+    std::array<uint32_t, 8> words;
+  };
+  // `corners`: the ribbons' words, a corner each. The colour map holds its own places: red across, green along.
+  std::vector<Decoded> Pictures(gpu::Pass* reader, const RopeScene& scene, const std::vector<HitCorner>& corners, std::vector<Asked> rays) {
+    struct HitSurface {
+      uint32_t material, blend, flags, layout, rock_blends, first_vertex, first_value, instance_corners;
+      std::array<uint32_t, 24> constants;
+    };
+    struct HitEntry {
+      std::array<uint32_t, 16> instance;
+      std::array<uint32_t, 4> surface;
+      std::array<float, 12> rows;
+    };
+    struct HitMaterialRecord {
+      uint32_t form;
+      std::array<uint32_t, MATERIAL_MAPS> textures;
+      uint32_t padding;
+    };
+    constexpr uint32_t TEXELS = 256;
+    const std::array<HitSurface, 2> surfaces = {HitSurface{}, HitSurface{.layout = static_cast<uint32_t>(twattila::rt_material::Layout::ROPE), .instance_corners = scene.pieces / scene.ropes * 6}};
+    const std::vector<HitEntry> entries(scene.ropes, HitEntry{.surface = {1}});
+    HitMaterialRecord material = {.form = MATERIAL_KIND_ROPE};
+    material.textures[MATERIAL_MAP_DIFFUSE] = 1;
+    material.textures[MATERIAL_MAP_NORMAL] = 2;  // on its way: straight up
+    const std::array<::HitTextureEntry, 3> textures = {::HitTextureEntry{}, {.descriptor = 0, .mips = 1, .size = TEXELS | (TEXELS << 16)}, {}};
+    const std::array<uint32_t, 2> words = {1, 0};
+    std::vector<std::array<float, 4>> texels;
+    for (uint32_t texel = 0; texel < TEXELS * TEXELS; ++texel) texels.push_back({((texel % TEXELS) + 0.5f) / TEXELS, ((texel / TEXELS) + 0.5f) / TEXELS, 0.5f, 1.f});
+    const Resource map = gpu->Texture(TEXELS, TEXELS, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    gpu->WriteTexture(map.Get(), texels.data(), 16);
+    gpu->Finish();
+    const size_t count = rays.size();
+    std::vector<Resource> kept;
+    const auto table = [&](const void* data, size_t rows, size_t stride) {
+      kept.push_back(gpu->Upload(data, rows * stride));
+      return gpu::View{.resource = kept.back().Get(), .elements = static_cast<UINT>(rows), .stride = static_cast<UINT>(stride)};
+    };
+    const std::array<uint32_t, 16> frame = {0xFFFFFFFFu};
+    const Resource answers = gpu->Buffer(count * sizeof(Decoded));
+    Ask(reader, scene, nullptr, 0, {{"rays", table(rays.data(), count * 8, 4)},
+                                    {"answers", {.resource = answers.Get(), .elements = static_cast<UINT>(count), .stride = sizeof(Decoded)}},
+                                    {"hit_surfaces", table(surfaces.data(), 2, sizeof(HitSurface))},
+                                    {"hit_entries", table(entries.data(), entries.size(), sizeof(HitEntry))},
+                                    {"hit_materials", table(&material, 1, sizeof(material))},
+                                    {"hit_words", table(words.data(), 1, 8)},
+                                    {"hit_moving_values", table(corners.data(), corners.size(), sizeof(HitCorner))},
+                                    {"hit_frame", table(frame.data(), 1, 64)},
+                                    {"hit_texture_table", table(textures.data(), 3, sizeof(textures[0]))},
+                                    {"hit_texture_views", {.resource = map.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}});
+    gpu->Dispatch(reader, static_cast<uint32_t>(count), 1, 1);
+    gpu->Finish();
+    return gpu->Read<Decoded>(answers.Get(), count);
+  }
 
   // Each way's share of the rope's width that Occluded and OccludedSolid see.
   std::vector<std::array<double, 2>> Widths(Kernels* kernels, const RopeScene& scene, std::vector<Way> ways) {
@@ -699,6 +783,91 @@ void Surface(Lab* lab, Kernels* kernels, bool fault = false) {
          std::format("surface {}: {} hits, their places {:.1e} m off the round body at most, their light {:.2f} % off a round rope's", kernels->name, hits, place_off, 100. * light_off / light));
 }
 
+// rt_material.hlsli MaterialDirection's word.
+uint32_t Packed(const Real& way) {
+  const double sum = std::abs(way[0]) + std::abs(way[1]) + std::abs(way[2]);
+  std::array<double, 2> flat = {way[0] / sum, way[1] / sum};
+  if (way[2] < 0.) flat = {(1. - std::abs(flat[1])) * (flat[0] >= 0. ? 1. : -1.), (1. - std::abs(flat[0])) * (flat[1] >= 0. ? 1. : -1.)};
+  const auto half = [](double part) { return static_cast<uint32_t>(static_cast<uint16_t>(static_cast<int16_t>(std::lround(part * 32767.)))); };
+  return half(flat[0]) | (half(flat[1]) << 16);
+}
+
+void Picture(Lab* lab, Kernels* kernels, const std::string& name, const tw_ray_scene::Files& changes, bool fault = false) {
+  std::mt19937 random(29);
+  std::uniform_real_distribution<double> part(-1., 1.);
+  constexpr int ROPES = 16;
+  constexpr int SAMPLES = 4096;
+  constexpr double TURN = 40. * 3.14159265358979 / 180.;
+  const auto in_ship = [&](const Real& way) { return Real{(way[0] * std::cos(TURN)) - (way[2] * std::sin(TURN)), way[1], (way[0] * std::sin(TURN)) + (way[2] * std::cos(TURN))}; };
+  std::vector<Line> lines;
+  std::vector<Corner> ribbons;
+  std::vector<Lab::HitCorner> words;
+  for (int rope = 0; rope < ROPES; ++rope) {
+    const Real middle = FAR_EYE + Real{30. * ((rope % 4) - 1.5), 0., 30. * ((rope / 4) - 1.5)};
+    const Real along = AnyWay(&random);
+    lines.push_back(Rope(middle - (along * 3.), middle + (along * 3.), 0.));
+    AddRibbon(&ribbons, lines.back(), FAR_EYE);
+    for (uint32_t triangle = 0; triangle < PIECES * 2; ++triangle) {
+      for (uint32_t corner = 0; corner < 3; ++corner) {
+        const uint32_t joint = (triangle + corner) / 2;
+        // As 3926A823 writes them: the rope's way as its mesh has it, the look as the world has it.
+        const Real mesh_way = in_ship(along);
+        const Real look = Unit(lines.back()[joint] - FAR_EYE);
+        const Real across = Unit(Cross(mesh_way, look));
+        const Real normal = Unit(Cross(across, mesh_way));
+        words.push_back({{std::bit_cast<uint32_t>(((triangle + corner) % 2 == 0) ? 0.f : 1.f), std::bit_cast<uint32_t>(0.05f + (0.1f * static_cast<float>(joint))), 0, 0, 0, Packed(normal), Packed(across), Packed(mesh_way * -1.)}});
+      }
+    }
+  }
+  const RopeScene scene = lab->Build(kernels, ribbons, PIECES, FAR_EYE);
+  std::vector<Lab::Asked> rays;
+  while (rays.size() < SAMPLES) {
+    const Line& line = lines[rays.size() % ROPES];
+    const Real along = Unit(line.back() - line.front());
+    const Real direction = AnyWay(&random);
+    if (std::abs(Dot(along, direction)) > 0.9) continue;
+    const Real target = line.front() + ((line.back() - line.front()) * (0.5 + (0.45 * part(random)))) + (Unit(Cross(along, direction)) * (RADIUS * part(random)));
+    rays.push_back({.origin = Single(target - (direction * 2.) - FAR_EYE), .reach = 4.f, .direction = Single(direction)});
+  }
+  gpu::Pass reader = lab->Reader(changes);
+  const auto answers = lab->Pictures(&reader, scene, words, rays);
+  int hits = 0;
+  double light = 0.;
+  double light_off = 0.;
+  std::array<double, 2> place_off = {};
+  for (int sample = 0; sample < SAMPLES; ++sample) {
+    const Lab::Decoded& answer = answers[sample];
+    constexpr uint32_t THERE = 2;
+    if ((std::bit_cast<uint32_t>(answer.between[5][3]) & THERE) == 0) continue;
+    const Line& line = lines[sample % ROPES];
+    const double length = Length(line.back() - line.front());
+    const Real along = (line.back() - line.front()) * (1. / length);
+    const Real direction = Unit(Wide(rays[sample].direction.data()));
+    const Real from = Wide(rays[sample].origin.data()) + FAR_EYE - line.front();
+    const Real flat = from - (along * Dot(from, along));
+    const Real flat_way = direction - (along * Dot(direction, along));
+    const double a = Dot(flat_way, flat_way);
+    const double b = Dot(flat, flat_way);
+    const double root = (b * b) - (a * (Dot(flat, flat) - (STORED * STORED)));
+    if (root <= 0.) continue;
+    const Real normal = Unit(flat + (flat_way * ((-b - std::sqrt(root)) / a)));
+    // The picture's right edge lies toward cross(rope's way, look).
+    const double side = Dot(normal, Unit(Cross(along, direction)));
+    if (std::abs(side) > 0.95) continue;
+    ++hits;
+    const Real sun = AnyWay(&random);
+    light += std::max(Dot(normal, sun), 0.);
+    light_off += std::abs(std::max(Dot(normal, sun), 0.) - std::max(Dot(Wide(answer.between[0].data()), sun), 0.));
+    // Along the rope the hit lies on the strip, on either side of the middle: up to a stored radius' slant off the round body's.
+    const double strip_height = Dot(from + (direction * (-b / a)), along) / length * PIECES;
+    place_off[0] += std::abs(answer.colour[0] - (0.5 + (0.5 * side)));
+    place_off[1] += std::abs(answer.colour[1] - (0.05 + (0.1 * strip_height)));
+  }
+  for (double& off : place_off) off /= std::max(hits, 1);
+  Report(hits > SAMPLES / 2 && light_off <= 0.02 * light && place_off[0] <= 0.01 && place_off[1] <= 0.01, fault,
+         std::format("picture {}: {} hits, their light {:.2f} % off a round rope's, the picture's place {:.4f} across and {:.4f} along off", name, hits, 100. * light_off / std::max(light, 1e-9), place_off[0], place_off[1]));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -716,6 +885,9 @@ int main(int argc, char** argv) {
     Start(&lab, &good);
     Between(&lab, &good);
     Surface(&lab, &good);
+    Picture(&lab, &good, "strips", {});
+    Picture(&lab, &good, "the rope's way as its mesh has it", {{"rt_material_hits.hlsli", {{"hit.along = (dot(hit.along, way) < 0.f) ? -way : way;", ""}}}}, true);
+    Picture(&lab, &good, "the strips' triangle for the ribbon's", {{"rt_material_hits.hlsli", {{"(primitive >> 2) * 2u : primitive", "primitive : primitive"}}}}, true);
     good.name = "the game's ribbon";
     Width(&lab, &good, Form::RIBBON, true);
     Headings(&lab, &good, Form::RIBBON, true);
