@@ -21,6 +21,7 @@
 
 // Recorder builds' check of the draws' materials (test/tw_placed_materials): RENODX_TW_TEST_HIT_READ names a mapping of the
 // test's, a HitReadBlock. Each trace whose frame it asks for sends its rays into the scene just built and gives back what a hit reads there.
+// RENODX_TW_TEST_LAYER_READ names another, for the see-through layers' requests and their own scene.
 namespace twattila::dlaa_helper {
 
 // rt_hit_read.hlsl's.
@@ -94,13 +95,14 @@ constexpr uint32_t HIT_READ_HALF_ODD = 2;
 
 class HitReadTest {
  public:
+  explicit HitReadTest(const wchar_t* variable) : variable_(variable) {}
   // The mapping's block if this trace's frame is asked for. `buffer`, `pipeline`: RtScene12's Buffer, and MakePso for this pass (0) and for rt_hit_decoded (1).
   template <typename MakeBuffer, typename MakePipeline>
   bool Asked(uint32_t frame, const MakeBuffer& buffer, const MakePipeline& pipeline) {
     if (!looked_) {
       looked_ = true;
       std::array<wchar_t, 128> name = {};
-      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_HIT_READ", name.data(), static_cast<DWORD>(name.size())) == 0) return false;
+      if (GetEnvironmentVariableW(variable_, name.data(), static_cast<DWORD>(name.size())) == 0) return false;
       if (HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name.data()); mapping != nullptr) {
         block_ = static_cast<HitReadBlock*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(HitReadBlock)));
         CloseHandle(mapping);
@@ -148,6 +150,7 @@ class HitReadTest {
   }
 
  private:
+  const wchar_t* variable_;
   bool looked_ = false;
   bool pending_ = false;
   HitReadBlock* block_ = nullptr;

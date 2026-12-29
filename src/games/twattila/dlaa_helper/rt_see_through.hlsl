@@ -21,7 +21,7 @@
 // CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
-// Build: dxc -T cs_6_6 -D PATH_REGIR -I RTXDI's Include; with -T cs_6_9 -D OPACITY_MICROMAPS its twin. No helper runs it yet.
+// Build: as rt_late_path.hlsl, with the hits' materials always (build.ps1 rt_see_through).
 #define SEE_THROUGH
 #define LATE_SURFACE
 #define RT_HIT_MATERIALS
@@ -30,9 +30,8 @@
 #include "./rt_path.hlsli"
 #include "./rt_late_surface.hlsli"
 
-// Leaves and grass that the game draws blended: this frame's draws (LAYER_DRAWN), and the kept copies out of the picture that still throw shade.
-// `hit_frame`'s second element says where its entries begin.
-RaytracingAccelerationStructure see_through_scene : register(t0, space12);
+// Of `see_through_scene`, the leaves and the grass that the game draws blended: this frame's draws (LAYER_DRAWN), and the kept copies out of the picture
+// that still throw shade (LAYER_KEPT, none yet: the main scene has them).
 Texture2D<float2> see_through_alpha : register(t1, space12);  // the nearest layer's, by the add-on's own draw (see_through_layer.hlsli); y: a draw the rays don't have
 RWTexture2D<float4> see_through : register(u0, space12);      // the layers' light, what they let through; -1: no answer, the game's own picture stays
 // The nearest layer's own for the denoiser, whatever its alpha; no number of the frame's is in them.
@@ -40,9 +39,6 @@ RWTexture2D<float4> see_through_diffuse : register(u1, space12);
 RWTexture2D<float4> see_through_specular : register(u2, space12);
 RWTexture2D<float4> see_through_normal : register(u3, space12);  // w: the linear roughness, a mirror's 0
 RWTexture2D<float> see_through_distance : register(u4, space12);  // metres along its reflection (RrHitDistanceWithoutRay's where none is asked)
-cbuffer SeeThrough : register(b0, space12) {
-  uint see_through_layers;  // 4 or 8
-};
 static const uint LAYER_DRAWN = 0x01u;
 static const uint LAYER_KEPT = 0x02u;
 
@@ -80,8 +76,8 @@ Layer ReadLayer(uint instance_index, uint record_index, uint primitive, float2 b
 // cannot be read (yet) counts as drawn, so that its pixel gets no answer in place of a hole.
 bool LayerThere(HitMaterial material) { return !material.layer_known || (material.layer_alpha >= 1.f / 255.f && material.layer_left >= 0.f); }
 
-// The nearest layer from `start` to `end` on the camera's ray. Every candidate is asked, a leaf from both sides (TRIANGLE_CULL_DISABLE on its
-// instance, as the game's rasterizer).
+// The nearest layer from `start` to `end` on the camera's ray. Every candidate is asked; its instance says which of its sides the game draws, as the
+// game's rasterizer (rt_layer_scene.hpp Build) [NV: godot_nvidia 49a825d render_raytracing.cpp:5024-5038].
 bool NextLayer(float3 camera, float3 direction, float start, float end, float cone, out Layer nearest) {
   nearest = (Layer)0;
   RayDesc ray;
@@ -90,7 +86,7 @@ bool NextLayer(float3 camera, float3 direction, float start, float end, float co
   ray.TMin = start;
   ray.TMax = end;
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(see_through_scene, RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN, ray);
+  query.TraceRayInline(see_through_scene, RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN, ray);
   while (query.Proceed()) {
     const Layer layer = READ_CANDIDATE(query, direction, cone * query.CandidateTriangleRayT());
     // Grass that is seen edge-on: the game's cut for its camera alone.
@@ -126,7 +122,8 @@ bool LayerOccluded(float3 origin, float3 direction, float range, uint instances,
   ray.TMin = t_min;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(see_through_scene, RAY_FLAG_FORCE_NON_OPAQUE, LAYER_DRAWN | LAYER_KEPT, ray);
+  // Grass has each blade twice, a copy for each side: from any direction one of them faces the ray.
+  query.TraceRayInline(see_through_scene, RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN | LAYER_KEPT, ray);
   while (query.Proceed()) {
     const Layer layer = READ_CANDIDATE(query, direction, 0.f);  // the finest mip, as hers
     if (!layer.material.layer_known || !LayerThere(layer.material)) continue;  // no shadow of what cannot be read [NV: :45-49]

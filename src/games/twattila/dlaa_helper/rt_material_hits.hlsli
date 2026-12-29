@@ -201,11 +201,7 @@ void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out Hi
       entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];
       triangle_place = surface.first_value + corner;
     } else {
-#if defined(SEE_THROUGH)
-      const uint first = hit_frame[layers_asked ? 1u : 0u].entries_first;
-#else
-      const uint first = hit_frame[0].entries_first;
-#endif
+      const uint first = hit_frame[0].entries_first;  // the layers' records all say where their entries are
       [branch] if (first != HIT_NO_ENTRIES) {
         const uint at = first + instance_index;
         entry = hit_entries[at];
@@ -225,7 +221,16 @@ MaterialPoint ReadHitPoint(HitEntry entry, HitSurface surface, uint triangle_pla
   HitCorners corners = (HitCorners)0;
   [branch] if (surface.instance_corners != 0u) {
     for (uint corner = 0u; corner < 3u; ++corner) {
+#if defined(SEE_THROUGH)
+      HitCorner values;
+      if (layers_asked) {
+        values = layer_values[triangle_place + corner];
+      } else {
+        values = hit_moving_values[triangle_place + corner];
+      }
+#else
       const HitCorner values = hit_moving_values[triangle_place + corner];
+#endif
       corners.words[2u * corner] = values.low;
       corners.words[(2u * corner) + 1u] = values.high;
     }

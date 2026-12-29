@@ -224,6 +224,8 @@
 #include "rt_late_sun_omm.h"      // dxc -Fh (build.ps1)
 #include "rt_late_sun_nearest.h"      // dxc -Fh (build.ps1)
 #include "rt_late_sun_nearest_omm.h"  // dxc -Fh (build.ps1)
+#include "rt_see_through.h"       // dxc -Fh (build.ps1)
+#include "rt_see_through_omm.h"   // dxc -Fh (build.ps1)
 #include "rt_late_path.h"         // dxc -Fh (build.ps1)
 #include "rt_late_path_omm.h"     // dxc -Fh (build.ps1)
 #include "rt_late_reflect.h"      // dxc -Fh (build.ps1)
@@ -261,6 +263,8 @@
 #include "rt_path_sharc_one_omm.h"
 #include "rt_path_sharc_gi.h"
 #include "rt_path_sharc_gi_omm.h"
+#include "rt_see_through_sharc.h"      // dxc -Fh (build.ps1)
+#include "rt_see_through_sharc_omm.h"  // dxc -Fh (build.ps1)
 #include "rt_late_path_sharc.h"
 #include "rt_late_path_sharc_omm.h"
 #include "rt_late_reflect_sharc.h"
@@ -567,6 +571,8 @@
 #include "rt_hit_decoded_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read_omm.h"  // dxc -Fh (build.ps1, recorder builds)
+#include "rt_layer_read.h"  // dxc -Fh (build.ps1, recorder builds)
+#include "rt_layer_read_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "./rt_hit_read.hpp"
 #include "rt_lift.h"          // dxc -Fh (build.ps1, recorder builds)
 #include "rt_lift_omm.h"      // dxc -Fh (build.ps1, recorder builds)
@@ -1900,8 +1906,13 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = TORCH_CONFIDENCE},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = BLOCK_SURFACE - TORCH_LUMINANCE, .BaseShaderRegister = 170,
          .OffsetInDescriptorsFromTableStart = TORCH_LUMINANCE},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HIT_MATERIALS - BLOCK_SURFACE, .BaseShaderRegister = 176,
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LAYER_SCENE - BLOCK_SURFACE, .BaseShaderRegister = 176,
          .OffsetInDescriptorsFromTableStart = BLOCK_SURFACE},
+        // The see-through layers' (rt_see_through.hlsl): space 12's t0 to t2, u0 to u4.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = LAYER_LIGHT - LAYER_SCENE, .BaseShaderRegister = 0, .RegisterSpace = 12,
+         .OffsetInDescriptorsFromTableStart = LAYER_SCENE},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HIT_MATERIALS - LAYER_LIGHT, .BaseShaderRegister = 0, .RegisterSpace = 12,
+         .OffsetInDescriptorsFromTableStart = LAYER_LIGHT},
         // The draws' materials (rt_hit_materials.hlsli): space 5's t0 to t23, t26 and u0 to u5. t24 and t25 are the far trees' (rt_tree_cards.hpp).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 24, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS},
@@ -2077,6 +2088,7 @@ class RtScene12 {
       add_query_ahead(RT_LATE_SUN_NEAREST, RT_LATE_SUN_NEAREST_OMM);
       add_query_ahead(RT_SEEN_CLOTH, RT_SEEN_CLOTH_OMM);
       add_query_ahead(RT_LATE_PATH, RT_LATE_PATH_OMM);
+      add_query_ahead(RT_SEE_THROUGH, RT_SEE_THROUGH_OMM);
       add_query_ahead(RT_LATE_REFLECT, RT_LATE_REFLECT_OMM);
 #if defined(RENODX_RRG)
       if (rrg_library_ != nullptr) {
@@ -2172,6 +2184,7 @@ class RtScene12 {
         add_query_ahead(RT_PATH_SHARC_ONE, RT_PATH_SHARC_ONE_OMM);
         add_query_ahead(RT_PATH_SHARC_GI, RT_PATH_SHARC_GI_OMM);
         add_query_ahead(RT_LATE_PATH_SHARC, RT_LATE_PATH_SHARC_OMM);
+        add_query_ahead(RT_SEE_THROUGH_SHARC, RT_SEE_THROUGH_SHARC_OMM);
         add_query_ahead(RT_LATE_REFLECT_SHARC, RT_LATE_REFLECT_SHARC_OMM);
         add_query_ahead(RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM);
         add_query_ahead(RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM);
@@ -2301,6 +2314,7 @@ class RtScene12 {
     // Refused: the first request that meets an awning tries again and says so.
     make_late(RT_SEEN_CLOTH, RT_SEEN_CLOTH_OMM, &seen_cloth_pipeline_);
     make_late(RT_LATE_PATH, RT_LATE_PATH_OMM, &late_path_pipelines_[0]);
+    make_late(RT_SEE_THROUGH, RT_SEE_THROUGH_OMM, &see_through_pipelines_[0]);
     make_late(RT_LATE_REFLECT, RT_LATE_REFLECT_OMM, &late_reflect_pipelines_[0]);
 #if defined(RENODX_NRD)
     make_late(RT_LATE_PATH_NRD, RT_LATE_PATH_NRD_OMM, &late_path_pipelines_[LATE_PATHS_DENOISED]);
@@ -2673,6 +2687,7 @@ class RtScene12 {
         }
       }
       make_late(RT_LATE_PATH_SHARC, RT_LATE_PATH_SHARC_OMM, &late_path_pipelines_[LATE_PATHS_SHARC]);
+      make_late(RT_SEE_THROUGH_SHARC, RT_SEE_THROUGH_SHARC_OMM, &see_through_pipelines_[1]);
       make_late(RT_LATE_REFLECT_SHARC, RT_LATE_REFLECT_SHARC_OMM, &late_reflect_pipelines_[LATE_PATHS_SHARC]);
 #if defined(RENODX_NRD)
       make_late(RT_LATE_PATH_SHARC_NRD, RT_LATE_PATH_SHARC_NRD_OMM, &late_path_pipelines_[LATE_PATHS_SHARC + LATE_PATHS_DENOISED]);
@@ -11483,13 +11498,14 @@ class RtScene12 {
             && (probe_frame || (!pt_module && (!sharc || (constants.sharc_flags & SHARC_SCREEN_FIRST) != 0)))) {
           screen_light_frame_ = frame;
         }
-        // For the solid things the game draws after them (Late). The ground's own numbers but its reuse and its denoiser: with ReSTIR its
+        // For the solid things the game draws after them and for the see-through layers (Late). The ground's own numbers but its reuse and its denoiser: with ReSTIR its
         // one path a texel [NV: RTXPT 303b408 Rtxpt\SampleUI.h:164, one sample for every layer of a pixel], in ReSTIR PT's frames the
         // plain paths [NV: RTXPT Docs/Design.md:40: only the dominant layer resamples]. Ray Reconstruction cleans their light in the finished
         // picture; under every other denoiser of the ground's they have a REBLUR of their own (Late), whose build keeps the rays' distances.
         const bool late_denoised = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) == 0;
-        if (ID3D12PipelineState* const late_build = late_path_pipelines_[(sharc ? LATE_PATHS_SHARC : 0) + (late_denoised ? LATE_PATHS_DENOISED : 0)].Get();
-            path_traced && late_bounce_ && late_build != nullptr) {
+        ID3D12PipelineState* const late_build = (late_bounce_ ? late_path_pipelines_[(sharc ? LATE_PATHS_SHARC : 0) + (late_denoised ? LATE_PATHS_DENOISED : 0)].Get() : nullptr);
+        ID3D12PipelineState* const layers_build = (see_through_ ? see_through_pipelines_[sharc ? 1 : 0].Get() : nullptr);
+        if (path_traced && (late_build != nullptr || layers_build != nullptr)) {
           late_paths_ = {.frame = frame,
                          .size = {width, height},
                          .slot = slot_index,
@@ -11498,7 +11514,8 @@ class RtScene12 {
                          .scene = SceneTop()->GetGPUVirtualAddress(),
                          .smoke = smoke_address,
                          .textures = textures,
-                         .build = hits_build(late_build),
+                         .build = (late_build != nullptr ? hits_build(late_build) : nullptr),
+                         .layers_build = (layers_build != nullptr ? torches_build(layers_build) : nullptr),
                          .sharc = sharc,
                          .screen_light = !sharc || (constants.sharc_flags & SHARC_SCREEN_FIRST) != 0,
                          .denoised = late_denoised};
@@ -12564,8 +12581,8 @@ class RtScene12 {
   // trace. The queue waits for the addon's fence value and signals the next, also when nothing ran: another frame or size than the
   // trace's, none traced, its slot in use again, no late textures (the tint's alpha stays the addon's 0). False only when its list
   // could not be recorded or the device is lost.
-  // RT_LATE_SEE_THROUGH, the blended leaves and grass: their own scene (rt_layer_scene.hpp) from this frame's draws, whose surfaces are `tables`. No
-  // ray asks it yet, so the add-on's "no answer" stays.
+  // RT_LATE_SEE_THROUGH, the blended leaves and grass: their own scene (rt_layer_scene.hpp) from this frame's draws, whose surfaces are `tables`, and
+  // their light by the numbers of the frame's paths (late_paths_). Refused, the add-on's "no answer" stays.
   bool Late(const dlaa_bridge::Shared& shared, MaterialTables tables = {}) {
 #if defined(RENODX_RRG)
     SeeFence();
@@ -12581,6 +12598,18 @@ class RtScene12 {
     bool torched = false;
     const bool see_through = layer == dlaa_bridge::RT_LATE_SEE_THROUGH;
     LayerScene::Plan layers;
+    const auto holds = [&](const LatePaths& paths) {
+      return paths.frame == traced.frame && paths.size == traced.size && slots_[paths.slot].value == paths.slot_value;
+    };
+    const bool layers_traced = see_through && holds(late_paths_) && late_paths_.layers_build != nullptr;
+    bool layers_asked = layers_traced;
+#if defined(RENODX_RECORDER)
+    if (see_through && layer_read_.Asked(shared.rt_frame, [this](auto... of) { return Buffer(of...); }, [this](uint32_t, ComPtr<ID3D12PipelineState>* made) {
+          return (dxr12_ && QUERY_TWINS) ? MakePso(std::data(RT_LAYER_READ_OMM), std::size(RT_LAYER_READ_OMM), made) : MakePso(std::data(RT_LAYER_READ), std::size(RT_LAYER_READ), made);
+        })) {
+      layers_asked = true;
+    }
+#endif
     if ((see_through ? see_through_ : late_tint_) && layer < dlaa_bridge::RT_LATE_REQUESTS && traced.frame == shared.rt_frame && traced.size == std::array{shared.rt_width, shared.rt_height}
         && slots_[traced.slot].value == traced.slot_value && !Lost()) {
       LateList& entry = late_lists_[traced.slot][SigmaFault(L"one_late_list") ? 0 : layer];
@@ -12590,12 +12619,81 @@ class RtScene12 {
         list_table_ = SLOTS + (traced.slot * dlaa_bridge::RT_LATE_REQUESTS) + layer;
         TakePlaces(shared);
         // Everything is known before the first command: the answer is all of the layers or none.
-        if ((!see_through || LayersReady(shared, tables, traced.slot, &layers)) && SUCCEEDED(entry.allocator->Reset()) && SUCCEEDED(entry.list->Reset(entry.allocator.Get(), nullptr))) recorded = &entry;
+        if ((!see_through || LayersReady(shared, tables, traced.slot, layers_asked, &layers)) && SUCCEEDED(entry.allocator->Reset()) && SUCCEEDED(entry.list->Reset(entry.allocator.Get(), nullptr))) recorded = &entry;
       }
     }
     if (recorded != nullptr) {
       Stamp(recorded->list.Get(), LateStamp(traced.slot, layer));
     }
+    const auto write_constants = [&](const PathConstants& own, uint64_t place) {
+      uint8_t* const data = recorded->constants_data + place;
+      std::memcpy(data, &own, sizeof(own));
+      std::memcpy(data + sizeof(own), shared.rt_late_unproject, sizeof(shared.rt_late_unproject));
+      const std::array<uint32_t, 2> words = {layer, see_through ? shared.rt_see_through_layers : 0u};
+      std::memcpy(data + sizeof(own) + sizeof(shared.rt_late_unproject), words.data(), sizeof(words));
+    };
+    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    const std::array<UINT, 2> groups = {(traced.size[0] + 7) / 8, (traced.size[1] + 7) / 8};
+    // One of the frame's own requests once more, from the late surfaces by `build`: `light` gets its answer, `finish` goes on it while the
+    // textures are open, with `motion` where that reads one.
+    const auto trace_again = [&](const LatePaths& paths, ID3D12PipelineState* build, std::span<ID3D12Resource* const> surfaces, uint64_t constants_place, ID3D12Resource* light,
+                                 ID3D12Resource* motion, const auto& finish) {
+      auto* const list = recorded->list.Get();
+      PathConstants path_constants = paths.constants;
+      // A reflections request came between: its light buffer lies where the paths' prepared light did, which the screen's own answer
+      // needs unless it is worked out from the surface (rt_path.hlsli HitLight, SunLightGiven). The reflections' own constants name
+      // that buffer already.
+      constexpr uint32_t WORKED_OUT = PATH_KEEP_LIGHT | PATH_SUN_LIGHT;
+      if (light_final_frame_ == traced.frame && (path_constants.flags & PATH_LIGHT_FINAL) == 0u && (path_constants.flags & WORKED_OUT) != WORKED_OUT) {
+        path_constants.flags = (path_constants.flags & ~PATH_LIGHT) | PATH_LIGHT_FINAL;
+      }
+      // Last frame's places as they are now: that request may have put the water's over them.
+      D3D12_RESOURCE_BARRIER to_previous = Transition((last_places_ ? last_places_ : kept_positions_).Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      path_constants.previous_positions_slice = (last_places_ ? 0u : previous_positions_slice_);
+      path_constants.history_step = EyeStep(last_places_ ? last_places_eye_ : kept_eyes_.slices[previous_positions_slice_]);
+      if (!last_places_) {
+        to_previous.Transition.Subresource = previous_positions_slice_;
+      }
+      const bool previous_bound = to_previous.Transition.pResource != nullptr;
+      if (!previous_bound) {
+        path_constants.flags &= ~PATH_HISTORY_VALID;
+      }
+      write_constants(path_constants, constants_place);
+      BindHeaps(list);
+      BindTraced(list, slots_[paths.slot], paths.scene, paths.smoke, paths.settings, recorded->constants->GetGPUVirtualAddress() + constants_place);
+      list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(paths.di_pass.size()), paths.di_pass.data(), 0);  // the torches' alone read it
+      if (paths.sharc) {
+        list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
+      }
+      if (paths.screen_light) {
+        screen_light_frame_ = traced.frame;  // as the request itself (Paths)
+      }
+      std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures = paths.textures;
+      if (std::ranges::find(textures, positions_.Get(), &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first) == textures.end()) {
+        textures.emplace_back(positions_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
+      for (ID3D12Resource* const read : surfaces) textures.emplace_back(read, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      textures.emplace_back(light, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      if (motion != nullptr && std::ranges::find(textures, motion, &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first) == textures.end()) {
+        textures.emplace_back(motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
+      std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
+      if (previous_bound) {
+        barriers.push_back(to_previous);
+      }
+      for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+      list->SetPipelineState(build);
+      list->Dispatch(groups[0], groups[1], 1);
+      finish();
+      for (D3D12_RESOURCE_BARRIER& barrier : std::span(barriers).subspan(1)) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (life_) life_->Ask(paths.scene, paths.smoke);
+#endif
+    };
     if (recorded != nullptr && see_through) {
       auto* list = recorded->list.Get();
       Mark(list, L"see-through layers' scene");
@@ -12634,6 +12732,17 @@ class RtScene12 {
       };
       list->ResourceBarrier(static_cast<UINT>(scene_written.size()), scene_written.data());
       layer_scene_.Build(list, traced.slot, shared, layers, LAYER_RECORDS, LAYER_DRAWN, eye_, BuildFlags(LAYER_BLAS_FLAGS), BuildFlags(LAYER_TLAS_FLAGS));
+      ReadHitTextures(list, shared.value);
+      if (layers_traced) {
+        Mark(list, L"see-through layers");
+        const std::array<ID3D12Resource*, 2> pictures = {see_through_alpha_.Get(), see_through_depth_.Get()};
+        trace_again(late_paths_, late_paths_.layers_build, pictures, 0, see_through_.Get(), nullptr, [] {});
+      }
+#if defined(RENODX_RECORDER)
+      if (layer_read_.Pending()) {
+        layer_read_.Read(list, traced.frame, 0, jobs.constants[0], ROOT_CAPTURE_TABLE, ROOT_SCRATCH, ROOT_DISPATCH);
+      }
+#endif
     } else if (recorded != nullptr) {
       auto* list = recorded->list.Get();
       const Slot& slot = slots_[traced.slot];
@@ -12643,12 +12752,6 @@ class RtScene12 {
       // The add-on writes the water into the guides for the NRD row alone (its .trace): here they hold the bed under it, so the front
       // takes the water's own triangle's normal, as the solid things' (rt_nrd_front.hlsl).
       if (!traced.history && !SigmaFault(L"late_bed_normal")) constants.flags &= ~PATH_GUIDES;
-      const auto write_constants = [&](const PathConstants& own, uint64_t place) {
-        uint8_t* const data = recorded->constants_data + place;
-        std::memcpy(data, &own, sizeof(own));
-        std::memcpy(data + sizeof(own), shared.rt_late_unproject, sizeof(shared.rt_late_unproject));
-        std::memcpy(data + sizeof(own) + sizeof(shared.rt_late_unproject), &layer, sizeof(layer));
-      };
       write_constants(constants, 0);
       std::array<uint32_t, 12> settings = traced.settings;
       bool filtered = traced.filtered;
@@ -12708,13 +12811,11 @@ class RtScene12 {
         filtered = false;
         settings[6] = 0;  // sun_cone: hard shadows
       }
-      const auto holds = [&](const LatePaths& paths) {
-        return layer == dlaa_bridge::RT_LATE_SOLID && paths.frame == traced.frame && paths.size == traced.size && slots_[paths.slot].value == paths.slot_value;
-      };
-      bounced = late_bounce_ && shared.rt_late_bounced != 0 && holds(late_paths_)
+      const bool solid = layer == dlaa_bridge::RT_LATE_SOLID;
+      bounced = solid && late_bounce_ && shared.rt_late_bounced != 0 && holds(late_paths_) && late_paths_.build != nullptr
                 && (!late_paths_.denoised || RigidView(late_paths_.constants.view_projection.data()));  // Nrd12::Run takes no other camera
-      reflected = late_reflection_ && shared.version >= dlaa_bridge::RT_LATE_REFLECTION_VERSION && shared.rt_late_reflected != 0 && holds(late_reflections_);
-      torched = late_torches_ && shared.version >= dlaa_bridge::RT_LATE_TORCHES_VERSION && shared.rt_late_torched != 0 && holds(late_torch_passes_);
+      reflected = solid && late_reflection_ && shared.version >= dlaa_bridge::RT_LATE_REFLECTION_VERSION && shared.rt_late_reflected != 0 && holds(late_reflections_);
+      torched = solid && late_torches_ && shared.version >= dlaa_bridge::RT_LATE_TORCHES_VERSION && shared.rt_late_torched != 0 && holds(late_torch_passes_);
 #if defined(RENODX_NRD)
       if (bounced && late_paths_.denoised) {
         // Its denoiser, made at the first request that asks it, without a look at the card's free memory [NV: RTXDI FullSample
@@ -12740,7 +12841,6 @@ class RtScene12 {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (life_) life_->Ask(traced.scene, traced.smoke);
 #endif
-      const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
       std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures = traced.textures;
       if (std::ranges::find(textures, positions_.Get(), &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first) == textures.end()) {
@@ -12756,7 +12856,6 @@ class RtScene12 {
 #endif
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-      const std::array<UINT, 2> groups = {(traced.size[0] + 7) / 8, (traced.size[1] + 7) / 8};
       list->SetPipelineState(late_sun_pipelines_[(traced.nearest || denoised) ? 1 : 0].Get());
       list->Dispatch(groups[0], groups[1], 1);
       list->ResourceBarrier(1, &uav_barrier);
@@ -12788,66 +12887,7 @@ class RtScene12 {
       barriers = {uav_barrier};
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-      // One of the frame's own requests once more, from the late surfaces: `light` gets its answer, `finish` goes on it while the textures are
-      // open, with `motion` where that reads one.
-      const auto trace_again = [&](const LatePaths& paths, uint64_t constants_place, ID3D12Resource* light, ID3D12Resource* motion, const auto& finish) {
-        PathConstants path_constants = paths.constants;
-        // A reflections request came between: its light buffer lies where the paths' prepared light did, which the screen's own answer
-        // needs unless it is worked out from the surface (rt_path.hlsli HitLight, SunLightGiven). The reflections' own constants name
-        // that buffer already.
-        constexpr uint32_t WORKED_OUT = PATH_KEEP_LIGHT | PATH_SUN_LIGHT;
-        if (light_final_frame_ == traced.frame && (path_constants.flags & PATH_LIGHT_FINAL) == 0u && (path_constants.flags & WORKED_OUT) != WORKED_OUT) {
-          path_constants.flags = (path_constants.flags & ~PATH_LIGHT) | PATH_LIGHT_FINAL;
-        }
-        // Last frame's places as they are now: that request may have put the water's over them.
-        D3D12_RESOURCE_BARRIER to_previous = Transition((last_places_ ? last_places_ : kept_positions_).Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        path_constants.previous_positions_slice = (last_places_ ? 0u : previous_positions_slice_);
-        path_constants.history_step = EyeStep(last_places_ ? last_places_eye_ : kept_eyes_.slices[previous_positions_slice_]);
-        if (!last_places_) {
-          to_previous.Transition.Subresource = previous_positions_slice_;
-        }
-        const bool previous_bound = to_previous.Transition.pResource != nullptr;
-        if (!previous_bound) {
-          path_constants.flags &= ~PATH_HISTORY_VALID;
-        }
-        write_constants(path_constants, constants_place);
-        BindHeaps(list);
-        BindTraced(list, slots_[paths.slot], paths.scene, paths.smoke, paths.settings, recorded->constants->GetGPUVirtualAddress() + constants_place);
-        list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(paths.di_pass.size()), paths.di_pass.data(), 0);  // the torches' alone read it
-        if (paths.sharc) {
-          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
-          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
-          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
-        }
-        if (paths.screen_light) {
-          screen_light_frame_ = traced.frame;  // as the request itself (Paths)
-        }
-        textures = paths.textures;
-        if (std::ranges::find(textures, positions_.Get(), &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first) == textures.end()) {
-          textures.emplace_back(positions_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
-        for (const ComPtr<ID3D12Resource>& read : {late_depth_, late_surface_, late_material_, late_drawn_}) {
-          textures.emplace_back(read.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
-        textures.emplace_back(light, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        if (motion != nullptr && std::ranges::find(textures, motion, &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first) == textures.end()) {
-          textures.emplace_back(motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
-        barriers = {uav_barrier};
-        if (previous_bound) {
-          barriers.push_back(to_previous);
-        }
-        for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
-        list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-        list->SetPipelineState(paths.build);
-        list->Dispatch(groups[0], groups[1], 1);
-        finish();
-        for (D3D12_RESOURCE_BARRIER& barrier : std::span(barriers).subspan(1)) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-        list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-        if (life_) life_->Ask(paths.scene, paths.smoke);
-#endif
-      };
+      const std::array<ID3D12Resource*, 4> late_surfaces = {late_depth_.Get(), late_surface_.Get(), late_material_.Get(), late_drawn_.Get()};
       if (bounced) {
         Mark(list, L"late bounce");
         ID3D12Resource* bounce_motion = nullptr;
@@ -12857,7 +12897,7 @@ class RtScene12 {
           nrd_late_bounce_.denoiser->ToWritten(list);  // the paths write their light into its input
         }
 #endif
-        trace_again(late_paths_, PATHS_BYTES, late_bounce_.Get(), bounce_motion, [&] {
+        trace_again(late_paths_, late_paths_.build, late_surfaces, PATHS_BYTES, late_bounce_.Get(), bounce_motion, [&] {
 #if defined(RENODX_NRD)
           if (!late_paths_.denoised) return;
           // [NV: RTXPT 303b408 Sample.cpp:3611-3640, a layer's inputs, its denoiser, its light], by the ground's settings (Paths), so that one
@@ -12881,11 +12921,11 @@ class RtScene12 {
       }
       if (reflected) {
         Mark(list, L"late reflections");
-        trace_again(late_reflections_, 2 * PATHS_BYTES, late_reflection_.Get(), nullptr, [] {});
+        trace_again(late_reflections_, late_reflections_.build, late_surfaces, 2 * PATHS_BYTES, late_reflection_.Get(), nullptr, [] {});
       }
       if (torched) {
         Mark(list, L"late torches");
-        trace_again(late_torch_passes_, 3 * PATHS_BYTES, late_torches_.Get(), nullptr, [] {});
+        trace_again(late_torch_passes_, late_torch_passes_.build, late_surfaces, 3 * PATHS_BYTES, late_torches_.Get(), nullptr, [] {});
       }
     }
     if (recorded != nullptr) {
@@ -12898,9 +12938,6 @@ class RtScene12 {
       }
       if (const HRESULT closed = list->Close(); FAILED(closed)) {
         recorded = nullptr;
-        if (see_through) {
-          hit_materials_.LayersNotRun();
-        }
         hit_textures_.NotRun(own_value_ + 1);
         request_failed_ = true;
         status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
@@ -12915,6 +12952,9 @@ class RtScene12 {
     }
     if (recorded != nullptr) {
       FillTable();
+      if (see_through) {
+        WriteLayerViews(TableStart());
+      }
       ID3D12CommandList* lists[] = {recorded->list.Get()};
       queue_->ExecuteCommandLists(1, lists);
     }
@@ -12933,7 +12973,12 @@ class RtScene12 {
       recorded->value = own_value_;
       // The next request on the trace's slot waits for this list too: it reads that slot's table, records and scene.
       KeepTracedSlot(traced.slot);
-      if (bounced) KeepTracedSlot(late_paths_.slot);
+      if (bounced || layers_traced) KeepTracedSlot(late_paths_.slot);
+#if defined(RENODX_RECORDER)
+      if (see_through && layer_read_.Pending() && WaitFor(own_value_)) {
+        layer_read_.Give(shared.rt_frame);
+      }
+#endif
       if (reflected) KeepTracedSlot(late_reflections_.slot);
       if (torched) KeepTracedSlot(late_torch_passes_.slot);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -13797,8 +13842,15 @@ class RtScene12 {
     // u176: the blocks' surfaces; u177, u178: the confidence held for the next trace (tests).
     BLOCK_SURFACE = TORCH_GRADIENT + 2,
     HELD_CONFIDENCE,
+    // Space 12: the see-through layers' own scene, their pictures' alpha, their corners' values; their light and the nearest one's four guides
+    // (null until their denoiser reads them). Null but in their own request's table (WriteLayerViews).
+    LAYER_SCENE = HELD_CONFIDENCE + 2,
+    LAYER_ALPHA,
+    LAYER_VALUES,
+    LAYER_LIGHT,
+    LAYER_GUIDES,
     // Space 5 (HitMaterialData::MakeViews; empty until a request with materials).
-    HIT_MATERIALS = HELD_CONFIDENCE + 2,
+    HIT_MATERIALS = LAYER_GUIDES + 4,
     SCENE_PIECES = HIT_MATERIALS + HitMaterialData::DESCRIPTORS,
 #if defined(RENODX_PT_REUSE_TESTS)
     // u152-u154 (rt_pt_pair.hlsli), u161 (rt_pt_truth.hlsl), u162 and u163, null.
@@ -13859,9 +13911,9 @@ class RtScene12 {
   static_assert(TRANSFER_VERTICES * 4 == 1u << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP);
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 51;
+  static constexpr size_t TABLE_RANGES = 53;
 #else
-  static constexpr size_t TABLE_RANGES = 49;
+  static constexpr size_t TABLE_RANGES = 51;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -14682,7 +14734,7 @@ class RtScene12 {
   // Whether the see-through layers' request can be answered: all it names is open, every number of it lies in its room and the card has the memory.
   // Nothing is recorded yet. A no: the game's own leaves stay in this frame, one line in the log; without memory it is asked again 60, 120 and then
   // every 240 frames later.
-  bool LayersReady(const dlaa_bridge::Shared& shared, MaterialTables& tables, size_t slot, LayerScene::Plan* plan) {
+  bool LayersReady(const dlaa_bridge::Shared& shared, MaterialTables& tables, size_t slot, bool has_paths, LayerScene::Plan* plan) {
     if (shared.rt_layer_draw_count == 0 || shared.rt_frame < layers_again_frame_) return false;
     const auto refuse = [&](LayersRefused reason, const std::string& why) {
       if ((layers_said_ & (1u << static_cast<uint32_t>(reason))) == 0) {
@@ -14691,6 +14743,7 @@ class RtScene12 {
       }
       return false;
     };
+    if (!has_paths) return refuse(LayersRefused::NO_PATHS, "this frame has no Light Bounce by paths");
     if (!hit_materials_.TakesLayers(shared) || !material_draws_pipeline_ || !scene_data_materials_pipeline_) {
       return refuse(LayersRefused::NO_MATERIALS, "this trace had no materials for its hits");
     }
@@ -15968,6 +16021,29 @@ class RtScene12 {
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                   .RaytracingAccelerationStructure = {.Location = last_scene}};
     device_->CreateShaderResourceView(nullptr, &view, Descriptor(SCENE_LAST));
+  }
+  // Space 12, null (table 0) or the see-through layers' request's own, whose late_depth is the depth behind them.
+  void WriteLayerViews(UINT table) const {
+    const bool own = table != 0;
+    const auto read = [&](ID3D12Resource* texture, DXGI_FORMAT format, UINT descriptor) {
+      const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+      device_->CreateShaderResourceView(texture, &view, Descriptor(table + descriptor));
+    };
+    const D3D12_SHADER_RESOURCE_VIEW_DESC scene = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                   .RaytracingAccelerationStructure = {.Location = own ? layer_scene_.Top()->GetGPUVirtualAddress() : 0}};
+    device_->CreateShaderResourceView(nullptr, &scene, Descriptor(table + LAYER_SCENE));
+    const D3D12_SHADER_RESOURCE_VIEW_DESC values = {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                    .Buffer = {.NumElements = own ? dlaa_bridge::RT_LAYER_CORNERS : 1u, .StructureByteStride = dlaa_bridge::RT_VERTEX_VALUE_BYTES}};
+    device_->CreateShaderResourceView(own ? layer_scene_.Values() : nullptr, &values, Descriptor(table + LAYER_VALUES));
+    read(own ? see_through_alpha_.Get() : nullptr, DXGI_FORMAT_R8G8_UNORM, LAYER_ALPHA);
+    if (own) {
+      read(see_through_depth_.Get(), DXGI_FORMAT_R32_FLOAT, LATE_DEPTH);
+    }
+    constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC WRITTEN = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(own ? see_through_.Get() : nullptr, nullptr, &WRITTEN, Descriptor(table + LAYER_LIGHT));
+    for (UINT guide = 0; guide < HIT_MATERIALS - LAYER_GUIDES; ++guide) device_->CreateUnorderedAccessView(nullptr, nullptr, &WRITTEN, Descriptor(table + LAYER_GUIDES + guide));
   }
   // A table for each list that may be on the GPU at once (a slot's, its late requests'), so that views may name other textures from
   // one list to the next without a wait [NV: RTXDI FullSample LightingPasses.cpp:782-785: two binding sets, swapped each frame].
@@ -18449,6 +18525,7 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     for (const UINT descriptor : {LATE_DEPTH, LATE_SURFACE}) device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
+    WriteLayerViews(0);
     WriteNullConfidence();
     for (UINT descriptor = PAIR_LAST_CLEAN; descriptor < TORCH_LUMINANCE; ++descriptor) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
@@ -19261,6 +19338,7 @@ class RtScene12 {
         const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
                                   || (slot >= SMOKE_LIGHT_WRITTEN && slot < PT_NEIGHBOUR_PAIRS)
                                   || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN) && slot != TERMINATOR_LIFT
+                                      && (slot < LAYER_SCENE || slot >= LAYER_LIGHT)
                                       && (slot < SCENE_PIECES || slot >= SCENE_PIECES + ScenePieces::VIEWS));
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
@@ -33640,6 +33718,7 @@ class RtScene12 {
   static constexpr size_t LATE_PATHS_SHARC = 1;
   static constexpr size_t LATE_PATHS_DENOISED = 2;  // for nrd_late_bounce_
   std::array<ComPtr<ID3D12PipelineState>, 4> late_path_pipelines_;  // rt_late_path, by the sum of its LATE_PATHS_*
+  std::array<ComPtr<ID3D12PipelineState>, 2> see_through_pipelines_;  // rt_see_through, without and with SHaRC
   std::array<ComPtr<ID3D12PipelineState>, 2> late_reflect_pipelines_;  // rt_late_reflect, by LATE_PATHS_SHARC
   static constexpr size_t LATE_TORCHES_NEEAT = 1;
   std::array<ComPtr<ID3D12PipelineState>, 2> late_torch_pipelines_;  // rt_late_torches, rt_neeat_late
@@ -34600,7 +34679,8 @@ class RtScene12 {
     D3D12_GPU_VIRTUAL_ADDRESS scene = 0;
     D3D12_GPU_VIRTUAL_ADDRESS smoke = 0;
     std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures;
-    ID3D12PipelineState* build = nullptr;  // as the request's own: with or without SHaRC, NEE-AT and the game's materials
+    ID3D12PipelineState* build = nullptr;  // as the request's own: with or without SHaRC, NEE-AT and the game's materials; the bounce's null: no texture for its light
+    ID3D12PipelineState* layers_build = nullptr;  // the see-through layers', of the bounce's alone
     bool sharc = false;
     bool screen_light = false;  // asks what the screen's surfaces send back (screen_light_frame_)
     bool denoised = false;  // by nrd_late_bounce_
@@ -34608,7 +34688,7 @@ class RtScene12 {
   };
   LatePaths late_paths_;
   LayerScene layer_scene_;
-  enum class LayersRefused : uint32_t { NO_MATERIALS, HANDLES, NUMBERS, MEMORY };
+  enum class LayersRefused : uint32_t { NO_PATHS, NO_MATERIALS, HANDLES, NUMBERS, MEMORY };
   uint32_t layers_said_ = 0;         // a bit for each reason that the log has
   uint32_t layers_again_frame_ = 0;  // no memory: not asked before
   uint32_t layers_wait_ = 0;
@@ -35247,7 +35327,8 @@ class RtScene12 {
   RecordedScene recorded_scene_;
   MaterialTables recorded_tables_;  // the last trace's, while a recording takes its inputs: what the scene used of the add-on's (no surfaces: none)
   SceneDrop drop_;
-  HitReadTest hit_read_;
+  HitReadTest hit_read_{L"RENODX_TW_TEST_HIT_READ"};
+  HitReadTest layer_read_{L"RENODX_TW_TEST_LAYER_READ"};
   Playback playback_;  // the player's loaded recording (LoadPlayback)
   struct PlayedPieces {
     struct Shared {

@@ -298,7 +298,6 @@ class HitMaterialData {
   };
   LayerJobs BeginLayers(ID3D12GraphicsCommandList* list, const Upload& upload, const dlaa_bridge::Shared& shared, const MaterialTables& tables) {
     const auto count = static_cast<uint32_t>(tables.surfaces.size());
-    before_layers_ = {material_generation_, material_count_};
     if (ring_next_ + count > RING_SURFACES) {
       ring_next_ = 1;
     }
@@ -308,7 +307,6 @@ class HitMaterialData {
     return {.jobs = upload.buffer->GetGPUVirtualAddress() + JOBS_OFFSET, .constants = {first, count}};
   }
   // That list did not run: its materials are not on the card.
-  void LayersNotRun() { std::tie(material_generation_, material_count_) = before_layers_; }
   // For them: whether the add-on's buffers that they need are open, and the entries behind the trace's own moving ones.
   [[nodiscard]] bool TakesLayers(const dlaa_bridge::Shared& shared) const { return frame_ && room_.entries && shared_[0] && shared_generation_ == shared.rt_values_generation; }
   [[nodiscard]] uint32_t EntriesLeft() const { return MOVING_ENTRIES - moving_entries_; }
@@ -625,7 +623,6 @@ class HitMaterialData {
   std::optional<uint32_t> shared_generation_;
   std::optional<uint32_t> material_generation_;
   uint32_t material_count_ = 0;  // on the card
-  std::tuple<std::optional<uint32_t>, uint32_t> before_layers_;  // both, for LayersNotRun
   // This request's.
   std::shared_ptr<const dlaa_bridge::RtMaterial[]> materials_sent_;
   std::vector<dlaa_bridge::RtSurface> jobs_;

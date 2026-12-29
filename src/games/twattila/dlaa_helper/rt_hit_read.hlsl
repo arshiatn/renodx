@@ -60,7 +60,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   desc.TMin = 0.f;
   desc.Direction = ray.direction;
   desc.TMax = ray.reach;
+#if defined(SEE_THROUGH)
+  query.TraceRayInline(see_through_scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xFFu, desc);  // as rt_see_through.hlsl
+#else
   query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFFu, desc);
+#endif
   query.Proceed();
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
@@ -89,8 +93,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         answer.material = hit_materials[answer.surface.material];
         if (moving) {
           for (uint i = 0u; i < 3u; ++i) {
-            answer.corners.words[2u * i] = hit_moving_values[corner + i].low;
-            answer.corners.words[(2u * i) + 1u] = hit_moving_values[corner + i].high;
+#if defined(SEE_THROUGH)
+            const HitCorner values = layer_values[corner + i];
+#else
+            const HitCorner values = hit_moving_values[corner + i];
+#endif
+            answer.corners.words[2u * i] = values.low;
+            answer.corners.words[(2u * i) + 1u] = values.high;
           }
         } else {
           answer.corners = hit_corners[records[record].y + query.CommittedPrimitiveIndex()];

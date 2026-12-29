@@ -110,6 +110,11 @@ StructuredBuffer<HitBlend> hit_blends : register(t16, space5);
 StructuredBuffer<HitCorners> hit_corners : register(t4, space5);  // at a still triangle's place in position_pool
 StructuredBuffer<HitFrame> hit_frame : register(t8, space5);
 StructuredBuffer<HitCorner> hit_moving_values : register(t26, space5);
+#if defined(SEE_THROUGH)
+// The see-through layers' own scene of this frame and its corners' values (rt_layer_scene.hpp).
+RaytracingAccelerationStructure see_through_scene : register(t0, space12);
+StructuredBuffer<HitCorner> layer_values : register(t2, space12);
+#endif
 #endif
 StructuredBuffer<HitMaterialRecord> hit_materials : register(t3, space5);
 
