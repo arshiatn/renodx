@@ -29,7 +29,10 @@ CONSERVATIVE_FLAGS = 644
 LIGHTS = ('rt_di_shade', 'rt_late_torches')
 FIRST_HIT = 4
 FAULTY = ('rt_bounce', 'rt_path', 'rt_reflect', 'rt_sharc_update', 'rt_trace')
-MEETS = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle %\d+, i32 ([%\w.]+), i32 (\d+|%[\w.]+),')
+MEETS = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle (%\d+), i32 ([%\w.]+), i32 (\d+|%[\w.]+),')
+# the see-through layers' own scene (rt_hit_materials.hlsli see_through_scene: t0 space12), this frame's leaves and grass alone: no box is in it
+LAYERS_SCENE = re.compile(r'(%\d+) = call %dx\.types\.Handle @dx\.op\.createHandleFromBinding\(i32 217, %dx\.types\.ResBind \{ i32 0, i32 0, i32 12, i8 0 \}')
+ANNOTATED = re.compile(r'(%\d+) = call %dx\.types\.Handle @dx\.op\.annotateHandle\(i32 216, %dx\.types\.Handle (%\d+),')
 COMMITS_BOX = re.compile(r'@dx\.op\.rayQuery_CommitProceduralPrimitiveHit\(i32 183, i32 (%\d+),')
 SOLIDS, SKIP_TRIANGLES, SKIP_BOXES = 1, 256, 512
 KNOW_BOXES = ('rt_ao_half', 'rt_bounce', 'rt_di_shade', 'rt_fog', 'rt_gi_', 'rt_lights', 'rt_path', 'rt_pt_', 'rt_pt_primary', 'rt_reflect',
@@ -53,8 +56,10 @@ def boxes(listings, fault=''):
     if stem in OWN_SCENE: continue
     for body in listing.split('\ndefine ')[1:]:
       flags, masks = {query: int(value) for query, value in ALLOCATE.findall(body)}, collections.defaultdict(int)
-      for query, given, mask in MEETS.findall(body):
-        if not (given.isdigit() and int(given) & SKIP_BOXES): masks[query] |= instances(mask)
+      layers = set(LAYERS_SCENE.findall(body))
+      layers |= {handle for handle, made in ANNOTATED.findall(body) if made in layers}
+      for query, scene, given, mask in MEETS.findall(body):
+        if scene not in layers and not (given.isdigit() and int(given) & SKIP_BOXES): masks[query] |= instances(mask)
       commits = set(COMMITS_BOX.findall(body))
       asked = {query for query in commits if masks[query] & SOLIDS}
       if fault in ('skipped', 'passed'): flags.update({query: flags[query] | SKIP_BOXES for query in asked})
