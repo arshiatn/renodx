@@ -169,7 +169,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     }
   }
 #if defined(PT_PICTURE_KEPT)
-  if (PT_PSR_ON && !user_data.psr.recorded && any(user_data.psr.sky > 0.f)) {
+  // Over the record of a mirror that this one shows: the sky lies behind all of them.
+  if (PT_PSR_ON && any(user_data.psr.sky > 0.f)) {
     pt_psr_albedo[pixel] = PtPackSteadyLight(user_data.psr.sky);
     pt_psr_motion[pixel] = float4(0.f, PT_PSR_SOLID_SKY, 0.f, -PT_PSR_STAMP);
   }

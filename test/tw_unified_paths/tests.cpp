@@ -610,6 +610,7 @@ static bool Rows(Scene* /*scene*/) {
     core::Sliders sliders;
     sliders.paths_by_dlss = 1.f;
     sliders.light_bounce = 2.f;
+    aa_sliders.dlss_input = 0.f;  // before the tone mapper, Attila's own
     EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);
     upscaler::scene_readers.readers = READER;
     EXPECT(core::SettingsOf(sliders, aa_sliders, 1.f).preset_paths);

@@ -210,7 +210,7 @@ struct Planes {
     for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
       const auto number = [&] { return static_cast<float>(Random(&seed) % 2048u) / 64.f; };
       const size_t kind = pixel % 6;
-      motion.push_back({number() - 16.f + 0.0123f, number() - 16.f, number(), kind == 4 ? stamp - 1.f : (kind == 5 ? -stamp : stamp)});
+      motion.push_back({number() - 16.f + 0.0123f, number() - 16.f + 0.0123f, number(), kind == 4 ? stamp - 1.f : (kind == 5 ? -stamp : stamp)});
       const float up = static_cast<float>(Random(&seed) % 1024u) / 1024.f;
       normal.push_back({up, -up, 0.5f, static_cast<float>(Random(&seed) % 256u) / 255.f});
       albedo.push_back(pixel < 2 ? 0u : Random(&seed) * 257u);  // two painted ones black: their guides must not both be 0
@@ -488,7 +488,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
   size_t wrong_skies = 0;
   double worst_sky = 0.;
   Tally solid;  // a solid mirror that shows the sky
-  for (uint32_t round = 0; round < 11; ++round) {
+  for (uint32_t round = 0; round < 14; ++round) {
     Planes planes;
     struct Layers {
       double through = 0.;

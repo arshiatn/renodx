@@ -118,8 +118,8 @@ class HitsTest : private ShineTest {
     for (const bool torch : {false, true}) {
       Lit(smooth, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
       Lit(rough, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
-      Lit(torch ? smooth_enough : smooth, {.torch = torch, .no_caustics = true});
     }
+    Lit(smooth, {.no_caustics = true});  // not by the torch too: 640 times leave 3 x .5 % of noise there
     Lit(smooth, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the row does nothing", .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = false;"}}});
     Lit(rough, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the roughness left out",
                 .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before;"}}});
@@ -136,8 +136,8 @@ class HitsTest : private ShineTest {
     ShowsSky(metal, true);
     ShowsSky(stone, false);
     ShowsSky(metal, true, {{"rt_rtxdi_pt_bridge.hlsli", "user_data.psr.sky = ctx.GetPathThroughput() * sky;", "user_data.psr.sky = sky;"}});
-    ShowsSky(stone, false, {{"rt_rtxdi_pt_bridge.hlsli", "if (open && lone && user_data.psr.enabled)", "if (open && mirrored && user_data.psr.enabled)"},
-                            {"rt_pt_initial.hlsl", "if (PT_PSR_ON && !user_data.psr.recorded && any(", "if (PT_PSR_ON && any("}});
+    ShowsSky(stone, false, {{"rt_rtxdi_pt_bridge.hlsli", "if (open && lone && user_data.psr.enabled)", "if (open && mirrored && user_data.psr.enabled)"}});
+    ShowsSky(metal, true, {{"rt_rtxdi_pt_bridge.hlsli", "if (all(pt_psr_motion[pixel].yw == float2(PT_PSR_SOLID_SKY, -PT_PSR_STAMP))) return;", ""}}, "the reuse's record over it");
   }
 
  private:
@@ -454,7 +454,7 @@ class HitsTest : private ShineTest {
   mutable std::map<std::string, Vector> sums_;  // Judge's right light by the wall's name: every row sees the same pixels
 
   // `sky`: every pixel of the mirror tile has the sky's mark and the wall's light; else none has. `plant`: a fault, which must be seen.
-  void ShowsSky(const Wall& wall, bool sky, const std::vector<Planted>& plant = {}) const {
+  void ShowsSky(const Wall& wall, bool sky, const std::vector<Planted>& plant = {}, const std::string& fault = "") const {
     const std::string title = std::format("Hits, the sky in {}", wall.name);
     Picture picture(gpu_, repository_, include_);
     if (!Fill(&picture, wall, "")) return Check(false, title + ": the scene");
@@ -495,7 +495,8 @@ class HitsTest : private ShineTest {
     const std::string text = std::format("{}: {} of {} mirror pixels {} (the worst by {:.2f} of 11 bits' steps, limit 2), {} other in the next frame", title, wrong, mirrors,
                                          sky ? "without that light in the guide" : "with a mark for it", worst, apart);
     if (plant.empty()) return Check(mirrors >= 400 && wrong == 0 && apart == 0, text);
-    Check(mirrors >= 400 && wrong * 10 > mirrors, std::format("{} is seen: {}", sky ? "the mirrors' share left out" : "a stone's sky told", text));
+    // A polished stone's mirror is drawn in 7 of 100 paths.
+    Check(mirrors >= 400 && wrong * 50 > mirrors, std::format("{} is seen: {}", !fault.empty() ? fault : sky ? "the mirrors' share left out" : "a stone's sky told", text));
   }
 
   // What the mirror shows (rt_pt_psr.hlsli): the wall's own normal turned by the ground, its roughness, its matte colour, a shine.

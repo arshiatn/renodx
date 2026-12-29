@@ -2291,6 +2291,8 @@ float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:193-206, :229-240, :284-327; the hit distance: DLSS-RR
 // Integration Guide 3.4.9 (FullSample hands none over).
 void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
+  // Solid mirrors with the sky behind them keep it: the reuse walks the same ones.
+  if (all(pt_psr_motion[pixel].yw == float2(PT_PSR_SOLID_SKY, -PT_PSR_STAMP))) return;
   pt_psr_normal[pixel] = float4(psr.normal, psr.roughness);
   pt_psr_albedo[pixel] = psr.albedo;
   pt_psr_specular[pixel] = psr.specular_albedo;
