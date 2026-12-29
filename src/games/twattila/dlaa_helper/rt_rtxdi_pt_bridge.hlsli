@@ -439,6 +439,9 @@ struct PtLobes {
   float alpha;
   float matte;
   bool mirror;
+#if defined(LOBE_SHARES)
+  MaterialSplit split;  // how the two share the light
+#endif
 };
 PtLobes PtLobesOf(RAB_Surface surface) {
   PtLobes lobes;
@@ -450,6 +453,9 @@ PtLobes PtLobesOf(RAB_Surface surface) {
   const float matte = RTXDI_Luminance(surface.albedo);
   const float both = matte + RTXDI_Luminance(lobes.mirrored);
   lobes.matte = (both < 1e-7f) ? 1.f : matte / both;
+#if defined(LOBE_SHARES)
+  lobes.split = MaterialSplitOf(MaterialBrightness(surface.albedo), surface.specular_f0, surface.roughness, LobeShares(saturate(lobes.view.z), lobes.alpha));
+#endif
   return lobes;
 }
 
@@ -465,16 +471,33 @@ struct PtShares {
 float PtMatteShare(RAB_Surface surface, float cosine) {
   return ((cosine >= 0.f) ? (1.f - surface.transmittance) * cosine : -surface.transmittance * cosine) * (1.f / 3.14159265f);
 }
-// The matte part alone in one place: the unified mode's Frostbite lobe comes here.
-float3 PtMatteValue(RAB_Surface surface, float cosine) { return surface.albedo * PtMatteShare(surface, cosine); }
+// The matte part alone in one place: Lambert's, less what the shine takes from the light on its way in and out. The view's half stands in the
+// shine's frame, the light's about the matte light's own normal: grass, leaves and cloth have two [OURS; NVIDIA's surface has one].
+// src: vk_gltf_renderer 2026.12 shaders/bsdf/bsdf_math.h.slang:447-474, bsdf.h.slang:533-547.
+float3 PtMatteValue(RAB_Surface surface, PtLobes lobes, float3 direction, float cosine) {
+  const float3 lambert = surface.albedo * PtMatteShare(surface, cosine);
+#if defined(LOBE_SHARES)
+  float3 left = MaterialMatteBehind(lobes.split, saturate(lobes.view.z));
+  if (cosine >= 0.f) {
+    left = MaterialMatteFront(lobes.split, LobeShares(saturate(cosine), lobes.alpha), surface.albedo, lobes.alpha, surface.normal, surface.view_direction, direction);
+  }
+  return lambert * left * MaterialMatteWhole(lobes.split);
+#else
+  return lambert;
+#endif
+}
 PtShares PtSharesOf(RAB_Surface surface, PtLobes lobes, float3 direction) {
   const float3 light = mul(lobes.basis, direction);
   const float cosine = dot(surface.normal, direction);
   PtShares shares;
   shares.density = lobes.matte * PtMatteShare(surface, cosine)
                    + (lobes.mirror ? 0.f : (1.f - lobes.matte) * MaterialShineDensity(lobes.view, light, lobes.alpha));
-  shares.matte = PtClearOfFace(surface, direction) ? PtMatteValue(surface, cosine) : 0.f;
+  shares.matte = PtClearOfFace(surface, direction) ? PtMatteValue(surface, lobes, direction, cosine) : 0.f;
+#if defined(LOBE_SHARES)
+  shares.shine = (!lobes.mirror && PtShineClearOfFace(surface, direction)) ? MaterialShineSplit(lobes.view, light, lobes.alpha, surface.specular_f0, lobes.split) : 0.f;
+#else
   shares.shine = (!lobes.mirror && PtShineClearOfFace(surface, direction)) ? MaterialShine(lobes.view, light, lobes.alpha, surface.specular_f0) : 0.f;
+#endif
   return shares;
 }
 
@@ -485,8 +508,8 @@ float3 PtShineStrength(RAB_Surface surface, PtLobes lobes, float3 direction, boo
   if ((g_Const.flags & PT_SHINE_WHOLE) != 0u) return 1.f;
   if (mirrored) return lobes.mirrored;
   const float n_dot_v = saturate(lobes.view.z);
-  return MaterialShineBounces(lobes.alpha, n_dot_v, surface.specular_f0)
-         * MaterialShineFresnel(surface.specular_f0, dot(surface.view_direction, normalize(surface.view_direction + direction))) * LobeMeanWeight(n_dot_v, lobes.alpha);
+  return MaterialShineOwn(surface.specular_f0, lobes.split.f0_square, lobes.split.lost, dot(surface.view_direction, normalize(surface.view_direction + direction)))
+         * LobeMeanWeight(n_dot_v, lobes.alpha);
 }
 // The two textures' shares of a new path's light by its first direction, PtSplit's rule (rt_pt_final.hlsl).
 void PtHazeShares(RAB_Surface surface, float3 direction, bool mirrored, out float3 matte, out float3 shine) {

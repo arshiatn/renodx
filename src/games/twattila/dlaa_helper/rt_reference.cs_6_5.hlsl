@@ -389,8 +389,26 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The sky and the bounced light behind a sheet: only where the paths bring its sky (REF_SHEET_SEEN).
     const float bounce_share = (!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share : 0.f;
     // The direct term's rays to every light's centre, also with REF_LIGHT_DISK (ku0a_ MUST 1: u (0.5, 0.5) gave lights >= 1
-    // a fixed off-centre point, frac(0.5 + R2 x index)).
+    // a fixed off-centre point, frac(0.5 + R2 x index)). Without `matte_left`: a finished sum, each light's direction gone.
     const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefFirstLights(origin, origin_behind, face_normal, normal, false, false, 0.f, overflow) : 0.f;
+    // What a shiny surface's shine leaves of the matte light, as the unified path tracer's first surface has it (rt_rtxdi_pt_bridge.hlsli
+    // PtMatteValue): the view's half in the shine's frame, as REF_REFLECT's below, the light's by each draw's own cosine about `normal`. Not in
+    // the furnace, whose hits are plain white: its sum asks the geometry alone.
+    const float3 first_f0 = LobeF0(specular_f0_guide[pixel].rgb);
+    const bool shares_light = (ref_word & REF_UNIFIED_HITS) != 0u && !furnace && any(first_f0 > 0.f);
+    const float3 eye_direction = normalize(Camera() - surface);
+    float first_alpha = 1.f;
+    float first_view = 1.f;
+    MaterialSplit split = (MaterialSplit)0;
+    if (shares_light) {
+      const Neighbours neighbours = LoadNeighbours(int2(pixel));
+      const float3 surface_normal = SurfaceNormalOf(int2(pixel), position, neighbours);
+      const float3 shine_plane = PlaneTrusted(position, surface_normal, neighbours, true) ? surface_normal : 0.f;
+      const float first_roughness = GuideRoughness(saturate(guide_roughness[pixel]));
+      first_alpha = ReflectAlpha(first_roughness);
+      first_view = saturate(dot(LobeNormal(normal, shine_plane, eye_direction), eye_direction));
+      split = MaterialSplitOf(MaterialBrightness(guide_albedo[pixel].rgb), first_f0, sqrt(first_alpha), LobeShares(first_view, first_alpha));
+    }
 #else
     const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
@@ -424,6 +442,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     const bool material = whole && (path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;
     const float3 f0 = LobeF0(f0_texel.rgb);
     const float3 many_bounces = ((material && !mirror) ? MaterialShineBounces(alpha, max(view_local.z, 0.f), f0) : 1.f);
+    // The unified path tracer's many bounces, each part's by its own F0 (rt_rtxdi_pt_bridge.hlsli PtSharesOf).
+    const bool own_bounces = material && !mirror && (ref_word & REF_UNIFIED_HITS) != 0u;
+    const float lost = MaterialLost(LobeShares(max(view_local.z, 0.f), alpha).x);
+    const float3 f0_square = MaterialF0Square(MaterialBrightness(guide_albedo[pixel].rgb), f0);
 #endif
     // The texel's and group's Sobol seeds. RefRandom hashes (texel, sample, dimension ^ the seed word), so it meets this
     // input only for dimension 0xFFFFFFFF, which none uses.
@@ -443,6 +465,17 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float side_share = through ? bounce_share : 1.f - bounce_share;
       path_start = ScreenCone(position.w, side_share * max(dot(RefCosineDirection(leaving_normal, u), leaving_normal), 0.f) / 3.14159265f, 1.f, side_share);
 #endif
+      float3 matte_left = 1.f;
+      if (shares_light) {
+        const float3 drawn = RefCosineDirection((variant == REF_SAME_ROUTE) ? normal : leaving_normal, u);
+        const float cosine = dot(drawn, normal);
+        if (cosine >= 0.f) {
+          matte_left = MaterialMatteFront(split, LobeShares(saturate(cosine), first_alpha), guide_albedo[pixel].rgb, first_alpha, normal, eye_direction, drawn);
+        } else {
+          matte_left = MaterialMatteBehind(split, first_view);
+        }
+        matte_left *= MaterialMatteWhole(split);
+      }
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
       } else if (variant == REF_LOUT || variant == REF_SUN || variant == REF_TORCHES) {
@@ -459,14 +492,14 @@ void main(uint3 id : SV_DispatchThreadID) {
         sum += float4((variant == REF_LOUT) ? screen_albedo * arriving : arriving, 1.f);
       } else if (variant == REF_SAME_ROUTE) {
         // The helper's route model: two-sided as its HitSurfacePoint (an inside start lit as the helper lights it).
-        sum += float4(direct + RefRouteIncoming(origin, RefCosineDirection(normal, u), normal, first_range, id.xy, sample_index, overflow), 1.f);
+        sum += float4(direct + matte_left * RefRouteIncoming(origin, RefCosineDirection(normal, u), normal, first_range, id.xy, sample_index, overflow), 1.f);
       } else if (inside_start && (ref_word & REF_INSIDE_DARK) != 0u) {
         // The camera's ray met a solid's back face: the texel's surface is inside it, no light (RefNearest's `inside`).
         sum.w += 1.f;
         ++inside;
       } else {
         inside += inside_start ? 1u : 0u;
-        sum += float4(direct + RefIncoming(through ? origin_behind : origin, RefCosineDirection(leaving_normal, u), leaving_normal, first_range, furnace, variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
+        sum += float4(direct + matte_left * RefIncoming(through ? origin_behind : origin, RefCosineDirection(leaving_normal, u), leaving_normal, first_range, furnace, variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
                       1.f);
       }
 #else
@@ -523,7 +556,9 @@ void main(uint3 id : SV_DispatchThreadID) {
                                    : 0.f;
         // With the game's environment a draw that meets nothing brings it (rt_path.hlsli; light_set REF_LIGHT_SET_ENVIRONMENT).
         if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = SkyThroughFog(origin, direction, true);
-        if (material) {
+        if (own_bounces) {
+          sum += float4(weight * MaterialShineOwn(f0, f0_square, lost, dot(view, normalize(view + direction))) * met_light, 1.f);
+        } else if (material) {
           sum += float4(weight * MaterialShineFresnel(f0, dot(view, normalize(view + direction))) * many_bounces * met_light, 1.f);
         } else {
           sum += float4(weight * met_light, weight);

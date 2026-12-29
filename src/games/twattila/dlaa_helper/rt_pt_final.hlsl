@@ -133,8 +133,17 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // Behind the decorrelation, which may have put the pixel's own new path in.
   [branch] if (smoky) smoke = SmokeOnShownWay(surface, reservoir, direction, mirrored);
 #endif
+  float sky_left = 1.f;  // of the memory's sky
   if (shiny) {
     const PtLobes lobes = PtLobesOf(surface);
+#if defined(LOBE_SHARES)
+    // That sky is a sum over all directions, so what the shine leaves of it is the mean over them
+    // [NV: vk_gltf_renderer 2026.12 bsdf_ambient.h.slang:43-44; OURS: its sample had one direction, which this pass no longer has].
+    sky_left = MaterialMatteWhole(lobes.split);
+#if MATTE_FORM == 0
+    sky_left *= 1.f - MaterialShineAll(lobes.split.f0, lobes.split.f90, LobeShares(saturate(lobes.view.z), lobes.alpha));
+#endif
+#endif
     float3 shine;
     PtSplit(surface, lobes, reservoir, direction, mirrored, matte, shine);
     shine *= smoke.y;
@@ -159,7 +168,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(matte, colour), positions[pixel].w) : 0.f;
   // The memory's sky, past the dice above: it is no path's [NV: RTXDI FullSample UserInterface.cpp:359-360, its composite adds the two].
-  if ((g_Const.flags & PT_SKY_DIRECT) != 0u && any(colour > 0.f)) bounce[pixel] += float4(di_sky[pixel].rgb, 0.f);
+  if ((g_Const.flags & PT_SKY_DIRECT) != 0u && any(colour > 0.f)) bounce[pixel] += float4(di_sky[pixel].rgb * sky_left, 0.f);
 #if defined(MUTANT_SKY_TWICE)
   bounce[pixel] += float4(own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u][pixel].rgb, 0.f);  // tests only
 #endif
