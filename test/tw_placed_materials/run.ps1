@@ -143,7 +143,7 @@ $HelperFaults = @(
   # instance. Wiring: the scene data reads the surfaces before this request's are written; the clusters' records have no word, or what is no cluster's
   # has none; an instance has the rows of the one before it; the frame's values stand where they stood before the moving draws' registers; the values
   # from the first corner of the frame on.
-  @{ Name = 'moving_triangle'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('const uint corner = position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + primitive * 3u - surface.first_vertex;', 'const uint corner = primitive * 3u;')) },
+  @{ Name = 'moving_triangle'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("const uint corner = (position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) & CORNER_IN_PIECE) - (surface.first_vertex & CORNER_IN_PIECE)`n                          + primitive * 3u;", 'const uint corner = primitive * 3u;')) },
   @{ Name = 'moving_instance'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];', 'entry = hit_entries[word.y];')) },
   @{ Name = 'moving_order'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(
       @("        write_surfaces(true);`n", ''),

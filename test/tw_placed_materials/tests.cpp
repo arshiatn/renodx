@@ -1674,7 +1674,8 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   std::printf("  %u units' writers, %u of grass, %u others on a turned second copy: %u wrong there\n", turned_of(material::Layout::UNIT), turned_of(material::Layout::GRASS),
               std::accumulate(turned_layouts.begin(), turned_layouts.end(), 0u) - turned_of(material::Layout::UNIT) - turned_of(material::Layout::GRASS), turned_wrong);
   std::printf("  %u writers of leaves, met from up to %.1f m: %u hits with a wrong opacity; %u whose cutting alpha is another one\n", leaves, longest, thick_wrong, cut_other);
-  const bool passed = failed == 0 && last_scene == 0 && leaves != 0 && thick_wrong == 0 && cut_other != 0 && turned_of(material::Layout::UNIT) != 0 && turned_of(material::Layout::GRASS) != 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
+  // Every layout but NONE and WATER, which no writer has.
+  const bool passed = failed == 0 && last_scene == 0 && leaves != 0 && thick_wrong == 0 && cut_other != 0 && turned_of(material::Layout::UNIT) != 0 && turned_of(material::Layout::GRASS) != 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 2;
   std::printf("decoded: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
