@@ -48,6 +48,7 @@ struct Frame {
   // Clip space (its z from the far plane) to a place from the eye; all 0: not known.
   std::array<float, 16> clip_to_eye = {};
   ID3D11ShaderResourceView* places = nullptr;  // rt_positions': from the same eye
+  ID3D11ShaderResourceView* faces = nullptr;   // dlaa_bridge.h rt_geo_normal, of the same draws (null: the neighbours' places tell each pixel's side)
   ID3D11ShaderResourceView* sun = nullptr;     // rt_sun.cs_5_0.hlsl's
   light_bounce::FrameBounce bounce;
   ID3D11ShaderResourceView* reflection = nullptr;  // the rays' on the ground (null: none)
@@ -91,8 +92,9 @@ constexpr uint32_t ENVIRONMENT = 32;
 constexpr uint32_t REFLECTION_OCCLUSION = 64;
 constexpr UINT ENVIRONMENT_VIEW = 5;       // ssr_environment.hlsli's cube and map, its two buffers
 constexpr UINT ENVIRONMENT_CONSTANTS = 2;
+constexpr UINT SUN_CONSTANTS = 4;
 constexpr UINT FIRST_VIEW = 60;
-constexpr UINT VIEW_SLOTS = 71;
+constexpr UINT VIEW_SLOTS = 72;
 constexpr UINT CONSTANTS_SLOT = 13;
 constexpr uint64_t UNUSED_FRAMES = 600;  // the pictures go this long after the last draw that asked, as late_light.hpp's
 
@@ -123,6 +125,7 @@ struct Ground {
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> sun;      // screen_space_shadows' MASK_SLOT, TINT_SLOT, AMBIENT_SLOT
   // Its ambient occlusion and, one slot behind that in all of the game's builds, its environment.
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> ambient;
+  ComPtr<ID3D11Buffer> lighting;  // `sun_constants`; null: not copied
 };
 
 // What the game's reflection pass read (shaders/ssr00_0x66006BEA.ps_5_0.hlsl), until the next present.
@@ -136,12 +139,34 @@ static Host host = nullptr;
 static Objects objects;
 static Ground ground;
 static ReflectionPass reflection_pass;
-// Copies of that pass's lighting and parameters: the game may write its own again before the first draw that asks.
+// Copies of the sun draw's lighting, and of the reflection pass's lighting and parameters.
+static ComPtr<ID3D11Buffer> sun_constants;
 static std::array<ComPtr<ID3D11Buffer>, 2> reflection_constants;
 static Loan loan;
 static bool asked = false;  // in this frame
 static uint64_t frame_number = 0;
 static uint64_t asked_frame = 0;
+
+// `copy` gets the numbers `games` holds now: the game may write its own again before the first draw that asks. False: it could not be made.
+inline bool CopyConstants(ID3D11DeviceContext* native, ID3D11Buffer* games, ComPtr<ID3D11Buffer>* copy) {
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  D3D11_BUFFER_DESC desc = {};
+  games->GetDesc(&desc);
+  D3D11_BUFFER_DESC made = {};
+  ComPtr<ID3D11Device> made_on;
+  if (*copy) {
+    (*copy)->GetDesc(&made);
+    (*copy)->GetDevice(made_on.GetAddressOf());
+  }
+  if (made.ByteWidth != desc.ByteWidth || made_on != device) {
+    desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (FAILED(device->CreateBuffer(&desc, nullptr, copy->ReleaseAndGetAddressOf()))) return false;
+  }
+  const PredicateOff predicate_off(native);  // a copy the game's own skips would leave older numbers
+  native->CopyResource(copy->Get(), games);
+  return true;
+}
 
 // At a sun draw of the main view, its bindings standing on `native`: the frame's first one of the standard model stands for all of the ground. Its
 // skin twin reads the same pictures.
@@ -169,6 +194,11 @@ inline void KeepGround(ID3D11DeviceContext* native, const light_bounce::SunDraw&
   UINT viewports = 1;
   native->RSGetViewports(&viewports, &viewport);
   if (!material_id::Write(native, device.Get(), kept.gbuffer.back().Get(), {static_cast<UINT>(viewport.Width), static_cast<UINT>(viewport.Height)})) return;
+  ComPtr<ID3D11Buffer> lighting;
+  native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, lighting.GetAddressOf());
+  if (lighting && CopyConstants(native, lighting.Get(), &sun_constants)) {
+    kept.lighting = sun_constants;
+  }
   ground = std::move(kept);
 }
 
@@ -274,7 +304,7 @@ inline Loan Lend(ID3D11DeviceContext* native) {
   views[internal::ENVIRONMENT_VIEW] = (pass.drawn ? pass.environment[0] : ground.ambient[1]).Get();
   views[internal::ENVIRONMENT_VIEW + 1] = pass.environment[1].Get();
   std::ranges::copy(std::array{frame.places, frame.sun, ground.sun[0].Get(), ground.sun[1].Get(), ground.sun[2].Get(), ground.ambient[0].Get(), pass.occlusion.Get(), frame.reflection,
-                               frame.torches[0], frame.torches[1], material},
+                               frame.torches[0], frame.torches[1], material, frame.faces},
                     views.begin() + internal::FIRST_VIEW);
   std::array<ID3D11UnorderedAccessView*, borrowed_light::GROUND_VIEWS> writes = {};
   std::ranges::transform(objects.pictures, writes.begin(), [](const auto& picture) { return picture.write.Get(); });
@@ -290,6 +320,7 @@ inline Loan Lend(ID3D11DeviceContext* native) {
     native->CSSetConstantBuffers(apply::CONSTANTS_SLOT + apply::CAMERA_CONSTANTS, 1, &frame.bounce.camera);
     native->CSSetConstantBuffers(apply::CONSTANTS_SLOT + apply::CAMERA_CONSTANTS + 1, 1, &frame.bounce.constants);
     native->CSSetConstantBuffers(internal::ENVIRONMENT_CONSTANTS, static_cast<UINT>(internal::reflection_constants.size()), internal::reflection_constants[0].GetAddressOf());
+    native->CSSetConstantBuffers(internal::SUN_CONSTANTS, 1, ground.lighting.GetAddressOf());
     native->CSSetConstantBuffers(internal::CONSTANTS_SLOT, 1, objects.constants.GetAddressOf());
     native->CSSetSamplers(0, 1, objects.trilinear.GetAddressOf());
     native->CSSetUnorderedAccessViews(0, static_cast<UINT>(writes.size()), writes.data(), nullptr);
@@ -316,24 +347,8 @@ inline void OnGroundLight(ID3D11DeviceContext* native) {
   native->PSGetShaderResources(46, 1, read.occlusion.GetAddressOf());
   std::array<ComPtr<ID3D11Buffer>, 2> games;  // lighting_VS_PS, parameters
   native->PSGetConstantBuffers(1, static_cast<UINT>(games.size()), games[0].GetAddressOf());
-  ComPtr<ID3D11Device> device;
-  native->GetDevice(device.GetAddressOf());
   for (size_t index = 0; index < games.size(); ++index) {
-    if (!games[index]) return;
-    D3D11_BUFFER_DESC desc = {};
-    games[index]->GetDesc(&desc);
-    auto& copy = internal::reflection_constants[index];
-    D3D11_BUFFER_DESC made = {};
-    ComPtr<ID3D11Device> made_on;
-    if (copy) {
-      copy->GetDesc(&made);
-      copy->GetDevice(made_on.GetAddressOf());
-    }
-    if (made.ByteWidth != desc.ByteWidth || made_on != device) {
-      desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      if (FAILED(device->CreateBuffer(&desc, nullptr, copy.ReleaseAndGetAddressOf()))) return;
-    }
-    native->CopyResource(copy.Get(), games[index].Get());
+    if (!games[index] || !internal::CopyConstants(native, games[index].Get(), &internal::reflection_constants[index])) return;
   }
   pass = std::move(read);
 }
@@ -353,6 +368,7 @@ inline void OnPresent() {
 inline void Release() {
   internal::ground = {};
   internal::reflection_pass = {};
+  internal::sun_constants.Reset();
   internal::reflection_constants = {};
   internal::loan = {};
   internal::objects = {};
@@ -363,11 +379,15 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  ComPtr<ID3D11Device> copied_on;
-  if (internal::reflection_constants[0]) {
-    internal::reflection_constants[0]->GetDevice(copied_on.GetAddressOf());
+  bool holds = internal::objects.device.Get() == native;
+  for (const auto& copy : {internal::sun_constants, internal::reflection_constants[0]}) {
+    ComPtr<ID3D11Device> copied_on;
+    if (copy) {
+      copy->GetDevice(copied_on.GetAddressOf());
+    }
+    holds = holds || copied_on.Get() == native;
   }
-  if (internal::objects.device.Get() == native || copied_on.Get() == native) {
+  if (holds) {
     Release();
   }
 }

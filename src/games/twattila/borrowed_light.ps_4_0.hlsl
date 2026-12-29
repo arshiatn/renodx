@@ -15,7 +15,7 @@
 #include "./noise.hlsli"
 
 Texture2D<float> ground_depth : register(t100);     // the game's depth behind the thing; 1: the sky
-Texture2D<float4> ground_normal : register(t101);   // xyz the normal, of length 1
+Texture2D<float4> ground_normal : register(t101);   // xyz the normal, of length 1, on the side that is seen
 Texture2D<float4> ground_diffuse : register(t102);  // rgb the diffuse light on it, w above 0: it has some
 Texture2D<float4> ground_shine : register(t103);    // rgb what it reflects
 Texture2DArray<float2> blue_noise : register(t104);  // borrowed_ground.hpp NOISE: two of the 64 masks in a slice
@@ -63,11 +63,11 @@ void main(float4 position : SV_Position, float3 normal : NORMAL, out float4 diff
   shine = 0.f;
   const float3 place = PlaceFromEye(position.xy, ViewDepth(position.z));
   // The normal turned to the side of the triangle that is seen: the thing may be a leaf or a cloth of two sides [NV: RTX Remix a437ee8
-  // surface_interaction.slangh:282-283, :422-424]. The eye is at 0, so that side has dot(side, seen) < 0. Its places from SV_Position.w: a far
-  // thing's z is too coarse for the steps between two pixels.
+  // surface_interaction.slangh:282, :422-424]. The eye is at 0, so that side has dot(side, seen) < 0. Its places from SV_Position.w: a far
+  // thing's z is too coarse for the steps between two pixels. A side that is no number (a triangle seen edge-on) turns nothing.
   const float3 seen = PlaceFromEye(position.xy, position.w);
   const float3 side = cross(ddx(seen), ddy(seen));
-  const float3 turned = (dot(side, seen) * dot(side, normal) <= 0.f) ? normal : -normal;
+  const float3 turned = (dot(side, seen) * dot(side, normal) > 0.f) ? -normal : normal;
   const float distance = length(place);
   const int2 own = int2(position.xy);
   const int2 last = int2(view_size) - 1;
@@ -92,7 +92,8 @@ void main(float4 position : SV_Position, float3 normal : NORMAL, out float4 diff
     if (asks_blue_noise != 0u) {
       offset = float2(BlueNoise(uint2(own), attempt * 2u), BlueNoise(uint2(own), (attempt * 2u) + 1u));
     } else {
-      // For Ray Reconstruction [NV: DLSS-RR Integration Guide 3.5: "Do use ... white noise"], as our other passes that it cleans.
+      // For Ray Reconstruction [NV: DLSS-RR Integration Guide 310.9.16 3.5: "Do use high quality hash functions and white noise"], as our other
+      // passes that it cleans. RTX Remix keeps her blue noise under it too: of NVIDIA's two forms the guide's is our choice.
       offset = WhiteNoise(uint2(own), (frame * TRIES) + attempt).xy;
     }
     offset = offset * 2.f - 1.f;
