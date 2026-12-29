@@ -809,12 +809,13 @@ static bool TracePlace(Scene* scene) {
     bool reconstructing;
     bool reads_normal;
   };
-  const std::array<Cell, 9> cells = {{
+  const std::array<Cell, 10> cells = {{
       {"AO at half resolution, Ray Reconstruction", {.ambient_occlusion = true, .ambient_half = true}, true, true},
       {"AO at half resolution, NRD", {.ambient_occlusion = true, .ambient_half = true, .nrd = true}, false, true},
       {"AO at half resolution, Built-in", {.ambient_occlusion = true, .ambient_half = true}, false, true},
       {"AO at every pixel, NRD", {.ambient_occlusion = true, .nrd = true}, false, true},
-      {"AO at every pixel, Ray Reconstruction", {.ambient_occlusion = true}, true, false},
+      {"AO at every pixel, Ray Reconstruction", {.ambient_occlusion = true}, true, ATTILA64},
+      {"AO at every pixel, Built-in", {.ambient_occlusion = true}, false, false},
       {"the soft sun, Built-in", {.sun_shadows = true, .sun_softness = 0.5f}, false, true},
       {"a hard sun, Built-in", {.sun_shadows = true, .sun_softness = 0.f}, false, false},
       {"the sun and the paths, NRD", {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .nrd = true}, false, true},
@@ -824,6 +825,21 @@ static bool TracePlace(Scene* scene) {
     const std::unique_lock lock(words_mutex);
     return std::ranges::count(asked, 1u, &Words::kind);
   };
+  // The request says that this frame's guides are there wherever its rays read their normal.
+  const bool before = std::exchange(core::internal::host.guides_before_trace, true);
+  const auto written = std::exchange(core::internal::host.guides_written, [] { return true; });
+  bool told = true;
+  for (const Cell& cell : cells) {
+    scene->settings = cell.settings;
+    bridge_api::bridge.reconstructing = cell.reconstructing;
+    Present(scene);
+    TraceAt(scene, Place::SUN);
+    const std::optional<Words> trace = Asked(1);
+    told = told && trace.has_value() && ((trace->scene & bridge_api::RT_SCENE_AO_GUIDES) != 0u) == cell.reads_normal;
+  }
+  core::internal::host.guides_before_trace = before;
+  core::internal::host.guides_written = written;
+  EXPECT(told);
   for (const Cell& cell : cells) {
     scene->settings = cell.settings;
     bridge_api::bridge.reconstructing = cell.reconstructing;

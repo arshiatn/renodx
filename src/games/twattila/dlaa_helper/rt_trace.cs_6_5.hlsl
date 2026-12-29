@@ -26,18 +26,18 @@
 static const float AMBIENT_BLEND = 0.2f;
 // The profile's split (RT_PROFILE, rt_d3d12.hpp): this dispatch the sun's part alone, or the ambient's.
 static const uint PART_SUN = 1u << 30;
-#if defined(NRD_AO_HIT_DISTANCE)
-#include "./rt_nrd_blue_noise.hlsli"
 #include "./rt_nrd_normal.hlsli"
-#include "../material_id.hlsli"
 // This request's path_flags for the ambient's rays (rt_path.hlsli's words elsewhere).
 static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: with GUIDE_LIT_BEHIND or GUIDE_GLINT (material_id.hlsli)
+#if defined(NRD_AO_HIT_DISTANCE)
+#include "./rt_nrd_blue_noise.hlsli"
+#include "../material_id.hlsli"
 static const uint PATH_AO_NRD_PARAMETERS = 128u;  // the reach grows with the view depth, NVIDIA's B (without it: a test arm)
 static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the mean itself, not rt_nrd_front its R8 copy
 static const uint PATH_AO_OPEN_SHARE = 512u;      // NRD's AO without its hit distances (Faster AO, older add-ons): rt_trace's own rays
 static const uint PATH_AO_CHECKERBOARD = 1024u;      // AMD's checkerboard: every second pixel traces its ambient, the others the next frame
 static const uint PATH_AO_CHECKERBOARD_ODD = 2048u;  // this frame those with an odd x ^ y
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: with GUIDE_LIT_BEHIND or GUIDE_GLINT (material_id.hlsli)
 // REBLUR's input (rt_nrd_front.hlsl's u53): R16_FLOAT, 0 to 2 [NV: NRD 8f54396 NRD.hlsli:800-805], where `ambient` is the
 // add-on's R8.
 RWTexture2D<float> ambient_signal : register(u53);
@@ -122,7 +122,22 @@ void main(uint3 id : SV_DispatchThreadID) {
   float nrd_signal = 2.f;  // ambient_signal's
 #endif
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
-    // By the depth's normal, whatever the sun's part took (R-061: `exact`, a control's alone).
+    // By the depth's normal, whatever the sun's part took (R-061: `exact`, a control's alone); under Ray Reconstruction, where the request brings
+    // this frame's guides, by the G-buffer's, as RT AO at Half Resolution's (rt_ao_half.hlsl) [NV: RTXPT 303b408 IntroSample\RTAOTrace.hlsl:66,
+    // :82; NRD-Sample TraceOpaque.cs.hlsl:518].
+#if defined(NRD_AO_HIT_DISTANCE)
+#define START_NORMAL depth_normal
+#else
+    const bool drawn_normal = (flags & RECONSTRUCTED) != 0u && (path_flags & PATH_GUIDES) != 0u;
+    float3 rays_normal = depth_normal;
+    [branch]
+    if (drawn_normal) {
+      rays_normal = NrdNormal(guide_normals[id.xy].xyz, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);
+    }
+    bool card_asked = false;
+    bool card = false;
+#define START_NORMAL rays_normal
+#endif
     // At the drawn place each ray leaves from its own side of the triangle (RayStart).
     DrawnFace face = DrawnFaceAt(int2(id.xy), start_place);
     KnowSoldier(face);
@@ -132,7 +147,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (at_place) {
       ambient_origin = PastHidden(start_place);
     } else {
-      ambient_origin = StartPast(RayOrigin(start_place, depth_normal, exact ? Planar(int2(id.xy), position, depth_normal) : planar), start_place);
+      ambient_origin = StartPast(RayOrigin(start_place, START_NORMAL, (exact || any(START_NORMAL != depth_normal)) ? Planar(int2(id.xy), position, START_NORMAL) : planar), start_place);
     }
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
     // the last, the set turned per pixel and jittered within the bands.
@@ -217,9 +232,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #define AMBIENT_RAY_RANGE ray_range
 #define AMBIENT_START ray_start
 #else
-#define AMBIENT_NORMAL depth_normal
+#define AMBIENT_NORMAL rays_normal
 #define AMBIENT_RAY_RANGE ambient_range
-#define AMBIENT_START ambient_origin
+#define AMBIENT_START ray_start
 #endif
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
@@ -265,6 +280,17 @@ void main(uint3 id : SV_DispatchThreadID) {
           continue;
         }
         ray_start = (leaf ? through_leaf : below) ? position.xyz + (position.xyz - RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal))) : ambient_origin;
+      }
+#else
+      // A leaf's or a blade's ray starts on the side of the card it points to, or the card itself blocks half of an upright blade's, whose
+      // normal is the ground's (rt_ao_half.hlsl's rule) [NV: dx12_forest_ray_tracing 86e32b7 raytrace_beauty_gi.rgen.hlsl:472-473].
+      float3 ray_start = ambient_origin;
+      if (drawn_normal && !at_place && dot(depth_normal, direction) < 0.f) {
+        if (!card_asked) {
+          card_asked = true;
+          card = ShowsCard(position, LEAVES | GRASS | GRASS_STILL);
+        }
+        if (card) ray_start = position.xyz + (position.xyz - RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal)));
       }
 #endif
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray

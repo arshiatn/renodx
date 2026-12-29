@@ -23,6 +23,8 @@
 // - a blade's or leaf's ray below it from the card's other side [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:472-473];
 // - the normal turned as above. Run "half", and "half_no_grass": the blades in the picture, but not among what the rays see
 //   (grass past its range rows): traced like a solid's pixel. The solids' bytes are those of the pass without the cards' rule.
+// Runs "every", "every_no_grass" and "every_drawn": the same of the rays' AO at every pixel under Ray Reconstruction (rt_trace.cs_6_5.hlsl's plain
+// build with this frame's guides, R-1994).
 // Clear cards (cut-outs that every ray passes) stand before some patches, more of them than the 64 and 256 a ray once asked:
 // the numbers stay those without them, for the AO's, the sun's and the half-size pass's rays, and in "sun_cards" for the smoke's scene.
 // NVIDIA room: none taken. That question is yes or no (does a ray that met N clear cards still see the solid one), a test of our loop.
@@ -75,6 +77,7 @@ uint32_t HEIGHT = 2160;
 // rt_scene.hlsli's bits and masks, rt_trace.cs_6_5.hlsl's path_flags.
 constexpr uint32_t AMBIENT_OCCLUSION = 2u;
 constexpr uint32_t AMBIENT_QUARTER = 4u;
+constexpr uint32_t PART_AMBIENT = 1u << 31;
 constexpr uint32_t NRD_AMBIENT = 8388608u;
 constexpr uint8_t SOLIDS = 0x01;
 constexpr uint8_t LEAVES = 0x04;
@@ -1074,13 +1077,17 @@ int main(int argc, char** argv) {
     std::string name;
     bool grass = true;
     bool at_place = false;
+    bool every = false;
   };
-  for (const auto& [run, grass, at_place] : {HalfRun{.name = "half"}, HalfRun{.name = "half_no_grass", .grass = false}, HalfRun{.name = "half_drawn", .at_place = true}}) {
+  Pass every_pixel;
+  for (const auto& [run, grass, at_place, every] : {HalfRun{.name = "half"}, HalfRun{.name = "half_no_grass", .grass = false}, HalfRun{.name = "half_drawn", .at_place = true},
+                                                    HalfRun{.name = "every", .every = true}, HalfRun{.name = "every_no_grass", .grass = false, .every = true}, HalfRun{.name = "every_drawn", .at_place = true, .every = true}}) {
     if (argc > 3 && run != argv[3]) continue;
     CHECK(turn_solid(at_place));
     if (half.pipeline == nullptr) {
       CHECK(make_pass(L"rt_ao_half.hlsl", {}, &half));
       CHECK(make_pass(L"rt_ao_half.hlsl", {L"MUTANT_AO_HALF_ONE_START"}, &half_one_start));
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &every_pixel));
       // Each patch's distances from its own camera.
       std::vector<std::array<float, 4>> own = position_texels;
       for (size_t texel = 0; texel < own.size(); ++texel) {
@@ -1122,8 +1129,27 @@ int main(int argc, char** argv) {
         std::memcpy(values.data(), bytes.data(), bytes.size());
         return values;
       };
-      const std::vector<uint16_t> shown = texels(&half);
-      const std::vector<uint16_t> one_start = texels(&half_one_start);
+      // Every pixel's, the texels in the half-size grid's order: the first of each 2 x 2.
+      const auto every_texels = [&, normals = at_place ? drawn_normals.Get() : nullptr] {
+        fill(sun.Get(), camera.data(), 16);
+        execute();
+        bind_pass(&every_pixel, {{"scene", half_scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()}, {"geo_normals", normals}});
+        set_uint(&every_pixel, "Settings", "flags", AMBIENT_OCCLUSION | RECONSTRUCTED | PART_AMBIENT | NRD_AMBIENT);  // the last: no history
+        set_uint(&every_pixel, "Settings", "frame", FRAME);
+        set_float(&every_pixel, "Settings", "ambient_range", static_cast<float>(HALF_RANGE));
+        set_uint(&every_pixel, "Settings", "ambient_rays", HALF_RAYS);
+        set_uint(&every_pixel, "Settings", "width", WIDTH);
+        set_uint(&every_pixel, "Settings", "height", HEIGHT);
+        set_constant(&every_pixel, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
+        set_uint(&every_pixel, "Paths", "path_flags", PATH_GUIDES);
+        dispatch(&every_pixel, WIDTH, HEIGHT);
+        const std::vector<uint8_t> bytes = read(ambient.Get(), 1);
+        std::vector<uint16_t> values(size_t{half_width} * half_height);
+        for (size_t texel = 0; texel < values.size(); ++texel) values[texel] = static_cast<uint16_t>(bytes[((texel / half_width) * 2 * WIDTH) + ((texel % half_width) * 2)] * 257u);
+        return values;
+      };
+      const std::vector<uint16_t> shown = every ? every_texels() : texels(&half);
+      const std::vector<uint16_t> one_start = every ? shown : texels(&half_one_start);
       CHECK(device->GetDeviceRemovedReason() == S_OK);
       double sum = 0.0;
       double one_start_sum = 0.0;

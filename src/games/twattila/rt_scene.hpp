@@ -564,9 +564,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // no surface (Settings::cheap_fog_alone).
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
-  // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the Denoiser row alone: whether Ray
-  // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
-  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
+  // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the rows alone: whether Ray Reconstruction denoises is known only
+  // at the trace (NrdAsked), so both ways are asked.
+  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false) || internal::TraceTakesGuides(settings, settings.nrd, settings.ray_reconstruction);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
   aa->sky_picture = settings.sky_picture;

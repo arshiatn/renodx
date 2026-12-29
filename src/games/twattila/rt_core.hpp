@@ -2510,13 +2510,24 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
   return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
 
-// Whether the trace request reads this frame's G-buffer normal: Half Resolution (NVIDIA)'s AO [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
+// Whether the rays' AO spreads its rays round the G-buffer's normal without NRD: Half Resolution (NVIDIA) and, in 64-bit Attila, Every pixel
+// under Ray Reconstruction [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66].
+inline bool AoTakesNormal(const Settings& settings, bool reconstructed) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  return settings.ambient_occlusion && (settings.ambient_half || reconstructed);
+#else
+  (void)reconstructed;
+  return settings.ambient_occlusion && settings.ambient_half;
+#endif
+}
+
+// Whether the trace request reads this frame's G-buffer normal: the AO's rays without NRD (AoTakesNormal),
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode; for the sun at Built-in too (BuiltInSoftSun's `reconstructed`).
 // AMD FSR Ray Regeneration reads the guides for every signal, the rays' Light Bounce too
 // [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
 inline bool TraceReadsNormals(const Settings& settings, bool nrd, bool reconstructed) {
-  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed)
+  return AoTakesNormal(settings, reconstructed) || BuiltInSoftSun(settings, reconstructed)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && (settings.path_tracing || settings.ray_regeneration))));
 }
 
@@ -7569,7 +7580,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (((runtime.settings.ambient_half || AoTakesNormal(runtime.settings, reconstructed) || nrd || built_in_soft_sun || torches_from_tiles) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)

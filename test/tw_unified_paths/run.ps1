@@ -642,6 +642,8 @@ $mutants = @(
   # Gate 39: Attila 64's program alone has the lines.
   @{ N = 240; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'the rays before the game''s decals'; Anchor = 'traces_here = !internal::TraceReadsNormals('
      Edit = 'traces_here = tw_unified_mutant == 240 ? true : tw_unified_mutant == 241 ? false : !internal::TraceReadsNormals(' },
+  @{ N = 337; Gate = 39; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'the guides not told for the AO at every pixel'; Anchor = '(((runtime.settings.ambient_half || AoTakesNormal(runtime.settings, reconstructed) ||'
+     Edit = '(((runtime.settings.ambient_half || (tw_unified_mutant != 337 && AoTakesNormal(runtime.settings, reconstructed)) ||' },
   # 241's edit is mutant 240's line.
   @{ N = 241; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'rays that read no normal left to the sun draw too'; Anchor = 'tw_unified_mutant == 241 ? false : '
      Edit = 'tw_unified_mutant == 241 ? false : ' },
