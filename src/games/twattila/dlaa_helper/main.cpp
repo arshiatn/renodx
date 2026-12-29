@@ -1880,6 +1880,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto generation_status = [&] {
     return (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) ? generation->Status().c_str() : proxy_generation->Status().c_str();
   };
+  // Shared::fg_status. Auto went past DLSS for something the player can change: that stands behind the running one's line [NV:
+  // ProgrammingGuideDLSS_G.md 17.0 :959-960 "inform the user accordingly"].
+  // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_REASON_KEPT leaves it in the log.
+  const auto tell_generation_status = [&] {
+    std::string line = generation_status();
+#if !defined(CONTROL_FG_REASON_KEPT)
+    if (generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS && version >= 23 && shared->fg_backend == twattila::dlaa_bridge::FG_BACKEND_AUTO
+        && !generation->PlayerCan().empty()) {
+      line += ". For DLSS: " + generation->PlayerCan();
+    }
+#endif
+    strncpy_s(shared->fg_status, line.c_str(), _TRUNCATE);
+  };
   const auto generation_presented = [&] {
     return (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) ? generation->Presented() : proxy_generation->Presented();
   };
@@ -2012,7 +2025,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                               (generation_backend == FG_BACKEND_DLSS ? "opened" : "started"), ms_since(started))
                       .c_str());
     }
-    strncpy_s(shared->fg_status, generation_status(), _TRUNCATE);
+    tell_generation_status();
     if (version >= 13) shared->fg_presented = generation_presented();
     shared->fg_failed = ((generation_open || generation_waits) ? 0u : 1u);
     if (version >= 23) shared->fg_running = generation_backend;
@@ -2959,7 +2972,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         context4->Signal(fence.Get(), shared->value + 1);
         context->Flush();
       }
-      strncpy_s(shared->fg_status, generation_status(), _TRUNCATE);
+      tell_generation_status();
       if (version >= 13) shared->fg_presented = generation_presented();
       // A backend gave up on this GPU or driver (a GPU reset is not that: a new device, above): Auto's next, or the addon stops asking.
       if (generation_open && !generation_lost() && (proxied ? proxy_generation->Failed() : generation->Failed())) {

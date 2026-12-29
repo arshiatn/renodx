@@ -249,16 +249,32 @@ class FrameGeneration12 {
       sl::AdapterInfo info = {};
       info.deviceLUID = reinterpret_cast<uint8_t*>(&adapter_desc.AdapterLuid);
       info.deviceLUIDSizeInBytes = sizeof(LUID);
-      if (const sl::Result supported = is_supported_(sl::kFeatureDLSS_G, info); supported != sl::Result::eOk) {
+      sl::Result supported = is_supported_(sl::kFeatureDLSS_G, info);
+      // RENODX_TW_TEST_FG_DLSS_REFUSED=<sl::Result as a number> (tests): that answer.
+      if (static const long test_refused = TestCallAt(L"RENODX_TW_TEST_FG_DLSS_REFUSED"); test_refused > 0) {
+        supported = static_cast<sl::Result>(test_refused);
+      }
+      if (supported != sl::Result::eOk) {
         // What is missing [NV: ProgrammingGuideDLSS_G.md 17.0 :959-960 "inform the user accordingly"].
         std::string needs = "a recent driver and hardware-accelerated GPU scheduling";
-        if (sl::FeatureRequirements requirements = {}; get_requirements_(sl::kFeatureDLSS_G, requirements) == sl::Result::eOk) {
+        sl::FeatureRequirements requirements = {};
+        const bool known = get_requirements_(sl::kFeatureDLSS_G, requirements) == sl::Result::eOk;
+        if (known) {
           needs = std::format("driver {} (here {}), Windows {} (here {}){}", requirements.driverVersionRequired.toStr(),
                               requirements.driverVersionDetected.toStr(), requirements.osVersionRequired.toStr(),
                               requirements.osVersionDetected.toStr(),
                               ((requirements.flags & sl::FeatureRequirementFlags::eHardwareSchedulingRequired)
                                    ? ", hardware-accelerated GPU scheduling"
                                    : ""));
+        }
+        // What the player can change. A GPU without it answers eErrorNoSupportedAdapterFound before these are looked at [NV: Streamline
+        // 2.14.16 sl.cpp:763-797].
+        if (supported == sl::Result::eErrorOSDisabledHWS) {
+          player_can_ = "turn on Hardware-accelerated GPU Scheduling in Windows and restart the PC";
+        } else if (supported == sl::Result::eErrorDriverOutOfDate) {
+          player_can_ = (known ? std::format("install driver {} or newer", requirements.driverVersionRequired.toStr()) : "install a newer driver");
+        } else if (supported == sl::Result::eErrorOSOutOfDate) {
+          player_can_ = (known ? std::format("update Windows to {} or newer", requirements.osVersionRequired.toStr()) : "update Windows");
         }
         return Fail(std::format("DLSS Frame Generation is not supported here ({}): it needs an RTX 40 or newer GPU, {}",
                                 sl::getResultAsStr(supported), needs));
@@ -828,6 +844,8 @@ class FrameGeneration12 {
   }
 
   const std::string& Status() const { return status_; }
+  // Refused, and what the player can do about it (empty: nothing, or not refused).
+  [[nodiscard]] const std::string& PlayerCan() const { return player_can_; }
   // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take, V-Sync.
   [[nodiscard]] uint32_t Presented() const {
     return presented_ | (std::min(max_frames_, 255u) << 8) | (synced_ ? 1u << 16 : 0u);
@@ -1463,6 +1481,7 @@ class FrameGeneration12 {
   bool failed_ = false;
   uint32_t failed_presents_ = 0;  // in a row
   std::string status_ = "Frame generation not started";
+  std::string player_can_;
 
   ComPtr<ID3D12Device> device_;
   ComPtr<ID3D12Device> streamline_device_;
