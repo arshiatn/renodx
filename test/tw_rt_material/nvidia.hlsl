@@ -17,9 +17,11 @@
 
 #include "../../src/games/twattila/rt_material_forms.h"
 
-// No maps but the colour maps, one texel all over, and another at the finest level.
+// No maps but the colour maps, one texel all over, another at the finest level and one at LEAF_LEVEL.
 static float4 test_texel = 0.f;
 static float4 test_finest = 0.f;
+static float4 test_leaf = 0.f;
+static const float LEAF_LEVEL = 7.f;
 struct TestInputs {
   float4 Sample(uint map, float3 place, float unit_level);
   float4 BlendScale(uint index) { return 0.f; }
@@ -31,7 +33,7 @@ struct TestInputs {
 
 float4 TestInputs::Sample(uint map, float3 place, float unit_level) {
   if (map != MATERIAL_MAP_DIFFUSE && map != MATERIAL_MAP_BURNT) return 0.f;
-  return unit_level == MATERIAL_FINEST ? test_finest : test_texel;
+  return unit_level == MATERIAL_FINEST ? test_finest : unit_level == LEAF_LEVEL ? test_leaf : test_texel;
 }
 
 cbuffer Test : register(b0) {
@@ -280,6 +282,28 @@ void PartHole(uint3 id : SV_DispatchThreadID) {
   const float4 got = MaterialColour(inputs, FORMS[id.x] | MATERIAL_CUTS, id.x == 6u ? MATERIAL_MAP_BURNT : MATERIAL_MAP_DIFFUSE, 0.f, 3.f);
   const float4 want = (id.x < 4u) ? float4(0.2f, 0.4f, 0.6f, 1.f) : test_finest;
   test_results[id.x] = any(isnan(got)) ? 1e9f : max(Largest(got.rgb, want.rgb), abs(got.a - want.a));
+}
+
+// How thick a leaf is: the alpha at its own level, .6, whether the hit's level is under the cut-off (even rows, .25) or over it (.75). Five
+// plants, then a branch, which is none (1). 2 numbers a row: how far off; the CONTROL's, the alpha of the hit's colour.
+[numthreads(12, 1, 1)]
+void LeafAlpha(uint3 id : SV_DispatchThreadID) {
+  static const uint KINDS[6] = {MATERIAL_KIND_LEAF, MATERIAL_KIND_GRASS, MATERIAL_KIND_BILLBOARD, MATERIAL_KIND_CAMPAIGN_PLANT, MATERIAL_KIND_CAMPAIGN_TREE,
+                                MATERIAL_KIND_BRANCH};
+  const uint form = KINDS[id.x >> 1u] | MATERIAL_CUTS | MATERIAL_BLACK_HOLES;
+  test_texel = float4(0.05f, 0.1f, 0.15f, (id.x & 1u) == 0u ? 0.25f : 0.75f);
+  test_finest = float4(0.2f, 0.4f, 0.6f, 1.f);
+  test_leaf = float4(0.1f, 0.2f, 0.3f, 0.6f);
+  MaterialPoint hit = (MaterialPoint)0;
+  hit.normal = float3(0.f, 1.f, 0.f);
+  hit.across = float3(1.f, 0.f, 0.f);
+  hit.along = float3(0.f, 0.f, 1.f);
+  hit.level = 3.f;
+  hit.leaf_level = LEAF_LEVEL;
+  TestInputs inputs;
+  const float want = id.x < 10u ? test_leaf.a : 1.f;
+  test_results[id.x * 2u] = abs(MaterialDecode(inputs, form, (MaterialDraw)0, (MaterialFrame)0, hit).opacity - want);
+  test_results[id.x * 2u + 1u] = abs(MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, 0.f, hit.level).a - want);
 }
 
 float3 Hemisphere(inout uint state) {
