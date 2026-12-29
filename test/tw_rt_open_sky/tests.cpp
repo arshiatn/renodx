@@ -298,7 +298,6 @@ struct Words {
   bool specular_f0_ = true;
   bool reuse = false;
   bool pt_module = false;
-  bool unified_gi = false;
   bool probe_frame = false;
   bool denoised_light = false;
   uint32_t width = 3840;
@@ -8002,7 +8001,6 @@ int main(int argc, char** argv) {
             {"no F0", false, false, [](shine_ask::Ask* ask) { ask->specular_f0_ = false; }, nothing},
             {"samples shared, Ray Reconstruction too", false, false, [](shine_ask::Ask* ask) { ask->reuse = true; }, nothing},
             {"ReSTIR PT", false, false, [](shine_ask::Ask* ask) { ask->pt_module = true; }, nothing},
-            {"the unified form", false, false, [](shine_ask::Ask* ask) { ask->unified_gi = true; }, nothing},
             {"no Ray Reconstruction", false, false, [](shine_ask::Ask* ask) { ask->requested &= ~twattila::dlaa_bridge::RT_PATH_RECONSTRUCTED; }, nothing},
             {"half size", false, false, [](shine_ask::Ask* ask) {
                ask->constants.bounce_scale = 2;
@@ -8230,7 +8228,10 @@ int main(int argc, char** argv) {
           CHECK(execute());
           const ShineRun run = {.scene = &told_from_eye, .look = &drawn_look, .surfaces = &grid, .normals = normals.Get(), .faces = drawn_ground.Get()};
           const Means own = sums_of(nullptr, &reflect_pass, alone(run), 8, everywhere).shine;
-          CHECK(each_arm({{}, {"the drawn triangle asked of the shine too", {{"if (!shine.drew && UnderFace(", "if (UnderFace("}}}},
+          // The matte light's normal of a drawn solid is the shine's own, bent (TexelSurface): no draw of the shine lies on its other side then, and the fault
+          // alone shows nothing. It is planted with the game's normal, whose other side they do lie on.
+          CHECK(each_arm({{}, {"the drawn triangle asked of the shine too, the matte normal unbent", {{"if (!shine.drew && UnderFace(", "if (UnderFace("},
+                                                                                                       {"if (!face.plant) normal = LobeNormal(normal, face.normal, normalize(Camera() - position.xyz));", ""}}}},
                          [&](bool planted_one, Pass* bounce, Pass* reflect) {
                            const double shine = apart(sums_of(bounce, reflect, run, planted_one ? 4 : 16, everywhere).shine, own);
                            return Measured{{shine <= 0.01}, "a drawn triangle, cloth seen flat: the shine at most " + percent(shine) + " off"};
