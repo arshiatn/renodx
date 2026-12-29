@@ -1,7 +1,7 @@
 // Smooth Half-Size Particles (twattila/particle_history.hpp and its resolve), Warhammer III's composite
 // (twwarhammer3/vfx_particles.hpp) and Attila's Particles at Half Resolution (twattila/particle_layer.hpp) on the GPU,
 // with the addons' own shaders: built once a game, PARTICLE_TEST_WH3 against build\twwarhammer3.include, else Attila
-// against build32\twattila.include. tests.exe [<Warhammer III's shader dump folder: 43606BB8's bytes>] [--time]
+// against build32\twattila.include. tests.exe [<Warhammer III's shader dump folder: 43606BB8's bytes>] [--time] [--sheets]
 // Both games, the resolve on a 64 x 32 layer of a 128 x 64 render (a flat wall 20 m away, the camera looking at it):
 // 1. A spark flipping between two neighbouring texels every frame: both average it (over 8 frames their spread at most 25% of
 //    their mean, the mean within 5% of half the spark).
@@ -35,6 +35,11 @@
 //     smoke's colour for the draw and takes it away in its post callback, as Smoke Light's store: the outline within the step.
 //     CONTROL (must fail): the edges drawn after it is gone, as the finalize callback drew them. A draw another hook bypasses:
 //     the game's state is back, nothing drawn.
+// 15. VFX Brightness by the effect's picture (effect_sheets.hpp's callback and events): the lists at the pixel stage's b7 between a lit
+//     particle draw's callback and its finalize, read back, are the ones the arrays were made with (H1 to H12, TestSheets); H13 the
+//     same beside Half and Quarter with Full-Resolution Particle Edges, whose second draw reads them too. CONTROL: taken off before it.
+//     NVIDIA room: looked (RTXPT-Assets, RTXDI-Assets, NRD-Sample's, Khronos' glTF-Sample-Assets), none fits: this sorts pictures, it
+//     lights nothing. --sheets: part 15's H1 to H12 alone.
 // --time: on the hardware GPU at 4K, the passes' time (median of 60 frames).
 #include <windows.h>
 #include <d3d11.h>
@@ -59,9 +64,12 @@
 #ifdef PARTICLE_TEST_WH3
 #include "src/games/twwarhammer3/vfx_particles.hpp"
 #else
+#include "src/games/twattila/effect_sheets.hpp"
 #include "src/games/twattila/particle_layer.hpp"
 #endif
 #include "test/tw_particle_history/mock_reshade.hpp"
+
+extern "C" __declspec(dllexport) const char* const NAME = "Particle history test";
 
 using Microsoft::WRL::ComPtr;
 using Float4 = std::array<float, 4>;
@@ -899,8 +907,71 @@ constexpr char HOOKED_PS[] = R"(
 cbuffer quad : register(b2) { float4 rect; float4 colour; };
 cbuffer hooked : register(b10) { float4 light; };
 float4 main(float4 position : SV_Position) : SV_Target { return colour * light; })";
+// Its brightness a number of the picture lists' (b7), black without them.
+constexpr char LISTED_PS[] = R"(
+cbuffer quad : register(b2) { float4 rect; float4 colour; };
+cbuffer sheets : register(b7) { uint4 sparks[16]; uint4 haze[16]; };
+float4 main(float4 position : SV_Position) : SV_Target { return colour * float4((0.25 * sparks[0].x).xxx, 1); })";
 constexpr char GRADIENT_PS[] = R"(
 float4 main(float4 position : SV_Position) : SV_Target { return float4(0.2 + position.x / 64, 0.5, 1.0 - position.y / 48, 1); })";
+
+// ---- Part 15: effect_sheets.hpp, the lists of the lit particles' pictures at b7.
+namespace sheets = twattila::effect_sheets;
+
+// A lit particle pixel shader as the add-ons name it (rt_core.hpp SmokePixelShader): its hash, the slot of its texture array.
+struct LitShader {
+  uint32_t hash = 0;
+  UINT diffuse = 4;
+};
+constexpr LitShader LIT_SHADER = {.hash = 0xACE33D5D};
+constexpr LitShader LIT_SHADER_NO_SHADOWS = {.hash = 0xF9D9D3FB, .diffuse = 3};
+static bool sliders_apart = true;
+
+// Which slices of an array hold the sparks' sheet, which the haze's.
+struct SheetOrder {
+  std::vector<UINT> sparks;
+  std::vector<UINT> haze;
+};
+constexpr UINT PICTURES = 25;
+constexpr UINT PICTURE_LEVELS = 7;  // 64 x 64
+
+// 25 pictures of noise in every level, the two sheets' five alphas in the level 16 x 16 of `order`'s; null: all zero.
+static ComPtr<ID3D11Texture2D> MakePictures(const SheetOrder* order) {
+  std::mt19937 noise(15);
+  std::vector<std::vector<uint32_t>> texels(PICTURES * PICTURE_LEVELS);
+  std::vector<D3D11_SUBRESOURCE_DATA> data(texels.size());
+  for (size_t index = 0; index < texels.size(); ++index) {
+    const UINT width = 64u >> (index % PICTURE_LEVELS);
+    texels[index].resize(static_cast<size_t>(width) * width);
+    if (order != nullptr) std::ranges::generate(texels[index], [&] { return static_cast<uint32_t>(noise()); });
+    data[index] = {.pSysMem = texels[index].data(), .SysMemPitch = width * 4};
+  }
+  const auto place = [&](const std::vector<UINT>& slices, const std::array<std::array<uint32_t, 3>, 5>& key) {
+    for (const UINT slice : slices) {
+      for (const auto& [x, y, alpha] : key) {
+        uint32_t& texel = texels[slice * PICTURE_LEVELS + 2][y * 16 + x];
+        texel = (texel & 0x00FFFFFFu) | (alpha << 24u);
+      }
+    }
+  };
+  if (order != nullptr) {
+    place(order->sparks, {{{8, 8, 65}, {12, 6, 0}, {9, 8, 76}, {8, 9, 65}, {4, 5, 0}}});
+    place(order->haze, {{{3, 3, 52}, {7, 3, 0}, {4, 3, 52}, {6, 9, 0}, {12, 4, 58}}});
+  }
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = PICTURE_LEVELS, .ArraySize = PICTURES, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                     .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  ComPtr<ID3D11Texture2D> texture;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, data.data(), texture.GetAddressOf())));
+  return texture;
+}
+// The pictures from `first` on.
+static ComPtr<ID3D11ShaderResourceView> PicturesView(ID3D11Texture2D* texture, UINT first = 0) {
+  const D3D11_SHADER_RESOURCE_VIEW_DESC desc = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                .Texture2DArray = {.MipLevels = PICTURE_LEVELS, .FirstArraySlice = first, .ArraySize = PICTURES - first}};
+  ComPtr<ID3D11ShaderResourceView> view;
+  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture, &desc, view.GetAddressOf())));
+  return view;
+}
 
 struct Particle {
   std::array<int, 4> rect;  // render pixels: left, top, right, bottom (exclusive)
@@ -910,6 +981,12 @@ struct Particle {
   D3D11_BLEND_OP operation = D3D11_BLEND_OP_ADD;
   UINT8 mask = D3D11_COLOR_WRITE_ENABLE_ALL;
 };
+
+static ComPtr<ID3D11Buffer> BoundPixelConstants(UINT slot) {
+  ComPtr<ID3D11Buffer> buffer;
+  context->PSGetConstantBuffers(slot, 1, buffer.GetAddressOf());
+  return buffer;
+}
 
 struct AttilaRig {
   mock::Device owner;
@@ -930,9 +1007,11 @@ struct AttilaRig {
   ComPtr<ID3D11DepthStencilState> depth_test;
   ComPtr<ID3D11UnorderedAccessView> output_view;  // bound at the output stage's slot 1 with the particles when set
   // A second hook, on the pixel shader (so after the layer's): `hooked_light` at b10 for the draw, taken away in its post callback.
-  enum class Hook : uint8_t { NONE, LIGHT, LIGHT_GONE_FIRST, BYPASS };
+  // LISTS: that hook is effect_sheets.hpp's, over `pictures`; LISTS_GONE_FIRST: finalized before the layer's post callback.
+  enum class Hook : uint8_t { NONE, LIGHT, LIGHT_GONE_FIRST, BYPASS, LISTS, LISTS_GONE_FIRST };
   Hook hook = Hook::NONE;
   ComPtr<ID3D11Buffer> hooked_light;
+  ComPtr<ID3D11ShaderResourceView> pictures;
 };
 
 static AttilaRig MakeAttilaRig(UINT display_width, UINT display_height, UINT render_width, UINT render_height, const std::vector<float>& depth) {
@@ -1010,12 +1089,21 @@ static std::vector<bool> DrawParticles(AttilaRig* rig, std::span<const Particle>
     // command_action.hpp: every post callback in the hooks' order, then the finalize callbacks; a bypass: finalize alone.
     ID3D11Buffer* const no_buffer = nullptr;
     if (rig->hooked_light) context->PSSetConstantBuffers(10, 1, rig->hooked_light.GetAddressOf());
+    action::CallbackResult<DrawContext> lists = {};
+    if (rig->hook == AttilaRig::Hook::LISTS || rig->hook == AttilaRig::Hook::LISTS_GONE_FIRST) {
+      context->PSSetShaderResources(LIT_SHADER.diffuse, 1, rig->pictures.GetAddressOf());
+      command.callback_data = &LIT_SHADER;
+      lists = sheets::internal::OnParticleDraw.operator()<LitShader>(command);
+      CHECK(lists.finalize_callback != nullptr);
+    }
     if (rig->hook != AttilaRig::Hook::BYPASS) {
       context->Draw(4, 0);
       if (rig->hook == AttilaRig::Hook::LIGHT_GONE_FIRST) context->PSSetConstantBuffers(10, 1, &no_buffer);
+      if (rig->hook == AttilaRig::Hook::LISTS_GONE_FIRST) lists.finalize_callback(command, nullptr);
       if (result.post_callback != nullptr) result.post_callback(command, nullptr);
     }
     context->PSSetConstantBuffers(10, 1, &no_buffer);
+    if (lists.finalize_callback != nullptr) lists.finalize_callback(command, nullptr);
     if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
     layered.push_back(result.finalize_callback != nullptr);
     // The game's state as it set it.
@@ -1381,14 +1469,14 @@ static void TestLayer() {
       return AttilaFrame(&rig, smoke);
     };
     const auto lit_direct = frame_with(AttilaRig::Hook::LIGHT, 0.f);
-    const auto unlike = [&](const std::vector<Float4>& picture) {
+    const auto unlike = [&](const std::vector<Float4>& picture, const std::vector<Float4>& reference) {
       size_t apart = 0;
       for (int y = 0; y < 48; ++y) {
         for (int x = 0; x < 64; ++x) {
           const size_t index = static_cast<size_t>(y) * 64 + x;
           if (near_quad_edge(x, y) || !near_box_edge(x, y)) continue;
           for (int channel = 0; channel < 3; ++channel) {
-            if (std::abs(picture[index][channel] - lit_direct[index][channel]) > STEP[channel] * std::max(lit_direct[index][channel], 0.05f)) {
+            if (std::abs(picture[index][channel] - reference[index][channel]) > STEP[channel] * std::max(reference[index][channel], 0.05f)) {
               ++apart;
               break;
             }
@@ -1397,12 +1485,28 @@ static void TestLayer() {
       }
       return apart;
     };
-    const size_t lit_apart = unlike(frame_with(AttilaRig::Hook::LIGHT, resolution));
-    const size_t gone_apart = unlike(frame_with(AttilaRig::Hook::LIGHT_GONE_FIRST, resolution));
+    const size_t lit_apart = unlike(frame_with(AttilaRig::Hook::LIGHT, resolution), lit_direct);
+    const size_t gone_apart = unlike(frame_with(AttilaRig::Hook::LIGHT_GONE_FIRST, resolution), lit_direct);
     std::printf("11. a second hook's light: %zu of %zu outline pixels apart from the game's full-size draws; CONTROL, gone before the edges: %zu\n", lit_apart, outline,
                 gone_apart);
     CHECK(lit_apart == 0);
     CHECK(gone_apart > 0);
+    // 15. H13: the picture lists in the light's place.
+    {
+      sheets::internal::sliders_differ = [] { return sliders_apart; };
+      const auto hooked_ps = rig.quad_ps;
+      const SheetOrder order = {.sparks = {1}, .haze = {7}};
+      rig.pictures = PicturesView(MakePictures(&order).Get());
+      rig.quad_ps = PixelShader(LISTED_PS);
+      const auto listed_direct = frame_with(AttilaRig::Hook::LISTS, 0.f);
+      const size_t listed_apart = unlike(frame_with(AttilaRig::Hook::LISTS, resolution), listed_direct);
+      const size_t lists_gone_apart = unlike(frame_with(AttilaRig::Hook::LISTS_GONE_FIRST, resolution), listed_direct);
+      const bool listed = listed_apart == 0 && lists_gone_apart > 0 && !BoundPixelConstants(7);
+      std::printf("15. H13 %s: the picture lists reach the edges' second draw: %zu of %zu outline pixels apart; CONTROL, off before it: %zu\n",
+                  (listed ? "right" : "WRONG"), listed_apart, outline, lists_gone_apart);
+      CHECK(listed);
+      rig.quad_ps = hooked_ps;
+    }
     const auto bypassed = frame_with(AttilaRig::Hook::BYPASS, resolution);
     rig.hook = AttilaRig::Hook::NONE;
     layer::half_resolution_row = 0.f;
@@ -1414,6 +1518,291 @@ static void TestLayer() {
     AttilaFrame(&rig, {});
   }
 }
+struct FinishedList : mock::CommandList {
+  ComPtr<ID3D11CommandList> list;
+  uint64_t get_native() const override { return reinterpret_cast<uint64_t>(list.Get()); }
+};
+struct OtherApiDevice : mock::Device {
+  reshade::api::device_api get_api() const override { return reshade::api::device_api::d3d12; }
+};
+
+// 15 (the head of this file).
+static void TestSheets() {
+  sheets::internal::sliders_differ = [] { return sliders_apart; };
+  mock::Device owner;
+  owner.native = device;
+  mock::CommandList commands;
+  commands.owner = &owner;
+  commands.native = context;
+  // Every array of the test lives to its end: no new one at an old address, but where a row wants that.
+  std::vector<ComPtr<ID3D11Texture2D>> kept;
+  const auto keep = [&](const SheetOrder* order) {
+    kept.push_back(MakePictures(order));
+    return kept.back().Get();
+  };
+  const auto say = [](int row, bool ok, const char* text) {
+    std::printf("15. H%d %s: %s\n", row, (ok ? "right" : "WRONG"), text);
+    if (!ok) ++failures;
+  };
+  const auto start = [&](const LitShader& shader, ID3D11ShaderResourceView* pictures, DrawContext* command) {
+    context->PSSetShaderResources(shader.diffuse, 1, &pictures);
+    command->cmd_list = &commands;
+    command->matched_shader_hash = shader.hash;
+    command->callback_data = &shader;
+    command->arguments = {.vertex_count = 4, .instance_count = 1};
+    return sheets::internal::OnParticleDraw.operator()<LitShader>(*command);
+  };
+  const auto finish = [](const action::CallbackResult<DrawContext>& result, DrawContext* command, bool drawn = true) {
+    if (drawn && result.post_callback != nullptr) result.post_callback(*command, result.post_data);
+    if (result.finalize_callback != nullptr) result.finalize_callback(*command, result.post_data);
+  };
+  // The 512 bytes at b7 are `order`'s lists, seen from slice `first`.
+  const auto holds = [](const SheetOrder& order, UINT first = 0) {
+    const auto bound = BoundPixelConstants(7);
+    if (!bound) return false;
+    std::array<uint32_t, 128> wanted = {};
+    for (const UINT slice : order.sparks) {
+      if (slice >= first) wanted[(slice - first) / 32] |= 1u << ((slice - first) % 32);
+    }
+    for (const UINT slice : order.haze) {
+      if (slice >= first) wanted[64 + (slice - first) / 32] |= 1u << ((slice - first) % 32);
+    }
+    const auto bytes = ReadBuffer(bound.Get());
+    return bytes.size() == sizeof(wanted) && std::memcmp(bytes.data(), wanted.data(), sizeof(wanted)) == 0;
+  };
+  // One draw: whether the lists were right between the callback and its finalize.
+  const auto draw_right = [&](ID3D11ShaderResourceView* pictures, const SheetOrder& order, UINT first = 0, const LitShader& shader = LIT_SHADER) {
+    DrawContext command;
+    const auto result = start(shader, pictures, &command);
+    const bool right = holds(order, first);
+    finish(result, &command);
+    return right;
+  };
+  const SheetOrder nothing;
+  const SheetOrder battle = {.sparks = {1}, .haze = {7}};
+  const SheetOrder campaign = {.sparks = {1}, .haze = {10}};
+  const uint32_t& answers = sheets::internal::state.answers;
+
+  // H1. Asked once; sliders equal: never, b7 as it was.
+  {
+    const auto view = PicturesView(keep(&battle));
+    const uint32_t before = answers;
+    const bool first = draw_right(view.Get(), battle);
+    const bool once = answers == before + 1;
+    const bool second = draw_right(view.Get(), battle);
+    const bool not_again = answers == before + 1;
+    const auto other = PicturesView(keep(&campaign));
+    const std::array<float, 4> values = {};
+    const auto own = MakeBuffer(values.data(), sizeof(values));
+    context->PSSetConstantBuffers(7, 1, own.GetAddressOf());
+    sliders_apart = false;
+    DrawContext command;
+    const auto result = start(LIT_SHADER, other.Get(), &command);
+    const bool untouched = BoundPixelConstants(7) == own && result.finalize_callback == nullptr && answers == before + 1;
+    finish(result, &command);
+    sliders_apart = true;
+    ID3D11Buffer* const none = nullptr;
+    context->PSSetConstantBuffers(7, 1, &none);
+    say(1, first && once && second && not_again && untouched, "an array is asked once; equal sliders ask nothing and leave b7 alone");
+  }
+  // H2. Pictures that come after the first draw, by a copy and by an update.
+  {
+    bool ok = true;
+    const auto source = keep(&campaign);
+    for (const bool copied : {true, false}) {
+      auto* const pictures = keep(nullptr);
+      const auto view = PicturesView(pictures);
+      const bool empty = draw_right(view.Get(), nothing);
+      if (copied) {
+        sheets::internal::OnCopyTexture(&commands, {}, 0, nullptr, {reinterpret_cast<uint64_t>(pictures)}, 0, nullptr, {});
+        context->CopyResource(pictures, source);
+      } else {
+        sheets::internal::OnUpdateTexture(&owner, {}, {reinterpret_cast<uint64_t>(pictures)}, 0, nullptr);
+        context->CopyResource(pictures, source);
+      }
+      const uint32_t before = answers;
+      ok = ok && empty && draw_right(view.Get(), campaign) && answers == before + 1 && draw_right(view.Get(), campaign) && answers == before + 1;
+    }
+    say(2, ok, "pictures written after the first draw are asked again, once");
+  }
+  // H3. The same by a deferred context, whose list is recorded before the first draw and run after it.
+  {
+    auto* const source = keep(&campaign);
+    auto* const pictures = keep(nullptr);
+    const auto view = PicturesView(pictures);
+    mock::CommandList deferred;
+    deferred.owner = &owner;
+    REQUIRE(SUCCEEDED(device->CreateDeferredContext(0, deferred.native.GetAddressOf())));
+    FinishedList finished;
+    finished.owner = &owner;
+    sheets::internal::OnCopyTexture(&deferred, {}, 0, nullptr, {reinterpret_cast<uint64_t>(pictures)}, 0, nullptr, {});
+    deferred.native->CopyResource(pictures, source);
+    REQUIRE(SUCCEEDED(deferred.native->FinishCommandList(FALSE, finished.list.GetAddressOf())));
+    sheets::internal::OnExecuteList(&finished, &deferred);
+    const bool empty = draw_right(view.Get(), nothing);
+    sheets::internal::OnExecuteList(&commands, &finished);
+    context->ExecuteCommandList(finished.list.Get(), TRUE);
+    const bool right = draw_right(view.Get(), campaign);
+    say(3, empty && right && sheets::internal::list_writes.resources.empty(), "a deferred context's write counts when its list runs");
+  }
+  // H4. Another array, the first again; one freed and a new one in its place.
+  {
+    const auto first = PicturesView(keep(&battle));
+    const auto second = PicturesView(keep(&campaign));
+    bool ok = draw_right(first.Get(), battle) && draw_right(second.Get(), campaign) && draw_right(first.Get(), battle);
+    const void* address = nullptr;
+    {
+      const auto freed = MakePictures(&campaign);
+      address = freed.Get();
+      ok = ok && draw_right(PicturesView(freed.Get()).Get(), campaign);
+    }
+    ID3D11ShaderResourceView* const none = nullptr;
+    context->PSSetShaderResources(LIT_SHADER.diffuse, 1, &none);
+    context->Flush();
+    const auto anew = MakePictures(&battle);
+    const bool same_place = anew.Get() == address;
+    ok = ok && draw_right(PicturesView(anew.Get()).Get(), battle);
+    context->PSSetShaderResources(LIT_SHADER.diffuse, 1, &none);
+    say(4, ok, same_place ? "each array its own lists, a new one at a freed one's address too" : "each array its own lists (the new one came to another address)");
+  }
+  // H5. A write into another texture.
+  {
+    const auto view = PicturesView(keep(&battle));
+    auto* const other = keep(nullptr);
+    const bool first = draw_right(view.Get(), battle);
+    const uint32_t before = answers;
+    sheets::internal::OnCopyTexture(&commands, {}, 0, nullptr, {reinterpret_cast<uint64_t>(other)}, 0, nullptr, {});
+    sheets::internal::OnUpdateTexture(&owner, {}, {reinterpret_cast<uint64_t>(other)}, 0, nullptr);
+    say(5, first && draw_right(view.Get(), battle) && answers == before, "a write into another texture asks nothing");
+  }
+  // H6. The game's compute stage, predicate and pixel views; asked under a predicate that skips. An order no row before has: the lists
+  // left in the buffer are wrong.
+  {
+    const SheetOrder own_order = {.sparks = {5}, .haze = {11}};
+    const auto view = PicturesView(keep(&own_order));
+    const auto game_view = PicturesView(keep(&battle));
+    const auto code = Compile("AppendStructuredBuffer<uint> o : register(u0); [numthreads(1, 1, 1)] void main() { o.Append(1); }", "cs_5_0");
+    ComPtr<ID3D11ComputeShader> game_shader;
+    REQUIRE(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, game_shader.GetAddressOf())));
+    const D3D11_BUFFER_DESC counted_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                            .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 4};
+    ComPtr<ID3D11Buffer> counted;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&counted_desc, nullptr, counted.GetAddressOf())));
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC counted_view_desc = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                                .Buffer = {.NumElements = 16, .Flags = D3D11_BUFFER_UAV_FLAG_APPEND}};
+    ComPtr<ID3D11UnorderedAccessView> counted_view;
+    REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(counted.Get(), &counted_view_desc, counted_view.GetAddressOf())));
+    const UINT count = 5;
+    context->CSSetShader(game_shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, game_view.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, counted_view.GetAddressOf(), &count);
+    // Nothing drawn in it: false, and what comes under it at FALSE is skipped.
+    const D3D11_QUERY_DESC predicate_desc = {.Query = D3D11_QUERY_OCCLUSION_PREDICATE};
+    ComPtr<ID3D11Predicate> predicate;
+    REQUIRE(SUCCEEDED(device->CreatePredicate(&predicate_desc, predicate.GetAddressOf())));
+    context->Begin(predicate.Get());
+    context->End(predicate.Get());
+    BOOL drawn = TRUE;
+    while (context->GetData(predicate.Get(), &drawn, sizeof(drawn), 0) != S_OK) {}
+    context->SetPredication(predicate.Get(), FALSE);
+    DrawContext command;
+    const auto result = start(LIT_SHADER, view.Get(), &command);
+    ComPtr<ID3D11Predicate> bound_predicate;
+    BOOL value = TRUE;
+    context->GetPredication(bound_predicate.GetAddressOf(), &value);
+    // CONTROL: this one is skipped.
+    const std::array<float, 4> ones = {1.f, 1.f, 1.f, 1.f}, zeros = {};
+    const auto from = MakeBuffer(ones.data(), sizeof(ones)), into = MakeBuffer(zeros.data(), sizeof(zeros));
+    context->CopyResource(into.Get(), from.Get());
+    context->SetPredication(nullptr, FALSE);
+    const auto copied = ReadBuffer(into.Get());
+    const bool skips = std::memcmp(copied.data(), zeros.data(), sizeof(zeros)) == 0;
+    const bool right = holds(own_order);
+    ComPtr<ID3D11ComputeShader> bound_shader;
+    ComPtr<ID3D11ShaderResourceView> bound_view, bound_pictures;
+    ComPtr<ID3D11UnorderedAccessView> bound_output;
+    context->CSGetShader(bound_shader.GetAddressOf(), nullptr, nullptr);
+    context->CSGetShaderResources(0, 1, bound_view.GetAddressOf());
+    context->CSGetUnorderedAccessViews(0, 1, bound_output.GetAddressOf());
+    context->PSGetShaderResources(LIT_SHADER.diffuse, 1, bound_pictures.GetAddressOf());
+    const bool state_kept = bound_predicate == predicate && value == FALSE && bound_shader == game_shader && bound_view == game_view
+                            && bound_output == counted_view && bound_pictures == view && CounterOf(counted_view.Get()) == count;
+    finish(result, &command);
+    CHECK(skips);
+    say(6, right && state_kept, "under a predicate that skips; the game's compute stage, counter, predicate and views as they were");
+    context->CSSetShader(nullptr, nullptr, 0);
+  }
+  // H7. The builds without the game's shadow map: t3, a normal map at t4.
+  {
+    const SheetOrder own_order = {.sparks = {2}, .haze = {14}};
+    const auto view = PicturesView(keep(&own_order));
+    const auto normals = PicturesView(keep(nullptr));
+    context->PSSetShaderResources(4, 1, normals.GetAddressOf());
+    say(7, draw_right(view.Get(), own_order, 0, LIT_SHADER_NO_SHADOWS), "the builds without a shadow map have their pictures at t3");
+  }
+  // H8. A second view of an array, from slice 2 on.
+  {
+    const SheetOrder own_order = {.sparks = {6}, .haze = {9}};
+    auto* const pictures = keep(&own_order);
+    const auto whole = PicturesView(pictures);
+    const auto later = PicturesView(pictures, 2);
+    const bool first = draw_right(whole.Get(), own_order);
+    const bool second = draw_right(later.Get(), own_order, 2);
+    say(8, first && second && draw_right(whole.Get(), own_order), "the slices count from each view's first");
+  }
+  // H9. The other slots of the pixel stage that are ours: the rows of the traced surfaces stand at b11.
+  {
+    constexpr std::array<UINT, 5> SLOTS = {8, 9, 10, 11, 13};
+    std::array<ComPtr<ID3D11Buffer>, SLOTS.size()> own;
+    for (size_t index = 0; index < SLOTS.size(); ++index) {
+      const std::array<float, 4> values = {static_cast<float>(index)};
+      own[index] = MakeBuffer(values.data(), sizeof(values));
+      context->PSSetConstantBuffers(SLOTS[index], 1, own[index].GetAddressOf());
+    }
+    const auto view = PicturesView(keep(&battle));
+    bool ok = true;
+    for (int draw = 0; draw < 2; ++draw) {
+      DrawContext command;
+      const auto result = start(LIT_SHADER, view.Get(), &command);
+      for (size_t index = 0; index < SLOTS.size(); ++index) ok = ok && BoundPixelConstants(SLOTS[index]) == own[index];
+      finish(result, &command);
+      for (size_t index = 0; index < SLOTS.size(); ++index) ok = ok && BoundPixelConstants(SLOTS[index]) == own[index];
+    }
+    ID3D11Buffer* const none = nullptr;
+    for (const UINT slot : SLOTS) context->PSSetConstantBuffers(slot, 1, &none);
+    say(9, ok, "b8 to b11 and b13 as they were, two draws");
+  }
+  // H10. Another API's command list.
+  {
+    OtherApiDevice other_owner;
+    mock::CommandList other;
+    other.owner = &other_owner;
+    REQUIRE(SUCCEEDED(device->CreateDeferredContext(0, other.native.GetAddressOf())));
+    sheets::internal::OnCopyResource(&other, {}, {1u});
+    say(10, sheets::internal::list_writes.resources.empty(), "another API's writes are not kept");
+    sheets::internal::list_writes.resources.clear();
+  }
+  // H11, H12. b7 is empty after every draw, also behind a post callback, and after a draw that a later hook leaves out.
+  {
+    const auto view = PicturesView(keep(&campaign));
+    bool ok = true;
+    for (int draw = 0; draw < 2; ++draw) {  // the first asks, the second not
+      DrawContext command;
+      const auto result = start(LIT_SHADER, view.Get(), &command);
+      ok = ok && BoundPixelConstants(7);
+      finish(result, &command);
+      ok = ok && !BoundPixelConstants(7);
+    }
+    say(11, ok, "b7 is empty after each draw");
+    DrawContext command;
+    const auto result = start(LIT_SHADER, view.Get(), &command);
+    const bool held = BoundPixelConstants(7) != nullptr;
+    finish(result, &command, false);
+    say(12, held && !BoundPixelConstants(7), "b7 is empty after a draw that a later hook left out");
+  }
+  context->ClearState();
+}
+
 #endif
 
 // ---- --time: the passes on the hardware GPU at 4K (timestamps around them; median of 60 frames).
@@ -1529,9 +1918,12 @@ static void TimePasses(const char* dump) {
 int main(int argc, char** argv) {
   const char* dump = nullptr;
   bool time = false;
+  bool sheets_alone = false;
   for (int index = 1; index < argc; ++index) {
     if (std::strcmp(argv[index], "--time") == 0) {
       time = true;
+    } else if (std::strcmp(argv[index], "--sheets") == 0) {
+      sheets_alone = true;
     } else {
       dump = argv[index];
     }
@@ -1543,12 +1935,13 @@ int main(int argc, char** argv) {
 #else
   std::printf("Attila\n");
 #endif
-  TestResolve();
+  if (!sheets_alone) TestResolve();
 #ifdef PARTICLE_TEST_WH3
   TestComposite(dump);
   TestHeldDraw();
 #else
-  TestLayer();
+  if (!sheets_alone) TestLayer();
+  TestSheets();
 #endif
   if (time) TimePasses(dump);
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);

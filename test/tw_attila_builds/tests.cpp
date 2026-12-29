@@ -30,6 +30,10 @@
 // X. CONTROL: another build's game shader (another shadow method or path, the same bindings) against the replacement differs.
 // W. the fog before a puff in the light of its own places, against the game's own shader and against battlefog00 (CheckFogBefore; Attila
 //    alone). RENODX_TW_TEST_FOG=1: W alone.
+// V. VFX Brightness by the effect's picture: V1 the lists the add-on's pass makes of 14 arrays, V2 to V5 the slider each picture takes, bit
+//    for bit (CheckLists, CheckSliders). RENODX_TW_TEST_SLIDERS=1: V alone. All other parts have b7 (its lists) unbound.
+//    NVIDIA room: looked (RTXPT-Assets, RTXDI-Assets, NRD-Sample's, Khronos' glTF-Sample-Assets), none fits: this sorts pictures, it
+//    lights nothing.
 // A / F: a smoke bar (no NaN, no discard missed), their bits information (see ByteGate). D stays bit for bit.
 // The battle fog (battlefog00 A6A0F887 and its MSAA build battlefog01 A538288B, per sample on a 4x multisampled depth), random
 // fog, t43 / t44 / b9 / b12 unbound:
@@ -57,6 +61,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -270,6 +275,7 @@ struct Fixture {
   ID3D11RenderTargetView* rtv = nullptr;
   std::array<ID3D11SamplerState*, 16> samplers = {};
   bool comparison_sampled = false;  // the shadow map is read through a comparison sampler (R32_FLOAT then)
+  ID3D11Buffer* sheets = nullptr;   // b7, no slot of the game's: the lists of effect_sheets (part V; null: every picture the base slider)
 
   Fixture() = default;
   Fixture(const Fixture&) = delete;
@@ -427,6 +433,7 @@ struct Fixture {
                           ID3D11ShaderResourceView* occlusion, ID3D11Buffer* layer, UINT width = W, UINT height = H,
                           ID3D11Buffer* settings = nullptr, ID3D11Buffer* lights = nullptr) const {
     context->PSSetConstantBuffers(0, 8, buffers.data());
+    context->PSSetConstantBuffers(7, 1, &sheets);
     context->PSSetConstantBuffers(8, 1, &layer);
     context->PSSetConstantBuffers(9, 1, &lights);
     ID3D11Buffer* injected = settings != nullptr ? settings : injection;
@@ -747,6 +754,258 @@ static bool CheckTorch(const Build& build, const std::string& dump, const std::s
     ok = ok && moved > 0 && on.Same() && off.Same() && (crossed.misses > 0) == (torch_level != nullptr);
   }
   for (IUnknown* object : {static_cast<IUnknown*>(torch), static_cast<IUnknown*>(game), static_cast<IUnknown*>(replacement)}) object->Release();
+  std::printf("  %s\n", ok ? "PASSED" : "FAILED");
+  return ok;
+}
+
+// V. VFX Brightness by the effect's picture (effect_sheets.cs_5_0.hlsl, vfx_slider.hlsli): which slider each picture of an array takes.
+enum class Sheet { NONE, SPARKS, HAZE };
+struct Picture {
+  UINT slice = 0;
+  Sheet key = Sheet::NONE;
+  int off = 0;            // its key's third texel (the sparks' 75.5: 0.5 more), of 255
+  bool found = true;      // on that key's list: the bar is 16
+};
+struct Pictures {
+  const char* name;
+  UINT width;
+  UINT slices;
+  std::vector<Picture> placed;
+  UINT first_level = 0;  // the view's (a lower texture setting)
+};
+static const std::array<Pictures, 14> PICTURES = {{
+    {"a battle's 25", 64, 25, {{1, Sheet::SPARKS, 1}, {7, Sheet::HAZE}}},
+    {"Attila's campaign map's 20, foam at 7", 64, 20, {{1, Sheet::SPARKS, 1}, {10, Sheet::HAZE}, {7, Sheet::SPARKS, 45, false}, {8, Sheet::HAZE, 34, false}}},
+    {"Thrones' campaign map's 19, foam at 1, lightning at 7", 64, 19, {{6, Sheet::SPARKS, 1}, {8, Sheet::HAZE}, {1, Sheet::SPARKS, 45, false}, {7, Sheet::HAZE, 34, false}}},
+    {"200", 64, 200, {{40, Sheet::SPARKS, 1}, {199, Sheet::SPARKS, 1}, {31, Sheet::HAZE}, {130, Sheet::HAZE}}},
+    {"one picture twice", 64, 25, {{3, Sheet::SPARKS, 1}, {12, Sheet::SPARKS, 1}}},
+    {"none of the two", 64, 25, {}},
+    {"width 16", 16, 5, {{1, Sheet::SPARKS, 1}, {3, Sheet::HAZE}}},
+    {"width 512", 512, 5, {{1, Sheet::SPARKS, 1}, {3, Sheet::HAZE}}},
+    {"width 2048", 2048, 3, {{1, Sheet::SPARKS, 1}, {2, Sheet::HAZE}}},
+    {"width 512, its view from level 2", 512, 5, {{1, Sheet::SPARKS, 1}, {3, Sheet::HAZE}}, 2},
+    {"width 8: no such level", 8, 5, {}},
+    {"17 off in one texel", 64, 25, {{4, Sheet::SPARKS, 17, false}, {5, Sheet::HAZE, 17, false}}},
+    {"15 off", 64, 25, {{4, Sheet::SPARKS, 15}, {5, Sheet::HAZE, 15}}},
+    {"2048 slices", 16, 2048, {{0, Sheet::SPARKS, 1}, {2047, Sheet::SPARKS, 1}, {2016, Sheet::HAZE}}},
+}};
+
+// The array: noise in every level, the placed keys' five alphas in the level 16 texels wide.
+static ID3D11ShaderResourceView* MakePictures(const Pictures& pictures) {
+  using Key = std::array<std::array<int, 3>, 5>;  // x, y, alpha (its third: the texel that is off)
+  static constexpr Key SPARKS = {{{8, 8, 65}, {12, 6, 0}, {9, 8, 76}, {8, 9, 65}, {4, 5, 0}}};
+  static constexpr Key HAZE = {{{3, 3, 52}, {7, 3, 0}, {4, 3, 52}, {6, 9, 0}, {12, 4, 58}}};
+  const UINT levels = std::bit_width(pictures.width);
+  std::mt19937 noise(pictures.width + pictures.slices);
+  std::vector<std::vector<uint32_t>> texels(size_t{pictures.slices} * levels);
+  std::vector<D3D11_SUBRESOURCE_DATA> init(texels.size());
+  for (size_t index = 0; index < texels.size(); ++index) {
+    const UINT width = pictures.width >> (index % levels);
+    texels[index].resize(size_t{width} * width);
+    for (uint32_t& texel : texels[index]) texel = noise();
+    init[index] = {texels[index].data(), width * 4, 0};
+  }
+  for (const Picture& picture : pictures.placed) {
+    auto& level = texels[(size_t{picture.slice} * levels) + levels - 5];
+    const Key& key = (picture.key == Sheet::SPARKS) ? SPARKS : HAZE;
+    for (size_t index = 0; index < key.size(); ++index) {
+      const auto& [x, y, alpha] = key[index];
+      uint32_t& texel = level[(size_t(y) * 16) + x];
+      texel = (texel & 0x00FFFFFFu) | (uint32_t(alpha + ((index == 2) ? picture.off : 0)) << 24u);
+    }
+  }
+  const D3D11_TEXTURE2D_DESC desc = {pictures.width, pictures.width, levels, pictures.slices, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY};
+  view_desc.Texture2DArray = {pictures.first_level, levels - pictures.first_level, 0, pictures.slices};
+  ID3D11Texture2D* texture = nullptr;
+  ID3D11ShaderResourceView* view = nullptr;
+  if (SUCCEEDED(device->CreateTexture2D(&desc, init.data(), &texture))) {
+    device->CreateShaderResourceView(texture, &view_desc, &view);
+    texture->Release();
+  }
+  return view;
+}
+
+static std::vector<uint32_t> ReadBuffer(ID3D11Buffer* buffer) {
+  D3D11_BUFFER_DESC desc = {};
+  buffer->GetDesc(&desc);
+  desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ID3D11Buffer* staging = nullptr;
+  device->CreateBuffer(&desc, nullptr, &staging);
+  context->CopyResource(staging, buffer);
+  std::vector<uint32_t> words(desc.ByteWidth / 4);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
+  std::memcpy(words.data(), mapped.pData, desc.ByteWidth);
+  context->Unmap(staging, 0);
+  staging->Release();
+  return words;
+}
+
+// The add-on's lists of `pictures`, as its constants at b7 (null: no shader).
+static ID3D11Buffer* SortPictures(const Pictures& pictures, const std::string& built) {
+  const auto code = Load(built + "/effect_sheets.cso");
+  ID3D11ComputeShader* sort = nullptr;
+  if (code.empty() || FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, &sort))) return nullptr;
+  const D3D11_BUFFER_DESC found_desc = {512, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+  D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+  uav_desc.Buffer = {0, 128, D3D11_BUFFER_UAV_FLAG_RAW};
+  ID3D11Buffer* found = nullptr;
+  ID3D11UnorderedAccessView* uav = nullptr;
+  device->CreateBuffer(&found_desc, nullptr, &found);
+  device->CreateUnorderedAccessView(found, &uav_desc, &uav);
+  ID3D11ShaderResourceView* const view = MakePictures(pictures);
+  context->CSSetShader(sort, nullptr, 0);
+  context->CSSetShaderResources(0, 1, &view);
+  context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+  context->Dispatch(1, 1, 1);
+  ID3D11ShaderResourceView* const no_view = nullptr;
+  ID3D11UnorderedAccessView* const no_uav = nullptr;
+  context->CSSetShaderResources(0, 1, &no_view);
+  context->CSSetUnorderedAccessViews(0, 1, &no_uav, nullptr);
+  ID3D11Buffer* lists = MakeConstants(std::vector<float>(128, 0.f));
+  context->CopyResource(lists, found);
+  for (IUnknown* object : {static_cast<IUnknown*>(sort), static_cast<IUnknown*>(found), static_cast<IUnknown*>(uav), static_cast<IUnknown*>(view)}) {
+    if (object != nullptr) object->Release();
+  }
+  return lists;
+}
+
+// V1. the 512 bytes are the lists the arrays were made with.
+static bool CheckLists(const std::string& built) {
+  size_t right = 0;
+  for (const Pictures& pictures : PICTURES) {
+    std::vector<uint32_t> wanted(128, 0u);
+    for (const Picture& picture : pictures.placed) {
+      if (picture.found) wanted[((picture.key == Sheet::HAZE) ? 64 : 0) + (picture.slice / 32)] |= 1u << (picture.slice % 32);
+    }
+    ID3D11Buffer* const lists = SortPictures(pictures, built);
+    const bool same = lists != nullptr && ReadBuffer(lists) == wanted;
+    if (lists != nullptr) lists->Release();
+    right += same ? 1 : 0;
+    std::printf("  V1 %s: %s\n", pictures.name, same ? "right" : "WRONG");
+  }
+  const bool ok = right == PICTURES.size();
+  std::printf("  V1 %s: %llu of %llu arrays sorted\n", ok ? "PASSED" : "FAILED", (unsigned long long)right, (unsigned long long)PICTURES.size());
+  return ok;
+}
+
+// V2. of the campaign maps' arrays a spark, a haze, a foam and another picture, and the last of 200, base / weather / snow at 2 / 3 / 5: the
+//     picture is, bit for bit, the same shader's with ALL sliders at the value it should get. Thrones has the base slider alone: 1 for the
+//     sparks and the haze. CONTROL: the values' pictures differ.
+// V3. an emitter without a picture (0x20000 off) at a spark's number: base.
+// V4. a battle's array, every slice: the same with the old rule's value (slice 1 snow, 7 weather). With RENODX_TW_TEST_OLD (a folder with the
+//     csos from before the lists): that build under the bar for two compiled forms (ByteGate, Same).
+// V5. b7 unbound: every slice base.
+static bool CheckSliders(const Build& build, const std::string& dump, const std::string& built, int brightness, bool three_sliders) {
+  const auto game_code = Load(dump + "/" + build.game);
+  ID3D11PixelShader* replacement = Shader(Load(built + "/" + build.built));
+  char old_text[MAX_PATH] = {};
+  const std::string old_folder = GetEnvironmentVariableA("RENODX_TW_TEST_OLD", old_text, sizeof(old_text)) != 0 ? old_text : "";
+  ID3D11PixelShader* old = old_folder.empty() ? nullptr : Shader(Load(old_folder + "/" + build.built));
+  Fixture fixture;
+  D3D11_SHADER_INPUT_BIND_DESC emitters = {};
+  if (replacement == nullptr || (!old_folder.empty() && old == nullptr) || !fixture.Make(game_code)
+      || FAILED(fixture.reflection->GetResourceBindingDescByName("cb_vfx_emitter_constants_common", &emitters))) {
+    std::printf("%s: part V's shaders not loaded\n  FAILED\n", build.name);
+    return false;
+  }
+  constexpr float BASE = 2.f, WEATHER = 3.f, SNOW = 5.f;
+  const float haze = three_sliders ? WEATHER : 1.f, sparks = three_sliders ? SNOW : 1.f;
+  const auto settings_of = [&](float base, float weather, float snow) {
+    std::vector<uint32_t> words = ReadBuffer(injection);
+    std::vector<float> settings(words.size());
+    std::memcpy(settings.data(), words.data(), words.size() * 4);
+    settings[brightness] = base;
+    if (three_sliders) {
+      settings[brightness + 1] = weather;
+      settings[brightness + 2] = snow;
+    }
+    return MakeConstants(settings);
+  };
+  ID3D11Buffer* const apart = settings_of(BASE, WEATHER, SNOW);
+  std::map<float, ID3D11Buffer*> all_at;
+  for (const float value : {BASE, haze, sparks}) {
+    if (!all_at.contains(value)) all_at[value] = settings_of(value, value, value);
+  }
+  std::array<ID3D11Buffer*, 8> buffers = {};
+  std::array<ID3D11ShaderResourceView*, 24> views = {};
+  fixture.Inputs(0, false, 1.f, false, &buffers, &views);
+  std::vector<uint32_t> rows = ReadBuffer(buffers[emitters.BindPoint]);
+  // Every emitter with the picture `slice` (`has`: its bit 0x20000).
+  const auto emitters_at = [&](UINT slice, bool has) {
+    for (size_t row = 0; row < 512; ++row) {
+      rows[row * 4] = has ? (rows[row * 4] | 0x00020000u) : (rows[row * 4] & ~0x00020000u);
+      rows[(row * 4) + 1] = slice;
+    }
+    buffers[emitters.BindPoint]->Release();
+    std::vector<float> values(rows.size());
+    std::memcpy(values.data(), rows.data(), rows.size() * 4);
+    buffers[emitters.BindPoint] = MakeConstants(values);
+  };
+  const auto same_bits = [](const std::vector<float>& a, const std::vector<float>& b) { return std::memcmp(a.data(), b.data(), a.size() * 4) == 0; };
+  // The picture beside the sliders apart is the one with all at `value`.
+  const auto follows = [&](UINT slice, bool has, float value) {
+    emitters_at(slice, has);
+    const auto got = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, apart);
+    return same_bits(got, fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, all_at[value]));
+  };
+  const auto say = [](const char* part, bool ok, const std::string& text) { std::printf("  %s %s: %s\n", part, ok ? "PASSED" : "FAILED", text.c_str()); };
+  std::printf("%s: part V\n", build.name);
+
+  struct Row {
+    size_t pictures;
+    UINT slice;
+    float value;
+  };
+  const std::array<Row, 11> rows_v2 = {{{1, 1, sparks}, {1, 10, haze}, {1, 7, BASE}, {1, 3, BASE}, {2, 6, sparks}, {2, 8, haze}, {2, 1, BASE}, {2, 7, BASE},
+                                        {2, 3, BASE}, {3, 199, sparks}, {3, 130, haze}}};
+  std::string wrong;
+  for (const Row& row : rows_v2) {
+    fixture.sheets = SortPictures(PICTURES[row.pictures], built);
+    if (!follows(row.slice, true, row.value)) wrong += " " + std::to_string(row.slice) + " of " + PICTURES[row.pictures].name + ";";
+    if (fixture.sheets != nullptr) fixture.sheets->Release();
+  }
+  const auto at_base = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, all_at[BASE]);
+  const auto at_haze = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, all_at[haze]);
+  const auto at_sparks = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, all_at[sparks]);
+  const bool control = !same_bits(at_base, at_haze) && !same_bits(at_base, at_sparks) && (same_bits(at_haze, at_sparks) != three_sliders);
+  const bool v2 = wrong.empty() && control;
+  say("V2", v2, (wrong.empty() ? "each picture takes its slider" : "wrong slider at slice" + wrong) + (control ? "" : " CONTROL: the sliders' pictures are the same"));
+
+  fixture.sheets = SortPictures(PICTURES[0], built);
+  const bool v3 = follows(1, false, BASE);
+  say("V3", v3, "an emitter without a picture takes the base slider");
+
+  wrong.clear();
+  Tally before;
+  for (UINT slice = 0; slice < 25; ++slice) {
+    if (!follows(slice, true, (slice == 1) ? sparks : (slice == 7) ? haze : BASE)) wrong += " " + std::to_string(slice);
+    if (old == nullptr) continue;
+    const auto got = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, apart);
+    const auto want = fixture.Draw(old, buffers, views, nullptr, nullptr, W, H, apart);
+    for (size_t i = 0; i < got.size(); ++i) before.Add(got[i], want[i]);
+  }
+  const bool v4 = wrong.empty() && before.ByteGate() && before.Same();
+  say("V4", v4, wrong.empty() ? "a battle's 25 pictures take the sliders of before" : "other sliders than before at slice" + wrong);
+  if (old != nullptr) before.Print("V4 against the build from before the lists");
+  if (fixture.sheets != nullptr) fixture.sheets->Release();
+  fixture.sheets = nullptr;
+
+  wrong.clear();
+  for (const UINT slice : {1u, 7u, 10u, 199u}) {
+    if (!follows(slice, true, BASE)) wrong += " " + std::to_string(slice);
+  }
+  const bool v5 = wrong.empty();
+  say("V5", v5, wrong.empty() ? "without the lists every picture takes the base slider" : "not the base slider at slice" + wrong);
+
+  Release(&buffers, &views);
+  for (const auto& [value, buffer] : all_at) buffer->Release();
+  for (IUnknown* object : {static_cast<IUnknown*>(apart), static_cast<IUnknown*>(replacement), static_cast<IUnknown*>(old)}) {
+    if (object != nullptr) object->Release();
+  }
+  MemoryLine(build.name);
+  const bool ok = v2 && v3 && v4 && v5;
   std::printf("  %s\n", ok ? "PASSED" : "FAILED");
   return ok;
 }
@@ -1685,6 +1944,12 @@ int main(int argc, char** argv) {
   const std::string only = GetEnvironmentVariableA("RENODX_TW_TEST_ONLY", only_text, sizeof(only_text)) != 0 ? only_text : "";
   const bool torch_alone = GetEnvironmentVariableW(L"RENODX_TW_TEST_TORCH", nullptr, 0) != 0;
   const bool fog_alone = GetEnvironmentVariableW(L"RENODX_TW_TEST_FOG", nullptr, 0) != 0;
+  const bool sliders_alone = GetEnvironmentVariableW(L"RENODX_TW_TEST_SLIDERS", nullptr, 0) != 0;
+  if (!torch_alone && !fog_alone && (sliders_alone || only.empty())) {
+    ++checked;
+    std::printf("part V1: the lists of the effects' pictures\n");
+    passed += CheckLists(built) ? 1 : 0;
+  }
   for (const Build& build : BUILDS) {
     if (!only.empty() && std::string(build.name).find(only) == std::string::npos) continue;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
@@ -1692,9 +1957,15 @@ int main(int argc, char** argv) {
       continue;
     }
     ++checked;
+    if (sliders_alone) {
+      passed += CheckSliders(build, dump, built, brightness, torch_row >= 0) ? 1 : 0;
+      continue;
+    }
     bool ok = fog_alone || ((torch_alone || Check(build, dump, built)) && CheckTorch(build, dump, built));
     // Part W where the row's shader reads the store (Attila alone, as Stronger Torch Light on Smoke): 64 weathers of W2 once, 4 for the other builds.
     if (torch_row >= 0 && !torch_alone) ok = CheckFogBefore(build, dump, built, (build.kind == Kind::COMPARISON_SAMPLER) ? 64 : 4) && ok;
+    // Attila alone has the two sliders beside the base one.
+    if (!torch_alone && !fog_alone) ok = CheckSliders(build, dump, built, brightness, torch_row >= 0) && ok;
     passed += ok ? 1 : 0;
   }
   constexpr std::array<Build, 2> FOG_BUILDS = {{
@@ -1702,7 +1973,7 @@ int main(int argc, char** argv) {
       {"battlefog01 MSAA, sm_4_1", "0xA538288B.ps_4_1.cso", "0xA538288B.cso", Kind::PS_MAIN, ""},
   }};
   for (const Build& build : FOG_BUILDS) {
-    if (fog_strength < 2 || torch_alone || fog_alone) break;
+    if (fog_strength < 2 || torch_alone || fog_alone || sliders_alone) break;
     if (!only.empty() && std::string(build.name).find(only) == std::string::npos) continue;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
       std::printf("%s: not in this add-on (skipped)\n", build.name);
@@ -1713,8 +1984,8 @@ int main(int argc, char** argv) {
   }
   if (!only.empty()) {
     std::printf("RENODX_TW_TEST_ONLY=%s: captures and particles skipped\n", only.c_str());
-  } else if (torch_alone || fog_alone) {
-    std::printf("%s alone\n", torch_alone ? "RENODX_TW_TEST_TORCH: part L" : "RENODX_TW_TEST_FOG: part W");
+  } else if (torch_alone || fog_alone || sliders_alone) {
+    std::printf("%s alone\n", torch_alone ? "RENODX_TW_TEST_TORCH: part L" : fog_alone ? "RENODX_TW_TEST_FOG: part W" : "RENODX_TW_TEST_SLIDERS: part V");
   } else {
     if (mode == "all" || std::ifstream(built + "/rt_capture_rope_sm3.cso").good()) {
       ++checked;
