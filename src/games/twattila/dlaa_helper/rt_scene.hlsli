@@ -1120,6 +1120,9 @@ bool OccludedSolid(float3 origin, float3 direction, float range, float t_min = 0
 struct SurfaceHit {
   uint status;
   uint card;
+#if defined(PATH_FIRES)
+  bool front_face;  // of a triangle, as its mesh is wound, not turned round for a placement that mirrors it (rt_fire_pack.hlsli FirePackTriangle)
+#endif
   float ray_t;
   uint instance_id;
   uint instance_index;
@@ -1137,6 +1140,9 @@ struct SurfaceHit {
   float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
   float3x4 CommittedWorldToObject3x4() { return world_to_object; }
   float2 CommittedTriangleBarycentrics() { return barycentrics; }
+#if defined(PATH_FIRES)
+  bool CommittedTriangleFrontFace() { return front_face; }
+#endif
 #if defined(START_CENSUS) && defined(PATH_PROBE)
   // R-1974's census (rt_path.hlsli START_CENSUS_ON): the object-space ray of the chain scale.
   float3 object_origin;
@@ -1170,6 +1176,11 @@ struct CardAttributes {
 #else
 #define SURFACE_TAKE_HIT_OBJECT(hit, query)
 #endif
+#if defined(PATH_FIRES)
+#define SURFACE_TAKE_FRONT(hit, query) hit.front_face = hit.status == COMMITTED_TRIANGLE_HIT && query.CommittedTriangleFrontFace();
+#else
+#define SURFACE_TAKE_FRONT(hit, query)
+#endif
 // A query's committed hit into a SurfaceHit. The card's place is worked out again: a box's hit has no barycentrics.
 #define SURFACE_TAKE(hit, query)                                \
   hit.status = query.CommittedStatus();                         \
@@ -1192,6 +1203,7 @@ struct CardAttributes {
     hit.primitive_index = query.CommittedPrimitiveIndex();      \
     hit.barycentrics = query.CommittedTriangleBarycentrics();   \
   }                                                             \
+  SURFACE_TAKE_FRONT(hit, query)                                \
   SURFACE_TAKE_CENSUS(hit, query)                               \
   SURFACE_TAKE_HIT_OBJECT(hit, query)
 

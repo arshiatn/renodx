@@ -87,6 +87,12 @@ float FireflyShare(float3 light, float path_k) {
   return (neeat_firefly == 0.f) ? 1.f : FireflyFilterShort(Average(light), neeat_firefly, path_k);
 }
 
+// PATH_FIRES (rt_path.hlsli): this build's path hits know the burning meshes' triangles in the list; whether this frame has any.
+#if defined(PATH_FIRES)
+static const bool neeat_fires = (lights_in_bounce & LIGHTS_FIRES) != 0u;
+static const bool neeat_fires_approximate = (lights_in_bounce & LIGHTS_FIRES_APPROXIMATE) != 0u;
+#endif
+
 // The rest is the picks': not in a build that picks its torches by the light grid (PATH_FIREFLY alone).
 #if !defined(PATH_FIREFLY) || defined(PATH_NEEAT)
 #if defined(RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT)
@@ -124,6 +130,9 @@ struct NeeatPick {
   float share;         // the kept candidate's part of all candidates' weights
   float3 light_point;  // the light's point its weight was taken from: its ray goes there
   float point_chance;  // that point's, over the solid angle (rt_light_point.hlsli LightPoint)
+#if defined(PATH_FIRES)
+  float scatter_chance;  // the surface's own next ray's toward light_point, over the solid angle; 0: that ray can not bring this light. The caller's
+#endif
 };
 
 // One torch for one ray [NV: PTN:80-160 GenerateLightSample, the counts :467-477 of LightSampler.hlsli]. `surface` has
@@ -146,6 +155,9 @@ NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXD
   pick.share = 0.f;
   pick.light_point = 0.f;
   pick.point_chance = 1.f;
+#if defined(PATH_FIRES)
+  pick.scatter_chance = 0.f;
+#endif
   if (light_sampler.IsEmpty()) return pick;
   const uint tile_candidates = light_sampler.IsScreenSpaceCoherent ? NEEAT_TILE_CANDIDATES : 0u;
   float all_weights = 0.f;
@@ -160,6 +172,11 @@ NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXD
       light = light_sampler.SampleGlobal(NeeatRandom(rng), chance);
     }
     const float2 random_point = float2(NeeatRandom(rng), NeeatRandom(rng));
+#if defined(PATH_FIRES)
+    // One of a cluster's triangles [NV: PTN:105-117; it draws this number in every frame, here only one with fires does, so that the others
+    // keep their numbers].
+    if (neeat_fires) LightCluster::MaybeUnwrap(neeat_lights, light, chance, NeeatRandom(rng));
+#endif
     float3 light_point;
     float point_chance;
     const float3 arriving = surface.LightAt(light, random_point, light_point, point_chance);
@@ -188,8 +205,8 @@ struct NeeatPath {
 
 // What a pick whose ray found it visible adds to the surface is pick.arriving x path.reflected x this: one over the two lists'
 // chances, for one of the surface's rays (a number, so that a caller can weigh matte and shine apart) [NV: PTN:216-247, the two lists weighed 1 : 1 (balance heuristic), each over its own
-// candidates; RTXPT works it out after the ray too]. The weight against the surface's own rays (PTN:229-236) is 1: no ray can
-// hit a torch (LightSampleableByBSDF false). Votes with that light x path.throughput for next frame [NV: PTN:263-281], then
+// candidates; RTXPT works it out after the ray too]. The weight against the surface's own rays (PTN:229-236) is 1 for a torch: no ray can
+// hit one (LightSampleableByBSDF false); a burning triangle's is NVIDIA's (rt_fire_hits.hlsli FireMet has the rays' side). Votes with that light x path.throughput for next frame [NV: PTN:263-281], then
 // RTXPT's firefly filter caps what is returned, never the vote [NV: PTN:249-260, its own functions].
 float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, inout RTXDI_RandomSamplerState rng) {
   const uint tile_candidates = light_sampler.IsScreenSpaceCoherent ? NEEAT_TILE_CANDIDATES : 0u;
@@ -203,7 +220,21 @@ float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, in
   float other_count;
   light_sampler.ComputeLightSelectionPdfs(light_sample, tile_candidates, NEEAT_CANDIDATES - tile_candidates, own_chance, other_chance, own_count, other_count);
   const float balance = EvalMIS(RTXPT_NEE_MIS_HEURISTIC, 1.f, own_chance, 1.f, other_chance);
+#if defined(PATH_FIRES)
+  float weight = balance / (own_count * own_chance * pick.share * (float)NEEAT_RAYS);
+  if (pick.scatter_chance > 0.f) {
+    light_sample.SolidAnglePdf = pick.point_chance;
+    light_sample.LightSampleableByBSDF = true;
+    // [NV: PTN:229-236, both of its forms.] Its own check alone reads the surface's place.
+    if (neeat_fires_approximate) {
+      weight *= light_sampler.ComputeLightVsBSDF_MIS_ForLight_Approx(light_sample, NEEAT_CANDIDATES, NEEAT_RAYS, pick.scatter_chance);
+    } else {
+      weight *= light_sampler.ComputeLightVsBSDF_MIS_ForLight(0.f, light_sample, own_chance, other_chance, own_count, other_count, NEEAT_CANDIDATES, NEEAT_RAYS, pick.scatter_chance);
+    }
+  }
+#else
   const float weight = balance / (own_count * own_chance * pick.share * (float)NEEAT_RAYS);
+#endif
   const float3 light = pick.arriving * path.reflected * weight;
   if (light_sampler.IsTemporalFeedbackRequired()) {
     light_sampler.InsertFeedbackFromNEE(pick.light, pick.from_tile ? other_chance : own_chance, NeeatNvidiaLuminance(light) * path.throughput, NeeatRandom(rng));

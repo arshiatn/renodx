@@ -202,10 +202,23 @@ struct SlotTorches {
   float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance) {
     light_point = 0.f;
     point_chance = 1.f;
+#if defined(PATH_FIRES)
+    if (light >= listed_lights) {
+      if (!fires_taken) return 0.f;
+      const float3 arriving = FireArriving(light, position, random, FireDiffuseScale(), light_point, point_chance);
+      return any(arriving > 0.f) ? (arriving * SlotValue(slot, view, normalize(light_point - position))) : 0.f;
+    }
+    const float kept = fires_taken ? (1.f - fire_torch_shares[light].x) : 1.f;
+#else
     if (light >= listed_lights) return 0.f;
+#endif
     float3 direction;
     float light_distance;
+#if defined(PATH_FIRES)
+    return kept * SlotTorch(light, random, position, slot, view, light_point, point_chance, direction, light_distance);
+#else
     return SlotTorch(light, random, position, slot, view, light_point, point_chance, direction, light_distance);
+#endif
   }
 };
 float3 NeeatTorchLight(float3 surface, float3 behind, MaterialSlot slot, float3 view, uint4 seed) {
@@ -222,9 +235,17 @@ float3 NeeatTorchLight(float3 surface, float3 behind, MaterialSlot slot, float3 
     const float3 to_light = pick.light_point - surface;
     const float light_distance = length(to_light);
     const float3 direction = to_light / max(light_distance, 1e-6f);
+#if defined(PATH_FIRES)
+    const bool fire = pick.light >= listed_lights;
+    if (fire && light_distance <= fires_reach) pick.scatter_chance = SlotDensity(slot, view, direction);
+    if (!LightReaches(SlotStart(slot, direction, surface, behind), direction, light_distance * (fire ? FIRE_SHADOW_RAY : 1.f))) continue;
+#else
+    const bool fire = false;
     if (!LightReaches(SlotStart(slot, direction, surface, behind), direction, light_distance)) continue;
+#endif
 #if !defined(MUTANT_SLOT_NEEAT_NO_FOG)
-    pick.arriving *= TorchFogLeft((ListedLightOf(pick.light, false).kind & TORCH_REAL) != 0u, pick.light_point, surface);
+    // A burning wall's light has the haze that the path's own ray to it meets, as a real torch's.
+    pick.arriving *= TorchFogLeft(fire || (ListedLightOf(pick.light, false).kind & TORCH_REAL) != 0u, pick.light_point, surface);
 #endif
     light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng) THROUGH_LAYERS;
   }

@@ -5,8 +5,9 @@
 # never in this repository). -Truth: the folder of R-2386's planted tables (s0\planted_ground_*.tsv, rev5\planted_corner_*.tsv).
 # -Shaders, -ModShaders: the game's own compiled shaders and its TDD mod's. -DebugLayer: with D3D12's debug layer.
 # -Maps: a folder with the game's fire map and burning materials' colour maps (fire.rgba, colour_*.rgba); without it part (m) is left out.
+# -Recorded: a folder with recorded battles' burning meshes and lamps (part (s); 29713.bin, 31465.bin, 32237.bin, 31379.bin); without it that part is left out.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Rtxpt = '', [string]$Donut = '', [string]$Truth = '', [string]$Shaders = '', [string]$ModShaders = '',
-      [string]$Out = '', [string]$Maps = '', [switch]$DebugLayer, [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+      [string]$Out = '', [string]$Maps = '', [string]$Recorded = '', [switch]$DebugLayer, [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
@@ -29,7 +30,8 @@ if ($LASTEXITCODE -ne 0) { throw 'fire lights test compile failed' }
 }
 if ($Step -eq 'build' -or $env:RENODX_TW_TEST_COMPILE_ONLY -eq '1') { return }
 $layer = @(if ($DebugLayer) { 'debug' } else { 'plain' })
-if ($Maps -ne '') { $layer += $Maps }
+if ($Maps -ne '' -or $Recorded -ne '') { $layer += $(if ($Maps -ne '') { $Maps } else { '-' }) }
+if ($Recorded -ne '') { $layer += $Recorded }
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_fire (GPU)' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {

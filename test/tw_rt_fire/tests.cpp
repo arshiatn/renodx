@@ -810,8 +810,10 @@ class Probe {
 // The other way to a fire: a path's rays, on the table's floor.
 class RayProbe {
  public:
-  RayProbe(gpu::Device* gpu, const Paths& paths, const Buffers& buffers, bool votes, const std::vector<Fault>& faults = {}, uint32_t fault = 0) : gpu_(gpu), buffers_(&buffers) {
+  // `fires`: with the helper's own picks and weights at a path's hit (probe.hlsl PROBE_FIRES); 0: NVIDIA's sampler alone.
+  RayProbe(gpu::Device* gpu, const Paths& paths, const Buffers& buffers, bool votes, const std::vector<Fault>& faults = {}, uint32_t fault = 0, uint32_t fires = 0) : gpu_(gpu), buffers_(&buffers) {
     std::vector<std::string> flags = ProbeFlags(paths, fault);
+    if (fires != 0) flags.insert(flags.end(), {"-D", "PATH_FIRES", "-D", std::format("PROBE_FIRES={}u", fires)});
     if (!votes) flags.insert(flags.end(), {"-D", "RTXPT_SKIP_NEEAT_FEEDBACK=1"});
     const std::string file = ProbeFile(paths, faults);
     rays_ = gpu->Compile(file, "Rays", flags);
@@ -1819,6 +1821,99 @@ Judged TwoPlacementsByRays(const Tools& tools, RayProbe* rays) {
   return Judge(table.floor, rays->Rays(table.floor, scene.slots[0].triangles, RayProbe::RAYS_ALONE, PROBE_SAMPLES, 2));
 }
 
+// The sheet at the game's HDR scale: light samples and rays, weighed, against the truth in the lit scene's unit.
+Judged AtScale(const Tools& tools, RayProbe* rays, float scale) {
+  Table table = GroundTable(*tools.paths, "sheet_smooth");
+  Scene scene;
+  scene.torches.push_back(TorchAt(table.light, table.linear, {scale, scale, scale}));
+  scene.diffuse_scale = scale;
+  Place(&scene, TrianglesOf(table), {});
+  tools.frame->Load(scene);
+  tools.frame->Build(tools.good, {}, true);
+  for (auto& row : table.floor) row[2] *= scale;
+  return Judge(table.floor, rays->Rays(table.floor, scene.slots[0].triangles, RayProbe::BOTH_WEIGHED, PROBE_SAMPLES));
+}
+
+// (r): the helper's own picks and weights at a path's hit, in both of NVIDIA's forms: the light samples' part and the rays' add up to the truth,
+// also through clusters; the sample gives its light in the lit scene's unit.
+void PartHits(const Tools& tools) {
+  for (const uint32_t form : {1u, 3u}) {
+    const char* name = (form == 1u) ? "exact" : "approximate";
+    RayProbe hits(tools.gpu, *tools.paths, *tools.buffers, false, {}, 0, form);
+    for (const std::string cell : {"sheet_smooth", "box_weights_smooth"}) {
+      const Table table = GroundTable(*tools.paths, cell);
+      for (const int splits : {0, 2}) {
+        RunTable(tools, table, splits, true);
+        const Judged judged = Judge(table.floor, hits.Rays(table.floor, static_cast<uint32_t>(table.triangles.size()) << (2 * splits), RayProbe::BOTH_WEIGHED, PROBE_SAMPLES));
+        Report(judged.Passes(), std::format("(r) {} weights, {}, {} triangles: light samples and rays off by {:.2f} % at most, dark places {:.2f} %, bar 5 % and .1 %", name, cell, table.triangles.size() << (2 * splits), 100. * judged.worst, 100. * judged.dark));
+      }
+    }
+    const Judged scaled = AtScale(tools, &hits, 0.004f);
+    Report(scaled.Passes(), std::format("(r) {} weights at a diffuse scale of 0.004: off by {:.2f} % at most, bar 5 %", name, 100. * scaled.worst));
+  }
+  RayProbe unscaled(tools.gpu, *tools.paths, *tools.buffers, false, {{"rt_fire_hits.hlsli", "(diffuse_scale / (3.14159265f * solid_chance))", "(1.f / (3.14159265f * solid_chance))"}}, 0, 1);
+  const Judged bright = AtScale(tools, &unscaled, 0.004f);
+  Report(!bright.Passes(), std::format("planted fault caught by (r): the sample's scale left out: off by {:.0f} %", 100. * bright.worst));
+  const Table box = GroundTable(*tools.paths, "box_weights_smooth");
+  for (const auto& [what, form, fault] : std::vector<std::tuple<std::string, uint32_t, Fault>>{
+           {"the rays by the exact weights, the light samples by the approximate ones", 3u, {"rt_fire_hits.hlsli", "if (neeat_fires_approximate) {", "if (false) {"}},
+           {"the light samples counted whole beside the rays", 1u, {"rt_neeat.hlsli", "if (pick.scatter_chance > 0.f) {", "if (false) {"}},
+           {"a cluster not opened", 1u, {"rt_neeat.hlsli", "if (neeat_fires) LightCluster", "if (false) LightCluster"}}}) {
+    RayProbe wrong(tools.gpu, *tools.paths, *tools.buffers, false, {fault}, 0, form);
+    RunTable(tools, box, 2, true);
+    const Judged judged = Judge(box.floor, wrong.Rays(box.floor, static_cast<uint32_t>(box.triangles.size()) << 4, RayProbe::BOTH_WEIGHED, PROBE_SAMPLES));
+    Report(!judged.Passes(), std::format("planted fault caught by (r): {}: off by {:.1f} %", what, 100. * judged.worst));
+  }
+}
+
+// (s): whose lamp, on recorded battles. A file of `folder`: the frame's burning rigid meshes (their boxes, rows and burns) and its lamps, those
+// with the game's word marked as the game sets it, by its own emitters. Each mesh is one triangle of a full glow here: which lamps a burning mesh
+// holds is asked, and which of them hand light over (a burnt-out mesh takes none).
+struct RecordedCell {
+  const char* name;
+  uint32_t lamps, held, shared;            // with the word
+  uint32_t held_more, shared_more;         // without it, were it not asked
+};
+constexpr std::array<RecordedCell, 4> RECORDED = {{{"29713", 519, 489, 433, 317, 161}, {"31465", 399, 397, 397, 929, 395}, {"32237", 42, 42, 42, 712, 400}, {"31379", 80, 75, 75, 178, 43}}};
+
+void PartRecorded(const Tools& tools, const std::filesystem::path& folder) {
+  FirePasses not_asked(tools.gpu, *tools.paths, *tools.buffers, {{"rt_fire_lights.hlsl", "if ((torch.kind & TORCH_OF_FIRE) == 0u) return;", ""}}, {MATCH}, tools.good);
+  for (const RecordedCell& cell : RECORDED) {
+    std::ifstream file(folder / (std::string(cell.name) + ".bin"), std::ios::binary);
+    std::array<uint32_t, 2> counts = {};
+    if (!file.read(reinterpret_cast<char*>(counts.data()), sizeof(counts))) gpu::Fail(std::format("no recorded lamps of {}", cell.name));
+    Scene scene;
+    scene.slots.resize(counts[0]);
+    scene.torches.resize(counts[1]);
+    file.read(reinterpret_cast<char*>(scene.slots.data()), static_cast<std::streamsize>(scene.slots.size() * sizeof(Slot)));
+    file.read(reinterpret_cast<char*>(scene.torches.data()), static_cast<std::streamsize>(scene.torches.size() * sizeof(Torch)));
+    if (!file) gpu::Fail(std::format("the recorded lamps of {} end early", cell.name));
+    for (const std::array<float, 3> place : {std::array<float, 3>{0.f, 0.f, 0.f}, {0.f, 3.f, 0.f}, {3.f, 0.f, 0.f}}) scene.corners.push_back({.place = place, .uv = ColumnUv(1.)});
+    tools.frame->Load(scene);
+    const auto lamps = [&](FirePasses* passes) {
+      tools.frame->Burn(passes, {.triangles = 4096, .clusters = 512, .tasks = MAX_TASKS}, {});
+      const std::vector<uint32_t> held = tools.gpu->Read<uint32_t>(tools.buffers->Get("fire_torch_bits"), MAX_TORCHES / 32);
+      const std::vector<std::array<float, 2>> shares = tools.gpu->Read<std::array<float, 2>>(tools.buffers->Get("fire_torch_shares"), scene.torches.size());
+      std::array<uint32_t, 5> found = {};  // with the word: all, held, shared; without it: held, shared
+      for (size_t lamp = 0; lamp < scene.torches.size(); ++lamp) {
+        const bool marked = (scene.torches[lamp].kind & twattila::dlaa_bridge::RT_LIGHT_OF_FIRE) != 0;
+        found[0] += marked;
+        found[marked ? 1 : 3] += (held[lamp / 32] >> (lamp % 32)) & 1u;
+        found[marked ? 2 : 4] += shares[lamp][0] > 0.f;
+      }
+      return found;
+    };
+    const std::array<uint32_t, 5> found = lamps(tools.good);
+    const Counts counted = tools.gpu->Read<Counts>(tools.buffers->Get("fire_counts"), 1)[0];
+    Report(found == std::array<uint32_t, 5>{cell.lamps, cell.held, cell.shared, 0, 0} && counted.no_box == cell.lamps - cell.held && counted.left_out == 0,
+           std::format("(s) frame {}: {} meshes burn, {} lamps of {} with the game's word, {} of them in a burning mesh's box (wanted {}), {} hand light over (wanted {}); without the word {} and {} (wanted 0); in no box {}",
+                       cell.name, counted.burning, found[0], scene.torches.size(), found[1], cell.held, found[2], cell.shared, found[3], found[4], counted.no_box));
+    const std::array<uint32_t, 5> fault = lamps(&not_asked);
+    Report(fault[3] == cell.held_more && fault[4] == cell.shared_more,
+           std::format("planted fault caught by (s), frame {}: the game's word not asked: {} lamps more held (wanted {}), {} more hand light over (wanted {})", cell.name, fault[3], cell.held_more, fault[4], cell.shared_more));
+  }
+}
+
 // (c): a path's rays bring what the list gives, alone and weighed against light samples.
 void PartRays(const Tools& tools) {
   for (const std::string name : {"sheet_smooth", "box_weights_smooth"}) {
@@ -2303,10 +2398,10 @@ void ReportTime(const Tools& tools) {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 11) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> <tables> <game shaders> <mod shaders> <plain|debug|time> [<maps>]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> <tables> <game shaders> <mod shaders> <plain|debug|time> [<maps>|-] [<recorded lamps>]\n");
     return 2;
   }
-  const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8] + std::string("\\cso"), argv[9], (argc > 11) ? argv[11] : ""};
+  const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8] + std::string("\\cso"), argv[9], (argc > 11 && std::string_view(argv[11]) != "-") ? argv[11] : ""};
   const bool debug = std::string_view(argv[10]) == "debug";
   if (debug) {
     gpu::ComPtr<ID3D12Debug1> layer;
@@ -2338,6 +2433,8 @@ int main(int argc, char** argv) {
   if (!debug) {
     PartGround(tools);
     PartRays(tools);
+    PartHits(tools);
+    if (argc > 12) PartRecorded(tools, argv[12]);
   }
   PartCorner(tools);
   PartSides(tools);

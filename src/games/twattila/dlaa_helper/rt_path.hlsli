@@ -59,6 +59,12 @@ static bool probe_running = false;
 // weight over its chance, and the other lobe has none this frame. Without it both lobes are lit over their two densities mixed.
 // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:853-916, her paths without a reservoir (SampleUI.h:163, :345: behind Ray
 // Reconstruction); Rtxpt/Shaders/IntroSample/IndirectPathTracer.hlsl:57-87, :197-198, her hybrid; dxvk-remix a437ee8 integrate_nee.comp.slang:120-131.
+// The builds whose hits know the burning meshes' triangles in NEE-AT's list (rt_fire_hits.hlsli): each vertex that takes torches takes light
+// samples of the walls, their lamps only for the rest, and the ray that leaves it the glow it meets. One name for all three: the lamps'
+// shares without the glow would lose light. All others keep the whole lamps. [OURS OP-047: the shares.]
+#if defined(PATH_NEEAT) && defined(RT_HIT_MATERIALS) && !defined(SHARC) && !defined(SHARC_UPDATE) && !defined(PATH_REORDER) && !defined(PATH_TEST_ROWS) && !defined(UNIFIED_PT) && !defined(NEEAT_LIGHT_TREE)
+#define PATH_FIRES
+#endif
 #include "../material_id.hlsli"
 #include "./rt_scene.hlsli"
 #include "./rt_env.hlsli"
@@ -1543,6 +1549,9 @@ float3x3 Basis(float3 normal) {
 
 #if defined(RT_HIT_MATERIALS)
 #include "./rt_material_hits.hlsli"
+#if defined(PATH_FIRES)
+#include "./rt_fire_hits.hlsli"
+#endif
 #include "./rt_slot_light.hlsli"
 // Every hit is lit by its own light, the screen's is no answer for it [NV: RTXPT 303b408 Shaders\IntroSample\IndirectPathTracer.hlsl:108-124].
 // SCREEN_ROUTE (tests): it is, as without the materials.
@@ -2106,6 +2115,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if defined(PATH_CONE)
   PathCone cone = path_start;
 #endif
+#if defined(PATH_FIRES)
+  // The last ray, as the light samples where it left had it [NV: RTXPT PathState's BsdfScatterPdf, NEEBSDFMISInfo.LightSamplingIsSSC].
+  float fire_scatter_chance = 0.f;
+  bool fire_near_screen = false;
+#endif
   bool unseen = false;
 #if defined(UNSEEN_IN_GROUP)
   const uint unseen_slot = group_slot;
@@ -2230,6 +2244,24 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     // Not the extra segment's hit: known light is all it takes.
     const uint record_flags = COMMITTED_FLAGS(query);
     const bool lit_there = may_relearn && vertex <= PATH_BOUNCES && ThinHitLitThere(record_flags);
+#if defined(PATH_FIRES)
+    // A burning wall's own light, before anything can end the path here, the extra segment's too [NV: PathTracerHandleHit.hlsli:296-415]. Of the
+    // ray that left the first surface only behind a mirror: any other first surface has its lamps' whole light.
+    HitMaterial material = (HitMaterial)0;
+    bool material_read = false;
+    [branch] if (neeat_fires && ((vertex == 0u) ? (path_after_mirror && (path_flags & PATH_LOCAL_LIGHTS) != 0u) : UnseenLocalLights())
+                 && query.CommittedTriangleFrontFace() && (record_flags & RECORD_ENTRY) == 0u && hit_frame[0].entries_first != HIT_NO_ENTRIES
+                 && hit_entries[hit_frame[0].entries_first + query.CommittedInstanceIndex()].lights.x != 0u) {
+      material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+      material_read = true;
+      RTXDI_RandomSamplerState fire_rng = RabSampler(uint4(seed, frame, DIM_PATH_LIGHTS + TORCH_KIND_SHIFT + path * 32u + vertex * 2u + 1u));
+      const FireRay fire_ray = {origin, position, fire_scatter_chance, throughput * path_place.colour, cone.firefly_k};
+      radiance += throughput
+                  * FireMet(NeeatSampler(path_place.pixel, fire_near_screen), material.fire_lights.x - 1u,
+                            FireUnpackScale(uint2(material.fire_lights.y, material.fire_lights.z & 0xFFFFu)),
+                            material.fire_triangle - records[query.CommittedInstanceID()].y, material.glow, fire_ray, fire_rng);
+    }
+#endif
 #if defined(MUTANT_CELL_OF_START) && defined(HITS_LIT_THERE)
     const bool narrow = !CellAnswers(query.CommittedRayT(), cone, CacheCellSize(origin));  // tests only
 #elif defined(HITS_LIT_THERE)
@@ -2271,7 +2303,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #endif
 #endif
 #if defined(RT_HIT_MATERIALS)
+#if defined(PATH_FIRES)
+    [branch] if (!material_read) material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+#else
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+#endif
     const MaterialSlot slot = SlotOf(material, record_flags, -direction);
 #if defined(HITS_SHINE)
     ShineMeets(vertex, slot);
@@ -2314,6 +2350,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     nee_census_vertex = census_vertex;
     nee_census_on = probe_running && HIT_CARD(query) == NO_CARD;  // a flat soldier has no triangle of his own
 #endif
+#if defined(PATH_FIRES)
+    fires_taken = neeat_fires;
+    fires_reach = (vertex < PATH_VERTICES) ? bounce_range : 0.f;
+#endif
     const float3 emitted = UnseenLight(LeavingOrigin(position, surface_point.face_normal, surface_point.error_scale),
                                        LeavingOrigin(position, -surface_point.face_normal, surface_point.error_scale),
 #if defined(RT_HIT_MATERIALS)
@@ -2326,6 +2366,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
                            * (screen_route ? 1.f : 0.f)
 #endif
         ;
+#if defined(PATH_FIRES)
+    fires_taken = false;  // the light of the surfaces on the screen (KnownLight) has the whole lamps
+#endif
 #if defined(START_CENSUS_ON)
     if (!CensusScatters(CensusMode())) nee_census_on = false;
 #endif
@@ -2439,6 +2482,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     leaving_normal = to_back ? -slot.normal : slot.normal;
     origin = next_origin;
     direction = next_direction;
+#if defined(PATH_FIRES)
+    fire_scatter_chance = mirrored ? 0.f : next_density;
+    fire_near_screen = LightSampler::IsScreenSpaceCoherentHeuristic(neeat_control, cone.width, cone.travelled);
+#endif
     cone = ScatteredCone(cone, next_density, 1.f, side_share);
 #else
     throughput *= albedo;
@@ -3937,6 +3984,9 @@ void ReflectPixel(uint2 id) {
     if (traced) {
       float first_distance;
       float3 first_normal;
+#if defined(PATH_FIRES)
+      path_after_mirror = mirror && !off_facet;
+#endif
       const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, ray_begin, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction))) : 1.f);
       // The smoke on the way, as the Light Bounce's (PathTraceTexel).

@@ -12,6 +12,14 @@
 #include "./rt_fire_weight.hlsli"
 #include "./rt_neeat.hlsli"
 
+#if defined(PATH_FIRES)
+StructuredBuffer<float2> fire_torch_shares : register(t1, space3);  // x: the part of each torch's light that burning walls give instead. Read in a frame with fires alone
+// The vertex whose light is asked: whether it takes the walls' (the caller's word: a vertex of a path whose next ray takes the glow it meets).
+static bool fires_taken = false;
+static float fires_reach = 0.f;  // how far that next ray goes; 0: none follows
+static bool path_after_mirror = false;  // the path's first ray left a mirror, whose lamps no light sample could give
+#endif
+
 // The part of the way to FireArriving's `place` that its shadow ray goes, so that it does not end on the fire's own wall
 // [NV: NEE:173-188].
 static const float FIRE_SHADOW_RAY = 0.9985f;
@@ -37,17 +45,25 @@ struct FireRay {
   float firefly_k;        // the path's, with this ray in it
 };
 
-// What a ray that meets a burning triangle's front brings, times ray.throughput by the caller [NV: HIT:296-332]. `entry`: the
-// hit instance's patch (fire_entries); `weight`: FireWeight of FireRead at the hit with a footprint of 0, the level the list's
-// mean is taken from, whatever the ray's cone. `light_sampler`: the one the light sample at ray.from had, its near_screen
+// What a ray that meets a burning triangle's front brings, times ray.throughput by the caller [NV: HIT:296-332]. `first_light` and
+// `scale` (FireUnpackScale): the hit placement's; NEEAT_INVALID_LIGHT_INDEX: it gives none. `weight`: FireWeight at the hit, from the level
+// the list's mean is taken from, whatever the ray's cone. `light_sampler`: the one the light sample at ray.from had, its near_screen
 // included, else the two weights do not add up to 1. Votes for the triangle [NV: HIT:324-328], then the firefly filter [NV:
 // HIT:344-352].
-float3 FireMet(LightSampler light_sampler, uint4 entry, uint triangle_index, float weight, FireRay ray, inout RTXDI_RandomSamplerState rng) {
-  if (entry.x == NEEAT_INVALID_LIGHT_INDEX || !(weight > 0.f)) return 0.f;
-  float3 light = FireUnpackScale(uint2(entry.y, entry.z & 0xFFFFu)) * weight;
+float3 FireMet(LightSampler light_sampler, uint first_light, float3 scale, uint triangle_index, float weight, FireRay ray, inout RTXDI_RandomSamplerState rng) {
+  if (first_light == NEEAT_INVALID_LIGHT_INDEX || !(weight > 0.f)) return 0.f;
+  float3 light = scale * weight;
   if (ray.scatter_chance > 0.f) {
-    const uint triangle_light = entry.x + triangle_index;
-    const float by_ray = light_sampler.ComputeBSDFMISForEmissiveTriangle(triangle_light, ray.scatter_chance, ray.from, ray.hit, NEEAT_CANDIDATES, NEEAT_RAYS);
+    const uint triangle_light = first_light + triangle_index;
+    float by_ray;
+#if defined(PATH_FIRES)
+    if (neeat_fires_approximate) {
+      by_ray = light_sampler.ComputeLightVsBSDF_MIS_ForBSDF_Approx(ray.scatter_chance, NEEAT_CANDIDATES, NEEAT_RAYS);
+    } else
+#endif
+    {
+      by_ray = light_sampler.ComputeBSDFMISForEmissiveTriangle(triangle_light, ray.scatter_chance, ray.from, ray.hit, NEEAT_CANDIDATES, NEEAT_RAYS);
+    }
     light_sampler.InsertFeedbackFromBSDF(triangle_light, NeeatNvidiaLuminance(ray.throughput * light), by_ray, NeeatRandom(rng));
     NEEAT_VOTE_KEPT;
     light *= by_ray;

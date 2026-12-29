@@ -10316,7 +10316,8 @@ class RtScene12 {
             .lights_in_bounce = (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
 #if defined(RENODX_NEEAT)
                                 | (neeat_paths ? ((neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT) | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT)
-                                                  | (neeat_.ListSize() << LIGHTS_NEEAT_LISTS_SHIFT))
+                                                  | (neeat_.ListSize() << LIGHTS_NEEAT_LISTS_SHIFT)
+                                                  | ((fires_frame_ == frame) ? (LIGHTS_FIRES | (neeat_picks_.exact_weights ? 0u : LIGHTS_FIRES_APPROXIMATE)) : 0u))
                                                : 0u)
 #endif
                                 | (shine_in_paths ? LIGHTS_SHINE_IN_PATHS : 0u)
@@ -13884,6 +13885,8 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_OCCLUSION_NORMAL = 1u << 25;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_OCCLUSION_NORMAL
   static constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_WATER_LOBE
   static constexpr uint32_t LIGHTS_ONE_RAY = 1u << 28;  // rt_camera.hlsli: a paths request's RT_RESTIR_ONE_RAY
+  static constexpr uint32_t LIGHTS_FIRES = 1u << 29;              // rt_camera.hlsli: neeat_paths' in a frame whose list and hits have the burning walls (fires_frame_)
+  static constexpr uint32_t LIGHTS_FIRES_APPROXIMATE = 1u << 31;  // rt_camera.hlsli: NeeatPickCounts::exact_weights not
   static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
   // rt_camera.hlsli, a paths request's whose hits pick the torches by NEE-AT (neeat_twins_): the torches looked at and the rays there
   // (NEEAT_PICKS), the size of the tiles' lists (NEEAT_LIST_SIZES).

@@ -113,12 +113,6 @@ FireSlot FireSlotAt(uint index) {
   return slot;
 }
 
-// The game's diffuse scale: 0.004 with its HDR on, else 1; 0 is not known yet.
-float FireDiffuseScale() {
-  const float scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
-  return (scale > 0.f) ? scale : 1.f;
-}
-
 // From this frame's eye, as the slots' rows.
 FireTorch FireTorchAt(uint index) {
   const ListedLight listed = ListedLightOf(index, false);

@@ -83,10 +83,11 @@ struct NeeatPickCounts {
   float firefly_filter;
   std::array<uint32_t, 3> traced = {1, 1, 1};
   bool even_first_ray = false;
+  bool exact_weights = false;  // a burning triangle's light samples against the paths' rays (rt_fire_hits.hlsli), else NVIDIA's faster form
 };
 inline constexpr std::array<uint32_t, 3> THREE_QUARTERS_TRACED = {2, 2, 3};
 inline constexpr std::array<uint32_t, 3> HALF_TRACED = {2, 1, 1};
-inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f, THREE_QUARTERS_TRACED, true},
+inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f, THREE_QUARTERS_TRACED, true, true},
                                                                 {3, 2, 0.2f, THREE_QUARTERS_TRACED, true},
                                                                 {5, 1, 0.1f, THREE_QUARTERS_TRACED, true},
                                                                 {3, 1, 0.05f, HALF_TRACED, false},
