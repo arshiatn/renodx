@@ -23,6 +23,8 @@
 //   its lamps, each on the side seen and behind the card, at every pixel: that side's share of the light that the picture without the switch has
 //   with the light on the side seen; with the game's own ambient too, whose sky is no part of that light.
 // C-7 which of the 256 stencil bytes are a sheet's.
+// C-8 the sky from the direct light's memory, 1 at every pixel, on shiny cloth seen flat: what the shine leaves of the front's share and of the
+//   one from behind, each by its own rule, at every pixel.
 // The planted faults stand beside what they must miss, by three times its limit.
 
 #pragma once
@@ -82,6 +84,7 @@ class SheetTest : protected ShineTest {
       for (const Fault& fault : {Fault{}, EXACT_NOT_WHOLE_AGAIN}) SharesTheExactLight(view, fault);
     }
     for (const Fault& fault : {Fault{}, EXACT_SHARES_THE_FURNACE}) LeavesTheFurnace(fault);
+    for (const Fault& fault : {Fault{}, MEMORYS_SKY_OF_THE_FRONT}) SharesTheMemorysSky(fault);
     for (const View view : {View::BELOW, View::ABOVE}) {
       for (const uint32_t variant : {REF_SUN, REF_TORCHES}) {
         for (const bool behind : {false, true}) SplitsTheDirectLight(view, variant, behind);
@@ -188,6 +191,7 @@ class SheetTest : protected ShineTest {
   inline static const Fault SKY_OF_THE_FRONT = {"FAULT_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "ray.TMax, SkyCalibration(leaving_normal), leaving_normal", "ray.TMax, SkyCalibration(from.normal), leaving_normal"}}};
   inline static const Fault SHINYS_SKY_OF_THE_FRONT = {"FAULT_SHINY_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal) : 0.f;", "KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;"}}};
   inline static const Fault KEPT_SKY_OF_THE_FRONT = {"FAULT_SHEET_KEPT_SKY_OF_THE_FRONT", {{BRIDGE, "FirstRange(), SkyCalibration(leaving_normal), leaving_normal", "FirstRange(), SkyCalibration(from.normal), leaving_normal"}}};
+  inline static const Fault MEMORYS_SKY_OF_THE_FRONT = {"FAULT_SHEET_MEMORYS_SKY_OF_THE_FRONT", {{"rt_pt_final.hlsl", "MaterialMatteBehind(lobes.split, saturate(lobes.view.z)), surface.transmittance);", "MaterialMatteBehind(lobes.split, saturate(lobes.view.z)), 0.f);"}}};
   inline static const Fault NOT_KEPT = {"FAULT_SHEET_NOT_KEPT", {{"rt_pt_final.hlsl", "| ((surface.transmittance > 0.f) ? PT_SHEET : 0u)", ""}}};
   inline static const Fault WITH_THE_MEMORY = {"FAULT_SHEET_WITHOUT_THE_MEMORYS_SKY", {{BRIDGE, "(previous || PT_AMBIENT_SKY)", "(previous || PT_FIRST_SKY)"}}};
   inline static const Fault LAST_SHARE_BY_THIS_SKY = {"FAULT_SHEET_LAST_SHARE_BY_THIS_SKY", {{BRIDGE, "(previous || PT_AMBIENT_SKY)", "PT_AMBIENT_SKY"}}};
@@ -783,6 +787,55 @@ class SheetTest : protected ShineTest {
       }
       Check(fault.name.empty() ? off == 0 : off == 30, std::format("{}C-7 {} of the 256 stencil bytes are a sheet's, {} wrong", fault.name.empty() ? "" : fault.name + ": ", sheets, off));
     }
+  }
+
+  // C-8. The level card from 0.7 m above its plane, 2 to 8 m ahead.
+  void SharesTheMemorysSky(const Fault& fault) const {
+    const bool faulty = !fault.name.empty();
+    const std::string title = std::format("{}C-8 the memory's sky on cloth seen flat", faulty ? fault.name + ": " : "");
+    const Setup at = {.view = View::ABOVE, .fault = fault};
+    Picture picture(gpu_, repository_, include_);
+    if (!Hang(&picture, at)) return Check(false, title + ": the scene");
+    const ComPtr<ID3D12Resource> memory = GiveMemorysSky(&picture);
+    Chain chain(&picture);
+    SetFrame(at, &chain);
+    chain.frame.sky_first = false;
+    chain.frame.sky_direct = true;
+    chain.Restart(first_index_);
+    const PictureCamera camera = PictureCameraAt({-1.8, 3.7, -1.}, 0., -0.2);
+    if (!chain.WholeFrame(camera)) return Check(false, title + ": the passes");
+    const std::vector<Row4> positions = picture.Positions();
+    const std::vector<uint8_t> roughness = picture.Roughness();
+    const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
+    const std::vector<Row4> bounce = picture.Bounce();
+    const std::vector<size_t> tile_of = TilesOf(positions);
+    std::array<size_t, 2> pixels = {};  // the shiny cloth's seen at a cosine of 0.1 to 0.3, the matte tiles'
+    std::array<size_t, 2> off = {};
+    size_t must = 0;  // of that cloth, where the front's rule for all of it is plainly wrong
+    double most = 0.;
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      const size_t tile = tile_of[pixel];
+      if (tile == NO_TILE) continue;
+      double right = 1.;
+      if (tile < CLOTH_TILE) {
+        Vector eye;
+        for (size_t axis = 0; axis < 3; ++axis) eye[axis] = double{camera.eye[axis]} - positions[pixel][axis];
+        const double cosine = eye[1] / std::sqrt(Dot(eye, eye));
+        if (cosine < 0.1 || cosine > 0.3) continue;
+        const double f0 = std::pow(strength[pixel][0] / 255., 2.2);
+        const tw_lobe::Split split(roughness[pixel] / 255., f0, f0);
+        const double front = split.FrontWhole(cosine) * split.GameColour();
+        right = std::lerp(front, split.Behind(cosine) * split.GameColour(), through_share_);
+        must += (std::abs(front - right) > 0.004) ? 1 : 0;
+      }
+      const size_t kind = (tile < CLOTH_TILE) ? 0 : 1;
+      const double apart = std::abs(bounce[pixel][1] - right);
+      ++pixels[kind];
+      off[kind] += (apart <= 0.003) ? 0 : 1;
+      most = std::max(most, apart);
+    }
+    Check(pixels[0] >= 1000 && pixels[1] >= 1000 && off[1] == 0 && must * 2 >= pixels[0] && (faulty ? off[0] >= must : off[0] == 0),
+          std::format("{}: off by more than 0.003 at {} of {} pixels of shiny cloth ({} must be with the front's rule alone) and {} of {} of the matte tiles, by at most {:.4f}", title, off[0], pixels[0], must, off[1], pixels[1], most));
   }
 
   std::string other_tree_;
