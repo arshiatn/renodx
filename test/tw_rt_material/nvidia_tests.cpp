@@ -40,7 +40,7 @@ constexpr uint32_t FURNACE_THREADS = 256;
 class Runner {
  public:
   Runner(gpu::Device* device, std::string shader, std::vector<std::string> flags) : device_(device), shader_(std::move(shader)), flags_(std::move(flags)) {
-    results_ = device_->Buffer(uint64_t{ITEMS} * 10 * 4);
+    results_ = device_->Buffer(uint64_t{ITEMS} * 12 * 4);
   }
 
   // One entry's dispatches: `each` numbers an item.
@@ -80,7 +80,7 @@ std::vector<Column> Columns(const std::vector<float>& numbers, size_t each) {
 }
 
 void CheckConversion(Runner* runner) {
-  const auto columns = Columns(runner->Run("Convert", ITEMS, ITEMS / 64, 10), 10);
+  const auto columns = Columns(runner->Run("Convert", ITEMS, ITEMS / 64, 12), 12);
   constexpr double BAR = 1e-4;
   Check(std::max({columns[0].largest, columns[1].largest, columns[2].largest, columns[3].largest, columns[4].largest}) <= BAR,
         std::format("C1 {} materials against Donut's conversion: base colour {:.1e}, metalness {:.1e}, diffuse {:.1e}, F0 {:.1e}, roughness {:.1e} off at most", ITEMS,
@@ -90,6 +90,8 @@ void CheckConversion(Runner* runner) {
   Check(columns[9].largest > 0.05, std::format("C2 control, the gilded wall with base x (1 - metalness): {:.0f} % off", columns[9].largest * 100));
   Check(columns[6].largest > BAR, std::format("C control, the diffuse cut by 1 - max(F0) once more: {:.2f} off", columns[6].largest));
   Check(columns[7].largest > BAR, std::format("C control, no 0.04 under the metalness: F0 {:.2f} off", columns[7].largest));
+  Check(columns[10].largest == 0, std::format("C3 the share of metal of a first surface is Donut's, bit for bit: otherwise {:.0f} times", columns[10].mean * ITEMS));
+  Check(columns[11].largest > 0.05, std::format("C3 control, by the matte colour without the energy taken off: {:.2f} off", columns[11].largest));
 }
 
 // A texture whose every mip is its own number, from `first` on.

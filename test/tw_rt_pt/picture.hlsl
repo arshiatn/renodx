@@ -93,20 +93,25 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if defined(PICTURE_SHINE)
   // The shine's tiles (shine.hpp): ten on the ground, five along x, two along z; the rest of the scene matte. In the first row F0 0.04
   // on a base colour of 0.5, the last tile a dark one; in the second F0 1 without a base colour, the last tile's normal turned by 30
-  // degrees.
+  // degrees. Beside the second row two more, white ones: polished plastic on its left, a rough half metal on its right.
   picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
   picture_roughness[pixel] = 0.5f;
   const float3 on_map = GlobalPlace(position);
   const int column = int(floor((on_map.x + 3.25f) / 1.3f));
-  if (surface_point.face_normal.y > 0.99f && abs(on_map.y) < 0.001f && column >= 0 && column < 5 && on_map.z >= 0.3f && on_map.z < 5.5f) {
+  if (surface_point.face_normal.y > 0.99f && abs(on_map.y) < 0.001f && column >= ((on_map.z >= 2.f) ? -1 : 0) && column < ((on_map.z >= 2.f) ? 6 : 5) && on_map.z >= 0.3f && on_map.z < 5.5f) {
     const bool second = on_map.z >= 2.f;
     const uint rough_codes[4] = {0u, 13u, 77u, 224u};
     const bool turned = second && column == 4;
     const bool dark = !second && column == 4;
-    picture_roughness[pixel] = float(dark ? 128u : rough_codes[turned ? 2 : column]) / 255.f;
+    picture_roughness[pixel] = float(dark ? 128u : rough_codes[turned ? 2 : clamp(column, 0, 3)]) / 255.f;
     picture_albedo[pixel] = float4(((dark ? 5.f : ((second && !turned) ? 0.f : 128.f)) / 255.f).xxx, 1.f);
     picture_f0[pixel] = float4(((dark ? 23.f : ((second && !turned) ? 255.f : 59.f)) / 255.f).xxx, 0.f);
     if (turned) picture_normals[pixel] = float4(0.5f, 0.8660254f, 0.f, 0.f);
+    if (column < 0 || column == 5) {
+      picture_roughness[pixel] = float((column < 0) ? 13u : 224u) / 255.f;
+      picture_albedo[pixel] = float4((((column < 0) ? 245.f : 122.f) / 255.f).xxx, 1.f);
+      picture_f0[pixel] = float4((((column < 0) ? 59.f : 189.f) / 255.f).xxx, 0.f);
+    }
   }
 #endif
 #if defined(PICTURE_LEAVES)

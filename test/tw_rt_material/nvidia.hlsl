@@ -86,7 +86,8 @@ MaterialSurface NvidiaSurface(float3 diffuse, float3 specular, float gloss) {
   return surface;
 }
 
-// 10 numbers a material: how far each part is off, whether the hybrid's colour has Donut's own bits, the two controls.
+// 12 numbers a material: how far each part is off, whether the hybrid's colour has Donut's own bits, the two controls, and whether the share of
+// metal of a first surface (material_shine.hlsli MaterialMetalness, which gets the game's matte colour with the largest F0 taken off already) has.
 [numthreads(64, 1, 1)]
 void Convert(uint3 id : SV_DispatchThreadID) {
   uint state = Start(id.x);
@@ -97,7 +98,7 @@ void Convert(uint3 id : SV_DispatchThreadID) {
   const float gloss_read = (gloss <= 0.04045f) ? (gloss / 12.92f) : pow((gloss + 0.055f) / 1.055f, 2.4f);
   const MaterialSurface nvidia = NvidiaSurface(diffuse, specular, gloss);
   const MaterialSurface ours = MaterialConvert(diffuse, specular, gloss_read);
-  const uint at = id.x * 10u;
+  const uint at = id.x * 12u;
   test_results[at] = Largest(ours.base_colour, nvidia.base_colour);
   test_results[at + 1u] = abs(ours.metalness - nvidia.metalness);
   test_results[at + 2u] = Largest(ours.diffuse, nvidia.diffuse);
@@ -120,6 +121,10 @@ void Convert(uint3 id : SV_DispatchThreadID) {
   const MaterialSurface nvidia_gilded = NvidiaSurface(0.1f, 0.6f, 0.5f);
   test_results[at + 8u] = Largest(gilded.base_colour, nvidia_gilded.base_colour);
   test_results[at + 9u] = Largest(gilded.diffuse, nvidia_gilded.base_colour) / nvidia_gilded.base_colour.r;
+  const float kept = 1.f - max(specular.r, max(specular.g, specular.b));
+  test_results[at + 10u] = (asuint(MaterialMetalness(MaterialBrightness(diffuse) * kept, MaterialBrightness(specular))) == asuint(nvidia.metalness)) ? 0.f : 1.f;
+  // CONTROL: by the whole colour, as if nothing were taken off.
+  test_results[at + 11u] = abs(MaterialMetalness(MaterialBrightness(diffuse), MaterialBrightness(specular)) - nvidia.metalness);
 }
 
 // 12 distances x 3 slopes: what a hit reads through the table, RTXPT's own read, the level asked for, the controls' reads. The

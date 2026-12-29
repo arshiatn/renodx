@@ -78,6 +78,8 @@ Upscaling, frame generation and ray tracing (the full download)
 - Turning the game's shine into metalness: after Khronos' glTF examples, Copyright (c) 2016-2017 Gary Hsu, by way of
   NVIDIA's Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION, both MIT License.
   [GLTF_SPECULAR_GLOSSINESS_LICENSE.txt]
+- How a surface's matte light and its shine share the light in unified path tracing: vk_gltf_renderer, Copyright (c) 2026
+  NVIDIA CORPORATION, Apache License 2.0. Changed by this mod. [APACHE_LICENSE-2.0.txt]
 - The normal a ray-traced reflection bends around, so that it leaves its own surface: after NVIDIA's RTX Remix, Copyright (c)
   2023-2024 NVIDIA CORPORATION, MIT License. [RTX_REMIX_DONUT_LICENSE.txt]
 

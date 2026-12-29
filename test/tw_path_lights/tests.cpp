@@ -199,8 +199,9 @@ class Stage {
       gpu->Finish();
       views_["environment"] = {.resource = textures_["environment"].Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
     }
-    texture("reflect_lobe_weight", LOBE_WEIGHTS, LOBE_WEIGHTS, nullptr, DXGI_FORMAT_R16_UNORM);
-    gpu->WriteTexture(textures_["reflect_lobe_weight"].Get(), std::vector<uint16_t>(size_t{LOBE_WEIGHTS} * LOBE_WEIGHTS, 65535).data(), 2);
+    // A mirror's two numbers, as rt_lobe_weight.py stores them (0.96 x 65535: nothing beside Schlick's own rise).
+    texture("reflect_lobe_weight", LOBE_WEIGHTS, LOBE_WEIGHTS, nullptr, DXGI_FORMAT_R16G16_UNORM);
+    gpu->WriteTexture(textures_["reflect_lobe_weight"].Get(), std::vector<std::array<uint16_t, 2>>(size_t{LOBE_WEIGHTS} * LOBE_WEIGHTS, {65535, 62914}).data(), 4);
     gpu->Finish();
     kept_ = gpu->Buffer(sizeof(kept));
     gpu->Write(kept_.Get(), kept.data(), sizeof(kept));

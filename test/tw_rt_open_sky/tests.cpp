@@ -219,6 +219,7 @@
 #include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
 #include "../tw_haze_curve.hpp"
+#include "../tw_lobe_shares.hpp"
 #include "../tw_planted.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
@@ -629,6 +630,10 @@ int main(int argc, char** argv) {
   const auto f0_of = [&](size_t surface, size_t channel) { return std::pow(f0_codes[surface][channel] / 255.0, 2.2); };
   const auto far_end = [&](size_t surface) { return std::min(1.0, 50.0 * f0_of(surface, 1)); };
   std::array<std::array<std::array<std::array<std::array<double, 3>, SURFACES>, 7>, 6>, 2> material_light = {};  // [tilted][column][row][surface][channel]
+  // The same as the unified path tracer's surface has it, beside a grey matte colour: each part's many bounces by its own F0 and by what the
+  // lobe itself loses (../tw_lobe_shares.hpp, vk_gltf_renderer's). Surface 6 is a half metal of a base colour of 0.61; 3 to 5 are whole ones.
+  const std::array<double, SURFACES> matte_of = {0.4, 0.4, 0.4, 0.0, 0.0, 0.0, 0.4, 0.4};
+  auto unified_light = material_light;
   // The ground's own normals, tilted 30 degrees away from the eye, and across the view.
   std::array<std::array<std::array<Vec3, 7>, 6>, 3> normal_of = {};
   side_by_side(roughnesses.size() * view_cosines.size(), [&](size_t cell) {
@@ -695,6 +700,13 @@ int main(int argc, char** argv) {
           const double f0 = f0_of(surface, channel);
           material_light[tilt][column][row][surface][channel] = (f0 * kept + (far_end(surface) - f0) * grazing) * (1.0 + f0 * lost);
         }
+        const std::array<double, 3> f0 = {f0_of(surface, 0), f0_of(surface, 1), f0_of(surface, 2)};
+        const double metal = tw_lobe::MetalOf(matte_of[surface], std::sqrt((0.299 * f0[0] * f0[0]) + (0.587 * f0[1] * f0[1]) + (0.114 * f0[2] * f0[2])));
+        const double single = mirror ? 1.0 : tw_lobe::SharesAt(roughnesses[column], n_dot_v).whole;
+        // The light is `kept` x the Fresnel at 0 and `grazing` x what it rises by.
+        const std::array<double, 3> facing = tw_lobe::Fresnel(f0, f0[1], metal, single, 1.0);
+        const std::array<double, 3> rim = tw_lobe::Fresnel(f0, f0[1], metal, single, 0.0);
+        for (size_t channel = 0; channel < 3; ++channel) unified_light[tilt][column][row][surface][channel] = (facing[channel] * kept) + ((rim[channel] - facing[channel]) * grazing);
       }
     }
   });
@@ -1583,8 +1595,8 @@ int main(int argc, char** argv) {
       ComPtr<ID3D12Resource> open_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
       // The lobes' mean weight (t20): the split's shares are over the draws x it too (Y12).
       namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
-      ComPtr<ID3D12Resource> table_texture = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16_UNORM);
-      fill(table_texture.Get(), lobe_weight::TEXELS.data(), 2);
+      ComPtr<ID3D12Resource> table_texture = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16G16_UNORM);
+      fill(table_texture.Get(), lobe_weight::TEXELS.data(), 4);
       // What the last frame left everywhere: halves of 0.25 (0x3400); the other last frame: halves of 1 (0x3C00), an open
       // share of 0.75 (0x3A00).
       const std::array<std::vector<std::array<uint16_t, 4>>, 2> old_light = {
@@ -2449,7 +2461,7 @@ int main(int argc, char** argv) {
       };
       Pass filter_whole;
       CHECK(make_pass(L"rt_reflect_filter.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &filter_whole));
-      // The strips' means against `material_light`, the water's left out: within the bar, or within 4 standard errors where the samples
+      // The strips' means against `light` (material_light or unified_light), the water's left out: within the bar, or within 4 standard errors where the samples
       // cannot tell the bar.
       using Strips = std::vector<std::array<Stats, 3>>;  // [(column x views + row) x SURFACES + surface][channel]
       struct Judged {
@@ -2458,14 +2470,14 @@ int main(int argc, char** argv) {
         double worst = -1.0;
         std::array<size_t, 4> at = {};  // the worst sum's column, row, surface, channel
       };
-      const auto judge_light = [&](const Strips& strips, size_t tilt, double bar) {
+      const auto judge_light = [&](const Strips& strips, const auto& light, double bar) {
         Judged judged;
         for (size_t column = 0; column < roughnesses.size(); ++column) {
           for (size_t row = 0; row < view_cosines.size(); ++row) {
             for (size_t surface = 1; surface < WATER; ++surface) {
               for (size_t channel = 0; channel < 3; ++channel) {
                 const Stats& strip = strips[(column * view_cosines.size() + row) * SURFACES + surface][channel];
-                const double expected = material_light[tilt][column][row][surface][channel];
+                const double expected = light[column][row][surface][channel];
                 const double off = std::abs(strip.Mean() - expected);
                 judged.by_noise += (4.0 * strip.Error() > bar * expected) ? 1 : 0;
                 judged.holds = judged.holds && off <= std::max(bar * expected, 4.0 * strip.Error());
@@ -2557,7 +2569,7 @@ int main(int argc, char** argv) {
               black_wrong += off[2];
             }
           }
-          const auto [holds, judged_by_noise, worst, at] = judge_light(strips, tilt, bar);
+          const auto [holds, judged_by_noise, worst, at] = judge_light(strips, material_light[tilt], bar);
           const bool known = arm.fault != nullptr || judged_by_noise <= most_by_noise;
           const bool all_hold = holds && known && marks_wrong == 0 && water_wrong == 0 && black_wrong == 0 && today_kept;
           const bool passed = all_hold == (arm.fault == nullptr);
@@ -2576,45 +2588,58 @@ int main(int argc, char** argv) {
       struct ExactArm {
         const char* fault;  // nullptr: must hold; else the light must fail somewhere, or (`water`) the water alone
         Mutation mutation = {};
-        bool table = false;  // the fault reads the lobe's table, which the pass itself does not
         bool water = false;
+        bool unified = false;   // judged by the unified path tracer's light
+        bool word_off = false;  // its bit of the word left out
       };
-      const std::array<ExactArm, 4> exact_arms = {{
+      const std::array<ExactArm, 8> exact_arms = {{
           {nullptr},
           {"the teaching sample's many bounces",
            {L"rt_reference.cs_6_5.hlsl", "const float3 many_bounces = ((material && !mirror) ? MaterialShineBounces(alpha, max(view_local.z, 0.f), f0) : 1.f);",
-            "const float lost = 1.f - LobeMeanWeight(max(view_local.z, 0.f), alpha);\n"
+            "const float once = 1.f - LobeMeanWeight(max(view_local.z, 0.f), alpha);\n"
             "    const float3 average = f0 + (saturate(50.f * f0.g) - f0) / 21.f;\n"
-            "    const float3 many_bounces = ((material && !mirror) ? (1.f + average / (1.f - lost * average) * lost) : 1.f);"},
-           true},
+            "    const float3 many_bounces = ((material && !mirror) ? (1.f + average / (1.f - once * average) * once) : 1.f);"}},
           {"no many bounces", {L"rt_reference.cs_6_5.hlsl", " * many_bounces * met_light", " * met_light"}},
           {.fault = "the material on water", .mutation = {L"rt_reference.cs_6_5.hlsl", "(path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;", "(path_flags & PATH_REFLECT_MATERIAL) != 0u;"}, .water = true},
+          {.fault = nullptr, .unified = true},
+          {.fault = "the form before, its bit left out", .unified = true, .word_off = true},
+          {.fault = "no many bounces", .mutation = {L"rt_reference.cs_6_5.hlsl", "const float lost = MaterialLost(LobeShares(max(view_local.z, 0.f), alpha).x);", "const float lost = 1e-9f * MaterialLost(LobeShares(max(view_local.z, 0.f), alpha).x);"}, .unified = true},
+          {.fault = "the square of a half metal's mixed F0", .mutation = {L"rt_reference.cs_6_5.hlsl", "const float3 f0_square = MaterialF0Square(MaterialBrightness(guide_albedo[pixel].rgb), f0);", "const float3 f0_square = f0 * f0;"}, .unified = true},
       }};
+      const ComPtr<ID3D12Resource> matte_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      std::vector<std::array<float, 4>> matte(positions.size());
+      for (size_t index = 0; index < matte.size(); ++index) {
+        const auto grey = static_cast<float>(matte_of[surface_at(static_cast<uint32_t>(index % WIDTH))]);
+        matte[index] = {grey, grey, grey, 1.f};
+      }
+      fill(matte_texture.Get(), matte.data(), 16);
       for (const ExactArm& arm : exact_arms) {
         constexpr uint32_t REF_SAME_START = 1;
         constexpr uint32_t REF_REFLECT_LIGHT = 1u << 16;
+        constexpr uint32_t REF_UNIFIED_HITS = 1u << 21;
         constexpr uint32_t SLICES = 8;
         constexpr uint32_t SLICE_SAMPLES = 8;
         constexpr double BAR = 0.01;
         Pass exact_picture;
-        CHECK(make_pass(L"rt_reference.cs_6_5.hlsl", {L"REF_REFLECT"}, &exact_picture, (arm.fault != nullptr) ? &arm.mutation : nullptr));
+        CHECK(make_pass(L"rt_reference.cs_6_5.hlsl", {L"REF_REFLECT"}, &exact_picture, (arm.mutation.file != nullptr) ? &arm.mutation : nullptr));
         for (size_t tilt = 0; tilt < ((arm.fault == nullptr) ? 2u : 1u); ++tilt) {
+          const auto& expected_light = (arm.unified ? unified_light : material_light)[tilt];
           const ComPtr<ID3D12Resource> sums_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-          std::map<std::string, ID3D12Resource*> bound = {{"scene", open_scene.tlas.Get()},
-                                                          {"position_pool", open_scene.vertices.Get()},
-                                                          {"positions", positions_texture.Get()},
-                                                          {"sun", sun_texture.Get()},
-                                                          {"guide_normals", ((tilt == 0) ? normals_texture : tilted_away_texture).Get()},
-                                                          {"guide_roughness", roughness_texture.Get()},
-                                                          {"specular_f0_guide", f0_texture.Get()},
-                                                          {"environment", cubes[0].Get()},
-                                                          {"ref_group_sum", sums_texture.Get()}};
-          if (arm.table) bound["reflect_lobe_weight"] = table_texture.Get();
-          bind_pass(&exact_picture, bound);
+          bind_pass(&exact_picture, {{"scene", open_scene.tlas.Get()},
+                                     {"position_pool", open_scene.vertices.Get()},
+                                     {"positions", positions_texture.Get()},
+                                     {"sun", sun_texture.Get()},
+                                     {"guide_normals", ((tilt == 0) ? normals_texture : tilted_away_texture).Get()},
+                                     {"guide_albedo", matte_texture.Get()},
+                                     {"guide_roughness", roughness_texture.Get()},
+                                     {"specular_f0_guide", f0_texture.Get()},
+                                     {"reflect_lobe_weight", table_texture.Get()},
+                                     {"environment", cubes[0].Get()},
+                                     {"ref_group_sum", sums_texture.Get()}});
           set_uint(&exact_picture, "Settings", "width", WIDTH);
           set_uint(&exact_picture, "Settings", "height", HEIGHT);
           set_constant(&exact_picture, "Paths", "view_projection", from_above.data(), sizeof(from_above));
-          set_uint(&exact_picture, "Reference", "ref_word", REF_SAME_START | REF_REFLECT_LIGHT);
+          set_uint(&exact_picture, "Reference", "ref_word", REF_SAME_START | REF_REFLECT_LIGHT | ((arm.unified && !arm.word_off) ? REF_UNIFIED_HITS : 0u));
           set_uint(&exact_picture, "Reference", "ref_a", SLICE_SAMPLES);
           set_uint(&exact_picture, "Reference", "ref_d", SLICES * SLICE_SAMPLES);
           set_uint(&exact_picture, "Reference", "ref_f", WIDTH);
@@ -2655,16 +2680,16 @@ int main(int argc, char** argv) {
               }
             }
           }
-          const auto [holds, judged_by_noise, worst, at] = judge_light(strips, tilt, BAR);
+          const auto [holds, judged_by_noise, worst, at] = judge_light(strips, expected_light, BAR);
           const bool known = arm.fault != nullptr || judged_by_noise <= most_by_noise;
           // Every arm, a planted fault's too, must have drawn its samples: a pass that writes nothing is no fault seen.
           const bool drawn = known && samples_wrong == 0 && black_wrong == 0 && water_pixels > 1000;
           const bool passed = drawn && holds == (arm.fault == nullptr || arm.water) && (water_wrong != 0) == arm.water;
-          std::printf("%s 26 the exact picture's pass%s%s%s: %s %.0f %% (worst %.2f %% off at r %.2f n.v %.3f, surface %zu channel %zu: %.5f against %.5f; %zu sums known less well "
+          std::printf("%s 26 the exact picture's pass%s%s%s%s: %s %.0f %% (worst %.2f %% off at r %.2f n.v %.3f, surface %zu channel %zu: %.5f against %.5f; %zu sums known less well "
                       "than the bar); off: %zu pixels' samples, %zu values at F0 0, %zu of %zu water pixels\n",
-                      passed ? "PASS" : "FAIL", (tilt == 0) ? "" : ", normals tilted 30 degrees", (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "",
-                      holds ? "every sum within" : "NOT every sum within", BAR * 100.0, worst * 100.0, roughnesses[at[0]], view_cosines[at[1]], at[2], at[3],
-                      strips[(at[0] * view_cosines.size() + at[1]) * SURFACES + at[2]][at[3]].Mean(), material_light[tilt][at[0]][at[1]][at[2]][at[3]], judged_by_noise, samples_wrong,
+                      passed ? "PASS" : "FAIL", arm.unified ? ", as unified path tracing has it" : "", (tilt == 0) ? "" : ", normals tilted 30 degrees",
+                      (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "", holds ? "every sum within" : "NOT every sum within", BAR * 100.0, worst * 100.0, roughnesses[at[0]], view_cosines[at[1]], at[2], at[3],
+                      strips[(at[0] * view_cosines.size() + at[1]) * SURFACES + at[2]][at[3]].Mean(), expected_light[at[0]][at[1]][at[2]][at[3]], judged_by_noise, samples_wrong,
                       black_wrong, water_wrong, water_pixels);
           if (!passed) ++failures;
         }
@@ -5630,8 +5655,8 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> accumulated_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
       const ComPtr<ID3D12Resource> nrd_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
       namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
-      const ComPtr<ID3D12Resource> lobe_weights = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16_UNORM);
-      fill(lobe_weights.Get(), lobe_weight::TEXELS.data(), 2);
+      const ComPtr<ID3D12Resource> lobe_weights = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16G16_UNORM);
+      fill(lobe_weights.Get(), lobe_weight::TEXELS.data(), 4);
       fill(normal_texture.Get(), up.data(), 16);
       fill(sun_texture.Get(), sun.data(), 16);
       fill(roughness_texture.Get(), roughnesses.data(), 4);
@@ -6238,8 +6263,8 @@ int main(int argc, char** argv) {
     sun[13] = {0.f, 0.f, 1.f, 1.f};
     const auto fog_sun = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
     namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
-    const auto table_texture = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16_UNORM);
-    fill(table_texture.Get(), lobe_weight::TEXELS.data(), 2);
+    const auto table_texture = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16G16_UNORM);
+    fill(table_texture.Get(), lobe_weight::TEXELS.data(), 4);
     CHECK(execute());
     // The environment: a cube of 0.2.
     ComPtr<ID3D12Resource> cube;

@@ -79,7 +79,9 @@ class SheetTest : protected ShineTest {
     for (const View view : {View::BELOW, View::ABOVE, View::STANDING}) {
       IsTheExactPictures({.view = view}, EXACT_STARTS_IN_FRONT);
       KeepsTheExactSums(view);
+      for (const Fault& fault : {Fault{}, EXACT_NOT_WHOLE_AGAIN}) SharesTheExactLight(view, fault);
     }
+    for (const Fault& fault : {Fault{}, EXACT_SHARES_THE_FURNACE}) LeavesTheFurnace(fault);
     for (const View view : {View::BELOW, View::ABOVE}) {
       for (const uint32_t variant : {REF_SUN, REF_TORCHES}) {
         for (const bool behind : {false, true}) SplitsTheDirectLight(view, variant, behind);
@@ -114,6 +116,7 @@ class SheetTest : protected ShineTest {
       SendsTheRightLight({.view = view, .fault = KEPT_SKY_OF_THE_FRONT}, [](size_t tile, size_t kind) { return tile <= CLOTH_TILE && kind == KEPT_SKY; });
     }
     SendsTheRightLight({.view = View::ABOVE, .fault = FRONT_WHOLE}, shiny);
+    SendsTheRightLight({.view = View::BELOW, .fault = BEHIND_BY_THE_MIXED_F0}, [](size_t tile, size_t kind) { return tile == 1 && kind == MATTE; });
     SendsTheRightLight({.view = View::BELOW, .room = true, .smoke = true, .fault = SMOKE_FROM_THE_FRONT}, cloth);
     // Untold: with the motion last frame's pixel is the same cloth's, and a wrong share there makes its light noisier, not another.
     SendsTheRightLight({.view = View::BELOW, .slide = Slide::UNTOLD, .fault = LAST_SHARE_OF_TODAY}, cloth);
@@ -193,6 +196,10 @@ class SheetTest : protected ShineTest {
   inline static const Fault EXACT_WITH_THE_GAMES_AMBIENT = {"FAULT_REF_SHEET_WITH_THE_GAMES_AMBIENT", {{"rt_reference.cs_6_5.hlsl", "(!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share", "!furnace ? ref_seen_share"}}};
   inline static const Fault EXACT_WITHOUT_ITS_SHARE = {"FAULT_REF_SHEET_WITHOUT_ITS_SHARE", {{"rt_reference.cs_6_5.hlsl", "(!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share", "(!furnace && (path_flags & PATH_AMBIENT) == 0u) ? ref_seen_share"}}};
   inline static const Fault EXACT_STARTS_IN_FRONT = {"FAULT_REF_SHEET_STARTS_IN_FRONT", {{"rt_reference.cs_6_5.hlsl", "through ? origin_behind : origin", "origin"}}};
+  // The shine takes nothing from behind but by the part without metal: not by the whole F0 of a half metal, cloth of F0 0.5.
+  inline static const Fault BEHIND_BY_THE_MIXED_F0 = {"FAULT_SHEET_BEHIND_BY_THE_MIXED_F0", {{BRIDGE, "float3 left = MaterialMatteBehind(lobes.split, saturate(lobes.view.z));", "float3 left = 1.f - MaterialShineFresnel(surface.specular_f0, saturate(lobes.view.z));"}}};
+  inline static const Fault EXACT_NOT_WHOLE_AGAIN = {"FAULT_REF_MATTE_NOT_WHOLE_AGAIN", {{"rt_reference.cs_6_5.hlsl", "matte_left *= MaterialMatteWhole(split);", ""}}};
+  inline static const Fault EXACT_SHARES_THE_FURNACE = {"FAULT_REF_FURNACE_SHARED", {{"rt_reference.cs_6_5.hlsl", "(ref_word & REF_UNIFIED_HITS) != 0u && !furnace && any(first_f0 > 0.f)", "(ref_word & REF_UNIFIED_HITS) != 0u && any(first_f0 > 0.f)"}}};
   // The exact picture's sun and lamps.
   inline static const Fault EXACT_FRONT_WHOLE = {"FAULT_REF_SHEET_SUN_FRONT_WHOLE", {{"rt_scene.hlsli", "(1.f - through) * max(cosine, 0.f)", "max(cosine, 0.f)"}}};
   inline static const Fault EXACT_SHARES_TURNED = {"FAULT_REF_SHEET_SUN_SHARES_TURNED", {{"rt_scene.hlsli", "return (through > 0.f && cosine < 0.f) ? -through * cosine : (1.f - through) * max(cosine, 0.f);", "return (through > 0.f) ? abs(cosine) * ((cosine < 0.f) ? 1.f - through : through) : max(cosine, 0.f);"}}};
@@ -227,12 +234,30 @@ class SheetTest : protected ShineTest {
     if (view == View::STANDING) return PictureCameraAt({0., 3., 1.2}, turn, 0.);
     return (view == View::BELOW) ? PictureCameraAt({0., 0.2, 4.}, turn, 1.5) : PictureCameraAt({0., 5.8, 4.}, turn, -1.5);
   }
-  // The light on a tile whose normal is its card's.
-  static double LightOn(const Setup& at, bool cloth) {
+  // The light on a tile whose normal is its card's: from the side seen, and through it.
+  struct Sides {
+    double seen = 0.;
+    double through = 0.;
+    [[nodiscard]] double Both() const { return seen + through; }
+  };
+  static Sides LightOn(const Setup& at, bool cloth) {
     const double under = (at.ground > 0.) ? at.ground : OPEN_SKY[3];
     const double near_side = (at.view == View::BELOW) ? under : ((at.view == View::ABOVE) ? OPEN_SKY[2] : OPEN_SKY[4]);
     const double far_side = (at.view == View::BELOW) ? OPEN_SKY[2] : ((at.view == View::ABOVE) ? under : OPEN_SKY[5]);
-    return (cloth && at.paths_sky) ? (through_share_ * far_side) + ((1. - through_share_) * near_side) : near_side;
+    return (cloth && at.paths_sky) ? Sides{.seen = (1. - through_share_) * near_side, .through = through_share_ * far_side} : Sides{.seen = near_side};
+  }
+  // The same in the closed room, and with its smoke.
+  static Sides MatteLightOn(const Setup& at, bool cloth) {
+    if (!at.room) return LightOn(at, cloth);
+    return cloth ? Sides{.seen = 1. - through_share_, .through = through_share_ * CaseOf(at).Smoked(1., 0.)} : Sides{.seen = 1.};
+  }
+  // What the shine leaves of each side's light, seen at `cosine`: the light's half falls toward the rim, and the paths' sky, the game's
+  // ambient cube by the direction's squared parts, is not the same there.
+  static Sent LeftBeside(const Setup& at, double cosine, double roughness, double f0, double colour) {
+    const double ahead = (at.view == View::BELOW) ? OPEN_SKY[3] : ((at.view == View::ABOVE) ? OPEN_SKY[2] : OPEN_SKY[4]);
+    const double beside = (at.room || at.ground > 0.) ? ahead : OPEN_SKY[0];  // standing: 1 above and 0.15 below, 0.575 between them
+    return SentBy({0., 1., 0.}, {std::sqrt(1. - (cosine * cosine)), cosine, 0.}, roughness, f0, colour, 100,
+                  [&](const Vector& way) { return 2. * ((ahead * way[1] * way[1]) + (beside * (1. - (way[1] * way[1])))) / (ahead + beside); });
   }
   // What of it the game's own ambient draws, beside the passes: the sky's light on a side that faces it.
   static double GamesAmbient(const Setup& at) { return (!at.paths_sky && at.view == View::ABOVE) ? 1. : 0.; }
@@ -334,30 +359,37 @@ class SheetTest : protected ShineTest {
         const std::vector<Row4> positions = picture.Positions();
         const std::vector<uint8_t> roughness = picture.Roughness();
         const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
+        const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
         tile_of = TilesOf(positions);
         std::array<Sent, NO_TILE> sent;
+        std::array<Sent, NO_TILE> left;  // of the matte light, shiny cloth's
         std::array<double, NO_TILE> cosines = {};
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
           const size_t tile = tile_of[pixel];
           if (tile == NO_TILE) continue;
           ++tiles[tile].pixels;
           if (tile >= CLOTH_TILE) continue;
+          const Sides lit = MatteLightOn(at, true);
           Vector view;
           for (size_t axis = 0; axis < 3; ++axis) view[axis] = double{chain.Now().eye[axis]} - positions[pixel][axis];
           const double cosine = std::abs(view[(at.view == View::STANDING) ? 2 : 1]) / std::sqrt(Dot(view, view));
           // Seen from here the lobe's sum hangs on the angle alone; it is made anew where that has changed by a hundredth.
           if (std::abs(cosine - cosines[tile]) > 0.002) {
-            sent[tile] = SentBy({0., 1., 0.}, {std::sqrt(1. - (cosine * cosine)), cosine, 0.}, roughness[pixel] / 255., std::pow(strength[pixel][0] / 255., 2.2), 100, [](const Vector&) { return 1.; });
+            sent[tile] = SentBy({0., 1., 0.}, {std::sqrt(1. - (cosine * cosine)), cosine, 0.}, roughness[pixel] / 255., std::pow(strength[pixel][0] / 255., 2.2), albedo[pixel][1] / 255., 100, [](const Vector&) { return 1.; });
+            left[tile] = LeftBeside(at, cosine, roughness[pixel] / 255., std::pow(strength[pixel][0] / 255., 2.2), albedo[pixel][1] / 255.);
             cosines[tile] = cosine;
           }
+          tiles[tile].expected[MATTE] += (lit.seen * left[tile].matte) + (lit.through * left[tile].behind);
           tiles[tile].expected[SHINE_LIGHT] += sent[tile].shine * (at.room ? 1. : SKY);
         }
         for (size_t tile = 0; tile < NO_TILE; ++tile) {
-          tiles[tile].expected[MATTE] = tiles[tile].expected[KEPT_SKY] = at.room ? 1. : LightOn(at, IsCloth(tile));
-          if (at.smoke && IsCloth(tile)) {
-            tiles[tile].expected[MATTE] = (1. - through_share_) + (through_share_ * CaseOf(at).Smoked(1., 0.));
-          }
-          tiles[tile].expected[SHINE_LIGHT] /= static_cast<double>(std::max<size_t>(tiles[tile].pixels, 1));
+          // The kept sky is a plain cosine mean: nothing of the shine's is in it.
+          const Sides open = LightOn(at, IsCloth(tile));
+          tiles[tile].expected[KEPT_SKY] = at.room ? 1. : open.Both();
+          const auto pixels = static_cast<double>(std::max<size_t>(tiles[tile].pixels, 1));
+          const Sides lit = MatteLightOn(at, IsCloth(tile));
+          tiles[tile].expected[MATTE] = (at.shine && tile < CLOTH_TILE) ? tiles[tile].expected[MATTE] / pixels : lit.Both();
+          tiles[tile].expected[SHINE_LIGHT] /= pixels;
         }
       }
       const std::array<std::vector<Row4>, 3> shown = {picture.Bounce(), picture.Reflection(), picture.OwnSky()};
@@ -556,9 +588,11 @@ class SheetTest : protected ShineTest {
   }
 
   // rt_reference.hlsli's words.
+  static constexpr uint32_t REF_FURNACE = 2;
   static constexpr uint32_t REF_SUN = 11;
   static constexpr uint32_t REF_TORCHES = 12;
   static constexpr uint32_t REF_NO_END = 1u << 19;
+  static constexpr uint32_t REF_UNIFIED_HITS = 1u << 21;
   static constexpr uint32_t REF_SHEET_SEEN = 1u << 22;
   // The exact picture's sums over 256 paths a pixel, `word` its settings.
   bool Exact(Picture* picture, View view, uint32_t word, std::vector<Row4>* sums) const {
@@ -569,6 +603,7 @@ class SheetTest : protected ShineTest {
     picture->added["ref_group_sum"] = {.resource = sum.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
     // rt_reference.hlsli Reference: the word, a slice's samples, its first, the group, the group's samples, the seed, the grid.
     picture->more_constants["Reference"] = BytesOf(std::array<uint32_t, 8>{word, SAMPLES, 0, 0, SAMPLES, 7, PICTURE_WIDTH, PICTURE_HEIGHT});
+    picture->more_constants["ReferenceParameters"] = BytesOf(std::array<Row4, 5>{{{0.5f, 1.f, 0.f, 0.f}}});  // the furnace's colour and light
     if (!picture->Run("", {"PICTURE_GBUFFER"}, constants, camera, camera) || !picture->Run("rt_reference.cs_6_5.hlsl", {"REF_PATHS"}, constants, camera, camera)) return false;
     *sums = gpu_->ReadTexture<Row4>(sum.Get(), 16);
     return true;
@@ -588,7 +623,7 @@ class SheetTest : protected ShineTest {
           if (tile_of[pixel] != NO_TILE && IsCloth(tile_of[pixel]) == cloth) light.push_back((sums[pixel][1] / std::max(sums[pixel][3], 1.f)) + GamesAmbient(at));
         }
         const Mean mean = MeanOf(light);
-        const double right = LightOn(at, cloth);
+        const double right = LightOn(at, cloth).Both();
         const double off = (mean.value / right) - 1.;
         const double error = mean.error / right;
         const std::string text = std::format("{}, {}: {:.4f} for {:.4f}, {:+.2f} % +- {:.2f} (limit {}; {} pixels)", title, cloth ? "cloth" : "the solid half", mean.value, right, 100. * off, 100. * error, 100. * LIMIT, light.size());
@@ -599,6 +634,60 @@ class SheetTest : protected ShineTest {
         }
       }
     }
+  }
+  // C-6, the word of the unified path tracer (REF_UNIFIED_HITS): what the shine leaves of the matte light of shiny cloth, from both sides.
+  void SharesTheExactLight(View view, const Fault& fault) const {
+    const std::string title = std::format("{}C-6 the exact picture as unified path tracing has it, {}", fault.name.empty() ? "" : fault.name + ": ", NameOf(view));
+    const Setup at = {.view = view, .fault = fault};
+    Picture picture(gpu_, repository_, include_);
+    std::vector<Row4> sums;
+    if (!Hang(&picture, at) || !Exact(&picture, view, REF_SHEET_SEEN | REF_UNIFIED_HITS, &sums)) return Check(false, title + ": the pass");
+    const std::vector<Row4> positions = picture.Positions();
+    const std::vector<uint8_t> roughness = picture.Roughness();
+    const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
+    const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
+    const std::vector<size_t> tile_of = TilesOf(positions);
+    const PictureCamera camera = CameraOf(view, FRAMES - 1);
+    const Sides lit = LightOn(at, true);
+    for (size_t tile = 0; tile < CLOTH_TILE; ++tile) {
+      std::vector<double> light;
+      double right = 0.;
+      double known = 0.;
+      Sent left;
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        if (tile_of[pixel] != tile) continue;
+        Vector eye;
+        for (size_t axis = 0; axis < 3; ++axis) eye[axis] = double{camera.eye[axis]} - positions[pixel][axis];
+        const double cosine = std::abs(eye[(view == View::STANDING) ? 2 : 1]) / std::sqrt(Dot(eye, eye));
+        if (std::abs(cosine - known) > 0.002) {
+          left = LeftBeside(at, cosine, roughness[pixel] / 255., std::pow(strength[pixel][0] / 255., 2.2), albedo[pixel][1] / 255.);
+          known = cosine;
+        }
+        right += (lit.seen * left.matte) + (lit.through * left.behind);
+        light.push_back(sums[pixel][1] / std::max(sums[pixel][3], 1.f));
+      }
+      right /= static_cast<double>(std::max<size_t>(light.size(), 1));
+      const Mean mean = MeanOf(light);
+      const double off = (mean.value / right) - 1.;
+      const double error = mean.error / right;
+      const std::string text = std::format("{}, {}: {:.4f} for {:.4f}, {:+.2f} % +- {:.2f} (limit {}; {} pixels)", title, TILES_AS[tile], mean.value, right, 100. * off, 100. * error, 100. * LIMIT, light.size());
+      Check(light.size() >= 2000 && error * 3. <= LIMIT && (fault.name.empty() ? std::abs(off) <= LIMIT : std::abs(off) > LIMIT + (3. * error)), text);
+    }
+  }
+  // C-6, that word in the furnace: its light is the geometry's alone, bit for bit without the word's.
+  void LeavesTheFurnace(const Fault& fault) const {
+    std::array<std::vector<Row4>, 2> sums;
+    for (size_t which = 0; which < 2; ++which) {
+      Picture picture(gpu_, repository_, include_);
+      if (!Hang(&picture, {.view = View::BELOW, .ground = 0.5, .fault = fault})) return Check(false, "C-6, the furnace: the scene");
+      picture.module_defines.emplace_back(STRICT_DEFINE);
+      if (!Exact(&picture, View::BELOW, REF_FURNACE | ((which == 0) ? 0u : REF_UNIFIED_HITS), &sums[which])) return Check(false, "C-6, the furnace: the pass");
+    }
+    const auto lit = static_cast<size_t>(std::ranges::count_if(sums[0], [](const Row4& sum) { return sum[1] > 0.f; }));
+    Apart apart;
+    apart.Add(sums[0], sums[1]);
+    Check(lit >= 6000 && apart.numbers > 0 && (apart.bits == 0) == fault.name.empty(),
+          std::format("{}C-6 the furnace with the word of unified path tracing against without it: {}; {} pixels with light", fault.name.empty() ? "" : fault.name + ": ", apart.Text(), lit));
   }
   // C-6, its switch off: the sums of the same kernel without the line that sets the share, and of the other tree's.
   void KeepsTheExactSums(View view) const {

@@ -15,7 +15,8 @@
 // fail its legs. The shader writes the draws, everything is judged here in doubles.
 // SLOT: what a hit draws and is worth by its own material (rt_material_slot.hlsli), both forms; the mean is the white furnace too: all that
 // the surface sends back of a sky of 1. `value`: a light sample's answer from the drawn direction is the lobe too. A mirror's
-// draw has no density: its share, its direction and its weight are asked instead.
+// draw has no density: its share, its direction and its weight are asked instead. `furnace`: white plastic and a white half metal give back 1.
+// NVIDIA room: none for the lobes alone; the rooms of balls ask the whole picture.
 // Not here: the leaf's coin written inline in the paths, the sun ray's own text (rt_sun_pixel.hlsli), the bounce with the G-buffer's normal.
 // [OURS: 1. a narrow lobe's own square of cells: a lobe of alpha 0.03 is smaller than one cell of the sphere (Falcor 2 tests
 //  broad ones alone, test_bsdfs.py:322-323). 2. The sphere's cells summed to 10 x 3 as well: a claim 2 % too large passes among
@@ -38,6 +39,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
 #include "../tw_hit_value.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
@@ -47,7 +49,7 @@ using namespace tw_hit;
 
 constexpr uint32_t DRAWS = 500000u;  // test_phase_functions.py:95-97, as the sphere's cells and points
 constexpr uint32_t SEED = 20261223u;
-constexpr int CHI_SQUARES = 103;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
+constexpr int CHI_SQUARES = 109;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
 constexpr double RETRY_ABOVE = 1e-6;  // a p between this and the level: three more seeds, each must pass
 
 using Vector32 = std::array<float, 3>;
@@ -217,6 +219,7 @@ struct Row {
   double absolute = 1e-8;  // scattering_tests.slang's
   std::function<void(gpu::Pass*)> constants = nullptr;
   Hit hit = {};
+  bool white = false;  // SLOT: gives back all of a light of 1
 };
 
 struct Fault {
@@ -249,6 +252,9 @@ class Test {
     claims_ = gpu_->Buffer(LOBE_POINTS * sizeof(float));
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
     positions_ = gpu_->Texture(5, 5, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    namespace table = twattila::dlaa_helper::lobe_weight;
+    lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16G16_UNORM);
+    gpu_->WriteTexture(lobe_weight_.Get(), table::TEXELS.data(), 4);
     // The sphere's cells [chi2.slang:104-130 SphericalDomain].
     std::vector<std::array<float, 4>> points;
     for (int y = 0; y <= SPHERE_HEIGHT * SPHERE_STEP; ++y) {
@@ -288,7 +294,7 @@ class Test {
     for (const std::string mark : {"#include \"./", "#include \"../"}) {
       for (size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at + folder.size())) text.insert(at + 10, folder);
     }
-    std::string path = std::format("{}\\{}_{}", out_, name, file);
+    std::string path = std::format("{}\\{}_{}", out_, name, file.substr(file.find_last_of('/') + 1));
     std::ofstream(path, std::ios::binary) << text;
     std::ranges::replace(path, '\\', '/');
     return "\"" + path + "\"";
@@ -315,6 +321,7 @@ class Test {
     if (lobe) verdicts.push_back(LobeSquare(row, seed, fault, draws));
     verdicts.push_back(Contract(row, draws));
     if (row.sampler == "SLOT") verdicts.push_back(LightSample(row, draws));
+    if (row.white) verdicts.push_back(Furnace(draws));
     if (row.hit.Mirror()) verdicts.push_back(OneDirection(row, draws));
     return verdicts;
   }
@@ -423,6 +430,7 @@ class Test {
     gpu_->Execute();
     gpu_->Bind(&pass, {{"draws", {draws_.Get(), DXGI_FORMAT_UNKNOWN, DRAWS, sizeof(Drawn)}},
                        {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                       {"reflect_lobe_weight", {lobe_weight_.Get(), DXGI_FORMAT_R16G16_UNORM}},
                        {"positions", {positions_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}}});
     Dispatch(&pass, row, seed, DRAWS);
     return gpu_->Read<Drawn>(draws_.Get(), DRAWS);
@@ -433,6 +441,7 @@ class Test {
     gpu_->Bind(&pass, {{"claims", {claims_.Get(), DXGI_FORMAT_UNKNOWN, count, 4}},
                        {"points", {points, DXGI_FORMAT_UNKNOWN, count, 16}},
                        {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                       {"reflect_lobe_weight", {lobe_weight_.Get(), DXGI_FORMAT_R16G16_UNORM}},
                        {"positions", {positions_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}}});
     Dispatch(&pass, row, seed, count);
     const std::vector<float> claims = gpu_->Read<float>(claims_.Get(), count);
@@ -559,6 +568,19 @@ class Test {
                         (row.sampler == "BOUNCE") ? std::format(", the reuse's own chance by {:.3g}", again_off) : (row.sampler == "SLOT") ? std::format(", the chance asked again by {:.3g}", again_off) : "")};
   }
 
+  // The mean weight against 1: 6 standard errors, and 0.001 for the table and NVIDIA's fitted means.
+  static Verdict Furnace(const std::vector<Drawn>& draws) {
+    double sum = 0.;
+    double squares = 0.;
+    for (const Drawn& drawn : draws) {
+      sum += drawn.weight;
+      squares += static_cast<double>(drawn.weight) * drawn.weight;
+    }
+    const double mean = sum / DRAWS;
+    const double allowed = (6. * std::sqrt((squares / DRAWS - mean * mean) / (DRAWS - 1.))) + 1e-3;
+    return {"furnace", std::abs(mean - 1.) <= allowed, std::format("{:.5f} of a light of 1, allowed {:.5f}", mean, allowed)};
+  }
+
   // A mirror's draws: as many as their claimed share, each along the one direction, worth its Fresnel over the share.
   static Verdict OneDirection(const Row& row, const std::vector<Drawn>& draws) {
     const Vector toward = Sum(Scaled(row.hit.normal, 2. * Dot(row.hit.normal, row.hit.view)), Scaled(row.hit.view, -1.));
@@ -635,6 +657,7 @@ class Test {
   gpu::ComPtr<ID3D12Resource> claims_;
   gpu::ComPtr<ID3D12Resource> sun_;
   gpu::ComPtr<ID3D12Resource> positions_;
+  gpu::ComPtr<ID3D12Resource> lobe_weight_;
   gpu::ComPtr<ID3D12Resource> sphere_points_;
   uint32_t sphere_count_ = 0;
   std::array<std::array<float, 4>, 4> camera_ = {};
@@ -684,12 +707,21 @@ int main(int argc, char** argv) {
     Row row = {.sampler = "SLOT", .name = "a hit: " + hit.name, .axis = Narrow(hit.normal), .view = Narrow(hit.view)};
     row.lobe = [hit](const Vector& direction) { return hit.Value(direction); };
     row.hit = hit;
+    if (hit.with_shine && !hit.plain) {  // the table's own error and NVIDIA's fitted means', at most 0.0011 of the matte light
+      row.tolerance = 2e-3;
+      // A mirror here is a perfect one, the shader's takes the table's smoothest row (alpha 0.0016): in light nearly in the plane it leaves the
+      // matte light up to 0.0003 of its lobe's peak more.
+      row.absolute = hit.Mirror() ? 4e-5 : 5e-6;
+    }
     return row;
   };
   const Vector gold = {0.9, 0.7, 0.4};
   const Hit leaf = {.name = "half-open leaf", .kind = Hit::LEAF, .base = {0.3, 0.4, 0.2}, .opacity = 0.5, .leaf_light = 0.38};
   const Hit metal = {.name = "metal, with its shine", .base = {0.02, 0.02, 0.02}, .with_shine = true, .f0 = gold};
   const Hit bright_leaf = {.name = "bright leaf at full light, held to what arrives", .kind = Hit::LEAF, .base = {0.8, 0.8, 0.8}, .opacity = 0.5};
+  const Hit shiny_sheet = {.name = "sheet of F0 0.5", .kind = Hit::SHEET, .with_shine = true, .roughness = 0.88, .f0 = {0.5, 0.5, 0.5}};
+  const Hit white_plastic = {.name = "white plastic", .base = {1., 1., 1.}, .with_shine = true, .bent = 0.};
+  const Hit white_half_metal = {.name = "white half metal", .base = {0.5, 0.5, 0.5}, .with_shine = true, .roughness = 0.88, .f0 = {0.52, 0.52, 0.52}, .bent = 0.};
   const std::vector<Hit> hits = {
       {.name = "stone, flat", .bent = 0.},
       {.name = "stone"},
@@ -766,6 +798,13 @@ int main(int argc, char** argv) {
   }
   for (const double share : {0.3, 0.5, 1.}) run(leaf_row(share));
   for (const Hit& hit : hits) run(slot_row(hit));
+  run(slot_row(shiny_sheet));
+  const auto white_row = [&slot_row](const Hit& hit) {
+    Row row = slot_row(hit);
+    row.white = true;
+    return row;
+  };
+  for (const Hit& hit : {white_plastic, white_half_metal}) run(white_row(hit));
   run(lobe_row(0.0064, 0.5));
   for (const double alpha : {0.03, 0.12, 0.3, 1.}) {
     for (const double cosine : {0.05, 0.5, 0.98}) run(lobe_row(alpha, cosine));
@@ -806,6 +845,16 @@ int main(int argc, char** argv) {
   fault("a black leaf's odds 0 / 0", slot_row(hits[6]), {"contract"}, {"-D", "MUTANT_SLOT_BLACK"});
   fault("Frostbite in the plain form", slot_row(hits[0]), {"value"}, {"-D", "MUTANT_SLOT_PLAIN_FROSTBITE"});
   fault("the shine without its pi", slot_row(metal), {"mean", "contract", "value"}, {"-D", "MUTANT_SLOT_SHINE_PI"});
+  // How the matte light and the shine share the light (material_shine.hlsli).
+  const std::string shine = "../material_shine.hlsli";
+  fault("the mean left out", white_row(white_plastic), {"mean", "contract", "value", "furnace"},
+        changed("SHINE_FILE", shine, "the_mean_left_out", " / max(1.f - MaterialShineAll(f0, f90, MaterialShineMeans(roughness)), 1e-4f);", ";"));
+  fault("one bounce between the facets", white_row(white_half_metal), {"mean", "contract", "value", "furnace"}, changed("SHINE_FILE", shine, "one_bounce", "split.lost = MaterialLost(shares.x);", "split.lost = 0.f;"));
+  fault("the square of the mixed F0", white_row(white_half_metal), {"mean", "contract", "value", "furnace"}, changed("SHINE_FILE", shine, "square_of_the_mix", "split.f0_square = MaterialF0Square(bright_matte, f0);", "split.f0_square = f0 * f0;"));
+  fault("the matte light beside the mixed F0", white_row(white_half_metal), {"mean", "contract", "value", "furnace"},
+        changed("SHINE_FILE", shine, "beside_the_mix", "split.f0 = min(max(f0.r, max(f0.g, f0.b)), MATERIAL_DIELECTRIC);", "split.f0 = max(f0.r, max(f0.g, f0.b));"));
+  fault("a half metal's whole F0 on the light from behind", slot_row(shiny_sheet), {"mean", "contract", "value"},
+        changed("SLOT_FILE", "rt_material_slot.hlsli", "whole_f0_from_behind", "MaterialMatteBehind(slot.split, saturate(dot(slot.normal, view)));", "(1.f - MaterialShineFresnel(slot.f0, saturate(dot(slot.normal, view))).g);"));
   test.WriteCap(test.Out() + "\\cap_share_forgotten", "cap_share = 1.f;");
   fault("cap_share_forgotten", lobe_row(1., 0.5), {"sphere", "coarse", "mean", "lobe"}, {"-I", test.Out() + "\\cap_share_forgotten"});
   fault("disk_without_its_root", sun_row, {"disk"}, changed("SCENE_FILE", "rt_scene.hlsli", "disk_without_its_root", "(sqrt(u.x) * radius)", "(u.x * radius)"));

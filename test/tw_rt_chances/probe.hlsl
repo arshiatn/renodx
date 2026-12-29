@@ -20,6 +20,12 @@
 #if !defined(GI_FILE)
 #define GI_FILE "../../src/games/twattila/dlaa_helper/rt_gi_bridge.hlsli"
 #endif
+#if !defined(SLOT_FILE)
+#define SLOT_FILE "../../src/games/twattila/dlaa_helper/rt_material_slot.hlsli"
+#endif
+#if defined(SHINE_FILE)
+#include SHINE_FILE
+#endif
 #if !defined(CASE_SUN) && !defined(CASE_LAMP)
 #define FADE_NUMBER_KEPT  // as rt_gi_bridge.hlsli and rt_rtxdi_pt_bridge.hlsli, which come behind the scene here
 #endif
@@ -53,7 +59,7 @@ struct MaterialNormals {  // rt_material.hlsli's
   float3 shading;
 };
 #define SLOT_FORM_ASKED
-#include "../../src/games/twattila/dlaa_helper/rt_material_slot.hlsli"
+#include SLOT_FILE
 #endif
 
 struct Drawn {
