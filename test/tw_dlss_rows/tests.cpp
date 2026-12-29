@@ -294,6 +294,7 @@ int main() {
   const auto reasons_dlss = lines("DLSS can't start");
   const Setting* const denoiser = find(other_cards, "RayTracingDenoiser");
   const bool denoiser_before = denoiser != nullptr && denoiser->is_visible();
+  static_cast<void>(feature::AaSettings(sliders));  // as every frame: Ray Reconstruction is no new choice behind the refusal (DlssRefused)
   bridge.dlss_refusal.refused = bridge_api::DLSS_REFUSED_START;
   bridge.reconstructing = feature::Reconstructing(sliders);
   Check(reconstructs && reasons_dlss == 0 && !feature::Reconstructing(sliders) && lines("DLSS can't start") == 1
