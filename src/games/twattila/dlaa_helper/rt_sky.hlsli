@@ -72,14 +72,17 @@ float3 OpenSkyMean() {
 // colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own
 // sky then) the cube by the scale learned before it (light_kept[2]), for the reflections' paths too: their requests have
 // PATH_KEEP_LIGHT alone.
-// With the sky's map (rt_env.hlsli) that map at `mip`, nothing learned.
-float3 SkyLight(float3 direction, float3 shade, float mip) {
-  if (env_fit[0].form != 0u) return EnvEval(direction, mip);
+float3 CubeLight(float3 direction, float3 shade) {
   if (sun[uint2(3, 0)].w == 0.f) return shade;
   if ((path_flags & PATH_KEEP_CUBE) != 0u) return AmbientCube(direction) * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
   const float4 scale = light_kept[2];
   if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f) return scale.rgb * AmbientCube(direction);
   return shade * AmbientCube(direction) / max(AmbientCubeMean(), 1.00006895e-4f);
+}
+// With the sky's map (rt_env.hlsli) that map at `mip`, nothing learned.
+float3 SkyLight(float3 direction, float3 shade, float mip) {
+  if (env_fit[0].form != 0u) return EnvEval(direction, mip);
+  return CubeLight(direction, shade);
 }
 
 // Path-Traced Ambient: the camera rays' sky scaled so an open surface gets the game's own ambient at its normal, in the
@@ -96,9 +99,14 @@ float3 SkyCalibration(float3 normal) {
   const float3 shade = light_kept[0].rgb;
   const float3 base = (1.f + normal * normal) * 0.125f;
   const float3 side = normal * 0.25f;
-  const float3 open = SkyLight(float3(1.f, 0.f, 0.f), shade, 0.f) * (base.x + side.x) + SkyLight(float3(-1.f, 0.f, 0.f), shade, 0.f) * (base.x - side.x)
-                      + SkyLight(float3(0.f, 1.f, 0.f), shade, 0.f) * (base.y + side.y) + SkyLight(float3(0.f, -1.f, 0.f), shade, 0.f) * (base.y - side.y)
-                      + SkyLight(float3(0.f, 0.f, 1.f), shade, 0.f) * (base.z + side.z) + SkyLight(float3(0.f, 0.f, -1.f), shade, 0.f) * (base.z - side.z);
+  // +x, -x, +y, -y, +z, -z in a loop: written out, the six reads were a tenth of ReSTIR PT's programs, and none runs with the sky's map.
+  float3 open = 0.f;
+  [loop]
+  for (uint face = 0u; face < 6u; ++face) {
+    const float way = ((face & 1u) != 0u) ? -1.f : 1.f;
+    const float3 axis = float3(face / 2u == 0u, face / 2u == 1u, face / 2u == 2u);
+    open += CubeLight(axis * way, shade) * (dot(base, axis) + dot(side, axis) * way);
+  }
   return OpenSky(normal) / max(open, 1.0001094e-4f);
 }
 
