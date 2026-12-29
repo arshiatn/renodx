@@ -23,9 +23,9 @@ struct HeapAllowance {
 };
 // By one reading of the card's free memory: heaps for what nothing stands in for are made while VIDEO_ROOM_FLOOR stays free, the others (the one
 // made ahead, room to spare, plants with a still copy) while VIDEO_ROOM_KEPT does [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:187-201, a budget
-// of what is held and what is free past the reserve; two reserves: Blender Cycles intern/cycles/device/device.cpp GPUDevice::generic_alloc] [OURS
-// OP-491: RTX Remix asks nothing for her scene, her renderer owns the card; ours shares it with a game]. Heaps are never given back, so nothing
-// swings here and her band between the two is not needed.
+// of what is held and what is free past the reserve; two reserves: Blender Cycles intern/cycles/device/device.cpp GPUDevice::generic_alloc]
+// [OURS OP-491: RTX Remix asks nothing for her scene, her renderer owns the card; ours shares it with a game]. Heaps are never given back, so
+// nothing swings here and her band between the two is not needed.
 struct HeapsAllowed {
   HeapAllowance needed;
   HeapAllowance spare;
