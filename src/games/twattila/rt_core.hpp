@@ -854,13 +854,13 @@ namespace internal {
 // The sun as one more light of the torches' memory in frames of unified path tracing (dlaa_bridge.h RT_DI_SUN; R-2545) [NV: RTXDI
 // FullSample SceneRenderer.cpp:1120-1140, LightingPasses.cpp:680-690]. False until ALL of these are in:
 // 1. last frame's scene for the temporal ray (R-2520; K1, K2, K3 and K5 are in): its rows on the card;
-// 2. the question for room before the sun's memory is made;
-// 3. the first surface's sky in the same memory: the sun alone costs the memory and four passes by day for one light and gives no
-//    better picture than the exact ray;
-// 4. the shared textures and the torches' memory at the render size;
-// 5. the proof through the real helper (brief A3, C4), with the RT / PT preset's own rows too (the smoke's shadow map, Coloured Shadows):
+// 2. the proof through the real helper (brief A3, C4), with the RT / PT preset's own rows too (the smoke's shadow map, Coloured Shadows):
 //    the sun draws' mean light within 0.5 % of the exact rays', the memory given back within 16 MB, the card's idle time from the trace's
 //    end to the light request's start read; and where the helper refuses the sun, today's sun whole, its colour too (Occlusion).
+// In already: the first surface's sky in the same memory, by the surface's ray and by its map (without it the sun alone costs the memory
+// and four passes by day for one light and gives no better picture than the exact ray); the question for all the sun's room before
+// anything is made (the helper's trace); the shared textures at the render size (R-2535); with Sky Light at NVIDIA's the game's sky cube
+// in the light request too, so that the first surface and the paths have one sky in the frame the game draws its own anew (TakeSkyPicture).
 // RENODX_TW_TEST_SUN_IN_MEMORY=1 (a test switch): on without them.
 constexpr bool SUN_IN_MEMORY = false;
 inline bool SunInMemory() {
@@ -7939,6 +7939,14 @@ inline uint32_t CopySkyCube(ID3D11DeviceContext* native, ID3D11ShaderResourceVie
   return side;
 }
 
+// NVIDIA's Sky Light: the cube the game's sun draw reads (`sky`), for the first request of the frame that needs it [NV: RTXPT 1.9.0
+// Sample.cpp:2120], the torches' with the sky in their memory or the paths'. Not on the campaign map: its cube is a picture of another place
+// (1024 a side, RGBA16F, its sun elsewhere than the map's). false: Game's Look. Under the lock.
+inline bool TakeSkyPicture(ID3D11DeviceContext* native, ID3D11ShaderResourceView* sky) {
+  return runtime.settings.sky_picture && runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0
+         && CopySkyCube(native, sky) != 0 && runtime.environment_hdr;
+}
+
 // The Light Bounce's trace through rays (light_bounce.hpp SetRayTracedTrace): its prepared light (its first level's
 // top-left `width` x `height`, a texel each `scale` render pixels) to the helper, the bounce into `traced`.
 // `traced_kept`: `traced` holds the rays' last bounce (the caller's last trace was theirs, its target not made again
@@ -8075,10 +8083,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // The Light Bounce alone asks ReSTIR PT; refused, its bit goes on beside today's words, so that the helper keeps its answer.
   const bool bounce_pt_ask = runtime.bounce_pt_ask_frame == runtime.frame;
   const bool bounce_pt = bounce_pt_ask && runtime.settings.bounce_pt_full;
-  // NVIDIA's Sky Light: the sky cube this very sun draw reads, before the paths that need it [NV: RTXPT 1.9.0 Sample.cpp:2120]. Not on the
-  // campaign map: its cube is a picture of another place (1024 a side, RGBA16F, its sun elsewhere than the map's).
-  const bool sky_picture = runtime.settings.sky_picture && runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0
-                           && CopySkyCube(native, draw.sky) != 0 && runtime.environment_hdr;
+  const bool sky_picture = TakeSkyPicture(native, draw.sky);
   sky_picture_missing.store(runtime.settings.sky_picture && runtime.path_ambient_on && !sky_picture, std::memory_order_relaxed);
   // The shine in the paths, only behind a frame whose reflections were whole: its pass then shows this light and the cube is its copy (without
   // NVIDIA's Sky Light above this frame's comes later). Without that pass the shine would be missing from the picture.

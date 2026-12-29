@@ -55,6 +55,13 @@ ITS_ROOM = "last_scene_refused_ = room.bytes < LastSceneBytes() + (frame_bytes !
 ITS_STEP = "&& room.bytes >= LastSceneStepBytes(second, sized) + kept) {"
 BEGINS = "} else if (!second.tlas && wanted && !asked_back && worker_free && "
 NEW_SCENE = "const bool row = version >= 24 && !new_scene && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0"
+SUN_ASKS = "    if (const uint64_t sun_bytes = (sun_asked ? DiMissingBytes("
+SUN_WAITS = "      if (paths_first || di_refusal_.Waits(DiMissingBytes(true, false, di_layout, DiPages::Asked(di_gradient)), frame)\n"
+SUN_REFUSED = " && !di_sun_refusal_.Waits(DiMissingBytes(true, true, layout, DiPages::Asked(false)), shared.rt_frame);"
+SUN_SAID = "The sun in the torches' memory has no room ("
+SUN_KEEPS = "      sun_asked = !sun_left_out;\n"
+SUN_MARKS = "    if (sun_asked) last_scene_user_frame_ = frame;\n"
+SUN_WAITED = "      if (di_sun_refusal_.Waits(sun_bytes, frame)) sun_bytes = 0;"
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {"
 STALE = "    stale_ = stale_ || (!on && !refused);\n"
@@ -147,6 +154,16 @@ CHECKS = (
     ("ReSTIR PT's memory gone after 600 frames unused, it is to come again", SCENE,
      lambda text: "DropPt();\n      materials_wait_.ForgetPaths();" in body(text, "  void ExpireHistory("),
      ("DropPt();\n      materials_wait_.ForgetPaths();", "DropPt();")),
+    ("the sun in the torches' memory asks for room, and is told refused, only behind ReSTIR PT's memory", SCENE,
+     lambda text: in_order(body(text, SUN_ASKS), "RT_DI_UNIFIED) != 0 && !pt_reservoirs_;", SUN_WAITS, "sun_left_out = true;\n      } else {", SUN_SAID),
+     (SUN_WAITS, SUN_WAITS.replace("paths_first || ", ""))),
+    ("nor while the torches' own memory waits for its next look", SCENE, lambda text: in_order(body(text, SUN_ASKS), SUN_WAITS, "|| di_sun_refusal_.Waits(sun_bytes, frame)) {", SUN_SAID),
+     (SUN_WAITS, "      if (paths_first\n")),
+    ("a sun that was refused does not count as coming memory", SCENE,
+     lambda text: in_order(body(text, "  [[nodiscard]] uint64_t TorchBytesToCome("), "const bool sun = (", SUN_REFUSED, "DiMissingBytes(true, sun, layout, "), (SUN_REFUSED, ";")),
+    ("a sun without room keeps no scene of last frame", SCENE,
+     lambda text: in_order(text, SUN_SAID, SUN_KEEPS, SUN_MARKS) and text.count("last_scene_user_frame_ = frame;") == 2, (SUN_MARKS, "    last_scene_user_frame_ = frame;\n")),
+    ("nor does last frame's scene leave it room", SCENE, lambda text: SUN_WAITED in body(text, "  [[nodiscard]] bool DecideLastScene("), (SUN_WAITED, "")),
     ("and what grows, else with the lower number", SCENE,
      lambda text: "paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);" in body(text, "  [[nodiscard]] bool MaterialsGrow("),
      ("paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR", "VIDEO_ROOM_FLOOR : VIDEO_ROOM_FLOOR")),

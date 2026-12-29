@@ -371,7 +371,8 @@ constexpr uint32_t RT_DI_OK_NO_MICROMAPS = 16777216;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
-// Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
+// Shared::rt_restir_flags (v32, a Light Bounce request's; the next trace reads the paths' reach out of it, RT_RESTIR_UNIFIED_RANGE_SHIFT,
+// for the sky in the torches' memory; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
 // compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
 // back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
 constexpr uint32_t RT_RESTIR_COMPATIBLE = 1;
@@ -405,7 +406,7 @@ constexpr uint32_t RT_RESTIR_PT_BOUNCE = 32768;
 // as before; 1: Game's Look, the map fitted to the game's six ambient colours; 2: NVIDIA's, the game's own sky cube, from slices 0 to 5 of
 // `rt_environment` (rt_environment_size and _count in the same request; without them the helper takes 1), as it is or, with
 // RT_REFLECTIONS_FOG and the cube the fog reads (slices 6 to 11), through the game's fog. The frame's reflections follow the Light
-// Bounce's. Older helpers ignore them.
+// Bounce's, and a DI request with RT_DI_SUN, which comes before it, the last one's with its own size and count. Older helpers ignore them.
 constexpr uint32_t RT_RESTIR_SKY_FORM_SHIFT = 17;
 // With RT_PATH_TRACING: the Rays step's one ray (Attila 64), not Path Tracing at 0 Bounces: neither the firefly filter nor the roulette
 // [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:111-161]. Older helpers ignore it.
@@ -1371,9 +1372,9 @@ struct Shared {
   uint32_t render_sizes_output_width = 0;
   uint32_t render_sizes_output_height = 0;
   RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_V36_MODES] = {};
-  // v37 (R-2322). The addon's, for a reflections request and a Light Bounce's with NVIDIA's Sky Light (RT_RESTIR_SKY_FORM_SHIFT) or
-  // RT_REFLECTIONS_FOG: the cube the game's reflection pass (t4) and its sun draw read, its six faces
-  // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array, or x 12 with
+  // v37 (R-2322). The addon's, for a reflections request, a Light Bounce's with NVIDIA's Sky Light (RT_RESTIR_SKY_FORM_SHIFT) or
+  // RT_REFLECTIONS_FOG and a DI request's with RT_DI_SUN beside that Sky Light: the cube the game's reflection pass (t4) and its sun draw
+  // read, its six faces in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array, or x 12 with
   // the cube its fog reads in slices 6 to 11 (R-2417; a helper before it takes the first six) (0:
   // none), and how many times it wrote them (0: none, the rays' light stays split; the helper copies when it moved). Such a
   // host shares `rt_specular` as R16_FLOAT and sends RT_REFLECTION_WHOLE. That bit needs the R16_FLOAT `rt_specular` with
