@@ -1528,8 +1528,16 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedPointLightShadows", .section = section, .shown = more_rays, .only_some_games = true});
     page.Take({.match = "RayTracedParticleLightShadows", .section = section, .shown = more_lights, .only_some_games = true});
 #if defined(RT_LIGHT_LIST)
+    // Who reads the torches' size without Path-Traced Torch Light (the helper's light_size): a path that meets a torch, the fog's march, and
+    // the Light Bounce that carries their light or shadows under Ray Reconstruction.
+    const auto torch_size_read = [b, ray_reconstruction] {
+      const rt_scene::Settings settings = rt_scene::SettingsOf(*b.rt, *b.aa, 1.f);
+      return (settings.path_tracing
+              && (settings.path_torch_light || ((settings.lights_in_bounce || settings.light_ratio) && ray_reconstruction())))
+             || rt_scene::internal::MarchesTorches(settings);
+    };
     page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_torches,
-               .enabled = [torches_work, torch_di_on] { return torches_work() && torch_di_on(); }});
+               .enabled = [torches_work, torch_di_on, torch_size_read] { return torches_work() && (torch_di_on() || torch_size_read()); }});
 #else
     page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_torches, .enabled = torches_work});
     // Path-Traced Torch Light lights and shadows every torch itself: these two rows do nothing then.
@@ -1632,8 +1640,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         });
         // ReSTIR PT, which brings its own torches, says so itself.
         const auto stands_in = [&](const char* text, rt_scene::TorchStandIn why) {
-          page.Add(Note(text, section, MORE_TINT, [more_lights, torches_work, unified_on, why] {
-            return more_lights() && torches_work() && !unified_on() && rt_scene::TorchStandInNow() == why;
+          page.Add(Note(text, section, MORE_TINT, [b, rays, torches_work, unified_on, why] {
+            return rays() && b.rt->local_lights != 0.f && torches_work() && !unified_on() && rt_scene::TorchStandInNow() == why;
           }));
         };
         stands_in("Path-Traced Torch Light needs more free video memory: lower the render scale. It starts by itself once there is room.\n"
@@ -2112,7 +2120,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
                                                 "and between neighbours. Heavy. Both need an upscaler.")
                               + (b.unified ? "\nReSTIR PT (Experimental): NVIDIA's newest path tracer does bounced light, torches and sky in one (needs\n"
-                                             "up to 3 GB more video memory, and Ray Reconstruction or Ray Tracing Denoiser at NRD, which\n"
+                                             "up to 3 GB more video memory, and Ray Reconstruction or a Ray Tracing Denoiser other than Built-in, which\n"
                                              "needs some more). With Ray Reconstruction reflections and water too."
                                            : "")
                               + b.texts->gi_tooltip_end,

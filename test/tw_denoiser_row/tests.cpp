@@ -94,7 +94,7 @@ struct Game {
   std::vector<Setting*> settings;
   std::unique_ptr<bridge_api::Shared> block = std::make_unique<bridge_api::Shared>();
 
-  explicit Game(uint32_t vendor) {
+  explicit Game(uint32_t vendor, bool unified = false) {
     bridge_api::gpu_vendor.store(vendor);
     bridge_api::bridge.shared = block.get();
     bridge_api::bridge.watchdog.failed.store(false);
@@ -104,7 +104,7 @@ struct Game {
     core::AppendSettings(&settings, &rays, &aa, true, true, feature::AA_SECTION, &strength);
     settings.push_back(new Setting{.key = "light_bounce_denoise", .binding = new float(0.f), .label = "Smoothing", .section = feature::AA_SECTION});
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
-                            .ssr_hierarchical = &hierarchical, .nrd_exact = true, .every_row = false});
+                            .ssr_hierarchical = &hierarchical, .unified = unified, .nrd_exact = true, .every_row = false});
     renodx::utils::settings::settings = &settings;
     for (const Setting* setting : settings) {
       if (setting->label.starts_with("More Options")) setting->on_draw();
@@ -174,6 +174,12 @@ static bool PageRows() {
       }
     }
   }
+  // ReSTIR PT runs with every denoiser but Built-in (G4's HelperDenoises), and Global Illumination says so.
+  const Game with_restir_pt(AMD, true);
+  EXPECT(std::ranges::count_if(with_restir_pt.settings, [](const Setting* setting) {
+           return setting->tooltip.find("ReSTIR PT (Experimental)") != std::string::npos
+                  && setting->tooltip.find("Ray Tracing Denoiser other than Built-in") != std::string::npos;
+         }) == 1);
   return true;
 }
 

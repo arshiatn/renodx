@@ -405,6 +405,18 @@ static bool WaysBack() {
       EXPECT(game.Value(RR) == (model == 0.f ? 1.f : model));
     }
   }
+  // Path-Traced Torch Light is no part of a level: the player's own Off stays.
+  {
+    NewFile(NVIDIA);
+    const Game game(NVIDIA);
+    game.Press("RT/PT");
+    EXPECT(game.Value("RayTracedTorchDi") == 1.f);
+    game.Set("RayTracedTorchDi", 0.f);
+    for (const int level : {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_ULTRA, LEVEL_HIGH}) {
+      game.Move(level);
+      EXPECT(game.Value("RayTracedTorchDi") == 0.f);
+    }
+  }
   // Water Caustics: Low takes them, a level above gives back the strength that Low took, also after a restart; off before Low, they stay
   // off. Above Low no level writes them.
   for (const float strength : {1.f, 0.4f, 0.f}) {

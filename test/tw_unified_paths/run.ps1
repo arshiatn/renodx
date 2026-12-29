@@ -205,8 +205,24 @@ $mutants = @(
      Anchor = 'return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);'
      Edit = 'return not_unified() && (tw_unified_mutant == 94 || !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed));' },
   @{ N = 97; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' size greyed in the mode without ray-traced shadows'
-     Anchor = '[torches_work, torch_di_on] { return torches_work() && torch_di_on(); }'
-     Edit = '[b, torches_work, torch_di_on] { return torches_work() && torch_di_on() && (tw_unified_mutant != 97 || b.rt->sun_shadows != 0.f); }'; AttilaOnly = $true },
+     Anchor = '[torches_work, torch_di_on, torch_size_read] { return torches_work() && (torch_di_on() || torch_size_read()); }'
+     Edit = '[b, torches_work, torch_di_on, torch_size_read] { return torches_work() && (torch_di_on() || torch_size_read()) && (tw_unified_mutant != 97 || b.rt->sun_shadows != 0.f); }'; AttilaOnly = $true },
+  @{ N = 310; Gate = 7; File = 'graphics_page.hpp'; What = 'their size greyed though the paths meet them'; Anchor = '(settings.path_torch_light || ('
+     Edit = '((settings.path_torch_light && tw_unified_mutant != 310) || ('; AttilaOnly = $true },
+  @{ N = 311; Gate = 7; File = 'graphics_page.hpp'; What = 'or the fog takes them'; Anchor = '|| rt_scene::internal::MarchesTorches(settings);'
+     Edit = '|| (rt_scene::internal::MarchesTorches(settings) && tw_unified_mutant != 311);'; AttilaOnly = $true },
+  @{ N = 312; Gate = 7; File = 'graphics_page.hpp'; What = 'or the Light Bounce carries them'; Anchor = 'settings.light_ratio) && ray_reconstruction())'
+     Edit = 'settings.light_ratio) && tw_unified_mutant != 312 && (ray_reconstruction() || tw_unified_mutant == 313))'; AttilaOnly = $true },
+  # 313's edit is mutant 312's line.
+  @{ N = 313; Gate = 7; File = 'graphics_page.hpp'; What = 'their size clickable where the Light Bounce carries points'; Anchor = '(ray_reconstruction() || tw_unified_mutant == 313)'
+     Edit = '(ray_reconstruction() || tw_unified_mutant == 313)'; AttilaOnly = $true },
+  @{ N = 314; Gate = 7; File = 'graphics_page.hpp'; What = 'the older torch shadows'' lines in More Options alone'
+     Anchor = "[b, rays, torches_work, unified_on, why] {`n            return rays() && b.rt->local_lights != 0.f &&"
+     Edit = "[b, rays, more_lights, torches_work, unified_on, why] {`n            return (tw_unified_mutant == 314 ? more_lights() : (rays() && b.rt->local_lights != 0.f)) &&"; AttilaOnly = $true },
+  @{ N = 316; Gate = 7; File = 'rt_scene.hpp'; What = 'more rays said for the torches'' own shadows'; Anchor = '"The sun''s shadows take the extra rays with Ray Reconstruction or at Softness 0."'
+     Edit = '(tw_unified_mutant == 316 ? "The torches'' and fires'' shadows take the extra rays, the sun''s too." : "The sun''s shadows take the extra rays with Ray Reconstruction or at Softness 0.")'; AttilaOnly = $true },
+  @{ N = 317; Gate = 7; File = 'rt_scene.hpp'; What = 'Smoke Light said to rest at Real alone'; Anchor = '"Rests while Path-Traced Torch Light is on with Torch Light at Real."'
+     Edit = '"" + std::string(tw_unified_mutant == 317 ? "Rests while Torch Light is at Real." : "Rests while Path-Traced Torch Light is on with Torch Light at Real.")'; AttilaOnly = $true },
   @{ N = 96; Gate = 17; File = 'light_bounce.hpp'; What = 'noise that stands still under Ray Reconstruction'
      Anchor = '(dlaa_bridge::bridge.reconstructing ? -static_cast<float>(1u'; Edit = '((dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96) ? -static_cast<float>(1u' },
   @{ N = 100; Gate = 18; File = 'rt_core.hpp'; What = 'AMD''s denoiser not asked for'; Anchor = '(runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)'

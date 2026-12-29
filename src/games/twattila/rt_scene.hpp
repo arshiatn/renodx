@@ -3566,7 +3566,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
                      "Ultra needs up to 1.2 GB of video memory at 4K.\n"
+#if defined(RT_LIGHT_LIST)
+                     "Rests while Path-Traced Torch Light is on with Torch Light at Real.",
+#else
                      "Rests while Torch Light is at Real.",
+#endif
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
             // As StoresSmokeLight, by the choice; with Fog Light at Fog it sets the step of the march's light cells too.
@@ -3596,8 +3600,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Rays a Pixel: Shadows",
           .section = section,
+#if defined(RT_LIGHT_LIST)
+          .tooltip = "The sun's shadows take the extra rays with Ray Reconstruction or at Softness 0.",
+#else
           .tooltip = "The torches' and fires' shadows take the extra rays, the sun's too\n"
                      "with Ray Reconstruction or at Softness 0.",
+#endif
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },

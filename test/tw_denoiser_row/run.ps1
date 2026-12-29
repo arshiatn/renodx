@@ -72,7 +72,9 @@ $mutants = @(
   @{ N = 28; Gate = 3; File = 'rt_core.hpp'; What = 'the torches without NVIDIA''s NRD where another cleans the rest'; Anchor = 'torch_pair_wanted.store(settings.torch_di &&'
      Edit = 'torch_pair_wanted.store((settings.nrd || tw_row_mutant != 28) && settings.torch_di &&' },
   @{ N = 29; Gate = 3; File = 'rt_scene.hpp'; What = 'ReSTIR PT kept from the players of AMD''s denoiser'; Anchor = '!= ray_regeneration::DENOISER_BUILT_IN;'
-     Edit = '!= ray_regeneration::DENOISER_BUILT_IN && (tw_row_mutant != 29 || NrdChosen(sliders));' }
+     Edit = '!= ray_regeneration::DENOISER_BUILT_IN && (tw_row_mutant != 29 || NrdChosen(sliders));' },
+  @{ N = 30; Gate = 0; File = 'graphics_page.hpp'; What = 'ReSTIR PT said to need NRD'; Anchor = '"up to 3 GB more video memory, and Ray Reconstruction or a Ray Tracing Denoiser other than Built-in, which\n"'
+     Edit = '"" + std::string(tw_row_mutant == 30 ? "up to 3 GB more video memory, and Ray Reconstruction or Ray Tracing Denoiser at NRD, which\n" : "up to 3 GB more video memory, and Ray Reconstruction or a Ray Tracing Denoiser other than Built-in, which\n") +' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $files = @(Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' } | ForEach-Object { $_.Name }) + 'dlaa_helper\rrg_marker.hpp'

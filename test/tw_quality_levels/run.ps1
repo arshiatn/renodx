@@ -55,7 +55,9 @@ $mutants = @(
   @{ N = 11; Gate = 4; File = 'graphics_page.hpp'; What = 'no number written when nothing fits'; Anchor = '} else if (own == &newest || level_state.table == 0.f) {'
      Edit = '} else if (own == &newest || (level_state.table == 0.f && tw_level_mutant != 11)) {' },
   @{ N = 12; Gate = 2; File = 'graphics_page.hpp'; What = 'Low writes DLSS Preset'; Anchor = 'values.emplace_back(LEVEL_KEY, static_cast<float>(level));'
-     Edit = 'if (tw_level_mutant == 12 && level == LEVEL_LOW) values.emplace_back("AntiAliasingDlaaPreset", 3.f); values.emplace_back(LEVEL_KEY, static_cast<float>(level));' },
+     Edit = 'if (tw_level_mutant == 12 && level == LEVEL_LOW) values.emplace_back("AntiAliasingDlaaPreset", 3.f); if (tw_level_mutant == 76) values.emplace_back("RayTracedTorchDi", 1.f); values.emplace_back(LEVEL_KEY, static_cast<float>(level));' },
+  # 76's edit is mutant 12's line.
+  @{ N = 76; Gate = 2; File = 'graphics_page.hpp'; What = 'a level turns Path-Traced Torch Light on again'; Anchor = 'inline bool LevelsDiffer('; Edit = 'inline bool LevelsDiffer(' },
   @{ N = 13; Gate = 1; File = 'graphics_page.hpp'; What = 'what acts asked of today''s state'; Anchor = 'const bool reconstructs = dlaa_bridge::OnNvidia() && b.aa->method == 5.f'
      Edit = 'const bool reconstructs = dlaa_bridge::OnNvidia() && b.aa->method == 5.f && (tw_level_mutant != 13 || b.aa->ray_reconstruction != 0.f)' },
   @{ N = 16; Gate = 6; File = 'graphics_page.hpp'; What = 'a script''s word that writes no row'; Anchor = 'if (const int level = static_cast<int>(chosen->GetValue()); level >= LEVEL_LOW'

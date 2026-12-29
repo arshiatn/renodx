@@ -113,11 +113,11 @@
 - Fixed: when there is no room in video memory for the textures of the upscaler and the rays, or the graphics driver refuses one, the
   Graphics page says so under Anti-Aliasing. What the driver refuses is no longer tried again every minute. (Not run in game.)
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
-  (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
+  (ReSTIR GI): they need it. Both also rest while Path-Traced Torch Light is on (64-bit).
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
-  It needs Ray Reconstruction, or Ray Tracing Denoiser at NRD, and up to
+  It needs Ray Reconstruction, or a Ray Tracing Denoiser other than Built-in, and up to
   3 GB more video memory in battles with torches (4K
   DLAA; 1.3 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3. (Not run in game.)
@@ -155,11 +155,11 @@
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100% and in-game Screen Space Reflections at the lower step, reflections had none
   of the add-on's ambient occlusion. (Not run in game.)
 - Changed: **Coloured Shadows** work alone: with ray-traced sun shadows a third of the sunlight passes each layer of cloth, a
-  sail or a banner, in its colour (the colour needs Ray Reconstruction or Path Tracing). Two layers let through less than one, so
+  sail or a banner, in its colour (the colour needs Ray Reconstruction). Two layers let through less than one, so
   a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under
   trees is darker. (Not run in game.)
 - Fixed: **the ships' sails and pennants** let about a third of the sun through in ray-traced shadows, like banners, in their
-  colour with Ray Reconstruction or Path Tracing. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
+  colour with Ray Reconstruction. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
   the game. (Not run in game.)
 - Changed: **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows say that they need **Light Through All
   Banners**: unit banners are the only cloth they reach in this game. Nothing else about them changed.
@@ -194,7 +194,7 @@
   RTXPT does, instead of 10 m along the reflection. Armour and walls seen from above keep much more of their shine (they lost
   nearly all of it to the ground under them); ground near a wall loses a little. Where rays draw the reflection nothing is
   darkened, as before. (Not run in game.)
-- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
+- Fixed (32-bit): with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
   shadows only. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, as many as Ray-Traced Smoke Shadow Quality has
   room for (they stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade too. One
@@ -654,7 +654,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   grey. (Not run in game.)
 - Fixed: a hill more than 1 km away before a low sun also shades smoke, dust and the light shafts of **Ray-Traced Fog Shadows**, as it does
   the ground. (Not run in game.)
-- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
+- Fixed (32-bit): with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)
 
