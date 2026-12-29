@@ -34,6 +34,7 @@
 #include "effect_times.hpp"
 #include "formation_sort.hpp"
 #include "game_code.hpp"
+#include "ground_tiles.hpp"
 #include "hand_over.hpp"
 #include "loader_api.h"
 #include "model_lods.hpp"
@@ -142,6 +143,8 @@ static NearCodeWatch near_code_watch;
 // site catches (gate b6c190).
 // The steady shadow maps' two hooks keep one around the game's own functions, and no frame above either site catches
 // (gates 30e5130 and 30e65e0).
+// The ground's two draw functions keep one around the game's draws while the add-on wants the tiles, and no frame above
+// either site catches (gates 32eae60 and 32e79d0).
 using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
@@ -2666,6 +2669,24 @@ static ATTILA64_GAME_CALL bool CameraChangeEntry(uint8_t* change, float seconds,
     }
   }
   return running;
+}
+
+// The ground's two draw functions (ground_tiles.hpp; sites and a step of their own).
+template <bool CUSTOM>
+static ATTILA64_GAME_CALL void GroundDrawEntry(void* node, void* context, void* view, const uint8_t* list) {
+  const ground_tiles::DrawFn original = (CUSTOM ? ground_tiles::state.custom : ground_tiles::state.plain);
+  if ((block.scales_active.load(std::memory_order_relaxed) & (1u << SCALE_GROUND_TILES)) == 0
+      || !ground_tiles::state.on.load(std::memory_order_acquire)) {
+    [[clang::musttail]] return original(node, context, view, list);
+  }
+  ground_tiles::Run(original, node, context, view, list, CUSTOM, [](const GroundTile* tiles, uint32_t count) {
+    CallbackScope scope;
+    if (scope.callbacks != nullptr
+        && scope.callbacks->bytes >= offsetof(Callbacks, ground_tiles) + sizeof(scope.callbacks->ground_tiles)
+        && scope.callbacks->ground_tiles != nullptr) {
+      scope.callbacks->ground_tiles(tiles, count);
+    }
+  });
 }
 
 // ROW_STEADY_SHADOWS: the sun shadow maps' splits, and the light's camera of one map (steady_shadows.hpp). The row reads

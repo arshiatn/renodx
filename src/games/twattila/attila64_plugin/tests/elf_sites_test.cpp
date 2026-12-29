@@ -136,6 +136,7 @@ int wmain(int argc, wchar_t** argv) {
                                std::span<const battle_step::CodeRange>(steady_shadows::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldiers_out_of_view::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(ground_tiles::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(pack_window::SCENE_VIEWS_CODE),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
@@ -1094,6 +1095,16 @@ int wmain(int argc, wchar_t** argv) {
       Expect(std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN)) == 0,
              "early soldier sort: a site's window is the file's");
     }
+    for (const Site& site : {ground_tiles::PLAIN_SITE, ground_tiles::CUSTOM_SITE}) {
+      Expect(std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN)) == 0,
+             "ground tiles: a site's window is the file's");
+    }
+    for (const battle_step::CodeRange& range : ground_tiles::CODE_RANGES) {
+      Expect(battle_step::Fnv1a<uint64_t>(at(range.address), range.length) == range.hash, "ground tiles: the code is the file's");
+    }
+    // The one call of the custom tiles' function, and one of the plain tiles'.
+    Expect(calls(0x32ecbbe, ground_tiles::CUSTOM), "ground tiles: the custom draw's caller");
+    Expect(calls(0x32ec45c, ground_tiles::PLAIN), "ground tiles: a caller of the plain draw");
     const Site& scene_views = pack_window::SCENE_VIEWS_SITE;
     Expect(std::memcmp(at(scene_views.address - SITE_MARGIN), scene_views.window.data(),
                        scene_views.length + (2 * SITE_MARGIN)) == 0
@@ -1427,7 +1438,7 @@ int wmain(int argc, wchar_t** argv) {
          "a real start leaves of it");
   // The same figure from the tables (a later hook needs no edit here): the loader's block for each hook, then the
   // soldier pool's hook, the scenery pool's, the vegetation pool's and the two detail pools' (each a step of its own
-  // behind the game code row, outside SITES), the early soldier sort's two and the picking lists' one (pack_window.hpp),
+  // behind the game code row, outside SITES), the early soldier sort's two, the ground's two and the picking lists' one (pack_window.hpp),
   // then the fatigue memo's two (on by default, the page's last taker). It holds only with every row in but the rows off
   // by default.
   constexpr size_t HOOK_BLOCKS_BYTES = hook_blocks_bytes(false);
@@ -1481,10 +1492,11 @@ int wmain(int argc, wchar_t** argv) {
   }();
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
              && near_code_used - near_code_before
-                    == HOOK_BLOCKS_BYTES + ((5 + 2 + 1 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
+                    == HOOK_BLOCKS_BYTES + ((5 + 2 + 2 + 1 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
          "dll: with every row in but the rows off by default, one game run takes of the loader's page each hook's "
          "block, the soldier pool's hook, the scenery pool's hook, the vegetation pool's hook, the two detail pools' "
-         "hooks, the early soldier sort's two hooks, the picking lists' hook and the fatigue memo's two hooks, and "
+         "hooks, the early soldier sort's two hooks, the ground's two hooks, the picking lists' hook and the fatigue memo's "
+         "two hooks, and "
          "nothing else");
   // The game code row's stubs, from where its first written site jumps to: in the plugin's region, right behind the
   // mid-function stubs (the region's first blocks) and its alignment, so a gap past the region's first byte.

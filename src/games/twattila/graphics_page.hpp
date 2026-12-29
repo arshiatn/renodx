@@ -1809,10 +1809,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .binding = &b.rt->keep_seen_casters,
           .value_type = SettingValueType::BOOLEAN,
           .default_value = 0.f,
-          .label = "Keep Buildings and Trees Out of View (Experimental)",
+          .label = "Keep Buildings, Trees and Ground Out of View (Experimental)",
           .section = section,
-          .tooltip = "Buildings and trees behind the camera keep their shadows and reflections.\n"
-                     "Off: they leave a few seconds after you look away.\n"
+          .tooltip = "Buildings, trees and hills behind the camera keep their shadows and reflections.\n"
+                     "Off: they leave a few seconds after you look away, hills at once.\n"
                      "Needs Object Motion Vectors (Anti-Aliasing, More Options).",
           .is_enabled = [b] { return feature_settings::AaSettings(*b.aa).object_motion; },
           .is_visible = more(&more_shadows, ray_traced),

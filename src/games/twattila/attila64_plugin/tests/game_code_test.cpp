@@ -92,6 +92,7 @@
 #include "../cpu_isa.hpp"
 #include "../effect_calls.hpp"
 #include "../game_code.hpp"
+#include "../ground_tiles.hpp"
 #include "../list_sort.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
@@ -1941,6 +1942,9 @@ int wmain(int argc, wchar_t** argv) {
   // The game's bytes back but for one bit of the byte at `changed` (0: none), one DLL copy loaded, the log emptied;
   // the copy, freed when the caller's binding of it goes out of scope (CaseCopy), and its init's result (-1: not
   // loaded).
+  // The ground's tiles are a step without a key that hooks two of the game's functions behind this row (ground_tiles_test.cpp
+  // has its cases): one of its sites is not the game's here, so the code memory these cases count is the row's.
+  *at(ground_tiles::PLAIN) ^= 1;
   const auto init_case = [&](const wchar_t* folder, uintptr_t changed) {
     for (size_t index = 0; index < HELD_RANGES.size(); ++index) {
       std::memcpy(at(HELD_RANGES[index].lo - SITE_MARGIN), game_bytes[index].data(), game_bytes[index].size());
@@ -7170,7 +7174,9 @@ int wmain(int argc, wchar_t** argv) {
     write_ini(true, true);
     const auto [plugin, result] = init_case(L"stlf_all_in", 0);
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && stlf_windows_hold(true)
-               && stlf_lines("applied", "applied (game's bytes kept)") && !Logged("(DIFFERS)")
+               && stlf_lines("applied", "applied (game's bytes kept)")
+               && std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("(DIFFERS)") != std::string::npos; }) == 1
+               && Logged("ground tiles: not used (DIFFERS)")
                && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1 && !Logged("first out"),
            "store-forward: all in by default, each window ours to its last byte and no further, each row's line");
     {

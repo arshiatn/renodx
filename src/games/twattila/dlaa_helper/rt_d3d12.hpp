@@ -13563,6 +13563,7 @@ class RtScene12 {
   // F2's region bases (Initialize) on whole map steps: no two regions share a tile (a tile mapped again would move its neighbour's bytes to
   // other memory).
   static_assert(CORNER_PLACES_OFFSET % POOL_MAP_STEP_BYTES == 0);
+  static_assert(CORNER_PLACES_OFFSET + CORNER_PLACES_BYTES <= 512ull << 20);  // a raw view's 2^27 words
   static_assert(LISTED_RECORDS <= CLUSTER_RECORDS && (uint64_t{CLUSTER_RECORDS} * 8) % POOL_MAP_STEP_BYTES == 0
                 && (uint64_t{MAX_CLUSTERS} * 8) % POOL_MAP_STEP_BYTES == 0);
   static_assert(RECORD_COUNT <= 1u << 24);  // an instance's InstanceID
