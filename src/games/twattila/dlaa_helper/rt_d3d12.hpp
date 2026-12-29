@@ -2539,21 +2539,33 @@ class RtScene12 {
                  : MakePso(std::data(RT_PATH_ONE), std::size(RT_PATH_ONE), &path_one_pipeline_))) {
       path_one_pipeline_.Reset();
     }
+#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
+    const bool gi_passes_refused = PtPieceRefused(L"passes");
+    const bool gi_raytraced_refused = PtPieceRefused(L"raytraced");
+#else
+    constexpr bool gi_passes_refused = false;
+    constexpr bool gi_raytraced_refused = false;
+#endif
     // ReSTIR GI in RTXDI's form: the paths' build that stores their sample alone and RTXDI's three passes (all or none:
-    // none, rt_path.hlsli's fused reuse).
-    if (!((dxr12_ ? MakePso(std::data(RT_PATH_GI_OMM), std::size(RT_PATH_GI_OMM), &path_gi_pipeline_) : MakePso(std::data(RT_PATH_GI), std::size(RT_PATH_GI), &path_gi_pipeline_))
+    // none, the paths share nothing).
+    std::string gi_note;
+    if (!(!gi_passes_refused
+          && (dxr12_ ? MakePso(std::data(RT_PATH_GI_OMM), std::size(RT_PATH_GI_OMM), &path_gi_pipeline_) : MakePso(std::data(RT_PATH_GI), std::size(RT_PATH_GI), &path_gi_pipeline_))
           && MakePso(std::data(RT_GI_TEMPORAL), std::size(RT_GI_TEMPORAL), &gi_temporal_pipeline_) && MakePso(std::data(RT_GI_SPATIAL), std::size(RT_GI_SPATIAL), &gi_spatial_pipeline_)
           && (dxr12_ ? MakePso(std::data(RT_GI_FINAL_OMM), std::size(RT_GI_FINAL_OMM), &gi_final_pipeline_)
                      : MakePso(std::data(RT_GI_FINAL), std::size(RT_GI_FINAL), &gi_final_pipeline_)))) {
       path_gi_pipeline_.Reset();
+      gi_note = "\n[TW ray tracing] ReSTIR GI's passes were not built: paths without reuse.";
     }
-    // Its passes with RTXDI's ray-traced bias correction, both or neither (none: Balanced ReSTIR Light Ray Traced runs the fused
-    // reuse's).
-    if (!((dxr12_ ? MakePso(std::data(RT_GI_TEMPORAL_RAYTRACED_OMM), std::size(RT_GI_TEMPORAL_RAYTRACED_OMM), &gi_temporal_raytraced_pipeline_)
+    // Its passes with RTXDI's ray-traced bias correction, both or neither (none: Balanced ReSTIR Light runs at Basic, RTXDI's own
+    // default [NV: RTXPT 1.9.0 RtxdiApplicationSettings.cpp:91, :109]).
+    if (!(!gi_raytraced_refused
+          && (dxr12_ ? MakePso(std::data(RT_GI_TEMPORAL_RAYTRACED_OMM), std::size(RT_GI_TEMPORAL_RAYTRACED_OMM), &gi_temporal_raytraced_pipeline_)
                   : MakePso(std::data(RT_GI_TEMPORAL_RAYTRACED), std::size(RT_GI_TEMPORAL_RAYTRACED), &gi_temporal_raytraced_pipeline_))
           && (dxr12_ ? MakePso(std::data(RT_GI_SPATIAL_RAYTRACED_OMM), std::size(RT_GI_SPATIAL_RAYTRACED_OMM), &gi_spatial_raytraced_pipeline_)
                      : MakePso(std::data(RT_GI_SPATIAL_RAYTRACED), std::size(RT_GI_SPATIAL_RAYTRACED), &gi_spatial_raytraced_pipeline_)))) {
       gi_spatial_raytraced_pipeline_.Reset();
+      gi_note += "\n[TW ray tracing] ReSTIR GI's ray-traced check was not built: Basic.";
     }
     clusters_ = clusters_ && MakePso(std::data(RT_COMPACT), std::size(RT_COMPACT), &compact_pipeline_);
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -2894,6 +2906,7 @@ class RtScene12 {
                                 ms(Clock::now() - initialize_started), ms(device_took), ms(rooms_made - device_made), ms(pipelines_made - rooms_made), ms(bakers_took));
     slow_report_ += probe_note;
     slow_report_ += ao_half_note;
+    slow_report_ += gi_note;
     slow_report_ += drawn_grass_release_note;
 #if defined(RENODX_AFTERMATH)
     slow_report_ += aftermath_note;
@@ -3438,7 +3451,7 @@ class RtScene12 {
     gi_surfaces_ = {};
     gi_reservoirs_.Reset();
     gi_offsets_.Reset();
-    gi_refused_bytes_ = UINT64_MAX;
+    gi_refusal_ = {};
     gi_views_written_ = false;
     gi_frame_ = UINT32_MAX;
     DropPt();
@@ -7829,6 +7842,7 @@ class RtScene12 {
       fog_cells_refused_ = UINT32_MAX;
       fog_march_refused_ = false;
       sharc_refused_ = false;
+      gi_refusal_ = {};
       di_refusal_ = {};
       di_sun_refusal_ = {};
       di_sky_refusal_ = {};
@@ -7992,6 +8006,7 @@ class RtScene12 {
                                     UnifiedEventNames(unified_events_));
       }
       if (mode_change) {
+        gi_refusal_ = {};
         di_refusal_ = {};
         di_sun_refusal_ = {};
         di_sky_refusal_ = {};
@@ -8537,9 +8552,8 @@ class RtScene12 {
       TakePipelines(&pt_material_set_, "ReSTIR PT with materials", HitsReadMaterials());
     }
     if (pt_asked && !pt_hybrid) {
-      requested |= dlaa_bridge::RT_PATH_REUSE | dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
+      requested |= dlaa_bridge::RT_PATH_REUSE;
       requested &= ~dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED;
-      restir_flags &= ~(dlaa_bridge::RT_RESTIR_COMPATIBLE | dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA);
     }
 #else
     constexpr bool pt_asked = false;
@@ -9646,23 +9660,34 @@ class RtScene12 {
         // Where the mode is asked and ReSTIR PT can not run: under Ray Reconstruction each pixel's own paths for the denoiser alone, as the
         // hybrid there (R-2614) and NVIDIA's "BRDF" mode (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:962-967);
         // else ReSTIR GI in RTXDI's form, without its memory the own paths too. The hybrid's request says itself whether it reuses
-        // (RT_PATH_REUSE; under Ray Reconstruction for its reflections' samples), and its ReSTIR GI looks after its memory itself.
+        // (RT_PATH_REUSE; under Ray Reconstruction for its reflections' samples).
         const bool pt_alone = pt_asked && !pt_hybrid && !pt_module && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0;
         // Not made while ReSTIR PT waits for room, nor, made where room was short, for its first frame: it would take what was just let
         // go. What it still holds it keeps: the next look counts it.
         const bool pt_waits = pt_asked && !reuse_samples_[0] && (PtWantsRoom(frame) || (pt_short_ && pt_ready_ && !pt_module));
-        const bool gi_memory = !pt_waits
-                               && (!pt_asked || pt_hybrid || pt_module || pt_alone || !path_traced || EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame));
-        if (!gi_memory && !pt_waits && !std::exchange(pt_no_gi_said_, true)) {
-          slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI has no memory: paths without reuse.", (slow_report_.empty() ? "" : "\n"));
-        }
 #else
         constexpr bool pt_module = false;
         constexpr bool pt_alone = false;
-        constexpr bool gi_memory = true;
+        constexpr bool pt_waits = false;
 #endif
-        const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && !pt_module && !pt_alone && gi_memory
-                           && EnsureHistory(HISTORY_REUSE, frame, std::max(shared.rt_bounce_scale, 1u));
+        // ReSTIR GI in RTXDI's passes, or nothing shared [OURS OP-294: NVIDIA has no smaller sharing]: its samples first, so that neither part
+        // stays where the other has no room.
+        const uint32_t gi_scale = std::max(shared.rt_bounce_scale, 1u);
+        const bool shares = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && !pt_module && !pt_alone && !pt_waits && path_gi_pipeline_;
+        const uint64_t gi_bytes = GiReservoirBytes(gi_layout);
+        const bool gi_asks = shares && !gi_refusal_.Waits(gi_bytes, frame);
+        const bool gi_samples = gi_asks && EnsureHistory(HISTORY_REUSE, frame, gi_scale);
+        // Null: no memory. Else the wait for the card ran out, and the old ones are still there.
+        if (gi_asks && !gi_samples && !reuse_samples_[0]) {
+          gi_refusal_.Refused(gi_bytes, frame);
+        }
+        const bool reuse = gi_samples && EnsureGi(list, gi_layout, gi_scale, frame);
+        if (reuse) {
+          gi_refusal_ = {};
+        }
+        if (shares && !reuse && !std::exchange(gi_none_said_, true)) {
+          slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI has no memory: paths without reuse.", (slow_report_.empty() ? "" : "\n"));
+        }
         const bool light_was_kept = path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame;
         if (path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0) {
           flags |= PATH_AMBIENT;
@@ -10382,17 +10407,12 @@ class RtScene12 {
         static const bool compatible_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0;
         const bool compatible = reuse && reuse_compatible_pipeline_
                                 && ((restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0 || compatible_test);
-        // ReSTIR GI in RTXDI's own form (R-2377; rt_gi_bridge.hlsli) at the ReSTIR rows' defaults: Lean, Near and Balanced ReSTIR
-        // Light on (Basic, or Ray Traced: RTXDI's two bias corrections), Matched ReSTIR Neighbours off, Bounce History Check not
-        // kajiya's (ATN Q43). Any other pick keeps rt_path.hlsli's fused reuse, as does what RTXDI's form has no place for:
-        // the unified mode, the probe, a swapped stem and the reuse's test switches (but the mode's arms).
-        constexpr uint32_t GI_ROWS = dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
+        // ReSTIR GI in RTXDI's own form (R-2377; rt_gi_bridge.hlsli), Basic or Ray Traced: RTXDI's two bias corrections. The fused reuse of
+        // rt_path.hlsli runs for tests alone: the probe, a swapped stem and its own test switches (but the mode's arms).
         constexpr uint32_t GI_OTHER_TESTS = (REUSE_TEST_NO_SPATIAL | REUSE_TEST_NO_VALIDATE | REUSE_TEST_NO_SKY | REUSE_TEST_SEEN_LIGHTS_FRAME | REUSE_SUSPECT_BITS
                                              | REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT | REUSE_TEST_RTXDI);
-        const bool gi_raytraced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0;
-        const bool gi_rtxdi = reuse && path_gi_pipeline_ && version >= 31 && (requested & GI_ROWS) == GI_ROWS && (!gi_raytraced || gi_spatial_raytraced_pipeline_)
-                              && !compatible && !history_kajiya && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light
-                              && (reuse_tests & GI_OTHER_TESTS) == 0 && EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
+        const bool gi_raytraced = version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0 && gi_spatial_raytraced_pipeline_;
+        const bool gi_rtxdi = reuse && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light && (reuse_tests & GI_OTHER_TESTS) == 0;
         // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
         // 2 the bright spots' filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation;
         // 64 RTXPT's boiling filter (0.35, on the kept samples) for the filter of the shown light, 128 the own path's sample for it
@@ -20185,6 +20205,12 @@ class RtScene12 {
         if (reuse_samples_[0]) return true;
         {
           bool made = true;
+#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
+          made = !PtPieceRefused(L"samples", scene_);
+          if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_PT_MODULE", nullptr, 0) != 0) {
+            slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR GI looked for its samples' memory at frame {} (trace {}).", (slow_report_.empty() ? "" : "\n"), frame, scene_);
+          }
+#endif
           for (UINT set = 0; set < 2; ++set) {
             made = made && Texture(RESERVOIR_POINTS, &reuse_samples_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)
                    && Texture(RESERVOIR_DATA, &reuse_data_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
@@ -20354,12 +20380,15 @@ class RtScene12 {
     return true;
   }
 
+  static uint64_t GiReservoirBytes(const RTXDI_ReservoirBufferParameters& layout) {
+    return uint64_t{layout.reservoirArrayPitch} * rtxdi::c_NumReSTIRGIReservoirBuffers * sizeof(RTXDI_PackedGIReservoir);
+  }
+
   // ReSTIR GI's own resources in RTXDI's form (rt_gi_bridge.hlsli) for `layout`'s texels, the shared textures' over `scale`, with
   // their views; `frame` their last use (ExpireHistory). Made again for another scale and for more texels: the frame then has no
-  // history. False: none (no memory: said, tried again for fewer texels or a new set).
+  // history. False: none (no memory: said, and the samples go too; the caller asks again by gi_refusal_).
   bool EnsureGi(ID3D12GraphicsCommandList4* list, const RTXDI_ReservoirBufferParameters& layout, uint32_t scale, uint32_t frame) {
-    const uint64_t bytes = uint64_t{layout.reservoirArrayPitch} * rtxdi::c_NumReSTIRGIReservoirBuffers * sizeof(RTXDI_PackedGIReservoir);
-    if (bytes >= gi_refused_bytes_) return false;
+    const uint64_t bytes = GiReservoirBytes(layout);
     gi_used_ = frame;
     const bool sized = gi_surfaces_[0] && gi_scale_ == scale;
     if (gi_views_written_ && sized && gi_reservoirs_->GetDesc().Width >= bytes) return true;
@@ -20382,12 +20411,11 @@ class RtScene12 {
       made = gi_offsets_ && UploadNeighborOffsets(list, gi_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::LowDiscrepancy);
     }
     if (!made) {
-      gi_refused_bytes_ = bytes;
-      gi_surfaces_ = {};
-      gi_reservoirs_.Reset();
-      gi_offsets_.Reset();
-      slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI: RTXDI's passes have no memory ({} MB of reservoirs): the reuse before them runs.",
-                                  (slow_report_.empty() ? "" : "\n"), bytes >> 20);
+      DropGi();
+      if (gi_refusal_.failures == 0) {
+        slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI: RTXDI's passes have no memory ({} MB of reservoirs).", (slow_report_.empty() ? "" : "\n"), bytes >> 20);
+      }
+      gi_refusal_.Refused(bytes, frame);
       return false;
     }
     D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = NO_GI_RESERVOIRS;
@@ -20402,6 +20430,25 @@ class RtScene12 {
     gi_scale_ = scale;
     gi_views_written_ = true;
     return true;
+  }
+
+  // ReSTIR GI's memory let go of, once the GPU is past every list that may read it (the caller waited).
+  void DropGi() {
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    reuse_samples_ = {};
+    reuse_data_ = {};
+    reuse_surface_ = {};
+    gi_surfaces_ = {};
+    gi_reservoirs_.Reset();
+    gi_offsets_.Reset();
+    gi_views_written_ = false;
+    gi_frame_ = UINT32_MAX;
+    for (const UINT descriptor : std::initializer_list<UINT>{REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL,
+                                                             SURFACE_ORIGINS, SURFACE_ORIGINS + 1, GI_SURFACES, GI_SURFACES + 1}) {
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(descriptor));
+    }
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_OFFSETS, Descriptor(GI_OFFSETS));
   }
 
   // What the mirrors show let go of, as DropPt's. Ray Reconstruction holds the planes it has opened until it has waited itself.
@@ -20608,25 +20655,6 @@ class RtScene12 {
   }
 #endif
 #if defined(RENODX_UNIFIED_PT_MODULE)
-  // Both ReSTIR GI forms' memory let go of, as DropPt's: ReSTIR PT has run in their place, so their light is dead.
-  void DropGi() {
-    const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
-    reuse_samples_ = {};
-    reuse_data_ = {};
-    reuse_surface_ = {};
-    gi_surfaces_ = {};
-    gi_reservoirs_.Reset();
-    gi_offsets_.Reset();
-    gi_views_written_ = false;
-    gi_frame_ = UINT32_MAX;
-    for (const UINT descriptor : std::initializer_list<UINT>{REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL,
-                                                             SURFACE_ORIGINS, SURFACE_ORIGINS + 1, GI_SURFACES, GI_SURFACES + 1}) {
-      device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(descriptor));
-    }
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_OFFSETS, Descriptor(GI_OFFSETS));
-  }
-
   // What ReSTIR GI holds in ReSTIR PT's place meanwhile is free for it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201: the
   // free memory less 896 MiB, plus what it holds itself].
   [[nodiscard]] uint64_t GiBytes() const {
@@ -20977,7 +21005,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
   // RENODX_TW_TEST_NO_PT_MODULE=<piece> (tests only): that piece of ReSTIR PT ("buffer", "pipeline") can not be made; "buffers":
-  // nor ReSTIR GI's; "water": its water's alone. "torches[,<first>,<last>]": RTXDI's reservoirs for the torches, in these traces (scene_) or in all.
+  // nor ReSTIR GI's; "water": its water's alone. ReSTIR GI's alone: "samples[,<first>,<last>]", "passes", "raytraced" (its check). "torches[,<first>,<last>]": RTXDI's reservoirs for the torches, in these traces (scene_) or in all.
   static bool PtPieceRefused(std::wstring_view piece, uint64_t scene = 0) {
     struct Refused {
       std::wstring piece;
@@ -32731,7 +32759,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> gi_offsets_;
   uint32_t gi_scale_ = 0;                   // the bounce's scale gi_surfaces_ were made for
   bool gi_views_written_ = false;           // the table names these resources
-  uint64_t gi_refused_bytes_ = UINT64_MAX;  // the reservoirs there was no memory for (Close: tried again)
+  bool gi_none_said_ = false;               // "ReSTIR GI has no memory" was said
   uint32_t gi_logged_ = 0;                  // how it ran at the last log line (GI_MODES)
   uint32_t gi_used_ = 0;
   uint32_t gi_frame_ = UINT32_MAX;
@@ -32824,7 +32852,6 @@ class RtScene12 {
   bool no_room_told_ = false;  // its answer "no room" at the last log line
   uint32_t pt_state_told_ = 0;  // and the one about its pipelines
 #endif
-  bool pt_no_gi_said_ = false;              // "ReSTIR GI has no memory" was said
   // Between the worker and the request thread (StartPt): the last Light Bounce request that asked it found all it needs; the frame
   // from which it runs. PT_WAITS: half the numbers' ring, a frame before that one.
   static constexpr uint32_t PT_WAITS = 1u << 31;
@@ -33148,6 +33175,7 @@ class RtScene12 {
   MemoryRefusal di_refusal_;      // Path-Traced Torch Light's own memory (EnsureDi)
   MemoryRefusal di_sun_refusal_;  // all that the sun needs there (DiMissingBytes with the sun)
   MemoryRefusal di_sky_refusal_;  // its sky's plane
+  MemoryRefusal gi_refusal_;      // ReSTIR GI's, its samples and RTXDI's part (EnsureGi's bytes)
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's
   // copy of the surface (the last DI trace's), the tiles' listed lights, RTXDI's reservoirs (di_pages_) and neighbour
@@ -33828,6 +33856,7 @@ class RtScene12 {
     di_refusal_ = {};
     di_sun_refusal_ = {};
     di_sky_refusal_ = {};
+    gi_refusal_ = {};
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
