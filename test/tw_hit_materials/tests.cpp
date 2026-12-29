@@ -30,6 +30,10 @@
 //   V2 Batched Unit Capture's compute (rt_batch_unit_*_values) makes the unit captures' words and the rows versions the
 //      instances', bit for bit, over three draws of two meshes;
 //   V3 every input a writer's code reads (its input signature's read mask) is in its layout's table;
+//   V5 a flat soldier's card for a camera and a sun anywhere: the corners are as wide as the picture the sun sees, A's and C's UVs are its two in the
+//      atlas (half a step of a 16-bit float), B's fourth number is a picture's size, D's how he stands to the sun (one of its 1024 steps a picture) and
+//      how deep he is (0.002, where the camera's picture and the sun's tell), all by the game's own rules in doubles. PLANTED: the camera's width, the
+//      camera's picture, the depth's sign turned round;
 //   V4 the words survive the stream output into a buffer shared by an old-kind handle, and D3D12 (among them NaNs, quiet and
 //      signalling); a second case: a copy into a 16384 x 4096 R32G32B32A32_UINT texture shared by an NT handle;
 //   CONTROLS (each must fail): an instance's words one instance off; two words swapped; the lengths left out (units, trees,
@@ -600,7 +604,15 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
         if (layout == material::Layout::UNIT && slot == 1 && index == 3) values[0] = static_cast<float>((rng() % 2400u) * 3u);
         if (layout == material::Layout::IMPOSTER) {
           if (semantic == "TEXCOORD" && index == 3) values = {static_cast<float>(rng() % 2u), static_cast<float>(rng() % 2u), 0.f, 0.f};
+          // The camera stands toward the sun (MakeFrame): what the game's processor writes for it is what the capture shows, the picture
+          // by the way there less the soldier's facing (POSITION1.z), its half width in both places.
+          if (semantic == "POSITION" && index == 1) {
+            const double turns = ((std::atan2(double(SUN[0]), double(SUN[2])) - values[2]) / 6.283185307179586) + 0.0625;
+            const auto picture = static_cast<float>(std::floor(8.0 * (turns - std::floor(turns))));
+            std::memcpy(data.data() + (size_t{row} * streams->strides[slot]) + 12, &picture, 4);  // POSITION0.w, the row's first input
+          }
           if (semantic == "POSITION" && index == 2) values[2] = 1.f;
+          if (semantic == "TEXCOORD" && index == 0) values[0] = 1.f;
         }
         // The far trees: a fade above 0 (the capture leaves out a card at 0).
         if (layout == material::Layout::BILLBOARD && semantic == "TEXCOORD" && index == 1) values[3] = Range(0.1f, 1.f);
@@ -2022,6 +2034,133 @@ void main(uint3 id : SV_DispatchThreadID)
   survived.Report("through a copy pass and a shared texture");
 }
 
+static void CheckCards() {
+  constexpr size_t MEN = 4096;
+  constexpr double PI = 3.14159265358979323846;
+  // The game's four corners of a card: which is the left one, which the upper (POSITION2.xy).
+  constexpr std::array<std::array<float, 2>, 4> CARD_CORNERS = {{{1.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}, {0.f, 0.f}}};
+  struct Man {
+    double turn;    // from which side the sun sees him, in pictures
+    double deeper;  // 0 where the two pictures are of one kind
+    double half_width;
+    std::array<float, 3> place;
+    float half_height;
+    std::array<float, 2> cell;
+    std::array<std::array<double, 2>, 2> uv;  // A's and C's
+  };
+  const std::array<double, 2> toward_sun = {SUN[0] / std::hypot(SUN[0], SUN[2]), SUN[2] / std::hypot(SUN[0], SUN[2])};
+  std::vector<Man> men(MEN);
+  std::vector<float> vertices;
+  for (Man& man : men) {
+    float facing = 0.f;
+    do {
+      facing = Range(-3.14f, 3.14f);
+      const double turns = ((std::atan2(toward_sun[0], toward_sun[1]) - facing) / (2.0 * PI)) + 0.0625;
+      man.turn = 8.0 * (turns - std::floor(turns));
+    } while (std::abs(man.turn - std::round(man.turn)) < 0.01);
+    const auto sunlit = static_cast<int>(man.turn);
+    const auto drawn = static_cast<int>(rng() % 8u);
+    const double deep = (rng() % 3u == 0) ? 0.165 : 0.0;
+    const double mean = Range(0.3f, 2.4f);
+    const auto width = [&](int picture) { return mean * ((picture % 2 == 1) ? std::sqrt(2.0) : (picture % 4 == 2) ? 1.0 + deep : 1.0 - deep); };
+    const auto kind = [](int picture) { return (picture % 2 == 1) ? 1 : (picture % 4); };
+    man.deeper = (kind(drawn) != kind(sunlit)) ? deep : 0.0;
+    man.half_width = width(sunlit);
+    man.half_height = Range(0.8f, 3.f);
+    man.place = {Range(-900.f, 900.f), Range(-50.f, 50.f), Range(-900.f, 900.f)};
+    man.cell = {1.f / static_cast<float>(16u << (rng() % 3u)), 1.f / 32.f};
+    const auto frame = static_cast<float>(rng() % 4u);
+    const float first_u = static_cast<float>(1u + (rng() % static_cast<uint32_t>(1.f / man.cell[0]))) * man.cell[0];
+    const float first_v = static_cast<float>(20u + (rng() % 11u)) * man.cell[1];
+    double right = first_u - ((sunlit + (frame * 8.0)) * man.cell[0]);
+    double rows = 0.0;
+    for (; right < man.cell[0] * 0.5; right += 1.0) rows += 1.0;  // on over the atlas' edge
+    const double high = first_v - (rows * man.cell[1]);
+    man.uv = {{{right - (0.98 * man.cell[0]), high + man.cell[1]}, {right, high + (0.01 * man.cell[1])}}};
+    for (const auto& [left, upper] : CARD_CORNERS) {
+      const float side = (left > 0.5f) ? -1.f : 1.f;
+      const std::array<float, 26> vertex = {man.place[0], man.place[1], man.place[2], static_cast<float>(drawn), first_u, first_v, facing, frame,
+                                            left, upper, side * static_cast<float>(width(drawn)), 0.f,
+                                            side * static_cast<float>(man.half_width), 0.f, 0.f, (upper > 0.5f) ? man.half_height : -man.half_height,
+                                            0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, man.cell[0], man.cell[1]};
+      vertices.insert(vertices.end(), vertex.begin(), vertex.end());
+    }
+  }
+  const auto folder = tree_root / "src" / "games" / "twattila";
+  const auto loaded = Load(folder / "rt_capture_imposter.vs_4_0.hlsl");
+  const std::string source(loaded.begin(), loaded.end());
+  Streams streams;
+  for (const auto& [semantic, index, format] : {std::tuple{"POSITION", 0u, DXGI_FORMAT_R32G32B32A32_FLOAT}, std::tuple{"POSITION", 1u, DXGI_FORMAT_R32G32B32A32_FLOAT},
+                                                std::tuple{"POSITION", 2u, DXGI_FORMAT_R32G32B32A32_FLOAT}, std::tuple{"TEXCOORD", 0u, DXGI_FORMAT_R32G32B32A32_FLOAT},
+                                                std::tuple{"TEXCOORD", 1u, DXGI_FORMAT_R32G32B32A32_FLOAT}, std::tuple{"TEXCOORD", 2u, DXGI_FORMAT_R32G32B32A32_FLOAT},
+                                                std::tuple{"TEXCOORD", 3u, DXGI_FORMAT_R32G32_FLOAT}}) {
+    streams.elements.push_back({semantic, index, format, 0, streams.strides[0], D3D11_INPUT_PER_VERTEX_DATA, 0});
+    streams.strides[0] += (format == DXGI_FORMAT_R32G32_FLOAT) ? 8u : 16u;
+  }
+  streams.buffers[0] = MakeBuffer(vertices.data(), static_cast<UINT>(vertices.size() * 4), D3D11_BIND_VERTEX_BUFFER);
+  Frame frame;
+  frame.views[0] = MakeView({SUN[0], SUN[1], SUN[2], 0.f}, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 16);
+  // The men with a corner out of place, a wrong UV, a wrong size, a wrong turn, a wrong depth.
+  const auto wrong = [&](const std::string& text) {
+    std::array<size_t, 5> off = {MEN, MEN, MEN, MEN, MEN};
+    const auto code = Compile({reinterpret_cast<const uint8_t*>(text.data()), text.size()}, folder, "vs_4_0");
+    streams.input_layout.Reset();
+    if (code.empty() || FAILED(device->CreateInputLayout(streams.elements.data(), static_cast<UINT>(streams.elements.size()), code.data(), code.size(), streams.input_layout.GetAddressOf()))) return off;
+    constexpr UINT POINTS = MEN * 4;
+    const auto words = WordsOf(StreamOut(code, streams, frame, {&WORLD_ENTRY, 1}, {16}, {POINTS, 1, 0, 0}), 0, 16 * POINTS);
+    if (words.size() != MEN * 16) return off;
+    off = {};
+    for (size_t index = 0; index < MEN; ++index) {
+      const Man& man = men[index];
+      const uint32_t* corners = &words[index * 16];
+      double farthest = 0.0;
+      for (size_t corner = 0; corner < 4; ++corner) {
+        const double side = (CARD_CORNERS[corner][0] > 0.5f) ? -man.half_width : man.half_width;
+        const std::array<double, 3> place = {man.place[0] - (toward_sun[1] * side), man.place[1] + ((CARD_CORNERS[corner][1] > 0.5f) ? man.half_height : -man.half_height),
+                                             man.place[2] + (toward_sun[0] * side)};
+        for (size_t axis = 0; axis < 3; ++axis) farthest = std::max(farthest, std::abs(std::bit_cast<float>(corners[(corner * 4) + axis]) - place[axis]));
+      }
+      off[0] += (farthest <= 5e-4) ? 0u : 1u;
+      const uint32_t size = corners[(1 * 4) + 3];
+      const uint32_t stands = corners[(3 * 4) + 3];
+      bool same = true;
+      for (const size_t corner : {0u, 1u}) {  // A, C
+        for (size_t axis = 0; axis < 2; ++axis) {
+          const double wanted = man.uv[corner][axis];
+          same = same && std::abs(HalfOf(corners[(corner * 8) + 3], axis) - wanted) <= (0.505 * std::exp2(std::floor(std::log2(wanted)) - 10.0)) + 2e-7;
+        }
+      }
+      off[1] += same ? 0u : 1u;
+      off[2] += (HalfOf(size, 0) == man.cell[0] && HalfOf(size, 1) == man.cell[1]) ? 0u : 1u;
+      off[3] += ((stands >> 29) == 1u && std::abs(static_cast<double>((stands >> 16) & 0x1FFFu) + 0.5 - (man.turn * 1024.0)) <= 1.0) ? 0u : 1u;
+      off[4] += (std::abs(HalfOf(stands, 0) - man.deeper) <= 0.002) ? 0u : 1u;
+    }
+    return off;
+  };
+  const auto told = [&](const std::array<size_t, 5>& off) {
+    return std::format("corners off {}, UVs {}, a picture's size {}, the turn {}, the depth {}, of {} men", off[0], off[1], off[2], off[3], off[4], MEN);
+  };
+  const auto shipped = wrong(source);
+  Check(shipped == std::array<size_t, 5>{}, "V5 the flat soldiers' cards: " + told(shipped));
+  struct Planted {
+    const char* name;
+    std::string from;
+    std::string to;
+    size_t row;  // of the five
+  };
+  for (const auto& [name, from, to, row] : {Planted{"the camera's width", "right * v3.x + v0.xyz", "right * v2.z + v0.xyz", 0}, Planted{"the camera's picture", "-floor(turn) * v6.x", "-v0.w * v6.x", 1},
+                                            Planted{"the depth's sign", "(drawn_half - sunlit_half) /", "(sunlit_half - drawn_half) /", 4}}) {
+    const size_t at = source.find(from);
+    if (at == std::string::npos) {
+      Check(false, std::format("V5 PLANTED {}: its text is not in the shader", name));
+      continue;
+    }
+    std::string text = source;
+    const auto off = wrong(text.replace(at, from.size(), to));
+    Check(off[row] > MEN / 10 && off[row] < MEN, std::format("V5 PLANTED {} is found: {}", name, told(off)));
+  }
+}
+
 int main(int argc, char** argv) {
   if (argc < 6) {
     std::printf("tests.exe <tree root> <packs> <census_places.py's file> <dump> <real_corners.py's file> [parts]\n");
@@ -2051,6 +2190,7 @@ int main(int argc, char** argv) {
     CheckStanding();
     CheckRealCorners(argv[5]);
     CheckBatch();
+    CheckCards();
     CheckCarrier();
   }
   std::printf("%s: %d failed; peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, tw_test::PrivateGb(true));

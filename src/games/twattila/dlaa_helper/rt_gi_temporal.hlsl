@@ -14,9 +14,11 @@
 #include "./rt_gi_bridge.hlsli"
 #define RTXDI_LoadGIReservoir     GiLoadReservoir
 #define RTXDI_CombineGIReservoirs GiCombineReservoirs
+#define RAB_GetTemporalConservativeVisibility(surface, previous, place) GiVisibleTemporal(surface, previous, place, curReservoir.normal)
 #include "Rtxdi/GI/TemporalResampling.hlsli"
 #undef RTXDI_LoadGIReservoir
 #undef RTXDI_CombineGIReservoirs
+#undef RAB_GetTemporalConservativeVisibility
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/GI/BoilingFilter.hlsli"
 

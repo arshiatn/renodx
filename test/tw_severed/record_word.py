@@ -18,7 +18,7 @@ PARTS = {
     "bake_at": ("rt_d3d12.hpp", r"\n( *input->alphaCutoff = kept_below [^\n]+\n)"),
     "marks": ("rt_scene.hlsli", r"\n(static const uint RECORD_SEVERED = [^\n]+\n)"),
     "below": ("rt_scene.hlsli", r"\n(static const uint RECORD_KEPT_BELOW = [^\n]+\n)"),
-    "hit": ("rt_scene.hlsli", r"\n(  const float cutoff = asfloat\(record\.w[^\n]+\n  const bool passes = [^\n]+\n)"),
+    "hit": ("rt_scene.hlsli", r"\n(  const float cutoff = asfloat\(record\.w[^\n]+\n  return or\([^\n]+\n)"),
 }
 FAULTS = {
     "as the game has it": ("own", "((own > 0.f) ? own : 0.f)", "own"),
@@ -75,7 +75,7 @@ def main():
     for name, text in parts.items():
       if form != "right" and FAULTS[form][0] == name:
         text = text.replace(FAULTS[form][1], FAULTS[form][2])
-      text = text.replace("const bool passes = or(", "return hlsl_or(")  # `or`: a word of C++
+      text = text.replace("return or(", "return hlsl_or(")  # `or`: a word of C++
       (folder / f"{name}.inc").write_text(text, encoding="utf-8", newline="\n")
     program = folder / "record_word.exe"
     subprocess.run([options.clang, "--target=x86_64-pc-windows-msvc", "/nologo", "/std:c++20", "/EHsc", "/Od", "/MT", "/W3", f"/I{folder}",

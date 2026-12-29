@@ -566,6 +566,7 @@ Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_place_materia
 Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_scene_data_materials.h" -Vn RT_SCENE_DATA_MATERIALS "$PSScriptRoot\rt_scene_data.cs_6_5.hlsl"
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_cards.h" -Vn RT_CARDS "$PSScriptRoot\rt_cards.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {
   $compile = if ($shader[0] -eq 'rt_cache_fill') { 'DxcHits' } else { 'Dxc' }
   & $compile -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"

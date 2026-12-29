@@ -29,6 +29,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
                     SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
   first_normal = 0.f;
+  const uint card_before = start_card;  // the first ray leaves the caller's surface; each hit's rays their own
   float3 radiance = 0.f;
   float3 throughput = 1.f;
   float3 leaving_normal = 0.f;
@@ -52,13 +53,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if defined(NRD_HIT_CLAMP)
     ray.TMax = (vertex == 0u) ? max(range, nrd_reach) : SHARC_RAY_LENGTH;
     TRACE_SURFACE(query, ray)
-    const bool met = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    const bool met = query.CommittedStatus() != COMMITTED_NOTHING;
     if (vertex == 0u) nrd_first_hit = met ? query.CommittedRayT() : 1e30f;
     const bool hit = met && (vertex != 0u || query.CommittedRayT() <= range);
 #else
     ray.TMax = (vertex == 0u) ? range : SHARC_RAY_LENGTH;
     TRACE_SURFACE(query, ray)
-    const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
 #endif
     if (!hit) {
       SER_CHECK(0u)
@@ -73,7 +74,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     const float ray_length = query.CommittedRayT();
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
-                                                       query.CommittedObjectToWorld3x4(), direction);
+                                                       query.CommittedObjectToWorld3x4(), direction, HIT_CARD(query));
+    start_card = HIT_CARD(query);
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
     ConeReaches(ray_length, cone);
@@ -86,7 +88,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if defined(GI_RTXDI)
       first_position = position;
 #endif
-      if (bounce) first_normal = normal;
+      if (KeepsHitNormal(bounce)) first_normal = normal;
     } else {
       // The haze on this part, as in the paths without SHaRC (rt_path.hlsli) [NV: dx12_forest_ray_tracing
       // raytrace_beauty_gi.rgen.hlsl:1191-1206]. A cell's light is clear up to its reader, so before CacheRead [NV: dxvk-remix
@@ -187,6 +189,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     SER_CHECK(1u)
   }
   SER_MARK(radiance)
+  start_card = card_before;
   return radiance;
 }
 

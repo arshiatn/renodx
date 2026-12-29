@@ -3867,8 +3867,8 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 3>> plate;
       quad(&plate, {0.0, 99.5, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
       const Scene plate_scene = build_scene(plate);
-      const Change share_of_way = {"rt_path.hlsli", {{"\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)\n      && !SampleHidden(origin, face, EyePlace(combined.hit), to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {",
-                                                      "\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)\n      && !SampleHidden(origin, face, EyePlace(combined.hit), to_hit / hit_distance, hit_distance * 0.99f, SHADE_RAY_OFFSET)) {"}}};
+      const Change share_of_way = {"rt_path.hlsli", {{"\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)\n      && !SampleHidden(origin, face, EyePlace(combined.hit), combined.hit_normal, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {",
+                                                      "\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)\n      && !SampleHidden(origin, face, EyePlace(combined.hit), combined.hit_normal, to_hit / hit_distance, hit_distance * 0.99f, SHADE_RAY_OFFSET)) {"}}};
       Pass reuse_share_of_way;
       changes->change = &share_of_way;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_share_of_way));

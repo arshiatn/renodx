@@ -89,8 +89,9 @@ float RayBegin(DrawnFace face, float metres) { return any(face.normal != 0.f) ? 
 
 // Whether a surface hides the kept sample at `hit` from a pixel, by the caller's own `direction` and `reach` from the pixel's kept `start`. From a drawn place
 // the ray is aimed again from where it leaves [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:572-590], begins `metres` along [NV: RTXDI FullSample
-// RAB_VisibilityTest.hlsli:19-30, :82-84] and ends as far before the sample as the caller's. Static: a library emits unused functions too.
-static bool SampleHidden(float3 start, DrawnFace face, float3 hit, float3 direction, float reach, float metres) {
+// RAB_VisibilityTest.hlsli:19-30, :82-84] and ends as far before the sample as the caller's. `hit_normal`: the sample's stored one (EndOn). A flat
+// soldier's own card is passed over at both ends; `face` knows him by now (KnowSoldier). Static: a library emits unused functions too.
+static bool SampleHidden(float3 start, DrawnFace face, float3 hit, float3 hit_normal, float3 direction, float reach, float metres) {
   if (any(face.normal != 0.f)) {
     const float left_out = distance(start, hit) - reach;
     start = RayStart(start, face, direction);
@@ -99,7 +100,13 @@ static bool SampleHidden(float3 start, DrawnFace face, float3 hit, float3 direct
     direction /= max(reach, 1e-6f);
     reach = max(RayBegin(face, metres), reach - left_out);
   }
-  return SURFACE_OCCLUDED_FROM(start, direction, RayBegin(face, metres), reach);
+  const uint card_before = start_card;
+  start_card = face.soldier - 1u;
+  EndOn(hit, hit_normal);
+  const bool hidden = SURFACE_OCCLUDED_FROM(start, direction, RayBegin(face, metres), reach);
+  ends_on_card = false;
+  start_card = card_before;
+  return hidden;
 }
 
 // The part of a real torch's light the game's fog leaves on its way from `lamp`, the picked point of it, to `place` (both from
@@ -193,7 +200,7 @@ DrawnFace LastTraceFace(int2 pixel) {
 
 // Last frame's drawn triangle at `pixel`, beside KeptPosition's place.
 DrawnFace FaceBefore(int2 pixel) {
-  return DrawnFaceOf(previous_geo_normals[int3(pixel, previous_positions_slice)]);
+  return DrawnFaceOf(previous_geo_normals[int3(pixel, previous_positions_slice)], uint2(pixel), SOLDIER_BEFORE);
 }
 
 // Last frame's (the paths').
@@ -378,8 +385,27 @@ float3 PastHidden(float4 position) {
 // What the draw gave this frame's pixel. With a normal its rays leave from the drawn place (RayStart).
 DrawnFace DrawnFaceAt(int2 pixel, float4 start_place) {
   DrawnFace face = NO_DRAWN_FACE;
-  if (!OnTracedGround(start_place)) face = DrawnFaceOf(geo_normals[pixel]);
+  if (!OnTracedGround(start_place)) face = DrawnFaceOf(geo_normals[pixel], uint2(pixel), 0u);
   return face;
+}
+
+// Asks for the soldier of `face` where that is still open (SOLDIER_ASK): right before its rays are shot, never while neighbours are only looked
+// at. Last frame's pixel by last frame's camera, whose way through a place its clip rows give; asked of this frame's level, where the rays go.
+void KnowSoldier(inout DrawnFace face) {
+  if ((face.soldier & SOLDIER_ASK) == 0u) return;
+  const uint2 pixel = uint2(face.soldier & 0x7FFFu, (face.soldier >> 15) & 0x7FFFu);
+  const bool before = (face.soldier & SOLDIER_BEFORE) != 0u;
+  face.soldier = 0u;
+  if ((flags & CARDS_MET) == 0u) return;
+  const float4 position = before ? KeptPosition(pixel) : positions[pixel];
+  float3 way = position.xyz - sun[uint2(1, 0)].xyz;
+  if (before) {
+    const float4 clip = ClipOf(position.xyz, previous_view_projection);
+    way = cross(previous_view_projection[0].xyz - clip.x / clip.w * previous_view_projection[3].xyz,
+                previous_view_projection[1].xyz - clip.y / clip.w * previous_view_projection[3].xyz);
+    if (dot(way, previous_view_projection[3].xyz) < 0.f) way = -way;  // away from the camera: SoldierCardAt takes the first along it
+  }
+  face.soldier = SoldierCardAt(position, way) + 1u;
 }
 
 // Whether the surface the last trace showed at `place` (w its distance), its rays' start `start`, is gone from there in this

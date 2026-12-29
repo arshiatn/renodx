@@ -2940,7 +2940,8 @@ int main(int argc, char** argv) {
   Report(first.bytes == second.bytes && first.bytes != std::array<uint32_t, 3>{} && first_smoke == second_smoke, "5 and 12 two runs, the store and the smoke's light: " + bytes_of(first) + " and " + bytes_of(second));
   // The base's ray, blocked by any hit: the light and the light without shadows are the nearest hit's to the bit.
   const std::string any_hit = pass_copy("any_hit", {{"TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)", "const bool blocked = OCCLUDED_KIND_A(at, ray.Direction, ray.TMax, NO_GRASS_SMOKE);"},
-                                                    {"query.CommittedStatus() != COMMITTED_TRIANGLE_HIT", "!blocked"},
+                                                    {"query.CommittedStatus() == COMMITTED_NOTHING", "!blocked"},
+                                                    {"} else if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {", "} else {"},
                                                     {"in_air = !UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedTriangleFrontFace());", "in_air = true;"}});
   const Got blocked = store.Run({.pass_file = any_hit, .frames = 160});
   Report(blocked.bytes == first.bytes, "5 the rays to the nearest hit against the rays to any: " + bytes_of(first) + " and " + bytes_of(blocked));

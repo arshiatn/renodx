@@ -164,6 +164,7 @@
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
 #include "rt_smoke_boxes.h"       // dxc -Fh (build.ps1)
 #include "rt_tlas_instances.h"    // dxc -Fh (build.ps1)
+#include "rt_cards.h"             // dxc -Fh (build.ps1)
 #include "rt_omm_mask.h"          // dxc -Fh (build.ps1)
 #include "rt_omm_uvs.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect.h"           // dxc -Fh (build.ps1)
@@ -2037,7 +2038,7 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SCENE_DATA, RT_SCENE_DATA_MATERIALS, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_SMOKE_BOXES, RT_TLAS_INSTANCES, RT_CACHE_BASES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_SCENE_DATA, RT_SCENE_DATA_MATERIALS, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_SMOKE_BOXES, RT_TLAS_INSTANCES, RT_CACHE_BASES, RT_CARDS, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
                RT_GI_SPATIAL}) {
         add_ahead(code);
       }
@@ -2246,6 +2247,7 @@ class RtScene12 {
         || !MakePso(std::data(RT_KEPT_BOXES), std::size(RT_KEPT_BOXES), &kept_boxes_pipeline_)
         || !MakePso(std::data(RT_SMOKE_BOXES), std::size(RT_SMOKE_BOXES), &smoke_boxes_pipeline_)
         || !MakePso(std::data(RT_TLAS_INSTANCES), std::size(RT_TLAS_INSTANCES), &tlas_instances_pipeline_)
+        || !MakePso(std::data(RT_CARDS), std::size(RT_CARDS), &cards_pipeline_)
         || (!path_pipeline_ && !MakePso(std::data(RT_PATH), std::size(RT_PATH), &path_pipeline_))
         || (!reflect_pipeline_ && !MakePso(std::data(RT_REFLECT), std::size(RT_REFLECT), &reflect_pipeline_))
         || (!reuse_pipeline_ && !MakePso(std::data(RT_REUSE), std::size(RT_REUSE), &reuse_pipeline_))
@@ -4172,6 +4174,9 @@ class RtScene12 {
         buffer("sun_cards_blas", [](RtScene12* scene) { return std::addressof(scene->sun_cards_blas_); }),
         buffer("smoke_boxes", [](RtScene12* scene) { return std::addressof(scene->smoke_boxes_); }),
         buffer("smoke_boxes_blas", [](RtScene12* scene) { return std::addressof(scene->smoke_boxes_blas_); }),
+        buffer("card_box_blas", [](RtScene12* scene) { return std::addressof(scene->card_box_blas_); }),
+        buffer("card_box_corners", [](RtScene12* scene) { return std::addressof(scene->card_box_corners_); }),
+        buffer("eye_instances", [](RtScene12* scene) { return std::addressof(scene->eye_instances_); }),
         nvapi("clas", [](RtScene12* scene) { return std::addressof(scene->clas_); }),
         nvapi("clas_addresses", [](RtScene12* scene) { return std::addressof(scene->clas_addresses_); }),
         nvapi("cluster_blases", [](RtScene12* scene) { return scene->cluster_blases_.data(); }, CLUSTER_BLASES),
@@ -7906,7 +7911,7 @@ class RtScene12 {
           ((version >= 31) ? std::bit_cast<uint32_t>(shared.rt_grass_range) : 0u),
           ((version >= 31) ? std::bit_cast<uint32_t>(shared.rt_units_range) : 0u),
       };
-      const std::array<uint32_t, 2> scene = {shared.rt_flags & UNIFIED_SCENE_FLAGS, shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD};
+      const std::array<uint32_t, 2> scene = {shared.rt_flags & UNIFIED_SCENE_FLAGS, shared.rt_scene_flags & (dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD | dlaa_bridge::RT_SCENE_SPRITES_EVERY_RAY)};
       const bool resized = (shared.rt_width != unified_last_.width || shared.rt_height != unified_last_.height);
       // Mode: the mode, or one feature, entering or leaving (its reservoirs start empty); route: the denoiser's change between
       // two frames that both ran the mode (its history reset, the reservoirs kept while their pages' count stays: EnsureDi, EnsurePt).
@@ -8968,7 +8973,7 @@ class RtScene12 {
       const std::array<uint32_t, 12> settings = {
           frame,
           ((!reflections && denoised_light) ? TRACE_NRD_BOUNCE : 0u) | ((reflections && nrd_light && !rrg_runs) ? TRACE_NRD_AMBIENT : 0u)
-              | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u),
+              | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u) | (cards_met_ ? TRACE_CARDS_MET : 0u),
           std::bit_cast<uint32_t>(bounce_range),
           std::clamp(shared.rt_bounce_rays, 1u, 32u),
           shared.rt_width,
@@ -12924,12 +12929,13 @@ class RtScene12 {
     NEED_CLUSTER_ROOM_MOST,
     NEED_STILL_POOLS,
     NEED_BUILT_ROOM,
+    NEED_CARD_ROOM,
     NEED_REFUSED,
     NEED_NOT_TRACED,
   };
   static constexpr std::array<std::string_view, NEED_NOT_TRACED + 1> NEED_REASONS = {
       "no set here", "corners past the vertex buffer", "cluster room", "cluster room, its most reached",
-      "still meshes' pools", "built room", "a Mega Geometry call refused", "request not traced"};
+      "still meshes' pools", "built room", "sprite soldiers past the instances' room (in the sun's shadow alone)", "a Mega Geometry call refused", "request not traced"};
   struct SceneNeed {
     std::array<NeedSum, NEED_KINDS.size()> asked;
     std::array<NeedSum, NEED_KINDS.size()> missing;
@@ -13129,6 +13135,9 @@ class RtScene12 {
   // rt_trace.cs_6_5.hlsl SHEETS_MET: a capture with RT_THIN seen (ht_1204 MUST 2: hosts without sheets skip its ray).
   static constexpr uint32_t TRACE_SHEETS = 1u << 25;
   static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags
+  // rt_scene.hlsli CARDS_MET: the sprite soldiers' boxes are in the level, and the pixels' faces name them.
+  static constexpr uint32_t TRACE_CARDS_MET = 1024;
+  static_assert(TRACE_CARDS_MET == dlaa_bridge::RT_PROFILE);  // its bit, masked out of the trace's flags
   // rt_scene.hlsli TEST_GRASS_BLOCKER_CAP (RENODX_TW_TEST_GRASS_BLOCKER_CAP, R-876's fix 1a arm) / GRASS_BLOCKER_FIRST (Grass
   // Shadow Fix): bits masked out of the trace's flags (no trace shader reads RT_ONE_AT_A_PLACE: rt_place takes it in its own
   // constants).
@@ -15516,6 +15525,47 @@ class RtScene12 {
 #endif
     *buffer = Buffer(Align(bytes, 1u << 16), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, where);
     return static_cast<bool>(*buffer);
+  }
+
+  // The sprite soldiers' box, -1 to 1: a BLAS of one AABB [REF: DXR spec, D3D12_RAYTRACING_GEOMETRY_AABBS_DESC], built once a scene
+  // through the TLAS's scratch, before that is used for the TLAS. No geometry flag: a card's picture is asked for every hit. False: no memory.
+  bool EnsureCardBox(ID3D12GraphicsCommandList4* list) {
+    if (card_box_blas_) return true;
+    constexpr D3D12_RAYTRACING_AABB BOX = {.MinX = -1.f, .MinY = -1.f, .MinZ = -1.f, .MaxX = 1.f, .MaxY = 1.f, .MaxZ = 1.f};
+    card_box_corners_ = Buffer(sizeof(BOX), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* corners = nullptr;
+    if (!card_box_corners_ || FAILED(card_box_corners_->Map(0, nullptr, &corners))) return false;
+    std::memcpy(corners, &BOX, sizeof(BOX));
+    card_box_corners_->Unmap(0, nullptr);
+    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS,
+        .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
+        .AABBs = {.AABBCount = 1, .AABBs = {.StartAddress = card_box_corners_->GetGPUVirtualAddress(), .StrideInBytes = sizeof(BOX)}},
+    };
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
+        .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+        .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+        .NumDescs = 1,
+        .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+        .pGeometryDescs = &geometry,
+    };
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
+    device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+    if (info.ResultDataMaxSizeInBytes == 0 || info.ScratchDataSizeInBytes > tlas_scratch_->GetDesc().Width) return false;
+    card_box_blas_ = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    if (!card_box_blas_) return false;
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {
+        .DestAccelerationStructureData = card_box_blas_->GetGPUVirtualAddress(),
+        .Inputs = inputs,
+        .ScratchAccelerationStructureData = tlas_scratch_->GetGPUVirtualAddress(),
+    };
+    list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+    LifeWritten("card box", card_box_blas_.Get());
+    // The BLAS for the TLAS's build, the scratch for its next use.
+    const D3D12_RESOURCE_BARRIER built = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->ResourceBarrier(1, &built);
+    return true;
   }
 
   // A buffer's desc (Buffer's committed ones, F2's reserved pools).
@@ -20836,9 +20886,11 @@ class RtScene12 {
     }
     const bool two_sets = scenes_kept_ == 2 || last_scene_making_.valid();
     placed_waits_ = placed_waits_ && (two_sets || LastSceneLeaving());
-    if (!placed_growing_.valid() && !placed_waits_ && uint64_t{placed_written_} * 4 > uint64_t{placed_capacity_} * 3 && placed_capacity_ < placed_limit_) {
+    // The sprite soldiers' boxes stand behind the placed ones, in the same room.
+    if (const uint64_t in_room = uint64_t{placed_written_} + card_descs_;
+        !placed_growing_.valid() && !placed_waits_ && in_room * 4 > uint64_t{placed_capacity_} * 3 && placed_capacity_ < placed_limit_) {
       const auto capacity = static_cast<uint32_t>(std::min<uint64_t>(
-          std::max<uint64_t>(uint64_t{placed_capacity_} * 2, std::bit_ceil(uint64_t{placed_written_} * 2)), placed_limit_));
+          std::max<uint64_t>(uint64_t{placed_capacity_} * 2, std::bit_ceil(in_room * 2)), placed_limit_));
       placed_growing_sets_ = (two_sets ? 2 : 1);
       // The materials' part only beside the rays' own, which the same worker makes.
       const auto materials_fit = [&](uint32_t sets) {
@@ -21365,6 +21417,13 @@ class RtScene12 {
     uint32_t dynamic_triangles_used = 0;  // their numbers behind the still ones' (rt_corner_places.h)
     uint32_t micromap_uvs_used = 0;
     uint64_t cluster_vertices = 0;  // the corners let in (at most TRANSFER_VERTICES, the vertex copy's, until step 8)
+    // The sprite soldiers' captures whose cards get a box each behind the scene's instances (rt_cards.hlsl): their corners' first, their
+    // cards, their record. Without RT_SCENE_SPRITES_EVERY_RAY only the short ray that names a pixel's man meets them (rt_start_place.hlsli
+    // SoldierCardAt), for his sun. Room for them is kept before the placed ones' end is worked out [NV: dxvk-remix rtx_accel_manager.cpp
+    // 1932-1957, as large as the frame's billboards]; at most an eighth of it.
+    std::vector<std::array<uint32_t, 3>> card_runs;
+    uint32_t card_descs = 0;
+    const bool cards_in_rays = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SPRITES_EVERY_RAY) != 0 && geo_normals_ != nullptr;
     uint32_t compact_drawn = 0;
     uint32_t compact_clusters = 0;
     bool compact_masked = false;
@@ -22562,6 +22621,29 @@ class RtScene12 {
         if ((shared.rt_captures[index].flags & dlaa_bridge::RT_DYNAMIC) != 0 && placement.record != UINT32_MAX) {
           placement.record = unit_record++;
         }
+      }
+      if (geo_normals_ != nullptr && ptlas_ == nullptr) {
+        for (uint32_t index = 0; index < capture_count; ++index) {
+          const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
+          const Placement& placement = placements[index];
+          // Without room for its picture's places (`masked`) a card would be a solid square: the sun's alone, as before.
+          if ((capture.flags & dlaa_bridge::RT_STANDING_CARDS) == 0 || placement.record == UINT32_MAX || !placement.masked) continue;
+          const uint32_t cards = capture.vertex_count / 6;
+          const uint32_t taken = std::min(cards, (placed_capacity_ / 8) - card_descs);
+          if (taken != 0) {
+            card_runs.push_back({capture.first_vertex, taken, placement.record});
+          }
+          card_descs += taken;
+          if (taken != cards) {
+            need_missing(capture.flags, NEED_CARD_ROOM, {.draws = 1, .triangles = (cards - taken) * 2, .corners = uint64_t{cards - taken} * 6});
+            if (cards_in_rays && !std::exchange(cards_room_said_, true)) {
+              slow_report_ += std::format("{}[TW ray tracing] Room for {} sprite soldiers in every ray: the others are in the sun's shadow alone.",
+                                          (slow_report_.empty() ? "" : "\n"), placed_capacity_ / 8);
+            }
+          }
+        }
+      } else if (cards_in_rays && !std::exchange(cards_room_said_, true)) {
+        slow_report_ += std::format("{}[TW ray tracing] The partitioned TLAS takes no sprite soldiers' boxes.", (slow_report_.empty() ? "" : "\n"));
       }
       // Each capture's first triangle in the scene data's count (captures start anywhere: placed draws' rows are four
       // texels an instance, so a capture after them is off the vertex texture's threes; read as threes, the grass's UVs
@@ -24285,7 +24367,7 @@ class RtScene12 {
       }
       slot->placed_drawn = placed_drawn;
       const auto place_end =
-          static_cast<uint32_t>(std::min<uint64_t>(uint64_t{instance_count} + placed_drawn + placed_written_ + placed_since, placed_capacity_));
+          static_cast<uint32_t>(std::min<uint64_t>(uint64_t{instance_count} + placed_drawn + placed_written_ + placed_since, placed_capacity_ - card_descs));
       ID3D12Resource* written = placed_instances_[1 - placed_last_].Get();
       const auto to_copy = Transition(written, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
       list->ResourceBarrier(1, &to_copy);
@@ -24597,10 +24679,12 @@ class RtScene12 {
                        .placed = instance_descs != slot->instances->GetGPUVirtualAddress(), .smoke_instances = (smoke_scene ? smoke_instances : 0u), .slot = slot_index,
                        .compact_draws = compact_drawn};
 #endif
+    uint32_t sprites_placed = 0;
     if (ptlas_ == nullptr) {
       // The TLAS from this frame's eye: a copy of the descs, their translations less it (rt_tlas_instances.hlsl). The placed
-      // descs, their keys and the kept ones stay at their places in the world.
-      if (eye_[3] != 0.f && tlas_instances != 0) {
+      // descs, their keys and the kept ones stay at their places in the world. The sprite soldiers' boxes behind them, also
+      // without an eye (nothing off then): only this copy has room for them.
+      if ((eye_[3] != 0.f || card_descs != 0) && tlas_instances != 0) {
         if (!GrowBuffer(std::addressof(eye_instances_), uint64_t{placed_capacity_} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC))) {
           return skip("Ray tracing: no memory for the scene's instances");
         }
@@ -24608,11 +24692,29 @@ class RtScene12 {
         list->SetPipelineState(tlas_instances_pipeline_.Get());
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, instance_descs);
         list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, eye_instances_->GetGPUVirtualAddress());
-        const std::array<uint32_t, 4> from_eye = {std::bit_cast<uint32_t>(eye_[0]), std::bit_cast<uint32_t>(eye_[1]), std::bit_cast<uint32_t>(eye_[2]),
+        const std::array<float, 3> eye = (eye_[3] != 0.f ? std::array{eye_[0], eye_[1], eye_[2]} : std::array<float, 3>{});
+        const std::array<uint32_t, 4> from_eye = {std::bit_cast<uint32_t>(eye[0]), std::bit_cast<uint32_t>(eye[1]), std::bit_cast<uint32_t>(eye[2]),
                                                   tlas_instances};
         list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(from_eye.size()), from_eye.data(), 0);
         const uint32_t groups = (tlas_instances + 63) / 64;
         list->Dispatch(std::min(groups, 65535u), (groups + 65534) / 65535, 1);  // in rows, as rt_place's
+        if (card_descs != 0 && EnsureCardBox(list)) {
+          const D3D12_RESOURCE_BARRIER copied = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = eye_instances_.Get()}};
+          list->ResourceBarrier(1, &copied);
+          Mark(list, L"sprite soldiers");
+          list->SetPipelineState(cards_pipeline_.Get());
+          list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(eye.size()), eye.data(), 0);
+          const uint64_t box = card_box_blas_->GetGPUVirtualAddress();
+          for (const auto& [first_vertex, cards, record] : card_runs) {
+            // A frame that places nothing has kept no room for them.
+            const uint32_t count = std::min(cards, placed_capacity_ - tlas_instances - sprites_placed);
+            const std::array<uint32_t, 6> card_dispatch = {first_vertex, count, record, tlas_instances + sprites_placed,
+                                                           static_cast<uint32_t>(box), static_cast<uint32_t>(box >> 32)};
+            list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(card_dispatch.size()), card_dispatch.data(), 0);
+            list->Dispatch((count + 63) / 64, 1, 1);
+            sprites_placed += count;
+          }
+        }
         const auto to_build = Transition(eye_instances_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         list->ResourceBarrier(1, &to_build);
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
@@ -24629,7 +24731,7 @@ class RtScene12 {
                      .Flags = (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD) != 0)
                                    ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
                                    : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
-                     .NumDescs = tlas_instances,
+                     .NumDescs = tlas_instances + sprites_placed,
                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
                      .InstanceDescs = instance_descs},
           .ScratchAccelerationStructureData = tlas_scratch_->GetGPUVirtualAddress(),
@@ -24641,6 +24743,8 @@ class RtScene12 {
       if (life_) life_->tops[top_build.DestAccelerationStructureData] = scene_;
 #endif
     }
+    card_descs_ = card_descs;
+    cards_met_ = cards_in_rays && sprites_placed != 0;
     if (smoke_scene) {
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC smoke_build = {
           .DestAccelerationStructureData = smoke_tlas_->GetGPUVirtualAddress(),
@@ -25315,14 +25419,14 @@ class RtScene12 {
     const std::array<uint32_t, 12> settings = {
         frame,
         (rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
-                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE | dlaa_bridge::RT_GPU_MICROMAPS
+                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_PROFILE | dlaa_bridge::RT_ONE_AT_A_PLACE | dlaa_bridge::RT_GPU_MICROMAPS
                              | (ao_checkerboard ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)))
             | grass_blocker_cap
             | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             // Not for the boxes alone: with the smoke's map every pixel would shoot an empty smoke ray at the sun.
-            | (((smoke_built || sun_cards_built) && smoke_scene) ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u) | (still_noise ? TRACE_SUN_NOISE_STILL : 0u)
+            | (((smoke_built || sun_cards_built) && smoke_scene) ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u) | (cards_met_ ? TRACE_CARDS_MET : 0u) | (still_noise ? TRACE_SUN_NOISE_STILL : 0u)
             | (denoised_sun ? dlaa_bridge::RT_NRD : 0u) | (denoised_ambient ? TRACE_NRD_AMBIENT : 0u),
         std::bit_cast<uint32_t>(ao_nrd_range ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX)),
         std::clamp(ambient_rays, 1u, 16u),
@@ -26578,7 +26682,7 @@ class RtScene12 {
     BindTables(list, LiveTable());
 #if defined(RENODX_REFERENCE)
     ReferenceRequest(list, {.kind = ReferenceKind::TRACE, .frame = frame, .settings = &settings, .capture_table = slot->table->GetGPUVirtualAddress(),
-                            .instance_descs = instance_descs, .instances = tlas_instances});
+                            .instance_descs = instance_descs, .instances = tlas_instances + sprites_placed});
 #endif
     barriers.clear();
     for (const auto& [resource, used] : textures) {
@@ -28113,7 +28217,8 @@ class RtScene12 {
 #endif
 
   // A capture's record flags (rt_scene.hlsli): alpha-tested leaves, thin cloth and sails (v11), smoke, grass, the ground, a leaves'
-  // mesh (static or placed: LEAF_INSTANCE; a compact draw's flags with RT_DYNAMIC: its swaying copy).
+  // mesh (static or placed: LEAF_INSTANCE; a compact draw's flags with RT_DYNAMIC: its swaying copy). Grass and leaf at once: flat soldiers'
+  // cards, two of whose six corners hold no UV (rt_scene.hlsli RECORD_STANDING_CARDS).
   static uint32_t RecordFlags(const dlaa_bridge::RtCapture& capture, bool masked, uint32_t version) {
     return (masked ? RECORD_MASKED : 0u) | ((version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0) ? RECORD_THIN : 0u)
            | ((capture.flags & (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE)) == (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE) ? RECORD_THIN_TWICE : 0u)
@@ -28122,6 +28227,7 @@ class RtScene12 {
            | ((masked && (capture.flags & dlaa_bridge::RT_SMOKE) != 0) ? RECORD_SMOKE : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SMOKE_CARDS)) == (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SMOKE_CARDS)) ? RECORD_SMOKE_CARDS : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) != 0) ? RECORD_GRASS : 0u)
+           | ((masked && (capture.flags & dlaa_bridge::RT_STANDING_CARDS) != 0) ? RECORD_GRASS | RECORD_LEAF : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u);
   }
 
@@ -30840,6 +30946,7 @@ class RtScene12 {
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
       if (sun_cards_blas_) blas_names[sun_cards_blas_->GetGPUVirtualAddress()] = 0x5303E00000000001ull;
       if (smoke_boxes_blas_) blas_names[smoke_boxes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000002ull;
+      if (card_box_blas_) blas_names[card_box_blas_->GetGPUVirtualAddress()] = 0x5303E00000000003ull;
     }
     QueueRecordingJob(list, stem, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request),
                                    chunks = std::move(chunks), inputs, outputs_kept, outputs, form = recording_.outputs, digest_reads,
@@ -31114,6 +31221,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
   ComPtr<ID3D12PipelineState> smoke_boxes_pipeline_;
   ComPtr<ID3D12PipelineState> tlas_instances_pipeline_;
+  ComPtr<ID3D12PipelineState> cards_pipeline_;
   // A BLAS of the frame's dynamic draws, refitted: in place, or while the last frame's scene is kept from the buffer `written` last into
   // the other one [NV: RTXDI FullSample SampleScene.cpp:171-180, :271-306]; its draws' layout at its last build (each draw's
   // vertices, bit 31: alpha-tested; the drawn grass's with each draw's key after them), refits since, the frame that last
@@ -31144,6 +31252,12 @@ class RtScene12 {
   uint32_t smoke_boxes_frame_ = UINT32_MAX;
   bool smoke_cards_held_ = false;
   std::array<uint32_t, 2> smoke_store_said_ = {};
+  // The sprite soldiers' box (rt_cards.hlsl): one BLAS for every card, built once from the AABB beside it (EnsureCardBox).
+  ComPtr<ID3D12Resource> card_box_blas_;
+  ComPtr<ID3D12Resource> card_box_corners_;
+  uint32_t card_descs_ = 0;        // the last trace's boxes: the placed room grows by them too
+  bool cards_met_ = false;         // its rays meet them (TRACE_CARDS_MET)
+  bool cards_room_said_ = false;   // cards past the room, or the partitioned TLAS: said once
   bool clusters_ = false;  // Mega Geometry's cluster operations for the units
   uint32_t cluster_limit_ = MAX_CLUSTERS;  // the most a frame (CLUSTER_TIERS)
   // A refused growth of the room: for what nothing stands in for, and ahead of need or for plants with a still copy.

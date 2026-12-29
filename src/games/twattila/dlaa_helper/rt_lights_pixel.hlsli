@@ -90,6 +90,10 @@
       }
     }
     TileReach(front, reached);
+    if (any(reached != 0u)) {
+      KnowSoldier(face);
+      start_card = face.soldier - 1u;
+    }
   }
   GroupMemoryBarrierWithGroupSync();
   TileList(index, count, tiled);

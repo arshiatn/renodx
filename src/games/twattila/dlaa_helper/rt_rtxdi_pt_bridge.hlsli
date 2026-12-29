@@ -804,36 +804,43 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
   return true;
 #endif
   if (light_sample.light == PT_PICKED_SKY) return RAB_GetConservativeVisibility(surface, RAB_LightSamplePosition(light_sample));
+  KnowSoldier(surface.face);
+  const uint card_before = start_card;
+  start_card = surface.face.soldier - 1u;
   const float begin = RayBegin(surface.face, REUSE_RAY_OFFSET);
+  bool reaches;
   if (light_sample.light == PT_SUN_LIGHT) {
     const float3 toward_sun = normalize(light_sample.position - surface.position);
     const float3 front = RayStart(surface.origin, surface.face, toward_sun);
 #if defined(RT_HIT_MATERIALS) && defined(MUTANT_SLOT_START_FRONT)
-    return SunReaches(front, front, surface.normal, toward_sun, begin);  // tests only
+    reaches = SunReaches(front, front, surface.normal, toward_sun, begin);  // tests only
 #else
-    return SunReaches(front, RayStart(surface.behind, surface.face, toward_sun), PT_SIDE_NORMAL(surface), toward_sun, begin);
+    reaches = SunReaches(front, RayStart(surface.behind, surface.face, toward_sun), PT_SIDE_NORMAL(surface), toward_sun, begin);
 #endif
-  }
-  float light_distance = distance(light_sample.position, surface.origin);
-  float3 direction = (light_sample.position - surface.origin) / max(light_distance, 1e-6f);
+  } else {
+    float light_distance = distance(light_sample.position, surface.origin);
+    float3 direction = (light_sample.position - surface.origin) / max(light_distance, 1e-6f);
 #if defined(RT_HIT_MATERIALS)
-  // As SlotStart; nothing goes through a primary.
+    // As SlotStart; nothing goes through a primary.
 #if defined(MUTANT_SLOT_START_FRONT)
-  const bool at_back = false;  // tests only
+    const bool at_back = false;  // tests only
 #else
-  const bool at_back = !RAB_IsSurfaceValid(surface) && SlotBehind(surface.slot & PT_SLOT_KIND, surface.normal, surface.face_normal, direction);
+    const bool at_back = !RAB_IsSurfaceValid(surface) && SlotBehind(surface.slot & PT_SLOT_KIND, surface.normal, surface.face_normal, direction);
 #endif
-  float3 start = at_back ? surface.behind : surface.origin;
+    float3 start = at_back ? surface.behind : surface.origin;
 #else
-  float3 start = LitFrom(surface.origin, surface.behind, surface.normal, surface.transmittance, direction);
+    float3 start = LitFrom(surface.origin, surface.behind, surface.normal, surface.transmittance, direction);
 #endif
-  if (any(surface.face.normal != 0.f)) {  // a drawn place: aimed again from where the ray leaves
-    start = RayStart(start, surface.face, direction);
-    direction = light_sample.position - start;
-    light_distance = length(direction);
-    direction /= max(light_distance, 1e-6f);
+    if (any(surface.face.normal != 0.f)) {  // a drawn place: aimed again from where the ray leaves
+      start = RayStart(start, surface.face, direction);
+      direction = light_sample.position - start;
+      light_distance = length(direction);
+      direction /= max(light_distance, 1e-6f);
+    }
+    reaches = LightReaches(start, direction, light_distance, begin);
   }
-  return LightReaches(start, direction, light_distance, begin);
+  start_card = card_before;
+  return reaches;
 }
 
 // How far short of a vertex its visibility ray stops: NVIDIA's 2 mm.
@@ -860,8 +867,10 @@ static float pt_drawn_chance = 0.f;      // and the chance its surface's pick ha
 // A reconnection segment's visibility: from the surface's ray origin (the back one toward a point behind a leaf) to the
 // vertex at `position`; the sky's vertex (RAB_DISTANT_LIGHT_DISTANCE) is open when nothing lies within a ray's reach.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility (the position form,
-// PT\SpatialResampling.hlsli:159, PT\TemporalResampling.hlsli:244).
-bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
+// PT\SpatialResampling.hlsli:159, PT\TemporalResampling.hlsli:244), with the vertex's stored normal `vertex_normal`, which those calls leave out:
+// a flat soldier's own card is passed over at both ends (rt_scene.hlsli EndOn). The passes name it so round the library's resampling, behind
+// its HybridShift.hlsli, whose call is the light sample's form above.
+bool PtVertexVisible(RAB_Surface surface, float3 position, float3 vertex_normal) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
@@ -869,6 +878,8 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   if (pt_way_back_known) return true;
 #endif
   position = EyePlace(position);
+  KnowSoldier(surface.face);
+  start_card = surface.face.soldier - 1u;
 #if defined(MUTANT_LEAF_START)
   const float3 side = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
 #elif defined(MUTANT_VERTEX_START_UNDER)
@@ -892,7 +903,10 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #if defined(MUTANT_FAR_END_RELATIVE)
   return !SURFACE_OCCLUDED_FROM(start, direction, begin, vertex_distance * 0.9985f);  // tests only: RTXPT's end, 30 cm short at 200 m
 #endif
-  return !SURFACE_OCCLUDED_FROM(start, direction, begin, max(begin, vertex_distance - PT_VERTEX_CLEARANCE));
+  EndOn(position, vertex_normal);
+  const bool blocked = SURFACE_OCCLUDED_FROM(start, direction, begin, max(begin, vertex_distance - PT_VERTEX_CLEARANCE));
+  ends_on_card = false;
+  return !blocked;
 }
 
 // The light a reconnected vertex at `position` sends (`radiance`) as `surface` takes it: its lobe's base colour / pi x
@@ -1070,7 +1084,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     if (previous) {
       surface.face = FaceBefore(pixel);
     } else {
-      surface.face = DrawnFaceOf(geo_normals[pixel]);
+      surface.face = DrawnFaceOf(geo_normals[pixel], at, 0u);
     }
   }
   const bool drawn = any(surface.face.normal != 0.f);
@@ -1152,7 +1166,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     surface.position = pt_today.position;
     surface.origin = pt_today.origin;
     surface.behind = pt_today.behind;
-    surface.face = pt_today.face;
+    surface.face = pt_today.face;  // its flat soldier with it: today's man stands there now, not last frame's
     surface.face_normal = pt_today.face_normal;
     surface.view_direction = pt_today.view_direction;
     if (PtShines(surface)) {
@@ -1546,7 +1560,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     SER_BEGIN
     ctx.BeginPathState();
-    const RAB_Surface from = ctx.GetIntersectionSurface();
+    RAB_Surface from = ctx.GetIntersectionSurface();
     const bool primary = RAB_IsSurfaceValid(from);
     RTXDI_BrdfRaySample ray_sample = RTXDI_EmptyBrdfRaySample();
     const bool shiny = primary && PtShines(from);
@@ -1690,8 +1704,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ctx.SetContinuationRay(segment);
       if (!ctx.AnalyzePathReconnectibilityBeforeTrace()) break;
     }
+    KnowSoldier(from.face);
+    start_card = from.face.soldier - 1u;
     TRACE_SURFACE(query, ray)
-    const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
 #if defined(RT_HIT_MATERIALS)
     cone = ScatteredCone(cone, mirrored ? 1e30f : ray_sample.outPdf, lobe_roughness, lobe_share);
     if (hit) ConeReaches(query.CommittedRayT(), cone);
@@ -1731,7 +1747,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     if (hit) {
       // RTXPT's one point at the vertex, its face normal and error scale for the starts, as PathRadiance's (R-1974).
       surface_point = HitSurfacePoint(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
-                                      query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.Direction);
+                                      query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.Direction, HIT_CARD(query));
       payload.hit_distance = query.CommittedRayT();
     }
     if (primary && !sharp) {
@@ -2034,6 +2050,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     surface.face_normal = surface_point.face_normal;
     surface.view_direction = -ctx.GetContinuationRay().Direction;
+    surface.face.soldier = HIT_CARD(query) + 1u;  // a flat soldier's hit: the rays that leave it pass over his card
 #if defined(PATH_PROBE)
     if (ProbeFurnace()) {
       // K-U9-0's furnace (rt_pt_bridge_lab.hlsl sets probe_running): rt_path.hlsli PROBE_FURNACE's, every
@@ -2066,7 +2083,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
 #endif
 #if defined(PT_BODY_POINTS)
-    if (initial) {
+    // A flat soldier's box is no body: it turns with every ray and stands in no table of last frame's.
+    if (initial && HIT_CARD(query) == NO_CARD) {
       const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
       const uint first_cluster = body_map.Load(BODY_MAP_FIRST_CLUSTER_RECORD);
       const uint w = PT_BODY_MOVES | (surface_point.turned ? PT_BODY_BACK : 0u);

@@ -64,8 +64,11 @@ float2 SmokeOnShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, float3 
     ray.Direction = direction;
     ray.TMin = RayBegin(surface.face, PATH_RAY_TMIN);
     ray.TMax = max(PT_REACH, SMOKE_SKY_WAY);  // rt_rtxdi_pt_bridge.hlsli RAB_PathTrace: a mirror's end; the hit is the nearest one either way
+    KnowSoldier(surface.face);
+    start_card = surface.face.soldier - 1u;
     TRACE_SURFACE(query, ray)
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
+    start_card = NO_CARD;
+    if (query.CommittedStatus() == COMMITTED_NOTHING) break;
     range = min(query.CommittedRayT(), SMOKE_SKY_WAY);
   }
   return left;

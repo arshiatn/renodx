@@ -103,10 +103,13 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
   DrawnFace face = FaceToward(surface.face, surface.normal, direction, surface.transmittance);
   start = RayStart(start, face, direction);
   const float t_min = RayBegin(face, PATH_RAY_TMIN);
+  if (any(arriving > 0.f)) KnowSoldier(face);
+  start_card = face.soldier - 1u;
   if (any(arriving > 0.f)
       && (UnderFace(face, direction) || !FirstSkyOpen(start, direction, sky_range, t_min) || SURFACE_OCCLUDED_FROM(start, direction, t_min, sky_range))) {
     arriving = 0.f;
   }
+  start_card = NO_CARD;
   // The smoke on the final ray's way, as on a torch's (TorchSmokeLeft, its number is free here: one pick a pixel), to the paths' own end of the sky
   // and seen from where theirs is (rt_path.hlsli SMOKE_SKY_WAY, SmokeLeft): in the frames in which the paths bring this sky they dim it by the same
   // smoke (rt_pt_final.hlsl) [NV: RTXDI fdbd9b3 ShadingHelpers.hlsli:80-96, RAB_VisibilityTest.hlsli:82-139].

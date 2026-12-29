@@ -106,12 +106,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         ray.TMax = VisibilityReach(light_distance, SHADE_RAY_OFFSET);
         TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)
         bool in_air = true;
-        if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+        if (query.CommittedStatus() == COMMITTED_NOTHING) {
           // The brightness is the number `whole` takes too, so both averages round alike in their half floats: where no torch is hidden their
           // quotient stays 1. Out of three colours, each with a rounding of its own, it came to .976.
           const float3 colour = picked_light * (total * held / picked_weight);
           light = float3(total * held, 0.5f * (colour.r - colour.b), 0.5f * colour.g - 0.25f * (colour.r + colour.b));
-        } else {
+        } else if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {  // a flat soldier's card hides the torch too, and is no ground
           in_air = !UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedTriangleFrontFace());
         }
         if (in_air) whole = total * held;  // a blocked ray keeps it: that is the shadow
@@ -137,7 +137,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       ray.Direction = normalize(toward_sun.xyz + DiskPoint(toward_sun.xyz, sun_cone, disk));
       ray.TMin = 0.f;
       ray.TMax = AIR_SUN_RANGE;
+      sun_cards_only = true;  // SunCardsBlock below asks the flat soldiers' own cards, turned to the sun
       TRACE_NEAREST_REACHING(sun_query, ray, NO_GRASS_SMOKE)
+      sun_cards_only = false;
       if (sun_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         sunlit = UnderGround(sun_query.CommittedInstanceID() + sun_query.CommittedGeometryIndex(), sun_query.CommittedTriangleFrontFace()) ? 0.f : float2(0.f, 1.f);
       } else if (SunCardsBlock(at, ray.Direction, AIR_SUN_RANGE)) {

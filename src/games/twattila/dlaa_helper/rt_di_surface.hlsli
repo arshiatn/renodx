@@ -290,8 +290,16 @@ bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
 #if defined(DI_GRADIENT)
   if (!last)
 #endif
-  return !OCCLUDED_KIND_A_FROM(start, to_point / max(reach, 1e-6f), RayBegin(face, SHADE_RAY_OFFSET),
-                               any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  {
+    KnowSoldier(face);  // the quick ray below meets no flat soldier
+    const uint card_before = start_card;
+    start_card = face.soldier - 1u;
+    const bool blocked = OCCLUDED_KIND_A_FROM(start, to_point / max(reach, 1e-6f), RayBegin(face, SHADE_RAY_OFFSET),
+                                              any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET),
+                                              NO_GRASS_SMOKE);
+    start_card = card_before;
+    return !blocked;
+  }
 #endif
 #if defined(DI_CONSERVATIVE) || defined(DI_GRADIENT)
   // RTXDI's conservative ray, the initial samples' and the reuse passes' (build.ps1; the shading's ray above is exact): the
