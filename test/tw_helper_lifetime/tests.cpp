@@ -1788,6 +1788,8 @@ int CardsTest() {
     if (start != 0) {
       bridge_api::Shutdown();
       CheckClosed();
+      // Each start is a game session of its own: no loss of the last one's.
+      SetEnvironmentVariableW(bridge_api::internal::RayLossesName().c_str(), nullptr);
     }
     SetEnvironmentVariableW(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL", L"1");
     Check(bridge_api::Prepare(game.device.Get(), WIDTH, HEIGHT), "DLSS's set alone");
