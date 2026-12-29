@@ -4811,7 +4811,7 @@ class RtScene12 {
       hit_materials_.Load(kept);
       if (!MapPools(std::array<PoolWant, 2>{{{.region = POOL_STATIC_CORNERS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES},
                                              {.region = POOL_BLENDS, .end = hit_materials_.BlendBytes()}}},
-                    "the hits' materials")) {
+                    "the hits' materials", HeapAllowance{})) {
         *why = "no memory for the hits' materials' pools";
         return false;
       }
