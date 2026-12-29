@@ -165,10 +165,11 @@
 //    request always told to have had it; the exact ray, or the memory's, without the reach; its history not counted as moved; the
 //    receiver's cosine left out; a wrong density in the target; the own ray without the receiver's scale.
 //    The map (rt_env.hlsli) in both its forms: as it is, with a lobe of 40 times the sky around it, and in the Game's Look: the same bars against
-//    the same rays, and in the first the try beside the ray less noisy than the ray alone. The tiles: 131,072 picks of the bright map against its
-//    importance (chi-square over 32 x 32 blocks of it, |z| <= 4), each pick's number one over its texel's share, no word beside their part of the
-//    buffer written. Mutants: the sample's density a whole sphere's; the map's chance 1 for the surface ray; the map's pick joined twice, or not at
-//    all; its tiles read from the torches' part; never made; made of another map.
+//    the same rays, and in the first the try beside the ray less noisy than the ray alone; the try in every second frame alone (OP-559). The
+//    tiles: 131,072 picks of the bright map against its importance (chi-square over 32 x 32 blocks of it, |z| <= 4), each pick's number one over
+//    its texel's share, no word beside their part of the buffer written. Mutants: the sample's density a whole sphere's, in every frame and, as
+//    FullSample has it, in those without the map's try; the map's chance 1 for the surface ray; the map's pick joined twice, or not at all; its
+//    tiles read from the torches' part; never made; made of another map, which the look at the tiles alone sees too.
 //    TW_RT_DI_BEFORE=<repository>: its four passes give the same bits without DI_SKY.
 //    And on cloth that light goes through (LIGHT_SURFACE_SHEET), the floor itself, open above and below, half of the 29 torches under it: the sky is
 //    t x the one below + (1 - t) x the one above, by the game's formula; the torches as sheet_truth.hlsli has them; the sun the front's. Also as it
@@ -2073,6 +2074,7 @@ int main(int argc, char** argv) {
       bool below = false;       // the light part of the sky is the one below; its truth is rays too
       bool turned = false;      // turned_surface; its truth is rays, so never `open`
       const SkyMap* map = nullptr;       // the sky's map, its tiles made each frame; none: the game's cube and the surface ray alone
+      uint32_t map_every = 1;            // a try of it in each so many frames, by the surface ray alone in the others
       bool ray_alone = false;            // with it, but without a try of it
       const SkyMap* tiles_of = nullptr;  // planted: the tiles made of this one
       bool no_tiles = false;             // planted: the tiles never made
@@ -2167,11 +2169,12 @@ int main(int argc, char** argv) {
       for (uint32_t frame = 1; ran && frame <= (tw_test::TranslatesAhead() ? 1u : SETTLE + (arm.every * arm.frames)); ++frame) {
         const bool sky_here = has_sky(frame);
         const DiPreset set = (arm.torches == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED;
-        const DiPreset sky_set = (arm.map != nullptr && !arm.ray_alone) ? set : SurfaceRayAlone(set);
+        const bool map_here = arm.map != nullptr && !arm.ray_alone && frame % arm.map_every == 0;
+        const DiPreset sky_set = (map_here ? set : SurfaceRayAlone(set));
         const RTXDI_Parameters settings = MakeDiParameters(sky_here ? sky_set : WithoutSky(set), HISTORY_R, 0,
                                                            {.reservoirs = layout, .arrays = arrays(), .permutation_random = frame * 2654435761u});
         const uint32_t di_flags = DI_SUN | ((frame == 1) ? 0u : DI_HISTORY) | (sky_here ? DI_SKY : 0u) | ((has_sky(frame - 1) || arm.last_told) ? DI_SKY_LAST : 0u);
-        if (arm.map != nullptr && !arm.no_tiles) {
+        if (map_here && !arm.no_tiles) {
           set_constants(&tiles, frame, di_flags, RECONSTRUCTED);
           ran = dispatch(&tiles, 1024 / 256, 128);
         }
@@ -2263,7 +2266,7 @@ int main(int argc, char** argv) {
     };
     ID3D12Resource* const open_floor = floor_scene.tlas.Get();
     ID3D12Resource* const shaded = shade_scene.tlas.Get();
-    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, CLOTH_TURNED, CLOTH_LOW_CARDS, CLOTH_LIT_BELOW, BRIGHT_MAP, BRIGHT_RAY, LOOK_MAP, ARMS };
+    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, CLOTH_TURNED, CLOTH_LOW_CARDS, CLOTH_LIT_BELOW, BRIGHT_MAP, BRIGHT_RAY, LOOK_MAP, MAP_COMES, ARMS };
     const std::array<Arm, ARMS> arms = {{
         {.name = "an open floor, 29 torches, the learned scale", .torches = 29, .tlas = open_floor, .open = true, .learned = true},
         {.name = "a wall and cards, no torch", .torches = 0, .tlas = shaded},
@@ -2281,6 +2284,7 @@ int main(int argc, char** argv) {
         {.name = "the sky's map, bright on one side, 3 torches", .torches = 3, .tlas = shaded, .map = &bright_map},
         {.name = "the same map by the surface ray alone", .torches = 3, .tlas = shaded, .map = &bright_map, .ray_alone = true},
         {.name = "the sky's map in the Game's Look, no torch", .torches = 0, .tlas = shaded, .map = &look_map},
+        {.name = "the bright map in every second frame, 3 torches", .torches = 3, .tlas = shaded, .map = &bright_map, .map_every = 2},
     }};
     std::array<Found, ARMS> right;
     bool part41 = true;
@@ -2311,14 +2315,14 @@ int main(int argc, char** argv) {
       std::printf("%s 41 a frame's noise under the bright map on open ground: %.3f with the map's own try, %.3f by the surface ray alone (must be more)\n", calmer ? "PASS" : "FAIL",
                   right[BRIGHT_MAP].noise[GROUND], right[BRIGHT_RAY].noise[GROUND]);
     }
-    // The tiles by themselves.
-    {
+    // The tiles by themselves; then, planted, another map's judged by this one's chances.
+    for (const SkyMap* const made_of : {&bright_map, &look_map}) {
       constexpr uint32_t UNTOUCHED = 0xA5A5A5A5u;
       constexpr uint32_t BLOCK = 32;
       const std::vector<uint32_t> before(size_t{SKY_PICKS} * 3 * 2, UNTOUCHED);
       const ComPtr<ID3D12Resource> picks = default_buffer(before.data(), before.size() * sizeof(uint32_t));
       std::map<std::string, Bound> bound = {{"regir_cells", {picks.Get(), DXGI_FORMAT_R32G32_UINT, SKY_PICKS * 3}}};
-      bind_map(bright_map, &bound);
+      bind_map(*made_of, &bound);
       Pass tiles;
       CHECK(make_pass(ours[TILES], &tiles));
       bind_pass(&tiles, bound);
@@ -2359,9 +2363,10 @@ int main(int argc, char** argv) {
       const double z = (chi_square - freedom) / std::sqrt(2.0 * freedom);
       const double least = std::ranges::min(expected);
       const bool drawn = outside == 0 && wrong == 0 && least >= 5.0 && std::abs(z) <= 4.0;
-      part41 = part41 && drawn;
-      std::printf("%s 41 the sky's tiles: %u picks, %zu without one over their texel's share, z %.2f over %zu blocks (the least expects %.1f), %zu words beside them written\n",
-                  drawn ? "PASS" : "FAIL", SKY_PICKS, wrong, z, expected.size(), least, outside);
+      const bool passed = drawn == (made_of == &bright_map);
+      part41 = part41 && passed;
+      std::printf("%s 41 the sky's tiles%s: %u picks, %zu without one over their texel's share, z %.2f over %zu blocks (the least expects %.1f), %zu words beside them written\n",
+                  passed ? "PASS" : "FAIL", made_of == &bright_map ? "" : ", mutant (made of another map; must fail)", SKY_PICKS, wrong, z, expected.size(), least, outside);
     }
     constexpr size_t EVERY_PASS = 5;
     constexpr size_t NO_PASS = 6;
@@ -2377,7 +2382,7 @@ int main(int argc, char** argv) {
     constexpr const char* JOINED = "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);";
     constexpr const char* MAP_JOINED = "RTXDI_CombineDIReservoirs(joined, map_pick, RTXDI_GetNextRandom(rng), map_pick.targetPdf);";
     static const SkyMap* const other_map = &look_map;
-    const std::array<Fault, 25> FAULTS = {{
+    const std::array<Fault, 26> FAULTS = {{
         {"the sky joined twice", WALLS, 0, L"rt_di_initial.hlsli", JOINED,
          "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf); RTXDI_CombineDIReservoirs(joined, sky_pick, 0.5f, sky_pick.targetPdf);"},
         {"its index the sun's", WALLS, 0, L"rt_di_initial.hlsli", "sky_alone.environmentLightParams.lightIndex = SKY_LIGHT;", "sky_alone.environmentLightParams.lightIndex = SUN_LIGHT;"},
@@ -2399,6 +2404,8 @@ int main(int argc, char** argv) {
         {"the sky behind cloth from as far off as the torches", CLOTH_LOW_CARDS, EVERY_PASS, BRIDGE, "(sky ? distance(start, surface.position) : SurfaceOffset(surface.depth))", "SurfaceOffset(surface.depth)"},
         {"cloth without a memory: the front's sky, whole", CLOTH, 3, L"rt_di_shade.hlsl", "< surface.transmittance) normal", "< 0.f) normal"},
         {"a whole sphere's density in the sample", BRIGHT_MAP, EVERY_PASS, BRIDGE, "light_sample.solid_angle_pdf = SKY_TEXEL_DENSITY;", "light_sample.solid_angle_pdf = 0.0795774715f;"},
+        {"a whole sphere's density in the frames without the map's try", MAP_COMES, EVERY_PASS, BRIDGE, "light_sample.solid_angle_pdf = SKY_TEXEL_DENSITY;",
+         "light_sample.solid_angle_pdf = (di_settings.initialSamplingParams.environmentMapImportanceSampling != 0u) ? SKY_TEXEL_DENSITY : 0.0795774715f;"},
         {"the map's chance 1 for the surface ray", BRIGHT_MAP, 0, BRIDGE, "EnvPdf(direction) / SKY_TEXEL_DENSITY : 1.f", "1.f : 1.f"},
         {"the map's pick joined twice", BRIGHT_MAP, 0, L"rt_di_initial.hlsli", MAP_JOINED,
          "RTXDI_CombineDIReservoirs(joined, map_pick, RTXDI_GetNextRandom(rng), map_pick.targetPdf); RTXDI_CombineDIReservoirs(joined, map_pick, 0.5f, map_pick.targetPdf);"},
