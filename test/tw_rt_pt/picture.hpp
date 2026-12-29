@@ -231,6 +231,13 @@ struct BodyPose {
 
   bool operator==(const BodyPose&) const = default;
 };
+// What Picture::WriteCluster stands there. CUT: a soldier's, his upper part cut off at a height that each step changes (rt_scene.hlsli StandsAt).
+// LEAVES: a masked plant, half of it holes, in stripes that each step moves. CARD: no cluster but a flat far soldier's box with one card
+// (rt_cards.hlsl), of whose eight pictures some are clear, other ones after each step.
+enum class ClusterLook : uint8_t { SOLID,
+                                   CUT,
+                                   LEAVES,
+                                   CARD };
 inline constexpr std::array<double, 3> BOX_CORNER = {2., 0., 2.};
 inline constexpr std::array<double, 3> BOX_SIZE = {3., 2.5, 3.};
 inline constexpr uint32_t BODY_INSTANCE = 1;  // the first body's place in the TLAS; the ground and the walls are 0
@@ -641,7 +648,8 @@ class Picture {
       maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
     }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
-    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, std::bit_cast<uint32_t>(sun_cone_), 0, std::bit_cast<uint32_t>(lamp_radius_), 0, 0, proof_gain};
+    constexpr uint32_t CARDS_MET = 1024;      // the same
+    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, (micromaps ? LEAF_MICROMAPS : 0u) | (cluster_look_ == ClusterLook::CARD ? CARDS_MET : 0u), 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, std::bit_cast<uint32_t>(sun_cone_), 0, std::bit_cast<uint32_t>(lamp_radius_), 0, 0, proof_gain};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
     std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},
@@ -759,18 +767,34 @@ class Picture {
   }
   // The box as `pose` has it (its axes kept) as a compact cluster: its corners written anew at their places in the world, into one of two
   // pieces in turn (rt_scene_pieces.hlsli), under one of two records in turn. The other record's place is today's piece too, so whoever asks
-  // last frame's record by today's places gets today's corners. With the next PlaceBodies.
+  // last frame's record by today's places gets today's corners. With the next PlaceBodies. `step`: what of its `look` changes.
   uint32_t ClusterTriangle() const { return Triangles(); }
   uint32_t ClusterRecord() const { return CLUSTER_RECORD + cluster_turn_; }
-  bool WriteCluster(const BodyPose& pose) {
+  bool WriteCluster(const BodyPose& pose, ClusterLook look = ClusterLook::SOLID, uint32_t step = 0) {
+    const auto half = [](double value) { return uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(value))}; };
     const uint32_t count = sheet_triangle_ - box_triangle_;
     std::vector<float> cluster_corners(corners_.begin() + (size_t{box_triangle_} * 9), corners_.begin() + (size_t{sheet_triangle_} * 9));
     std::vector<Row4> piece(CLUSTER_FIRST_VERTEX, Row4{});
+    std::vector<uint32_t> fourth(cluster_corners.size() / 3);
     for (size_t corner = 0; corner < cluster_corners.size(); corner += 3) {
       const Vector p = {cluster_corners[corner], cluster_corners[corner + 1], cluster_corners[corner + 2]};
       for (size_t axis = 0; axis < 3; ++axis) cluster_corners[corner + axis] = (pose.rows[axis][0] * p[0]) + (pose.rows[axis][1] * p[1]) + (pose.rows[axis][2] * p[2]) + pose.rows[axis][3];
+      if (look == ClusterLook::CUT) {
+        fourth[corner / 3] = std::bit_cast<uint32_t>(static_cast<float>(((step & 1u) != 0 ? 0.75 : 0.45) - ((p[1] - BOX_CORNER[1]) / BOX_SIZE[1])));
+      } else if (look == ClusterLook::LEAVES) {
+        fourth[corner / 3] = half((0.8 * (p[0] - BOX_CORNER[0] + p[1] + p[2] - BOX_CORNER[2])) + (0.25 * (step & 3u))) | (half(0.5) << 16);
+      }
     }
-    for (size_t corner = 0; corner < cluster_corners.size(); corner += 3) piece.push_back({cluster_corners[corner], cluster_corners[corner + 1], cluster_corners[corner + 2], 0.f});
+    if (look == ClusterLook::CARD) {
+      // A's UV (the low left of the picture the sun sees), CARD_CELL (a picture's size), CARD_TURN (which picture that is; how deep he is: 0).
+      fourth.assign(6, 0);
+      cluster_corners.resize(18);
+      fourth[0] = half(0.125) | (half(0.5) << 16);
+      fourth[1] = half(0.25) | (half(0.25) << 16);
+      fourth[5] = (step & 7u) << 26;
+    }
+    for (size_t corner = 0; corner < cluster_corners.size(); corner += 3) piece.push_back({cluster_corners[corner], cluster_corners[corner + 1], cluster_corners[corner + 2], std::bit_cast<float>(fourth[corner / 3])});
+    cluster_look_ = look;
     cluster_turn_ ^= 1u;
     pieces_[cluster_turn_] = gpu_->Upload(piece.data(), piece.size() * sizeof(Row4));
     added[std::format("scene_pieces[{}]", twattila::dlaa_helper::CORNER_STREAMED_PIECE + cluster_turn_)] = {.resource = pieces_[cluster_turn_].Get(), .elements = static_cast<UINT>(piece.size() * 4)};
@@ -783,13 +807,28 @@ class Picture {
     gpu_->List()->CopyBufferRegion(position_pool_.Get(), twattila::dlaa_helper::CORNER_PLACES_OFFSET + (CLUSTER_RECORD * 8), places_.Get(), CLUSTER_RECORD * 8, 2 * 8);
     if (!gpu_->Execute()) return false;
     SetRecords();
+    if (look == ClusterLook::CARD) {
+      // The box from -1 to 1 where the body's stands: as wide as the card needs at every side (RtSpriteBox), upright.
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double middle = BOX_CORNER[axis] + (0.5 * BOX_SIZE[axis]);
+        card_box_[axis] = {};
+        card_box_[axis][axis] = static_cast<float>(0.5 * BOX_SIZE[axis] * pose.rows[axis][axis]);
+        card_box_[axis][3] = static_cast<float>((pose.rows[axis][axis] * middle) + pose.rows[axis][3]);
+      }
+      constexpr D3D12_RAYTRACING_AABB BOX = {-1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
+      const ComPtr<ID3D12Resource> box = gpu_->Upload(&BOX, sizeof(BOX));
+      const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS,
+                                                       .AABBs = {.AABBCount = 1, .AABBs = {.StartAddress = box->GetGPUVirtualAddress(), .StrideInBytes = sizeof(BOX)}}};
+      return Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry}, &cluster_);
+    }
     const ComPtr<ID3D12Resource> built_from = gpu_->Upload(cluster_corners.data(), cluster_corners.size() * 4);
-    return BuildMesh(0, count, &cluster_, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE, nullptr, built_from.Get());
+    return BuildMesh(0, count, &cluster_, look == ClusterLook::SOLID ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE, nullptr, built_from.Get());
   }
   static constexpr uint32_t NEXT_TRIANGLE_RECORD = 4;  // tests only: the box's, one triangle on
 
   void DropCluster() {
     cluster_ = nullptr;
+    cluster_look_ = ClusterLook::SOLID;
   }
   // The sheet hung up as one of the kinds above, or taken down (0).
   bool HangSheet(uint32_t sheet) {
@@ -1011,7 +1050,10 @@ class Picture {
     for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
       records[MOVING_RECORD + row] = {0xFFFFFFFFu, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (row * LEAF_COLUMNS * 2), HOLED, cutoff};
     }
-    records[ClusterRecord()] = {0, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (LEAF_ROWS * LEAF_COLUMNS * 2), 0, 0};
+    // rt_scene.hlsli's words: RECORD_SEVERED; RECORD_MASKED; RECORD_MASKED, RECORD_GRASS and RECORD_LEAF, a flat soldier's.
+    const std::array<std::array<uint32_t, 2>, 4> looks = {{{0, 0}, {0, 0x80000000u}, {HOLED, cutoff}, {HOLED_MASK | (25u << 16), cutoff}}};
+    const auto [mask, limit] = looks[static_cast<size_t>(cluster_look_)];
+    records[ClusterRecord()] = {0, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (LEAF_ROWS * LEAF_COLUMNS * 2), mask, limit};
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
@@ -1098,7 +1140,13 @@ class Picture {
     }
     if (cluster_ != nullptr) {
       D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = ClusterRecord(), .InstanceMask = 1u, .AccelerationStructure = cluster_->GetGPUVirtualAddress()};
+      if (cluster_look_ == ClusterLook::LEAVES) {
+        instance.InstanceMask = 4u;
+      }
       for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
+      if (cluster_look_ == ClusterLook::CARD) {
+        std::memcpy(instance.Transform, card_box_.data(), sizeof(instance.Transform));
+      }
       instances_.push_back(instance);
     }
     // `instances_` stay from the map's origin, as the helper keeps its rows.
@@ -1121,6 +1169,8 @@ class Picture {
   std::vector<float> corners_;
   ComPtr<ID3D12Resource> beside_;       // corners_beside's
   uint32_t cluster_turn_ = 0;
+  ClusterLook cluster_look_ = ClusterLook::SOLID;
+  std::array<Row4, 3> card_box_ = {};  // ClusterLook::CARD's rows
   std::vector<uint32_t> uvs_;             // the leaves with holes', then SLANTED_LEAVES'
   uint32_t slanted_uv_ = 0;               // where they begin
   static constexpr uint32_t LEAF_ROWS = 4;
