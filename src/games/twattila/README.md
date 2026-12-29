@@ -18,7 +18,6 @@
     at Game's Look.
   - Gone, for every torch counts now: **Importance-Sampled Torch Shadows**, **Steady Torch Shadows**, **Torch and Fire Shadow Lights** and
     **Torch and Fire Shadow Range**.
-  - While it is on, Smoke Light rests while Torch Light is at Real.
 - New (64-bit): **Keep Last Frame's Scene** (Ray Tracing; Off / On; default On): remembers where everything stood one frame ago, as NVIDIA's RTXDI
   does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory, turns itself off when memory
   runs low, and makes room for the torches first. It works only without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
