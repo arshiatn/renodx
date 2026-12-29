@@ -277,6 +277,8 @@ class Picture {
   HalfThin half_thin = HalfThin::NONE;  // for CreateRoom and CreateUnderSky
   bool ground_below = false;            // with half_thin under CreateUnderSky's: the open ground at y `ground_height`
   float ground_height = 0.f;
+  std::vector<float> water_heights;     // under CreateUnderSky's: level sheets everywhere, lowest first, which rays for water alone meet (rt_scene.hlsli WATER_AT_HITS)
+  std::optional<float> plate_height;    // and a level plate of 4 m there
   std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
@@ -464,6 +466,15 @@ class Picture {
     } else if (scene == SkyScene::HOUSE) {
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {0.f, 0.f, 60.f});
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {-60.f, 0.f, 0.f});
+    }
+    if (plate_height) {
+      Quad({-2.f, *plate_height, -2.f}, {0.f, 0.f, 4.f}, {4.f, 0.f, 0.f});
+    }
+    if (!water_heights.empty()) {
+      box_triangle_ = ClusterTriangle();
+      for (const float height : water_heights) Quad({-FAR_AWAY, height, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
+      sheet_triangle_ = holed_triangle_ = ClusterTriangle();
+      body_mask_ = 0x02;
     }
     if (grass) {
       box_triangle_ = ClusterTriangle();

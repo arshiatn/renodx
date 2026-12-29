@@ -17,7 +17,7 @@
 //   cloth and sails the camera sees, through which a share of the light passes, in sheets.hpp, in the Light Bounce's own paths and ReSTIR GI in sheet_hybrid.hpp.
 // The drawn triangle's rules in the hybrid's passes, the exact picture and for a shining plant in faces.hpp, in the module's in sky.hpp (part overhang).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | overhang | nrd | shine | plants | hits | sheets | sheets_hybrid | dark | leaf | water | water_waves [another tree] | haze | two_slots | forms | faces |
+// uncovered | still | holes | nearing | sky | overhang | nrd | shine | plants | hits | sheets | sheets_hybrid | dark | leaf | water | water_waves [another tree] | water_way | haze | two_slots | forms | faces |
 // cells | sky_pick | sky_tiles | sky_kept | sky_same | sky_slots | sky_slots_kept | sky_slots_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
@@ -62,6 +62,7 @@
 #include "./spatial.hpp"
 #include "./temporal.hpp"
 #include "./water.hpp"
+#include "./water_way.hpp"
 
 using namespace twattila::dlaa_helper;
 using namespace tw_rt_pt;
@@ -1169,7 +1170,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | overhang | nrd | shine | faces | plants | sheets [another tree] | sheets_hybrid [another tree] | dark | hits | slots | lights | level [another tree] | leaf | water | water_waves [another tree] | haze | two_slots | forms | cells | sky_pick | sky_kept | sky_same [another tree] | sky_slots [another tree] | sky_slots_kept | sky_slots_same | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | overhang | nrd | shine | faces | plants | sheets [another tree] | sheets_hybrid [another tree] | dark | hits | slots | lights | level [another tree] | leaf | water | water_waves [another tree] | water_way | haze | two_slots | forms | cells | sky_pick | sky_kept | sky_same [another tree] | sky_slots [another tree] | sky_slots_kept | sky_slots_same | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1179,7 +1180,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "caustics", "mirror_sky", "slots", "lights", "level", "leaf", "water", "water_smoke", "water_waves", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "caustics", "mirror_sky", "slots", "lights", "level", "leaf", "water", "water_smoke", "water_waves", "water_way", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1235,6 +1236,7 @@ int main(int argc, char** argv) {
       for (const std::string water : {"water", "water_smoke", "water_waves", "forms"}) {
         if (wanted(water)) WaterTest(&gpu, argv[1], argv[3]).Run(water, (argc > 5) ? argv[5] : "");
       }
+      if (wanted("water_way")) WaterWayTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("two_slots")) {
         Picture picture(&gpu, argv[1], argv[3]);
         TwoSlotsTest(&picture).Run();
