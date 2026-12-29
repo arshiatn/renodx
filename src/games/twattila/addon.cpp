@@ -765,6 +765,8 @@ void BuildRuntimeData() {
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
+        // The 64-bit game never draws its vignette. The row stays: its load gives the shaders the game's 1.
+        .is_visible = [] { return !ATTILA64; },
     },
     new renodx::utils::settings::Setting{
         .key = "dof",

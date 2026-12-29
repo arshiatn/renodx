@@ -2,6 +2,7 @@
 
 ## Next release: notes draft
 
+- Changed (64-bit): the **Vignette** slider is gone: this game never draws one.
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
   cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
   or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
