@@ -4957,7 +4957,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 31> pins = {{{"addon.cpp", "host.ground_lifted = true;", 0},
+    constexpr auto pins = std::to_array<Pin>({{"addon.cpp", "host.ground_lifted = true;", 0},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"addon.cpp", "host.occlusion_round_normal = true;", 1},
                                            {"rt_core.hpp", "(internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)", 1},
@@ -4986,7 +4986,7 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
                                            {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1},
                                            {"dlaa_helper\\rt_d3d12.hpp", "if (own_sky_[0] && unused(HISTORY_SKY) && WaitFor(own_value_)) release(", 1},
-                                           {"dlaa_helper\\rt_d3d12.hpp", "if (!WaitFor(own_value_)) {\n          own_sky_ = {};", 1}}};
+                                           {"dlaa_helper\\rt_d3d12.hpp", "if (!WaitFor(own_value_)) {\n          own_sky_ = {};", 1}});
     size_t held = 0;
     size_t caught = 0;
     for (const auto& [file, text, times] : pins) {
