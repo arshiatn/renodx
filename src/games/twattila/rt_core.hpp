@@ -7091,7 +7091,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // map, the smaller form that needs none; RTXPT LightsBaker.cpp:1047-1061: a pass missing, no light list on either side].
   bool whole_list = ListedWhole(runtime.settings);
   if (whole_list && runtime.settings.local_lights && runtime.settings.torch_di && host.torch_di_ask != nullptr && !listed_lights.empty()
-      && dlaa_bridge::bridge.light_data != nullptr && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
+      && dlaa_bridge::bridge.light_data != nullptr && TorchesDenoised() && dlaa_bridge::bridge.options.torch_di
       && !objects.light_table.Make(objects.device.Get(), host.light_table_code)) {
     if (static bool said = false; !std::exchange(said, true)) {
       renodx::utils::log::i("[Total War] No room for the whole list of torches: the nearest 128 alone.");

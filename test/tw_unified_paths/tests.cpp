@@ -1704,7 +1704,7 @@ static bool SurfaceTorches(Scene* scene) {
     bool on_surfaces = false;  // b9 at the game's torch draws
     bool operator==(const Out&) const = default;
   };
-  const auto run = [&](const core::Settings& settings) {
+  const auto run = [&](const core::Settings& settings, bool reconstructing = true) {
     Restart(scene);
     torches = true;
     scene->settings = settings;
@@ -1712,7 +1712,7 @@ static bool SurfaceTorches(Scene* scene) {
     auto& runtime = core::internal::runtime;
     Out out;
     for (int frame = 0; frame < 6; ++frame) {
-      shown = BounceFrame(scene, {});
+      shown = BounceFrame(scene, {.reconstructing = reconstructing, .nrd = !reconstructing});
       const std::unique_lock lock(runtime.mutex);
       out.air = runtime.air_brightest.size();
       out.on_surfaces = runtime.lights_traced;
@@ -1766,6 +1766,13 @@ static bool SurfaceTorches(Scene* scene) {
     EXPECT(run(settings()) == mode && (mode.trace.di & bridge_api::RT_DI_UNIFIED) != 0u && mode.on_surfaces);
     sliders = before;
   }
+  // The same list where NVIDIA's NRD cleans them.
+  aa_sliders.ray_reconstruction = 0.f;
+  const Out by_nrd = run(settings(), false);
+  aa_sliders.ray_reconstruction = 1.f;
+  say("with NRD", by_nrd);
+  constexpr uint32_t BY_NRD = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD;
+  EXPECT(by_nrd.trace.list == many.size() && by_nrd.trace.list_flags == bridge_api::RT_LIST_WHOLE && (by_nrd.trace.di & BY_NRD) == BY_NRD && by_nrd.on_surfaces);
   sliders.torch_di = 0.f;
   const Out off = run(settings());
   say("off", off);

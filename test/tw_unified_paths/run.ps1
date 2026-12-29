@@ -235,6 +235,8 @@ $mutants = @(
      Edit = '!= 0u || tw_unified_mutant == 297 ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;'; AttilaOnly = $true },
   @{ N = 261; Gate = 19; File = 'rt_core.hpp'; What = 'the whole list said to be the smoke''s alone'; Anchor = '.lights_for_smoke = !whole_list,'
      Edit = '.lights_for_smoke = !whole_list || tw_unified_mutant == 261 || (tw_unified_mutant == 130 && runtime.settings.bounce_pt),'; AttilaOnly = $true },
+  @{ N = 315; Gate = 19; File = 'rt_core.hpp'; What = 'the whole list with Ray Reconstruction alone'; Anchor = 'bool whole_list = ListedWhole(runtime.settings);'
+     Edit = 'bool whole_list = ListedWhole(runtime.settings) && (tw_unified_mutant != 315 || dlaa_bridge::bridge.reconstructing);'; AttilaOnly = $true },
   @{ N = 105; Gate = 19; File = 'rt_core.hpp'; What = 'the torches read, their list thrown away'; Anchor = '(settings.local_lights ? settings.all_lights : settings.lights_collected);'
      Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 105));' },
   @{ N = 106; Gate = 14; File = 'addon.cpp'; What = 'Specular Occlusion''s old On left'; Anchor = '"RayTracedSpecularOcclusion", saved) && saved != 1.f;'

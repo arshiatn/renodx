@@ -235,7 +235,9 @@ $mutants = @(
   @{ N = 112; Gate = 17; File = 'rt_core.hpp'; What = 'the whole list sent without a place table'; Anchor = '    whole_list = false;'
      Edit = '    if (tw_host_mutant != 112) whole_list = false;' },
   @{ N = 113; Gate = 17; File = 'rt_core.hpp'; What = 'a place table for the smoke''s list'; Anchor = 'const bool listed = whole_list && !listed_lights.empty()'
-     Edit = 'const bool listed = (whole_list || tw_host_mutant == 113) && !listed_lights.empty()' }
+     Edit = 'const bool listed = (whole_list || tw_host_mutant == 113) && !listed_lights.empty()' },
+  @{ N = 118; Gate = 17; File = 'rt_core.hpp'; What = 'with NVIDIA''s NRD the whole list sent without a place table'; Anchor = 'light_data != nullptr && TorchesDenoised() &&'
+     Edit = 'light_data != nullptr && (tw_host_mutant == 118 ? dlaa_bridge::bridge.reconstructing : TorchesDenoised()) &&' }
 )
 # Not mutants: what the tests hold still, off unless a gate says so.
 $switches = @(

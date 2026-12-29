@@ -210,6 +210,7 @@ struct FrameIn {
   float brightness = 1.f;
   float radius = 0.f;             // Torch and Fire Shadow Softness
   bool reconstructing = true;     // Ray Reconstruction this frame
+  bool pair = false;              // without it: NVIDIA's NRD cleans the torches
   bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
   bool traced = true;             // a frame without a trace: false
   bool store = false;             // Smoke Light: its list is taken in where the rows want it, as the game's light draws do
@@ -303,8 +304,8 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   if (!in.none_drawn) {
     for (const core::LocalLight& light : in.lights) core::AddLocalLight(light);
   }
-  // Without Ray Reconstruction these frames have no denoiser for the torches: NVIDIA's NRD was refused too (tw_unified_paths has its frames).
-  bridge.shared->rt_nrd_off = (bridge.reconstructing ? 0u : bridge_api::RT_NRD_OFF_PAIR);
+  // Without Ray Reconstruction NVIDIA's NRD was refused too, unless `pair` says else (tw_unified_paths has more of its frames).
+  bridge.shared->rt_nrd_off = ((bridge.reconstructing || in.pair) ? 0u : bridge_api::RT_NRD_OFF_PAIR);
   core::Update(scene->settings);
   aa::internal::depth_copy.store(0);
   aa::internal::kept_depth.store(reinterpret_cast<uintptr_t>(scene->depth.Get()));
@@ -1062,11 +1063,18 @@ static bool WholeList(Scene* scene) {
   const Request* const tableless_request = Asked(tableless, 1);
   const bool nearest = Lit(tableless) && tableless_request->list_flags == bridge_api::RT_LIST_SMOKE && tableless.table.empty()
                        && std::ranges::none_of(tableless.seen, &Seen::table);
+  // The same where NVIDIA's NRD cleans them.
+  RunFrame(scene, {.all = true, .reconstructing = false, .pair = true});
+  const FrameOut by_nrd = RunFrame(scene, {.all = true, .reconstructing = false, .pair = true});
+  bridge_api::bridge.reconstructing = true;
+  const Request* const nrd_request = Asked(by_nrd, 1);
+  const bool nearest_by_nrd = Lit(by_nrd) && nrd_request->list_flags == bridge_api::RT_LIST_SMOKE && by_nrd.table.empty()
+                              && std::ranges::none_of(by_nrd.seen, &Seen::table);
   core::internal::host.light_table_code = table_code;
   no_table();
   const FrameOut again = RunFrame(scene, {.all = true});
   const Request* const again_request = Asked(again, 1);
-  ok = ok && nearest && again.words == 6u && TableIsTheList(again) && again_request != nullptr && again_request->list_flags == bridge_api::RT_LIST_WHOLE;
+  ok = ok && nearest && nearest_by_nrd && again.words == 6u && TableIsTheList(again) && again_request != nullptr && again_request->list_flags == bridge_api::RT_LIST_WHOLE;
   // The list there for Smoke Light alone: no draw asks a table, and none is made.
   no_table();
   scene->settings.smoke_light = bridge_api::RT_VOLUME_LOW;
