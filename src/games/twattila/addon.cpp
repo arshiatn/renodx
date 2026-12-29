@@ -946,7 +946,8 @@ void BuildRuntimeData() {
         .label = "Particle Resolution",
         .section = "Extra (Experimental)",
         .tooltip = "Smoke, fire and dust drawn at half or a quarter of the render's size.\n"
-                   "Much faster in big fires and smoke, softer particles. Does nothing with in-game MSAA.",
+                   "Faster in big fires and smoke, softer smoke. Sparks, rain and snow stay sharp.\n"
+                   "Does nothing with in-game MSAA.",
         .labels = {"Full", "Half", "Quarter"},
     },
     new renodx::utils::settings::Setting{
@@ -6032,7 +6033,15 @@ bool AttachAddon() {
   twattila::rt_scene::SetFogSmoke(&twattila::smoke_map::MakeForFog);
   twattila::rt_scene::SetSmokeDimmed(&twattila::smoke_map::Dimmed);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
-  twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
+  static constexpr auto PARTICLE_PICTURES = [] {
+    std::array<twattila::particle_layer::PixelShaderSlots, twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS.size()> slots = {};
+    std::ranges::transform(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS, slots.begin(), [](const auto& shader) {
+      return twattila::particle_layer::PixelShaderSlots{.hash = shader.hash, .diffuse = shader.diffuse, .constants = shader.constants};
+    });
+    return slots;
+  }();
+  twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS,
+                                    {.pictures = PARTICLE_PICTURES, .small_shader = __particle_small});
   if constexpr (ATTILA64) {
     // FSR's masks for the lit particles. Not the particles' overlay (B7F72E2D, AC4F3EC6, BEFF28E2), distortion, shadow and wireframe
     // passes, the borders and the fire arcs: they write no cover, and what reaches the lit scene shows in the picture before particles.

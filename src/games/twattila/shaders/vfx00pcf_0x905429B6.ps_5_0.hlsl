@@ -6,7 +6,7 @@
 #include "../shared.h"
 #include "../rt_smoke_light.hlsli"
 #include "../vfx_slider.hlsli"
-#include "../particle_layer.h"
+#include "../particle_small.hlsli"
 
 // particle_vfx_main.hlsl ps_main_high_quality (shadows hardware_pcf, sm_5_0 (sm_4_0: 2F66954B)): the lit particles (smoke, dust,
 // clouds, flames) with vfx00's edits (twattila/shaders/vfx00_0xACE33D5D.ps_5_0.hlsl, the game's
@@ -119,7 +119,7 @@ Texture2DArray<float4> g_tex_normal : register(t5);
 // Ray-Traced Shadows Only (rt_scene.hpp OnShadowReaderDraw): the rays' sun occlusion at the pixel (of the surface behind
 // the particle), for frames without the sun's share at the particle's own place (../rt_smoke_light.hlsli SmokeSunShare); unbound
 // (reads 0) otherwise. Drawn into Particles at Half Resolution's layer (particle_layer.hpp, b8 bound):
-// at its render pixel (x layer_scale); otherwise b8 reads 0, x 1.
+// at its render pixel (ParticleRenderPixel).
 Texture2D<float> rt_sun_occlusion : register(t49);
 
 
@@ -153,6 +153,10 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
   float3 vfxUnlitColour;
+
+  // Particle Resolution's layer leaves small cards out (../particle_small.hlsli).
+  const float card_level = ParticleCardLevel(v3.xy, g_tex_diffuse);
+  if (ParticleLeftOut((behaviour_mask[v2.x].x & 0x20000u) != 0u, card_level)) discard;
 
   r0.x = v2.x;
   r0.y = (uint)ps_alpha_crush_params[r0.x].x;
@@ -515,7 +519,7 @@ void main(
       r0.y = 0.166666672 * r0.y;
       // RenoDX: the rays' sun occlusion (Ray-Traced Shadows Only; unbound 0: the game's), at the render pixel in the layer.
       if (SmokeSunStored()) r0.y = ps_receive_shadows_high_quality_params[r0.x].x;  // as under an empty map
-      r0.y *= SmokeSunShare(v4.xyz, 1.f - rt_sun_occlusion.Load(int3(v0.xy * max(PL.layer_scale, 1.f), 0)));
+      r0.y *= SmokeSunShare(v4.xyz, 1.f - rt_sun_occlusion.Load(int3(ParticleRenderPixel(v0.xy), 0)));
     } else {
       r0.y = SmokeSunWithoutMap(v4.xyz, behaviour_mask[r0.x].x, ps_lighting_legacy_params[r0.x].z);
     }

@@ -1,6 +1,7 @@
 #include "../shared.h"
 #include "../rt_smoke_light.hlsli"
 #include "../vfx_slider.hlsli"
+#include "../particle_small.hlsli"
 
 // ---- Reconstructed from vfx01_0xF5379F78.ps_5_0.cso
 // ---- Total War: Attila VFX pixel shader, alternate quality path (SM 5.0)
@@ -138,6 +139,10 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
   float3 vfxUnlitColour;
+
+  // Particle Resolution's layer leaves small cards out (../particle_small.hlsli).
+  const float card_level = ParticleCardLevel(v3.xy, g_tex_diffuse);
+  if (ParticleLeftOut((behaviour_mask[v2.x].x & 0x20000u) != 0u, card_level)) discard;
 
   r0.x = v2.x;
   r0.y = (uint)ps_alpha_crush_params[r0.x].x;

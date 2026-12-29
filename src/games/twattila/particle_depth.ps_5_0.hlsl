@@ -14,7 +14,7 @@ Texture2D<float> t_depth : register(t50);
 
 float main(float4 v0 : SV_Position0) : SV_Depth {
   const int scale = ParticleLayerScale();
-  const int2 first = int2(v0.xy) * scale;
+  const int2 first = ParticleFirstPixel(int2(v0.xy));
   const int2 last = int2(g_viewport_dimensions.xy) - 1;
   float farthest_depth = 0.f;
   float farthest = -1.f;
