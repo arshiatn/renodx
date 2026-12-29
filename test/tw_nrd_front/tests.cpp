@@ -578,6 +578,13 @@ int main(int argc, char** argv) {
         device->CreateShaderResourceView(nullptr, &none, handle);
         continue;
       }
+      // No awning on the screen (nrd_d3d12.hpp FinishSh's `seen_cloth` null): 0.
+      if (std::string_view(bind.Name) == "seen_cloth" && !all.contains("seen_cloth")) {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+        device->CreateShaderResourceView(nullptr, &none, handle);
+        continue;
+      }
       // A request without the surfaces' F0: 0.
       if (std::string_view(bind.Name) == "specular_f0_guide" && !all.contains("specular_f0_guide")) {
         const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
