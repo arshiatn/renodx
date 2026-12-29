@@ -901,7 +901,7 @@ int main(int argc, char** argv) {
     outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "index < min(light_count, 32u)", "index < min(light_count, 1u)"));
     outside_faults.push_back(lit_fault("a torch's odds not put back", "rt_path.hlsli", "weight = total / max(pick.weight, 1e-30f);", "weight = 1.f;"));
     const std::string update_file = "rt_sharc_update.hlsli";
-    outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);", "const float transmittance = 0.f;"));
+    outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(COMMITTED_FLAGS(query));", "const float transmittance = 0.f;"));
     outside_faults.push_back(lit_fault("no path goes through cloth", update_file, "const bool through = transmittance > 0.f &&", "const bool through = false &&"));
     outside_faults.push_back(lit_fault("the sky left out", update_file, "SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal))", "0.f"));
     outside_faults.push_back(lit_fault("the hit's colour a tenth too bright", update_file, "const float3 colour = HitColour(position, normal);", "const float3 colour = 1.1f * HitColour(position, normal);"));
@@ -1444,12 +1444,11 @@ int main(int argc, char** argv) {
         {"the paths alone fill it", "          if (!reflections && sharc_frame_ != frame && !sharc_held) {\n", "          if (sharc_frame_ != frame && !sharc_held) {\n"},
         {"the reflections read this frame's or the last one's", "          sharc = sharc && sharc_buffers_[0] && sharc_uncleared_ == 0 && (sharc_held || frame - sharc_frame_ <= 1u);\n", "          sharc = sharc && sharc_buffers_[0];\n"},
         {"their hits get the torches' own light", "const bool torch_light = (path_traced || reflections) && torches", "const bool torch_light = path_traced && torches"},
-        {"in their SHaRC builds", "#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC) && !defined(PATH_REGIR)\n#define TORCH_LIGHT_IN_PATHS false\n", "#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(PATH_REGIR)\n#define TORCH_LIGHT_IN_PATHS false\n"},
+        {"in their SHaRC builds", "#if defined(REFLECT) && !defined(SHARC) && !defined(PATH_REGIR)\n#define TORCH_LIGHT_IN_PATHS false\n", "#if defined(REFLECT) && !defined(PATH_REGIR)\n#define TORCH_LIGHT_IN_PATHS false\n"},
         {"a diffuse ray's width and roughness", "path_start = ScreenCone(position.w, side_share * dot(leaving_normal, direction) / 3.14159265f, 1.f, side_share);\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"a reflected ray's", "      path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),\n"
                               "                              mirror ? 0.f : sqrt(alpha));\n",
          "      path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
-        {"a reflection reservoir's", "path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"the add-on tells every camera cut", "                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),\n",
          "                  | ((runtime.settings.sharc && camera_cut::untold_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),\n"},
         {"the reflections ask for the cache the paths fill", "const bool shares_cache = runtime.settings.reflections && runtime.settings.sharc && runtime.settings.path_tracing;\n",

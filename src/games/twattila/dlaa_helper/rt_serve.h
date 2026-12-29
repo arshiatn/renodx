@@ -46,10 +46,10 @@ inline constexpr std::string_view PROTOCOL = "renodx-resident v1";
 inline constexpr std::array<std::string_view, 11> STRUCTURAL_FIELDS = {
     "builds", "set_generation", "units_record", "units_masked", "clusters", "dxr12", "cluster_room", "cluster_limit", "template_bytes",
     "dynamic_uvs", "set_drops"};
-inline constexpr std::array<std::string_view, 18> FRAME_FIELDS = {
+inline constexpr std::array<std::string_view, 16> FRAME_FIELDS = {
     "ambient_frame", "lights_frame",  "water_frame", "path_ambient_frame", "kept_copy_frame", "reuse_frame",    "sky_frame",
-    "ratio_frame",   "reflect_frame", "sharc_frame", "paths_frame",        "copied_frame",    "paths_copied_frame", "light_frame",
-    "cache_frame",   "specular_frame", "sun_traced_frame", "history_used"};
+    "sharc_frame",   "paths_frame",   "copied_frame", "paths_copied_frame", "light_frame",    "cache_frame",    "specular_frame",
+    "sun_traced_frame", "history_used"};
 // A ResourceRows() row is temporal by its own tags or by a temporal index field (the index rule), else structural: then
 // it must be listed here.
 inline constexpr std::array<std::string_view, 4> STRUCTURAL_RESOURCES = {"records", "uvs", "build_rows", "set_pool"};

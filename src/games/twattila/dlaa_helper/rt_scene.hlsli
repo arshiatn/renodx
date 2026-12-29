@@ -152,15 +152,9 @@ static const uint LEAF_MICROMAPS = 128u;
 // by what they give it (ReSTIR's candidates), the others keep their bits.
 static const uint LIGHT_IMPORTANCE = 16384u;
 static const uint LIGHT_STEADY = 268435456u;  // Steady Torch Shadows (dlaa_bridge.h RT_LIGHT_STEADY): rt_lights traces every reached light, hard (108 on)
-#if defined(TORCHES_IN_BOUNCE)
-// Torch and Fire Light in the Light Bounce (helper111, dlaa_bridge.h RT_LIGHTS_IN_BOUNCE): the first BOUNCE_LIGHTS lights
-// go dark in rt_lights' bits, untraced; the paths' ReSTIR GI reservoir brings their light (rt_path.hlsli).
-static const uint LIGHTS_IN_BOUNCE = 536870912u;
-static const uint BOUNCE_LIGHTS = 32u;
-// With LIGHTS_IN_BOUNCE, Torch and Fire Shadows from the Light Bounce (dlaa_bridge.h RT_LIGHT_RATIO): rt_lights writes each
-// pixel's word as the last bounce's shadow ratio (rt_bounce's NRD_BOUNCE has this value in its own word).
+// An add-on older than the end of Torch and Fire Shadows from the Light Bounce asks the torches' shadow ratio (dlaa_bridge.h RT_LIGHT_RATIO):
+// its light shaders read a word without its top bit as a share of light (rt_bounce's NRD_BOUNCE has this value in its own word).
 static const uint LIGHT_RATIO = 4194304u;
-#endif
 static const uint NRD_SUN = 2097152u;      // RT_NRD: rt_trace's soft shadows for NRD (rt_nrd_front.hlsl)
 static const uint NRD_BOUNCE = 4194304u;   // rt_bounce: its hit distance for NRD
 static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced for NRD, no history
@@ -225,8 +219,9 @@ static const float THIN_TRANSMITTANCE = 0.35f;  // cloth and sails
 // raytracer_interface.h.slang MIN_TRANSMISSION].
 static const float LEAST_LIGHT = 0.01f;
 // What one hit on cloth or a sail of `colour` lets straight through [NV: RTXDI RAB_RTShaders.hlsli
-// ConsiderTransparentMaterial, transmission x base colour]; the root of it where a ray crosses a sheet twice [NV: RTXPT
-// BxDF.hlsli:722-725, "Use square root if we can assume the shaded object is intersected twice"].
+// ConsiderTransparentMaterial, transmission x base colour]; the root of it where a ray crosses a sheet twice, by a triangle for each of its
+// sides in one place [NV: RTXPT BxDF.hlsli:723-727, "Use square root if we can assume the shaded object is intersected twice": the colour's root
+// alone. OURS OP-060: the share's too, and on RTXDI's straight product, so that both sides together give the sheet's share x its colour].
 float3 ThinFilter(uint record_flags, float3 colour) {
   const float3 share = THIN_TRANSMITTANCE * colour;
   return ((record_flags & RECORD_THIN_TWICE) != 0u) ? sqrt(share) : share;
@@ -668,6 +663,35 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
   return and(StandsAt(packed_uvs, leaf, barycentrics), or(!asks_mask, passes));
 }
 
+// Cloth that is one part of a mesh with its posts (awnings, tents, banners, standards): its record's texture is a picture of ours that says where
+// the mesh is cloth (cloth_table.hpp). `textures`: records[].z.
+bool TableCloth(uint textures) {
+  return ((textures >> 16) & (RECORD_THIN | RECORD_MASKED)) == RECORD_THIN && (textures & 0xFFFFu) != 0u;
+}
+
+// Whether this point of a thing is cloth that lets light through: sails and flags whole (a flag's holes are its alpha test's, asked before), of table
+// cloth what its picture says, at level 0 [NV: a transmission texture's texel at the hit: vk_gltf_renderer gltf_material_eval.h.slang:504-509,
+// pathtrace_functions.h.slang:346-353; RTXDI RAB_RTShaders.hlsli:41-52]. Solid until the picture is on the card.
+bool ClothAt(uint record_index, uint primitive, float2 barycentrics) {
+  const uint textures = SCENE_RECORD(record_index).z;
+  if (((textures >> 16) & RECORD_THIN) == 0u) return false;
+  if (!TableCloth(textures)) return true;
+  const HitTextureEntry mask = hit_texture_table[textures & 0xFFFFu];
+  if (mask.mips == 0u) return false;
+  const uint3 packed_uvs = TriangleUvs(record_index, primitive);
+  const float2 uv = UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y) + UnpackUv(packed_uvs.y) * barycentrics.x + UnpackUv(packed_uvs.z) * barycentrics.y;
+  const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
+  return view.SampleLevel(alpha_sampler, uv, 0.f).r >= 0.5f;
+}
+
+// A record's flags (records[].z >> 16) at a point of it: without RECORD_THIN where ClothAt says no.
+uint FlagsAt(uint record_index, uint primitive, float2 barycentrics) {
+  const uint record_flags = SCENE_RECORD(record_index).z >> 16;
+  return ClothAt(record_index, primitive, barycentrics) ? record_flags : (record_flags & ~RECORD_THIN);
+}
+#define COMMITTED_FLAGS(query) \
+  FlagsAt((query).CommittedInstanceID() + (query).CommittedGeometryIndex(), (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics())
+
 #define CANDIDATE_PASSES(query) \
   AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics(), \
               (query).CandidateInstanceContributionToHitGroupIndex())
@@ -846,12 +870,13 @@ static const float SMOKE_UNSEEN = 1.f / 1024.f;
 static const float SMOKE_FAINT = 0.05f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the leaves' meshes 4; the smoke's 2 is in a structure of its own,
-// smoke_scene): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
+// smoke_scene, and in this one table cloth has it beside its 1): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
 // a second ray, the sun's and the fog's the smoke with one in its structure. All at once (ALL_INSTANCES): the reference
 // alone. Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
+static const uint TABLE_CLOTH = 0x02u;  // in the main structure: awnings, tents and banners (TableCloth), solids besides, for rt_seen_cloth.hlsl's ray
 // In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
 static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;
@@ -1797,21 +1822,21 @@ static const uint DIM_PATH_THROUGH = 2u << 12;       // a vertex's pass through 
 static const uint DIM_PATH_RELEARN = 3u << 12;       // a vertex's CACHE_RELEARN
 static const uint DIM_PATH_LIGHTS = 4u << 12;        // a vertex's LocalLights picks (+ 0 / 1)
 static const uint DIM_FIRST_DIRECTION = 5u << 12;    // PathTraceTexel: a path's first direction (path x 2 + 0 / 1)
-static const uint DIM_FIRST_MERGE = 6u << 12;        // its sample into the reservoir (path x 2)
-static const uint DIM_BAND_JITTER = 7u << 12;        // the sky rays' band jitter (+ 1: free; was SKY_TURN_WHITE's)
-static const uint DIM_HISTORY_MERGE = 8u << 12;      // last frame's reservoir merged
+static const uint DIM_FIRST_MERGE = 6u << 12;        // gone
+static const uint DIM_BAND_JITTER = 7u << 12;        // gone
+static const uint DIM_HISTORY_MERGE = 8u << 12;      // gone
 static const uint DIM_PROBE_DIRECTION = 9u << 12;    // ProbeTexel: a ray's direction (ray x 2 + 0 / 1)
 static const uint DIM_PROBE_LIGHTS = 10u << 12;      // its LocalLights picks (ray x 2 + 0 / 1)
-static const uint DIM_REUSE_OWN = 11u << 12;         // ReuseTexel: its own reservoir merged
-static const uint DIM_REUSE_NEIGHBOUR = 12u << 12;   // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
-static const uint DIM_REUSE_MERGE = 13u << 12;       // a neighbour's reservoir merged (neighbour)
-static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light's point of its sphere (light x 3 + 0 / 1), its pick (+ 2)
-static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
-static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
+static const uint DIM_REUSE_OWN = 11u << 12;         // gone
+static const uint DIM_REUSE_NEIGHBOUR = 12u << 12;   // gone
+static const uint DIM_REUSE_MERGE = 13u << 12;       // gone
+static const uint DIM_REUSE_LIGHT = 14u << 12;       // gone
+static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // gone
+static const uint DIM_TEXEL_MERGE = 16u << 12;       // gone
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)
 static const uint DIM_SEEN_SHEET = 18u << 12;        // PathTraceTexel: the side of a sheet a path leaves on (path)
-static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
-static const uint DIM_REFLECT_MERGE = 20u << 12;     // a neighbour's reservoir merged (index)
+static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // gone
+static const uint DIM_REFLECT_MERGE = 20u << 12;     // gone
 static const uint DIM_SEEN_LIGHTS = 21u << 12;       // HitLight's SeenDiffuseLight picks (0 / 1): lanes the hit's bits, no frame
 static const uint DIM_SUN_DISK = 22u << 12;          // rt_trace: a ray's point of the sun's disk (ray x 2 + 0 / 1)
                                                      // under RR its spots' turn (+ 2048)
@@ -1830,7 +1855,7 @@ static const uint DIM_SHARC_HIT = 31u << 12;         // a vertex's SharcUpdateHi
 static const uint DIM_SHARC_DIRECTION = 32u << 12;   // a vertex's next direction (vertex x 2 + 0 / 1)
 static const uint DIM_SHARC_LIGHTS = 33u << 12;      // a vertex's LocalLights picks (vertex x 2 + 0 / 1)
 static const uint DIM_CACHE_LIGHTS = 34u << 12;      // rt_cache_fill: a cell's SeenDiffuseLight picks (0 / 1)
-static const uint DIM_RTXDI_GI_SPATIAL = 35u << 12;  // ReuseTexel's RTXDI GI contest: its RTXDI sampler's seed (Pcg4d lane .y)
+static const uint DIM_RTXDI_GI_SPATIAL = 35u << 12;  // gone
 static const uint DIM_REGIR_BUILD = 36u << 12;       // rt_regir_presample: a ReGIR cell slot's RTXDI sampler (lanes the slot's)
 // Path-Traced Torch Light's RTXDI samplers (PT DI step 4c; Pcg4d lane .y, rt_rtxdi_bridge.hlsli RabSampler): a pixel's
 // in each of its passes (rt_di_shade draws none: its final ray goes to the reservoir's point).
@@ -1839,13 +1864,7 @@ static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
 static const uint DIM_KEPT_SKY_SEARCH = 40u << 12;  // rt_path.hlsli ScreenSky: its search's start (lanes the pixel, frame)
 static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
-// The unified mode's GI (U3, A2.3: the next free kinds; its -D UNIFIED_PT twins only):
-// ReuseNeighbourTexel's paired transform a frame (lanes 0, 0, frame: one for every texel; item 4).
-static const uint DIM_PAIR_FRAME = 42u << 12;
-// PathTraceTexel's hashed history permutation (lanes the 2 x 2 block taken, frame; item 5).
-static const uint DIM_GI_PERMUTE = 43u << 12;
-// PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
-static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
+// 42u << 12 to 44u << 12: gone.
 // 45u << 12: RT AO at Half Resolution (NVIDIA)'s rays (rt_ao_half.hlsl DIM_AO_HALF, ray x 2 + 0 / 1), declared there.
 // 50u << 12 and 62u << 12: AMD FSR Ray Regeneration's leaves and its shine colour's noise (rt_rrg_pack.hlsl), declared there.
 // ReSTIR GI's passes in RTXDI's form (rt_gi_bridge.hlsli GiSampler; Pcg4d lane .y).

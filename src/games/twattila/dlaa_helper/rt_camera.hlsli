@@ -27,8 +27,8 @@ cbuffer Paths : register(b3) {
                            // request with Reflection Reuse from ReSTIR GI: the reservoirs' reach (rt_d3d12.hpp reuse_reach_)
   uint previous_square_root;  // 1: last frame's colour holds the light's square root (rt_path.hlsli PreviousLight)
   uint previous_positions_slice;  // last frame's positions' slice of previous_positions (rt_path.hlsli)
-  uint lights_in_bounce;          // Torch and Fire Light in the Light Bounce: LIGHTS_* below (rt_path.hlsli, rt_lights)
-  uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
+  uint lights_in_bounce;          // LIGHTS_* below. Bits 0, 1, 4 to 6 and 8: gone (the torches' light and shadows from the bounce), never used again
+  uint reuse_tests;               // tests: REUSE_TEST_SEEN_LIGHTS_FRAME alone (rt_reuse_bits.h)
   float sharc_scene_scale;        // SHaRC's (rt_sharc.hlsli), a paths request's
 // SHaRC's other numbers, run-time constants as in RTXPT and RTX Remix [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:35-62;
 // dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184 (rt_d3d12.hpp PathConstants).
@@ -148,9 +148,7 @@ static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
 static const uint LIGHTS_TAIL_SKY = 2048u;
 // A paths request's (every build): Short Ray Light Fix (dlaa_bridge.h RT_PATH_SHORT_RANGE; rt_path.hlsli SHORT_RANGE_ASKED).
 static const uint LIGHTS_SHORT_RANGE = 4096u;
-// A paths request's (every build): Ray Reconstruction denoises it (dlaa_bridge.h RT_PATH_RECONSTRUCTED; rt_path.hlsli
-// the Own Sky Rays' white form, R-1819 C4).
-static const uint LIGHTS_RECONSTRUCTED = 8192u;
+// 8192 was LIGHTS_RECONSTRUCTED: free.
 // A trace's with Torch and Fire Lights "All": the first surfaces' torches are RTXDI's picks from the whole list's cells
 // (rt_di_initial.hlsli), no tile's list bounds them.
 static const uint LIGHTS_ALL = 32768u;
@@ -165,36 +163,20 @@ static const uint LIGHTS_OCCLUSION_NORMAL = 1u << 25;
 static const uint LIGHTS_WATER_LOBE = 1u << 26;
 // A paths request's (every build): the Rays step's one ray (dlaa_bridge.h RT_RESTIR_ONE_RAY; rt_path.hlsli `roulette_runs`).
 static const uint LIGHTS_ONE_RAY = 1u << 28;
-#if defined(TORCHES_IN_BOUNCE)
-// lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
-// a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and
-// Fire Shadows from the Light Bounce: their shadow ratio into light_ratio, the bounce without them), the light_ratio set
-// written (a bounce request's) or read (a trace's), last frame's set valid, the camera moved (RT_PATH_RATIO_FOLLOW: the
-// ratio's history RATIO_FRAMES_MOVING then), the addon's light shaders read a word with its top bit set as bits (a
-// trace's: RT_SCENE_LIGHT_BITS, rt_lights).
-static const uint LIGHTS_MODE = 3u;
-static const uint LIGHTS_RATIO_MODE = 3u;
-static const uint LIGHTS_RATIO_SET = 16u;
-static const uint LIGHTS_RATIO_VALID = 32u;
-static const uint LIGHTS_RATIO_FOLLOW = 64u;
-static const uint LIGHTS_RATIO_BITS = 256u;
-static const float RATIO_FRAMES = 12.f;  // the shadow ratio's history (frames)
-static const float RATIO_FRAMES_MOVING = 4.f;  // at Full; half of it at Half and below (a texel spans more of a moving view)
-RWTexture2D<float4> light_ratio[2] : register(u56);  // at the bounce texels: shadowed, unshadowed torch light (luminance), frames, depth (0: none)
-#endif
 static const uint PATH_START_PAST = 2147483648u;  // RT_START_PAST: StartPast
 static const uint PATH_AMBIENT_HISTORY = 16384u;  // path_flags in the trace: last trace's ambient and positions are valid
 static const uint PATH_AMBIENT_PARITY = 32768u;   // its history read from set 1 (else 0)
 static const uint PATH_LIGHT_HISTORY = 131072u;   // the last trace's positions and local lights' bits are valid
 static const uint PATH_TINT = 1048576u;           // Coloured Shadows: the trace writes its filter (rt_trace's tint)
 static const uint PATH_TINT_GUIDES = 2097152u;    // with the diffuse albedo guide's colours
+static const uint PATH_SUN_SHEETS = 8388608u;     // and the share cloth and sails let through (RT_SCENE_SUN_SHEETS)
 
 RWTexture2D<float4> ambient_positions : register(u30);  // the last trace's positions (its histories'), but with PATH_AMBIENT_KEPT
 // Last frame's world positions at slice previous_positions_slice (the paths'); the other slice takes this frame's for the
 // next. With PATH_AMBIENT_KEPT in a trace's flags the last trace's positions are there, at that slice: its copy was the
 // frame's Light Bounce's too (rt_d3d12.hpp: one copy a frame for both histories).
 Texture2DArray<float4> previous_positions : register(t11);
-static const uint PATH_AMBIENT_KEPT = 65536u;  // path_flags in the trace (the paths' PATH_PERMUTE: another request's word)
+static const uint PATH_AMBIENT_KEPT = 65536u;  // path_flags in the trace
 
 // The last trace's position (its distance from the camera in w, ..\rt_positions.cs_5_0.hlsl) at its pixel.
 float4 LastTracePosition(uint2 pixel) {
@@ -301,12 +283,10 @@ bool SeenByLastTrace(float3 world, out uint2 seen_pixel) {
 
 static const uint PATH_SQUARED_LOBE = 536870912u;  // reflections: alpha = roughness^2 (ReflectAlpha)
 // A reflections request's: the game's environment and the lobes' mean weight are there (rt_path.hlsli SkyThroughFog,
-// LobeMeanWeight), so a traced pixel holds its whole light (share 1) and the others only their specular occlusion. The
-// Light Bounce's PATH_PERMUTE: another request's word.
+// LobeMeanWeight), so a traced pixel holds its whole light (share 1) and the others only their specular occlusion.
 static const uint PATH_REFLECT_ENVIRONMENT = 65536u;
 // A reflections request's, with PATH_REFLECT_ENVIRONMENT: the light comes with NVIDIA's material in it (dlaa_bridge.h
-// RT_REFLECTION_MATERIAL; the G-buffer's F0 is at t35, not on water: its alpha 1). The Light Bounce's PATH_SKY_APART: another
-// request's word, which nothing in a reflections request reads.
+// RT_REFLECTION_MATERIAL; the G-buffer's F0 is at t35, not on water: its alpha 1).
 static const uint PATH_REFLECT_MATERIAL = 134217728u;
 
 // A reflection's lobe by the G-buffer's roughness, and whether it is a mirror: rr_specular.hlsli, the formulas the

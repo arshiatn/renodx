@@ -399,9 +399,10 @@ class Nrd12 {
   // The finishing pass of REBLUR_DIFFUSE_SH (rt_nrd_finish_sh.hlsl), at `width` x `height` render pixels, `scale` of them a
   // denoised texel each way: t0 / t2 this object's SH outputs, t1 `positions` (as `positions_view` says) and t3 `normals`,
   // both readable now, t4 this object's IN_VIEWZ, u0 `written` (R16G16B16A16_FLOAT, a UAV now). By the last Run's camera. `sheets`: the light
-  // came through cloth too.
+  // came through cloth too, `seen_cloth` (R8_UNORM, a UAV now, or null) with the pixels that show some without a mark in `normals`.
   void FinishSh(ID3D12GraphicsCommandList* list, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* normals,
-                ID3D12Resource* written, uint32_t width, uint32_t height, uint32_t scale, bool sheets) {
+                ID3D12Resource* written, uint32_t width, uint32_t height, uint32_t scale, bool sheets, ID3D12Resource* seen_cloth) {
+    assert(srv_count_ >= 6);
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[nrd::ResourceType::OUT_DIFF_SH0], table, 0, &barriers);
@@ -409,6 +410,13 @@ class Nrd12 {
     Shown(&own_[nrd::ResourceType::OUT_DIFF_SH1], table, 2, &barriers);
     device_->CreateShaderResourceView(normals, nullptr, Cpu(table + 3));
     Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 4, &barriers);
+    constexpr D3D12_SHADER_RESOURCE_VIEW_DESC CLOTH_VIEW = {.Format = DXGI_FORMAT_R8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                            .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+    device_->CreateShaderResourceView(seen_cloth, &CLOTH_VIEW, Cpu(table + 5));
+    if (seen_cloth != nullptr) {
+      barriers.push_back({.Transition = {.pResource = seen_cloth, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                         .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, .StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE}});
+    }
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(written, nullptr, &written_view, Cpu(table + srv_count_));
@@ -428,8 +436,12 @@ class Nrd12 {
     list->SetComputeRootDescriptorTable(1, Gpu(table));
     list->SetPipelineState(finish_.Get());
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
-    list->ResourceBarrier(1, &uav_barrier);
+    barriers = {{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV}};
+    if (seen_cloth != nullptr) {
+      barriers.push_back({.Transition = {.pResource = seen_cloth, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                         .StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, .StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS}});
+    }
+    list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
   }
 
   // The finishing pass of the reflections (rt_nrd_finish.hlsl NRD_FINISH_REFLECT): t0 this object's output, t1 its IN_VIEWZ, u0
@@ -467,16 +479,26 @@ class Nrd12 {
     list->ResourceBarrier(1, &uav_barrier);
   }
 
+  // FinishPair's other program (rt_nrd_finish.hlsl NRD_FINISH_PARTS), made at the first ask; false: it can not be made (asked once).
+  bool MakePartsFinish(const void* code, size_t bytes) {
+    if (!finish_parts_ && !finish_parts_failed_) {
+      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+      finish_parts_failed_ = FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(finish_parts_.ReleaseAndGetAddressOf())));
+    }
+    return finish_parts_ != nullptr;
+  }
+
   // The finishing pass of the pair (rt_nrd_finish.hlsl NRD_FINISH_PAIR; REBLUR_DIFFUSE_SPECULAR), width x height: t0 / t1 this
   // object's two outputs (`denoised` off, or a Run that refused: its packed inputs), t2 its IN_VIEWZ, t3 `light_surface`
   // (RGBA32_UINT) and t4 `positions` (as `positions_view` says), both readable now; u0 `bounce` (R16G16B16A16_FLOAT) and u1
   // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true. `flags`:
   // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
-  // caller leaves PAIR_PATHS out and the torches come finished in `light`).
+  // caller leaves PAIR_PATHS out and the torches come finished in `light`). `parts` (NRD_FINISH_PARTS, MakePartsFinish; the torches alone): the
+  // matte light into `bounce`, the shine into `light`, both as `light_format`.
   void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
                   const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
-                  uint32_t width, uint32_t height, float strength, uint32_t flags) {
-    assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f));
+                  uint32_t width, uint32_t height, float strength, uint32_t flags, bool parts = false) {
+    assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f) && (!parts || (finish_parts_ && (flags & PAIR_PATHS) == 0)));
     if (!ran) BindWithoutRun(list, slot);
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
@@ -490,7 +512,7 @@ class Nrd12 {
     device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 3));
     device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 4));
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    const D3D12_UNORDERED_ACCESS_VIEW_DESC bounce_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC bounce_view = {.Format = (parts ? light_format : DXGI_FORMAT_R16G16B16A16_FLOAT), .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(bounce, nullptr, &bounce_view, Cpu(table + srv_count_));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC light_view = {.Format = light_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(light, nullptr, &light_view, Cpu(table + srv_count_ + 1));
@@ -503,7 +525,8 @@ class Nrd12 {
     std::memcpy(constants_data_ + offset, &pair, sizeof(pair));
     list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
     list->SetComputeRootDescriptorTable(1, Gpu(table));
-    list->SetPipelineState(finish_.Get());
+    const auto& program = (parts ? finish_parts_ : finish_);
+    list->SetPipelineState(program.Get());
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     list->ResourceBarrier(1, &uav_barrier);
@@ -692,6 +715,8 @@ class Nrd12 {
   ComPtr<ID3D12RootSignature> root_;
   std::vector<ComPtr<ID3D12PipelineState>> pipelines_;
   ComPtr<ID3D12PipelineState> finish_;
+  ComPtr<ID3D12PipelineState> finish_parts_;  // MakePartsFinish's
+  bool finish_parts_failed_ = false;
   ComPtr<ID3D12DescriptorHeap> heap_;
   ComPtr<ID3D12Resource> constants_;
   uint8_t* constants_data_ = nullptr;

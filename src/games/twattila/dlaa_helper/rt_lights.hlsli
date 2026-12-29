@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// 64-bit Attila: only where NVIDIA's torch light has no room, or can not run (rt_core.hpp TorchStandIn) [OURS OP-040].
+// 64-bit Attila: only where NVIDIA's torch light can not run (rt_core.hpp TorchesStandIn) [OURS OP-040].
 // The local lights' shadows' declarations (rt_lights.cs_6_5.hlsl had them): the mask and the kept bits, the rays'
 // counts, LightRayReaches, the lights near a tile. Includers: rt_lights (the hybrid) and rt_pt_primary (the unified path
 // tracing mode), after rt_scene.hlsli, rt_camera.hlsli and rt_light_tiles.hlsli; rt_lights_pixel.hlsli is main's body that uses them.
@@ -16,8 +16,8 @@ RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);  // the bits kept over frames
 
 #include "./rt_light_point.hlsli"
-#if defined(LIGHTS_DI)
-#include "../material_id.hlsli"
+#if defined(LIGHTS_DI) || defined(PT_PRIMARY)
+#include "./rt_seen_cloth.hlsli"
 Texture2D<float4> guide_normals : register(t12);  // a: with GUIDE_SHEET
 // path_flags in a trace: guide_normals hold this frame's marks, for the torches' picks (the paths' PATH_REUSE_PARITY: another request's word).
 static const uint PATH_TORCH_SHEETS = 4096u;
@@ -26,12 +26,6 @@ static const uint PATH_TORCH_SHEETS = 4096u;
 static const uint LIGHT_RAYS_ALWAYS = 4u;  // the list's first, traced every frame
 static const uint LIGHT_RAYS_TURNS = 4u;   // and the others' a frame
 static const uint LIGHT_IMPORTANCE_RAYS = 2u;
-// Torch and Fire Shadows from the Light Bounce: a pixel's texels' ratios further apart than this hold a shadow's edge or a
-// shadow narrower than a texel (a crack's): their blend lit the shadowed side; it gets its own bits (LIGHTS_RATIO_BITS).
-static const float RATIO_SPREAD = 0.1f;
-// The spread's rays at most this many a pixel (the bits' with Importance: 2 a pixel and their kept bits; 4 lights at every
-// pixel cost 2.6 ms at 4K against the bits' 1.9).
-static const uint RATIO_SPREAD_LIGHTS = 3u;
 
 // What a light for its shadow alone (LIGHT_SHADOW_ONLY; its colour is 0) gives a surface by its brightness, all around it.
 float3 ShadowOnlyArriving(uint light, float3 surface, float3 normal, out float3 direction, out float light_distance) {

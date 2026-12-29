@@ -24,11 +24,11 @@ TRACE = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\
 CULL_NON_OPAQUE = 128
 NO_GRASS_SMOKE = 197
 CONSERVATIVE = ('rt_di_',)
-FAULTY = ('rt_bounce', 'rt_path', 'rt_reflect', 'rt_reuse', 'rt_sharc_update', 'rt_trace')
+FAULTY = ('rt_bounce', 'rt_path', 'rt_reflect', 'rt_sharc_update', 'rt_trace')
 MEETS = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle %\d+, i32 ([%\w.]+), i32 (\d+),')
 COMMITS_BOX = re.compile(r'@dx\.op\.rayQuery_CommitProceduralPrimitiveHit\(i32 183, i32 (%\d+),')
 SOLIDS, SKIP_TRIANGLES, SKIP_BOXES = 1, 256, 512
-KNOW_BOXES = ('rt_ao_half', 'rt_bounce', 'rt_di_shade', 'rt_fog', 'rt_gi_', 'rt_lights', 'rt_path', 'rt_pt_', 'rt_pt_primary', 'rt_reflect', 'rt_reuse',
+KNOW_BOXES = ('rt_ao_half', 'rt_bounce', 'rt_di_shade', 'rt_fog', 'rt_gi_', 'rt_lights', 'rt_path', 'rt_pt_', 'rt_pt_primary', 'rt_reflect',
               'rt_sharc_update', 'rt_smoke_light', 'rt_trace')
 # the sun's rays with its own cards (rt_pt_primary: the trace's own sun part, rt_sun_pixel.hlsli), the smoke light's ray to the ground, and the
 # hit read again by its record

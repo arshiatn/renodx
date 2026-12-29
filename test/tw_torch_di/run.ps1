@@ -45,6 +45,7 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 $shaders = @(
   @{ Name = 'rt_light_surface'; Source = "$twattila\rt_light_surface.cs_5_0.hlsl"; Target = 'cs_5_0' },
   @{ Name = 'rt_di_composite'; Source = "$twattila\rt_di_composite.ps_5_0.hlsl"; Target = 'ps_5_0' },
+  @{ Name = 'rt_di_composite_parts'; Source = "$twattila\rt_di_composite_parts.ps_5_0.hlsl"; Target = 'ps_5_0' },
   @{ Name = 'light_bounce_vs'; Source = "$twattila\light_bounce_vs.vs_5_0.hlsl"; Target = 'vs_5_0' },
   @{ Name = 'ref_pointlight00'; Source = "$twattila\shaders\pointlight00_0x6426B042.ps_4_1.hlsl"; Target = 'ps_4_1' },
   @{ Name = 'ref_pointlight01'; Source = "$twattila\shaders\pointlight01_0x90981DA1.ps_4_1.hlsl"; Target = 'ps_4_1' },
@@ -70,7 +71,11 @@ $shaderMutants = @(
   @{ Name = 'rt_di_composite_m7'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
      Anchor = 'di_light[0].Load(texel) + di_light[1].Load(texel)'; Edit = 'di_light[1].Load(texel)' },
   @{ Name = 'rt_di_composite_m9'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
-     Anchor = 'const int3 texel = int3(position.xy, 0);'; Edit = 'const int3 texel = int3(position.xy + 1.f, 0);' }
+     Anchor = 'const int3 texel = int3(position.xy, 0);'; Edit = 'const int3 texel = int3(position.xy + 1.f, 0);' },
+  @{ Name = 'rt_di_composite_parts_m71'; Of = 'rt_di_composite_parts.ps_5_0.hlsl'; Target = 'ps_5_0'
+     Anchor = ' * TwPointLightMatteColour(DiLightSurface(light_surface.Load(texel), 0.f))'; Edit = '' },
+  @{ Name = 'rt_di_composite_parts_m72'; Of = 'rt_di_composite_parts.ps_5_0.hlsl'; Target = 'ps_5_0'
+     Anchor = ' + di_light[1].Load(texel)'; Edit = '' }
 )
 foreach ($mutant in $shaderMutants) {
   $text = [IO.File]::ReadAllText((Join-Path $twattila $mutant.Of))
@@ -181,6 +186,9 @@ $coreMutants = @(
   @{ N = 66; Anchor = 'state->sun_lowdef_frame = draw.frame;'; Edit = '' },
   @{ N = 67; Anchor = 'draw.channel_slot + slot'; Edit = 'slot' },
   @{ N = 68; Anchor = '(draw.sun_asked ? dlaa_bridge::RT_DI_SUN : 0u)'; Edit = '0u' },
+  @{ N = 70; Anchor = '(parts ? dlaa_bridge::RT_DI_PARTS : 0u)'; Edit = '0u' },
+  @{ N = 73; Anchor = 'context->PSSetShaderResources(DI_LIGHT_SLOT, view_count, game_views.data());'
+     Edit = 'context->PSSetShaderResources(DI_LIGHT_SLOT, 2, game_views.data());' },
   @{ N = 69; Anchor = 'return state.checks_ok && state.sun_frame'; Edit = 'return state.sun_frame' }
 )
 # The state gate's: each line that puts a slot of the game's back, and each state of the composite's own, taken out.
@@ -191,7 +199,7 @@ $stateMutants = @(
   @{ N = 41; What = 'the compute constants not put back'; Anchor = 'context->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());' },
   @{ N = 42; What = 'the compute shader not put back'; Anchor = 'context->CSSetShader(game_shader.Get(), nullptr, 0);' },
   @{ N = 43; What = 'the targets not put back'; Anchor = 'context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), checked.depth_stencil_view.Get());' },
-  @{ N = 44; What = 'the pixel views not put back'; Anchor = 'context->PSSetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(game_views.size()), game_views.data());' },
+  @{ N = 44; What = 'the pixel views not put back'; Anchor = 'context->PSSetShaderResources(DI_LIGHT_SLOT, view_count, game_views.data());' },
   @{ N = 45; What = 'the pixel shader not put back'; Anchor = 'context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);' },
   @{ N = 46; What = 'the blend state not put back'; Anchor = 'context->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);' },
   @{ N = 47; What = 'the depth-stencil state not put back'; Anchor = 'context->OMSetDepthStencilState(game_depth_state.Get(), game_stencil_reference);' },

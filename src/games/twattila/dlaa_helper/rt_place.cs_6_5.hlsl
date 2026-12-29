@@ -101,6 +101,7 @@ static const uint PLACE_HIDDEN = 2u;   // mask 0 while drawn
 static const uint PLACE_GRASS = 4u;    // GRASS_INSTANCE (most rays pass it), kept GRASS_KEPT_FRAMES off-screen
 static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (a fence, a thatched wall: no light through it)
 static const uint PLACE_THIN = 16u;    // cloth: SOLID_INSTANCE, but the rays ask about it (rt_d3d12.hpp GeometryFlags)
+static const uint PLACE_TABLE_CLOTH = 1024u;  // with PLACE_THIN: cloth in one place by a picture (rt_scene.hlsli TableCloth), TABLE_CLOTH_INSTANCE too
 static const uint PLACE_LISTED = 64u;  // dlaa_bridge.h RT_PLACE_LISTED: each once in its list, asked for no other at its place
 static const uint PLACE_OMMS_OFF = 128u;  // its BLAS was built so that an instance may leave its micromaps out (rt_d3d12.hpp Mesh::omms_off)
 static const uint PLACE_SWAYS_WHOLE = 256u;  // with PLACE_HIDDEN: no swaying copy of it is left out (Swaying Trees at Any Distance)
@@ -116,6 +117,7 @@ static const uint INSTANCE_SOLIDS = INSTANCE_FORCE_OPAQUE | INSTANCE_FORCE_NON_O
 // Instance masks (rt_d3d12.hpp): a solid mesh's, a leaves' mesh's (alpha-tested),
 // grass's.
 static const uint SOLID_INSTANCE = 0x01u;
+static const uint TABLE_CLOTH_INSTANCE = 0x02u;  // beside a solid's
 static const uint LEAF_INSTANCE = 0x04u;
 static const uint GRASS_INSTANCE = 0x08u;
 static const uint CUT_OUT_INSTANCE = 0x40u;
@@ -431,7 +433,7 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
                     : ((job.w & PLACE_GRASS) != 0u)  ? GRASS_INSTANCE
                     : ((job.w & PLACE_CUT_OUT) != 0u) ? CUT_OUT_INSTANCE
                     : ((job.w & PLACE_FOLIAGE) != 0u) ? LEAF_INSTANCE
-                                                      : SOLID_INSTANCE;
+                                                      : (SOLID_INSTANCE | (((job.w & PLACE_TABLE_CLOTH) != 0u) ? TABLE_CLOTH_INSTANCE : 0u));
   row0 = asuint(float4(rotation[0], translation.x));
   row1 = asuint(float4(rotation[1], translation.y));
   row2 = asuint(float4(rotation[2], translation.z));
@@ -500,7 +502,7 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   }
   const uint kept_mask = grass                                                  ? GRASS_INSTANCE
                          : ((blas.x & 32u) != 0u)                                ? CUT_OUT_INSTANCE
-                         : ((((before.y >> 24) & INSTANCE_SOLIDS) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
+                         : ((((before.y >> 24) & INSTANCE_SOLIDS) != 0u) ? (SOLID_INSTANCE | ((before.x >> 24) & TABLE_CLOTH_INSTANCE)) : LEAF_INSTANCE);
   tail = uint4(record | (kept_mask << 24), drawn, blas.x & ~0xFFu, blas.y);
   return true;
 }

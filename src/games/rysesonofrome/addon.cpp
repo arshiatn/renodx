@@ -267,9 +267,6 @@ struct RtSliders {
   float sharc = 0.f;           // with path tracing
   float sharc_depth = 0.f;     // Radiance Cache Depth, with SHaRC: 0 SHaRC's 2, 1 3
   float sharc_detail = 0.f;    // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
-  float reuse_lean = 1.f;      // with path tracing
-  float reuse_near = 1.f;      // with path tracing
-  float bounce_history = 0.f;  // Bounce History Check, with path tracing: 0 Default, 1 RTXDI, 2 kajiya
   float path_ser = 0.f;        // the paths' and reflections' rays
   float output_rays = 0.f;  // Rays a Pixel: 1, Match Output, 2-8
   float rays_shadows = 1.f;
@@ -279,7 +276,7 @@ struct RtSliders {
   float debug_log = 0.f;
   float ambient_rays = 2.f;
   float light_bounce_resolution = 0.f;  // the ray-traced Light Bounce's: 0 full, 1 half, 2 quarter
-  float reflection_reuse = 0.f;         // 0 off, 1 from ReSTIR GI (with path tracing), 2 Own ReSTIR
+  float reflection_reuse = 0.f;         // 0 off, 1 from ReSTIR GI (with path tracing)
   float faster_ao = 0.f;                // Faster AO: NRD's AO from the share of escaping rays (rt_core's faster_ao)
   float debug_view = 0.f;               // rt_core's Debug View value (the row's parse)
   float units_range = 0.f;              // Characters Ray Tracing Range: metres (0: every character in the scene)
@@ -364,9 +361,6 @@ const PresetValues& RaysReset() {
       {"RayTracedSharc", 0.f},
       {"RayTracedSharcDepth", 0.f},
       {"RayTracedSharcDetail", 0.f},
-      {"RayTracedReuseLean", 1.f},
-      {"RayTracedReuseNear", 1.f},
-      {"RayTracedBounceHistory", 0.f},
       {"RayTracedPathSer", 0.f},
       {"RayTracingOutputResolution", 0.f},
       {"RayTracingRaysShadows", 1.f},
@@ -1487,9 +1481,8 @@ void BuildRuntimeData() {
           .label = "Reflection Reuse (Experimental)",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "Less noise on rough reflections.\n"
-                     "From ReSTIR GI: also the path-traced Light Bounce's samples (needs Path Tracing).\n"
-                     "Own ReSTIR: their own samples, reused over frames and between neighbours.",
-          .labels = {"Off", "From ReSTIR GI", "Own ReSTIR"},
+                     "From ReSTIR GI: also the path-traced Light Bounce's samples (needs Path Tracing).",
+          .labels = {"Off", "From ReSTIR GI"},
           .is_enabled = [] { return rt_sliders.reflections != 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
       },
@@ -1612,15 +1605,6 @@ void BuildRuntimeData() {
                  [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, "Radiance Cache Detail (Experimental)", {"35", "40", "50"},
                  "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 35: NVIDIA's default.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
-      ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, "Lean ReSTIR reuse", off_on,
-                 "A faster ReSTIR GI for path tracing, with the same look.", paths),
-      ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, "Near ReSTIR reuse", off_on,
-                 "A faster ReSTIR GI for path tracing: fewer, nearer neighbours share their light (also a little cleaner).", paths),
-      ray_choice("RayTracedBounceHistory", &rt_sliders.bounce_history, "Bounce History Check (Experimental)",
-                 {"Default", "RTXDI", "kajiya"},
-                 "How bounce light checks what it kept from past frames.\n"
-                 "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it.",
-                 paths),
       ray_choice("RayTracedPathSer", &rt_sliders.path_ser, "Path tracing SER (Experimental)", off_on,
                  "Shader execution reordering for path tracing and ray-traced reflections (DXR 1.2, RTX 40 / 50 series): may be faster.",
                  [] { return rt_sliders.light_bounce != 0.f || rt_sliders.reflections != 0.f; }),
@@ -1916,7 +1900,6 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
         .specular_occlusion = specular_occlusion,
         .reflection_samples = static_cast<uint32_t>(rt_sliders.reflection_samples),
         .reflection_reuse = rt_sliders.reflection_reuse == 1.f && path_tracing,
-        .reflection_own = rt_sliders.reflection_reuse == 2.f,
     };
     // Attila's rows. NRD reads the upscaler's motion and depth: with an AA mode on only (the helper's).
     rays.path_ser = rt_sliders.path_ser != 0.f;
@@ -1925,9 +1908,6 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.sharc = path_tracing && rt_sliders.sharc != 0.f;
     rays.sharc_depth_3 = rays.sharc && rt_sliders.sharc_depth != 0.f;
     rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rt_sliders.sharc_detail);
-    rays.reuse_lean = path_tracing && rt_sliders.reuse_lean != 0.f;
-    rays.reuse_near = path_tracing && rt_sliders.reuse_near != 0.f;
-    rays.bounce_history = static_cast<uint32_t>(std::clamp(rt_sliders.bounce_history, 0.f, 2.f));
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
     use.guides = use.guides || twattila::rt_scene::internal::TraceTakesGuides(rays, rays.nrd, false);
     rays.faster_ao = rt_sliders.faster_ao != 0.f;
@@ -2599,8 +2579,9 @@ void ConfigureAddon() {
   // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own
   // revision).
   twattila::graphics_page::ClearSavedSunSoftness();
-  // Reflection Reuse saved at Own ReSTIR, the old RT/PT preset's, likewise.
+  // Reflection Reuse saved at Own ReSTIR, a step that is gone.
   twattila::graphics_page::ClearSavedOwnReflections();
+  twattila::graphics_page::ClearGoneStep("RayTracedReflectionReuse", 2.f);
 
   configured = true;
 }

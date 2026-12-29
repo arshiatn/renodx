@@ -40,7 +40,8 @@
 // (ssr_depth, ssr_depth_down), the march (ssr_nvidia) and the chain of blurs (ssr_nvidia_blur). The draw itself then writes
 // the environment alone (b10's z) and, at full size, its factor into a third target; the game's two blurs run over that
 // environment, and our build of the second lays the chain over it (OnBlurDraw). On land that environment is the sky filtered by
-// roughness (sky_filter.hpp), and the blurs take their centre alone. Every pixel is traced, not only those the
+// roughness (sky_filter.hpp), and the blurs take their centre alone, at half size
+// the second reads sky and occlusion itself. Every pixel is traced, not only those the
 // draw shines on: the blur weighs by confidence, and untraced neighbours would thin out a small shiny thing. Under Ray
 // Reconstruction ssr_rr_hits_nvidia makes its specular hit distance from the march's lengths. D3D11, single-sample.
 // The row's other method, AMD's (ssr_amd.hpp), takes the same way: its picture lies in the chain's place, confidence 1 where
@@ -61,6 +62,10 @@ namespace internal {
 constexpr UINT FLAGS_SLOT = 10;         // rt_reflection.hlsli rt_reflection_flags
 // The blurs': the rays' light, the material, the chain, the mark (half size: the stencil), the water's lobe, the filtered sky, the map.
 constexpr UINT FIRST_BLUR_SLOT = 47;
+// The second blur's at half size: the occlusion the draw had, the rays' (rt_reflection.hlsli t_rt_specular_occlusion) and the ambient one
+// (t_ssr_ambient), and where the draw had them.
+constexpr std::array<UINT, 2> OCCLUSION_SLOTS = {46, 55};
+constexpr std::array<UINT, 2> DRAW_OCCLUSION_SLOTS = {46, 7};
 constexpr UINT WATER_LOBE_SLOT = 51;    // rt_reflection.hlsli t_water_lobe, the reflection pass's too
 constexpr UINT SKY_SLOT = 52;           // ssr_nvidia.hlsli t_filtered_sky, the reflection pass's too
 constexpr UINT CHAIN_SAMPLER_SLOT = 8;  // ssr_nvidia.hlsli s_ssr_chain, the reflection pass's too
@@ -138,6 +143,7 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> sky_view;
   ComPtr<ID3D11ShaderResourceView> map_view;
   std::array<ComPtr<ID3D11Buffer>, 2> pass_constants;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> occlusion_views;
   // The game's in the draw between the two.
   ComPtr<ID3D11ShaderResourceView> game_sky_slot;
   ComPtr<ID3D11SamplerState> game_sky_sampler;
@@ -149,6 +155,7 @@ struct Runtime {
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11Buffer> flags;
     std::array<ComPtr<ID3D11Buffer>, 2> pass_constants;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 2> occlusion_views;
   } game_blur;
   DeviceObjects objects;
 };
@@ -173,6 +180,7 @@ inline void ReleaseFrame() {
   runtime.sky_view.Reset();
   runtime.map_view.Reset();
   runtime.pass_constants = {};
+  runtime.occlusion_views = {};
   runtime.game_sky_slot.Reset();
   runtime.game_sky_sampler.Reset();
 }
@@ -340,6 +348,10 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
     native->PSGetConstantBuffers(LIGHTING_SLOT + index, 1, game.pass_constants[index].ReleaseAndGetAddressOf());
     native->PSSetConstantBuffers(LIGHTING_SLOT + index, 1, runtime.pass_constants[index].GetAddressOf());
   }
+  for (size_t index = 0; index < OCCLUSION_SLOTS.size(); ++index) {
+    native->PSGetShaderResources(OCCLUSION_SLOTS[index], 1, game.occlusion_views[index].ReleaseAndGetAddressOf());
+    native->PSSetShaderResources(OCCLUSION_SLOTS[index], 1, runtime.occlusion_views[index].GetAddressOf());
+  }
   const auto shader = std::ranges::find(BLUR_SHADERS, command.matched_shader_hash) - BLUR_SHADERS.begin();
   const std::array<ID3D11ShaderResourceView*, 7> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
                                                           runtime.chain_view.Get(),
@@ -364,6 +376,9 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
       drawn_native->PSSetConstantBuffers(FLAGS_SLOT, 1, kept.flags.GetAddressOf());
       for (UINT index = 0; index < kept.pass_constants.size(); ++index) {
         drawn_native->PSSetConstantBuffers(LIGHTING_SLOT + index, 1, kept.pass_constants[index].GetAddressOf());
+      }
+      for (size_t index = 0; index < OCCLUSION_SLOTS.size(); ++index) {
+        drawn_native->PSSetShaderResources(OCCLUSION_SLOTS[index], 1, kept.occlusion_views[index].GetAddressOf());
       }
     }
     kept = {};
@@ -556,6 +571,12 @@ inline bool HitsAsked() {
   return internal::runtime.drawing && internal::runtime.measures;
 }
 
+// Between the two: the filtered sky bound for this draw; null: none.
+inline ID3D11ShaderResourceView* SkyOfDraw() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.drawing ? internal::runtime.sky_view.Get() : nullptr;
+}
+
 // After it (its flags are the rays' unbind's): the rivers' waves off, the game's targets back and, with `hit_distance_target` (R16F, the inputs' size,
 // its top-left render size) and Ray Reconstruction's `roughness` guide, its specular hit distance. `keep_rays`: the target
 // holds the ray-traced reflections' distances of this frame. True: it was written.
@@ -571,6 +592,10 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   }
   if (!runtime.drawing) return false;
   runtime.drawing = false;
+  // Here, not in OnReflectionDraw: ao_readers.hpp puts our ambient occlusion at the draw's t7 behind that, and the game's back behind this.
+  for (size_t index = 0; index < internal::DRAW_OCCLUSION_SLOTS.size(); ++index) {
+    native->PSGetShaderResources(internal::DRAW_OCCLUSION_SLOTS[index], 1, runtime.occlusion_views[index].ReleaseAndGetAddressOf());
+  }
   native->PSSetShaderResources(internal::SKY_SLOT, 1, runtime.game_sky_slot.GetAddressOf());
   native->PSSetSamplers(internal::CHAIN_SAMPLER_SLOT, 1, runtime.game_sky_sampler.GetAddressOf());
   runtime.game_sky_slot.Reset();

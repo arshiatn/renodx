@@ -30,6 +30,7 @@
 #include "../tw_end_if_asked.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
+#include "../tw_translate_ahead.hpp"
 
 namespace gpu {
 
@@ -67,9 +68,7 @@ class Device {
     Check(create(CLSID_DxcUtils, IID_PPV_ARGS(&utils_)), "DxcUtils");
     Check(tw_test::CreateCompiler(create, dxc_folder, &compiler_), "DxcCompiler");
     Check(utils_->CreateDefaultIncludeHandler(&includes_), "include handler");
-    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-    if (adapter == nullptr) Fail("no adapter");
-    Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device)), "device");
+    Check(tw_test::CreateDevice(&device), "device");
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     Check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)), "queue");
     for (Slot& slot : slots_) {

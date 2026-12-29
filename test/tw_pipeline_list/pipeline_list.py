@@ -6,7 +6,7 @@
 import re
 import sys
 
-LAB = {'RENODX_REUSE_TESTS', 'RENODX_BOIL_PLANT', 'RENODX_PATH_PROBE', 'RENODX_PATH_PROBE_UNIFIED', 'RENODX_PT_BRIDGE_LAB', 'RENODX_PT_REUSE_TESTS', 'RENODX_REFERENCE', 'RENODX_RECORDER'}
+LAB = {'RENODX_PATH_PROBE', 'RENODX_PT_BRIDGE_LAB', 'RENODX_PT_REUSE_TESTS', 'RENODX_REFERENCE', 'RENODX_RECORDER'}
 PROBE = {'RT_PROBE', 'RT_PROBE_OMM'}  # made only for a harness's probe list
 NAME = r'\bRT_[A-Z0-9_]+\b'
 
@@ -52,8 +52,6 @@ def faults(text):
     for spans in re.finditer(r'whole_code =(.*?);\n', later, re.S):  # the whole reflections', taken by their spans
         rows |= set(re.findall(NAME, spans.group(1)))
     bad += ['on the list, never made: ' + name for name in sorted(set(listed) - made - rows)]
-    if ('BalancedTwins()' in rest) != ('BalancedTwins()' in listing):
-        bad.append('BalancedTwins(): in one of the two only')
     if 'OnCompilerThreads(made_ahead_.size()' not in listing:
         bad.append('the list is not made on the compiler threads')
     if 'made_ahead_.push_back({.code = twin});' not in listing:

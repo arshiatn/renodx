@@ -98,6 +98,6 @@ void main(uint3 id : SV_DispatchThreadID) {
   made.hit = GlobalPlace(made.hit);
   made.weight = (sample_kind == SAMPLE_NONE) ? 0.f : RTXDI_PI / max(dot(up, direction), 1e-6f);
   made.count = 1.f;
-  StoreReservoir(reuse_samples[1u - REUSE_SET], reuse_data[1u - REUSE_SET], id.xy, made, 0.f);
+  StoreReservoir(reuse_samples[SAMPLE_SET], reuse_data[SAMPLE_SET], id.xy, made, 0.f);
 }
 #endif

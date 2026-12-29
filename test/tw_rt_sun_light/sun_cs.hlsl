@@ -5,6 +5,15 @@
 
 // sun_tests.cpp's probe: src/games/twattila/tw_sun_light.hlsli on the surfaces the game's sun shaders are drawn with, their
 // world position rebuilt from the depth as those shaders do. Built by fxc (cs_5_0) and dxc (cs_6_5).
+// THROUGH_SHARE: the share cloth lets through (Attila 64's sun draws); SIDE_COSINE: rt_scene.hlsli's function of that name, read out of its
+// file by the test, for the file itself needs the helper's scene.
+#ifdef THROUGH_SHARE
+#define TW_POINT_LIGHT_THROUGH
+SIDE_COSINE
+#define THROUGH , THROUGH_SHARE
+#else
+#define THROUGH
+#endif
 #include "../../src/games/twattila/tw_sun_light.hlsli"
 
 struct SurfaceRecord {
@@ -52,7 +61,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #ifdef COLOUR_HALF
   colour = colour * 0.5f;
 #endif
-  TwSunLight light = TwSunLightParts(surface, sun_direction, colour, camera_position, diffuse_scale);
+  TwSunLight light = TwSunLightParts(surface, sun_direction, colour, camera_position, diffuse_scale THROUGH);
 #ifdef REST_IN_LOBE
   light.lobe += 0.02f * light.rest;
   light.rest *= 0.98f;
@@ -60,7 +69,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   LightRecord result;
   result.light = light.rest + light.lobe;
   result.lobe = light.lobe;
-  result.weight = SunLightWeight(surface, sun_direction, colour, camera_position, diffuse_scale);
+  result.weight = SunLightWeight(surface, sun_direction, colour, camera_position, diffuse_scale THROUGH);
   result.n_dot_l = dot(normalize(mad(record.channel_1.xyz, 2.f, -1.f)), -sun_direction);
 #ifdef HORIZON_CUT
   if (result.n_dot_l <= 0.f) result.light = 0.f;

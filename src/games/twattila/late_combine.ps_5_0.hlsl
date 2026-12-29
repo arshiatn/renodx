@@ -14,7 +14,14 @@
 // steps are wider than those of its shaded mix.
 // One visibility on the whole of the sun's light, as NVIDIA's (RTXPT PathTracerNEE.hlsli:200-216, Remix
 // integrator_direct.slangh:234-237).
+// A solid thing's bounce (R-3372) as the ground's (light_bounce_apply.hlsli) [NV: RTXPT DeferredLightingCombine.hlsl:47-68, :146]: its
+// diffuse colour without the metal's share x the light the rays bring x the setting's strength, with the thing's own fog in front.
+// Without RTXPT's energy term (:93-102), as the ground and for its reason (light_bounce_composite.cs_5_0.hlsl).
+// Its reflection, the Fresnel in it, is added as it comes [NV: DeferredLightingCombine.hlsl:146], under the same fog; so are its torches, which
+// the game does not put on it and no occlusion darkens, as on the ground (rt_di_composite.ps_5_0.hlsl).
 #include "./late_light.hlsli"
+#include "./forward_surface.hlsli"
+#include "./game_ambient.hlsli"
 
 Texture2D<float3> lit : register(t47);              // the light buffer
 Texture2D<float> bed_occlusion : register(t48);     // what the game's draw reads at t49 and t50 without the late light
@@ -26,6 +33,23 @@ Texture2D<float3> dark : register(t53);             // the late surfaces in full
 Texture2D<float> late_visibility : register(t54);   // the sun that arrives (1: all)
 Texture2D<float4> late_tint : register(t55);        // rgb 1 - the light's colour filter, a 1: traced in this frame
 Texture2D<float> late_smoke : register(t56);        // 1 - what the smoke's shadow map lets through (unbound, 0: the rays bring the smoke)
+Texture2D<uint4> drawn_material : register(t57);    // forward_surface.hlsli's two
+Texture2D<uint2> drawn_depth : register(t58);
+Texture2D<float4> late_bounce : register(t59);      // rgb the light the rays bring, w above 0: traced in this frame
+Texture2D<float4> sun : register(t60);              // rt_sun.cs_5_0.hlsl's
+Texture2D<float4> late_reflection : register(t61);  // rgb the light the rays bring, w not 0: traced in this frame
+TextureCube<float3> environment : register(t62);    // the game's
+Texture2D<float4> late_torches : register(t63);     // rgb the torches' light, w above 0: worked out in this frame
+SamplerState trilinear : register(s12);
+
+cbuffer game_lighting : register(b10)  // its first number
+{
+  uint apply_environment_specular;
+}
+cbuffer face_rows : register(b11)  // dxbc.hpp FACE_ROWS_SLOT's
+{
+  float4 pixel_ways[3];
+}
 
 float4 main(float4 position : SV_Position) : SV_Target0
 {
@@ -45,11 +69,42 @@ float4 main(float4 position : SV_Position) : SV_Target0
     visibility *= 1.f - late_smoke.Load(pixel);
   } else {
     // No answer: a solid thing as the game drew it, water with the bed's shadow on the whole light, for this frame alone.
-    if ((late_flags & LATE_SOLID) != 0u) discard;
-    visibility = (1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb);
+    if ((late_flags & (LATE_SOLID | LATE_NO_AMBIENT | LATE_REFLECTION)) == LATE_SOLID) discard;
+    visibility = ((late_flags & LATE_SOLID) != 0u) ? 1.f : (1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb);
+  }
+  float3 added = 0.f;
+  if ((late_flags & (LATE_BOUNCE | LATE_REFLECTION | LATE_TORCHES)) != 0u) {
+    // No answer: the game's own light back where the pair goes without it.
+    const ForwardSurface own = UnpackForwardSurface(drawn_material.Load(pixel), drawn_depth.Load(pixel));
+    if ((late_flags & LATE_BOUNCE) != 0u) {
+      const float4 bounce = late_bounce.Load(pixel);
+      if (bounce.w > 0.f) {
+        added = bounce.rgb * bounce_strength;
+      } else if ((late_flags & LATE_NO_AMBIENT) != 0u) {
+        added = GameAmbient(sun, own.normal);
+      }
+      added *= own.albedo * (1.f - own.reflectance);
+    }
+    if ((late_flags & LATE_REFLECTION) != 0u) {
+      const float4 reflection = late_reflection.Load(pixel);
+      if (reflection.w != 0.f) {
+        added += reflection.rgb;
+      } else if (apply_environment_specular != 0u) {
+        const float3 on_pixel = float3(position.xy, 1.f);
+        const float3 way = normalize(float3(dot(pixel_ways[0].xyz, on_pixel), dot(pixel_ways[1].xyz, on_pixel), dot(pixel_ways[2].xyz, on_pixel)));
+        added += environment.SampleLevel(trilinear, reflect(way, own.normal), own.roughness * 8.f) * ForwardGameShine(own, way);
+      }
+    }
+    if ((late_flags & LATE_TORCHES) != 0u) {
+      const float4 torches = late_torches.Load(pixel);
+      if (torches.w > 0.f) {
+        added += torches.rgb;
+      }
+    }
+    added *= own.fog_share;
   }
   const float3 light = lit.Load(pixel);
-  const float3 mixed = ((1.f - visibility) * shadow) + (visibility * light);
+  const float3 mixed = ((1.f - visibility) * shadow) + (visibility * light) + added;
   if ((late_flags & LATE_HALF_STEPS) == 0u) return float4(mixed, 0.f);  // 10 bits of mantissa, as NVIDIA's; the alpha is not written
   // 6, 6 and 5 bits of mantissa; under 2^-14, both formats' smallest normal, the codes lie as far apart as at it.
   const float3 shadow_exponent = asfloat(asuint(max(shadow, 6.103515625e-5f)) & 0x7F800000u);

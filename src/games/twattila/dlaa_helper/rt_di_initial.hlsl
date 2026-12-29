@@ -30,8 +30,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   // The pixel's rays' start, stored for every DI pass that loads this surface, as its own or as a neighbour, this trace or the next (B1): where the draw gave its
-  // place and its triangle's normal that place (w DRAWN_PLACE), from which each ray takes its own step (rt_scene.hlsli RayStart), the sun's and the sky's too;
-  // elsewhere DiRayStart's, and the sky's own (w DiSkyStep).
+  // place and its triangle's normal that place (w below 0: AtDrawnPlace), from which each ray takes its own step (rt_scene.hlsli RayStart), the sun's and the sky's too;
+  // elsewhere DiRayStart's, and the sky's own (w DiSkyStep; without the sky how far the place is: rt_late_torches.hlsl).
   const float4 position = float4(surface.position, surface.depth);
   const float3 normal = SurfaceNormal(int2(id.xy), position);
   const float4 start_place = StartPlace(position);
@@ -47,7 +47,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     offset = DiRayStart(id.xy, position, start_place, normal);
   }
   const float sky_step = (!at_place && (di_flags & DI_SKY) != 0u) ? DiSkyStep(id.xy, position, start_place, surface.normal) : 0.f;
-  di_origin[DiParity()][id.xy] = float4(offset, at_place ? DRAWN_PLACE : sky_step);
+  di_origin[DiParity()][id.xy] = float4(offset, at_place ? -position.w : (((di_flags & DI_SKY) != 0u) ? sky_step : position.w));
   surface.origin = position.xyz + offset;
   surface.sky_origin = at_place ? surface.origin : DiSkyStart(position.xyz, surface.normal, sky_step, sun[uint2(1, 0)].xyz, surface.origin);
   if ((di_flags & DI_SUN) != 0u) {

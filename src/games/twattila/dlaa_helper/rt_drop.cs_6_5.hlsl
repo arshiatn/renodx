@@ -157,7 +157,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
       dropped = dropped || (far_off && (leaves || (mask & GRASS_INSTANCES) != 0u));
       // A tree's trunk: a solid within 2.5 cm of a left-out leaf mesh's place.
-      if (!dropped && mask == SOLID_INSTANCE) {
+      if (!dropped && (mask & SOLID_INSTANCE) != 0u) {
         const int3 cell = int3(floor(place.xyz * 20.f - 0.5f));
         [loop]
         for (uint corner = 0u; corner < 8u && !dropped; ++corner) {

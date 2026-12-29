@@ -13,7 +13,7 @@
 // a pass of its own; its one-pass DI is "Not implemented", :370-376].
 // Bit 30 of the settings' flags is the lights' LIGHT_GRADIENT_NOISE here (the helper sets it for this dispatch from
 // RT_SCENE_LIGHT_GRADIENT_NOISE); the sun's part never reads it (rt_trace's PART_SUN stays in rt_trace).
-// Build (build.ps1, RTXDI builds): -D LIGHTS_DI with the lights' permutations (TORCH_IRRADIANCE, TORCHES_IN_BOUNCE),
+// Build (build.ps1, RTXDI builds): -D LIGHTS_DI without and with TORCH_IRRADIANCE,
 // each with its cs_6_9 OPACITY_MICROMAPS twin.
 // Tests (CONTROL_PT_*, a control build; mode kernels only): CONTROL_PT_ORIGIN / CONTROL_PT_ORIGIN_FAR the sun's part
 // from a position one ulp / 0.5 m off in x; rt_lights_pixel.hlsli's CONTROL_PT_TILE.

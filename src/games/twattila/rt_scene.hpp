@@ -158,17 +158,10 @@ struct Sliders {
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float sharc_updates = 2.f;  // Radiance Cache Updates: 32,768 or 65,536 surfaces a frame, or a path a 4 x 4 block
-  float reuse_lean = 1.f;
-  float reuse_near = 1.f;
   float reuse_balanced = 2.f;
-  float bounce_history = 0.f;  // Bounce History Check: 0 Default (RTXDI's form), 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
-  // Torch and Fire Light / Shadows from Path Tracing (graphics_page.hpp Bindings::lights_in_bounce, light_ratio).
-  float lights_in_bounce = 0.f;
-  float light_ratio = 0.f;
-  float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
-  float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
+  float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = TORCH_DI_DEFAULT;  // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float keep_last_scene = 1.f;     // Keep Last Frame's Scene (the same hosts' row after it)
@@ -221,7 +214,6 @@ struct Sliders {
 #if !defined(RENODX_TW_TRACED_GI_FORM)  // there traced Global Illumination always brings the sky (PathsBringSky)
   float path_ambient = 0.f;  // Path-Traced Ambient (games InstallSunDraws gives the ambient cube's place)
 #endif
-  float path_sky_apart = 0.f;  // Own Sky Rays (the helper's own reuse alone): off, the sky's samples go through ReSTIR GI
 #if defined(RENODX_TW_TRACED_GI_FORM)
   float sky_light = 0.f;  // Sky Light (graphics_page.hpp's row): 0 Game's Look, 1 NVIDIA's
 #endif
@@ -232,7 +224,7 @@ struct Sliders {
   float specular_occlusion = 0.f;
   float water_reflections = 1.f;  // the water's from its own surface (games whose reflection pass OnReflectionDraw hooks)
   float reflection_samples = 1.f;
-  float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
+  float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI
   float reflection_fog = 0.f;    // the game's haze on the rays' ways (hosts with Host::fog_numbers)
   float water_steady = 1.f;  // Steadier Water Reflections
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -267,7 +259,7 @@ static bool unified_installed = false;  // the host has ReSTIR PT's place and it
 
 // Cloth, sails or banners among the captures (thin): what Coloured Shadows colours. Without them it has nothing to do.
 inline bool ThinInScene() {
-  return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.thin || shader.thin_row != nullptr || shader.thin_sheets_row != nullptr; });
+  return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.thin || shader.thin_row != nullptr || shader.thin_when_written; });
 }
 
 // Grass among the captures. Without it the grass rows have nothing to do.
@@ -354,11 +346,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   // Real torches: where the helper lights them.
   const bool torch_real = sliders.torch_light == 0.f && (sliders.torch_di != 0.f || unified);
 #endif
-  // Torch and Fire Light / Shadows from Path Tracing: beside Path-Traced Torch Light, which lights and shadows every torch, both rest
-  // (their rows are grey then: graphics_page.hpp); nor in the unified mode, whose torches are ReSTIR DI's alone.
-  const bool torches_by_paths = !one_ray && sliders.torch_di == 0.f && !restir_pt;
-  const bool lights_in_bounce = torches_by_paths && sliders.lights_in_bounce != 0.f;
-  const bool light_ratio = torches_by_paths && sliders.light_ratio != 0.f;
   const auto rays_of = [density](float on) { return (on != 0.f) ? density : 1u; };
   // Smoke Light's step: the row's own, or what the helper calls Auto on this card (0 until its first trace said so).
   uint32_t smoke_light = 0;
@@ -404,7 +391,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                               : (one_ray ? 0u : static_cast<uint32_t>(std::clamp(sliders.path_bounces, 0.f, 4.f))),
       .path_one_ray = one_ray,
       .path_ambient = path_ambient,
-      .path_sky_apart = sliders.path_sky_apart != 0.f,
 #if defined(RENODX_TW_TRACED_GI_FORM)
       // The sky is the game's own ambient light, known from the first sun draw on: nothing to learn from the view first
       // (rt_core.hpp TraceLightBounce), as NVIDIA's rays read their sky map from the first frame [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-157].
@@ -418,8 +404,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .water_reflections = sliders.water_reflections != 0.f,
       .reflection_samples = reflections_unified ? 1u : (static_cast<uint32_t>(sliders.reflection_samples) * rays_of(sliders.rays_reflections)),
       .reflection_reuse = !internal::WholeReflections() && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !restir_pt,
-      // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
-      .reflection_own = !internal::WholeReflections() && (sliders.reflection_reuse == 2.f || (restir_pt && sliders.reflection_reuse == 1.f)),
       .water_steady = sliders.water_steady != 0.f && !reflections_unified,
       .reflection_fog = sliders.reflection_fog != 0.f && !internal::host.fog_numbers.empty(),
       // Not in the shared paths: their water's layer is told by the guide's own roughness (dlaa_helper/rt_pt_water.hlsl WATER_GUIDE_ROUGHNESS).
@@ -441,18 +425,20 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // its paths know no other torch light [NV: RTXDI FullSample App/SceneRenderer.cpp:1476: every light, every frame].
       .local_lights = (sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa) || unified,
 #if defined(RT_LIGHT_LIST)
-      // Torches on surfaces by rays are NVIDIA's alone here: Path-Traced Torch Light, or ReSTIR PT (or, while they exist, the two rows
-      // from Path Tracing). Off, the game lights them itself; fog and smoke keep theirs.
-      .torches_on_surfaces = sliders.torch_di != 0.f || unified || ((lights_in_bounce || light_ratio) && PathsTraced(sliders) && bounce),
+      // Torches on surfaces by rays are NVIDIA's alone here: Path-Traced Torch Light, or ReSTIR PT. Off, the game lights them itself; fog
+      // and smoke keep theirs.
+      .torches_on_surfaces = sliders.torch_di != 0.f || unified,
       .light_count = dlaa_bridge::RT_ALL_LIGHTS,  // the nearest, for the smoke and the stand-in (dlaa_helper rt_d3d12.hpp EnsureDi)
       .light_range = 0.f,
-      .all_lights = !(light_ratio && PathsTraced(sliders) && bounce),  // [NV: RTXDI FullSample SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame]
+      .all_lights = true,  // [NV: RTXDI FullSample SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame]
 #else
       .light_count = dlaa_bridge::RT_MAX_LIGHTS << std::clamp(static_cast<int>(sliders.light_count), 0, 2),
       .light_range = sliders.light_range,
 #endif
       // While paths run, the glow of a cloth's far side is all the sun it passes on: a straight ray beside it counts it twice
-      // [NV: RTXPT AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang]. Without paths, RTXDI's straight ray.
+      // [NV: RTXPT AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang]. Without paths, RTXDI's straight ray
+      // [NV: RTXDI FullSample RAB_RTShaders.hlsli ConsiderTransparentMaterial]. [OURS OP-683: one condition decides between the two. Each of those
+      // programs has one form alone; RTX Remix has both in one picture, its straight part a stand-in of at most .029 (a437ee8).]
       .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene() && !(PathsTraced(sliders) && bounce),
       .grass_sway = sliders.grass_sway != 0.f,
       .sway_range = sliders.sway_range,
@@ -476,17 +462,11 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
       .sharc_records = std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)],
-      .reuse_lean = sliders.reuse_lean != 0.f,
-      .reuse_near = sliders.reuse_near != 0.f,
-      .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
-      .bounce_history = static_cast<uint32_t>(sliders.bounce_history),
+      .reuse_balanced = static_cast<uint32_t>(std::clamp(sliders.reuse_balanced, 1.f, 2.f)),
 #if !defined(RT_LIGHT_LIST)
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
 #endif
-      .lights_in_bounce = lights_in_bounce,
-      .light_ratio = light_ratio,
-      .light_ratio_follow = sliders.light_ratio_follow != 0.f && !restir_pt,
       // NVIDIA's one ray lights every hit with a lamp, whatever the paths' row says [NV: RTXPT IntroHitLighting.hlsli:53-81]. The row is a
       // part of ReSTIR PT too: of the reflections' own rays beside it, and of the paths that stand in for it until it runs.
       .path_torch_light = sliders.path_torch_light != 0.f || one_ray || unified,
@@ -535,6 +515,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
+  // The cloth one looks at is lit from both its sides by its material, whether the sun also goes straight through it (coloured_shadows) or not
+  // [NV: RTXPT 303b408 BxDF.hlsli:845-846]. In the game's own shadow map cloth shadows its other side whole: only with the rays' shadows alone.
+  settings.sun_through_sheets = settings.shadows_only && internal::ambient_cube != 0 && internal::ThinInScene() && screen_space_shadows::SheetsSplit();
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
@@ -576,7 +559,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   const bool unified_nrd = settings.nrd && settings.unified;  // by the rows alone, as trace_guides
   aa->torch_di = settings.torch_di && settings.local_lights;
   aa->sun_share = aa->torch_di && settings.unified && settings.sun_shadows && internal::SunInMemory();
-  aa->sun_share_tint = aa->sun_share && settings.coloured_shadows;
+  aa->sun_share_tint = aa->sun_share && (settings.coloured_shadows || settings.sun_through_sheets);
   // With every denoiser [NV: RTXPT 303b408 Rtxpt\Sample.cpp:2271]. Read only where a game hands its tone mapper's points over (anti_aliasing.hpp
   // SceneReaders::exposure_shader): Attila 64 and Thrones, both {black, white}.
   aa->middle_grey = settings.path_tracing || settings.reflections || aa->torch_di;
@@ -1580,14 +1563,12 @@ constexpr auto OnAmbientBlurDraw = []<typename T, typename Context>(Context& com
 
 namespace internal {
 
-// Ray-Traced Shadows Only: the sun draws' shadow map (a square depth texture of theirs, 1024 and up), learned at each
-// frame's first sun draw; while it is bound alone for drawing, the casters are skipped (the game's clear leaves it
+// Ray-Traced Shadows Only: the sun draws' shadow map (rt_core.hpp shadow_map) is learned at each frame's first sun draw; while it is bound alone for drawing, the casters are skipped (the game's clear leaves it
 // shadowing nothing) as long as the sun draws took the rays' shadows the frame before (a sun shader without the
 // patch, screen_space_shadows.hpp, keeps the game's).
 static bool shadows_only_installed = false;
 // The Debug View: shown once the addon's tone mapper hook draws it (OnTonemapDrawn).
 static std::atomic_bool debug_view_drawn = false;
-static std::atomic<uint64_t> shadow_map = 0;
 
 }  // namespace internal
 
@@ -1627,7 +1608,10 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
         map = reinterpret_cast<uintptr_t>(resource.Get());
       }
     }
-    internal::shadow_map.store(map, std::memory_order_relaxed);
+    if (internal::shadow_map.exchange(map, std::memory_order_relaxed) != map) {
+      runtime.map_named_frame = runtime.frame;
+    }
+    runtime.sun_shadowless = draw.shadowless;
   }
   // Also where the ambient occlusion pass missed and drew the last frame's AO: the sun's visibility needs this frame's.
   if (runtime.traced_frame != runtime.frame) {
@@ -1968,6 +1952,56 @@ inline ComPtr<ID3D11ShaderResourceView> MakeOnes(ID3D11Device* device) {
   return view;
 }
 
+// Six float3 registers from `ambient_cube` on.
+constexpr UINT AMBIENT_CUBE_BYTES = 96;
+// The game's lighting constants with `bytes` of them from `offset` on at 0: a copy made once a frame. Null: not made. Under the lock.
+inline ID3D11Buffer* LightingWithout(ID3D11DeviceContext* native, ID3D11Buffer* game_lighting, UINT offset, UINT bytes, DeviceObjects::LightingCopy* copy) {
+  auto& objects = runtime.objects;
+  if (game_lighting == nullptr || !objects.device) return nullptr;
+  D3D11_BUFFER_DESC desc = {};
+  game_lighting->GetDesc(&desc);
+  if (desc.ByteWidth < offset + bytes) return nullptr;
+  if (copy->bytes != desc.ByteWidth) {
+    *copy = {};
+    const D3D11_BUFFER_DESC constants = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_BUFFER_DESC changed = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    if (FAILED(objects.device->CreateBuffer(&constants, nullptr, copy->constants.GetAddressOf()))
+        || FAILED(objects.device->CreateBuffer(&changed, nullptr, copy->changed.GetAddressOf()))) {
+      return nullptr;
+    }
+    copy->bytes = desc.ByteWidth;
+  }
+  if (!objects.lighting_zeros) {
+    constexpr std::array<float, AMBIENT_CUBE_BYTES / 4> ZEROS = {};
+    const D3D11_BUFFER_DESC zeros = {.ByteWidth = AMBIENT_CUBE_BYTES, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = ZEROS.data()};
+    if (FAILED(objects.device->CreateBuffer(&zeros, &data, objects.lighting_zeros.GetAddressOf()))) return nullptr;
+  }
+  if (copy->frame != runtime.frame || copy->source.Get() != game_lighting) {
+    native->CopyResource(copy->changed.Get(), game_lighting);
+    const D3D11_BOX zeros = {.left = 0, .top = 0, .front = 0, .right = bytes, .bottom = 1, .back = 1};
+    native->CopySubresourceRegion(copy->changed.Get(), 0, offset, 0, 0, objects.lighting_zeros.Get(), 0, &zeros);
+    native->CopyResource(copy->constants.Get(), copy->changed.Get());
+    copy->frame = runtime.frame;
+    copy->source = game_lighting;
+    // A copy made of this one holds the numbers before.
+    for (DeviceObjects::LightingCopy* const further : {&objects.no_ambient_cube, &objects.no_environment}) {
+      if (further->source.Get() == copy->constants.Get()) further->source.Reset();
+    }
+  }
+  return copy->constants.Get();
+}
+
+// Without its ambient cube.
+inline ID3D11Buffer* WithoutAmbientCube(ID3D11DeviceContext* native, ID3D11Buffer* game_lighting) {
+  return LightingWithout(native, game_lighting, ambient_cube * 4, AMBIENT_CUBE_BYTES, &runtime.objects.no_ambient_cube);
+}
+
+// Without its environment's reflection: Attila's `g_apply_environment_specular`, the first number, at 0.
+inline ID3D11Buffer* WithoutEnvironment(ID3D11DeviceContext* native, ID3D11Buffer* game_lighting) {
+  return LightingWithout(native, game_lighting, 0, sizeof(uint32_t), &runtime.objects.no_environment);
+}
+
 // objects.ambient_off made once; false: not made. Under the lock.
 inline bool MakeOpenAmbient() {
   auto& objects = runtime.objects;
@@ -2021,33 +2055,9 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
   }
   ComPtr<ID3D11Buffer> game_lighting;
   native->PSGetConstantBuffers(draw.lighting_slot, 1, game_lighting.GetAddressOf());
-  if (!game_lighting) return {};
-  D3D11_BUFFER_DESC desc = {};
-  game_lighting->GetDesc(&desc);
-  constexpr UINT CUBE_BYTES = 96;  // six float3 registers
-  const UINT cube_offset = internal::ambient_cube * 4;
-  if (desc.ByteWidth < cube_offset + CUBE_BYTES) return {};
-  if (objects.ambient_lighting_bytes != desc.ByteWidth) {
-    objects.ambient_lighting.Reset();
-    objects.ambient_lighting_bytes = 0;
-    const D3D11_BUFFER_DESC copy = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    if (FAILED(objects.device->CreateBuffer(&copy, nullptr, objects.ambient_lighting.GetAddressOf()))) return {};
-    objects.ambient_lighting_bytes = desc.ByteWidth;
-  }
-  if (!objects.no_ambient) {
-    constexpr std::array<float, CUBE_BYTES / 4> ZEROS = {};
-    const D3D11_BUFFER_DESC zeros = {.ByteWidth = CUBE_BYTES, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = ZEROS.data()};
-    if (FAILED(objects.device->CreateBuffer(&zeros, &data, objects.no_ambient.GetAddressOf()))) return {};
-  }
-  if (runtime.ambient_off_frame != runtime.frame || runtime.ambient_off_source != game_lighting) {
-    native->CopyResource(objects.ambient_lighting.Get(), game_lighting.Get());
-    const D3D11_BOX cube = {.left = 0, .top = 0, .front = 0, .right = CUBE_BYTES, .bottom = 1, .back = 1};
-    native->CopySubresourceRegion(objects.ambient_lighting.Get(), 0, cube_offset, 0, 0, objects.no_ambient.Get(), 0, &cube);
-    runtime.ambient_off_frame = runtime.frame;
-    runtime.ambient_off_source = game_lighting;
-  }
-  native->PSSetConstantBuffers(draw.lighting_slot, 1, objects.ambient_lighting.GetAddressOf());
+  ID3D11Buffer* const no_cube = internal::WithoutAmbientCube(native, game_lighting.Get());
+  if (no_cube == nullptr) return {};
+  native->PSSetConstantBuffers(draw.lighting_slot, 1, &no_cube);
   runtime.ambient_game_lighting = std::move(game_lighting);
   runtime.ambient_slot = draw.lighting_slot;
   return {.finalize_callback = [](Context& post, const void*) {
@@ -2244,8 +2254,7 @@ inline bool DrawnLightTraced() {
   if (!(drawn[3] > 0.f)) return false;
   auto& runtime = internal::runtime;
   const std::shared_lock lock(runtime.mutex);
-  const auto& bound = (runtime.traced_frame == runtime.frame ? runtime.lights : runtime.bounced_lights);
-  return std::ranges::any_of(bound, [&](const std::array<float, 4>& light) {
+  return runtime.traced_frame == runtime.frame && std::ranges::any_of(runtime.lights, [&](const std::array<float, 4>& light) {
     const float x = light[0] - drawn[0];
     const float y = light[1] - drawn[1];
     const float z = light[2] - drawn[2];
@@ -3446,17 +3455,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   });
   graphics_page::ClearSavedSunSoftness();
   graphics_page::ClearSavedOwnReflections();
-  // Steps that are gone, Balanced ReSTIR Light's Off (0) and Reflection Reuse's Own ReSTIR (2): nobody can choose them any more, so a saved one,
-  // an older build's after the update too, goes back to the default at every start: the lists' ends would make another step of it. No quality
-  // level holds a 0, so none turns into Custom by this.
-  for (const auto& [key, gone] : {std::pair{"RayTracedReuseBalanced", 0.f}, std::pair{"RayTracedReflectionReuse", 2.f}}) {
-    for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
-      const std::string preset = renodx::utils::settings::global_name + suffix;
-      if (float value = 0.f; reshade::get_config_value(nullptr, preset.c_str(), key, value) && value == gone) {
-        reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
-      }
-    }
-  }
+  graphics_page::ClearGoneStep("RayTracedReuseBalanced", 0.f);    // Off; no quality level holds a 0, so none turns into Custom by this
+  graphics_page::ClearGoneStep("RayTracedReflectionReuse", 2.f);  // Own ReSTIR
   // 2: Ray-Traced AO Range at NVIDIA's 50 m (R-2000, R-2171): a preset saved at the old default 6 m is cleared, another
   // value kept; not where the host has its own default (6 m was never its default there).
   if (ambient_range_default == AMBIENT_RANGE_DEFAULT) {
@@ -3671,19 +3671,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
-                     "Ultra needs up to 1.2 GB of video memory at 4K.\n"
-#if defined(RT_LIGHT_LIST)
-                     "Rests while Path-Traced Torch Light or ReSTIR PT runs with Torch Light at Real.",
-#else
-                     "Rests while Torch Light is at Real.",
-#endif
+                     "Ultra needs up to 1.2 GB of video memory at 4K.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
-          .is_enabled = [sliders, aa] {
-            // As StoresSmokeLight, by the choice; with Fog Light at Fog it sets the step of the march's light cells too.
-            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f
-                   && (!internal::torch_real_wanted.load(std::memory_order_relaxed)
-                       || (internal::host.fog_march && sliders->fog_shadows != 0.f && sliders->fog_light != 0.f));
-          },
+          // Its step is the light cells' of real torches in fog and smoke too.
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f; },
           .is_visible = [] { return internal::smoke_light_installed; },
       },
       new renodx::utils::settings::Setting{

@@ -310,7 +310,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           primary.face.plant = met_masked;
         }
         primary.behind = LeavingOrigin(surface, -primary.face.normal, primary_point.error_scale);
-        if (!primary.face.plant) normal = NrdNormal(normal, primary.face.normal, Camera() - surface);  // TexelSurface's
+        if (!primary.face.plant) normal = LobeNormal(normal, primary.face.normal, normalize(Camera() - surface));  // TexelSurface's
       }
       // R-781's lab stems (rt_reference.hlsli, the path starts' comment): a coverage gap's start as 14537d493's, and
       // the census of where each start sits against the camera's view.

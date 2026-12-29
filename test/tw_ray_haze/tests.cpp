@@ -465,10 +465,10 @@ int main(int argc, char** argv) {
     Report(times("Descriptor(FOG_SKY)") == 1 && times("Descriptor((table * DESCRIPTOR_COUNT) + FOG_SKY)") == 1 && times("Descriptor(DESCRIPTOR_COUNT + FOG_SKY)") == 1
                && times(".BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = FOG_SKY}") == 1,
            "host: the fog's cube at t34, in every table");
-    Report(times("reuse_way_ = (unified_gi ? 0u : (PATH_REUSE_SMOKE | (((constants.flags & PATH_REFLECT_FOG) != 0) ? PATH_REUSE_HAZE : 0u)));") == 1 && times("(reuse_parity_ == 0 ? PATH_REUSE_PARITY : 0u) | reuse_way_;") == 1,
+    Report(times("reuse_way_ = PATH_REUSE_SMOKE | (((constants.flags & PATH_REFLECT_FOG) != 0) ? PATH_REUSE_HAZE : 0u);") == 1 && times("(reuse_parity_ == 0 ? PATH_REUSE_PARITY : 0u) | reuse_way_;") == 1,
            "host: Reflection Reuse hears what this frame's reservoirs have of their light's way");
-    const size_t left = source.find("const bool left = unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame;");
-    Report(times("&& !no_temporal && !SceneReset(shared) && last_faces_fit) {") == 1 && left != std::string::npos && source.find("constants.flags &= ~PATH_REUSE_HISTORY;", left) < source.find("if (details_", left),
+    const size_t left = source.find("if (reuse != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) ||");
+    Report(times("&& !no_temporal && !SceneReset(shared) && last_faces_fit) {") == 1 && left != std::string::npos && source.find("constants.flags &= ~PATH_REUSE_HISTORY;", left) < source.find("gi_ambient_ = gi_ambient;", left),
            "host: kept light, the smoke in it, goes at a cut and behind the unified mode (tw_rt_gi part 34 has the picture)");
     // The shader's side of it (tw_rt_open_sky part 28 has the pictures).
     const std::string path = TextOf(std::filesystem::path(helper) / "rt_path.hlsli");

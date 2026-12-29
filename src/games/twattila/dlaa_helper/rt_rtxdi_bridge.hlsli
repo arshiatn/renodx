@@ -42,6 +42,9 @@ struct RAB_Surface {
   float transmittance;  // the share of its matte light that it lets through (rt_di_surface.hlsli LightSurfaceThrough); 0: a solid
   DrawnFace face;  // its drawn triangle, by the frame that showed it; with a normal both starts are the drawn place itself (rt_scene.hlsli RayStart)
   uint turned;     // 0xFFFFFF where TurnToFace turned the normal's bytes
+#if defined(LATE_SURFACE)
+  float3 plane;  // its triangle's normal (rt_late_torches.hlsli), whose start is a finished one: no `face`
+#endif
 #endif
 };
 struct RAB_LightInfo {
@@ -315,7 +318,8 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #endif
     uint4 texel = surface.texel;
     texel.x ^= surface.turned;  // the game multiplies the sun with its own normal
-    return SunLightWeight(DiLightSurface(texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w);
+    return SunLightWeight(DiLightSurface(texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w,
+                          ((di_flags & DI_SUN_SHEETS) != 0u) ? surface.transmittance : 0.f);
   }
   if (light_sample.light == SKY_LIGHT) {
     // What the pixel shows of it: the matte colour is the one its bounce is multiplied with, and di_sky goes into that.
@@ -323,6 +327,11 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
                         / light_sample.solid_angle_pdf;
     return (shown > 0.f && isfinite(shown)) ? shown : 0.f;
   }
+#if defined(LATE_SURFACE) && !defined(CONTROL_LATE_BEHIND_ITSELF)
+  // A light behind the triangle [NV: RTXDI FullSample RAB_Surface.hlsli:230]. The ground needs no such line, its own body blocks the
+  // ray: a late surface stands in none. (A neighbour on the ground has no plane here: without the first question its picks' chances were 0.)
+  if (any(surface.plane != 0.f) && dot(surface.plane, light_sample.position - surface.position) <= 0.f) return 0.f;
+#endif
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
   if ((lights_in_bounce & LIGHTS_ALL) == 0u) {
@@ -440,8 +449,9 @@ RWStructuredBuffer<RTXDI_PackedDIReservoir> di_reservoirs : register(u80);
 RWBuffer<float2> di_offsets : register(u81);
 #define RTXDI_DI_NEIGHBOR_OFFSETS_BUFFER di_offsets
 RWTexture2D<float4> di_light[2] : register(u82);  // slm, skinlm: the game's two light models; no ambient occlusion on either
-// Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other; w DRAWN_PLACE where the draw gave its
-// triangle, else DiSkyStep (DI_SKY, else 0).
+// Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other; w: where the draw gave its triangle
+// minus how far that position is from the camera (AtDrawnPlace), else DiSkyStep with DI_SKY, else that distance (a late surface's neighbour asks it: never
+// with DI_SKY, for the sky comes with the sun alone, and then the late torches take no neighbours: rt_d3d12.hpp Di).
 RWTexture2D<float4> di_origin[2] : register(u84);
 
 // One sheet seen from behind holds its front's normal: turned before the face rule [NV: RTXDI FullSample RasterizedGBuffer.hlsl:154, :159 with Donut
@@ -477,10 +487,16 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   const float3 normal = float3(texel.x & 0xFFu, (texel.x >> 8u) & 0xFFu, (texel.x >> 16u) & 0xFFu) * (2.f / 255.f) - 1.f;
   // ours: a zero normal (no light surface written there) is no surface, as a model the light shaders do not light.
   if ((model != TW_POINT_LIGHT_SLM && model != TW_POINT_LIGHT_SKIN) || !(dot(normal, normal) > 9.99895e-7f)) return surface;
+#if defined(LATE_SURFACE)
+  // Only the surface that the picks were made on [NV: RTXDI FullSample's G-buffer stays as it was until the second surfaces are shaded]: a
+  // reflections request between puts the water's places over those of the bed below, whose picks and material these are. The bound: two
+  // steps of the half float.
+  if (!(abs(abs(di_origin[DiParity()][at].w) - position.w) <= position.w * (1.f / 512.f))) return surface;
+#endif
   surface.normal = normalize(normal);
   const float4 kept_start = di_origin[previous ? 1u - DiParity() : DiParity()][at];
   surface.origin = position.xyz + kept_start.xyz;
-  const bool at_place = kept_start.w == DRAWN_PLACE;
+  const bool at_place = AtDrawnPlace(kept_start, position);
   if (at_place) {
     if (previous) {
       surface.face = LastTraceFace(pixel);

@@ -84,6 +84,20 @@ $Faults = @(
   # Every draw by a vertex shader with such a list is thin; the bound culling not asked.
   @{ Name = 'every_shader'; Cell = 'sail'; From = '!= shader.thin_pixel_shaders.end());'; To = '!= shader.thin_pixel_shaders.end() || !shader.thin_pixel_shaders.empty());' },
   @{ Name = 'one_side'; Cell = 'sail'; From = '((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)'; To = '0u' },
+  # A flag's alpha test left out, as a ship's sail's is; every draw of a flag's shader taken for a flag.
+  @{ Name = 'flag_whole'; Cell = 'flags'; From = ' && shader.thin_row == nullptr && !shader.thin_when_written;'; To = ' && shader.thin_row == nullptr;' },
+  @{ Name = 'fixed_too'; Cell = 'flags'; From = 'if (!thin && written && !cascade_draw && shader.thin_when_written) {'; To = 'if (!thin && !cascade_draw && shader.thin_when_written) {' },
+  # Cloth known by its picture. Wiring: the picture's row is another's; every draw of the shader; each side its own triangles; a leaf's flag; the game's
+  # alpha test wins; a new mesh is not asked; asked at each draw; what the pixel shader is in the mesh's key, which the shadow pass has not.
+  @{ Name = 'table_row'; Cell = 'awning'; File = 'cloth_table.hpp'; From = '.key = 0x30F3506135A4D6D8,'; To = '.key = 0x30F3506135A4D6D9,' },
+  @{ Name = 'whole_shader'; Cell = 'awning'; From = 'if (!cloth_table::Fits(width, height, family, mips)) return cloth_table::NONE;'; To = 'if (!cloth_table::Fits(width, height, family, mips)) return cloth_table::WHOLE;' },
+  @{ Name = 'twice_set'; Cell = 'awning'; From = '((thin && BoundCullMode(native) != D3D11_CULL_NONE) ?'; To = '(((thin || cloth != cloth_table::NONE) && BoundCullMode(native) != D3D11_CULL_NONE) ?' },
+  @{ Name = 'foliage_set'; Cell = 'awning'; From = '| (foliage ? dlaa_bridge::RT_FOLIAGE : 0u) | ((placed'; To = '| ((foliage || cloth != cloth_table::NONE) ? dlaa_bridge::RT_FOLIAGE : 0u) | ((placed' },
+  @{ Name = 'cut_out_wins'; Cell = 'awning'; From = 'cut_out = false;  // these pictures'; To = '// these pictures' },
+  @{ Name = 'asked_late'; Cell = 'awning'; From = 'if (answer->second == Runtime::CLOTH_ASKED && !cascade_draw &&'; To = 'if (answer->second == Runtime::CLOTH_ASKED && runtime.known.contains(key) && !cascade_draw &&' },
+  @{ Name = 'asked_for_ever'; Cell = 'awning'; From = 'if (answer->second == Runtime::CLOTH_ASKED && !cascade_draw &&'; To = 'if (!cascade_draw &&' },
+  @{ Name = 'shader_in_key'; Cell = 'awning'; From = '      const auto [answer, added] = runtime.cloth.try_emplace(key, Runtime::CLOTH_ASKED);'
+     To = "      mix(renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache));`n      const auto [answer, added] = runtime.cloth.try_emplace(key, Runtime::CLOTH_ASKED);" },
   # The materials come while the scene stands. Wiring: the values streamed a triangle behind the place the request names; a tree's other still copy; the
   # list keeps a mesh captured behind them. Formula: a resting mesh rests on; noted before the helper has taken the request; grass's turned words added
   # beside a draw; the share for new meshes, the budget and the player's pause left out; the scene forgotten by the helper's own word too.
@@ -136,9 +150,9 @@ if ($Step -eq 'build') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
-  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations', '-Wno-missing-field-initializers') +
+  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/bigobj', '/clang:-fno-access-control', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations', '-Wno-missing-field-initializers') +
     @($root, $twattila, $Include, "$root\external\reshade", "$root\external\frozen\include", "$root\external\Detours\include", "$root\external\gtl\include" | ForEach-Object { '/I', $_ })
-  # The part: what rt_scene.hpp includes, without rt_core.hpp and the two headers beside it that $Faults change.
+  # The part: what rt_scene.hpp includes, without rt_core.hpp and the three headers beside it that $Faults change.
   $first = @('#define TWATTILA_HIT_MATERIALS', '#include <windows.h>') + ('anti_aliasing.hpp', 'ao_pass.hpp', 'feature_settings.hpp', 'grass_picture.hpp', 'hit_texture_writes.hpp', 'kept_casters.hpp', 'kept_lights.hpp', 'light_bounce.hpp', 'light_stacks.hpp',
     'object_places.hpp', 'pixel_coverage.hpp', 'ray_regeneration.hpp', 'rays_preset.hpp', 'rt_light_table.hpp', 'rt_material_form_table.hpp', 'rt_rock_key.hpp', 'soldier_reach.hpp', 'ssr_nvidia.hpp', 'unreal_meshes.hpp' | ForEach-Object { "#include `"src/games/twattila/$_`"" })
   $part = @(New-PrecompiledPart $first "$out\part" ($flags + '/Od'))

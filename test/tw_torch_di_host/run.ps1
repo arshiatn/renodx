@@ -27,10 +27,8 @@ $mutants = @(
   @{ N = 2; Gate = 0; File = 'anti_aliasing.hpp'; What = 'any texture taken for the depth copy'
      Anchor = 'if (copy == nullptr || reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed)) return nullptr;'
      Edit = 'if (copy == nullptr || (reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed) && tw_host_mutant != 2)) return nullptr;' },
-  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '| (di_ask ? 2u : 0u) |'
-     Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
-  @{ N = 4; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the ratio bit'; Anchor = 'std::bit_cast<float>((light_ratio ? 1u : 0u)'
-     Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
+  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '((di_ask ? 2u : 0u) |'
+     Edit = '(((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
   @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS |'
      Edit = '.di_flags = ((((di_ask || sun_ask) && tw_host_mutant != 5) || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS |' },
   @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((counts && di_ask) ?'
@@ -86,13 +84,11 @@ $mutants = @(
   @{ N = 29; Gate = 3; File = 'rt_core.hpp'; What = 'the refusal ignored'; Anchor = "  if (lights_back) {`n"; Edit = "  if (lights_back && tw_host_mutant != 29) {`n" },
   @{ N = 30; Gate = 15; File = 'rt_core.hpp'; What = 'the list cut anywhere'; Anchor = "    if (!di_ask || picked.empty()) {`n      const auto best"
      Edit = "    if (!di_ask || picked.empty() || tw_host_mutant == 30) {`n      const auto best" },
-  @{ N = 31; Gate = 15; File = 'rt_core.hpp'; What = 'lights at one place told by reach with both rows on'; Anchor = 'count, light_ratio,'
-     Edit = 'count, light_ratio && tw_host_mutant != 31,' },
   @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty() || (torch_real && listed);'
      Edit = 'di_ask = !picked.empty() || (torch_real && listed) || tw_host_mutant == 32;' },
-  @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
-     Anchor = '!one_ray && sliders.torch_di == 0.f && !restir_pt;'
-     Edit = '!one_ray && (tw_host_mutant == 33 || sliders.torch_di == 0.f) && !restir_pt;' },
+  @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'torches on surfaces by rays with the row off'
+     Anchor = '.torches_on_surfaces = sliders.torch_di != 0.f || unified,'
+     Edit = '.torches_on_surfaces = sliders.torch_di != 0.f || unified || tw_host_mutant == 33,' },
   @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u)'
      Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u)' },
   @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not filled'; Anchor = '      objects.light_table.Fill(native, listed_lights);'
@@ -116,8 +112,8 @@ $mutants = @(
      Edit = 'if ((!torch_real || tw_host_mutant == 44) && (state.slm_frame' },
   @{ N = 45; Gate = 19; File = 'rt_core.hpp'; What = 'rule 4: a start-over from the slider'; Anchor = 'if (runtime.settings.torch_real != settings.torch_real) {'
      Edit = 'if (runtime.settings.torch_real != settings.torch_real || (tw_host_mutant == 45 && runtime.settings.torch_brightness != settings.torch_brightness)) {' },
-  @{ N = 46; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 0: Real without the whole list'; Anchor = '.all_lights = !(light_ratio && PathsTraced(sliders) && bounce),'
-     Edit = '.all_lights = !(light_ratio && PathsTraced(sliders) && bounce) && tw_host_mutant != 46,' },
+  @{ N = 46; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 0: Real without the whole list'; Anchor = '.all_lights = true,'
+     Edit = '.all_lights = tw_host_mutant != 46,' },
   @{ N = 47; Gate = 19; File = 'torch_di_host.hpp'; What = 'the sun draws'' end at the unlit model''s'; Anchor = 'pixel_shader) != UNLIT_SUN_SHADERS.end() &&'
      Edit = 'pixel_shader) != UNLIT_SUN_SHADERS.end() && tw_host_mutant != 47 &&' },
   @{ N = 48; Gate = 19; File = 'rt_core.hpp'; What = 'a real smooth torch told as a linear one'; Anchor = 'colour[2], static_cast<float>(falloff)};'
@@ -131,8 +127,8 @@ $mutants = @(
   @{ N = 52; Gate = 21; File = 'rt_core.hpp'; What = 'smoke''s own torches without their colours'; Anchor = 'air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]'
      Edit = 'if (tw_host_mutant != 52) air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]' },
   @{ N = 53; Gate = 21; What = 'the smoke''s store not asked after the last torch' },
-  @{ N = 54; Gate = 22; File = 'rt_core.hpp'; What = 'the store without an answer that stands'; Anchor = 'return written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES;'
-     Edit = 'return tw_host_mutant == 54 || (written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES);' },
+  @{ N = 54; Gate = 22; File = 'rt_core.hpp'; What = 'the store without an answer that stands'; Anchor = 'return written != 0 && request.frame - written <= std::min(dlaa_bridge::RT_VOLUME_ANSWER_FRAMES, request.frame - since);'
+     Edit = 'return tw_host_mutant == 54 || (written != 0 && request.frame - written <= std::min(dlaa_bridge::RT_VOLUME_ANSWER_FRAMES, request.frame - since));' },
   @{ N = 55; Gate = 22; File = 'rt_scene.hpp'; What = 'the store''s other set'; Anchor = 'const uint32_t set = static_cast<uint32_t>(runtime.frame) & 1u;'
      Edit = 'const uint32_t set = static_cast<uint32_t>(tw_host_mutant == 55 ? ~runtime.frame : runtime.frame) & 1u;' },
   @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
@@ -153,8 +149,8 @@ $mutants = @(
   @{ N = 64; Gate = 19; File = 'rt_core.hpp'; What = 'rule 2: a radius alone changed not written'; Anchor = 'if (std::exchange(objects.real_light_row, row) != row) {'
      Edit = 'if (const auto before = std::exchange(objects.real_light_row, row); (tw_host_mutant == 64) ? (before[0] != row[0]) : (before != row)) {' },
   @{ N = 65; Gate = 19; What = 'rule 2: the radius in metres on the campaign map' },
-  @{ N = 66; Gate = 22; File = 'rt_core.hpp'; What = 'the sun by the torches'' answer'; Anchor = 'smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame)'
-     Edit = 'smoke_sun_ask && answered(tw_host_mutant == 66 ? &dlaa_bridge::bridge.shared->rt_volume_frame : &dlaa_bridge::bridge.shared->rt_volume_sun_frame)' },
+  @{ N = 66; Gate = 22; File = 'rt_core.hpp'; What = 'the sun by the torches'' answer'; Anchor = 'smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame, 0u)'
+     Edit = 'smoke_sun_ask && answered(tw_host_mutant == 66 ? &dlaa_bridge::bridge.shared->rt_volume_frame : &dlaa_bridge::bridge.shared->rt_volume_sun_frame, 0u)' },
   @{ N = 67; Gate = 22; File = 'rt_core.hpp'; What = 'the sun''s own store read as the torches'''; Anchor = '(smoke_sun_alone ? 8u : 0u)'
      Edit = '((smoke_sun_alone && tw_host_mutant != 67) ? 8u : 0u)' },
   @{ N = 68; Gate = 22; File = 'rt_core.hpp'; What = 'the sun asked without Ray-Traced Shadows'; Anchor = 'const bool smoke_sun_ask = StoresSmokeSun(runtime.settings) && '
@@ -166,7 +162,13 @@ $mutants = @(
   @{ N = 103; Gate = 22; File = 'rt_scene.hpp'; What = 'the ages left bound after the smoke''s draw'; Anchor = 'post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()), no_views.data());'
      Edit = 'post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()) - (tw_host_mutant == 103 ? 1u : 0u), no_views.data());' },
   @{ N = 104; Gate = 22; What = 'the fog before a puff with the torches'' store alone' },
-  # 105 to 108: smoke_real_torches_1226's.
+  @{ N = 105; Gate = 32; File = 'rt_core.hpp'; What = 'no store of real torches'; Anchor = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights;'
+     Edit = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && (tw_host_mutant != 105 || !settings.torch_real);' },
+  @{ N = 106; Gate = 32; File = 'rt_core.hpp'; What = 'real torches'' store read as a share'; Anchor = '((smoke_torches_there && torch_real) ? 32u : 0u)'
+     Edit = '((smoke_torches_there && (torch_real || tw_host_mutant == 108) && tw_host_mutant != 106) ? 32u : 0u)' },
+  @{ N = 107; Gate = 32; File = 'rt_core.hpp'; What = 'an answer from before the torches became real ones'; Anchor = 'runtime.smoke_torches_since = request.frame;'
+     Edit = 'if (tw_host_mutant != 107) runtime.smoke_torches_since = request.frame;' },
+  @{ N = 108; Gate = 32; What = 'the share of the game''s torches read as whole light' },
   @{ N = 109; Gate = 22; File = 'rt_core.hpp'; What = 'no sun in the store for the fog before a puff alone'; Anchor = 'return settings.sun_shadows || settings.fog_shadows ||'
      Edit = 'return settings.sun_shadows || (settings.fog_shadows && tw_host_mutant != 109) ||' },
   @{ N = 70; Gate = 28; File = 'rt_core.hpp'; What = 'no b9 for the march in a frame that draws no torch'; Anchor = '(torch_real && listed) || AirKeepsTorches(runtime.settings))) {'
@@ -290,12 +292,18 @@ if (-not $NoLock) {
 }
 try {
   $env:RENODX_TW_DI_LIVE_STENCIL = $null
+  $env:RENODX_TW_BORROWED_LIGHT = $null
   & (Join-Path $testBuild 'torch_di_host.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test failed' }
   $env:RENODX_TW_DI_LIVE_STENCIL = '1'
   & (Join-Path $testBuild 'torch_di_host.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test failed (the live stencil)' }
+  $env:RENODX_TW_DI_LIVE_STENCIL = $null
+  $env:RENODX_TW_BORROWED_LIGHT = '1'
+  & (Join-Path $testBuild 'torch_di_host.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test failed (the light in two parts)' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
   $env:RENODX_TW_DI_LIVE_STENCIL = $null
+  $env:RENODX_TW_BORROWED_LIGHT = $null
 }

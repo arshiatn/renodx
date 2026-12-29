@@ -221,6 +221,9 @@ struct Settings {
   bool water_lobe = false;  // Far Water From Waves' texture in the set (dlaa_bridge PrepareOptions::water_lobe)
   bool fog_march = false;  // the fog march's picture in the set (dlaa_bridge PrepareOptions::fog_march)
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
+  bool late_bounce = false;  // with it: the bounce on its solid things (dlaa_bridge PrepareOptions::late_bounce)
+  bool late_reflection = false;  // and what they reflect (dlaa_bridge PrepareOptions::late_reflection)
+  bool late_torches = false;  // and the torches on them (dlaa_bridge PrepareOptions::late_torches)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 3> volume_cells = {};
   bool volume_sun = false;  // the sun's share for smoke alone (PrepareOptions::volume_sun)
@@ -1120,11 +1123,17 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   const std::array<ID3D11ShaderResourceView*, MODEL_VIEWS> model_views = {
       material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get()), dlaa_bridge::bridge.rt_sun.srv.Get()};
   native->CSSetShaderResources(MODEL_SLOT, MODEL_VIEWS, model_views.data());
-  constexpr UINT LOBE_SLOT = 13;  // aa_rr_guides.cs water_lobe
-  ComPtr<ID3D11ShaderResourceView> game_lobe_slot;
-  native->CSGetShaderResources(LOBE_SLOT, 1, game_lobe_slot.GetAddressOf());
-  auto* const lobe = (water_lobe != nullptr ? water_lobe() : nullptr);
-  native->CSSetShaderResources(LOBE_SLOT, 1, &lobe);
+  constexpr UINT LOBE_SLOT = 13;  // aa_rr_guides.cs water_lobe, forward_drawn
+  constexpr UINT LOBE_VIEWS = 2;
+  std::array<ID3D11ShaderResourceView*, LOBE_VIEWS> game_lobe_views = {};
+  native->CSGetShaderResources(LOBE_SLOT, LOBE_VIEWS, game_lobe_views.data());
+  // The solid things' own surfaces, where Apply lays them over these guides next.
+  ComPtr<ID3D11ShaderResourceView> forward_drawn;
+  if (drawn_depth != nullptr && runtime.objects.rr_surface_guides) {
+    forward_drawn = object_motion::Surface(runtime.frame)[surface_export::DRAWN];
+  }
+  const std::array<ID3D11ShaderResourceView*, LOBE_VIEWS> lobe_views = {(water_lobe != nullptr ? water_lobe() : nullptr), forward_drawn.Get()};
+  native->CSSetShaderResources(LOBE_SLOT, LOBE_VIEWS, lobe_views.data());
 #endif
   auto& bridge = dlaa_bridge::bridge;
   ComPtr<ID3D11ComputeShader> game_shader;
@@ -1219,7 +1228,10 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   for (auto* view : game_model_views) {
     if (view != nullptr) view->Release();
   }
-  native->CSSetShaderResources(LOBE_SLOT, 1, game_lobe_slot.GetAddressOf());
+  native->CSSetShaderResources(LOBE_SLOT, LOBE_VIEWS, game_lobe_views.data());
+  for (auto* view : game_lobe_views) {
+    if (view != nullptr) view->Release();
+  }
 #endif
   return true;
 }
@@ -1639,7 +1651,6 @@ inline bool PrepareDevice(ID3D11Device* device) {
 #endif
                     && (late_guides_shader.empty() || compute(late_guides_shader, &objects.rr_late_guides))
                     && (fsr_masks_shader.empty() || compute(fsr_masks_shader, &objects.fsr_masks))
-                    && (surface_guides_shader.empty() || compute(surface_guides_shader, &objects.rr_surface_guides))
                     && (depth_change_shader.empty() || compute(depth_change_shader, &objects.dlaa_prepare_depth))
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
@@ -1656,13 +1667,17 @@ inline bool PrepareDevice(ID3D11Device* device) {
     renodx::utils::log::w("[Total War] Anti-aliasing: could not create its shaders or textures.");
     objects = {};
     objects.device = device;
-  } else if (!last_guides_shader.empty()) {
-    // Not one of the above: it reads what it writes. A card without such loads refuses it, and the guides' format is asked for by itself:
+  } else {
+    // Not of the above: these two read what they write. A card without such loads refuses them, and the guides' format is asked for by itself:
     // it is not in the set that comes with them [Microsoft: "Typed unordered access view (UAV) loads", D3D11: "optionally and individually"].
     D3D11_FEATURE_DATA_FORMAT_SUPPORT2 guide = {.InFormat = DXGI_FORMAT_R11G11B10_FLOAT};
-    if (FAILED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &guide, sizeof(guide)))
-        || (guide.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) == 0
-        || FAILED(device->CreateComputeShader(last_guides_shader.data(), last_guides_shader.size(), nullptr, objects.rr_last_guides.ReleaseAndGetAddressOf()))) {
+    const bool loads_guides = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &guide, sizeof(guide)))
+                              && (guide.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+    if (!surface_guides_shader.empty() && (!loads_guides || !compute(surface_guides_shader, &objects.rr_surface_guides))) {
+      renodx::utils::log::i("[Total War] Anti-aliasing: Ray Reconstruction gets no surface of what fades here (its shader was refused).");
+    }
+    if (!last_guides_shader.empty()
+        && (!loads_guides || FAILED(device->CreateComputeShader(last_guides_shader.data(), last_guides_shader.size(), nullptr, objects.rr_last_guides.ReleaseAndGetAddressOf())))) {
       renodx::utils::log::i("[Total War] Anti-aliasing: this GPU can not read a texture while it writes it: no fog and no Shine Detail in Ray Reconstruction's guides.");
     }
   }
@@ -2151,6 +2166,10 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .fog_smoke = settings.fog_smoke,
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty(),
        .late_light = settings.late_light,
+       .late_bounce = settings.late_bounce,
+       // Behind Ray Reconstruction alone (rt_core.hpp LateReflectionNow).
+       .late_reflection = settings.late_reflection && settings.whole_reflections && settings.ray_reconstruction,
+       .late_torches = settings.late_torches && settings.ray_reconstruction,  // the same (LateTorchesNow)
        .water_lobe = settings.water_lobe,
        // Of the frame that will be traced, where its size is known before the set is made.
        .volume_cells = (settings.render_size_inputs && settings.volume_quality != 0 && BeforeToneMap(settings))
@@ -2562,24 +2581,24 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     if (scaled) UploadSettings(native, settings);
     // The guides are the sun light draws' G-buffer's (on water RewriteGuides', the water's alone, as its rays need them); the
     // depth and motion above have what was drawn since, or Ray Reconstruction gets two surfaces in one pixel.
-    // Before the solid things' own surfaces: this one knows only that something was drawn there. A frame without such a
-    // draw has nothing for it to write.
+    // Before the solid things' own surfaces, which are laid over what stands behind them. A frame without such a draw has
+    // nothing for it to write.
     if (reconstruct && runtime.settings.late_guides && objects.rr_late_guides && runtime.gbuffer_frame == runtime.frame
         && runtime.late_draw_frame == runtime.frame) {
       WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()},
                   nullptr, depth_view);
     }
     // Ray Reconstruction's guides where a solid thing lit itself in its own draw since they were written: its own surface
-    // (surface_export.hpp), at the camera they were written with.
+    // (surface_export.hpp) over them by its alpha, at the camera they were written with.
     if (const auto surface = object_motion::Surface(runtime.frame);
-        reconstruct && objects.rr_surface_guides && surface[surface_export::DEPTH]) {
+        reconstruct && objects.rr_surface_guides && surface[surface_export::DRAWN]) {
       const auto& bridge = dlaa_bridge::bridge;
       native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
       bind(objects.rr_surface_guides.Get(),
-           {surface[surface_export::NORMAL].Get(), surface[surface_export::ALBEDO].Get(), surface[surface_export::SPECULAR].Get(),
-            surface[surface_export::DEPTH].Get(), depth_view},
+           {surface[surface_export::MATERIAL].Get(), surface[surface_export::DRAWN].Get(), depth_view,
+            (bridge.late_reflection_written ? bridge.rt_late_reflection.srv.Get() : nullptr)},
            {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
-            ((bridge.hit_distance_written || bridge.hit_distance_filled) ? bridge.rr_hit_distance.uav.Get() : nullptr)});
+            ((bridge.hit_distance_written || bridge.hit_distance_filled) ? bridge.rr_hit_distance.uav.Get() : nullptr), bridge.specular_f0.uav.Get()});
       native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
       bind(nullptr, {}, {});
       native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
@@ -4402,9 +4421,10 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
   }
 }
 
-// Before the late surfaces' request (late_light.hpp) under NRD: its guides and, at the request, its motion with them in it (SIGMA
-// reads both: NRD-Sample TraceOpaque.cs.hlsl:447, SIGMA_TemporalStabilization.cs.hlsl:136). `guides` false: the motion alone, for a
-// solid thing (the G-buffer holds the ground behind it, SIGMA gets its triangle's normal).
+// Before the late surfaces' request (late_light.hpp) with a denoiser of NVIDIA's behind it (SIGMA on their sun, REBLUR on the light that
+// bounces onto the solid ones): its guides and, at the request, its motion with them in it (NRD-Sample TraceOpaque.cs.hlsl:447,
+// SIGMA_TemporalStabilization.cs.hlsl:136). `guides` false: the motion alone, for a solid thing (the G-buffer holds the ground behind it,
+// the denoisers get its own normal).
 inline void WriteLateGuides(ID3D11DeviceContext* native, bool guides) {
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
   {

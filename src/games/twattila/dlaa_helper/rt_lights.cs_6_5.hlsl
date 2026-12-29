@@ -24,10 +24,8 @@
 // a light without noise that moves each frame, and helper106's fixed disk point a pixel was a fixed dither, black dots in
 // every penumbra (Pharaoh's campaign, its torches' disk a quarter of their reach).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_lights.h -Vn RT_LIGHTS; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_LIGHTS_OMM;
-// with -D LIGHTS_DI (RTXDI builds) rt_lights_di, Path-Traced Torch Light's (the tiles' members, the DI pixels' words), with
-// TORCHES_IN_BOUNCE too rt_lights_di_bounce (only for Torch and Fire Shadows from the Light Bounce: DI wins there).
-// TORCH_IRRADIANCE (the PATH_REGIR builds' twins, rt_lights_torch / rt_lights_bounce_torch, and with LIGHTS_DI
-// rt_lights_di_torch / rt_lights_di_bounce_torch): Torch Light in Path-Traced GI's T1 too, in builds of their own (in this one it took every
+// with -D LIGHTS_DI (RTXDI builds) rt_lights_di, Path-Traced Torch Light's (the tiles' members, the DI pixels' words).
+// TORCH_IRRADIANCE (the PATH_REGIR builds' twins, rt_lights_torch, and with LIGHTS_DI rt_lights_di_torch): Torch Light in Path-Traced GI's T1 too, in builds of their own (in this one it took every
 // rt_lights 56 -> 64 registers, Nsight at 4K).
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"

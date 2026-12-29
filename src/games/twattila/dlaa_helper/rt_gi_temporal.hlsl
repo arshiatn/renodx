@@ -57,11 +57,15 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
                                              GiReservoirParameters(), parameters);
     }
   }
+  const bool copied = (gi_roles & GI_COPY) != 0u;
   RTXDI_GIReservoir filtered = reservoir;
-  RTXDI_GIBoilingFilter(local.xy, (gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS, filtered);
+  if (copied || gi_boil_strength > 0.f) {  // the same for every thread
+    RTXDI_GIBoilingFilter(local.xy, (gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS, filtered);
+  }
   if (gi_boil_strength > 0.f) reservoir = filtered;
   if (!inside) return;
   StoreGiReservoir(reservoir, id.xy, GI_TEMPORAL_OUTPUT);
+  if (!copied) return;
   // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) reads the surfaces' samples here; the sky's are none (their
   // hit's normal 0). Nothing after it holds a bright sample back there [RTX Remix takes those out of its reservoirs too: restir_gi_final_shading.comp.slang:107-111], so its copy is
   // the filtered one, as NVIDIA's one reservoir lights the reflections too [NV: RTXDI FullSample GI\TemporalResampling.hlsl:58-65,
@@ -76,5 +80,5 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
     shown.weight = filtered.weightSum;
     shown.count = (float)filtered.M;
   }
-  StoreReservoir(reuse_samples[REUSE_SET], reuse_data[REUSE_SET], texel, shown, surface.normal);
+  StoreReservoir(reuse_samples[COPY_SET], reuse_data[COPY_SET], texel, shown, surface.normal);
 }

@@ -32,7 +32,7 @@ RWTexture2D<uint4> light_surface : register(u78);
 RWTexture2D<uint4> light_surface_previous : register(u79);
 
 // The share of its matte light that the surface of light surface texel `texel` lets through (0: it is no sheet), as the paths' first surface has
-// it (rt_path.hlsli SeenSheetShare). The memory's own lights alone ask it: a light the game draws is the front's, whole.
+// it (rt_path.hlsli SeenSheetShare). The memory's own lights ask it; the sun, which the game draws, with DI_SUN_SHEETS alone.
 // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:80-90 (one material for the seen surface and the later ones).
 float LightSurfaceThrough(uint4 texel) { return ((texel.w & LIGHT_SURFACE_SHEET) != 0u) ? THIN_TRANSMITTANCE : 0.f; }
 
@@ -73,6 +73,9 @@ static const uint DI_NVIDIA_SHINE = 8192u;
 // render_motion holds this frame's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION), and its z the change of the view depth (RT_SCENE_MOTION_DEPTH).
 static const uint DI_OBJECT_MOTION = 65536u;
 static const uint DI_OBJECT_DEPTH = 131072u;
+// The game's own sun draw lights both sides of cloth and sails, by the share in sun_share_tint's alpha (dlaa_bridge.h RT_SCENE_SUN_SHEETS); without
+// it that draw gives the front the whole, and so must the target.
+static const uint DI_SUN_SHEETS = 262144u;
 // The sky is one more light of the memory, SKY_LIGHT (never without DI_SUN) [NV: RTXDI FullSample UserInterface.cpp:359-360, the
 // direct light's memory brings the sky on what the camera sees, the paths bring it from the second surface on].
 static const uint DI_SKY = 4096u;
@@ -123,9 +126,10 @@ float3 DiRayStart(uint2 pixel, float4 position, float4 start_place, float3 norma
   if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
   return f16tof32(f32tof16(start - position.xyz));
 }
-// di_origin's w where the draw gave the pixel's triangle: the kept start is the drawn place, and every ray, the sky's too, takes its step from there
-// (rt_scene.hlsli RayStart), as the paths' do. Elsewhere w is DiSkyStep's. The greatest half float: no step reaches it.
-static const float DRAWN_PLACE = 65504.f;
+// Whether the draw gave the pixel's triangle: the kept start is the drawn place then, and every ray, the sky's too, takes its step from there
+// (rt_scene.hlsli RayStart), as the paths' do. di_origin's w says so by the distance with its sign turned [OURS OP-685: one half float for both facts;
+// a late surface's neighbour asks the distance]. DiSkyStep's can be below 0 too, but is a quarter of a pixel or 3 mm and a thousandth of the distance.
+bool AtDrawnPlace(float4 kept_start, float4 position) { return kept_start.w < -0.5f * position.w; }
 // How far off the place of a pixel without one its rays toward the sky start: along its shading normal, below 0 toward the camera, 0 on the traced ground
 // (DiSkyStart). The start of the paths' first rays (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface), for either brings the first surface's sky
 // and must meet the same things [NV: one start a surface, for its direct light's rays and its paths': RTXPT RtxdiApplicationBridge.hlsli:298-311 with
@@ -279,8 +283,7 @@ bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
   // origin (or a NaN distance) gets no ray and keeps its bit (the game's unshadowed light), so DiVisible reads it
   // visible (it read shadowed before pdf_1127, darker than the bits; W4 part 8). Exact for the light's centre (without
   // Ray Reconstruction); under it the disk point from DI's half-float origin, at most ~0.7 mm off (4K census: 0 such
-  // lights). rt_path.hlsli ReuseTexel (Torch and Fire Light in the Light Bounce) reads such a lamp lit too (LAMP 1 MM
-  // RULE; CONTROL_LAMP_FLOOR_UNLIT: unlit, as before).
+  // lights).
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
   if (UnderLitFace(face, to_light / light_distance)) return false;
   const float3 start = LightRayStart(origin, face, to_light / light_distance);
@@ -337,6 +340,16 @@ bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #endif
 }
+#if defined(DI_CONSERVATIVE) && defined(LATE_SURFACE)
+// The other builds' exact ray, for the one program that reuses picks and lights with them too (rt_late_torches.hlsl) [NV: RTXDI FullSample
+// RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37 the reuse's ray, :82 the last one].
+bool DiVisibleExact(float3 origin, float3 light_point) {
+  const float3 to_light = light_point - origin;
+  const float light_distance = length(to_light);
+  if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+}
+#endif
 
 #if defined(SMOKE_READ)
 // The share of a torch's light that the smoke between it and `origin` leaves. The torch's final ray pays for what is half clear,

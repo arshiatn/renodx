@@ -56,8 +56,8 @@ void main(uint3 id : SV_DispatchThreadID)
   if (factored) shine = saturate(shine * (0.15f * pow(1.f / (t_roughness[id.xy] + 0.1f), 1.5f)));
   const float4 numbers = t_sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)];
   if (numbers.w == BATTLE_FOG_MARK) {
-    // The point the fog's own draw takes: what is drawn after it and writes depth (the alpha overlays: ropes, nets, sail edges,
-    // parts of soldiers; the campaign's shroud) has the same fog in its colour, at its own place; the sky's depth is the
+    // The point the fog's own draw takes: what is drawn after it and writes depth (the alpha overlays: what fades;
+    // the campaign's shroud) has the same fog in its colour, at its own place; the sky's depth is the
     // cleared one, its fog the far plane's.
     const float2 fog = BattleFogOf(t_sun[uint2(BATTLE_FOG_TEXEL, 0)], t_sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)], numbers,
                                    length(ray), length(ray.xz), place.y);

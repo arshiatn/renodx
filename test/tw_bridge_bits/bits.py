@@ -4,8 +4,7 @@
 # bit; rt_di_ok and rt_di_flags also hold the reserved values below. The helper's TRACE_* / LIGHTS_* constants each have a word too
 # (rt_flags for the trace request's b0 word 1), so a bridge rt_flags bit on a helper bit fails unless the pair is on the
 # baseline, and a baseline pair is kept only while its reason stands in the helper's code.
-# Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw) and
-# lights_in_bounce's unnamed literals (rt_d3d12.hpp carried_mode, 16, 32, 64): a new LIGHTS_* constant re-reads those lines.
+# Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw).
 # Usage: bits.py <repo root> [git refs...]: the worktree's files, or each ref's (git show). Each tree must PASS and each of
 # the 13 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
 import re
@@ -27,7 +26,7 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_
              "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT", "RT_NO_BODY", "RT_BODIES_VERSION", "RT_BOUNCE_STRENGTH_VERSION",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
-             "RT_DYNAMIC_UVS", "MASKS_VERSION", "SET_EXCHANGE_VERSION", "RT_PLACES_VERSION", "RT_PLACES_NONE", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION",
+             "RT_DYNAMIC_UVS", "MASKS_VERSION", "RT_TORCH_PARTS_VERSION", "SET_EXCHANGE_VERSION", "RT_PLACES_VERSION", "RT_PLACES_NONE", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION",
              "RT_VOLUME_ANSWER_FRAMES", "RT_VOLUME_VERSION", "RT_VOLUME_SUN_VERSION", "RT_SMOKE_TORCHES_VERSION", "RT_SMOKE_TABLE_WIDTH", "RT_FOG_MARCH_VERSION",
              "RT_SMOKE_TABLE_HEIGHT", "RT_SMOKE_START_ROW", "RT_SMOKE_TORCH_ROW", "RT_SMOKE_ENTRY_ROW", "RT_SMOKE_ROW_WORDS", "RT_SMOKE_ENTRIES",
              # v77's: the two fields of RtPlacement::surface (one holds the word's low 12 bits, the other the rest), sizes, places.
@@ -51,9 +50,9 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
                 "TRACE_SUN_NOISE_STILL": "rt_flags", "TRACE_CARDS_MET": "rt_flags",
                 "TRACE_NRD_BOUNCE": "bounce_word", "LIGHTS_IN_PATHS": "lights_in_bounce",
-                "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
+                "LIGHTS_REGIR": "lights_in_bounce",
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
-                "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce",
+                "LIGHTS_SHORT_RANGE": "lights_in_bounce",
                 "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce",
                 "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce", "LIGHTS_OCCLUSION_NORMAL": "lights_in_bounce", "LIGHTS_WATER_LOBE": "lights_in_bounce",
                 "LIGHTS_ONE_RAY": "lights_in_bounce",

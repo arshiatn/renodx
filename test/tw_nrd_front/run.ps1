@@ -45,8 +45,8 @@ $mutants = @(
   @('SUN.translucency', '((path_flags & PATH_TINT) != 0u) ? ray.x', '(true) ? ray.x'),  # the filter of a trace that wrote none
   @('SUN.tinted.translucency', 'ray.x * (1.f - tint[id.xy].rgb)', 'ray.x'),  # the colour lost
   @('LATE_SUN.tinted.translucency', '  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, (', "#if defined(LATE_SURFACE)`n  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ray.x);`n  if (false)`n#endif`n  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ("),  # the late surface's colour lost (R-2935)
-  @('SUN_FINISH.alpha', '1.f - shadow.yzw / brightest : 0.f, 1.f)', '1.f - shadow.yzw / brightest : 0.f, 0.f)', 'rt_nrd_finish.hlsl'),
-  @('SUN_FINISH.light', '1.f - shadow.yzw / brightest : 0.f, 1.f)', '1.f - shadow.yzw : 0.f, 1.f)', 'rt_nrd_finish.hlsl'),
+  @('SUN_FINISH.alpha', '1.f - shadow.yzw / brightest : 0.f, tint[id.xy].a)', '1.f - shadow.yzw / brightest : 0.f, 1.f)', 'rt_nrd_finish.hlsl'),
+  @('SUN_FINISH.light', '1.f - shadow.yzw / brightest : 0.f, tint', '1.f - shadow.yzw : 0.f, tint', 'rt_nrd_finish.hlsl'),
   @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, ReblurHitDistanceParameters(), 1.f)'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
@@ -108,6 +108,13 @@ $mutants = @(
   @('SH_FINISH.scale2', '(float2(pixel) + 0.5f) / float(scale) - 0.5f', 'float2(pixel) / float(scale)', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale2', 'if (apart) return nearest;', '', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale4', 'if (delta < nearest_delta) {', 'if (index == 0) {', 'rt_nrd_finish_sh.hlsl'),
+  # The paths' light and what cleans it, one normal (part 12). The pass writes back what it found: the fault R-2749 names, .35 of the light.
+  @('SOLID_SH.normal', 'guide_normals_written[id] = float4(normal, guide.a);', 'guide_normals_written[id] = guide;', 'rt_reflect_normal.cs_6_5.hlsl'),
+  @('SOLID_SH.guide', 'guide_normals_written[id] = float4(normal, guide.a);', 'guide_normals_written[id] = guide;', 'rt_reflect_normal.cs_6_5.hlsl'),
+  @('SOLID_SH.light', 'guide_normals_written[id] = float4(normal, guide.a);', 'guide_normals_written[id] = guide;', 'rt_reflect_normal.cs_6_5.hlsl'),
+  @('SOLID_SH.normal', 'any(face.normal != 0.f) && !face.plant;', 'any(face.normal != 0.f);', 'rt_reflect_normal.cs_6_5.hlsl'),  # a leaf turned as a solid
+  @('SOLID_SH.guide', '    normal = normalize(guide);', '    normal = -normalize(guide);'),
+  @('SOLID_SH.light', '  const float3 guide = guide_normals[pixel].xyz;', '  const float3 guide = -guide_normals[pixel].xyz;', 'rt_nrd_finish_sh.hlsl'),  # resolved on the other side
   # Cloth with light behind it (OP-579): her resolve left on; on nothing any more, cloth or not; the mark read without the paths' word; the mark of what does not shine.
   @('SH_SHEET.sail', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
   @('SH_SHEET.awning', ' && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));', ';', 'rt_nrd_finish_sh.hlsl'),
@@ -157,10 +164,10 @@ $mutants = @(
   @('PAIR.both_compressed.matte_distance', 'compressed ? paths.w : PairHit(paths.w, depth, 1.f)', 'PairHit(paths.w, depth, 1.f)'),
   @('PAIR.paths_shine_compressed.shine_distance', '? paths_metres : shine.w', '? paths.w : shine.w'),
   @('PAIR.apart.raw_diffuse', 'pair_out_diffuse[pixel] = REBLUR', 'pair_diffuse[pixel] = pair_out_diffuse[pixel] = REBLUR'),
-  @('PAIR_FINISH.torches.torch_light', '* TwPointLightShineColour(surface);', '* (surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? 1.f : surface.channel_3.rgb));', 'rt_nrd_finish.hlsl'),  # F3
+  @('PAIR_FINISH.torches.torch_light', '      light = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * TwPointLightShineColour(surface);', '      light = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * (surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? 1.f : surface.channel_3.rgb));', 'rt_nrd_finish.hlsl'),  # F3
   @('PAIR_FINISH.both.torch_light', 'DiRounded(DiKept(light)', 'DiRounded(DiKept(light * 0.9f)', 'rt_nrd_finish.hlsl'),  # F15
   @('PAIR_FINISH.paths_half.torch_light', '  if (torch_light_written) {', '  {', 'rt_nrd_finish.hlsl'),  # F20
-  @('PAIR_FINISH.both.torch_light', 'if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {', '{', 'rt_nrd_finish.hlsl'),  # F23
+  @('PAIR_FINISH.both.torch_light', "if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {`n      light =", "{`n      light =", 'rt_nrd_finish.hlsl'),  # F23
   @('PAIR_FINISH.paths_four.bounce', 'matte * one_over_strength', 'matte', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.bounce_w', '(before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before', 'before', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.torch_light', 'if ((pair_flags & PAIR_PATHS) == 0u) light +=', 'light +=', 'rt_nrd_finish.hlsl'),

@@ -1542,10 +1542,6 @@ inline void OnPresent() {
       .path_kept_cube = state.traced_bounce == 2,
       .reflections = state.traced_reflections,
       .units_range = state.units_range,
-      // [OURS] Lean and Near ReSTIR Reuse with path tracing: faster, the same look in tests (Lean on by default: ATN 11-16; Near
-      // as Ryse's and Shogun 2's defaults, reuse -46 %).
-      .reuse_lean = state.traced_bounce == 2,
-      .reuse_near = state.traced_bounce == 2,
       // Balanced ReSTIR Light: Ray Traced, as the games with its row (rt_scene.hpp) [NV: RTXDI_BIAS_CORRECTION_RAY_TRACED; RTX
       // Remix's default checks with rays too, rtx_restir_gi_rayquery.h:113]. rt_core's own Basic counts a neighbour that does not
       // see the light: dark right beside objects.

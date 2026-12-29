@@ -80,43 +80,51 @@ class SkyTest {
     }
   }
 
-  // R-2725 N2b on open ground under an even sky, the draw's triangle level. P7: a pixel normal 115 degrees from the triangle's, as an overhang's straight up one:
-  // (1 + n.f) / 2 of its light comes from before the triangle. P7b: one sheet seen from behind, whose pixel holds its front's normal: the whole sky.
+  // R-2725 N2b on open ground under an even sky, the draw's triangle level. P7: a pixel normal 115 degrees from the triangle's, as an overhang's straight up one, is bent
+  // over it (tw_drawn_normal.hpp SolidNormal), and (1 + n.f) / 2 of the bent one's light comes from before the triangle: 0.68 in the mean where the eye stands here, 0.28 unbent.
+  // P7b: one sheet seen from behind, whose pixel holds its front's normal: the whole sky.
   void UnderItsTriangle() {
     const std::vector<uint32_t> solid(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, false));
     const std::vector<uint32_t> plant(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, true));
-    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
+    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3 + 3.14159265358979, -0.7);  // the other way round the bent normal is nearly the triangle's: 0.96
     struct Lean {
       const char* name;
-      std::string normal;
-      double expected;
+      std::string text;
+      std::array<double, 3> normal;
+      bool sheet;
     };
     const double length = std::hypot(0.43, 0.9);
-    for (const Lean& lean : {Lean{"Sky, an overhang's normal over its triangle", "PICTURE_ONE_NORMAL=float3(0.f,-0.43f,0.9f)", 0.5 * (1. - (0.43 / length))}, Lean{"Sky, a sheet seen from behind", "PICTURE_ONE_NORMAL=float3(0.f,-1.f,0.f)", 1.}}) {
-      const std::vector<Region> regions = {{"all", [](const Row4&, size_t) { return true; }, [&](const Row4&) { return lean.expected; }}};
+    for (const Lean& lean : {Lean{"Sky, an overhang's normal over its triangle", "PICTURE_ONE_NORMAL=float3(0.f,-0.43f,0.9f)", {0., -0.43 / length, 0.9 / length}, false}, Lean{"Sky, a sheet seen from behind", "PICTURE_ONE_NORMAL=float3(0.f,-1.f,0.f)", {0., -1., 0.}, true}}) {
+      const auto expected = [&](const Row4& at) { return tw_test::SolidShare(lean.normal, {(double{camera.eye[0]} - at[0]) / at[3], (double{camera.eye[1]} - at[1]) / at[3], (double{camera.eye[2]} - at[2]) / at[3]}); };
+      const std::vector<Region> regions = {{"all", [](const Row4&, size_t) { return true; }, expected}};
       std::vector<Shown> shown;
       {
         Picture wide = Scene(EVEN);
-        wide.more_defines.push_back(lean.normal);
+        wide.more_defines.push_back(lean.text);
         if (!wide.CreateUnderSky(SkyScene::OPEN) || !wide.SetDrawnNormals(solid) || !Light(&wide, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": triangles of 6 km");
-        std::printf("     told: %s, on triangles of 6 km: %.5f for %.5f\n", lean.name, MeanOf(shown[0].light).value, lean.expected);
+        std::printf("     told: %s, on triangles of 6 km: %.5f for %.5f\n", lean.name, MeanOf(shown[0].light).value, shown[0].expected);
       }
       Picture picture = Scene(EVEN);
-      picture.more_defines.push_back(lean.normal);
+      picture.more_defines.push_back(lean.text);
       if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.SetDrawnNormals(solid)) return Check(false, std::string(lean.name) + ": the scene");
       Judge(lean.name, &picture, camera, regions, 0.02, 8);
-      if (lean.expected == 1.) {
+      if (lean.sheet) {
         Judge(lean.name, &picture, camera, regions, 0.02, 4, "MUTANT_NO_SHEET_TURN");
         continue;
       }
       Judge(lean.name, &picture, camera, regions, 0.02, 4, "MUTANT_NO_FIRST_FACE_RULE");
+      picture.fault = Fault{"rt_rtxdi_pt_bridge.hlsli", "PT_KEPT_NORMAL(LobeNormal(surface.normal, surface.face.normal,", "PT_KEPT_NORMAL(NrdNormal(surface.normal, surface.face.normal,"};
+      if (!Light(&picture, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": the passes, not bent");
+      picture.fault.reset();
+      const double unbent = MeanOf(shown[0].light).value;
+      Check(unbent < 0.6 * shown[0].expected, std::format("PLANTED {}, turned but not bent, is found: {:.5f} for {:.5f}", lean.name, unbent, shown[0].expected));
       if (!picture.SetDrawnNormals(plant) || !Light(&picture, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": the passes");
       const double marked = MeanOf(shown[0].light).value;
-      Check(marked > 1.1 * lean.expected, std::format("control: {}, the plant's bit: {:.5f} for {:.5f}", lean.name, marked, lean.expected));
+      Check(marked > 1.1 * shown[0].expected, std::format("control: {}, the plant's bit: {:.5f} for {:.5f}", lean.name, marked, shown[0].expected));
       // Told, no control: such a pixel lies on no plane of its own normal, so its start goes toward the camera (rt_rtxdi_pt_bridge.hlsli `planar`) and level ground
       // itself stops the rays under it.
       if (!picture.SetDrawnNormals({}) || !Light(&picture, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": without the drawn normals");
-      std::printf("     told: %s, no drawn normal: %.5f for %.5f\n", lean.name, MeanOf(shown[0].light).value, lean.expected);
+      std::printf("     told: %s, no drawn normal: %.5f for %.5f\n", lean.name, MeanOf(shown[0].light).value, shown[0].expected);
     }
   }
 

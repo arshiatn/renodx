@@ -154,6 +154,17 @@ inline void ClearSavedOwnReflections() {
   });
 }
 
+// A step that is gone from its list: nobody can choose it any more, so a saved one, an older build's after the update too, goes back to
+// the default at every start: the list's ends would make another step of it. Before settings::Use, as ClearSavedRows.
+inline void ClearGoneStep(const char* key, float gone) {
+  for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+    const std::string preset = renodx::utils::settings::global_name + suffix;
+    if (float value = 0.f; reshade::get_config_value(nullptr, preset.c_str(), key, value) && value == gone) {
+      reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
+    }
+  }
+}
+
 // Ray Reconstruction's list lost D and E (R-2360): a value saved for Off, NVIDIA's, D, E, F moved to its new place, once in
 // every add-on with feature_settings.hpp's row, under a revision of its own: D and E to NVIDIA's Default, F to F.
 inline void MoveSavedRayReconstruction() {

@@ -374,7 +374,6 @@ inline void GateSettings(rt_scene::Settings* settings) {
   if (!settings->water_soft) {
     settings->reflection_samples = 1;
     settings->reflection_reuse = false;
-    settings->reflection_own = false;
   }
 }
 

@@ -33,8 +33,14 @@ struct TwSunLight {
 // `surface`: the pixel as the point light's; its model must be TW_POINT_LIGHT_SLM or TW_POINT_LIGHT_SKIN, else 0 comes back.
 // `sun_direction`: the way the sun's light travels (the game's constant: the middle of the disk), `sun_colour` the game's.
 // `diffuse_scale`: TwPointLight's (0.004: the game's HDR; 1: its SDR constants).
+// TW_POINT_LIGHT_THROUGH: `through` as TwPointLightAlong's, for slm's matte light; what the add-on's patch makes of the game's own sun
+// draw (screen_space_shadows.hpp Patch, `through_sheets`).
 TwSunLight TwSunLightParts(TwPointLightSurface surface, float3 sun_direction, float3 sun_colour, float3 camera_position,
-                           float diffuse_scale) {
+                           float diffuse_scale
+#if defined(TW_POINT_LIGHT_THROUGH)
+                           , float through
+#endif
+                           ) {
   const bool hdr = diffuse_scale > 0.f && diffuse_scale < 1.f;
   float3 normal = mad(surface.channel_1.xyz, 2.f, -1.f);
   normal = normal * rsqrt(dot(normal, normal));
@@ -49,6 +55,11 @@ TwSunLight TwSunLightParts(TwPointLightSurface surface, float3 sun_direction, fl
     const float reflectance = surface.channel_2.w;
     const float gloss = surface.channel_1.w;
     const float lit_n_dot_l = max(n_dot_l, 0.f);
+#if defined(TW_POINT_LIGHT_THROUGH)
+    const float matte_n_dot_l = (through > 0.f) ? SideCosine(normal, -sun_direction, through) : lit_n_dot_l;
+#else
+    const float matte_n_dot_l = lit_n_dot_l;
+#endif
     float specular = 0.f;
     if (0.f < n_dot_l) {
       const float roughness = 1.f - gloss;
@@ -79,7 +90,7 @@ TwSunLight TwSunLightParts(TwPointLightSurface surface, float3 sun_direction, fl
       specular = specular * (shadowing * abs(disk_share));
     }
     const float3 specular_light = surface.channel_3.rgb * saturate(specular * (hdr ? 1.f : 273.f));
-    const float3 diffuse_light = (1.f - max(specular, reflectance)) * (albedo * lit_n_dot_l * sun_colour) * diffuse_hdr;
+    const float3 diffuse_light = (1.f - max(specular, reflectance)) * (albedo * matte_n_dot_l * sun_colour) * diffuse_hdr;
     rest = mad(specular_light, sun_colour, diffuse_light);
   } else if (surface.model == TW_POINT_LIGHT_SKIN) {
     // Wrap light by channel 3's y; it reaches past the light's horizon.
@@ -117,8 +128,16 @@ TwSunLight TwSunLightParts(TwPointLightSurface surface, float3 sun_direction, fl
 // sunny surface gets 0), texel (2, 0) the colour already times diffuse_scale, which is its w (divide it out, else the matte part
 // weighs 250 times too little and the sun flickers beside torches).
 float SunLightWeight(TwPointLightSurface surface, float3 sun_direction, float3 sun_colour, float3 camera_position,
-                     float diffuse_scale) {
-  const TwSunLight light = TwSunLightParts(surface, sun_direction, sun_colour, camera_position, diffuse_scale);
+                     float diffuse_scale
+#if defined(TW_POINT_LIGHT_THROUGH)
+                     , float through
+#endif
+                     ) {
+  const TwSunLight light = TwSunLightParts(surface, sun_direction, sun_colour, camera_position, diffuse_scale
+#if defined(TW_POINT_LIGHT_THROUGH)
+                                           , through
+#endif
+                                           );
   const float weight = dot(light.rest + light.lobe, float3(0.2126f, 0.7152f, 0.0722f));
   return (weight > 0.f) ? weight : 0.f;
 }

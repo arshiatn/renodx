@@ -61,8 +61,8 @@
 #if defined(SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_)
 #error "rt_rtxdi_pt_bridge.hlsli includes rt_path.hlsli itself (PT DI's RAB types renamed around it)"
 #endif
-#if !defined(PATH_REGIR) || defined(PATH_DI) || defined(REUSE_RTXDI)
-#error "ReSTIR PT's bridge needs RTXDI (PATH_REGIR) and no other RAB_Surface (PATH_DI, REUSE_RTXDI)"
+#if !defined(PATH_REGIR) || defined(PATH_DI)
+#error "ReSTIR PT's bridge needs RTXDI (PATH_REGIR) and no other RAB_Surface (PATH_DI)"
 #endif
 
 // The PT bodies (b_u3d_1215 3.1; the three PT DI keeps as stubs among them) only in the unified mode's builds: PT DI's
@@ -1160,9 +1160,10 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   // The draw's own word says what is a plant (a far tree's card has it without a normal): branches and cloth, which the guide marks as plants
   // too (PtStrand), are none [NV: dx12_forest raytrace_beauty_gi.rgen.hlsl:512-524: leaf and needle, not bark].
   if (drawn || surface.face.plant) strand = surface.face.plant;
-  // One sheet seen from behind, as TexelSurface's. Last frame's was kept turned and bent: not again.
+  // Every drawn solid's, matte or not, as TexelSurface's: one sheet seen from behind turned, then bent until the eye's mirror stays over its triangle
+  // [NV: RTXDI FullSample RasterizedGBuffer.hlsl:159; RTX Remix opaque_surface_material_interaction.slangh:1053]. Last frame's was kept so: not again.
 #if !defined(MUTANT_NO_SHEET_TURN)
-  if (drawn && !strand && !previous) surface.normal = PT_KEPT_NORMAL(NrdNormal(surface.normal, surface.face.normal, surface.view_direction));
+  if (drawn && !strand && !previous) surface.normal = PT_KEPT_NORMAL(LobeNormal(surface.normal, surface.face.normal, surface.view_direction));
 #endif
   // [OURS OP-256]: where the draw gave no normal a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every
   // surface, with the triangle's normal in its G-buffer, as here where it is drawn. The game gives grass an upright normal on standing cards: that
@@ -1203,7 +1204,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #endif
     } else {
       surface.face_normal = surface.shine_plane;
-      if (!previous) surface.normal = PT_KEPT_NORMAL(LobeNormal(surface.normal, surface.face_normal, surface.view_direction));
+      if (!previous && !drawn) surface.normal = PT_KEPT_NORMAL(LobeNormal(surface.normal, surface.face_normal, surface.view_direction));  // a drawn one is bent above
       surface.shine_normal = surface.normal;
     }
   }
@@ -1239,7 +1240,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     surface.face_normal = pt_today.face_normal;
     surface.view_direction = pt_today.view_direction;
     if (PtShines(surface)) {
-      surface.shine_plane = pt_today.shine_plane;
+      surface.shine_plane = any(pt_today.face.normal != 0.f) ? pt_today.face.normal : pt_today.shine_plane;  // today's surface may not shine
       if (strand) surface.shine_normal = LobeNormal(surface.normal, surface.shine_plane, surface.view_direction);
     }
   }
@@ -2036,7 +2037,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
       material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
       BendHitNormal(material, -ray.Direction);
-      hit_slot = SlotOf(material, SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16, -ray.Direction);
+      hit_slot = SlotOf(material, COMMITTED_FLAGS(query), -ray.Direction);
     }
     sharp_colour = hit_slot.base;
 #else
@@ -2162,7 +2163,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.roughness = hit_slot.roughness;
     surface.slot = PtSlotWord(hit_slot, material.opacity);
 #else
-    surface.transmittance = SurfaceTransmittance(SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16);
+    surface.transmittance = SurfaceTransmittance(COMMITTED_FLAGS(query));
     surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
 #endif
 #if defined(PT_BODY_POINTS)

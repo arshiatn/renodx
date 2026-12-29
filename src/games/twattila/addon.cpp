@@ -111,6 +111,8 @@
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./borrowed_draws.hpp"
+#include "./borrowed_ground.hpp"
 #include "./torch_di_host.hpp"
 #include "./torch_body.hpp"
 #endif
@@ -375,6 +377,17 @@ void BuildRuntimeData() {
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u, 0x485F33D7u, 0x0AC579F6u, 0x8E734BAAu, 0xC8BD2B2Fu}) {
     custom_shaders[hash].on_draw = ATTILA64 ? OnLateLightReader : twattila::rt_scene::OnReflectionDraw;
     custom_shaders[hash].on_drawn = twattila::rt_scene::OnReflectionDrawn;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (twattila::surface_export::BorrowAsked()) {
+      custom_shaders[hash].on_drawn = [](reshade::api::command_list* cmd_list) {
+        // First: OnReflectionDrawn takes the pass's own occlusion out again.
+        if (auto* native = twattila::light_bounce::internal::NativeContext(cmd_list); native != nullptr) {
+          twattila::borrowed_ground::OnGroundLight(native);
+        }
+        twattila::rt_scene::OnReflectionDrawn(cmd_list);
+      };
+    }
+#endif
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The Shader Model 5 builds alone have NVIDIA's screen-space reflections.
@@ -1436,7 +1449,7 @@ struct ShaderTwin {
   uint32_t game = 0;
   uint32_t twin = 0;
 };
-constexpr std::array<ShaderTwin, 39> TDD_TWINS = {{
+constexpr std::array<ShaderTwin, 38> TDD_TWINS = {{
     // weightedcommon vs30_main, main_4_bones, main_dismember, main_4_bones_dismember (shader models 3, 4.1)
     {.game = 0x5F9CD405, .twin = 0xDC9FBA4A},
     {.game = 0x0ECFE74C, .twin = 0x76682C60},
@@ -1461,7 +1474,6 @@ constexpr std::array<ShaderTwin, 39> TDD_TWINS = {{
     {.game = 0x398BD3DF, .twin = 0x235B26C7},
     {.game = 0xB2585ABA, .twin = 0x5818842F},
     {.game = 0xED1DF335, .twin = 0xAAE52888},  // rigidstandard ps30_gbuffer_alpha_test (capture-point flag)
-    {.game = 0xCE6F17A1, .twin = 0x0D90A81D},  // rigidstandard ps41_gbuffer_alpha_test_ms
     {.game = 0xB386A8BC, .twin = 0x16390F4F},  // shadow_map_depth_buffer_analysis ps30_downsize_store_data
     // rigidgrass(wet): gbuffer_no_clip, gbuffer, gbuffer_ms, forward_lit_oit, forward_lit_aoit (grass_fade.hpp's order)
     {.game = 0x7B0FF908, .twin = 0xA196A465},
@@ -1612,10 +1624,10 @@ constexpr auto SCENE_LATE_DRAWS = WithTwins<3>(std::array<uint32_t, 12>{
     0x0124E91B, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x274B8CD1, 0x5775146F, 0x6A1F6AEE, 0x9BA9C52B, 0x9BC45B7A, 0xAFA39BBE,
     0xB3283044, 0xD5428B97});
 // Drawn into the lit scene after the fog and no see-through layer over a solid surface, so in Ray Reconstruction's picture
-// before particles too (anti_aliasing.hpp InstallColorBefore): the sky's clouds and sun, and the overlay with the ropes, nets and sail
-// edges [OURS: their own draw DF98CBDF writes the scene's depth (298 of 298 recorded), so for Ray Reconstruction they are the
-// first surface, and the picture has to be of the surface its depth is of; dxvk-remix's see-through layers leave the depth
-// alone]. One build each in every pack. Left out: the battle's border 12040768, the fire arcs F4604756, the deployment
+// before particles too (anti_aliasing.hpp InstallColorBefore): the sky's clouds and sun, and the overlay with what fades
+// [NV: DLSS-RR Integration Guide 310.9.16 3.4.11: some see-through things may be in it; dxvk-remix leaves out what lies in front of the
+// first surface, which has the depth and the guides] [OURS OP-658: which draws are that surface: what fades writes the scene's depth
+// (298 of 298 recorded)]. One build each in every pack. Left out: the battle's border 12040768, the fire arcs F4604756, the deployment
 // border 2EF41A96 and the particles.
 // RENODX_TW_TEST_COLOR_BEFORE (tests only): A none of them, B the border and the arcs too, O without the overlay.
 std::vector<uint32_t> ColorBeforeDraws() {
@@ -1789,17 +1801,9 @@ constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionSha
 
 // Ray tracing's scene (twattila/rt_scene.hpp): the main view's terrain (rigidterrain geom / custom geom, shader models 3 and
 // 4.1, old and new), rigid objects and tree branches, and their capture versions (world positions).
-// Light Through All Banners (Experimental): the unit banners (rigidtextureblend and its wind version: the 3D UI's army_banner_flag
-// models' material) and the flags the CPU moves (rigidcommon from a dynamic vertex buffer, drawn from both sides or by the
-// capture-point flag's pixel shaders) as thin cloth.
-float rays_banner_light_row = 0.f;
 // Rarer Objects in the Rays: the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row). On in the 64-bit
 // game: the sun's shadow map stays empty while the rays shadow the sun, so without the row they cast nothing (32-bit too: frozen, left off).
 float rays_untraced_casters_row = (ATTILA64 ? 1.f : 0.f);
-// The capture-point flag: rigidstandard's ps30_gbuffer_alpha_test with vs 347F3DD9 (a pixel trace and names.tsv: level A), its
-// ps41_gbuffer_alpha_test_ms twin with vs D830AD9B under MSAA (the shader dump only: level B). The game culls its back faces.
-constexpr auto FLAG_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 1>{0xED1DF335});
-constexpr auto FLAG_PIXEL_SHADERS_MS = WithTwins<1>(std::array<uint32_t, 1>{0xCE6F17A1});
 // The ships' sails and pennants (weightedcloth ps30_gbuffer_noclip, the same bytes in The Dawnless Days): every triangle has its twin turned
 // round and the game culls back faces, so a ray meets each sheet twice (RT_THIN_TWICE). A1534802, the same source without faction colours,
 // draws the ships' blocks and tackle: solid. The game's MSAA builds draw both and are left out: no rays with MSAA.
@@ -2100,12 +2104,10 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
     {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
     {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
-    {.hash = 0x347F3DD9, .capture_shader = __rt_capture_rigid_sm3, .rows_shader = __motion_record_rigid_sm3, .cut_out_shader = __rt_capture_rigid_cut_out_sm3, .thin_sheets_row = &rays_banner_light_row,
-     .thin_sheets_pixel_shaders = FLAG_PIXEL_SHADERS},
-    {.hash = 0xD830AD9B, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .cut_out_shader = __rt_capture_rigid_cut_out_sm41, .thin_sheets_row = &rays_banner_light_row,
-     .thin_sheets_pixel_shaders = FLAG_PIXEL_SHADERS_MS},
-    {.hash = 0xB06CB969, .capture_shader = __rt_capture_rigid_blend_sm3, .rows_shader = __motion_record_rigid_blend_sm3, .thin_row = &rays_banner_light_row},
-    {.hash = 0x10FE7EBC, .capture_shader = __rt_capture_rigid_blend_wind_sm3, .rows_shader = __motion_record_rigid_blend_wind_sm3, .thin_row = &rays_banner_light_row},
+    {.hash = 0x347F3DD9, .capture_shader = __rt_capture_rigid_sm3, .rows_shader = __motion_record_rigid_sm3, .cut_out_shader = __rt_capture_rigid_cut_out_sm3, .thin_when_written = true, .cloth_by_picture = true},
+    {.hash = 0xD830AD9B, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .cut_out_shader = __rt_capture_rigid_cut_out_sm41, .thin_when_written = true, .cloth_by_picture = true},
+    {.hash = 0xB06CB969, .capture_shader = __rt_capture_rigid_blend_sm3, .rows_shader = __motion_record_rigid_blend_sm3},
+    {.hash = 0x10FE7EBC, .capture_shader = __rt_capture_rigid_blend_wind_sm3, .rows_shader = __motion_record_rigid_blend_wind_sm3},
     // Rigid objects with the game's Tessellation on (rigidcommon vs30_displacement, HS 0A3E0133, DS 1C0B3B3A; in no trace): D830AD9B's
     // placement and world position (the same instructions), the patches without the domain shader's displacement, which fades out
     // 5 to 20 m from the camera (test/tw_attila_builds).
@@ -2189,7 +2191,7 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
 // culling and no pixel shader asks for the side, a blade of grass has the ground's normal on both. Branches and cloth are culled: each
 // side has its own.
 constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShader::hash>(
-    std::array<twattila::material_id::MarkedShader, 38>{{
+    std::array<twattila::material_id::MarkedShader, 40>{{
     // Grass (shader models 5 and 4), leaves, branches.
     {.hash = 0xF3741248, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x01FA9CDE, .mark = twattila::material_id::MARK_STRAND},
@@ -2206,17 +2208,16 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x924D7813, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x819A414C, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x4657DA8A, .mark = twattila::material_id::MARK_STRAND},
-    // Cloth and sails that light goes through, as their captures' `thin` says, and the symbols drawn on them; the unit banners with
-    // Light Through All Banners. None of the first six was drawn in ten recorded battles, four of them at sea: the ships' sails there are
-    // 1EC6B741 below, thin as well.
+    // Cloth and sails that light goes through, as their captures' `thin` says, and the symbols drawn on them. None of the six was drawn
+    // in ten recorded battles, four of them at sea: the ships' sails there are 1EC6B741 below, thin as well.
     {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0x902253FD, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0x202FA188, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0xB2CCA764, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_SHEET},
-    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED, .sheet_row = &rays_banner_light_row},
-    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED, .sheet_row = &rays_banner_light_row},
+    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     // The ships' skinned sails, pennants, blocks and tackle: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
     {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_SHEET},  // the sails, thin in the rays too
@@ -2224,6 +2225,9 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x74AAF9AD, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0xA1170369, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0xA1534802, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    // Flags: cloth the game's own simulation writes, with the rigid objects' shader.
+    {.hash = 0x347F3DD9, .mark = twattila::material_id::MARK_SHEET, .when_written = true},
+    {.hash = 0xD830AD9B, .mark = twattila::material_id::MARK_SHEET, .when_written = true},
     // Soldiers and animals, and the soldiers drawn as cards.
     {.hash = 0x5F9CD405, .mark = twattila::material_id::MARK_UNIT},
     {.hash = 0x0ECFE74C, .mark = twattila::material_id::MARK_UNIT},
@@ -2238,14 +2242,12 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
 }});
 #endif
 
-// The screen-space shadows' Light Through Banners: cloth and sails, the unit banners with Light Through All Banners (as the rays).
-constexpr std::array<twattila::screen_space_shadows::ThinShader, 6> THIN_SHADERS = {{
+// The screen-space shadows' Light Through Banners: cloth and sails.
+constexpr std::array<twattila::screen_space_shadows::ThinShader, 4> THIN_SHADERS = {{
     {.hash = 0x772B26FF},
     {.hash = 0x902253FD},
     {.hash = 0xD11B5EC7},
     {.hash = 0x202FA188},
-    {.hash = 0xB06CB969, .row = &rays_banner_light_row},
-    {.hash = 0x10FE7EBC, .row = &rays_banner_light_row},
 }};
 
 // What only the campaign map draws: its borders, the shroud's plane, its sea.
@@ -2313,22 +2315,6 @@ constexpr auto OnExposureDumpDraw = []<typename Context>(Context& command) -> re
   twattila::pass_dump::Begin(native, (command.matched_shader_hash == EXPOSURE_DUMP_SHADERS[0]) ? "game.points" : "game.bloom_source");
   return {};
 };
-
-// TDD_TWINS: 39 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
-// for a hash twice).
-static_assert(DistinctHashes<&ShaderTwin::game>(TDD_TWINS) && DistinctHashes<&ShaderTwin::twin>(TDD_TWINS));
-static_assert(std::ranges::all_of(TDD_TWINS, [](const ShaderTwin& pair) {
-  const auto listed = [&pair](const auto& table, auto hash) {
-    return std::ranges::find(table, pair.twin, hash) != table.end();
-  };
-  return std::ranges::find(TDD_TWINS, pair.twin, &ShaderTwin::game) == TDD_TWINS.end()
-         && (listed(SCENE_SHADERS, &twattila::rt_scene::SceneShader::hash)
-             || listed(MOTION_SHADERS, &twattila::anti_aliasing::MotionShader::hash)
-             || listed(RENDER_SCALE_READS, &twattila::view_share::RegionRead::shader_hash)
-             || listed(FLAG_PIXEL_SHADERS, std::identity{}) || listed(FLAG_PIXEL_SHADERS_MS, std::identity{})
-             || listed(CAMPAIGN_SHADERS, std::identity{}) || listed(GRASS_FADE_SHADERS, std::identity{})
-             || listed(SCENE_LATE_DRAWS, std::identity{}));
-}));
 
 #ifdef TWATTILA_HIT_MATERIALS
 // rt_core.hpp Host::take_ground.
@@ -2420,6 +2406,22 @@ constexpr auto RIGID_CUT_OUT_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 9
     0x77CB4EED, 0x789B6AA8, 0x7CBAFFD5, 0x84994418, 0x8B6D36E6, 0x8C335013, 0x8CFC9F30, 0xA130A3B1, 0xA2AA8862, 0xA3BE1B1A,
     0xB80057C6, 0xBB4B5936, 0xBB883B12, 0xC2218373, 0xC650CB59, 0xCA9A7075, 0xDC717A92, 0xE9F95198,
 });
+
+// TDD_TWINS: 38 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
+// for a hash twice).
+static_assert(DistinctHashes<&ShaderTwin::game>(TDD_TWINS) && DistinctHashes<&ShaderTwin::twin>(TDD_TWINS));
+static_assert(std::ranges::all_of(TDD_TWINS, [](const ShaderTwin& pair) {
+  const auto listed = [&pair](const auto& table, auto hash) {
+    return std::ranges::find(table, pair.twin, hash) != table.end();
+  };
+  return std::ranges::find(TDD_TWINS, pair.twin, &ShaderTwin::game) == TDD_TWINS.end()
+         && (listed(SCENE_SHADERS, &twattila::rt_scene::SceneShader::hash)
+             || listed(MOTION_SHADERS, &twattila::anti_aliasing::MotionShader::hash)
+             || listed(RENDER_SCALE_READS, &twattila::view_share::RegionRead::shader_hash)
+             || listed(RIGID_CUT_OUT_PIXEL_SHADERS, std::identity{})
+             || listed(CAMPAIGN_SHADERS, std::identity{}) || listed(GRASS_FADE_SHADERS, std::identity{})
+             || listed(SCENE_LATE_DRAWS, std::identity{}));
+}));
 
 // The units' G-buffer pixel shaders that clip at t0's alpha (weighted ps30_gbuffer without noclip; names.tsv; with the
 // three weightedcloth / unlit builds the every-shader census found clipping the same way, s_diffuse_map.w < 128 / 255:
@@ -2775,6 +2777,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     twattila::late_light::OnPresent();
     twattila::see_through::OnPresent();
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::borrowed_ground::OnPresent();
+#endif
   twattila::rt_scene::Update(rt_settings);
   if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
     rays_shadow_the_sun = *answer;
@@ -2805,9 +2810,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     aa_settings.late_guides = true;
     // The water's own sun shadow (late_light.hpp): its textures in the bridge.
     aa_settings.late_light = rt_settings.shadows_only;
+    aa_settings.late_bounce = rt_settings.light_bounce && rt_settings.path_tracing && twattila::surface_export::Asked();
+    aa_settings.late_reflection = rt_settings.reflections && twattila::surface_export::Asked();
+    aa_settings.late_torches = rt_settings.local_lights && rt_settings.torch_di && twattila::surface_export::Asked();
     aa_settings.bounce_textures = rt_settings.light_bounce || rt_settings.reflections;
     aa_settings.light_mask = rt_settings.local_lights;
-    aa_settings.tint = rt_settings.coloured_shadows;
+    aa_settings.tint = rt_settings.coloured_shadows || rt_settings.sun_through_sheets;
   }
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
@@ -4362,7 +4370,7 @@ void ConfigureAddon() {
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical, .anti_lag = (ATTILA64 ? &twattila::anti_lag::row : nullptr),
                                              .has_amd_reflections = ATTILA64,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_quality = &smoke_map_sliders.quality,
-                                             .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
+                                             .lod_bias_trilinear = &lod_bias_trilinear_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row,
 #ifdef TWATTILA_HIT_MATERIALS
                                              .rays_hit_materials = &twattila::rt_material::surfaces.row,
@@ -4375,8 +4383,7 @@ void ConfigureAddon() {
                                              .hud_layer = (ATTILA64 ? &aa_sliders.hud_layer : nullptr),
                                              .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
                                              .motion_precision = &motion_precision_row,
-                                             .lights_in_bounce = &rt_sliders.lights_in_bounce,
-                                             .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64,
+                                             .path_torches = true, .torch_di = ATTILA64,
                                              // The slider's place only with a helper that has ReSTIR PT.
                                              .unified = ATTILA64 && twattila::dlaa_bridge::RT_UNIFIED_PATHS,
                                              .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,
@@ -5525,7 +5532,7 @@ bool AttachAddon() {
                                                     reshade::api::device_api::d3d12, reshade::api::device_api::opengl,
                                                     reshade::api::device_api::vulkan};
     renodx::mods::shader::ignored_device_apis = renodx::mods::swapchain::ignored_device_apis;
-    // Ropes and nets are Ray Reconstruction's surface where they are drawn.
+    // What fades is Ray Reconstruction's surface where it is drawn.
     twattila::anti_aliasing::surface_guides_shader = __aa_rr_surface_guides;
     twattila::anti_aliasing::depth_change_shader = __aa_dlaa_prepare_depth;
   }
@@ -5792,6 +5799,10 @@ bool AttachAddon() {
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
+  // The half see-through things' borrowed light (R-3372): before the render scale (below) and the grass's fade patch the shaders it is made from.
+  if (twattila::surface_export::BorrowAsked()) {
+    twattila::borrowed_draws::Install();
+  }
 #endif
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
@@ -5824,6 +5835,7 @@ bool AttachAddon() {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::torch_di_host::InstallFirstSunDraw(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::share_above_one = true;
+  twattila::screen_space_shadows::split_sheets = true;
 #endif
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
   if constexpr (ATTILA64) {
@@ -6050,7 +6062,8 @@ bool AttachAddon() {
   }
   if constexpr (ATTILA64) {
     // The battle's waters take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
-    if (twattila::late_light::SolidAsked()) twattila::screen_space_shadows::KeepWholeLight(twattila::late_light::SOLID_PIXEL_SHADERS);
+    // Then the solid things of its forward passes (R-3372), behind their switch.
+    if (twattila::surface_export::Asked()) twattila::screen_space_shadows::KeepWholeLight(twattila::surface_export::Shaders());
     twattila::late_light::Install({
         .frame = [] {
           const auto& bridge = twattila::dlaa_bridge::bridge;
@@ -6058,6 +6071,8 @@ bool AttachAddon() {
           const std::shared_lock lock(runtime.mutex);
           // As the forward passes at t49 (rt_scene.hpp OnShadowReaderDraw).
           auto* const smoked = twattila::smoke_map::Dimmed();
+          const bool bounced = twattila::rt_scene::internal::LateBounceNow();
+          const bool reflected = twattila::rt_scene::internal::LateReflectionNow();
           return twattila::late_light::Frame{
               .number = runtime.frame,
               .shadows_only = twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && runtime.settings.shadows_only,
@@ -6067,10 +6082,23 @@ bool AttachAddon() {
               .tint = runtime.settings.coloured_shadows ? bridge.rt_tint.srv.Get() : nullptr,
               .render_size = {runtime.positions.size[0], runtime.positions.size[1]},
               .camera = {runtime.positions.camera[0], runtime.positions.camera[1], runtime.positions.camera[2]},
+              .clip_to_eye = (runtime.eye[3] != 0.f ? runtime.positions.inverse_view_projection : std::array<float, 16>{}),
+              .ambient_replaced = twattila::rt_scene::internal::PathsReplaceAmbientNow(),
+              .bounce_strength = runtime.bounce_strength,
+              .sun = bridge.rt_sun.srv.Get(),
+              .environment = runtime.objects.environment.Get(),
               .textures = {.depth_target = bridge.rt_late_depth.rtv.Get(), .depth = bridge.rt_late_depth.srv.Get(),
                            .surface_target = bridge.rt_late_surface.rtv.Get(), .surface = bridge.rt_late_surface.srv.Get(),
                            .visibility = bridge.rt_late_visibility.srv.Get(), .tint = bridge.rt_late_tint.srv.Get(),
-                           .tint_target = bridge.rt_late_tint.uav.Get(), .width = bridge.width, .height = bridge.height}};
+                           .tint_target = bridge.rt_late_tint.uav.Get(), .bounce = (bounced ? bridge.rt_late_bounce.srv.Get() : nullptr),
+                           .bounce_target = bridge.rt_late_bounce.uav.Get(),
+                           .reflection = (reflected ? bridge.rt_late_reflection.srv.Get() : nullptr),
+                           .reflection_target = bridge.rt_late_reflection.uav.Get(),
+                           .torches = (twattila::rt_scene::internal::LateTorchesNow() ? bridge.rt_late_torches.srv.Get() : nullptr),
+                           .torches_target = bridge.rt_late_torches.uav.Get(),
+                           .solid_surface = {{{.target = bridge.rt_late_material.rtv.Get(), .view = bridge.rt_late_material.srv.Get()},
+                                              {.target = bridge.rt_late_drawn.rtv.Get(), .view = bridge.rt_late_drawn.srv.Get()}}},
+                           .width = bridge.width, .height = bridge.height}};
         },
         .whole_light = twattila::screen_space_shadows::WholeLight,
         .waves = twattila::water_builds::DrawnWaves,
@@ -6082,17 +6110,30 @@ bool AttachAddon() {
           {
             auto& runtime = twattila::rt_scene::internal::runtime;
             const std::shared_lock lock(runtime.mutex);
+            const bool solid = layer == twattila::dlaa_bridge::RT_LATE_SOLID;
             request = {.frame = runtime.frame,
                        .size = {runtime.positions.size[0], runtime.positions.size[1]},
                        .inverse_view_projection = runtime.positions.inverse_view_projection,
-                       .layer = layer};
-            denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings);
+                       .layer = layer,
+                       .bounced = solid && twattila::rt_scene::internal::LateBounceNow(),
+                       .reflected = solid && twattila::rt_scene::internal::LateReflectionNow(),
+                       .torched = solid && twattila::rt_scene::internal::LateTorchesNow()};
+            // Their movement for the denoisers behind this request: the sun's at NRD, the bounced light's wherever Ray Reconstruction does not run.
+            denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings) || (request.bounced && !twattila::dlaa_bridge::bridge.reconstructing);
           }
           if (denoised) twattila::anti_aliasing::WriteLateGuides(native, layer == twattila::dlaa_bridge::RT_LATE_WATER);
           return twattila::dlaa_bridge::TraceLate(native, request);
         },
         .restore_bindings = twattila::object_motion::internal::RestoreBindings,
         .smoke = twattila::smoke_map::OnSurface,
+        .without_ambient = [](ID3D11DeviceContext* native, ID3D11Buffer* lighting) {
+          const std::unique_lock lock(twattila::rt_scene::internal::runtime.mutex);
+          return twattila::rt_scene::internal::WithoutAmbientCube(native, lighting);
+        },
+        .without_environment = [](ID3D11DeviceContext* native, ID3D11Buffer* lighting) {
+          const std::unique_lock lock(twattila::rt_scene::internal::runtime.mutex);
+          return twattila::rt_scene::internal::WithoutEnvironment(native, lighting);
+        },
     });
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
@@ -6105,13 +6146,60 @@ bool AttachAddon() {
     }
   }
   if constexpr (ATTILA64) {
-    // Ropes, nets, sail edges and parts of soldiers (208 builds, ps30_alpha_overlay*) write depth after the reflection pass, into a picture of their
+    // What fades (208 builds, ps30_alpha_overlay*: missiles, soldiers, siege engines) writes depth after the reflection pass, into a picture of their
     // own that this one draw then lays over the scene (the sky writes the clear's 1, the campaign's shroud its own copy of the depth).
     renodx::utils::command_action::Register(
         twattila::anti_aliasing::OnLateDepthDraw, {.shader_hash = 0x897B04AF, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::light_bounce::internal::material_id_of = twattila::material_id::View;
+  // The ground's light for the half see-through things (R-3372): behind all that binds for the sun draws, and before the Light Bounce, whose
+  // callback draws them itself.
+  if (twattila::surface_export::BorrowAsked()) {
+    twattila::borrowed_ground::Install(LIGHT_BOUNCE_DRAWS, [] {
+      const twattila::light_bounce::FrameBounce bounce = twattila::light_bounce::BounceOfFrame();
+      uint64_t torch_frame = 0;
+      uint64_t torch_parts_frame = 0;
+      {
+        const auto& torch_state = twattila::torch_di_host::internal::state;
+        const std::shared_lock lock(torch_state.mutex);
+        torch_frame = torch_state.composited_frame;
+        torch_parts_frame = torch_state.parts_frame;
+      }
+      const auto& bridge = twattila::dlaa_bridge::bridge;
+      auto& runtime = twattila::rt_scene::internal::runtime;
+      const std::shared_lock lock(runtime.mutex);
+      const bool traced = runtime.traced_frame == runtime.frame;
+      const bool reflected = runtime.settings.reflections && runtime.reflected && runtime.reflected_frame == runtime.frame;
+      twattila::borrowed_ground::Frame frame = {
+          .sun_from_rays = twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && runtime.settings.shadows_only && traced
+                           && runtime.occlusion_frame == runtime.frame,
+          .view_size = {runtime.positions.size[0], runtime.positions.size[1]},
+          .clip_to_eye = (runtime.eye[3] != 0.f ? runtime.positions.inverse_view_projection : std::array<float, 16>{}),
+          .places = (traced ? bridge.rt_positions.srv.Get() : nullptr),
+          .faces = (traced ? bridge.rt_geo_normal.srv.Get() : nullptr),
+          .sun = bridge.rt_sun.srv.Get(),
+          .bounce = bounce,
+          .reflection = (reflected ? bridge.rt_reflection.srv.Get() : nullptr),
+          .reflection_whole = reflected && runtime.reflect_whole,
+          .reflection_lobe = runtime.settings.reflection_squared_lobe,
+          .reflection_occlusion = shader_injection.reflection_occlusion,
+          .eye = {runtime.eye[0], runtime.eye[1], runtime.eye[2]},
+          .ray_reconstruction = bridge.reconstructing,
+      };
+      if (torch_frame == runtime.frame) {
+        // As the torches' draws added them (torch_di.hpp OnLightDraw): NRD's pair alone puts their matte light into the bounce, and only where it could.
+        // Else in their two parts; a sum (its draw in parts could not be made) says nothing of either and lends nothing.
+        frame.torches_shine = runtime.torch_light_frame == runtime.frame && runtime.torch_light == twattila::torch_pair::TorchLight::SHINE;
+        if (frame.torches_shine || torch_parts_frame == runtime.frame) {
+          frame.torches = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()};
+        }
+      }
+      return frame;
+    });
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::borrowed_ground::OnDestroyDevice);
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::borrowed_draws::OnDestroyDevice);
+  }
 #endif
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
@@ -6179,6 +6267,12 @@ void DetachAddon() {
       twattila::see_through::Uninstall();
     }
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::borrowed_draws::OnDestroyDevice);
+  twattila::borrowed_draws::Uninstall();
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::borrowed_ground::OnDestroyDevice);
+  twattila::borrowed_ground::Uninstall();
+#endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);

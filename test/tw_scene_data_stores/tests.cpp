@@ -938,7 +938,7 @@ constexpr std::array PLANTED = {
     Planted{"UVs counted on from none, a draw no bake reads", COMPACT_FILE, "(instance == 0u && block.w != NO_UVS)", "(instance == 0u)", true},
 };
 constexpr std::array PLANTED_CAPTURES = {
-    Planted{"UVs counted on from none, a moving leaf's", CAPTURES_FILE, "(masked && capture.w != NO_UVS)", "(masked)", true},
+    Planted{"UVs counted on from none, a moving leaf's", CAPTURES_FILE, "(capture.w != NO_UVS)", "(masked)", true},
 };
 
 // A left-out triangle's cluster: as it was before the things, and past its thing's end.

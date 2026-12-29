@@ -1,6 +1,6 @@
 # The pair's finishing pass as the helper calls it (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_94d2fa2, as build.ps1's)
-# through dlaa_helper/nrd_d3d12.hpp, under D3D12's debug layer; then each of $mutants, a changed copy of the header, must fail
-# in the row it names. None can hang the card: a list the debug layer says something against is not executed, the others read
+# through dlaa_helper/nrd_d3d12.hpp, under D3D12's debug layer; then each of $mutants, a changed copy of the header, and of
+# $shaderMutants, of the shader of the torches' two parts, must fail in the row it names. None can hang the card: a list the debug layer says something against is not executed, the others read
 # and write textures of the test's own. amd64.
 # The runs hold a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it). Never on WARP.
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs. -NoMutants: the header as it is only.
@@ -29,12 +29,29 @@ $mutants = @(
   @('FAIL refused_both:', 1, "    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 3));`n    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 4));", "    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 4));`n    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 3));"),
   @('FAIL debug:', 1, '{.Format = light_format, .ViewDimension', '{.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension'),  # R11G11B10 as the bounce's format
   @('FAIL refused_both:', 1, "uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair", "uint64_t{ran ? table / (srv_count_ + uav_count_) : 0u} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair")  # every slot's constants in the first one's place
+  @('FAIL debug:', 1, '(parts ? light_format : DXGI_FORMAT_R16G16B16A16_FLOAT)', 'DXGI_FORMAT_R16G16B16A16_FLOAT'),  # the matte part as the bounce's format
+  @('FAIL parts_matte:', 1, '(parts ? finish_parts_ : finish_)', 'finish_')  # the parts by the whole light's program
+)
+# The line that must be said, what rt_nrd_finish.hlsl says once, what the mutant says.
+$shaderMutants = @(
+  @('FAIL parts_shine:', 'shine = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * TwPointLightShineColour(surface);', 'shine = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb;'),  # the shine without its colour
+  @('FAIL parts_matte:', "if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {`n      matte =", "{`n      matte =")  # light on what has no light model
 )
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
   & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_5 -E main -O3 -I "$Nrd\Shaders" -D NRD_FINISH_PAIR -Fo "$testBuild\finish_pair.cso" "$helper\rt_nrd_finish.hlsl"
   if ($LASTEXITCODE -ne 0) { throw 'rt_nrd_finish.hlsl NRD_FINISH_PAIR failed' }
+  & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_5 -E main -O3 -I "$Nrd\Shaders" -D NRD_FINISH_PAIR -D NRD_FINISH_PARTS -Fo "$testBuild\finish_parts.cso" "$helper\rt_nrd_finish.hlsl"
+  if ($LASTEXITCODE -ne 0) { throw 'rt_nrd_finish.hlsl NRD_FINISH_PARTS failed' }
+  $finish = [IO.File]::ReadAllText((Join-Path $helper 'rt_nrd_finish.hlsl')).Replace("`r`n", "`n")
+  for ($i = 0; $i -lt $shaderMutants.Count; ++$i) {
+    $before = $shaderMutants[$i][1]
+    if ($finish.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "rt_nrd_finish.hlsl must say once: $before" }
+    [IO.File]::WriteAllText("$testBuild\finish_mutant_$i.hlsl", $finish.Replace($before, $shaderMutants[$i][2]))
+    & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_5 -E main -O3 -I "$Nrd\Shaders" -I $helper -D NRD_FINISH_PAIR -D NRD_FINISH_PARTS -Fo "$testBuild\finish_mutant_$i.cso" "$testBuild\finish_mutant_$i.hlsl"
+    if ($LASTEXITCODE -ne 0) { throw "rt_nrd_finish.hlsl mutant $i failed" }
+  }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $testBuild
@@ -65,19 +82,21 @@ if ($NoLock) {
   "No $lockModule`: the runs without the lock."
 }
 try {
-  & (Join-Path $testBuild 'nrd_pair.exe') "$testBuild\finish_pair.cso"
+  & (Join-Path $testBuild 'nrd_pair.exe') "$testBuild\finish_pair.cso" "$testBuild\finish_parts.cso"
   if ($LASTEXITCODE -ne 0) { throw 'NRD pair test failed' }
   if (-not $NoMutants) {
     $missed = 0
-    for ($i = 0; $i -lt $mutants.Count; ++$i) {
-      $said = @(& (Join-Path $testBuild "mutant_$i.exe") "$testBuild\finish_pair.cso")
-      if ($LASTEXITCODE -eq 0 -or @($said | Where-Object { $_.Contains($mutants[$i][0]) }).Count -eq 0) {
+    $runs = @(for ($i = 0; $i -lt $mutants.Count; ++$i) { , @("mutant_$i.exe", 'finish_parts.cso', $mutants[$i][0], "$($mutants[$i][2]) -> $($mutants[$i][3])") }) +
+      @(for ($i = 0; $i -lt $shaderMutants.Count; ++$i) { , @('nrd_pair.exe', "finish_mutant_$i.cso", $shaderMutants[$i][0], "$($shaderMutants[$i][1]) -> $($shaderMutants[$i][2])") })
+    foreach ($run in $runs) {
+      $said = @(& (Join-Path $testBuild $run[0]) "$testBuild\finish_pair.cso" "$testBuild\$($run[1])")
+      if ($LASTEXITCODE -eq 0 -or @($said | Where-Object { $_.Contains($run[2]) }).Count -eq 0) {
         ++$missed
-        "MUTANT NOT CAUGHT ($($mutants[$i][0])): $($mutants[$i][2]) -> $($mutants[$i][3])"
+        "MUTANT NOT CAUGHT ($($run[2])): $($run[3])"
         $said
       }
     }
-    "$($mutants.Count) mutants, $missed not caught by their row"
+    "$($runs.Count) mutants, $missed not caught by their row"
     if ($missed -ne 0) { throw 'NRD pair: a mutant passed' }
   }
 } finally {

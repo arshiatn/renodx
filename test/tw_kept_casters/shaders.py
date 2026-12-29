@@ -35,6 +35,11 @@ BUILDS = [
     ("PLACE_MOVED_MISSED", "rt_place", "rt_place.cs_6_5.hlsl", "if (InTable(MovedKey(", "if (x == 1 && InTable(MovedKey("),
     # sway: a draw's trees_sway bit not heard.
     ("PLACE_SWAY_UNHEARD", "rt_place", "rt_place.cs_6_5.hlsl", "|| (job.w & PLACE_SWAYS_WHOLE) != 0u", "|| false"),
+    # cloth: an awning's mask without its second bit, drawn and kept; the second bit alone, so that no ray but its own meets it.
+    ("PLACE_CLOTH_DRAWN", "rt_place", "rt_place.cs_6_5.hlsl", "(((job.w & PLACE_TABLE_CLOTH) != 0u) ? TABLE_CLOTH_INSTANCE : 0u)", "0u"),
+    ("PLACE_CLOTH_KEPT", "rt_place", "rt_place.cs_6_5.hlsl", "((before.x >> 24) & TABLE_CLOTH_INSTANCE)", "0u"),
+    ("PLACE_CLOTH_ALONE", "rt_place", "rt_place.cs_6_5.hlsl", "(SOLID_INSTANCE | (((job.w & PLACE_TABLE_CLOTH) != 0u) ? TABLE_CLOTH_INSTANCE : 0u))",
+     "(((job.w & PLACE_TABLE_CLOTH) != 0u) ? TABLE_CLOTH_INSTANCE : SOLID_INSTANCE)"),
     # off: rt_place as it was before the row (BASE).
     ("PLACE_BEFORE", "rt_place", "rt_place.cs_6_5.hlsl", None, None),
 ]

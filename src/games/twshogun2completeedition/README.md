@@ -21,7 +21,12 @@
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness, the ambient occlusion's Temporal
   Smoothing and Denoiser. Set them again if you liked yours better.
-- Changed: **Reflection reuse** saved at **Own ReSTIR**, as the old RT/PT preset did, goes to Off once. (Not run in game.)
+- Removed: **Torch and fire light / shadows from path tracing** and **Torch Shadows Follow the Camera** (all experimental, off unless you
+  turned them on). (Not run in game.)
+- Removed: **Lean ReSTIR reuse**, **Near ReSTIR reuse**, **Bounce history check** and the Own ReSTIR step of **Reflection reuse**. NVIDIA's
+  ReSTIR GI, already the default, does their work. On a card without room for it bounce light has more noise, and **Ray-traced GI rays**
+  counts again. (Not run in game.)
+- Changed: **Reflection reuse** saved at **Own ReSTIR** goes to Off. (Not run in game.)
 - Changed: **GT-VBAO** ambient occlusion is cleaned up the way NVIDIA's own sample does it: **Temporal Smoothing** and
   **Denoiser** are on by default, without the fixed blur it always had. Both off: its plain result, with its noise. Under Ray
   Reconstruction at Full resolution neither runs, as NVIDIA asks. Temporal Edge Fix is gone: it belonged to the old smoothing.

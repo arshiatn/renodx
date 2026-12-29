@@ -1,19 +1,13 @@
-# pair_room.exe (tests.cpp, R-2412, R-3474): NRD for the torches and the paths, refused for want of video memory, comes once there is room.
+# pair_room.exe (tests.cpp, R-2412): NRD for the torches and the paths is made whatever is free; what asks for room waits for last frame's scene.
 # CPU only (no GPU, no lock). The header is copied with each planted fault's line edited in place (found exactly once, else the run stops):
 # as it ships unless tw_pair_mutant names the fault. -Build: the program's folder.
 param([string]$Build = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_pair_room') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))  # the maintainer's excluded folder
 $ErrorActionPreference = 'Stop'
 $header = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\src\games\twattila\dlaa_helper\rt_pair_room.hpp')).Replace("`r`n", "`n")
 $faults = @(
-  @{ N = 1; Anchor = '(60u << '; Edit = '(60u << (tw_pair_mutant == 1 ? 0u : 1u) * ' },
-  @{ N = 2; Anchor = 'std::min(refusals_, 6u)'; Edit = 'std::min(refusals_, (tw_pair_mutant == 2 ? 20u : 6u))' },
-  @{ N = 3; Anchor = '      refused_ = false;'; Edit = '      refused_ = tw_pair_mutant == 3;' },
-  @{ N = 4; Anchor = 'void Made() { refusals_ = 0; }'; Edit = 'void Made() { refusals_ = (tw_pair_mutant == 4 ? refusals_ : 0u); }' },
-  @{ N = 5; Anchor = 'std::min(unread, needed)'; Edit = '(tw_pair_mutant == 5 ? 0u : std::min(unread, needed))' },
-  @{ N = 6; Anchor = 'static_cast<int32_t>(again_frame_ - frame) <= 0'; Edit = '(tw_pair_mutant == 6 ? again_frame_ <= frame : static_cast<int32_t>(again_frame_ - frame) <= 0)' },
   @{ N = 28; Anchor = '((scene != 0) ? '; Edit = '((scene != 0) ? tw_pair_mutant != 28 && ' },
   @{ N = 29; Anchor = '(waits_ && scene_was_there_)'; Edit = '(waits_ && scene_was_there_ && tw_pair_mutant != 29)' },
-  @{ N = 30; Anchor = 'frame - looked_frame_ >= PairRoom::LEAVING_FRAMES'; Edit = 'frame - looked_frame_ >= (tw_pair_mutant == 30 ? 1u : PairRoom::LEAVING_FRAMES)' },
+  @{ N = 30; Anchor = 'frame - looked_frame_ >= LEAVING_FRAMES'; Edit = 'frame - looked_frame_ >= (tw_pair_mutant == 30 ? 1u : LEAVING_FRAMES)' },
   @{ N = 31; Anchor = '(room + scene >= needed)'; Edit = '(room + scene >= needed || tw_pair_mutant == 31)' }
 )
 foreach ($fault in $faults) {

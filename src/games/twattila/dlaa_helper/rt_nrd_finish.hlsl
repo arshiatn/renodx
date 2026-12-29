@@ -16,7 +16,8 @@
 // filter's; 2: a light with its material, which its front divided out and this multiplies in again) kept. NRD_FINISH_REFLECT_OCCLUSION (REBLUR's specular occlusion) into the specular occlusion, 1 where its front
 // left the pixel out (the rays' own light stands there). NRD_FINISH_PAIR (REBLUR_DIFFUSE_SPECULAR, R-2412): the matte light
 // into the bounce, whose composite puts the pixel's colour and the Strength on, the shine with its colour back into the
-// addon's torch light; a frame without paths: both there, finished [NV: RTXDI FullSample CompositingPass.hlsl:98-106].
+// addon's torch light; a frame without paths: both there, finished [NV: RTXDI FullSample CompositingPass.hlsl:98-106]. With NRD_FINISH_PARTS
+// too (dlaa_bridge.h RT_DI_PARTS, a frame without paths): the matte light without its colour and the shine with it, each in a texture of its own.
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FINISH_<signal> -Vn RT_NRD_FINISH_<signal>.
 #include "NRD.hlsli"
 
@@ -29,8 +30,13 @@ Texture2D<float4> denoised_shine : register(t1);
 Texture2D<float> view_z : register(t2);
 Texture2D<uint4> light_surface : register(t3);  // this frame's: read with PAIR_TORCHES or PAIR_PATHS_SHINE
 Texture2D<float4> positions : register(t4);     // w the distance from the camera
+#if defined(NRD_FINISH_PARTS)
+RWTexture2D<float4> torch_matte : register(u0);  // the addon's rt_di_light[0]
+RWTexture2D<float4> torch_shine : register(u1);  // the addon's rt_di_light[1]
+#else
 RWTexture2D<float4> bounce : register(u0);
 RWTexture2D<float4> torch_light : register(u1);  // the addon's rt_di_light[0]
+#endif
 cbuffer Pair : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
   uint2 pair_size;
   float one_over_strength;
@@ -41,6 +47,21 @@ static const float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl's
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= pair_size)) return;
+#if defined(NRD_FINISH_PARTS)
+  float3 matte = 0.f;
+  float3 shine = 0.f;
+  if (view_z[id.xy] < SKY_VIEW_Z) {
+    const TwPointLightSurface surface = DiLightSurface(light_surface[id.xy], positions[id.xy].xyz);
+    // As below: a pixel of neither light model has none.
+    if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {
+      matte = REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb;
+      shine = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * TwPointLightShineColour(surface);
+    }
+  }
+  const bool r11g11b10 = (pair_flags & PAIR_R11G11B10) != 0u;
+  torch_matte[id.xy] = float4(DiRounded(DiKept(matte), r11g11b10), 0.f);
+  torch_shine[id.xy] = float4(DiRounded(DiKept(shine), r11g11b10), 0.f);
+#else
   const bool torch_light_written = (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u;
   if (view_z[id.xy] >= SKY_VIEW_Z) {
     if (torch_light_written) torch_light[id.xy] = 0.f;
@@ -63,6 +84,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float before = bounce[id.xy].w;
     bounce[id.xy] = float4(matte * one_over_strength, (before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before);
   }
+#endif
 }
 #else
 // CONTROL_REFLECT_OLD_FINISH (tests): NRD's light on them too, what an older frame left there.
@@ -136,8 +158,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float brightest = max(shadow.y, max(shadow.z, shadow.w));
   written[id.xy] = brightest;
   // No light: no filter, as rt_sun_pixel.hlsli leaves it (some of the game's lights read the colour without the shadow).
-  // Alpha: late_combine.ps_5_0.hlsl's "traced"; nothing reads the ground's.
-  tint[id.xy] = float4((brightest > 0.f) ? 1.f - shadow.yzw / brightest : 0.f, 1.f);
+  // Alpha stays the trace's: the share cloth lets through (rt_sun_pixel.hlsli), or on late surfaces late_combine.ps_5_0.hlsl's "traced".
+  tint[id.xy] = float4((brightest > 0.f) ? 1.f - shadow.yzw / brightest : 0.f, tint[id.xy].a);
 #elif defined(NRD_FINISH_AMBIENT) || defined(NRD_FINISH_REFLECT_OCCLUSION)
   // The denoised mean of 2 t / (t + f) read out as t / (t + f), a miss 1.
   // [OURS OP-243: NVIDIA's is saturate(2 t / (t + f)) (README.md:942), 1 already where half the rays met something at f: 0.882

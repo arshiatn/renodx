@@ -153,7 +153,12 @@ $mutants = @(
      Edit = 'return (tw_level_mutant == 60 && found == 0u) ? LEVEL_LOW : ((found <= dlaa_bridge::RT_VOLUME_ULTRA || tw_level_mutant == 67) ? static_cast<int>(found) : LEVEL_NONE);' },
   # 67's edit is mutant 60's line.
   @{ N = 67; Gate = 10; File = 'graphics_page.hpp'; What = 'Auto live at a word that is no level'; Anchor = 'inline bool RowActs('; Edit = 'inline bool RowActs(' },
-  # 62 to 65 and 69 to 73 are other branches'.
+  # 62 to 65 and 71 to 73 are other branches'.
+  @{ N = 77; Gate = 12; File = 'rt_scene.hpp'; What = 'a saved Off of Balanced ReSTIR Light left'; Anchor = 'graphics_page::ClearGoneStep("RayTracedReuseBalanced", 0.f);'
+     Edit = 'if (tw_level_mutant != 77) graphics_page::ClearGoneStep("RayTracedReuseBalanced", (tw_level_mutant == 70 ? 1.f : 0.f));' },
+  # 70's edit is mutant 77's line.
+  @{ N = 70; Gate = 12; File = 'rt_scene.hpp'; What = 'its Basic cleared, Low''s and Medium''s of AMD'; Anchor = 'graphics_page::ClearGoneStep("RayTracedReflectionReuse", 2.f);'
+     Edit = 'graphics_page::ClearGoneStep("RayTracedReflectionReuse", 2.f);' },
   @{ N = 74; Gate = 11; File = 'rt_scene.hpp'; What = 'the reflections'' occlusion traced though no path brings the sky'; Anchor = 'settings.specular_occlusion = path_ambient && !(settings.reflections && settings.reflection_squared_lobe);'
      Edit = 'settings.specular_occlusion = (path_ambient || tw_level_mutant == 74) && !(settings.reflections && settings.reflection_squared_lobe && tw_level_mutant != 75);' },
   # 75's edit is mutant 74's line.

@@ -13,7 +13,7 @@
 // between the four, but where one of them lies 1 % or more off the pixel's depth the nearest in depth alone. Both SH textures
 // are linear in the light, so their blend is the blend's SH. NVIDIA's has two render pixels a texel; Quarter's four go the
 // same way here. [OURS OP-074: no light where all four are the sky: NRD writes none there (README.md:880).]
-// Cloth that light goes through (the guides' GUIDE_SHEET, while `sheets` says that the paths let it) shows the light as it was denoised, neither
+// Cloth that light goes through (the guides' GUIDE_SHEET or rt_seen_cloth.hlsl's answer, while `sheets` says that the paths let it) shows the light as it was denoised, neither
 // step: NRD gets each ray's own direction, from behind too [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:1189-1195, TraceOpaque.cs.hlsl:158-170],
 // and her resolve, which knows one side of a surface alone, would show .35 of what comes straight from behind (NRD.hlsli:1053-1094). Her
 // unresolved colour is an official output, what the denoiser gives without SH mode [NV: NRD README.md:702, :753-756; NRD-Sample
@@ -30,8 +30,9 @@
 Texture2D<float4> sh0 : register(t0);
 Texture2D<float4> positions : register(t1);  // the render pixels', w their distance from the camera (0 the sky)
 Texture2D<float4> sh1 : register(t2);
-Texture2D<float4> guide_normals : register(t3);  // the render pixels' (x 0: none)
+Texture2D<float4> guide_normals : register(t3);  // the render pixels' the paths' light stands about (rt_reflect_normal.cs_6_5.hlsl RT_SOLID_NORMAL; 0: none)
 Texture2D<float> texel_view_z : register(t4);    // the denoised texels' view depth (IN_VIEWZ)
+Texture2D<unorm float> seen_cloth : register(t5);  // rt_seen_cloth.hlsli's; null: 0
 RWTexture2D<float4> written : register(u0);
 cbuffer Resolve : register(b0, space1) {  // NRD's root signature (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX)
   float4 depth_row;  // a position's view depth: dot(float4(position, 1), depth_row)
@@ -153,7 +154,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   const float4 here = NormalAndViewZ(int2(id.xy));
-  const bool resolves = any(here.xyz != 0.f) && !(sheets != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET));
+  const bool resolves = any(here.xyz != 0.f) && !(sheets != 0u && (GuideHas(guide_normals[id.xy].a, GUIDE_SHEET) || seen_cloth[id.xy] != 0.f));
   const TexelSum sum = Upsample(id.xy, position, here.xyz);
   float3 light = 0.f;
   if (sum.weight > 0.f) {

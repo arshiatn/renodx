@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// 64-bit Attila: only where NVIDIA's torch light has no room, or can not run (rt_core.hpp TorchStandIn) [OURS OP-040].
+// 64-bit Attila: only where NVIDIA's torch light can not run (rt_core.hpp TorchesStandIn) [OURS OP-040].
 // The local lights' part of a pixel (rt_lights.cs_6_5.hlsl main's body as it stood). Included INSIDE a kernel's main
 // body, as its last statements (never at file scope: the includer defines RT_LIGHTS_PIXEL_BODY around the #include);
 // every thread of the group reaches it (the tile build's group barriers). Interface:
@@ -47,7 +47,7 @@
 #if defined(LIGHTS_DI)
   // Cloth and sails that light goes through: their torches are the memory's however few they are, for the game's own light knows the front alone,
   // whole [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:52, a reservoir at every surface]. (The light surface is written after this pass.)
-  const bool sheet = surface && (path_flags & PATH_TORCH_SHEETS) != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET);
+  const bool sheet = surface && (path_flags & PATH_TORCH_SHEETS) != 0u && ShowsSheet(id.xy, guide_normals[id.xy].a);
 #else
   const bool sheet = false;
 #endif
@@ -128,12 +128,7 @@
 #endif
   if (!inside) return;
   if (!surface) {
-#if defined(TORCHES_IN_BOUNCE)
-    // (Torch and Fire Shadows from the Light Bounce: the words are ratios, 1 here.)
-    light_mask[id.xy] = ((flags & (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) == (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) ? asuint(1.f) : 0xFFFFFFFFu;
-#else
     light_mask[id.xy] = 0xFFFFFFFFu;
-#endif
     return;
   }
   const uint size = tile_size;
@@ -147,9 +142,7 @@
   // LIGHT_RAYS_ALWAYS listed lights takes RTXDI's light of its listed lights (rt_di_shade): its word 0 (each listed light
   // dark in the game's shaders; the unlisted keep the game's), its history DI_PIXEL_WORD (the DI passes' mark), its torch
   // light left to the paths' own (T2). The others trace each reached light every frame (exact bits; Importance and Steady
-  // do not apply). Without the game's HDR state this frame (the sun texel's w not written yet) no pixel is DI. With Torch
-  // and Fire Shadows from the Light Bounce (rt_lights_di_bounce) the word 0 is the ratio 0 for the listed lights alike
-  // (rt_local_lights.hlsli: the unlisted keep the game's shadow maps); that bounce leaves these lights out.
+  // do not apply). Without the game's HDR state this frame (the sun texel's w not written yet) no pixel is DI.
   // [OURS: exact: a pixel reaching at most LIGHT_RAYS_ALWAYS listed lights has a ray for each, so nothing is left to pick
   // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13). With the whole list every pixel is a DI pixel: a tile's list
   // does not hold all the torches that reach it.]
@@ -170,89 +163,6 @@
 #endif
   const bool reconstructed = (flags & RECONSTRUCTED) != 0u;
   const bool soft = reconstructed && light_size > 0.f && !steady;
-#if defined(TORCHES_IN_BOUNCE)
-  // Torch and Fire Light in the Light Bounce (only this TORCHES_IN_BOUNCE build: the other is helper110's to the byte):
-  // the paths' lights dark for the game's light shaders, untraced (their light, shadowed, comes with the bounce); their
-  // kept bits stay lit (never read: the helper drops this history at a switch).
-  uint bounce_slots = 0u;
-  if ((flags & LIGHTS_IN_BOUNCE) != 0u) {
-    [loop]
-    for (uint slot = 0u; slot < size; ++slot) {
-      if (((reached_slots >> slot) & 1u) != 0u && ListLight(slot) < BOUNCE_LIGHTS) bounce_slots |= 1u << slot;
-    }
-    reached_slots &= ~bounce_slots;
-  }
-  // Torch and Fire Shadows from the Light Bounce: the word is the last bounce's shadow ratio at this surface, from its
-  // texels around where the last trace saw it (by the bounce apply's weights: near, and alike in depth) whose surface
-  // lies on this pixel's plane: across a corner or an edge the other face's texels, lit by a light this one's are blocked
-  // from, made bright lines (the brighter face's sums outweigh), moved by every frame's jitter (ATN's debug44; the
-  // harness's concave corners 12.3% of their pixel-frames over the exact light by a quarter of it, the rays' bits 0.4%).
-  // Where the addon's light shaders read them (LIGHTS_RATIO_BITS), a pixel no texel serves (a corner, crack or edge, not
-  // seen by the last trace, none on its plane with light, or its texels' ratios RATIO_SPREAD apart: a shadow's edge or one
-  // narrower than a texel) gets its own bits instead, each reached light traced, the word's top bit set
-  // (rt_local_lights.hlsli; its list's light 31 reads that bit: lit): one ratio for all its lights from rays weighted by
-  // the normal from the depth went dark there. The rays stay near the bits' (the row is the faster choice; Nsight at 4K,
-  // the harness with 8 lights at every pixel: 6.1 ms against the bits' 2.7): the spread's only with at most
-  // RATIO_SPREAD_LIGHTS of the pixel's lights in the bounce, the others' with at most LIGHT_RAYS_ALWAYS +
-  // LIGHT_RAYS_TURNS; more keep the texels' ratio as before (all faces counted). Else 1: the game's light unshadowed.
-  if ((flags & (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) == (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) {
-    const uint bounce_count = countbits(bounce_slots);
-    const bool own_bits = (lights_in_bounce & LIGHTS_RATIO_BITS) != 0u && bounce_count <= LIGHT_RAYS_ALWAYS + LIGHT_RAYS_TURNS;
-    const float spread_most = (bounce_count <= RATIO_SPREAD_LIGHTS) ? RATIO_SPREAD : 1.f;
-    float2 sum = 0.f;
-    float2 spread = float2(1.f, 0.f);  // the lowest and highest ratio of the texels counted
-    uint2 seen_pixel;
-    if ((planar || !own_bits) && bounce_slots != 0u && (lights_in_bounce & LIGHTS_RATIO_VALID) != 0u && (path_flags & PATH_AMBIENT_HISTORY) != 0u
-        && bounce_scale != 0u && SeenByLastTrace(position.xyz, seen_pixel)) {
-      const uint read_set = ((lights_in_bounce & LIGHTS_RATIO_SET) != 0u) ? 1u : 0u;
-      const float seen_depth = LastTracePosition(seen_pixel).w;
-      // The texels whose surface (rt_path.hlsli TexelSurface: their block's centre pixel) lies within 1.5 texels each way
-      // of the pixel: 3 a side, 4 where it falls halfway (the bounce apply's rule; the 3 x 3 around its texel, each at its
-      // top-left, read the ratio 0.6 px off at Half).
-      const float2 at = (float2(seen_pixel) - (float)(bounce_scale / 2u)) / (float)bounce_scale;
-      const int2 first = max(int2(ceil(at - 1.5f)), 0);
-      const int2 last = min(int2(floor(at + 1.5f)), int2(bounce_width, bounce_height) - 1);
-      [loop]
-      for (int y = first.y; y <= last.y; ++y) {
-        [loop]
-        for (int x = first.x; x <= last.x; ++x) {
-          const int2 texel = int2(x, y);
-          const float2 offset = float2(texel) - at;
-          const float4 kept = light_ratio[read_set][texel];
-          const float similar = saturate(1.f - abs(kept.w - seen_depth) / (0.030001808f * seen_depth));
-          // Its surface as the last trace saw it, on this plane as PlanarOf takes it.
-          bool on_plane = true;
-          if (own_bits) {
-            const float3 to_texel = LastTracePosition(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)).xyz - position.xyz;
-            on_plane = abs(dot(to_texel, normal)) <= 0.2f * length(to_texel);
-          }
-          const float weight = (kept.w > 0.f && on_plane) ? exp2(-0.25f * dot(offset, offset)) * similar : 0.f;
-          sum += kept.xy * weight;
-          if (weight > 0.f && kept.y > 0.f) spread = float2(min(spread.x, kept.x / kept.y), max(spread.y, kept.x / kept.y));
-        }
-      }
-    }
-    uint word = asuint(1.f);
-    if (sum.y > 1e-8f && (!own_bits || spread.y - spread.x <= spread_most)) {
-      word = asuint(saturate(sum.x / sum.y));
-    } else if (own_bits && bounce_slots != 0u) {
-      word = 0xFFFFFFFFu;
-      [loop]
-      for (uint slot = 0u; slot < size; ++slot) {
-        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u, face)) {
-          word &= ~(1u << slot);
-        }
-      }
-      word |= 0x80000000u;
-    }
-    light_mask[id.xy] = word;
-    light_history[parity_written][id.xy] = 0xFFFFFFFFu;
-#if defined(TORCH_IRRADIANCE)
-    torch_irradiance[id.xy] = 0.f;  // its lights the bounce's: T2
-#endif
-    return;
-  }
-#endif
   uint traced = reached_slots;
   uint lit = 0xFFFFFFFFu;
   uint2 seen_pixel;
@@ -388,7 +298,7 @@
 #if defined(TORCH_IRRADIANCE)
   // Torch Light in Path-Traced GI's torch light here (PT DI step 3, T1: the paths' hits the screen shows take it,
   // rt_path.hlsli SeenDiffuseLight): the listed lights' light by their bits, kept ones too; its a 1 where the list held
-  // every light reaching the tile (and none left to the Light Bounce), else the paths trace their own (T2).
+  // every light reaching the tile, else the paths trace their own (T2).
   // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at this pixel (that tile's listed
   // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
   // x1.07 at 29 / 128 lights (pd3r_ S5: gate not met, the base neither).
@@ -400,16 +310,8 @@
     if ((((reached_slots & lit) >> slot) & 1u) != 0u) torch += LightArriving(ListLight(slot), light_origin, normal, direction, light_distance);
   }
   const uint reaching = tiled ? SetCount(uint4(tile_front[0], tile_front[1], tile_front[2], tile_front[3])) : count;
-#if defined(TORCHES_IN_BOUNCE)
-  const bool listed = reaching <= TILE_LIGHTS && bounce_slots == 0u;
-#else
   const bool listed = reaching <= TILE_LIGHTS;
-#endif
   torch_irradiance[id.xy] = float4(torch, listed ? 1.f : 0.f);
 #endif
-#if defined(TORCHES_IN_BOUNCE)
-  light_mask[id.xy] = lit & ~bounce_slots;
-#else
-  light_mask[id.xy] = lit;
-#endif
+  light_mask[id.xy] = lit | (((flags & LIGHT_RATIO) != 0u) ? 0x80000000u : 0u);  // an older add-on's ratio: with the top bit its shaders read bits
   light_history[parity_written][id.xy] = lit;

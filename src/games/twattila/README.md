@@ -12,20 +12,20 @@
   - NRD loses some of that light: about 7% on matte things and almost a quarter (23%) of the torches' shine.
   - Video memory: about 115 MB more at 1440p and 250 MB at 4K (upscaler at Quality) with Ray Reconstruction; 400 and 900 MB without it, and there
     RT/PT Quality's Low needs more than High. **Keep Last Frame's Scene** (next entry) takes 0.6 to 3.2 GB more while that
-    much is free. Without room for the torches the mod's older torch shadows stand in, a line on the page says so, and it starts by itself once there is room.
+    much is free. The torches themselves never wait for room: if the game stutters on a card with little video memory, lower the render scale.
   - Corners near torches are lighter: torch light has no ambient occlusion, as in NVIDIA's.
   - Off now means the game's own torches, without shadows; torch light in fog and smoke stays. For the look of before with shadows: On, with Torch Light
     at Game's Look.
   - Gone, for every torch counts now: **Importance-Sampled Torch Shadows**, **Steady Torch Shadows**, **Torch and Fire Shadow Lights** and
     **Torch and Fire Shadow Range**.
-  - While it is on, Torch and Fire Light from Path Tracing and Torch and Fire Shadows from Path Tracing rest; Smoke Light rests while Torch Light
-    is at Real.
 - New (64-bit): **Keep Last Frame's Scene** (Ray Tracing; Off / On; default On): remembers where everything stood one frame ago, as NVIDIA's RTXDI
-  does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory, turns itself off when memory
-  runs low, and makes room for the torches first. It works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
+  does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory and turns itself off when
+  memory runs low. It works only without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
 - Changed: with path tracing on, sunlight that comes through cloth, sails and awnings lights what is near them softly; their shadow is
-  darker than before.
+  darker than before. Sails with the sun behind them glow in their own colour, and their sunny side is a little darker.
   **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
+- Changed (64-bit): flags always let light through, in their own colour, and flags cut to a shape keep it. **Light Through All Banners** is
+  gone: nothing else in this game followed it. (Not run in game.)
 - New (64-bit, Experimental): **AMD Anti-Lag 2** (Anti-Aliasing; Off / On; default Off): less input lag on Radeon RX 5000 and newer with
   driver 24.6.1 or newer, as NVIDIA Reflex does on GeForce cards. **Frame Rate Limit** works with it too. It rests while Frame Generation
   runs. The row shows only where AMD's driver offers it. We have no Radeon card, so it has never run on one: please report how it feels,
@@ -75,7 +75,7 @@
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Unbiased and
-  Ultra for how many torches each spot tries. It works without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's
+  Ultra for how many torches each spot tries. It works only without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's
   Ultra takes Ultra. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
@@ -176,8 +176,8 @@
   memory. (Not run in game.)
 - Fixed: when there is no room in video memory for the textures of the upscaler and the rays, or the graphics driver refuses one, the
   Graphics page says so under Anti-Aliasing. What the driver refuses is no longer tried again every minute. (Not run in game.)
-- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
-  (ReSTIR GI): they need it. Both also rest while Path-Traced Torch Light is on (64-bit).
+- Removed: **Torch and Fire Light / Shadows from Path Tracing** and **Torch Shadows Follow the Camera** (all experimental, off unless you
+  turned them on). **Path-Traced Torch Light** does this better (64-bit). (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
@@ -350,7 +350,7 @@
 - **Shader Execution Reordering**, **Opacity Micromaps (Leaves)**, its GPU Baking and **Fast Leaf Shadows** show only on cards and drivers
   that can do them.
 - Fixed: **Opacity Micromaps (Leaves)** was grey with ray-traced reflections alone, which use them too.
-- Removed, in every game but Shogun 2 and Ryse: **Lean ReSTIR Reuse**, **Near ReSTIR Reuse**, **Bounce History Check**, **Own Sky Rays**,
+- Removed, in every game: **Lean ReSTIR Reuse**, **Near ReSTIR Reuse**, **Bounce History Check**, **Own Sky Rays**,
   the Off step of **Balanced ReSTIR Light** and the Own ReSTIR step of **Reflection Reuse**. NVIDIA's ReSTIR GI, already the default, does their work.
 - **Grass Shadow Fix** is gone, in every game: soft grass shadows always take the nearest blade, as with the row off. A saved On is
   ignored: a little slower, more exact.
@@ -559,7 +559,7 @@
   the game draws them, not as weakly as the sea.
 - Changed: **Water Ray Reconstruction Guide (Experimental)** acts with and without ray-traced water reflections, and has
   a fourth choice for tests, Water Only.
-- Fixed (64-bit): ropes, nets and sail edges no longer take the reflections' distance of what is behind them.
+- Fixed (64-bit): spent arrows, javelins and stones no longer take the reflections' distance of what is behind them while they fade.
 - Fixed (64-bit): with **Reflection Denoiser** and without Ray Reconstruction, reflections on water and armour swam and
   went soft while the camera moved.
 
@@ -667,10 +667,10 @@
   shadow, Water Clarity and Water Caustics as at Shader Model 5, the campaign's sea at Low Water Clarity. No
   recording shows these shaders drawn.
 
-## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not installed, not run in game)
+## Dev, Ray Reconstruction on what fades (2026-12-22; 64-bit; built only, not installed, not run in game)
 
-- Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
-  surface. The Dawnless Days' own rope shaders too (2026-12-25).
+- Fixed: **Ray Reconstruction** was told the ground behind fading things (spent arrows, javelins and stones), with their own
+  depth. It now gets their own surface. The Dawnless Days' shaders for them too (2026-12-25).
 - Test only: the battle fog lies over Ray Reconstruction's two colour guides too, as in NVIDIA's forest sample
   (`aa_rr_guides_last`; `RENODX_TW_RR_FOG_GUIDES=1` until its test has passed). Where Path-Traced's shared paths bring the mirrors, the helper
   lays it over them, behind what they show (2026-12-26).
@@ -728,7 +728,11 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - New (64-bit, off by default): **Smoke Light (Experimental)**: every torch and fire near smoke and dust lights them, and walls
   shade that light, as in NVIDIA's RTX Remix. Until now only the 32 brightest did, through walls too (still so at Simple). Each
   puff now takes the light of the torches around it, and a torch that goes out is out in the smoke at once. Low to Ultra: how
-  finely; Auto picks by graphics card. Ultra needs up to 1.2 GB of video memory at 4K. With real torches on, smoke stays at Simple.
+  finely; Auto picks by graphics card. Ultra needs up to 1.2 GB of video memory at 4K.
+- Changed (64-bit): with Torch Light at Real, **Smoke Light** now lights smoke and dust by every real torch, with the shadows of walls,
+  in reflections too, as in NVIDIA's RTX Remix. Before, smoke in view had the 32 brightest and smoke in reflections none. Smoke
+  behind the camera or more than 800 m away gets none in a reflection, and a torch that goes out fades from the smoke over a few
+  seconds, both as in Remix. (Not run in game.)
 - Fixed (64-bit): with **Ray-Traced Shadows** or **Ray-Traced Fog Shadows**, or where smoke shows in reflections or dims bounced light,
   all smoke and dust now has the sun's shadow of the place where it is, as in NVIDIA's RTX Remix, at every Effects Quality. Before, water
   splashes and the smoke of some fires took that of the wall or ground behind them, all other smoke and dust none: smoke in a wall's
@@ -1637,7 +1641,7 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
 - Fixed: **warm dots jumping about in ray-traced water reflections while paused** (helper105): water is a mirror to the reflections (one ray a pixel, no history, no filter), and an eighth of their hits each frame left the radiance cache out for a one-bounce path of their own (helper102's relearning, meant for the Light Bounce's paths, which keep it). The reflections no longer do. Harness, still water (roughness 0.03) reflecting shapes the screen doesn't show: mean change a frame 0.035 -> 0.015.
 - New: **Steadier Water Reflections (Experimental, off)**, under Water Reflections (helper105, `RT_REFLECTIONS_STEADY`): a mirror's reflection (calm water: one ray a pixel, no history, no filter) stays within what its 5 x 5 neighbours on the same surface show, a tenth of their range past it. Harness (still water reflecting shapes the screen doesn't show): mean change a frame 0.0084 -> 0.0083, pixels a frame changing by more than 0.05: 1307 -> 1301. Small: what is left changes a radiance cache cell at a time, which a neighbour clamp can't see. Test it for isolated dots only.
 - Reflections' **Samples** tooltip: more rays smooth rough metal and armour; water and mirrors take one ray.
-- Fixed: **the capture-point flag's ray-traced shadow had no colour** with Light Through All Banners (Coloured Shadows): its draw (vs 347F3DD9, ps ED1DF335 by a pixel trace) comes from a dynamic vertex buffer but the game culls its back faces, and only flags drawn from both sides counted as thin. Its pixel shader now counts too (and ps CE6F17A1, its MSAA twin, from the shader dump). Log Details lists each kind of these dynamic draws once (shaders, texture size, culling).
+- Fixed: **the capture-point flag's ray-traced shadow had no colour** with Light Through All Banners (Coloured Shadows): its draw (vs 347F3DD9, ps D63DD3C3; ED1DF335 where it has an alpha test) comes from a dynamic vertex buffer but the game culls its back faces, and only flags drawn from both sides counted as thin. Its pixel shader now counts too (and ps CE6F17A1, its MSAA twin, from the shader dump). Log Details lists each kind of these dynamic draws once (shaders, texture size, culling).
 - New: **Softer Water Reflections (Experimental, off)**, after Steadier Water Reflections (helper105, `RT_REFLECTIONS_WATER_POSITIONS`): the water's roughness guide at least 0.06 (Attila's guides give 0.03, Warhammer III's 0.01; Ray Reconstruction gets the same), past the reflections' mirror limit (0.05): water takes Samples' rays, a 3 x 3 filter and about 4.5 frames of history. That history's test reads last frame's water surface (copied at the reflections request), not the riverbed the frame's first request kept: two copies at the render size a frame (about 0.3 ms at 4K, not measured; 130 MB at 4K while on). Harness (still water): mean change a frame 0.0084 -> 0.0013, pixels a frame changing by more than 0.05: 1307 -> 0; a light change shows 92% of itself the next frame before, 20 / 35 / 56 / 77% after 1 / 2 / 4 / 8 frames with the row (the roughness without the copy: 89%, its history failed).
 - Fixed (2026-11-12, after the installed v151 copy; built only): **Graphics 2 of 2 tooltips without words in capitals** (GRASS, DISTANCES, SHADOWS, EFFECTS, CAMPAIGN, AUDIO, there since the section names became constants): `twattila/engine_tests.hpp`, shared by every Total War add-on. Keys and values unchanged.
 

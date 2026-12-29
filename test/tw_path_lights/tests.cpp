@@ -24,6 +24,9 @@
 //    the screen would hand on a second surface's light, cut at both rays' parts. That one has a cell of its own, by its bounds. The same for
 //    the game's sky, an even cube, where the floor has no wall: cut in every build, a player's too, and whole in a mirror. No fog in it. Then,
 //    printed alone: what is left of a sunlit white wall, by the DLSS mode, with the exposure the wall itself brings.
+// h. Cloth and sails the screen shows, by the guides' mark, as what a path meets (R-2749; ours: NVIDIA's rooms hold no screen's light): paths off the
+//    ground meet the wall with the sun behind it, THIN_TRANSMITTANCE of what the same wall sends with the sun as far in front; paths off the wall
+//    meet the ground with the sun in front, the rest of the ground's. Every texel within 0.1 %, bar and faults before the first run.
 // Each planted fault must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>
 #include <algorithm>
@@ -67,6 +70,8 @@ constexpr uint32_t PATH_SUN_LIGHT = 2097152;
 constexpr uint32_t PATH_LIGHT_FINAL = 67108864;
 constexpr uint32_t PATH_NRD = 268435456;
 constexpr uint32_t PATH_SQUARED_LOBE = 536870912;
+constexpr float THIN_TRANSMITTANCE = 0.35f;  // rt_scene.hlsli
+constexpr float GUIDE_SHEET = 64.f;          // material_id.hlsli
 constexpr uint32_t OPEN_SKY = PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_NRD;
 constexpr uint32_t ON_SCREEN = PATH_TRACING | PATH_GUIDES | PATH_SUN_TRACED | PATH_LIGHT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT;
 constexpr uint32_t SHARE_REFLECTION = PATH_REFLECTIONS | PATH_GUIDES | PATH_LIGHT | PATH_LIGHT_FINAL | PATH_REFLECT_WHOLE | PATH_SQUARED_LOBE;
@@ -75,8 +80,22 @@ constexpr uint32_t PREPARED_REFLECTION = REFLECTION & ~PATH_LIGHT_FINAL;
 constexpr uint32_t AMBIENT_REFLECTION = PREPARED_REFLECTION | PATH_KEEP_LIGHT;  // the hall's ambient is 0
 constexpr uint32_t LOBE_WEIGHTS = 64;  // the side of the lobe's table of mean weights
 
+// The passes the cells ask for, in their order. The driver makes one's program in about 10 s on one core, so Walk goes through the cells first
+// without a pass or a picture, only to write them down, then main makes them side by side, then Walk goes again.
+struct Builds {
+  struct Asked {
+    std::string file;
+    std::vector<std::string> flags;
+    gpu::Pass pass = {};
+  };
+  std::vector<Asked> asked;
+  size_t next = 0;
+};
+
 int failures = 0;
+bool judging = false;  // Walk's second time
 void Report(bool passed, const std::string& what) {
+  if (!judging) return;
   if (!passed) ++failures;
   std::printf("%s %s\n", passed ? "PASS" : "FAIL", what.c_str());
   std::fflush(stdout);
@@ -135,7 +154,8 @@ struct Picture {
 // A scene for the rays and the surfaces the camera shows (positions, normals; `shown` need not be in the rays' scene).
 class Stage {
  public:
-  Stage(gpu::Device* gpu, const std::vector<Quad>& quads, const std::vector<Quad>& shown, const Eye& eye, const Light& light)
+  // `mark`: the guides' fourth channel on every surface shown.
+  Stage(gpu::Device* gpu, const std::vector<Quad>& quads, const std::vector<Quad>& shown, const Eye& eye, const Light& light, float mark = 0.f)
       : eye_place(eye.place), gpu_(gpu), scene_(BuildScene(gpu, TrianglesOf(quads))) {
     const Vector right = Cross(eye.up, eye.ahead);
     for (size_t axis = 0; axis < 3; ++axis) {
@@ -163,7 +183,7 @@ class Stage {
         nearest = way;
         const Vector to_place = Minus(place, eye.place);
         places[index] = {place[0], place[1], place[2], std::sqrt(Dot(to_place, to_place))};
-        normals[index] = {quad.normal[0], quad.normal[1], quad.normal[2], 0.f};
+        normals[index] = {quad.normal[0], quad.normal[1], quad.normal[2], mark};
       }
     }
     std::array<Texel, 16> sun = {};
@@ -316,29 +336,25 @@ Judged Ratio(const Picture& light, const Picture& over, double known, double bar
   return {.passed = judged >= 5000 && worst <= bar, .text = std::format("{} texels, the worst {:.4f} % off {}", judged, 100 * worst, known)};
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-  if (argc < 7) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>\n");
-    return 2;
-  }
+// Every cell and planted fault. `argv`: main's.
+void Walk(char** argv, gpu::Device* device, Builds* builds) {
+  gpu::Device& gpu = *device;
   const std::string helper = std::string(argv[1]) + "\\src\\games\\twattila\\dlaa_helper";
-  const auto begun = std::chrono::steady_clock::now();
-  gpu::Device gpu(argv[2]);
   Variants variants(helper, argv[6]);
 
   // build.ps1's rt_path_one_nrd, its _neeat twin and rt_path_sharc_one_nrd; `reservoir`: the _gi_nrd ones, whose texels are ReSTIR GI's.
   enum class Build { GRID, LISTS, READER };
   const std::map<Build, const char*> names = {{Build::GRID, "grid"}, {Build::LISTS, "lists"}, {Build::READER, "reader"}};
   const auto compiled = [&](Build build, const std::vector<std::string>& defines, Files changes) {
+    if (judging) return std::move(builds->asked[builds->next++].pass);
     std::vector<std::string> flags = {"-I", helper, "-I", argv[3], "-I", argv[5], "-D", "PATH_REGIR", "-D", "PATH_FIREFLY", "-D", "TARGET_D3D12"};
     for (const std::string& define : defines) flags.insert(flags.end(), {"-D", define});
     if (build == Build::LISTS) flags.insert(flags.end(), {"-D", "PATH_NEEAT"});
     if (build == Build::READER) flags.insert(flags.end(), {"-T", "cs_6_6", "-I", argv[4], "-D", "SHARC", "-D", "SHARC_QUERY=1"});
     // The files on the way to a changed one are in its folder too: each include is looked for beside its file first.
     for (const char* file : {"rt_path.cs_6_5.hlsl", "rt_path.hlsli"}) changes[file];
-    return gpu.Compile(variants.Copy(changes) + "\\rt_path.cs_6_5.hlsl", "main", flags);
+    builds->asked.push_back({.file = variants.Copy(changes) + "\\rt_path.cs_6_5.hlsl", .flags = flags});
+    return gpu::Pass{};
   };
   const auto pass_of = [&](Build build, bool reservoir = false, const Files& changes = {}) {
     std::vector<std::string> defines = {"NRD_HIT_CLAMP", "PATH_ONE_SAMPLE"};
@@ -355,7 +371,10 @@ int main(int argc, char** argv) {
   const gpu::Views empty_cache = {{"sharc_keys", {.resource = cache[0].Get(), .elements = SHARC_ENTRIES, .stride = 8}},
                                   {"sharc_accumulated", {.resource = cache[1].Get(), .elements = SHARC_ENTRIES, .stride = 16}},
                                   {"sharc_resolved", {.resource = cache[2].Get(), .elements = SHARC_ENTRIES, .stride = 16}}};
-  const auto run = [&](Stage* stage, gpu::Pass* pass, const Settings& settings) { return stage->Run(pass, settings, empty_cache); };
+  const auto run = [&](Stage* stage, gpu::Pass* pass, const Settings& settings) {
+    if (!judging) return Picture{.light = std::vector<Texel>(TEXELS), .direction = std::vector<Texel>(TEXELS)};
+    return stage->Run(pass, settings, empty_cache);
+  };
 
   // The stages. The camera looks straight down on 0.2 x 0.2 m of ground but for `plate` (up at a face over it) and `street`.
   const Eye down = {.place = {0.f, 1.f, 0.f}, .ahead = {0.f, -1.f, 0.f}, .up = {0.f, 0.f, 1.f}, .lens = 0.1f};
@@ -375,7 +394,9 @@ int main(int argc, char** argv) {
   Stage dim_sun(&gpu, {ground, wall}, {patch}, down, {.sun = 1.f, .to_sun = on_wall});
   const std::vector<Quad> corner = {{.corner = {-3.f, 0.f, -3.f}, .along = {6.f, 0.f, 0.f}, .across = {0.f, 0.f, 6.f}, .normal = {0.f, 1.f, 0.f}},
                                     {.corner = {-3.f, 0.f, 3.f}, .along = {6.f, 0.f, 0.f}, .across = {0.f, 4.f, 0.f}, .normal = {0.f, 0.f, -1.f}}};
-  Stage street(&gpu, corner, corner, {.place = {0.f, 3.f, -7.f}, .ahead = Sized({0.f, -0.2f, 1.f}, 1.f), .up = Sized({0.f, 1.f, 0.2f}, 1.f), .lens = 1.f}, {.sun = 10.f, .to_sun = {0.f, 0.6f, -0.8f}});
+  const Eye down_the_street = {.place = {0.f, 3.f, -7.f}, .ahead = Sized({0.f, -0.2f, 1.f}, 1.f), .up = Sized({0.f, 1.f, 0.2f}, 1.f), .lens = 1.f};
+  Stage street(&gpu, corner, corner, down_the_street, {.sun = 10.f, .to_sun = {0.f, 0.6f, -0.8f}});
+  Stage street_of_cloth(&gpu, corner, corner, down_the_street, {.sun = 10.f, .to_sun = {0.f, 0.6f, 0.8f}}, GUIDE_SHEET);
   const Quad plate = {.corner = {-0.05f, 0.f, -0.05f}, .along = {0.1f, 0.f, 0.f}, .across = {0.f, 0.f, 0.1f}, .normal = {0.f, 1.f, 0.f}};
   const Quad half_plane = {.corner = {-20.f, 5.f, -20.f}, .along = {20.22f, 0.f, 0.f}, .across = {0.f, 0.f, 40.f}, .normal = {0.f, -1.f, 0.f}};
   const Quad face = {.corner = {-0.05f, 0.08f, -0.05f}, .along = {0.1f, 0.f, 0.f}, .across = {0.f, 0.f, 0.1f}, .normal = {0.f, -1.f, 0.f}};
@@ -573,6 +594,23 @@ int main(int argc, char** argv) {
     }
     return Judged{.passed = lit >= 5000 && changed == 0, .text = std::format("{} of {} lit texels changed", changed, lit)};
   };
+  const auto cloth_met = [&](gpu::Pass* pass) {
+    std::array<size_t, 2> judged = {};  // paths that met the ground, the wall
+    std::array<double, 2> worst = {};
+    for (uint32_t frame = 1; frame <= 4; ++frame) {
+      const Picture dark = run(&street, pass, {.flags = ON_SCREEN, .visibility = 0.f, .frame = frame});
+      const Picture solid = run(&street, pass, {.flags = ON_SCREEN, .frame = frame});
+      const Picture cloth = run(&street_of_cloth, pass, {.flags = ON_SCREEN, .frame = frame});
+      for (size_t index = 0; index < TEXELS; ++index) {
+        if (Average(dark.light[index]) != 0.0 || !(Average(solid.light[index]) > 0.0)) continue;
+        const size_t wall = (street.places[index][1] < 1e-3f) ? 1 : 0;
+        ++judged[wall];
+        worst[wall] = std::max(worst[wall], std::abs((Average(cloth.light[index]) / Average(solid.light[index]) / ((wall == 1) ? THIN_TRANSMITTANCE : 1.f - THIN_TRANSMITTANCE)) - 1.0));
+      }
+    }
+    return Judged{.passed = judged[0] >= 1000 && judged[1] >= 1000 && worst[0] <= 0.001 && worst[1] <= 0.001,
+                  .text = std::format("{} paths meet the ground, lit from in front, the worst {:.4f} % off 0.65; {} the wall, lit from behind, {:.4f} % off 0.35", judged[0], 100 * worst[0], judged[1], 100 * worst[1])};
+  };
 
   std::map<Build, gpu::Pass> shipped;
   std::map<Build, gpu::Pass> shipped_reservoir;
@@ -592,6 +630,7 @@ int main(int argc, char** argv) {
     if (build != Build::READER) {  // SHaRC's reader asks its cache, not the screen
       report("f", by_the_screen(pass, 1.f));
       report("f, half the sun", by_the_screen(pass, 0.5f));
+      report("h", cloth_met(pass));
     }
   }
   {
@@ -645,10 +684,8 @@ int main(int argc, char** argv) {
       settings.threshold = strength * grey * 1000.f / std::sqrt(0.18f);
       return Mean(run(&hall, &seen.at(Build::GRID), settings).light) / whole;
     };
-    std::printf("INFO g, %s: of a sunlit white wall in a surface of roughness 0.88 %.3f is left, %.3f in a weather whose white point ends at 10\n", mode, left(4.09f), left(1.55f));
+    if (judging) std::printf("INFO g, %s: of a sunlit white wall in a surface of roughness 0.88 %.3f is left, %.3f in a weather whose white point ends at 10\n", mode, left(4.09f), left(1.55f));
   }
-  std::printf("[%.1f s]\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
-
   {
     const Judged judged = disk(&shipped_reservoir.at(Build::GRID), 0.f);
     Report(!judged.passed, "fault \"the paths are given size 0\" caught by s: " + judged.text);
@@ -678,7 +715,7 @@ int main(int argc, char** argv) {
   fault("the cone does not reach it past SHaRC's reader", "a", {{"rt_sharc_path.hlsli", {{miss, "#endif\n      float3 sky"}}}}, a, Build::READER);
   fault("only the first ray's cone reaches it", "c2", {{"rt_path.hlsli", {{miss, "      if (vertex == 0u) path_place.cone = cone;\n#endif\n      float3 sky"}}}}, both_rays);
   fault("a surface the screen shows sends the sun back uncut", "f",
-        {{"rt_path.hlsli", {{"HitSunLight(surface, world, normal, albedo, 0.f, visibility, light_seed) + albedo * ScreenSky(pixel, world, normal)", "SunLit(surface, world, normal, albedo, 0.f, visibility, HitSunDisk(light_seed)) + albedo * ScreenSky(pixel, world, normal)"}}}},
+        {{"rt_path.hlsli", {{"HitSunLight(surface, behind, normal, albedo, transmittance, visibility, light_seed) + albedo", "SunLit(surface, behind, normal, albedo, transmittance, visibility, HitSunDisk(light_seed)) + albedo"}}}},
         [&](gpu::Pass* pass) { return by_the_screen(pass, 1.f); });
   fault("the mean of the sun's rays is cut, not each", "f, half the sun", {{"rt_path.hlsli", {{"FireflyShare((visibility > 0.f) ? light / visibility : light,", "FireflyShare(light,"}}}},
         [&](gpu::Pass* pass) { return by_the_screen(pass, 0.5f); });
@@ -719,6 +756,26 @@ int main(int argc, char** argv) {
                    {{"rt_path.hlsli", {{"FireflyShare(environment_light, path_start.firefly_k)", "FireflyShare(environment_light, 1.f)"}}}}, sky, Build::GRID, false);
   reflection_fault("a mirror's sky is cut too", "g, the sky in a mirror", {{"rt_path.hlsli", {{"if (!mirror) environment_light *=", "environment_light *="}}}},
                    [&](gpu::Pass* pass) { return uncut(pass, pass, &open_floor, REFLECTION, 0.f); }, Build::GRID, false);
+  fault("cloth the screen shows sends the front's light alone", "h", {{"rt_path.hlsli", {{"return ((path_flags & PATH_GUIDES) != 0u && SeenSheet(pixel)) ? THIN_TRANSMITTANCE : 0.f;", "return 0.f;"}}}}, cloth_met);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 7) {
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>\n");
+    return 2;
+  }
+  const auto begun = std::chrono::steady_clock::now();
+  gpu::Device gpu(argv[2]);
+  Builds builds;
+  Walk(argv, &gpu, &builds);
+  // Ahead of the card (tw_translate_ahead.hpp) they are only translated: a compiler takes about 700 MB.
+  tw_test::InParallel(builds.asked.size(), [&](size_t index) { builds.asked[index].pass = gpu.Compile(builds.asked[index].file, "main", builds.asked[index].flags); }, tw_test::TranslatesAhead() ? 4 : 8);
+  if (tw_test::TranslatesAhead()) return tw_test::AtTheEnd(0);
+  std::printf("%zu passes made in %.1f s\n", builds.asked.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
+  judging = true;
+  Walk(argv, &gpu, &builds);
   std::printf("%d failure(s), %.1f s\n", failures, std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
   return (failures == 0) ? 0 : 1;
 }

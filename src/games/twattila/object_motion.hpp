@@ -391,7 +391,7 @@ struct DrawSignature {
 };
 
 // A game pixel shader that can follow an in-draw vertex shader: its code and its patched versions by MOTION register
-// (null: not patchable there). `surface_code`: its code with its surface in targets 1-4 (surface_export.hpp; empty: not one
+// (null: not patchable there). `surface_code`: its code with its surface in targets 1 and 2 (surface_export.hpp; empty: not one
 // of those), whose patched versions have SURFACE_COPY in their register.
 constexpr uint32_t SURFACE_COPY = 1u << 31;
 // The patched version that writes a soldier's two numbers instead (no MOTION register; Shaders::soldiers), the
@@ -448,7 +448,7 @@ struct InDraw {
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
   ComPtr<ID3D11DepthStencilView> depth_stencil;
   D3D11_TEXTURE2D_DESC depth_desc = {};  // its texture's (checked at the targets' first draw)
-  std::array<ID3D11RenderTargetView*, surface_export::TARGETS> surface_slots = {};  // bound at slots 1-4 (compared only)
+  std::array<ID3D11RenderTargetView*, surface_export::TARGETS> surface_slots = {};  // bound at slots 1 and 2 (compared only)
   bool standing = false;  // targets 5 to 7 stay behind the draw: what stands writes its surface there too (BindStandingTargets)
 };
 
@@ -2197,6 +2197,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (const auto game = pixel_shaders.shaders.find(reinterpret_cast<uint64_t>(game_pixel_shader)); game != pixel_shaders.shaders.end()) {
       game->second.patched.push_back(patched);
       if (numbered) {
+        // The surface reads SV_Position whole, else only what the game's code reads.
         const auto& reads_most = (game->second.surface_code.empty() ? game->second.code : game->second.surface_code);
         read_parts = dxbc::ReadParts(reads_most).value_or(soldier_motion::EVERY_PART);
         game->second.read_parts = read_parts;
@@ -3524,7 +3525,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     const auto surface_slots = std::span(drawn_targets).subspan(surface_export::FIRST_TARGET, size_t{surface_export::TARGETS});
     if (surface) {
       // Solid: no blending and the depth written, so the last fragment there is the surface; else, or without room, the
-      // shader's targets 1-4 are unbound (the game's own there would get the surface).
+      // shader's targets 1 and 2 are unbound (the game's own there would get the surface).
       D3D11_BLEND_DESC blend = {};
       blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
       if (game_blend) {
@@ -3963,11 +3964,13 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
              });
     });
     if (follows) {
+      // The record knows the game's own bytes; Fog Strength goes on this copy too, behind the surface: the share of the fog kept there has it.
+      const auto games = fog_layers::CodeBefore(code);
+      const auto* row = surface_export::ExportRow(games);
       replaced = std::exchange(pixel_shaders.shaders[info->pipeline.handle],
                                GamePixelShader{.hash = (details != info->shader_details.end() ? details->shader_hash : 0u),
                                                .code = {code.begin(), code.end()},
-                                               // The ropes are known by the game's own bytes; Fog Strength then goes on this copy too.
-                                               .surface_code = fog_layers::Patch(surface_export::AddTargets(fog_layers::CodeBefore(code)))});
+                                               .surface_code = (row != nullptr ? fog_layers::Patch(surface_export::AddTargets(games, *row)) : std::vector<uint8_t>{})});
       pixel_shaders.generation.fetch_add(1, std::memory_order_release);
     }
   }
@@ -4227,7 +4230,7 @@ inline void SetSurfaceTargets(bool wanted) {
   auto& own = internal::state.objects.surface;
   if (!wanted) {
     own = {};
-  } else if (const auto& depth = own.rtvs[surface_export::DEPTH]; depth && !own.cleared) {
+  } else if (const auto& depth = own.rtvs[surface_export::DRAWN]; depth && !own.cleared) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> native;
     depth->GetDevice(device.GetAddressOf());

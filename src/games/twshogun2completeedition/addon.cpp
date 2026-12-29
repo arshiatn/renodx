@@ -360,7 +360,7 @@ struct RaySliders {
   float light_glow = 0.f;
   float reflections = 0.f;
   float reflection_samples = 1.f;
-  float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
+  float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI
   float water_reflections = 0.f;
   float water_steady = 0.f;
   float water_soft = 0.f;
@@ -375,12 +375,6 @@ struct RaySliders {
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance cache depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50 [NV: RTX Remix's 0.02 voxelSize]
-  float reuse_lean = 1.f;
-  float reuse_near = 1.f;
-  float bounce_history = 0.f;  // Bounce history check: 0 Default, 1 RTXDI, 2 kajiya
-  float lights_in_bounce = 0.f;
-  float light_ratio = 0.f;
-  float light_ratio_follow = 0.f;
   float path_torch_light = 0.f;
   float path_ambient = 0.f;
   float path_kept_cube = 0.f;
@@ -451,10 +445,8 @@ twattila::rt_scene::Settings RaySettings() {
   // The Global Illumination's light from rays only while the Global Illumination is on (at 0 its pass is off: nothing
   // would read the trace), as Attila's SettingsOf.
   rays.light_bounce = on(rows.light_bounce) && shader_injection.light_bounce_strength > 0.f;
-  // Reflection Reuse (Attila's): 1 from ReSTIR GI (the ray-traced Global Illumination's), 2 Own ReSTIR.
-  const uint32_t reflection_reuse = count(rows.reflection_reuse, 0, 2);
-  rays.reflection_reuse = reflection_reuse == 1 && rays.light_bounce;
-  rays.reflection_own = reflection_reuse == 2;
+  // Reflection Reuse (Attila's): from ReSTIR GI, the ray-traced Global Illumination's.
+  rays.reflection_reuse = on(rows.reflection_reuse) && rays.light_bounce;
   rays.light_bounce_range = std::clamp(rows.light_bounce_range, 1.f, 50.f);
   rays.light_bounce_rays = count(rows.light_bounce_rays, 1, 16);
   rays.light_bounce_resolution = static_cast<float>(count(rows.light_bounce_resolution, 0, 2));
@@ -463,24 +455,14 @@ twattila::rt_scene::Settings RaySettings() {
   // the ray-traced Global Illumination's paths and the Global Illumination (its apply adds them).
   rays.path_ambient = rays.path_tracing && rays.light_bounce && on(rows.path_ambient);
   if (rays.path_ambient) rays.ambient_occlusion = false;
-  // Own Sky Rays (always: Balanced ReSTIR Light is Basic here, twattila/rt_core.hpp R-162 (c)) and Steady Bounce Light
-  // (rt_sun's texel 3 w 1 and 4 w 1: its cube is the sky, in the game's units).
+  // Steady Bounce Light (rt_sun's texel 3 w 1 and 4 w 1: its cube is the sky, in the game's units).
   rays.path_kept_cube = on(rows.path_kept_cube);
   // 3 and 4 measured as 2 in Attila (twattila/rt_scene.hpp SettingsOf): the key's older values taken as 2.
   rays.path_bounces = count(rows.path_bounces, 1, 2);
   rays.sharc = rays.path_tracing && on(rows.sharc);
-  // Attila's Radiance Cache Depth and Bounce History Check (rt_core's RT_RESTIR_SHARC_DEPTH_3, RT_RESTIR_HISTORY_*; sent
-  // with path tracing only).
+  // Attila's Radiance Cache Depth (rt_core's RT_RESTIR_SHARC_DEPTH_3; sent with path tracing only).
   rays.sharc_depth_3 = rays.sharc && on(rows.sharc_depth);
   rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rows.sharc_detail);
-  rays.reuse_lean = rays.path_tracing && on(rows.reuse_lean);
-  rays.reuse_near = rays.path_tracing && on(rows.reuse_near);
-  rays.bounce_history = count(rows.bounce_history, 0, 2);
-  // Torch and Fire Light / Shadows from Path Tracing (Attila's keys; rt_core.hpp Settings::lights_in_bounce, light_ratio).
-  rays.lights_in_bounce = on(rows.lights_in_bounce);
-  rays.light_ratio = on(rows.light_ratio);
-  // Torch Shadows Follow the Camera (Attila's key; rt_core's RT_PATH_RATIO_FOLLOW, with the shadows from path tracing).
-  rays.light_ratio_follow = on(rows.light_ratio_follow);
   // Torch Light in Path-Traced GI (Attila's key; rt_core's RT_PATH_TORCH_LIGHT).
   rays.path_torch_light = on(rows.path_torch_light);
   rays.path_ser = on(rows.path_ser);
@@ -759,12 +741,6 @@ const Values RAYS_RESET = {
     {"RayTracedSharc", 0.f},
     {"RayTracedSharcDepth", 0.f},
     {"RayTracedSharcDetail", 2.f},
-    {"RayTracedReuseLean", 1.f},
-    {"RayTracedReuseNear", 1.f},
-    {"RayTracedBounceHistory", 0.f},
-    {"RayTracedLightsInBounce", 0.f},
-    {"RayTracedLightShadowRatio", 0.f},
-    {"RayTracedLightRatioFollow", 0.f},
     {"RayTracedPathTorchLight", 0.f},
     {"RayTracedPathKeptCube", 0.f},
     {"RayTracedPathSer", 0.f},
@@ -2376,10 +2352,9 @@ void BuildRuntimeData() {
                  "Needs the game's screen-space reflections on."),
       ray_count("RayTracedReflectionSamples", &rt_sliders.reflection_samples, 1.f, 8.f, "Ray-traced reflection samples",
                 "Rays per pixel on rough surfaces: less noise, heavier.", reflections),
-      ray_choice("RayTracedReflectionReuse", &rt_sliders.reflection_reuse, 0.f, "Reflection reuse (Experimental)", {"Off", "From ReSTIR GI", "Own ReSTIR"},
+      ray_choice("RayTracedReflectionReuse", &rt_sliders.reflection_reuse, 0.f, "Reflection reuse (Experimental)", {"Off", "From ReSTIR GI"},
                  "Less noise on rough reflections.\n"
-                 "From ReSTIR GI: also the ray-traced Global Illumination's samples (needs it on).\n"
-                 "Own ReSTIR: their own samples, reused over frames and between neighbours.",
+                 "From ReSTIR GI: also the ray-traced Global Illumination's samples (needs it on).",
                  reflections),
       ray_choice("RayTracedWaterReflections", &rt_sliders.water_reflections, 0.f, "Ray-traced water reflections (Experimental)", off_on,
                  "The sea, rivers and lakes reflect ships, shores and units with rays.", reflections),
@@ -2419,28 +2394,6 @@ void BuildRuntimeData() {
                  [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, 2.f, "Radiance Cache Detail (Experimental)", {"35", "40", "50"},
                  "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 50: as NVIDIA's RTX Remix.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
-      ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, 1.f, "Lean ReSTIR reuse", off_on,
-                 "A faster ReSTIR GI for path tracing: the same look in tests.", paths),
-      ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, 1.f, "Near ReSTIR reuse", off_on,
-                 "A faster ReSTIR GI for path tracing: fewer, nearer neighbours share their light (also a little cleaner).", paths),
-      ray_choice("RayTracedBounceHistory", &rt_sliders.bounce_history, 0.f, "Bounce history check (Experimental)",
-                 {"Default", "RTXDI", "kajiya"},
-                 "How bounce light checks what it kept from past frames.\n"
-                 "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it.",
-                 paths),
-      // Attila's torch rows from Path Tracing (graphics_page.hpp's): with Ray-traced point light shadows on.
-      ray_choice("RayTracedLightsInBounce", &rt_sliders.lights_in_bounce, 0.f, "Torch and fire light from path tracing (Experimental)", off_on,
-                 "Torches and fires lit by the path-traced Global Illumination instead of their own shadow rays: faster with many fires.\n"
-                 "Noisier (most at Half resolution), without the torches' highlights; follows the Global Illumination's strength.",
-                 [paths] { return paths() && rt_sliders.local_lights != 0.f; }),
-      ray_choice("RayTracedLightShadowRatio", &rt_sliders.light_ratio, 0.f, "Torch and fire shadows from path tracing (Experimental)", off_on,
-                 "The torches' and fires' own light, their shadows from the path-traced Global Illumination instead of their own\n"
-                 "rays: faster with many fires. Softer shadows that follow moving units a little later; 32 fires at most.",
-                 [paths] { return paths() && rt_sliders.local_lights != 0.f; }),
-      ray_choice("RayTracedLightRatioFollow", &rt_sliders.light_ratio_follow, 0.f, "Torch shadows follow the camera (Experimental)", off_on,
-                 "Those torch and fire shadows trail less behind a moving camera. Best at Half resolution and with\n"
-                 "Ray Reconstruction; at Full resolution without it a little noisier.",
-                 [paths] { return paths() && rt_sliders.local_lights != 0.f; }, [] { return rt_sliders.light_ratio != 0.f; }),
       ray_choice("RayTracedPathTorchLight", &rt_sliders.path_torch_light, 0.f, "Torch light in path-traced GI (Experimental)", off_on,
                  "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
                  "around fires. Costs more with many fires.",
@@ -2998,8 +2951,9 @@ void ConfigureAddon() {
   // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own revision,
   // also after that copy).
   twattila::graphics_page::ClearSavedSunSoftness();
-  // Reflection reuse saved at Own ReSTIR, the old RT/PT preset's, likewise.
+  // Reflection reuse saved at Own ReSTIR, a step that is gone.
   twattila::graphics_page::ClearSavedOwnReflections();
+  twattila::graphics_page::ClearGoneStep("RayTracedReflectionReuse", 2.f);
 
   configured = true;
 }
