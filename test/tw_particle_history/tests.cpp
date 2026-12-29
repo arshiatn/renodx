@@ -1,7 +1,7 @@
 // Smooth Half-Size Particles (twattila/particle_history.hpp and its resolve), Warhammer III's composite
 // (twwarhammer3/vfx_particles.hpp) and Attila's Particles at Half Resolution (twattila/particle_layer.hpp) on the GPU,
 // with the addons' own shaders: built once a game, PARTICLE_TEST_WH3 against build\twwarhammer3.include, else Attila
-// against build32\twattila.include. tests.exe [<Warhammer III's shader dump folder: 43606BB8's bytes>] [--time] [--sheets]
+// against build32\twattila.include. tests.exe [<Warhammer III's shader dump folder: 43606BB8's bytes>] [--time] [--sheets] [--cards]
 // Both games, the resolve on a 64 x 32 layer of a 128 x 64 render (a flat wall 20 m away, the camera looking at it):
 // 1. A spark flipping between two neighbouring texels every frame: both average it (over 8 frames their spread at most 25% of
 //    their mean, the mean within 5% of half the spark).
@@ -22,7 +22,7 @@
 // Attila (particle_layer.hpp's callbacks with mock ReShade objects):
 // 8. Over, premultiplied and added particles through the layer: within one R11G11B10 rounding of the blend math away from the
 //    quads' edges; a subtract or destination-colour blend stays at full size (one log line), and the frame's later draws.
-// 9. At 66% render scale (42 x 31 of 64 x 48): the layer's depth is the farthest of each 2 x 2 by the CPU's model, the
+// 9. At 66% render scale (42 x 31 of 64 x 48): the layer's depth is the farthest of the 2 x 2 under each texel by the CPU's model, the
 //    composite writes only the render's part.
 // 10. The layer's camera is the game's but c30 (the layer's size); the game's state after each draw; a static scene with Smooth
 //     Half-Size Particles as without (its first frame to the bit); a layer no reader takes stops the row (one log line) until
@@ -40,6 +40,19 @@
 //     same beside Half and Quarter with Full-Resolution Particle Edges, whose second draw reads them too. CONTROL: taken off before it.
 //     NVIDIA room: looked (RTXPT-Assets, RTXDI-Assets, NRD-Sample's, Khronos' glTF-Sample-Assets), none fits: this sorts pictures, it
 //     lights nothing. --sheets: part 15's H1 to H12 alone.
+// 16 to 18: small cards (sparks, rain, far flames) at full size and the layer laid back by its true ratio, with the game's lit particle
+//     shaders as the add-on builds them (vfx00, vfx01) and with every output of the game's geometry shader. NVIDIA rooms looked at:
+//     OpacityMapping and Particle Upsampling (SDK 11 / GameWorks) show the method but hold no finished picture; the truth here is the
+//     game's own full-size draw, to the bit.
+// 16. 256 x 144, Half and Quarter, back to front a spark, big smoke, a card turned from big to small, a spark, a streak over it, a spark behind a
+//     near box, a card without a picture, an alpha-crushed one. a: the pixels where a small card holds something are Full's to the bit, with
+//     and without Full-Resolution Particle Edges. b: every other pixel within one R11G11B10 step. c: the marks are those pixels, none more
+//     (each card drawn alone by the game's shader; the level by Microsoft's rule). d: big smoke alone: no mark, the picture as without small cards.
+// 17. 221 x 125 of 336 x 190: d the layer's depth by the CPU's model; r smoke in a straight ramp within .1 render pixel of Full's place;
+//     s the same smoothed, a still picture the same to the bit; e the soft edge against a slanted wall within .25.
+// 18. a: a shader not in the list, no picture bound, no target for the marks: every card in the layer, the picture as without small cards.
+//     b: a second particle draw in a frame: nothing of either lost, one log line. The game's bindings after each marking draw as before (all rows).
+// --cards: 16 to 18 alone. --lit <folder>: the csos there in the place of the built ones; --wrong-slots: vfx01 asked at vfx00's slots (planted faults).
 // --time: on the hardware GPU at 4K, the passes' time (median of 60 frames).
 #include <windows.h>
 #include <d3d11.h>
@@ -51,6 +64,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <numeric>
@@ -1045,6 +1059,28 @@ static AttilaRig MakeAttilaRig(UINT display_width, UINT display_height, UINT ren
 struct GpuTimer;
 static void Stamp(GpuTimer* timer, size_t index);
 
+// The game's state after a particle draw's callbacks, as it set it.
+static void CheckGameState(const AttilaRig& rig, ID3D11BlendState* blend) {
+  ComPtr<ID3D11RenderTargetView> target;
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(1, target.GetAddressOf(), depth.GetAddressOf());
+  ComPtr<ID3D11BlendState> bound_blend;
+  context->OMGetBlendState(bound_blend.GetAddressOf(), nullptr, nullptr);
+  D3D11_VIEWPORT viewport = {};
+  UINT count = 1;
+  context->RSGetViewports(&count, &viewport);
+  std::array<ComPtr<ID3D11Buffer>, 4> buffers;
+  context->VSGetConstantBuffers(0, 1, buffers[0].GetAddressOf());
+  context->GSGetConstantBuffers(0, 1, buffers[1].GetAddressOf());
+  context->PSGetConstantBuffers(0, 1, buffers[2].GetAddressOf());
+  context->PSGetConstantBuffers(particle_history::CONSTANTS_SLOT, 1, buffers[3].GetAddressOf());
+  CHECK(target.Get() == rig.light.rtv.Get() && depth.Get() == rig.scene.dsv.Get() && bound_blend.Get() == blend);
+  CHECK(BoundOutputView(1).Get() == rig.output_view.Get());
+  CHECK(count == 1 && std::memcmp(&viewport, &rig.viewport, sizeof(viewport)) == 0);
+  CHECK(buffers[0].Get() == rig.camera.Get() && buffers[1].Get() == rig.camera.Get() && buffers[2].Get() == rig.camera.Get()
+        && buffers[3].Get() == rig.sentinel.Get());
+}
+
 // The particles as the game draws them (each through particle_layer.hpp's callback): whether each went into the layer.
 static std::vector<bool> DrawParticles(AttilaRig* rig, std::span<const Particle> particles, GpuTimer* timer = nullptr) {
   std::vector<bool> layered;
@@ -1106,38 +1142,18 @@ static std::vector<bool> DrawParticles(AttilaRig* rig, std::span<const Particle>
     if (lists.finalize_callback != nullptr) lists.finalize_callback(command, nullptr);
     if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
     layered.push_back(result.finalize_callback != nullptr);
-    // The game's state as it set it.
-    ComPtr<ID3D11RenderTargetView> target;
-    ComPtr<ID3D11DepthStencilView> depth;
-    context->OMGetRenderTargets(1, target.GetAddressOf(), depth.GetAddressOf());
-    ComPtr<ID3D11BlendState> bound_blend;
-    context->OMGetBlendState(bound_blend.GetAddressOf(), nullptr, nullptr);
-    D3D11_VIEWPORT viewport = {};
-    UINT count = 1;
-    context->RSGetViewports(&count, &viewport);
-    std::array<ComPtr<ID3D11Buffer>, 4> buffers;
-    context->VSGetConstantBuffers(0, 1, buffers[0].GetAddressOf());
-    context->GSGetConstantBuffers(0, 1, buffers[1].GetAddressOf());
-    context->PSGetConstantBuffers(0, 1, buffers[2].GetAddressOf());
-    context->PSGetConstantBuffers(particle_history::CONSTANTS_SLOT, 1, buffers[3].GetAddressOf());
-    CHECK(target.Get() == rig->light.rtv.Get() && depth.Get() == rig->scene.dsv.Get() && bound_blend.Get() == blend.Get());
-    CHECK(BoundOutputView(1).Get() == rig->output_view.Get());
-    CHECK(count == 1 && std::memcmp(&viewport, &rig->viewport, sizeof(viewport)) == 0);
-    CHECK(buffers[0].Get() == rig->camera.Get() && buffers[1].Get() == rig->camera.Get() && buffers[2].Get() == rig->camera.Get()
-          && buffers[3].Get() == rig->sentinel.Get());
+    CheckGameState(*rig, blend.Get());
   }
   Stamp(timer, 2);
   return layered;
 }
 
-// A frame: the present before it, the scene's light (a gradient over the display), the particles, the light buffer's next reader
-// (`reader`); the light buffer after it.
-static std::vector<Float4> AttilaFrame(AttilaRig* rig, std::span<const Particle> particles, bool reader = true, std::vector<bool>* layered = nullptr,
-                                       bool read = true, GpuTimer* timer = nullptr) {
+// A frame: the present before it, the scene's light (a gradient over the display), the particles (`draw`), the light buffer's next
+// reader (`reader`); the light buffer after it.
+static std::vector<Float4> FrameOf(AttilaRig* rig, const std::function<void()>& draw, bool reader = true, bool read = true, GpuTimer* timer = nullptr) {
   layer::Update(&rig->swapchain);
   DrawWith(rig->gradient_ps.Get(), rig->light.rtv.Get(), rig->display_width, rig->display_height, nullptr);
-  const auto drawn = DrawParticles(rig, particles, timer);
-  if (layered != nullptr) *layered = drawn;
+  draw();
   if (reader) {
     DrawContext command;
     command.cmd_list = &rig->commands;
@@ -1147,6 +1163,56 @@ static std::vector<Float4> AttilaFrame(AttilaRig* rig, std::span<const Particle>
   Stamp(timer, 3);
   context->OMSetRenderTargets(0, nullptr, nullptr);
   return read ? Read(rig->light.srv.Get()) : std::vector<Float4>{};
+}
+static std::vector<Float4> AttilaFrame(AttilaRig* rig, std::span<const Particle> particles, bool reader = true, std::vector<bool>* layered = nullptr,
+                                       bool read = true, GpuTimer* timer = nullptr) {
+  const auto draw = [&] {
+    const auto drawn = DrawParticles(rig, particles, timer);
+    if (layered != nullptr) *layered = drawn;
+  };
+  return FrameOf(rig, draw, reader, read, timer);
+}
+
+// The open or last layer's depth against the CPU's model: each texel the farthest of the `scale` x `scale` render pixels from the
+// first whose centre lies in it. Exact ones, others within float rounding of the farthest, all.
+static std::array<size_t, 3> LayerDepthRight(const std::vector<float>& depth, int stride, int width, int height, int scale) {
+  const auto layer_depth = Read(layer::internal::runtime.objects.depth_view.Get());
+  const int layer_width = (width + scale - 1) / scale;
+  const int layer_height = (height + scale - 1) / scale;
+  const int layer_stride = (stride + scale - 1) / scale;
+  const float b = 1.f / TanHalf();
+  const float a = b * static_cast<float>(height) / static_cast<float>(width);
+  std::array<size_t, 3> right = {0, 0, static_cast<size_t>(layer_width) * layer_height};
+  for (int y = 0; y < layer_height; ++y) {
+    for (int x = 0; x < layer_width; ++x) {
+      const int first_x = static_cast<int>(std::floor(static_cast<double>(x) * width / layer_width + 0.5));
+      const int first_y = static_cast<int>(std::floor(static_cast<double>(y) * height / layer_height + 0.5));
+      const float made = layer_depth[static_cast<size_t>(y) * layer_stride + x][0];
+      float farthest = -1.f;
+      float chosen = 0.f;
+      float made_distance = -1.f;
+      for (int tap = 0; tap < scale * scale; ++tap) {
+        const int px = std::min(first_x + tap % scale, width - 1);
+        const int py = std::min(first_y + tap / scale, height - 1);
+        const float d = depth[static_cast<size_t>(py) * stride + px];
+        const float w = d / DEPTH_B - DEPTH_A / DEPTH_B;
+        const float across = ((static_cast<float>(px) + 0.5f) * (1.f / static_cast<float>(width)) * 2.f - 1.f) / a / w;
+        const float down = (1.f - (static_cast<float>(py) + 0.5f) * (1.f / static_cast<float>(height)) * 2.f) / b / w;
+        const float distance = std::sqrt(across * across + down * down + 1.f / (w * w));
+        if (d == made) made_distance = std::max(made_distance, distance);
+        if (!(distance <= farthest)) {
+          farthest = distance;
+          chosen = d;
+        }
+      }
+      if (made == chosen) {
+        ++right[0];
+      } else if (std::abs(made_distance - farthest) <= 1e-5f * farthest) {
+        ++right[1];
+      }
+    }
+  }
+  return right;
 }
 
 static void TestLayer() {
@@ -1320,52 +1386,9 @@ static void TestLayer() {
     std::vector<bool> layered;
     const auto after = AttilaFrame(&rig, cover, true, &layered);
     CHECK(layered[0]);
-    const auto& objects = layer::internal::runtime.objects;
-    const auto layer_depth = Read(objects.depth_view.Get());
     const D3D11_VIEWPORT& layer_viewport = layer::internal::runtime.layer_viewport;
     CHECK(layer_viewport.Width == 21.f && layer_viewport.Height == 16.f);
-    const float b = 1.f / TanHalf();
-    const float a = b * 31.f / 42.f;
-    const auto distance = [&](int x, int y) {
-      const float u = (static_cast<float>(x) + 0.5f) * (1.f / 42.f);
-      const float v = (static_cast<float>(y) + 0.5f) * (1.f / 31.f);
-      const float d = depth[static_cast<size_t>(y) * 64 + x];
-      const float w = d / DEPTH_B - DEPTH_A / DEPTH_B;
-      const float px = (u * 2.f - 1.f) / a / w;
-      const float py = (1.f - v * 2.f) / b / w;
-      const float pz = 1.f / w;
-      return std::sqrt(px * px + py * py + pz * pz);
-    };
-    size_t exact = 0;
-    size_t ties = 0;
-    for (int y = 0; y < 16; ++y) {
-      for (int x = 0; x < 21; ++x) {
-        float farthest = -1.f;
-        float chosen = 0.f;
-        for (int tap = 0; tap < 4; ++tap) {
-          const int px = std::min(2 * x + (tap & 1), 41);
-          const int py = std::min(2 * y + (tap >> 1), 30);
-          const float here = distance(px, py);
-          if (!(here <= farthest)) {
-            farthest = here;
-            chosen = depth[static_cast<size_t>(py) * 64 + px];
-          }
-        }
-        const float made = layer_depth[static_cast<size_t>(y) * 32 + x][0];
-        if (made == chosen) {
-          ++exact;
-        } else {
-          // Another of the 2 x 2 within float rounding of the farthest.
-          bool tie = false;
-          for (int tap = 0; tap < 4; ++tap) {
-            const int px = std::min(2 * x + (tap & 1), 41);
-            const int py = std::min(2 * y + (tap >> 1), 30);
-            tie = tie || (depth[static_cast<size_t>(py) * 64 + px] == made && std::abs(distance(px, py) - farthest) <= 1e-5f * farthest);
-          }
-          ties += tie ? 1 : 0;
-        }
-      }
-    }
+    const auto [exact, ties, texels] = LayerDepthRight(depth, 64, 42, 31, 2);
     size_t outside_changed = 0;
     size_t inside_changed = 0;
     for (int y = 0; y < 48; ++y) {
@@ -1381,7 +1404,7 @@ static void TestLayer() {
     }
     std::printf("9. 66%%: layer depth %zu of 336 texels the CPU's farthest (%zu float ties); light changed in %zu of 1302 render pixels, "
                 "%zu outside\n", exact, ties, inside_changed, outside_changed);
-    CHECK(exact + ties == 21 * 16);
+    CHECK(texels == 21 * 16 && exact + ties == texels);
     CHECK(outside_changed == 0 && inside_changed == 42 * 31);
     layer::half_resolution_row = 0.f;
     AttilaFrame(&rig, {});
@@ -1803,6 +1826,584 @@ static void TestSheets() {
   context->ClearState();
 }
 
+// ---- 16 to 18: small cards at full size and the layer's true ratio, with the game's own lit particle shaders as the add-on builds them.
+// A card as the game's geometry shader makes it, its outputs in that shader's order.
+constexpr char CARD_SHADERS[] = R"(
+struct Card { float4 corners[4]; float4 colours[4]; float4 cell; uint emitter; float age; float random; float mix; };
+struct Corner {
+  float4 position : SV_POSITION0; float4 colour : COLOR0; nointerpolation uint4 emitter : TEXCOORD0; float2 uv : TEXCOORD1; float2 local : LOCAL_POS0;
+  float4 world : TEXCOORD2; float4 radii : TEXCOORD3; float4 axis : TEXCOORD4; float3 random : TEXCOORD5; float3 next_cell : TEXCOORD6;
+};
+#ifdef VERTEX
+StructuredBuffer<Card> cards : register(t0);
+cbuffer render : register(b2) { float2 size; float2 depth_rows; };
+static const uint CORNERS[6] = {0, 1, 2, 2, 1, 3};
+Corner main(uint id : SV_VertexID) {
+  const Card card = cards[id / 6];
+  const uint corner = CORNERS[id % 6];
+  const float4 at = card.corners[corner];  // render pixels, metres, w
+  const float2 local = float2(corner & 1, corner >> 1);
+  Corner o;
+  o.position = float4((at.xy / size * 2 - 1) * float2(1, -1), depth_rows.x + depth_rows.y / at.z, 1) * at.w;
+  o.colour = card.colours[corner];
+  o.emitter = card.emitter;
+  o.uv = lerp(card.cell.xy, card.cell.zw, local);
+  o.local = local;
+  o.world = float4(0, 0, at.z, card.age);
+  o.radii = 0;
+  o.axis = 0;
+  o.random = card.random;
+  o.next_cell = float3(o.uv, card.mix);
+  return o;
+}
+#else
+// The level Microsoft's rule asks for: log2(texels of the 1024 x 1024 picture) - log2(pixels), by D3D's rule for its choice of a mip.
+float4 main(Corner i) : SV_Target {
+  const float2 across = ddx(i.uv) * 1024;
+  const float2 down = ddy(i.uv) * 1024;
+  return 0.5 * log2(max(dot(across, across), dot(down, down)));
+}
+#endif)";
+
+constexpr UINT SHEET_SIZE = 1024;  // 8 x 8 cells of 128
+constexpr UINT EMITTERS = 512;
+enum Emitter : uint32_t { SMOKE, SPARK, PLAIN, CRUSHED, SOFT };
+struct Card {
+  std::array<Float4, 4> corners;  // render pixels, metres, w; left top, right top, left bottom, right bottom
+  std::array<Float4, 4> colours;
+  Float4 cell = {0.f, 0.f, 0.125f, 0.125f};
+  uint32_t emitter = SMOKE;
+  float age = 0.15f;
+  float random = 0.37f;
+  float mix = 0.f;
+};
+static Card MakeCard(const Float4& rect, float metres, const Float4& colour, Emitter emitter) {
+  return {.corners = {{{rect[0], rect[1], metres, 1.f}, {rect[2], rect[1], metres, 1.f}, {rect[0], rect[3], metres, 1.f}, {rect[2], rect[3], metres, 1.f}}},
+          .colours = {{colour, colour, colour, colour}},
+          .emitter = emitter};
+}
+
+// The two texts of the lit particles: where each has its pictures, its constants and its depth sampler.
+struct LitBuild {
+  const char* name;
+  uint32_t hash;
+  UINT diffuse;
+  UINT constants;
+  UINT depth_sampler;
+  std::span<const uint8_t> code;
+};
+static std::string lit_folder;  // --lit <folder>: the csos there in the place of the built ones (a planted fault's)
+static bool wrong_slots = false;  // --wrong-slots, a planted fault: vfx01's pictures and constants asked for at vfx00's slots
+
+static std::vector<uint8_t> LitCode(const char* name, std::span<const uint8_t> built) {
+  std::ifstream file(lit_folder + "/" + name + ".cso", std::ios::binary);
+  if (lit_folder.empty() || !file) return {built.begin(), built.end()};
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+struct CardRig {
+  AttilaRig rig;
+  LitBuild build = {};
+  ComPtr<ID3D11VertexShader> card_vs;
+  ComPtr<ID3D11PixelShader> level_ps;
+  ComPtr<ID3D11PixelShader> lit_ps;
+  ComPtr<ID3D11ShaderResourceView> sheet;    // slice 0 one colour, slice 1 a disc in every cell
+  ComPtr<ID3D11ShaderResourceView> normals;  // where the game has its normal maps
+  ComPtr<ID3D11SamplerState> linear;
+  ComPtr<ID3D11SamplerState> other_sampler;
+  ComPtr<ID3D11Buffer> render;     // the vertex shader's b2
+  ComPtr<ID3D11Buffer> ones;       // the add-on's settings (b13), all 1
+  ComPtr<ID3D11Buffer> behaviours;
+  ComPtr<ID3D11Buffer> emitter_constants;
+  ComPtr<ID3D11BlendState> blend;  // premultiplied
+  uint32_t bound_hash = 0;         // the pixel shader the pipeline state names
+  bool pictures_bound = true;
+};
+
+static std::vector<uint8_t> small_code;
+static std::array<layer::PixelShaderSlots, 2> lit_slots;
+// The layer's options, taken with the next frame the row is on (its objects are made anew).
+static void UseSmallCards(bool on) {
+  auto& runtime = layer::internal::runtime;
+  small_code = LitCode("particle_small", __particle_small);
+  lit_slots = {{{.hash = 0xACE33D5D, .diffuse = 4, .constants = 6}, {.hash = 0xF5379F78, .diffuse = 3, .constants = 5}}};
+  if (wrong_slots) lit_slots[1] = {.hash = 0xF5379F78, .diffuse = 4, .constants = 6};
+  runtime.pictures = on ? std::span<const layer::PixelShaderSlots>(lit_slots) : std::span<const layer::PixelShaderSlots>();
+  runtime.small_shader = on ? std::span<const uint8_t>(small_code) : std::span<const uint8_t>();
+  runtime.objects = {};
+}
+
+static CardRig MakeCardRig(const LitBuild& build, UINT display_width, UINT display_height, UINT render_width, UINT render_height, const std::vector<float>& depth) {
+  CardRig cards = {.rig = MakeAttilaRig(display_width, display_height, render_width, render_height, depth), .build = build, .bound_hash = build.hash};
+  // The game's depth is bound read-only with the particles, its soft edges read it.
+  const D3D11_DEPTH_STENCIL_VIEW_DESC read_only = {.Format = DXGI_FORMAT_D32_FLOAT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D, .Flags = D3D11_DSV_READ_ONLY_DEPTH};
+  REQUIRE(SUCCEEDED(device->CreateDepthStencilView(cards.rig.scene.texture.Get(), &read_only, cards.rig.scene.dsv.ReleaseAndGetAddressOf())));
+  cards.card_vs = VertexShader((std::string("#define VERTEX\n") + CARD_SHADERS).c_str());
+  cards.level_ps = PixelShader(CARD_SHADERS);
+  const auto code = LitCode(build.name, build.code);
+  REQUIRE(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, cards.lit_ps.GetAddressOf())));
+
+  const D3D11_TEXTURE2D_DESC sheet_desc = {.Width = SHEET_SIZE, .Height = SHEET_SIZE, .MipLevels = 0, .ArraySize = 2, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                           .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT,
+                                           .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, .MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS};
+  ComPtr<ID3D11Texture2D> sheet;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&sheet_desc, nullptr, sheet.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(sheet.Get(), nullptr, cards.sheet.GetAddressOf())));
+  std::vector<uint32_t> texels(static_cast<size_t>(SHEET_SIZE) * SHEET_SIZE, 0xE6CCCCCCu);
+  context->UpdateSubresource(sheet.Get(), 0, nullptr, texels.data(), SHEET_SIZE * 4, 0);
+  for (UINT y = 0; y < SHEET_SIZE; ++y) {
+    for (UINT x = 0; x < SHEET_SIZE; ++x) {
+      const float across = (static_cast<float>(x % 128) + 0.5f) / 128.f - 0.5f;
+      const float down = (static_cast<float>(y % 128) + 0.5f) / 128.f - 0.5f;
+      const float disc = std::clamp((0.45f - std::sqrt(across * across + down * down)) * 10.f, 0.f, 1.f);
+      const auto colour = static_cast<uint32_t>(disc * 255.f);
+      texels[static_cast<size_t>(y) * SHEET_SIZE + x] = colour * 0x00010101u | (static_cast<uint32_t>(disc * 153.f) << 24u);
+    }
+  }
+  context->UpdateSubresource(sheet.Get(), D3D11CalcSubresource(0, 1, 11), nullptr, texels.data(), SHEET_SIZE * 4, 0);
+  context->GenerateMips(cards.sheet.Get());
+  cards.normals = PicturesView(MakePictures(nullptr).Get());
+
+  D3D11_SAMPLER_DESC sampler = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+  REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler, cards.linear.GetAddressOf())));
+  sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+  REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler, cards.other_sampler.GetAddressOf())));
+
+  const std::array<float, 4> render = {static_cast<float>(render_width), static_cast<float>(render_height), DEPTH_A, DEPTH_B};
+  cards.render = MakeBuffer(render.data(), sizeof(render));
+  const std::vector<float> ones(1024, 1.f);
+  cards.ones = MakeBuffer(ones.data(), static_cast<UINT>(ones.size() * sizeof(float)));
+  std::vector<std::array<uint32_t, 4>> behaviours(EMITTERS);
+  behaviours[SMOKE] = {0x20000u, 0u};
+  behaviours[SPARK] = {0x20000u, 1u};
+  behaviours[CRUSHED] = {0x420000u, 1u};
+  behaviours[SOFT] = {0x820000u, 0u};
+  cards.behaviours = MakeBuffer(behaviours.data(), EMITTERS * 16);
+  std::vector<Float4> constants(EMITTERS * 7);
+  constants[2560 + CRUSHED] = {1.f, 0.1f, 0.3f, 0.2f};
+  constants[3072 + SOFT] = {40.f, 0.f, 0.f, 0.f};
+  cards.emitter_constants = MakeBuffer(constants.data(), EMITTERS * 7 * 16);
+
+  D3D11_BLEND_DESC blend = {};
+  blend.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_INV_SRC_ALPHA, .BlendOp = D3D11_BLEND_OP_ADD,
+                           .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = 0x7};
+  REQUIRE(SUCCEEDED(device->CreateBlendState(&blend, cards.blend.GetAddressOf())));
+  return cards;
+}
+
+// The state of the game's lit particle draw of `cards`, all of them in one draw; the vertices.
+static UINT SetCards(CardRig* cards, std::span<const Card> drawn, ID3D11RenderTargetView* target, ID3D11BlendState* blend) {
+  const AttilaRig& rig = cards->rig;
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(drawn.size_bytes()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                  .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = sizeof(Card)};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = drawn.data()};
+  ComPtr<ID3D11Buffer> buffer;
+  ComPtr<ID3D11ShaderResourceView> view;
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, &data, buffer.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(buffer.Get(), nullptr, view.GetAddressOf())));
+  context->OMSetRenderTargets(1, &target, rig.scene.dsv.Get());
+  context->OMSetBlendState(blend, nullptr, 0xFFFFFFFFu);
+  context->OMSetDepthStencilState(rig.depth_test.Get(), 0);
+  context->RSSetViewports(1, &rig.viewport);
+  context->RSSetState(nullptr);
+  context->IASetInputLayout(nullptr);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(cards->card_vs.Get(), nullptr, 0);
+  context->GSSetShader(nullptr, nullptr, 0);
+  context->PSSetShader(cards->lit_ps.Get(), nullptr, 0);
+  context->VSSetShaderResources(0, 1, view.GetAddressOf());
+  context->VSSetConstantBuffers(0, 1, rig.camera.GetAddressOf());
+  context->GSSetConstantBuffers(0, 1, rig.camera.GetAddressOf());
+  context->VSSetConstantBuffers(2, 1, cards->render.GetAddressOf());
+  // The pixel stage: every slot the two texts read, the add-on's own of the marking pass by objects of nobody's.
+  std::array<ID3D11Buffer*, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> constants = {};
+  constants[0] = rig.camera.Get();
+  constants[6] = cards->ones.Get();
+  constants[cards->build.constants - 1] = cards->behaviours.Get();
+  constants[cards->build.constants] = cards->emitter_constants.Get();
+  constants[particle_history::CONSTANTS_SLOT] = rig.sentinel.Get();
+  constants[particle_history::CONSTANTS_SLOT + 1] = rig.quad.Get();
+  constants[particle_history::CONSTANTS_SLOT + 2] = rig.quad.Get();
+  constants[13] = cards->ones.Get();
+  context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  std::array<ID3D11ShaderResourceView*, particle_history::KEPT_VIEWS> views = {};
+  views[1] = rig.scene.srv.Get();
+  views[cards->build.diffuse] = cards->pictures_bound ? cards->sheet.Get() : nullptr;
+  views[cards->build.diffuse + 1] = cards->normals.Get();
+  views[particle_history::VIEWS_SLOT] = cards->normals.Get();
+  context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> samplers;
+  samplers.fill(cards->linear.Get());
+  samplers[particle_history::SAMPLER_SLOT] = cards->other_sampler.Get();
+  context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+  return static_cast<UINT>(drawn.size() * 6);
+}
+
+// The lit particle draw of `drawn` through the layer's callback: whether the marking left every binding the draw needs as it was.
+static bool DrawCards(CardRig* cards, std::span<const Card> drawn) {
+  static renodx::utils::state::internal::CommandListState<reshade::api::device_api::d3d11> bound;
+  static renodx::utils::pipeline::PipelineInfo writer;
+  writer.shader_details.assign(1, {.shader_hash = cards->bound_hash, .stage = reshade::api::pipeline_stage::pixel_shader});
+  bound.snapshot.bound_pipeline_infos[renodx::utils::pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader)] = &writer;
+  const UINT vertices = SetCards(cards, drawn, cards->rig.light.rtv.Get(), cards->blend.Get());
+  DrawContext command = {.cmd_list = &cards->rig.commands,
+                         .arguments = {.vertex_count = vertices, .instance_count = 1},
+                         .matched_shader_hash = 0xA7F257B5,
+                         .bound_state_cache = &bound.handle};
+  const auto result = layer::internal::OnParticleDraw(command);
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  context->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
+  ComPtr<ID3D11ShaderResourceView> view;
+  context->PSGetShaderResources(particle_history::VIEWS_SLOT, 1, view.GetAddressOf());
+  ComPtr<ID3D11SamplerState> sampler;
+  context->PSGetSamplers(particle_history::SAMPLER_SLOT, 1, sampler.GetAddressOf());
+  ComPtr<ID3D11DepthStencilState> depth_state;
+  UINT reference = 1;
+  context->OMGetDepthStencilState(depth_state.GetAddressOf(), &reference);
+  const bool kept = pixel_shader == cards->lit_ps && view == cards->normals && sampler == cards->other_sampler && depth_state == cards->rig.depth_test
+                    && reference == 0 && BoundPixelConstants(particle_history::CONSTANTS_SLOT + 1) == cards->rig.quad
+                    && BoundPixelConstants(particle_history::CONSTANTS_SLOT + 2) == cards->rig.quad;
+  context->Draw(vertices, 0);
+  if (result.post_callback != nullptr) result.post_callback(command, nullptr);
+  if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
+  CheckGameState(cards->rig, cards->blend.Get());
+  return kept;
+}
+
+static std::vector<Float4> CardFrame(CardRig* cards, float resolution, std::span<const Card> drawn, std::span<const Card> later = {}) {
+  layer::half_resolution_row = resolution;
+  return FrameOf(&cards->rig, [&] {
+    CHECK(DrawCards(cards, drawn));
+    if (!later.empty()) CHECK(DrawCards(cards, later));
+  });
+}
+
+// The last frame's stencil of the pixels at full size.
+static std::vector<uint8_t> ReadMarks() {
+  ComPtr<ID3D11Resource> resource;
+  layer::internal::runtime.objects.edges_target->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  REQUIRE(SUCCEEDED(resource.As(&texture)));
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  REQUIRE(desc.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())));
+  context->CopyResource(staging.Get(), texture.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+  std::vector<uint8_t> marks(static_cast<size_t>(desc.Width) * desc.Height);
+  for (UINT y = 0; y < desc.Height; ++y) {
+    for (UINT x = 0; x < desc.Width; ++x) {
+      marks[static_cast<size_t>(y) * desc.Width + x] = static_cast<const uint8_t*>(mapped.pData)[static_cast<size_t>(y) * mapped.RowPitch + x * 8 + 4];
+    }
+  }
+  context->Unmap(staging.Get(), 0);
+  return marks;
+}
+
+// One card alone at full size, the game's own shader and depth test: the pixels where it holds something (the shader kept them), and
+// the level its picture is read at there.
+struct Alone {
+  std::vector<uint8_t> drawn;
+  std::vector<float> level;
+};
+static Alone DrawAlone(CardRig* cards, const Card& card) {
+  constexpr float UNTOUCHED[4] = {-9.f, -9.f, -9.f, -9.f};
+  Alone alone;
+  frame_history::Target target;
+  REQUIRE(frame_history::MakeTarget(device.Get(), cards->rig.display_width, cards->rig.display_height, DXGI_FORMAT_R32G32B32A32_FLOAT, &target));
+  for (const bool level : {false, true}) {
+    context->ClearRenderTargetView(target.rtv.Get(), UNTOUCHED);
+    const UINT vertices = SetCards(cards, {&card, 1}, target.rtv.Get(), nullptr);
+    if (level) context->PSSetShader(cards->level_ps.Get(), nullptr, 0);
+    context->Draw(vertices, 0);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    for (const Float4& pixel : Read(target.srv.Get())) {
+      if (level) {
+        alone.level.push_back(pixel[0]);
+      } else {
+        alone.drawn.push_back(pixel[3] == UNTOUCHED[3] ? 0 : 1);
+      }
+    }
+  }
+  return alone;
+}
+
+constexpr std::array<const char*, 2> STEP_NAMES = {"Half", "Quarter"};
+static void Say(const char* row, bool right, const std::string& text) {
+  std::printf("%s %s: %s\n", row, right ? "right" : "WRONG", text.c_str());
+  if (!right) ++failures;
+}
+
+static void TestSmallCards(const LitBuild& build) {
+  constexpr UINT WIDTH = 256;
+  constexpr UINT HEIGHT = 144;
+  constexpr std::array<UINT, 4> BOX = {24, 96, 43, 114};
+  std::vector<float> depth(static_cast<size_t>(WIDTH) * HEIGHT, DepthAt(30.f));
+  for (UINT y = BOX[1]; y < BOX[3]; ++y) {
+    for (UINT x = BOX[0]; x < BOX[2]; ++x) depth[static_cast<size_t>(y) * WIDTH + x] = DepthAt(0.6f);
+  }
+  layer::half_resolution_row = 0.f;
+  UseSmallCards(true);
+  auto cards = MakeCardRig(build, WIDTH, HEIGHT, WIDTH, HEIGHT, depth);
+  for (const float resolution : {1.f, 2.f}) {
+    const int scale = resolution == 1.f ? 2 : 4;
+    const float limit = resolution == 1.f ? 2.f : 1.f;  // ATN's
+    const float size = resolution == 1.f ? 1.f : 2.f;
+    // A card turned away from the camera: its picture's level from limit - 1 at the left to limit + 1 at the right.
+    Card tilted = MakeCard({182.f - 32.f * size, 0.f, 182.f + 32.f * size, 0.f}, 8.f, {0.6f, 0.2f, 0.4f, 0.5f}, SMOKE);
+    for (size_t corner = 0; corner < 4; ++corner) {
+      const bool right = (corner & 1) != 0;
+      tilted.corners[corner][1] = 72.f + ((corner & 2) != 0 ? 1.f : -1.f) * (right ? 8.f : 32.f) * size;
+      tilted.corners[corner][3] = right ? 4.f : 1.f;
+    }
+    Card spark = MakeCard({92.f, 80.f, 102.f, 90.f}, 5.f, {4.f, 2.f, 0.5f, 1.f}, SPARK);
+    spark.mix = 0.5f;
+    // Back to front.
+    const std::array<Card, 8> drawn = {
+        MakeCard({60.f, 60.f, 63.f, 63.f}, 12.f, {6.f, 3.f, 1.f, 1.f}, SPARK),        // a spark behind the smoke
+        MakeCard({-22.f, -78.f, 278.f, 222.f}, 10.f, {0.7f, 0.6f, 0.5f, 0.6f}, SMOKE),  // the big smoke, over the whole picture
+        tilted,
+        spark,                                                                        // in front of the smoke
+        MakeCard({96.25f, 65.f, 97.75f, 105.f}, 4.f, {1.f, 1.5f, 2.f, 1.f}, SMOKE),    // a streak of rain over it
+        MakeCard({28.f, 100.f, 36.f, 108.f}, 3.f, {5.f, 5.f, 5.f, 1.f}, SPARK),        // behind the box
+        MakeCard({80.f, 30.f, 85.f, 35.f}, 5.f, {1.f, 0.2f, 0.1f, 0.4f}, PLAIN),       // without a picture
+        MakeCard({20.f, 20.f, 32.f, 32.f}, 5.f, {2.f, 2.f, 1.f, 1.f}, CRUSHED),
+    };
+    std::vector<uint8_t> sharp(depth.size());
+    std::vector<uint8_t> tilted_edge(depth.size());
+    size_t tilted_small = 0;
+    size_t tilted_big = 0;
+    for (size_t index = 0; index < drawn.size(); ++index) {
+      const Alone alone = DrawAlone(&cards, drawn[index]);
+      for (size_t pixel = 0; pixel < sharp.size(); ++pixel) {
+        const bool is_small = alone.drawn[pixel] != 0 && (drawn[index].emitter == PLAIN || alone.level[pixel] > limit);
+        if (is_small) sharp[pixel] = 1;
+        if (index != 2) continue;
+        (is_small ? tilted_small : tilted_big) += alone.drawn[pixel];
+        const int x = static_cast<int>(pixel % WIDTH);
+        const int y = static_cast<int>(pixel / WIDTH);
+        for (int around = 0; around < 9; ++around) {
+          const int px = std::clamp(x + (around % 3 - 1) * 2 * scale, 0, static_cast<int>(WIDTH) - 1);
+          const int py = std::clamp(y + (around / 3 - 1) * 2 * scale, 0, static_cast<int>(HEIGHT) - 1);
+          if (alone.drawn[static_cast<size_t>(py) * WIDTH + px] != alone.drawn[pixel]) tilted_edge[pixel] = 1;
+        }
+      }
+    }
+    const auto wanted = static_cast<size_t>(std::ranges::count(sharp, 1));
+    CHECK(tilted_small > 100 && tilted_big > 100);
+    const auto full = CardFrame(&cards, 0.f, drawn);
+    std::array<size_t, 2> small_apart = {};
+    float worst = 0.f;
+    size_t compared = 0;
+    size_t missing = 0;
+    size_t extra = 0;
+    for (const bool edges : {false, true}) {
+      layer::edges_row = edges ? 1.f : 0.f;
+      const auto picture = CardFrame(&cards, resolution, drawn);
+      if (!edges) {
+        const auto marks = ReadMarks();
+        for (size_t pixel = 0; pixel < sharp.size(); ++pixel) {
+          missing += (sharp[pixel] == 1 && marks[pixel] != 1) ? 1 : 0;
+          extra += (sharp[pixel] == 0 && marks[pixel] != 0) ? 1 : 0;
+        }
+      }
+      for (size_t pixel = 0; pixel < sharp.size(); ++pixel) {
+        if (sharp[pixel] == 1) {
+          small_apart[edges ? 1 : 0] += std::memcmp(&picture[pixel], &full[pixel], sizeof(Float4)) == 0 ? 0 : 1;
+        } else if (edges && tilted_edge[pixel] == 0) {
+          constexpr std::array<float, 3> STEP = {1.f / 64.f, 1.f / 64.f, 1.f / 32.f};  // R11G11B10's mantissas
+          for (int channel = 0; channel < 3; ++channel) {
+            worst = std::max(worst, std::abs(picture[pixel][channel] - full[pixel][channel]) / (STEP[channel] * std::max(full[pixel][channel], 0.05f)));
+          }
+          ++compared;
+        }
+      }
+    }
+    const std::string where = std::string(build.name) + " " + STEP_NAMES[scale / 4] + ", ";
+    Say("16a", small_apart[0] == 0 && small_apart[1] == 0,
+        where + std::to_string(wanted) + " pixels of small cards, " + std::to_string(small_apart[0]) + " / " + std::to_string(small_apart[1])
+            + " of them not Full's to the bit (edges off / on)");
+    Say("16b", worst <= 1.f, where + "the other " + std::to_string(compared) + " pixels at most " + std::to_string(worst) + " R11G11B10 steps from Full");
+    Say("16c", missing == 0 && extra == 0, where + "marks: " + std::to_string(missing) + " missing, " + std::to_string(extra) + " too many");
+    // The big smoke alone: as without small cards at all.
+    layer::edges_row = 0.f;
+    const auto alone = CardFrame(&cards, resolution, {&drawn[1], 1});
+    const auto marks = ReadMarks();
+    layer::half_resolution_row = 0.f;
+    UseSmallCards(false);
+    const auto without = CardFrame(&cards, resolution, {&drawn[1], 1});
+    const bool same = std::memcmp(alone.data(), without.data(), alone.size() * sizeof(Float4)) == 0;
+    Say("16d", same && std::ranges::count(marks, 0) == static_cast<ptrdiff_t>(marks.size()), where + "big smoke alone: no mark, the picture as without small cards");
+    layer::edges_row = 1.f;
+    layer::half_resolution_row = 0.f;
+    UseSmallCards(true);
+    CardFrame(&cards, 0.f, drawn);
+  }
+}
+
+// An odd render (221 x 125 of a display of 336 x 190) under a layer of whole texels: 1.991 x 1.984 render pixels a texel at Half,
+// 3.946 x 3.906 at Quarter.
+static void TestTrueRatio(const LitBuild& build) {
+  constexpr UINT DISPLAY_WIDTH = 336;
+  constexpr UINT DISPLAY_HEIGHT = 190;
+  constexpr int WIDTH = 221;
+  constexpr int HEIGHT = 125;
+  frame_history::render_width = WIDTH;
+  frame_history::render_height = HEIGHT;
+  constexpr size_t PIXELS = static_cast<size_t>(DISPLAY_WIDTH) * DISPLAY_HEIGHT;
+  // How far the smoke lies from where Full has it, in render pixels: the light is a straight ramp along `axis`.
+  const auto shift = [&](const std::vector<Float4>& picture, const std::vector<Float4>& full, int axis, int border) {
+    float worst = 0.f;
+    for (int y = border; y < HEIGHT - border; ++y) {
+      for (int x = border; x < WIDTH - border; ++x) {
+        const size_t index = static_cast<size_t>(y) * DISPLAY_WIDTH + x;
+        const size_t step = axis == 0 ? 1 : DISPLAY_WIDTH;
+        const float slope = 0.5f * (full[index + step][0] - full[index - step][0]);
+        worst = std::max(worst, std::abs(picture[index][0] - full[index][0]) / slope);
+      }
+    }
+    return worst;
+  };
+  const auto black_rig = [&](const std::vector<float>& depth) {
+    auto cards = MakeCardRig(build, DISPLAY_WIDTH, DISPLAY_HEIGHT, WIDTH, HEIGHT, depth);
+    cards.rig.gradient_ps = PixelShader("float4 main() : SV_Target { return float4(0, 0, 0, 1); }");
+    REQUIRE(frame_history::MakeTarget(device.Get(), DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, &cards.rig.light));
+    return cards;
+  };
+  for (const float resolution : {1.f, 2.f}) {
+    const int scale = resolution == 1.f ? 2 : 4;
+    const std::string where = std::string(build.name) + " " + STEP_NAMES[scale / 4] + ", ";
+    layer::half_resolution_row = 0.f;
+    UseSmallCards(true);
+    // The layer's depth, a random scene's.
+    {
+      std::mt19937 random(17);
+      std::uniform_real_distribution<float> unit(0.95f, 0.9995f);
+      std::vector<float> depth(PIXELS);
+      std::ranges::generate(depth, [&] { return unit(random); });
+      auto cards = black_rig(depth);
+      const Card cover = MakeCard({0.f, 0.f, WIDTH, HEIGHT}, 5.f, {0.7f, 0.6f, 0.5f, 0.6f}, SMOKE);
+      CardFrame(&cards, resolution, {&cover, 1});
+      const auto [exact, ties, texels] = LayerDepthRight(depth, DISPLAY_WIDTH, WIDTH, HEIGHT, scale);
+      Say("17d", exact + ties == texels, where + std::to_string(exact) + " of " + std::to_string(texels) + " depth texels the CPU's farthest (" + std::to_string(ties) + " float ties)");
+    }
+    // A flat wall, the smoke's colour a ramp from left to right, then from top to bottom; also smoothed, five still frames.
+    {
+      auto cards = black_rig(std::vector<float>(PIXELS, DepthAt(30.f)));
+      for (const int axis : {0, 1}) {
+        Card ramp = MakeCard({0.f, 0.f, WIDTH, HEIGHT}, 10.f, {}, SMOKE);
+        for (size_t corner = 0; corner < 4; ++corner) {
+          const bool end = (axis == 0 ? (corner & 1) : (corner & 2)) != 0;
+          const float value = end ? 1.f : -1.f;
+          ramp.colours[corner] = {value, value, value, 0.5f};
+        }
+        const auto full = CardFrame(&cards, 0.f, {&ramp, 1});
+        const float plain = shift(CardFrame(&cards, resolution, {&ramp, 1}), full, axis, 2 * scale);
+        layer::smoothing_row = 1.f;
+        const auto first = CardFrame(&cards, resolution, {&ramp, 1});
+        const float smoothed = shift(first, full, axis, 2 * scale);
+        size_t moved = 0;
+        for (int frame = 0; frame < 4; ++frame) {
+          const auto again = CardFrame(&cards, resolution, {&ramp, 1});
+          for (size_t pixel = 0; pixel < PIXELS; ++pixel) moved += std::memcmp(&again[pixel], &first[pixel], sizeof(Float4)) == 0 ? 0 : 1;
+        }
+        layer::smoothing_row = 0.f;
+        const std::string ramp_name = where + (axis == 0 ? "left to right" : "top to bottom");
+        Say("17r", plain <= 0.1f, ramp_name + ": at most " + std::to_string(plain) + " render pixels from Full's place");
+        Say("17s", smoothed <= 0.1f && moved == 0,
+            ramp_name + ", smoothed: at most " + std::to_string(smoothed) + ", " + std::to_string(moved) + " pixels changed in four still frames");
+      }
+    }
+    // The soft edge: a wall that runs away to the right, the smoke fading by its distance to it.
+    {
+      std::vector<float> depth(PIXELS);
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        depth[pixel] = DepthAt(14.f + 36.f * (static_cast<float>(pixel % DISPLAY_WIDTH) + 0.5f) / static_cast<float>(WIDTH));
+      }
+      auto cards = black_rig(depth);
+      const Card soft = MakeCard({0.f, 0.f, WIDTH, HEIGHT}, 10.f, {1.f, 1.f, 1.f, 0.5f}, SOFT);
+      const auto full = CardFrame(&cards, 0.f, {&soft, 1});
+      const float moved = shift(CardFrame(&cards, resolution, {&soft, 1}), full, 0, 2 * scale);
+      Say("17e", moved <= 0.25f, where + "soft edge: at most " + std::to_string(moved) + " render pixels from Full's place");
+    }
+  }
+  layer::half_resolution_row = 0.f;
+  frame_history::render_width = 0;
+  frame_history::render_height = 0;
+}
+
+// Small cards stay in the layer wherever their marks can't be made, and a second draw loses none of the first's.
+static void TestSmallCardsWiring(const LitBuild& build) {
+  constexpr UINT WIDTH = 128;
+  constexpr UINT HEIGHT = 96;
+  auto& runtime = layer::internal::runtime;
+  const std::array<Card, 2> drawn = {MakeCard({-22.f, -78.f, 278.f, 222.f}, 10.f, {0.7f, 0.6f, 0.5f, 0.6f}, SMOKE),
+                                     MakeCard({40.f, 40.f, 46.f, 46.f}, 5.f, {4.f, 2.f, 0.5f, 1.f}, SPARK)};
+  auto cards = MakeCardRig(build, WIDTH, HEIGHT, WIDTH, HEIGHT, std::vector<float>(static_cast<size_t>(WIDTH) * HEIGHT, DepthAt(30.f)));
+  const auto level = [&] { return runtime.objects.history.uploaded.small_level; };
+  layer::half_resolution_row = 0.f;
+  UseSmallCards(false);
+  const auto today = CardFrame(&cards, 1.f, drawn);
+  layer::half_resolution_row = 0.f;
+  UseSmallCards(true);
+  const auto marked = CardFrame(&cards, 1.f, drawn);
+  bool right = level() < NO_SMALL_CARDS && std::memcmp(marked.data(), today.data(), today.size() * sizeof(Float4)) != 0;
+  const auto as_today = [&](const char* name) {
+    const auto picture = CardFrame(&cards, 1.f, drawn);
+    const bool same = level() == NO_SMALL_CARDS && std::memcmp(picture.data(), today.data(), today.size() * sizeof(Float4)) == 0;
+    if (!same) std::printf("18a. %s: small level %g, or another picture than before\n", name, level());
+    right = right && same;
+  };
+  cards.bound_hash = 0x12345678;
+  as_today("a pixel shader not in the list");
+  cards.bound_hash = build.hash;
+  runtime.objects.edges_target.Reset();
+  runtime.objects.edges_again.Failed(runtime.frame);
+  layer::edges_row = 0.f;
+  layer::half_resolution_row = 1.f;
+  as_today("no target for the marks");
+  layer::edges_row = 1.f;
+  runtime.objects.edges_again = {};
+  // Nothing bound where the pictures are: no card shows, and none is left out.
+  cards.pictures_bound = false;
+  CardFrame(&cards, 1.f, drawn);
+  right = right && level() == NO_SMALL_CARDS;
+  cards.pictures_bound = true;
+  Say("18a", right, std::string(build.name) + ": another shader, no pictures, no target: every card in the layer, the picture as before");
+
+  // A second draw: a small card of one colour that no mark is under, 12 pixels wide.
+  const Card later = MakeCard({80.f, 60.f, 92.f, 72.f}, 5.f, {2.f, 1.f, 3.f, 0.5f}, SMOKE);
+  const auto full = CardFrame(&cards, 0.f, drawn, {&later, 1});
+  const auto both = CardFrame(&cards, 1.f, drawn, {&later, 1});
+  CardFrame(&cards, 1.f, drawn, {&later, 1});
+  const size_t middle = static_cast<size_t>(66) * WIDTH + 86;
+  const size_t in_spark = static_cast<size_t>(43) * WIDTH + 43;
+  const bool there = std::abs(both[middle][0] - full[middle][0]) <= full[middle][0] / 64.f;
+  const bool first_there = std::memcmp(&both[in_spark], &full[in_spark], sizeof(Float4)) == 0;
+  const size_t lines = LogCount("a second particle draw in a frame");
+  Say("18b", there && first_there && lines == 1,
+      std::string(build.name) + ": two draws: the second's small card " + std::to_string(both[middle][0]) + " (Full " + std::to_string(full[middle][0])
+          + "), the first's spark " + (first_there ? "Full's" : "not Full's") + ", " + std::to_string(lines) + " log line");
+  layer::half_resolution_row = 0.f;
+  CardFrame(&cards, 0.f, drawn);
+}
+
+static void TestCards() {
+  const std::array<LitBuild, 2> builds = {{{"0xACE33D5D", 0xACE33D5D, 4, 6, 3, __0xACE33D5D}, {"0xF5379F78", 0xF5379F78, 3, 5, 2, __0xF5379F78}}};
+  for (const LitBuild& build : builds) TestSmallCards(build);
+  TestTrueRatio(builds[0]);
+  TestSmallCardsWiring(builds[0]);
+  layer::half_resolution_row = 0.f;
+  UseSmallCards(false);
+  context->ClearState();
+}
+
 #endif
 
 // ---- --time: the passes on the hardware GPU at 4K (timestamps around them; median of 60 frames).
@@ -1919,11 +2520,20 @@ int main(int argc, char** argv) {
   const char* dump = nullptr;
   bool time = false;
   bool sheets_alone = false;
+  bool cards_alone = false;
   for (int index = 1; index < argc; ++index) {
     if (std::strcmp(argv[index], "--time") == 0) {
       time = true;
     } else if (std::strcmp(argv[index], "--sheets") == 0) {
       sheets_alone = true;
+    } else if (std::strcmp(argv[index], "--cards") == 0) {
+      cards_alone = true;
+#ifndef PARTICLE_TEST_WH3
+    } else if (std::strcmp(argv[index], "--lit") == 0 && index + 1 < argc) {
+      lit_folder = argv[++index];
+    } else if (std::strcmp(argv[index], "--wrong-slots") == 0) {
+      wrong_slots = true;
+#endif
     } else {
       dump = argv[index];
     }
@@ -1935,13 +2545,14 @@ int main(int argc, char** argv) {
 #else
   std::printf("Attila\n");
 #endif
-  if (!sheets_alone) TestResolve();
+  if (!sheets_alone && !cards_alone) TestResolve();
 #ifdef PARTICLE_TEST_WH3
   TestComposite(dump);
   TestHeldDraw();
 #else
-  if (!sheets_alone) TestLayer();
-  TestSheets();
+  if (!sheets_alone && !cards_alone) TestLayer();
+  if (!cards_alone) TestSheets();
+  if (!sheets_alone) TestCards();
 #endif
   if (time) TimePasses(dump);
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
