@@ -32,7 +32,8 @@
 // S1 whichever water a frame draws first, all ten, and the placed water before a river strip and before the sea. Planted fault 1, the map taken at
 //    the water's own slots: red with the placed water first.
 // S2 the game itself is the measure: its C64DB947 drawn with a battle frame's constants over a made atlas, by the same draw with a white map, against
-//    the bed shader's SunVisibility: >= 99.9 % of the pixels within 0.006 (the card's filter weights have 8 bits). View depth 2 to 900 m by the
+//    the bed shader's SunVisibility: >= 99.9 % of the pixels within 0.006 (the card's filter weights have 8 bits), the world moved so that the eye
+//    is its middle; where the frame was captured within 0.012 (the game's own world place at float32). View depth 2 to 900 m by the
 //    column: every cascade and both ways over. Again with two cascades, a bias of 50 m over one depth, bounds a tenth narrower. Planted: the next
 //    cascade (2), no way over to it (3), one tap (4), no fade at the end (5), no bias (6), no bounds (12).
 // S3 the frame: no sun draw in it: lit, whatever the last one kept (7: the frame not asked); a sun draw without a map; the plain filter's sea behind
@@ -710,7 +711,6 @@ void GameSunTests(const fs::path& source_folder, const fs::path& game_shaders) {
   const auto single = [](const std::array<float, 4>& texel) { return ViewOf(Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, texel.data(), 16).Get()); };
   const auto normal_view = single(normal);
   const auto colour_view = single(COLOUR);
-  const auto camera_constants = Constants(camera.data(), sizeof(camera));
   const auto lighting_constants = Constants(lighting.data(), sizeof(lighting));
   constexpr D3D11_SAMPLER_DESC POINT = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
                                         .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
@@ -733,7 +733,7 @@ void GameSunTests(const fs::path& source_folder, const fs::path& game_shaders) {
   Must(device->CreateRenderTargetView(picture.Get(), nullptr, target.GetAddressOf()), "a target");
   Must(device->CreateUnorderedAccessView(picture.Get(), nullptr, storage.GetAddressOf()), "a storage view");
   using Pixels = std::vector<std::array<float, 4>>;
-  const auto game = [&](const ComPtr<ID3D11ShaderResourceView>& map, const ComPtr<ID3D11Buffer>& shadow) {
+  const auto game = [&](const ComPtr<ID3D11ShaderResourceView>& map, const ComPtr<ID3D11Buffer>& shadow, const ComPtr<ID3D11Buffer>& camera_constants) {
     context->ClearState();
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     constexpr D3D11_VIEWPORT VIEWPORT = {.Width = W, .Height = H, .MaxDepth = 1.f};
@@ -753,11 +753,14 @@ void GameSunTests(const fs::path& source_folder, const fs::path& game_shaders) {
   };
 
   // The bed shader with its last step taken off: SunVisibility at each pixel of the depth picture.
-  light::internal::Constants own = {.view_texels = {static_cast<float>(W), static_cast<float>(H)}, .inverse_bed_size = {1.f / W, 1.f / H}, .eye = seen.position, .sun_visibility = 2};
-  own.clip_to_eye = twattila::frame_history::Stored(*twattila::frame_history::Inverse(twattila::frame_history::UploadedRowsFromEye(seen)));
-  const auto own_constants = Constants(&own, sizeof(own));
+  const auto own_constants_of = [](const aa::internal::Camera& from) {
+    light::internal::Constants own = {.view_texels = {static_cast<float>(W), static_cast<float>(H)}, .inverse_bed_size = {1.f / W, 1.f / H}, .eye = from.position, .sun_visibility = 2};
+    own.clip_to_eye = twattila::frame_history::Stored(*twattila::frame_history::Inverse(twattila::frame_history::UploadedRowsFromEye(from)));
+    return Constants(&own, sizeof(own));
+  };
   const auto bed_bytes = Load<char>(source_folder / "water_light_bed.cs_5_0.hlsl");
-  const auto ours = [&](const ComPtr<ID3D11ShaderResourceView>& map, const ComPtr<ID3D11Buffer>& shadow, const std::string& old_text, const std::string& new_text) {
+  const auto ours = [&](const ComPtr<ID3D11ShaderResourceView>& map, const ComPtr<ID3D11Buffer>& shadow, const ComPtr<ID3D11Buffer>& own_constants, const std::string& old_text,
+                        const std::string& new_text) {
     std::string source(bed_bytes.begin(), bed_bytes.end());
     if (!old_text.empty()) {
       const size_t at = source.find(old_text);
@@ -783,8 +786,8 @@ void GameSunTests(const fs::path& source_folder, const fs::path& game_shaders) {
     context->ClearState();
     return Read<std::array<float, 4>>(picture_view.Get());
   };
-  // The share of the judged pixels within 0.006, in per cent; negative: the game's own draw shows too little.
-  const auto share = [](const Pixels& shaded, const Pixels& clear, const Pixels& visibility) {
+  // The share of the judged pixels within `bar`, in per cent; negative: the game's own draw shows too little.
+  const auto share = [](const Pixels& shaded, const Pixels& clear, const Pixels& visibility, float bar = 0.006f) {
     size_t judged = 0;
     size_t right = 0;
     size_t half = 0;
@@ -793,7 +796,7 @@ void GameSunTests(const fs::path& source_folder, const fs::path& game_shaders) {
       const float truth = shaded[at][0] / clear[at][0];
       ++judged;
       half += (truth > 0.01f && truth < 0.99f) ? 1 : 0;
-      right += (std::abs(visibility[at][0] - truth) <= 0.006f) ? 1 : 0;
+      right += (std::abs(visibility[at][0] - truth) <= bar) ? 1 : 0;
     }
     return (2 * judged > clear.size() && half > 10000) ? (100. * static_cast<double>(right) / static_cast<double>(judged)) : -1.;
   };
@@ -806,20 +809,44 @@ void GameSunTests(const fs::path& source_folder, const fs::path& game_shaders) {
   constexpr const char* OVER = "if (over > 0.f) visibility";
   constexpr std::array<Fault, 4> FAULTS = {{
       {.name = "2, the next cascade", .old_text = "const uint cascade = uint(dot(", .new_text = "const uint cascade = 1u + uint(dot("},
-      {.name = "3, no way over to the next cascade", .old_text = OVER, .new_text = "if (last && over > 0.f) visibility"},
+      {.name = "3, no way over to the next cascade", .old_text = OVER, .new_text = "if (over > 0.f && (last || bed.w < 0.f)) visibility"},
       {.name = "4, one tap", .old_text = "light += float(3 - abs(x) - abs(y)) *", .new_text = "light += ((x == 0 && y == 0) ? 15.f : 0.f) *"},
       {.name = "5, no fade at the last cascade's end", .old_text = OVER, .new_text = "if (!last && over > 0.f) visibility"},
   }};
   constexpr std::array<Fault, 1> NO_BIAS = {{{.name = "6, no bias", .old_text = " - game_shadow[35].xyz * game_shadow[34].z", .new_text = ""}}};
   constexpr std::array<Fault, 1> NO_BOUNDS = {{{.name = "12, no bounds", .old_text = "if (any(at.xy < bounds.xy) || any(at.xy > bounds.zw)) return 1.f;", .new_text = ""}}};
   const auto run = [&](const char* name, const ComPtr<ID3D11ShaderResourceView>& map, const std::array<float, 45 * 4>& constants, std::span<const Fault> faults) {
-    const auto shadow = Constants(constants.data(), sizeof(constants));
-    const auto shaded = game(map, shadow);
-    const auto clear = game(white, shadow);
-    const double right = share(shaded, clear, ours(map, shadow, "", ""));
+    // The captured place in the world: the game's inverse there is rounded to float32, ours is from the eye (frame_history.hpp Inverse), so the two
+    // read the map up to .07 texels apart (a shade of .03): .14 % of the pixels are over .006, .005 % over .012.
+    const auto captured_shadow = Constants(constants.data(), sizeof(constants));
+    const auto captured_camera = Constants(camera.data(), sizeof(camera));
+    const double captured_right =
+        share(game(map, captured_shadow, captured_camera), game(white, captured_shadow, captured_camera), ours(map, captured_shadow, own_constants_of(seen), "", ""), 0.012f);
+    Bar(captured_right >= 99.9, std::format("S2 {}, where the frame was captured: {:.3f} % of the pixels have the game's own shade within .012", name, captured_right));
+    // The same world with the eye at its middle, where both ways are exact.
+    std::array<double, 3> way;
+    for (size_t axis = 0; axis < 3; ++axis) way[axis] = camera[axis];
+    const auto from_the_eye = [&way](auto& floats, size_t row) {
+      floats[(row * 4) + 3] = static_cast<float>(floats[(row * 4) + 3] + (floats[row * 4] * way[0]) + (floats[(row * 4) + 1] * way[1]) + (floats[(row * 4) + 2] * way[2]));
+    };
+    auto near_camera = camera;
+    auto near_shadow = constants;
+    for (size_t row = 9; row < 13; ++row) from_the_eye(near_camera, row);
+    for (size_t row = 2; row < 18; ++row) from_the_eye(near_shadow, row);
+    std::fill_n(near_camera.begin(), 3, 0.f);
+    aa::internal::Camera near_seen = {.valid = true};
+    std::copy_n(near_camera.begin() + (9 * 4), 16, near_seen.view_projection.begin());
+    const auto inverse = twattila::frame_history::Stored(*twattila::frame_history::Inverse(twattila::frame_history::UploadedRowsFromEye(near_seen)));
+    std::ranges::copy(inverse, near_camera.begin() + (21 * 4));
+    const auto shadow = Constants(near_shadow.data(), sizeof(near_shadow));
+    const auto camera_constants = Constants(near_camera.data(), sizeof(near_camera));
+    const auto own_constants = own_constants_of(near_seen);
+    const auto shaded = game(map, shadow, camera_constants);
+    const auto clear = game(white, shadow, camera_constants);
+    const double right = share(shaded, clear, ours(map, shadow, own_constants, "", ""));
     Bar(right >= 99.9, std::format("S2 {}: {:.3f} % of the pixels have the game's own shade", name, right));
     for (const Fault& fault : faults) {
-      const double caught = share(shaded, clear, ours(map, shadow, fault.old_text, fault.new_text));
+      const double caught = share(shaded, clear, ours(map, shadow, own_constants, fault.old_text, fault.new_text));
       Bar(caught >= 0. && caught < 99.9, std::format("S2 {}, planted fault {}, must be red: {:.3f} %", name, fault.name, caught));
     }
   };
@@ -930,7 +957,8 @@ void SunFrameTests(const fs::path& source_folder) {
   start(PLAIN_SEA);
   must("S3 6583F5D8 behind 4816852C", frame(PLAIN_SEA, [&] { KeepSun(sun_map, nullptr, PLAIN_SUN_DRAW); }, LeftHalfKeeps));
 
-  // S6: what is held.
+  // S6: what is held (S3's last map is let go first).
+  light::OnPresent();
   const auto holders = [](ID3D11View* view) {
     view->AddRef();
     return view->Release();
