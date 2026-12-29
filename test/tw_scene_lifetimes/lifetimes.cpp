@@ -36,6 +36,7 @@ enum class Word {
   BACK,         // a thing's memory is given back
   WRITE,        // this trace builds into a thing that an earlier trace built into too (a set in turns, a refit)
   DROP,         // everything put away goes at once (the scene object ends): the card has to be past `request`
+  CLOSE,        // the textures of a size go: no request asks a scene of before any more, what was put away may go now or as ever; as DROP the card
 };
 
 struct Event {
@@ -107,7 +108,7 @@ Verdict Check(const std::vector<Event>& events) {
   std::map<std::string, Hold> held;
   std::map<std::string, uint64_t> written;  // the scene each reused thing was built for last
   uint64_t lost_scene = UINT64_MAX;
-  uint64_t dropped_scene = 0;  // the newest one at the last drop: it and all before it are gone
+  uint64_t dropped_scene = 0;  // the newest one at the last drop or close: nobody may ask it or one before it
   uint64_t sent = 0;  // the newest request
   size_t order = 0;
   const auto broke = [&](Rule rule, const std::string& what) {
@@ -130,7 +131,7 @@ Verdict Check(const std::vector<Event>& events) {
     }
     const uint64_t newest = (traces.empty() ? 0 : traces.back().scene);
     if (event.word == Word::BEGIN || event.word == Word::REQUEST) sent = event.request;
-    if (event.done != 0 && event.done != LOST && (event.word == Word::BEGIN ? event.done >= sent : event.done > (event.word == Word::DROP ? event.request : sent))) {
+    if (event.done != 0 && event.done != LOST && (event.word == Word::BEGIN ? event.done >= sent : event.done > (event.word == Word::DROP || event.word == Word::CLOSE ? event.request : sent))) {
       broke(AHEAD, std::format("{} done at request {}", event.done, sent));
     }
     switch (event.word) {
@@ -173,10 +174,11 @@ Verdict Check(const std::vector<Event>& events) {
         }
         const uint64_t scene = hold->second.scene;
         const std::optional<Trace> over = SceneOver(traces, scene);
+        const bool closed = scene <= dropped_scene;  // by a close: a drop takes its holds with it
         const std::string what = std::format("{} of scene {} in trace {}, request {} done", event.thing, scene, newest, event.done);
-        if (!over.has_value()) {
+        if (!over.has_value() && !closed) {
           broke((newest == scene) ? EARLY_THIS : EARLY_LAST, what);
-        } else if (event.done < over->request - 1) {
+        } else if (!closed && event.done < over->request - 1) {
           broke(CARD_BUSY, what);
         }
         held.erase(hold);
@@ -187,6 +189,10 @@ Verdict Check(const std::vector<Event>& events) {
         verdict.dropped += static_cast<uint32_t>(held.size());
         held.clear();
         written.clear();
+        lost_scene = dropped_scene = newest;
+        break;
+      case Word::CLOSE:
+        if (event.done < event.request) broke(CARD_BUSY, std::format("a close with request {} still running, {} done", event.request, event.done));
         lost_scene = dropped_scene = newest;
         break;
     }
@@ -250,9 +256,9 @@ bool Read(std::istream& log, Objects* objects, std::string* why) {
       } else {
         event.word = Word::WRITE;
       }
-    } else if (word == "drop") {
+    } else if (word == "drop" || word == "close") {
       words >> event.request >> event.done;
-      event.word = Word::DROP;
+      event.word = (word == "drop" ? Word::DROP : Word::CLOSE);
     } else {
       right = false;
     }
@@ -292,6 +298,9 @@ void Write(uint32_t object, const std::vector<Event>& events, std::ostream* log)
         break;
       case Word::DROP:
         *log << std::format("drop {} {}\n", event.request, event.done);
+        break;
+      case Word::CLOSE:
+        *log << std::format("close {} {}\n", event.request, event.done);
         break;
     }
   }
@@ -594,6 +603,33 @@ int SelfTest() {
     const bool right = readable && (said ? verdict.Passes() : (verdict.broken[WRITTEN_OVER] == 1));
     failures += right ? 0 : 1;
     std::printf("%s a last scene given up in its trace, %s\n", right ? "PASS" : "FAIL", said ? "said: a right log" : "not said: caught by its rule");
+  }
+  // The size changes behind trace 2, which kept scene 1: the last trace's top level goes at once, the static thing with the next trace.
+  constexpr const char* CLOSE_LOG =
+      "[life 1] begin 1 off 1 0\n[life 1] begin 2 keep 2 1\n[life 1] request 3 torches 2 1\n[life 1] held blas 7 2\n[life 1] close 3 3\n"
+      "[life 1] held top 8 2\n[life 1] back top 8 3\n[life 1] begin 3 off 4 3\n[life 1] back blas 7 3\n[life 1] request 5 torches 3 0\n";
+  constexpr struct {
+    const char* what;
+    const char* line;
+    const char* fault;
+    Rule rule;  // RULES: a right log
+  } CLOSES[] = {
+      {"said: a right log", "", "", RULES},
+      {"not said: caught by its rule", "[life 1] close 3 3\n", "", EARLY_THIS},
+      {"with the card still running", "close 3 3", "close 3 2", CARD_BUSY},
+      {"its last trace's scene kept by the next", "begin 3 off", "begin 3 keep", KEPT_NOTHING},
+      {"a request without a trace behind it", "[life 1] begin 3 off 4 3\n[life 1] back blas 7 3\n[life 1] request 5 torches 3 0\n", "[life 1] request 4 torches 2 0\n", ASKED_OVER},
+  };
+  for (const auto& [what, line, fault, rule] : CLOSES) {
+    std::string text = CLOSE_LOG;
+    text.replace(text.find(line), std::string_view(line).size(), fault);
+    std::stringstream log(text);
+    Objects read;
+    const bool readable = Read(log, &read, &why);
+    const Verdict verdict = Check(read[1]);
+    const bool right = readable && (rule == RULES ? verdict.Passes() : verdict.broken[rule] != 0);
+    failures += right ? 0 : 1;
+    std::printf("%s a change of size, %s\n", right ? "PASS" : "FAIL", what);
   }
   std::printf(failures == 0 ? "ALL PASSED\n" : "FAILED\n");
   return failures == 0 ? 0 : 1;

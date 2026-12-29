@@ -24,6 +24,7 @@ one buffer among its sets, and they go in the same statement as their array.
 | `back <kind> <id> <done>` | its memory is really gone: written by the thing's own end (below), whatever path let it go. It may stand before the trace's `begin` line |
 | `write <kind> <id>` | this trace builds into a structure or a set that an earlier trace built into too: the cluster set and the top level in turns, the units' structure, a refit |
 | `drop <request> <done>` | the object ends: everything put away goes at once. `request`: its newest one. After the wait for the card; the object writes nothing after it (its last things end now) |
+| `close <request> <done>` | the size changes: the textures of the old one go, so no request asks a scene of before any more and the next trace keeps none. Last frame's scene goes at once behind it, everything else as ever. `request`: its newest one, `done` read after the wait for the card |
 
 A kind is one word: `blas`, `micromaps`, `units`, `top`, `clusters`.
 

@@ -50,6 +50,10 @@ HOLDERS = {
     'void GiveLastSceneBack(': ('HoldByScene("top"', 'HoldByScene("clusters", {.resource', 'HoldByScene("clusters", {.heaps', 'HoldByScene("units"'),
 }
 
+# Close lets last frame's scene go itself, with the card done and said so: these lines of its body, in this order.
+CLOSE = ('  void Close() {', 'WaitForGpuBeforeRelease(', 'std::format("close {} {}"', 'last_scene_coming_ = last_scene_making_.get();', 'GiveLastSceneBack();', 'scene_turn_ = 0;',
+         'std::erase_if(held_by_scene_,', 'std::erase_if(releases_, &Release::last_scene);', 'ForgetLastScene();')
+
 
 def main() -> int:
     lines = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').splitlines()
@@ -84,6 +88,12 @@ def main() -> int:
             seen += 1
             if not any(call in line for line in code[start + 1:end]):
                 wrong.append(f'{start + 1}: {holder} without {call}')
+    text = '\n'.join(code)
+    start = text.find(CLOSE[0])
+    places = [text.find(line, max(start, 0), text.find('\n  }', start)) for line in CLOSE]
+    seen += 1
+    if -1 in places or places != sorted(places):
+        wrong.append(f'Close: {[line for line, place in zip(CLOSE, places) if place == -1] or "order"}')
     print(f"{'FAIL' if wrong else 'PASS'} let_go: {seen} places, {len(wrong)} without a hold", *wrong, sep='\n  ')
     return 1 if wrong else 0
 

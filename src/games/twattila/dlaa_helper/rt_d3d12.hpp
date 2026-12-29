@@ -3275,6 +3275,18 @@ class RtScene12 {
 
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (life_) life_->Line(std::format("close {} {}", own_value_, own_fence_->GetCompletedValue()));
+#endif
+    // Last frame's scene goes here, with the card done, and with it what its worker still makes or what left before: a trace or two later the
+    // torches' memory of the new size would be looked for beside it, and refused. A trace comes before anything asks a scene again.
+    if (last_scene_making_.valid()) {
+      last_scene_coming_ = last_scene_making_.get();
+    }
+    GiveLastSceneBack();
+    scene_turn_ = 0;
+    std::erase_if(held_by_scene_, [](const SceneHold& hold) { return hold.release.last_scene; });
+    std::erase_if(releases_, &Release::last_scene);
     ForgetLastScene();
 #if defined(RENODX_RRG)
     // Before the shared textures: AMD's contexts and what they read go to its library, which ends them (the card is done with them).
