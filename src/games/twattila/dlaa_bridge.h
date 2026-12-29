@@ -242,6 +242,9 @@ constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
 // Torch Light Quality, three bits beside RT_DI_LIGHTS (no version of their own: an older helper ignores them): which of RTXDI's presets the
 // torches' passes run, by rt_di_presets.hpp TorchQuality's numbers; 0: the torches' own set, as before the bits.
 constexpr uint32_t RT_DI_TORCH_QUALITY_SHIFT = 16;
+// Torch Lists, two bits beside RT_DI_LIGHTS (as those, no version of their own): how many torches each tile of the screen keeps for NEE-AT,
+// which picks where RTXDI's passes do not; 0 Low, 1 High, 2 Ultra (rt_neeat_host.hpp NEEAT_LIST_SIZES).
+constexpr uint32_t RT_DI_TORCH_LISTS_SHIFT = 19;
 constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
 // NVIDIA's fog march (v90, a trace request's, with RT_FOG_SHADOWS; dlaa_helper/rt_fog_march.hlsl): the helper marches the fog into
 // Shared::rt_fog_march and answers RT_DI_OK_VOLUME. Until RT_VOLUME_ANSWER_FRAMES requests in a row have run it, and in any request it

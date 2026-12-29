@@ -98,6 +98,7 @@ constexpr const char* BOUNCES = "PathTracingBounces";
 constexpr const char* SHADOWS = "RayTracedSunShadows";
 constexpr const char* UPDATES = "RayTracedSharcUpdates";
 constexpr const char* TORCHES = "RayTracedTorchQuality";
+constexpr const char* LISTS = "RayTracedTorchLists";
 constexpr const char* EXACT = "RayTracedNrdExact";
 constexpr const char* CAUSTICS = "WaterCaustics";
 constexpr const char* JOINED = "RayTracedSharcDepth";  // the row that joins in the made-up newer table; no shipped table has it
@@ -884,17 +885,27 @@ static bool RestirPt() {
   game.Move(LEVEL_HIGH);
   EXPECT(game.Value(RR) == 1.f && game.Value("PathTracedUnifiedQuality") == 1.f && game.Shown() == "High");
   // Torch Light Quality: ReSTIR PT's torches are RTXDI's at every light count; in the hybrid only the game's light with a counted list.
+  // Torch Lists: for NVIDIA's NEE-AT, which lights the torches wherever RTXDI does not. No level writes it.
   EXPECT(game.Value(TORCHES) == 0.f && game.Row(TORCHES)->is_enabled());
+  EXPECT(game.Value(LISTS) == 0.f && !game.Row(LISTS)->is_enabled() && core::SettingsOf(game.rays, game.aa, 1.f).torch_lists == 0u);
+  game.Set(LISTS, 2.f);
+  EXPECT(game.Shown() == "High" && core::SettingsOf(game.rays, game.aa, 1.f).torch_lists == 2u);
   game.Move(LEVEL_ULTRA);
+  EXPECT(game.Value(LISTS) == 2.f);
   EXPECT(game.Value(TORCHES) == 2.f && game.Shown() == "Ultra" && core::SettingsOf(game.rays, game.aa, 1.f).torch_quality == 4u);
   game.Press("RT/PT");
   EXPECT(game.Value(TORCHES) == 0.f && game.Shown() == "High" && !game.Row(TORCHES)->is_enabled());
+  game.Set("RayTracedTorchDi", 0.f);
+  EXPECT(!game.Row(LISTS)->is_enabled());
   game.Set("RayTracedTorchDi", 1.f);
   for (const auto& [look, count, works] : {std::tuple{1.f, 2.f, true}, std::tuple{1.f, 3.f, false}, std::tuple{0.f, 2.f, false}}) {
     game.Set("RayTracedTorchLight", look);
     game.Set("RayTracedLightCount", count);
-    EXPECT(game.Row(TORCHES)->is_enabled() == works);
+    EXPECT(game.Row(TORCHES)->is_enabled() == works && game.Row(LISTS)->is_enabled() == !works);
   }
+  game.Set(RR, 0.f);
+  EXPECT(!game.Row(LISTS)->is_enabled());
+  game.Set(RR, 1.f);
   game.Press("RT/PT");
   // Low first, then ReSTIR PT by hand, or the other way round: the same page.
   page::ChooseGi(b, page::GI_PATHS);

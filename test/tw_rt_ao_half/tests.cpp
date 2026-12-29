@@ -150,8 +150,9 @@ struct CutRule {
     struct State {
       bool forgotten = false;
       void Forget() { forgotten = true; }
-      bool StartsOver(uint32_t, uint32_t, uint32_t) const { return forgotten; }
+      bool StartsOver(uint32_t, uint32_t, uint32_t, uint32_t) const { return forgotten; }
     } state;
+    uint32_t ListSize() const { return 0; }
   };
   static bool NeeatGoesOn(const dlaa_bridge::Shared& shared) {
     constexpr uint32_t frame = 7;

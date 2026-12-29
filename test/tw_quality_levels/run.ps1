@@ -95,6 +95,8 @@ $mutants = @(
   @{ N = 36; Gate = 3; File = 'graphics_page.hpp'; What = 'the row live at a Low that took nothing'; Anchor = 'inline int CurrentLevel('; Edit = 'inline int CurrentLevel(' },
   @{ N = 37; Gate = 5; File = 'graphics_page.hpp'; What = 'Torch Light Quality live beside real torches'; Anchor = '&& !real && b.rt->light_count != 3.f;'
      Edit = '&& (!real || tw_level_mutant == 37) && b.rt->light_count != 3.f;' },
+  @{ N = 69; Gate = 5; File = 'graphics_page.hpp'; What = 'Torch Lists live where RTXDI picks the torches'; Anchor = '&& !TorchQualityActs(b, reconstructs, restir_pt);'
+     Edit = '&& (tw_level_mutant == 69 || !TorchQualityActs(b, reconstructs, restir_pt));' },
   @{ N = 68; Gate = 3; File = 'graphics_page.hpp'; What = 'NRD Exact Light unseen without a level'; Anchor = 'if (key == "RayTracedNrdExact") {'
      Edit = 'if (key == "RayTracedNrdExact" && tw_level_mutant != 68) {' },
   @{ N = 31; Gate = 3; File = 'graphics_page.hpp'; What = 'the places made anew under a held mouse'; Anchor = 'if (!held) {'

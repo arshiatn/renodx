@@ -149,9 +149,15 @@ class Device {
       std::memcpy(rows.data() + y * footprint.Footprint.RowPitch, static_cast<const uint8_t*>(data) + y * desc.Width * texel_size, desc.Width * texel_size);
     }
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
-    footprint.Offset = Stage(rows.data(), rows.size());
-    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = slots_[slot_].staging.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+    ComPtr<ID3D12Resource> own;  // too large for the list's upload memory
+    if (rows.size() > STAGING_BYTES) {
+      own = Upload(rows.data(), rows.size());
+    } else {
+      footprint.Offset = Stage(rows.data(), rows.size());
+    }
+    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = (own ? own : slots_[slot_].staging).Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    if (own) Finish();
   }
 
   template <typename T>

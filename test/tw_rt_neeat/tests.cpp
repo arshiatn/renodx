@@ -20,7 +20,11 @@
 // Faults (each must fail the part named) in the bridge, the shaders, the host's steps, constants and maps.
 // A mean whose error is over its limit is UNJUDGED: the run then ends with 3, never in PASS.
 // 6. rt_path.cs_6_5.hlsl's reflections: the weight of their votes with NVIDIA's material on the light, and that no vote changes the light.
-// tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> [parts, all: 123456]
+// 7. Torch Lists at High and Ultra (rt_neeat_host.hpp NEEAT_LIST_SIZES): 2, 3 and 5 with each, every tile's list at three render sizes, the
+//    noise by the number of torches; and at each size the request's form (rt_neeat.hlsli without NEEAT_QUALITY_PRESET) against NVIDIA's
+//    names compiled in, bit by bit. NVIDIA room: none, her rooms (RTXPT RegressionTesting, vk_gltf_renderer, Khronos') show the light of a
+//    choice, never a list, and the light must be the same whichever is chosen.
+// tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> [parts, all: 1234567]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -81,6 +85,11 @@ constexpr float ZOOM_Y = 1.5f;
 constexpr float NEAR_PLANE = 0.1f;
 constexpr NeeatSettings NO_FILTER = {.firefly_filter = false};
 constexpr uint32_t BALANCED = 2;  // of NEEAT_PICKS
+// Torch Lists' sizes, by hand [NV: NEEATConfig.h:36-50 TILE_SIZE, LOCAL_PROXY_COUNT, WINDOW_SIZE].
+constexpr std::array<NeeatListSize, 3> SIZES = {{{8, 128}, {8, 256}, {6, 512}}};
+constexpr std::array<uint32_t, 3> WINDOWS = {8, 10, 10};
+constexpr std::array<const char*, 3> SIZE_NAMES = {"Low", "High", "Ultra"};
+constexpr uint32_t REQUESTED = 3;  // not compiled in: a build asks the request
 
 NeeatView ViewOf(uint64_t trace, uint32_t width, uint32_t height, size_t lights, float middle_grey = 0.18f, uint32_t dlss_mode = BALANCED) {
   // Looking along +z, a reversed depth without a far plane.
@@ -146,8 +155,8 @@ std::string Faulty(const Paths& paths, const std::string& file, const std::strin
 }
 
 // The flags of a shader that picks (rt_neeat.hlsli, Build).
-std::vector<std::string> PickFlags(const Paths& paths, NeeatPickCounts picks) {
-  return {"-D", "TARGET_D3D12", "-I", paths.rtxdi, "-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-D", std::format("RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT={}", picks.candidates), "-D", std::format("RTXPT_NEE_FULL_SAMPLE_COUNT={}", picks.rays)};
+std::vector<std::string> PickFlags(const Paths& paths, NeeatPickCounts picks, uint32_t list_size = 0) {
+  return {"-D", "TARGET_D3D12", "-I", paths.rtxdi, "-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-D", std::format("RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT={}", picks.candidates), "-D", std::format("RTXPT_NEE_FULL_SAMPLE_COUNT={}", picks.rays), "-D", std::format("NEEAT_QUALITY_PRESET={}", list_size)};
 }
 
 // What a fault changes of a frame: its steps and constants, or the maps left as if no torch had moved.
@@ -159,8 +168,8 @@ struct HostFault {
 // NVIDIA's passes at one render size, over rt_neeat_host.hpp.
 class Lists {
  public:
-  Lists(gpu::Device* gpu, const Paths& paths, uint32_t width, uint32_t height) : gpu_(gpu), width_(width), height_(height) {
-    for (const NeeatResource& resource : NeeatResources(width, height)) {
+  Lists(gpu::Device* gpu, const Paths& paths, uint32_t width, uint32_t height, uint32_t list_size = 0) : size(list_size), gpu_(gpu), width_(width), height_(height) {
+    for (const NeeatResource& resource : NeeatResources(width, height, list_size)) {
       const bool texture = resource.kind == NeeatResource::Kind::TEXTURE;
       made_[resource.name] = texture ? gpu->Texture(resource.width, resource.height, resource.format) : gpu->Buffer(uint64_t{resource.width} * resource.stride);
       views[resource.name] = {made_[resource.name].Get(), resource.format, resource.width, resource.stride};
@@ -172,18 +181,24 @@ class Lists {
     const std::vector<uint32_t> motion(size_t{width} * height, 0);
     gpu->WriteTexture(made_["t_motionVectors"].Get(), motion.data(), 4);
     gpu->Execute();
-    const std::vector<std::string> flags = {"-Zsb", "-D", "RTXPT_SHADER_DEBUG=0", "-D", "NEEAT_QUALITY_PRESET=0", "-D", "TARGET_D3D12", "-I", paths.donut};
-    // Every pass of a frame with votes.
+    // Every pass of a frame with votes; three of them have a build for each size of the lists (build.ps1), the rest Low's.
     NeeatState state;
-    state.Begin(ViewOf(1, width, height, 1), {});
+    state.Begin(ViewOf(1, width, height, 1), {.list_size = list_size});
     state.LateRan();
-    const NeeatFrame frame = state.Begin(ViewOf(2, width, height, 1), {});
+    const NeeatFrame frame = state.Begin(ViewOf(2, width, height, 1), {.list_size = list_size});
     for (const auto* steps : {&frame.early, &frame.late}) {
       for (const NeeatStep& step : *steps) {
         if (step.entry == nullptr) continue;
         gpu::Pass& pass = passes_[step.entry];
-        pass = gpu->Compile(paths.rtxpt + "\\Rtxpt\\Shaders\\Libraries\\LightsBaker\\LightsBaker.hlsl", step.entry, flags);
+        const std::string_view entry = step.entry;
+        const bool sized = entry == "ProcessFeedbackHistoryP1b" || entry == "ProcessFeedbackHistoryP2" || entry == "ProcessFeedbackHistoryP3";
+        pass = gpu->Compile(paths.rtxpt + "\\Rtxpt\\Shaders\\Libraries\\LightsBaker\\LightsBaker.hlsl", step.entry, {"-Zsb", "-D", "RTXPT_SHADER_DEBUG=0", "-D", std::format("NEEAT_QUALITY_PRESET={}", sized ? list_size : 0), "-D", "TARGET_D3D12", "-I", paths.donut});
         gpu->Bind(&pass, views);
+        // P3 has half as many threads as a list has places (LightsBaker.hlsl:2189).
+        if (UINT threads = 0; entry == "ProcessFeedbackHistoryP3") {
+          pass.reflection->GetThreadGroupSize(&threads, nullptr, nullptr);
+          if (threads * 2 != SIZES[list_size].places) Report(false, std::format("NVIDIA's {} has {} places, not {}", SIZE_NAMES[list_size], threads * 2, SIZES[list_size].places));
+        }
         // Each binding is one the host names, at its register, or one of the null ones.
         gpu::Device::ForEachBinding(pass, [&](const D3D12_SHADER_INPUT_BIND_DESC& bind) {
           const std::string name = bind.Name;
@@ -204,13 +219,15 @@ class Lists {
       records.push_back(PackTorch(torch.light, torch.colour, torch.kind));
     }
     const std::vector<nvidia::PolymorphicLightInfoEx> records_ex(torches.size(), nvidia::PolymorphicLightInfoEx::empty());
-    if (state.StartsOver(trace, width_, height_)) last_places_.clear();
+    if (state.StartsOver(trace, width_, height_, size)) last_places_.clear();
     MatchLights(places, last_places_, &maps);
     if (fault.maps_by_index) {
       for (uint32_t light = 0; light < maps.current_to_previous.size(); ++light) maps.current_to_previous[light] = (light < last_places_.size()) ? light : NO_MATCHING_LIGHT;
       for (uint32_t light = 0; light < maps.previous_to_current.size(); ++light) maps.previous_to_current[light] = (light < places.size()) ? light : NO_MATCHING_LIGHT;
     }
-    frame = state.Begin(ViewOf(trace, width_, height_, torches.size(), middle_grey, dlss_mode), settings);
+    NeeatSettings sized = settings;
+    sized.list_size = size;
+    frame = state.Begin(ViewOf(trace, width_, height_, torches.size(), middle_grey, dlss_mode), sized);
     if (fault.frame) fault.frame(&frame);
     last_places_ = places;
     gpu_->Write(made_["u_controlBuffer"].Get(), &frame.control, sizeof(frame.control));
@@ -239,6 +256,14 @@ class Lists {
 
   ID3D12Resource* Get(const char* name) { return made_.at(name).Get(); }
 
+  // Every tile's list.
+  std::vector<uint32_t> Tiles() {
+    const NeeatListSize& own = SIZES[size];
+    return gpu_->Read<uint32_t>(Get("u_localSamplingBuffer"), size_t{(width_ + own.tile - 1) / own.tile + 1} * ((height_ + own.tile - 1) / own.tile + 1) * own.places);
+  }
+  std::string Name() const { return (size == 0) ? "" : std::format("Torch Lists {}: ", SIZE_NAMES[size]); }
+
+  const uint32_t size;  // the row of SIZES
   NeeatState state;
   NeeatFrame frame = {};
   LightMaps maps;
@@ -257,20 +282,50 @@ class Lists {
 };
 
 void PartHost(const Paths& paths) {
-  NeeatState state;
-  std::array<uint32_t, 64> seen = {};
-  bool jitter_follows = true;
-  nvidia::uint2 last = {};
-  for (uint64_t trace = 1; trace <= 1024; ++trace) {
-    const NeeatFrame frame = state.Begin(ViewOf(trace, 200, 100, 10), {});
-    state.LateRan();
-    const nvidia::uint2 jitter = frame.control.LocalSamplingTileJitter;
-    jitter_follows = jitter_follows && jitter.x < 8 && jitter.y < 8 && frame.control.LocalSamplingTileJitterPrev.x == last.x && frame.control.LocalSamplingTileJitterPrev.y == last.y;
-    if (jitter.x < 8 && jitter.y < 8) ++seen[jitter.y * 8 + jitter.x];
-    last = jitter;
+  // `moved_by`: the size whose moves the host makes, another one than the lists' for a fault.
+  const auto moves = [](uint32_t size, uint32_t moved_by) {
+    const uint32_t tile = SIZES[size].tile;
+    NeeatState state;
+    std::vector<uint32_t> seen(size_t{tile} * tile, 0);
+    bool follows = true;
+    nvidia::uint2 last = {};
+    for (uint64_t trace = 1; trace <= 1024; ++trace) {
+      const NeeatFrame frame = state.Begin(ViewOf(trace, 200, 100, 10), {.list_size = moved_by});
+      state.LateRan();
+      const nvidia::uint2 jitter = frame.control.LocalSamplingTileJitter;
+      const bool inside = jitter.x < tile && jitter.y < tile;
+      follows = follows && inside && frame.control.LocalSamplingTileJitterPrev.x == last.x && frame.control.LocalSamplingTileJitterPrev.y == last.y;
+      if (inside) ++seen[jitter.y * tile + jitter.x];
+      last = jitter;
+    }
+    const auto [fewest, most] = std::ranges::minmax_element(seen);
+    const double even = 1024. / seen.size();
+    Report((follows && *fewest >= 0.75 * even && *most <= 1.25 * even) == (size == moved_by),
+           std::format("1 {}{}: the tiles' {} moves over 1,024 traces: {} to {} times each (even: {:.1f}), each trace naming the last's {}", (size == moved_by) ? "" : "fault moved by Low's tile, ", SIZE_NAMES[size], seen.size(), *fewest, *most, even, follows));
+  };
+  for (uint32_t size = 0; size < SIZES.size(); ++size) moves(size, size);
+  moves(2, 0);
+
+  // By hand: the tiles across and down, one more each way, times the places [NV: LightsBaker.cpp:416-437].
+  struct Room {
+    uint32_t width;
+    uint32_t height;
+    std::array<uint32_t, 3> places;
+  };
+  bool rooms_right = true;
+  for (const Room& room : {Room{1920, 1080, {241 * 136 * 128, 241 * 136 * 256, 321 * 181 * 512}}, Room{2227, 1253, {280 * 158 * 128, 280 * 158 * 256, 373 * 210 * 512}}, Room{3840, 2160, {481 * 271 * 128, 481 * 271 * 256, 641 * 361 * 512}}}) {
+    for (uint32_t size = 0; size < SIZES.size(); ++size) {
+      const std::vector<NeeatResource> resources = NeeatResources(room.width, room.height, size);
+      const NeeatResource& list = *std::ranges::find(resources, std::string_view("u_localSamplingBuffer"), &NeeatResource::name);
+      const NeeatFrame frame = NeeatState().Begin(ViewOf(1, room.width, room.height, 10), {.list_size = size});
+      const nvidia::uint2 tiles = frame.control.LocalSamplingResolution;
+      rooms_right = rooms_right && list.width == room.places[size] && tiles.x * tiles.y * SIZES[size].places == room.places[size] && frame.control.TileBufferHeight == tiles.y && frame.late.back().groups == std::array<uint32_t, 3>{tiles.x, tiles.y, 1};
+    }
   }
-  const auto [fewest, most] = std::ranges::minmax_element(seen);
-  Report(jitter_follows && *fewest >= 12 && *most <= 20, std::format("1 the tiles' 64 moves over 1,024 traces: {} to {} times each (even: 16), each trace naming the last's", *fewest, *most));
+  Report(rooms_right, "1 the lists' buffer, the tiles and P3's groups at 1920 x 1080, 2227 x 1253 and 3840 x 2160, at every size");
+  // 5120 x 2160 at Ultra: 855 x 361 tiles, 158 M places, over the 2^27 a view may count; at 3840 x 2160 118 M.
+  const auto kept = [](uint32_t asked, uint32_t width, uint32_t height) { return NeeatListSizeFor(asked, width, height); };
+  Report(kept(2, 3840, 2160) == 2 && kept(2, 5120, 2160) == 1 && kept(1, 5120, 2160) == 1 && kept(1, 7680, 4320) == 1 && kept(2, 7680, 4320) == 1 && kept(0, 7680, 4320) == 0 && kept(3, 1920, 1080) == 2, "1 Ultra goes to High where its lists are over 2^27 places, a number past Ultra is Ultra");
 
   const auto names = [](const std::vector<NeeatStep>& steps) {
     std::string list;
@@ -292,6 +347,9 @@ void PartHost(const Paths& paths) {
   const NeeatFrame two = begin(2, 200, 300);
   fresh.LateRan();
   Report(names(one.early) == first_early && names(one.late) == late && names(two.early) == next_early && names(two.late) == late, "1 the steps of a first and of a second trace");
+  // Tiles of 6: 34 + 1 across, 17 + 1 down.
+  const std::string late_ultra = "| ProcessFeedbackHistoryP1a 13x7; | ProcessFeedbackHistoryP1b 25x13; | ProcessFeedbackHistoryP2 5x3; ClearFeedbackHistory 25x13; | ProcessFeedbackHistoryP3 35x18; ";
+  Report(names(NeeatState().Begin(ViewOf(1, 200, 100, 300), {.list_size = 1}).late) == late && names(NeeatState().Begin(ViewOf(1, 200, 100, 300), {.list_size = 2}).late) == late_ultra, "1 the late steps with Torch Lists at High and at Ultra");
   if (names(two.early) != next_early || names(one.early) != first_early) std::printf("  %s\n  %s\n", names(one.early).c_str(), names(two.early).c_str());
   // [NV: Sample.cpp:2202-2208] the preset's strength x grey x 1,000 / sqrt(0.18).
   const NeeatFrame unfiltered = NeeatState().Begin(ViewOf(1, 200, 100, 1), NO_FILTER);
@@ -320,22 +378,27 @@ void PartHost(const Paths& paths) {
   const NeeatFrame three = begin(3, 200, 300);
   fresh.LateRan();
   const bool goes_on = !starts_over(two) && !starts_over(three) && two.control.LastFrameLocalSamplesAvailable == 0 && three.control.LastFrameLocalSamplesAvailable == 1 && three.control.TotalMaxFeedbackCount == 200 * 104;
-  const bool gap = fresh.StartsOver(5, 200, 100) && starts_over(begin(5, 200, 300));  // trace 4 is missing, and this one's late part
-  const bool no_late = fresh.StartsOver(6, 200, 100) && starts_over(begin(6, 200, 300));
+  const bool gap = fresh.StartsOver(5, 200, 100, 0) && starts_over(begin(5, 200, 300));  // trace 4 is missing, and this one's late part
+  const bool no_late = fresh.StartsOver(6, 200, 100, 0) && starts_over(begin(6, 200, 300));
   fresh.LateRan();
-  const bool kept = !fresh.StartsOver(7, 200, 100) && !starts_over(begin(7, 200, 300));
+  const bool goes_on_after = !fresh.StartsOver(7, 200, 100, 0) && !starts_over(begin(7, 200, 300));
   fresh.LateRan();
-  const bool size = fresh.StartsOver(8, 300, 100) && starts_over(begin(8, 300, 300));
+  const bool size = fresh.StartsOver(8, 300, 100, 0) && starts_over(begin(8, 300, 300));
   fresh.LateRan();
   const NeeatFrame none = begin(9, 300, 0);
   const NeeatFrame zero = {};
   const bool empty = none.early.empty() && none.late.empty() && std::memcmp(&none.control, &zero.control, sizeof(zero.control)) == 0 && starts_over(begin(10, 300, 300));
   fresh.LateRan();
-  const bool unforgotten = !fresh.StartsOver(11, 300, 100);
+  const bool unforgotten = !fresh.StartsOver(11, 300, 100, 0);
   fresh.Forget();
-  const bool told = unforgotten && fresh.StartsOver(11, 300, 100) && starts_over(begin(11, 300, 300));  // tw_rt_ao_half: who tells it at a cut
-  Report(goes_on && gap && no_late && kept && size && empty && told,
-         std::format("1 goes on {}, starts over after: a gap {}, no late part {} (else not {}), another size {}, no torches {}, the caller's word {}", goes_on, gap, no_late, kept, size, empty, told));
+  const bool told = unforgotten && fresh.StartsOver(11, 300, 100, 0) && starts_over(begin(11, 300, 300));  // tw_rt_ao_half: who tells it at a cut
+  fresh.LateRan();
+  const auto sized = [&fresh](uint64_t trace, uint32_t list_size) { return fresh.Begin(ViewOf(trace, 300, 100, 300), {.list_size = list_size}); };
+  const bool larger_lists = !fresh.StartsOver(12, 300, 100, 0) && fresh.StartsOver(12, 300, 100, 1) && starts_over(sized(12, 1));
+  fresh.LateRan();
+  const bool same_lists = !starts_over(sized(13, 1));
+  Report(goes_on && gap && no_late && goes_on_after && size && empty && told && larger_lists && same_lists,
+         std::format("1 goes on {}, starts over after: a gap {}, no late part {} (else not {}), another size {}, no torches {}, the caller's word {}, another size of the lists {} (else not {})", goes_on, gap, no_late, goes_on_after, size, empty, told, larger_lists, same_lists));
   const nvidia::PolymorphicLightInfo black = PackTorch({.place = {NAN, 0.f, 0.f}, .reach = 5.f}, {1.f, 1.f, 1.f}, RT_LIGHT_SMOOTH);
   const nvidia::PolymorphicLightInfo endless = PackTorch({.place = {0.f, 0.f, 0.f}, .reach = INFINITY}, {1.f, 1.f, 1.f}, RT_LIGHT_SMOOTH);
   const nvidia::PolymorphicLightInfo smooth = PackTorch({.place = {0.f, 0.f, 0.f}, .reach = 5.f}, {1.f, 0.25f, 0.f}, RT_LIGHT_SMOOTH);
@@ -389,6 +452,18 @@ void PartHost(const Paths& paths) {
       Rule{"a restored play does not take the last play's lists for its own", "rt_d3d12.hpp",
            "    neeat_.state.Forget();\n    neeat_frame_ = UINT32_MAX;",
            "    neeat_.state.Forget();"},
+      Rule{"another size of the lists starts over", "rt_neeat_host.hpp",
+           "|| height != height_ || list_size != list_size_;\n", "|| height != height_;\n"},
+      Rule{"another size of the lists has new buffers", "rt_neeat_d3d12.hpp",
+           "width_ == width && height_ == height && list_size_ == list_size;", "width_ == width && height_ == height;"},
+      Rule{"the hits read the lists at the size they stand at", "rt_d3d12.hpp",
+           "| (neeat_.ListSize() << LIGHTS_NEEAT_LISTS_SHIFT))\n", ")\n"},
+      Rule{"the first surfaces too", "rt_d3d12.hpp",
+           "return (size == 0 ? neeat_first_pipelines_[build] : neeat_first_sized_[size - 1][build]).Get();", "return neeat_first_pipelines_[build].Get();"},
+      Rule{"lists without memory at Ultra do not refuse Low", "rt_d3d12.hpp",
+           "        neeat_refused_pixels_[size] = uint64_t{width} * height;\n", "        neeat_refused_pixels_[0] = uint64_t{width} * height;\n"},
+      Rule{"programs that can not be made at Ultra do not refuse Low", "rt_d3d12.hpp",
+           "          neeat_refused_pixels_[made.size] = 0;\n", "          neeat_refused_pixels_.fill(0);\n"},
       Rule{"the sorted paths see their own votes", "rt_neeat.hlsli",
            "#define NEEAT_VOTES reordercoherent\n#define NEEAT_VOTE_KEPT Barrier(UAV_MEMORY, REORDER_SCOPE)\n",
            "#define NEEAT_VOTES\n#define NEEAT_VOTE_KEPT\n"},
@@ -437,8 +512,8 @@ constexpr uint32_t BLOCKS = 16;
 
 // The probe (probe.hlsl) over a bridge file.
 struct Probe {
-  Probe(gpu::Device* gpu, const Paths& paths, const std::string& bridge, NeeatPickCounts picks, const std::vector<std::string>& more = {}) {
-    std::vector<std::string> flags = PickFlags(paths, picks);
+  Probe(gpu::Device* gpu, const Paths& paths, const std::string& bridge, NeeatPickCounts picks, const std::vector<std::string>& more = {}, uint32_t list_size = 0) {
+    std::vector<std::string> flags = PickFlags(paths, picks, list_size);
     flags.insert(flags.end(), {"-D", "NEEAT_BRIDGE=\"" + bridge + "\""});
     flags.insert(flags.end(), more.begin(), more.end());
     const std::string file = paths.repository + "\\test\\tw_rt_neeat\\probe.hlsl";
@@ -489,22 +564,20 @@ struct TileCheck {
   uint32_t bad_count = 0;
   uint32_t bad_light = 0;
 };
-TileCheck CheckTiles(const std::vector<uint32_t>& tiles, uint32_t lights) {
+TileCheck CheckTiles(const std::vector<uint32_t>& tiles, uint32_t lights, uint32_t places) {
   TileCheck check;
-  for (size_t tile = 0; tile + 128 <= tiles.size(); tile += 128) {
-    std::map<uint32_t, uint32_t> entries;
-    for (size_t entry = 0; entry < 128; ++entry) {
-      if (entry > 0 && tiles[tile + entry] < tiles[tile + entry - 1]) ++check.unsorted;
-      if ((tiles[tile + entry] >> 9) >= lights) ++check.bad_light;
-      ++entries[tiles[tile + entry] >> 9];
-    }
-    for (size_t entry = 0; entry < 128; ++entry) {
-      if ((tiles[tile + entry] & 0x1FF) + 1 != entries[tiles[tile + entry] >> 9]) ++check.bad_count;
+  for (size_t tile = 0; tile + places <= tiles.size(); tile += places) {
+    // Runs of one torch: a torch in two runs is out of order besides.
+    for (size_t first = 0, end = 0; first < places; first = end) {
+      const uint32_t light = tiles[tile + first] >> 9;
+      while (end < places && (tiles[tile + end] >> 9) == light) ++end;
+      if (first > 0 && tiles[tile + first] < tiles[tile + first - 1]) ++check.unsorted;
+      if (light >= lights) check.bad_light += static_cast<uint32_t>(end - first);
+      for (size_t entry = first; entry < end; ++entry) check.bad_count += ((tiles[tile + entry] & 0x1FF) + 1 != end - first) ? 1 : 0;
     }
   }
   return check;
 }
-uint32_t TileWords() { return (WIDTH / 8 + 1) * (HEIGHT / 8 + 1) * 128; }
 
 // Part 2's and 3's check of the list of all torches: each torch's entries by the rule (LightsBaker.hlsl:1144-1213), from the
 // weights the graphics card stored and `votes` (empty: none), and the list itself. Returns what is wrong, empty if nothing.
@@ -578,12 +651,13 @@ void PartFirstFrame(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* 
       const double wanted = std::pow(4. * 3.14159265358979 * Luminance(flux), 0.8) * boost;
       worst_weight = std::max(worst_weight, std::abs(weights[light] - wanted) / wanted);
     }
-    Report(worst_colour <= 0.5 / 255. + 1e-3, std::format("2 the records' colours: at most {:.2e} of the brightest channel off (8 bits a channel: 2.0e-03)", worst_colour));
+    Report(worst_colour <= 0.5 / 255. + 1e-3, std::format("2 {}the records' colours: at most {:.2e} of the brightest channel off (8 bits a channel: 2.0e-03)", lists->Name(), worst_colour));
     Report(worst_weight <= 2e-5 && inside > 10 && outside > 10, std::format("2 the weights (power ^ 0.8 x the view's boost): at most {:.1e} off; {} torches in view, {} far out", worst_weight, inside, outside));
     wrong = CheckList(gpu, lists, count, {}, 0);
     Report(wrong.empty(), "2 the list of all torches: every torch's entries" + (wrong.empty() ? "" : ": " + wrong));
-    const TileCheck tiles = CheckTiles(gpu->Read<uint32_t>(lists->Get("u_localSamplingBuffer"), TileWords()), count);
-    Report(tiles.unsorted == 0 && tiles.bad_count == 0 && tiles.bad_light == 0, std::format("2 the {} tiles' lists: {} entries out of order, {} counts wrong, {} no torch", TileWords() / 128, tiles.unsorted, tiles.bad_count, tiles.bad_light));
+    const std::vector<uint32_t> entries = lists->Tiles();
+    const TileCheck tiles = CheckTiles(entries, count, SIZES[lists->size].places);
+    Report(tiles.unsorted == 0 && tiles.bad_count == 0 && tiles.bad_light == 0, std::format("2 {}the {} tiles' lists: {} entries out of order, {} counts wrong, {} no torch", lists->Name(), entries.size() / SIZES[lists->size].places, tiles.unsorted, tiles.bad_count, tiles.bad_light));
   }
 
   // A frame of picks with one ray: the vote each leaves (the reservoir was empty but for the start's tiny weight).
@@ -620,7 +694,7 @@ void PartFirstFrame(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* 
   }
   const bool votes_good = voted > PIXELS / 20 && wrong_votes == 0 && worst_vote <= 1e-4;
   if (good) {
-    Report(votes_good, std::format("2 the picks' votes: {} pixels, {} for another torch or without a hit, their weights at most {:.1e} off", voted, wrong_votes, worst_vote));
+    Report(votes_good, std::format("2 {}the picks' votes: {} pixels, {} for another torch or without a hit, their weights at most {:.1e} off", lists->Name(), voted, wrong_votes, worst_vote));
   } else {
     Report(!votes_good, std::format("2 fault {}: {} votes wrong, at most {:.1e} off", fault, wrong_votes, worst_vote));
   }
@@ -664,8 +738,8 @@ void PartVotes(gpu::Device* gpu, Lists* lists, const HostFault& host_fault = {},
   std::vector<uint32_t> votes(count, 0);
   votes[lit_next] = PIXELS;
   note(CheckList(gpu, lists, count, votes, PIXELS));
-  const std::vector<uint32_t> tiles = gpu->Read<uint32_t>(lists->Get("u_localSamplingBuffer"), TileWords());
-  const size_t others = std::ranges::count_if(tiles, [&](uint32_t entry) { return entry != ((lit_next << 9) | 127); });
+  const uint32_t places = SIZES[lists->size].places;
+  const size_t others = std::ranges::count_if(lists->Tiles(), [&](uint32_t entry) { return entry != ((lit_next << 9) | (places - 1)); });
   if (others != 0) note(std::format("{} tile entries are not the one voted for", others));
   // Its weights: a new torch gets 12 times its own on top, one that was there none.
   const uint32_t offset = lists->frame.control.BakerConstants.CurrentWeightsBufferOffset;
@@ -688,12 +762,12 @@ void PartVotes(gpu::Device* gpu, Lists* lists, const HostFault& host_fault = {},
   votes[lit_next] = PIXELS / 2;
   note(CheckList(gpu, lists, count, votes, PIXELS / 2));
   if (gpu->Read<uint32_t>(lists->Get("u_perLightProxyCounters"), count + 1)[count] != PIXELS / 2) note("the pixels without a vote are not counted");
-  const TileCheck far_tiles = CheckTiles(gpu->Read<uint32_t>(lists->Get("u_localSamplingBuffer"), TileWords()), count);
+  const TileCheck far_tiles = CheckTiles(lists->Tiles(), count, places);
   if (far_tiles.unsorted + far_tiles.bad_count + far_tiles.bad_light != 0) note("the tiles' lists after votes far from the screen");
   if (fault.empty()) {
-    Report(wrong.empty(), "3 votes follow their torch through a shuffled list, count for it, fill the tiles; a new torch is boosted" + (wrong.empty() ? "" : ": " + wrong));
+    Report(wrong.empty(), "3 " + lists->Name() + "votes follow their torch through a shuffled list, count for it, fill the tiles; a new torch is boosted" + (wrong.empty() ? "" : ": " + wrong));
   } else {
-    Report(!wrong.empty(), std::format("3 fault {}: {}", fault, wrong.empty() ? "NOT CAUGHT" : "caught: " + wrong));
+    Report(!wrong.empty(), std::format("3 {}fault {}: {}", lists->Name(), fault, wrong.empty() ? "NOT CAUGHT" : "caught: " + wrong));
   }
 }
 
@@ -760,9 +834,13 @@ void PartFirefly(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buf
 
 // A moved camera (the third trace is the first to follow motion): the left half voted for one torch, the right for another,
 // and the picture moved 16 pixels to the right, so their border stands at x = 48. By column of tiles, for any of the tiles'
-// moves: column 5 now lies left of it (it lay right of it before), column 7 right of it.
-void PartPan(gpu::Device* gpu, const Paths& paths, const HostFault& host_fault = {}, const std::string& fault = "") {
-  Lists lists(gpu, paths, WIDTH, HEIGHT);
+// moves: `left`, the last whose window lies left of it at every one (it lay right of it before), and `right`, the first that lies right of it.
+void PartPan(gpu::Device* gpu, const Paths& paths, const HostFault& host_fault = {}, const std::string& fault = "", uint32_t list_size = 0) {
+  Lists lists(gpu, paths, WIDTH, HEIGHT, list_size);
+  const auto [tile, places] = SIZES[list_size];
+  const uint32_t margin = (WINDOWS[list_size] - tile) / 2;
+  const uint32_t left = (48 - margin) / tile - 1;
+  const uint32_t right = (48 + margin + tile - 1 + tile - 1) / tile;
   std::mt19937 random(2);
   const std::vector<Torch> town = Town(300, 160.f, &random);
   for (uint64_t trace = 1; trace <= 2; ++trace) lists.Trace(trace, town, {});
@@ -778,14 +856,14 @@ void PartPan(gpu::Device* gpu, const Paths& paths, const HostFault& host_fault =
   gpu->WriteTexture(lists.Get("t_motionVectors"), motion.data(), 4);
   gpu->Execute();
   lists.Trace(3, town, {}, host_fault);
-  const std::vector<uint32_t> tiles = gpu->Read<uint32_t>(lists.Get("u_localSamplingBuffer"), TileWords());
-  constexpr uint32_t COLUMNS = WIDTH / 8 + 1;
-  std::array<double, COLUMNS> share = {};
-  for (size_t entry = 0; entry < tiles.size(); ++entry) share[entry / 128 % COLUMNS] += ((tiles[entry] >> 9) == 17u) ? 1. / (128 * (HEIGHT / 8 + 1)) : 0.;
-  const bool right = share[5] > 0.5 && share[7] < 0.5;
-  std::string what = "the left torch's share by tile column:";
+  const std::vector<uint32_t> tiles = lists.Tiles();
+  const size_t columns = (WIDTH + tile - 1) / tile + 1;
+  std::vector<double> share(columns, 0.);
+  for (size_t entry = 0; entry < tiles.size(); ++entry) share[entry / places % columns] += ((tiles[entry] >> 9) == 17u) ? 1. / (tiles.size() / columns) : 0.;
+  const bool good = share[left] > 0.5 && share[right] < 0.5;
+  std::string what = std::format("the left torch's share by tile column ({} left of the border, {} right of it):", left, right);
   for (const double column : share) what += std::format(" {:.2f}", column);
-  Report(right == fault.empty(), fault.empty() ? "3 the votes follow a moved camera: " + what : std::format("3 fault {}: {}", fault, what));
+  Report(good == fault.empty(), fault.empty() ? "3 " + lists.Name() + "the votes follow a moved camera: " + what : std::format("3 fault {}: {}", fault, what));
 }
 
 // rt_neeat_inputs.hlsl: a camera that moved and turned over a wall and a sky, against the processor's own.
@@ -1009,6 +1087,14 @@ std::vector<Torch> TownOf(uint32_t count, float side) {
   return Town(count, side, &random);
 }
 
+void JudgeMean(const Mean& mean, const std::string& what) {
+  if ((mean.error > 0.005 || mean.tiles.tiles < LEAST_TILES) && !mean.Off() && !mean.Moved()) {
+    Unjudged(what + " (over 0.5 %, or too few tiles)");
+  } else {
+    Report(!mean.Off() && !mean.Moved(), what);
+  }
+}
+
 // `probes`: by candidates and rays, 51, 32, 31.
 void PartMean(gpu::Device* gpu, const Paths& paths, Lists* lists, std::map<uint32_t, Probe>* probes, ProbeBuffers* buffers) {
   struct Row {
@@ -1021,11 +1107,7 @@ void PartMean(gpu::Device* gpu, const Paths& paths, Lists* lists, std::map<uint3
   for (const Row& row : rows) {
     const Mean mean = Converge(gpu, lists, &probes->at(row.picks), buffers, TownOf(row.count, row.side), row.run);
     const std::string what = std::format("4 {} torches, {} the screen, {} looked at, {} ray(s): {}", row.count, row.run.near_screen ? "near" : "far from", row.picks / 10, row.picks % 10, Say(mean));
-    if ((mean.error > 0.005 || mean.tiles.tiles < LEAST_TILES) && !mean.Off() && !mean.Moved()) {
-      Unjudged(what + " (over 0.5 %, or too few tiles)");
-    } else {
-      Report(!mean.Off() && !mean.Moved(), what);
-    }
+    JudgeMean(mean, what);
   }
   const std::vector<Torch> town = TownOf(1000, 450.f);
   // One frame of picks a trace, as the game's first surface gives: how much noise the votes take away. The votes given to
@@ -1148,7 +1230,8 @@ void PartFaults(gpu::Device* gpu, const Paths& paths, Lists* lists, ProbeBuffers
 
 // Part 5: rt_neeat_first.hlsl over a floor and a wall, 40 torches, each 8 x 8 tile listing 1 to 32 of them; then the wall as a cloth that a
 // path meets (leaf.hlsl), all 40 on its two sides.
-void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
+// `list_size`: over Low its own rows alone, and the faults of what tells a build the lists' size.
+void PartFirstSurface(gpu::Device* gpu, const Paths& paths, uint32_t list_size = 0) {
   constexpr uint32_t W = 128;
   constexpr uint32_t H = 96;
   constexpr uint32_t TILES = (W / 8) * (H / 8);
@@ -1214,7 +1297,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   };
   gpu::Views views = {{"positions", texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, positions.data(), 16)}, {"sun", texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, sun.data(), 16)}, {"light_surface", texture(W, H, DXGI_FORMAT_R32G32B32A32_UINT, surface.data(), 16)}, {"light_history[0]", texture(W, H, DXGI_FORMAT_R32_UINT, zeros.data(), 4)}, {"light_history[1]", texture(W, H, DXGI_FORMAT_R32_UINT, zeros.data(), 4)}, {"di_members", texture(W / 8, H / 8, DXGI_FORMAT_R32G32B32A32_UINT, members.data(), 16)}, {"di_light[0]", texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 8)}, {"di_light[1]", texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 8)}};
   gpu->Execute();
-  Lists lists(gpu, paths, W, H);
+  Lists lists(gpu, paths, W, H, list_size);
   views.merge(lists.BridgeViews());
   const gpu::ComPtr<ID3D12Resource> points = gpu->Buffer(64 * 64 * 16);
   views["light_points"] = {points.Get(), DXGI_FORMAT_UNKNOWN, 64 * 64, 16};
@@ -1222,8 +1305,9 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   gpu->Write(list_buffer.Get(), listed_torches.data(), sizeof(listed_torches));
   gpu->Execute();
   views["lights_all"] = {list_buffer.Get(), DXGI_FORMAT_UNKNOWN, 40, 32};
+  uint32_t compiled_size = list_size;  // what the first surfaces' builds are told
   const auto flags_of = [&](NeeatPickCounts picks) {
-    std::vector<std::string> flags = PickFlags(paths, picks);
+    std::vector<std::string> flags = PickFlags(paths, picks, compiled_size);
     flags.insert(flags.end(), {"-D", "PATH_DI", "-D", "PATH_REGIR"});
     return flags;
   };
@@ -1246,7 +1330,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     }
     return planes;
   };
-  std::string surface_name = "the first surface, ";
+  std::string surface_name = lists.Name() + "the first surface, ";
   // `truths`: pictures of the truth, each with other rays, whose mean it is.
   const auto run = [&](gpu::Pass first, float size, uint32_t frames, uint32_t truths, const std::string& what, const std::string& fault = "", uint32_t kind = RT_LIGHT_SMOOTH) {
     for (uint32_t light = 0; light < torches.size(); ++light) {
@@ -1325,6 +1409,75 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   };
   const auto first_pass = [&](const std::string& file, NeeatPickCounts picks) { return set_up(gpu->Compile(file, "main", flags_of(picks))); };
   const std::string own_file = paths.Helper("rt_neeat_first.hlsl");
+  // NEE-AT at a path's hit on a cloth (below). `size`: what the build is told of the lists, in the request or, compiled in, by NVIDIA's names.
+  const auto leaf_pass = [&](const std::string& entry, const std::string& path_file, const std::string& fault, uint32_t requested, uint32_t compiled = REQUESTED) {
+    std::vector<std::string> flags = {"-D", "TARGET_D3D12", "-D", "PATH_NEEAT", "-D", "PATH_REGIR", "-I", paths.rtxdi, "-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-D", "LEAF_PATHS=\"" + path_file + "\""};
+    if (!fault.empty()) flags.insert(flags.end(), {"-D", fault});
+    if (compiled != REQUESTED) flags.insert(flags.end(), {"-D", std::format("NEEAT_QUALITY_PRESET={}", compiled)});
+    gpu::Pass pass = set_up(gpu->Compile(paths.repository + "\\test\\tw_rt_neeat\\leaf.hlsl", entry, flags));
+    gpu::Device::Set(&pass, "Paths", "path_flags", 8192u);                                                  // PATH_LOCAL_LIGHTS
+    gpu::Device::Set(&pass, "Paths", "lights_in_bounce", 128u | (5u << 16) | (1u << 19) | (requested << 2));  // LIGHTS_IN_PATHS, 5 looked at, 1 ray, the lists
+    return pass;
+  };
+  const std::string path_file = ForwardSlashes(paths.Helper("rt_path.hlsli"));
+  // A copy of rt_path.hlsli with a fault, or over a faulty rt_neeat.hlsli.
+  const auto faulty_paths = [&](const std::string& name, Changes changes) {
+    changes.insert(changes.end(), {{"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
+    return Faulty(paths, "rt_path.hlsli", name, changes);
+  };
+  // The second frame's lists, from the first one's votes; then a frame of picks twice, each from the same votes: with the request's form and
+  // with NVIDIA's names compiled in. Every pixel's light and vote must be the same bits.
+  const auto same_bits = [&](const std::string& request_paths, const std::string& fault = "") {
+    views["leaf_light"] = views["di_light[0]"];
+    for (uint32_t light = 0; light < torches.size(); ++light) listed_torches[(light * 2) + 1][3] = std::bit_cast<float>(uint32_t{RT_LIGHT_SMOOTH});
+    gpu->Write(list_buffer.Get(), listed_torches.data(), sizeof(listed_torches));
+    gpu->Execute();
+    std::array<gpu::Pass, 2> forms = {leaf_pass("LeafPick", path_file, "", 0, list_size), leaf_pass("LeafPick", request_paths, "", list_size)};
+    const auto pick = [&](gpu::Pass* pass, uint32_t frame) {
+      gpu::Device::Set(pass, "Settings", "light_size", 0.25f);
+      gpu::Device::Set(pass, "Settings", "frame", frame);
+      gpu->Dispatch(pass, W / 8, H / 8, 1);
+      gpu->Execute();
+    };
+    lists.state.Forget();
+    lists.Trace(1, torches, NO_FILTER);
+    pick(&forms[0], 1);
+    lists.Trace(2, torches, NO_FILTER);
+    const std::vector<float> weights = gpu->ReadTexture<float>(lists.Get("u_feedbackTotalWeight"));
+    const std::vector<uint32_t> lights = gpu->ReadTexture<uint32_t>(lists.Get("u_feedbackCandidates"));
+    std::array<std::tuple<std::vector<uint64_t>, std::vector<uint32_t>, std::vector<uint32_t>>, 2> made;
+    uint32_t lit = 0;
+    for (uint32_t form = 0; form < forms.size(); ++form) {
+      gpu->WriteTexture(lists.Get("u_feedbackTotalWeight"), weights.data(), 4);
+      gpu->WriteTexture(lists.Get("u_feedbackCandidates"), lights.data(), 4);
+      gpu->Execute();
+      pick(&forms[form], 2);
+      made[form] = {gpu->ReadTexture<uint64_t>(views["di_light[0]"].resource), gpu->ReadTexture<uint32_t>(lists.Get("u_feedbackTotalWeight")), gpu->ReadTexture<uint32_t>(lists.Get("u_feedbackCandidates"))};
+    }
+    uint32_t other = 0;
+    for (size_t pixel = 0; pixel < std::get<0>(made[0]).size(); ++pixel) {
+      lit += ((std::get<0>(made[0])[pixel] & 0xFFFFFFFFFFFFu) != 0) ? 1 : 0;
+      other += (std::get<0>(made[0])[pixel] == std::get<0>(made[1])[pixel] && std::get<1>(made[0])[pixel] == std::get<1>(made[1])[pixel] && std::get<2>(made[0])[pixel] == std::get<2>(made[1])[pixel]) ? 0 : 1;
+    }
+    Report((other == 0) == fault.empty() && lit > W * H / 10, std::format("7 {}{}: a path's hits asked by the request against NVIDIA's names compiled in: {} of {} pixels ({} lit) have other light or another vote", fault.empty() ? "" : "fault " + fault + ", ", SIZE_NAMES[list_size], other, W * H, lit));
+  };
+  const auto searching = [&](const std::string& steps) {
+    const std::string bridge = Faulty(paths, "rt_neeat.hlsli", "search_" + steps, {{"RTXPT_LIGHTING_LOCAL_PROXY_BINARY_SEARCH_STEPS (10)", "RTXPT_LIGHTING_LOCAL_PROXY_BINARY_SEARCH_STEPS (" + steps + ")"}});
+    return faulty_paths("search_" + steps, {{"\"./rt_neeat.hlsli\"", "\"" + bridge + "\""}});
+  };
+  if (list_size != 0) {
+    same_bits(path_file);
+    same_bits(searching(list_size == 1 ? "7" : "8"), list_size == 1 ? "search ends after 7 steps" : "search ends after 8 steps");
+    run(first_pass(own_file, {5, 1}), 0.25f, 384, 1, "5 looked at, 1 ray");
+    run(first_pass(own_file, {3, 2}), 0.25f, 384, 1, "3 looked at, 2 rays");
+    compiled_size = 0;
+    run(first_pass(own_file, {3, 2}), 0.25f, 128, 1, lists.Name() + "the first surfaces' build is Low's", "first surfaces at Low");
+    surface_name = lists.Name() + "a cloth a path meets, ";
+    truth = leaf_pass("LeafTruth", path_file, "", list_size);
+    run(leaf_pass("LeafPick", path_file, "", list_size), 0.25f, 768, 1, "5 looked at, 1 ray");
+    run(leaf_pass("LeafPick", path_file, "", 0), 0.25f, 128, 1, lists.Name() + "the paths' request says Low", "hits at Low");
+    return;
+  }
   run(first_pass(own_file, {5, 1}), 0.f, 384, 1, "5 looked at, 1 ray");
   run(first_pass(own_file, {3, 2}), 0.25f, 384, 1, "3 looked at, 2 rays");
   run(first_pass(own_file, {3, 1}), 0.25f, 384, 1, "3 looked at, 1 ray");
@@ -1384,25 +1537,19 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   // the light, the whole front 1.27 / 1.35 / 1.24, the cloth taken as a wall 0.77 / 1.01 / 0.69.
   surface_name = "a cloth a path meets, ";
   views["leaf_light"] = views["di_light[0]"];
-  const auto leaf_pass = [&](const std::string& entry, const std::string& path_file, const std::string& fault = "") {
-    std::vector<std::string> flags = {"-D", "TARGET_D3D12", "-D", "PATH_NEEAT", "-D", "PATH_REGIR", "-I", paths.rtxdi, "-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-D", "LEAF_PATHS=\"" + path_file + "\""};
-    if (!fault.empty()) flags.insert(flags.end(), {"-D", fault});
-    gpu::Pass pass = set_up(gpu->Compile(paths.repository + "\\test\\tw_rt_neeat\\leaf.hlsl", entry, flags));
-    gpu::Device::Set(&pass, "Paths", "path_flags", 8192u);                                 // PATH_LOCAL_LIGHTS
-    gpu::Device::Set(&pass, "Paths", "lights_in_bounce", 128u | (5u << 16) | (1u << 19));  // LIGHTS_IN_PATHS, 5 looked at, 1 ray
-    return pass;
-  };
-  const std::string path_file = ForwardSlashes(paths.Helper("rt_path.hlsli"));
-  truth = leaf_pass("LeafTruth", path_file);
-  run(leaf_pass("LeafPick", path_file), 0.25f, 768, 1, "5 looked at, 1 ray");
+  truth = leaf_pass("LeafTruth", path_file, "", 0);
+  run(leaf_pass("LeafPick", path_file, "", 0), 0.25f, 768, 1, "5 looked at, 1 ray");
   // More frames: a real torch stands 0.13 m from the cloth.
-  run(leaf_pass("LeafPick", path_file), 0.25f, 1536, 16, "real torches, 5 looked at, 1 ray", "", RT_LIGHT_REAL);
+  run(leaf_pass("LeafPick", path_file, "", 0), 0.25f, 1536, 16, "real torches, 5 looked at, 1 ray", "", RT_LIGHT_REAL);
   for (const std::string fault : {"MUTANT_LEAF_BACK_DARK", "MUTANT_LEAF_TORCH_START", "MUTANT_LEAF_WHOLE_FRONT"}) {
-    run(leaf_pass("LeafPick", path_file, fault), 0.25f, 128, 1, "at a cloth, " + fault, fault);
+    run(leaf_pass("LeafPick", path_file, fault, 0), 0.25f, 128, 1, "at a cloth, " + fault, fault);
   }
   // The wiring's: UnseenLight does not tell NEE-AT of the cloth.
-  const std::string not_told = Faulty(paths, "rt_path.hlsli", "leaf_not_told", {{"NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);", "NeeatTorchLight(surface, normal, albedo, light_seed);"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
-  run(leaf_pass("LeafPick", not_told), 0.25f, 128, 1, "at a cloth, not told of it", "leaf_not_told");
+  const std::string not_told = faulty_paths("leaf_not_told", {{"NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);", "NeeatTorchLight(surface, normal, albedo, light_seed);"}});
+  run(leaf_pass("LeafPick", not_told, "", 0), 0.25f, 128, 1, "at a cloth, not told of it", "leaf_not_told");
+  // Low by the request is what the builds were before the request had a say. For 128 places NVIDIA's search has 8 steps.
+  same_bits(path_file);
+  same_bits(searching("7"), "search ends after 7 steps");
 
   // A torch of 25 cm 3 m away: each point on its sphere, on this side, the mean direction (1 + cos of its edge) / 2 along the axis.
   listed_torches[0] = {1.f + 2.f, 1.f, 2.f + 2.f, 5.f};
@@ -1434,6 +1581,59 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     for (const std::array<float, 4>& point : aim(radius)) centers = centers && point == std::array<float, 4>{3.f, 1.f, 4.f, 1.f};
   }
   Report(worst <= 1e-5 && std::abs(along - even) < 1e-6 && aside < 1e-6 && centers && chances, std::format("5 LightPoint: at most {:.1e} m off the sphere's near side, mean direction {:.6f} along (even over the cone: {:.6f}), {:.1e} aside; its chance RTXPT's {}; size 0 and from inside: the centre, chance 1 {}", worst, along, even, aside, chances, centers));
+}
+
+// Part 7: High and Ultra.
+void PartSizes(gpu::Device* gpu, const Paths& paths) {
+  const std::string bridge = ForwardSlashes(paths.Helper("rt_neeat.hlsli"));
+  ProbeBuffers buffers(gpu);
+  std::array<std::string, 4> noises;
+  for (uint32_t size = 0; size < SIZES.size(); ++size) {
+    Lists lists(gpu, paths, WIDTH, HEIGHT, size);
+    Probe probe(gpu, paths, bridge, {5, 1}, {}, size);
+    if (size != 0) {
+      PartFirstFrame(gpu, &lists, &probe, &buffers);
+      PartVotes(gpu, &lists);
+      PartPan(gpu, paths, {}, "", size);
+    }
+    // The light with part 4's bars and runs (Low's is part 4; the largest town longer); then the noise at one frame of picks a trace, reported: what a larger list is
+    // worth. The mean of so few picks says nothing in a large town, where a rare one holds much of the light.
+    struct SizedTown {
+      uint32_t count;
+      float side;
+      Run run;
+    };
+    const std::array<SizedTown, 4> towns = {{{29, 80.f, {256}}, {128, 160.f, {4096}}, {1000, 450.f, {.traces = 512, .frames_a_trace = 64}}, {9576, 1400.f, {.traces = 1024, .frames_a_trace = 192}}}};
+    for (size_t at = 0; at < towns.size(); ++at) {
+      const std::vector<Torch> town = TownOf(towns[at].count, towns[at].side);
+      if (size != 0) {
+        const Mean mean = Converge(gpu, &lists, &probe, &buffers, town, towns[at].run);
+        JudgeMean(mean, std::format("7 {}, {} torches, 5 looked at, 1 ray: {}", SIZE_NAMES[size], towns[at].count, Say(mean)));
+      }
+      noises[at] += std::format(" {} {:.2f}", SIZE_NAMES[size], Converge(gpu, &lists, &probe, &buffers, town, {.traces = 2048, .frames_a_trace = 1}).noise);
+    }
+    if (size == 2) {
+      const HostFault low_tiles = {.frame = [](NeeatFrame* frame) { frame->late.back().groups = {WIDTH / 8 + 1, HEIGHT / 8 + 1, 1}; }};
+      PartVotes(gpu, &lists, low_tiles, "P3 sent out by Low's tiles");
+      Probe low_probe(gpu, paths, bridge, {5, 1});
+      const Mean mean = Converge(gpu, &lists, &low_probe, &buffers, TownOf(1000, 450.f), {.traces = 128});
+      Report(mean.Off(), std::format("7 fault the picks read Ultra's lists as Low's: mean {:.4f} +- {:.4f}", mean.ratio, mean.error));
+    }
+  }
+  std::printf("7 noise by torches, 29:%s; 128:%s; 1,000:%s; 9,576:%s\n", noises[0].c_str(), noises[1].c_str(), noises[2].c_str(), noises[3].c_str());
+  // Every tile of real render sizes, after a second trace.
+  std::mt19937 random(7);
+  const std::vector<Torch> town = Town(1000, 450.f, &random);
+  for (const auto& [width, height] : {std::pair{1920u, 1080u}, std::pair{2227u, 1253u}, std::pair{3840u, 2160u}}) {
+    for (uint32_t size = 0; size < SIZES.size(); ++size) {
+      Lists lists(gpu, paths, width, height, size);
+      for (uint64_t trace = 1; trace <= 2; ++trace) lists.Trace(trace, town, {});
+      const std::vector<uint32_t> entries = lists.Tiles();
+      const TileCheck tiles = CheckTiles(entries, 1000, SIZES[size].places);
+      Report(tiles.unsorted + tiles.bad_count + tiles.bad_light == 0, std::format("7 {} at {} x {}: {} tiles' lists, {} entries out of order, {} counts wrong, {} no torch", SIZE_NAMES[size], width, height, entries.size() / SIZES[size].places, tiles.unsorted, tiles.bad_count, tiles.bad_light));
+    }
+  }
+  for (const uint32_t size : {1u, 2u}) PartFirstSurface(gpu, paths, size);
 }
 
 // Part 6: what a reflection's path tells the lists. A floor whose rays meet a ceiling lit by 40 torches, one ray and one vote a pixel, with
@@ -1502,8 +1702,10 @@ void PartReflectionVotes(gpu::Device* gpu, const Paths& paths) {
     std::vector<uint64_t> light;
   };
   // build.ps1's rt_reflect_whole_neeat over a file of rt_path.cs_6_5.hlsl's, after a first frame's lists.
-  const auto tell = [&](const std::string& file, bool material) {
-    gpu::Pass pass = gpu->Compile(file, "main", {"-D", "TARGET_D3D12", "-D", "PATH_FIREFLY", "-D", "PATH_NEEAT", "-D", "PATH_REGIR", "-D", "REFLECT", "-D", "REFLECT_WHOLE_FORM", "-I", paths.rtxdi, "-I", paths.rtxpt + "\\Rtxpt\\Shaders"});
+  const auto tell = [&](const std::string& file, bool material, const std::vector<std::string>& more = {}) {
+    std::vector<std::string> flags = {"-D", "TARGET_D3D12", "-D", "PATH_FIREFLY", "-D", "PATH_NEEAT", "-D", "PATH_REGIR", "-D", "REFLECT", "-D", "REFLECT_WHOLE_FORM", "-I", paths.rtxdi, "-I", paths.rtxpt + "\\Rtxpt\\Shaders"};
+    flags.insert(flags.end(), more.begin(), more.end());
+    gpu::Pass pass = gpu->Compile(file, "main", flags);
     gpu->Bind(&pass, views, ceiling.tlas->GetGPUVirtualAddress());
     gpu::Device::Set(&pass, "Settings", "width", W);
     gpu::Device::Set(&pass, "Settings", "height", H);
@@ -1552,6 +1754,9 @@ void PartReflectionVotes(gpu::Device* gpu, const Paths& paths) {
            std::format("6 {}a reflection's votes with NVIDIA's material: x her many bounces but for {:.4f} % (a mirror), {:.4f}, {:.4f}, {:.4f} % at worst (roughness 0.3, 0.6, 1); {} to {} votes each, {} pixels without one, {} left out, {} for another torch; {} of {} lit texels of other light", fault.empty() ? "" : "fault " + fault + ": ", 100. * worst[0], 100. * worst[1], 100. * worst[2], 100. * worst[3], std::ranges::min(votes), std::ranges::max(votes), none, near_an_end, other_torch, other_light, lit));
   };
   judge(shipped, "");
+  // Low by the request is what the build was before the request had a say (NVIDIA's names compiled in).
+  const Told compiled = tell(own_file, true, {"-D", "NEEAT_QUALITY_PRESET=0"});
+  Report(compiled.light == shipped.light && compiled.torches == shipped.torches && std::memcmp(compiled.weights.data(), shipped.weights.data(), shipped.weights.size() * 4) == 0, "6 a reflection's light and votes with Torch Lists at Low are those of the build without them, bit by bit");
   judge(tell(planted("votes_without_many_bounces", " * " + many_bounces, ""), true), "votes_without_many_bounces");
   judge(tell(planted("a_mirrors_votes_too", many_bounces, "MaterialShineBounces(alpha, n_dot_v, f0)"), true), "a_mirrors_votes_too");
 }
@@ -1565,8 +1770,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]};
-  const std::string parts = (argc > 7) ? argv[7] : "123456";
-  renodx_test::PartNames(parts, {"1", "2", "3", "4", "5", "6"});
+  const std::string parts = (argc > 7) ? argv[7] : "1234567";
+  renodx_test::PartNames(parts, {"1", "2", "3", "4", "5", "6", "7"});
   const auto start = std::chrono::steady_clock::now();
   const auto done = [&start](const char* part) { std::printf("-- %s done at %.1f s\n", part, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()); };
   if (Asked(parts, '1')) PartHost(paths);
@@ -1608,6 +1813,10 @@ int main(int argc, char** argv) {
     PartReflectionVotes(&gpu, paths);
     done("part 6");
   }
+  if (Asked(parts, '7')) {
+    PartSizes(&gpu, paths);
+    done("part 7");
+  }
   if (failures != 0) {
     std::printf("FAILED: %d\n", failures);
     return 1;
@@ -1616,6 +1825,6 @@ int main(int argc, char** argv) {
     std::printf("UNJUDGED: %d rows, no PASS\n", unjudged);
     return 3;
   }
-  std::printf("PASS%s\n", (parts == "123456") ? "" : " (not every part)");
+  std::printf("PASS%s\n", (parts == "1234567") ? "" : " (not every part)");
   return 0;
 }

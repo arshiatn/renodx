@@ -83,6 +83,35 @@ inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f}, {3,
 static_assert(NEEAT_PICKS.size() == dlaa_bridge::RENDER_SIZES_MODES);
 inline constexpr float SHARC_FIREFLY_FILTER = 0.5f;
 
+// The tiles' lists by Torch Lists (dlaa_bridge.h RT_DI_TORCH_LISTS_SHIFT): Low, High, Ultra; a tile's side in pixels and its list's places
+// [NV: NEEATConfig.h:36-50 NEEAT_QUALITY_PRESET 0 to 2; the host's own table LBC:45-48]. Compiled into ProcessFeedbackHistoryP1b, P2 and P3
+// and the first surfaces' builds (build.ps1); the paths' hits read the row from the request (rt_neeat.hlsli).
+struct NeeatListSize {
+  uint32_t tile;
+  uint32_t places;
+};
+inline constexpr std::array<NeeatListSize, 3> NEEAT_LIST_SIZES = {{{8, 128}, {8, 256}, {6, 512}}};
+static_assert(NEEAT_LIST_SIZES[0].tile == RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE && NEEAT_LIST_SIZES[0].places == RTXPT_LIGHTING_LOCAL_PROXY_COUNT);
+
+// The tiles across and down, one more each way than cover the picture: they move by up to a tile [NV: LBC:416-437, :1145].
+inline nvidia::uint2 NeeatTiles(uint32_t width, uint32_t height, uint32_t list_size) {
+  const uint32_t tile = NEEAT_LIST_SIZES[list_size].tile;
+  return {((width + tile - 1) / tile) + 1, ((height + tile - 1) / tile) + 1};
+}
+
+// The row a render size can have of the asked one: a buffer's view counts at most 2^27 elements [MS: d3d12.h
+// D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP]. [OURS OP-572: the next lower one that fits (Ultra at 5120 x 2160: 158 M places, so
+// High). RTXPT has no such check.]
+inline uint32_t NeeatListSizeFor(uint32_t asked, uint32_t width, uint32_t height) {
+  uint32_t size = std::min(asked, static_cast<uint32_t>(NEEAT_LIST_SIZES.size()) - 1);
+  while (size != 0) {
+    const nvidia::uint2 tiles = NeeatTiles(width, height, size);
+    if (uint64_t{tiles.x} * tiles.y * NEEAT_LIST_SIZES[size].places <= (1u << 27)) break;
+    --size;
+  }
+  return size;
+}
+
 // The firefly filter's thresholds: what a light a path meets is cut to, times the path's part (rt_neeat.hlsli FireflyShare, NeeatWeight).
 struct FireflyThresholds {
   float paths;
@@ -106,6 +135,7 @@ struct NeeatSettings {
   float vote_keep = 0.005f;            // of last frame's votes [NV: LightsBaker.h:320]
   float disocclusion_ratio = 1.5f;     // of the depths [NV: LightsBaker.h:327]
   float near_screen_threshold = 0.3f;  // the ray cone's width / its length [NV: LightsBaker.h:306]
+  uint32_t list_size = 0;              // the row of NEEAT_LIST_SIZES, the one its buffers were made for [NV: SampleUI.h:216]
 };
 
 // A buffer or texture of NEE-AT's: LightsBaker.hlsl's name and register (u; t for the last three). A buffer has no height.
@@ -130,15 +160,15 @@ inline constexpr uint32_t NEEAT_WEIGHTS_ROOM = MAX_LISTED_TORCHES + 1;
 // debug outputs (u125, u126) stay null views: no sky is in the list (NeeatState), and nothing is drawn for DebugDrawType 0.
 // `lights`: the longest list the caller sends, the room of the buffers that hold it: NVIDIA's own 2 M (NEEAT_MAX_LIGHTS) make
 // 228 MB of them, 32,768 make 5. Its shaders ask none of these sizes: they go by the frame's counts and offsets.
-inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height, uint32_t lights = MAX_LISTED_TORCHES) {
+// `list_size`: the row of NEEAT_LIST_SIZES.
+inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height, uint32_t list_size, uint32_t lights = MAX_LISTED_TORCHES) {
   using Kind = NeeatResource::Kind;
   // NVIDIA's sums [NV: NEEATBaker.hlsli:33-37, LightsBaker.hlsl:1171: 1/256 of the proxies' buffer kept free above their budget].
   const uint32_t proxies = std::min<uint32_t>(lights * RTXPT_LIGHTING_OPTIMAL_PROXIES_PER_LIGHT / 128 * 129, RTXPT_LIGHTING_MAX_SAMPLING_PROXIES);
   const uint32_t jobs = lights + ((proxies + LLB_MAX_PROXIES_PER_TASK - 1) / LLB_MAX_PROXIES_PER_TASK);
   const uint32_t half_width = (width + RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE - 1) / RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE;
   const uint32_t half_height = (height + RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE - 1) / RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE;
-  const uint32_t tiles = ((width + RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE - 1) / RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE + 1)
-                         * ((height + RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE - 1) / RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE + 1);
+  const nvidia::uint2 tiles = NeeatTiles(width, height, list_size);
   const uint32_t vote_rows = height * LLB_PREPROCESS_PINGPONG_SLICES;
   return {
       {"u_controlBuffer", 0, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::NEEAT::ControlData), 1, 0},
@@ -158,7 +188,7 @@ inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height
       {"u_feedbackTotalWeightBlended", 15, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, half_width, half_height},
       {"u_feedbackCandidatesBlended", 16, Kind::TEXTURE, DXGI_FORMAT_R32_UINT, 4, half_width, half_height},
       {"u_historyDepth", 17, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
-      {"u_localSamplingBuffer", 18, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, tiles * RTXPT_LIGHTING_LOCAL_PROXY_COUNT, 0},
+      {"u_localSamplingBuffer", 18, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, tiles.x * tiles.y * NEEAT_LIST_SIZES[list_size].places, 0},
       {"u_lightWeightsBoost", 19, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, lights + 1, 0},
       // rt_neeat_inputs.hlsl's.
       {"t_depthBuffer", 10, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
@@ -248,8 +278,9 @@ inline nvidia::PolymorphicLightInfo PackTorch(const LightPlace& light, const std
 class NeeatState {
  public:
   // The next trace's lists. Starts over (no votes, the lists by power alone) after a gap in `trace`, a late part that did
-  // not run, another size, or a trace without torches; the caller's Forget (a lost device, new buffers) does too.
-  // [NV: LBC:1074-1083 a gap and ResetFeedback, :404 textures made again.]
+  // not run, another size, of the picture or of the lists, or a trace without torches; the caller's Forget (a lost device, new
+  // buffers) does too. [NV: LBC:1074-1083 a gap and ResetFeedback, :404 textures made again. At another size of the lists RTXPT goes on,
+  // and P1b reads one frame of a list that was never written (:1168).]
   // [OURS OP-045: no sky in the list yet (RTXPT keeps it there): the sky has its own sampler until step N3. That is NVIDIA's host
   // with NEEAT_ENABLE_ENVMAP_PROCESSING 0: no sky lights, none of the EnvLights passes.]
   NeeatFrame Begin(const NeeatView& view, const NeeatSettings& settings) {
@@ -261,7 +292,7 @@ class NeeatState {
       Forget();
       return frame;
     }
-    if (StartsOver(view.trace, view.width, view.height)) Forget();
+    if (StartsOver(view.trace, view.width, view.height, settings.list_size)) Forget();
     if (updates_ == 0) {
       last_control_ = {};
       jitter_ = {};
@@ -272,6 +303,7 @@ class NeeatState {
     late_ran_ = false;
     width_ = view.width;
     height_ = view.height;
+    list_size_ = settings.list_size;
     odd_ = !odd_;
 
     // The tiles move by the R2 sequence, from its start again every 1,024 frames [NV: LBC:993-1012].
@@ -279,8 +311,8 @@ class NeeatState {
     if (updates_ % 1024 == 0) jitter_ = {};
     constexpr float R2 = 1.32471795724474602596f;
     jitter_ = {std::fmod(jitter_.x + 1.f / R2, 1.f), std::fmod(jitter_.y + 1.f / (R2 * R2), 1.f)};
-    constexpr uint32_t TILE = RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE;
-    tile_jitter_ = {std::min(static_cast<uint32_t>(jitter_.x * TILE), TILE - 1), std::min(static_cast<uint32_t>(jitter_.y * TILE), TILE - 1)};
+    const uint32_t tile = NEEAT_LIST_SIZES[settings.list_size].tile;
+    tile_jitter_ = {std::min(static_cast<uint32_t>(jitter_.x * tile), tile - 1), std::min(static_cast<uint32_t>(jitter_.y * tile), tile - 1)};
     ++updates_;
 
     const auto groups = [](uint32_t items, uint32_t size) { return (items + size - 1) / size; };
@@ -298,7 +330,7 @@ class NeeatState {
     control.TotalMaxFeedbackCount = voted ? vote_groups_x * vote_groups_y * LLB_NUM_COMPUTE_THREADS_2D * LLB_NUM_COMPUTE_THREADS_2D : 0;
     control.GlobalFeedbackUseWeight = voted ? std::clamp(settings.vote_share, 0.f, 0.95f) : 0.f;
     control.LocalToGlobalSampleRatio = voted ? 0.65f : 0.f;  // not read: rt_neeat.hlsli NEEAT_TILE_CANDIDATES
-    control.LocalSamplingResolution = {groups(view.width, TILE) + 1, groups(view.height, TILE) + 1};
+    control.LocalSamplingResolution = NeeatTiles(view.width, view.height, settings.list_size);
     control.TileBufferHeight = control.LocalSamplingResolution.y;
     control.ScreenSpaceVsWorldSpaceThreshold = settings.near_screen_threshold;
     control.LocalSamplingTileJitter = tile_jitter_;
@@ -366,8 +398,8 @@ class NeeatState {
   void Forget() { updates_ = 0; }
 
   // Whether the next Begin at `view` would start over: the two maps must then be "none".
-  bool StartsOver(uint64_t trace, uint32_t width, uint32_t height) const {
-    return updates_ == 0 || trace != last_trace_ + 1 || !late_ran_ || width != width_ || height != height_;
+  bool StartsOver(uint64_t trace, uint32_t width, uint32_t height, uint32_t list_size) const {
+    return updates_ == 0 || trace != last_trace_ + 1 || !late_ran_ || width != width_ || height != height_ || list_size != list_size_;
   }
 
  private:
@@ -397,6 +429,7 @@ class NeeatState {
   uint32_t updates_ = 0;  // since it last started over; 0: the next one does
   uint32_t width_ = 0;
   uint32_t height_ = 0;
+  uint32_t list_size_ = 0;
   nvidia::float2 jitter_ = {};
   nvidia::uint2 tile_jitter_ = {};
   bool odd_ = false;

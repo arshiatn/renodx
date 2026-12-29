@@ -449,6 +449,11 @@ inline bool TorchQualityActs(const Bindings& b, bool reconstructs, bool restir_p
   return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && rt_scene::TorchDiOn(*b.rt, reconstructs) && !real && b.rt->light_count != 3.f;
 }
 
+// Whether NVIDIA's NEE-AT lights them, what Torch Lists is for: the rest of what the helper lights.
+inline bool TorchListsAct(const Bindings& b, bool reconstructs, bool restir_pt) {
+  return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && rt_scene::TorchDiOn(*b.rt, reconstructs) && !TorchQualityActs(b, reconstructs, restir_pt);
+}
+
 // Whether a row does something, asked of what `level` would make of the page: every level turns Ray Reconstruction on where it can run.
 inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   const int gi = GiMethodOf(b);
@@ -1650,6 +1655,19 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                        "Torch and Fire Shadow Lights below All: else NVIDIA's path tracer picks the torches by your Upscaling Mode.",
             .labels = {"Standard", "Unbiased", "Ultra"},
             .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction(), unified_on()); },
+            .is_visible = more_torches,
+        });
+        page.Add(new Setting{
+            .key = "RayTracedTorchLists",
+            .binding = &b.rt->torch_lists,
+            .value_type = SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Torch Lists (Experimental)",
+            .section = section,
+            .tooltip = "How many torches each small part of the screen keeps to choose from. Higher can clean up torch light\n"
+                       "in scenes with very many torches, and needs more video memory.",
+            .labels = {"Low", "High", "Ultra"},
+            .is_enabled = [b, ray_reconstruction, unified_on] { return TorchListsAct(b, ray_reconstruction(), unified_on()); },
             .is_visible = more_torches,
         });
         // The helper lights the torches then (rt_scene.hpp SettingsOf: torch_real).

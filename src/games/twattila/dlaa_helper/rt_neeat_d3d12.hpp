@@ -23,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "./rt_neeat_host.hpp"
@@ -36,8 +37,14 @@
 #include "rt_neeat_ProcessFeedbackHistoryP0.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryP1a.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryP1b.h"  // dxc -Fh (build.ps1)
+#include "rt_neeat_ProcessFeedbackHistoryP1b_high.h"  // dxc -Fh (build.ps1)
+#include "rt_neeat_ProcessFeedbackHistoryP1b_ultra.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryP2.h"  // dxc -Fh (build.ps1)
+#include "rt_neeat_ProcessFeedbackHistoryP2_high.h"  // dxc -Fh (build.ps1)
+#include "rt_neeat_ProcessFeedbackHistoryP2_ultra.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryP3.h"  // dxc -Fh (build.ps1)
+#include "rt_neeat_ProcessFeedbackHistoryP3_high.h"  // dxc -Fh (build.ps1)
+#include "rt_neeat_ProcessFeedbackHistoryP3_ultra.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryPreFilterA.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryPreFilterB.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ResetLightProxyCounters.h"  // dxc -Fh (build.ps1)
@@ -60,9 +67,25 @@ class Neeat12 {
   static constexpr uint64_t TO_CURRENT_OFFSET = TO_PREVIOUS_OFFSET + (uint64_t{MAX_LISTED_TORCHES} * sizeof(uint32_t));
   static constexpr uint64_t UPLOAD_BYTES = TO_CURRENT_OFFSET + (uint64_t{MAX_LISTED_TORCHES} * sizeof(uint32_t));
 
+  // The passes that read a tile's side or its list's places, built for the row of NEEAT_LIST_SIZES over Low, by that row less one (Low's are
+  // in MakePipelines). Every other pass has one build for all rows [NV: LBC:125-138 makes all of its passes again].
+  struct Pass {
+    std::string_view entry;
+    std::span<const unsigned char> code;
+  };
+  static inline const std::array<std::array<Pass, 3>, NEEAT_LIST_SIZES.size() - 1> SIZED_PASSES = {{
+      {{{.entry = "ProcessFeedbackHistoryP1b", .code = RT_NEEAT_PROCESSFEEDBACKHISTORYP1B_HIGH},
+        {.entry = "ProcessFeedbackHistoryP2", .code = RT_NEEAT_PROCESSFEEDBACKHISTORYP2_HIGH},
+        {.entry = "ProcessFeedbackHistoryP3", .code = RT_NEEAT_PROCESSFEEDBACKHISTORYP3_HIGH}}},
+      {{{.entry = "ProcessFeedbackHistoryP1b", .code = RT_NEEAT_PROCESSFEEDBACKHISTORYP1B_ULTRA},
+        {.entry = "ProcessFeedbackHistoryP2", .code = RT_NEEAT_PROCESSFEEDBACKHISTORYP2_ULTRA},
+        {.entry = "ProcessFeedbackHistoryP3", .code = RT_NEEAT_PROCESSFEEDBACKHISTORYP3_ULTRA}}},
+  }};
+  using SizedPipelines = std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 3>;
+
   NeeatState state;
 
-  // NVIDIA's passes' pipelines. False: this card or driver can not run one of them (they need shader model 6.5 with wave
+  // NVIDIA's passes' pipelines, the lists at Low. False: this card or driver can not run one of them (they need shader model 6.5 with wave
   // operations and 16-bit types); none is kept then. `on_threads(count, make)`: calls make(0) to make(count - 1) on compiler
   // threads, back when all are done.
   bool MakePipelines(ID3D12Device* device, const auto& on_threads) {
@@ -79,10 +102,6 @@ class Neeat12 {
         || FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(root_.GetAddressOf())))) {
       return false;
     }
-    struct Pass {
-      std::string_view entry;
-      std::span<const unsigned char> code;
-    };
     const std::array<Pass, 15> passes = {{
         {.entry = "ResetLightProxyCounters", .code = RT_NEEAT_RESETLIGHTPROXYCOUNTERS},
         {.entry = "ResetPastToCurrentHistory", .code = RT_NEEAT_RESETPASTTOCURRENTHISTORY},
@@ -102,25 +121,36 @@ class Neeat12 {
     }};
     pipelines_.resize(passes.size());
     on_threads(passes.size(), [&](size_t index) {
-      const Pass& pass = passes[index];
-      const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = root_.Get(),
-                                                          .CS = {.pShaderBytecode = pass.code.data(), .BytecodeLength = pass.code.size()}};
-      pipelines_[index].entry = pass.entry;
-      device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipelines_[index].state.GetAddressOf()));
+      pipelines_[index] = {.entry = passes[index].entry, .state = MakePass(device, passes[index])};
     });
     if (std::ranges::any_of(pipelines_, [](const Pipeline& made) { return made.state == nullptr; })) pipelines_.clear();
     return Ready();
   }
   [[nodiscard]] bool Ready() const { return !pipelines_.empty(); }
 
-  [[nodiscard]] bool Holds(uint32_t width, uint32_t height) const { return !resources_.empty() && width_ == width && height_ == height; }
+  // One of its passes' pipelines, null where it can not be made; after MakePipelines on any thread.
+  [[nodiscard]] Microsoft::WRL::ComPtr<ID3D12PipelineState> MakePass(ID3D12Device* device, const Pass& pass) const {
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_.Get(), .CS = {.pShaderBytecode = pass.code.data(), .BytecodeLength = pass.code.size()}};
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> made;
+    device->CreateComputePipelineState(&desc, IID_PPV_ARGS(made.GetAddressOf()));
+    return made;
+  }
+  // SIZED_PASSES' pipelines of a row over Low, in their order, for MakeResources to ask for that row.
+  void TakeSized(uint32_t list_size, SizedPipelines&& made) { sized_pipelines_[list_size - 1] = std::move(made); }
+  [[nodiscard]] bool HasSized(uint32_t list_size) const { return list_size == 0 || sized_pipelines_[list_size - 1][0] != nullptr; }
 
-  // Its buffers for a render size, in place of the old ones (no list on the card may still use those). `*bytes`: what they
+  [[nodiscard]] bool Holds(uint32_t width, uint32_t height, uint32_t list_size) const {
+    return !resources_.empty() && width_ == width && height_ == height && list_size_ == list_size;
+  }
+  // The row of NEEAT_LIST_SIZES its buffers stand at: the one every reader of a frame's lists goes by. Low without buffers.
+  [[nodiscard]] uint32_t ListSize() const { return list_size_; }
+
+  // Its buffers for a render size and a row of NEEAT_LIST_SIZES, in place of the old ones (no list on the card may still use those). `*bytes`: what they
   // take. False: no memory for them, none is kept.
-  bool MakeResources(ID3D12Device* device, uint32_t width, uint32_t height, uint64_t* bytes) {
+  bool MakeResources(ID3D12Device* device, uint32_t width, uint32_t height, uint32_t list_size, uint64_t* bytes) {
     Release();
     *bytes = 0;
-    for (const NeeatResource& wanted : NeeatResources(width, height)) {
+    for (const NeeatResource& wanted : NeeatResources(width, height, list_size)) {
       const bool texture = wanted.kind == NeeatResource::Kind::TEXTURE;
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {
@@ -147,11 +177,13 @@ class Neeat12 {
     }
     width_ = width;
     height_ = height;
+    list_size_ = list_size;
     return true;
   }
 
   void Release() {
     resources_.clear();
+    list_size_ = 0;
     state.Forget();
   }
 
@@ -186,7 +218,7 @@ class Neeat12 {
     written(nullptr, at(passes, 23), NO_PICTURE);
     written(nullptr, at(passes, 24), NO_PICTURE);
     read(nullptr, at(picks, PICK_READ_VIEWS - 1), NONE);
-    const std::vector<NeeatResource> all = NeeatResources(std::max(width_, 1u), std::max(height_, 1u));
+    const std::vector<NeeatResource> all = NeeatResources(std::max(width_, 1u), std::max(height_, 1u), list_size_);
     for (size_t index = 0; index < all.size(); ++index) {
       const NeeatResource& about = all[index];
       const Resource* made = (resources_.empty() ? nullptr : &resources_[index]);
@@ -248,8 +280,15 @@ class Neeat12 {
           change(SENT, COPIED, WRITTEN);
           continue;
         }
-        const auto pipeline = std::ranges::find(pipelines_, std::string_view(step.entry), &Pipeline::entry);
-        list->SetPipelineState(pipeline->state.Get());
+        const std::string_view entry = step.entry;
+        ID3D12PipelineState* pipeline = std::ranges::find(pipelines_, entry, &Pipeline::entry)->state.Get();
+        if (list_size_ != 0) {
+          const std::array<Pass, 3>& passes = SIZED_PASSES[list_size_ - 1];
+          if (const auto sized = std::ranges::find(passes, entry, &Pass::entry); sized != passes.end()) {
+            pipeline = sized_pipelines_[list_size_ - 1][sized - passes.begin()].Get();
+          }
+        }
+        list->SetPipelineState(pipeline);
         list->Dispatch(step.groups[0], step.groups[1], step.groups[2]);
       }
     };
@@ -286,9 +325,11 @@ class Neeat12 {
 
   Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
   std::vector<Pipeline> pipelines_;
+  std::array<SizedPipelines, NEEAT_LIST_SIZES.size() - 1> sized_pipelines_;
   std::vector<Resource> resources_;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
+  uint32_t list_size_ = 0;
 };
 
 }  // namespace twattila::dlaa_helper
