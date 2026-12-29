@@ -1309,7 +1309,7 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
   }
 }
 
-// Torch and Fire Lights "All": the turn in every frame that draws the scene, also one without a light draw (kept_lights.hpp
+// The whole list asked: the turn in every frame that draws the scene, also one without a light draw (kept_lights.hpp
 // LightHistory), at the pass that traces it. The frame's camera cut first: the turn tells it to the history. The main camera at
 // `camera_slot`. [NV: every frame: RTX Remix's garbageCollection, rtx_scene_manager.cpp:536, :2733. OURS: before the trace, with the
 // camera noted first: Remix has its lights on the processor and reads none back.]

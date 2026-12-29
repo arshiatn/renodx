@@ -1194,7 +1194,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> real_light_constants;
   std::array<float, 4> real_light_row = {};
   ComPtr<ID3D11ShaderResourceView> no_lit_bits;
-  light_table::CardTable light_table;  // Torch and Fire Lights "All": the place table (rt_light_table.h)
+  light_table::CardTable light_table;  // the whole list's place table (rt_light_table.h)
   ComPtr<ID3D11Buffer> reflection_flags;  // rt_reflection.hlsli's rt_reflection_flags (BindReflections)
   ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
   UINT ambient_lighting_bytes = 0;
@@ -1959,7 +1959,7 @@ struct Runtime {
   // objects.light_constants, b12) and whether it did.
   std::vector<LocalLight> lights_drawn;
   std::vector<LocalLight> lights_last;
-  // Torch and Fire Lights "All": every torch of the last readback and those that left the view (kept_lights.hpp); the list as sent.
+  // The whole list: every torch of the last readback and those that left the view (kept_lights.hpp); the list as sent.
   kept_lights::LightHistory<LocalLight> light_history;
   std::vector<dlaa_bridge::RtLight> listed_lights;
   std::vector<std::array<float, 4>> lights;
@@ -2169,7 +2169,7 @@ static std::atomic_bool active = false;
 static std::atomic_bool whole_ready = false;
 // NVIDIA's Sky Light is asked and the last Light Bounce had no sky cube for it: Game's Look in its place (the page's note).
 static std::atomic_bool sky_picture_missing = false;
-// Torch and Fire Lights "All" is on: the light readback turns at the trace too (rt_scene.hpp TurnLightRingBeforeTrace).
+// The whole list is asked: the light readback turns at the trace too (rt_scene.hpp TurnLightRingBeforeTrace).
 static std::atomic_bool all_lights_wanted = false;
 // The settings ask for real torches (Update); TorchReal says whether they are.
 static std::atomic_bool torch_real_wanted = false;

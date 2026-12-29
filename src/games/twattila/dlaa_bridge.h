@@ -128,7 +128,7 @@ constexpr uint32_t RT_ENVIRONMENT_SIZE = 1024;
 // 8 x 8 tile of the mask its own RT_MAX_LIGHTS (their list in the mask's rows from rt_light_tile_row on).
 constexpr uint32_t RT_MAX_LIGHTS = 32;
 constexpr uint32_t RT_ALL_LIGHTS = 128;
-// Torch and Fire Lights "All" (v46): every torch the game drew and those it left out behind the camera (kept_lights.hpp), in the
+// The whole list of torches (v46): every torch the game drew and those it left out behind the camera (kept_lights.hpp), in the
 // mapping <name>_lights; `rt_light_flags`: the list is whole (false: the mapping is missing).
 constexpr uint32_t RT_LISTED_LIGHTS = 32768;
 constexpr uint32_t RT_LIST_WHOLE = 1;
@@ -1388,7 +1388,7 @@ struct Shared {
   float rt_jitter[4] = {};
   // The addon's: the drawn triangles' own normals (R32_UINT, NVIDIA's ndirToOctUnorm32; 0 no normal), or 0: none (step N).
   uint64_t rt_geo_normal = 0;
-  // v46, Torch and Fire Lights "All" (Attila 64): the lights in the mapping <name>_lights (0: only the 128 above), RT_LIST_*,
+  // v46, the whole list (Attila 64): the lights in the mapping <name>_lights (0: only the 128 above), RT_LIST_*,
   // the scene's middle grey (middle_grey.hpp; 0: none).
   uint32_t rt_light_total = 0;
   uint32_t rt_light_flags = 0;
