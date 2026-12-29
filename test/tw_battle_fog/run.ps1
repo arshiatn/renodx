@@ -7,6 +7,7 @@
 param([string]$Bin = 'D:\Dev\renodx\bin', [string]$Weathers = '', [string]$GameShader = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso\0xA6A0F887.ps_4_0.cso',
       [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Weathers -eq '') { $Weathers = Join-Path $tools 'testdata\attila_env_fog.tsv' }
@@ -34,7 +35,7 @@ try {
   $test = Start-Process -FilePath (Join-Path $Out 'battle_fog.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
   $null = $test.Handle
   $stopped = -not $test.WaitForExit(120000)
-  if ($stopped) { $test.Kill() }
+  if ($stopped) { Stop-CardProgram $test }
   Get-Content -LiteralPath $log
   if ($stopped) { throw 'battle fog test stopped after 2 minutes' }
   if ($test.ExitCode -ne 0) { throw 'battle fog test failed' }

@@ -89,6 +89,7 @@
 
 #include "../part_names.hpp"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 #include "../../src/games/twattila/rt_material.hpp"
 
@@ -1868,6 +1869,7 @@ class Reader12 {
     }
     list_->Close();
     ID3D12CommandList* lists[] = {list_.Get()};
+    tw_test::EndIfAsked();
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
     if (fence_->GetCompletedValue() < fence_value_) fence_->SetEventOnCompletion(fence_value_, nullptr);

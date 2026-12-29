@@ -42,6 +42,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rrg_d3d12.hpp"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "./mock.hpp"
 
 using namespace twattila::dlaa_helper;
@@ -532,6 +533,7 @@ class Card {
   bool Submit(Slot* slot, uint64_t at) {
     if (FAILED(slot->list->Close())) return false;
     ID3D12CommandList* lists[] = {slot->list.Get()};
+    tw_test::EndIfAsked([&] { Wait(value); });
     queue->ExecuteCommandLists(1, lists);
     value = at;
     queue->Signal(fence.Get(), at);

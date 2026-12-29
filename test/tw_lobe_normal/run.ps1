@@ -3,6 +3,7 @@
 # dispatch each, under a shared ticket of tools/tw's GPU lock, stopped after -LimitSeconds. -Dxc: another dxc.exe than bin's.
 param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Dxc = '', [double]$NeedVramGb = 1, [double]$NeedRamGb = 1, [int]$LimitSeconds = 60)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -30,7 +31,7 @@ try {
   $watch = [Diagnostics.Stopwatch]::StartNew()
   $process = Start-Process -FilePath "$out\lobe_normal.exe" -ArgumentList "`"$out`"" -PassThru -NoNewWindow -RedirectStandardOutput "$out\last_run.txt" -RedirectStandardError "$out\last_run.err.txt"
   $null = $process.Handle
-  if ($process.WaitForExit($LimitSeconds * 1000)) { $code = $process.ExitCode } else { $process.Kill(); $process.WaitForExit(); "STOPPED at $LimitSeconds s" }
+  if ($process.WaitForExit($LimitSeconds * 1000)) { $code = $process.ExitCode } else { Stop-CardProgram $process; "STOPPED at $LimitSeconds s" }
   Get-Content "$out\last_run.txt", "$out\last_run.err.txt"
   "$([math]::Round($watch.Elapsed.TotalSeconds, 1)) s, exit $code"
 } finally {

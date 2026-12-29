@@ -6,6 +6,7 @@
 # 'none' = without). -Step build (inside build_lock: everything but the card), then -Step run; without it both.
 param([Parameter(Mandatory = $true)][string]$Before, [string]$Out = '', [string]$Log = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_light_table') (Split-Path -Leaf $repairRoot) }
@@ -53,21 +54,21 @@ try {
   $test = Start-Process -FilePath "$good\light_table.exe" -ArgumentList (@('table', "`"$cache`"") + $(if ($Log -ne 'none') { "`"$Log`"" })) -NoNewWindow -PassThru -RedirectStandardOutput "$Out\last_run_table.txt"
   $null = $test.Handle
   $stopped = -not $test.WaitForExit(120000)
-  if ($stopped) { $test.Kill() }
+  if ($stopped) { Stop-CardProgram $test }
   Get-Content -LiteralPath "$Out\last_run_table.txt"
   if ($stopped) { throw 'place table test stopped after 2 minutes (the table)' }
   if ($test.ExitCode -ne 0) { throw 'place table test failed (the table)' }
   $test = Start-Process -FilePath "$good\light_table.exe" -ArgumentList @('card', "`"$cache`"") -NoNewWindow -PassThru -RedirectStandardOutput "$Out\last_run.txt"
   $null = $test.Handle
   $stopped = -not $test.WaitForExit(120000)
-  if ($stopped) { $test.Kill() }
+  if ($stopped) { Stop-CardProgram $test }
   Get-Content -LiteralPath "$Out\last_run.txt"
   if ($stopped) { throw 'place table test stopped after 2 minutes' }
   if ($test.ExitCode -ne 0) { throw 'place table test failed (the card)' }
   $test = Start-Process -FilePath "$good\light_table.exe" -ArgumentList @('helper', "`"$repairRoot`"", "`"$(Join-Path $repairRoot 'bin')`"", "`"$Out\helper`"") -NoNewWindow -PassThru -RedirectStandardOutput "$Out\last_run_helper.txt"
   $null = $test.Handle
   $stopped = -not $test.WaitForExit(180000)
-  if ($stopped) { $test.Kill() }
+  if ($stopped) { Stop-CardProgram $test }
   Get-Content -LiteralPath "$Out\last_run_helper.txt"
   if ($stopped) { throw 'place table test stopped after 3 minutes' }
   if ($test.ExitCode -ne 0) { throw 'place table test failed (the helper)' }

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 namespace helper_rays {
 
@@ -102,6 +103,7 @@ inline std::vector<uint32_t> Trace(const std::string& repository, const std::str
   const auto execute = [&] {
     Need(list->Close(), "list");
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     Need(queue->Signal(fence.Get(), ++fence_value), "signal");
     Need(fence->SetEventOnCompletion(fence_value, nullptr), "wait");

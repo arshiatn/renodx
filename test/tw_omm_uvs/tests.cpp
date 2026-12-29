@@ -28,6 +28,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../../src/games/twattila/dlaa_helper/rt_micromap_texels.hpp"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 using namespace twattila::dlaa_helper;
@@ -118,6 +119,7 @@ Result Run(const std::vector<uint32_t>& corners, const Rule& rule) {
   list->CopyBufferRegion(readback.Get(), corner_bytes, rest.Get(), 0, index_bytes + 4);
   Need(list->Close(), "close");
   ID3D12CommandList* lists[] = {list.Get()};
+  tw_test::EndIfAsked();
   queue->ExecuteCommandLists(1, lists);
   ComPtr<ID3D12Fence> fence;
   Need(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "fence");
