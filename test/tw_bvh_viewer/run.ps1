@@ -26,6 +26,8 @@ if ($Step -eq 'build') {
 }
 
 if (-not (Test-Path -LiteralPath $dll)) { throw "no $dll`: -Step build first" }
+# Without it Windows' own D3D12 runs, DXR 1.1 alone, and the recording is refused.
+if (-not (Test-Path -LiteralPath "$Helper\D3D12\D3D12Core.dll")) { throw "no $Helper\D3D12\D3D12Core.dll: the Agility SDK beside the helper" }
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
 using System.Collections.Generic;

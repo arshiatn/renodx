@@ -20,6 +20,11 @@
 
 SamplerConnection g_Connection = {};
 
+// Her window's thread, which nobody lets go when the program ends: its std::thread would call std::terminate there (0xC0000409).
+struct PresentThread : NvBvhViewerD3D12 {
+  static void Join(NvBvhViewerD3D12* viewer) { (viewer->*&PresentThread::DestroyAsyncPresentThread)(); }
+};
+
 // Its window and its own log, bvh_viewer.log beside this file, for the first device it is given.
 extern "C" __declspec(dllexport) bool StartViewer(ID3D12Device* device, const wchar_t* log_path) {
   if (g_Connection.IsOpened()) {
@@ -54,6 +59,7 @@ extern "C" __declspec(dllexport) void EndViewerFrame() {
 BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID process_ends) {
   if (reason == DLL_PROCESS_DETACH && process_ends != nullptr) {
     g_Layer.m_Terminating = true;  // its thread is gone already [NV: BvhvSamplerD3D12.cpp DllMain]
+    PresentThread::Join(&g_Layer.m_BvhViewer);
   }
   return TRUE;
 }
