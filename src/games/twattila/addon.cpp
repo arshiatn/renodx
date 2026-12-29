@@ -3594,9 +3594,9 @@ void ConfigureAddon() {
         .section = twattila::feature_settings::AA_SECTION,
         .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.\n"
                    "With Sky Light at NVIDIA's also over the sky that lights the ground.\n"
-                   "Takes about 100 MB of video memory; nothing extra with ray-traced reflections on.",
+                   "About 100 MB of video memory when only the bounced light is ray-traced; else nothing extra.",
         .labels = {"Off", "On"},
-        .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
+        .is_enabled = [] { return ((rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders)) || shader_injection.ssr_hierarchical != 0.f; },
     });
   }
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):

@@ -860,6 +860,7 @@ static PageRows& Page(bool with_river_mirror = true, bool fresh = false) {
     bindings.ssao_mode = &rows.ssao_mode;
     bindings.light_bounce_strength = &rows.strength;
     bindings.ssr_hierarchical = &rows.hierarchical;
+    bindings.has_amd_reflections = ATTILA64;
     bindings.lights_in_bounce = &rows.lights_in_bounce;
     bindings.light_ratio = &rows.light_ratio;
     bindings.torch_di = true;
@@ -2078,7 +2079,10 @@ static bool ShineRows(Scene* /*scene*/) {
   const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
   const bool water_pass = std::exchange(core::internal::water_pass, true);
   // addon.cpp's own line: when the haze's row is not grey.
-  const auto haze_enabled = [&rt_sliders = rows.rays, &aa_sliders = rows.aa]() -> bool {
+  const struct {
+    const float& ssr_hierarchical;
+  } shader_injection = {rows.hierarchical};
+  const auto haze_enabled = [&shader_injection, &rt_sliders = rows.rays, &aa_sliders = rows.aa]() -> bool {
 #include "attila64_haze_row.hpp"
   };
   const auto passes = [&]() -> bool {
@@ -2092,6 +2096,14 @@ static bool ShineRows(Scene* /*scene*/) {
         EXPECT(shown(HAZE) == there && haze_enabled() == there);
       }
     }
+    // And with NVIDIA's (1) or AMD's (2) reflections from the screen, no ray traced at all.
+    rows.rays.reflections = 0.f;
+    page::ChooseGi(rows.bindings, page::GI_OFF);
+    for (const float method : {1.f, 2.f, 0.f}) {
+      rows.hierarchical = method;
+      EXPECT(shown(HAZE) == (method != 0.f) && haze_enabled() == (method != 0.f));
+    }
+    rows.rays.reflections = 1.f;
     page::ChooseGi(rows.bindings, page::GI_UNIFIED);
     page::ChooseAo(rows.bindings, page::AO_PATHS);
     EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && std::ranges::none_of(TAKEN, shown));
@@ -2113,6 +2125,7 @@ static bool ShineRows(Scene* /*scene*/) {
   };
   const bool passed = passes();
   rows.rays.unified_reflections = 0.f;
+  rows.hierarchical = 0.f;
   core::internal::water_pass = water_pass;
   core::internal::host.environment_copy = copy;
   return passed;

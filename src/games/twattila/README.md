@@ -150,7 +150,7 @@
 - Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground
   (Ray-Traced Shadow Softness), with ReSTIR PT too. (Not run in game.)
 - New (64-bit, on by default): **Fog on Reflected and Bounced Light**: the weather's haze also lies over what ray-traced water and armour
-  reflect, and over ray-traced and path-traced bounced light. Far hills are as misty in a river as they are themselves; in streets
+  reflect (with Reflection Method NVIDIA or AMD FidelityFX too, without rays), and over ray-traced and path-traced bounced light. Far hills are as misty in a river as they are themselves; in streets
   nothing changes. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
