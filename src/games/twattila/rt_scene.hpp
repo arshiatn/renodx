@@ -267,7 +267,7 @@ static bool unified_installed = false;  // the host has ReSTIR PT's place and it
 
 // Cloth, sails or banners among the captures (thin): what Coloured Shadows colours. Without them it has nothing to do.
 inline bool ThinInScene() {
-  return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.thin || shader.thin_row != nullptr || shader.thin_sheets_row != nullptr; });
+  return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.thin || shader.thin_row != nullptr || shader.thin_when_written; });
 }
 
 // Grass among the captures. Without it the grass rows have nothing to do.

@@ -83,6 +83,9 @@ $Faults = @(
   # Every draw by a vertex shader with such a list is thin; the bound culling not asked.
   @{ Name = 'every_shader'; Cell = 'sail'; From = '!= shader.thin_pixel_shaders.end());'; To = '!= shader.thin_pixel_shaders.end() || !shader.thin_pixel_shaders.empty());' },
   @{ Name = 'one_side'; Cell = 'sail'; From = '((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)'; To = '0u' },
+  # A flag's alpha test left out, as a ship's sail's is; every draw of a flag's shader taken for a flag.
+  @{ Name = 'flag_whole'; Cell = 'flags'; From = ' && shader.thin_row == nullptr && !shader.thin_when_written;'; To = ' && shader.thin_row == nullptr;' },
+  @{ Name = 'fixed_too'; Cell = 'flags'; From = 'if (!thin && written && !cascade_draw && shader.thin_when_written) {'; To = 'if (!thin && !cascade_draw && shader.thin_when_written) {' },
   # The materials come while the scene stands. Wiring: the values streamed a triangle behind the place the request names; a tree's other still copy; the
   # list keeps a mesh captured behind them. Formula: a resting mesh rests on; noted before the helper has taken the request; grass's turned words added
   # beside a draw; the share for new meshes, the budget and the player's pause left out; the scene forgotten by the helper's own word too.

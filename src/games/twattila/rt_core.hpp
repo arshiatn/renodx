@@ -556,11 +556,9 @@ struct SceneShader {
   bool grass = false;  // within the grass's share (half the helper's alpha-tested corners)
   bool thin = false;   // cloth and sails (RT_THIN)
   const float* thin_row = nullptr;  // thin only with this row on (Warhammer III's banners among other unit parts)
-  // With this row on, its draws from a dynamic vertex buffer that the game draws from both sides (no back-face culling) or with
-  // one of `thin_sheets_pixel_shaders` are thin: Attila's flags are rigid meshes the CPU moves, by the shader its buildings
-  // have (its capture-point flag culled, by its alpha-tested G-buffer pixel shader).
-  const float* thin_sheets_row = nullptr;
-  std::span<const uint32_t> thin_sheets_pixel_shaders;
+  // Its draws from a first vertex buffer the processor writes are cloth: Attila's flags are rigid meshes it moves, by the shader the
+  // buildings have. Their alpha test stays: NVIDIA asks it first, then the light's share [NV: RTXDI fdbd9b3 RAB_VisibilityTest.hlsli:82-142].
+  bool thin_when_written = false;
   // Its draws with one of these pixel shaders are thin: the ships' sails and pennants among the soldiers' draws (Attila, Thrones).
   std::span<const uint32_t> thin_pixel_shaders;
   bool sun_facing = false;  // sprite soldiers, far trees: never compact (a quad each), their capture version reads rt_sun at sun_slot
@@ -1967,7 +1965,6 @@ struct Runtime {
   std::array<std::array<uint32_t, 2>, 2> rows_reads = {};
   std::unordered_set<uint32_t> maskless_logged;  // vertex shaders whose mask has no page
   std::unordered_set<uint32_t> left_out_logged;  // shaders whose draws the capture can't take, each said once
-  std::unordered_set<std::string> thin_sheets_logged;  // Log Details: each kind of the banners' row's dynamic draws, said once
   std::string grass_line;            // Log Details' last line about the grass meshes (said again when it changes)
   bool grass_layout_logged = false;  // the first read grass layout's formats said
   // OnIndexWrite's lines said (a session): two bits a kind of write (IndexWrite), one without a cluster set marked, one with.
@@ -3853,6 +3850,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
     }
   }
+  bool written = false;  // its first vertex buffer is the processor's to write
   if (!dynamic) {
     const UINT slots = ((shader.rows_shader.empty() && shader.layout == nullptr) ? static_cast<UINT>(input.vertex_buffers.size()) : 1u);
     input.ReadVertexBuffers(slots);
@@ -3863,6 +3861,7 @@ void Capture(Context& command, const SceneShader& shader) {
       D3D11_BUFFER_DESC buffer_desc = {};
       input.vertex_buffers[slot]->GetDesc(&buffer_desc);
       dynamic = dynamic || buffer_desc.Usage == D3D11_USAGE_DYNAMIC;
+      written = written || (slot == 0 && buffer_desc.Usage == D3D11_USAGE_DYNAMIC);
       if (traced) {
         Count(CENSUS_DESCRIBED);
       }
@@ -3884,42 +3883,12 @@ void Capture(Context& command, const SceneShader& shader) {
     world_object.read = false;
   }
   const bool told_by_place = world_object.read || own_place;
-  if (!thin && dynamic && !cascade_draw && shader.thin_sheets_row != nullptr && (*shader.thin_sheets_row != 0.f || runtime.settings.debug_log)) {
-    const D3D11_CULL_MODE culled = BoundCullMode(native);
-    const uint32_t pixel_shader =
-        renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
-    const bool both_sides = culled == D3D11_CULL_NONE;
-    const bool listed = std::ranges::find(shader.thin_sheets_pixel_shaders, pixel_shader) != shader.thin_sheets_pixel_shaders.end();
-    // Log Details: each kind of these draws once (its shaders, its t0's size, its culling), with the row on or off: whether a
-    // flag or banner comes from a dynamic vertex buffer, and how it is culled.
-    if (runtime.settings.debug_log) {
-      ComPtr<ID3D11ShaderResourceView> texture_view;
-      native->PSGetShaderResources(0, 1, texture_view.GetAddressOf());
-      D3D11_TEXTURE2D_DESC texture_desc = {};
-      if (ComPtr<ID3D11Resource> resource; texture_view) {
-        texture_view->GetResource(resource.GetAddressOf());
-        if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(resource.As(&texture))) texture->GetDesc(&texture_desc);
-      }
-      const std::string line = std::format(
-          "[Total War] Ray tracing: the banners' row's vs {:08X} from a dynamic vertex buffer with ps {:08X}, t0 {} x {}, culled {}.", shader.hash,
-          pixel_shader, texture_desc.Width, texture_desc.Height,
-          both_sides ? "none" : ((culled == D3D11_CULL_FRONT) ? "front" : "back"));
-      const std::unique_lock lock(runtime.mutex);
-      if (runtime.thin_sheets_logged.insert(line).second) renodx::utils::log::i(line);
-    }
-    thin = *shader.thin_sheets_row != 0.f && (both_sides || listed);
-    if (thin) {
-      // Its G-buffer draw alone, as the cloth above.
-      ComPtr<ID3D11RenderTargetView> colour_target;
-      native->OMGetRenderTargets(1, colour_target.GetAddressOf(), nullptr);
-      if (!colour_target) return;
-      // Log Details, once a vertex shader: that the row made its draws thin (its hash's bits turned: beside the left-out lines' marks).
-      const std::unique_lock lock(runtime.mutex);
-      if (runtime.settings.debug_log && runtime.left_out_logged.insert(shader.hash ^ 0x5448494Eu).second) {
-        renodx::utils::log::i(std::format("[Total War] Ray tracing: thin by the banners' row: vs {:08X} with ps {:08X}, from a dynamic vertex buffer, {}.",
-                                          shader.hash, pixel_shader, both_sides ? "drawn from both sides" : "its pixel shader listed"));
-      }
-    }
+  if (!thin && written && !cascade_draw && shader.thin_when_written) {
+    // Its G-buffer draw alone, as the cloth above.
+    ComPtr<ID3D11RenderTargetView> colour_target;
+    native->OMGetRenderTargets(1, colour_target.GetAddressOf(), nullptr);
+    if (!colour_target) return;
+    thin = true;
   }
   const bool placed = (!shader.rows_shader.empty() || shader.layout != nullptr) && !dynamic;
   // Placed by its rows or not at all: its capture shader isn't the game's, and streamed out every frame is far too much (61 M indices on the replay).
@@ -4058,10 +4027,10 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // A leaf's opacity mask: its pixel shader's diffuse map; a rigid mesh's, when the game's shadow pass alpha-tests it.
   ComPtr<ID3D11ShaderResourceView> mask;
-  // A sheet made thin by its row or its pixel shader stays whole (its holes let a sheet's share through) until the hits read its material
+  // A sheet made thin by its pixel shader stays whole (its holes let a sheet's share through) until the hits read its material
   // (R-2386, a torn sail R-2661).
-  const bool sheet_by_row = thin && !shader.thin && shader.thin_row == nullptr;
-  if ((shader.foliage || !shader.cut_out_shader.empty()) && !shader.clip_cut_outs && !sheet_by_row) native->PSGetShaderResources(shader.mask_slot, 1, mask.GetAddressOf());
+  const bool whole_sheet = thin && !shader.thin && shader.thin_row == nullptr && !shader.thin_when_written;
+  if ((shader.foliage || !shader.cut_out_shader.empty()) && !shader.clip_cut_outs && !whole_sheet) native->PSGetShaderResources(shader.mask_slot, 1, mask.GetAddressOf());
   // The mask's texture, read once for every use (no reference kept: the view holds it while `mask` does).
   ID3D11Resource* mask_resource = nullptr;
   const auto read_mask_resource = [&] {

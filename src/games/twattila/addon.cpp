@@ -1434,7 +1434,7 @@ struct ShaderTwin {
   uint32_t game = 0;
   uint32_t twin = 0;
 };
-constexpr std::array<ShaderTwin, 39> TDD_TWINS = {{
+constexpr std::array<ShaderTwin, 38> TDD_TWINS = {{
     // weightedcommon vs30_main, main_4_bones, main_dismember, main_4_bones_dismember (shader models 3, 4.1)
     {.game = 0x5F9CD405, .twin = 0xDC9FBA4A},
     {.game = 0x0ECFE74C, .twin = 0x76682C60},
@@ -1459,7 +1459,6 @@ constexpr std::array<ShaderTwin, 39> TDD_TWINS = {{
     {.game = 0x398BD3DF, .twin = 0x235B26C7},
     {.game = 0xB2585ABA, .twin = 0x5818842F},
     {.game = 0xED1DF335, .twin = 0xAAE52888},  // rigidstandard ps30_gbuffer_alpha_test (capture-point flag)
-    {.game = 0xCE6F17A1, .twin = 0x0D90A81D},  // rigidstandard ps41_gbuffer_alpha_test_ms
     {.game = 0xB386A8BC, .twin = 0x16390F4F},  // shadow_map_depth_buffer_analysis ps30_downsize_store_data
     // rigidgrass(wet): gbuffer_no_clip, gbuffer, gbuffer_ms, forward_lit_oit, forward_lit_aoit (grass_fade.hpp's order)
     {.game = 0x7B0FF908, .twin = 0xA196A465},
@@ -1787,17 +1786,9 @@ constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionSha
 
 // Ray tracing's scene (twattila/rt_scene.hpp): the main view's terrain (rigidterrain geom / custom geom, shader models 3 and
 // 4.1, old and new), rigid objects and tree branches, and their capture versions (world positions).
-// Light Through All Banners (Experimental): the unit banners (rigidtextureblend and its wind version: the 3D UI's army_banner_flag
-// models' material) and the flags the CPU moves (rigidcommon from a dynamic vertex buffer, drawn from both sides or by the
-// capture-point flag's pixel shaders) as thin cloth.
-float rays_banner_light_row = 0.f;
 // Rarer Objects in the Rays: the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row). On in the 64-bit
 // game: the sun's shadow map stays empty while the rays shadow the sun, so without the row they cast nothing (32-bit too: frozen, left off).
 float rays_untraced_casters_row = (ATTILA64 ? 1.f : 0.f);
-// The capture-point flag: rigidstandard's ps30_gbuffer_alpha_test with vs 347F3DD9 (a pixel trace and names.tsv: level A), its
-// ps41_gbuffer_alpha_test_ms twin with vs D830AD9B under MSAA (the shader dump only: level B). The game culls its back faces.
-constexpr auto FLAG_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 1>{0xED1DF335});
-constexpr auto FLAG_PIXEL_SHADERS_MS = WithTwins<1>(std::array<uint32_t, 1>{0xCE6F17A1});
 // The ships' sails and pennants (weightedcloth ps30_gbuffer_noclip, the same bytes in The Dawnless Days): every triangle has its twin turned
 // round and the game culls back faces, so a ray meets each sheet twice (RT_THIN_TWICE). A1534802, the same source without faction colours,
 // draws the ships' blocks and tackle: solid. The game's MSAA builds draw both and are left out: no rays with MSAA.
@@ -2092,12 +2083,10 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
     {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
     {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
-    {.hash = 0x347F3DD9, .capture_shader = __rt_capture_rigid_sm3, .rows_shader = __motion_record_rigid_sm3, .cut_out_shader = __rt_capture_rigid_cut_out_sm3, .thin_sheets_row = &rays_banner_light_row,
-     .thin_sheets_pixel_shaders = FLAG_PIXEL_SHADERS},
-    {.hash = 0xD830AD9B, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .cut_out_shader = __rt_capture_rigid_cut_out_sm41, .thin_sheets_row = &rays_banner_light_row,
-     .thin_sheets_pixel_shaders = FLAG_PIXEL_SHADERS_MS},
-    {.hash = 0xB06CB969, .capture_shader = __rt_capture_rigid_blend_sm3, .rows_shader = __motion_record_rigid_blend_sm3, .thin_row = &rays_banner_light_row},
-    {.hash = 0x10FE7EBC, .capture_shader = __rt_capture_rigid_blend_wind_sm3, .rows_shader = __motion_record_rigid_blend_wind_sm3, .thin_row = &rays_banner_light_row},
+    {.hash = 0x347F3DD9, .capture_shader = __rt_capture_rigid_sm3, .rows_shader = __motion_record_rigid_sm3, .cut_out_shader = __rt_capture_rigid_cut_out_sm3, .thin_when_written = true},
+    {.hash = 0xD830AD9B, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .cut_out_shader = __rt_capture_rigid_cut_out_sm41, .thin_when_written = true},
+    {.hash = 0xB06CB969, .capture_shader = __rt_capture_rigid_blend_sm3, .rows_shader = __motion_record_rigid_blend_sm3},
+    {.hash = 0x10FE7EBC, .capture_shader = __rt_capture_rigid_blend_wind_sm3, .rows_shader = __motion_record_rigid_blend_wind_sm3},
     // Rigid objects with the game's Tessellation on (rigidcommon vs30_displacement, HS 0A3E0133, DS 1C0B3B3A; in no trace): D830AD9B's
     // placement and world position (the same instructions), the patches without the domain shader's displacement, which fades out
     // 5 to 20 m from the camera (test/tw_attila_builds).
@@ -2192,17 +2181,16 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x924D7813, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x819A414C, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x4657DA8A, .mark = twattila::material_id::MARK_STRAND},
-    // Cloth and sails that light goes through, as their captures' `thin` says, and the symbols drawn on them; the unit banners with
-    // Light Through All Banners. None of the first six was drawn in ten recorded battles, four of them at sea: the ships' sails there are
-    // 1EC6B741 below, thin as well.
+    // Cloth and sails that light goes through, as their captures' `thin` says, and the symbols drawn on them. None of the six was drawn
+    // in ten recorded battles, four of them at sea: the ships' sails there are 1EC6B741 below, thin as well.
     {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0x902253FD, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0x202FA188, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0xB2CCA764, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_SHEET},
-    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED, .sheet_row = &rays_banner_light_row},
-    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED, .sheet_row = &rays_banner_light_row},
+    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     // The ships' skinned sails, pennants, blocks and tackle: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
     {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_SHEET},  // the sails, thin in the rays too
@@ -2224,14 +2212,12 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
 }});
 #endif
 
-// The screen-space shadows' Light Through Banners: cloth and sails, the unit banners with Light Through All Banners (as the rays).
-constexpr std::array<twattila::screen_space_shadows::ThinShader, 6> THIN_SHADERS = {{
+// The screen-space shadows' Light Through Banners: cloth and sails.
+constexpr std::array<twattila::screen_space_shadows::ThinShader, 4> THIN_SHADERS = {{
     {.hash = 0x772B26FF},
     {.hash = 0x902253FD},
     {.hash = 0xD11B5EC7},
     {.hash = 0x202FA188},
-    {.hash = 0xB06CB969, .row = &rays_banner_light_row},
-    {.hash = 0x10FE7EBC, .row = &rays_banner_light_row},
 }};
 
 // What only the campaign map draws: its borders, the shroud's plane, its sea.
@@ -2299,22 +2285,6 @@ constexpr auto OnExposureDumpDraw = []<typename Context>(Context& command) -> re
   twattila::pass_dump::Begin(native, (command.matched_shader_hash == EXPOSURE_DUMP_SHADERS[0]) ? "game.points" : "game.bloom_source");
   return {};
 };
-
-// TDD_TWINS: 39 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
-// for a hash twice).
-static_assert(DistinctHashes<&ShaderTwin::game>(TDD_TWINS) && DistinctHashes<&ShaderTwin::twin>(TDD_TWINS));
-static_assert(std::ranges::all_of(TDD_TWINS, [](const ShaderTwin& pair) {
-  const auto listed = [&pair](const auto& table, auto hash) {
-    return std::ranges::find(table, pair.twin, hash) != table.end();
-  };
-  return std::ranges::find(TDD_TWINS, pair.twin, &ShaderTwin::game) == TDD_TWINS.end()
-         && (listed(SCENE_SHADERS, &twattila::rt_scene::SceneShader::hash)
-             || listed(MOTION_SHADERS, &twattila::anti_aliasing::MotionShader::hash)
-             || listed(RENDER_SCALE_READS, &twattila::view_share::RegionRead::shader_hash)
-             || listed(FLAG_PIXEL_SHADERS, std::identity{}) || listed(FLAG_PIXEL_SHADERS_MS, std::identity{})
-             || listed(CAMPAIGN_SHADERS, std::identity{}) || listed(GRASS_FADE_SHADERS, std::identity{})
-             || listed(SCENE_LATE_DRAWS, std::identity{}));
-}));
 
 #ifdef TWATTILA_HIT_MATERIALS
 // rt_core.hpp Host::take_ground.
@@ -2406,6 +2376,22 @@ constexpr auto RIGID_CUT_OUT_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 9
     0x77CB4EED, 0x789B6AA8, 0x7CBAFFD5, 0x84994418, 0x8B6D36E6, 0x8C335013, 0x8CFC9F30, 0xA130A3B1, 0xA2AA8862, 0xA3BE1B1A,
     0xB80057C6, 0xBB4B5936, 0xBB883B12, 0xC2218373, 0xC650CB59, 0xCA9A7075, 0xDC717A92, 0xE9F95198,
 });
+
+// TDD_TWINS: 38 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
+// for a hash twice).
+static_assert(DistinctHashes<&ShaderTwin::game>(TDD_TWINS) && DistinctHashes<&ShaderTwin::twin>(TDD_TWINS));
+static_assert(std::ranges::all_of(TDD_TWINS, [](const ShaderTwin& pair) {
+  const auto listed = [&pair](const auto& table, auto hash) {
+    return std::ranges::find(table, pair.twin, hash) != table.end();
+  };
+  return std::ranges::find(TDD_TWINS, pair.twin, &ShaderTwin::game) == TDD_TWINS.end()
+         && (listed(SCENE_SHADERS, &twattila::rt_scene::SceneShader::hash)
+             || listed(MOTION_SHADERS, &twattila::anti_aliasing::MotionShader::hash)
+             || listed(RENDER_SCALE_READS, &twattila::view_share::RegionRead::shader_hash)
+             || listed(RIGID_CUT_OUT_PIXEL_SHADERS, std::identity{})
+             || listed(CAMPAIGN_SHADERS, std::identity{}) || listed(GRASS_FADE_SHADERS, std::identity{})
+             || listed(SCENE_LATE_DRAWS, std::identity{}));
+}));
 
 // The units' G-buffer pixel shaders that clip at t0's alpha (weighted ps30_gbuffer without noclip; names.tsv; with the
 // three weightedcloth / unlit builds the every-shader census found clipping the same way, s_diffuse_map.w < 128 / 255:
@@ -4347,7 +4333,7 @@ void ConfigureAddon() {
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical, .anti_lag = (ATTILA64 ? &twattila::anti_lag::row : nullptr),
                                              .has_amd_reflections = ATTILA64,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_quality = &smoke_map_sliders.quality,
-                                             .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
+                                             .lod_bias_trilinear = &lod_bias_trilinear_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row,
 #ifdef TWATTILA_HIT_MATERIALS
                                              .rays_hit_materials = &twattila::rt_material::surfaces.row,

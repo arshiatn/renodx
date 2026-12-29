@@ -63,6 +63,9 @@
 // sail   a sail among the soldiers' draws is known by its pixel shader: thin, each side its own triangles (RT_THIN, RT_THIN_TWICE), in the
 //        scene by its G-buffer draw alone. CONTROL: the ships' tackle, the same vertex shader with another pixel shader, stays solid.
 //        Faults: every_shader (the tackle is thin too), one_side (a ray through the sail pays its share twice).
+// flags  Attila's flags: a rigid object's shader from a vertex buffer the processor writes. One whose picture the game alpha-tests is thin and keeps
+//        that test with its own picture as its mask, one it does not is thin and whole; each side has its own triangles, the depth draw brings none.
+//        CONTROL: the same shader from a fixed buffer is a house, solid. Faults: flag_whole (the cut-away part stays), fixed_too (every house is cloth).
 // refused  a house's second capture for which the helper had no room: its record says of its corners' values what it said before that capture.
 //        Fault: refused_corners.
 // let_go  the four buffers shared with the helper, the helper 16 requests behind: its word that it takes no materials, that word gone again soon, a
@@ -315,6 +318,9 @@ int main(int argc, char** arguments) {
   }
   const Object sail = object_of(19.f, 33);
   const Object tackle = object_of(20.f, 3);
+  const Object cut_flag = object_of(23.f, 33, true);
+  const Object whole_flag = object_of(24.f, 30, true);
+  const Object painted_house = object_of(25.f, 27);
   const Object refused_house = object_of(21.f, 36);
   const Object kept_house = object_of(22.f, 24);
   const Look wrapped = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF102030u);
@@ -434,7 +440,8 @@ int main(int argc, char** arguments) {
   constexpr uint32_t BLEND_SHADER = 0x57EA4ED9;
   constexpr uint32_t GRASS_SHADER = 0x57EA4EDA;
   constexpr uint32_t BUSH_SHADER = 0x57EA4EDB;
-  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SAILS_AT, TREES_AT, BLENDS_AT, GRASS_AT, BUSHES_AT, SHADER_COUNT };
+  constexpr uint32_t PAINTED_SHADER = 0x57EA4EDC;  // Attila's 347F3DD9: houses, and flags out of a written buffer
+  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SAILS_AT, TREES_AT, BLENDS_AT, GRASS_AT, BUSHES_AT, PAINTED_AT, SHADER_COUNT };
   static constexpr std::array<uint32_t, 1> SAILS = {SAIL_WRITER};
   const std::array<core::SceneShader, SHADER_COUNT> shaders = {{
       {.hash = HOUSE_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
@@ -451,8 +458,9 @@ int main(int argc, char** arguments) {
       {.hash = BLEND_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
       {.hash = GRASS_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .foliage = true, .grass = true},
       {.hash = BUSH_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
+      {.hash = PAINTED_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .cut_out_shader = code_of(capture_code), .thin_when_written = true},
   }};
-  const std::array<material::ValuesShaders, 21> values = {{
+  const std::array<material::ValuesShaders, 22> values = {{
       {.hash = HOUSE_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = FLAG_SHADER, .layout = material::Layout::CLOTH, .capture = code_of(corner_values_code)},
       {.hash = ROPE_SHADER, .layout = material::Layout::ROPE, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
@@ -462,6 +470,7 @@ int main(int argc, char** arguments) {
       {.hash = BLEND_SHADER, .layout = material::Layout::BLEND, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = GRASS_SHADER, .layout = material::Layout::GRASS, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = BUSH_SHADER, .layout = material::Layout::CAMPAIGN_VEGETATION, .capture = code_of(corner_values_code)},
+      {.hash = PAINTED_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .cut_out = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = OWN_RIGID, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_sm3_values},
       {.hash = OWN_BLEND, .layout = material::Layout::BLEND, .capture = __rt_capture_rigid_blend_sm3_values},
       {.hash = OWN_BRANCH, .layout = material::Layout::BRANCH, .rest = {__rt_capture_branch_rest_ground_values, __rt_capture_branch_rest_upright_values}},
@@ -793,6 +802,31 @@ int main(int argc, char** arguments) {
   constexpr uint32_t SHEET = bridge_api::RT_THIN | bridge_api::RT_THIN_TWICE;
   Bar("the sail is thin, each side its own triangles", (shared.rt_captures[capture_of(sail)].flags & SHEET) == SHEET);
   Bar("CONTROL: the tackle is solid", (shared.rt_captures[capture_of(tackle)].flags & SHEET) == 0u);
+
+  cell = "flags";
+  present();
+  {
+    // As OnCutOutShadowDraw does for a draw whose pixel shader cuts.
+    ComPtr<ID3D11Resource> picture;
+    wrapped.view->GetResource(&picture);
+    const std::unique_lock lock(runtime.mutex);
+    core::internal::NoteCutOutTexture(picture.Get());
+  }
+  REQUIRE(draw(cut_flag, PAINTED_AT, &wrapped) == 0 && draw(whole_flag, PAINTED_AT, &mirrored) == 0);
+  target = true;
+  REQUIRE(draw(cut_flag, PAINTED_AT, &wrapped) == 1 && draw(whole_flag, PAINTED_AT, &mirrored) == 1 && draw(painted_house, PAINTED_AT, &mirrored) == 1);
+  target = false;
+  trace();
+  REQUIRE(shared.rt_capture_count == 3);
+  {
+    constexpr uint32_t CUT = bridge_api::RT_FOLIAGE | bridge_api::RT_SOLID_CUT_OUT;
+    const auto flags_of = [&](const Object& object) { return shared.rt_captures[capture_of(object)].flags & (SHEET | CUT); };
+    const auto mask_of = [&](const Object& object) { return shared.rt_capture_slices[capture_of(object)] & bridge_api::RT_MASK_ID; };
+    Bar("a flag with holes: cloth, each side its own triangles, and its alpha test", flags_of(cut_flag) == (SHEET | CUT));
+    Bar("its mask is its own picture", mask_of(cut_flag) == pages.Use(wrapped.view.Get()) && mask_of(cut_flag) != 0u);
+    Bar("a flag without: cloth, whole", flags_of(whole_flag) == SHEET && mask_of(whole_flag) == 0u);
+    Bar("CONTROL: the same shader from a fixed buffer: solid", flags_of(painted_house) == 0u);
+  }
 
   cell = "lost";
   present();
