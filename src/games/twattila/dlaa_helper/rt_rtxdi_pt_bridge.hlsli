@@ -798,14 +798,18 @@ float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 ligh
 // a leaf, cloth or sail), a torch's (LightReaches, from either side alike: LitFrom), the sky's as a leaving ray's (the form below), or the
 // pick and that ray would see two skies.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
-bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position);
+bool PtVertexVisible(RAB_Surface surface, float3 position, float3 vertex_normal);  // the sky's: below
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
-  if (light_sample.light == PT_PICKED_SKY) return RAB_GetConservativeVisibility(surface, RAB_LightSamplePosition(light_sample));
   KnowSoldier(surface.face);
   const uint card_before = start_card;
+  if (light_sample.light == PT_PICKED_SKY) {
+    const bool open = PtVertexVisible(surface, RAB_LightSamplePosition(light_sample), 0.f);  // a sky's vertex has no normal
+    start_card = card_before;
+    return open;
+  }
   start_card = surface.face.soldier - 1u;
   const float begin = RayBegin(surface.face, REUSE_RAY_OFFSET);
   bool reaches;
