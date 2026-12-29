@@ -7,8 +7,8 @@
 #define SRC_GAMES_TWTHRONESOFBRITANNIA_SHADERS_VFX_STOCK_HLSLI_
 
 // Attila's vfx00 / vfx01 controls (twattila/shared.h): VFX Brightness (Flame, Dust, Clouds & Smoke) as Attila's row, the
-// rest at the game's look (1 is the stock shader's). Snow and weather stay stock: Attila picks them by the particle array's
-// slices 1 and 7, never read in this game.
+// rest at the game's look (1 is the stock shader's). The pictures glow_cells_a and flame_cells_v1 (told by their content,
+// twattila/effect_sheets.hlsli) keep the game's brightness, as in Attila's snow and weather rows.
 #define VfxBaseBrightness       SI.vfxbasebrightness
 #define VfxWeatherBrightness    1.0f
 #define VfxSnowBrightness       1.0f

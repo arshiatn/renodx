@@ -5,6 +5,7 @@
 
 #include "../shared.h"
 #include "../rt_smoke_light.hlsli"
+#include "../vfx_slider.hlsli"
 #include "../particle_layer.h"
 
 // particle_vfx_main.hlsl ps_main_high_quality (shadows hardware_gather_4_1, sm_4_1): the lit particles (smoke, dust,
@@ -211,16 +212,8 @@ void main(
   if (r0.y != 0) discard;
 
   // RenoDX: VFX Brightness after the stock discard (as vfx00): the additive colour (r2) and the base (r3) in one group,
-  // snow (diffuse slice 1) and weather haze (slice 7) their own.
-  float materialBrightness = VfxBaseBrightness;
-  if ((behaviour_mask[v2.x].x & 0x00020000u) != 0u) {
-    uint diffuseSlice = behaviour_mask[v2.x].y;
-    if (diffuseSlice == 1u) {
-      materialBrightness = VfxSnowBrightness;
-    } else if (diffuseSlice == 7u) {
-      materialBrightness = VfxWeatherBrightness;
-    }
-  }
+  // snow and weather haze their own, told by the picture (../vfx_slider.hlsli).
+  const float materialBrightness = VfxSliderOf(behaviour_mask[v2.x]);
   r2.xyz *= materialBrightness;
   r3.xyz *= materialBrightness;
   r4.xyz = r3.xyz + r2.xyz;

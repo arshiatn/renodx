@@ -72,6 +72,7 @@
 #include "./device_loss.hpp"
 #include "./display_peak.hpp"
 #include "./draw_dispatch.hpp"
+#include "./effect_sheets.hpp"
 #include "./effect_update.hpp"
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
@@ -5940,6 +5941,10 @@ bool AttachAddon() {
   twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  // Each effect's own VFX Brightness slider, told by its picture.
+  twattila::effect_sheets::Install(std::span(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS), [] {
+    return shader_injection.vfxweather != shader_injection.vfxbasebrightness || shader_injection.vfxsnow != shader_injection.vfxbasebrightness;
+  });
   if constexpr (ATTILA64) {
     // After the readers' own hook, which also serves surface shaders.
     twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_SHADOW_READERS);
@@ -6056,6 +6061,7 @@ bool AttachAddon() {
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
   twattila::device_loss::InstallLast();
 
   attached = true;
@@ -6074,12 +6080,14 @@ void DetachAddon() {
     twattila::late_light::Uninstall();
   }
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   if constexpr (ATTILA64) {
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   twattila::particle_layer::Uninstall();
+  twattila::effect_sheets::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
