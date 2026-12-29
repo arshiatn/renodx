@@ -1463,6 +1463,19 @@ int main(int argc, char** argv) {
         {"a voxel goes after 64 frames", "uint32_t sharc_stale_frames = 64;", "uint32_t sharc_stale_frames = 32;"},
         {"a path a 4 x 4 block", "uint32_t sharc_downscale = 4;", "uint32_t sharc_downscale = 5;"},
         {"RTX Remix's forms", "uint32_t sharc_flags = 0;", "uint32_t sharc_flags = 1;"},
+        {"the SHaRC guide's form whole, a path a 5 x 5 block",
+         "            constants.sharc_frames = 32;\n            sharc_downscale = 5;\n            constants.sharc_flags = SHARC_RANDOM_PIXEL | SHARC_WHOLE_LIGHT;\n"
+         "            constants.sharc_too_bright = 0.f;\n            break;\n",
+         "            constants.sharc_frames = 32;\n            constants.sharc_flags = SHARC_RANDOM_PIXEL | SHARC_WHOLE_LIGHT;\n"
+         "            constants.sharc_too_bright = 0.f;\n            break;\n"},
+        {"RTXPT's form whole, its last ray too",
+         "            constants.sharc_frames = 10;\n            constants.sharc_flags = SHARC_RANDOM_PIXEL | SHARC_LAST_RAY | SHARC_WHOLE_LIGHT | SHARC_DEMODULATED;\n"
+         "            constants.sharc_too_bright = 0.f;\n            constants.sharc_cone_voxels = 3.5f;\n            break;\n",
+         "            constants.sharc_frames = 10;\n            constants.sharc_flags = SHARC_RANDOM_PIXEL | SHARC_WHOLE_LIGHT | SHARC_DEMODULATED;\n"
+         "            constants.sharc_too_bright = 0.f;\n            constants.sharc_cone_voxels = 3.5f;\n            break;\n"},
+        {"both before the tests' numbers",
+         "          default:\n            break;\n        }\n        // Leaves Share Cells: a Light Bounce request's bit.\n",
+         "        // Leaves Share Cells: a Light Bounce request's bit.\n"},
         {"the limit at 100 means", "float sharc_too_bright = 100.f;", "float sharc_too_bright = 0.f;"},
         {"RTX Remix's read gate", "float sharc_cone_voxels = 0.f;", "float sharc_cone_voxels = 3.5f;"},
         {"the fixed point 50,000", "float sharc_radiance_scale = 50000.f;", "float sharc_radiance_scale = 10000.f;"},

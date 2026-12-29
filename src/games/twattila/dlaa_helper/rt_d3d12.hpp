@@ -10165,6 +10165,25 @@ class RtScene12 {
         // SHaRC's, from the map's origin: the eye itself where it was sent.
         const std::array<float, 3> camera = (eye_[3] != 0.f) ? std::array{eye_[0], eye_[1], eye_[2]} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
         constants.sharc_last_camera = sharc_camera_.value_or(camera);
+        // Radiance Cache Form: the other two programs' numbers whole, over PathConstants' own, which are RTX Remix's. The reflections read by the
+        // same ones: the field still holds the Light Bounce's.
+        uint32_t sharc_downscale = 4;
+        switch ((restir_flags >> dlaa_bridge::RT_RESTIR_SHARC_FORM_SHIFT) & 3u) {
+          case dlaa_bridge::RT_SHARC_FORM_GUIDE:  // [NV: SHARC AGENTS.md:309-311, :545; docs\Integration.md:98; no limit]
+            constants.sharc_frames = 32;
+            sharc_downscale = 5;
+            constants.sharc_flags = SHARC_RANDOM_PIXEL | SHARC_WHOLE_LIGHT;
+            constants.sharc_too_bright = 0.f;
+            break;
+          case dlaa_bridge::RT_SHARC_FORM_RTXPT:  // [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:37-60; its limit is the firefly filter]
+            constants.sharc_frames = 10;
+            constants.sharc_flags = SHARC_RANDOM_PIXEL | SHARC_LAST_RAY | SHARC_WHOLE_LIGHT | SHARC_DEMODULATED;
+            constants.sharc_too_bright = 0.f;
+            constants.sharc_cone_voxels = 3.5f;
+            break;
+          default:
+            break;
+        }
         // Leaves Share Cells: a Light Bounce request's bit.
         if (!reflections && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_LEAVES_ONE_CELL) != 0) {
           constants.sharc_flags |= SHARC_LEAVES_ONE_CELL;
@@ -10195,7 +10214,6 @@ class RtScene12 {
         };
         sharc_number("frames", &constants.sharc_frames);
         sharc_number("stale", &constants.sharc_stale_frames);
-        uint32_t sharc_downscale = 4;
         sharc_number("downscale", &sharc_downscale);
         sharc_number("flags", &constants.sharc_flags);
         sharc_number("bright", &constants.sharc_too_bright);
@@ -13941,7 +13959,7 @@ class RtScene12 {
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
     // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's but the fixed point [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140],
-    // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60], an arm). RENODX_TW_SHARC_NUMBERS over them.
+    // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60]). Radiance Cache Form over them, then RENODX_TW_SHARC_NUMBERS.
     uint32_t sharc_frames = 100;
     uint32_t sharc_stale_frames = 64;
     uint32_t sharc_grid = 0;  // SharcGridWord

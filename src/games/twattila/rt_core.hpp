@@ -258,6 +258,8 @@ struct Settings {
   bool path_ser = false;
   // SHaRC Radiance Cache (with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
   bool sharc = false;
+  // Radiance Cache Form (with SHaRC; bridge RT_RESTIR_SHARC_FORM_SHIFT): 0 RTX Remix's, RT_SHARC_FORM_GUIDE, RT_SHARC_FORM_RTXPT.
+  uint32_t sharc_form = 0;
   // Radiance Cache Depth 3 (Experimental, with SHaRC; bridge RT_RESTIR_SHARC_DEPTH_3): SHaRC's update at propagation depth 3
   // with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26];
   // off: SHaRC's default depth 2 [NV: SHARC include\SharcCommon.h:94-99].
@@ -8177,6 +8179,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                              | ((runtime.settings.bounce_history == 2) ? dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_leaves) ? dlaa_bridge::RT_RESTIR_SHARC_LEAVES_ONE_CELL : 0u)
+                             | (runtime.settings.sharc ? (runtime.settings.sharc_form << dlaa_bridge::RT_RESTIR_SHARC_FORM_SHIFT) : 0u)
                              | ((runtime.settings.sharc && runtime.settings.debug_view > DEBUG_VIEW_ALL)
                                     ? ((runtime.settings.debug_view - DEBUG_VIEW_ALL) << dlaa_bridge::RT_RESTIR_SHARC_VIEW_SHIFT)
                                     : 0u)

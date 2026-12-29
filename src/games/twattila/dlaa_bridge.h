@@ -428,6 +428,11 @@ constexpr uint32_t RT_RESTIR_SHARC_LEAVES_ONE_CELL = 4194304;
 // With RT_PATH_SHARC, three bits: `rt_bounce` holds a picture of the light cache this frame, alpha 0 (dlaa_helper/rt_sharc_bits.h
 // SHARC_VIEW_CELLS to SHARC_VIEW_LIGHT; 0: none, the light). Older helpers ignore them: the light.
 constexpr uint32_t RT_RESTIR_SHARC_VIEW_SHIFT = 23;
+// With RT_PATH_SHARC, Radiance Cache Form, two bits: whose numbers the light cache runs with, each NVIDIA program's set whole (the helper
+// has them; the scale, the depth and the records come from the add-on). 0, and every older helper: RTX Remix's.
+constexpr uint32_t RT_RESTIR_SHARC_FORM_SHIFT = 27;
+constexpr uint32_t RT_SHARC_FORM_GUIDE = 1;
+constexpr uint32_t RT_SHARC_FORM_RTXPT = 2;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;

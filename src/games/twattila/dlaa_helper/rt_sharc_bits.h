@@ -4,7 +4,7 @@
  */
 
 // PathConstants::sharc_flags' bits, the one list the shaders and rt_d3d12.hpp include (C++: twattila::dlaa_helper's
-// constants). 0 is RTX Remix's set, the default; each bit is another NVIDIA program's form (tests: RENODX_TW_SHARC_NUMBERS).
+// constants). 0 is RTX Remix's set, the default; each bit is another NVIDIA program's form (Radiance Cache Form; tests: RENODX_TW_SHARC_NUMBERS).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_BITS_H_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_BITS_H_
 

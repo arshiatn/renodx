@@ -155,6 +155,7 @@ struct Sliders {
   float keep_seen_casters = 0.f;   // Keep Buildings and Trees Out of View (graphics_page.hpp's row)
   float path_ser = 0.f;
   float sharc = SHARC_DEFAULT;
+  float sharc_form = 0.f;  // Radiance Cache Form: RTX Remix, SHaRC Guide, RTX Path Tracing
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float sharc_leaves = 0.f;  // Leaves Share Cells
@@ -360,6 +361,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   const bool torches_by_paths = !one_ray && sliders.torch_di == 0.f && !restir_pt;
   const bool lights_in_bounce = torches_by_paths && sliders.lights_in_bounce != 0.f;
   const bool light_ratio = torches_by_paths && sliders.light_ratio != 0.f;
+  const auto sharc_form = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.sharc_form), 0, 2));
   const auto rays_of = [density](float on) { return (on != 0.f) ? density : 1u; };
   // Smoke Light's step: the row's own, or what the helper calls Auto on this card (0 until its first trace said so).
   uint32_t smoke_light = 0;
@@ -474,10 +476,13 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .river_real_water = sliders.river_mirror != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = SHARC_READY && sliders.sharc != 0.f,
-      .sharc_depth_3 = sliders.sharc_depth != 0.f,
-      .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
-      .sharc_leaves = sliders.sharc_leaves != 0.f,
-      .sharc_records = std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)],
+      // The guide's form [NV: SHARC AGENTS.md:309, :312; docs\Integration.md:173] and RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:45-46;
+      // Shaders\Bindings\SharcBindings.hlsli:23-26] have a size, a depth and a path a block of their own; RTX Remix's takes the rows.
+      .sharc_form = sharc_form,
+      .sharc_depth_3 = std::array{sliders.sharc_depth != 0.f, false, true}[sharc_form],
+      .sharc_scene_scale = SharcSceneScale(std::array{sliders.sharc_detail, 2.f, 0.f}[sharc_form]),
+      .sharc_leaves = sharc_form == 0 && sliders.sharc_leaves != 0.f,
+      .sharc_records = (sharc_form == 0) ? std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)] : 0u,
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
@@ -4219,6 +4224,21 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders); },
       },
+      // Three of NVIDIA's programs, each with all of its numbers (dlaa_helper/rt_d3d12.hpp, RT_RESTIR_SHARC_FORM_SHIFT). Equally calm: the grain
+      // of 16 frames on NVIDIA's balls at 4K without a denoiser is 10.4, 10.3 and 10.4 %. How fast each follows a light that changes is not measured.
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcForm",
+          .binding = &sliders->sharc_form,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Radiance Cache Form",
+          .section = section,
+          .tooltip = "Which of NVIDIA's own setups the radiance cache uses. Each averages light over a number of frames:\n"
+                     "RTX Remix 100, SHaRC Guide 32, RTX Path Tracing 10. Fewer are meant to follow changing light faster.\n"
+                     "All three were equally calm in a test room with steady light.",
+          .labels = {"RTX Remix", "SHaRC Guide", "RTX Path Tracing"},
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+      },
       // SHaRC's sceneScale: 50 by default, RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113] and the SDK guide's
       // start (SHARC AGENTS.md:312); 35 RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46]; 40 kept as an option (ATN 12-12).
       new renodx::utils::settings::Setting{
@@ -4231,7 +4251,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
                      "slower to fill. 50: RTX Remix's, 35: NVIDIA's path tracer's.",
           .labels = {"35", "40", "50"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharcDepth",
@@ -4243,7 +4263,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default. 3: NVIDIA's path tracer's;\n"
                      "in tests the same at first, mixed once settled, slightly heavier.",
           .labels = {"2", "3"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },
       // NRD-Sample's, on there; the SDK's guide, RTXPT and RTX Remix keep a leaf's own side [NV: SHARC AGENTS.md:502; RTXPT 303b408
       // PathTracerSHaRC.hlsli:223; dxvk-remix a437ee8 sharc_integrator_utilities.slangh:251, :292].
@@ -4257,7 +4277,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Leaves in one cell of the radiance cache share their light, as in NVIDIA's NRD sample.\n"
                      "Calmer, less exact between a leaf's two sides.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },
       // RTX Remix's three, its default Ultra too [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:49, .cpp:104-131].
       new renodx::utils::settings::Setting{
@@ -4270,7 +4290,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How many light paths teach the radiance cache each frame, as in RTX Remix.\n"
                      "Fewer: a little faster, bounced light follows changes later.",
           .labels = {"Medium", "High", "Ultra"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseBalanced",
