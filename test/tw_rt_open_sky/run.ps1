@@ -33,13 +33,13 @@ if (-not $NoCompile) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $testBuild "$testRoot\tests.cpp" /Fe:rt_open_sky.exe /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Open sky test compile failed' }
 }
+$words = @($repairRoot, $Bin, $Expect) + $(if ($Part) { @([string]$Part) } else { @() })
 if ($CompileOnly) {
   . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
-  Invoke-TranslateAhead -Folder $testBuild -Runs @{ Exe = (Join-Path $testBuild 'rt_open_sky.exe'); Arguments = $repairRoot, $Bin, $Expect; Note = 'every part' }
+  Invoke-TranslateAhead -Folder $testBuild -Runs @{ Exe = (Join-Path $testBuild 'rt_open_sky.exe'); Arguments = $words; Note = $(if ($Part) { "part $Part" } else { 'every part' }) }
   return
 }
 . (Join-Path $PSScriptRoot '..\tw_ask_for_card.ps1')
 # Its sums on the processor stand before the card is asked for.
-$words = @($repairRoot, $Bin, $Expect) + $(if ($Part) { @([string]$Part) } else { @() })
 Invoke-AskingForCard (Join-Path $testBuild 'rt_open_sky.exe') $words -Note "tw_rt_open_sky $Expect" -Minutes 15 -NoLock:$NoLock | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Expect$(if ($Part) { "_$Part" }).txt")
 if ($LASTEXITCODE -ne 0) { throw 'Open sky test failed' }

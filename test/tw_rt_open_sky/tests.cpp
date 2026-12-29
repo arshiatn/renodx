@@ -178,6 +178,13 @@
 //    not kept with the light; the fog paid twice. And under the wall's black half, 25 m and more from the white one, where most of Own
 //    ReSTIR's reservoirs are black: the light of the rays without a reuse within 10 %. Planted: a black reservoir without a place, one
 //    not counted beside lit ones, none counted where all are black.
+// 35. The reflections past the player's roughness limit (rt_path.hlsli PastShineLimit; way C of the levels: the sky along the drawn direction x one
+//    occlusion ray round the normal [NV: RTXPT IntroSample RTAOTrace.hlsl:63-93, DeferredLightingCombine.hlsl:75-91]). L1: without a limit, under
+//    its fade, on water, waves and what does not shine every bit stays. L2: on a ramp of roughness the share of pixels without a ray is the
+//    fade's within 1 point, the light the mix of both ways' within 1 %. L3: the light is the ray's x the open
+//    share within .5 %, closed in 0. L4: the colour of the ground (rt_ground.cs_5_0.hlsl, its own text) is the mean of the map's squares, and a
+//    wall seen from above shows the game's mix of sky and ground within 1 %; a ray's own light does not know it. L5: the hit distances. Each with its
+//    planted faults. No room of NVIDIA's holds this: her sample has no limit, and her rooms bring no picture of a pixel without a ray.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now [part]]
@@ -208,6 +215,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -1236,7 +1244,7 @@ int main(int argc, char** argv) {
           device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
         } else {
           D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
-                                                  .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+                                                  .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = (resource != nullptr) ? UINT_MAX : 1u}};
           if (bind.Type == D3D_SIT_BYTEADDRESS) {
             // The path passes' position_pool: 36 bytes a triangle (rt_scene_data.hlsli), as a Scene's vertices.
             view.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -6600,6 +6608,494 @@ int main(int argc, char** argv) {
       std::printf("%s 28 Own ReSTIR under the black half%s%s: %.5f +- %.5f against the rays' alone %.5f +- %.5f\n", passed ? "PASS" : "FAIL", (dark.fault != nullptr) ? ", CONTROL " : "",
                   (dark.fault != nullptr) ? dark.fault : "", light.Mean(), light.Error(), rays_alone.Mean(), rays_alone.Error());
       if (!passed) ++failures;
+    }
+  }
+
+  // 35. The reflections past the player's limit (rt_path.hlsli PastShineLimit, `past`; rt_ground.cs_5_0.hlsl): half a metre of ground, or of a wall,
+  // seen at 45 degrees from 14 m.
+  if (asked_for({35})) {
+    constexpr uint32_t PATH_REFLECTIONS = 2u;
+    constexpr uint32_t PATH_GUIDES = 64u;
+    constexpr uint32_t PATH_RAW = 512u;
+    constexpr uint32_t PATH_REFLECT_WHOLE = 2048u;
+    constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;
+    constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;
+    constexpr uint32_t PATH_NRD = 268435456u;
+    constexpr uint32_t PATH_SQUARED_LOBE = 536870912u;
+    constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;
+    constexpr float SKY_HIT_DISTANCE = 65504.f;
+    constexpr double SPACING = 0.5 / WIDTH;
+    const Vec3 camera = {0.0, 10.0, -10.0};
+    const float axis = static_cast<float>(std::sqrt(0.5));
+    // Rows: right, up, 1, forward.
+    const std::array<std::array<float, 4>, 4> view = {{{1.f, 0.f, 0.f, 0.f}, {0.f, axis, axis, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, -axis, axis, 20.f * axis}}};
+    const auto filled = [&](DXGI_FORMAT format, const auto& texels, uint32_t width = WIDTH, uint32_t height = HEIGHT) {
+      ComPtr<ID3D12Resource> made = texture(width, height, format);
+      fill(made.Get(), texels.data(), sizeof(texels[0]));
+      return made;
+    };
+    // By columns alike: what `value`(x) gives.
+    const auto columns = [&](DXGI_FORMAT format, const auto& value) {
+      std::vector<decltype(value(0u))> texels(size_t{WIDTH} * HEIGHT);
+      for (size_t index = 0; index < texels.size(); ++index) texels[index] = value(static_cast<uint32_t>(index % WIDTH));
+      return filled(format, texels);
+    };
+    std::array<ComPtr<ID3D12Resource>, 2> places;  // [the ground, the wall]
+    for (const bool wall : {false, true}) {
+      std::vector<std::array<float, 4>> texels(size_t{WIDTH} * HEIGHT);
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+          const double across = (x - (WIDTH - 1) * 0.5) * SPACING;
+          const double up_picture = ((HEIGHT - 1) * 0.5 - y) * SPACING;
+          const Vec3 at = wall ? Vec3{across, up_picture, 0.0} : Vec3{across, 0.0, up_picture};
+          const Vec3 to_camera = {camera.x - at.x, camera.y - at.y, camera.z - at.z};
+          texels[size_t{y} * WIDTH + x] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_camera, to_camera)))};
+        }
+      }
+      places[wall ? 1 : 0] = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels);
+      CHECK(execute());
+    }
+    const auto ground_normals = columns(DXGI_FORMAT_R32G32B32A32_FLOAT, [](uint32_t) { return std::array{0.f, 1.f, 0.f, 0.f}; });
+    const auto wall_normals = columns(DXGI_FORMAT_R32G32B32A32_FLOAT, [](uint32_t) { return std::array{0.f, 0.f, -1.f, 0.f}; });
+    CHECK(execute());
+    std::vector<std::array<float, 4>> sun(16);
+    sun[0] = {0.f, 1.f, 0.f, 0.f};
+    sun[1] = {static_cast<float>(camera.x), static_cast<float>(camera.y), static_cast<float>(camera.z), 1.f};
+    const auto no_ground = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
+    namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
+    const auto table_texture = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16G16_UNORM);
+    fill(table_texture.Get(), lobe_weight::TEXELS.data(), 4);
+    CHECK(execute());
+    // An even sky of one colour.
+    const auto sky_of = [&](const std::array<float, 4>& colour) {
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 4, .Height = 4, .DepthOrArraySize = 6, .MipLevels = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                        .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+      ComPtr<ID3D12Resource> cube;
+      device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&cube));
+      for (UINT face = 0; face < 6; ++face) {
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+        uint64_t total = 0;
+        device->GetCopyableFootprints(&desc, face, 1, 0, &footprint, nullptr, nullptr, &total);
+        std::vector<float> texels(total / 4);
+        for (size_t index = 0; index < texels.size(); ++index) texels[index] = colour[index % 4];
+        staging.push_back(upload(texels.data(), total));
+        const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = cube.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = face};
+        const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+      }
+      execute();
+      return cube;
+    };
+    const auto white_sky = sky_of({1.f, 1.f, 1.f, 0.f});
+    const auto blue_sky = sky_of({0.f, 0.f, 1.f, 0.f});
+    // The ground alone; closed in; an endless wall 4 m and 40 m beside it; the wall itself alone.
+    std::vector<std::array<float, 3>> ground;
+    quad(&ground, {0.0, 0.0, 0.0}, {5000.0, 0.0, 0.0}, {0.0, 0.0, 5000.0});
+    const auto with_quads = [&](std::vector<std::array<float, 3>> triangles, const std::vector<std::array<Vec3, 3>>& quads) {
+      for (const auto& [centre, u, v] : quads) quad(&triangles, centre, u, v);
+      return build_scene(triangles);
+    };
+    const Scene open_scene = build_scene(ground);
+    const Scene closed_scene = with_quads(ground, {{{{0.0, 1.0, 0.0}, {3.0, 0.0, 0.0}, {0.0, 0.0, 3.0}}},
+                                                   {{{2.0, 0.5, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 3.0}}},
+                                                   {{{-2.0, 0.5, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 3.0}}},
+                                                   {{{0.0, 0.5, 2.0}, {0.0, 1.0, 0.0}, {3.0, 0.0, 0.0}}},
+                                                   {{{0.0, 0.5, -2.0}, {0.0, 1.0, 0.0}, {3.0, 0.0, 0.0}}}});
+    const Scene near_wall = with_quads(ground, {{{{4.0, 2500.0, 0.0}, {0.0, 2500.0, 0.0}, {0.0, 0.0, 5000.0}}}});
+    const Scene far_wall = with_quads(ground, {{{{40.0, 2500.0, 0.0}, {0.0, 2500.0, 0.0}, {0.0, 0.0, 5000.0}}}});
+    const Scene wall_alone = with_quads({}, {{{{0.0, 0.0, 0.0}, {5000.0, 0.0, 0.0}, {0.0, 5000.0, 0.0}}}});
+    const auto light_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto distance_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+    const auto nrd_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto open_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
+    struct LimitRun {
+      const Scene* scene;
+      ID3D12Resource* roughness;
+      float limit = 0.f;
+      uint32_t frame = 1;
+      ID3D12Resource* f0 = nullptr;  // none: without NVIDIA's material
+      ID3D12Resource* normals = nullptr;  // none: the ground's, or the wall's
+      ID3D12Resource* words = nullptr;    // a river's waves
+      ID3D12Resource* sun = nullptr;      // none: without the ground's colour
+      ID3D12Resource* sky = nullptr;      // none: white
+      bool wall = false;
+      bool nrd = false;                   // for REBLUR, else for Ray Reconstruction
+    };
+    struct Shown {
+      std::vector<std::array<float, 4>> light;
+      std::vector<float> distance;                // Ray Reconstruction's
+      std::vector<std::array<float, 4>> nrd;
+      std::vector<uint8_t> open;
+    };
+    const auto shown = [&](Pass* pass, const LimitRun& run) {
+      std::map<std::string, ID3D12Resource*> bound = {{"scene", run.scene->tlas.Get()},
+                                                      {"position_pool", run.scene->vertices.Get()},
+                                                      {"positions", places[run.wall ? 1 : 0].Get()},
+                                                      {"sun", (run.sun != nullptr) ? run.sun : no_ground.Get()},
+                                                      {"guide_normals", (run.normals != nullptr) ? run.normals : (run.wall ? wall_normals : ground_normals).Get()},
+                                                      {"guide_roughness", run.roughness},
+                                                      {"environment", (run.sky != nullptr) ? run.sky : white_sky.Get()},
+                                                      {"reflect_lobe_weight", table_texture.Get()},
+                                                      {"specular_hit_distance", distance_texture.Get()},
+                                                      {"nrd_reflection", nrd_texture.Get()},
+                                                      {"reflection", light_texture.Get()},
+                                                      {"specular_open", open_texture.Get()}};
+      if (run.f0 != nullptr) bound["specular_f0_guide"] = run.f0;
+      if (run.words != nullptr) bound["water_lobe"] = run.words;
+      bind_pass(pass, bound);
+      set_uint(pass, "Settings", "width", WIDTH);
+      set_uint(pass, "Settings", "height", HEIGHT);
+      set_uint(pass, "Settings", "frame", run.frame);
+      set_constant(pass, "Paths", "view_projection", view.data(), sizeof(view));
+      set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT | PATH_SQUARED_LOBE | (run.nrd ? PATH_NRD : PATH_RAW)
+                                                | ((run.f0 != nullptr) ? PATH_REFLECT_MATERIAL : 0u));
+      set_uint(pass, "Paths", "lights_in_bounce", (run.words != nullptr) ? LIGHTS_WATER_LOBE : 0u);
+      set_uint(pass, "Paths", "path_samples", 1);
+      set_float(pass, "Paths", "bounce_range", 1.0e4f);
+      set_float(pass, "Paths", "reflection_range", 50.f);
+      set_float(pass, "Paths", "reflection_limit", run.limit);
+      Shown out;
+      if (!dispatch(pass, WIDTH, HEIGHT)) return out;
+      const auto take = [&](ID3D12Resource* source, auto* texels) {
+        const std::vector<uint8_t> bytes = read(source, sizeof((*texels)[0]));
+        texels->resize(bytes.size() / sizeof((*texels)[0]));
+        std::memcpy(texels->data(), bytes.data(), bytes.size());
+      };
+      take(light_texture.Get(), &out.light);
+      take(distance_texture.Get(), &out.distance);
+      take(nrd_texture.Get(), &out.nrd);
+      out.open = read(open_texture.Get(), 2);
+      return out;
+    };
+    const auto told = [&](bool passed, const std::string& line) {
+      std::printf("%s 35 %s\n", passed ? "PASS" : "FAIL", line.c_str());
+      if (!passed) ++failures;
+    };
+    const auto number = [](double value) {
+      std::array<char, 32> text = {};
+      std::snprintf(text.data(), text.size(), "%.5f", value);
+      return std::string(text.data());
+    };
+    const auto build = [&](Pass* pass, const std::vector<Edit>& edits = {}) {
+      return make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_ONE_SAMPLE", L"REFLECT_WHOLE_FORM"}, pass, edits.empty() ? Fault() : Fault(edits));
+    };
+    const std::string past_line = "const bool past = whole && traced && !waves && !mirror && f0_texel.a < 0.5f && PastShineLimit(id, saturate(raw_roughness));";
+    const std::string ray_line = "!OCCLUDED_KIND_A(origin, around, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light";
+    Pass limited;
+    Pass without;  // no such code
+    CHECK(build(&limited));
+    CHECK(build(&without, {{past_line, "const bool past = false;"}}));
+
+    // L1: which pixels it touches. Eight strips: a mirror, .1, .4, .49, and past the limit of .6: water, waves, a surface marked as not shining, stone.
+    {
+      constexpr std::array<float, 8> ROUGHNESS = {0.f, 0.1f, 0.4f, 0.49f, 0.9f, 0.9f, 0.9f, 0.9f};
+      const auto strip = [](uint32_t x) { return std::min(x / (WIDTH / 8), 7u); };
+      const auto roughness = columns(DXGI_FORMAT_R32_FLOAT, [&](uint32_t x) { return ROUGHNESS[strip(x)]; });
+      const auto f0 = columns(DXGI_FORMAT_R8G8B8A8_UNORM, [&](uint32_t x) { return std::array<uint8_t, 4>{59, 59, 59, static_cast<uint8_t>((strip(x) == 4) ? 255 : 0)}; });
+      const auto normals = columns(DXGI_FORMAT_R32G32B32A32_FLOAT, [&](uint32_t x) { return std::array{0.f, 1.f, 0.f, (strip(x) == 6) ? 8.f : 0.f}; });
+      const auto words = columns(DXGI_FORMAT_R32G32_UINT, [&](uint32_t x) { return (strip(x) == 5) ? pack({0.0, 0.0}, 0.1, 0.1, 0.0) : std::array{0u, 0u}; });
+      CHECK(execute());
+      struct Arm {
+        const char* fault;
+        std::vector<Edit> edits;
+      };
+      const std::vector<Arm> arms = {{nullptr, {}},
+                                     {"the fade asked under its band", {{"smoothstep(reflection_limit - 0.1f, reflection_limit, linear_roughness)", "smoothstep(reflection_limit - 0.3f, reflection_limit, linear_roughness)"}}},
+                                     {"water asked", {{"&& !mirror && f0_texel.a < 0.5f && PastShineLimit(", "&& !mirror && PastShineLimit("}}},
+                                     {"a river's waves asked", {{"whole && traced && !waves && !mirror && f0_texel.a", "whole && traced && !mirror && f0_texel.a"}}}};
+      for (const Arm& arm : arms) {
+        Pass planted;
+        if (arm.fault != nullptr) CHECK(build(&planted, arm.edits));
+        std::array<size_t, 8> moved = {};
+        size_t moved_at_none = 0;
+        for (uint32_t frame = 1; frame <= 2; ++frame) {
+          const LimitRun run = {.scene = &near_wall, .roughness = roughness.Get(), .frame = frame, .f0 = f0.Get(), .normals = normals.Get(), .words = words.Get()};
+          LimitRun limit = run;
+          limit.limit = 0.6f;
+          const Shown before = shown(&without, run);
+          const auto differs = [&](const Shown& now, size_t index) {
+            return std::memcmp(&before.light[index], &now.light[index], 16) != 0 || std::memcmp(&before.distance[index], &now.distance[index], 4) != 0
+                   || std::memcmp(before.open.data() + index * 2, now.open.data() + index * 2, 2) != 0;
+          };
+          const Shown now = shown((arm.fault != nullptr) ? &planted : &limited, limit);
+          const Shown none = shown((arm.fault != nullptr) ? &planted : &limited, run);
+          for (size_t index = 0; index < before.light.size(); ++index) {
+            moved[strip(index % WIDTH)] += differs(now, index) ? 1 : 0;
+            moved_at_none += differs(none, index) ? 1 : 0;
+          }
+        }
+        size_t wrong = moved_at_none;
+        for (size_t index = 0; index < 7; ++index) wrong += moved[index];
+        const bool holds = wrong == 0 && moved[7] > size_t{WIDTH} / 8 * HEIGHT;  // half of the stone's two frames
+        std::string line = "L1 pixels moved by a limit of .6";
+        for (const size_t count : moved) line += " " + std::to_string(count);
+        told(holds == (arm.fault == nullptr), line + ", without a limit " + std::to_string(moved_at_none) + ((arm.fault != nullptr) ? std::string(", CONTROL ") + arm.fault : ""));
+      }
+    }
+
+    // L2: the roughness from 0 to 1 across the picture, in 240 groups of columns: the share of pixels past the limit, and the light between
+    // the two ways'. Of the pixels whose own ray meets the wall: one sent it where the hit distance is the one without a limit. A ray into the sky and
+    // one that was not sent have the same distance under a roughness of .25, and a draw that fell under the ground has none.
+    {
+      const auto ramp = columns(DXGI_FORMAT_R32_FLOAT, [](uint32_t x) { return (x + 0.5f) / WIDTH; });
+      CHECK(execute());
+      constexpr size_t GROUPS = 240;
+      constexpr uint32_t FRAMES = 8;
+      Pass hard;
+      CHECK(build(&hard, {{"Random(uint4(pixel, frame, DIM_SHINE_LIMIT)) < smoothstep(reflection_limit - 0.1f, reflection_limit, linear_roughness)", "linear_roughness >= reflection_limit - 0.05f"}}));
+      const auto ramp_run = [&](Pass* pass, float limit, std::vector<Stats>* light, std::vector<Stats>* past_share, const std::vector<Shown>* own) {
+        std::vector<Shown> kept;
+        for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+          Shown out = shown(pass, {.scene = &near_wall, .roughness = ramp.Get(), .limit = limit, .frame = frame});
+          for (size_t index = 0; index < out.light.size(); ++index) {
+            const size_t group = (index % WIDTH) * GROUPS / WIDTH;
+            (*light)[group].Add(out.light[index][1]);
+            if (own == nullptr) continue;
+            const float own_distance = (*own)[frame - 1].distance[index];
+            if (own_distance > 0.f && own_distance < SKY_HIT_DISTANCE) (*past_share)[group].Add((own_distance != out.distance[index]) ? 1.0 : 0.0);
+          }
+          if (own == nullptr) kept.push_back(std::move(out));
+        }
+        return kept;
+      };
+      std::vector<Stats> own_light(GROUPS);
+      std::vector<Stats> sky_light(GROUPS);
+      const std::vector<Shown> own = ramp_run(&limited, 0.f, &own_light, nullptr, nullptr);
+      ramp_run(&limited, 1e-6f, &sky_light, nullptr, nullptr);
+      double most = 0.0;
+      for (size_t group = 0; group < GROUPS; ++group) most = std::max(most, std::abs(own_light[group].Mean() - sky_light[group].Mean()));
+      for (const auto& [pass, limit] : {std::pair{&limited, 0.3f}, std::pair{&limited, 0.6f}, std::pair{&hard, 0.3f}}) {
+        std::vector<Stats> light(GROUPS);
+        std::vector<Stats> past_share(GROUPS);
+        ramp_run(pass, limit, &light, &past_share, &own);
+        double off_share = 0.0;
+        double off_light = 0.0;
+        for (size_t group = 0; group < GROUPS; ++group) {
+          double wanted = 0.0;  // over the group's own columns
+          for (size_t column = 0; column < WIDTH / GROUPS; ++column) {
+            const double roughness = (group * (WIDTH / GROUPS) + column + 0.5) / WIDTH;
+            const double t = std::clamp((roughness - (limit - 0.1)) / 0.1, 0.0, 1.0);
+            wanted += t * t * (3.0 - 2.0 * t) / (WIDTH / GROUPS);
+          }
+          off_share = std::max(off_share, std::abs(past_share[group].Mean() - wanted));
+          off_light = std::max(off_light, std::abs(light[group].Mean() - std::lerp(own_light[group].Mean(), sky_light[group].Mean(), wanted)));
+        }
+        // The largest step of the fade between two columns: 1.5 / .1 of the roughness' own.
+        const double step = 1.5 / 0.1 / WIDTH * most;
+        const bool holds = off_share <= 0.01 && off_light <= 0.01 && step <= 0.01 && most > 0.1;
+        told(holds == (pass != &hard), "L2 limit " + number(limit) + ": the share without a ray at most " + number(off_share) + " off the fade, the light " + number(off_light)
+                                           + " off its mix, a step of " + number(step) + " between columns (the two ways differ by " + number(most) + ")" + ((pass == &hard) ? ", CONTROL a hard edge" : ""));
+      }
+    }
+
+    // L3: against the ray's own light in an even sky: the open ground, closed in, and beside an endless wall. Of directions by the cosine round
+    // the normal the wall at `d` shades those whose part toward it is over d / 50: a segment of the unit disk. `d` is the strip's own: they stand side by side toward the wall.
+    {
+      constexpr std::array<float, 4> ROUGHNESS = {0.3f, 0.5f, 0.8f, 1.f};
+      const auto strip = [](uint32_t x) { return std::min(x / (WIDTH / 8), 7u); };
+      const auto roughness = columns(DXGI_FORMAT_R32_FLOAT, [&](uint32_t x) { return ROUGHNESS[strip(x) / 2]; });
+      const auto f0 = columns(DXGI_FORMAT_R8G8B8A8_UNORM, [&](uint32_t x) { return (strip(x) % 2 == 0) ? std::array<uint8_t, 4>{59, 59, 59, 0} : std::array<uint8_t, 4>{243, 243, 243, 0}; });
+      CHECK(execute());
+      const auto open_share = [](double d) {
+        const double s = d / 50.0;
+        return 1.0 - (std::acos(s) - s * std::sqrt(1.0 - s * s)) / PI;
+      };
+      const auto strips_of = [&](Pass* pass, const Scene& scene, float limit) {
+        std::array<Stats, 8> strips;
+        for (uint32_t frame = 1; frame <= 4; ++frame) {
+          const Shown out = shown(pass, {.scene = &scene, .roughness = roughness.Get(), .limit = limit, .frame = frame, .f0 = f0.Get()});
+          for (size_t index = 0; index < out.light.size(); ++index) strips[strip(index % WIDTH)].Add(out.light[index][1]);
+        }
+        return strips;
+      };
+      const std::array<Stats, 8> ray = strips_of(&limited, open_scene, 0.f);
+      struct Arm {
+        const char* fault;
+        std::vector<Edit> edits;
+      };
+      const std::vector<Arm> arms = {{nullptr, {}},
+                                     {"the occlusion asked along the reflection", {{ray_line, "!OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light"}}},
+                                     {"a reach of 10 m", {{ray_line, "!OCCLUDED_KIND_A(origin, around, 10.f, NO_GRASS_SMOKE)) {\n        float3 open_light"}}},
+                                     {"the lobe's weight left out", {{"gathered += (weight * (material ?", "gathered += (1.f * (material ?"}}}};
+      for (const Arm& arm : arms) {
+        Pass planted;
+        if (arm.fault != nullptr) CHECK(build(&planted, arm.edits));
+        double worst = 0.0;
+        double closed = 0.0;
+        for (const auto& [scene, wall] : {std::pair{&open_scene, 0.0}, std::pair{&closed_scene, 0.0}, std::pair{&near_wall, 4.0}, std::pair{&far_wall, 40.0}}) {
+          const std::array<Stats, 8> sky = strips_of((arm.fault != nullptr) ? &planted : &limited, *scene, 0.2f);
+          for (size_t index = 0; index < sky.size(); ++index) {
+            if (scene == &closed_scene) {
+              closed = std::max(closed, sky[index].Mean());
+            } else {
+              const double strip_place = ((index + 0.5) / 8.0 - 0.5) * SPACING * WIDTH;
+              const double wanted = (wall == 0.0) ? 1.0 : open_share(wall - strip_place);
+              worst = std::max(worst, std::abs(sky[index].Mean() / (ray[index].Mean() * wanted) - 1.0));
+            }
+          }
+        }
+        told((worst <= 0.005 && closed == 0.0 && ray[0].Mean() > 0.0) == (arm.fault == nullptr),
+             "L3 the sky x the open share: at most " + number(100.0 * worst) + " % off the ray's light, closed in " + number(closed) + ((arm.fault != nullptr) ? std::string(", CONTROL ") + arm.fault : ""));
+      }
+    }
+
+    // L4: the ground's colour of a square map and one of 2 : 1 with all their levels, then a wall seen from above under a blue sky against the
+    // game's own mix; the rays' light with and without that texel bit for bit.
+    {
+      std::mt19937 random(35);
+      std::uniform_real_distribution<float> range(0.05f, 1.f);
+      const std::array<float, 3> sun_colour = {250.f, 120.f, 40.f};
+      const std::array<float, 3> sun_direction = {0.6f, -0.8f, 0.f};
+      const float hdr_on = 1.f;
+      constexpr UINT LEVELS = 7;
+      std::array<ComPtr<ID3D12Resource>, 2> maps;
+      std::array<std::array<double, 3>, 2> wanted = {};
+      for (size_t map = 0; map < maps.size(); ++map) {
+        const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+        const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 64, .Height = (map == 0) ? 64u : 32u, .DepthOrArraySize = 1, .MipLevels = LEVELS,
+                                          .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+        CHECK(SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&maps[map]))));
+        for (UINT level = 0; level < LEVELS; ++level) {
+          D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+          UINT rows = 0;
+          uint64_t row_bytes = 0;
+          uint64_t total = 0;
+          device->GetCopyableFootprints(&desc, level, 1, 0, &footprint, &rows, &row_bytes, &total);
+          std::vector<float> texels(total / 4);
+          for (float& texel : texels) texel = range(random);
+          if (level == 3) {  // 8 texels on the longer side: every one of them as often
+            for (UINT y = 0; y < rows; ++y) {
+              for (size_t x = 0; x < row_bytes / 16; ++x) {
+                for (size_t channel = 0; channel < 3; ++channel) {
+                  const double texel = texels[y * footprint.Footprint.RowPitch / 4 + x * 4 + channel];
+                  wanted[map][channel] += texel * texel * sun_colour[channel] * 0.8 * 0.004 / (rows * (row_bytes / 16));
+                }
+              }
+            }
+          }
+          staging.push_back(upload(texels.data(), total));
+          const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = maps[map].Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = level};
+          const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+          list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        }
+        CHECK(execute());
+      }
+      const Mutation square_places = {L"rt_ground.cs_5_0.hlsl", "/ PLACES * float2(size));", "/ PLACES * 8.f);"};
+      const Mutation late_square = {L"rt_ground.cs_5_0.hlsl", "sum += SunlitMap(t_terrain.Load(int3(texel, level)).rgb);",
+                                    "sum += t_terrain.Load(int3(texel, level)).rgb; if (place == PLACES * PLACES - 1u) sum = SunlitMap(sum / (PLACES * PLACES)) * (PLACES * PLACES);"};
+      const Mutation not_squared = {L"ssr_environment.hlsli", "return map * map * sun_colour", "return map * sun_colour"};
+      const Mutation no_scale = {L"ssr_environment.hlsli", "? 0.004f : 1.f", "? 1.f : 1.f"};
+      std::array<ComPtr<ID3D12Resource>, 2> lit;
+      for (const auto& [fault, mutation] : std::initializer_list<std::pair<const char*, const Mutation*>>{
+               {nullptr, nullptr}, {"the square map's places", &square_places}, {"squared after the mean", &late_square}, {"not squared", &not_squared},
+               {"without the game's .004", &no_scale}}) {
+        Pass pass;
+        CHECK(make_pass(L"..\\rt_ground.cs_5_0.hlsl", {}, &pass, Fault(mutation)));
+        double worst = 0.0;
+        bool marked = true;
+        for (size_t map = 0; map < maps.size(); ++map) {
+          const auto target = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
+          bind_pass(&pass, {{"t_terrain", maps[map].Get()}, {"sun", target.Get()}});
+          set_constant(&pass, "lighting_VS_PS", "sun_direction", sun_direction.data(), 12);
+          set_constant(&pass, "lighting_VS_PS", "sun_colour", sun_colour.data(), 12);
+          set_constant(&pass, "lighting_VS_PS", "g_hdr_on", &hdr_on, 4);
+          CHECK(dispatch(&pass, 1, 1));
+          const std::vector<uint8_t> bytes = read(target.Get(), 16);
+          std::array<std::array<float, 4>, 16> texels;
+          std::memcpy(texels.data(), bytes.data(), sizeof(texels));
+          for (size_t channel = 0; channel < 3; ++channel) worst = std::max(worst, std::abs(texels[14][channel] / wanted[map][channel] - 1.0));
+          marked = marked && texels[14][3] == 1.f && std::memcmp(texels.data(), sun.data(), 14 * 16) == 0 && std::memcmp(&texels[15], &sun[15], 16) == 0;
+          if (fault == nullptr) lit[map] = target;
+        }
+        told((worst <= 1e-3 && marked) == (fault == nullptr), "L4 the ground's colour at most " + number(100.0 * worst) + " % off the map's mean, a square one and one of 2 : 1"
+                                                                 + ((fault != nullptr) ? std::string(", CONTROL ") + fault : ""));
+      }
+      {
+        // A pass without a map: the texel says so.
+        Pass pass;
+        CHECK(make_pass(L"..\\rt_ground.cs_5_0.hlsl", {}, &pass));
+        const auto target = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
+        bind_pass(&pass, {{"sun", target.Get()}});
+        CHECK(dispatch(&pass, 1, 1));
+        const std::vector<uint8_t> bytes = read(target.Get(), 16);
+        std::array<float, 4> texel;
+        std::memcpy(texel.data(), bytes.data() + 14 * 16, 16);
+        told(texel == std::array{0.f, 0.f, 0.f, 0.f}, "L4 no map bound: the texel 0, its mark too");
+      }
+      constexpr std::array<double, 4> ROUGHNESS = {0.3, 0.5, 0.8, 1.0};
+      const auto strip = [](uint32_t x) { return std::min(x / (WIDTH / 4), 3u); };
+      const auto roughness = columns(DXGI_FORMAT_R32_FLOAT, [&](uint32_t x) { return static_cast<float>(ROUGHNESS[strip(x)]); });
+      CHECK(execute());
+      // The lobe about the wall's normal, seen from 45 degrees over it: its frame's x is up in the world.
+      std::array<double, 4> down = {};
+      side_by_side(ROUGHNESS.size(), [&](size_t index) { down[index] = cap_draws(ReflectAlpha(ROUGHNESS[index], true), std::sqrt(0.5), false, [](const Vec3& l) { return std::max(-l.x, 0.0); })[1]; });
+      const auto wall_run = [&](float limit, uint32_t frame, ID3D12Resource* ground_sun) {
+        return LimitRun{.scene = &wall_alone, .roughness = roughness.Get(), .limit = limit, .frame = frame, .sun = ground_sun, .sky = blue_sky.Get(), .wall = true};
+      };
+      for (const bool written : {true, false}) {
+        std::array<std::array<Stats, 3>, 4> strips;
+        for (uint32_t frame = 1; frame <= 4; ++frame) {
+          const Shown out = shown(&limited, wall_run(0.2f, frame, written ? lit[1].Get() : nullptr));
+          for (size_t index = 0; index < out.light.size(); ++index) {
+            for (size_t channel = 0; channel < 3; ++channel) strips[strip(index % WIDTH)][channel].Add(out.light[index][channel]);
+          }
+        }
+        double worst = 0.0;
+        for (size_t index = 0; index < strips.size(); ++index) {
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const double mix_there = down[index] * wanted[1][channel] + ((channel == 2) ? 1.0 - down[index] : 0.0);
+            worst = std::max(worst, std::abs(strips[index][channel].Mean() / mix_there - 1.0));
+          }
+        }
+        told((worst <= 0.01) == written, "L4 a wall seen from above: at most " + number(100.0 * worst) + " % off the game's mix of sky and ground" + (written ? "" : ", CONTROL the texel not written"));
+      }
+      Pass ground_for_all;
+      CHECK(build(&ground_for_all, {{"float3 environment_light = SkyThroughFog(origin, direction, true);", "float3 environment_light = SkyOverGround(origin, direction);"}}));
+      for (Pass* const pass : {&limited, &ground_for_all}) {
+        const Shown with_ground = shown(pass, wall_run(0.f, 1, lit[1].Get()));
+        const Shown no_colour = shown(pass, wall_run(0.f, 1, nullptr));
+        const size_t moved = std::transform_reduce(with_ground.light.begin(), with_ground.light.end(), no_colour.light.begin(), size_t{0}, std::plus<>(),
+                                                   [](const auto& a, const auto& b) { return size_t{std::memcmp(&a, &b, 16) != 0}; });
+        told((moved == 0) == (pass == &limited), "L4 the rays' own light with the ground's texel: " + std::to_string(moved) + " pixels moved" + ((pass == &limited) ? "" : ", CONTROL the ground given to missed rays"));
+      }
+    }
+
+    // L5: the hit distance past the limit: Ray Reconstruction's by the rule for a pixel without a ray (65504 below a roughness of .25, 0 from
+    // there on), REBLUR's the sky's at both. 0 in the few pixels whose draw fell under the ground.
+    {
+      const auto roughness = columns(DXGI_FORMAT_R32_FLOAT, [](uint32_t x) { return (x < WIDTH / 2) ? 0.22f : 0.27f; });
+      CHECK(execute());
+      const std::string rule = "(past ? RrHitDistanceWithoutRay(sqrt(alpha)) : nearest)";
+      const std::string nrd_line = "      nearest = SKY_HIT_DISTANCE;  // the light is the sky's: for NRD and FSR\n";
+      struct Arm {
+        const char* fault;
+        std::vector<Edit> edits;
+        bool nrd;
+      };
+      const std::vector<Arm> arms = {{nullptr, {}, false}, {nullptr, {}, true},
+                                     {"65504 at every roughness", {{rule, "nearest"}}, false},
+                                     {"0 at every roughness", {{rule, "(past ? 0.f : nearest)"}}, false},
+                                     {"0 for REBLUR", {{nrd_line, ""}}, true},
+                                     {"-1 for REBLUR", {{nrd_line, "      nearest = -1.f;\n"}}, true}};
+      for (const Arm& arm : arms) {
+        Pass planted;
+        if (arm.fault != nullptr) CHECK(build(&planted, arm.edits));
+        const Shown out = shown((arm.fault != nullptr) ? &planted : &limited, {.scene = &open_scene, .roughness = roughness.Get(), .limit = 0.2f, .nrd = arm.nrd});
+        std::array<size_t, 2> sky_hits = {};
+        std::array<size_t, 2> none = {};
+        for (size_t index = 0; index < out.light.size(); ++index) {
+          const float distance = arm.nrd ? out.nrd[index][3] : out.distance[index];
+          const size_t side = ((index % WIDTH) < WIDTH / 2) ? 0 : 1;
+          sky_hits[side] += (distance == SKY_HIT_DISTANCE) ? 1 : 0;
+          none[side] += (distance == 0.f) ? 1 : 0;
+        }
+        const size_t half = out.light.size() / 2;
+        const bool holds = sky_hits[0] + none[0] == half && sky_hits[1] + none[1] == half && sky_hits[0] * 100 >= half * 98 && (arm.nrd ? (sky_hits[1] * 100 >= half * 98) : (sky_hits[1] == 0));
+        told(holds == (arm.fault == nullptr), std::string("L5 the hit distance of ") + (arm.nrd ? "REBLUR" : "Ray Reconstruction") + ": 65504 in " + std::to_string(sky_hits[0]) + " and " + std::to_string(sky_hits[1])
+                                                  + " of " + std::to_string(half) + " pixels of roughness .22 and .27, 0 in " + std::to_string(none[0]) + " and " + std::to_string(none[1])
+                                                  + ((arm.fault != nullptr) ? std::string(", CONTROL ") + arm.fault : ""));
+      }
     }
   }
 

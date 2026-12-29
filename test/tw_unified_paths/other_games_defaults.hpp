@@ -128,6 +128,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedTlasBuild", 0.f, 0.f},
     {"row", "RayTracedDebugView", 0.f, 0.f},
     {"row", "RayTracedSceneTest", 0.f, 0.f},
+    {"row", "RayTracedReflectionLimitTest", 0.f, 0.f},  // hidden there: no ground's colour
     {"row", "RayTracedReflectionFaint", 0.f, 0.f},
     {"row", "RayTracedDebugLog", 0.f, 0.f},
     {"row", "RayTracedSunShadows", 0.f, 0.f},

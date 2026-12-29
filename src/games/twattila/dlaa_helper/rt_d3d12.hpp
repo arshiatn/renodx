@@ -9970,6 +9970,10 @@ class RtScene12 {
                                                                                                                              : dlaa_bridge::RT_SHARC_SCENE_SCALE),
                                             1.f, 100.f),
         };
+        // Of the reflections in the whole form with the game's environment, whose sky a pixel past the limit takes (rt_path.hlsli ReflectPixel).
+        if (environment && version >= dlaa_bridge::RT_REFLECTION_LIMIT_VERSION) {
+          constants.reflection_limit = static_cast<float>((reflection_flags >> dlaa_bridge::RT_REFLECTION_LIMIT_SHIFT) & 255u) / 255.f;
+        }
         SetEye(shared, version, previous_view_projection_, &constants);
         constants.history_step = EyeStep(last_places_ ? last_places_eye_ : kept_eyes_.slices[previous_positions_slice_]);
         // SHaRC's, from the map's origin: the eye itself where it was sent.
@@ -13647,10 +13651,16 @@ class RtScene12 {
     std::array<float, 4> jitter = {};
     std::array<float, 4> last_jitter = {};
     std::array<float, 4> jitter_words = {};
+    // rt_camera.hlsli's row for the builds that ask it.
+    float free_88 = 0.f;
+    float reflection_limit = 0.f;
+    uint32_t shine_kept = 0;
+    uint32_t free_91 = 0;
   };
   static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212
                 && offsetof(PathConstants, neeat_firefly_threshold) == 232 && offsetof(PathConstants, neeat_firefly_training) == 236
-                && offsetof(PathConstants, probe_mode) == 244 && offsetof(PathConstants, eye) == 256 && offsetof(PathConstants, bounce_field) == 248 && sizeof(PathConstants) == 352);
+                && offsetof(PathConstants, probe_mode) == 244 && offsetof(PathConstants, eye) == 256 && offsetof(PathConstants, bounce_field) == 248
+                && offsetof(PathConstants, reflection_limit) == 356 && sizeof(PathConstants) == 368);
   static constexpr uint64_t PATHS_BYTES = 512;  // its room: a constant buffer's 256-byte multiple
   // What a reference's frozen constants keep of them (their hash is in its key): no reference pass reads the numbers after it.
   static constexpr size_t REFERENCE_PATH_BYTES = offsetof(PathConstants, sharc_frames);

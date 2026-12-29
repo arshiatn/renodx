@@ -3068,6 +3068,16 @@ float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
 #endif
 }
 
+#if defined(REFLECT_WHOLE_FORM)
+// Whether `pixel` sends no reflection ray of its own this frame: none from `reflection_limit` on, by chance over the 0.1 below it.
+// [NV, the method: Quake II RTX's pt_fake_roughness_threshold, one smoothstep over 0.1] [OURS OP-660: by chance where she mixes, so that
+// a pixel's shine comes one way alone; the mean is hers.]
+bool PastShineLimit(uint2 pixel, float linear_roughness) {
+  return reflection_limit > 0.f
+         && Random(uint4(pixel, frame, DIM_SHINE_LIMIT)) < smoothstep(reflection_limit - 0.1f, reflection_limit, linear_roughness);
+}
+#endif
+
 // The surface a bounce texel shows: its render pixel, world position (w: depth; 0: the sky), normal, rays' origin.
 float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
@@ -4810,6 +4820,19 @@ float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
   return BATTLE_SKY_OF(sky, fog.light, fog.left, fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f));
 }
 
+#if defined(REFLECT_WHOLE_FORM)
+// The sun texture's: the colour of the ground under the horizon, w 1 where this frame's is there (rt_ground.cs_5_0.hlsl).
+static const uint GROUND_COLOUR_TEXEL = 14u;
+// That sky for a way nobody traces, with the ground in it below the horizon as the game mixes it into its reflections
+// (shaders/ssr01_0x47D75349.ps_5_0.hlsl) [NV: Donut sky.hlsli:35-37, a ground colour in the sky] [OURS OP-661: the map's mean colour, not
+// the pixel's own place]. A ray that met nothing met no ground: its light is SkyThroughFog's.
+float3 SkyOverGround(float3 start, float3 direction) {
+  const float4 ground = sun[uint2(GROUND_COLOUR_TEXEL, 0)];
+  if (ground.w == 0.f || direction.y >= 0.f) return SkyThroughFog(start, direction, true);
+  return lerp(SkyThroughFog(start, normalize(float3(direction.x, 1e-4f, direction.z)), true), ground.rgb, saturate(-direction.y));
+}
+#endif
+
 // The sky that the shine sends on in ReSTIR PT, a first surface's and a hit's alike: the one line a row for NVIDIA's one sky changes (R-2383).
 #define PT_SHINE_SKY(start, direction, seen) SkyThroughFog(start, direction, seen)
 #if defined(RT_HIT_MATERIALS)
@@ -5122,11 +5145,14 @@ void ReflectPixel(uint2 id) {
   const bool material = false;
   const float3 f0 = 0.f;
 #endif
-  // Whole, a ray at every roughness [NV: RTXPT RTReflections.hlsl:27-78]. CONTROL_REFLECT_LIMIT (tests): the split's limit left in.
-#if defined(CONTROL_REFLECT_LIMIT)
-  const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && (waves || roughness <= ROUGH_LIMIT);
-#else
+  // Whole, a ray at every roughness [NV: RTXPT RTReflections.hlsl:27-78], up to the player's limit: past it the sky along the drawn direction x
+  // whether one ray round the normal gets out, her form without reflection rays [NV: RTXPT IntroSample/RTAOTrace.hlsl:63-93,
+  // DeferredLightingCombine.hlsl:75-91]. Water, its waves and mirrors keep their rays. The guide holds the linear roughness itself (Squared Lobe).
   const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && (whole || waves || roughness <= ROUGH_LIMIT);
+#if defined(REFLECT_WHOLE_FORM)
+  const bool past = whole && traced && !waves && !mirror && f0_texel.a < 0.5f && PastShineLimit(id, saturate(raw_roughness));
+#else
+  const bool past = false;
 #endif
   const bool occlusion = (path_flags & PATH_SPECULAR_OCCLUSION) != 0u && !traced;
 #if defined(REFLECT_ONE_SAMPLE)
@@ -5273,6 +5299,23 @@ void ReflectPixel(uint2 id) {
     if (fold && !off_facet) {
       direction -= 2.f * min(dot(direction, surface_normal), 0.f) * surface_normal;
     }
+#if defined(REFLECT_WHOLE_FORM)
+    if (past) {
+      // Drawn apart from the direction, so their mean is the product of the two [NV: SampleUI.h:365 its reach]. [OURS OP-662: one direction
+      // of the lobe, until the cube is filtered by roughness as hers.]
+      const uint pair = DIM_SHINE_LIMIT + 2u + sample * 2u;
+      const float3 around = CosineDirection(facing_normal, Random(uint4(id, frame, pair)), Random(uint4(id, frame, pair + 1u)));
+      if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A(origin, around, reflection_range, NO_GRASS_SMOKE)) {
+        float3 open_light = SkyOverGround(origin, direction);
+#if defined(PATH_FIREFLY)
+        open_light *= FireflyShare(open_light, path_start.firefly_k);  // as a missed ray's below
+#endif
+        gathered += (weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction))) : 1.f)) * open_light;
+      }
+      nearest = SKY_HIT_DISTANCE;  // the light is the sky's: for NRD and FSR
+      continue;
+    }
+#endif
     if (traced) {
       float first_distance;
       float3 first_normal;
@@ -5397,7 +5440,8 @@ void ReflectPixel(uint2 id) {
 #elif defined(CONTROL_RR_DISTANCE_NO_RAY_FAR)
     specular_hit_distance[id] = nearest;  // tests only: 65504 too where no ray left, as before 12-23
 #else
-    specular_hit_distance[id] = traced ? (sent ? nearest : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
+    // Past the limit no ray went along the lobe either.
+    specular_hit_distance[id] = traced ? (sent ? (past ? RrHitDistanceWithoutRay(sqrt(alpha)) : nearest) : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
 #endif
   }
   float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
@@ -5414,7 +5458,8 @@ void ReflectPixel(uint2 id) {
   // light (the game's environment has the open share): out (Fable M5). Nor one below the folded surface: the folded
   // rays' integrand there is the fold's. MUTANT_REFLECT_REUSE_SKY (tests): a sky sample as a surface's (the sky bar's
   // must-fail).
-  if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA && !waves) {
+  // Not past the limit, where no ray was sent.
+  if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !past && !mirror && alpha >= REFLECT_REUSE_ALPHA && !waves) {
     const uint set = REUSE_SET;
     const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
     const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], bounce_texel);

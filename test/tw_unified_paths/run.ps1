@@ -417,8 +417,8 @@ $mutants = @(
      Edit = '.environment_size = (sky_sent && tw_unified_mutant != (shine ? 171 : 205)) ? runtime.environment_side : ((haze && tw_unified_mutant != 222) ? runtime.fog_sky_size : 0u),' },
   @{ N = 172; Gate = 33; File = 'rt_core.hpp'; What = 'without the count of its copies'; Anchor = '.environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,'
      Edit = '.environment_count = ((sky_sent && tw_unified_mutant != 172) || (haze && !sky_sent && tw_unified_mutant != 223)) ? runtime.environment_count : 0u,' },
-  @{ N = 173; Gate = 33; File = 'rt_core.hpp'; What = 'asked behind reflections that were not whole'; Anchor = '&& runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture'
-     Edit = '&& (runtime.reflect_whole || tw_unified_mutant == 173) && (runtime.reflected_frame + 1 >= runtime.frame || tw_unified_mutant == 174) && (bridge.specular_f0.texture || tw_unified_mutant == 175)' },
+  @{ N = 173; Gate = 33; File = 'rt_core.hpp'; What = 'asked behind reflections that were not whole'; Anchor = 'const bool whole_stands = runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture'
+     Edit = 'const bool whole_stands = (runtime.reflect_whole || tw_unified_mutant == 173) && (runtime.reflected_frame + 1 >= runtime.frame || tw_unified_mutant == 174) && (bridge.specular_f0.texture || tw_unified_mutant == 175)' },
   # 174 and 175: their edit is mutant 173's line.
   @{ N = 174; Gate = 33; File = 'rt_core.hpp'; What = 'asked though last frame had no reflection pass'; Anchor = 'const bool shine = runtime.settings.reflections_unified'
      Edit = 'const bool shine = runtime.settings.reflections_unified' },

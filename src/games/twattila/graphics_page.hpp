@@ -2511,6 +2511,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     });
     page.Take({.match = "RayTracedDebugView", .section = section, .shown = more_rt_rows});
     page.Take({.match = "RayTracedSceneTest", .section = section, .shown = more_rt_rows});
+    page.Take({.match = "RayTracedReflectionLimitTest", .section = section, .shown = more_rt_rows, .only_some_games = true});
     page.Take({.match = "RayTracedReflectionFaint", .section = section, .shown = more_rt_rows, .only_some_games = true});
     page.Take({.match = "Record Ray Tracing Profile (30 s)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Check AO Guides (One Frame)", .section = section, .shown = more_rt_rows});
