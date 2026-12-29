@@ -17,7 +17,7 @@ namespace twattila::dlaa_helper {
 
 // Intel's XeSS DLLs ask for this Visual C++ runtime [Intel: XeSS 3.0.2 xess_sr_developer_guide_english.md:227,
 // xess_fg_developer_guide_english.md:84, :104].
-inline constexpr const char* XESS_RUNTIME = "Visual C++ 2015-2022 x64 runtime, 14.40.33810 or later";
+inline constexpr const char* XESS_RUNTIME = "Visual C++ x64 runtime 14.40.33810 or later";
 
 // For the status line, once one of Intel's DLLs is loaded: the runtime it got is an older one (empty: it is not). Said, not refused: the
 // functions those DLLs take stand in older ones too.
@@ -35,7 +35,7 @@ inline std::string OldXessRuntime() {
   }
   const std::array<uint32_t, 3> here = {HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS), HIWORD(info->dwFileVersionLS)};
   if (here >= std::array<uint32_t, 3>{14, 40, 33810}) return {};
-  return std::format("; Intel asks for the {} (here {}.{}.{})", XESS_RUNTIME, here[0], here[1], here[2]);
+  return std::format("; it asks for the {} (here {}.{}.{})", XESS_RUNTIME, here[0], here[1], here[2]);
 }
 
 }  // namespace twattila::dlaa_helper

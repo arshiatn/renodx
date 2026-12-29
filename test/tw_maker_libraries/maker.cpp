@@ -79,6 +79,7 @@ __declspec(dllexport) ffxReturnCode_t ffxConfigure(ffxContext*, const ffxConfigu
     const auto* hud = reinterpret_cast<const ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12*>(desc);
     maker.hud = Resource(hud->uiResource);
     maker.hud_flags = hud->flags;
+    maker.hud_state = hud->uiResource.state;
     ++maker.huds;
     return FFX_API_RETURN_OK;
   }
@@ -106,6 +107,8 @@ __declspec(dllexport) ffxReturnCode_t ffxDispatch(ffxContext*, const ffxDispatch
     const auto* upscale = reinterpret_cast<const ffxDispatchDescUpscale*>(desc);
     maker.read = {Resource(upscale->color), Resource(upscale->depth), Resource(upscale->motionVectors), Resource(upscale->reactive),
                   Resource(upscale->transparencyAndComposition)};
+    maker.upscale_sizes = {static_cast<float>(upscale->renderSize.width), static_cast<float>(upscale->renderSize.height), upscale->motionVectorScale.x,
+                           upscale->motionVectorScale.y};
     ++maker.upscales;
     return FFX_API_RETURN_OK;
   }

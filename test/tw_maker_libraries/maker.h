@@ -13,6 +13,7 @@ struct Maker {
 
   std::array<ID3D12Resource*, 5> read = {};  // the upscaler's last colour, depth, motion, reactive and composition
   uint32_t upscales = 0;
+  std::array<float, 4> upscale_sizes = {};  // renderSize, motionVectorScale
   uint32_t upscale_flags = 0;
   bool upscale_message = false;
 
@@ -23,6 +24,7 @@ struct Maker {
   bool generation_message = false;
   ID3D12Resource* hud = nullptr;  // the last registered (null: an empty one)
   uint32_t hud_flags = 0;
+  uint32_t hud_state = 0;
   uint32_t huds = 0;
   bool hudless = false;  // the last frame's HUDLessColor
   uint32_t (*generate)() = nullptr;  // the call back, as AMD's present calls it: its answer

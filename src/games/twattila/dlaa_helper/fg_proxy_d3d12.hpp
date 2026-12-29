@@ -688,9 +688,13 @@ class ProxyFrameGeneration12 {
             if (presents_ > 1) {
               xefg_restarted_ = false;
             }
+            // Shared::fg_status holds 255 letters: about 250 with every note Intel's GPUs can have.
+            const char* old_driver = "";
+            if (xefg_old_driver_) {
+              old_driver = (intel_driver_.empty() ? "; a newer graphics driver is recommended for XeSS" : "; XeSS needs Intel driver 32.0.101.7029 or later");
+            }
             status_ = std::format("XeSS Frame Generation {}.{}.{}: {} frames presented per rendered frame{}{}{}{}{}", version.major, version.minor, version.patch,
-                                  last.framesPresented, no_hudless, (xefg_composed_ ? ", HUD recomposed" : ""), started_,
-                                  (xefg_old_driver_ ? "; a newer graphics driver is recommended for XeSS" + intel_driver_ : std::string()), runtime_note_);
+                                  last.framesPresented, no_hudless, (xefg_composed_ ? ", HUD recomposed" : ""), started_, old_driver, runtime_note_);
           }
         }
 #endif
@@ -1055,7 +1059,7 @@ class ProxyFrameGeneration12 {
   std::string failure_;
   std::string started_;  // how long its start took, for the status line
   std::string runtime_note_;  // XeSS: an old Visual C++ runtime (the status line)
-  std::string intel_driver_;  // XeSS on an Intel GPU: the driver it needs (the status line)
+  std::string intel_driver_;  // XeSS on an Intel GPU: the driver it needs (its refusals)
   bool details_ = false;      // Log Details at its start
   uint64_t presents_ = 0;
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)

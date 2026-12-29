@@ -26,6 +26,7 @@
 //   mask's + 1 ten-bit step. mask: the frame with its HUD and the HUD-less image beside it, the arm of a set without the HUD's opacity.
 //   The rendered frame, and a menu's (without inputs, with a HUD-less image and without), within 1 ten-bit step in every pixel.
 //   Planted: the motion turned (3 x E0); in the proxy (watch_fsr.cpp, run.ps1 -Fault): the picture left out, taken as not multiplied.
+//   NVIDIA room for h, a and b: none. They ask what our classes hand to the makers' libraries and what comes back, no light (test/AGENTS.md, rule 3).
 // 10 a: an RTX 40 or 50 with GPU scheduling off: Auto's line for FSR names what the player can do for DLSS; b: a GPU without it: no word.
 // Reported: which inputs change nothing (jitter, near / far, camera place, axes, frame time), XeSS's middle between two flat SDR
 // greys, the marker with composition on, the field's cost.

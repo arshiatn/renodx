@@ -2,9 +2,10 @@
 // stand-in for them (maker.cpp). No FSR and no XeSS runs. The makers' forms: FidelityFX SDK 2.4.0 super-resolution-ml.md:126 (pictures
 // as big as the drawn part), frame-interpolation-api.md "UI Composition", frame-interpolation-swap-chain.md "Backbuffer Count"; XeSS 3.0.2
 // xess_d3d12.h (the build's flags "must be identical" to the start's). On a desktop of its own: nothing on the player's screen.
+// NVIDIA room: none. The rows ask what our classes hand to the makers' libraries and what comes back, no light (test/AGENTS.md, rule 3).
 // Bars (12-29, before any run), 3840 x 2160:
 // U1 FSR 4.1.2 at 2560 x 1440 and at 1920 x 1080: colour, depth, motion and both masks are pictures of exactly that size and hold the
-//    drawn part of the shared ones bit for bit (the motion its x and y).
+//    drawn part of the shared ones bit for bit (the motion its x and y). At every size AMD is told the drawn size and motion in pixels.
 // U2 FSR 4.1.2 at 100 %, and FSR 3.1.6 at every size: the pictures have the display's size, colour, depth and masks are the shared ones.
 // U3 Log Details: AMD's checking flag and message function are set with it and not without it.
 // X1 XeSS, the exposure gone while its kernels were built: a second context, built with the flags it is started with.
@@ -15,7 +16,8 @@
 // G4 a menu's frame: an empty one is registered. G5 a set without the opacity: the HUD-less image, no picture.
 // G6 a throw of AMD's in Configure, in the call back's dispatch and in both DestroyContext: an answer with code 3, the process lives.
 // Planted faults (run.ps1 -Overlay, -Defines), each must be red: the motion not copied (U1), CONTROL_XESS_FLAGS_DIFFER (X1), Configure
-// without FfxCaught (G6), three pictures (G1), the layer left out (G2), the frame in the chain in place of the HUD-less image (G2).
+// without FfxCaught (G6), three pictures (G1), the layer left out (G2), the frame in the chain in place of the HUD-less image (G2), the HUD's
+// picture named in another state (G2), the motion's scale left at 0 (U1).
 // tests.exe [child <u | x | g>]: exit code = the parts that failed as bits (u 1, x 2, g 4), 16 not run.
 #include <windows.h>
 #include <d3d12.h>
@@ -274,6 +276,7 @@ void Upscaler() {
       const std::string where = std::string("FSR ") + version + " at " + std::to_string(width) + " x " + std::to_string(height) + ": ";
       Check(maker->upscales >= before + 2, where + "it ran (" + upscaler.Status() + ")");
       if (maker->upscales == before) return;
+      Check(maker->upscale_sizes == std::array{static_cast<float>(width), static_cast<float>(height), 1.f, 1.f}, where + "U1 the drawn size, the motion in pixels");
       const bool drawn_size = four && width != WIDTH;
       for (size_t index = 0; index < pictures.size(); ++index) {
         ID3D12Resource* const read = maker->read[index];
@@ -460,8 +463,8 @@ void Generation() {
   Check(present(3), "FSR's chain presents (" + generation->Status() + ")");
   Check(maker->pictures == 2, "G1 the chain has " + std::to_string(maker->pictures) + " pictures (2)");
   Check((maker->generation_flags & FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING) != 0 && maker->generation_message, "U3 AMD's checker on for frame generation with Log Details");
-  Check(maker->hud != nullptr && maker->hud_flags == HUD_FLAGS && !maker->hudless,
-        "G2 the HUD's picture registered with flags " + std::to_string(maker->hud_flags) + ", the HUD-less image " + (maker->hudless ? "beside it" : "not"));
+  Check(maker->hud != nullptr && maker->hud_flags == HUD_FLAGS && maker->hud_state == FFX_API_RESOURCE_STATE_COMPUTE_READ && !maker->hudless,
+        "G2 the HUD's picture registered with flags " + std::to_string(maker->hud_flags) + " in state " + std::to_string(maker->hud_state) + ", the HUD-less image " + (maker->hudless ? "beside it" : "not"));
   compose([&](size_t at) { return opacity.bytes[at] != 0 ? opacity.bytes[at] / 255. : -1.; }, "G2 the HUD's picture");
   presented_is(hudless, "G2 the chain's own picture is the HUD-less image");
   shared->fg_hud_alpha_written = 0;

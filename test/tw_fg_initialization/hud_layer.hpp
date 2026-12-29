@@ -20,6 +20,7 @@
 //     numbers alone are up to .0013 off, calculated); 0 and 1 stay what they are; scRGB's differs from HDR10's by more than 1 / 255 in at
 //     most 1 % of the pixels (one ten-bit step of the HUD-less image, calculated .25 %). Controls: the draws' own number fails it on HDR10
 //     and with gamma 2.0; back at NVIDIA the next frame has T1b's again. Its faults are changed shaders: -Root alone, the same program.
+// T1k the opacity goes to FSR Frame Generation as to DLSS (T1b's rule), not to XeSS.
 // The faults of a changed tree (run.ps1 -Root) must each turn the bar they belong to: the chain's faults.py names them.
 // Included by tests.cpp behind its CHECK, log and event lists.
 #pragma once
@@ -540,6 +541,14 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
         cloned.open_before_end && cloned.sent && opacity_unlike(cloned) == 0 && cloned.whole && colours_unlike(cloned.picture, off.picture) == 0);
     const FrameResult present = frame({.copied = false});
     bar("T1f closed by the present" + size, present.own_state && present.sent && opacity_unlike(present) == 0);
+    for (const uint32_t backend : {twattila::dlaa_bridge::FG_BACKEND_FSR, twattila::dlaa_bridge::FG_BACKEND_XESS}) {
+      const bool opens = backend == twattila::dlaa_bridge::FG_BACKEND_FSR;
+      shared.fg_running = backend;
+      const FrameResult other_maker = frame({});
+      bar(std::string("T1k ") + twattila::dlaa_bridge::FG_BACKEND_NAMES[backend] + ": the HUD's opacity " + (opens ? "sent" : "not sent") + size,
+          other_maker.open_before_end == opens && other_maker.sent == opens && (!opens || opacity_unlike(other_maker) == 0));
+    }
+    shared.fg_running = twattila::dlaa_bridge::FG_BACKEND_DLSS;
     const FrameResult cleared_off = frame({.layer = false, .cleared = true});
     for (const bool copied : {true, false}) {
       const FrameResult cleared = frame({.cleared = true, .copied = copied});
