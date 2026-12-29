@@ -5,7 +5,8 @@
 // no occlusion: t5 is read between half-size texels, so a neighbour's (the sky's 0) would darken the outlines. Water keeps the
 // taps under t5's occlusion, a river only as much of them as RtRiverLight says.
 // NVIDIA's screen-space reflections, or AMD's, (ssr_nvidia.hlsli) are laid over the blurred environment, without the pass's occlusion.
-// Under them land takes no tap: it reads the sky filtered by its roughness here, at its own pixel [NV: DeferredLightingCombine.hlsl:81-91].
+// Under them land takes no tap: it reads the sky filtered by its roughness and the occlusion here, at its own pixel [NV: DeferredLightingCombine.hlsl:36,
+// :81-91].
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -57,43 +58,13 @@ Texture2D<float4> s_blur_parameters_buffer : register(t5);
 #endif
 #include "../rt_reflection_blur.hlsli"
 #ifdef RENODX_ATTILA_REFLECT
-#include "../reflection_pixel.hlsli"
 #include "../ssr_nvidia.hlsli"
 #define SSR_ENVIRONMENT_SLOTS
 #define s_linear_clamp s_ssr_chain
 #include "../ssr_environment.hlsli"
 Texture2D<uint4> t_ssr_stencil : register(t50);  // the pass's: 1 what it draws
-
-// The pass's occlusion at a pixel: of the four half-size texels round `place` (SV_Position), as near as each is, those as far from the eye
-// within 5 %; none: the first of the four [NV: RTXPT IntroSample/AOTemporalUpscale.hlsl:51-89]. They stop where the pass's own part of its texture does (:67-68):
-// below 100 % render size the rest is not drawn, and its viewport is rounded down (anti_aliasing.hpp ScaledLength). What the pass did not draw (the sky; skin, which has a
-// depth) holds 0, which the sampler's read would lay over every outline: the stencil leaves it out, there too [OURS OP-671: the first one drawn;
-// hers takes the sky's 1, which left single pixels without occlusion where the far floor ends].
-float DrawnOcclusion(float2 place)
-{
-  const int2 last = int2(g_viewport_dimensions.xy * 0.5f) - 1;
-  const float2 texels = place * 0.5f - 0.5f;
-  const float2 part = frac(texels);
-  // 1 / z times the projection's own number: her near / z, but for a factor.
-  const float depth = abs(gbuffer_channel_4_sampler.Load(int3(place, 0)).x - projection._m22);
-  float2 sum = 0.f;
-  float first = 1.f;
-  bool any_drawn = false;
-  for (int index = 0; index < 4; ++index) {
-    const int2 offset = int2(index & 1, index >> 1);
-    const int2 texel = clamp(int2(floor(texels)) + offset, 0, last);
-    const float2 nearness = float2(offset) * part + (1.f - float2(offset)) * (1.f - part);
-    const int3 pixel = int3(ReflectionPixel(uint2(texel), 0.5f, g_viewport_dimensions.xy), 0);
-    if ((t_ssr_stencil.Load(pixel).y & 15u) != 1u) continue;
-    const float occlusion = s_blur_parameters_buffer.Load(int3(texel, 0)).y;
-    if (!any_drawn) first = occlusion;
-    any_drawn = true;
-    if (abs(abs(gbuffer_channel_4_sampler.Load(pixel).x - projection._m22) - depth) < depth * 0.05f) {
-      sum += float2(occlusion, 1.f) * (nearness.x * nearness.y);
-    }
-  }
-  return (sum.y > 0.f) ? sum.x / sum.y : first;
-}
+// The ambient occlusion the pass had at its t7: the whole view, whatever the render size. (Not named as the game's: view_share.hpp patches by that name.)
+Texture2D<float> t_ssr_ambient : register(t55);
 #endif
 
 
@@ -220,7 +191,12 @@ void main(
     [branch]
     if (drawn) {
       const float3 map = t_terrain.SampleGrad(s_linear_clamp, map_place, map_across, map_down).rgb;
-      r3 = float4(EnvironmentOverMap(r1.xyz, map, SsrNvidiaRoughness(r1.w, material)), DrawnOcclusion(v0.xy)).xwyz;
+      // The occlusion here, as the full-size pass takes it: the rays' (render pixels) or the ambient one [NV: DeferredLightingCombine.hlsl:36, :87].
+      uint occlusion_width, occlusion_height;
+      t_rt_specular_occlusion.GetDimensions(occlusion_width, occlusion_height);
+      const float occlusion = (occlusion_width != 0u) ? t_rt_specular_occlusion.Load(int3(v0.xy, 0))
+                                                      : t_ssr_ambient.SampleLevel(s_ssr_chain, v0.xy * g_viewport_dimensions.zw, 0.f);
+      r3 = float4(EnvironmentOverMap(r1.xyz, map, SsrNvidiaRoughness(r1.w, material)), occlusion).xwyz;
     }
   }
 #endif

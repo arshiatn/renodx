@@ -357,6 +357,8 @@ ComPtr<ID3D11Buffer> injected;
 // sampler of the cube (null: linear), our shader of the pass, more bindings before the draw.
 std::array<float, 3> sun = {};
 ComPtr<ID3D11ShaderResourceView> game_occlusion;
+ComPtr<ID3D11ShaderResourceView> rays_occlusion;  // what ao_readers.hpp puts in its place for the draw alone; null: nothing
+bool held_too_early = false;                      // planted: the blurs get the view of before that
 ComPtr<ID3D11SamplerState> sky_sampler;
 ComPtr<ID3D11PixelShader> planted_pass;
 std::function<void()> before_draw;
@@ -441,8 +443,8 @@ void BindReflectionPass(const Scene& scene, const Pass& pass) {
 }
 
 void Unbind() {
-  constexpr std::array<ID3D11ShaderResourceView*, 54> NONE = {};
-  context->PSSetShaderResources(0, 54, NONE.data());
+  constexpr std::array<ID3D11ShaderResourceView*, 56> NONE = {};
+  context->PSSetShaderResources(0, 56, NONE.data());
   context->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -460,8 +462,12 @@ bool DrawReflections(const Scene& scene, const Pass& pass, bool half_size, ID3D1
   BindReflectionPass(scene, pass);
   context->PSSetShader((planted_pass ? planted_pass : (half_size ? HALF : FULL)).Get(), nullptr, 0);
   const bool ours = nv::OnReflectionDraw(&commands, distance != nullptr);
+  auto* const games = (game_occlusion ? game_occlusion : white).Get();
+  if (rays_occlusion) context->PSSetShaderResources(7, 1, rays_occlusion.GetAddressOf());
   context->Draw(3, 0);
   nv::OnReflectionDrawn(&commands, distance, guide, false);
+  if (rays_occlusion) context->PSSetShaderResources(7, 1, &games);
+  if (held_too_early) nv::internal::runtime.occlusion_views[1] = games;
   return ours;
 }
 
