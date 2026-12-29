@@ -82,7 +82,7 @@ cbuffer Case : register(b0, space9) {
   uint seed;
   uint count;
   bool real_light;
-  bool whole_cap;  // the lobe without the bounded cap: Own ReSTIR's reservoirs, LobeDensity, hosts without the environment
+  bool whole_cap;  // the lobe without the bounded cap: LobeDensity, hosts without the environment
 #if defined(CASE_SLOT)  // MakeSlot's
   float3 slot_base;
   uint slot_kind;

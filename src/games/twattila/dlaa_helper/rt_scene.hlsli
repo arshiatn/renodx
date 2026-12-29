@@ -1794,12 +1794,12 @@ static const uint DIM_REUSE_OWN = 11u << 12;         // ReuseTexel: its own rese
 static const uint DIM_REUSE_NEIGHBOUR = 12u << 12;   // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
 static const uint DIM_REUSE_MERGE = 13u << 12;       // a neighbour's reservoir merged (neighbour)
 static const uint DIM_REUSE_LIGHT = 14u << 12;       // gone (a local light's point and pick in the bounce)
-static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
-static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
+static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // gone
+static const uint DIM_TEXEL_MERGE = 16u << 12;       // gone
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)
 static const uint DIM_SEEN_SHEET = 18u << 12;        // PathTraceTexel: the side of a sheet a path leaves on (path)
-static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
-static const uint DIM_REFLECT_MERGE = 20u << 12;     // a neighbour's reservoir merged (index)
+static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // gone
+static const uint DIM_REFLECT_MERGE = 20u << 12;     // gone
 static const uint DIM_SEEN_LIGHTS = 21u << 12;       // HitLight's SeenDiffuseLight picks (0 / 1): lanes the hit's bits, no frame
 static const uint DIM_SUN_DISK = 22u << 12;          // rt_trace: a ray's point of the sun's disk (ray x 2 + 0 / 1)
                                                      // under RR its spots' turn (+ 2048)

@@ -28,7 +28,7 @@ START_FAULTS = {  # the call's line put in this form
     "the sky's programs made at the start in the recorder alone": '#if defined(RENODX_RECORDER)\n{}\n#endif',
     "the sky's programs made at the start under a condition": '    if (clusters_) {{\n  {}\n    }}',
 }
-FAULTS = ('RT_REFLECT_RESERVOIR_SHARC', 'RT_REFLECT_ONE_SHARC', 'RT_REFLECT_WHOLE', 'RT_REFLECT_ONE_WHOLE', 'RT_REFLECT_ONE_WHOLE_SHARC', 'RT_REFLECT_FILTER_WHOLE',
+FAULTS = ('RT_REFLECT_ONE_SHARC', 'RT_REFLECT_WHOLE', 'RT_REFLECT_ONE_WHOLE', 'RT_REFLECT_ONE_WHOLE_SHARC', 'RT_REFLECT_FILTER_WHOLE',
           'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_FOG_MARCH', 'RT_FOG_CELLS_PICK', 'RT_FOG_CELLS_WALK', 'RT_FOG_CELLS_LAST', 'RT_FOG_CELLS_NEIGHBOURS')
 
 

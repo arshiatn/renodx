@@ -173,14 +173,12 @@ DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT -Fh "$out\rt_reflect.h" 
 DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT -D OPACITY_MICROMAPS -Fh "$out\rt_reflect_omm.h" -Vn RT_REFLECT_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE -Fh "$out\rt_reuse.h" -Vn RT_REUSE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REUSE -D OPACITY_MICROMAPS -Fh "$out\rt_reuse_omm.h" -Vn RT_REUSE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_RESERVOIR -Fh "$out\rt_reflect_reservoir.h" -Vn RT_REFLECT_RESERVOIR "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMAPS -Fh "$out\rt_reflect_reservoir_omm.h" -Vn RT_REFLECT_RESERVOIR_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 # Builds used only with their switches (the builds above stay as without them):
 # Lean Reuse (REUSE_LEAN: the reuse's neighbours with fewer fetches), Near Reuse (REUSE_NEAR: fewer, nearer neighbours),
 # the reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same
 # picture in fewer registers; Balanced ReSTIR Light's Raytraced reuse
-# (REUSE_BALANCED_RAYTRACED: G1 Raytraced; its Basic is the plain builds since R-1940) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
-# Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
+# (REUSE_BALANCED_RAYTRACED: G1 Raytraced; its Basic is the plain builds since R-1940) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections and of their one sample a pixel
+# (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
 # The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
 # their one ray a texel and of every reflection build above (not of SHaRC's: rt_d3d12.hpp paths_read_sharc), made on the first request
 # that asks (rt_d3d12.hpp rows_twins_), so every other build stays hab's code.
@@ -193,15 +191,12 @@ $variants = @(@('rt_path', 'REUSE_LEAN REUSE', 'rt_reuse_lean', 'RT_REUSE_LEAN')
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one', 'RT_REFLECT_ONE'), @('rt_path', 'PATH_ONE_SAMPLE', 'rt_path_one', 'RT_PATH_ONE'),
               @('rt_path', 'REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_graze', 'RT_REFLECT_GRAZE'),
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_one_graze', 'RT_REFLECT_ONE_GRAZE'),
-              @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze', 'RT_REFLECT_RESERVOIR_GRAZE'),
               @('rt_path', 'PATH_TEST_ROWS', 'rt_path_rows', 'RT_PATH_ROWS'), @('rt_path', 'PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_one_rows', 'RT_PATH_ONE_ROWS'),
               @('rt_path', 'PATH_ONE_SAMPLE GI_RTXDI', 'rt_path_gi', 'RT_PATH_GI'), @('rt_path', 'PATH_ONE_SAMPLE GI_RTXDI PATH_TEST_ROWS', 'rt_path_gi_rows', 'RT_PATH_GI_ROWS'),
               @('rt_path', 'REFLECT PATH_TEST_ROWS', 'rt_reflect_rows', 'RT_REFLECT_ROWS'),
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT PATH_TEST_ROWS', 'rt_reflect_one_rows', 'RT_REFLECT_ONE_ROWS'),
-              @('rt_path', 'REFLECT_RESERVOIR PATH_TEST_ROWS', 'rt_reflect_reservoir_rows', 'RT_REFLECT_RESERVOIR_ROWS'),
               @('rt_path', 'REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_graze_rows', 'RT_REFLECT_GRAZE_ROWS'),
-              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_one_graze_rows', 'RT_REFLECT_ONE_GRAZE_ROWS'),
-              @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_reservoir_graze_rows', 'RT_REFLECT_RESERVOIR_GRAZE_ROWS'))
+              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_one_graze_rows', 'RT_REFLECT_ONE_GRAZE_ROWS'))
 # The whole form's twins (REFLECT_WHOLE_FORM, rt_path.hlsli: bit 512's samples as they come, the game's environment,
 # NVIDIA's bounded cap) of the two reflection builds, whose own lobe pulls from 0.05 (no graze twins), made on the first request that asks it (rt_d3d12.hpp), so the
 # builds above carry none of its code (R-2322 Y13).
@@ -360,7 +355,7 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     "SHaRC 1.8.3 could not be fetched ($_)"
   }
 }
-Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h", "$out\rt_reflect*_sharc*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h", "$out\rt_reflect*_sharc*.h", "$out\rt_reflect_reservoir*.h" -ErrorAction SilentlyContinue
 if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_version = (Select-String -Path "$sharc\include\SharcCommon.h" -Pattern '#define SHARC_VERSION_(MAJOR|MINOR|BUILD)\s+(\d+)' |
                     ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
@@ -388,8 +383,6 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
       }
     }
   }
-  $sharc_reflect += @(@('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR', 'rt_reflect_reservoir_sharc', 'RT_REFLECT_RESERVOIR_SHARC'),
-                      @('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze_sharc', 'RT_REFLECT_RESERVOIR_GRAZE_SHARC'))
   foreach ($sharc_shader in $sharc_reflect + @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE GI_RTXDI', 'rt_path_sharc_gi', 'RT_PATH_SHARC_GI'),
                               @('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),

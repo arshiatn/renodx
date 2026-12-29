@@ -181,16 +181,12 @@
 #include "rt_reflect_graze_omm.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_graze.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_graze_omm.h"       // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_graze.h"     // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_graze_omm.h" // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced_raytraced.h"              // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced_raytraced_omm.h"          // dxc -Fh (build.ps1)
 #include "rt_reuse_lean_balanced_raytraced.h"         // dxc -Fh (build.ps1)
 #include "rt_reuse_lean_balanced_raytraced_omm.h"     // dxc -Fh (build.ps1)
 #include "rt_reuse_near_balanced_raytraced.h"         // dxc -Fh (build.ps1)
 #include "rt_reuse_near_balanced_raytraced_omm.h"     // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir.h"      // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_omm.h"  // dxc -Fh (build.ps1)
 #include "rt_path_rows.h"                        // dxc -Fh (build.ps1)
 #include "rt_path_rows_omm.h"                    // dxc -Fh (build.ps1)
 #include "rt_path_one_rows.h"                    // dxc -Fh (build.ps1)
@@ -199,14 +195,10 @@
 #include "rt_reflect_rows_omm.h"                 // dxc -Fh (build.ps1)
 #include "rt_reflect_one_rows.h"                 // dxc -Fh (build.ps1)
 #include "rt_reflect_one_rows_omm.h"             // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_rows.h"           // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_rows_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_graze_rows.h"               // dxc -Fh (build.ps1)
 #include "rt_reflect_graze_rows_omm.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_graze_rows.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_graze_rows_omm.h"       // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_graze_rows.h"     // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_graze_rows_omm.h" // dxc -Fh (build.ps1)
 #include "rt_reflect_whole.h"                    // dxc -Fh (build.ps1)
 #include "rt_reflect_whole_omm.h"                // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole.h"                // dxc -Fh (build.ps1)
@@ -285,10 +277,6 @@
 #include "rt_reflect_one_whole_sharc_omm.h"
 #include "rt_reflect_one_graze_sharc.h"
 #include "rt_reflect_one_graze_sharc_omm.h"
-#include "rt_reflect_reservoir_sharc.h"
-#include "rt_reflect_reservoir_sharc_omm.h"
-#include "rt_reflect_reservoir_graze_sharc.h"
-#include "rt_reflect_reservoir_graze_sharc_omm.h"
 #include "rt_sharc_resolve.h"
 #include "rt_sharc_resolve_omm.h"
 #include "rt_sharc_update.h"
@@ -2080,7 +2068,6 @@ class RtScene12 {
       add_query_ahead(RT_PATH, RT_PATH_OMM);
       add_query_ahead(RT_REFLECT, RT_REFLECT_OMM);
       add_query_ahead(RT_REUSE, RT_REUSE_OMM);
-      add_query_ahead(RT_REFLECT_RESERVOIR, RT_REFLECT_RESERVOIR_OMM);
       add_query_ahead(RT_FOG, RT_FOG_OMM);
       add_query_ahead(RT_LIGHTS, RT_LIGHTS_OMM);
       add_ahead((dxr12_ && QUERY_TWINS) ? std::span<const unsigned char>(RT_CACHE_FILL_OMM) : std::span<const unsigned char>(RT_CACHE_FILL));
@@ -2146,7 +2133,6 @@ class RtScene12 {
       add_query_ahead(RT_GI_SPATIAL_RAYTRACED, RT_GI_SPATIAL_RAYTRACED_OMM);
       add_query_ahead(RT_REFLECT_GRAZE, RT_REFLECT_GRAZE_OMM);
       add_query_ahead(RT_REFLECT_ONE_GRAZE, RT_REFLECT_ONE_GRAZE_OMM);
-      add_query_ahead(RT_REFLECT_RESERVOIR_GRAZE, RT_REFLECT_RESERVOIR_GRAZE_OMM);
       // The whole ones (RT_REFLECTION_WHOLE): what Attila's reflections ask from their second frame on.
       add_ahead(RT_REFLECT_FILTER_WHOLE);
       add_ahead(RT_REFLECT_NORMAL);
@@ -2179,10 +2165,8 @@ class RtScene12 {
         add_query_ahead(RT_REFLECT_ONE_SHARC, RT_REFLECT_ONE_SHARC_OMM);
         add_query_ahead(RT_REFLECT_WHOLE_SHARC, RT_REFLECT_WHOLE_SHARC_OMM);
         add_query_ahead(RT_REFLECT_ONE_WHOLE_SHARC, RT_REFLECT_ONE_WHOLE_SHARC_OMM);
-        add_query_ahead(RT_REFLECT_RESERVOIR_SHARC, RT_REFLECT_RESERVOIR_SHARC_OMM);
         add_query_ahead(RT_REFLECT_GRAZE_SHARC, RT_REFLECT_GRAZE_SHARC_OMM);
         add_query_ahead(RT_REFLECT_ONE_GRAZE_SHARC, RT_REFLECT_ONE_GRAZE_SHARC_OMM);
-        add_query_ahead(RT_REFLECT_RESERVOIR_GRAZE_SHARC, RT_REFLECT_RESERVOIR_GRAZE_SHARC_OMM);
 #if defined(RENODX_REGIR)
         add_query_ahead(RT_SHARC_UPDATE_REGIR, RT_SHARC_UPDATE_REGIR_OMM);
         add_query_ahead(RT_SHARC_UPDATE_D3R2_REGIR, RT_SHARC_UPDATE_D3R2_REGIR_OMM);
@@ -2218,7 +2202,6 @@ class RtScene12 {
              && MakePso(std::data(RT_TRACE_AO_HIT_OMM), std::size(RT_TRACE_AO_HIT_OMM), &trace_ao_hit_pipeline_)
              && MakePso(std::data(RT_BOUNCE_OMM), std::size(RT_BOUNCE_OMM), &bounce_pipeline_) && MakePso(std::data(RT_PATH_OMM), std::size(RT_PATH_OMM), &path_pipeline_)
              && MakePso(std::data(RT_REFLECT_OMM), std::size(RT_REFLECT_OMM), &reflect_pipeline_) && MakePso(std::data(RT_REUSE_OMM), std::size(RT_REUSE_OMM), &reuse_pipeline_)
-             && MakePso(std::data(RT_REFLECT_RESERVOIR_OMM), std::size(RT_REFLECT_RESERVOIR_OMM), &reflect_reservoir_pipeline_)
              && MakePso(std::data(RT_FOG_OMM), std::size(RT_FOG_OMM), &fog_pipeline_) && MakePso(std::data(RT_LIGHTS_OMM), std::size(RT_LIGHTS_OMM), &lights_pipeline_)
              && (!QUERY_TWINS || MakePso(std::data(RT_CACHE_FILL_OMM), std::size(RT_CACHE_FILL_OMM), &cache_fill_pipeline_));
     if (!dxr12_) {
@@ -2228,7 +2211,6 @@ class RtScene12 {
       path_pipeline_.Reset();
       reflect_pipeline_.Reset();
       reuse_pipeline_.Reset();
-      reflect_reservoir_pipeline_.Reset();
       fog_pipeline_.Reset();
       lights_pipeline_.Reset();
       cache_fill_pipeline_.Reset();
@@ -2272,7 +2254,6 @@ class RtScene12 {
         || (!path_pipeline_ && !MakePso(std::data(RT_PATH), std::size(RT_PATH), &path_pipeline_))
         || (!reflect_pipeline_ && !MakePso(std::data(RT_REFLECT), std::size(RT_REFLECT), &reflect_pipeline_))
         || (!reuse_pipeline_ && !MakePso(std::data(RT_REUSE), std::size(RT_REUSE), &reuse_pipeline_))
-        || (!reflect_reservoir_pipeline_ && !MakePso(std::data(RT_REFLECT_RESERVOIR), std::size(RT_REFLECT_RESERVOIR), &reflect_reservoir_pipeline_))
         || (!fog_pipeline_ && !MakePso(std::data(RT_FOG), std::size(RT_FOG), &fog_pipeline_))
         || (!lights_pipeline_ && !MakePso(std::data(RT_LIGHTS), std::size(RT_LIGHTS), &lights_pipeline_))
         || (!cache_fill_pipeline_ && !MakePso(std::data(RT_CACHE_FILL), std::size(RT_CACHE_FILL), &cache_fill_pipeline_))
@@ -3464,8 +3445,6 @@ class RtScene12 {
     own_sky_ = {};
     shine_sample_.Reset();
     shine_kept_ = {};
-    reflect_samples_ = {};
-    reflect_data_ = {};
     rtxdi_reservoirs_.Reset();
     rtxdi_offsets_.Reset();
     pairing_.Reset();
@@ -3924,9 +3903,6 @@ class RtScene12 {
         std::pair{"sky_frame", &RtScene12::sky_frame_},
         std::pair{"sky_parity", &RtScene12::sky_parity_},
         std::pair{"sky_size", &RtScene12::sky_size_},
-        std::pair{"reflect_frame", &RtScene12::reflect_frame_},
-        std::pair{"reflect_parity", &RtScene12::reflect_parity_},
-        std::pair{"reflect_size", &RtScene12::reflect_size_},
         std::pair{"sharc_frame", &RtScene12::sharc_frame_},
         std::pair{"paths_age", &RtScene12::paths_age_},
         std::pair{"current_view_projection", &RtScene12::current_view_projection_},
@@ -4017,12 +3993,6 @@ class RtScene12 {
         history("reuse_surface_1", [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }, HISTORY_REUSE, BY_BOUNCE, {"reuse_parity"}),
         history("own_sky_0", [](RtScene12* scene) { return std::addressof(scene->own_sky_[0]); }, HISTORY_SKY, BY_BOUNCE, {"sky_parity"}),
         history("own_sky_1", [](RtScene12* scene) { return std::addressof(scene->own_sky_[1]); }, HISTORY_SKY, BY_BOUNCE, {"sky_parity"}),
-        history("reflect_samples_0", [](RtScene12* scene) { return std::addressof(scene->reflect_samples_[0]); }, HISTORY_REFLECT, BY_REFLECTIONS,
-                {"reflect_parity"}),
-        history("reflect_samples_1", [](RtScene12* scene) { return std::addressof(scene->reflect_samples_[1]); }, HISTORY_REFLECT, BY_REFLECTIONS,
-                {"reflect_parity"}),
-        history("reflect_data_0", [](RtScene12* scene) { return std::addressof(scene->reflect_data_[0]); }, HISTORY_REFLECT, BY_REFLECTIONS, {"reflect_parity"}),
-        history("reflect_data_1", [](RtScene12* scene) { return std::addressof(scene->reflect_data_[1]); }, HISTORY_REFLECT, BY_REFLECTIONS, {"reflect_parity"}),
         cache("cache_keys", [](RtScene12* scene) { return std::addressof(scene->cache_keys_); }),
         cache("cache_radiance", [](RtScene12* scene) { return std::addressof(scene->cache_radiance_); }),
         cache("cache_sums", [](RtScene12* scene) { return std::addressof(scene->cache_sums_); }),
@@ -4116,8 +4086,6 @@ class RtScene12 {
         UseName{"fog_picks", FOG_PICKS, [](RtScene12* scene) { return scene->fog_picks_.data(); }, 2},
         UseName{"fog_keys", FOG_KEYS, [](RtScene12* scene) { return scene->fog_keys_.data(); }, 2},
         UseName{"tint", TINT, [](RtScene12* scene) { return std::addressof(scene->tint_); }},
-        UseName{"reflect_samples", REFLECT_SAMPLES, [](RtScene12* scene) { return scene->reflect_samples_.data(); }, 2},
-        UseName{"reflect_data", REFLECT_DATA, [](RtScene12* scene) { return scene->reflect_data_.data(); }, 2},
         nrd("nrd_sun_view_z", NRD_SUN_VIEW_Z),
         nrd("nrd_sun_normal_roughness", NRD_SUN_NORMAL_ROUGHNESS),
         nrd("nrd_sun_penumbra", NRD_SUN_PENUMBRA),
@@ -4645,11 +4613,10 @@ class RtScene12 {
     std::string layout_report;  // the fields that start at their first value
     for (const auto& [name, value] : FieldSpans()) {
       // Those of the histories left out above.
-      constexpr std::array<std::string_view, 30> PER_PIXEL = {
+      constexpr std::array<std::string_view, 27> PER_PIXEL = {
           "ambient_view_projection", "ambient_frame", "ambient_parity", "lights_frame", "lights_mode_traced", "copied_slice", "previous_positions_slice",
           "trace_positions_slice", "water_frame", "path_ambient_frame", "kept_copy_wanted", "kept_copy_frame", "reuse_frame",
-          "reuse_parity", "reuse_size", "sky_frame", "sky_parity", "sky_size", "reflect_frame", "reflect_parity",
-          "reflect_size", "paths_frame", "copied_frame", "paths_copied_frame", "light_frame", "specular_frame", "sun_traced_frame", "history_valid",
+          "reuse_parity", "reuse_size", "sky_frame", "sky_parity", "sky_size", "paths_frame", "copied_frame", "paths_copied_frame", "light_frame", "specular_frame", "sun_traced_frame", "history_valid",
           "specular_history_valid", "history_used"};
       if (playback_.inputs_at_render.has_value() && std::ranges::find(PER_PIXEL, std::string_view(name)) != PER_PIXEL.end()) continue;
       const auto found = fields.find(std::string(name));
@@ -4793,7 +4760,7 @@ class RtScene12 {
       const auto found = resources.find(resource.name);
       if (found == resources.end() || !*resource.member || list == nullptr) continue;
       // A ReSTIR history recorded in the other reservoir layout (RT_RESERVOIR_COMPACT): left out, its sets empty (M 0).
-      if ((resource.history == HISTORY_REUSE || resource.history == HISTORY_REFLECT) && found->second.size() >= sizeof(recording::TextureHeader)) {
+      if (resource.history == HISTORY_REUSE && found->second.size() >= sizeof(recording::TextureHeader)) {
         recording::TextureHeader recorded = {};
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
@@ -7075,14 +7042,14 @@ class RtScene12 {
   // compact and place run only when a request has their work: BurnRuns counts the passes that burnt. False: `why` says why
   // (another pass, no pipeline).
   bool SetBurn(std::string_view pass, uint32_t loops, std::string* why) {
-    static constexpr std::array<std::string_view, 12> BURNABLE = {"trace", "local lights", "fog", "bounce", "radiance cache", "path tracing",
-                                                                  "reuse", "reflection reservoirs", "reflections", "scene data", "compact", "place"};
+    static constexpr std::array<std::string_view, 11> BURNABLE = {"trace", "local lights", "fog", "bounce", "radiance cache", "path tracing",
+                                                                  "reuse", "reflections", "scene data", "compact", "place"};
     burn_loops_ = 0;
     burn_runs_ = 0;
     if (loops == 0) return true;
     if (std::ranges::find(BURNABLE, pass) == BURNABLE.end()) {
       *why = std::format("the burn cannot run in pass \"{}\" (only: trace, local lights, fog, bounce, radiance cache, path tracing, reuse, "
-                         "reflection reservoirs, reflections, scene data, compact, place)",
+                         "reflections, scene data, compact, place)",
                          pass);
       return false;
     }
@@ -7099,23 +7066,22 @@ class RtScene12 {
   [[nodiscard]] uint32_t BurnRuns() const { return burn_runs_; }
 
   // A stem's pipeline from `code` (a compute shader's DXIL, checked by rt_serve.h; empty: the base build's again), made with
-  // the scene's root signature: rt_trace, rt_bounce, rt_path, rt_reflect, rt_reuse, rt_reflect_reservoir, rt_fog, rt_lights,
+  // the scene's root signature: rt_trace, rt_bounce, rt_path, rt_reflect, rt_reuse, rt_fog, rt_lights,
   // rt_cache_fill (their DXR 1.2 builds where Dxr12()), rt_scene_data, rt_place, rt_cache_resolve. False: `why`.
   // rt_cache_fill runs only where a pass asks the screen's light (RENODX_TW_TEST_SCREEN_LIGHT=1: in every frame).
-  // SwapStem's stems and their pipelines (the first nine: DXR 1.2 builds where Dxr12(), their headers' _omm; under X18's
-  // control the first eight: rt_cache_fill's DXR 1.1 build runs, UseStem names it so). Not for rt_path.hlsli's
+  // SwapStem's stems and their pipelines (the first eight: DXR 1.2 builds where Dxr12(), their headers' _omm; under X18's
+  // control the first seven: rt_cache_fill's DXR 1.1 build runs, UseStem names it so). Not for rt_path.hlsli's
   // CONTROL_TEMPORAL_U58 controls (a whole control helper only: one swapped stem would write or read the ray starts at
   // u58 while the others use u86-u87; the DXIL does not say its defines, so none is refused here).
   using StemPipeline = std::pair<std::string_view, ComPtr<ID3D12PipelineState> RtScene12::*>;
-  static constexpr size_t OMM_STEMS = (QUERY_TWINS ? 9 : 8);
-  static constexpr std::array<StemPipeline, 12> SwapStems() {
+  static constexpr size_t OMM_STEMS = (QUERY_TWINS ? 8 : 7);
+  static constexpr std::array<StemPipeline, 11> SwapStems() {
     return {{
         {"rt_trace", &RtScene12::trace_pipeline_},
         {"rt_bounce", &RtScene12::bounce_pipeline_},
         {"rt_path", &RtScene12::path_pipeline_},
         {"rt_reflect", &RtScene12::reflect_pipeline_},
         {"rt_reuse", &RtScene12::reuse_pipeline_},
-        {"rt_reflect_reservoir", &RtScene12::reflect_reservoir_pipeline_},
         {"rt_fog", &RtScene12::fog_pipeline_},
         {"rt_lights", &RtScene12::lights_pipeline_},
         {"rt_cache_fill", &RtScene12::cache_fill_pipeline_},
@@ -7125,7 +7091,7 @@ class RtScene12 {
     }};
   }
   bool SwapStem(std::string_view stem, std::span<const uint8_t> code, std::string* why) {
-    static constexpr std::array<StemPipeline, 12> STEMS = SwapStems();
+    static constexpr std::array<StemPipeline, 11> STEMS = SwapStems();
     const auto found = std::ranges::find(STEMS, stem, &StemPipeline::first);
     if (found == STEMS.end()) {
       *why = std::format("unknown stem {}", stem);
@@ -7147,7 +7113,7 @@ class RtScene12 {
     }
 #endif
     ComPtr<ID3D12PipelineState>& pipeline = this->*found->second;
-    // A stem with a test rows' twin (rows_twins_: rt_path, rt_reflect, rt_reflect_reservoir): its own build back in first,
+    // A stem with a test rows' twin (rows_twins_: rt_path, rt_reflect): its own build back in first,
     // and no twin in its place while it is swapped (Paths' rows loop), so a row-on A/B runs the twin against the swapped
     // DXIL (a PATH_TEST_ROWS build of the candidate, or its rows are compiled out), not the twin on both sides.
     const auto twin = std::ranges::find(rows_twins_, std::addressof(pipeline), &RowsTwin::state);
@@ -7259,7 +7225,7 @@ class RtScene12 {
     std::string digest;
     for (size_t at = 4; at < 10; ++at) digest += std::format("{:02x}", code[at]);
     std::string name = "dxil." + digest;
-    static constexpr std::array<StemPipeline, 12> STEMS = SwapStems();
+    static constexpr std::array<StemPipeline, 11> STEMS = SwapStems();
     for (size_t index = 0; index < STEMS.size(); ++index) {
       const auto& [stem, member] = STEMS[index];
       if ((this->*member).Get() != pipeline) continue;
@@ -8662,8 +8628,7 @@ class RtScene12 {
     const bool whole_form = whole_wanted && reflect_whole_pipeline_;
     const bool rr_sole_denoiser = raw && whole_form;
     // The host sent the game's environment (v37, RT_REFLECTION_WHOLE): the rays' light whole, misses and all (rt_path.hlsli
-    // `whole`). Not with Own ReSTIR, whose light is the met surfaces' alone: its split, as a host without the cube gets [OURS
-    // until RTXDI's ReSTIR GI on this lobe is in]. Both fields read behind v37: an older host's mapped block ends before them.
+    // `whole`). Both fields read behind v37: an older host's mapped block ends before them.
     const std::array<uint32_t, 2> environment_size_count =
         ((planted_environment_ != 0)
              ? ((frame >= planted_off_[0] && frame < planted_off_[1]) ? std::array{0u, 0u} : std::array{planted_environment_, 1u})
@@ -8672,7 +8637,7 @@ class RtScene12 {
     // over the game's strength twice or not at all.
     const bool material_sent = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0
                                && !(frame >= planted_material_off_[0] && frame < planted_material_off_[1]);
-    const bool environment_sent = whole_form && environment_size_count[1] != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0 && (!material_sent || specular_f0_);
+    const bool environment_sent = whole_form && environment_size_count[1] != 0 && (!material_sent || specular_f0_);
     // (Not in a scene built from another eye: this frame's trace was refused.)
     const bool runs = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost();
     // The paths' own textures; none for want of memory (said once): this effect is not drawn, each request tries again.
@@ -9292,7 +9257,7 @@ class RtScene12 {
         // after the frame's first paths request took them (the riverbed's: deep water failed every reflection history test).
         // Last frame's at this request go over the slice the earlier requests read (the next frame's copy takes that slice),
         // and this frame's are kept for the next: two copies at the render size (about 0.15 ms each at 4K). Without history
-        // (PATH_REFLECT_WHOLE) only Own ReSTIR's reservoirs, the met light from last frame's colour (no light buffer) or
+        // (PATH_REFLECT_WHOLE) only the met light from last frame's colour (no light buffer) or
         // Path-Traced Ambient's sky history (PATH_SKY_HISTORY below: the met surfaces' light reads it through ScreenSky's
         // search, R-2322 Y16, d7hb S1) read last frame's positions: else neither made nor copied.
         const bool final_light = reflections && light_ && (requested & dlaa_bridge::RT_REFLECTIONS_LIGHT) != 0;
@@ -9305,7 +9270,7 @@ class RtScene12 {
         // GI/TemporalResampling.hlsli:76-80 has it too, and RTXPT Sample.cpp:2324-2325 makes that whole pass anew at a reset].
         const bool sky_history = history_valid_ && sky_frame_ != UINT32_MAX && sky_frame_ + 1 >= frame && sky_size_ == sky_size && !SceneReset(shared);
         const bool sky_history_read = own_sky_[0] && sky_history && path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame && path_sun_light_;
-        const bool previous_read = !whole_outputs || (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 || !(light_frame_ == frame || final_light) || sky_history_read;
+        const bool previous_read = !whole_outputs || !(light_frame_ == frame || final_light) || sky_history_read;
         // Where the add-on's textures take turns the water has one of its own, and `last_places_` is last frame's: no copy, but of a
         // recording's kept one at its play's first frame.
         if (reflections && !first_paths_request && previous_read && (requested & dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS) != 0 && water_frame_ != frame
@@ -9388,11 +9353,6 @@ class RtScene12 {
         if (reflections && version >= 19 && (requested & dlaa_bridge::RT_REFLECTIONS_REUSE) != 0 && reuse_frame_ == frame) {
           flags |= PATH_REFLECT_REUSE | (reuse_parity_ == 0 ? PATH_REUSE_PARITY : 0u) | reuse_way_;
         }
-        // Own ReSTIR (v19, helpers 55 on): the reflections' own reservoirs, made once a frame (set reflect_parity_, then
-        // turned; a second request that frame takes them as made); last frame's when made at this size.
-        const bool reflect_own = reflections && !water_kernel && guides && (flags & PATH_REFLECTIONS) != 0 && version >= 19
-                                 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 && EnsureHistory(HISTORY_REFLECT, frame);
-        const bool reflect_made = reflect_own && reflect_frame_ == frame;
         // Grazing-Angle Reflections (in v33's padding; older addons leave it 0): the reflection passes' twins
         // (BACK_FACING_COSINE 0.05), taken by the first request that asks (Initialize made them ahead), all or none; none:
         // today's builds, said once.
@@ -9400,14 +9360,11 @@ class RtScene12 {
         if (graze_asked && !graze_tried_) {
           graze_tried_ = true;
           if (!(dxr12_ ? (MakePso(std::data(RT_REFLECT_GRAZE_OMM), std::size(RT_REFLECT_GRAZE_OMM), &reflect_graze_pipeline_)
-                          && MakePso(std::data(RT_REFLECT_ONE_GRAZE_OMM), std::size(RT_REFLECT_ONE_GRAZE_OMM), &reflect_one_graze_pipeline_)
-                          && MakePso(std::data(RT_REFLECT_RESERVOIR_GRAZE_OMM), std::size(RT_REFLECT_RESERVOIR_GRAZE_OMM), &reflect_reservoir_graze_pipeline_))
+                          && MakePso(std::data(RT_REFLECT_ONE_GRAZE_OMM), std::size(RT_REFLECT_ONE_GRAZE_OMM), &reflect_one_graze_pipeline_))
                        : (MakePso(std::data(RT_REFLECT_GRAZE), std::size(RT_REFLECT_GRAZE), &reflect_graze_pipeline_)
-                          && MakePso(std::data(RT_REFLECT_ONE_GRAZE), std::size(RT_REFLECT_ONE_GRAZE), &reflect_one_graze_pipeline_)
-                          && MakePso(std::data(RT_REFLECT_RESERVOIR_GRAZE), std::size(RT_REFLECT_RESERVOIR_GRAZE), &reflect_reservoir_graze_pipeline_)))) {
+                          && MakePso(std::data(RT_REFLECT_ONE_GRAZE), std::size(RT_REFLECT_ONE_GRAZE), &reflect_one_graze_pipeline_)))) {
             reflect_graze_pipeline_.Reset();
             reflect_one_graze_pipeline_.Reset();
-            reflect_reservoir_graze_pipeline_.Reset();
             slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off, its reflection builds failed.", (slow_report_.empty() ? "" : "\n"));
           }
         }
@@ -9454,14 +9411,6 @@ class RtScene12 {
           if (*twin.state && twin.twin && !twin.stem_swapped && twin.rows != test_rows) {
             std::swap(*twin.state, twin.twin);
             twin.rows = test_rows;
-          }
-        }
-        if (reflect_own) {
-          const uint32_t reflect_set = (reflect_made ? (reflect_parity_ ^ 1u) : reflect_parity_);
-          flags |= PATH_REFLECT_OWN | (reflect_set != 0 ? PATH_REFLECT_PARITY : 0u);
-          if (!reflect_made && history_valid_ && reflect_frame_ != UINT32_MAX && reflect_frame_ + 1 == frame
-              && reflect_size_ == std::array<uint32_t, 2>{width, height}) {
-            flags |= PATH_REFLECT_OWN_HISTORY;
           }
         }
         if (guides) flags |= PATH_GUIDES;
@@ -11709,7 +11658,7 @@ class RtScene12 {
 #endif
         ProfileStamp(list, slot_index, 2);
 #if !defined(CONTROL_NO_REFLECTION_ASK)  // tests only
-        // So do the reflections (Own ReSTIR's reservoirs too) without SHaRC, or without this frame's light buffer.
+        // So do the reflections without SHaRC, or without this frame's light buffer.
         if ((flags & PATH_REFLECTIONS) != 0 && (!sharc || !final_light)) {
           screen_light_frame_ = frame;
         }
@@ -11752,16 +11701,6 @@ class RtScene12 {
         };
         if (sharc && reflections) {
           set_light_size(shared.rt_light_size);
-        }
-        if (reflect_own && !reflect_made) {
-          Mark(list, L"reflection reservoirs");
-          const ComPtr<ID3D12PipelineState>& reservoir_pipeline = (graze ? reflect_reservoir_graze_pipeline_ : reflect_reservoir_pipeline_);
-          list->SetPipelineState(hits_build(reflect_build(reservoir_pipeline)));
-          list->Dispatch(((width + 1) / 2 + 7) / 8, ((height + 1) / 2 + 7) / 8, 1);
-          list->ResourceBarrier(1, &uav_barrier);
-          reflect_frame_ = frame;
-          reflect_parity_ ^= 1u;
-          reflect_size_ = {width, height};
         }
         if (reflections) {
           Mark(list, L"reflections");
@@ -11930,7 +11869,7 @@ class RtScene12 {
       const uint32_t nrd_width = reflections ? std::max(shared.rt_width, 1u) : shared.rt_bounce_width;
       const uint32_t nrd_height = reflections ? std::max(shared.rt_height, 1u) : shared.rt_bounce_height;
       // REBLUR's reflections history restarts, the occlusion's with it, when their signal changes form (the split's met
-      // light x share <-> the whole light: the cube on or off, Own ReSTIR toggled; or its unit: the game's light over the lobe's mean
+      // light x share <-> the whole light: the cube on or off; or its unit: the game's light over the lobe's mean
       // weight <-> NVIDIA's over her material factor): blended, the environment's part came in
       // from dark over the history's frames, or went out too bright. Not at a play's first request (none known, as
       // ao_denoising_). CONTROL_REFLECT_FORM_NO_RESET (tests): no restart (R-2322 Y3's row must tell it apart).
@@ -13338,7 +13277,7 @@ class RtScene12 {
     HISTORY_SPECULAR,
     HISTORY_AMBIENT,
     HISTORY_LIGHTS,
-    HISTORY_REFLECT,
+    HISTORY_REFLECT_GONE,  // as HISTORY_RATIO_GONE's
     HISTORY_WATER,
     HISTORY_SKY,
     HISTORY_RATIO_GONE,  // its place stays: recordings hold history_used_ whole
@@ -13396,11 +13335,10 @@ class RtScene12 {
     LIGHT_HISTORY,  // u32-u33: the local lights' bits kept over frames, two sets
     FOG_LIGHTS = LIGHT_HISTORY + 2,  // u34 (v18): the local lights' light in the fog
     TINT,  // u35 (v19): Coloured Shadows' filter
-    REFLECT_SAMPLES,  // u36-u37 (v19, helpers 55 on): Own ReSTIR's reservoirs, two sets
-    REFLECT_DATA = REFLECT_SAMPLES + 2,  // u38-u39
+    REFLECT_RESERVOIRS_GONE,  // u36-u39: the places stay
     // NRD's inputs (helpers 73 on; rt_nrd_front.hlsl): u40-u43 the sun's, u44-u47 the Light Bounce's, u48-u50 the
     // reflections', u51-u53 the ambient's.
-    NRD_SUN_VIEW_Z = REFLECT_DATA + 2,
+    NRD_SUN_VIEW_Z = REFLECT_RESERVOIRS_GONE + 4,
     NRD_SUN_NORMAL_ROUGHNESS,
     NRD_SUN_PENUMBRA,
     NRD_SUN_TRANSLUCENCY,
@@ -13717,9 +13655,6 @@ class RtScene12 {
   static constexpr uint32_t PATH_REUSE_PARITY = 4096;
   static constexpr uint32_t PATH_TORCH_SHEETS = 4096;  // rt_lights.hlsli, the trace's (PATH_REUSE_PARITY: another request's word)
   static constexpr uint32_t PATH_REFLECT_REUSE = 4194304;
-  static constexpr uint32_t PATH_REFLECT_OWN = 8388608;
-  static constexpr uint32_t PATH_REFLECT_OWN_HISTORY = 16777216;
-  static constexpr uint32_t PATH_REFLECT_PARITY = 33554432;
   static constexpr uint32_t PATH_LIGHT_FINAL = 67108864;
   static constexpr uint32_t PATH_SKY_APART = 134217728;
   static constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728;  // rt_camera.hlsli, a reflections request's (PATH_SKY_APART: another request's word)
@@ -17993,7 +17928,8 @@ class RtScene12 {
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC texture_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (UINT set = 0; set < 2; ++set) {
-      for (const UINT descriptor : {REUSE_SAMPLES, REUSE_DATA, REFLECT_SAMPLES, REFLECT_DATA, OWN_SKY, LIGHT_RATIO_GONE}) {
+      for (const UINT descriptor :
+           std::initializer_list<UINT>{REUSE_SAMPLES, REUSE_DATA, REFLECT_RESERVOIRS_GONE, REFLECT_RESERVOIRS_GONE + 2, OWN_SKY, LIGHT_RATIO_GONE}) {
         device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor + set));
       }
     }
@@ -20033,7 +19969,6 @@ class RtScene12 {
       gi_frame_ = UINT32_MAX;
       reuse_frame_ = UINT32_MAX;
       pt_frame_ = UINT32_MAX;
-      reflect_frame_ = UINT32_MAX;
       sky_frame_ = UINT32_MAX;
     }
     if (new_form || new_fog) {
@@ -20261,23 +20196,6 @@ class RtScene12 {
           slow_report_ += std::format("{}[TW ray tracing] The own sky's history made at frame {}.", (slow_report_.empty() ? "" : "\n"), frame);
         }
         sky_frame_ = UINT32_MAX;
-        return true;
-      case HISTORY_REFLECT:
-        // Own ReSTIR's two sets (half the render pixels: ~130 MB at 4K).
-        if (reflect_samples_[0]) return true;
-        for (UINT set = 0; set < 2; ++set) {
-          if (!Texture(RESERVOIR_POINTS, &reflect_samples_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 2)
-              || !Texture(RESERVOIR_DATA, &reflect_data_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 2)) {
-            reflect_samples_ = {};
-            reflect_data_ = {};
-            return false;
-          }
-        }
-        for (UINT set = 0; set < 2; ++set) {
-          Written(reflect_samples_[set].Get(), RESERVOIR_POINTS, REFLECT_SAMPLES + set);
-          Written(reflect_data_[set].Get(), RESERVOIR_DATA, REFLECT_DATA + set);
-        }
-        reflect_frame_ = UINT32_MAX;
         return true;
       case HISTORY_WATER:
         // Softer Water Reflections: the positions at the last reflections request that had the water's (~130 MB at 4K).
@@ -21327,10 +21245,6 @@ class RtScene12 {
     }
 #endif
     if (shine_sample_ && shine_kept_.frame + unused_frames < frame && WaitFor(own_value_)) release("reflections' part of the Light Bounce", {std::addressof(shine_sample_)}, {SHINE_SAMPLE});
-    if (reflect_samples_[0] && unused(HISTORY_REFLECT)) {
-      release("Own ReSTIR", {std::addressof(reflect_samples_[0]), std::addressof(reflect_samples_[1]), std::addressof(reflect_data_[0]), std::addressof(reflect_data_[1])},
-              {REFLECT_SAMPLES, REFLECT_SAMPLES + 1, REFLECT_DATA, REFLECT_DATA + 1});
-    }
     if (specular_accumulated_ && unused(HISTORY_SPECULAR)) {
       release("reflections'", {std::addressof(specular_accumulated_), std::addressof(specular_history_), std::addressof(specular_meta_),
                std::addressof(specular_meta_history_)},
@@ -32870,12 +32784,11 @@ class RtScene12 {
 #endif
   ComPtr<ID3D12PipelineState> reflect_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_one_pipeline_;  // its build for one sample a pixel (REFLECT_ONE_SAMPLE)
-  // Grazing-Angle Reflections' twins (rt_path.hlsli BACK_FACING_COSINE 0.05): of reflect_pipeline_, reflect_one_pipeline_ and
-  // reflect_reservoir_pipeline_ (all or none, made on the first request that asks), whether that was tried, and whether
+  // Grazing-Angle Reflections' twins (rt_path.hlsli BACK_FACING_COSINE 0.05): of reflect_pipeline_ and
+  // reflect_one_pipeline_ (all or none, made on the first request that asks), whether that was tried, and whether
   // they ran at the last log line.
   ComPtr<ID3D12PipelineState> reflect_graze_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_one_graze_pipeline_;
-  ComPtr<ID3D12PipelineState> reflect_reservoir_graze_pipeline_;
   bool graze_tried_ = false;
   bool graze_logged_ = false;
   // RT_REFLECTION_WHOLE's twins (build.ps1 REFLECT_WHOLE_FORM, R-2322 Y13) of reflect_pipeline_ and reflect_one_pipeline_
@@ -33393,7 +33306,7 @@ class RtScene12 {
   static constexpr std::array<uint32_t, 2> planted_off_ = {};
   static constexpr std::array<uint32_t, 2> planted_material_off_ = {};
 #endif
-  // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
+  // ReSTIR GI's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
   // RT_RESERVOIR_COMPACT).
   static constexpr DXGI_FORMAT RESERVOIR_POINTS = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
   static constexpr DXGI_FORMAT RESERVOIR_DATA = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32G32B32A32_UINT);
@@ -33415,12 +33328,6 @@ class RtScene12 {
   uint32_t screen_light_frame_ = UINT32_MAX;  // the last frame a pass asked what the surfaces on the screen send back
   uint32_t sky_parity_ = 0;                  // the set the next paths write
   std::array<uint32_t, 3> sky_size_ = {};    // the bounce's size and scale it is at
-  ComPtr<ID3D12PipelineState> reflect_reservoir_pipeline_;  // Own ReSTIR's reservoirs
-  std::array<ComPtr<ID3D12Resource>, 2> reflect_samples_;
-  std::array<ComPtr<ID3D12Resource>, 2> reflect_data_;
-  uint32_t reflect_frame_ = UINT32_MAX;  // the frame they were last made in
-  uint32_t reflect_parity_ = 0;          // this frame's set
-  std::array<uint32_t, 2> reflect_size_ = {};  // the render size they are at
   ComPtr<ID3D12PipelineState> cache_fill_pipeline_;
   ComPtr<ID3D12PipelineState> cache_bases_pipeline_;  // the fill without the cells' light (CACHE_BASES_ONLY)
   ComPtr<ID3D12PipelineState> cache_resolve_pipeline_;
@@ -33446,10 +33353,8 @@ class RtScene12 {
       {.code = RT_PATH_GI_ROWS, .code_omm = RT_PATH_GI_ROWS_OMM, .state = &path_gi_pipeline_},
       {.code = RT_REFLECT_ROWS, .code_omm = RT_REFLECT_ROWS_OMM, .state = &reflect_pipeline_},
       {.code = RT_REFLECT_ONE_ROWS, .code_omm = RT_REFLECT_ONE_ROWS_OMM, .state = &reflect_one_pipeline_},
-      {.code = RT_REFLECT_RESERVOIR_ROWS, .code_omm = RT_REFLECT_RESERVOIR_ROWS_OMM, .state = &reflect_reservoir_pipeline_},
       {.code = RT_REFLECT_GRAZE_ROWS, .code_omm = RT_REFLECT_GRAZE_ROWS_OMM, .state = &reflect_graze_pipeline_},
       {.code = RT_REFLECT_ONE_GRAZE_ROWS, .code_omm = RT_REFLECT_ONE_GRAZE_ROWS_OMM, .state = &reflect_one_graze_pipeline_},
-      {.code = RT_REFLECT_RESERVOIR_GRAZE_ROWS, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_ROWS_OMM, .state = &reflect_reservoir_graze_pipeline_},
       {.code = RT_REFLECT_WHOLE_ROWS, .code_omm = RT_REFLECT_WHOLE_ROWS_OMM, .state = &reflect_whole_pipeline_},
       {.code = RT_REFLECT_ONE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_WHOLE_ROWS_OMM, .state = &reflect_one_whole_pipeline_},
   };
@@ -33470,8 +33375,6 @@ class RtScene12 {
       {.name = "rt_reflect_one", .code = RT_REFLECT_ONE_SHARC, .code_omm = RT_REFLECT_ONE_SHARC_OMM, .own = &reflect_one_pipeline_},
       {.name = "rt_reflect_one_whole", .code = RT_REFLECT_ONE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_WHOLE_SHARC_OMM, .own = &reflect_one_whole_pipeline_},
       {.name = "rt_reflect_one_graze", .code = RT_REFLECT_ONE_GRAZE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_SHARC_OMM, .own = &reflect_one_graze_pipeline_},
-      {.name = "rt_reflect_reservoir", .code = RT_REFLECT_RESERVOIR_SHARC, .code_omm = RT_REFLECT_RESERVOIR_SHARC_OMM, .own = &reflect_reservoir_pipeline_},
-      {.name = "rt_reflect_reservoir_graze", .code = RT_REFLECT_RESERVOIR_GRAZE_SHARC, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_SHARC_OMM, .own = &reflect_reservoir_graze_pipeline_},
   };
 #endif
   bool rows_failed_ = false;

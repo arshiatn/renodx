@@ -124,10 +124,10 @@ Texture2D<unorm float> reflect_lobe_weight : register(t20);
 // normal | the texel's (8 + 8 octahedral, SNORM). A non-finite light or W is stored empty (W 0, M 0), never as a bright
 // or huge sample. rec_scan finds such values in a play of the 32-byte layout, where they reach the bounce. M: samples.w
 // >> 16 (G4), data.y >> 16 (32-byte): M its low 10 bits, the age the top 6 (the mode's Basic twins write it: RESERVOIR_AGE;
-// every other build stores M <= 20 x 16 + 16 = 336 (GI) or 20 + 1 (Own ReSTIR) with age 0, so its mask is exact there).
+// every other build stores M <= 20 x 16 + 16 = 336 with age 0, so its mask is exact there).
 // Every load masks M (coord 12-11, Option B): the hybrid's first frame after the mode reads the mode's M, not M | age
 // << 10. CONTROL_RESERVOIR_M_UNMASKED (tests): the load before the mask, the hybrid's byte proof (its headers == the
-// parent's). ReflectReservoirTexel's early return writes only that texture.
+// parent's).
 #if RT_RESERVOIR_COMPACT
 typedef uint4 ReservoirPoint;
 typedef uint2 ReservoirData;
@@ -158,10 +158,6 @@ RWTexture2D<float4> surface_normal : register(u59);
 RWTexture2D<float4> surface_origins[2] : register(u86);
 #define THIS_SURFACE_ORIGIN surface_origins[REUSE_SET]
 #endif
-// Own ReSTIR (Reflection Reuse): the reflections' own reservoirs at half the render pixels (ReflectReservoirTexel), laid
-// out as ReSTIR GI's; two sets, this frame's at PATH_REFLECT_PARITY.
-RWTexture2D<ReservoirPoint> reflect_samples[2] : register(u36);
-RWTexture2D<ReservoirData> reflect_data[2] : register(u38);
 // Path-Traced Ambient's own sky (helpers 107 on): the sky a bounce texel's paths brought (rgb, w 1; 0: none), two sets, the
 // paths' at PATH_SKY_PARITY, the other's the last paths' (PATH_SKY_HISTORY: valid at these texels).
 RWTexture2D<float4> own_sky[2] : register(u54);
@@ -188,9 +184,6 @@ static const float REFLECT_REUSE_ALPHA = 0.09f;  // the lobes broad enough for t
 // the roughened BRDF is the true one, the initial sample's weight (1/2)^3 (RTXDI b67f61c FullSample GI/FinalShading.hlsl
 // :30-42, :102-109).
 static const float REFLECT_REUSE_SHARE = 0.875f;
-static const uint PATH_REFLECT_OWN = 8388608u;          // Own ReSTIR: the reflections' own reservoirs
-static const uint PATH_REFLECT_OWN_HISTORY = 16777216u; // last frame's are last frame's
-static const uint PATH_REFLECT_PARITY = 33554432u;      // this frame's set: 1 (else 0)
 static const uint PATH_LIGHT_FINAL = 67108864u;         // a reflections request's: `light` is the light buffer the game's pass reads
 static const uint PATH_NRD = 268435456u;                // NVIDIA's REBLUR denoises this request's light (rt_nrd_front.hlsl)
 static const uint PATH_SKY_APART = 134217728u;          // Own Sky Rays: Path-Traced AO's sky past the reservoirs
@@ -217,22 +210,16 @@ static const bool REFLECT_WHOLE_BUILD = false;
 static const uint PATH_SKY_HISTORY = 131072u;  // own_sky's other set the last paths' (the trace's PATH_LIGHT_HISTORY: another request's word)
 static const uint PATH_SKY_PARITY = 1048576u;  // the paths write own_sky's set 1, the other is read (else 0; the trace's PATH_TINT)
 static const uint PATH_SUN_LIGHT = 2097152u;   // with PATH_KEEP_LIGHT: RT_PATH_SUN_LIGHT, SUN_LIGHT_TEXEL holds the game's sun light (the trace's PATH_TINT_GUIDES)
-static const uint REFLECT_NEIGHBOURS = 4u;
-static const float REFLECT_RADIUS = 12.f;  // half-resolution texels at roughness 1
-static const float REFLECT_SHIFT = 1.f;    // a neighbour at most this x alpha x its sample's distance away
 static const float REUSE_HISTORY = 20.f;      // last frame's samples at most this many times this frame's
 static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this many times one ray's (kajiya's RESTIR_RESERVOIR_W_CLAMP; the bounce's: W x cos / pi)
 // X08 (fidelity restir_gi_sharc_fog.md G-1) CLOSED = KEEP: the bounce clamps stay (gl_ x08 11-28, 4K, R 8); not in the
 // unified mode's Basic twins since R-1832 (no W clamp, RTXDI's form with its boiling filter: UNIFIED_BASIC_CLAMP).
 // src: kajiya's RESTIR_RESERVOIR_W_CLAMP (REUSE_W_CLAMP's own line). Clamp off gives non-finite texels (235-289 a
 // replicate) and +6267 % bounce luminance (0.479 -> 30.52).
-// guard inert: Own ReSTIR's merge clamp (ReflectPixel) is NOT GATED: it cut nothing in the 4K job (reflection A/B
-// +0.000000 +- 0.000049, A/A 0.007; harness only).
 // Builds of their own (never in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's
-// ClampWeight, PathTraceTexel, and Own ReSTIR's merge ratio, ReflectPixel; the spatial one is off already,
+// ClampWeight, PathTraceTexel; the spatial one is off already,
 // REUSE_TEST_SPATIAL_CLAMP's), REUSE_CLAMP_TRACE a one-frame trace of where it cuts: the bounce's w = 1 the history's
-// clamp cut this texel's W, + 2 the spatial one would have (its distance from the camera's place; ReuseTexel),
-// specular_meta's x = 1 where Own ReSTIR clamped a merge (0 else; its open share's place). The bounce's other parts and
+// clamp cut this texel's W, + 2 the spatial one would have (its distance from the camera's place; ReuseTexel). The bounce's other parts and
 // every other output as without it.
 // W3 part 2's lab stems, the same way (each writes the bounce's w alone; one of these trace stems a build):
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
@@ -417,7 +404,7 @@ static const uint REUSE_MAX_AGE = 30u;
 // build's test (RENODX_TW_REUSE_BIAS=0) and the mode's non-Basic controls' (UNIFIED_PT without UNIFIED_BIAS_BASIC: the
 // 0u below).
 #define REUSE_SUSPECTS REUSE_BIAS_BASIC
-#elif defined(REUSE) || defined(REFLECT_RESERVOIR)
+#elif defined(REUSE)
 #define REUSE_SUSPECTS 0u
 #else
 #define REUSE_SUSPECTS (reuse_tests & REUSE_TEST_VALIDATE_KEEP_LIGHT)
@@ -1255,7 +1242,7 @@ float2 HitSunDisk(uint4 light_seed) {
 // the torches' later light, so the hit's own is made fresh beside it [NV: dxvk-remix integrator_indirect.slangh:938-951]) and with
 // real torches, which have no end: every hit then picks from all of them [NV: RTXPT PathTracer\PathTracerNEE.hlsli:315-357, at every
 // vertex of a path, a mirror's too]. Without RTXDI's cells the reflections never are.
-#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC) && !defined(PATH_REGIR)
+#if defined(REFLECT) && !defined(SHARC) && !defined(PATH_REGIR)
 #define TORCH_LIGHT_IN_PATHS false
 #else
 #define TORCH_LIGHT_IN_PATHS ((lights_in_bounce & LIGHTS_IN_PATHS) != 0u)
@@ -1844,7 +1831,7 @@ FogOnWay FogBetween(float3 start, float3 hit, bool seen) {
   return fog;
 }
 // The first part of a path, from a point the camera sees. Its share depends on the camera, so a reservoir keeps it only as part of the way that found
-// its sample, and nobody lays it on again (PathTraceTexel, ReflectReservoirTexel).
+// its sample, and nobody lays it on again (PathTraceTexel).
 float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
   const FogOnWay fog = FogBetween(start, hit, true);
   return light_there * fog.left + fog.light;
@@ -1858,8 +1845,8 @@ float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
 // In every DLSS mode (the maintainer, 12-27, R-2780); not with CONTROL_REFLECT_NO_FIREFLY (tests). All it ever cuts is on the screen. The
 // game's meter (a fixed 256 x 256 picture, nine taps a texel) sees a place of 24 x 24 pixels at 4K whole and may miss one under 8 x 8, so what is cut
 // is small and very bright. At Ultra Performance a first ray's cut starts at 1.9 x the white point; a sunlit white wall loses over a tenth only in
-// weathers whose white point ends at 8 or less (30 of 671). Without the game's environment in the rays nothing is cut: the split form, Reflection
-// Reuse and Own ReSTIR, whose samples are read again whole.
+// weathers whose white point ends at 8 or less (30 of 671). Without the game's environment in the rays nothing is cut: the split form and
+// Reflection Reuse.
 #if !defined(CONTROL_REFLECT_NO_FIREFLY) && defined(REFLECT_WHOLE_FORM) && defined(PATH_FIREFLY)
 float3 SeenLightKept(float3 light_there) {
   if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && path_place.cone.roughness > 0.f) return light_there * FireflyShare(light_there, path_place.cone.firefly_k);
@@ -5128,118 +5115,6 @@ bool FollowsWaves(uint2 pixel, float3 view) {
   return WaterLobeWords(pixel).x != 0u && view.y > 0.f;
 }
 
-// Merge for Own ReSTIR's texels: a black sample is taken while the sum is 0 [NV: RTXDI-Library GI/Reservoir.hlsli:223, 0 <= 0], so that
-// a reservoir of black samples has a place, and what tests one by its place treats it as a lit one.
-void MergeWithPlace(inout Reservoir reservoir, Reservoir other, float weight, float random) {
-  if (reservoir.weight <= 0.f) {
-    reservoir.hit = other.hit;
-    reservoir.hit_normal = other.hit_normal;
-  }
-  Merge(reservoir, other, weight, random);
-}
-
-// The render pixel an Own ReSTIR texel stands for this frame: one of its 2 x 2, a different one each frame.
-uint2 ReservoirPixel(uint2 texel) {
-  return min(texel * 2u + uint2(frame & 1u, (frame >> 1) & 1u), uint2(width, height) - 1u);
-}
-
-// Own ReSTIR's reservoirs (at half the render pixels, for the lobes Reflection Reuse takes): a GGX sample of the lobe a
-// frame (its target over its density: its light's luminance; the samples that met a surface only, as the reflections'
-// light: the sky's is the game's), merged with last frame's at the same surface as the texel's lobe (its pixel changes
-// each frame: near walls a pixel's shift moves the lobe's density at a sample far); kept with the weights' mean in
-// place of W (ReflectPixel merges neighbours'). R-1536: a texel outside the band costs its roughness load and one store;
-// on the sky in the band, its position load too: the position is loaded only in the band, and only the texture holding M
-// is written, as the empty reservoir's (all 0). The other keeps an older frame's sample, which no reader takes at M 0:
-// ReflectPixel counts a reservoir by its M (a neighbour's other fields only in its shift test, both of whose outcomes
-// leave it uncounted), and the history below merges only M > 0.
-void ReflectReservoirTexel(uint2 id) {
-  if (any(id >= (uint2(width, height) + 1u) / 2u)) return;
-  const uint set = ((path_flags & PATH_REFLECT_PARITY) != 0u) ? 1u : 0u;
-  const uint2 pixel = ReservoirPixel(id);
-  const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
-  const float alpha = ReflectAlpha(roughness);
-  float4 position = 0.f;
-  // None for a river's waves: a GGX sample is not one of their rays (ReflectPixel).
-  if (alpha >= REFLECT_REUSE_ALPHA && roughness <= ROUGH_LIMIT && WaterLobeWords(pixel).x == 0u) position = positions[pixel];
-  if (position.w <= 0.f) {
-#if RT_RESERVOIR_COMPACT
-    reflect_samples[set][id] = 0u;
-#else
-    reflect_data[set][id] = 0u;
-#endif
-    return;
-  }
-  Reservoir reservoir = (Reservoir)0;
-  const float3 view = normalize(Camera() - position.xyz);
-  const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
-  const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float4 start_place = StartPlace(position);
-  DrawnFace face = DrawnFaceAt(int2(pixel), start_place);
-  KnowSoldier(face);
-  start_card = face.soldier - 1u;
-  // From the drawn place itself where the draw gave it, as the short bounce's [NV: RTXDI FullSample BrdfRayTracing.hlsl:66-69].
-  float3 origin = start_place.xyz;
-  if (all(face.normal == 0.f)) origin = BounceOrigin(start_place, normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
-  const float3x3 basis = Basis(normal);
-  const float3 direction = GgxDirection(basis, view, float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v), alpha,
-                                        float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))),
-                                        1.f);
-  if (dot(normal, direction) > 0.f && !UnderTriangle(face, direction)) {
-    float first_distance;
-    float3 first_normal;
-#if defined(PATH_CONE)
-    path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));
-#endif
-#if defined(PATH_NEEAT)
-    path_place.pixel = pixel;
-#endif
-    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, RayBegin(face, BounceRayTMin(position.w / UnitsPerMetre())), 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
-    if (first_distance < 1e29f) {
-      Reservoir candidate;
-      candidate.hit = GlobalPlace(origin + direction * first_distance);
-      candidate.hit_normal = first_normal;
-#if defined(SMOKE_LIT)
-      // As it reaches the texel: the fog and the smoke of the way are in the sample, ReflectPixel pays neither again [NV: RTX Remix
-      // resolve.slangh:375, integrator_indirect.slangh:418, :1241].
-      candidate.light = ThroughSmoke(ThroughFog(sample_light, origin, origin + direction * first_distance), origin, direction, first_distance);
-#else
-      candidate.light = sample_light;
-#endif
-      candidate.count = 1.f;
-      candidate.weight = 0.f;
-      MergeWithPlace(reservoir, candidate, Luminance(candidate.light), Random(uint4(pixel, frame, DIM_TEXEL_MERGE)));
-    }
-  }
-  uint2 previous_pixel;
-  if ((path_flags & PATH_REFLECT_OWN_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
-    const uint2 previous_texel = min(previous_pixel / 2u, (uint2(width, height) + 1u) / 2u - 1u);
-    Reservoir previous = LoadReservoir(reflect_samples[1u - set], reflect_data[1u - set], previous_texel);
-    if (dot(LoadReceiverNormal(reflect_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
-#if !defined(CONTROL_HISTORY_NO_DEPTH)
-    // Its own surface: the pixel ReservoirPixel gave that texel last frame (frame - 1).
-    const uint2 held_pixel = min(previous_texel * 2u + uint2((frame - 1u) & 1u, ((frame - 1u) >> 1) & 1u), uint2(width, height) - 1u);
-    if (!HistoryDepthMatches(KeptPosition(held_pixel), position.xyz)) previous.count = 0.f;
-#endif
-    float invalidity = 0.f;
-    // R-1847: REUSE_TEST_NO_VALIDATE (the host's RT_RESTIR_HISTORY_RTXDI row) skips this Validate too, as the bounce's.
-    // [REF RTXDI GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229: RTXDI's history is not re-traced]
-    // CONTROL_REFLECT_VALIDATE_UNGATED (tests): the form before, the hybrid's byte proof (build_all's H').
-#if defined(CONTROL_REFLECT_VALIDATE_UNGATED)
-    if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, face, false);
-#else
-    if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
-      invalidity = Validate(previous, origin, face, false);
-    }
-#endif
-    previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)));
-    if (previous.count > 0.f && LobeDensity(origin, normal, view, alpha, EyePlace(previous.hit)) > 0.f) {
-      MergeWithPlace(reservoir, previous, previous.weight * previous.count, Random(uint4(pixel, frame, DIM_TEXEL_MERGE + 1u)));
-    }
-  }
-  reservoir.weight = (reservoir.count > 0.f) ? reservoir.weight / reservoir.count : 0.f;
-  StoreReservoir(reflect_samples[set], reflect_data[set], id, reservoir, normal);
-}
-
 // Reflections and specular occlusion of a render pixel (accumulated by world position).
 void ReflectPixel(uint2 id) {
   if (id.x >= width || id.y >= height) return;
@@ -5253,8 +5128,7 @@ void ReflectPixel(uint2 id) {
   const float raw_roughness = ((path_flags & PATH_GUIDES) != 0u) ? guide_roughness[id] : 0.f;
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const bool whole_outputs = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_WHOLE) != 0u;
-  // With the game's environment (PATH_REFLECT_ENVIRONMENT; not with Own ReSTIR below, whose light is the met surfaces'
-  // alone: the host) a ray that meets nothing brings it, and a pixel is the sum of weight x light over its draws x the
+  // With the game's environment (PATH_REFLECT_ENVIRONMENT) a ray that meets nothing brings it, and a pixel is the sum of weight x light over its draws x the
   // lobe's mean weight (LobeMeanWeight), its share 1 [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794, RaytracingShared.hlsli
   // :958-967; RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-114]. Not over the sum of the weights, the split's form:
   // at one ray that is the plain light, so the brightness moved with the number of rays (up to 4 % at alpha 0.04-0.1, 10 %
@@ -5422,7 +5296,6 @@ void ReflectPixel(uint2 id) {
 #else
   float nearest = whole ? 0.f : SKY_HIT_DISTANCE;
 #endif
-  uint met = 0u;
 #if defined(SMOKE_LIT)
   // The smoke's light on the rays that met nothing, which no reservoir holds, each by its whole weight [Lin et al. 2022 Eq. 20: what one
   // technique alone can make keeps its whole weight]. And what the smoke covers of the environment the add-on puts behind them.
@@ -5619,7 +5492,6 @@ void ReflectPixel(uint2 id) {
 #endif
         weights += weight;
         nearest = (whole && nearest == 0.f) ? first_distance : min(nearest, first_distance);
-        ++met;
       } else if (whole) {
         if (nearest == 0.f) nearest = SKY_HIT_DISTANCE;
         // Through the game's fog, as the eye sees the sky. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
@@ -5700,17 +5572,13 @@ void ReflectPixel(uint2 id) {
     specular_hit_distance[id] = traced ? (sent ? (past ? RrHitDistanceWithoutRay(sqrt(alpha)) : nearest) : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
 #endif
   }
-  float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
-#if defined(REUSE_CLAMP_TRACE)
-  float clamp_mark = 0.f;  // 1: Own ReSTIR clamped a merge here (REUSE_W_CLAMP's trace)
-#endif
   // Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE, rougher lobes): the Light Bounce's reservoir at this pixel's
   // texel joins the rays as RTXDI GI's final shading joins its reservoir to the initial sample (its defaults: final MIS,
   // final visibility): the reservoir's sample shaded by this lobe (D G2 / (4 n.v) there, F the pass's) by its light and
   // its W, at REFLECT_REUSE_SHARE, if in view; the rays at the rest where it could have made theirs (above). src: RTXDI
   // b67f61c FullSample GI/FinalShading.hlsl:83-118, Library Source/ReSTIRGI.cpp:79-80. Its scale: the rays' sum over
   // their draws. It joins `gathered` alone: the light x the share (what the composite takes) is the sum over the lobe's,
-  // the share that met stays the rays' estimate (as Own ReSTIR's). A sky sample (no surface) is not the reflections'
+  // the share that met stays the rays' estimate. A sky sample (no surface) is not the reflections'
   // light (the game's environment has the open share): out (Fable M5). Nor one below the folded surface: the folded
   // rays' integrand there is the fold's. MUTANT_REFLECT_REUSE_SKY (tests): a sky sample as a surface's (the sky bar's
   // must-fail).
@@ -5784,113 +5652,13 @@ void ReflectPixel(uint2 id) {
       nearest = min(nearest, hit_distance);
       if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
 #endif
-      ++met;
       // A frame whose rays met nothing still shows the reservoir's light: the share set just above 0 carries it, the
       // light by it [OURS: the composite (rt_reflection.hlsli RtReflection) takes light x share and the environment for the
       // rest, so a share of 0 dropped it (biased dark where few rays meet a surface); the floor gives the environment at
       // most 1/1024 less in such frames; its bound keeps the light within half floats]. The whole light needs none.
       if (!whole && weights <= 0.f && lobe > 0.f) {
         weights = lobe * min(max(1.f / 1024.f, max(gathered.r, max(gathered.g, gathered.b)) / (lobe * 32768.f)), 1.f);
-        met_weights = weights;
       }
-    }
-  }
-  // Own ReSTIR (PATH_REFLECT_OWN, rougher lobes): the reflections' own reservoirs at this pixel's texel and neighbours' on
-  // a surface alike (normal, roughness) resampled by this lobe's target, each by the generalized balance heuristic (this
-  // lobe's density at its sample over the reservoirs' lobes' mean there; moved here by the Jacobian; at most
-  // REUSE_W_CLAMP: no fireflies). The chosen sample's colour at the reservoirs' mean weight (their luminance: by the
-  // lobes' ratios it was far noisier, near walls a pixel's shift moves a lobe's density at a sample far), if in view,
-  // joins the rays' own by the samples each stands for (the share that met a surface stays the rays': the reservoirs
-  // keep only those).
-  if ((path_flags & PATH_REFLECT_OWN) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA && !waves) {
-    const uint set = ((path_flags & PATH_REFLECT_PARITY) != 0u) ? 1u : 0u;
-    // A neighbour's reservoir is loaded again to be merged, not kept from its tests: five of them with their receivers did
-    // not fit the registers (Nsight GPU Trace at 4K: spilled to local memory).
-    uint2 texels[REFLECT_NEIGHBOURS + 1u];
-    float counts[REFLECT_NEIGHBOURS + 1u];  // 0: not a candidate
-    float3 receivers[REFLECT_NEIGHBOURS + 1u];
-    float3 receiver_normals[REFLECT_NEIGHBOURS + 1u];
-    float3 receiver_views[REFLECT_NEIGHBOURS + 1u];
-    float receiver_alphas[REFLECT_NEIGHBOURS + 1u];
-    float total_count = 0.f;
-    [unroll]
-    for (uint neighbour = 0u; neighbour <= REFLECT_NEIGHBOURS; ++neighbour) {
-      texels[neighbour] = 0u;
-      counts[neighbour] = 0.f;
-      receivers[neighbour] = origin;
-      receiver_normals[neighbour] = normal;
-      receiver_views[neighbour] = view;
-      receiver_alphas[neighbour] = alpha;
-      int2 texel = int2(id / 2u);
-      if (neighbour != 0u) {
-        const float angle = 6.2831853f * Random(uint4(id, frame, DIM_REFLECT_NEIGHBOUR + neighbour * 2u));
-        const float radius = max(REFLECT_RADIUS * roughness, 1.f) * sqrt(Random(uint4(id, frame, DIM_REFLECT_NEIGHBOUR + neighbour * 2u + 1u)));
-        texel += int2(round(float2(cos(angle), sin(angle)) * radius));
-      }
-      if (any(texel < 0) || any(texel >= int2((uint2(width, height) + 1u) / 2u))) continue;
-      const uint2 other_pixel = ReservoirPixel(uint2(texel));
-      const float4 other_position = positions[other_pixel];
-      if (other_position.w <= 0.f || abs(other_position.w - position.w) > 0.1f * position.w) continue;
-      const float3 other_normal = PixelNormal(other_pixel, other_position);
-      const float other_roughness = GuideRoughness(saturate(guide_roughness[other_pixel]));
-      if (dot(other_normal, normal) < 0.95f || abs(other_roughness - roughness) > 0.1f) continue;
-      const Reservoir other = LoadReservoir(reflect_samples[set], reflect_data[set], uint2(texel));
-      // Its sample seen from here at an angle within this lobe's width (near a wall neighbours a few pixels apart see it
-      // far apart).
-      if (neighbour != 0u && distance(other_position.xyz, position.xyz) > REFLECT_SHIFT * alpha * distance(EyePlace(other.hit), origin)) continue;
-      texels[neighbour] = uint2(texel);
-      counts[neighbour] = other.count;
-      receivers[neighbour] = other_position.xyz;
-      receiver_normals[neighbour] = other_normal;
-      receiver_views[neighbour] = normalize(Camera() - other_position.xyz);
-      receiver_alphas[neighbour] = ReflectAlpha(other_roughness);
-      total_count += counts[neighbour];
-    }
-    Reservoir combined = (Reservoir)0;
-    float weight_sum = 0.f;
-    float counted = 0.f;
-    [unroll]
-    for (uint index = 0u; index <= REFLECT_NEIGHBOURS; ++index) {
-      if (counts[index] <= 0.f) continue;
-      const Reservoir other = LoadReservoir(reflect_samples[set], reflect_data[set], texels[index]);
-      const float jacobian = ReuseJacobian(other, receivers[index], origin);
-      if (!(jacobian > 0.1f && jacobian < 10.f)) continue;
-      float densities = 0.f;
-      [unroll]
-      for (uint source = 0u; source <= REFLECT_NEIGHBOURS; ++source) {
-        densities += counts[source]
-                     * LobeDensity(receivers[source], receiver_normals[source], receiver_views[source], receiver_alphas[source], EyePlace(other.hit));
-      }
-      if (densities <= 0.f) continue;
-      const float ratio = LobeDensity(origin, normal, view, alpha, EyePlace(other.hit)) * jacobian * total_count / densities;
-#if defined(REUSE_CLAMP_TRACE)
-      if (ratio > REUSE_W_CLAMP) clamp_mark = 1.f;
-#endif
-#if defined(REUSE_W_CLAMP_OFF)
-      Merge(combined, other, other.weight * other.count * ratio, Random(uint4(id, frame, DIM_REFLECT_MERGE + index)));
-#else
-      Merge(combined, other, other.weight * other.count * min(ratio, REUSE_W_CLAMP), Random(uint4(id, frame, DIM_REFLECT_MERGE + index)));
-#endif
-      weight_sum += other.weight * other.count;
-      counted += other.count;
-    }
-    const float3 to_hit = EyePlace(combined.hit) - origin;
-    const float hit_distance = length(to_hit);
-    // A reservoir of black samples counts as a lit one does, above beside those and here where all are black (weight_sum 0): left out, the
-    // light came out too bright wherever a part of the lobe meets black [NV: RTXDI-Library GI/Reservoir.hlsli:217, :245-248, M counts and
-    // is valid without a weight; RTXDI FullSample GI/FinalShading.hlsl:83-85].
-    if (counted > 0.f
-        && (weight_sum <= 0.f
-            || (combined.weight > 0.f && hit_distance > 1e-3f && !UnderTriangle(face, to_hit)
-                && !SampleHidden(origin, face, EyePlace(combined.hit), combined.hit_normal, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)))) {
-#if defined(SMOKE_LIT)
-      const float3 reused = combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted);  // fog and smoke are in it
-#else
-      const float3 reused = ThroughFog(combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted), origin, EyePlace(combined.hit));
-#endif
-      const float own_count = (weights > 0.f) ? (float)met : 0.f;
-      gathered = (((weights > 0.f) ? gathered / weights : 0.f) * own_count + reused * counted) / (own_count + counted);
-      weights = 1.f;
     }
   }
   // The share that met a surface. `bounded` (the split with bit 512 and no cube, R-2322 Y12): the lobe's estimate, which
@@ -5899,7 +5667,7 @@ void ReflectPixel(uint2 id) {
   // a little of the environment away in that frame, and the mean is the lobe's [OURS: the split is ours; NVIDIA's whole
   // form has no share].
   float4 current = float4((weights > 0.f) ? gathered / weights : 0.f,
-                          (lobe > 0.f) ? (bounded ? (met_weights / lobe) : min(met_weights / lobe, 1.f)) : 0.f);
+                          (lobe > 0.f) ? (bounded ? (weights / lobe) : min(weights / lobe, 1.f)) : 0.f);
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
   }
@@ -5979,11 +5747,7 @@ void ReflectPixel(uint2 id) {
   // share that met.
   const float share = lerp(previous.a, current.a, 1.f / frames);
   specular_accumulated[id] = StoredHalf(float4(lerp(previous.rgb, current.rgb, saturate(current.a / (frames * max(share, 1.0000651e-4f)))), share));
-#if defined(REUSE_CLAMP_TRACE)
-  specular_meta[id] = float2(clamp_mark, frames);
-#else
   specular_meta[id] = StoredHalf(float4(lerp(previous_meta.x, current_open, 1.f / frames), frames, 0.f, 0.f)).xy;
-#endif
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
