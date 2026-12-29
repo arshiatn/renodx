@@ -97,7 +97,8 @@
 //     The same sum by RTXDI's ReSTIR GI and by the older reuse, whose reservoirs hold the light as its way brought it, haze and smoke in it (RTX Remix's
 //     form), with a history that looks its light up again: 1.580, 1.049 with a card that covers all; with a card of light 2 in place of the black one 2.231
 //     and 2.350. Also without the haze, with a card 100 m up past the paths' reach of 20 m before the open sky, and Own Sky Rays with the older reuse. And
-//     64 frames after the smoke is gone, the light without it. All within 1 %.
+//     64 frames after the smoke is gone, or in the frame of a cut that takes it away, the light without it. All within 1 %. Planted inside it: a cut
+//     that is not told (the kept light goes on).
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone | bits: no part, a hash of the bounce's bits where nothing fades, to be
@@ -2904,7 +2905,23 @@ int main(int argc, char** argv) {
         if (index > 64) after += light / 32.0;
       }
       std::printf("\n");
-      judge(older, "64 frames after the smoke", after, known_mean(true, false, 0.0));
+      const double without_smoke = known_mean(true, false, 0.0);
+      judge(older, "64 frames after the smoke", after, without_smoke);
+      // A cut takes the smoke away, every fourth frame: the host then asks for no history (rt_d3d12.hpp PATH_REUSE_HISTORY), and none of the old smoke shows.
+      const auto light_at_cuts = [&](bool told) {
+        double light = 0.0;
+        for (int index = 0; index < 32; ++index) {
+          const bool cut = index % 4 == 3;
+          reuse_frame(older, high_ceiling, !cut, {.range = 1000.f, .history = index > 0 && !(cut && told), .haze = true});
+          if (cut) light += patch_mean() / 8.0;
+        }
+        return light;
+      };
+      judge(older, "the frame of a cut that takes the smoke away", light_at_cuts(true), without_smoke);
+      const double untold = light_at_cuts(false);
+      const bool seen = std::abs((untold / without_smoke) - 1.0) > 0.01;
+      std::printf("   %s, planted, the cut not told: %.4f against %.4f%s\n", older ? "the older reuse" : "ReSTIR GI", untold, without_smoke, seen ? "" : ", NOT seen");
+      holds = holds && seen;
       prepare_reuse(older, high_ceiling, solid_ceiling);
       judge(older, "a card that covers all", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, 1.0));
       prepare_reuse(older, high_ceiling, bright_ceiling);

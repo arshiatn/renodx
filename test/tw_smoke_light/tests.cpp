@@ -58,7 +58,7 @@
 //    one behind the camera, against the game's own pixel shader 0xACE33D5D (game_card.hpp), whose cards the processor lays over each other by
 //    distance: each card's mean within 3 %. One torch, the ambient cube's mean over every side, the sun, no fog; the pictures at least a fifth
 //    opaque, as below that the game's shader goes over to its unlit colour. Planted: the smoke weighed by what it blocks (its picture's opacity twice), the torch's whole light
-//    outside the store, the sky at each ray's own axis.
+//    outside the store, the sky at each ray's own axis, the sky from above alone.
 // 20. the fog before a puff (FogBefore, a run of its own: "fog"; rt_smoke_fog.hlsli): 4,096 puffs 5 to 1,200 m away in 16 frames and 16 weathers (at
 //    Fog Strength 1, .5 and 2), in a store of 48 slices and of 256 with smooth values: the torches' light and the sun's share within half a step of an 8-bit picture of the processor's
 //    own walk with the same random numbers; a store of either light alone; switched off nothing. The mean of 4,096 frames against 16,384 walks of the
@@ -2240,9 +2240,12 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
   for (size_t index = 0; index < cards.size(); ++index) caught = caught && (outside[index] > 0.03) == placed[index].sky_alone;
   Report(caught, std::format("fault, the torch's whole light outside the store: {:.1f} % off past its side, {:.1f} % behind the camera", outside[3] * 100., outside[1] * 100.));
   // The two cards outside the store have the sky alone.
-  const std::array<tw_test::Planted, 1> own_axis = {{{"rt_smoke_lit.hlsli", "OpenSkyMean()", "OpenSky(-direction)"}}};
-  const std::array<double, 5> turned = off_cards(own_axis);
-  Report(turned[1] > 0.03 && turned[3] > 0.03, std::format("fault, the sky at each ray's own axis: {:.1f} % off past the store's side, {:.1f} % behind the camera", turned[3] * 100., turned[1] * 100.));
+  const auto sky_caught = [&](const char* what, const char* to) {
+    const std::array<double, 5> each = off_cards(std::array<tw_test::Planted, 1>{{{"rt_smoke_lit.hlsli", "OpenSkyMean()", to}}});
+    Report(each[1] > 0.03 && each[3] > 0.03, std::format("fault, {}: {:.1f} % off past the store's side, {:.1f} % behind the camera", what, each[3] * 100., each[1] * 100.));
+  };
+  sky_caught("the sky at each ray's own axis", "OpenSky(-direction)");
+  sky_caught("the sky from above alone", "OpenSky(float3(0.f, 1.f, 0.f))");
 }
 
 // Part 20, the processor's side: the store that fog_probe.hlsl's Fill makes, and the walk to a puff after RTX Remix's text (volume_composite_helpers
