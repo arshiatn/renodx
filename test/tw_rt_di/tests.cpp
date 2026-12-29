@@ -165,7 +165,7 @@
 //    request always told to have had it; the exact ray, or the memory's, without the reach; its history not counted as moved; the
 //    receiver's cosine left out; a wrong density in the target; the own ray without the receiver's scale.
 //    The map (rt_env.hlsli) in both its forms: as it is, with a lobe of 40 times the sky around it, and in the Game's Look: the same bars against
-//    the same rays, and in the first the try beside the ray less noisy than the ray alone; the try in every second frame alone (OP-559). The
+//    the same rays, and in the first the try beside the ray less noisy than the ray alone; the try in every second frame alone (OP-559); on cloth. The
 //    tiles: 131,072 picks of the bright map against its importance (chi-square over 32 x 32 blocks of it, |z| <= 4), each pick's number one over
 //    its texel's share, no word beside their part of the buffer written. Mutants: the sample's density a whole sphere's, in every frame and, as
 //    FullSample has it, in those without the map's try; the map's chance 1 for the surface ray; the map's pick joined twice, or not at all; its
@@ -2266,7 +2266,7 @@ int main(int argc, char** argv) {
     };
     ID3D12Resource* const open_floor = floor_scene.tlas.Get();
     ID3D12Resource* const shaded = shade_scene.tlas.Get();
-    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, CLOTH_TURNED, CLOTH_LOW_CARDS, CLOTH_LIT_BELOW, BRIGHT_MAP, BRIGHT_RAY, LOOK_MAP, MAP_COMES, ARMS };
+    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, CLOTH_TURNED, CLOTH_LOW_CARDS, CLOTH_LIT_BELOW, BRIGHT_MAP, BRIGHT_RAY, LOOK_MAP, MAP_COMES, CLOTH_MAP, ARMS };
     const std::array<Arm, ARMS> arms = {{
         {.name = "an open floor, 29 torches, the learned scale", .torches = 29, .tlas = open_floor, .open = true, .learned = true},
         {.name = "a wall and cards, no torch", .torches = 0, .tlas = shaded},
@@ -2285,6 +2285,7 @@ int main(int argc, char** argv) {
         {.name = "the same map by the surface ray alone", .torches = 3, .tlas = shaded, .map = &bright_map, .ray_alone = true},
         {.name = "the sky's map in the Game's Look, no torch", .torches = 0, .tlas = shaded, .map = &look_map},
         {.name = "the bright map in every second frame, 3 torches", .torches = 3, .tlas = shaded, .map = &bright_map, .map_every = 2},
+        {.name = "cloth under the bright map, 3 torches on its two sides", .torches = 3, .tlas = open_floor, .cloth = true, .map = &bright_map},
     }};
     std::array<Found, ARMS> right;
     bool part41 = true;
@@ -2382,7 +2383,7 @@ int main(int argc, char** argv) {
     constexpr const char* JOINED = "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);";
     constexpr const char* MAP_JOINED = "RTXDI_CombineDIReservoirs(joined, map_pick, RTXDI_GetNextRandom(rng), map_pick.targetPdf);";
     static const SkyMap* const other_map = &look_map;
-    const std::array<Fault, 26> FAULTS = {{
+    const std::array<Fault, 27> FAULTS = {{
         {"the sky joined twice", WALLS, 0, L"rt_di_initial.hlsli", JOINED,
          "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf); RTXDI_CombineDIReservoirs(joined, sky_pick, 0.5f, sky_pick.targetPdf);"},
         {"its index the sun's", WALLS, 0, L"rt_di_initial.hlsli", "sky_alone.environmentLightParams.lightIndex = SKY_LIGHT;", "sky_alone.environmentLightParams.lightIndex = SUN_LIGHT;"},
@@ -2394,6 +2395,7 @@ int main(int argc, char** argv) {
         {"its history not counted as moved", COMES_UP, 1, BRIDGE, "light_sample.direction = EnvDirection(uv);", "light_sample.direction = EnvDirection(uv); light_sample.moved = false;"},
         {"the receiver's cosine left out", WALLS, EVERY_PASS, BRIDGE, "* RAB_SurfaceEvaluateBrdfPdf(surface, direction);", "* (1.f / 3.14159265f);"},
         {"a wrong density in the target", WALLS, EVERY_PASS, BRIDGE, "/ light_sample.solid_angle_pdf;", "/ (4.f * light_sample.solid_angle_pdf);"},
+        {"a wrong density in the target, on cloth under the map", CLOTH_MAP, EVERY_PASS, BRIDGE, "/ light_sample.solid_angle_pdf;", "/ (4.f * light_sample.solid_angle_pdf);"},
         {"the own ray without the receiver's scale", WALLS, 3, L"rt_di_shade.hlsl", "SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal)", "SkyLight(direction, KeptShade(), 0.f)"},
         {"the own ray about the depth's normal", WALLS, 3, L"rt_di_shade.hlsl", "? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position);", "? SurfaceNormal(int2(pixel), position) : SurfaceNormal(int2(pixel), position);"},
         {"the torches' front whole on cloth", CLOTH, EVERY_PASS, L"rt_di_surface.hlsli", "0.f, LightSurfaceThrough(texel)", "0.f, 0.f"},
