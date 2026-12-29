@@ -46,8 +46,11 @@
 //   again_late   the memory lacks in the old battle's last trace alone: the same. Fault: again_order.
 //   row_off      the row off and on again, under the debug layer: as told; then new buffers, every hit right. Fault: held_open.
 //   ahead        path-traced and ray-traced bounce light and reflections in turn, without torches and with NEE-AT's, without SHaRC and with it, the row off
-//                and on: the start made every program that they run (R-3403), the asked rays' own (RT_HIT_READ) is the only one a request makes.
+//                and on: the start made every program that they run (R-3403), the tests' own three (RT_HIT_READ, RT_HIT_DECODED, RT_MATERIAL_DRAWS_CHECK) are all a request makes.
 //                Fault: ahead_left_out. (Own scene: it asks which programs a request makes, no light; NVIDIA's rooms have none of the game's materials.)
+//   battles_full four battles one after the other on a card without room for the materials (z907 "Small cards"): refused once in each, the helper's video
+//                memory (Windows' own number) after the fourth is that after the first, and no path runs a program that reads materials.
+//   battles_room the same battles with room: they read them in each. The control of both words above, and nothing grows here either.
 // placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
 // (the add-on's headers, the helper) are run.ps1's.
 
@@ -119,6 +122,8 @@
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
+#include <pdh.h>
+#include <pdhmsg.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -307,6 +312,7 @@ class Scene {
   std::function<void()> before_request;  // right before each trace's request
   uint32_t values_shift = 0;             // onto the number of the table's buffers: a table made anew
   bool sends_materials = true;           // false: this trace names none, the table keeps its buffers (the row off for one frame)
+  bool traces_light = false;             // before Open: the set has the bounce light's, the reflections' and the torches' textures, each trace names its eye
 
   void Open(const std::filesystem::path& shaders) {
     ComPtr<IDXGIFactory6> factory;
@@ -369,7 +375,7 @@ class Scene {
     bridge_api::fill_trace.store([] { hit::pages.Fill(); });
     constexpr DWORD READY_MS = 300000;  // as tw_mask_rays: against a hang only, its pipelines take minutes on a full PC
     bridge_api::first_answer_ms = READY_MS;
-    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
+    if (!Prepare()) End("the bridge");
     auto& bridge = bridge_api::bridge;
     for (const ULONGLONG until = GetTickCount64() + READY_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
       if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 300 s");
@@ -377,9 +383,13 @@ class Scene {
     if (!UseSet()) End("the bridge's set");
   }
 
+  bool Prepare() {
+    return bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true, DXGI_FORMAT_UNKNOWN, traces_light, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+                               {.torch_di = traces_light});
+  }
   // As the add-on in each frame: a GPU reset leaves the set's fence at all ones, and the bridge makes a new set, empty. False: not yet.
   bool UseSet() {
-    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) return false;
+    if (!Prepare()) return false;
     auto& bridge = bridge_api::bridge;
     if (filled_ == bridge.rt_positions.texture) return true;
     filled_ = bridge.rt_positions.texture;
@@ -668,6 +678,7 @@ class Scene {
                                                                .lights = lights,
                                                                .light_colours = light_colours,
                                                                .view_projection = VIEW_PROJECTION,
+                                                               .eye = traces_light ? Eye() : std::array<float, 4>{},
                                                                .placements = placements,
                                                                .di_flags = (torches.empty() ? 0u : bridge_api::RT_DI_LIGHTS),
                                                                .all_lights = torches,
@@ -681,6 +692,8 @@ class Scene {
     return traced;
   }
 
+  // A light request without its trace's eye is refused (rt_d3d12.hpp Paths, kept_eyes_).
+  static constexpr std::array<float, 4> Eye() { return {EYE[0], EYE[1], EYE[2], 1.f}; }
   // A new scene in the helper has no mesh.
   void CaptureTilesAgain() { tiles_captured_ = false; }
   // The helper's first traces, of the scene without a placed mesh.
@@ -700,6 +713,11 @@ class Scene {
   // The frame's rays: before Trace.
   void Ask(std::span<const helper::HitReadRay> rays, uint32_t planted, bool decoded = false) {
     std::ranges::copy(rays, read_->rays.begin());
+    if (traces_light) {  // the helper's scene then stands around the eye
+      for (auto& ray : std::span(read_->rays).first(rays.size())) {
+        for (size_t axis = 0; axis < 3; ++axis) ray.origin[axis] -= EYE[axis];
+      }
+    }
     read_->ray_count = static_cast<uint32_t>(rays.size());
     read_->planted = planted;
     read_->decoded = decoded ? 1u : 0u;
@@ -3602,7 +3620,7 @@ int AheadCell(Scene* scene) {
   Mesh house = {.key = 100, .seed = 1};
   const std::vector<Draw> draws = {{.mesh = &house, .textures = 1, .constants = 3, .copies = {MakeCopy(300.f, 100.f, 10), MakeCopy(300.f, 160.f, 11)}}};
   const std::vector<helper::HitReadRay> rays = {Scene::RayOnto(draws[0].copies[0].rows, 0)};
-  const std::array<float, 4> eye = {Scene::EYE[0], Scene::EYE[1], Scene::EYE[2], 1.f};
+  const std::array<float, 4> eye = Scene::Eye();
   std::vector<bridge_api::RtLight> torches;
   for (uint32_t torch = 0; torch < 200; ++torch) {  // more than the 128 of the light grid
     torches.push_back({.place = {Scene::EYE[0] + static_cast<float>(torch % 20) - 10.f, 1.5f, Scene::EYE[2] + static_cast<float>(torch / 20) - 5.f}, .reach = 9.f, .colour = {8.f, 5.f, 3.f}});
@@ -3667,9 +3685,110 @@ int AheadCell(Scene* scene) {
   }
   bar("CONTROL: the paths' hits read them", read);
   bar("CONTROL: NEE-AT picked the torches at the hits", neeat);
-  bar(std::format("one program was made inside a request, the asked rays' own ({})", inside), inside == 1);
+  // The recorder build's own, which no player's helper has: RT_HIT_READ, RT_HIT_DECODED and RT_MATERIAL_DRAWS_CHECK.
+  bar(std::format("three programs were made inside a request, the tests' own ({})", inside), inside == 3);
   bar("every build of the paths' hits was made", not_made == 0);
   std::printf("ahead: %s\n", (failed == 0 ? "PASS" : "FAIL"));
+  return failed == 0 ? 0 : 1;
+}
+
+// Video memory of the helper by Windows' own count, 0: not known.
+uint64_t HelperVideoBytes() {
+  PDH_HQUERY query = nullptr;
+  if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) return 0;
+  uint64_t sum = 0;
+  PDH_HCOUNTER counter = nullptr;
+  const std::wstring path = std::format(L"\\GPU Process Memory(pid_{}_*)\\Dedicated Usage", GetProcessId(bridge_api::bridge.process));
+  DWORD bytes = 0;
+  DWORD count = 0;
+  if (PdhAddEnglishCounterW(query, path.c_str(), 0, &counter) == ERROR_SUCCESS && PdhCollectQueryData(query) == ERROR_SUCCESS
+      && PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &bytes, &count, nullptr) == static_cast<PDH_STATUS>(PDH_MORE_DATA)) {
+    std::vector<uint8_t> memory(bytes);
+    auto* const items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(memory.data());
+    if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &bytes, &count, items) == ERROR_SUCCESS) {
+      for (const auto& item : std::span(items, count)) sum += static_cast<uint64_t>(item.FmtValue.largeValue);
+    }
+  }
+  PdhCloseQuery(query);
+  return sum;
+}
+
+// Bars, written before the first run. The path-traced bounce light runs in every frame.
+int BattlesCell(Scene* scene, bool full) {
+  constexpr uint32_t BATTLES = 4;
+  constexpr uint32_t FRAMES = 100;               // of one battle
+  constexpr double MOST_GROWTH_MB = 4.;          // from the first battle's end to the last one's
+  constexpr double LEAST_ROOM_MB = 200.;         // what the materials take at least: 264 MB for the placed things alone
+  uint32_t failed = 0;
+  const auto bar = [&failed](const std::string& what, bool good) {
+    std::printf("%s %s\n", (good ? "PASS" : "FAIL"), what.c_str());
+    failed += good ? 0u : 1u;
+  };
+  Mesh house = {.key = 100, .seed = 1};
+  const std::vector<Draw> draws = {{.mesh = &house, .textures = 1, .constants = 3, .copies = {MakeCopy(300.f, 100.f, 10), MakeCopy(300.f, 160.f, 11)}}};
+  const std::vector<helper::HitReadRay> rays = {Scene::RayOnto(draws[0].copies[0].rows, 0)};
+  const auto video_mb = [] {
+    Sleep(300);
+    return static_cast<double>(HelperVideoBytes()) / (1 << 20);
+  };
+  // One frame of the game; whether the ray's hit had its material.
+  const auto frame = [&](bool asks) {
+    scene->asks_materials = asks;
+    scene->Ask(rays, 0u);
+    if (!scene->Trace(draws, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    const bool there = scene->Answers(rays.size())[0].entry_surface != 0;
+    if (!bridge_api::TraceBounce(scene->context.Get(), {.frame = scene->frame, .width = WIDTH, .height = HEIGHT, .bounce_width = WIDTH / 2, .bounce_height = HEIGHT / 2, .scale = 2, .rays = 1, .range = 50.f,
+                                                        .view_projection = Scene::VIEW_PROJECTION, .eye = Scene::Eye(), .path_flags = bridge_api::RT_PATH_TRACING})) {
+      End("the bounce light was not traced");
+    }
+    ++scene->frame;
+    Sleep(10);
+    return there;
+  };
+  for (uint32_t before = 0; before < FRAMES; ++before) frame(false);
+  const double without = video_mb();
+  std::array<double, BATTLES> after = {};
+  uint32_t refusals = 0;
+  uint32_t with = 0;     // battles whose last frame read the materials
+  uint32_t bare = 0;     // and those where it did not
+  for (uint32_t battle = 0; battle < BATTLES; ++battle) {
+    scene->CaptureTilesAgain();
+    house.captured = false;
+    bool refused = bridge_api::RefusesHitMaterials();  // the last battle's word goes with the new one's first trace
+    bool there = false;
+    uint32_t frames_with = 0;
+    for (uint32_t index = 0; index < FRAMES; ++index) {
+      scene->kept_frames = (index == 0) ? 1u : twattila::kept_casters::KEPT_FOREVER;
+      there = frame(!bridge_api::RefusesHitMaterials());
+      const bool now = bridge_api::RefusesHitMaterials();
+      refusals += (now && !refused) ? 1u : 0u;
+      refused = now;
+      frames_with += there ? 1u : 0u;
+    }
+    std::printf("  battle %u: the ray's hit had its material in %u of %u frames, in the last one %s\n", battle + 1, frames_with, FRAMES, there ? "yes" : "no");
+    (there ? with : bare) += 1;
+    after[battle] = video_mb();
+  }
+  std::printf("  the helper's video memory: %.1f MB without materials, %.1f, %.1f, %.1f, %.1f after the battles\n", without, after[0], after[1], after[2], after[3]);
+  const std::string helper_log = tw_test::ReadHelperLog();
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");  // the set-up's end, no bar (main)
+  std::istringstream log(helper_log);
+  for (std::string line; std::getline(log, line);) {
+    if (line.find("Hit materials") != std::string::npos || line.find("A program was made inside a request") != std::string::npos) std::printf("  helper: %s\n", line.substr(0, 400).c_str());
+  }
+  const bool read = helper_log.find("Hit materials: the paths' hits read them") != std::string::npos;
+  bar("CONTROL: Windows counts the helper's video memory", without > 0.);
+  bar(std::format("the fourth battle leaves the memory of the first ({:+.1f} MB)", after.back() - after.front()), std::abs(after.back() - after.front()) <= MOST_GROWTH_MB);
+  if (full) {
+    bar(std::format("refused once in each battle ({}), every hit without", refusals), refusals == BATTLES && bare == BATTLES);
+    bar("no path ran a program that reads materials", !read);
+    bar(std::format("the refused materials leave nothing behind ({:+.1f} MB)", after.front() - without), after.front() - without < LEAST_ROOM_MB);
+  } else {
+    bar(std::format("CONTROL: with room each battle reads them ({} refused)", refusals), refusals == 0 && with == BATTLES);
+    bar("CONTROL: the log names the programs that read them", read);
+    bar(std::format("CONTROL: the count sees their memory ({:+.1f} MB)", after.front() - without), after.front() - without >= LEAST_ROOM_MB);
+  }
+  std::printf("%s: %s\n", (full ? "battles_full" : "battles_room"), (failed == 0 ? "PASS" : "FAIL"));
   return failed == 0 ? 0 : 1;
 }
 
@@ -3685,9 +3804,9 @@ int main(int argc, char** arguments) {
   }
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 31> CELLS = {"decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
+  constexpr std::array<std::string_view, 33> CELLS = {"decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead", "battles_full", "battles_room"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late | ahead [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late | ahead | battles_full | battles_room [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
   const bool steps = cell == "refused_steps";
   const bool lets_go = cell == "told" || cell == "told_failed" || cell == "row_off";
@@ -3712,8 +3831,8 @@ int main(int argc, char** arguments) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", std::to_wstring(REMOVED_AT).c_str());
   } else if (cell == "refused_growth") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
-  } else if (never_made || cell == "refused_room_growth") {
-    SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", never_made ? L"900" : L"520,20");
+  } else if (never_made || cell == "battles_full" || cell == "refused_room_growth") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", (cell == "refused_room_growth") ? L"520,20" : L"900");
   } else if (steps) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", L"+1000,30");
   }
@@ -3730,12 +3849,13 @@ int main(int argc, char** arguments) {
     scene.steep_tile = Ground::STEEP_TILE;
     scene.shows_leaf = true;
   }
+  scene.traces_light = cell == "ahead" || cell.starts_with("battles");
   scene.Open(arguments[1]);
 
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
   scene.WaitForTraces();
-  if (cell == "added" || cell == "ahead") {
-    const int code = (cell == "added" ? AddedCell(&scene) : AheadCell(&scene));
+  if (cell == "added" || cell == "ahead" || cell.starts_with("battles")) {
+    const int code = (cell == "added" ? AddedCell(&scene) : cell == "ahead" ? AheadCell(&scene) : BattlesCell(&scene, cell == "battles_full"));
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);

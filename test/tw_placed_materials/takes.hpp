@@ -18,7 +18,7 @@
 //     restart  still's, but the add-on's number of its buffers changes in the third: the recorder must say that the take is incomplete.
 //     no_memory  still's, but the last one gets no memory for the materials' pools: the same.
 //     moving   six frames of draws that move, each frame's in another order, one of them a blend: beside a placed one and alone; the third frame has no
-//              materials at all; in the fifth a mesh that stood without its corners' values gets them.
+//              materials at all (what stands keeps its own); in the fifth a mesh that stood without its corners' values gets them.
 //   placed_materials.exe <cso> take_play <take> <helper> [frame]  the helper's player once for each asked frame (or the one named, from 0 on). Bar,
 //     written before the first run: every byte of every answer as it was recorded, but the words of Named.
 //     RENODX_TW_PLAY_FRAME_OFFSET: the rays are asked for that many frames later.
@@ -303,14 +303,18 @@ int RecordTake(Scene* scene, const std::filesystem::path& shaders, std::string_v
   }
   say(surfaces >= 20 && blends >= 4, std::format("{} hits read a surface, {} of them a blend of textures", surfaces, blends));
   if (moves) {
+    size_t standing = 0;  // the frame before's: what stands
     for (size_t index = 0; index < asks.size(); ++index) {
       std::vector<helper::HitReadAnswer> answers(asks[index].rays.size());
       std::memcpy(answers.data(), asks[index].answers.data(), asks[index].answers.size());
       const size_t read = std::ranges::count_if(answers, [](const auto& answer) { return answer.entry_surface != 0; });
       const size_t moving = std::ranges::count_if(answers, [](const auto& answer) { return answer.entry_surface != 0 && answer.instance_corners != 0; });
       const bool has_shed = (index == ADDED_AT);
-      say(moving == steps[index].rays.size() && (steps[index].materials ? read > moving : read == 0) && (!has_shed || answers.back().entry_surface != 0),
-          std::format("frame {}: {} of {} rays onto what moves read its materials, {} others theirs{}", index, moving, steps[index].rays.size(), read - moving, has_shed ? ", the shed among them" : ""));
+      // A frame without materials: the entries of what stands stay as they were, these rays read them, no light ray asks (rt_d3d12.hpp HitsReadMaterials).
+      const size_t others = read - moving;
+      say(moving == steps[index].rays.size() && (steps[index].materials ? others != 0 : others == standing) && (!has_shed || answers.back().entry_surface != 0),
+          std::format("frame {}: {} of {} rays onto what moves read its materials, {} others theirs{}", index, moving, steps[index].rays.size(), others, has_shed ? ", the shed among them" : ""));
+      standing = others;
     }
   }
   if (whole) {

@@ -11,7 +11,7 @@
 # -Step build -Fault none: the exe without a fault alone, all that a recording's cells need (takes.hpp has their lines: record, play, resident).
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late,ahead')
+      [string]$Cells = 'decoded,decoded_dxr11,second,clean_mask,counted,ground,shroud,rock,curved,fade,added,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off,again,again_late,ahead,battles_full,battles_room')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 . (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
@@ -238,7 +238,7 @@ if ($Step -eq 'build') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
-  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/W3', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-missing-field-initializers') +
+  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/W3', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '/DRT_LIGHT_LIST=1', '-Wno-missing-field-initializers') +
     @($root, $out, "$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include" | ForEach-Object { '/I', $_ })
   # The part: what tests.cpp includes, without the two headers that $Faults change and hit_texture_writes.hpp, which reads one of them.
   $first = @('#define TWATTILA_HIT_MATERIALS') + ('test/no_dialogs.hpp', 'src/games/twattila/dlaa_bridge.hpp', 'src/games/twattila/dlaa_helper/rt_hit_read.hpp', 'src/games/twattila/kept_casters.hpp', 'src/games/twattila/rt_rock_key.hpp', 'test/tw_rt_material/bench.hpp' |
@@ -253,7 +253,7 @@ if ($Step -eq 'build') {
       $exe = "placed_materials_$($planted.Name).exe"
       $own = @('/O1') + $part + (Get-OverlayWords (Join-Path $twattila $planted.File) $changed)
     }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @own "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @own "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib pdh.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $exe" }
   }
   exit 0

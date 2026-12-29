@@ -1017,6 +1017,8 @@ static PageRows& Page(bool with_river_mirror = true, bool fresh = false, bool to
     }
     // addon.cpp's own row and lighting_settings.hpp's, in Attila 64 alone.
     if (ATTILA64) {
+      // rt_scene.hpp's form of the row with TWATTILA_HIT_MATERIALS, which this program is built without: no visibility of its own.
+      (*std::ranges::find(rows.settings, std::string("RayTracedLeafLight"), &renodx::utils::settings::Setting::key))->is_visible = [] { return true; };
       static float msaa_pixel = 1.f;
       rows.settings.push_back(new renodx::utils::settings::Setting{.key = "light_bounce_msaa_pixel", .binding = &msaa_pixel, .label = "MSAA", .section = feature::AA_SECTION});
       rows.settings.push_back(new renodx::utils::settings::Setting{.key = "RayTracedReflectionFog", .binding = &rows.rays.reflection_fog, .label = "Fog", .section = feature::AA_SECTION});
