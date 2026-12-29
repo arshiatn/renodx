@@ -201,6 +201,9 @@
   level Low turns it on. For Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path Tracing without Caustics**: Path-Traced (ReSTIR PT) leaves out the light that
   shiny things throw onto dull ones, for fewer bright specks. Mirrors, shine and Water Caustics stay. (Not run in game.)
+- New (64-bit, Experimental, with **Hit Materials**): **Water in Bounced Light**: rivers and seas dim and colour the light that passes
+  through them on its way between other things. At Bend they also mirror and bend it. Auto bends at the quality level Ultra and goes
+  straight below it, which is faster. In mirrors the water is there at every level. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
