@@ -47,6 +47,17 @@ namespace twattila::see_through {
 
 using Microsoft::WRL::ComPtr;
 
+// The rays' answer and what they are asked with, shared with the helper (dlaa_bridge.h rt_see_through).
+struct Textures {
+  ID3D11ShaderResourceView* answer = nullptr;  // null: none
+  ID3D11UnorderedAccessView* answer_target = nullptr;
+  ID3D11UnorderedAccessView* alpha_target = nullptr;
+  ID3D11UnorderedAccessView* depth_target = nullptr;
+};
+
+// The most layers a pixel gets of its own [NV: Godot path tracing doc/classes/ProjectSettings.xml:3300].
+constexpr uint32_t LAYERS = 4;
+
 struct Host {
   // Whether rays are traced at all: without them no draw is drawn again.
   bool (*traced)() = nullptr;
@@ -55,19 +66,25 @@ struct Host {
   // What the rays say of the layers drawn since the last laying pass, asked once right before it: rgb their light, a what they let through, below 0
   // no answer (see_through_lay.hlsli), a texel a pixel. Null, or null from it: nothing is laid but by the game.
   ID3D11ShaderResourceView* (*answer)(ID3D11DeviceContext* native) = nullptr;
+  // Asked::RAYS: the shared textures of now, the wait for the helper's last use of them, and the request itself (false: not answered).
+  Textures (*textures)() = nullptr;
+  void (*before_shared_writes)(ID3D11DeviceContext* native) = nullptr;
+  bool (*trace)(ID3D11DeviceContext* native) = nullptr;
 };
 
-// RENODX_TW_SEE_THROUGH: off, or what stands for the rays' answer until they give one.
+// RENODX_TW_SEE_THROUGH: off, the rays, or what stands for their answer.
 enum class Asked : uint8_t {
   OFF,
   SILENT,  // 1: no answer at any pixel: the game's picture
   RED,     // 2: red light, half let through: shows where an answer would be laid
+  RAYS,    // 3
 };
 inline Asked Test() {
   static const Asked asked = [] {
     std::array<char, 2> value = {};
     if (GetEnvironmentVariableA("RENODX_TW_SEE_THROUGH", value.data(), static_cast<DWORD>(value.size())) != 1) return Asked::OFF;
     if (value[0] == '2') return Asked::RED;
+    if (value[0] == '3') return Asked::RAYS;
     return value[0] == '1' ? Asked::SILENT : Asked::OFF;
   }();
   return asked;
@@ -106,6 +123,10 @@ struct Objects {
   frame_history::Target motion;  // R32G32_FLOAT: to where the nearest layer was last frame, in render pixels
   frame_history::Target alpha;   // R8G8_UNORM: the nearest layer's, then the mark of a draw that the rays don't have
   frame_history::Target answer;  // what stands for the rays' (Asked)
+  // Asked::RAYS: the game's depth as it stands at the laying pass, read behind a copy, for the game may have it bound.
+  ComPtr<ID3D11Texture2D> scene_depth;
+  ComPtr<ID3D11ShaderResourceView> scene_depth_view;
+  ComPtr<ID3D11ComputeShader> ask;
   ComPtr<ID3D11PixelShader> leaf;
   ComPtr<ID3D11PixelShader> grass;
   ComPtr<ID3D11PixelShader> lay;
@@ -125,6 +146,7 @@ struct BoundBuffer {
 struct Group {
   bool begun = false;
   Report report;
+  ComPtr<ID3D11Resource> depth;  // the game's
 };
 
 // The game's bindings behind our draw of a layer, but for those object_motion.hpp puts back.
@@ -220,11 +242,20 @@ inline bool BeginDraw(ID3D11DeviceContext* native, const object_motion::LayerDra
                    && SUCCEEDED(device->CreateDepthStencilView(objects.depth.Get(), &objects.view, objects.depth_view.ReleaseAndGetAddressOf()))
                    && frame_history::MakeTarget(device.Get(), depth.Width, depth.Height, DXGI_FORMAT_R32G32_FLOAT, &objects.motion)
                    && frame_history::MakeTarget(device.Get(), depth.Width, depth.Height, DXGI_FORMAT_R8G8_UNORM, &objects.alpha)
-                   && (Test() == Asked::OFF || frame_history::MakeTarget(device.Get(), depth.Width, depth.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.answer))
+                   && (Test() == Asked::OFF || Test() == Asked::RAYS || frame_history::MakeTarget(device.Get(), depth.Width, depth.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.answer))
                    && shader(__see_through_leaf, &objects.leaf) && shader(__see_through_grass, &objects.grass)
                    && shader(__see_through_lay, &objects.lay) && shader(__see_through_lay_intel, &objects.lay_intel)
                    && blend(0, D3D11_COLOR_WRITE_ENABLE_GREEN, &objects.blends[0])
                    && blend(D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN, D3D11_COLOR_WRITE_ENABLE_RED, &objects.blends[1]);
+    if (objects.made && Test() == Asked::RAYS) {
+      const auto [copy_format, read_format] = frame_history::DepthFormats(depth.Format);
+      depth.Format = copy_format;
+      depth.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      const D3D11_SHADER_RESOURCE_VIEW_DESC read = {.Format = read_format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+      objects.made = SUCCEEDED(device->CreateTexture2D(&depth, nullptr, objects.scene_depth.ReleaseAndGetAddressOf()))
+                     && SUCCEEDED(device->CreateShaderResourceView(objects.scene_depth.Get(), &read, objects.scene_depth_view.ReleaseAndGetAddressOf()))
+                     && SUCCEEDED(device->CreateComputeShader(__see_through_ask.data(), __see_through_ask.size(), nullptr, objects.ask.ReleaseAndGetAddressOf()));
+    }
     if (!objects.made) {
       AskAgain again = objects.again;
       if (again.Failed(frame)) {
@@ -255,9 +286,8 @@ inline bool BeginDraw(ID3D11DeviceContext* native, const object_motion::LayerDra
   }
   if (!group.begun) {
     group.begun = true;
-    ComPtr<ID3D11Resource> depth;
-    draw.depth->GetResource(depth.GetAddressOf());
-    native->CopyResource(objects.depth.Get(), depth.Get());
+    draw.depth->GetResource(group.depth.ReleaseAndGetAddressOf());
+    native->CopyResource(objects.depth.Get(), group.depth.Get());
     constexpr std::array<float, 4> NONE = {};
     native->ClearRenderTargetView(objects.motion.rtv.Get(), NONE.data());
     native->ClearRenderTargetView(objects.alpha.rtv.Get(), NONE.data());
@@ -308,10 +338,40 @@ inline bool BeforeLay(ID3D11DeviceContext* native, uint32_t pass) {
   texture->GetDesc(&texture_desc);
   target->GetDesc(&target_desc);
   if (texture_desc.Width != objects.size.Width || texture_desc.Height != objects.size.Height) return false;
+  const ComPtr<ID3D11Resource> scene_depth = group.depth;
   last_report = std::exchange(group, {}).report;
   // Light above 1 and the game's alpha blending need one of the two.
   const bool holds_light = target_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT || target_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-  ID3D11ShaderResourceView* const answer = (!holds_light ? nullptr : (host.answer != nullptr ? host.answer(native) : objects.answer.srv.Get()));
+  ID3D11ShaderResourceView* answer = nullptr;
+  if (const Textures textures = ((holds_light && Test() == Asked::RAYS && host.textures != nullptr) ? host.textures() : Textures{}); textures.answer != nullptr) {
+    host.before_shared_writes(native);
+    native->CopyResource(objects.scene_depth.Get(), scene_depth.Get());
+    ComPtr<ID3D11ComputeShader> game_shader;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 2> game_views;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, 3> game_targets;
+    native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
+    native->CSGetShaderResources(0, static_cast<UINT>(game_views.size()), game_views[0].GetAddressOf());
+    native->CSGetUnorderedAccessViews(0, static_cast<UINT>(game_targets.size()), game_targets[0].GetAddressOf());
+    const std::array<ID3D11ShaderResourceView*, 2> views = {objects.scene_depth_view.Get(), objects.alpha.srv.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 3> targets = {textures.answer_target, textures.alpha_target, textures.depth_target};
+    ComPtr<ID3D11Resource> asked;
+    ComPtr<ID3D11Texture2D> asked_texture;
+    textures.answer->GetResource(asked.GetAddressOf());
+    D3D11_TEXTURE2D_DESC asked_desc = {};
+    if (SUCCEEDED(asked.As(&asked_texture))) {
+      asked_texture->GetDesc(&asked_desc);
+    }
+    native->CSSetShader(objects.ask.Get(), nullptr, 0);
+    native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    native->CSSetUnorderedAccessViews(0, static_cast<UINT>(targets.size()), targets.data(), nullptr);
+    native->Dispatch((asked_desc.Width + 7) / 8, (asked_desc.Height + 7) / 8, 1);
+    native->CSSetUnorderedAccessViews(0, static_cast<UINT>(game_targets.size()), game_targets[0].GetAddressOf(), nullptr);
+    native->CSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views[0].GetAddressOf());
+    native->CSSetShader(game_shader.Get(), nullptr, 0);
+    answer = (host.trace(native) ? textures.answer : nullptr);
+  } else if (holds_light) {
+    answer = (host.answer != nullptr ? host.answer(native) : objects.answer.srv.Get());
+  }
   last_report.laid = answer != nullptr;
   if (frame_trace::Tracing()) {
     frame_trace::Mark(std::format("see-through layers: {} draws, {} of them not in the rays, laid {}", last_report.draws, last_report.left_out,

@@ -3089,6 +3089,14 @@ class RtScene12 {
             late_drawn_.Reset();
           }
         }
+        // The see-through layers' (v118), all three or none.
+        if (version >= dlaa_bridge::RT_SEE_THROUGH_VERSION && shared.rt_see_through != 0
+            && !(open(shared.rt_see_through, &see_through_) && open(shared.rt_see_through_alpha, &see_through_alpha_)
+                 && open(shared.rt_see_through_depth, &see_through_depth_))) {
+          see_through_.Reset();
+          see_through_alpha_.Reset();
+          see_through_depth_.Reset();
+        }
       } else {
         ResetLateTextures();
       }
@@ -14214,16 +14222,18 @@ class RtScene12 {
   void ResetLateTextures() {
     for (ComPtr<ID3D12Resource>* texture : {std::addressof(late_depth_), std::addressof(late_surface_), std::addressof(late_visibility_), std::addressof(late_tint_),
                                             std::addressof(late_material_), std::addressof(late_drawn_), std::addressof(late_bounce_), std::addressof(late_reflection_),
-                                            std::addressof(late_torches_)}) {
+                                            std::addressof(late_torches_), std::addressof(see_through_), std::addressof(see_through_alpha_),
+                                            std::addressof(see_through_depth_)}) {
       texture->Reset();
     }
   }
 #if defined(RENODX_RECORDER)
-  // By PLAYER_HANDLES' names; the last five null without a light of the rays' on the solid ones.
-  std::array<std::pair<const char*, ID3D12Resource*>, 9> LateTextures() const {
+  // By PLAYER_HANDLES' names; null: the five behind the tint without a light of the rays' on the solid ones, the last three without see-through layers.
+  std::array<std::pair<const char*, ID3D12Resource*>, 12> LateTextures() const {
     return {{{"late_depth", late_depth_.Get()}, {"late_surface", late_surface_.Get()}, {"late_visibility", late_visibility_.Get()}, {"late_tint", late_tint_.Get()},
              {"late_material", late_material_.Get()}, {"late_drawn", late_drawn_.Get()}, {"late_bounce", late_bounce_.Get()},
-             {"late_reflection", late_reflection_.Get()}, {"late_torches", late_torches_.Get()}}};
+             {"late_reflection", late_reflection_.Get()}, {"late_torches", late_torches_.Get()},
+             {"see_through", see_through_.Get()}, {"see_through_alpha", see_through_alpha_.Get()}, {"see_through_depth", see_through_depth_.Get()}}};
   }
 #endif
 
@@ -30546,7 +30556,7 @@ class RtScene12 {
     bool water_places = false;  // reflections whose places are not their frame's trace's: the water's were written over them
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs'; the light surface: format 2).
-  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 35> PLAYER_HANDLES = {{
+  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 38> PLAYER_HANDLES = {{
       {"vertices", &dlaa_bridge::Shared::rt_vertices},
       {"positions", &dlaa_bridge::Shared::rt_positions},
       {"geo_normal", &dlaa_bridge::Shared::rt_geo_normal},
@@ -30582,6 +30592,9 @@ class RtScene12 {
       {"late_reflection", &dlaa_bridge::Shared::rt_late_reflection},
       {"late_torches", &dlaa_bridge::Shared::rt_late_torches},
       {"water_lobe", &dlaa_bridge::Shared::rt_water_lobe},
+      {"see_through", &dlaa_bridge::Shared::rt_see_through},
+      {"see_through_alpha", &dlaa_bridge::Shared::rt_see_through_alpha},
+      {"see_through_depth", &dlaa_bridge::Shared::rt_see_through_depth},
   }};
   // The two DI textures' names (format 2; Shared::rt_di_light's elements, which have no member pointer of their own).
   static constexpr std::array<const char*, 2> DI_LIGHT_NAMES = {"di_light_0", "di_light_1"};
@@ -32203,7 +32216,8 @@ class RtScene12 {
 #endif
     if (outputs_kept && late_tint_ && request == 5) {
       for (const auto& [name, late] : LateTextures()) {
-        if (late == nullptr || (late != late_visibility_.Get() && late != late_tint_.Get() && late != late_bounce_.Get() && late != late_reflection_.Get() && late != late_torches_.Get())) continue;
+        if (late == nullptr || (late != late_visibility_.Get() && late != late_tint_.Get() && late != late_bounce_.Get() && late != late_reflection_.Get() && late != late_torches_.Get()
+                                && late != see_through_.Get())) continue;
         const auto [rows, columns] = crop(late);
         CopyToReadback(list, name, late, COMMON, outputs.get(), 0, 0, rows, columns);
       }
@@ -32899,6 +32913,9 @@ class RtScene12 {
   ComPtr<ID3D12Resource> late_surface_;
   ComPtr<ID3D12Resource> late_visibility_;
   ComPtr<ID3D12Resource> late_tint_;
+  ComPtr<ID3D12Resource> see_through_;  // Shared::rt_see_through and the two behind it (null: none)
+  ComPtr<ID3D12Resource> see_through_alpha_;
+  ComPtr<ID3D12Resource> see_through_depth_;
   // Behind them the solid ones' bounce (v111), the addon's; all three or none.
   ComPtr<ID3D12Resource> late_material_;
   ComPtr<ID3D12Resource> late_drawn_;

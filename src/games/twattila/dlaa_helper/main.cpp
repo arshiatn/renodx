@@ -2867,6 +2867,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= twattila::dlaa_bridge::RT_LATE_BOUNCE_VERSION) keep({shared->rt_late_material, shared->rt_late_drawn, shared->rt_late_bounce});
       if (version >= twattila::dlaa_bridge::RT_LATE_REFLECTION_VERSION) keep({shared->rt_late_reflection});
       if (version >= twattila::dlaa_bridge::RT_LATE_TORCHES_VERSION) keep({shared->rt_late_torches});
+      if (version >= twattila::dlaa_bridge::RT_SEE_THROUGH_VERSION) keep({shared->rt_see_through, shared->rt_see_through_alpha, shared->rt_see_through_depth});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);

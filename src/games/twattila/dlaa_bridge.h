@@ -96,7 +96,10 @@ namespace twattila::dlaa_bridge {
 // which the addon's draw then reads as parts: refused.
 // v116: the soldiers' corners, the placed draws' rows and the smoke's squares in buffers that the game streams into and the helper reads (RtPiece), at
 // the block's end (rt_pieces).
-constexpr uint32_t VERSION = 116;
+// v117: no block has it here (another branch's number).
+// v118 (R-3373): the light of the half see-through leaves and grass that the game mixes into its picture, at the block's end (rt_see_through).
+constexpr uint32_t VERSION = 118;
+constexpr uint32_t RT_SEE_THROUGH_VERSION = 118;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_PIECES_VERSION = 116;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
@@ -1692,6 +1695,13 @@ struct Shared {
   // As rt_compact and rt_captures: where in the rows' buffer the draw's rows start, in texels (RT_NO_ROWS: it has none).
   uint32_t rt_compact_rows[RT_COMPACT_DRAWS] = {};
   uint32_t rt_capture_rows[RT_CAPTURES] = {};
+  // RT_SEE_THROUGH_VERSION: a late request of RT_LATE_SEE_THROUGH, right before the pass that lays those leaves and grass over the scene. All three
+  // of the render size, or 0: none. The add-on writes them before each such request (see_through_ask.cs_5_0.hlsl), the first one with "no answer".
+  uint64_t rt_see_through = 0;        // R16G16B16A16_FLOAT, the helper's: rgb the layers' light, a what they let through; below 0: no answer
+  uint64_t rt_see_through_alpha = 0;  // R8G8_UNORM: the nearest layer's alpha (0: no layer), then 1 where the rays lack a draw
+  uint64_t rt_see_through_depth = 0;  // R32_FLOAT: the game's depth behind them, where the camera's rays end
+  uint32_t rt_see_through_layers = 0;  // the most of them a pixel gets
+  uint32_t rt_see_through_fill = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1770,6 +1780,7 @@ constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
 constexpr uint32_t RT_LATE_SOLID = 1;  // what fades (R-2321)
 constexpr uint32_t RT_LATE_LAYERS = 2;
+constexpr uint32_t RT_LATE_SEE_THROUGH = 2;  // blended leaves and grass (rt_see_through): no surface, no sun denoiser
 constexpr uint32_t RT_NO_CORNERS = 0xFFFFFFFFu;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -1777,7 +1788,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 116) return sizeof(Shared);
+  if (version >= RT_SEE_THROUGH_VERSION) return sizeof(Shared);
+  if (version >= RT_PIECES_VERSION) return offsetof(Shared, rt_see_through);
   if (version >= 114) return offsetof(Shared, rt_pieces);  // RT_LATE_TORCHES_VERSION's; v115: no bytes
   if (version >= RT_LATE_REFLECTION_VERSION) return offsetof(Shared, rt_late_torches);
   if (version >= RT_LATE_BOUNCE_VERSION) return offsetof(Shared, rt_late_reflection);  // v112: no bytes
@@ -1922,7 +1934,9 @@ static_assert(SharedBytes(RT_LATE_REFLECTION_VERSION) == offsetof(Shared, rt_lat
               "v114 starts right after v113's block in both builds");
 static_assert(SharedBytes(114) == offsetof(Shared, rt_late_torches_fill) + sizeof(uint32_t),
               "v116 starts right after v114's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_capture_rows) + sizeof(Shared::rt_capture_rows),
+static_assert(SharedBytes(RT_PIECES_VERSION) == offsetof(Shared, rt_capture_rows) + sizeof(Shared::rt_capture_rows),
+              "v118 starts right after v116's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_see_through_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
