@@ -385,6 +385,8 @@
 #include "rt_di_initial_omm.h"
 #include "rt_di_shade.h"
 #include "rt_di_shade_omm.h"
+#include "rt_di_shade_shares.h"
+#include "rt_di_shade_shares_omm.h"
 #include "rt_di_spatial.h"
 #include "rt_di_spatial_omm.h"
 #include "rt_di_temporal.h"
@@ -2140,6 +2142,7 @@ class RtScene12 {
       add_query_ahead(RT_DI_TEMPORAL, RT_DI_TEMPORAL_OMM);
       add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
       add_query_ahead(RT_DI_SHADE, RT_DI_SHADE_OMM);
+      add_query_ahead(RT_DI_SHADE_SHARES, RT_DI_SHADE_SHARES_OMM);
 #endif
 #if defined(RENODX_NRD_PAIR)
       add_query_ahead(RT_DI_SHADE_PAIR, RT_DI_SHADE_PAIR_OMM);
@@ -2519,6 +2522,11 @@ class RtScene12 {
       for (const DiBuild& build : di_builds) {
         build.state->Reset();
       }
+    }
+    // Not one of them: without it the torches keep the plain shading, and the memory's sky its short form (rt_pt_final.hlsl sky_left).
+    if (di_made && !(dxr12_ ? MakePso(std::data(RT_DI_SHADE_SHARES_OMM), std::size(RT_DI_SHADE_SHARES_OMM), &di_shade_shares_pipeline_)
+                            : MakePso(std::data(RT_DI_SHADE_SHARES), std::size(RT_DI_SHADE_SHARES), &di_shade_shares_pipeline_))) {
+      di_shade_shares_pipeline_.Reset();
     }
 #endif
 #if defined(RENODX_NRD_PAIR)
@@ -12439,6 +12447,9 @@ class RtScene12 {
       if (passes) {
         DiPreamble(list, decided.di_pass);
         ID3D12PipelineState* shade = di_shade_pipeline_.Get();
+        if (decided.matte_shares) {
+          shade = di_shade_shares_pipeline_.Get();
+        }
 #if defined(RENODX_NRD_PAIR)
         if (by_nrd) {
           shade = di_shade_pair_pipeline_.Get();
@@ -18316,6 +18327,8 @@ class RtScene12 {
   // With REF_UNIFIED_HITS: 9, those hits too, and a surface's matte light and its shine share the light (material_shine.hlsli
   // MaterialSplitOf), at the first surface too.
   static constexpr const char* REF_LIGHT_SET_UNIFIED = "ref_paths_9";
+  // Behind it, with REF_DIRECT: what the first surface's shine leaves of each real torch's matte light is in the direct term too.
+  static constexpr const char* REF_LIGHT_SET_DIRECT_UNIFIED = "_direct_2";
   // Behind it, REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
   static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "_environment";
   // Behind it, with NVIDIA's material in the light (PATH_REFLECT_MATERIAL): the form of its many bounces. 1, to 12-27, wrote no name: RTXPT's
@@ -18684,6 +18697,7 @@ class RtScene12 {
       uint32_t light_count = 0;
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + REFERENCE_PATH_BYTES + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::string light_set = (run.unified_hits ? REF_LIGHT_SET_UNIFIED : REF_LIGHT_SET);
+      if (run.direct && run.unified_hits && run.effect != ReferenceEffect::REFLECT) light_set += REF_LIGHT_SET_DIRECT_UNIFIED;
       if (run.effect == ReferenceEffect::REFLECT) {
         constexpr uint32_t WITH_MATERIAL = PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL;
         if (!run.light) light_set = "none";
@@ -27116,6 +27130,10 @@ class RtScene12 {
                    .last_scene = last_scene,
                    .answers_kept = di_preset.reuse_final_ray,
                    .change_for_denoiser = di_preset.change_for_denoiser,
+                   // By the last trace's paths, for this trace's are decided behind this. Without room for the torches' whole list some pixels keep the
+                   // game's own draw (rt_lights_pixel.hlsli), so all keep the plain light; with the sun in the memory every surface is its.
+                   .matte_shares = di_shade_shares_pipeline_ && !neeat && !di_nrd_asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
+                                   && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && pt_lobes_ && lobe_weight_ && (lights_all || di_sun),
                    .nrd = di_nrd_asked,
                    // By the list the picks take: real torches light a view without one of them too.
                    .squared_shine = di_shine != 0 && listed_lights_ != 0
@@ -33344,6 +33362,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> di_temporal_pipeline_;
   ComPtr<ID3D12PipelineState> di_spatial_pipeline_;
   ComPtr<ID3D12PipelineState> di_shade_pipeline_;
+  ComPtr<ID3D12PipelineState> di_shade_shares_pipeline_;  // the same beside unified paths that carry the shine (DiTrace::matte_shares)
 #if defined(RENODX_NRD_PAIR)
   ComPtr<ID3D12PipelineState> di_shade_pair_pipeline_;
   // The pair's history confidence (rt_di_gradient, rt_di_confidence's four; without the first: none).
@@ -33452,6 +33471,7 @@ class RtScene12 {
     bool answers_kept = false;         // its set's DiPreset::reuse_final_ray
     bool change_for_denoiser = false;  // its set's
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
+    bool matte_shares = false;         // the last trace's paths had the shine and shared the light with it: so do its torches and its sky
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
     bool squared_shine = false;  // its torches shine by NVIDIA's GGX (real ones, DI_NVIDIA_SHINE)
     PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter; its motion is the DI request's

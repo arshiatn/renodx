@@ -493,7 +493,8 @@ if ($rtxdi_found) {
 # without RTXDI's include path (rt_path_ser.lib_6_9.hlsl's way). The initial samples' and the reuse passes' rays are RTXDI's
 # conservative ones, the shading's exact (DI_CONSERVATIVE, rt_di_surface.hlsli) [NV: RTXDI FullSample
 # RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37, :82]. rt_di_shade_pair (DI_PAIR): the shading for NVIDIA's NRD, the
-# light in two parts without the material's colours (R-2412). rt_di_gradient: how much the torches' light changed, for its history
+# light in two parts without the material's colours (R-2412). rt_di_shade_shares (LOBE_SHARES): the shading beside unified paths that carry
+# the shine, its torches and its sky share the light with it as the paths' own do (R-2386). rt_di_gradient: how much the torches' light changed, for its history
 # confidence (R-2760; rt_di_confidence.hlsl, with NRD's builds below).
 $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'), @('rt_lights.cs_6_5', 'LIGHTS_DI TORCH_IRRADIANCE', 'rt_lights_di_torch', 'RT_LIGHTS_DI_TORCH'),
                @('rt_lights.cs_6_5', 'LIGHTS_DI TORCHES_IN_BOUNCE', 'rt_lights_di_bounce', 'RT_LIGHTS_DI_BOUNCE'),
@@ -503,6 +504,7 @@ $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'
                @('rt_di_spatial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_spatial', 'RT_DI_SPATIAL'),
                @('rt_di_shade', 'PATH_DI', 'rt_di_shade', 'RT_DI_SHADE'),
                @('rt_di_shade', 'PATH_DI DI_PAIR', 'rt_di_shade_pair', 'RT_DI_SHADE_PAIR'),
+               @('rt_di_shade', 'PATH_DI LOBE_SHARES', 'rt_di_shade_shares', 'RT_DI_SHADE_SHARES'),
                @('rt_di_gradient', 'PATH_DI DI_PAIR', 'rt_di_gradient', 'RT_DI_GRADIENT'))
 foreach ($di in $di_builds) { Remove-Item "$out\$($di[2]).h", "$out\$($di[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($rtxdi_found) {

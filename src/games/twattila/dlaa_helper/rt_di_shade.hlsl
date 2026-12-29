@@ -18,7 +18,9 @@
 // sum(L)]. The two together are the pixel's one pick, so K is 0 where a torch was
 // kept, and above 1 where the sun was.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_shade.h
-// -Vn RT_DI_SHADE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SHADE_OMM; both with -D DI_PAIR: RT_DI_SHADE_PAIR.
+// -Vn RT_DI_SHADE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SHADE_OMM; both with -D DI_PAIR: RT_DI_SHADE_PAIR;
+// with -D LOBE_SHARES: RT_DI_SHADE_SHARES, beside unified paths that carry the shine: a real torch and the sky leave the matte light what the
+// surface's shine leaves of theirs, each by its own direction (DiMatteLeft).
 #define TW_POINT_LIGHT_PARTS
 #define SMOKE_READ  // this pass's rays may meet the smoke: never beside LAST_SCENE_PASS
 #include "./rt_scene.hlsli"
@@ -26,6 +28,52 @@
 #include "./rt_light_tiles.hlsli"
 #include "./rt_di_surface.hlsli"
 #include "./rt_rtxdi_bridge.hlsli"
+
+#if defined(LOBE_SHARES)
+#include "./rt_lobe_normal.hlsli"
+#include "./rt_lobe_shares.hlsli"
+
+// What a surface's shine leaves of the matte light from `toward`, over Lambert's: the paths' first surface's own number (rt_rtxdi_pt_bridge.hlsli
+// PtMatteValue). The view's half is one for paths, torches and sky, about the shine's normal by the pixel's plane (RAB_GetGBufferSurface); the
+// light's half stands about the direct light's drawn normal, the paths' about their bent one [OURS OP-688]. The sun's light is the game's own draw.
+// `wrapped`: a torch's light, which goes past skin's terminator; the sky's does not.
+// [NV: vk_gltf_renderer 2026.12 gltf_pathtrace.slang:593-634, bsdf.h.slang:533-547, :651-655: one form for every light]
+float3 DiMatteLeft(uint2 pixel, RAB_Surface surface, float3 toward, bool wrapped) {
+  const TwPointLightSurface lit = DiLightSurface(surface.texel, surface.position);
+  const bool skin = lit.model == TW_POINT_LIGHT_SKIN;
+  const float3 f0 = lit.channel_2.w * (skin ? (float3)1.f : lit.channel_3.rgb);
+  if (!any(f0 > 0.f)) return 1.f;
+  const float3 eye = normalize(sun[uint2(1, 0)].xyz - surface.position);
+  float3 plane = surface.face.normal;
+  if (all(plane == 0.f)) {
+    const float4 position = float4(surface.position, surface.depth);
+    const Neighbours neighbours = LoadNeighbours(int2(pixel));
+    plane = SurfaceNormalOf(int2(pixel), position, neighbours);
+    if (!PlaneTrusted(position, plane, neighbours, true)) plane = 0.f;
+  }
+  const float view_cosine = saturate(dot(LobeNormal(surface.normal, plane, eye), eye));
+  const float3 colour = TwPointLightMatteColour(lit);
+  const float roughness = GlossRoughness(lit.channel_1.w);
+  const float alpha = roughness * roughness;
+  const float2 shares = LobeShares(view_cosine, alpha);
+  const MaterialSplit split = MaterialSplitOf(MaterialBrightness(colour), f0, roughness, shares);
+  if (skin && wrapped) {
+    // [OURS OP-689] Skin's wrapped light goes past the terminator, where the light's half would end it: the mean over all directions
+    // [NV: vk_gltf_renderer 2026.12 bsdf_ambient.h.slang:43-44]. Its colour is whole, so nothing is put back.
+#if MATTE_FORM == 0
+    return 1.f - MaterialShineAll(split.f0, split.f90, shares);
+#else
+    return 1.f;
+#endif
+  }
+  const float cosine = dot(surface.normal, toward);
+  float3 left = MaterialMatteBehind(split, view_cosine);
+  if (cosine >= 0.f) {
+    left = MaterialMatteFront(split, LobeShares(saturate(cosine), alpha), colour, alpha, surface.normal, eye, toward);
+  }
+  return left * (skin ? 1.f : MaterialMatteWhole(split));  // skin's colour is whole
+}
+#endif
 
 #if defined(DI_PAIR)
 RWTexture2D<float4> pair_diffuse : register(u120);   // the matte light, metres to the light's picked point (0: no light)
@@ -71,11 +119,19 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
 // The sky's light arriving at a pixel (di_sky). `kept`, `weight`: as StoreSun's; a torch or the sun kept: 0. The exact ray is the module's own
 // first one, from its start (DiSkyStart), asked in its order (rt_rtxdi_pt_bridge.hlsli: grass near the start, then the surfaces).
 void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weight) {
+#if defined(LOBE_SHARES)
+  const bool in_memory = RAB_IsSurfaceValid(surface);  // before a surface without a memory is made
+#endif
   float3 start = DiStartToward(surface, kept.direction, true);
   float3 direction = kept.direction;
   float3 arriving = 0.f;
   if (RAB_IsSurfaceValid(surface)) {
-    if (kept.light == SKY_LIGHT && weight > 0.f) arriving = SkyArriving(surface, direction) / kept.solid_angle_pdf * weight;
+    if (kept.light == SKY_LIGHT && weight > 0.f) {
+      arriving = SkyArriving(surface, direction) / kept.solid_angle_pdf * weight;
+#if defined(LOBE_SHARES)
+      arriving *= DiMatteLeft(pixel, surface, direction, false);
+#endif
+    }
   } else if (positions[pixel].w > 0.f) {
     // A surface without a memory takes one ray of its own, as it does for the sun (StoreSun).
     const float4 position = positions[pixel];
@@ -116,7 +172,12 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
   if (any(arriving > 0.f) && (di_flags & DI_SMOKE) != 0u) {
     arriving *= SmokeAlong(start, direction, 1.0e4f * 1.001f, start - direction * distance(start, sun[uint2(1, 0)].xyz), SMOKE_FAINT, Random(uint4(pixel, frame, DIM_SMOKE_TORCH)));
   }
+#if defined(LOBE_SHARES)
+  // w 1: what the shine leaves is in (rt_pt_final.hlsl) [OURS OP-690]; a surface without a memory has the short form there.
+  di_sky[pixel] = float4(DiRounded(DiKept(arriving), false), in_memory ? 1.f : 0.f);
+#else
   di_sky[pixel] = float4(DiRounded(DiKept(arriving), false), 0.f);
+#endif
 }
 
 // The pixel's DI light into the addon's textures, the one place they are written (DI_PAIR leaves this
@@ -210,6 +271,10 @@ void main(uint3 id : SV_DispatchThreadID) {
           float3 matte, shine;
           DiLight(surface.texel, surface.position, torch, light_sample.position, matte, shine);
           if (shine_hidden) shine = 0.f;
+#if defined(LOBE_SHARES)
+          // Also where the shine is hidden: a plant's triangle hides the lobe, not what the material is.
+          if ((di_flags & DI_NVIDIA_SHINE) != 0u) matte *= DiMatteLeft(id.xy, surface, normalize(light_sample.position - surface.position), true);
+#endif
           light = TorchSampleKept(matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * reaching) + TorchSampleKept(shine * reaching);
         } else if (shine_hidden) {
           float3 matte, shine;

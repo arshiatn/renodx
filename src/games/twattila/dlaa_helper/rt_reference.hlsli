@@ -949,12 +949,35 @@ float3 RefStartToward(float3 origin, RefPrimaryStart primary, float3 direction) 
   return UnderTriangle(primary.face, direction) ? primary.behind : origin;
 }
 
+// What the first surface's shine leaves of the matte light from a direction (REF_UNIFIED_HITS), for the draws and for REF_DIRECT's lights, as the
+// unified path tracer's first surface has it (rt_rtxdi_pt_bridge.hlsli PtMatteValue).
+struct RefShares {
+  bool on;
+  MaterialSplit split;
+  float3 colour;
+  float3 normal;  // the matte light's own, unturned: a direction's sign picks the front or the light through from behind
+  float3 eye;
+  float alpha;
+  float view;
+};
+static const RefShares REF_NO_SHARES = (RefShares)0;
+float3 RefMatteLeft(RefShares shares, float3 direction) {
+  if (!shares.on) return 1.f;
+  float3 left = MaterialMatteBehind(shares.split, shares.view);
+  const float cosine = dot(direction, shares.normal);
+  if (cosine >= 0.f) {
+    left = MaterialMatteFront(shares.split, LobeShares(saturate(cosine), shares.alpha), shares.colour, shares.alpha, shares.normal, shares.eye, direction);
+  }
+  return left * MaterialMatteWhole(shares.split);
+}
+
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; `whole`: all of them, in
 // `full`; else the paths' first 32 of b4's, `same_route` without the cells): the game's falloff by LightArriving, RefLightReaches' ray
 // (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre). A real torch
 // with `on_disk` is a sphere, REF_LIGHT_DISK set or not: RefRealPoint's point. A ray starts at `surface`, or `behind` it (RefFromBehind).
 // With `primary` what the draw gave a pixel's own surface counts: a light under a solid's triangle gives nothing, a plant's comes from the far side.
-float3 RefLights(float3 surface, float3 behind, float3 face, float3 normal, bool whole, bool on_disk, float2 u, RefPrimaryStart primary, inout uint overflow) {
+// `shares`: what the surface's shine leaves of a real torch's; a lamp of the game's look stays whole, as in the helper (rt_di_shade.hlsl).
+float3 RefLights(float3 surface, float3 behind, float3 face, float3 normal, bool whole, bool on_disk, float2 u, RefPrimaryStart primary, RefShares shares, inout uint overflow) {
   float3 total = 0.f;
   const uint count = whole ? REF_WHOLE_COUNT : min(light_count, 32u);
   [loop]
@@ -970,6 +993,7 @@ float3 RefLights(float3 surface, float3 behind, float3 face, float3 normal, bool
       arriving = RefArriving(whole, index, surface, normal, direction, light_distance);
     }
     if (all(arriving <= 0.f) || UnderFace(primary.face, direction)) continue;
+    if (shares.on && RefReal(whole, index)) arriving *= RefMatteLeft(shares, direction);
     const float3 place = surface + direction * light_distance;
     float3 start = RefFromBehind(face, direction) ? behind : surface;
     if (any(primary.face.normal != 0.f)) {  // aimed again from where the ray leaves
@@ -986,12 +1010,12 @@ float3 RefLights(float3 surface, float3 behind, float3 face, float3 normal, bool
   return total;
 }
 float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
-  return RefLights(surface, surface, 0.f, normal, whole, on_disk, u, REF_NO_PRIMARY, overflow);
+  return RefLights(surface, surface, 0.f, normal, whole, on_disk, u, REF_NO_PRIMARY, REF_NO_SHARES, overflow);
 }
 
 // Every local light's at the surface RefPrimary met: a sheet's (ref_seen_share) on both its sides, as a hit's (RefEmitted).
-float3 RefFirstLights(float3 front, float3 behind, float3 face, float3 normal, bool whole, bool on_disk, float2 u, RefPrimaryStart primary, inout uint overflow) {
-  const float3 before = RefLights(front, behind, face, normal, whole, on_disk, u, primary, overflow);
+float3 RefFirstLights(float3 front, float3 behind, float3 face, float3 normal, bool whole, bool on_disk, float2 u, RefPrimaryStart primary, RefShares shares, inout uint overflow) {
+  const float3 before = RefLights(front, behind, face, normal, whole, on_disk, u, primary, shares, overflow);
   if (ref_seen_share <= 0.f) return before;
   // The drawn triangle asked from its other side, whose own start is `primary`'s behind [NV: RTXDI FullSample RAB_Surface.hlsli:316, by both normals on one side].
   RefPrimaryStart other = primary;
@@ -999,7 +1023,7 @@ float3 RefFirstLights(float3 front, float3 behind, float3 face, float3 normal, b
   other.behind = front;
   float3 there = front;
   if (any(primary.face.normal != 0.f) && !primary.at_place) there = primary.behind;
-  return (1.f - ref_seen_share) * before + ref_seen_share * RefLights(there, behind, face, -normal, whole, on_disk, u, other, overflow);
+  return (1.f - ref_seen_share) * before + ref_seen_share * RefLights(there, behind, face, -normal, whole, on_disk, u, other, shares, overflow);
 }
 
 // The direct light arriving at a texel's own surface (the variants `lout`, `sun`, `torches`): a point of the sun's disk (`with_sun`), every
@@ -1025,7 +1049,7 @@ float3 RefSurfaceLight(float3 front, float3 behind, float3 face, float3 normal, 
     sun_share *= max(dot(sun_normal, toward_sun), 0.f);
 #endif
   }
-  if (with_lights && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefFirstLights(front, behind, face, normal, true, true, u, primary, overflow);
+  if (with_lights && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefFirstLights(front, behind, face, normal, true, true, u, primary, REF_NO_SHARES, overflow);
   return arriving;
 }
 
