@@ -61,7 +61,7 @@
 // signals the next value and presents (the proxy adds its frame there, on this queue). XeSS copies its inputs in that list;
 // FSR's prepare pass reads depth and motion in it, but it reads the HUD-less image at the present, after the game may have
 // written the next one: hence the copy. With the HUD's own opacity (Shared::fg_hud_alpha) FSR gets the HUD-less image as its frame
-// and the HUD as a picture of its own, which its chain lays over the rendered and the generated frames [AMD: FidelityFX SDK 2.4.0
+// and the HUD as a picture of its own (two, in turn), which its chain lays over the rendered and the generated frames [AMD: FidelityFX SDK 2.4.0
 // frame-interpolation-api.md "UI Composition", its second way; sample fsrapirendermodule.cpp:1870-1886]. The chain is made beside the requests (a cold start is long, and over 20 s the addon
 // would give up on the helper): the game's own image shows until then, and whenever a size or format needs a new chain.
 namespace twattila::dlaa_helper {
@@ -227,32 +227,43 @@ class ProxyFrameGeneration12 {
           .SampleDesc = {.Count = 1},
           .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
       };
-      // The HUD's own picture and its pass (fg_ui.cs_6_0.hlsl FG_UI_COLOUR). Not to be had: FSR's other way, below.
+      // The HUD's own pictures and their pass (fg_ui.cs_6_0.hlsl FG_UI_COLOUR). Not to be had: FSR's other way, below.
       if (version >= dlaa_bridge::FG_HUD_ALPHA_VERSION && shared.fg_hud_alpha != 0) {
         const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.CS = {.pShaderBytecode = FG_UI_COLOUR, .BytecodeLength = sizeof(FG_UI_COLOUR)}};
-        const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 4,
+        const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = UI_TABLE * static_cast<UINT>(ui_.size()),
                                                       .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-        if (open(shared.fg_hud_alpha, IID_PPV_ARGS(hud_alpha_.GetAddressOf()))
-            && SUCCEEDED(device_->CreateRootSignature(0, FG_UI_COLOUR, sizeof(FG_UI_COLOUR), IID_PPV_ARGS(ui_signature_.ReleaseAndGetAddressOf())))
-            && SUCCEEDED(device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(ui_pipeline_.ReleaseAndGetAddressOf())))
-            && SUCCEEDED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(ui_heap_.ReleaseAndGetAddressOf())))
-            && SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
-                                                          IID_PPV_ARGS(ui_.GetAddressOf())))) {
+        bool made = open(shared.fg_hud_alpha, IID_PPV_ARGS(hud_alpha_.GetAddressOf()))
+                    && SUCCEEDED(device_->CreateRootSignature(0, FG_UI_COLOUR, sizeof(FG_UI_COLOUR), IID_PPV_ARGS(ui_signature_.ReleaseAndGetAddressOf())))
+                    && SUCCEEDED(device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(ui_pipeline_.ReleaseAndGetAddressOf())))
+                    && SUCCEEDED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(ui_heap_.ReleaseAndGetAddressOf())));
+        // Test switch: RENODX_TW_TEST_FG_HUD_PICTURE_REFUSED=<n>: no memory for the n-th picture (test/tw_maker_libraries).
+        const long test_refused = TestCallAt(L"RENODX_TW_TEST_FG_HUD_PICTURE_REFUSED");
+        for (size_t index = 0; made && index < ui_.size(); ++index) {
+          made = static_cast<long>(index) + 1 != test_refused
+                 && SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                               IID_PPV_ARGS(ui_[index].GetAddressOf())));
+        }
+        if (made) {
+          const UINT step = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
           D3D12_CPU_DESCRIPTOR_HANDLE place = ui_heap_->GetCPUDescriptorHandleForHeapStart();
-          for (ID3D12Resource* input : {frame_.Get(), hudless_.Get(), hud_alpha_.Get()}) {
-            device_->CreateShaderResourceView(input, nullptr, place);
-            place.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+          for (const auto& picture : ui_) {
+            for (ID3D12Resource* input : {frame_.Get(), hudless_.Get(), hud_alpha_.Get()}) {
+              device_->CreateShaderResourceView(input, nullptr, place);
+              place.ptr += step;
+            }
+            device_->CreateUnorderedAccessView(picture.Get(), nullptr, nullptr, place);
+            place.ptr += step;
           }
-          device_->CreateUnorderedAccessView(ui_.Get(), nullptr, nullptr, place);
         } else {
+          ui_ = {};
           reshade::log::message(reshade::log::level::warning,
-                                "[TW DLAA helper] FSR Frame Generation: the HUD's own picture could not be made: Smooth Battle Behind HUD does nothing.");
+                                "[TW DLAA helper] FSR Frame Generation: the HUD's own pictures could not be made (video memory full?): Smooth Battle Behind HUD does nothing.");
         }
       }
       desc.Format = format_;
       desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-      if (!ui_ && FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
-                                                          IID_PPV_ARGS(hudless_copy_.GetAddressOf())))) {
+      if (!ui_[0] && FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                             IID_PPV_ARGS(hudless_copy_.GetAddressOf())))) {
         Close();
         window_.Hide();
         return false;
@@ -264,11 +275,27 @@ class ProxyFrameGeneration12 {
   // The chain and window kept (made again at the next frame of another size or format).
   void Close() {
     WaitIdle();
+#if defined(RENODX_FSR_FG)
+    // AMD's chain composes on a thread and a queue of its own and can still read the HUD's picture there: taken back, and its presents waited
+    // for [AMD: frame-interpolation-api.md "Resource Lifetime"; ffx_api_framegeneration_dx12.h:85]. One still being made (maker_) has shown none.
+    if (ui_[0] && !maker_.joinable() && fsr_chain_ != nullptr) {
+      const ffxReturnCode_t waited = FfxCaught([&] {
+        const ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 none = {.header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12}};
+        if (const ffxReturnCode_t taken_back = fsr_.Configure(&fsr_chain_, &none.header); taken_back != FFX_API_RETURN_OK) return taken_back;
+        const ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12 presents = {.header = {.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12}};
+        return fsr_.Dispatch(&fsr_chain_, &presents.header);
+      });
+      // Not taken: the chain goes (its last reference waits for its presents) and the next present makes a new one.
+      if (waited != FFX_API_RETURN_OK) {
+        DestroyChain();
+      }
+    }
+#endif
     frame_.Reset();
     hudless_.Reset();
     hudless_copy_.Reset();
     hud_alpha_.Reset();
-    ui_.Reset();
+    ui_ = {};
     depth_.Reset();
     motion_xy_.Close();
     own_motion_xy_.Close();
@@ -428,17 +455,18 @@ class ProxyFrameGeneration12 {
     const bool reset = after_hidden_ || shared->reset != 0;
     after_hidden_ = !inputs;
     // FSR with the HUD as its own picture. Asked before anything is recorded: where AMD does not take it the frame keeps its HUD.
-    bool layered = hudless_valid && ui_;
+    bool layered = hudless_valid && ui_[0];
+    ID3D12Resource* const hud_picture = ui_[next_ui_].Get();
 #if defined(RENODX_FSR_FG)
     if (backend_ == dlaa_bridge::FG_BACKEND_FSR) {
       // Every frame: a registered picture lies over all frames, also while nothing is generated [AMD: frame-interpolation-api.md "UI
-      // Composition"], so a menu takes it back. AMD copies it at the present (its double buffering): the next frame may write it again.
+      // Composition"], so a menu takes it back. Without AMD's own copy, whose lack of memory it does not tell: its frames read this picture
+      // until their composition is done ["Resource Lifetime"]. The next present has this queue wait for that (FrameInterpolationSwapchainDX12.cpp
+      // :2187-2190), so the frame after the next may write it again: two pictures, as AMD's sample has them (fsrapirendermodule.cpp:1999).
       const ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 hud = {
           .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12},
-          .uiResource = (layered ? ffxApiGetResourceDX12(ui_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{}),
-          .flags = (layered ? static_cast<uint32_t>(FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA
-                                                    | FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING)
-                            : 0u),
+          .uiResource = (layered ? ffxApiGetResourceDX12(hud_picture, FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{}),
+          .flags = (layered ? static_cast<uint32_t>(FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA) : 0u),
       };
       if (const ffxReturnCode_t registered = FfxCaught([&] { return fsr_.Configure(&fsr_chain_, &hud.header); }); registered != FFX_API_RETURN_OK) {
         failure_ = std::format("its HUD picture was not taken (code {})", registered);
@@ -446,8 +474,8 @@ class ProxyFrameGeneration12 {
       }
     }
 #endif
-    // The draws' own opacity is this frame's; else the pass takes the difference of the two pictures alone. The layered way stays, so that
-    // AMD's second buffer is not made and freed in turn.
+    // The draws' own opacity is this frame's; else the pass takes the difference of the two pictures alone. The layered way stays: for the
+    // other one there is no copy of the HUD-less image.
     const bool own_opacity = layered && shared->fg_hud_alpha_written != 0;
     const auto now = std::chrono::steady_clock::now();
     const float frame_ms = (last_time_ == std::chrono::steady_clock::time_point{} ? 16.699656f : std::chrono::duration<float, std::milli>(now - last_time_).count());
@@ -472,7 +500,7 @@ class ProxyFrameGeneration12 {
       transition(motion, D3D12_RESOURCE_STATE_COMMON, input_state);
     }
     if (hudless_copy_) transition(hudless_copy_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (layered) transition(ui_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (layered) transition(hud_picture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (own_opacity) transition(hud_alpha_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     slot.list->ResourceBarrier(barrier_count, barriers.data());
     slot.list->CopyResource(target.Get(), (layered ? hudless_.Get() : frame_.Get()));
@@ -481,7 +509,9 @@ class ProxyFrameGeneration12 {
       slot.list->SetDescriptorHeaps(1, &heap);
       slot.list->SetComputeRootSignature(ui_signature_.Get());
       slot.list->SetPipelineState(ui_pipeline_.Get());
-      slot.list->SetComputeRootDescriptorTable(0, ui_heap_->GetGPUDescriptorHandleForHeapStart());
+      D3D12_GPU_DESCRIPTOR_HANDLE table = ui_heap_->GetGPUDescriptorHandleForHeapStart();
+      table.ptr += next_ui_ * UI_TABLE * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      slot.list->SetComputeRootDescriptorTable(0, table);
       // As fg_d3d12.hpp's: a difference past 2.5 of the format's steps is UI.
       const bool ten_bits = format_ == DXGI_FORMAT_R10G10B10A2_UNORM;
       const std::array<uint32_t, 6> constants = {width_, height_, std::bit_cast<uint32_t>(2.5f / (ten_bits ? 1023.f : 255.f)), 0u,
@@ -669,6 +699,8 @@ class ProxyFrameGeneration12 {
           const char* hud = "";
           if (layered) {
             hud = (own_opacity ? ", HUD laid over by its own opacity" : ", HUD laid over");
+          } else if (hudless_valid && hud_alpha_ && !ui_[0]) {
+            hud = ", its HUD pictures could not be made";
           }
           status_ = std::format("AMD FSR Frame Generation {}: {}{}{}{}{}", (provider.versionName != nullptr ? provider.versionName : "?"), frames, no_hudless, hud,
                                 (chain_infinite_far_ ? ", infinite depth" : ""), started_);
@@ -717,6 +749,9 @@ class ProxyFrameGeneration12 {
     synced_ = SUCCEEDED(presented) && interval != 0;
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
+      if (layered) {
+        next_ui_ = (next_ui_ + 1) % ui_.size();
+      }
       window_.Show();
     } else if (++failed_presents_ >= FAILED_PRESENTS_LIMIT && !Lost()) {
       // Not a GPU reset (main.cpp replaces the device): the game's own image, not a frozen window over it.
@@ -808,6 +843,7 @@ class ProxyFrameGeneration12 {
   // [AMD: FidelityFX SDK 2.4.0 frame-interpolation-swap-chain.md "Backbuffer Count"].
   static constexpr UINT FSR_BUFFER_COUNT = 2;
   static constexpr UINT XESS_BUFFER_COUNT = 3;
+  static constexpr UINT UI_TABLE = 4;  // fg_ui.cs_6_0.hlsl's descriptors: three pictures read, one written
   static constexpr uint32_t FAILED_PRESENTS_LIMIT = 60;
   // Test switch: every Present fails (fg_bridge_test: Auto moves on).
   inline static const bool TEST_PRESENT_FAILS = GetEnvironmentVariableW(L"RENODX_TW_TEST_FG_PROXY_PRESENT_FAILS", nullptr, 0) != 0;
@@ -1067,12 +1103,13 @@ class ProxyFrameGeneration12 {
   uint32_t version_ = 0;    // the addon's bridge version
   UINT fsr_present_count_ = 0;  // at the last status line
 
-  // The addon's objects, FSR's copy of the HUD-less image, or the HUD's own picture in its place (null: none) and its pass.
+  // The addon's objects, FSR's copy of the HUD-less image, or the HUD's own pictures in its place (both, or none) and their pass.
   ComPtr<ID3D12Resource> frame_;
   ComPtr<ID3D12Resource> hudless_;
   ComPtr<ID3D12Resource> hudless_copy_;
   ComPtr<ID3D12Resource> hud_alpha_;  // Shared::fg_hud_alpha (null: none)
-  ComPtr<ID3D12Resource> ui_;
+  std::array<ComPtr<ID3D12Resource>, 2> ui_;
+  size_t next_ui_ = 0;  // the one the next frame writes
   ComPtr<ID3D12RootSignature> ui_signature_;
   ComPtr<ID3D12PipelineState> ui_pipeline_;
   ComPtr<ID3D12DescriptorHeap> ui_heap_;

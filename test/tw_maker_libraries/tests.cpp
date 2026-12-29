@@ -10,14 +10,19 @@
 // U3 Log Details: AMD's checking flag and message function are set with it and not without it.
 // X1 XeSS, the exposure gone while its kernels were built: a second context, built with the flags it is started with.
 // X2 the exposure as at the build: one context.
-// G1 FSR's chain has two pictures. G2 with the HUD's opacity: its own picture is registered (premultiplied, AMD's double buffering), no
-//    HUD-less one beside it; laid over the HUD-less image it gives the frame within 1 ten-bit step; its alpha is the opacity where that
+// G1 FSR's chain has two pictures. G2 with the HUD's opacity: its own picture is registered (premultiplied, without AMD's double buffering:
+//    two of ours in turn), no HUD-less one beside it; laid over the HUD-less image it gives the frame within 1 ten-bit step; its alpha is the opacity where that
 //    is not 0; the chain's own picture is the HUD-less image, in a menu and without the opacity the frame. G3 a frame whose opacity was not written: the picture stays, its alpha is the difference's (1 on the solid text).
-// G4 a menu's frame: an empty one is registered. G5 a set without the opacity: the HUD-less image, no picture.
-// G6 a throw of AMD's in Configure, in the call back's dispatch and in both DestroyContext: an answer with code 3, the process lives.
+// G4 a menu's frame: an empty one is registered. G5 another set: an empty one is registered and AMD's presents are waited for before the
+//    pictures go; without the opacity: the HUD-less image, no picture.
+// G6 a throw of AMD's in Configure, in the call back's dispatch and in both DestroyContext: an answer with code 3, the process lives; in the
+//    wait for its presents: the chain is made anew.
+// G7 no memory for the second picture (RENODX_TW_TEST_FG_HUD_PICTURE_REFUSED): the HUD-less image, no picture registered, the chain's own
+//    picture is the frame, and the menu's line says it.
 // Planted faults (run.ps1 -Overlay, -Defines), each must be red: the motion not copied (U1), CONTROL_XESS_FLAGS_DIFFER (X1), Configure
 // without FfxCaught (G6), three pictures (G1), the layer left out (G2), the frame in the chain in place of the HUD-less image (G2), the HUD's
-// picture named in another state (G2), the motion's scale left at 0 (U1).
+// picture named in another state (G2), the motion's scale left at 0 (U1), the same HUD picture each frame (G2), AMD's double buffering asked
+// for (G2), no wait before the pictures go (G5), the refusal overlooked (G7), the wait's throw passed over (G6).
 // tests.exe [child <u | x | g>]: exit code = the parts that failed as bits (u 1, x 2, g 4), 16 not run.
 #include <windows.h>
 #include <d3d12.h>
@@ -456,7 +461,7 @@ void Generation() {
     REQUIRE(SUCCEEDED(maker->chain->GetBuffer((maker->chain->GetCurrentBackBufferIndex() + maker->pictures - 1) % maker->pictures, IID_PPV_ARGS(&picture))));
     Check(Read(picture.Get(), maker->queue).bytes == wanted.bytes, what);
   };
-  constexpr uint32_t HUD_FLAGS = FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA | FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING;
+  constexpr uint32_t HUD_FLAGS = FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA;
 
   shared->fg_hud_alpha = hud_alpha;
   REQUIRE(generation->Open(*shared, bridge_api::VERSION));
@@ -467,6 +472,14 @@ void Generation() {
         "G2 the HUD's picture registered with flags " + std::to_string(maker->hud_flags) + " in state " + std::to_string(maker->hud_state) + ", the HUD-less image " + (maker->hudless ? "beside it" : "not"));
   compose([&](size_t at) { return opacity.bytes[at] != 0 ? opacity.bytes[at] / 255. : -1.; }, "G2 the HUD's picture");
   presented_is(hudless, "G2 the chain's own picture is the HUD-less image");
+  std::array<ID3D12Resource*, 3> in_turn = {maker->hud};
+  for (size_t index = 1; index < in_turn.size(); ++index) {
+    present(1);
+    in_turn[index] = maker->hud;
+  }
+  Check(in_turn[1] != nullptr && in_turn[1] != in_turn[0] && in_turn[2] == in_turn[0], "G2 two pictures in turn");
+  present(1);
+  compose([&](size_t at) { return opacity.bytes[at] != 0 ? opacity.bytes[at] / 255. : -1.; }, "G2 the other picture");
   shared->fg_hud_alpha_written = 0;
   present(1);
   compose([&](size_t at) { return opacity.bytes[at] == 255 && at % WIDTH % 7 == 0 ? 1. : -1.; }, "G3 no opacity written");
@@ -478,17 +491,36 @@ void Generation() {
   presented_is(frame, "G4 the chain's own picture is the frame");
   shared->fg_inputs = 1;
   shared->fg_hudless_valid = 1;
+  present(1);
+  const bool registered = maker->hud != nullptr;
+  const uint32_t waits = maker->waits;
   shared->fg_hud_alpha = 0;
   REQUIRE(generation->Open(*shared, bridge_api::VERSION));
+  Check(registered && maker->hud == nullptr && maker->waits == waits + 1, "G5 the picture is taken back and AMD's presents are waited for before it goes");
   present(2);
   Check(maker->hud == nullptr && maker->hudless, "G5 without the opacity: the HUD-less image, no picture");
   presented_is(frame, "G5 the chain's own picture is the frame");
+  shared->fg_hud_alpha = hud_alpha;
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_HUD_PICTURE_REFUSED", L"2");
+  REQUIRE(generation->Open(*shared, bridge_api::VERSION));
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_HUD_PICTURE_REFUSED", nullptr);
+  const bool shown_without = present(31);
+  Check(shown_without && maker->hud == nullptr && maker->hud_flags == 0 && maker->hudless, "G7 no memory for the second picture: the HUD-less image, no picture");
+  Check(generation->Status().find("its HUD pictures could not be made") != std::string::npos, "G7 the menu's line: " + generation->Status());
+  presented_is(frame, "G7 the chain's own picture is the frame");
+  REQUIRE(generation->Open(*shared, bridge_api::VERSION));
+  present(1);
+  Check(maker->hud != nullptr && !maker->hudless, "G7 the next set with memory for both: the HUD's picture again");
   maker->throws = true;
   std::printf("G6 AMD throws from here on: a missing PASS line below = the process ended\n");
   const uint32_t answer = maker->generate();
   const bool shown = present(31);
   Check(answer == 3u && shown && generation->Status().find("(code 3)") != std::string::npos,
         "G6 the call back's dispatch answers " + std::to_string(answer) + " (3); Configure: " + generation->Status());
+  const uint32_t chains = maker->chains;
+  REQUIRE(generation->Open(*shared, bridge_api::VERSION));
+  const bool shown_again = present(1);
+  Check(shown_again && maker->chains == chains + 1, "G6 the wait for its presents throws: " + std::to_string(maker->chains - chains) + " new chain (1)");
   generation.reset();
   Check(true, "G6 both ends came back");
   maker->throws = false;

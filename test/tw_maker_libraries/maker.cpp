@@ -57,6 +57,7 @@ __declspec(dllexport) ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxC
         || FAILED(chain->QueryInterface(IID_PPV_ARGS(create->swapchain)))) {
       return FFX_API_RETURN_ERROR;
     }
+    ++maker.chains;
     maker.chain = *create->swapchain;
     maker.queue = create->gameQueue;
   }
@@ -113,6 +114,7 @@ __declspec(dllexport) ffxReturnCode_t ffxDispatch(ffxContext*, const ffxDispatch
     return FFX_API_RETURN_OK;
   }
   ThrowWhereAsked();
+  if (desc->type == FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12 && maker.hud == nullptr) ++maker.waits;
   return FFX_API_RETURN_OK;
 }
 
