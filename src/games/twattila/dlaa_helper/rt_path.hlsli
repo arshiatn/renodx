@@ -39,7 +39,7 @@ static bool probe_running = false;
 #endif
 
 // The Light Bounce's builds whose paths are each pixel's own, for a denoiser that takes them as they come (Ray Reconstruction): Bounced Light
-// Distance can end them at the first surface they meet (past_bounce_range). Not with ReSTIR GI or ReSTIR PT, whose neighbours would
+// Distance can end them at the first surface they meet (past_bounce_range). [OURS: not with ReSTIR GI or ReSTIR PT, whose neighbours would
 // carry light over the edge; NVIDIA has no program with both.]
 #if defined(PATH_ROULETTE) && !defined(GI_RTXDI) && !defined(NRD_HIT_CLAMP) && !defined(PATH_TEST_ROWS)
 #define BOUNCE_CAMERA_RANGE
