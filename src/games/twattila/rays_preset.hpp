@@ -117,7 +117,7 @@ inline const Values RAYS_PRESET = {
     {"PathTracingBounces", 1.f},
     {"RayTracedReflections", 1.f},
     {"RayTracedReflectionSamples", 1.f},
-    {"RayTracedReflectionReuse", 0.f},  // not Own ReSTIR (2): its weight is wrong
+    {"RayTracedReflectionReuse", 0.f},  // Off
     {"RayTracedWaterReflections", 1.f},
     {"RayTracedWaterSteady", 1.f},
 #if !defined(RENODX_TW_TRACED_GI_FORM)

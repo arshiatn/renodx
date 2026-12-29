@@ -7,11 +7,13 @@
   The first was never NVIDIA's or Bend's, the other two never reached a banner in this game. The ray-traced Coloured Shadows stay.
 - Changed (64-bit): **Path-Traced Reflection Occlusion** and **Ray-Traced Specular Occlusion** are gone. While Global Illumination is
   ray-traced or path-traced, corners always mirror less sky, in full, as NVIDIA does it. With any other Global Illumination the Ambient
-  Occlusion you picked darkens the reflections; ray-traced reflections need none. (Not run in game.)
+  Occlusion you picked darkens the reflections; ray-traced reflections need none. If you had it lower or off, corners get
+  darker reflections and it costs a little. (Not run in game.)
 - Changed (64-bit): **Ray-Traced AO Rate** has two steps: Every pixel and Half Resolution (NVIDIA). A saved Quarter becomes Half Resolution:
   as many rays at 100% render scale, fewer and faster below it.
 - Changed (64-bit): **Grass Shadow Range** is gone: Grass Ray Tracing Range alone says how far grass counts, for reflections and bounced
-  light too. If you had set a Grass Shadow Range, grass casts shadows at every distance again, which is slower.
+  light too. If you had set a Grass Shadow Range, grass casts shadows as far as Grass Ray Tracing Range says again (0 m: at every distance),
+  which is slower.
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
   cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
   or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
@@ -90,7 +92,7 @@
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m),
   Water Caustics 0.5 (was 1; 32-bit), Ray-Traced Shadow Softness, Rarer Objects in the
-  Rays on (64-bit), and SHaRC, Own Sky Rays and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
+  Rays on (64-bit), and SHaRC and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
@@ -268,14 +270,16 @@
   game.)
 - Changed (64-bit): **Short Ray Light Fix** is gone. SHaRC Radiance Cache, on by default, does this already.
 - Changed (64-bit): **Water Ray Reconstruction Guide** is gone: always NVIDIA's.
-- **Rays a Pixel**: its rows for Ray-Traced AO, Reflections and Global Illumination show only where their number counts.
+- **Rays a Pixel**: Ray-Traced AO's row hides without Ray-Traced AO and while traced Global Illumination brings the sky's light, Global
+  Illumination's without traced Global Illumination and with ReSTIR PT, Reflections' where ReSTIR PT with Ray Reconstruction makes them too.
 - Changed (64-bit): **Fast MSAA** shows only with the game's MSAA on.
 - **Shader Execution Reordering**, **Opacity Micromaps (Leaves)**, its GPU Baking and **Fast Leaf Shadows** show only on cards and drivers
   that can do them.
 - Fixed: **Opacity Micromaps (Leaves)** was grey with ray-traced reflections alone, which use them too.
-- Removed, in every game: **Lean ReSTIR Reuse**, **Near ReSTIR Reuse**, **Bounce History Check**, **Own Sky Rays**, the Off step of
-  **Balanced ReSTIR Light** and the Own ReSTIR step of **Reflection Reuse**. NVIDIA's ReSTIR GI, already the default, does their work.
-- **Grass Shadow Fix** is gone, in every game: soft grass shadows always take the nearest blade, as with the row off. A saved On is ignored.
+- Removed, in every game but Shogun 2 and Ryse: **Lean ReSTIR Reuse**, **Near ReSTIR Reuse**, **Bounce History Check**, **Own Sky Rays**,
+  the Off step of **Balanced ReSTIR Light** and the Own ReSTIR step of **Reflection Reuse**. NVIDIA's ReSTIR GI, already the default, does their work.
+- **Grass Shadow Fix** is gone, in every game: soft grass shadows always take the nearest blade, as with the row off. A saved On is
+  ignored: a little slower, more exact.
 
 ## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)
 
