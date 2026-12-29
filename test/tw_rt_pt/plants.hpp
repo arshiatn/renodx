@@ -71,7 +71,7 @@ class PlantTest : private ShineTest {
     faulty("FAULT_SHINE_UNDER_ITS_HORIZON", {{bridge, "if (!sends) ray_sample.brdfTimesNoL = 0.f;", ""}}, [](size_t material, uint32_t, bool shine) { return !shine && material == ROUGH; }, sky);
     faulty("FAULT_SHINE_RULED_AS_MATTE", {{bridge, "(!lobes.mirror && PtShineClearOfFace(surface, direction))", "(!lobes.mirror && PtClearOfFace(surface, direction))"}},
            [](size_t material, uint32_t leaf, bool shine) { return shine && material != MIRROR && leaf != FROM_BEHIND; }, sky);
-    faulty("FAULT_MATTE_ABOUT_THE_SHINES", {{bridge, "shares.density = lobes.matte * PtMatteShare(surface, cosine)", "shares.density = lobes.matte * PtMatteShare(surface, light.z)"}, {bridge, "PtMatteValue(surface, cosine)", "PtMatteValue(surface, light.z)"}},
+    faulty("FAULT_MATTE_ABOUT_THE_SHINES", {{bridge, "shares.density = lobes.matte * PtMatteShare(surface, cosine)", "shares.density = lobes.matte * PtMatteShare(surface, light.z)"}, {bridge, "PtMatteValue(surface, lobes, direction, cosine)", "PtMatteValue(surface, lobes, direction, light.z)"}},
            [](size_t, uint32_t, bool shine) { return !shine; }, sky);
     faulty("FAULT_MIRROR_ABOUT_THE_MATTES", {{bridge, "direction = reflect(-surface.view_direction, surface.shine_normal);", "direction = reflect(-surface.view_direction, surface.normal);"}},
            [](size_t material, uint32_t leaf, bool shine) { return shine && material == MIRROR && leaf != FROM_BEHIND; }, sky);
@@ -210,6 +210,7 @@ class PlantTest : private ShineTest {
     picture.more_defines = {"PICTURE_FLAT", "PICTURE_LEAVES"};
     struct Tile {
       size_t pixels = 0;
+      double expected_matte = 0.;
       double expected_shine = 0.;
       std::vector<double> matte;
       std::vector<double> shine;
@@ -232,6 +233,7 @@ class PlantTest : private ShineTest {
         const std::vector<Row4> normals = picture.Normals();
         const std::vector<uint8_t> roughness = picture.Roughness();
         const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
+        const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
         const Vector plane = {0., 0., -1.};
         const auto tile_at = [&](size_t pixel) {
           if (positions[pixel][3] <= 0.f || normals[pixel][3] != 2.f) return TILES;
@@ -252,10 +254,12 @@ class PlantTest : private ShineTest {
             const double length = std::sqrt(Dot(view, view));
             for (double& part : view) part /= length;
             view = Laid(plane, view);
-            known->second = SentBy(Taken(Laid(plane, Of(normals[summed])), view), view, roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), 400, [](const Vector&) { return 1.; });
+            known->second = SentBy(Taken(Laid(plane, Of(normals[summed])), view), view, roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), albedo[summed][1] / 255., 400, [](const Vector&) { return 1.; });
           }
           tile_of[pixel] = tile;
           ++tiles[tile].pixels;
+          // Its sky and room are 1, all round the leaf's own normal: the view's half of what the shine leaves is all that stays.
+          tiles[tile].expected_matte += known->second.left;
           // A mirror's path goes on for one bounce more.
           tiles[tile].expected_shine += (at.whole ? known->second.shine : known->second.look) * (at.room ? at.Light((tile % MATERIALS.size() == MIRROR) ? 2 : 1) : SKY);
         }
@@ -274,7 +278,7 @@ class PlantTest : private ShineTest {
         tiles[tile].shine.push_back(shine[tile]);
       }
       ++seeds;
-      if (at.mutant.empty() && seeds % 16 == 0 && std::ranges::all_of(tiles, [](const Tile& tile) { return MeanOf(tile.matte).error <= NOISE * static_cast<double>(tile.pixels) && MeanOf(tile.shine).error <= NOISE * tile.expected_shine; })) break;
+      if (at.mutant.empty() && seeds % 16 == 0 && std::ranges::all_of(tiles, [](const Tile& tile) { return MeanOf(tile.matte).error <= NOISE * tile.expected_matte && MeanOf(tile.shine).error <= NOISE * tile.expected_shine; })) break;
     }
     size_t places = 0;
     size_t caught = 0;
@@ -286,7 +290,7 @@ class PlantTest : private ShineTest {
         continue;
       }
       for (const bool shine : {false, true}) {
-        const double expected = shine ? tiles[tile].expected_shine : static_cast<double>(tiles[tile].pixels);  // the matte light's sky and room are 1, all round
+        const double expected = shine ? tiles[tile].expected_shine : tiles[tile].expected_matte;
         const Mean mean = MeanOf(shine ? tiles[tile].shine : tiles[tile].matte);
         const double share = mean.value / expected;
         const double error = mean.error / expected;

@@ -37,6 +37,7 @@
 
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
+#include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../../src/games/twattila/hit_textures.h"
 #include "../tw_haze_curve.hpp"
@@ -637,6 +638,8 @@ class Picture {
         {"guide_roughness", texture(guide_roughness_)},
         {"picture_roughness", texture(guide_roughness_)},
         {"specular_f0", texture(specular_f0_)},
+        {"specular_f0_guide", texture(specular_f0_)},  // rt_path.hlsli's name for it
+        {"reflect_lobe_weight", texture(lobe_weight_)},
         {"picture_f0", texture(specular_f0_)},
         {"reflection", texture(reflection_)},
         {"specular_hit_distance", texture(hit_distance_)},
@@ -910,6 +913,9 @@ class Picture {
     guide_albedo_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT);
     guide_roughness_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8_UNORM);
     specular_f0_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+    namespace lobes = twattila::dlaa_helper::lobe_weight;
+    lobe_weight_ = gpu_->Texture(lobes::SIZE, lobes::SIZE, DXGI_FORMAT_R16G16_UNORM);
+    gpu_->Fill(lobe_weight_.Get(), 0, lobes::TEXELS.data(), 4);
     reflection_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     hit_distance_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
     bounce_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -1085,7 +1091,7 @@ class Picture {
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
   ComPtr<ID3D12Resource> moving_leaves_, position_pool_, scene_vertices_, cluster_sets_;  // MOVING_LEAVES' (BuildMovingLeaves)
   ComPtr<ID3D12Resource> vertices_, records_, kept_light_, sun_, fog_sky_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
-  ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
+  ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, lobe_weight_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;
