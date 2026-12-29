@@ -15,11 +15,12 @@ BRIDGE = "src/games/twattila/dlaa_bridge.h"
 HELPER = "src/games/twattila/dlaa_helper/rt_d3d12.hpp"
 PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "rt_restir_flags"),
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
+          ("RT_PIECE_ANSWER_SHIFT", "rt_piece_answer"), ("RT_PIECE_SHIFT", "piece_place"),
           ("RT_LATE_", "enum:late_layer"), ("RT_VOLUME_", "enum:volume_quality"),
           ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("DLSS_REFUSED_", "enum:dlss_refused"), ("FG_BACKEND_", "enum:fg_backend"),  ("FSR_INPUT_", "fsr_inputs"),
           ("RR_LAST_FOG", "rr_last_guides"), ("RR_LAST_GRAY", "rr_last_guides"), ("RR_LAST_ROUGHNESS", "rr_last_guides"),
           ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features"),
-          ("RT_MASK_", "mask_word"), ("RT_ROOM_", "rt_room")]
+          ("RT_MASK_", "mask_word"), ("RT_ROOM_", "rt_room"), ("RT_PIECE_READS", "rt_piece_answer")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
            ("// Reflection flags", None)]
 NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN", "RT_SMOKE_MAP_SIZE", "RT_SMOKE_MAP_LAYERS", "RT_SMOKE_VIEW_TEXELS",
@@ -31,7 +32,8 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_
              "RT_SMOKE_TABLE_HEIGHT", "RT_SMOKE_START_ROW", "RT_SMOKE_TORCH_ROW", "RT_SMOKE_ENTRY_ROW", "RT_SMOKE_ROW_WORDS", "RT_SMOKE_ENTRIES",
              # v77's: the two fields of RtPlacement::surface (one holds the word's low 12 bits, the other the rest), sizes, places.
              "ROOM_VERSION", "RT_REFUSED",
-             "MATERIALS_VERSION", "RT_WATER_LOBE_VERSION", "RT_SURFACE_NUMBER", "RT_VALUES_FIRST_SHIFT", "RT_NO_VALUES", "RT_NO_CORNERS", "RT_MATERIALS", "RT_SURFACES",
+             "MATERIALS_VERSION", "RT_WATER_LOBE_VERSION", "RT_PIECES_VERSION", "RT_PIECES", "RT_FIRST_PIECE", "RT_PIECE_CORNER", "RT_NO_ROWS", "RT_PIECE_TEST_BYTES",
+             "RT_SURFACE_NUMBER", "RT_VALUES_FIRST_SHIFT", "RT_NO_VALUES", "RT_NO_CORNERS", "RT_MATERIALS", "RT_SURFACES",
              "RT_CONSTANT_ROWS", "RT_CONSTANT_ROW_BYTES", "RT_SURFACE_REGISTERS", "RT_VERTEX_VALUE_BYTES", "RT_VERTEX_VALUES",
              "RT_INSTANCE_VALUE_BYTES", "RT_INSTANCE_VALUES", "RT_SURFACE_CONSTANT_BYTES", "RT_MATERIAL_CONSTANT_BYTES", "RT_FRAME_TIME",
              "RT_FRAME_WIND", "RT_FRAME_SNOW", "RT_FRAME_WEATHER", "RT_FRAME_RAIN_GLOSS", "RT_FRAME_RAIN_SPECULAR", "RT_FRAME_GRASS_FADE", "RT_FRAME_LEAF_LIGHT", "RT_FRAME_VALUES",
@@ -40,7 +42,8 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2, "RT_RESTIR_SKY_FORM_SHIFT": 2, "RT_DI_TORCH_QUALITY_SHIFT": 3,
           "RT_DI_TORCH_LISTS_SHIFT": 2, "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2, "LIGHTS_NEEAT_LISTS_SHIFT": 2,
           "RT_REFLECTION_LIMIT_SHIFT": 8,
-          "RT_ROOM_REFUSED_SHIFT": 30, "RT_MASK_CHANNEL_SHIFT": 2, "RT_MASK_ADDRESS_U_SHIFT": 2, "RT_MASK_ADDRESS_V_SHIFT": 2}  # a shift and its field's width in bits
+          "RT_ROOM_REFUSED_SHIFT": 30, "RT_MASK_CHANNEL_SHIFT": 2, "RT_MASK_ADDRESS_U_SHIFT": 2, "RT_MASK_ADDRESS_V_SHIFT": 2,
+          "RT_PIECE_SHIFT": 6, "RT_PIECE_ANSWER_SHIFT": 30}  # a shift and its field's width in bits
 FIELD_MASKS = {"RT_MASK_ID"}  # a field given by its bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",

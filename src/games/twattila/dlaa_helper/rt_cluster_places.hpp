@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -268,7 +269,42 @@ struct AllocationRetry {
       failures = 0;
     }
   }
+  // What was refused is no longer asked for: behind its wait the count ends too, as nothing would come that ends it, and the next refusal is a first one.
+  constexpr void NotWanted(uint32_t now) {
+    if (!Waits(now)) {
+      failures = 0;
+    }
+  }
 };
+
+// The descs a request's scene holds at most, counted before any is written, so that their room is there in the same frame [NV: RTX Remix
+// a437ee8 rtx_accel_manager.cpp:2555-2568, compared before every build; dx12_forest_ray_tracing renderer_scene.cpp:349, room for the most
+// the card may place]: what passes the room is cut (rt_d3d12.hpp place_end).
+struct PlacedCount {
+  static constexpr uint32_t CARD_SHARE = 8;  // the sprite soldiers' boxes stand behind the placed ones, in one of so many parts of the room
+
+  uint64_t own = 0;       // the processor's instances
+  uint64_t drawn = 0;     // the placed instances this request draws
+  uint64_t standing = 0;  // the newest count read, and what each trace since then drew
+  uint64_t cards = 0;     // the sprite soldiers
+
+  // A new placed mesh's instances are placed by the request that builds it.
+  constexpr void AddCapture(bool dynamic, bool instanced, uint32_t instances) {
+    if (dynamic) return;
+    if (instanced) {
+      drawn += instances;
+    } else {
+      ++own;
+    }
+  }
+  [[nodiscard]] constexpr uint64_t Most() const { return std::max(own + drawn + standing + cards, cards * CARD_SHARE); }
+};
+
+// The room for `most` descs, a power of two (rt_place's table) up to `limit`; `room` itself where that holds them or has reached the limit.
+inline constexpr uint32_t PlacedRoomFor(uint64_t most, uint32_t room, uint32_t limit) {
+  if (most <= room || room >= limit) return room;
+  return static_cast<uint32_t>(std::min<uint64_t>(std::bit_ceil(most), limit));
+}
 
 // The room a request asks for `wanted` clusters. `needed`: those nothing stands in for, of which none may be out while the card has
 // memory for them, so they are asked for exactly (`least`) where more was refused; what is to spare past them, and the room of plants that have a
