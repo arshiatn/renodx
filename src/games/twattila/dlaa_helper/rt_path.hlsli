@@ -1111,6 +1111,10 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
   nee_census += uint4(1u + 32u * uint(fr_from_q.met), uint(d1_far) + 32u * uint(d1_far && large_extent),
                       uint(d1 && other) + 32u * uint(d2 && other), uint(d1 && coplanar) + 32u * uint(d2 && coplanar));
 }
+#elif defined(SEE_THROUGH)
+bool LayerOccluded(float3 origin, float3 direction, float range, uint instances, float t_min);  // rt_see_through.hlsl
+#define NEE_OCCLUDED(origin, direction, range, instances) LayerOccluded(origin, direction, range, instances, 0.f)
+#define NEE_OCCLUDED_FROM(origin, direction, t_min, range, instances) LayerOccluded(origin, direction, range, instances, t_min)
 #else
 #define NEE_OCCLUDED(origin, direction, range, instances) OCCLUDED_KIND_A(origin, direction, range, instances)
 #define NEE_OCCLUDED_FROM(origin, direction, t_min, range, instances) OCCLUDED_KIND_A_FROM(origin, direction, t_min, range, instances)

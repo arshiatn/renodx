@@ -165,7 +165,16 @@ struct HitMaterial {
   float fade;
   MaterialSurface surface;
   MaterialNormals normals;
+#if defined(SEE_THROUGH)
+  bool layer_known;  // a leaf or a blade whose colour texture is on the card
+  float layer_alpha;  // MaterialDecoded's
+  float layer_left;
+  float layer_edge;  // under 0: a blade that the ray's start sees edge-on, which the game leaves out of its picture
+#endif
 };
+#if defined(SEE_THROUGH)
+static bool layers_asked = false;  // the hit is one of the see-through things' own scene (rt_see_through.hlsl)
+#endif
 
 // Whether the scene that is traced is the one this trace's entries are of: a place in last frame's TLAS is another thing's here.
 bool HitSceneIsNow() {
@@ -191,7 +200,11 @@ void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out Hi
       entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];
       triangle_place = surface.first_value + corner;
     } else {
+#if defined(SEE_THROUGH)
+      const uint first = hit_frame[layers_asked ? 1u : 0u].entries_first;
+#else
       const uint first = hit_frame[0].entries_first;
+#endif
       [branch] if (first != HIT_NO_ENTRIES) {
         const uint at = first + instance_index;
         entry = hit_entries[at];
@@ -378,6 +391,12 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
       result.alpha = decoded.alpha;
       result.opacity = decoded.opacity;
       result.fade = decoded.fade;
+#if defined(SEE_THROUGH)
+      result.layer_known = MaterialIsLeaf(kind) && IS_HIT_TEXTURE(colour_id) && has_own_colour;
+      result.layer_alpha = decoded.layer_alpha;
+      result.layer_left = decoded.layer_left;
+      if (kind == MATERIAL_KIND_GRASS) result.layer_edge = MaterialBladeLeft(inputs, hit, surface_point.face_normal, ray);
+#endif
       result.surface = MaterialSurfaceOf(form, decoded);
       result.normals = MaterialTurnNormals(surface_point.face_normal, PlacedNormal(words_kind, entry, hit.normal), decoded.normal, ray);
       return result;

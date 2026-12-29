@@ -94,6 +94,10 @@ struct MaterialDecoded {
   bool dissolves;   // dissolves: there the game cuts by its screen pattern, fade - pattern x (1 - fade), and the alpha is 1
   uint fire_form;   // FireWeight's (FIRE_NONE: no glow) and
   FireInputs fire;  // what it reads
+#if defined(SEE_THROUGH)
+  float layer_alpha;  // a leaf's or a blade's as the game mixes it, without burn, pattern and fade
+  float layer_left;   // under 0: the game's cuts take it out there
+#endif
 };
 
 static const float3 MATERIAL_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);
@@ -256,6 +260,14 @@ float4 MaterialColour(MATERIAL_INPUTS inputs, uint form, uint map, float2 uv, fl
   }
   return inputs.Sample(map, float3(uv, 0.f), MATERIAL_FINEST);
 }
+
+#if defined(SEE_THROUGH)
+// What is left of a grass blade that a camera at the ray's start sees edge-on, by its triangle's normal against the pattern at a scale of its own
+// (0F7F49E2 and its family); under 0: the game leaves it out of its picture.
+float MaterialBladeLeft(MATERIAL_INPUTS inputs, MaterialPoint hit, float3 face, float3 ray) {
+  return saturate(2.f * abs(dot(face, ray))) - inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(hit.uv.xy * 20.f, 0.f), MaterialScaledLevel(hit.level, 20.f)).x;
+}
+#endif
 
 // The kinds that let light through as a leaf does (rt_material_slot.hlsli).
 bool MaterialIsLeaf(uint kind) {
@@ -554,6 +566,10 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
     const float opacity = saturate(colour.a);
     decoded.alpha = min(opacity * pattern - (0.05f + burn * burn), opacity - fade * saturate(pattern + fade) - 0.5f) + 0.5f;
     colour.rgb /= max(diffuse.a, MATERIAL_LEAST_ALPHA);
+#if defined(SEE_THROUGH)
+    decoded.layer_alpha = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level).a;  // not `diffuse`: under the cut-off that is the finest level's
+    decoded.layer_left = 0.5f - (fade * saturate(pattern + fade));
+#endif
   }
   colour = MaterialBurn(inputs, decoded.fire_form, colour, uv, hit.level, burn, frame.time, decoded.fire);
   if (!leaf) decoded.alpha = colour.a;
@@ -620,6 +636,13 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   const float opacity = saturate(lerp(diffuse.a, burnt.a, burn));
   const float pattern = lerp(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 100.f, 0.f), MaterialScaledLevel(hit.level, 100.f)).x, 1.1f, burn);
   decoded.alpha = min(opacity * pattern - (0.01f + burn * burn), opacity - 0.5f) + 0.5f;
+#if defined(SEE_THROUGH)
+  decoded.layer_alpha = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level).a;
+  // `opacity` again, of the level that the game mixes: MaterialColour's is the finest one's under the cut-off.
+  float mixed = decoded.layer_alpha;
+  [branch] if (burn != 0.f) mixed = saturate(lerp(mixed, inputs.Sample(MATERIAL_MAP_BURNT, float3(uv, 0.f), hit.level).a, burn));
+  decoded.layer_left = min(mixed * pattern - (0.01f + burn * burn), mixed - 0.5f);
+#endif
   colour /= max(diffuse.a, MATERIAL_LEAST_ALPHA);
   FireInputs unused = (FireInputs)0;  // no fire light from grass (FIRE_NONE)
   colour = MaterialBurn(inputs, FIRE_BRANCH, float4(colour, 1.f), uv, hit.level, burn, frame.time, unused).rgb;
