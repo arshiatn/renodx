@@ -114,7 +114,8 @@ struct Texts {
 inline constexpr Texts ATTILA_TEXTS = {
     .aa_labels = {"Off", "SMAA", "CMAA2", "SMAA T2x", "TAA", "DLSS", "FSR", "XeSS"},
     .aa_tooltip = "Smooths jagged edges; turn the in-game anti-aliasing off. SMAA, CMAA2: sharp. SMAA T2x, TAA: steadier, softer.\n"
-                  "Upscalers: DLSS (NVIDIA RTX, the best), FSR (AMD FSR Upscaling, any GPU; FSR 4 from Radeon RX 6000 on), XeSS (Intel's XeSS-SR, any GPU).\n"
+                  "Upscalers: DLSS (NVIDIA RTX, the best), FSR (AMD FSR Upscaling, any GPU; FSR 4 from Radeon RX 6000 on),\n"
+                  "XeSS (Intel's XeSS-SR, any GPU).\n"
                   "Every ray-traced effect needs an upscaler. Upscalers need renodx-tw-dlaa64.exe and its DLLs in the game folder.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling back to the game's: its SSAO, SSR and water.\n"
                      "The rest at its default.",
@@ -1028,8 +1029,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                           "NVIDIA's Default (default): the preset NVIDIA picks. F: always preset F.\n"
                           "Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
-               .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. Best from 60 rendered frames a second. V-Sync works with it; off: less lag.\n"
-                          "Needs a windowed or borderless game.\n"
+               .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. Best from 60 rendered frames a second.\n"
+                          "V-Sync works with it; off: less lag. Needs a windowed or borderless game.\n"
                           "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc."});
     page.Add(new Setting{
         .key = "FrameGenerationMethod",
@@ -1039,7 +1040,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .label = "Frame Generation Method (Experimental)",
         .section = section,
         .tooltip = "Auto: DLSS on an RTX 40 or newer, XeSS on Intel, else FSR.\n"
-                   "FSR (AMD FSR Frame Generation) and XeSS (XeSS-FG) run on any GPU and with any upscaler, in the game's HDR10, scRGB or SDR.\n"
+                   "FSR (AMD FSR Frame Generation) and XeSS (XeSS-FG) run on any GPU and with any upscaler,\n"
+                   "in the game's HDR10, scRGB or SDR.\n"
                    "XeSS needs 40 rendered frames a second, FSR 60 (30 on a Radeon RX 9000 with Windows 11).\n"
                    "FSR on an AMD card: cap the frame rate in AMD's driver, a little under half your screen's rate.\n"
                    "DLSS needs NVIDIA. Needs their files next to renodx-tw-dlaa64.exe.",
@@ -1075,7 +1077,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "Reflex", .section = section, .shown = nvidia});
     page.Take({.match = "FrameGenerationFrameLimit", .section = section,
                .shown = [nvidia] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS; },
-               .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (XeLL) (frame generation multiplies it). A\n"
+               .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Intel's XeLL (frame generation multiplies it). A\n"
                           "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
                           "With XeSS's Frame Generation or DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                           "0: off. The lowest cap is 20."});

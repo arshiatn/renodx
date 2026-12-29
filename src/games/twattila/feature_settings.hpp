@@ -233,7 +233,7 @@ inline bool OffersMode(const AaSliders& sliders, size_t mode) {
 
 // Screen-Space Shadows' settings, an empty line before them (after the GI, ATN); Bend's options after its own defaults.
 // `unit_banners_only`: of the cloth InstallThin knows, the game draws the unit banners alone, which count with Light Through All Banners.
-inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, SssSliders* sliders, bool unit_banners_only = false) {
+inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, SssSliders* sliders, [[maybe_unused]] bool unit_banners_only = false) {
   const auto sss_enabled = [sliders] { return sliders->enabled != 0.f; };
   const auto sss_toggle = [&](const std::string& key, float* binding, const std::string& label,
                               const std::string& tooltip) {
@@ -312,7 +312,7 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .label = "Softer Away from the Caster (Experimental)",
                                             .section = SSS_SECTION,
                                             .tooltip = "Shadows sharp where things touch the ground, softer farther from them, as under the sun.\n"
-                                                       "The sun's size in degrees. 0: off. Shows only with a long Length (960 or more).",
+                                                       "The sun's size in degrees. 0: off. You only see it with a long Length (960 or more).",
                                             .min = 0.f,
                                             .max = 2.f,
                                             .format = "%.2f",

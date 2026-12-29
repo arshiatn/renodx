@@ -163,6 +163,11 @@ int main() {
   }
 #endif
   // The gone rows, each with a value only a player sets, in all three presets.
+#if defined(TRACED_GI_FORM)
+  constexpr float COLOURED = 1.f;
+#else
+  constexpr float COLOURED = 0.f;  // on by default there
+#endif
   struct GoneRow {
     const char* key;
     float saved;
@@ -171,7 +176,7 @@ int main() {
   for (const GoneRow& row : {
            GoneRow{"ScreenSpaceShadowsMirrorEdges", 1.f, [] { return feature::SssSettings(*started_shadows).mirror_edges; }},
            GoneRow{"ScreenSpaceShadowsBannerLight", 1.f, [] { return feature::SssSettings(*started_shadows).thin_light != 0.f; }},
-           GoneRow{"ScreenSpaceShadowsColoured", 1.f, [] { return feature::SssSettings(*started_shadows).coloured; }},
+           GoneRow{"ScreenSpaceShadowsColoured", COLOURED, [] { return feature::SssSettings(*started_shadows).coloured; }},
        }) {
     config.clear();
     for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, row.key, row.saved);
@@ -182,7 +187,7 @@ int main() {
 #if defined(TRACED_GI_FORM)
       as_expected = as_expected && !is_read && settings::FindSetting(row.key) == nullptr && !row.acts();
 #else
-      as_expected = as_expected && is_read && row.acts();
+      as_expected = as_expected && is_read && row.acts() == (row.saved != 0.f);
 #endif
     }
 #if defined(TRACED_GI_FORM)
