@@ -286,6 +286,10 @@ struct Words {
   int path_pipeline_ = 0;
   int path_one_pipeline_ = 0;
   int sharc_path_one_pipeline_ = 0;
+  struct JoinedPaths {
+    int state = 0;
+  };
+  std::array<JoinedPaths, 2> sharc_joined_paths_;
   const int* path_build = nullptr;
   ID3D12PipelineState* path_state = nullptr;
   ID3D12PipelineState* materials_state = nullptr;
@@ -7823,6 +7827,7 @@ int main(int argc, char** argv) {
         const std::vector<Case> cases = {
             {"both whole", true, true, nothing, nothing},
             {"with SHaRC", true, true, [](shine_ask::Ask* ask) { ask->path_build = &ask->sharc_path_one_pipeline_; }, nothing},
+            {"with SHaRC's update in the same pass", true, true, [](shine_ask::Ask* ask) { ask->path_build = &ask->sharc_joined_paths_[0].state; }, nothing},
             {"no guides", false, false, [](shine_ask::Ask* ask) { ask->guides = false; }, nothing},
             {"no F0", false, false, [](shine_ask::Ask* ask) { ask->specular_f0_ = false; }, nothing},
             {"samples shared, Ray Reconstruction too", false, false, [](shine_ask::Ask* ask) { ask->reuse = true; }, nothing},
