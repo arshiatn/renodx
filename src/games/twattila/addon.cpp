@@ -2354,9 +2354,18 @@ constexpr auto OnGrassDumpDraw = []<typename Context>(Context& command) -> renod
   return {};
 };
 
-// Light Through Foliage: grass and leaves (SCENE_SHADERS), and the rigid objects drawn after them.
+// Light Through Foliage: grass and leaves (SCENE_SHADERS), and what the game draws after them. Not the rigid objects alone: with none
+// in view the frame had no copy of the foliage's depth and the row did nothing. Not the sky (0x96D6C288): the sun, whose shadows need the
+// copy, is drawn before it.
 constexpr std::array<uint32_t, 5> FOLIAGE_VERTEX_SHADERS = {0x46C616F0, 0x5B880546, 0xCABCB9D1, 0xF3741248, 0x01FA9CDE};
-constexpr std::array<uint32_t, 4> AFTER_FOLIAGE_VERTEX_SHADERS = {0x347F3DD9, 0xD830AD9B, 0xB06CB969, 0x10FE7EBC};
+constexpr auto AFTER_FOLIAGE_VERTEX_SHADERS = WithTwins<11>(std::array<uint32_t, 18>{
+    0x347F3DD9, 0xD830AD9B, 0xB06CB969, 0x10FE7EBC,  // rigid objects
+    0x4D50E1C7, 0x398BD3DF, 0xB2585ABA,              // far trees' cards (Shader Model 4, 4.1, 5)
+    0x1B9E7692, 0xE42AE09F,                          // sprite soldiers (4, 4.1)
+    0x8D0D26B9,                                      // ropes the CPU makes
+    0x5F9CD405, 0x0ECFE74C, 0xDAC80ECC, 0xC2AA8FDA,  // soldiers (4)
+    0xA691CFF4, 0x372628AB, 0xEA1AEB0E, 0x31B66A15,  // soldiers under the game's MSAA (4.1)
+});
 
 bool configured = false;
 bool attached = false;
