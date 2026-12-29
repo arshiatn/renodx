@@ -3805,8 +3805,9 @@ class RtScene12 {
   }
   // False: the add-on stops sending them (dlaa_bridge.h RT_ROOM_NO_MATERIALS).
   [[nodiscard]] bool TakesHitMaterials() const { return !hit_materials_refused_ && !material_pools_refused_ && !materials_wait_.Waits(); }
-  // Before its first request: the rays without the hits' materials.
+  // Before its first request: the rays without the hits' materials, in every battle that this object sees.
   void LeaveOutHitMaterials() {
+    hit_materials_left_out_ = true;
     hit_materials_refused_ = true;
     hit_materials_.RefuseGround();
   }
@@ -7768,6 +7769,16 @@ class RtScene12 {
       di_refusal_ = {};
       di_sun_refusal_ = {};
       di_sky_refusal_ = {};
+      // The hits' materials too, and they wait for ReSTIR PT once more; not where a failed request left them out. What the old scene's last
+      // trace had no memory for is refused first: this scene's first trace would else refuse it for this whole scene.
+      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {
+        RefuseHitMaterials("no memory for their pools");
+      }
+      if (!hit_materials_left_out_ && std::exchange(hit_materials_refused_, false)) {
+        hit_materials_.AskGroundAgain();
+        materials_wait_ = MaterialsWait{};
+        hit_materials_asked_again_ = true;
+      }
 #if defined(RENODX_NRD_PAIR)
       if (std::exchange(pair_room_, {}).Refused()) {
         AskPairAgain();
@@ -15771,19 +15782,27 @@ class RtScene12 {
   }
 
 #if defined(RENODX_RECORDER)
-  // RENODX_TW_TEST_MATERIAL_POOLS=<frame>[,<which>] (GPU harness): no memory from that trace's frame on, for the hits' materials' pools (0, as
-  // unset), for the rays' own while the materials hold some (1), for the materials' in the request before a grown placed room goes in (2).
+  // RENODX_TW_TEST_MATERIAL_POOLS=<frame>[,<which>[,<until>]] (GPU harness): no memory from that trace's frame on (up to frame <until>), for
+  // the hits' materials' pools (0, as unset), for the rays' own while the materials hold some (1), for the materials' in the request before a
+  // grown placed room goes in (2).
   struct TestMaterialPoolsValues {
     uint32_t from = UINT32_MAX;
     uint32_t which = 0;
+    uint32_t until = UINT32_MAX;
   };
   static TestMaterialPoolsValues TestMaterialPools() {
     static const TestMaterialPoolsValues values = [] {
       std::array<wchar_t, 32> value = {};
       if (GetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", value.data(), static_cast<DWORD>(value.size())) == 0) return TestMaterialPoolsValues{};
       wchar_t* rest = nullptr;
-      const auto from = static_cast<uint32_t>(std::wcstoul(value.data(), &rest, 10));
-      return TestMaterialPoolsValues{.from = from, .which = (*rest == L',' ? static_cast<uint32_t>(std::wcstoul(rest + 1, nullptr, 10)) : 0u)};
+      TestMaterialPoolsValues read = {.from = static_cast<uint32_t>(std::wcstoul(value.data(), &rest, 10))};
+      if (*rest == L',') {
+        read.which = static_cast<uint32_t>(std::wcstoul(rest + 1, &rest, 10));
+      }
+      if (*rest == L',') {
+        read.until = static_cast<uint32_t>(std::wcstoul(rest + 1, nullptr, 10));
+      }
+      return read;
     }();
     return values;
   }
@@ -16087,13 +16106,15 @@ class RtScene12 {
     return std::min(FreeVideoRoom().bytes, video_room_before_) + leaving >= bytes + (paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);
   }
   // What the first materials take: their room, their own buffers, the heaps for the corners of what stands with one more for the next ones
-  // (a battle's first trace counts none yet), and the ground's levels at their smallest, which come right behind (rt_material_table.hpp
-  // GroundSize). A trace without materials: the add-on has let its own buffers go (Surfaces::Begin) and makes them again first.
+  // (a battle's first trace counts none yet; those that refused ones mapped are there: OpenHitMaterials), and the ground's levels at their
+  // smallest, which come right behind (rt_material_table.hpp GroundSize). A trace without materials: the add-on has let its own buffers go
+  // (Surfaces::Begin) and makes them again first.
   [[nodiscard]] uint64_t FirstMaterialBytes() const {
     constexpr uint64_t GROUND_LEAST = dlaa_bridge::GroundLevelBytes(dlaa_bridge::RT_GROUND_LEAST_SIZE);
+    const uint64_t corners = (uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES) + (POOL_HEAP_TILES * POOL_TILE_BYTES);
     return HitMaterialData::RoomBytes(placed_capacity_) + HitMaterialData::OwnBytes(RECORD_COUNT)
-           + Align(uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES, POOL_HEAP_TILES * POOL_TILE_BYTES)
-           + (POOL_HEAP_TILES * POOL_TILE_BYTES) + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST))
+           + Align(corners - std::min(corners, pool_regions_[POOL_STATIC_CORNERS].mapped), POOL_HEAP_TILES * POOL_TILE_BYTES)
+           + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST))
            + (materials_on_ ? 0u : dlaa_bridge::RT_VALUE_BUFFER_BYTES);
   }
 
@@ -16628,6 +16649,10 @@ class RtScene12 {
       HitMaterialData::Room room = hit_materials_.Reset();
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(room.entries)});
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(room.surfaces)});
+      if (!tiled_pools_) {  // whole buffers: their memory goes
+        material_corners_.Reset();
+        material_blends_.Reset();
+      }
     }
     hit_materials_.RefuseGround();
     hit_textures_.SetOtherBytes(0);
@@ -16665,18 +16690,25 @@ class RtScene12 {
       made = made && blend_changes_ && blend_changes_readback_ && SUCCEEDED(blend_changes_readback_->Map(0, nullptr, reinterpret_cast<void**>(&blend_changes_data_)))
              && MakePso(std::data(RT_MATERIAL_DRAWS_CHECK), std::size(RT_MATERIAL_DRAWS_CHECK), &material_draws_pipeline_);
 #endif
-      ComPtr<ID3D12Resource> corners = PoolBuffer(pool_regions_[POOL_STATIC_CORNERS].room, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
-      ComPtr<ID3D12Resource> blends = PoolBuffer(pool_regions_[POOL_BLENDS].room, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-      pool_regions_[POOL_STATIC_CORNERS].buffer = corners.Get();
-      pool_regions_[POOL_BLENDS].buffer = blends.Get();
+      // Reserved once: the tiles that MapPools gave them stay theirs through a refusal (PoolRegion::mapped). New ones would have no memory up
+      // to there, and what is written to them would be dropped without a word.
+      if (!material_corners_) {
+        material_corners_ = PoolBuffer(pool_regions_[POOL_STATIC_CORNERS].room, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+      }
+      if (!material_blends_) {
+        material_blends_ = PoolBuffer(pool_regions_[POOL_BLENDS].room, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      }
+      pool_regions_[POOL_STATIC_CORNERS].buffer = material_corners_.Get();
+      pool_regions_[POOL_BLENDS].buffer = material_blends_.Get();
       HitMaterialData::Room room;
       if (!made || !MakeMaterialRoom(placed_capacity_, &room) || !WaitFor(own_value_)
-          || !hit_materials_.Make([this](auto... of) { return Buffer(of...); }, std::move(corners), std::move(blends), RECORD_COUNT)) {
+          || !hit_materials_.Make([this](auto... of) { return Buffer(of...); }, material_corners_, material_blends_, RECORD_COUNT)) {
         RefuseHitMaterials("no memory or no pipeline for them");
         return false;
       }
       // The new buffers hold nobody's values.
       for (Mesh& mesh : std::views::values(meshes_)) mesh.has_corner_values = false;
+      hit_materials_asked_again_ = false;
       hit_materials_.UseRoom(list, std::move(room), placed_capacity_, placed_last_);
       slow_report_ += std::format("{}[TW ray tracing] Hit materials: made for {} placed instances ({} MB), {} MB an upload.", slow_report_.empty() ? "" : "\n",
                                   placed_capacity_,
@@ -25446,7 +25478,7 @@ class RtScene12 {
     bool no_room = false;
     bool no_material_room = false;
 #if defined(RENODX_RECORDER)
-    if (const auto [from, which] = TestMaterialPools(); frame >= from) {
+    if (const auto [from, which, until] = TestMaterialPools(); frame >= from && frame < until) {
       no_room = which == 1 && HeldHitMaterials();
       no_material_room = which == 0;
       if (which == 2 && placed_growing_.valid()) {
@@ -28535,7 +28567,7 @@ class RtScene12 {
   // say what fades ("may result in some reductions in traversal performance", DirectX-Specs Raytracing.md:4218), or are about to: a mesh that
   // stands gets its values without another build.
   [[nodiscard]] bool OmmsOff(bool placed_cut_out) const {
-    return placed_cut_out && dxr12_ && (hit_materials_.Made() || (materials_wait_.Began() && !hit_materials_refused_));
+    return placed_cut_out && dxr12_ && (hit_materials_.Made() || ((materials_wait_.Began() || hit_materials_asked_again_) && !hit_materials_refused_));
   }
 
   // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid.
@@ -32404,6 +32436,10 @@ class RtScene12 {
   std::unordered_map<ID3D12PipelineState*, HitTwin> material_twins_;  // WithMaterials
   bool material_hits_said_ = false;
   bool hit_materials_refused_ = false;
+  bool hit_materials_left_out_ = false;  // refused for as long as this object lives (LeaveOutHitMaterials)
+  bool hit_materials_asked_again_ = false;  // from a new scene on until they are made: the add-on's first traces do not know yet (OmmsOff)
+  ComPtr<ID3D12Resource> material_corners_;  // the pools' buffers of the hits' materials: they outlive a refusal (OpenHitMaterials)
+  ComPtr<ID3D12Resource> material_blends_;
   MaterialsWait materials_wait_;
   // This trace, with the hits' materials: what the frame's own buffers still take of the card (FrameBytesToCome); 0 once ReSTIR PT's memory
   // stands or stays away. The hits' materials and their textures leave it free [NV: dxvk-remix

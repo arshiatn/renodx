@@ -56,6 +56,7 @@ struct World {
   int made_at = 0;            // its pipelines are there from this trace on
   int failed_at = NEVER;      // they could not be made
   int new_set_at = 0;         // a new set: ReSTIR PT's memory goes
+  int new_battle_at = 0;      // a new battle that the helper sees with the same scene object (kept frames 1)
   int brings_after = 0;       // traces after its return in which the add-on has no surface yet
   bool torches = false;       // by night: some are sent, and the whole mode takes their memory in its first trace
   bool ground = false;        // a battle: the levels come behind the first materials
@@ -86,6 +87,7 @@ Played Play(const World& world, int late) {
   MaterialsWait wait;
   Played played;
   bool refused = false;  // the materials
+  bool asked_again = false;  // rt_d3d12.hpp hit_materials_asked_again_ (OmmsOff)
   // The add-on.
   std::vector<bool> told(static_cast<size_t>(late), false);
   bool on = true;
@@ -158,6 +160,14 @@ Played Play(const World& world, int late) {
     ground = (on ? ground : 0);
     const bool surfaces = on && trace >= returned_at + world.brings_after;
     // The trace.
+    if (trace == world.new_battle_at) {
+      pt_refused = false;
+      if (refused && tw_wait_mutant != 53) {
+        refused = false;
+        wait = MaterialsWait{};
+        asked_again = tw_wait_mutant != 54;
+      }
+    }
     if (trace == world.new_set_at) {
       played.paths = false;
       pt_refused = false;
@@ -283,7 +293,8 @@ Played Play(const World& world, int late) {
     }
     told.push_back(refused || wait.Waits());
     shown_at = (world.bounced(trace) ? trace : shown_at);
-    played.unsaid += (played.waited != 0 && !refused && !played.materials && !wait.Began() ? 1 : 0);
+    const bool looks_at = played.waited != 0 || (world.new_battle_at != 0 && trace >= world.new_battle_at);
+    played.unsaid += (looks_at && !refused && !played.materials && !wait.Began() && !asked_again ? 1 : 0);
     // The Light Bounce.
     if (!bounces) continue;
     pt_asked_at = trace;
@@ -438,6 +449,10 @@ void Cells() {
   Cell("two missed", {.free = ROOM_FOR_ONE, .paths = SMALL, .bounced = [](int trace) { return trace != 20 && trace != 21; }, .made_at = 40}, PATHS_FIRST);
   Cell("the pipelines take 500 frames", {.free = ROOM_FOR_ONE, .paths = SMALL, .made_at = 500}, PATHS_FIRST);
   Cell("the pipelines fail", {.free = ROOM_FOR_ONE, .paths = SMALL, .made_at = 20, .failed_at = 20}, {.materials = true, .returned_most = 1, .materials_by = 22 + LEAVING});
+  // 549 MB are asked for, 500 are there; from trace 1,000 on 2,000 more.
+  Cell("refused in one battle, room in the next", {.free = 500, .more_at = 1000, .more = 2000, .asked = NOT_EVER, .bounced = NOT_EVER, .new_battle_at = 1000},
+       {.materials = true, .returned_most = 1, .materials_by = 1000});
+  Cell("CONTROL: room in the same battle: refused stays refused", {.free = 500, .more_at = 1000, .more = 2000, .asked = NOT_EVER, .bounced = NOT_EVER}, {});
   Cell("whole mode, expected in the first trace, asked from the second on",
        {.free = ROOM_FOR_ONE, .paths = SMALL, .asked = FROM_SECOND, .expected = FIRST}, PATHS_FIRST);
   Cell("Light Bounce alone, first trace", {.free = ROOM_FOR_ONE, .paths = SMALL, .asked = NOT_EVER, .expected = ALWAYS, .alone = ALWAYS}, PATHS_FIRST);
@@ -606,6 +621,8 @@ int main() {
       {50, "WIRING: it begins before the first picture that is shown"},
       {51, "WIRING: it waits for that picture only while ReSTIR PT is to come"},
       {52, "WIRING: it waits for a Light Bounce that asks ReSTIR PT"},
+      {53, "WIRING: a new battle does not ask for the refused materials again"},
+      {54, "WIRING: a cut-out built in a new battle's first traces, before the add-on knows that they are asked again, never fades"},
       {55, "a cut-out built between the wait's end and the first materials never fades"},
   };
   for (const auto& [number, what] : FAULTS) {

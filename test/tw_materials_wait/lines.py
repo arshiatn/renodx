@@ -65,7 +65,13 @@ ERASED = "  std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bri
 MARKED = "    for (const auto& added : request.materials.added_corners) {\n"
 MARK_BACK = "        seen.held.corners = seen.corners_before;\n"
 MAIN_VIEW = "\n          && (host.main_view == nullptr || host.main_view(native))) {\n        known->second.gone = true;\n"
-SAID_OFF = "(hit_materials_.Made() || (materials_wait_.Began() && !hit_materials_refused_))"
+SAID_OFF = "(hit_materials_.Made() || ((materials_wait_.Began() || hit_materials_asked_again_) && !hit_materials_refused_))"
+LATE_REFUSAL = "      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {\n        RefuseHitMaterials(\"no memory for their pools\");\n      }\n"
+SAID_AGAIN = "        hit_materials_asked_again_ = true;\n"
+AGAIN = "      if (!hit_materials_left_out_ && std::exchange(hit_materials_refused_, false)) {\n        hit_materials_.AskGroundAgain();\n        materials_wait_ = MaterialsWait{};\n" + SAID_AGAIN + "      }\n"
+CORNERS_KEPT = "      if (!material_corners_) {\n        material_corners_ = PoolBuffer("
+BLENDS_KEPT = "      if (!material_blends_) {\n        material_blends_ = PoolBuffer("
+HELD_CORNERS = "Align(corners - std::min(corners, pool_regions_[POOL_STATIC_CORNERS].mapped), "
 
 
 def added_loop(text):
@@ -201,6 +207,18 @@ CHECKS = (
      (WAIT_ENDS, "if (false) {")),
     ("a stall says that they stay out", MAIN, lambda text: """values, (held_materials ? " without the hits' materials" : ""))""" in text,
      ("""(held_materials ? " without the hits' materials" : "")""", '""')),
+    ("a new scene asks for the refused materials again", SCENE,
+     lambda text: in_order(text, "    if (version >= 24 && shared.rt_kept_frames == 1) {\n", AGAIN, "materials_wait_.BeginTrace("), (AGAIN, "")),
+    ("its first cut-outs can fade", SCENE, lambda text: AGAIN in text and SAID_OFF in body(text, "  [[nodiscard]] bool OmmsOff("), (SAID_AGAIN, "")),
+    ("what the old scene's last trace could not map is refused before that", SCENE, lambda text: LATE_REFUSAL + AGAIN in text, (LATE_REFUSAL + AGAIN, AGAIN + LATE_REFUSAL)),
+    ("not for those that a failed request left out", SCENE,
+     lambda text: AGAIN in text and "    hit_materials_left_out_ = true;\n" in body(text, "  void LeaveOutHitMaterials() {"),
+     ("    hit_materials_left_out_ = true;\n", "")),
+    ("the corners' buffer outlives a refusal, for its tiles do", SCENE, lambda text: CORNERS_KEPT in body(text, "  bool OpenHitMaterials("),
+     (CORNERS_KEPT, "      {\n        material_corners_ = PoolBuffer(")),
+    ("so does the blends'", SCENE, lambda text: BLENDS_KEPT in body(text, "  bool OpenHitMaterials("), (BLENDS_KEPT, "      {\n        material_blends_ = PoolBuffer(")),
+    ("the tiles that it kept are not asked for once more", SCENE, lambda text: HELD_CORNERS in body(text, "  [[nodiscard]] uint64_t FirstMaterialBytes() const {"),
+     (HELD_CORNERS, "Align(corners, ")),
 )
 failures = 0
 for what, name, holds, (line, fault) in CHECKS:

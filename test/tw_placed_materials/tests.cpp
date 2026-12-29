@@ -40,6 +40,9 @@
 //   told         as refused, and the add-on goes by the word as rt_core.hpp does: it sends no materials, its four shared buffers go once the helper is
 //                done with the last request that named them, not before, and the helper holds none of them: nobody can open them any more.
 //   told_failed  that last request fails, and no other trace follows it: the buffers go all the same. Fault: failed_untold.
+//   again        refused as told until a new battle comes (NEXT_BATTLE), then there is memory: the materials are made a second time, every hit has its draw's
+//                own again, the corners' words too, and a cut-out that came with that battle's first trace fades. Faults: again_corners, again_solid.
+//   again_late   the memory lacks in the old battle's last trace alone: the same. Fault: again_order.
 //   row_off      the row off and on again, under the debug layer: as told; then new buffers, every hit right. Fault: held_open.
 // placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
 // (the add-on's headers, the helper) are run.ps1's.
@@ -180,6 +183,7 @@ constexpr uint32_t CONSTANT_WORDS = 1024;
 constexpr uint32_t CORNERS = 24;  // a mesh: 2 x 2 squares of two triangles
 constexpr uint32_t TILES = 40;
 constexpr uint32_t REFUSED_FROM = 1300;  // past the frames until the helper traces
+constexpr uint32_t NEXT_BATTLE = 1500;   // cells again and again_late
 constexpr uint32_t REMOVED_AT = 60;      // the helper counts its traces from the first one it could run
 constexpr uint32_t TEXELS_BY = 60;  // frames until every texture must be there
 
@@ -500,13 +504,20 @@ class Scene {
         return at;
       };
       const uint32_t corners = (given != nullptr ? 3u : draw.mesh->corners);
-      if (asks_materials && draw.mesh->captured && !draw.mesh->has_values && given == nullptr) {
+      if (asks_materials && draw.mesh->captured && !draw.mesh->has_values) {
         // As rt_core.hpp's draw of a mesh that stands without its corners' values.
         if (!surfaces.AddedFit(corners)) End("no room for the added corners");
         surfaces.added_corners.push_back({.key = draw.mesh->key, .first_corner = surfaces.TakeCorners(corners), .triangles = corners / 3});
         for (uint32_t corner = 0; corner < corners; ++corner) {
           corner_words.push_back({});
-          for (uint32_t half = 0; half < 2; ++half) corner_words.push_back(CornerWords(*draw.mesh, corner, half));
+          for (uint32_t half = 0; half < 2; ++half) {
+            if (given == nullptr) {
+              corner_words.push_back(CornerWords(*draw.mesh, corner, half));
+              continue;
+            }
+            const auto& words = given->corners[corner];
+            corner_words.push_back({words[half * 4], words[(half * 4) + 1], words[(half * 4) + 2], words[(half * 4) + 3]});
+          }
         }
         new_meshes.push_back(draw.mesh);
         draw.mesh->has_values = true;
@@ -3362,14 +3373,174 @@ int AddedCell(Scene* scene) {
   return passed ? 0 : 1;
 }
 
+// Refused in one battle, asked for again in the next (rt_d3d12.hpp, rt_kept_frames 1), with the add-on going by the helper's word as rt_core.hpp does.
+// Written before the first run: every hit has its draw's own or, while the materials are out, no surface, never another's.
+int AgainCell(Scene* scene, const std::filesystem::path& shaders, std::string_view cell) {
+  constexpr uint32_t WITH = 40;      // frames with materials before
+  constexpr uint32_t BACK_IN = 60;   // and until they must be back
+  constexpr uint32_t AFTER = 60;     // and behind that
+  constexpr double BAR = 0.04;       // FadeCell's
+  constexpr size_t FADE = 3;         // a rigid object's fade in thousandths (rt_material_inputs.hpp)
+  constexpr uint32_t MOST_FRAMES = 2000;
+  constexpr size_t OPAQUE_RAYS = 20;
+  const uint32_t refused_from = (cell == "again_late") ? NEXT_BATTLE - 1 : REFUSED_FROM;
+  uint32_t failed = 0;
+  const auto bar = [&failed](const std::string& what, bool good) {
+    std::printf("%s %s\n", (good ? "PASS" : "FAIL"), what.c_str());
+    failed += good ? 0u : 1u;
+  };
+
+  // A fence that the game fades out, whole at first. It comes with the new battle.
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  const decode_bench::Run& dissolving = *std::ranges::find_if(decode_bench::RUNS, &decode_bench::Run::dissolves);
+  std::unique_ptr<WriterCase> fence;
+  for (const auto& writer : material::WRITER_FORMS) {
+    if ((writer.form & (MATERIAL_KIND | MATERIAL_CUTS | MATERIAL_UNLIT)) != (MATERIAL_KIND_RIGID | MATERIAL_CUTS)) continue;
+    fence = std::make_unique<WriterCase>();
+    fence->own_words = {{FADE, 650.5f}};
+    std::string error;
+    if (fence->Make(&bench, shaders, writer, dissolving, {}, &error) && !fence->shader.cut_before && fence->shader.variables.contains("g_dissolve_enable") && fence->shader.covers == 0) break;
+    fence.reset();
+  }
+  if (!fence) End("no writer that dissolves");
+  fence->given.mask = hit::pages.Use(maps.View(MATERIAL_MAP_DIFFUSE), hit::DEFINE_KEEP_TOP) | (3u << bridge_api::RT_MASK_CHANNEL_SHIFT);
+  for (size_t corner = 0; corner < 3; ++corner) {
+    const auto& words = fence->given.corners[corner];  // layout RIGID: its UV first
+    fence->given.mask_uvs[corner] = decode_bench::Half(std::bit_cast<float>(words[0])) | (decode_bench::Half(std::bit_cast<float>(words[1])) << 16u);
+  }
+  Copy whole = fence->copy;
+  whole.words[FADE / 4][FADE % 4] = std::bit_cast<uint32_t>(1000.5f);
+  Mesh fence_mesh = {.key = 102, .given = &fence->given};
+  scene->micromaps = true;
+
+  Mesh house = {.key = 100, .seed = 1};
+  Mesh barn = {.key = 101, .blend = true, .seed = 2};
+  // Behind the fence: Trace takes the fence's textures as DrawGame has left them bound.
+  std::vector<Draw> draws = {{.mesh = &house, .textures = 1, .constants = 3, .copies = {MakeCopy(300.f, 100.f, 10), MakeCopy(300.f, 160.f, 11)}},
+                             {.mesh = &barn, .textures = 3, .constants = 29, .copies = {MakeCopy(500.f, 100.f, 30)}}};
+  constexpr uint32_t HITS = 3;
+  uint32_t strange = 0;
+  uint32_t right_from = 0;  // the first frame of the present run of frames whose every hit is right
+  uint32_t bare_from = 0;
+  uint32_t right_frames = 0;
+  const bool bakes = std::string(bridge_api::bridge.shared->rt_status).find("DXR 1.2") != std::string::npos;
+  const auto fence_rays = fence->Rays();
+  std::vector<helper::HitReadRay> opaque;  // those that meet the whole fence without a question
+  const auto find_opaque = [&](const std::vector<helper::HitReadDecoded>& answers) {
+    opaque.clear();
+    for (size_t ray = 0; ray < answers.size(); ++ray) {
+      if (answers[ray].met_numbers == helper::HIT_READ_NUMBERS && (answers[ray].state & helper::HIT_READ_ASKED) == 0) opaque.push_back(fence_rays[ray]);
+    }
+  };
+  uint32_t returns = NEXT_BATTLE;  // the frame from which the add-on hears the helper's word
+  scene->frame = refused_from - WITH;
+  for (; scene->frame < returns + BACK_IN + AFTER; ++scene->frame) {
+    if (scene->frame == NEXT_BATTLE) {
+      bar("CONTROL: the materials were there, then out to the old battle's end", right_frames >= WITH / 2 && bare_from != 0 && bare_from <= refused_from + 16);
+      scene->CaptureTilesAgain();
+      house.captured = false;
+      barn.captured = false;
+      draws.insert(draws.begin(), {.mesh = &fence_mesh, .copies = {whole}});
+    }
+    scene->kept_frames = (scene->frame == NEXT_BATTLE) ? 1u : twattila::kept_casters::KEPT_FOREVER;
+    // The add-on hears late: the fence's micromaps are in before one surface comes. What they were built with is the new battle's first trace's alone.
+    const bool deaf = cell == "again" && bakes && scene->frame >= NEXT_BATTLE && scene->frame < NEXT_BATTLE + MOST_FRAMES && opaque.size() < OPAQUE_RAYS;
+    scene->asks_materials = !deaf && !bridge_api::RefusesHitMaterials();
+    if (deaf) {
+      returns = scene->frame + 1;
+      scene->Ask(fence_rays, 0u, true);
+      if (!scene->Trace(draws, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+      find_opaque(scene->Decoded(fence_rays.size()));
+      Sleep(5);
+      continue;
+    }
+    std::vector<helper::HitReadRay> rays;
+    for (const Draw& draw : draws) {
+      if (draw.mesh == &fence_mesh) continue;
+      for (const Copy& copy : draw.copies) rays.push_back(Scene::RayOnto(copy.rows, 0));
+    }
+    if (draws.front().mesh == &fence_mesh) fence->DrawGame(scene, &bench, maps, nullptr, nullptr);
+    scene->Ask(rays, 0u);
+    if (!scene->Trace(draws, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    const auto answers = scene->Answers(rays.size());
+    uint32_t right = 0;
+    uint32_t bare = 0;
+    size_t ray = 0;
+    for (size_t draw = 0; draw < draws.size(); ++draw) {
+      if (draws[draw].mesh == &fence_mesh) continue;
+      for (const Copy& copy : draws[draw].copies) {
+        Expected want = scene->Drawn()[draw];
+        want.copy = copy;
+        want.triangle = 0;
+        want.surface = true;
+        const helper::HitReadAnswer& got = answers[ray++];
+        const bool out = got.hit[0] == 1 && got.entry_surface == 0;
+        const std::string differs = out ? "" : scene->Differs(want, got, false, scene->asks_materials);
+        right += (!out && differs.empty()) ? 1u : 0u;
+        bare += out ? 1u : 0u;
+        if (!differs.empty() && strange++ < 12) std::printf("  frame %u: %s\n", scene->frame, differs.c_str());
+      }
+    }
+    if (scene->frame == returns) {
+      right_from = 0;
+      bare_from = 0;
+    }
+    right_frames += (right == HITS) ? 1u : 0u;
+    right_from = (right == HITS) ? (right_from != 0 ? right_from : scene->frame) : 0u;
+    bare_from = (bare == HITS) ? (bare_from != 0 ? bare_from : scene->frame) : 0u;
+    Sleep(20);
+  }
+  std::printf("  every hit has its own again from frame %u on, the new battle's first is %u, the add-on hears of it from %u on\n", right_from, NEXT_BATTLE, returns);
+  bar("the new battle has them again, and keeps them", right_from != 0 && right_from <= returns + BACK_IN);
+  bar("no hit had another's or half of its own", strange == 0);
+
+  // The fence, built in the new battle's first trace, whole until rays meet its micromaps' opaque parts without a question. Then it fades there too.
+  for (uint32_t tried = 0; bakes && right_from != 0 && tried < MOST_FRAMES && opaque.size() < OPAQUE_RAYS; ++tried) {
+    fence->DrawGame(scene, &bench, maps, nullptr, nullptr);
+    find_opaque(TraceCase(scene, fence.get(), nullptr, &bench, maps, fence_rays, tried == 0, {{.mesh = &fence_mesh, .copies = {whole}}}));
+    Sleep(5);
+  }
+  bar("CONTROL: rays meet the fence's micromaps' opaque parts (DXR 1.2)", opaque.size() >= OPAQUE_RAYS);
+  if (!opaque.empty()) {
+    std::vector<decode_bench::Truth> pixels;
+    std::vector<uint8_t> left_out;
+    fence->DrawGame(scene, &bench, maps, &pixels, &left_out);
+    const double want = static_cast<double>(std::ranges::count_if(pixels, &decode_bench::Truth::written)) / static_cast<double>(pixels.size());
+    const auto answers = TraceCase(scene, fence.get(), nullptr, &bench, maps, opaque, true, {{.mesh = &fence_mesh, .copies = {fence->copy}}});
+    const auto [least, most] = std::ranges::minmax(answers, {}, &helper::HitReadDecoded::met_numbers);
+    const std::array<double, 2> met = {least.met_numbers / static_cast<double>(helper::HIT_READ_NUMBERS), most.met_numbers / static_cast<double>(helper::HIT_READ_NUMBERS)};
+    bar(std::format("a cut-out of the new battle's first trace fades: {:.4f} to {:.4f} of the pixels meet it, the game keeps {:.4f}", met[0], met[1], want),
+        want > BAR && want < 1. - BAR && std::abs(met[0] - want) <= BAR && std::abs(met[1] - want) <= BAR);
+  }
+
+  uint32_t made = 0;
+  uint32_t let_go = 0;
+  uint32_t restarted = 0;
+  const std::string helper_log = tw_test::ReadHelperLog();
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");  // the set-up's end, no bar (main)
+  std::istringstream log(helper_log);
+  for (std::string line; std::getline(log, line);) {
+    made += line.find("Hit materials: made") != std::string::npos ? 1u : 0u;
+    let_go += line.find("no memory for their pools: the rays go on without") != std::string::npos ? 1u : 0u;
+    restarted += line.find("Started again") != std::string::npos ? 1u : 0u;
+    if (line.find("Hit materials") != std::string::npos || line.find("Started again") != std::string::npos) std::printf("  helper: %s\n", line.substr(0, 400).c_str());
+  }
+  std::printf("  made %u times, let go %u, started again %u\n", made, let_go, restarted);
+  bar("made twice, let go once, the same scene object", made == 2 && let_go == 1 && restarted == 0);
+  std::printf("%s: %s\n", std::string(cell).c_str(), (failed == 0 ? "PASS" : "FAIL"));
+  return failed == 0 ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 28> CELLS = {"decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off"};
+  constexpr std::array<std::string_view, 30> CELLS = {"decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
   const bool steps = cell == "refused_steps";
   const bool lets_go = cell == "told" || cell == "told_failed" || cell == "row_off";
@@ -3386,6 +3557,8 @@ int main(int argc, char** arguments) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", std::to_wstring(refused_from + (fault == "late" ? 1u : 0u)).c_str());
   } else if (cell == "told") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", std::to_wstring(REFUSED_FROM).c_str());
+  } else if (cell.starts_with("again")) {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", std::format(L"{},0,{}", (cell == "again_late") ? NEXT_BATTLE - 1 : REFUSED_FROM, NEXT_BATTLE).c_str());
   } else if (cell == "refused_rays" || cell == "told_failed") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", (std::to_wstring(REFUSED_FROM) + L",1").c_str());
   } else if (cell == "refused_reset") {
@@ -3431,8 +3604,8 @@ int main(int argc, char** arguments) {
     std::fflush(stdout);
     std::_Exit(code);
   }
-  if (lets_go) {
-    const int code = LetGoCell(&scene, cell);
+  if (lets_go || cell.starts_with("again")) {
+    const int code = lets_go ? LetGoCell(&scene, cell) : AgainCell(&scene, arguments[1], cell);
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);

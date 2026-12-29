@@ -242,6 +242,8 @@ class HitMaterialData {
   [[nodiscard]] uint32_t GroundGeneration() const { return ground_generation_; }
   // For as long as this scene lives no hit reads the levels: the add-on need not make any.
   void RefuseGround() { ground_generation_ = dlaa_bridge::RT_GROUND_REFUSED; }
+  // Behind it: a new scene asks for them again.
+  void AskGroundAgain() { ground_generation_ = 0; }
   // What the levels take on the card, with the depths that the add-on keeps beside them.
   [[nodiscard]] uint64_t GroundBytes() const {
     if (!ground_sums_[0]) return 0;
