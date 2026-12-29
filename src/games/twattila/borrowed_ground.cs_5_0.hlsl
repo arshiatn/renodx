@@ -79,6 +79,7 @@ static const uint GROUND_REFLECTED = 8u;         // the rays' reflections are th
 static const uint GROUND_REFLECTED_LOBE = 16u;   // Squared Lobe: their limit is GlossRoughness's (rt_reflection.hlsli RtTracedHere)
 static const uint GROUND_ENVIRONMENT = 32u;      // the reflection pass has drawn: its cube, its map and its numbers are bound
 static const uint GROUND_REFLECTION_OCCLUSION = 64u;  // with an occlusion of its own: the game's leaves its environment alone then
+static const uint GROUND_PLAIN_SKIN = 128u;      // the game's shadows are off: its skins take the plain occlusion on the ambient light
 
 static const uint WATER_FLAG = 4u;  // channel 3's (aa_rr_guides_models.cs_5_0.hlsl)
 
@@ -157,9 +158,11 @@ void main(uint3 id : SV_DispatchThreadID)
     shine = highlight.rest * visibility;
 
     const float occlusion = ambient_occlusion.SampleLevel(s_linear_clamp, on_pixel.xy / float2(view_size), 0.f);
-    const float3 colour = BounceDiffuseAlbedo(pixel.xy);
+    // As the sun draws' patch takes it (screen_space_shadows.hpp PatchAmbient): the skin's colour as it is, the others' squared and without metal.
+    const float3 colour = skin ? BounceLoad(gbuffer_colour, pixel.xy).rgb : BounceDiffuseAlbedo(pixel.xy);
+    const bool bounces = !skin || (ground_flags & GROUND_PLAIN_SKIN) == 0u;
     const float2 rule = ambient_rule.Load(int3(0, 0, 0));
-    const float3 open = (!skin && rule.y > 0.f && occlusion > 0.001f) ? occlusion / (1.f - colour * (1.f - occlusion)) : occlusion;
+    const float3 open = (bounces && rule.y > 0.f && occlusion > 0.001f) ? occlusion / (1.f - colour * (1.f - occlusion)) : occlusion;
     diffuse += GameAmbient(sun, normal) * open * ((1.f - rule.x) * (skin ? sun.Load(int3(5, 0, 0)).w : 1.f));
     [branch]
     if (skin) {

@@ -90,6 +90,7 @@ constexpr uint32_t REFLECTED = 8;
 constexpr uint32_t REFLECTED_LOBE = 16;
 constexpr uint32_t ENVIRONMENT = 32;
 constexpr uint32_t REFLECTION_OCCLUSION = 64;
+constexpr uint32_t PLAIN_SKIN = 128;
 constexpr UINT ENVIRONMENT_VIEW = 5;       // ssr_environment.hlsli's cube and map, its two buffers
 constexpr UINT ENVIRONMENT_CONSTANTS = 2;
 constexpr UINT SUN_CONSTANTS = 4;
@@ -126,6 +127,9 @@ struct Ground {
   // Its ambient occlusion and, one slot behind that in all of the game's builds, its environment.
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> ambient;
   ComPtr<ID3D11Buffer> lighting;  // `sun_constants`; null: not copied
+  // light_bounce::SunDraw::shadowless, the skin twin's too: that one samples its occlusion too late for the multi-bounce form
+  // (screen_space_shadows::internal::FindMultiBounceInputs).
+  bool shadowless = false;
 };
 
 // What the game's reflection pass read (shaders/ssr00_0x66006BEA.ps_5_0.hlsl), until the next present.
@@ -174,7 +178,7 @@ inline void KeepGround(ID3D11DeviceContext* native, const light_bounce::SunDraw&
   if (ground.gbuffer.back()) return;
   if (!sun_draw.standard || sun_draw.mirror_view || sun_draw.ao_slot == UINT_MAX) return;
   static_assert(screen_space_shadows::internal::TINT_SLOT == screen_space_shadows::internal::MASK_SLOT + 1 && screen_space_shadows::internal::AMBIENT_SLOT == screen_space_shadows::internal::MASK_SLOT + 2);
-  Ground kept;
+  Ground kept = {.shadowless = sun_draw.shadowless};
   native->PSGetShaderResources(sun_draw.gbuffer_slot, static_cast<UINT>(kept.gbuffer.size()), kept.gbuffer[0].GetAddressOf());
   native->PSGetShaderResources(screen_space_shadows::internal::MASK_SLOT, static_cast<UINT>(kept.sun.size()), kept.sun[0].GetAddressOf());
   native->PSGetShaderResources(sun_draw.ao_slot, static_cast<UINT>(kept.ambient.size()), kept.ambient[0].GetAddressOf());
@@ -285,7 +289,7 @@ inline Loan Lend(ID3D11DeviceContext* native) {
       .ground_flags = (frame.bounce.constants != nullptr ? internal::BOUNCE : 0u) | (frame.reflection_whole ? internal::REFLECTED_WHOLE : 0u)
                       | (frame.torches_shine ? internal::TORCHES_SHINE : 0u) | (frame.reflection != nullptr ? internal::REFLECTED : 0u)
                       | (frame.reflection_lobe ? internal::REFLECTED_LOBE : 0u) | (internal::reflection_pass.drawn ? internal::ENVIRONMENT : 0u)
-                      | (internal::reflection_pass.occlusion ? internal::REFLECTION_OCCLUSION : 0u),
+                      | (internal::reflection_pass.occlusion ? internal::REFLECTION_OCCLUSION : 0u) | (ground.shadowless ? internal::PLAIN_SKIN : 0u),
       .asks_blue_noise = (frame.ray_reconstruction ? 0u : 1u),
       .reflection_occlusion = frame.reflection_occlusion,
       .eye = {frame.eye[0], frame.eye[1], frame.eye[2], 1.f},

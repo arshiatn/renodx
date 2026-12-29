@@ -34,7 +34,8 @@
 //      or camera. A second ask in a frame gets the first one's answer without another pass; a present lets go of all that is the game's. Before the
 //      game's reflection pass has drawn, the ground mirrors the sun draw's cube, above the horizon alone. Without Ray Reconstruction the search
 //      gets RTX Remix's noise (which one it takes: tw_forward_light D3).
-// Seven frames (CASES) take the bars, one of them without the game's reflection pass: its sun draw lays the environment itself then. Then each planted fault (FAULTS: one place of the shader's text, or one wrong wire in what the module is handed) on
+// Eight frames (CASES) take the bars, one of them without the game's reflection pass: its sun draw lays the environment itself then; one with the two
+// sun shaders of the game's shadows-off builds, whose skin keeps the plain occlusion. Then each planted fault (FAULTS: one place of the shader's text, or one wrong wire in what the module is handed) on
 // its own frame: its bar must fail there.
 // tests.exe <the game's shader dump> [compile]: 0 = every bar holds and every fault is caught; `compile` only fills the shader cache (no card).
 
@@ -220,10 +221,11 @@ struct Case {
   bool ray_reconstruction = false;
   bool faces = true;             // the drawn triangles' normals are there
   bool reflection_pass = true;   // false: the game's Screen Space Reflections are off
+  bool shadowless = false;       // the game's shadows are off: its other two sun shaders
 };
 constexpr float OCCLUSION_STRENGTH = 0.7f;
 constexpr std::array<UINT, 2> SMALLER = {192, 108};
-constexpr std::array<Case, 7> CASES = {{
+constexpr std::array<Case, 8> CASES = {{
     {.name = "Ray Reconstruction", .view = SMALLER, .ray_reconstruction = true},
     {.name = "unified path tracing", .torches = false, .reflection_material = true, .own_environment = false, .ray_reconstruction = true},
     {.name = "NRD's pair", .view = SMALLER, .bounce_scale = 2, .bounce_resolved = true, .torches_shine = true, .reflection_whole = false, .own_environment = false, .reflection_lobe = true},
@@ -231,6 +233,7 @@ constexpr std::array<Case, 7> CASES = {{
     {.name = "no bounce, our ambient occlusion", .bounce = false, .ambient_rule = {0.f, 1.f, 0.f, 0.f}, .tint = false, .torches = false, .reflection = false, .own_environment = false, .faces = false},
     {.name = "the game's ambient light", .hdr = false, .bounce = false, .ambient_rule = {}, .reflection = false, .own_environment = false, .pass_occlusion = true},
     {.name = "the game's reflections off", .view = SMALLER, .bounce = false, .ambient_rule = {0.f, 1.f, 0.f, 0.f}, .reflection = false, .own_environment = false, .ray_reconstruction = true, .reflection_pass = false},
+    {.name = "the game's shadows off, our ambient occlusion", .bounce = false, .ambient_rule = {0.f, 1.f, 0.f, 0.f}, .torches = false, .reflection = false, .own_environment = false, .shadowless = true},
 }};
 
 // The G-buffer and the camera, the same in every frame, and the frame's own pictures.
@@ -544,7 +547,14 @@ struct SunShader {
   ComPtr<ID3D11PixelShader> pixel;
 };
 SunShader reflection_shader = {.row = {.shader_hash = 0x66006BEA}};  // the game's own reflection pass
-std::array<SunShader, 2> sun_shaders = {{{.row = {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4}}, {.row = {.shader_hash = 0x00D1F51E, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f}}}};
+// The ground's and its skin twin; then the two of the shadows-off builds.
+std::array<SunShader, 4> sun_shaders = {{
+    {.row = {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4}},
+    {.row = {.shader_hash = 0x00D1F51E, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f}},
+    {.row = {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .ao_slot = 4, .shadowless = true}},
+    {.row = {.shader_hash = 0x592DA747, .lighting_slot = 1, .ao_slot = 4, .ambient_final_sites = bounce::AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f}},
+}};
+const SunShader& SunShaderOf(const Case& options, bool skin) { return sun_shaders[(options.shadowless ? 2 : 0) + (skin ? 1 : 0)]; }
 
 ComPtr<ID3D11VertexShader> full_screen;
 ComPtr<ID3D11VertexShader> coat;
@@ -553,14 +563,14 @@ ComPtr<ID3D11PixelShader> search;
 void LoadShaders(const std::filesystem::path& dump) {
   namespace shadows = twattila::screen_space_shadows::internal;
   for (auto& shader : sun_shaders) {
-    std::ifstream file(dump / std::format("0x{:08X}.ps_5_0.cso", shader.row.shader_hash), std::ios::binary);
+    std::ifstream file(dump / std::format("0x{:08X}.ps_{}_0.cso", shader.row.shader_hash, (shader.row.shadowless ? 4 : 5)), std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     Need(!bytes.empty(), std::format("{:08X} is in the dump", shader.row.shader_hash));
     Need(SUCCEEDED(D3DReflect(bytes.data(), bytes.size(), IID_PPV_ARGS(shader.reflection.GetAddressOf()))), "a sun shader's names");
-    bytes = shadows::Patch(bytes, false, 1, false, shader.row.whole_light, shader.row.whole_light, 0, {}, false, true);
+    bytes = shadows::Patch(bytes, false, 1, false, shader.row.whole_light, shader.row.whole_light || shader.row.shadowless, 0, {}, false, true);
     Need(!bytes.empty(), "a sun shader takes the shadow's patch");
     bool foliage = false;
-    bytes = shadows::PatchAmbient(bytes, &foliage);
+    bytes = shadows::PatchAmbient(bytes, &foliage, shader.row.ambient_final_sites);
     Need(!bytes.empty(), "a sun shader takes the ambient light's patch");
     Need(SUCCEEDED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, shader.pixel.GetAddressOf())), "a sun shader");
   }
@@ -882,11 +892,11 @@ Truth MakeTruth(const Case& options, const Frame& frame) {
   ID3D11ShaderResourceView* const cube = scene.cubes[options.own_environment ? 1 : 0].Get();
   const Sunlight whole = {.environment = !options.reflection_pass};
   const Sunlight dark = {.colour = {}, .ambient = 0.f, .environment = true};
-  const std::array sums = {DrawSun(options, frame, sun_shaders[0], whole, scene.cubes[0].Get(), frame.occlusion.srv.Get()), DrawSun(options, frame, sun_shaders[1], whole, scene.cubes[0].Get(), frame.occlusion.srv.Get())};
+  const std::array sums = {DrawSun(options, frame, SunShaderOf(options, false), whole, scene.cubes[0].Get(), frame.occlusion.srv.Get()), DrawSun(options, frame, SunShaderOf(options, true), whole, scene.cubes[0].Get(), frame.occlusion.srv.Get())};
   // The game's environment as its reflection pass reads it, then how much of one the surface reflects, without the ambient occlusion and with it.
   const auto environment = DrawSun(options, frame, reflection_shader, whole, cube, open.srv.Get());
-  const auto factor = DrawSun(options, frame, sun_shaders[0], dark, scene.white_cube.Get(), open.srv.Get());
-  const auto shaded_factor = DrawSun(options, frame, sun_shaders[0], dark, scene.white_cube.Get(), frame.occlusion.srv.Get());
+  const auto factor = DrawSun(options, frame, SunShaderOf(options, false), dark, scene.white_cube.Get(), open.srv.Get());
+  const auto shaded_factor = DrawSun(options, frame, SunShaderOf(options, false), dark, scene.white_cube.Get(), frame.occlusion.srv.Get());
   const auto added = CompositeBounce(options, frame);
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
@@ -1044,9 +1054,9 @@ ground::Loan Borrow(const Case& options, const Frame& frame, const Fault& fault,
   static const GameState game;
   ground::OnPresent();
   twattila::material_id::Update();
-  BindSunDraw(options, frame, sun_shaders[0], {.environment = !options.reflection_pass}, scene.cubes[0].Get(), frame.occlusion.srv.Get());
+  BindSunDraw(options, frame, SunShaderOf(options, false), {.environment = !options.reflection_pass}, scene.cubes[0].Get(), frame.occlusion.srv.Get());
   context->SetPredication(game.predicate.Get(), FALSE);
-  ground::internal::KeepGround(context.Get(), sun_shaders[0].row);
+  ground::internal::KeepGround(context.Get(), SunShaderOf(options, false).row);
   if (options.reflection_pass) {
     BindSunDraw(options, frame, reflection_shader, {}, scene.cubes[options.own_environment ? 1 : 0].Get(), frame.occlusion.srv.Get());
     context->SetPredication(game.predicate.Get(), FALSE);
@@ -1294,6 +1304,8 @@ std::vector<Fault> Faults() {
       {.name = "the sun from the other side", .frame = 0, .bar = 1, .from = "= -sun.Load(int3(0, 0, 0)).xyz", .to = "= sun.Load(int3(0, 0, 0)).xyz"},
       {.name = "the game's ambient light beside the bounce", .frame = 0, .bar = 1, .from = "((1.f - rule.x) * ", .to = "("},
       {.name = "the occlusion without its many bounces", .frame = 4, .bar = 1, .from = "rule.y > 0.f", .to = "rule.y > 9.f"},
+      {.name = "the skin's occlusion without its many bounces", .frame = 4, .bar = 1, .from = "bounces = !skin || (ground_flags & GROUND_PLAIN_SKIN) == 0u", .to = "bounces = !skin"},
+      {.name = "the skin's colour squared in them", .frame = 4, .bar = 1, .from = "colour = skin ? BounceLoad(gbuffer_colour, pixel.xy).rgb : BounceDiffuseAlbedo(pixel.xy)", .to = "colour = BounceDiffuseAlbedo(pixel.xy)"},
       {.name = "the skin's own share of the ambient light left out", .frame = 5, .bar = 1, .from = "(skin ? sun.Load(int3(5, 0, 0)).w : 1.f)", .to = "1.f"},
       {.name = "the skin's sheen left out", .frame = 5, .bar = 1, .from = "occlusion * 1.5f", .to = "occlusion * 0.f"},
       {.name = "the bounce without its strength", .frame = 0, .bar = 1, .from = "diffuse += bounce.rgb;", .to = "diffuse += bounce.rgb / LB.strength;"},
@@ -1320,6 +1332,7 @@ std::vector<Fault> Faults() {
       {.name = "the sun draw's own environment cut at the horizon", .frame = 6, .bar = 1, .from = "reflect(way, normal), mirror.roughness * 8.f", .to = "max(reflect(way, normal), float3(-1.f, 0.f, -1.f)), mirror.roughness * 8.f"},
       {.name = "the sun draw's own environment without its occlusion", .frame = 6, .bar = 1, .from = "mirror.roughness * 8.f).rgb * occlusion", .to = "mirror.roughness * 8.f).rgb"},
       {.name = "WIRE: the drawn triangles' normals not handed over", .frame = 0, .bar = 2, .wire = [] { handed.faces = nullptr; }},
+      {.name = "WIRE: not told that the game's shadows are off", .frame = 7, .bar = 1, .wire = [] { ground.shadowless = false; }},
       {.name = "WIRE: the sun draw's lighting not taken along", .frame = 6, .bar = 1, .wire = [] { ground.lighting.Reset(); }},
       {.name = "WIRE: the display's size as the view's", .frame = 0, .bar = 1, .wire = [] { handed.view_size = {WIDTH, HEIGHT}; }},
       {.name = "WIRE: another frame's camera", .frame = 0, .bar = 3, .wire = [] { handed.clip_to_eye = camera.ClipToEye(1.02f); }},
