@@ -22,6 +22,7 @@ $faults = @(
   @('grown_room_stands', 'card', '    last_stands_ = false;  // only the half', '    // only the half'),
   @('one_blend_place', 'card', '(record < MOVING_BLENDS ? material : moving_turn_)', '(record < MOVING_BLENDS ? material : 0u)'),
   @('entries_of_the_half', 'card', 'room_.entries.Get(), uint64_t{capacity_} * 2 * ENTRY_BYTES, uint64_t{last_moving_entries_}', 'room_.entries.Get(), uint64_t{capacity_} * ENTRY_BYTES, uint64_t{last_moving_entries_}'),
+  @('frame_state_unsaid', 'card', 'Barriers(list, std::array{frame_.Get()}, READ_STATE, D3D12_RESOURCE_STATE_COPY_DEST);', ''),
   @('words_from_0', 'card', 'words_.Get(), uint64_t{first} * WORD_BYTES, uint64_t{count}', 'words_.Get(), 0, uint64_t{count}'),
   @('todays_count', 'card', '    last_moving_entries_ = std::exchange(moving_entries_, 0);', '    moving_entries_ = 0; last_moving_entries_ = static_cast<uint32_t>(tables.surfaces.size());')
 )

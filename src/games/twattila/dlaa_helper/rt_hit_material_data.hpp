@@ -437,6 +437,8 @@ class HitMaterialData {
                   const dlaa_bridge::Shared* ground) {
     const Frame frame = {.entries_first = half ? *half * capacity_ : UINT32_MAX, .camera = camera, .level_bias = level_bias, .moving_first = capacity_ * 2};
     std::memcpy(uploads_[slot].data, &frame, sizeof(frame));
+    // Said, not left to the state that a list's first copy gives by itself: KeepLast has read it in this list.
+    Barriers(list, std::array{frame_.Get()}, READ_STATE, D3D12_RESOURCE_STATE_COPY_DEST);
     // Around the game's values, which the add-on's buffer has.
     list->CopyBufferRegion(frame_.Get(), 0, uploads_[slot].buffer.Get(), 0, offsetof(Frame, values));
     list->CopyBufferRegion(frame_.Get(), offsetof(Frame, level_bias), uploads_[slot].buffer.Get(), offsetof(Frame, level_bias), sizeof(Frame) - offsetof(Frame, level_bias));
