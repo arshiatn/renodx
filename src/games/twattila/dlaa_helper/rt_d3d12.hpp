@@ -8957,6 +8957,7 @@ class RtScene12 {
             nrd_lights_frame_ = frame;
           }
           lights_carried = nrd_lights_frame_ != UINT32_MAX && nrd_lights_frame_ + HISTORY_FRAMES >= frame;
+          NrdAskedAt(&nrd_bounce_sh_, {shared.rt_bounce_width, shared.rt_bounce_height});
           // AMD's rays leave no direction (the paths' own builds, below).
           bounce_sh = path_traced && !rrg_runs && !lights_carried && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
                       && shared.rt_bounce_scale > 1 && nrd_direction_written_ && NrdComesBack(&nrd_bounce_sh_, frame, BounceNrdBytes());
@@ -13902,6 +13903,7 @@ class RtScene12 {
     PairRoom room;        // failed for want of video memory: looked for again (NrdComesBack), and at once in a new scene
     SceneWait scene;      // before that: last frame's scene goes first
     uint64_t needed = 0;  // what its last look asked for, without what stays free beside it
+    std::array<uint32_t, 2> asked_size = {};  // of its last ask: a refusal belongs to it (NrdAskedAt)
     bool exact = false;        // made with NRD Exact Light asked (nrd_exact_)
     bool exact_short = false;  // and in 16 bits, for want of memory
 #if defined(NRD_INPUT_HASH)
@@ -19097,6 +19099,12 @@ class RtScene12 {
       signal->failed = false;
     }
   }
+  // `signal` is asked for at `size`: a refusal at another one says nothing about it.
+  static void NrdAskedAt(NrdSignal* signal, const std::array<uint32_t, 2>& size) {
+    if (std::exchange(signal->asked_size, size) != size) {
+      AskNrdAgain(signal);
+    }
+  }
   // Whether `signal` may be made: it never failed, or it did for want of video memory and the card holds it now, by the pair's looks (Trace).
   // `held`: what goes for it.
   [[nodiscard]] bool NrdComesBack(NrdSignal* signal, uint32_t frame, uint64_t held) {
@@ -19143,6 +19151,7 @@ class RtScene12 {
         && !(nrd_exact_yields_ && signal->denoiser->promote_float16_to_32)) {
       return true;
     }
+    NrdAskedAt(signal, {width, height});
     const uint64_t held = leaving + (signal->denoiser ? signal->denoiser->Bytes() : 0u) + ((replaces != nullptr && replaces->denoiser) ? replaces->denoiser->Bytes() : 0u);
     if (!NrdComesBack(signal, frame, held)) return false;
     // Its memory is looked for before it is made, as the pair's: VIDEO_ROOM_KEPT stays free beside it, what it takes the place of counts as free

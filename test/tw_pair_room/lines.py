@@ -72,6 +72,8 @@ UNREAD = "return (unread ? LastSceneBytes() : 0u);"
 NRD = "  bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,"
 BACK = "  [[nodiscard]] bool NrdComesBack(NrdSignal* signal, uint32_t frame, uint64_t held) {"
 NRD_BACK = "    if (!NrdComesBack(signal, frame, held)) return false;\n"
+NRD_SIZE = "    NrdAskedAt(signal, {width, height});\n"
+SH_SIZE = "          NrdAskedAt(&nrd_bounce_sh_, {shared.rt_bounce_width, shared.rt_bounce_height});\n"
 NRD_DUE = "      if (!signal->scene.Due(frame)) return false;\n"
 NRD_NEEDS = "const uint64_t needed = signal->needed - held + VIDEO_ROOM_KEPT;"
 NRD_WAIT = "      if (room < needed && SceneGoesFirst(&signal->scene, frame, room, needed)) return false;\n"
@@ -184,6 +186,8 @@ CHECKS = (
      lambda text: in_order(body(text, NRD), "return true;", NRD_BACK, NRD_DUE, NRD_NEEDS, NRD_WAIT, "lacks_room = room < needed;", NRD_REFUSED, NRD_ALONE, "late_views_ = {};", "signal->denoiser.reset();",
                            NRD_REPLACED, "if (lacks_room) return fail({});", "CreateComputePipelineState"),
      (NRD_NEEDS, "const uint64_t needed = signal->needed - held;")),
+    ("a refusal belongs to the size it was asked at", SCENE, lambda text: in_order(body(text, NRD), NRD_SIZE, NRD_BACK), (NRD_SIZE, "")),
+    ("SH mode's too, before its look", SCENE, lambda text: in_order(text, SH_SIZE, SH_PICK), (SH_SIZE, "")),
     ("refused, it is looked for again", SCENE, lambda text: NRD_REFUSED in body(text, NRD), (NRD_REFUSED, "      slow_report_")),
     ("a refusal leaves what it would replace, and the views they share", SCENE, lambda text: NRD_ALONE in text, (NRD_ALONE, "")),
     ("last frame's scene goes first for it too", SCENE, lambda text: NRD_WAIT in body(text, NRD), (NRD_WAIT, "")),

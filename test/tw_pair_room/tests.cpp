@@ -484,6 +484,7 @@ struct SignalWorld {
   int room_from = 1 << 30;
   int64_t beside = 0;              // free beyond what just suffices, for the short one
   bool half = false;               // the Light Bounce below the render size: SH mode is asked
+  int smaller_from = 1 << 30;      // the Light Bounce at half its width and height from here on, and the short one finds no more than before
   int new_scene_at = 0;
   bool last_scene = false;         // its memory is what the short one lacks
   int again_at = 0;                // every denoiser is made again at its size (NRD Exact Light switched), with little left free
@@ -508,6 +509,9 @@ SignalsPlayed PlaySignals(const SignalWorld& world, int late) {
     bool failed = false;
     PairRoom room;
     SceneWait scene;
+    int64_t needed = 0;  // MB at its last look
+    int64_t asked = 0;   // and at its last ask: they stand for the size
+    int64_t holds = 0;   // as last made
     int used = -1000;
   } states[SIGNALS];
   std::vector<bool> sh_said(static_cast<size_t>(late), false);
@@ -517,13 +521,24 @@ SignalsPlayed PlaySignals(const SignalWorld& world, int late) {
     const uint32_t frame = 1000 + static_cast<uint32_t>(trace);
     scene_kept = scene_kept && trace != scene_goes;
     const bool again = trace == world.again_at;
+    const auto ask_again = [](State* state) {
+      state->failed = state->failed && !state->room.Refused();
+      state->room = {};
+      state->scene = {};
+    };
     if (trace == world.new_scene_at) {
-      for (State& state : states) {
-        state.failed = state.failed && !state.room.Refused();
-        state.room = {};
-        state.scene = {};
-      }
+      for (State& state : states) ask_again(&state);
     }
+    const auto size = [&](int signal) { return (signal >= BOUNCE && trace >= world.smaller_from) ? SIGNAL_MB[signal] / 4 : SIGNAL_MB[signal]; };
+    const auto holds = [&](int signal) { return states[signal].made ? states[signal].holds : 0; };
+    // NrdAskedAt.
+    const auto asked_at = [&](int signal, bool forgets) {
+      State& state = states[signal];
+      if (state.asked != size(signal) && forgets) {
+        ask_again(&state);
+      }
+      state.asked = size(signal);
+    };
     // The page's word, before the frame's asks.
     bool waits = false;
     for (int signal = 0; signal < SIGNALS; ++signal) {
@@ -544,21 +559,23 @@ SignalsPlayed PlaySignals(const SignalWorld& world, int late) {
       if (!state.failed) return true;
       if (tw_pair_mutant == 45 || !state.room.Due(frame)) return false;
       ++played.looks[signal];
-      const bool yes = state.room.Decide(frame, static_cast<uint64_t>(room(signal, held)), static_cast<uint64_t>(KEPT + SIGNAL_MB[signal] - held), 0) == PairRoom::Look::YES;
+      const bool yes = state.room.Decide(frame, static_cast<uint64_t>(room(signal, held)), static_cast<uint64_t>(std::max<int64_t>(KEPT + state.needed - held, 0)), 0) == PairRoom::Look::YES;
       state.failed = !yes;
       return yes;
     };
     const auto ensure = [&](int signal, int replaces) {
       State& state = states[signal];
       state.used = trace;
-      if (state.made && !again) return true;
-      const int64_t other = (replaces != SIGNALS && states[replaces].made) ? SIGNAL_MB[replaces] : 0;
-      const int64_t held = (state.made ? SIGNAL_MB[signal] : 0) + other;
+      if (state.made && state.holds == size(signal) && !again) return true;
+      const int64_t other = (replaces != SIGNALS) ? holds(replaces) : 0;
+      asked_at(signal, tw_pair_mutant != 51);
+      const int64_t held = holds(signal) + other;
       if (!comes_back(signal, held)) return false;
-      if ((!state.made || tw_pair_mutant == 50) && (SIGNAL_MB[signal] > held || tw_pair_mutant == 50) && tw_pair_mutant != 44) {
+      state.needed = size(signal);
+      if ((holds(signal) < size(signal) || tw_pair_mutant == 50) && (size(signal) > held || tw_pair_mutant == 50) && tw_pair_mutant != 44) {
         if (!state.scene.Due(frame)) return false;
         ++played.looks[signal];
-        const int64_t needed = KEPT + SIGNAL_MB[signal] - (tw_pair_mutant == 46 ? 0 : held);
+        const int64_t needed = KEPT + size(signal) - (tw_pair_mutant == 46 ? 0 : held);
         if (room(signal, held) < needed) {
           if (state.scene.Waits(frame, static_cast<uint64_t>(room(signal, held)), static_cast<uint64_t>(needed), static_cast<uint64_t>(scene_kept ? SCENE : 0)) && tw_pair_mutant != 49) {
             scene_goes = (scene_goes > trace ? scene_goes : trace + 2);
@@ -570,12 +587,13 @@ SignalsPlayed PlaySignals(const SignalWorld& world, int late) {
           return false;
         }
       }
-      played.too_much = played.too_much || (!state.made && room(signal, held) - SIGNAL_MB[signal] + held < KEPT);
+      played.too_much = played.too_much || (!state.made && room(signal, held) - size(signal) + held < KEPT);
       if (other != 0) {
         states[replaces].made = false;
         played.swaps += (replaces == BOUNCE ? 1 : 0);
       }
       state.made = true;
+      state.holds = size(signal);
       state.room.Made();
       ++played.made[signal];
       played.made_at[signal] = trace;
@@ -585,12 +603,13 @@ SignalsPlayed PlaySignals(const SignalWorld& world, int late) {
       played.off_told[signal] += ensure(signal, SIGNALS) ? 0 : 1;
     }
     bool ran = false;
+    asked_at(BOUNCE_SH, tw_pair_mutant != 52);
     if (world.half && sh_said[sh_said.size() - static_cast<size_t>(late)]) {
       if (tw_pair_mutant == 47 && !states[BOUNCE_SH].made && states[BOUNCE].made && (!states[BOUNCE_SH].failed || states[BOUNCE_SH].room.Due(frame))) {
         states[BOUNCE].made = false;
         ++played.swaps;
       }
-      ran = comes_back(BOUNCE_SH, states[BOUNCE].made ? SIGNAL_MB[BOUNCE] : 0) && ensure(BOUNCE_SH, BOUNCE);
+      ran = comes_back(BOUNCE_SH, holds(BOUNCE)) && ensure(BOUNCE_SH, BOUNCE);
       played.off_told[BOUNCE_SH] += ran ? 0 : 1;
     }
     if (!ran) {
@@ -655,6 +674,15 @@ void SignalCells() {
     return played.made[BOUNCE] == 1 && played.made[BOUNCE_SH] == 1 && played.made_at[BOUNCE_SH] >= 500 && played.made_at[BOUNCE_SH] <= 901 + (6 * late) + late
            && played.swaps == 1 && played.raw_bounce == 0 && played.page[0] == 0;
   });
+  // The player lowers the bounce's resolution, and what was refused fits: at once, not at the refusal's next look, which would ask for the old size.
+  cell("NRD's others: the Light Bounce refused at Full, Half from trace 500 on", {.short_one = BOUNCE, .smaller_from = 500}, [&](const SignalsPlayed& played, int) {
+    return others_stand(played, BOUNCE) && played.made[BOUNCE] == 1 && played.made_at[BOUNCE] == 500 && played.raw_bounce == 499 && played.page[0] == 499;
+  });
+  cell("Half: SH mode refused, Quarter from trace 500 on", {.short_one = BOUNCE_SH, .half = true, .smaller_from = 500}, [](const SignalsPlayed& played, int late) {
+    // Twice where the answer to a look at the old size came just then: SH mode, NORMAL until the new answer, SH mode.
+    return played.made[BOUNCE_SH] >= 1 && played.made[BOUNCE_SH] <= 2 && played.made_at[BOUNCE_SH] >= 500 && played.made_at[BOUNCE_SH] <= 500 + late && played.raw_bounce == 0
+           && played.page[0] == 0;
+  });
 }
 
 }  // namespace
@@ -708,6 +736,8 @@ int main() {
       {48, "WIRING: the page speaks of SH mode's refusal while the NORMAL form cleans"},
       {49, "WIRING: last frame's scene does not go first for them"},
       {50, "WIRING: one made again at its size is asked"},
+      {51, "WIRING: a refusal is kept over a change of size"},
+      {52, "WIRING: SH mode's is, for its look comes before its making"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_pair_mutant = number;
