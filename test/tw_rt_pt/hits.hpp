@@ -135,13 +135,6 @@ class HitsTest : private ShineTest {
     picture->added = {{"hit_frame", {.resource = hit_frame_.Get(), .elements = 1, .stride = sizeof(frame)}}, {"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
     return picture->CreateWallAhead();
   }
-  // The mirrors' planes, with what stands at a mirror's pixel (pt_psr_picture).
-  std::map<std::string, ComPtr<ID3D12Resource>> BindPlanes(Picture* picture) const {
-    std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(picture);
-    planes["pt_psr_picture"] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    picture->added["pt_psr_picture"] = {.resource = planes["pt_psr_picture"].Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
-    return planes;
-  }
   // `matte`: the kernels are those without the shine's code (PT_MATTE).
   static bool RunFrames(const Case& at, uint32_t index, Chain* chain, bool matte = false, uint32_t frames = FRAMES) {
     Set(at, chain);
