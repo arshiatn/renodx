@@ -80,7 +80,7 @@ void Light(uint id : SV_DispatchThreadID) {
     const FireTorch torch = FireTorchAt(light);
     const float light_distance = length(torch.place - position);
     const float falloff = saturate(1.f - light_distance / torch.reach);
-    sum.y += kept * torch.colour.r * falloff * ((torch.falls_linearly != 0u) ? 1.f : falloff) * max(torch.place.y - position.y, 0.f) / (light_distance * chance);
+    sum.y += kept * torch.colour.r * falloff * (((torch.kind & LIGHT_LINEAR) != 0u) ? 1.f : falloff) * max(torch.place.y - position.y, 0.f) / (light_distance * chance);
   }
   probe_light[id] = float4(sum.xy / (float)probe_samples, sum.zw);
 }
@@ -103,7 +103,8 @@ void Rays(uint id : SV_DispatchThreadID) {
       LightCluster::MaybeUnwrap(neeat_lights, light_sample.LightIndex, light_sample.SelectionPdf, NeeatRandom(rng));
       if (light_sample.LightIndex >= neeat_control[0].AnalyticLightCount) {
         float3 place;
-        const float3 arriving = FireArriving(light_sample.LightIndex, position, normal, rng, place, light_sample.SolidAnglePdf);
+        const float3 arriving = FireArriving(light_sample.LightIndex, position, float2(NeeatRandom(rng), NeeatRandom(rng)), FireDiffuseScale(), place, light_sample.SolidAnglePdf)
+                                * saturate(dot(normal, normalize(place - position)));
         light_sample.LightSampleableByBSDF = true;
         const float scatter_chance = max(normalize(place - position).y, 0.f) / 3.14159265f;
         if (any(arriving > 0.f)) {

@@ -481,7 +481,7 @@ if ($neeat_found) {
   Copy-Item "$rtxpt\LICENSE.txt" "$out\RTXPT_LICENSE.txt" -Force -ErrorAction Stop
   foreach ($entry in 'ResetLightProxyCounters', 'ResetPastToCurrentHistory', 'ComputeWeights', 'ComputeProxyCounts', 'ComputeProxyBaselineOffsets', 'CreateProxyJobs',
                      'ExecuteProxyJobs', 'ClearFeedbackHistory', 'ProcessFeedbackHistoryPreFilterA', 'ProcessFeedbackHistoryPreFilterB', 'ProcessFeedbackHistoryP0',
-                     'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') {
+                     'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3', 'ProcessClusters') {
     $sizes = if ($entry -in 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') { '', '_high', '_ultra' } else { , '' }
     for ($size = 0; $size -lt $sizes.Count; ++$size) {
       $name = "rt_neeat_$entry$($sizes[$size])"

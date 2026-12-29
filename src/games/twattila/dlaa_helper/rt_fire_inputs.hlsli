@@ -8,6 +8,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_INPUTS_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_INPUTS_HLSLI_
 
+#include "../torch_falloff.hlsli"
 #include "./rt_fire_weight.hlsli"
 
 static const uint FIRE_NO_KEY = 0xFFFFFFFFu;
@@ -35,8 +36,9 @@ struct FireTorch {
   float3 place;
   float reach;
   float3 colour;  // at the game's diffuse scale (rt_scene.hlsli LightArriving)
-  uint falls_linearly;
+  uint kind;  // dlaa_bridge.h RtLight::kind
 };
+static const uint LIGHT_LINEAR = 1u;  // rt_scene.hlsli's
 
 struct FireCorner {
   float3 place;  // as the ray structure has it
@@ -48,6 +50,7 @@ static const uint FIRE_MAP_SETS = 4u;
 StructuredBuffer<FireSlot> fire_slots : register(t0, space3);
 StructuredBuffer<FireTorch> fire_torches : register(t1, space3);
 StructuredBuffer<FireCorner> fire_corners : register(t2, space3);
+StructuredBuffer<float> fire_diffuse_scales : register(t3, space3);
 Texture2D<float4> fire_maps[FIRE_MAP_SETS] : register(t4, space3);
 Texture2D<float4> fire_colour_maps[FIRE_MAP_SETS] : register(t8, space3);
 Texture2D<float4> fire_burnt_maps[FIRE_MAP_SETS] : register(t12, space3);
@@ -56,6 +59,9 @@ SamplerState fire_sampler : register(s0, space3);
 FireSlot FireSlotAt(uint slot) { return fire_slots[slot]; }
 
 FireTorch FireTorchAt(uint torch) { return fire_torches[torch]; }
+
+// The game's diffuse scale: 0.004 with its HDR on, else 1; 0 is not known yet.
+float FireDiffuseScale() { return (fire_diffuse_scales[0] > 0.f) ? fire_diffuse_scales[0] : 1.f; }
 
 FireCorner FireCornerAt(FireSlot slot, uint triangle_index, uint corner) {
   return fire_corners[slot.first_corner + triangle_index * 3u + corner];

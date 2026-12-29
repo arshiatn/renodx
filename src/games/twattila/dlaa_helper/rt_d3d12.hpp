@@ -15144,7 +15144,7 @@ class RtScene12 {
     if (const uint32_t size = NeeatListSizeNow(shared, version, frame); made && !neeat_.Holds(width, height, size)) {
       // Their views are written over the old ones: no list on the GPU may still read those.
       if (!WaitFor(own_value_)) return false;
-      made = neeat_.MakeResources(device_.Get(), width, height, size, &neeat_bytes_);
+      made = neeat_.MakeResources(device_.Get(), width, height, size, MAX_LISTED_TORCHES, &neeat_bytes_);
 #if defined(RENODX_RECORDER)
       if (size != 0) made = made && !TestRefusesLists("memory");
 #endif
@@ -15152,7 +15152,7 @@ class RtScene12 {
         neeat_refused_pixels_[size] = uint64_t{width} * height;
         slow_report_ += std::format("{}[TW ray tracing] NEE-AT: no memory for Torch Lists {} at {} x {}: Low.", slow_report_.empty() ? "" : "\n",
                                     NEEAT_LIST_NAMES[size], width, height);
-        made = neeat_.MakeResources(device_.Get(), width, height, 0, &neeat_bytes_);
+        made = neeat_.MakeResources(device_.Get(), width, height, 0, MAX_LISTED_TORCHES, &neeat_bytes_);
       }
       neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
       neeat_said_ = {};
@@ -15240,13 +15240,13 @@ class RtScene12 {
                       .dlss_mode = NeeatMode(shared, version),
                       .width = shared.rt_width,
                       .height = shared.rt_height,
-                      .lights = listed_lights_,
+                      .torches = listed_lights_,
                       .camera = ((eye_[3] != 0.f) ? std::array<float, 3>{} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{})),
                       .middle_grey = MiddleGrey(shared, version)};
     std::memcpy(view.view_projection.data(), rows.data(), sizeof(rows));
     // The clip depth at the camera itself: -near x far / (far - near), or that above 0 where the near plane is 1.
     view.reversed_depth = (rows[8] * view.camera[0]) + (rows[9] * view.camera[1]) + (rows[10] * view.camera[2]) + rows[11] > 0.f;
-    const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize()});
+    const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize(), .light_room = neeat_.LightRoom()});
     std::memcpy(slot->neeat_data, &lists.control, sizeof(lists.control));
     std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), &lists.firefly_threshold, sizeof(lists.firefly_threshold));
     late_trace_.constants.neeat_firefly_threshold = lists.firefly_threshold;
@@ -15261,7 +15261,7 @@ class RtScene12 {
     if (motion != nullptr) list->ResourceBarrier(1, &motion_read);
     D3D12_GPU_DESCRIPTOR_HANDLE table = descriptors_->GetGPUDescriptorHandleForHeapStart();
     table.ptr += uint64_t{NEEAT_PASS_VIEWS} * descriptor_size_;
-    neeat_.Record(list, lists, table, slot->neeat.Get());
+    neeat_.Record(list, lists, table, slot->neeat.Get(), [] {});
     neeat_frame_ = frame;
     const NeeatPickCounts& picks = NEEAT_PICKS[view.dlss_mode];
     neeat_picks_ = picks;

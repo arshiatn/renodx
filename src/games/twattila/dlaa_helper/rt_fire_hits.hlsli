@@ -16,15 +16,15 @@
 // [NV: NEE:173-188].
 static const float FIRE_SHADOW_RAY = 0.9985f;
 
-// What triangle `light` gives a surface unshadowed: a point on it, its radiance x N.L / (pi x the point's chance over solid
-// angle) [NV: NEE:119-160]. For a path hit's LightAt; a torch gives 1 - fire_torch_shares' x of its light there.
-float3 FireArriving(uint light, float3 position, float3 normal, inout RTXDI_RandomSamplerState rng, out float3 place, out float solid_chance) {
-  const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
+// What triangle `light` sends to `position` from the point of it that `random` picks, unshadowed and without the surface's own cosine:
+// its radiance / (pi x the point's chance over solid angle) [NV: NEE:119-160]. `diffuse_scale`: the game's, which the list leaves out
+// (rt_fire_lights.hlsl FIRE_WRITE). For a path hit's LightAt; a torch gives 1 - fire_torch_shares' x of its light there.
+float3 FireArriving(uint light, float3 position, float2 random, float diffuse_scale, out float3 place, out float solid_chance) {
   const PolymorphicLightSample light_sample = TriangleLight::Create(PolymorphicLightInfoFull::make(neeat_lights[light])).CalcSample(random, position);
   place = light_sample.Position;
   solid_chance = light_sample.SolidAnglePdf;
   if (!(solid_chance > 0.f)) return 0.f;
-  return light_sample.Radiance * (saturate(dot(normal, normalize(place - position))) / (3.14159265f * solid_chance));
+  return light_sample.Radiance * (diffuse_scale / (3.14159265f * solid_chance));
 }
 
 // The path's ray that met the triangle.

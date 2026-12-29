@@ -35,6 +35,7 @@
 #include "rt_neeat_ComputeWeights.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_CreateProxyJobs.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ExecuteProxyJobs.h"  // dxc -Fh (build.ps1)
+#include "rt_neeat_ProcessClusters.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryP0.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryP1a.h"  // dxc -Fh (build.ps1)
 #include "rt_neeat_ProcessFeedbackHistoryP1b.h"  // dxc -Fh (build.ps1)
@@ -61,7 +62,7 @@ class Neeat12 {
   static constexpr UINT PICK_READ_VIEWS = 8;
   static constexpr UINT PICK_WRITTEN_VIEWS = 4;
   // A trace's upload: the control buffer, then the torches' records, their extra records and the two maps, each with room for
-  // the whole list.
+  // all torches. The fires' lights behind them are written on the card.
   static constexpr uint64_t LIGHTS_OFFSET = (sizeof(nvidia::NEEAT::ControlData) + 255) / 256 * 256;
   static constexpr uint64_t LIGHTS_EX_OFFSET = LIGHTS_OFFSET + (uint64_t{MAX_LISTED_TORCHES} * sizeof(nvidia::PolymorphicLightInfo));
   static constexpr uint64_t TO_PREVIOUS_OFFSET = LIGHTS_EX_OFFSET + (uint64_t{MAX_LISTED_TORCHES} * sizeof(nvidia::PolymorphicLightInfoEx));
@@ -99,10 +100,11 @@ class Neeat12 {
                                         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
     const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = 1, .pParameters = &table};
     if (FAILED(MakeRootSignature(device, desc, root_.GetAddressOf()))) return false;
-    const std::array<Pass, 15> passes = {{
+    const std::array<Pass, 16> passes = {{
         {.entry = "ResetLightProxyCounters", .code = RT_NEEAT_RESETLIGHTPROXYCOUNTERS},
         {.entry = "ResetPastToCurrentHistory", .code = RT_NEEAT_RESETPASTTOCURRENTHISTORY},
         {.entry = "ComputeWeights", .code = RT_NEEAT_COMPUTEWEIGHTS},
+        {.entry = "ProcessClusters", .code = RT_NEEAT_PROCESSCLUSTERS},
         {.entry = "ComputeProxyCounts", .code = RT_NEEAT_COMPUTEPROXYCOUNTS},
         {.entry = "ComputeProxyBaselineOffsets", .code = RT_NEEAT_COMPUTEPROXYBASELINEOFFSETS},
         {.entry = "CreateProxyJobs", .code = RT_NEEAT_CREATEPROXYJOBS},
@@ -141,15 +143,17 @@ class Neeat12 {
   [[nodiscard]] bool Holds(uint32_t width, uint32_t height, uint32_t list_size) const {
     return !resources_.empty() && width_ == width && height_ == height && list_size_ == list_size;
   }
+  // The lights its buffers have room for, NeeatSettings::light_room; the torches' without buffers.
+  [[nodiscard]] uint32_t LightRoom() const { return light_room_; }
   // The row of NEEAT_LIST_SIZES its buffers stand at: the one every reader of a frame's lists goes by. Low without buffers.
   [[nodiscard]] uint32_t ListSize() const { return list_size_; }
 
-  // Its buffers for a render size and a row of NEEAT_LIST_SIZES, in place of the old ones (no list on the card may still use those). `*bytes`: what they
+  // Its buffers for a render size, a row of NEEAT_LIST_SIZES and so many lights, in place of the old ones (no list on the card may still use those). `*bytes`: what they
   // take. False: no memory for them, none is kept.
-  bool MakeResources(ID3D12Device* device, uint32_t width, uint32_t height, uint32_t list_size, uint64_t* bytes) {
+  bool MakeResources(ID3D12Device* device, uint32_t width, uint32_t height, uint32_t list_size, uint32_t light_room, uint64_t* bytes) {
     Release();
     *bytes = 0;
-    for (const NeeatResource& wanted : NeeatResources(width, height, list_size)) {
+    for (const NeeatResource& wanted : NeeatResources(width, height, list_size, light_room)) {
       const bool texture = wanted.kind == NeeatResource::Kind::TEXTURE;
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {
@@ -177,12 +181,14 @@ class Neeat12 {
     width_ = width;
     height_ = height;
     list_size_ = list_size;
+    light_room_ = light_room;
     return true;
   }
 
   void Release() {
     resources_.clear();
     list_size_ = 0;
+    light_room_ = MAX_LISTED_TORCHES;
     state.Forget();
   }
 
@@ -217,7 +223,7 @@ class Neeat12 {
     written(nullptr, at(passes, 23), NO_PICTURE);
     written(nullptr, at(passes, 24), NO_PICTURE);
     read(nullptr, at(picks, PICK_READ_VIEWS - 1), NONE);
-    const std::vector<NeeatResource> all = NeeatResources(std::max(width_, 1u), std::max(height_, 1u), list_size_);
+    const std::vector<NeeatResource> all = NeeatResources(std::max(width_, 1u), std::max(height_, 1u), list_size_, light_room_);
     for (size_t index = 0; index < all.size(); ++index) {
       const NeeatResource& about = all[index];
       const Resource* made = (resources_.empty() ? nullptr : &resources_[index]);
@@ -237,9 +243,10 @@ class Neeat12 {
 
   // The frame's lists: its early passes, the torches' records from `upload` in their place, its late passes, after which the
   // passes that pick may read them. Before it rt_neeat_inputs.hlsl wrote this frame's depth and motion. Leaves its own root
-  // signature on the list; the views' heap is set and `table` is WriteViews' `passes`.
-  void Record(ID3D12GraphicsCommandList* list, const NeeatFrame& frame, D3D12_GPU_DESCRIPTOR_HANDLE table, ID3D12Resource* upload) {
-    const uint32_t lights = frame.control.TotalLightCount;
+  // signature on the list; the views' heap is set and `table` is WriteViews' `passes`. `record_fires()`: in a frame with fires,
+  // records the passes that write the lights and maps behind the torches' (rt_fire_lights.hlsl), with a root signature of its own.
+  void Record(ID3D12GraphicsCommandList* list, const NeeatFrame& frame, D3D12_GPU_DESCRIPTOR_HANDLE table, ID3D12Resource* upload, const auto& record_fires) {
+    const uint32_t torches = frame.control.AnalyticLightCount;
     constexpr D3D12_RESOURCE_STATES WRITTEN = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     constexpr D3D12_RESOURCE_STATES READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     constexpr D3D12_RESOURCE_STATES COPIED = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -260,8 +267,11 @@ class Neeat12 {
     change(CONTROL, WRITTEN, COPIED);
     list->CopyBufferRegion(resources_[0].resource.Get(), 0, upload, 0, sizeof(frame.control));
     change(CONTROL, COPIED, WRITTEN);
-    list->SetComputeRootSignature(root_.Get());
-    list->SetComputeRootDescriptorTable(0, table);
+    const auto bind = [&] {
+      list->SetComputeRootSignature(root_.Get());
+      list->SetComputeRootDescriptorTable(0, table);
+    };
+    bind();
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     const auto run = [&](const std::vector<NeeatStep>& steps) {
       for (const NeeatStep& step : steps) {
@@ -270,13 +280,17 @@ class Neeat12 {
           // u1, u2, u6, u7: the torches, their extra records, the two maps.
           constexpr std::array<uint32_t, 4> SENT = {1, 2, 6, 7};
           change(SENT, WRITTEN, COPIED);
-          list->CopyBufferRegion(resources_[1].resource.Get(), 0, upload, LIGHTS_OFFSET, uint64_t{lights} * sizeof(nvidia::PolymorphicLightInfo));
-          list->CopyBufferRegion(resources_[2].resource.Get(), 0, upload, LIGHTS_EX_OFFSET, uint64_t{lights} * sizeof(nvidia::PolymorphicLightInfoEx));
-          list->CopyBufferRegion(resources_[6].resource.Get(), 0, upload, TO_PREVIOUS_OFFSET, uint64_t{lights} * sizeof(uint32_t));
-          if (frame.control.HistoricTotalLightCount != 0) {
-            list->CopyBufferRegion(resources_[7].resource.Get(), 0, upload, TO_CURRENT_OFFSET, uint64_t{frame.control.HistoricTotalLightCount} * sizeof(uint32_t));
+          list->CopyBufferRegion(resources_[1].resource.Get(), 0, upload, LIGHTS_OFFSET, uint64_t{torches} * sizeof(nvidia::PolymorphicLightInfo));
+          list->CopyBufferRegion(resources_[2].resource.Get(), 0, upload, LIGHTS_EX_OFFSET, uint64_t{torches} * sizeof(nvidia::PolymorphicLightInfoEx));
+          list->CopyBufferRegion(resources_[6].resource.Get(), 0, upload, TO_PREVIOUS_OFFSET, uint64_t{torches} * sizeof(uint32_t));
+          if (frame.past_torches != 0) {
+            list->CopyBufferRegion(resources_[7].resource.Get(), 0, upload, TO_CURRENT_OFFSET, uint64_t{frame.past_torches} * sizeof(uint32_t));
           }
           change(SENT, COPIED, WRITTEN);
+          if (frame.control.TriangleLightCount != 0) {
+            record_fires();
+            bind();
+          }
           continue;
         }
         const std::string_view entry = step.entry;
@@ -329,6 +343,7 @@ class Neeat12 {
   uint32_t width_ = 0;
   uint32_t height_ = 0;
   uint32_t list_size_ = 0;
+  uint32_t light_room_ = MAX_LISTED_TORCHES;
 };
 
 }  // namespace twattila::dlaa_helper

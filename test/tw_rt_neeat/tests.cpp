@@ -95,7 +95,7 @@ constexpr uint32_t REQUESTED = 3;  // not compiled in: a build asks the request
 
 NeeatView ViewOf(uint64_t trace, uint32_t width, uint32_t height, size_t lights, float middle_grey = 0.18f, uint32_t dlss_mode = BALANCED) {
   // Looking along +z, a reversed depth without a far plane.
-  return {.trace = trace, .dlss_mode = dlss_mode, .width = width, .height = height, .lights = static_cast<uint32_t>(lights), .camera = CAMERA, .view_projection = {{{ZOOM_X, 0.f, 0.f, -ZOOM_X * CAMERA[0]}, {0.f, ZOOM_Y, 0.f, -ZOOM_Y * CAMERA[1]}, {0.f, 0.f, 0.f, NEAR_PLANE}, {0.f, 0.f, 1.f, -CAMERA[2]}}}, .reversed_depth = true, .middle_grey = middle_grey};
+  return {.trace = trace, .dlss_mode = dlss_mode, .width = width, .height = height, .torches = static_cast<uint32_t>(lights), .camera = CAMERA, .view_projection = {{{ZOOM_X, 0.f, 0.f, -ZOOM_X * CAMERA[0]}, {0.f, ZOOM_Y, 0.f, -ZOOM_Y * CAMERA[1]}, {0.f, 0.f, 0.f, NEAR_PLANE}, {0.f, 0.f, 1.f, -CAMERA[2]}}}, .reversed_depth = true, .middle_grey = middle_grey};
 }
 
 // `count` torches in a square town of `side` metres round the floor's middle, two at every third place.
@@ -395,6 +395,36 @@ void PartHost(const Paths& paths) {
   fresh.Forget();
   const bool told = unforgotten && fresh.StartsOver(11, 300, 100, 0) && starts_over(begin(11, 300, 300));  // tw_rt_ao_half: who tells it at a cut
   fresh.LateRan();
+  // Fires behind the torches (rt_fire_lights.hlsl): 300 torches, 4,096 places for triangles, 128 for clusters.
+  NeeatState burning;
+  const auto fires = [&burning](uint64_t trace, uint32_t torches, uint32_t triangles, uint32_t clusters) {
+    NeeatView view = ViewOf(trace, 200, 100, torches);
+    view.fire_triangles = triangles;
+    view.fire_clusters = clusters;
+    return burning.Begin(view, {.light_room = 65536});
+  };
+  fires(1, 250, 0, 0);
+  burning.LateRan();
+  const NeeatFrame alight = fires(2, 300, 4096, 128);
+  burning.LateRan();
+  const NeeatFrame after = fires(3, 280, 0, 0);
+  const auto right = [](const NeeatFrame& frame, uint32_t torches, uint32_t triangles, uint32_t clusters, uint32_t past_torches, uint32_t past_lights) {
+    const nvidia::NEEAT::ControlData& control = frame.control;
+    const nvidia::NEEAT::LightsBakerConstants& constants = control.BakerConstants;
+    const bool on = clusters != 0;
+    return control.AnalyticLightCount == torches && control.TriangleLightCount == triangles && control.LightClusterCount == clusters
+           && control.TotalLightCount == torches + triangles + clusters && control.HistoricTotalLightCount == past_lights && frame.past_torches == past_torches
+           && constants.EnableLightClusters == (on ? 1u : 0u) && constants.LightClusterLODExponent == (on ? 2.f : 0.f) && constants.LightClusterLODMultiplier == (on ? 3000.f : 0.f)
+           && constants.LightClusterBrightnessExponent == (on ? 0.5f : 0.f) && std::max(constants.CurrentWeightsBufferOffset, constants.HistoricWeightsBufferOffset) == 65537;
+  };
+  Report(right(alight, 300, 4096, 128, 250, 250) && right(after, 280, 0, 0, 300, 4524), "1 the fires' triangles and clusters are in the counts, the last list's torches told apart from its other lights");
+  Report(!right(alight, 300, 4096, 128, 4524, 250) && !right(after, 280, 0, 0, 4524, 4524), "1 fault all_lights_for_the_last_torches");
+  const std::string burning_steps = names(alight.early);
+  const std::string after_steps = names(after.early);
+  Report((burning_steps.find("ComputeWeights 1x1; | ProcessClusters 2x1; | ProcessFeedbackHistoryP0") != std::string::npos) && (burning_steps.find("ResetLightProxyCounters 71x1") != std::string::npos) && (burning_steps.find("ComputeProxyCounts 71x1") != std::string::npos)
+             && !(after_steps.find("ProcessClusters") != std::string::npos) && (after_steps.find("ResetPastToCurrentHistory 71x1") != std::string::npos) && (after_steps.find("ComputeProxyCounts 5x1") != std::string::npos),
+         "1 the steps with fires: " + burning_steps);
+  Report(NeeatLightRoom(32768, 32768) == 32768 && NeeatLightRoom(32768, 32769) == 65536 && NeeatLightRoom(131072, 5) == 131072 && NeeatLightRoom(32768, NEEAT_MAX_LIGHTS) == NEEAT_MAX_LIGHTS, "1 the lights' room doubles and never shrinks");
   const auto sized = [&fresh](uint64_t trace, uint32_t list_size) { return fresh.Begin(ViewOf(trace, 300, 100, 300), {.list_size = list_size}); };
   const bool larger_lists = !fresh.StartsOver(12, 300, 100, 0) && fresh.StartsOver(12, 300, 100, 1) && starts_over(sized(12, 1));
   fresh.LateRan();
