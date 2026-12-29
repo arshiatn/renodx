@@ -1859,6 +1859,10 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
                                          .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> point;
   Must(device->CreateSamplerState(&point_desc, point.GetAddressOf()), "a sampler");
+  auto smooth_desc = point_desc;
+  smooth_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+  ComPtr<ID3D11SamplerState> smooth;
+  Must(device->CreateSamplerState(&smooth_desc, smooth.GetAddressOf()), "a sampler");
   struct Target {
     ComPtr<ID3D11RenderTargetView> writes;
     ComPtr<ID3D11ShaderResourceView> reads;
@@ -1908,6 +1912,10 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
          {gbuffer.views[0].Get(), gbuffer.views[1].Get(), material.Get(), depth_view.Get(), sky, scene.white.Get(), nullptr, scene.white.Get(), stencil_view.Get(), scene.white.Get()},
          {camera_constants.Get(), scene.shadow_constants.Get(), pass_constants.Get()});
     context->PSSetShader(pass_shader.Get(), nullptr, 0);
+    // By hand, where the game leaves this slot empty: ssr_nvidia.hpp's OnReflectionDraw binds the sampler only for NVIDIA's or AMD's method, and
+    // under Game's (as here) ssr01 is drawn without it. That is right: the shader reads through it only where rt_reflection_flags.z is 1, which the
+    // same function alone sets, and an empty slot is D3D11's default sampler, linear and clamped as ours. So B11 proves nothing about that empty slot.
+    context->PSSetSamplers(nv::internal::CHAIN_SAMPLER_SLOT, 1, smooth.GetAddressOf());
     rt::PrepareReflectionDraw(&commands, true);
     context->Draw(3, 0);
     rt::OnReflectionDrawn(&commands);
@@ -2036,10 +2044,6 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     const auto code = GameCode(game_folder, nv::BLUR_SHADERS[index]);
     Must(device->CreatePixelShader(code.data(), code.size(), nullptr, game_blurs[index].GetAddressOf()), "a blur of the game's");
   }
-  auto smooth_desc = point_desc;
-  smooth_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-  ComPtr<ID3D11SamplerState> smooth;
-  Must(device->CreateSamplerState(&smooth_desc, smooth.GetAddressOf()), "a sampler");
   constexpr std::array<float, 4> FULL_BLUR = {0.f, 0.98f, 0.5f, 1.f};
   const auto full_blur_constants = Constants(FULL_BLUR.data(), sizeof(FULL_BLUR));
   using Float4 = std::array<float, 4>;
