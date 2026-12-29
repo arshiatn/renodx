@@ -32,6 +32,7 @@ namespace tw_rt_pt {
 class LastSceneLight {
   using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
   static constexpr const char* HAZE_FORGOTTEN = "MUTANT_HAZE_NOT_ANEW";  // a planted fault: the light traced anew has no haze on its way
+  static constexpr const char* PLACES_TODAY = "MUTANT_PLACES_TODAY";
   // T-1's haze takes a fifth of the light on every part past the kept point, from the first nanometre of it on: the kept point's place is
   // off by up to a millimetre on the ground of 120 m (last_scene.hlsl PtNoteStep), as much as tw_haze::HALF's fog needs to come up. A fifth
   // and no half: every part the haze halves leaves half as many long paths to judge.
@@ -170,7 +171,7 @@ class LastSceneLight {
 
   // T-2 on the walking box and the marching unit, T-2c: a view or a wrong build a part, most of a part's time is its build.
   bool WayBack(const std::string& part) {
-    const std::map<std::string, std::string> wrong = {{"body_last_way_today", "MUTANT_LAST_PLACE_TODAY"}, {"body_last_way_number", "MUTANT_LIGHT_NUMBER_KEPT"}, {"body_last_way_new", "MUTANT_NEW_LIGHT_TODAY"}, {"body_last_way_place", "CONTROL_SURFACE_PLACE"}};
+    const std::map<std::string, std::string> wrong = {{"body_last_way_today", "MUTANT_LAST_PLACE_TODAY"}, {"body_last_way_number", "MUTANT_LIGHT_NUMBER_KEPT"}, {"body_last_way_new", "MUTANT_NEW_LIGHT_TODAY"}, {"body_last_way_place", "CONTROL_SURFACE_PLACE"}, {"body_last_way_pieces", PLACES_TODAY}};
     if (part == "body_last_way_unit") return Ways("T-2 a marching unit", Unit(), "");
     if (part == "body_last_way_eye") return Ways("T-2c an eye that moves", Walk(true), "");
     if (part == "body_last_way_step") return Ways("T-2c an eye that moves", Walk(true), "MUTANT_LAST_STEP_0");
@@ -270,7 +271,7 @@ class LastSceneLight {
 
   // `seen` for every pixel with a kept path of the frames from JUDGED_FROM on, the kernels with `fault`.
   bool Each(const View& view, const std::string& fault, uint32_t start, uint32_t frames, const std::function<void(uint32_t, const Rows&)>& seen, Setting setting = Setting::UNBIASED, bool last_scene = true) {
-    Form form = {.name = "anew_told", .setting = setting, .no_word = true, .module_defines = {"PT_BODY_POINTS=3", std::format("PLACED_TRIANGLES={}u", stage_->Shown()->ClusterTriangle())}, .temporal_pass = "..\\..\\..\\..\\test\\tw_rt_pt_reuse\\last_scene.hlsl", .last_scene = last_scene};
+    Form form = {.name = "anew_told", .setting = setting, .no_word = true, .module_defines = {"PT_BODY_POINTS=3"}, .temporal_pass = "..\\..\\..\\..\\test\\tw_rt_pt_reuse\\last_scene.hlsl", .last_scene = last_scene};
     if (!fault.empty()) {
       form.module_defines.push_back(fault);
     }
@@ -282,6 +283,10 @@ class LastSceneLight {
       form.module_defines.emplace_back("MUTANT_KEEP_AGE");
     }
     form.changes = changes_;
+    // A planted fault: last frame's records by today's places, so a cluster's corners of today.
+    if (fault == PLACES_TODAY) {
+      form.changes = {{"rt_scene.hlsli", "  if (pt_asks_last) return places_last.Load2(index * 8u);\n", ""}};
+    }
     if (fault == HAZE_FORGOTTEN) {
       form.changes = {{"rt_pt_reservoir.hlsli", "throughput *= FogBetween(from.position, surface_point.position, false).left;", ""}};
     }
