@@ -2318,7 +2318,8 @@ static float nrd_first_hit = 1e30f;
 #endif
 #if defined(HITS_SHINE)
 // How long the last path's way is to the first surface that is not a mirror alone, for Ray Reconstruction's hit distance: a mirror shows what
-// stands behind it. Through SHINE_MIRRORS of them at the most; the sky's where nothing stops it. A path that ends before gives its way so far.
+// stands behind it. Through SHINE_MIRRORS of them at the most; the sky's where nothing stops it. A path that ends before gives its way so far
+// [OURS OP-693: RTXPT hands on a hole there, which her next pass fills (DenoisingGuidesBaker.hlsl:61-103); a length known to be short beats it].
 // src: [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:118-147 (hasNonDeltaLobes, maxHitTSpecBounces), PathTracer.hlsli:242-246,
 // PathTracerBridgeDonut.hlsli:316-341]. NRD takes the first ray's own [NV: NRD 8f54396 README.md:516].
 static const uint SHINE_MIRRORS = 4u;
