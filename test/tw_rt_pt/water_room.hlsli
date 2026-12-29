@@ -11,6 +11,7 @@ cbuffer HitsRoom : register(b0, space7) {
   float room_bed;     // the base colour under room_height
   float room_land;    // and over it
   float room_height;
+  float room_shiny;   // over 0: what lies under room_height shines too, F0 .2 at roughness .5
 };
 
 bool RoomMaterial(float3 place, float3 face, out HitMaterial material) {
@@ -23,6 +24,10 @@ bool RoomMaterial(float3 place, float3 face, out HitMaterial material) {
   material.surface.base_colour = (place.y < room_height) ? room_bed : room_land;
   material.surface.diffuse = material.surface.base_colour;
   material.surface.roughness = 1.f;
+  if (room_shiny > 0.f && place.y < room_height) {
+    material.surface.f0 = 0.2f;
+    material.surface.roughness = 0.5f;
+  }
   material.normals.face = face;
   material.normals.shading = face;
   return true;

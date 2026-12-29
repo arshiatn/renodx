@@ -119,6 +119,7 @@ struct PathConstants {
 // HangSheet's sheets. rt_scene.hlsli RECORD_MASKED (leaves without holes: their triangles are opaque) and RECORD_THIN.
 inline constexpr uint32_t LEAVES = 1;
 inline constexpr uint32_t CLOTH = 2;
+inline constexpr uint32_t WATER = 1024;  // rt_scene.hlsli RECORD_WATER
 inline constexpr uint32_t HOLED_LEAVES = 4;
 // The same squares, every corner with a UV of its own (slanted holes; for the alpha test alone): a still mesh, its corners and UVs in the
 // pools, and four clusters that move, both read from the scene's vertices.
@@ -1010,7 +1011,7 @@ class Picture {
   void SetRecords() {
     constexpr uint32_t HOLED = HOLED_MASK | (LEAVES << 16);
     const auto cutoff = std::bit_cast<uint32_t>(0.5f);
-    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{0, 0, thin ? CLOTH << 16 : 0u, 0}, {0, box_triangle_, 0, 0}, SheetRecord(), {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
+    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{0, 0, thin ? CLOTH << 16 : 0u, 0}, {0, box_triangle_, water_heights.empty() ? 0u : WATER << 16, 0}, SheetRecord(), {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
     for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
       records[MOVING_RECORD + row] = {0xFFFFFFFFu, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (row * LEAF_COLUMNS * 2), HOLED, cutoff};
     }
