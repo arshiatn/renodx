@@ -197,7 +197,7 @@ CHECKS = (
     ("last frame's scene comes back only beside ReSTIR PT's room", SCENE,
      lambda text: in_order(body(text, "  [[nodiscard]] bool DecideLastScene("), KEPT, ITS_ROOM), (KEPT, "const uint64_t kept = VIDEO_ROOM_KEPT;")),
     ("its own room asks for what it leaves", SCENE, lambda text: ITS_ROOM in body(text, "  [[nodiscard]] bool DecideLastScene("),
-     (ITS_ROOM, ITS_ROOM.replace("+ kept;", "+ VIDEO_ROOM_KEPT;"))),
+     (ITS_ROOM, ITS_ROOM.replace("+ kept +", "+ VIDEO_ROOM_KEPT +"))),
     ("the sun's memory is asked for once", SCENE, lambda text: ITS_ROOM in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (ITS_ROOM, ITS_ROOM.replace("(frame_bytes != 0 ? 0u : sun_bytes)", "sun_bytes"))),
     ("a step of its clusters leaves the same room", SCENE, lambda text: in_order(body(text, "  [[nodiscard]] bool DecideLastScene("), KEPT, ITS_STEP),
