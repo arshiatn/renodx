@@ -188,7 +188,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // lobe's, not F0 (G 5.5).
   const float3 specular_share = HeldShare(guide_specular_albedo[pixel].rgb);
 #if defined(RRG_REFLECT)
-  // The steps of its 10 bits, rounded here and without the sample's noise: the reflections' light is divided by what is stored
+  // [OURS OP-667: the steps of its 10 bits, rounded here and without the sample's noise:] the reflections' light is divided by what is stored
   // (rt_rrg_finish.hlsl multiplies by it).
   const float3 albedo_root = guides ? round(1023.f * sqrt(specular_share)) / 1023.f : 0.f;
 #else
