@@ -759,7 +759,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .min = 0.f,
                                             .max = 240.f,
                                             .format = "%d fps",
-                                            .is_enabled = [sliders] { return dlaa_bridge::OnNvidia() || (Upscaling(*sliders) && sliders->frame_generation != 0.f); },
+                                            .is_enabled = [sliders] { return dlaa_bridge::OnNvidia() || anti_lag::Paces() || (Upscaling(*sliders) && sliders->frame_generation != 0.f); },
                                         },
                                         new renodx::utils::settings::Setting{
                                             .key = "FrameGenerationHudRecomposition",

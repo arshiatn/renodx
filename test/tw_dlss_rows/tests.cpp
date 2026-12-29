@@ -30,6 +30,8 @@
 //    render_scale, with motion_view): made once, default 2 (Sharper), on the page under More Options while an upscaler runs; the
 //    rows of a game with render_scale stay the same with and without motion_view.
 // D16 (12-25) DLSS refused in a game that owns its scale (Warhammer III, Rome Remastered): FSR until that scale is another one.
+// D17 (12-29) AMD Anti-Lag 2 on a Radeon, with ReShade's menu open (it pauses frame generation): the row where AMD's driver takes it, in a
+//    game that has it; Frame Rate Limit shown where Anti-Lag 2 holds it in play, not with FSR's Frame Generation chosen, again where that failed.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -407,6 +409,32 @@ int main() {
     feature::game_render_scale.store(0.f);
     Check(asked && stays && again, "D16 DLSS refused at the game's own scale: FSR there, DLSS asked for again at another scale");
     Check(asked && stays && !names_the_card, "D16 a refused scale: no line that this card can not start DLSS");
+  }
+  // D17.
+  {
+    namespace anti_lag = twattila::anti_lag;
+    const auto radeon = Rows(&sliders, {.anti_lag = &anti_lag::row});
+    const Setting* const anti_lag_row = find(radeon, "AntiLag2");
+    const Setting* const limit_row = find(radeon, "FrameGenerationFrameLimit");
+    bridge_api::gpu_vendor = 0x1002;
+    block->fg_running = bridge_api::FG_BACKEND_FSR;
+    block->fg_failed = 0;
+    bridge.shared = block.get();
+    sliders.method = 6.f;
+    const auto shown = [&](bool available, float row, float generation, uint32_t failed) {
+      anti_lag::internal::available = available;
+      anti_lag::row = row;
+      sliders.frame_generation = generation;
+      block->fg_failed = failed;
+      return limit_row != nullptr && limit_row->is_visible();
+    };
+    Check(anti_lag_row != nullptr && find(attila, "AntiLag2") == nullptr && !shown(false, 1.f, 0.f, 0) && !anti_lag_row->is_visible()
+              && shown(true, 1.f, 0.f, 0) && limit_row->is_enabled() && anti_lag_row->is_visible() && !shown(true, 0.f, 0.f, 0),
+          "D17 Anti-Lag 2's row where the driver takes it, Frame Rate Limit with it");
+    Check(!shown(true, 1.f, 1.f, 0), "D17 Frame Rate Limit hidden with FSR's Frame Generation chosen: nothing holds it in play");
+    Check(shown(true, 1.f, 1.f, 1), "D17 Frame Rate Limit shown where Frame Generation failed");
+    shown(false, -1.f, 0.f, 0);
+    bridge.shared = nullptr;
   }
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;

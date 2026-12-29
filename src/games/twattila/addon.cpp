@@ -17,6 +17,7 @@
 // headers without it.
 #define RENODX_TW_TRACED_GI_FORM
 #define RT_LIGHT_LIST 1  // Torch and Fire Lights "All" (rt_light_table.h)
+#define TWATTILA_ANTI_LAG  // AMD Anti-Lag 2 (anti_lag.hpp): Attila 64 alone
 #endif
 
 #include <algorithm>
@@ -4323,7 +4324,8 @@ void ConfigureAddon() {
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
-                                             .ssr_hierarchical = &shader_injection.ssr_hierarchical, .has_amd_reflections = ATTILA64,
+                                             .ssr_hierarchical = &shader_injection.ssr_hierarchical, .anti_lag = (ATTILA64 ? &twattila::anti_lag::row : nullptr),
+                                             .has_amd_reflections = ATTILA64,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row,

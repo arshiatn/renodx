@@ -147,6 +147,7 @@ struct Bindings {
   float* ssao_mode = nullptr;
   float* light_bounce_strength = nullptr;
   float* ssr_hierarchical = nullptr;  // FidelityFX SSSR's; null: the game's march and the rays only
+  float* anti_lag = nullptr;  // AMD Anti-Lag 2 (anti_lag.hpp); null: no such row
   bool has_amd_reflections = false;   // a second method of that row (Attila 64: NVIDIA's, then AMD's whole one)
   // The smoke's shadows without rays (smoke_map.hpp); null: no such rows.
   float* smoke_strength = nullptr;
@@ -1079,10 +1080,27 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                          },
                          .is_visible = frame_generation});
     page.Take({.match = "Reflex", .section = section, .shown = nvidia});
+    if (b.anti_lag != nullptr) {
+      page.Add(new Setting{
+          .key = "AntiLag2",
+          .binding = b.anti_lag,
+          .value_type = SettingValueType::BOOLEAN,
+          // On where the driver takes it, as in AMD's own sample (FidelityFX SDK 2.4.0 Cauldron2 device_dx12.cpp:281-288).
+          .default_value = 1.f,
+          .label = "AMD Anti-Lag 2 (Experimental)",
+          .section = section,
+          .tooltip = "Less input lag on Radeon RX 5000 and newer, with any anti-aliasing: each frame starts only as the\n"
+                     "graphics card needs it. Rests while Frame Generation runs.",
+          .labels = {"Off", "On"},
+          .is_visible = anti_lag::Available,
+      });
+    }
     page.Take({.match = "FrameGenerationFrameLimit", .section = section,
-               .shown = [nvidia] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS; },
-               .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Intel's XeLL (frame generation multiplies it). A\n"
-                          "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+               // ReShade's menu pauses frame generation, so Paces() alone is true here with FSR's too, which holds no limit in play.
+               .shown = [nvidia, frame_generation] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS
+                                                         || (anti_lag::Paces() && (!frame_generation() || dlaa_bridge::FrameGenerationFailed())); },
+               .tooltip = "Caps the rendered frame rate with NVIDIA Reflex, AMD Anti-Lag 2 or Intel's XeLL (frame generation multiplies it).\n"
+                          "A cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
                           "With XeSS's Frame Generation or DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                           "0: off. The lowest cap is 20."});
     page.Take({.match = "SharperGround", .section = section, .shown = always, .only_some_games = true});

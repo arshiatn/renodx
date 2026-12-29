@@ -68,6 +68,7 @@ Upscaling, frame generation and ray tracing (the full download)
 - NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
 - AMD FSR (Upscaling, Frame Generation, Ray Regeneration): Advanced Micro Devices, Inc., MIT License.
   [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
+- AMD Radeon Anti-Lag 2 SDK: Copyright (c) 2024 Advanced Micro Devices, Inc., MIT License. [FFX_ANTILAG2_LICENSE.txt]
 - Intel XeSS, XeSS Frame Generation and Xe Low Latency: Copyright (C) 2025 Intel Corporation, Intel Simplified Software
   License. [XESS_SDK_LICENSE.txt, XESS_THIRD_PARTY_PROGRAMS.txt]
 - DirectX 12 Agility SDK: Microsoft Corporation. [AGILITY_SDK_LICENSE.txt]

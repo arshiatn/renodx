@@ -2,6 +2,11 @@
 
 ## Next release: notes draft
 
+- New (64-bit, Experimental): **AMD Anti-Lag 2** (Anti-Aliasing; Off / On; default On): less input lag on Radeon RX 5000 and newer with
+  driver 24.6.1 or newer, as NVIDIA Reflex does on GeForce cards. **Frame Rate Limit** works with it too. It rests while Frame Generation
+  runs. The row shows only where AMD's driver offers it. We have no Radeon card, so it has never run on one: please report how it feels,
+  with ReShade.log (the lines with "AMD Anti-Lag 2"). AMD's own display (Alt+Shift+L) shows whether it works: with the row On the
+  third number (frames of lag) should be about 1 to 2, not dark grey.
 - Changed (64-bit): the **Vignette** slider is gone: this game never draws one.
 - Changed (64-bit): **Mirror Screen Edges**, **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows are gone.
   The first was never NVIDIA's or Bend's, the other two never reached a banner in this game. The ray-traced Coloured Shadows stay.
