@@ -181,7 +181,6 @@ struct Bindings {
   float* rays_start_past = nullptr;  // Rays start past what hides a pixel from the camera; null: no such row
   float* rays_faded_parts = nullptr;  // Instances the game fades out stay out of the rays (rt_core.hpp Host::faded_row); null: no such row
   float* rays_trunks_as_drawn = nullptr;  // Tree trunks captured every frame as drawn (rt_core.hpp SceneShader::dynamic_row); null: no such row
-  float* rays_sheets_unselfed = nullptr;  // Cloth and sails don't shade themselves in the sun's rays; null: no such row
   float* rays_smooth_edges = nullptr;  // The sun's and the torches' rays leave round things from their round shape; null: no such row
   float* engine_code = nullptr;  // Faster Game CPU Code (twattila/engine_code.hpp), any anti-aliasing; null: no such row
   Setting* pixel_trace = nullptr;      // The pixel trace's row, in the rays' extra options; null: elsewhere or none
@@ -1894,18 +1893,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = [more_rays, more_screen, b] { return more_rays() || (more_screen() && b.sss->banner_light > 0.f); },
       });
     }
-    if (b.rays_sheets_unselfed != nullptr) {
-      page.Add(new Setting{
-          .key = "RayTracedSheetsUnselfed",
-          .binding = b.rays_sheets_unselfed,
-          .value_type = SettingValueType::BOOLEAN,
-          .default_value = 1.f,
-          .label = "Smooth Banner Shadows",
-          .section = section,
-          .tooltip = "Banners and other cloth don't shade themselves: no blocky triangles on them. Shadows of other things stay.",
-          .is_visible = more_rays,
-      });
-    }
     if (b.rays_smooth_edges != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedSmoothEdges",
@@ -2051,6 +2038,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
 #endif
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Take({.match = "RayTracedGrassFade", .section = section, .shown = more_rays});
+#endif
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
                .tooltip = b.texts->units_range_tooltip});
     page.Take({.match = "RayTracedBatchedUnits", .section = section, .shown = more_rays});

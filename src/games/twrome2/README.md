@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: **Smooth Banner Shadows** is gone: cloth and sails shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed: sepia pictures, round highlights and a few more interface effects stop at the interface's white again, as in the game.
   (Not run in game.)

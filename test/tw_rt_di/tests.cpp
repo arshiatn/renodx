@@ -7009,7 +7009,7 @@ int main(int argc, char** argv) {
         Steps steps;
         CHECK(planted({3}, L"rt_di_shade.hlsl", "const float seen = SunSeen(", "const float seen = UnderLitFace(surface.face, direction) ? 0.f : SunSeen(", {}, &steps)
               && look(steps, sun_behind, &sun_asked));
-        constexpr const char* OWN_RAY = "float2 result = SunRay(start, toward, SUN_RAYS_GRASS_APART, unselfed ? sheet : NO_SHEET, start_t_min);";
+        constexpr const char* OWN_RAY = "float2 result = SunRay(start, toward, SUN_RAYS_GRASS_APART, start_t_min);";
         const std::string asked = std::string(OWN_RAY) + " if (UnderLitFace(DrawnFaceAt(int2(id.xy), start_place), toward)) result = 0.f;";
         CHECK(look_by_trace(with_mutant(trace_shader, L"rt_sun_pixel.hlsli", OWN_RAY, asked.c_str()), sun_behind, &sun_asked));
         CHECK(planted({0, 1, 2, 3}, RAYS, OWN_SIDE, "face", {}, &steps) && look(steps, sun_behind, &sun_near_side));

@@ -89,7 +89,6 @@ inline const Values RAYS_PRESET = {
 #if !defined(RENODX_TW_TRACED_GI_FORM)  // no such row there: its cloth is known by its material
     {"RayTracedBannerLight", 1.f},
 #endif
-    {"RayTracedSheetsUnselfed", 1.f},
 #if !defined(RENODX_TW_TRACED_GI_FORM)  // no such row there: rt_scene.hpp PathsBringSky
     {"RayTracedPathKeptCube", 1.f},
 #endif

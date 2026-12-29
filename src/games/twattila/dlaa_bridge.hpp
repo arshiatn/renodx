@@ -161,6 +161,7 @@ struct TraceRequest {
   float sway_range = 0.f;     // v18: swaying copies within these metres of the camera (0: everywhere; with the sign set: the grass's alone)
   float grass_shadow_range = 0.f;  // v18: pixels farther (metres) trace without grass (0: every pixel with it)
   float grass_range = 0.f;  // Shared::rt_grass_range: grass (placed or drawn) farther (metres) out of the scene (0: all of it in)
+  float grass_fade = 0.f;   // Shared::rt_grass_fade: the share of that range over which it thins out
   float units_range = 0.f;  // Shared::rt_units_range: RT_UNIT draws' instances farther (metres) out of the scene (0: all in)
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   bool lobe_guide = false;   // RT_SCENE_RAY_REGENERATION's trace and Light Bounce: the guides' roughness is RT_REFLECTION_LOBE_GUIDE's
@@ -2958,6 +2959,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_sway_range = request.sway_range;
     shared->rt_grass_shadow_range = request.grass_shadow_range;
     shared->rt_grass_range = request.grass_range;
+    shared->rt_grass_fade = request.grass_fade;
     shared->rt_units_range = request.units_range;
     shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
     if (request.lobe_guide) {

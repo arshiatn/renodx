@@ -818,7 +818,7 @@ constexpr uint32_t RT_NRD = 1u << 21;
 constexpr uint32_t RT_AO_REBLUR = 1u << 24;
 // Rays Start Past Hidden Shapes (v27): a pixel's rays start past what the scene holds between it and the camera (rt_camera.hlsli StartPast).
 constexpr uint32_t RT_START_PAST = 1u << 25;
-// Banners Without Self-Shadows (v29): cloth and sails don't shade themselves in the sun's rays (rt_trace.cs_6_5.hlsl SunRay). Helpers before 88 ignore it.
+// Reserved: Banners Without Self-Shadows (v29). Older add-ons send it; no helper reads it since R-3599.
 constexpr uint32_t RT_SHEETS_UNSELFED = 1u << 26;
 // One Level of Detail Out of View (helpers before 98 ignore it): a kept placed instance goes when the frame placed another mesh where it
 // stands and not it (rt_place.cs_6_5.hlsl PLACE_ONE_AT_A_PLACE): the game draws another level of detail of the thing, or its ruin.
@@ -1691,7 +1691,9 @@ struct Shared {
   // ADDED_CORNERS_VERSION, with the frame's materials (rt_surface_count or rt_moving_surface_count): the meshes that get their corners' values
   // without a capture. None of them is in rt_captures.
   uint32_t rt_added_count = 0;
-  uint32_t rt_added_padding = 0;
+  // The addon's (in this version's padding; an older addon leaves it 0: none, an older helper ignores it): Grass Fades Out, the last share of
+  // rt_grass_range over which grass thins out (0 to .5).
+  float rt_grass_fade = 0.f;
   RtAddedCorners rt_added_corners[RT_CAPTURES] = {};
   // SMOOTH_EDGES_VERSION, the addon's: Smooth Shadow Edges, RT_SMOOTH_EDGES_*.
   uint32_t rt_smooth_edges = 0;

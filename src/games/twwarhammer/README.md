@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: **Smooth Banner Shadows** is gone: banners and other cloth shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed: the Winds of Magic globe could show broken pixels. (Not run in game.)
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never

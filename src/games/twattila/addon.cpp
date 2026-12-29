@@ -4381,7 +4381,6 @@ void ConfigureAddon() {
 #ifdef TWATTILA_HIT_MATERIALS
                                              .rays_hit_materials = &twattila::rt_material::surfaces.row,
 #endif
-                                             .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
 #if defined(TWATTILA_HIT_MATERIALS) && defined(TWATTILA_SMOOTH_EDGES_ROW)  // tests alone, until its form is chosen
                                              .rays_smooth_edges = &rt_sliders.smooth_edges,
 #endif

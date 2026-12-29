@@ -16,7 +16,7 @@ cbuffer Dispatch : register(b1) {
   uint work;  // SEEN_CLOTH_*
 };
 
-// Whether the surface the camera's way meets at the pixel's place is table cloth, at a point where its picture says cloth (rt_sun.hlsli ShownSheet's ray).
+// Whether the surface the camera's way meets at the pixel's place is table cloth, at a point where its picture says cloth.
 bool ShowsTableCloth(float4 position) {
   const float offset = SurfaceOffset(position.w);
   const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);

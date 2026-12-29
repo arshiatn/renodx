@@ -151,6 +151,7 @@ struct Sliders {
   float fast_leaves = 0.f;
   float grass_shadow_range = 0.f;  // metres (0: everywhere)
   float grass_range = 0.f;         // metres (0: everywhere; placed, compact and drawn grass)
+  float grass_fade = 0.f;          // percent of that range over which placed grass thins out before its end
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float river_mirror = 0.f;        // River Mirror in Rays (graphics_page.hpp's row): 0 the game's 15 %, 1 real water's 2 %
@@ -207,7 +208,6 @@ struct Sliders {
   float nrd_exact = 0.f;  // NRD Exact Light (graphics_page's row)
   float faster_ao = 0.f;  // Faster AO (graphics_page's row): NRD's AO from the share of escaping rays
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
-  float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
   float smooth_edges = 0.f;     // Smooth Shadow Edges (Bindings::rays_smooth_edges): off, on, NVIDIA's lift alone
   float light_bounce = 0.f;  // the Light Bounce's tracer: 0 its own (screen space), 1 rays, 2 paths
   float light_bounce_rays = LIGHT_BOUNCE_RAYS_DEFAULT;
@@ -462,6 +462,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                                 ? sliders.grass_range
                                 : sliders.grass_shadow_range,
       .grass_range = sliders.grass_range,
+      .grass_fade = sliders.grass_fade / 100.f,
       .units_range = sliders.units_range,
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
@@ -523,7 +524,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .preset_paths = sliders.paths_by_dlss != 0.f && ray_reconstruction && !one_ray && anti_aliasing::internal::BeforeToneMap(feature_settings::AaSettings(aa)),
 #endif
       .start_past = sliders.start_past != 0.f,
-      .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .smooth_edges = static_cast<uint32_t>(sliders.smooth_edges),
       .shadows_only = sliders.sun_shadows != 0.f && dlaa,
       .debug_view = static_cast<uint32_t>(sliders.debug_view),
@@ -3525,7 +3525,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       OldDefault{.key = "RayTracedLightBounceResolution", .value = 1.f},
       OldDefault{.key = "RayTracedLightBounceRange", .value = 10.f},  // Attila 64 has no such row any more: its place counts the revisions
       OldDefault{.key = "PathTracingBounces", .value = 2.f},
-      OldDefault{.key = "RayTracedSheetsUnselfed", .value = 0.f},
+      OldDefault{.key = "RayTracedSheetsUnselfed", .value = 0.f},  // the row is gone (R-3599): its place counts the revisions
   };
   for (int revision = 0; const OldDefault& row : OLD_DEFAULTS) {
     ++revision;
@@ -3966,6 +3966,22 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           // captured as drawn its triangles (Rome II, WH1, WH2).
           .is_visible = internal::GrassInScene,
       },
+#if defined(RENODX_TW_TRACED_GI_FORM)  // the other games: with their ports
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedGrassFade",
+          .binding = &sliders->grass_fade,
+          .default_value = 0.f,
+          .label = "Grass Fades Out (Experimental)",
+          .section = section,
+          .tooltip = "Grass thins out over this last part of Grass Ray Tracing Range, so its shadows don't stop at a line.\n"
+                     "0 %: they do.",
+          .min = 0.f,
+          .max = 50.f,
+          .format = "%.0f %%",
+          .is_enabled = dlaa_on,
+          .is_visible = [sliders] { return sliders->grass_range > 0.f && internal::GrassInScene(); },
+      },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedUnitsRange",
           .binding = &sliders->units_range,

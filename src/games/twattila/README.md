@@ -2,6 +2,10 @@
 
 ## Next release: notes draft
 
+- New (64-bit, Experimental): **Grass Fades Out** (Ray Tracing; 0 to 50 %; default 0 %, off): grass thins out over the last part of **Grass Ray
+  Tracing Range**, so its shadows do not stop at a line. Shown while that range is set. (Not run in game.)
+- Changed: **Smooth Banner Shadows** is gone: banners and other cloth shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Changed (64-bit): without Ray Reconstruction, at Light Bounce's half size and below, NVIDIA's denoiser (NRD) now gets the true direction of the
   light that shines through sails, tents and awnings from behind, as in NVIDIA's own sample. Their brightness stays right; small folds are a
   little softer. (Not run in game.)

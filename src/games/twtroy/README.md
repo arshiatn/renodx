@@ -89,6 +89,8 @@ camera; the same at the second highest Shadows setting.
 
 ## Next release: notes draft
 
+- Changed: **Smooth Sail Shadows** is gone: sails shade themselves in ray-traced sun shadows as everything else does, as in
+  NVIDIA's own programs. Folds cast their shadow on the cloth again. (Not run in game.)
 - Fixed: with **Particle Resolution** at Half or Quarter and DLSS smoke stood up to 1 pixel (Half) or 3 pixels (Quarter) off its place at
   the right and lower side. (Not run in game.)
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.

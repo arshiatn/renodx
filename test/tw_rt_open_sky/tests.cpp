@@ -3884,13 +3884,17 @@ int main(int argc, char** argv) {
   // X11: rt_scene.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
   // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. The device's own typed store
   // of the float: reported only.
-  // X12: rt_sun.hlsli SunRay at its 1e4 m limit, from a cloth sheet (one record, RECORD_THIN) under a roof of the same
-  // record 1 m up and 64 bands of it, flat at 9,999.87 m up to 10,000.122 m (4 mm apart), the sun straight up.
-  // With Banners Without Self-Shadows and Coloured Shadows the roof is the sheet's own within SHEET_SELF_REACH, passed; a
+  // X12: rt_sun.hlsli SunRay at its 1e4 m limit, from a cloth sheet (one record, RECORD_THIN) under 64 bands of the same
+  // record, flat at 9,999.87 m up to 10,000.122 m (4 mm apart), the sun straight up. With Coloured Shadows a
   // band met (sun_rays' blocker distance > 0, at most 1e4) lets THIN_TRANSMITTANCE through, also within 1 cm of TMax = 1e4
   // (must occur); a band past 1e4 lit (1, no blocker).
-  // The same scene without Banners Without Self-Shadows: the roof counts (blocker ~1 m, 0.35), under a met band 0.35 x 0.35.
-  // Each fails the other's values: the sheet pick is shown to run.
+  // SC3: cloth shades itself as every surface does (R-3599: Smooth Banner Shadows is gone). No room of NVIDIA's holds a sheet in
+  // clusters whose drawn place is known: a sheet of three records seen from 20 m (the drawn place a tenth of a pixel under it, no drawn
+  // normal) and from 100 m (the drawn place and normal), the sun 10 and 60 degrees over it and behind it. Alone: lit on at least
+  // 99 % of it. Under a fold of the middle record 1 m off, on the sun's side: THIN_TRANSMITTANCE all over, no step over 1 % at a
+  // cluster's edge. CONTROL a sheet's own record passed within 3 m, as the row did: the step must show; CONTROL the start on the
+  // camera's side: the sheet must shade itself with the sun 10 degrees behind it. Under SIGMA (its build, with the guides) whole cloth and
+  // cloth with holes turned from the sun take its ray, a solid takes none; CONTROL without the question for cloth: none does.
   // SC1: the table of what stands between the ground and the sun: cloth lets its share through (every hit, in any order), a
   // leaf and a solid block. CONTROL: cloth built opaque. Under SIGMA (NRD_SUN, R-2916) the distance is the lowest thing's too;
   // CONTROL CONTROL_CLOTH_LIT, NRD-Sample's: none where the light came through, the solid's behind a sheet.
@@ -3961,12 +3965,10 @@ int main(int argc, char** argv) {
       constexpr double LOWEST = 9999.87;
       constexpr double RISE = 0.004;
       constexpr float TRACE_MAX = 1.0e4f;  // SunRay's TMax
-      constexpr double ROOF = 1.0;         // the sheet's own roof, inside SHEET_SELF_REACH (3 m)
       // rt_scene.hlsli / rt_trace.cs_6_5.hlsl
       constexpr uint32_t SUN_SHADOWS = 1u;
       constexpr uint32_t CLOTH_LIGHT = 16u;
       constexpr uint32_t SHEETS_MET = 1u << 25;
-      constexpr uint32_t SHEETS_UNSELFED = 67108864u;
       constexpr uint32_t PART_SUN = 1u << 30;
       constexpr uint32_t RECORD_THIN = 2u;
       constexpr float THIN_TRANSMITTANCE = 0.35f;
@@ -3981,7 +3983,6 @@ int main(int argc, char** argv) {
       overhead_sun[1] = {0.f, 10.f, 0.f, 1.f};
       std::vector<std::array<float, 3>> sheet_triangles;
       quad(&sheet_triangles, {0.0, 0.0, 0.0}, {SHEET_WIDTH * STEP, 0.0, 0.0}, {0.0, 0.0, SHEET_HEIGHT * STEP});
-      quad(&sheet_triangles, {0.0, ROOF, 0.0}, {SHEET_WIDTH * STEP, 0.0, 0.0}, {0.0, 0.0, SHEET_HEIGHT * STEP});
       for (uint32_t band = 0; band < BANDS; ++band) {
         quad(&sheet_triangles, {(band * 4.0 + 1.5 - (SHEET_WIDTH - 1) * 0.5) * STEP, LOWEST + band * RISE, 0.0}, {2.0 * STEP, 0.0, 0.0},
              {0.0, 0.0, SHEET_HEIGHT * STEP});
@@ -4003,7 +4004,7 @@ int main(int argc, char** argv) {
                          {"records", records_buffer.Get()},
                          {"sun_rays", sun_rays_texture.Get()}});
       set_uint(&trace, "Settings", "frame", 1);
-      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | CLOTH_LIGHT | SHEETS_MET | SHEETS_UNSELFED | PART_SUN);
+      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | CLOTH_LIGHT | SHEETS_MET | PART_SUN);
       set_uint(&trace, "Settings", "width", SHEET_WIDTH);
       set_uint(&trace, "Settings", "height", SHEET_HEIGHT);
       set_float(&trace, "Settings", "sun_cone", 1.0e-3f);  // > 0 and no RR: sun_rays (lit, blocker distance), straight up
@@ -4015,27 +4016,16 @@ int main(int argc, char** argv) {
       set_constant(&trace, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));
       CHECK(dispatch(&trace, SHEET_WIDTH, SHEET_HEIGHT));
       const std::vector<uint8_t> sheet_rays = read(sun_rays_texture.Get(), 8);
-      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | CLOTH_LIGHT | SHEETS_MET | PART_SUN);
-      CHECK(dispatch(&trace, SHEET_WIDTH, SHEET_HEIGHT));
-      const std::vector<uint8_t> selfed_rays = read(sun_rays_texture.Get(), 8);
       CHECK(execute());
-      const auto lit_first = [](const std::vector<uint8_t>& rays, size_t texel) {
-        std::array<float, 2> values = {};
-        std::memcpy(values.data(), rays.data() + texel * 8, 8);
-        return values;
-      };
       size_t met = 0;
       size_t at_limit = 0;
       size_t open = 0;
       size_t wrong = 0;
-      size_t selfed_wrong = 0;
       float farthest = 0.f;
       for (size_t texel = 0; texel < sheet_positions.size(); ++texel) {
-        const auto [lit, first] = lit_first(sheet_rays, texel);
-        const auto [selfed_lit, selfed_first] = lit_first(selfed_rays, texel);
-        // The roof first (ROOF less the ray's start offset, under 0.1 m), one more sheet under a met band.
-        const float selfed_expected = ((first > 0.f) ? THIN_TRANSMITTANCE * THIN_TRANSMITTANCE : THIN_TRANSMITTANCE);
-        selfed_wrong += (selfed_lit != selfed_expected || selfed_first <= ROOF - 0.1 || selfed_first > ROOF) ? 1 : 0;
+        std::array<float, 2> values = {};
+        std::memcpy(values.data(), sheet_rays.data() + texel * 8, 8);
+        const auto [lit, first] = values;
         if (first > 0.f) {
           ++met;
           at_limit += (first + 0.01f >= TRACE_MAX) ? 1 : 0;
@@ -4047,10 +4037,10 @@ int main(int argc, char** argv) {
         }
       }
       std::printf("X12 sheet bands at 9,999.87-10,000.12 m: %zu texels met a band (farthest %.4f m; %zu within 1 cm of TMax, the guard's case), "
-                  "%zu open; %zu not THIN_TRANSMITTANCE (met) or 1 (open); with its own shadow: %zu not the roof's (0.35, ~1 m) x a met band's\n",
-                  met, farthest, at_limit, open, wrong, selfed_wrong);
-      const bool holds = wrong == 0 && selfed_wrong == 0 && met > 0 && open > 0;
-      std::printf("%s 5 X12 sun ray through cloth at the trace's limit: values without and with its own shadow %s; the stop within 1 cm of TMax %s\n",
+                  "%zu open; %zu not THIN_TRANSMITTANCE (met) or 1 (open)\n",
+                  met, farthest, at_limit, open, wrong);
+      const bool holds = wrong == 0 && met > 0 && open > 0;
+      std::printf("%s 5 X12 sun ray through cloth at the trace's limit: values %s; the stop within 1 cm of TMax %s\n",
                   (holds && at_limit > 0) ? "PASS" : "FAIL", holds ? "hold" : "FAIL", (at_limit > 0) ? "met" : "NOT met (no case)");
       if (!holds || at_limit == 0) ++failures;
     }
@@ -4224,6 +4214,160 @@ int main(int argc, char** argv) {
                   "CONTROL cloth built opaque: %zu rows wrong (must be some)\n",
                   (holds && control.wrong > 0) ? "PASS" : "FAIL", soft.wrong, hard.wrong, blocked.wrong, strips.size(), soft.error, hard.error, control.wrong);
       if (!holds || control.wrong == 0) ++failures;
+    }
+    // SC3.
+    {
+      constexpr uint32_t CLUSTER = 64;  // texels across one record
+      constexpr uint32_t CLUSTERS = 3;
+      constexpr uint32_t ACROSS = CLUSTER * CLUSTERS;
+      constexpr uint32_t ROWS = 32;
+      constexpr double PIXEL_AT_1_M = 0.000613;  // 4K, 67 degrees high
+      // rt_scene.hlsli / rt_sun.hlsli
+      constexpr uint32_t SUN_SHADOWS = 1u;
+      constexpr uint32_t CLOTH_LIGHT = 16u;
+      constexpr uint32_t SHEETS_MET = 1u << 25;
+      constexpr uint32_t PART_SUN = 1u << 30;
+      constexpr uint32_t NRD_SUN = 2097152u;
+      constexpr uint32_t RECORD_MASKED = 1u;
+      constexpr uint32_t RECORD_THIN = 2u;
+      constexpr uint32_t RECORD_GRASS = 8u;
+      constexpr uint32_t PATH_GUIDES = 64u;  // rt_scene.hlsli
+      constexpr uint32_t NORMAL_UP = 32767u | (65534u << 16);  // surface_targets.hpp's octahedron
+      constexpr double THIN_TRANSMITTANCE = 0.35;
+      constexpr double FOLD = 1.0;  // metres off the sheet
+      Pass shipped, own_passed, camera_side, sigma, sigma_unasked;
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &shipped));
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &own_passed,
+                      std::vector<Edit>{{"float first = ray.TMax;",
+                                         "float first = ray.TMax; RayDesc shown; shown.Origin = origin + float3(0.f, 0.2f, 0.f); shown.Direction = float3(0.f, -1.f, 0.f); "
+                                         "shown.TMin = 0.f; shown.TMax = 0.4f; TRACE_SURFACE(own, shown) "
+                                         "const uint sheet = (own.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? own.CommittedInstanceID() : 0xFFFFFFFFu;"},
+                                        {"const float met = query.CandidateTriangleRayT();",
+                                         "const float met = query.CandidateTriangleRayT(); if (record == sheet && met < 3.f) continue;"}}));
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &camera_side,
+                      std::vector<Edit>{{"((dot(normal, toward) >= 0.f) ? normal : -normal) * QuarterPixel", "normal * QuarterPixel"}}));
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {L"NRD_AO_HIT_DISTANCE"}, &sigma));
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {L"NRD_AO_HIT_DISTANCE"}, &sigma_unasked,
+                      std::vector<Edit>{{"((shown_flags & RECORD_THIN) == 0u && ((shown_flags & RECORD_MASKED)", "(((shown_flags & RECORD_MASKED)"}}));
+      ComPtr<ID3D12Resource> places_texture = texture(ACROSS, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> normals_texture = texture(ACROSS, ROWS, DXGI_FORMAT_R32_UINT);
+      ComPtr<ID3D12Resource> guides_texture = texture(ACROSS, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> low_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> rays_texture = texture(ACROSS, ROWS, DXGI_FORMAT_R32G32_FLOAT);
+      fill(guides_texture.Get(), std::vector<std::array<float, 4>>(size_t{ACROSS} * ROWS, {0.f, 1.f, 0.f, 0.f}).data(), 16);
+      struct Look {
+        double distance;  // metres, straight over the sheet
+        bool drawn;       // the draw gave the place and the normal
+        double sun;       // degrees over the sheet's plane; below 0: behind it
+        bool fold;
+        std::array<uint32_t, CLUSTERS> flags = {RECORD_THIN, RECORD_THIN, RECORD_THIN};
+      };
+      struct Shown {
+        std::array<double, CLUSTERS> lit = {};  // the share of texels with light 1
+        double least = 1.0e9;
+        double most = -1.0;
+        double step = 0.0;  // the largest at a cluster's edge
+      };
+      const auto look = [&](Pass* pass, const Look& view, bool guides) {
+        const double pixel = view.distance * PIXEL_AT_1_M;
+        const double side = (view.sun > 0.0) ? 1.0 : -1.0;
+        const double angle = view.sun * 3.14159265358979 / 180.0;
+        std::vector<Shape> shapes(CLUSTERS);
+        for (uint32_t cluster = 0; cluster < CLUSTERS; ++cluster) {
+          quad(&shapes[cluster].triangles, {(cluster + 0.5 - CLUSTERS * 0.5) * CLUSTER * pixel, 0.0, 0.0}, {CLUSTER * 0.5 * pixel, 0.0, 0.0}, {0.0, 0.0, 20.0});
+          shapes[cluster].flags = (view.flags[cluster] == 0u) ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+        }
+        if (view.fold) quad(&shapes[1].triangles, {0.0, side * FOLD, 0.0}, {ACROSS * pixel, 0.0, 0.0}, {0.0, 0.0, 20.0});
+        const Scene hung = build_shapes(shapes);
+        std::array<std::array<uint32_t, 4>, CLUSTERS> hung_records = {};
+        for (uint32_t cluster = 0; cluster < CLUSTERS; ++cluster) hung_records[cluster][2] = view.flags[cluster] << 16;
+        constexpr std::array<uint32_t, 4> kept_masks = {0u, 0u, 1u, 1u | (1u << 16)};  // SC1's: all of a cut-out is kept
+        ComPtr<ID3D12Resource> records_buffer = upload(hung_records.data(), sizeof(hung_records));
+        ComPtr<ID3D12Resource> masks_buffer = upload(kept_masks.data(), sizeof(kept_masks));
+        std::vector<std::array<float, 4>> places(size_t{ACROSS} * ROWS);
+        for (uint32_t y = 0; y < ROWS; ++y) {
+          for (uint32_t x = 0; x < ACROSS; ++x) {
+            places[size_t{y} * ACROSS + x] = {static_cast<float>((x - (ACROSS - 1) * 0.5) * pixel), static_cast<float>(view.drawn ? 0.0 : -0.1 * pixel),
+                                              static_cast<float>((y - (ROWS - 1) * 0.5) * pixel), static_cast<float>(view.distance)};
+          }
+        }
+        const auto far_off = static_cast<float>(view.distance);
+        std::vector<std::array<float, 4>> low_sun(16, {0.f, 0.f, 0.f, 0.f});
+        low_sun[0] = {0.f, static_cast<float>(std::sin(angle)), static_cast<float>(std::cos(angle)), 1.f};
+        low_sun[1] = {0.f, far_off, 0.f, 1.f};
+        fill(places_texture.Get(), places.data(), 16);
+        fill(normals_texture.Get(), std::vector<uint32_t>(places.size(), view.drawn ? NORMAL_UP : 0u).data(), 4);
+        fill(low_sun_texture.Get(), low_sun.data(), 16);
+        Shown shown;
+        std::map<std::string, ID3D12Resource*> bound = {{"scene", hung.tlas.Get()},
+                                                        {"positions", places_texture.Get()},
+                                                        {"geo_normals", normals_texture.Get()},
+                                                        {"sun", low_sun_texture.Get()},
+                                                        {"records", records_buffer.Get()},
+                                                        {"hit_texture_table", masks_buffer.Get()},
+                                                        {"sun_rays", rays_texture.Get()}};
+        if (guides) bound["guide_normals"] = guides_texture.Get();
+        if (!execute()) return shown;
+        bind_pass(pass, bound);
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Settings", "flags", SUN_SHADOWS | CLOTH_LIGHT | SHEETS_MET | PART_SUN | (guides ? NRD_SUN : 0u));
+        set_uint(pass, "Settings", "width", ACROSS);
+        set_uint(pass, "Settings", "height", ROWS);
+        set_float(pass, "Settings", "sun_cone", 1.0e-3f);
+        set_uint(pass, "Settings", "shadow_rays", 1);
+        if (guides) set_uint(pass, "Paths", "path_flags", PATH_GUIDES);
+        const auto focal = static_cast<float>(2.0 * view.distance / (ROWS * pixel));
+        const std::array<std::array<float, 4>, 4> down = {{{focal * ROWS / ACROSS, 0.f, 0.f, 0.f}, {0.f, 0.f, focal, 0.f}, {0.f, -1.f, 0.f, far_off - 1.f}, {0.f, -1.f, 0.f, far_off}}};
+        set_constant(pass, "Paths", "view_projection", down.data(), sizeof(down));
+        if (!dispatch(pass, ACROSS, ROWS)) return shown;
+        const std::vector<uint8_t> texels = read(rays_texture.Get(), 8);
+        const auto light = [&](uint32_t x, uint32_t y) {
+          float lit = 0.f;
+          std::memcpy(&lit, texels.data() + (size_t{y} * ACROSS + x) * 8, 4);
+          return static_cast<double>(lit);
+        };
+        for (uint32_t y = 0; y < ROWS; ++y) {
+          for (uint32_t x = 0; x < ACROSS; ++x) {
+            shown.lit[x / CLUSTER] += (light(x, y) == 1.0) ? 1.0 / (CLUSTER * ROWS) : 0.0;
+            shown.least = std::min(shown.least, light(x, y));
+            shown.most = std::max(shown.most, light(x, y));
+            if (x != 0 && x % CLUSTER == 0) shown.step = std::max(shown.step, std::abs(light(x, y) - light(x - 1, y)));
+          }
+        }
+        return shown;
+      };
+      size_t wrong = 0;
+      size_t passed_caught = 0;
+      size_t side_caught = 0;
+      for (const auto& [distance, drawn] : {std::pair{20.0, false}, std::pair{100.0, true}}) {
+        for (const double sun : {10.0, -10.0, 60.0, -60.0}) {
+          for (const bool fold : {false, true}) {
+            const Look view = {.distance = distance, .drawn = drawn, .sun = sun, .fold = fold};
+            const auto right = [fold](const Shown& shown) {
+              if (!fold) return std::ranges::min(shown.lit) >= 0.99;
+              return std::abs(shown.least - THIN_TRANSMITTANCE) <= 0.01 && std::abs(shown.most - THIN_TRANSMITTANCE) <= 0.01 && shown.step <= 0.01;
+            };
+            const Shown shown = look(&shipped, view, false);
+            wrong += right(shown) ? 0 : 1;
+            std::printf("SC3 %5.0f m, sun %4.0f degrees, %s: lit %.4f %.4f %.4f of the clusters, light %.4f to %.4f, step at an edge %.4f %s\n", distance, sun,
+                        fold ? "a fold" : "alone ", shown.lit[0], shown.lit[1], shown.lit[2], shown.least, shown.most, shown.step, right(shown) ? "ok" : "WRONG");
+            if (fold && std::abs(sun) == 60.0) passed_caught += (look(&own_passed, view, false).step > 0.01) ? 1 : 0;  // at 10 degrees the fold is 5.8 m along the ray
+            // At 60 degrees the quarter pixel along the sun (0.22 down) takes that start under the sheet again (0.1 under + 0.25 up): no fault to see.
+            if (!fold && !drawn && sun == -10.0) side_caught += right(look(&camera_side, view, false)) ? 0 : 1;
+          }
+        }
+      }
+      std::printf("%s 5 SC3 cloth shades itself as every surface: %zu of 16 looks wrong; CONTROL its own record passed: a step in %zu of 4; CONTROL the start on the camera's side: %zu of 1 wrong\n",
+                  (wrong == 0 && passed_caught == 4 && side_caught == 1) ? "PASS" : "FAIL", wrong, passed_caught, side_caught);
+      if (wrong != 0 || passed_caught != 4 || side_caught != 1) ++failures;
+      const Look turned_away = {.distance = 20.0, .drawn = false, .sun = -60.0, .fold = false, .flags = {RECORD_THIN, RECORD_THIN | RECORD_MASKED | RECORD_GRASS, 0u}};
+      const Shown asked = look(&sigma, turned_away, true);
+      const Shown unasked = look(&sigma_unasked, turned_away, true);
+      const bool cloth_asked = asked.lit[0] >= 0.99 && asked.lit[1] >= 0.99 && asked.lit[2] == 0.0;
+      const bool cloth_unasked = unasked.lit[0] == 0.0 && unasked.lit[1] == 0.0;
+      std::printf("%s 5 SC3 SIGMA's facing question, turned from the sun: lit %.4f whole cloth, %.4f cloth with holes, %.4f a solid (must be 0); CONTROL cloth not asked: %.4f, %.4f (must be 0)\n",
+                  (cloth_asked && cloth_unasked) ? "PASS" : "FAIL", asked.lit[0], asked.lit[1], asked.lit[2], unasked.lit[0], unasked.lit[1]);
+      if (!cloth_asked || !cloth_unasked) ++failures;
     }
     // SC2.
     {
