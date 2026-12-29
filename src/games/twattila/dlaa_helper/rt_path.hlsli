@@ -732,6 +732,12 @@ float SeenSheetShare(uint2 pixel) {
   return ((path_flags & asked) == asked && SeenSheet(pixel)) ? THIN_TRANSMITTANCE : 0.f;
 }
 
+// The same where a surface on screen is a path's hit: its light is ours alone there, no part of it the game's, so both sides always.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:845-846, :884, :895 (both sides' shares at every hit).
+float SeenHitShare(uint2 pixel) {
+  return ((path_flags & PATH_GUIDES) != 0u && SeenSheet(pixel)) ? THIN_TRANSMITTANCE : 0.f;
+}
+
 // Where rays leave from behind a sheet the camera sees at `position` (`row_y`, `row_w`: that frame's camera): BounceOrigin's step on the
 // other side; with a drawn triangle its place itself, off which each ray takes its own step (RayStart). Not the start in front turned round: that one may stand past a shape hidden before the sheet (StartPast).
 // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:75, Surface/ShadingData.hlsli:133-136 (the start on the side the path
@@ -1672,8 +1678,9 @@ static const int2 HISTORY_TAP_OFFSETS[8] = { int2(-1, -1), int2(1, 1), int2(-1, 
 // did not show there (SeenLastFrame is not asked: the places' own tests decide): the reprojected one, then four around it from a
 // random start, the first that kept a sky and whose own surface (its middle pixel's, TexelSurface) is at this depth; none: this
 // frame's `pixel`'s untested (its fallback, zero motion, :70, :76-80, :105-107). With a checkerboard twice as far, and from a pixel
-// last frame did not trace to the traced one beside it (:59, :95, Utils/Checkerboard.hlsli:32-33).
-float3 ScreenSky(uint2 pixel, float3 world, float3 normal) {
+// last frame did not trace to the traced one beside it (:59, :95, Utils/Checkerboard.hlsli:32-33). On a sheet (`transmittance`) own_sky has both
+// sides' already (SeenSheetShare).
+float3 ScreenSky(uint2 pixel, float3 world, float3 normal, float transmittance) {
   if ((path_flags & (PATH_SKY_HISTORY | PATH_HISTORY_VALID)) == (PATH_SKY_HISTORY | PATH_HISTORY_VALID)) {
     const uint set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u;
     // Behind last frame's camera: the untested place alone.
@@ -1696,7 +1703,8 @@ float3 ScreenSky(uint2 pixel, float3 world, float3 normal) {
     }
     if (kept.w > 0.f) return kept.rgb;
   }
-  return AmbientAt(normal);
+  const float3 before = AmbientAt(normal);
+  return (transmittance > 0.f) ? lerp(before, AmbientAt(-normal), transmittance) : before;
 }
 
 // With Path-Traced Ambient and the game's sun light (SunLightGiven) the light a surface the screen shows at `pixel` sends
@@ -1707,7 +1715,8 @@ float3 ScreenSky(uint2 pixel, float3 world, float3 normal) {
 // toward the sun than from beside it (harness HARNESS_PEDESTAL; ATN 2026-11-13). With Torch Light in Path-Traced GI
 // (LIGHTS_IN_PATHS) the local lights' too, as an unseen surface's (TorchLight by `light_seed`), or (T1, the PATH_REGIR
 // builds) rt_lights' torch light at `pixel` where its tile listed every light reaching it: no rays. Its rays leave the surface at `pixel`: a flat
-// soldier's pass over his card, whichever hit or kept sample asked.
+// soldier's pass over his card, whichever hit or kept sample asked. Cloth and sails on both sides (SeenHitShare), as where the screen does not
+// show them (UnseenLight); not from rt_lights' light, which has the front's alone.
 float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo, uint4 light_seed) {
   const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : -1.f;
   // R-933's start for its sun and torch rays, where the paths' unseen vertices start theirs at NVIDIA's (PathRadiance,
@@ -1715,32 +1724,34 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   // (rt_trace, rt_lights) start at that pixel's RayOrigin, and rt_cache_fill passes the pixel's depth-buffer point
   // itself, so its start follows the primary's (R-1946 P1 / P2, ATN's)]
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
+  const float transmittance = SeenHitShare(pixel);
+  const float3 behind = world - normal * SurfaceOffset(distance(world, Camera()));
   const uint card_before = start_card;
 #if !defined(MUTANT_SEEN_LIGHT_OTHER_CARD)  // tests only: the hit's card stays
   DrawnFace shown = DrawnFaceAt(int2(pixel), positions[pixel]);
   KnowSoldier(shown);
   start_card = shown.soldier - 1u;
 #endif
-  float3 light_leaving = HitSunLight(surface, world, normal, albedo, 0.f, visibility, light_seed) + albedo * ScreenSky(pixel, world, normal);
+  float3 light_leaving = HitSunLight(surface, behind, normal, albedo, transmittance, visibility, light_seed) + albedo * ScreenSky(pixel, world, normal, transmittance);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
 #if defined(SEEN_TORCH_LIGHT)
     // The reference build's (rt_reference.hlsli RefSeenTorchLight): every light's exact sum, not T1 / T2's draw.
-    light_leaving += albedo * SEEN_TORCH_LIGHT(surface, normal, light_seed);
+    light_leaving += albedo * SEEN_TORCH_LIGHT(surface, normal, light_seed, transmittance, behind);
 #else
 #if defined(PATH_NEEAT)
-    light_leaving += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
+    light_leaving += albedo * NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);
 #else
 #if defined(PATH_REGIR)
     // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at its pixel (that tile's listed
     // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
     // x1.07 at 29 / 128 lights (pd3r_ S5: gate not met, the base neither).
     const float4 traced = ((lights_in_bounce & LIGHTS_TORCH_IRRADIANCE) != 0u) ? torch_irradiance[pixel] : 0.f;
-    const bool known = traced.a > 0.f;
+    const bool known = traced.a > 0.f && transmittance == 0.f;
     if (known) light_leaving += albedo * traced.rgb;
 #else
     const bool known = false;
 #endif
-    if (!known) light_leaving += TorchLightSent(albedo * TorchLight(surface, normal, light_seed));
+    if (!known) light_leaving += TorchLightSent(albedo * TorchLight(surface, normal, light_seed, transmittance, behind));
 #endif
 #endif
   }
@@ -4088,17 +4099,19 @@ void ProbeTexel(uint2 id) {
   if (kind >= PROBE_SEEN_SUN && kind < PROBE_FURNACE) {
     const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : -1.f;
     const float3 surface = position.xyz + normal * SurfaceOffset(distance(position.xyz, Camera()));
+    const float3 behind = position.xyz - normal * SurfaceOffset(distance(position.xyz, Camera()));
+    const float transmittance = SeenHitShare(pixel);
     float3 value = base;
-    if (kind == PROBE_SEEN_SUN) value = HitSunLight(surface, position.xyz, normal, base, 0.f, visibility, uint4(id, frame, DIM_PROBE_LIGHTS));
-    if (kind == PROBE_SEEN_SKY) value = base * ScreenSky(pixel, position.xyz, normal);
+    if (kind == PROBE_SEEN_SUN) value = HitSunLight(surface, behind, normal, base, transmittance, visibility, uint4(id, frame, DIM_PROBE_LIGHTS));
+    if (kind == PROBE_SEEN_SKY) value = base * ScreenSky(pixel, position.xyz, normal, transmittance);
     if (kind == PROBE_ALBEDO_UNSEEN) value = HitAlbedo(position.xyz, normal);
-    if (kind == PROBE_UNSEEN_SUN) value = HitSunLight(surface, position.xyz, normal, base, 0.f, -1.f, uint4(id, frame, DIM_PROBE_LIGHTS));
+    if (kind == PROBE_UNSEEN_SUN) value = HitSunLight(surface, behind, normal, base, transmittance, -1.f, uint4(id, frame, DIM_PROBE_LIGHTS));
     if (kind == PROBE_UNSEEN_LOCAL) {
       value = 0.f;
       [loop]
       for (uint ray = 0u; ray < rays && (path_flags & PATH_LOCAL_LIGHTS) != 0u; ++ray) {
         const uint4 ray_seed = uint4(id, frame, DIM_PROBE_LIGHTS + ray * 2u);
-        value += UnseenLight(surface, position.xyz, normal, base, 0.f, ray_seed) - HitSunLight(surface, position.xyz, normal, base, 0.f, -1.f, ray_seed);
+        value += UnseenLight(surface, behind, normal, base, transmittance, ray_seed) - HitSunLight(surface, behind, normal, base, transmittance, -1.f, ray_seed);
       }
       value /= rays;
     }

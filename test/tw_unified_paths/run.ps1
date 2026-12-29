@@ -508,8 +508,8 @@ $mutants = @(
   # 188's edit is mutant 187's line.
   @{ N = 188; Gate = 33; File = 'rt_scene.hpp'; What = 'Own Pass does nothing'; Anchor = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)'
      Edit = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)' },
-  @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights));'
-     Edit = '|| (settings.path_tracing && settings.light_bounce && tw_unified_mutant != 189 && (tw_unified_mutant != 269 || settings.unified || settings.bounce_pt)) || (settings.torch_di && settings.local_lights && tw_unified_mutant != 270));' },
+  @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights)'
+     Edit = '|| (settings.path_tracing && settings.light_bounce && tw_unified_mutant != 189 && (tw_unified_mutant != 269 || settings.unified || settings.bounce_pt)) || (settings.torch_di && settings.local_lights && tw_unified_mutant != 270)' },
   # 269's edit is mutant 189's line.
   @{ N = 269; Gate = 33; File = 'rt_core.hpp'; What = 'the cloth not marked for ReSTIR GI''s paths under Ray Reconstruction'; Anchor = 'tw_unified_mutant != 269 || '
      Edit = 'tw_unified_mutant != 269 || ' },
@@ -663,6 +663,19 @@ $mutants = @(
      Edit = '&& runtime.settings.reflection_squared_lobe && (runtime.settings.reflection_material || tw_unified_mutant == 265))' }
   @{ N = 266; Gate = 40; File = 'rt_scene.hpp'; What = 'the tester''s limit left out'; Anchor = '((sliders.reflection_limit_test > 0.f) ?'
      Edit = '((sliders.reflection_limit_test > 0.f && tw_unified_mutant != 266) ?' }
+  # Gate 41: Attila 64's program alone (the sun through cloth). 324 is the wiring's: in the game's own shadow map cloth shadows its other side.
+  @{ N = 321; Gate = 41; File = 'rt_core.hpp'; What = 'the cloth not marked for the sun alone'; Anchor = '|| settings.sun_through_sheets);'
+     Edit = '|| (settings.sun_through_sheets && tw_unified_mutant != 321));' }
+  @{ N = 322; Gate = 41; File = 'rt_core.hpp'; What = 'the guides made for it only after the trace'; Anchor = "|| settings.sun_through_sheets`n"
+     Edit = "|| (settings.sun_through_sheets && tw_unified_mutant != 322)`n" }
+  @{ N = 323; Gate = 41; File = 'rt_core.hpp'; What = 'the trace not told that they stand'; Anchor = 'torches_from_tiles || runtime.settings.sun_through_sheets)'
+     Edit = 'torches_from_tiles || (runtime.settings.sun_through_sheets && tw_unified_mutant != 323))' }
+  @{ N = 324; Gate = 41; File = 'rt_core.hpp'; What = 'asked while the game''s own shadow map is drawn'; Anchor = '&& runtime.occlusion_frame + 1 >= runtime.frame && host.guides_written()) ?'
+     Edit = '&& (runtime.occlusion_frame + 1 >= runtime.frame || tw_unified_mutant == 324) && host.guides_written()) ?' }
+  @{ N = 325; Gate = 41; File = 'rt_core.hpp'; What = 'asked while the picture waits for the cut-outs'' masks'; Anchor = 'runtime.settings.sun_through_sheets && !runtime.masks_wait'
+     Edit = 'runtime.settings.sun_through_sheets && (!runtime.masks_wait || tw_unified_mutant == 325)' }
+  @{ N = 326; Gate = 41; File = 'rt_scene.hpp'; What = 'asked though a sun shader has no split'; Anchor = '&& screen_space_shadows::SheetsSplit();'
+     Edit = '&& (screen_space_shadows::SheetsSplit() || tw_unified_mutant == 326);' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'

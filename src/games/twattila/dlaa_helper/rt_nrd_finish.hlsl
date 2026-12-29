@@ -136,8 +136,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float brightest = max(shadow.y, max(shadow.z, shadow.w));
   written[id.xy] = brightest;
   // No light: no filter, as rt_sun_pixel.hlsli leaves it (some of the game's lights read the colour without the shadow).
-  // Alpha: late_combine.ps_5_0.hlsl's "traced"; nothing reads the ground's.
-  tint[id.xy] = float4((brightest > 0.f) ? 1.f - shadow.yzw / brightest : 0.f, 1.f);
+  // Alpha stays the trace's: the share cloth lets through (rt_sun_pixel.hlsli), or on late surfaces late_combine.ps_5_0.hlsl's "traced".
+  tint[id.xy] = float4((brightest > 0.f) ? 1.f - shadow.yzw / brightest : 0.f, tint[id.xy].a);
 #elif defined(NRD_FINISH_AMBIENT) || defined(NRD_FINISH_REFLECT_OCCLUSION)
   // The denoised mean of 2 t / (t + f) read out as t / (t + f), a miss 1.
   // [OURS OP-243: NVIDIA's is saturate(2 t / (t + f)) (README.md:942), 1 already where half the rays met something at f: 0.882

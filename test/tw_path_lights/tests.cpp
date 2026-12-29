@@ -24,6 +24,9 @@
 //    the screen would hand on a second surface's light, cut at both rays' parts. That one has a cell of its own, by its bounds. The same for
 //    the game's sky, an even cube, where the floor has no wall: cut in every build, a player's too, and whole in a mirror. No fog in it. Then,
 //    printed alone: what is left of a sunlit white wall, by the DLSS mode, with the exposure the wall itself brings.
+// h. Cloth and sails the screen shows, by the guides' mark, as what a path meets (R-2749; ours: NVIDIA's rooms hold no screen's light): paths off the
+//    ground meet the wall with the sun behind it, THIN_TRANSMITTANCE of what the same wall sends with the sun as far in front; paths off the wall
+//    meet the ground with the sun in front, the rest of the ground's. Every texel within 0.1 %, bar and faults before the first run.
 // Each planted fault must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>
 #include <algorithm>
@@ -67,6 +70,8 @@ constexpr uint32_t PATH_SUN_LIGHT = 2097152;
 constexpr uint32_t PATH_LIGHT_FINAL = 67108864;
 constexpr uint32_t PATH_NRD = 268435456;
 constexpr uint32_t PATH_SQUARED_LOBE = 536870912;
+constexpr float THIN_TRANSMITTANCE = 0.35f;  // rt_scene.hlsli
+constexpr float GUIDE_SHEET = 64.f;          // material_id.hlsli
 constexpr uint32_t OPEN_SKY = PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_NRD;
 constexpr uint32_t ON_SCREEN = PATH_TRACING | PATH_GUIDES | PATH_SUN_TRACED | PATH_LIGHT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT;
 constexpr uint32_t SHARE_REFLECTION = PATH_REFLECTIONS | PATH_GUIDES | PATH_LIGHT | PATH_LIGHT_FINAL | PATH_REFLECT_WHOLE | PATH_SQUARED_LOBE;
@@ -135,7 +140,8 @@ struct Picture {
 // A scene for the rays and the surfaces the camera shows (positions, normals; `shown` need not be in the rays' scene).
 class Stage {
  public:
-  Stage(gpu::Device* gpu, const std::vector<Quad>& quads, const std::vector<Quad>& shown, const Eye& eye, const Light& light)
+  // `mark`: the guides' fourth channel on every surface shown.
+  Stage(gpu::Device* gpu, const std::vector<Quad>& quads, const std::vector<Quad>& shown, const Eye& eye, const Light& light, float mark = 0.f)
       : eye_place(eye.place), gpu_(gpu), scene_(BuildScene(gpu, TrianglesOf(quads))) {
     const Vector right = Cross(eye.up, eye.ahead);
     for (size_t axis = 0; axis < 3; ++axis) {
@@ -163,7 +169,7 @@ class Stage {
         nearest = way;
         const Vector to_place = Minus(place, eye.place);
         places[index] = {place[0], place[1], place[2], std::sqrt(Dot(to_place, to_place))};
-        normals[index] = {quad.normal[0], quad.normal[1], quad.normal[2], 0.f};
+        normals[index] = {quad.normal[0], quad.normal[1], quad.normal[2], mark};
       }
     }
     std::array<Texel, 16> sun = {};
@@ -375,7 +381,9 @@ int main(int argc, char** argv) {
   Stage dim_sun(&gpu, {ground, wall}, {patch}, down, {.sun = 1.f, .to_sun = on_wall});
   const std::vector<Quad> corner = {{.corner = {-3.f, 0.f, -3.f}, .along = {6.f, 0.f, 0.f}, .across = {0.f, 0.f, 6.f}, .normal = {0.f, 1.f, 0.f}},
                                     {.corner = {-3.f, 0.f, 3.f}, .along = {6.f, 0.f, 0.f}, .across = {0.f, 4.f, 0.f}, .normal = {0.f, 0.f, -1.f}}};
-  Stage street(&gpu, corner, corner, {.place = {0.f, 3.f, -7.f}, .ahead = Sized({0.f, -0.2f, 1.f}, 1.f), .up = Sized({0.f, 1.f, 0.2f}, 1.f), .lens = 1.f}, {.sun = 10.f, .to_sun = {0.f, 0.6f, -0.8f}});
+  const Eye down_the_street = {.place = {0.f, 3.f, -7.f}, .ahead = Sized({0.f, -0.2f, 1.f}, 1.f), .up = Sized({0.f, 1.f, 0.2f}, 1.f), .lens = 1.f};
+  Stage street(&gpu, corner, corner, down_the_street, {.sun = 10.f, .to_sun = {0.f, 0.6f, -0.8f}});
+  Stage street_of_cloth(&gpu, corner, corner, down_the_street, {.sun = 10.f, .to_sun = {0.f, 0.6f, 0.8f}}, GUIDE_SHEET);
   const Quad plate = {.corner = {-0.05f, 0.f, -0.05f}, .along = {0.1f, 0.f, 0.f}, .across = {0.f, 0.f, 0.1f}, .normal = {0.f, 1.f, 0.f}};
   const Quad half_plane = {.corner = {-20.f, 5.f, -20.f}, .along = {20.22f, 0.f, 0.f}, .across = {0.f, 0.f, 40.f}, .normal = {0.f, -1.f, 0.f}};
   const Quad face = {.corner = {-0.05f, 0.08f, -0.05f}, .along = {0.1f, 0.f, 0.f}, .across = {0.f, 0.f, 0.1f}, .normal = {0.f, -1.f, 0.f}};
@@ -572,6 +580,22 @@ int main(int argc, char** argv) {
       changed += (std::memcmp(&whole.light[index], &cut.light[index], sizeof(Texel)) != 0) ? 1 : 0;
     }
     return Judged{.passed = lit >= 5000 && changed == 0, .text = std::format("{} of {} lit texels changed", changed, lit)};
+  const auto cloth_met = [&](gpu::Pass* pass) {
+    std::array<size_t, 2> judged = {};  // paths that met the ground, the wall
+    std::array<double, 2> worst = {};
+    for (uint32_t frame = 1; frame <= 4; ++frame) {
+      const Picture dark = run(&street, pass, {.flags = ON_SCREEN, .visibility = 0.f, .frame = frame});
+      const Picture solid = run(&street, pass, {.flags = ON_SCREEN, .frame = frame});
+      const Picture cloth = run(&street_of_cloth, pass, {.flags = ON_SCREEN, .frame = frame});
+      for (size_t index = 0; index < TEXELS; ++index) {
+        if (Average(dark.light[index]) != 0.0 || !(Average(solid.light[index]) > 0.0)) continue;
+        const size_t wall = (street.places[index][1] < 1e-3f) ? 1 : 0;
+        ++judged[wall];
+        worst[wall] = std::max(worst[wall], std::abs((Average(cloth.light[index]) / Average(solid.light[index]) / ((wall == 1) ? THIN_TRANSMITTANCE : 1.f - THIN_TRANSMITTANCE)) - 1.0));
+      }
+    }
+    return Judged{.passed = judged[0] >= 1000 && judged[1] >= 1000 && worst[0] <= 0.001 && worst[1] <= 0.001,
+                  .text = std::format("{} paths meet the ground, lit from in front, the worst {:.4f} % off 0.65; {} the wall, lit from behind, {:.4f} % off 0.35", judged[0], 100 * worst[0], judged[1], 100 * worst[1])};
   };
 
   std::map<Build, gpu::Pass> shipped;
@@ -592,6 +616,7 @@ int main(int argc, char** argv) {
     if (build != Build::READER) {  // SHaRC's reader asks its cache, not the screen
       report("f", by_the_screen(pass, 1.f));
       report("f, half the sun", by_the_screen(pass, 0.5f));
+      report("h", cloth_met(pass));
     }
   }
   {
@@ -678,7 +703,7 @@ int main(int argc, char** argv) {
   fault("the cone does not reach it past SHaRC's reader", "a", {{"rt_sharc_path.hlsli", {{miss, "#endif\n      float3 sky"}}}}, a, Build::READER);
   fault("only the first ray's cone reaches it", "c2", {{"rt_path.hlsli", {{miss, "      if (vertex == 0u) path_place.cone = cone;\n#endif\n      float3 sky"}}}}, both_rays);
   fault("a surface the screen shows sends the sun back uncut", "f",
-        {{"rt_path.hlsli", {{"HitSunLight(surface, world, normal, albedo, 0.f, visibility, light_seed) + albedo * ScreenSky(pixel, world, normal)", "SunLit(surface, world, normal, albedo, 0.f, visibility, HitSunDisk(light_seed)) + albedo * ScreenSky(pixel, world, normal)"}}}},
+        {{"rt_path.hlsli", {{"HitSunLight(surface, behind, normal, albedo, transmittance, visibility, light_seed) + albedo", "SunLit(surface, behind, normal, albedo, transmittance, visibility, HitSunDisk(light_seed)) + albedo"}}}},
         [&](gpu::Pass* pass) { return by_the_screen(pass, 1.f); });
   fault("the mean of the sun's rays is cut, not each", "f, half the sun", {{"rt_path.hlsli", {{"FireflyShare((visibility > 0.f) ? light / visibility : light,", "FireflyShare(light,"}}}},
         [&](gpu::Pass* pass) { return by_the_screen(pass, 0.5f); });
@@ -719,6 +744,7 @@ int main(int argc, char** argv) {
                    {{"rt_path.hlsli", {{"FireflyShare(environment_light, path_start.firefly_k)", "FireflyShare(environment_light, 1.f)"}}}}, sky, Build::GRID, false);
   reflection_fault("a mirror's sky is cut too", "g, the sky in a mirror", {{"rt_path.hlsli", {{"if (!mirror) environment_light *=", "environment_light *="}}}},
                    [&](gpu::Pass* pass) { return uncut(pass, pass, &open_floor, REFLECTION, 0.f); }, Build::GRID, false);
+  fault("cloth the screen shows sends the front's light alone", "h", {{"rt_path.hlsli", {{"return ((path_flags & PATH_GUIDES) != 0u && SeenSheet(pixel)) ? THIN_TRANSMITTANCE : 0.f;", "return 0.f;"}}}}, cloth_met);
   std::printf("%d failure(s), %.1f s\n", failures, std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
   return (failures == 0) ? 0 : 1;
 }

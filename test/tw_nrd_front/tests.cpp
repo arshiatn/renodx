@@ -46,7 +46,7 @@
 // 9. The late surfaces' sun (NRD_FRONT_SUN with LATE_SURFACE, water and the solid layer; R-2935), rows LATE_SUN.* and LATE_SUN_SOLID.*: the
 //    sun rows' own bars, with Coloured Shadows' filter too; none behind the far plane, as none in the add-on's own draw. Then
 //    NRD_FINISH_SUN, rows SUN_FINISH.*: the visibility x (1 - the filter) is SIGMA's colour squared within 1.5 of 255, the filter's
-//    alpha 255 on a surface (late_combine.ps_5_0.hlsl asks it), the sky lit and its filter untouched.
+//    alpha the trace's own (cloth's share, on late surfaces 1: late_combine.ps_5_0.hlsl asks it), the sky lit and its filter untouched.
 // 10. The reflections' light with its material (R-2757, PATH_REFLECT_MATERIAL), rows REFLECT_MATERIAL.*: the front divides it by NRD's own
 //    specular factor, worked out here from the guides' normal (the way to the camera where there is none), the lobe's roughness and F0,
 //    water (the F0's alpha 1) not; the finish over the front's own output (no denoiser between) gives the light back within 0.1 %, its
@@ -902,7 +902,7 @@ int main(int argc, char** argv) {
       }
       return !same;
     });
-    expect("SUN_FINISH.alpha", [&](size_t index) { return (depths[index] < SKY_VIEW_Z) ? filter[index][3] != 255 : filter[index] != BEFORE; });
+    expect("SUN_FINISH.alpha", [&](size_t index) { return (depths[index] < SKY_VIEW_Z) ? filter[index][3] != BEFORE[3] : filter[index] != BEFORE; });
   }
   for (const uint32_t path_flags : {PATH_GUIDES | PATH_AO_SIGNAL, PATH_GUIDES | PATH_AO_OPEN_SHARE, 0u}) {
     if (pair_alone) break;

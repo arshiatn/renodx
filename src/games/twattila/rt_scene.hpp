@@ -535,6 +535,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
+  // In the game's own shadow map cloth shadows its other side whole: only with the rays' shadows alone.
+  settings.sun_through_sheets = settings.coloured_shadows && settings.shadows_only && screen_space_shadows::SheetsSplit();
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);

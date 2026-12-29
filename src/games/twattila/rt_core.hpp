@@ -224,6 +224,8 @@ struct Settings {
   // Coloured Shadows (bridge v19): a share of the sun's light passes cloth and sails, in their colour (the sun light draws'
   // t50: Occlusion).
   bool coloured_shadows = false;
+  // And the game's sun draws light both sides of the cloth on screen (screen_space_shadows::SheetsSplit; dlaa_bridge.h RT_SCENE_SUN_SHEETS).
+  bool sun_through_sheets = false;
   // Placed grass (Attila) sways within its share (its swaying copies traced; off: all of it placed still).
   bool grass_sway = true;
   // Swaying Shadows Range (Experimental): swaying placed instances keep their swaying copies within these metres of the
@@ -2519,11 +2521,12 @@ inline bool TraceReadsNormals(const Settings& settings, bool nrd, bool reconstru
 }
 
 // Whether it reads this frame's G-buffer guides, written before it (Host::trace_guides or guides_before_trace; anti_aliasing's
-// Settings::trace_guides makes and allows them): for that normal; for the cloth's mark, which the torches picked from the tiles' lists read
-// (TilesPickTorches; no decal changes it); and for Coloured Shadows, which look a cloth's colour up in the last frame's guides (rt_sun.hlsli
+// Settings::trace_guides makes and allows them): for that normal; for the cloth's mark, which the torches picked from the tiles' lists
+// (TilesPickTorches) and the sun's light through it read (no decal changes it); and for Coloured Shadows, which look a cloth's colour up in the last frame's guides (rt_sun.hlsli
 // ThinColour): in new ones where the last frame's were rewritten for Ray Reconstruction (Settings::guides_rewritten).
 inline bool TraceTakesGuides(const Settings& settings, bool nrd, bool reconstructed) {
-  return TraceReadsNormals(settings, nrd, reconstructed) || TilesPickTorches(settings) || (settings.coloured_shadows && settings.guides_rewritten);
+  return TraceReadsNormals(settings, nrd, reconstructed) || TilesPickTorches(settings) || settings.sun_through_sheets
+         || (settings.coloured_shadows && settings.guides_rewritten);
 }
 
 // A mesh in the scene drawn this frame (its key), for the helper. Past RT_DRAWN the helper is not told: it takes those
@@ -7567,7 +7570,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles || runtime.settings.sun_through_sheets) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     // Only where the game's own shadow map casts nothing on the sun draws of this frame (rt_scene.hpp CastersSkipped; none with the
+                     // in-game shadows off): in it cloth shadows its own other side whole. [OURS OP-588: NVIDIA's programs have no such map beside.]
+                     | ((runtime.settings.sun_through_sheets && !runtime.masks_wait && runtime.occlusion_frame + 1 >= runtime.frame && host.guides_written()) ? dlaa_bridge::RT_SCENE_SUN_SHEETS : 0u)
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
@@ -9103,9 +9109,10 @@ inline void Update(const Settings& settings) {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The sun's denoiser asks no material. The paths ask for the cloth that light goes through, whatever cleans them (dlaa_helper rt_path.hlsli
   // SeenSheet), ReSTIR PT's shine for the plants too (rt_rtxdi_pt_bridge.hlsli PtStrand). So does the torches' memory, with or without paths
-  // (rt_light_surface.cs_5_0.hlsl).
+  // (rt_light_surface.cs_5_0.hlsl), and the sun's light through it.
   material_id::SetMarks(material_id::MARKS_RAYS, (nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion))
-                                                     || (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights));
+                                                     || (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights)
+                                                     || settings.sun_through_sheets);
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;

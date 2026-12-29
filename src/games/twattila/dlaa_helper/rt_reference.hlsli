@@ -24,8 +24,8 @@
 // rt_path.hlsli's SeenDiffuseLight calls it and RefLights needs rt_path.hlsli's LightArriving. CONTROL_REF_SEEN_TORCH_T2 (a
 // lab arm): T2 / T1 as before, the control that must still move.
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
-float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed);
-#define SEEN_TORCH_LIGHT(surface, normal, light_seed) RefSeenTorchLight(surface, normal, light_seed)
+float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed, float transmittance, float3 behind);
+#define SEEN_TORCH_LIGHT(surface, normal, light_seed, transmittance, behind) RefSeenTorchLight(surface, normal, light_seed, transmittance, behind)
 #endif
 
 #if defined(RT_HIT_MATERIALS)
@@ -1085,10 +1085,12 @@ float3 RefSlotDraw(MaterialSlot slot, float3 view, SurfacePoint hit, uint2 texel
 // SeenDiffuseLight's arguments, which hold no overflow.
 static uint ref_seen_overflow = 0u;
 // A seen hit's torch term: RefLights over the lights TorchLight covers, its disk point drawn from SeenDiffuseLight's
-// `light_seed` (the hit's position, T2's own seed).
-float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed) {
+// `light_seed` (the hit's position, T2's own seed). A sheet's from both sides, as RefEmitted has them.
+float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed, float transmittance, float3 behind) {
   const float2 u = float2(Random(light_seed), Random(uint4(light_seed.xyz, light_seed.w + 1u)));
-  return RefLights(surface, normal, REF_ROUTE_WHOLE, true, u, ref_seen_overflow);
+  const float3 before = RefLights(surface, normal, REF_ROUTE_WHOLE, true, u, ref_seen_overflow);
+  if (transmittance <= 0.f) return before;
+  return (1.f - transmittance) * before + transmittance * RefLights(behind, -normal, REF_ROUTE_WHOLE, true, u, ref_seen_overflow);
 }
 #endif
 
