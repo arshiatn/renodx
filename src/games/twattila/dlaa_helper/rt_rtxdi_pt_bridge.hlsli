@@ -78,6 +78,12 @@
 // surface's pick and its leaving ray have to weigh one sky (PtSkyToward).
 #define SKY_MIP_0
 #define FADE_NUMBER_KEPT  // rt_scene.hlsli
+// CONTROL_SKY_TILES (the whole build, rt_d3d12.hpp too; tests only until its picture is judged): the new paths take the sky from the tiles of
+// rt_sky_tiles.hlsl, as RTXDI FullSample, in place of a walk down the map a pick. A kept point that is drawn again from its path's numbers
+// (PT_BODY_POINTS 3) needs the walk: the tile is gone by then.
+#if defined(CONTROL_SKY_TILES) && defined(PT_INITIAL_PASS) && PT_BODY_POINTS != 3
+#define PT_SKY_TILES
+#endif
 #include "./rt_path.hlsli"
 #undef RAB_Surface
 #undef RAB_LightSample
@@ -1476,11 +1482,27 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
 #else
   RTXDI_FinalizeResampling(sun_pick, 1.f, 1.f);
 #endif
+  RTXDI_DIReservoir sky_pick = RTXDI_EmptyDIReservoir();
+#if defined(PT_SKY_TILES)
+  // The sky, by its map's importance: one entry of the frame's tiles, the tile by the pixels' group [NV: spec:rtxdi@fdbd9b3:Samples/FullSample/
+  // Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:313-321, spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/
+  // InitialSampling.hlsli:458-489]. Not by RTXDI_SampleEnvironmentMap: that one has the direct light's surface, and our target is light per
+  // solid angle, so the entry's 1 / (the texel's chance) goes over a texel's angle here. 0: a black map.
+  if (PT_SKY_PICKED) {
+    float2 uv;
+    float inverse_chance;
+    const RTXDI_RISTileInfo tile = RTXDI_RandomlySelectRISTile(coherent_rng, SkyTiles());
+    RTXDI_RandomlySelectEnvironmentLightUVFromRISTile(rng, tile, uv, inverse_chance);
+    if (inverse_chance > 0.f) {
+      RTXDI_StreamSample(sky_pick, PT_PICKED_SKY, uv, RTXDI_GetNextRandom(rng), PtTryTarget(PT_PICKED_SKY, surface, uv), inverse_chance / SKY_TEXEL_DENSITY);
+      RTXDI_FinalizeResampling(sky_pick, 1.f, 1.f);
+    }
+  }
+#else
   // The sky, by its map's importance: drawn straight from the map [NV: spec:rtxpt@303b408:Rtxpt/Shaders/IntroSample/
   // IntroReSTIRDICommon.hlsli:211], where FullSample takes from tiles that a pass drew by the same chances (LightingPasses.cpp:107;
   // Include/Rtxdi/DI/InitialSampling.hlsli:458-489): no tile that many pixels share, no pass, no memory. The try is weighed by the chance the
   // draw had, never by its kept point's: that one is rounded to 16 bits a side.
-  RTXDI_DIReservoir sky_pick = RTXDI_EmptyDIReservoir();
   EnvLightSample drawn = (EnvLightSample)0;
   if (PT_SKY_PICKED) {
 #if PT_BODY_POINTS == 3
@@ -1495,6 +1517,7 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
       RTXDI_FinalizeResampling(sky_pick, 1.f, 1.f);
     }
   }
+#endif
 #if defined(CONTROL_TWO_RAYS)
   // Tests only: every kind's light, a ray each. The same light in the mean.
 #if PT_BODY_POINTS == 3

@@ -9626,7 +9626,10 @@ class RtScene12 {
           for (const auto& [off, word] : std::initializer_list<std::pair<bool, const char*>>{
                    {!pt_asked, " not asked"},
                    {!path_traced, " no paths"},
-                   {pt_set_.pipelines.empty() || (!pt_hybrid && unified_set_.pipelines.empty()), " pipelines"},
+                   {pt_set_.pipelines.empty() || (!pt_hybrid && unified_set_.pipelines.empty())
+                        // Without the tiles' pass a pick would bring nothing, and the leaving ray no longer brings that share.
+                        || (PT_SKY_BY_TILES && pt_frame.sky_picked && !(sky_tiles_pipeline_ && regir_pipeline_)),
+                    " pipelines"},
                    {(pt_hybrid ? traced_frame_ : unified_ready_frame_) != frame, " no trace"},
                    {shared.rt_bounce_scale > 1 || shared.rt_bounce_width != width || shared.rt_bounce_height != height, " scale"},
                    {!guides, " guides"},
@@ -9661,6 +9664,12 @@ class RtScene12 {
 #endif
             EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame, true, beside);
           }
+          if (PT_SKY_BY_TILES && words.empty() && pt_frame.sky_picked) {
+            pt_sky_tiles_frame_ = frame;
+            if (!EnsureTorchCells()) {
+              words = " memory";
+            }
+          }
           if (words.empty() && lobes_sent && pt_psr_[0]) {
             // The list's barriers for `textures` went out before the planes were there; the one at its end holds them.
             std::array<D3D12_RESOURCE_BARRIER, PsrShare::COUNT> to_written = {};
@@ -9692,7 +9701,7 @@ class RtScene12 {
               }
             }
 #endif
-            words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? " sky picked" : "");
+            words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? (PT_SKY_BY_TILES ? " sky picked from tiles" : " sky picked") : "");
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
             words += std::format(" roulette={}", pt_frame.roulette_continue);
 #endif
@@ -10634,6 +10643,9 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
         if (regir && !neeat_paths) {
           BuildTorchCells(list, shared, frame, slot);
+        }
+        if (PT_SKY_BY_TILES && pt_module && sky_form_ != 0) {
+          BuildSkyTiles(list);
         }
         if (torch_traced) {
           Written(torch_irradiance_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, TORCH_IRRADIANCE);
@@ -12448,14 +12460,8 @@ class RtScene12 {
         const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(), shade};
 #if defined(RENODX_REGIR)
         if (with_sky && decided.sky_by_map) {
-          // New picks of the sky's map every frame, before the pass that takes them [NV: RTXDI FullSample LightingPasses.cpp:658-665]. The map
-          // is the paths' last one, baked above: it goes with the scene alone.
-          assert(sky_form_ != 0);
-          WriteCellsView();
-          Mark(list, L"sky tiles");
-          list->SetPipelineState(sky_tiles_pipeline_.Get());
-          list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);
-          list->ResourceBarrier(1, &uav_barrier);
+          // The map is the paths' last one, baked above: it goes with the scene alone.
+          BuildSkyTiles(list);
         }
 #endif
         if (decided.neeat != nullptr) {
@@ -14671,6 +14677,8 @@ class RtScene12 {
     return onion;
   }
 
+  static uint64_t TorchCellsBytes() { return uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8; }
+
   // The torches' powers' texture and their cells' buffer, the sky's tiles in it, made at the first request that picks from them; false: none.
   bool EnsureTorchCells() {
     if (!regir_pipeline_) return false;
@@ -14691,13 +14699,25 @@ class RtScene12 {
       }
       Name(light_pdf_.Get());
     }
-    return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);
+    return GrowBuffer(std::addressof(regir_cells_), TorchCellsBytes());
   }
 
   void WriteCellsView() {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                    .Buffer = {.NumElements = Onion().first.commonParams.risBufferOffset + Onion().second}};
     device_->CreateUnorderedAccessView(regir_cells_.Get(), nullptr, &view, Descriptor(REGIR_CELLS));
+  }
+
+  // New picks of the sky's map every frame, before the pass that takes them [NV: RTXDI FullSample LightingPasses.cpp:658-665]; in EnsureTorchCells'
+  // buffer. For the direct light's memory and for ReSTIR PT's paths each time: the same map gives the same tiles, and another map its own.
+  void BuildSkyTiles(ID3D12GraphicsCommandList4* list) {
+    assert(sky_form_ != 0);
+    WriteCellsView();
+    Mark(list, L"sky tiles");
+    list->SetPipelineState(sky_tiles_pipeline_.Get());
+    list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);
+    const D3D12_RESOURCE_BARRIER written = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->ResourceBarrier(1, &written);
   }
 
   // The camera of a view projection (rows): where the clip's x, y and w are 0 (rows 0, 1, 3; Cramer's rule); none for a view without one.
@@ -20782,10 +20802,11 @@ class RtScene12 {
   // What ReSTIR PT's memory still takes for the preset that takes the most, without the mirrors' planes, which it does without where room is
   // short (EnsurePt's `needed`). `maps`: with the maps that Ray Reconstruction alone asks.
   [[nodiscard]] uint64_t PtBytesToCome(uint32_t width, uint32_t height, bool maps) const {
-    if (pt_reservoirs_) return 0;
+    const uint64_t sky_tiles = ((PT_SKY_BY_TILES && !regir_cells_) ? TorchCellsBytes() : 0u);
+    if (pt_reservoirs_) return sky_tiles;
     const PtSizes sizes = PtSizesOf(width, height);
     const uint64_t bytes = sizes.reservoir_bytes + sizes.selection_bytes + (uint64_t{width} * height * (maps ? 22 : 12));
-    return bytes - std::min(GiBytes(), bytes);
+    return bytes - std::min(GiBytes(), bytes) + sky_tiles;
   }
 
   // ReSTIR PT's memory for a frame of `width` x `height` render pixels that runs `passes`, with its views, all at the render size as
@@ -21384,11 +21405,10 @@ class RtScene12 {
       torch_light_frame_ = UINT32_MAX;  // else this very trace makes it again: it asks HISTORY_FRAMES long
     }
     // The torches' powers and ReGIR cells: the last frame that picked from them, for the paths or for the first surfaces (LIGHTS_ALL), or that
-    // had the sky in the torches' memory, whose tiles are in the same buffer.
+    // had the sky in the torches' memory or in ReSTIR PT's paths, whose tiles are in the same buffer.
+    bool sky_tiles_used = pt_sky_tiles_frame_ != UINT32_MAX && pt_sky_tiles_frame_ + unused_frames >= frame;
 #if defined(RENODX_RTXDI_DI)
-    const bool sky_tiles_used = di_sky_asked_frame_ != UINT32_MAX && di_sky_asked_frame_ + unused_frames >= frame;
-#else
-    constexpr bool sky_tiles_used = false;
+    sky_tiles_used = sky_tiles_used || (di_sky_asked_frame_ != UINT32_MAX && di_sky_asked_frame_ + unused_frames >= frame);
 #endif
     if ((regir_cells_ || light_pdf_) && !sky_tiles_used && (regir_frame_ == UINT32_MAX || regir_frame_ + unused_frames < frame)) {
       release("torches' cells'", {std::addressof(regir_cells_), std::addressof(light_pdf_)}, {});
@@ -33238,6 +33258,12 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> sharc_update_regir_pipeline_;            // rt_sharc_update's twin with T2 (SHaRC builds)
   ComPtr<ID3D12Resource> regir_cells_;
   uint32_t regir_frame_ = UINT32_MAX;  // its cells' frame
+  uint32_t pt_sky_tiles_frame_ = UINT32_MAX;  // the last frame whose paths of ReSTIR PT asked for the sky's tiles in it
+#if defined(CONTROL_SKY_TILES)
+  static constexpr bool PT_SKY_BY_TILES = true;  // tests only: rt_rtxdi_pt_bridge.hlsli PT_SKY_TILES
+#else
+  static constexpr bool PT_SKY_BY_TILES = false;
+#endif
   ComPtr<ID3D12Resource> light_pdf_;
   // The torches' whole list, two halves in turns, and its two maps (KeepListedLights); the frame that kept them, its half, its
   // torches and the last trace's, their places, whether they are the add-on's whole list; that list (UseLightList).

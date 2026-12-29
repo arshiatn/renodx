@@ -10,7 +10,7 @@
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 3600, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
-$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'overhang', 'nrd', 'shine', 'plants', 'sheets', 'sheets_hybrid', 'dark', 'hits', 'slots', 'lights', 'level', 'leaf', 'water', 'water_smoke', 'haze', 'smoke', 'two_slots', 'forms', 'cells', 'sky_pick', 'sky_kept', 'sky_same', 'sky_slots', 'sky_slots_kept', 'sky_slots_same', 'faces', 'odd'
+$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'overhang', 'nrd', 'shine', 'plants', 'sheets', 'sheets_hybrid', 'dark', 'hits', 'slots', 'lights', 'level', 'leaf', 'water', 'water_smoke', 'haze', 'smoke', 'two_slots', 'forms', 'cells', 'sky_pick', 'sky_tiles', 'sky_kept', 'sky_same', 'sky_slots', 'sky_slots_kept', 'sky_slots_same', 'faces', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
 $Parts = @($Parts | ForEach-Object { $_; if ($_ -eq 'shine') { 'shine_large' } })
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

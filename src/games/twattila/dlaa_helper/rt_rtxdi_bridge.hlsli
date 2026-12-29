@@ -170,11 +170,6 @@ float3 DiStart(RAB_Surface surface, RAB_LightSample light_sample) {
   const DiLocalLight torch = DiLightOf(light_sample.light, light_sample.last);
   return DiStartToward(surface, (torch.real ? light_sample.position : torch.place.xyz) - surface.position, false);
 }
-// A sky sample's density over solid angle: one over the angle of a texel of the map's importance, the same for each (rt_env.hlsli's square is
-// equal-area) [NV: RTXPT PolymorphicLight.hlsli:596; RTXDI FullSample PolymorphicLight.hlsli:764-765].
-// [OURS OP-559: without a map too, where FullSample's is a whole sphere's: last frame's weights hold it, and the map comes and goes.]
-static const float SKY_TEXEL_DENSITY = ENV_IMPORTANCE_SIZE * ENV_IMPORTANCE_SIZE / 12.5663706f;
-
 // A surface's drawn triangle as the ray of DiStart has it (rt_scene.hlsli FaceToward): on a sheet the side the light stands on. The sun's ray has no such rule.
 DrawnFace DiFace(RAB_Surface surface, RAB_LightSample light_sample) {
   if (light_sample.light == SUN_LIGHT || !(surface.transmittance > 0.f)) return surface.face;
@@ -412,7 +407,7 @@ RTXDI_RISBufferSegmentParameters RegirLightTiles() {
   tiles.tileCount = 128u;
   return tiles;
 }
-#if defined(PATH_DI) || defined(SKY_TILES)  // a function that a build never calls gives it other bytes too
+#if defined(PATH_DI) || defined(SKY_TILES) || defined(PT_SKY_TILES)  // a function that a build never calls gives it other bytes too
 // The sky's tiles, picks of its map's texels by their importance (rt_sky_tiles.hlsl): as many, between the power tiles and the cells.
 // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ImportanceSamplingContext.h:35 environmentLightRISBufferParams {1024, 128},
 // Source/ImportanceSamplingContext.cpp:51-56, :65 the order.

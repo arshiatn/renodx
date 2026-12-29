@@ -18,7 +18,7 @@
 // The drawn triangle's rules in the hybrid's passes, the exact picture and for a shining plant in faces.hpp, in the module's in sky.hpp (part overhang).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
 // uncovered | still | holes | nearing | sky | overhang | nrd | shine | plants | hits | sheets | sheets_hybrid | dark | leaf | water | haze | two_slots | forms | faces |
-// cells | sky_pick | sky_kept | sky_same | sky_slots | sky_slots_kept | sky_slots_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
+// cells | sky_pick | sky_tiles | sky_kept | sky_same | sky_slots | sky_slots_kept | sky_slots_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
@@ -1166,7 +1166,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1227,6 +1227,7 @@ int main(int argc, char** argv) {
       if (wanted("haze")) ShineTest(&gpu, argv[1], argv[3], 0).RunHaze();
       if (wanted("smoke")) ShineTest(&gpu, argv[1], argv[3], 0).RunSmoke();
       if (wanted("sky_pick")) SkyPickTest(&gpu, argv[1], argv[3]).RunMean();
+      if (wanted("sky_tiles")) SkyPickTest(&gpu, argv[1], argv[3]).RunTiles();
       if (wanted("sky_kept")) SkyPickTest(&gpu, argv[1], argv[3]).RunKept();
       if (wanted("sky_same")) SkyPickTest(&gpu, argv[1], argv[3]).RunSame((argc > 5) ? argv[5] : "");
       if (wanted("sky_slots")) SkyPickTest(&gpu, argv[1], argv[3]).RunMaterials((argc > 5) ? argv[5] : "");
