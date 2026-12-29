@@ -709,7 +709,9 @@ int main(int argc, char** argv) {
     row.hit = hit;
     if (hit.with_shine && !hit.plain) {  // the table's own error and NVIDIA's fitted means', at most 0.0011 of the matte light
       row.tolerance = 2e-3;
-      row.absolute = 5e-6;
+      // A mirror here is a perfect one, the shader's takes the table's smoothest row (alpha 0.0016): in light nearly in the plane it leaves the
+      // matte light up to 0.0003 of its lobe's peak more.
+      row.absolute = hit.Mirror() ? 4e-5 : 5e-6;
     }
     return row;
   };
