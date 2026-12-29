@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -165,6 +166,28 @@ int main() {
     save(0, "AntiAliasingRayReconstruction", 0.f);
     Start();
     check(stands(0, "AntiAliasingRayReconstruction", 0.f), "AntiAliasingRayReconstruction Off, chosen after the update: stays");
+  }
+  // Balanced ReSTIR Light in a file of the version before (its own three clears done): Off, the older reuse (R-3741), goes to the default, Basic and
+  // Ray Traced keep their numbers and names; the start behind that changes nothing.
+  {
+    constexpr const char* BALANCED = "RayTracedReuseBalanced";
+    config.clear();
+    config[{global, "RayTracingRowsRevision"}] = "3";
+    for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, BALANCED, static_cast<float>(preset));
+    std::map<std::pair<std::string, std::string>, std::string> after_first;
+    for (const char* start : {"the first start", "the second"}) {
+      Start();
+      for (const auto& [preset, now, name] : {std::tuple{0, 2.f, "Ray Traced"}, std::tuple{1, 1.f, "Basic"}, std::tuple{2, 2.f, "Ray Traced"}}) {
+        settings::LoadSettings(presets[preset]);
+        const auto* row = settings::FindSetting(BALANCED);
+        const auto shown = static_cast<size_t>(row->GetValue());
+        const std::string label = shown < row->labels.size() ? row->labels[shown] : "no label";
+        check(row->GetValue() == now && label == name,
+              std::string(BALANCED) + " " + std::to_string(preset) + ", " + start + ": " + std::to_string(shown) + " \"" + label + "\", want \"" + name + "\"");
+      }
+      if (after_first.empty()) after_first = config;
+    }
+    check(config == after_first, std::string(BALANCED) + ": the second start leaves the file as it is");
   }
 #if defined(TRACED_GI_FORM)
   for (const float saved : {10.f, 50.f, 200.f, 1000.f}) {

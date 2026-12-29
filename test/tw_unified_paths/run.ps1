@@ -663,6 +663,10 @@ $mutants = @(
      Edit = '&& runtime.settings.reflection_squared_lobe && (runtime.settings.reflection_material || tw_unified_mutant == 265))' }
   @{ N = 266; Gate = 40; File = 'rt_scene.hpp'; What = 'the tester''s limit left out'; Anchor = '((sliders.reflection_limit_test > 0.f) ?'
      Edit = '((sliders.reflection_limit_test > 0.f && tw_unified_mutant != 266) ?' }
+  # Gate 42 (WIRING): which hosts get the paths' torch rows. Gate 41's own faults come with the code that takes the older reuse out.
+  @{ N = 278; Gate = 42; File = 'graphics_page.hpp'; What = 'the torch rows of the paths in every game with ray tracing'
+     Anchor = 'if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {'
+     Edit = 'if ((b.lights_in_bounce != nullptr && b.light_ratio != nullptr) || (b.rt != nullptr && tw_unified_mutant == 278)) {' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'
