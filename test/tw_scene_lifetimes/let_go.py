@@ -19,7 +19,7 @@ MESH = r'\b(?:HoldByScene|ReleaseBlas|ReleaseMesh)\('
 TAKES = [(re.compile(takes), hold and re.compile(hold), before, after) for takes, hold, before, after in (
     (rf'(?:releases_\.push_back\(|^\s*\.\w+ = ).*std::move\([^()]*{THING}\)', None, 0, 0),
     (rf'{THING}(?:\.Reset\(\)| = nullptr| = \{{\}})', None, 0, 0),
-    (r'\bmicromap(?:s|_inputs) = std::move\(', HOLD, 10, 0),
+    (r'\bmicromap(?:s|_inputs) = std::move\(', r'\b(?:HoldByScene|ReleaseMesh)\(', 10, 0),
     (rf'{TOP} = (?:std::move|Buffer)\(', MESH, 10, 0),
     (r'\bmesh = \{\.blas = ', MESH, 10, 0),
     (rf'for \(auto\* \w+ : \{{std::addressof\([^()]*{THING}\)', HOLD, 0, 1),
@@ -27,7 +27,7 @@ TAKES = [(re.compile(takes), hold and re.compile(hold), before, after) for takes
     (r'\b(?:second|scene_sets_\[\w+\])\.heaps(?:\.(?:clear|erase|resize|pop_back)\(| = )', None, 0, 0),
     (r'\bmeshes_\.(?:erase|clear)\(', r'\bReleaseMesh\(', 4, 0),
     (r'\bsets_\.(?:erase|clear)\(', r'\bfree_set\(', 4, 0),
-    (r'\berase_if\(meshes_,', r'\bReleaseMesh\(', 0, 9),
+    (r'\berase_if\(meshes_,', r'\bReleaseMesh\(', 0, 10),
     (r'\berase_if\(sets_,', r'\bfree_set\(', 0, 7),
 )]
 # Micromap arrays no list built: in no scene.

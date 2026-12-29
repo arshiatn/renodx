@@ -26,7 +26,7 @@ def in_order(text, *parts):
 
 
 PAIR = "  bool EnsurePair(uint32_t frame, bool cleans_bounce) {"
-PATHS = "  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, uint32_t frame, bool look_only,\n                uint64_t beside = 0) {"
+PATHS = "  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, bool seen_light, uint32_t frame,\n                bool look_only, uint64_t beside = 0) {"
 CELLS = "  bool EnsureFogCells(const std::array<uint32_t, 2>& cells, uint32_t frame) {"
 GOES_FIRST = "  [[nodiscard]] bool SceneGoesFirst(SceneWait* wait, uint32_t frame, uint64_t room, uint64_t needed) {"
 PLANES_WAIT = "psr_waits = !look_only && SceneGoesFirst(&pt_psr_scene_, frame, room + gi_bytes, needed() + beside + VIDEO_ROOM_KEPT);"
@@ -48,7 +48,7 @@ STAYS = "pair_.waiting_frame == frame || (nrd_pair_.denoiser && TorchesAskedLate
 LATELY = "return pair_.asked_frame != UINT32_MAX && pair_.asked_frame + HISTORY_FRAMES >= frame;"
 RETURNS = "const bool torches_may_return = signal == &nrd_pair_ && TorchesAskedLately(frame);"
 NOT_BY_RR = "((!reconstructed && (late || torches_may_return)) ? HISTORY_FRAMES : NRD_RELEASE_FRAMES)"
-KEPT = " | dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER\n"
+KEPT = " | dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER"
 NEVER = "if (!pt_formats_ || pt_set_.NeverMade()"
 MADE = "!pt_set_.pipelines.empty() && (pt_hybrid || !unified_set_.pipelines.empty())"
 TO_COME = "  [[nodiscard]] uint64_t TorchBytesToCome(const dlaa_bridge::Shared& shared, uint32_t version) const {"

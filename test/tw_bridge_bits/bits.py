@@ -59,6 +59,7 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce",
                 "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce", "LIGHTS_OCCLUSION_NORMAL": "lights_in_bounce", "LIGHTS_WATER_LOBE": "lights_in_bounce",
                 "LIGHTS_ONE_RAY": "lights_in_bounce",
+                "LIGHTS_FIRES": "lights_in_bounce", "LIGHTS_FIRES_APPROXIMATE": "lights_in_bounce",
                 "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
                 "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce",
                 "LIGHTS_NEEAT_LISTS_SHIFT": "lights_in_bounce"}
