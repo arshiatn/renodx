@@ -2031,7 +2031,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           generation_resources = true;
         }
 #endif
-        generation_open = generation->Initialize(adapter.Get(), folder) && generation->Open(*shared, version);
+        generation_open = generation->Initialize(adapter.Get(), folder, (version >= 12 ? shared->fg_preset : 0u)) && generation->Open(*shared, version);
       } else {
         if (proxy_generation->Lost() || proxy_generation->Backend() != backend) {
           if (proxy_generation->Lost()) ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: a new one.");
@@ -2606,7 +2606,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       wait_scene_device();
       const auto started = std::chrono::steady_clock::now();
       streamline_used = true;
-      const bool made = generation->Initialize(adapter.Get(), folder);
+      const bool made = generation->Initialize(adapter.Get(), folder, shared->fg_preset);
       LogWithTime(std::format("[TW DLAA helper] Warmed ahead (the settings): frame generation's Streamline in {} ms{}.", ms_since(started),
                               (made ? std::string() : " (" + generation->Status() + ")"))
                       .c_str());

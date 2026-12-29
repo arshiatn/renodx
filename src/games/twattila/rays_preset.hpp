@@ -162,6 +162,9 @@ constexpr std::string_view CAUSTICS_ROW = "WaterCaustics";
 // Numbers, not RAYS_PRESET's: a released table stays as it is when the button changes (a test holds the newest High to the button).
 // The same for every card: a value for one card would be the wrong one as soon as the player takes another upscaler. What pays only
 // without Ray Reconstruction (Low's half-size bounce and Basic sharing) does nothing while it runs.
+// Not in here: DLSS Frame Generation's lite preset C, which RTX Remix's Low and Medium take [NV: dxvk-remix rtx_options.cpp:534, :545].
+// With it NVIDIA's plug-in turns HUD recomposition off (Remix has no HUD layer to lose), and Streamline 2.14.16 has no field for it:
+// only the driver profile, read once at the start. The player's row Frame Generation Preset has it.
 inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     {RECONSTRUCTION_ROW, {1.f, 1.f, 1.f, 1.f}},  // [NV: dxvk-remix rtx_options.h:513, and none of her levels writes it; RTXPT CommandLine.h:51]
     {"RayTracedLightBounceResolution", {1.f, 0.f, 0.f, 0.f}},  // half of the rendered size [NV: "Beyond the High-End", slides 60, 61]
