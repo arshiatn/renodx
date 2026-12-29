@@ -22674,10 +22674,9 @@ class RtScene12 {
       constexpr bool new_bakes = true;
 #endif
       if (tree_cards_ready_ && !still && tree_cards_.Advance(list, own_value_ + 1, own_fence_->GetCompletedValue(), new_bakes)) {
-        ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
-        list->SetDescriptorHeaps(1, heaps);
+        BindHeaps(list);
         list->SetComputeRootSignature(root_signature_.Get());
-        BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
+        BindTables(list, LiveTable());
       }
     }
   }
