@@ -118,6 +118,7 @@
 //   layers_refused   for 30 frames numbers that do not fit, then a scene too large, then handles of nothing, 30 good frames between: no answer, one
 //            line each reason in the log, and every hit right again.
 //   layers_room      the card has no room for that scene: never an answer, one line.
+//   layers_plates, layers_tree, layers_lists: what their rays answer (layer_rays.hpp).
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
 
@@ -291,6 +292,7 @@ struct Moving {
 struct Layer {
   Moving thing;
   uint32_t flags = 0;  // dlaa_bridge.h RT_LAYER_*
+  std::function<void()> bind;  // binds what the draw of `thing.writer` has, where `thing.draw` is not set
 };
 
 struct Program {
@@ -321,6 +323,11 @@ class Scene {
   std::function<void()> before_request;  // right before each trace's request
   std::function<void()> behind_trace;    // while the frame's table still stands
   bool layers = false;                   // the add-on was started with the see-through layers' rays; before Open
+  bool late_bounce = false;              // and with the bounced light on what is drawn late
+  uint32_t layer_cap = 4;                // the most see-through layers of a pixel
+  std::array<float, 16> layer_unproject = {};  // TraceLayers' camera (LateRequest::inverse_view_projection)
+  std::array<float, 4> eye = {};         // the place that the frame's places are from; w 0: the map's origin
+  std::array<float, 16> view_projection = VIEW_PROJECTION;
   uint32_t values_shift = 0;             // onto the number of the table's buffers: a table made anew
   bool sends_materials = true;           // false: this trace names none, the table keeps its buffers (the row off for one frame)
 
@@ -402,7 +409,7 @@ class Scene {
 
   bool PrepareBridge() const {
     return bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
-                               {.late_light = layers, .see_through = layers});
+                               {.late_light = layers, .late_bounce = late_bounce, .see_through = layers});
   }
   // As the add-on in each frame: a GPU reset leaves the set's fence at all ones, and the bridge makes a new set, empty. False: not yet.
   bool UseSet() {
@@ -694,7 +701,8 @@ class Scene {
                                                                .drawn = drawn,
                                                                .lights = lights,
                                                                .light_colours = light_colours,
-                                                               .view_projection = VIEW_PROJECTION,
+                                                               .view_projection = view_projection,
+                                                               .eye = eye,
                                                                .placements = placements,
                                                                .di_flags = (torches.empty() ? 0u : bridge_api::RT_DI_LIGHTS),
                                                                .all_lights = torches,
@@ -768,10 +776,11 @@ class Scene {
     std::vector<std::array<uint32_t, 4>> values;
     layer_expected_.clear();
     uint32_t corners = 0;
-    for (const auto& [thing, flags] : drawn) {
-      Expected& expected = layer_expected_.emplace_back(Bind(*thing.draw, programs_[0]));
+    for (const auto& [thing, flags, bind] : drawn) {
+      if (bind) bind();
+      Expected& expected = layer_expected_.emplace_back(thing.draw ? Bind(*thing.draw, programs_[0]) : Expected{});
       expected.surface = true;
-      const auto look = surfaces.LookOf(context.Get(), RIGID_WRITER, material::Layout::RIGID);
+      const auto look = thing.draw ? surfaces.LookOf(context.Get(), RIGID_WRITER, material::Layout::RIGID) : surfaces.LookOf(context.Get(), thing.writer, thing.layout);
       if (look.writer == nullptr) End("a layer's draw got no material");
       const auto count = static_cast<uint32_t>(thing.corners.size());
       draws.push_back({.first_corner = corners, .corners = count, .first_instance = surfaces.TakeInstances(static_cast<uint32_t>(thing.copies.size())), .flags = flags});
@@ -796,7 +805,7 @@ class Scene {
     if (change) change(&request, &draws);
     request.draws = draws;
     request.surfaces = own;
-    bridge_api::TraceLate(context.Get(), {.frame = frame, .size = {WIDTH, HEIGHT}, .layer = bridge_api::RT_LATE_SEE_THROUGH, .see_through_layers = 4, .layers = request});
+    bridge_api::TraceLate(context.Get(), {.frame = frame, .size = {WIDTH, HEIGHT}, .inverse_view_projection = layer_unproject, .layer = bridge_api::RT_LATE_SEE_THROUGH, .see_through_layers = layer_cap, .layers = request});
     if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
   }
   // What the last TraceLayers' draws have at a hit.
@@ -3945,6 +3954,7 @@ int AheadCell(Scene* scene) {
 }
 
 #include "./takes.hpp"
+#include "./layer_rays.hpp"
 
 }  // namespace
 
@@ -3956,8 +3966,8 @@ int main(int argc, char** arguments) {
   }
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 34> CELLS = {"layers", "layers_refused", "layers_room", "decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
-  constexpr std::array<std::string_view, 11> FAULTS = {"", "half", "ring", "gone", "late", "turned", "piece", "order", "constants", "values", "garbage"};
+  constexpr std::array<std::string_view, 37> CELLS = {"layers", "layers_refused", "layers_room", "layers_plates", "layers_tree", "layers_lists", "decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
+  constexpr std::array<std::string_view, 16> FAULTS = {"", "half", "ring", "gone", "late", "turned", "piece", "order", "constants", "values", "garbage", "cap", "end", "both", "cull", "old"};
   if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | second | clean_mask | counted | ground | shroud | rock | curved | fade | added | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off | again | again_late | ahead [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
   const bool steps = cell == "refused_steps";
@@ -4002,7 +4012,8 @@ int main(int argc, char** arguments) {
     scene.shows_leaf = true;
   }
   scene.layers = cell.starts_with("layers");
-  if (cell == "layers_room" || (scene.layers && !fault.empty() && fault != "turned")) {
+  scene.late_bounce = cell == "layers_lists";
+  if (cell == "layers_room" || (cell == "layers" && !fault.empty() && fault != "turned")) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", (L"layer_" + (fault.empty() ? L"room" : std::wstring(fault.begin(), fault.end()))).c_str());
   }
   scene.Open(arguments[1]);
@@ -4010,7 +4021,8 @@ int main(int argc, char** arguments) {
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
   scene.WaitForTraces();
   if (scene.layers) {
-    const int code = LayersCell(&scene, cell, fault);
+    const bool rays = cell == "layers_plates" || cell == "layers_tree" || cell == "layers_lists";
+    const int code = rays ? LayerRaysCell(&scene, arguments[1], cell, fault) : LayersCell(&scene, cell, fault);
     std::fflush(stdout);
     std::_Exit(code);
   }
