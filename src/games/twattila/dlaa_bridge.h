@@ -580,14 +580,14 @@ constexpr uint32_t RT_NEW_SETS = 512;
 constexpr uint32_t RT_CLUSTER_DATA_BYTES = 16u << 20;
 constexpr uint32_t RT_CLUSTER_TRIANGLES = 128;
 constexpr uint32_t RT_CLUSTER_VERTICES = 128;
-// The frame's dynamic triangles and clusters at most (every-frame captures and compact draws; a helper on a GPU of 28 GB
-// or less takes 3/4 of the clusters, of 20 GB or less a quarter, of 12 GB or less an eighth).
+// The frame's dynamic triangles and clusters at most (every-frame captures and compact draws; what a helper takes of them
+// ends at its card's free memory alone).
 constexpr uint32_t RT_DYNAMIC_TRIANGLES = 32u << 20;
 constexpr uint32_t RT_DYNAMIC_CLUSTERS = 1u << 20;
 // An every-frame capture's clusters: this many triangles each (the last partial, and the last of each thing: RtCapture::instances).
 constexpr uint32_t RT_CAPTURE_CLUSTER_TRIANGLES = 85;
-// The frame's alpha-tested dynamic triangles' corners at most (their UVs: grass's and swaying leaves'); a helper on a GPU
-// of 20 GB or less takes half, of 12 GB or less a quarter, and says how many (rt_dynamic_uvs). Doubled since grass was
+// The frame's alpha-tested dynamic triangles' corners at most (their UVs: grass's and swaying leaves'); the helper says how
+// many it takes (rt_dynamic_uvs: all; an older one half on 20 GB or less, a quarter on 12). Doubled since grass was
 // left out by the share (~70M grass vertices a frame over it, ATN 2026-10-29).
 constexpr uint32_t RT_DYNAMIC_UVS = 32u << 20;
 struct RtCompactDraw {
@@ -1274,7 +1274,7 @@ struct Shared {
   RtCompactDraw rt_compact[RT_COMPACT_DRAWS] = {};
   RtClusterSet rt_new_sets[RT_NEW_SETS] = {};
   uint32_t rt_compact_ok = 0;
-  uint32_t rt_dynamic_uvs = 0;  // the helper's alpha-tested corners a request (by its GPU's memory; 0: RT_DYNAMIC_UVS / 2)
+  uint32_t rt_dynamic_uvs = 0;  // the helper's alpha-tested corners a request (RT_DYNAMIC_UVS; an older one's by its GPU's memory; 0: half)
   // The addon's (v17): Ray Reconstruction's specular hit distance (R16F at the textures' size, made with the reflections'
   // textures, opened with the others; 0: none), which a reflections request with RT_REFLECTIONS_RAW writes (metres to
   // what each pixel's reflection rays met; RR_SKY_HIT_DISTANCE where none met, rr_specular.hlsli

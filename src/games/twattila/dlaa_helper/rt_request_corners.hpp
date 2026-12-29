@@ -16,6 +16,7 @@ class RequestCorners {
  public:
   static constexpr uint32_t OWN_CORNERS = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_HEIGHT;  // the own piece's room
   static constexpr uint32_t NOT_THERE = OWN_CORNERS + 1;  // a capture's first vertex: its shared buffer could not be opened, or ends before it
+  static constexpr uint32_t LEFT_OUT = OWN_CORNERS + 2;   // the card has no memory for it (LeaveOut)
 
   // A capture's corners on their way into the own piece: from their place in the add-on's pieces, or the smoke's squares from their buffer's front.
   struct Copy {
@@ -23,12 +24,13 @@ class RequestCorners {
     uint32_t to_corner = 0;
     uint32_t corners = 0;
     bool smoke = false;
+    uint32_t capture = 0;
   };
 
   // `in_pieces`: the request names the add-on's pieces; else everything lies in the shared texture. `texture_corners`: that one's room, for the smoke
   // of an add-on whose device shares no buffer that shaders write.
   RequestCorners(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t capture_count, bool in_pieces, const Pieces& pieces, uint64_t texture_corners)
-      : captures(shared.rt_captures, shared.rt_captures + capture_count), capture_rows(capture_count, dlaa_bridge::RT_NO_ROWS), in_pieces_(in_pieces), pieces_(pieces) {
+      : captures(shared.rt_captures, shared.rt_captures + capture_count), capture_rows(capture_count, dlaa_bridge::RT_NO_ROWS), capture_ends(capture_count, 0u), in_pieces_(in_pieces), pieces_(pieces) {
     for (uint32_t index = 0; index < capture_count; ++index) {
       dlaa_bridge::RtCapture& capture = captures[index];
       // A listed thing's capture has no instance, but its build rows (rt_kept_boxes).
@@ -36,7 +38,8 @@ class RequestCorners {
       if (!in_pieces) {
         // An add-on that streams into the shared texture has the rows right behind the corners: this rule stands here, in CompactRows and in TakeMovingRows alone.
         if (rows != 0) capture_rows[index] = capture.first_vertex + capture.vertex_count;
-        end = static_cast<uint32_t>(std::clamp<uint64_t>(uint64_t{capture.first_vertex} + capture.vertex_count + rows, end, OWN_CORNERS));
+        capture_ends[index] = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{capture.first_vertex} + capture.vertex_count + rows, OWN_CORNERS));
+        end = std::max(end, capture_ends[index]);
         continue;
       }
       const bool smoke = (capture.flags & dlaa_bridge::RT_SMOKE) != 0;
@@ -51,11 +54,20 @@ class RequestCorners {
       }
       if (rows != 0) capture_rows[index] = shared.rt_capture_rows[index];
       if (capture.vertex_count != 0) {
-        copies.push_back({.place = capture.first_vertex, .to_corner = first, .corners = capture.vertex_count, .smoke = smoke});
+        copies.push_back({.place = capture.first_vertex, .to_corner = first, .corners = capture.vertex_count, .smoke = smoke, .capture = index});
       }
       capture.first_vertex = first;
       end = first + capture.vertex_count;
+      capture_ends[index] = end;
     }
+  }
+
+  // A capture that finds no room on the card: whoever builds it leaves it out and tells, and nothing of it comes into the own piece. The end
+  // does not fall by itself.
+  void LeaveOut(uint32_t index) {
+    captures[index].first_vertex = LEFT_OUT;
+    capture_ends[index] = 0;
+    std::erase_if(copies, [index](const Copy& copy) { return copy.capture == index; });
   }
 
   // The rows' texels from `first` on are there to be read.
@@ -80,7 +92,8 @@ class RequestCorners {
     if (in_pieces_ ? !RowsThere(first, texels) : first + texels > OWN_CORNERS) return false;
     capture_rows[index] = static_cast<uint32_t>(first);
     if (!in_pieces_) {
-      end = std::max(end, capture_rows[index] + texels);
+      capture_ends[index] = std::max(capture_ends[index], capture_rows[index] + texels);
+      end = std::max(end, capture_ends[index]);
     }
     return true;
   }
@@ -93,6 +106,7 @@ class RequestCorners {
   // read where they lie [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:962-969].
   std::vector<dlaa_bridge::RtCapture> captures;
   std::vector<uint32_t> capture_rows;  // the texel where each one's rows start (RT_NO_ROWS: it has none)
+  std::vector<uint32_t> capture_ends;  // where each one's part of the own piece ends, its rows in the shared texture with it
   std::vector<Copy> copies;
   // The end of what this request brings into the own piece: the shared texture's captures and rows (the draws' and placements' are its caller's to
   // add); of the add-on's pieces the captures alone.

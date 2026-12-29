@@ -65,6 +65,7 @@
 #include "./rt_cluster_places.hpp"
 #include "./rt_compact_draws.h"
 #include "./rt_corner_places.h"
+#include "./rt_full_card.hpp"
 #include "./rt_hit_material_data.hpp"
 #include "./rt_request_corners.hpp"
 #include "./rt_scene_pieces.hpp"
@@ -1381,11 +1382,6 @@ class RtScene12 {
     const size_t video_memory = (GetEnvironmentVariableW(L"RENODX_TW_TEST_GPU_GB", test_gigabytes.data(), static_cast<DWORD>(test_gigabytes.size())) != 0)
                                     ? (static_cast<size_t>(_wtoi(test_gigabytes.data())) << 30)
                                     : adapter_desc.DedicatedVideoMemory;
-    // The leaves' corners an add-on streams (DynamicUvs): all over 20 GB, half over 12 GB, else a quarter, as long as the clusters are cut
-    // by the card's memory as well.
-    leaf_corners_ = (video_memory > (size_t{20} << 30))   ? dlaa_bridge::RT_DYNAMIC_UVS
-                    : (video_memory > (size_t{12} << 30)) ? dlaa_bridge::RT_DYNAMIC_UVS / 2
-                                                          : dlaa_bridge::RT_DYNAMIC_UVS / 4;
     // The TLAS's instances grow up to D3D12's most over 20 GB, 8,388,608 over 12 GB, else 4,194,304 (powers of two: rt_place's table).
     placed_limit_ = (video_memory > (size_t{20} << 30))   ? D3D12_RAYTRACING_MAX_INSTANCES_PER_TOP_LEVEL_ACCELERATION_STRUCTURE
                     : (video_memory > (size_t{12} << 30)) ? (1u << 23)
@@ -1473,8 +1469,9 @@ class RtScene12 {
     // (cluster_data), its compact draws' table and new sets (compact_data); the sets' pool. A cluster has at most
     // RT_CLUSTER_TRIANGLES triangles (a compact draw's) over 255 vertices (a capture's sequential ones) and takes ~6 KB of
     // CLAS memory at most: the room starts at CLUSTER_ROOM (ATN's battles drew 8,000-21,000 a frame) and grows while a
-    // frame fills 3/4 of it, up to CLUSTER_TIERS by the GPU's memory: all over 28 GB, 3/4 over 20 GB, a quarter over 12 GB,
-    // else an eighth (4x unit size battles filled 262,144 with city walls left out).
+    // frame fills 3/4 of it, as far as the card's free memory goes (HeapsAllowed; 4x unit size battles filled 262,144 with city walls left
+    // out). Buffers that can't be reserved end at CLUSTER_TIERS by the GPU's memory: all over 28 GB, 3/4 over 20 GB, a quarter over 12 GB,
+    // else an eighth.
     // RENODX_TW_TEST_SET_POOL_UNITS=<units> (GPU harness, R-867's control): the sets' pool cut to that many 16-byte units
     // (decimal, 1 .. SET_POOL_BYTES / 16), so the harness's few sets fill it; anything else ignored (the whole pool).
     static const uint32_t set_pool_units = [] {
@@ -1488,10 +1485,11 @@ class RtScene12 {
       return (error == std::errc() && stop == end && units >= 1 && units <= SET_POOL_BYTES / 16) ? units : (SET_POOL_BYTES / 16);
     }();
     if (clusters_) {
-      cluster_limit_ = (video_memory > (size_t{28} << 30))   ? CLUSTER_TIERS[0]
-                       : (video_memory > (size_t{20} << 30)) ? CLUSTER_TIERS[1]
-                       : (video_memory > (size_t{12} << 30)) ? CLUSTER_TIERS[2]
-                                                             : CLUSTER_TIERS[3];
+      // Reserved: the bytes the card gives are the only limit (HeapsAllowed), its size is none.
+      cluster_limit_ = (tiled_pools_ || video_memory > (size_t{28} << 30)) ? CLUSTER_TIERS[0]
+                       : (video_memory > (size_t{20} << 30))               ? CLUSTER_TIERS[1]
+                       : (video_memory > (size_t{12} << 30))               ? CLUSTER_TIERS[2]
+                                                                           : CLUSTER_TIERS[3];
       // The clusters built from triangles: the captures', and the compact draws' whose set has no templates yet.
       clas_inputs_ = {
           .flags = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE,
@@ -1782,7 +1780,7 @@ class RtScene12 {
     for (size_t region = 0; region < POOL_STATIC_POSITIONS; ++region) {
       whole_pools[region] = {.region = region, .end = pool_regions_[region].room};
     }
-    if (!MapPools(whole_pools, "the pools")) return Fail("Ray tracing: no memory for its pools");
+    if (!MapPools(whole_pools, "the pools", HeapAllowance{})) return Fail("Ray tracing: no memory for its pools");
 #else
     // The first heaps on a worker (none made inside a request while they last: G13, CreateHeap ~1.2 ms per 64 MiB); the
     // heap the room's mapping asked for ahead (MapPools) kept.
@@ -1792,7 +1790,7 @@ class RtScene12 {
         for (ComPtr<ID3D12Heap>& heap : ahead.heaps) pool_heaps_.push_back(std::move(heap));
       }
       pool_heaps_coming_count_ = TestPoolHeaps().first;
-      pool_heaps_coming_ = std::async(std::launch::async, [this] { return PoolHeaps(TestPoolHeaps().first); });
+      pool_heaps_coming_ = std::async(std::launch::async, [this] { return PoolHeaps(TestPoolHeaps().first, HeapAllowance{}); });
     }
 #endif
     const Clock::time_point rooms_made = Clock::now();
@@ -3815,9 +3813,6 @@ class RtScene12 {
   // (the addon sends its sets again).
   [[nodiscard]] uint32_t CompactState() const { return clusters_ ? 1u + set_drops_ : 0u; }
 
-  // The alpha-tested dynamic corners an add-on may stream a request (rt_dynamic_uvs). Nothing here is cut by it, their UVs are its own
-  // vertices'; but past the clusters this card may hold (CLUSTER_TIERS) more of them would be streamed for plants that stand still.
-  [[nodiscard]] uint32_t DynamicUvs() const { return leaf_corners_; }
   // Shared::rt_piece_answer.
   [[nodiscard]] uint32_t PieceAnswer() const { return piece_answer_; }
   // Once after requests that ended at a piece they could not open: what the add-on sent with them never came (a steady one is taken for traced).
@@ -4694,7 +4689,7 @@ class RtScene12 {
     // R-1974: the static positions' tiles up to the restored triangles' end, for the mesh loop's fill below (the open maps
     // every other pool whole; on the queue, ahead of the lists below).
     if (!MapPools(std::array<PoolWant, 1>{{{.region = POOL_STATIC_POSITIONS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 36}}},
-                  "the pools")) {
+                  "the pools", HeapAllowance{})) {
       *why = "no memory for the position pool";
       return false;
     }
@@ -8354,6 +8349,10 @@ class RtScene12 {
     ++scene_;
     const bool last_scene_kept_before = scenes_kept_ == 2;
     const bool last_scene_goes = DecideLastScene(shared, version);
+    if (tiled_pools_) {
+      const uint64_t heaps_made = heap_count_.Made();  // before the look at the card (HeapsAllowedFor)
+      heaps_allowed_ = HeapsAllowedFor(heaps_made, std::min(FreeVideoRoom().bytes, video_room_before_));
+    }
     // The last trace's scene is whole and stands from the frame before: ray traced last frame, not cleared, kept [NV: dxvk-remix
     // rtx_scene_manager.cpp:819]. From here on it can only fall.
     const SceneSet& last_set = scene_sets_[scene_turn_];
@@ -13023,7 +13022,7 @@ class RtScene12 {
   // of its own (a slot's in turn).
   static constexpr uint32_t CLUSTER_TRIANGLES = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
   static constexpr uint32_t MAX_CLUSTERS = dlaa_bridge::RT_DYNAMIC_CLUSTERS;
-  // Mega Geometry's most a frame by the GPU's memory (~9.3 GB at all of it), a failed room's next.
+  // Mega Geometry's most a frame (~9.3 GB at all of it), a failed room's next; for committed pools by the GPU's memory.
   static constexpr std::array<uint32_t, 4> CLUSTER_TIERS = {MAX_CLUSTERS, MAX_CLUSTERS / 4 * 3, MAX_CLUSTERS / 4, MAX_CLUSTERS / 8};
   static constexpr uint32_t CLUSTER_ROOM = 32768;  // Mega Geometry's room for a frame's clusters at first (~300 MB)
   // RENODX_TW_TEST_CLUSTER_ROOM=<clusters>[~<more>][:<request>[=<later>]] (GPU harness): each run's compact draws find room for that
@@ -13134,10 +13133,11 @@ class RtScene12 {
     NEED_REFUSED,
     NEED_NOT_TRACED,
     NEED_SHARED_BUFFER,
+    NEED_FULL_CARD,
   };
-  static constexpr std::array<std::string_view, NEED_SHARED_BUFFER + 1> NEED_REASONS = {
+  static constexpr std::array<std::string_view, NEED_FULL_CARD + 1> NEED_REASONS = {
       "no set here", "corners past the vertex buffer", "cluster room", "cluster room, its most reached",
-      "still meshes' pools", "built room", "sprite soldiers past the instances' room (in the sun's shadow alone)", "a Mega Geometry call refused", "request not traced", "the add-on's shared buffer not there"};
+      "still meshes' pools", "built room", "sprite soldiers past the instances' room (in the sun's shadow alone)", "a Mega Geometry call refused", "request not traced", "the add-on's shared buffer not there", "the graphics card is full"};
   struct SceneNeed {
     std::array<NeedSum, NEED_KINDS.size()> asked;
     std::array<NeedSum, NEED_KINDS.size()> missing;
@@ -15871,31 +15871,48 @@ class RtScene12 {
     return values;
   }
 
-  // PKG-F F2: `count` heaps for the pools' tiles (any thread; fewer: no memory, `refused` CreateHeap's failure). Zeroed
-  // like a committed buffer's memory, so a newly mapped tile reads as the committed pool's did (G13: the not-zeroed flag
-  // made them no faster).
+  static constexpr uint64_t POOL_HEAP_BYTES = uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES;
+  // Why fewer heaps came than were asked for: CreateHeap's failure, or a pause, `kept` bytes stay free for the game.
+  struct HeapsRefused {
+    HRESULT failure = S_OK;
+    uint64_t kept = 0;
+
+    [[nodiscard]] bool Any() const { return FAILED(failure) || kept != 0; }
+    // A pause of what is only to spare says nothing of what the scene needs.
+    [[nodiscard]] bool OfNeed() const { return FAILED(failure) || (kept != 0 && kept != VIDEO_ROOM_KEPT); }
+    [[nodiscard]] std::string Text() const {
+      return FAILED(failure) ? std::format("CreateHeap 0x{:08X}", static_cast<uint32_t>(failure)) : std::format("{} MB stay free for the game", kept >> 20);
+    }
+  };
+  // PKG-F F2: `count` heaps for the pools' tiles (any thread; fewer: `refused` says why), as many as the scene may hold (`allowed`, a copy: the
+  // next trace works it out anew). Zeroed like a committed buffer's memory, so a newly mapped tile reads as the committed pool's did (G13: the
+  // not-zeroed flag made them no faster).
   struct PoolHeapsMade {
     std::vector<ComPtr<ID3D12Heap>> heaps;
-    HRESULT refused = S_OK;
+    HeapsRefused refused;
   };
   // RENODX_TW_TEST_REMOVAL=heap:<n>: the device goes as the process asks for its n-th one.
-  PoolHeapsMade PoolHeaps(uint32_t count) const {
-    const D3D12_HEAP_DESC desc = {.SizeInBytes = uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES, .Properties = {.Type = D3D12_HEAP_TYPE_DEFAULT},
-                                  .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS};
+  PoolHeapsMade PoolHeaps(uint32_t count, HeapAllowance allowed) const {
+    const D3D12_HEAP_DESC desc = {.SizeInBytes = POOL_HEAP_BYTES, .Properties = {.Type = D3D12_HEAP_TYPE_DEFAULT}, .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS};
     static std::atomic<uint32_t> test_heaps_asked = 0;
     PoolHeapsMade made;
     for (uint32_t index = 0; index < count; ++index) {
+      if (!heap_count_.Begin(POOL_HEAP_BYTES, allowed)) {
+        made.refused.kept = allowed.kept;
+        break;
+      }
       ComPtr<ID3D12Heap> heap;
       const uint32_t asked = test_heaps_asked.fetch_add(1, std::memory_order_relaxed);
       if (asked + 1 == TestRemoval().heap) {
         TestRemove();
       }
       if (asked >= TestPoolHeaps().most && asked + 1 < TestPoolHeaps().again) {
-        made.refused = E_OUTOFMEMORY;
+        made.refused.failure = E_OUTOFMEMORY;
       } else {
-        made.refused = device_->CreateHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf()));
+        made.refused.failure = device_->CreateHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf()));
       }
-      if (FAILED(made.refused)) break;
+      heap_count_.End(POOL_HEAP_BYTES, heap != nullptr);
+      if (FAILED(made.refused.failure)) break;
       made.heaps.push_back(std::move(heap));
     }
     return made;
@@ -15930,6 +15947,40 @@ class RtScene12 {
     return static_cast<uint32_t>((std::max(tiles, have) - have + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES);
   }
 
+  struct TilesMadeFree {
+    HeapsRefused refused;  // where they are still short
+    bool waited = false;
+  };
+  // `tiles` free in the heaps, now: what the worker has, waited for where that is short, then heaps made here as far as `allowed` goes.
+  TilesMadeFree MakeTilesFree(uint64_t tiles, const HeapAllowance& allowed) {
+    TilesMadeFree freed;
+    const auto take = [&](PoolHeapsMade made) {
+      for (ComPtr<ID3D12Heap>& heap : made.heaps) pool_heaps_.push_back(std::move(heap));
+      if (!freed.refused.Any()) freed.refused = made.refused;
+    };
+    if (pool_heaps_coming_.valid() && pool_heaps_coming_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      take(pool_heaps_coming_.get());
+    }
+    freed.waited = FreePoolTiles() < tiles;
+    if (freed.waited && pool_heaps_coming_.valid()) {
+      take(pool_heaps_coming_.get());
+    }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (FreePoolTiles() < tiles && clas_growing_.valid()) {
+      PoolHeapsMade grown = clas_growing_.get();
+      clas_budget_.refused = grown.refused.OfNeed();
+      take(std::move(grown));
+    }
+#endif
+    if (FreePoolTiles() < tiles) {
+      take(PoolHeaps(PoolHeapsFor(tiles), allowed));
+    }
+    if (FreePoolTiles() >= tiles) {
+      freed.refused = {};
+    }
+    return freed;
+  }
+
   struct PoolTileRun {
     uint32_t first = 0;  // in the buffer
     uint32_t tiles = 0;
@@ -15953,12 +16004,12 @@ class RtScene12 {
   // the queue (before the lists recorded after them run). The heaps' tiles go out in order, so none is mapped twice
   // (Raytracing.md :2349-2352) and a call's tiles are one heap range: one UpdateTileMappings call a buffer and heap (G13 on
   // the 5090: 1,024 tiles in one range 0.3 ms, in 1,024 calls 80 ms). Nothing is unmapped while the scene lives (the pools
-  // keep their high-water marks). Heaps come from the worker; a request waits only when it needs more than are made (one
-  // line each, `what` names the regions: "the pools", "Mega Geometry's room"). False: no memory for them (the region
-  // stays as it was; the line says CreateHeap's first failure) or a removed device (its own line), or an end past what is
+  // keep their high-water marks). Heaps come from the worker; a request waits only when it needs more than are made, as many as `allowed`
+  // (one line each, `what` names the regions: "the pools", "Mega Geometry's room"). False: no memory for them (the region
+  // stays as it was; the line says why) or a removed device (its own line), or an end past what is
   // reserved. `spare_tiles` must be free behind them too: what grows on its own leaves the pools, mapped later in the same
   // request and without which the scene is lost, their next heap (R-668 A2).
-  [[nodiscard]] bool MapPools(std::span<const PoolWant> wanted, std::string_view what, uint64_t spare_tiles = 0) {
+  [[nodiscard]] bool MapPools(std::span<const PoolWant> wanted, std::string_view what, const HeapAllowance& allowed, uint64_t spare_tiles = 0) {
     if (!tiled_pools_) return true;
     struct Run {
       PoolRegion* region;
@@ -15981,29 +16032,15 @@ class RtScene12 {
     if (runs.empty()) return true;
     const uint64_t tiles_needed = tiles + spare_tiles;
     const uint64_t heaps_begun = (pool_tiles_ + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES;
-    HRESULT refused = S_OK;
-    const auto take = [&](PoolHeapsMade made) {
-      for (ComPtr<ID3D12Heap>& heap : made.heaps) pool_heaps_.push_back(std::move(heap));
-      if (SUCCEEDED(refused)) refused = made.refused;
-    };
-    if (pool_heaps_coming_.valid() && pool_heaps_coming_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-      take(pool_heaps_coming_.get());
-    }
-    if (FreePoolTiles() < tiles_needed) {
-      const auto waited_from = std::chrono::steady_clock::now();
-      if (pool_heaps_coming_.valid()) {
-        take(pool_heaps_coming_.get());
-      }
-      if (FreePoolTiles() < tiles_needed) {
-        take(PoolHeaps(PoolHeapsFor(tiles_needed)));
-      }
+    const auto waited_from = std::chrono::steady_clock::now();
+    if (const auto [refused, was_short] = MakeTilesFree(tiles_needed, allowed); was_short) {
       const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waited_from;
       if (FreePoolTiles() < tiles_needed) {
         if (!RefusedByRemoval(std::format("{} MB of {} were being mapped", (tiles * POOL_TILE_BYTES) >> 20, what))) {
-          slow_report_ += std::format("{}[TW ray tracing] No memory for the next {} MB of {}{} (CreateHeap 0x{:08X}).",
+          slow_report_ += std::format("{}[TW ray tracing] No memory for the next {} MB of {}{} ({}).",
                                       (slow_report_.empty() ? "" : "\n"), (tiles * POOL_TILE_BYTES) >> 20, what,
                                       ((spare_tiles != 0) ? std::format(" and {} MB kept for the pools", (spare_tiles * POOL_TILE_BYTES) >> 20) : std::string()),
-                                      static_cast<uint32_t>(refused));
+                                      refused.Text());
         }
         return false;
       }
@@ -16053,10 +16090,11 @@ class RtScene12 {
       }
     }
     map();
-    // One heap ahead on the worker while less than a heap's tiles are left (ours: the rooms' worker pattern, ATN 10-29).
-    if (!pool_heaps_coming_.valid() && FreePoolTiles() < POOL_HEAP_TILES) {
+    // One heap ahead on the worker while less than a heap's tiles are left (ours: the rooms' worker pattern, ATN 10-29). It is to spare, so it
+    // is the first that a full card goes without.
+    if (!pool_heaps_coming_.valid() && FreePoolTiles() < POOL_HEAP_TILES && heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare)) {
       pool_heaps_coming_count_ = 1;
-      pool_heaps_coming_ = std::async(std::launch::async, [this] { return PoolHeaps(1); });
+      pool_heaps_coming_ = std::async(std::launch::async, [this, allowed = heaps_allowed_.spare] { return PoolHeaps(1, allowed); });
     }
     // An event line when the tiles reach into a heap not used before (Log Details: every growth); never one a frame.
     if (details_ || (pool_tiles_ + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES > heaps_begun) {
@@ -16289,15 +16327,12 @@ class RtScene12 {
   [[nodiscard]] ID3D12Resource* SceneTop() const { return (ptlas_ != nullptr ? ptlas_ : scene_sets_[scene_turn_].tlas.Get()); }
 
   // The video memory still free: what Windows' budget leaves, and the card's own number (`card`: it is known), for the budget does not see
-  // the game's process (20,958 MB "left" with 7,297 MB free on the card, RTX 5090).
+  // the game's process (20,958 MB "left" with 7,297 MB free on the card, RTX 5090) [NV: dxvk-remix dxvk_adapter.cpp:81-108; the card's own number
+  // before an allocation: Blender Cycles intern/cycles/device/device.cpp GPUDevice::generic_alloc].
   struct VideoRoom {
     uint64_t bytes = UINT64_MAX;
     bool card = false;
   };
-  // What stays free beside anything optional that is made, and where last frame's scene goes [NV: dxvk-remix
-  // rtx_opacity_micromap_manager.cpp:157-209, .h:57-62: nothing new from the last 512 + 384 MiB].
-  static constexpr uint64_t VIDEO_ROOM_FLOOR = uint64_t{512} << 20;
-  static constexpr uint64_t VIDEO_ROOM_KEPT = VIDEO_ROOM_FLOOR + (uint64_t{384} << 20);
   [[nodiscard]] VideoRoom FreeVideoRoom() const {
     VideoRoom room;
     DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
@@ -16347,7 +16382,7 @@ class RtScene12 {
 #endif
   // The frame's last request's reading, for the next trace beside its own [NV: rtx_opacity_micromap_manager.cpp:170-178].
   void ReadVideoRoom() {
-    if (scenes_kept_ == 2 || last_scene_making_.valid() || materials_wait_.Waits() || hit_materials_.Made()) {
+    if (tiled_pools_ || scenes_kept_ == 2 || last_scene_making_.valid() || materials_wait_.Waits() || hit_materials_.Made()) {
       video_room_last_ = FreeVideoRoom().bytes;
     }
   }
@@ -17113,6 +17148,7 @@ class RtScene12 {
     std::array<uint64_t, CLUSTER_ROOM_BUFFERS> bytes = {};
     std::array<ComPtr<ID3D12Resource>, CLUSTER_ROOM_BUFFERS> buffers;  // committed only
     uint32_t heaps = 0;  // reserved: the heaps the worker makes for its new tiles
+    HeapAllowance allowed;  // and the most that all heaps may be then
     PoolHeapsMade new_heaps;  // the pickup's, a refused room's too
     bool refused = false;     // no memory for all of it: the worker's room is given back for its size and its heaps alone
     bool exact = false;       // the worker's second try after a refusal (SecondRoom), not a room ahead of need
@@ -17262,8 +17298,8 @@ class RtScene12 {
     static std::atomic<uint32_t> test_rooms_refused = 0;
     if (made->room > TestRoom().most && test_rooms_refused.fetch_add(1, std::memory_order_relaxed) < TestRoom().tries) return false;
     if (tiled_pools_) {
-      made->new_heaps = PoolHeaps(made->heaps);
-      made->refused = FAILED(made->new_heaps.refused);
+      made->new_heaps = PoolHeaps(made->heaps, made->allowed);
+      made->refused = made->new_heaps.refused.Any();
       return !made->refused;
     }
     for (size_t index = 0; index < made->buffers.size(); ++index) {
@@ -17286,7 +17322,7 @@ class RtScene12 {
       for (size_t index = 0; index < wanted.size(); ++index) {
         wanted[index] = {.region = POOL_ROOM + index, .end = ((index != 0 || ChecksPlaces()) ? made->bytes[index] : 0)};
       }
-      if (!MapPools(wanted, "Mega Geometry's room", POOL_HEAP_TILES)) return false;
+      if (!MapPools(wanted, "Mega Geometry's room", made->allowed, POOL_HEAP_TILES)) return false;
     } else {
       const std::array<ComPtr<ID3D12Resource>*, CLUSTER_ROOM_BUFFERS> room = ClusterRoomMembers();
       for (size_t index = 0; index < room.size(); ++index) {
@@ -21505,6 +21541,30 @@ class RtScene12 {
         if (*kept) HoldByScene((kept == std::addressof(set->micromaps)) ? "micromaps" : nullptr, {.resource = std::move(*kept)});
       }
     };
+    // The scene's first request has its pools and one step of clusters whatever the card has left: without them there is no ray scene at all.
+    const HeapAllowance pools_allowed = (pools_said_ ? heaps_allowed_.needed : HeapAllowance{});
+    // The parts of the two pools handed out so far (first fit: every range lies under it; a set's word past its end too: SET_POOL_BYTES).
+    const auto templates_end = [&] {
+      return (clusters_ ? uint64_t{TakenEnd(free_templates_, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_))} * template_bytes_ : 0);
+    };
+    const auto sets_end = [&] { return (uint64_t{TakenEnd(free_set_units_, SET_POOL_BYTES / 16)} * 16) + 16; };
+    // Whether the card has the tiles for what the two gave out: else a pool is full before its end, for a request whose pools can't be mapped
+    // costs the scene.
+    bool sets_refused = false;  // asked for once a request
+    const auto sets_have_tiles = [&] {
+      if (!tiled_pools_) return true;
+      const uint64_t tiles = PoolTilesFor(POOL_TEMPLATES, templates_end()).taken + PoolTilesFor(POOL_SETS, sets_end()).taken;
+      if (tiles > FreePoolTiles() && !sets_refused) {
+        sets_refused = MakeTilesFree(tiles, pools_allowed).refused.Any();
+      }
+      return tiles <= FreePoolTiles();
+    };
+    const auto take_templates = [&](uint32_t clusters, uint32_t* first) {
+      if (!free_templates_.Take(clusters, first)) return false;
+      if (sets_have_tiles()) return true;
+      free_templates_.Give(std::exchange(*first, UINT32_MAX), clusters);
+      return false;
+    };
     for (uint32_t index = 0; index < new_set_count; ++index) {
       const dlaa_bridge::RtClusterSet& sent = shared.rt_new_sets[index];
       const uint64_t bytes = (uint64_t{sent.clusters} * 16) + (uint64_t{sent.triangles} * 3);
@@ -21548,7 +21608,11 @@ class RtScene12 {
         continue;
       }
       uint32_t offset = 0;
-      const bool placed = free_set_units_.Take(units, &offset);
+      bool placed = free_set_units_.Take(units, &offset);
+      if (placed && !sets_have_tiles()) {
+        free_set_units_.Give(offset, units);
+        placed = false;
+      }
       if (!placed && !sets_dropped) {
         const std::unordered_set<uint64_t> used = used_sets();
         std::erase_if(sets_, [&](auto& entry) {
@@ -21696,6 +21760,7 @@ class RtScene12 {
         refused();
         return;
       }
+      made.allowed = (spare ? heaps_allowed_.spare : pools_allowed);
       if (const uint64_t tiles = room_tiles(made); !heaps_waited_for && tiles + POOL_HEAP_TILES > FreePoolTiles()) {
         room_grows_now = false;
         slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters left to the worker at request {} "
@@ -21735,6 +21800,7 @@ class RtScene12 {
           if (tiled_pools_) {
             cluster_growing_tiles_ = room_tiles(*made);
             made->heaps = PoolHeapsFor(cluster_growing_tiles_ + POOL_HEAP_TILES);
+            made->allowed = heaps_allowed_.spare;  // ahead of need, or repairs to spare
             cluster_growing_heaps_ = made->heaps;
           }
           cluster_growing_ = std::async(std::launch::async, [this, made = std::move(made)]() mutable -> std::unique_ptr<ClusterRoom> {
@@ -21948,7 +22014,7 @@ class RtScene12 {
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
         if (set.template_first != UINT32_MAX || template_builds + set.clusters > TEMPLATE_BUILDS) continue;
         uint32_t first_template = 0;
-        if (free_templates_.Take(set.clusters, &first_template)) {
+        if (take_templates(set.clusters, &first_template)) {
           const bool asked = asked_draw(draw.flags);
           set.template_first = first_template;
           set.template_masked = asked;
@@ -21974,7 +22040,7 @@ class RtScene12 {
       if (found == sets_.end() || draw.instances == 0 || !Severed(draw.flags)) continue;
       ClusterSet& set = found->second;
       if (set.template_first == UINT32_MAX || set.twin_first != UINT32_MAX || (set.template_masked && !set.micromaps) || !twins_tried.insert(draw.set).second) continue;
-      if (template_builds + set.clusters <= TEMPLATE_BUILDS && free_templates_.Take(set.clusters, &set.twin_first)) {
+      if (template_builds + set.clusters <= TEMPLATE_BUILDS && take_templates(set.clusters, &set.twin_first)) {
         twinned_sets.push_back(&set);
         size_requests.push_back(NewTemplates(draw.set, &set, true));
         add_templates(draw.set, set, set.twin_first, true, false);
@@ -21984,11 +22050,6 @@ class RtScene12 {
 #endif
     }
 #endif
-    // The parts of the two pools handed out so far (first fit: every range lies under it; a set's word past its end too: SET_POOL_BYTES).
-    const auto templates_end = [&] {
-      return (clusters_ ? uint64_t{TakenEnd(free_templates_, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_))} * template_bytes_ : 0);
-    };
-    const auto sets_end = [&] { return (uint64_t{TakenEnd(free_set_units_, SET_POOL_BYTES / 16)} * 16) + 16; };
     const auto skip_for_pools = [&] {
       return skip(Removed() ? "Ray tracing: its device was removed" : "Ray tracing: no memory for its pools");
     };
@@ -22006,7 +22067,7 @@ class RtScene12 {
     if (room_opening && template_builds != 0) {
       // Mapped now, not with the request's other pools: this list writes them.
       const std::array<PoolWant, 2> wanted = {{{.region = POOL_TEMPLATES, .end = templates_end()}, {.region = POOL_SETS, .end = sets_end()}}};
-      if (!MapPools(wanted, "the new sets")) return skip_for_pools();
+      if (!MapPools(wanted, "the new sets", pools_allowed)) return skip_for_pools();
       asked_ahead = SUCCEEDED(slot->sets_allocator->Reset()) && SUCCEEDED(sets_list_->Reset(slot->sets_allocator.Get(), nullptr));
       if (asked_ahead) {
         sets_list = sets_list_.Get();
@@ -22150,24 +22211,21 @@ class RtScene12 {
     clusters_crowded_ = clusters_wanted_ * 4 > uint64_t{cluster_room_} * 3;
     // The most that can come in until a refused growth finds memory: the room.
     const uint32_t clusters_most = ((cluster_needed_retry_.failures != 0) ? cluster_room_ : cluster_limit_);
+    // The instances each draw may bring: all it asks for, on a card without room for the request what the table below grants.
+    std::vector<uint32_t> most_instances(compact_count);
+    for (uint32_t index = 0; index < compact_count; ++index) most_instances[index] = shared.rt_compact[index].instances;
     // The later draws' of the meshes let in, and those without a still copy to come (built from triangles, with the captures' behind them;
     // from templates): clusters, and blocks in clas_.
     uint64_t promised_clusters = 0;
     uint64_t promised_blocks = 0;
-    std::array<uint64_t, 2> owed_clusters = {request_count.captured, 0};
+    std::array<uint64_t, 2> owed_clusters = {};
     uint64_t owed_blocks = 0;
     // Of these, from templates whose sizes are known: a new set, counted at the driver's most meanwhile, takes no place of theirs [NV:
     // vk_lod_clusters 5da505b scene_streaming.cpp:2640-2653, docs/streaming.md:41-48: a load under way counts at its most and isn't drawn,
     // what is resident stays].
     uint64_t owed_known_clusters = 0;
     uint64_t owed_known_blocks = 0;
-    // Who comes first where the room is short, of what nothing stands in for: the ground, walls and cloth (with the captures: ships' sails and
-    // ropes), then the soldiers one by one, then the grass. [NV: where a list is full, what is seen largest keeps its place and the smallest
-    // goes, NVIDIA-RTX/godot 49a825d render_raytracing.cpp:5270-5298, :5322-5333] [OURS OP-381: by kind; her solid angle needs each
-    // soldier's place, which only the card knows here.]
-    enum class Turn : uint8_t { REST,
-                                SOLDIERS,
-                                GRASS };
+    using Turn = CardTurn;  // who comes first where the room is short
     const auto turn_of = [](uint32_t flags) {
       constexpr uint32_t DRAWN_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
       if ((flags & DRAWN_GRASS) == DRAWN_GRASS) return Turn::GRASS;
@@ -22175,41 +22233,133 @@ class RtScene12 {
     };
     // Of the later draws, the first turn's: from triangles (the captures' among them) and from templates whose sizes are known. The others
     // leave them their room, so the draws keep their order.
-    std::array<uint64_t, 2> owed_rest_clusters = {request_count.captured, 0};
+    std::array<uint64_t, 2> owed_rest_clusters = {};
     uint64_t owed_rest_blocks = 0;
     // The later soldiers': the run from triangles has the grass in front, and with the templates refused the soldiers come behind it.
     std::array<uint64_t, 2> owed_soldier_clusters = {};
     uint64_t built_last = 0;  // the clusters from triangles that come behind the soldiers: grass, and plants with a still copy
+    // All of these, by most_instances and the captures' clusters: once for what is asked, again for what a full card grants.
+    const auto count_to_come = [&](uint64_t captured) {
+      owed_clusters = {captured, 0};
+      owed_blocks = 0;
+      owed_known_clusters = 0;
+      owed_known_blocks = 0;
+      owed_rest_clusters = {captured, 0};
+      owed_rest_blocks = 0;
+      owed_soldier_clusters = {};
+      built_last = 0;
+      swaying_meshes.clear();
+      for (uint32_t index = 0; index < compact_count; ++index) {
+        const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+        if (draw_sets[index] == nullptr) continue;
+        const ClusterSet& set = *draw_sets[index];
+        const bool asked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
+        const bool templated = from_templates(set, asked);
+        const uint64_t clusters = uint64_t{set.clusters} * most_instances[index];
+        const uint64_t blocks = (templated ? uint64_t{set.places.blocks} * most_instances[index] : 0);
+        if (has_still_copy(index)) {
+          SwayingMesh& mesh = swaying_meshes[draw.set];
+          mesh.clusters += clusters;
+          mesh.blocks += blocks;
+          built_last += (templated ? 0 : clusters);
+        } else {
+          const Turn turn = turn_of(draw.flags);
+          owed_clusters[templated ? 1 : 0] += clusters;
+          owed_blocks += blocks;
+          if (templated && set.places.settled) {
+            owed_known_clusters += clusters;
+            owed_known_blocks += blocks;
+          }
+          if (turn == Turn::REST && (!templated || set.places.settled)) {
+            owed_rest_clusters[templated ? 1 : 0] += clusters;
+            owed_rest_blocks += blocks;
+          } else if (turn == Turn::SOLDIERS) {
+            owed_soldier_clusters[templated ? 1 : 0] += clusters;
+          }
+          built_last += ((turn == Turn::GRASS && !templated) ? clusters : 0);
+        }
+      }
+    };
+    count_to_come(request_count.captured);
+    // What the pools still want for `sum`: asked for before a draw comes in, for a no behind them costs the whole scene. `ahead`: every slot's
+    // share, as the next requests take the other slots', and the hits' materials', which find their own end.
+    const auto pools_want = [&](const CardSum& sum, bool ahead) {
+      uint64_t tiles = 0;
+      const auto add_pool = [&](size_t region, uint64_t end) { tiles += PoolTilesFor(region, std::min(end, pool_regions_[region].room)).taken; };
+      const uint64_t triangles_end = TakenEnd(free_triangles_, STATIC_TRIANGLES) + sum.still_triangles;
+      add_pool(POOL_VERTICES, Align(std::max<uint64_t>(sum.own_end, 1), dlaa_bridge::RT_TRANSFER_WIDTH) * 16);
+      add_pool(POOL_STATIC_POSITIONS, triangles_end * 36);
+      add_pool(POOL_STATIC_UVS, (TakenEnd(free_uvs_, STATIC_UVS) + sum.still_corners) * 4);
+      add_pool(POOL_MICROMAP_UVS, uint64_t{MICROMAP_UVS} * 4);
+      add_pool(POOL_TEMPLATES, templates_end());
+      add_pool(POOL_SETS, sets_end());
+      add_pool(POOL_RECORDS, uint64_t{LISTED_RECORDS} * 16);
+      add_pool(POOL_CORNER_PLACES, uint64_t{LISTED_RECORDS} * 8);
+      for (size_t slot_share = (ahead ? 0 : slot_index); slot_share < (ahead ? SLOTS : slot_index + 1); ++slot_share) {
+        add_pool(POOL_CLUSTER_RECORDS + slot_share, sum.clusters * 16);
+        add_pool(POOL_CLUSTER_PLACES + slot_share, sum.clusters * 8);
+      }
+      if (ahead) {
+        add_pool(POOL_STATIC_CORNERS, triangles_end * HitMaterialData::CORNER_BYTES);
+        add_pool(POOL_BLENDS, hit_materials_.BlendBytes());
+      }
+      return tiles;
+    };
+    // All that asks to come in, the captures first, as they are cut into clusters behind the draws from triangles.
+    std::vector<CardDraw> card_draws;
+    std::vector<uint32_t> card_captures;  // their numbers in the request: the first of card_draws
+    CardSum card_start;                   // in whatever comes: the rows of the placed things in the shared texture
+    for (uint32_t index = 0; index < placement_count && !in_pieces; ++index) {
+      card_start.own_end = std::max(card_start.own_end, std::min<uint64_t>(uint64_t{shared.rt_placements[index].first_vertex} + (uint64_t{shared.rt_placements[index].instances} * 4),
+                                                                           TRANSFER_VERTICES));
+    }
+    for (uint32_t index = 0; index < capture_count; ++index) {
+      const dlaa_bridge::RtCapture& capture = captures[index];
+      if (capture.vertex_count < 3 || uint64_t{capture.first_vertex} + capture.vertex_count > TRANSFER_VERTICES) continue;  // told where they are built
+      const bool dynamic = (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0;
+      constexpr uint32_t DRAWN_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
+      const bool clustered = clusters_ && dynamic && (capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY)) == 0 && (capture.flags & DRAWN_GRASS) != DRAWN_GRASS;
+      card_captures.push_back(index);
+      card_draws.push_back({.key = capture.key, .turn = turn_of(capture.flags), .capture = true, .built = clustered,
+                            .clusters = (clustered ? CapturedClusters(capture.vertex_count / 3, ThingTriangles(capture.flags, capture.instances)) : 0),
+                            .own_first = capture.first_vertex, .own_corners = request_corners.capture_ends[index] - capture.first_vertex,
+                            .still_triangles = (dynamic ? 0u : capture.vertex_count / 3),
+                            .still_corners = ((!dynamic && (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0) ? capture.vertex_count : 0u)});
+    }
     for (uint32_t index = 0; index < compact_count; ++index) {
       const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-      if (draw_sets[index] == nullptr) continue;
+      const bool here = draw_sets[index] != nullptr && request_corners.BlockThere(draw.first_vertex, uint64_t{draw_sets[index]->vertices} * draw.instances);
+      CardDraw& asks = card_draws.emplace_back(CardDraw{.key = draw.set, .instances = (here ? draw.instances : 0u), .turn = turn_of(draw.flags)});
+      if (!here) continue;
       const ClusterSet& set = *draw_sets[index];
-      const bool asked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-      const bool templated = from_templates(set, asked);
-      const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
-      const uint64_t blocks = (templated ? uint64_t{set.places.blocks} * draw.instances : 0);
-      if (has_still_copy(index)) {
-        SwayingMesh& mesh = swaying_meshes[draw.set];
-        mesh.clusters += clusters;
-        mesh.blocks += blocks;
-        built_last += (templated ? 0 : clusters);
-      } else {
-        const Turn turn = turn_of(draw.flags);
-        owed_clusters[templated ? 1 : 0] += clusters;
-        owed_blocks += blocks;
-        if (templated && set.places.settled) {
-          owed_known_clusters += clusters;
-          owed_known_blocks += blocks;
-        }
-        if (turn == Turn::REST && (!templated || set.places.settled)) {
-          owed_rest_clusters[templated ? 1 : 0] += clusters;
-          owed_rest_blocks += blocks;
-        } else if (turn == Turn::SOLDIERS) {
-          owed_soldier_clusters[templated ? 1 : 0] += clusters;
-        }
-        built_last += ((turn == Turn::GRASS && !templated) ? clusters : 0);
+      const bool templated = from_templates(set, (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0));
+      asks.built = !templated;
+      asks.sized = !templated || set.places.settled;
+      asks.still_copy = has_still_copy(index);
+      asks.clusters = set.clusters;
+      asks.blocks = (templated ? set.places.blocks : 0);
+      // A draw out of the add-on's pieces takes none of the helper's own.
+      asks.own_first = draw.first_vertex;
+      asks.own_corners = (in_pieces ? 0 : set.vertices);
+    }
+    CardSum card_wants = card_start;
+    for (CardDraw& draw : card_draws) card_wants.Add(draw, draw.instances);
+    const uint64_t tiles_ahead = (tiled_pools_ ? pools_want(card_wants, true) : 0);
+    if (tiles_ahead > FreePoolTiles()) {
+      const auto waited_from = std::chrono::steady_clock::now();
+      const auto [refused, was_short] = MakeTilesFree(tiles_ahead, pools_allowed);
+      const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waited_from;
+      if (refused.Any()) {
+        last_scene_asked_back_frame_ = frame;  // the first to give way
+      } else if (was_short) {
+        slow_report_ += std::format("{}[TW ray tracing] Waited {:.1f} ms for memory: the next {} MB of the pools, every slot's.", (slow_report_.empty() ? "" : "\n"),
+                                    waited.count(), (tiles_ahead * POOL_TILE_BYTES) >> 20);
       }
     }
+    // Whether the card has less than the whole request needs: by the need, never by what was refused last. A step on its way, a room of the
+    // clusters' count that waits, the pools' heaps alone: each takes something out of the scene. `card_full`: and no memory for it was given.
+    bool card_short = tiled_pools_ && tiles_ahead > FreePoolTiles();
+    bool card_full = card_short;
     // clas_'s bytes, once a request: the clusters built from triangles lie in front, as many as are let in, then the templates' instances.
     uint32_t built_fit = 0;
     uint64_t built_need = 0;
@@ -22225,21 +22375,21 @@ class RtScene12 {
     if (request_count.built == 0) {
       built_inputs.trianglesDesc.maxTriangleCountPerArg = CLUSTER_TRIANGLES;
     }
+    const auto run_of = [&](uint32_t count) {
+      auto inputs = built_inputs;
+      SetRunCount(&inputs, count);
+      auto& run = inputs.trianglesDesc;
+      run.maxTotalTriangleCount = request_count.BuiltTriangles(count, run.maxTriangleCountPerArg);
+      run.maxTotalVertexCount = std::min(run.maxTotalVertexCount, run.maxTotalTriangleCount * 3);
+      return inputs;
+    };
+    const auto built_batch = [&](uint32_t count) {
+      const auto inputs = run_of(count);
+      NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO info = {};
+      const bool answered = ClusterRequirements(inputs, &info) && info.scratchDataSizeInBytes <= cluster_room_bytes_[1];
+      return (answered ? Align(info.resultDataMaxSizeInBytes, CLUSTER_BLOCK_BYTES) : UINT64_MAX);
+    };
     if (clusters_) {
-      const auto run_of = [&](uint32_t count) {
-        auto inputs = built_inputs;
-        SetRunCount(&inputs, count);
-        auto& run = inputs.trianglesDesc;
-        run.maxTotalTriangleCount = request_count.BuiltTriangles(count, run.maxTriangleCountPerArg);
-        run.maxTotalVertexCount = std::min(run.maxTotalVertexCount, run.maxTotalTriangleCount * 3);
-        return inputs;
-      };
-      const auto built_batch = [&](uint32_t count) {
-        const auto inputs = run_of(count);
-        NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO info = {};
-        const bool answered = ClusterRequirements(inputs, &info) && info.scratchDataSizeInBytes <= cluster_room_bytes_[1];
-        return (answered ? Align(info.resultDataMaxSizeInBytes, CLUSTER_BLOCK_BYTES) : UINT64_MAX);
-      };
       // What the room lets in of the templates' draws whose sizes are known, in the draws' order below, behind `taken` clusters: a soldier
       // who can't come in holds no bytes.
       const auto let_in = [&](Turn turn, uint64_t taken) {
@@ -22282,17 +22432,16 @@ class RtScene12 {
       const auto arrived = [&](const std::future<PoolHeapsMade>& coming) {
         return coming.valid() && (Lockstep() || coming.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
       };
-      const auto say_no_memory = [&](HRESULT refused) {
+      const auto say_no_memory = [&](const HeapsRefused& refused) {
         clas_tried_ = own_value_ + 1;
         if (RefusedByRemoval("memory for Mega Geometry's clusters was being made")) return;
-        say_refused(128, std::format("no memory for more than {} MB of clusters now (CreateHeap 0x{:08X}): asked again until there is some.",
-                                     clas_budget_.mapped >> 20, static_cast<uint32_t>(refused)));
+        say_refused(128, std::format("no memory for more than {} MB of clusters now ({}): asked again until there is some.", clas_budget_.mapped >> 20, refused.Text()));
       };
       if (arrived(pool_heaps_coming_)) take_heaps(&pool_heaps_coming_);
       if (arrived(clas_growing_)) {
-        const HRESULT refused = take_heaps(&clas_growing_);
-        clas_budget_.refused = FAILED(refused);
-        if (FAILED(refused)) say_no_memory(refused);
+        const HeapsRefused refused = take_heaps(&clas_growing_);
+        clas_budget_.refused = refused.OfNeed();
+        if (clas_budget_.refused) say_no_memory(refused);
       }
       clas_budget_.grown = 0;
       clas_budget_.all_steps = (room_opening && TestClasGrowth() != ClasGrowthTest::ONE) || TestClasGrowth() == ClasGrowthTest::ALL;
@@ -22306,43 +22455,7 @@ class RtScene12 {
       const bool one_step = TestClasGrowth() == ClasGrowthTest::ONE;
       const uint64_t target = clas_budget_.Target(memory.known, memory.waiting, one_step ? 0 : memory.needed);
       if (const uint64_t steps = clas_budget_.StepsTo(target); steps != 0) {
-        // What the pools and a room on the worker may still take in this request comes first: without the pools the scene is lost. Every
-        // slot's share, as the next requests take the other slots'.
-        uint64_t still_triangles = 0;
-        uint64_t still_corners = 0;  // alpha-tested
-        uint64_t vertices = vertex_end;
-        for (uint32_t index = 0; index < compact_count; ++index) {
-          const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-          if (in_pieces || draw_sets[index] == nullptr) continue;
-          const ClusterSet& set = *draw_sets[index];
-          vertices = std::max(vertices, uint64_t{draw.first_vertex} + (uint64_t{set.vertices} * draw.instances));
-        }
-        for (uint32_t index = 0; index < capture_count; ++index) {
-          const dlaa_bridge::RtCapture& capture = captures[index];
-          if ((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0) continue;
-          const uint64_t capture_triangles = capture.vertex_count / 3;
-          still_triangles += capture_triangles;
-          still_corners += (((capture.flags & dlaa_bridge::RT_FOLIAGE) != 0) ? capture_triangles * 3 : 0);
-        }
-        uint64_t tiles_ahead = 0;
-        const auto add_pool = [&](size_t region, uint64_t end) {
-          tiles_ahead += PoolTilesFor(region, std::min(end, pool_regions_[region].room)).taken;
-        };
-        const uint64_t triangles_end = TakenEnd(free_triangles_, STATIC_TRIANGLES) + still_triangles;
-        add_pool(POOL_VERTICES, Align(vertices, dlaa_bridge::RT_TRANSFER_WIDTH) * 16);
-        add_pool(POOL_STATIC_POSITIONS, triangles_end * 36);
-        add_pool(POOL_STATIC_UVS, (TakenEnd(free_uvs_, STATIC_UVS) + still_corners) * 4);
-        add_pool(POOL_MICROMAP_UVS, uint64_t{MICROMAP_UVS} * 4);
-        add_pool(POOL_TEMPLATES, templates_end());
-        add_pool(POOL_SETS, sets_end());
-        add_pool(POOL_RECORDS, uint64_t{LISTED_RECORDS} * 16);
-        add_pool(POOL_CORNER_PLACES, uint64_t{LISTED_RECORDS} * 8);
-        add_pool(POOL_STATIC_CORNERS, triangles_end * HitMaterialData::CORNER_BYTES);
-        add_pool(POOL_BLENDS, hit_materials_.BlendBytes());
-        for (size_t slot_share = 0; slot_share < SLOTS; ++slot_share) {
-          add_pool(POOL_CLUSTER_RECORDS + slot_share, clusters_wanted_ * 16);
-          add_pool(POOL_CLUSTER_PLACES + slot_share, clusters_wanted_ * 8);
-        }
+        // What the pools and a room on the worker may still take in this request stays free: without the pools the scene is lost.
         constexpr uint64_t STEP_TILES = ClusterBudget::STEP_BYTES / POOL_TILE_BYTES;
         // Inside the request the heaps a room on the worker brings are not made a second time.
         const bool inside = clas_budget_.GrowsInside(room_opening, one_step ? 0 : memory.needed + memory.needed_waiting);
@@ -22350,21 +22463,34 @@ class RtScene12 {
         const uint64_t room_brings = ((inside && cluster_growing_.valid()) ? uint64_t{cluster_growing_heaps_} * POOL_HEAP_TILES : 0);
         const uint64_t tiles_kept = TilesKept(tiles_ahead, room_tiles_ahead, room_brings);
         const uint64_t tiles = tiles_kept + (steps * STEP_TILES);
+        // Of the steps, those for what nothing stands in for; the others are to spare, and a card with less left goes without them.
+        const uint64_t needed_steps = std::min(steps, clas_budget_.StepsTo(std::min(memory.needed + memory.needed_waiting, clas_budget_.limit)));
+        const uint64_t needed_tiles = tiles_kept + (needed_steps * STEP_TILES);
         const auto growing_from = std::chrono::steady_clock::now();
         uint64_t given = steps;
         size_t heaps_made = 0;
-        HRESULT refused = S_OK;
+        HeapsRefused refused;
         if (ChecksPlaces()) {
           // No-op: the budget is only compared with, the whole room stays mapped (UseClusterRoom).
         } else if (inside) {
           // A wait for heaps is allowed (grow_now). As many whole steps as the card gave beside the pools'.
           if (FreePoolTiles() < tiles && clas_growing_.valid()) refused = take_heaps(&clas_growing_);
           if (FreePoolTiles() < tiles && pool_heaps_coming_.valid()) refused = take_heaps(&pool_heaps_coming_);
-          if (FreePoolTiles() < tiles) {
-            PoolHeapsMade made = PoolHeaps(PoolHeapsFor(tiles));
-            heaps_made = made.heaps.size();
+          const auto make = [&](uint64_t tiles_asked, const HeapAllowance& allowed) {
+            if (FreePoolTiles() >= tiles_asked) return;
+            PoolHeapsMade made = PoolHeaps(PoolHeapsFor(tiles_asked), allowed);
+            heaps_made += made.heaps.size();
             for (ComPtr<ID3D12Heap>& heap : made.heaps) pool_heaps_.push_back(std::move(heap));
             refused = made.refused;
+          };
+          HeapAllowance clusters_allowed = heaps_allowed_.needed;
+          if (!pools_said_) {
+            // The scene's first request: one step whatever the card has left.
+            clusters_allowed.bytes = std::max(clusters_allowed.bytes, heap_count_.Made() + (PoolHeapsFor(tiles_kept + STEP_TILES) * POOL_HEAP_BYTES));
+          }
+          make(needed_tiles, clusters_allowed);
+          if (!refused.Any()) {
+            make(tiles, heaps_allowed_.spare);
           }
           given = std::min(steps, (FreePoolTiles() - std::min(FreePoolTiles(), tiles_kept)) / STEP_TILES);
         } else if (FreePoolTiles() < tiles + POOL_HEAP_TILES) {
@@ -22372,18 +22498,22 @@ class RtScene12 {
           given = 0;
           const uint32_t heaps_needed = PoolHeapsFor(tiles + POOL_HEAP_TILES);
           const uint32_t heaps = heaps_needed - std::min(heaps_needed, (cluster_growing_.valid() ? cluster_growing_heaps_ : 0u));
-          if (heaps != 0 && !clas_growing_.valid() && (!clas_budget_.refused || own_value_ + 1 >= clas_tried_ + TestClasPause())) {
-            clas_growing_ = std::async(std::launch::async, [this, heaps] { return PoolHeaps(heaps); });
+          const HeapAllowance allowed = (needed_steps != 0 ? heaps_allowed_.needed : heaps_allowed_.spare);
+          if (heaps != 0 && !clas_growing_.valid() && (!clas_budget_.refused || own_value_ + 1 >= clas_tried_ + TestClasPause())
+              && heap_count_.Fits(POOL_HEAP_BYTES, allowed)) {
+            clas_growing_ = std::async(std::launch::async, [this, heaps, allowed] { return PoolHeaps(heaps, allowed); });
           }
         }
         if (given != 0 && !ChecksPlaces()) {
           const std::array<PoolWant, 1> wanted = {{{.region = POOL_ROOM, .end = std::min(target, clas_budget_.mapped + (given * ClusterBudget::STEP_BYTES))}}};
-          if (!MapPools(wanted, "Mega Geometry's clusters")) {
+          if (!MapPools(wanted, "Mega Geometry's clusters", heaps_allowed_.needed)) {
             given = 0;
           }
         }
         if (inside || given != 0) {
-          clas_budget_.TakeSteps(target, given);
+          // A step to spare that a pause kept back is no refusal: what is needed next still grows inside its request.
+          const bool spare_paused = refused.Any() && !refused.OfNeed() && given >= needed_steps;
+          clas_budget_.TakeSteps(spare_paused ? std::min(target, clas_budget_.mapped + (given * ClusterBudget::STEP_BYTES)) : target, given);
           if (clas_budget_.refused) say_no_memory(refused);
         }
         if (given != 0) {
@@ -22399,6 +22529,8 @@ class RtScene12 {
         // Nothing is short: a refusal from before, the plants' maybe, doesn't leave the next soldiers to the worker.
         clas_budget_.refused = false;
       }
+      card_short = !ChecksPlaces() && (card_short || clusters_wanted_ > cluster_room_ || memory.known + memory.waiting > clas_budget_.mapped);
+      card_full = card_full || clas_budget_.refused || cluster_needed_retry_.failures != 0 || (tiled_pools_ && !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.needed));
       // Both runs take their bytes from one memory and their clusters from one room, first come, first served, and what passes the end is left out [NV: vk_tessellated_clusters
       // 6cebbf7 cluster_classify_transient_lowtess.comp.glsl:283-335, :714-726; host renderer_raytrace_clusters_tess.cpp:372-377, :692-730].
       // The order (Turn, OP-381): the ground, walls and cloth from templates with known sizes, draws from triangles, captures, soldiers, grass
@@ -22421,7 +22553,71 @@ class RtScene12 {
       }
       built_inputs = run_of(built_fit);
     }
+#else
+    constexpr auto built_batch = [](uint32_t) { return uint64_t{0}; };
 #endif
+    // A full card: who is in stays, by the last scene (GrantRoom), and the loops below let in what is granted. With room for all of it today's
+    // order and today's numbers stand.
+    const StoodIn stood_in = std::exchange(stood_in_, {});
+    uint64_t left_out_triangles = 0;
+    if (card_short) {
+      const uint64_t tiles_free = (tiled_pools_ ? FreePoolTiles() : UINT64_MAX);
+      const uint64_t clusters_free = (clusters_ ? std::min(cluster_room_, planted_room) : 0u);
+      std::array<uint64_t, 2> built_answer = {};  // the driver's last one: a count, its bytes
+      const auto built_run = [&](uint64_t count) {
+        if (count != built_answer[0]) {
+          built_answer = {count, built_batch(static_cast<uint32_t>(count))};
+        }
+        return built_answer[1];
+      };
+      const auto card_holds = [&](const CardSum& sum) {
+        if (sum.clusters > clusters_free || (tiled_pools_ && pools_want(sum, false) > tiles_free)) return false;
+        const uint64_t taken = StartsOf(repair_bytes, 0, sum.blocks, 0).end;
+        return sum.clusters == 0 || clas_budget_.Fits(taken, built_run(sum.built), 0);
+      };
+      const CardSum granted = GrantRoom(stood_in, stood_still, card_start, card_holds, &card_draws);
+      uint64_t captured = 0;
+      for (size_t index = 0; index < card_captures.size(); ++index) {
+        if (card_draws[index].granted != 0) {
+          captured += card_draws[index].clusters;
+          continue;
+        }
+        left_out_triangles += captures[card_captures[index]].vertex_count / 3;
+        request_corners.LeaveOut(card_captures[index]);
+      }
+      for (uint32_t index = 0; index < compact_count; ++index) {
+        const CardDraw& draw = card_draws[card_captures.size() + index];
+        most_instances[index] = draw.granted;
+        if (!draw.still_copy && draw.instances != 0) {
+          left_out_triangles += uint64_t{draw_sets[index]->triangles} * (draw.instances - draw.granted);
+        }
+      }
+      vertex_end = static_cast<uint32_t>(card_start.own_end);
+      for (const uint32_t capture_end : request_corners.capture_ends) vertex_end = std::max(vertex_end, capture_end);
+      count_to_come(captured);
+#if defined(RENODX_NVAPI_CLUSTERS)
+      if (clusters_) {
+        built_fit = static_cast<uint32_t>(granted.built);
+        built_bytes = built_run(granted.built);
+        built_need = built_bytes;
+        built_inputs = run_of(built_fit);
+      }
+#endif
+    }
+    // One line when it begins, one when nothing is left out any more, never one a frame.
+    if (left_out_triangles != 0 && card_full) {
+      if (std::exchange(full_card_requests_, STILL_REQUESTS) == 0) {
+        const std::optional<uint64_t> card_free = CardFree();
+        slow_report_ += std::format("{}[TW ray tracing] The graphics card is full: from request {} on what is new stays out of the rays, {:.3f} M triangles now ({} MB free on the "
+                                    "card; heaps {} MB, at most {} MB now).\n{}",
+                                    (slow_report_.empty() ? "" : "\n"), own_value_ + 1, static_cast<double>(left_out_triangles) / 1.0e6,
+                                    (card_free ? std::format("{}", *card_free >> 20) : std::string("?")), heap_count_.Made() >> 20, heaps_allowed_.needed.bytes >> 20,
+                                    MemoryLine(memory_adapter_.Get(), "a full card"));
+      }
+    } else if (full_card_requests_ != 0 && --full_card_requests_ == 0) {
+      slow_report_ += std::format("{}[TW ray tracing] The graphics card has room again: nothing is left out of the rays since {} requests (request {}).",
+                                  (slow_report_.empty() ? "" : "\n"), STILL_REQUESTS, own_value_ + 1);
+    }
     // The templates' instances so far, in blocks: the two runs behind the one from triangles.
     uint64_t other_blocks = 0;
     uint64_t unit_blocks = 0;
@@ -22471,13 +22667,15 @@ class RtScene12 {
         const auto need_of = [&set](uint32_t draws, uint64_t instances) {
           return NeedSum{.draws = draws, .triangles = set.triangles * instances, .corners = set.vertices * instances, .clusters = set.clusters * instances};
         };
-        const NeedSum need = need_of(1, draw.instances);
-        const uint64_t blocks = (templated_run ? uint64_t{set.places.blocks} * draw.instances : 0);
-        const uint64_t block_end = uint64_t{draw.first_vertex} + need.corners;
-        const bool corners_there = request_corners.BlockThere(draw.first_vertex, need.corners);
-        need_.asked[need_kind(draw.flags)] += need;
+        const NeedSum asked_whole = need_of(1, draw.instances);
+        const uint32_t most = most_instances[index];
+        const bool granted = most != 0;
+        const NeedSum need = need_of(1, most);  // what it may bring
+        const uint64_t blocks = (templated_run ? uint64_t{set.places.blocks} * most : 0);
+        const bool corners_there = request_corners.BlockThere(draw.first_vertex, asked_whole.corners);
+        need_.asked[need_kind(draw.flags)] += asked_whole;
         if (set.positions == UINT64_MAX) {
-          need_.unposed_clusters += need.clusters;
+          need_.unposed_clusters += asked_whole.clusters;
         }
         const bool still_copy = has_still_copy(index);
         const Turn turn = turn_of(draw.flags);
@@ -22510,8 +22708,8 @@ class RtScene12 {
         const uint64_t run_needs = run_clusters + need.clusters + owed;
         const uint64_t run_room = std::min(templated_run ? cluster_room_ - built_fit : built_fit, planted_room);
         const uint64_t bytes_used = StartsOf(repair_bytes, built_bytes, other_blocks, unit_blocks).end;
-        bool cluster_room = run_needs <= run_room;
-        uint32_t instances = draw.instances;  // let in
+        bool cluster_room = granted && run_needs <= run_room;
+        uint32_t instances = most;  // let in
         if (mesh_first) {
           // The bytes that stay free beside a swaying mesh: the others' to come, and what the clusters from triangles got less than they need.
           const uint64_t bytes_kept = ((promised_blocks + owed_blocks) * CLUSTER_BLOCK_BYTES) + (built_need - built_bytes);
@@ -22521,7 +22719,7 @@ class RtScene12 {
           };
           cluster_room = cluster_room && mesh_fits(0);
           if (const auto stood = stood_still.find(draw.set); stood != stood_still.end()) {
-            const bool roomy = run_needs + (run_room / 16) <= run_room && mesh_fits(std::min(clas_budget_.mapped / 16, ClusterBudget::STEP_BYTES));
+            const bool roomy = granted && run_needs + (run_room / 16) <= run_room && mesh_fits(std::min(clas_budget_.mapped / 16, ClusterBudget::STEP_BYTES));
             mesh->roomy_requests = (roomy ? stood->second + 1 : 0);
             cluster_room = mesh->roomy_requests >= STILL_REQUESTS;
           }
@@ -22532,33 +22730,35 @@ class RtScene12 {
             promised_blocks += mesh->blocks - blocks;
           }
         } else if (mesh != nullptr) {
-          cluster_room = mesh->in && run_clusters + need.clusters <= run_room && clas_budget_.Fits(bytes_used, blocks * CLUSTER_BLOCK_BYTES, 0);
+          cluster_room = granted && mesh->in && run_clusters + need.clusters <= run_room && clas_budget_.Fits(bytes_used, blocks * CLUSTER_BLOCK_BYTES, 0);
         } else if (templated_run) {
           // Soldier by soldier, beside the ground, walls and cloth still to come (Turn); a set without sizes beside what all known ones still to
           // come need. What the meshes let in were promised stays free: each went in only beside every soldier to come.
           const uint64_t kept_clusters = (set.places.settled ? first_clusters : owed_known_clusters);
           const uint64_t first_blocks = ((turn == Turn::REST) ? 0 : owed_rest_blocks);
           const uint64_t kept_blocks = (set.places.settled ? first_blocks : owed_known_blocks);
-          instances = clas_budget_.InstancesThatFit(bytes_used, uint64_t{set.places.blocks} * CLUSTER_BLOCK_BYTES, draw.instances, kept_blocks * CLUSTER_BLOCK_BYTES);
+          instances = clas_budget_.InstancesThatFit(bytes_used, uint64_t{set.places.blocks} * CLUSTER_BLOCK_BYTES, most, kept_blocks * CLUSTER_BLOCK_BYTES);
           instances = static_cast<uint32_t>(std::min<uint64_t>(instances, (run_room - std::min(run_clusters + kept_clusters, run_room)) / set.clusters));
           cluster_room = instances != 0;
           soldiers_left_out = soldiers_left_out || instances != draw.instances;
         } else {
-          built_left_out = built_left_out || !cluster_room;
+          built_left_out = built_left_out || !cluster_room || instances != draw.instances;
         }
         const NeedSum let_in = need_of(1, instances);
         const uint64_t triangles = let_in.triangles;
-        const NeedReason no_room = ((run_needs > run_room) ? cluster_room_ < clusters_most : clas_budget_.mapped < clas_budget_.limit)
-                                       ? NEED_CLUSTER_ROOM
-                                       : NEED_CLUSTER_ROOM_MOST;
+        NeedReason no_room = NEED_FULL_CARD;
+        if (!card_short || !card_full) {
+          const bool room_grows = ((run_needs > run_room) ? cluster_room_ < clusters_most : clas_budget_.mapped < clas_budget_.limit);
+          no_room = (room_grows ? NEED_CLUSTER_ROOM : NEED_CLUSTER_ROOM_MOST);
+        }
         if (!corners_there || !cluster_room || (!in_pieces && cluster_vertices + let_in.corners > TRANSFER_VERTICES)) {
           if (still_copy) {
             still_sets_[draw.set] = mesh->roomy_requests;
             ++standing_still;
-            need_.standing += need;
+            need_.standing += asked_whole;
           } else {
             const NeedReason no_corners = (in_pieces ? NEED_SHARED_BUFFER : NEED_VERTICES);
-            need_missing(draw.flags, (!corners_there || cluster_room) ? no_corners : no_room, need);
+            need_missing(draw.flags, (!corners_there || cluster_room) ? no_corners : no_room, asked_whole);
           }
           continue;
         }
@@ -22627,6 +22827,7 @@ class RtScene12 {
                                        .template_first = set.template_first, .template_request = set.template_request});
         }
 #endif
+        stood_in_.sets[draw.set] += instances;
         compact_keys.push_back(draw.set);
         compact_flags.push_back(draw.flags);
         ++compact_drawn;
@@ -22639,7 +22840,8 @@ class RtScene12 {
         if (masked) grass_triangles += triangles;
         if ((draw.flags & dlaa_bridge::RT_TERRAIN) != 0) terrain_triangles += triangles;
         if (!in_pieces) {
-          vertex_end = std::max(vertex_end, static_cast<uint32_t>(block_end));
+          // On a full card the pool is mapped as far as the men let in go.
+          vertex_end = std::max(vertex_end, static_cast<uint32_t>(draw.first_vertex + (card_short ? let_in.corners : asked_whole.corners)));
         }
       }
       if (templated_run) templated_clusters = compact_clusters;
@@ -22921,12 +23123,13 @@ class RtScene12 {
         }
 #endif
         stood_placed.push_back({{.key = capture.key,
-                                 .first_vertex = in_pieces ? shared.rt_capture_rows[index] : (capture.first_vertex + capture.vertex_count),
+                                 .first_vertex = in_pieces ? shared.rt_capture_rows[index] : request_corners.capture_rows[index],
                                  .instances = capture.instances,
                                  .surface = (brings_materials ? shared.rt_capture_surfaces[index] : 0u)},
                                 first_body});
       };
       uint32_t dynamic_records = 0;
+      bool still_left_out = false;  // a still mesh that the full card has no memory for
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = captures[index];
         auto& placement = placements[index];
@@ -22936,9 +23139,12 @@ class RtScene12 {
         const NeedSum need = {.draws = (triangles != 0) ? 1u : 0u, .triangles = triangles, .corners = uint64_t{triangles} * 3};
         need_.asked[need_kind(capture.flags)] += need;
         if (triangles == 0 || uint64_t{capture.first_vertex} + capture.vertex_count > TRANSFER_VERTICES) {
-          need_missing(capture.flags, (capture.first_vertex == request_corners.NOT_THERE) ? NEED_SHARED_BUFFER : NEED_VERTICES, need);
+          const bool full_card = capture.first_vertex == request_corners.LEFT_OUT;
+          const NeedReason no_corners = ((capture.first_vertex == request_corners.NOT_THERE) ? NEED_SHARED_BUFFER : NEED_VERTICES);
+          need_missing(capture.flags, full_card ? NEED_FULL_CARD : no_corners, need);
           if (triangles != 0 && !dynamic) {
             refuse_still(index);
+            still_left_out = still_left_out || full_card;
           }
           continue;
         }
@@ -22959,6 +23165,7 @@ class RtScene12 {
           placement.record = STATIC_RECORDS + static_cast<uint32_t>(slot_index) * dlaa_bridge::RT_CAPTURES + dynamic_records++;
           placement.normal_offset = STATIC_TRIANGLES + dynamic_triangles_used;
           dynamic_triangles_used += triangles;
+          ++stood_in_.captures[capture.key];
           continue;
         }
         if (free_records_.empty() || TestStillNoRoom(2, index) || !free_triangles_.Take(triangles, &placement.normal_offset)) {
@@ -23546,8 +23753,8 @@ class RtScene12 {
         ++built;
       }
       // A request without still captures says nothing of the memory: all that wait would be let in at once and refused at once.
-      if (structure_refused || structure_made) {
-        room_answer_.no_structures = structure_refused;
+      if (structure_refused || structure_made || still_left_out) {
+        room_answer_.no_structures = structure_refused || still_left_out;
       }
       // The leaves whose micromaps were baked: their BLAS built again with them from their kept positions (a new build,
       // compacted in turn); the old one released once the GPU is past this request.
@@ -25502,7 +25709,7 @@ class RtScene12 {
     // next scene goes without them (main.cpp hit_materials_left_out).
     constexpr size_t MATERIAL_POOLS = 2;
     const std::span<const PoolWant> pools(pools_used);
-    if (no_room || !MapPools(pools.first(pools.size() - MATERIAL_POOLS), "the pools")) return skip_for_pools();
+    if (no_room || !MapPools(pools.first(pools.size() - MATERIAL_POOLS), "the pools", pools_allowed)) return skip_for_pools();
     if (tiled_pools_ && hit_materials_.Made()) {
       uint64_t tiles = 0;
       for (const auto& [index, end] : pools.last(MATERIAL_POOLS)) tiles += PoolTilesFor(index, end).taken;
@@ -25525,7 +25732,7 @@ class RtScene12 {
                            || !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES), LastSceneBytes());
       }
     }
-    if (hit_materials_.Made() && (no_material_room || !MapPools(pools.last(MATERIAL_POOLS), "the hits' materials"))) {
+    if (hit_materials_.Made() && (no_material_room || !MapPools(pools.last(MATERIAL_POOLS), "the hits' materials", HeapAllowance{}))) {  // MaterialsGrow has asked for them
       hit_materials_.NoEntries(slot_index);
       material_pools_refused_ = true;
     }
@@ -31521,6 +31728,8 @@ class RtScene12 {
   bool tiled_pools_ = false;
   std::array<PoolRegion, POOL_REGIONS> pool_regions_ = {};
   std::vector<ComPtr<ID3D12Heap>> pool_heaps_;
+  mutable HeapCount heap_count_;  // of this scene, those on their way in too
+  HeapsAllowed heaps_allowed_;    // this trace's, by one look at the card
   uint64_t pool_tiles_ = 0;
   std::future<PoolHeapsMade> pool_heaps_coming_;
   uint32_t pool_heaps_coming_count_ = 0;  // the heaps it makes
@@ -31712,7 +31921,6 @@ class RtScene12 {
   uint32_t room_requests_ = 0;
   bool opening_waits_ = true;  // for new templates' sizes, until an answer came too late in this opening
   uint32_t cluster_reserved_ = 0;  // reserved: the limit the room's buffers hold (Initialize's cluster_limit_)
-  uint32_t leaf_corners_ = dlaa_bridge::RT_DYNAMIC_UVS;  // DynamicUvs
   uint32_t dynamic_uvs_ = dlaa_bridge::RT_DYNAMIC_UVS;   // recorded only (older helpers refuse a recording without it)
 #if defined(RENODX_NVAPI_CLUSTERS)
   NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS clas_inputs_ = {};
@@ -31770,6 +31978,8 @@ class RtScene12 {
   std::unordered_map<uint64_t, ClusterSet> sets_;
   // The swaying meshes that stood still last request for want of room, and how many requests in a row they had it since (Record).
   std::unordered_map<uint64_t, uint32_t> still_sets_;
+  StoodIn stood_in_;                 // what stands in the last trace's scene
+  uint32_t full_card_requests_ = 0;  // the traces, STILL_REQUESTS at most, until the log says that nothing is left out any more (0: it has)
 #if defined(RENODX_RECORDER)
   std::unordered_map<uint64_t, std::vector<std::array<float, 3>>> set_poses_;  // TemplateHint::CHECK: sets_' first poses as sent, by key
 #endif

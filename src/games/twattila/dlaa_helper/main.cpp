@@ -1423,7 +1423,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= 16) {
       shared->rt_compact_ok = (cluster_data != nullptr) ? scene->CompactState() : 0u;
-      shared->rt_dynamic_uvs = scene->DynamicUvs();
+      shared->rt_dynamic_uvs = twattila::dlaa_bridge::RT_DYNAMIC_UVS;
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
     if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
