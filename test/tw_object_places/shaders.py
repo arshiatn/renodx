@@ -55,8 +55,9 @@ for name, commit in (("base", BASE), ("parent", "405fd55fc")):
             sys.exit(f"rt_core.hpp of {commit}: {old} is {text.count(old)} times there")
         text = text.replace(old, new)
     (out / f"rt_core_{name}.hpp").write_bytes(text.encode("utf-8"))
-    # And the table of torch places as it was with it: the graphics card makes it since 525873bec.
-    tables = ("rt_light_table.hpp", "rt_light_table.h")
+    # And the table of torch places as it was with it: the graphics card makes it since 525873bec; and the pick of its lights, one word
+    # longer until ff0b19a57.
+    tables = ("rt_light_table.hpp", "rt_light_table.h", "light_stacks.hpp")
     for file in tables:
         (out / f"{name}_{file}").write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{commit}:src/games/twattila/{file}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
     (out / f"{name}.yaml").write_text(json.dumps({"version": 0, "case-sensitive": "false", "use-external-names": "false", "roots": [
