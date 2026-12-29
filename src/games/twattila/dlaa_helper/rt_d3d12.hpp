@@ -24909,10 +24909,11 @@ class RtScene12 {
       // The smoke: built anew each request (its particles change), for its rays' traversal; Smoke BLAS Fast Build
       // (RT_SCENE_SMOKE_FAST_BUILD, or RENODX_TW_SMOKE_FAST_BUILD for the harness) for a fast build (262,144 particles at
       // 4K: 1.69 -> 1.03 ms), the rays meeting its particles in another order.
-      const auto build_sun_alone = [&](ComPtr<ID3D12Resource>* blas, uint64_t* bytes, const D3D12_RAYTRACING_GEOMETRY_DESC* first, size_t count) {
+      // `smokes`: false for the ropes, which are traced by every ray and whose strips NVIDIA builds for that [NV: RTXCR AccelerationStructure.cpp:110].
+      const auto build_sun_alone = [&](ComPtr<ID3D12Resource>* blas, uint64_t* bytes, const D3D12_RAYTRACING_GEOMETRY_DESC* first, size_t count, bool smokes = true) {
         if (count == 0) return false;
         static const bool fast_build_test = GetEnvironmentVariableW(L"RENODX_TW_SMOKE_FAST_BUILD", nullptr, 0) != 0;
-        const bool fast_build = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0 || fast_build_test;
+        const bool fast_build = smokes && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0 || fast_build_test);
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             .Flags = BuildFlags(fast_build ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
@@ -24941,7 +24942,7 @@ class RtScene12 {
         return true;
       };
       const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + drawn_grass_count + ropes_count;
-      ropes_built = build_sun_alone(std::addressof(ropes_blas_), &ropes_bytes_, sun_alone_geometries - ropes_count, ropes_count);
+      ropes_built = build_sun_alone(std::addressof(ropes_blas_), &ropes_bytes_, sun_alone_geometries - ropes_count, ropes_count, false);
       sun_cards_built = build_sun_alone(std::addressof(sun_cards_blas_), &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
       // The add-on's one smoke capture (RT_SMOKE), after them.
       const uint32_t smoke_flags = (smoke_count != 0 ? unit_sources[unit_sources.size() - smoke_count].capture_flags : 0u);
