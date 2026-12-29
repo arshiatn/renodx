@@ -81,7 +81,8 @@
 // 28. Smoke on the paths' first rays (rt_smoke_rays.hlsli SmokeAlong): sixteen cards of opacity 0.6 and light 1 round the picture's middle, over it half a
 //     ceiling in black and white strips, half an uneven sky: the light there within 1 % of the processor's integral, with ReSTIR GI and by
 //     the paths alone; with ReSTIR GI also where last frame's camera stood 40 m away, and with cards that let nothing through. And black smoke under a
-//     ceiling's underside: the light x 0.4 within 1 %. Planted inside it: the smoke's rays in the solids' scene.
+//     ceiling's underside: the light x 0.4 within 1 %. And a card over grass, which lights nothing whose ray the grass stopped: the light x 0.7
+//     within 1 %. Planted inside it: the smoke's rays in the solids' scene.
 // 29. A black plate 0.3 m over all the ground that fades (rt_scene.hlsli FadeNumber), 64, 110 and 166 of 255 of it left: with Basic and with the
 //     ray-traced correction the light past it is 1 less its share, within 0.02.
 // 30. Part 16's plate over half the ground, fading: the ray-traced correction's light is the mix of the two closed forms, 3 % in every band but the
@@ -2598,6 +2599,14 @@ int main(int argc, char** argv) {
     }
     std::ranges::fill(facing, Float4{0.f, 1.f, 0.f, 0.f});
     fill(guide_normals.Get(), facing.data(), sizeof(Float4));
+    // Grass 0.25 m up under one wide card at 5 m, the sky 2 all round: a ray at a cosine over 0.47 ends in the grass and brings nothing, the
+    // others bring 2 x 0.4 + 0.6, so 0.7 of the light without the card. Lit by the smoke behind the grass too: 1.7.
+    fill_sun(2.f, 2.f, 2.f);
+    const Scene high_grass = level_plane(0.f, 0.25f, 10.f, 1500.f, 0x20);  // rt_scene.hlsli GRASS_STILL's
+    const tw_test::SmokeScene over_grass = smoke_scene(level_corners(0.f, 0.25f, 10.f, 1500.f, 1500.f), {{.middle = {0.f, 5.f, MIDDLE_Z}, .side = {3000.f, 0.f, 0.f}, .up = {0.f, 0.f, 3000.f}}});
+    for (const bool reused : {true, false}) {
+      judge(reused ? "ReSTIR GI, smoke over grass" : "the paths alone, smoke over grass", lit(high_grass, over_grass, reused, true) / lit(high_grass, over_grass, reused, false), 0.7);
+    }
     fill(sun.Get(), sun_texels.data(), sizeof(Float4));
     bound_scene = nullptr;
     return holds;
@@ -2959,6 +2968,7 @@ int main(int argc, char** argv) {
       // bright. Planted here: its light is 0 and it still counts, so too dark.
       {"no sample where the own way is wholly covered", "rt_path.hlsli", "ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light;",
        "ray_light = (smoke > 0.f) ? (open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light) : 0.f;", 28},
+      {"the smoke behind the grass that kept the sky out", "rt_path.hlsli", "way = grass_query.CommittedRayT();", "{}", 28},
       {"flames in the Light Bounce", "rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {", 28},
       {"haze and smoke: a card's light without its haze", "rt_smoke_lit.hlsli", "return ThroughFogOver(light, density, origin, place);", "return light;", 34},
       {"haze and smoke: the haze's own light left out", "rt_path.hlsli", "return light_there * fog.left + fog.light;", "return light_there * fog.left;", 34},

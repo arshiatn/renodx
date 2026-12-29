@@ -3305,7 +3305,19 @@ void PathTraceTexel(uint2 id) {
 #endif
     if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
       // On an open way the smoke past the paths' reach too: Remix's ray has no end there (integrator_indirect.slangh:260).
-      smoke = SmokeOnWay(start, direction, open_way ? 1.0e4f : first_distance, smoke_light);
+      float way = open_way ? 1.0e4f : first_distance;
+      // Grass that kept the sky out (FirstSkyOpen) ends the way for the smoke too, as every hit does [NV: the same line of hers], until every
+      // ray meets grass (OP-267). Such a way brought no light, so only those that brought none ask how far the grass is.
+      if (open_way && (smoke_store & SMOKE_STORE_BOXES) != 0u && all(sample_light == 0.f)) {
+        RayDesc grass_ray;
+        grass_ray.Origin = start;
+        grass_ray.Direction = direction;
+        grass_ray.TMin = 0.f;
+        grass_ray.TMax = min(first_range, GRASS_AMBIENT_RANGE);
+        TRACE_NEAREST(grass_query, grass_ray, GRASS_STILL)
+        if (grass_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) way = grass_query.CommittedRayT();
+      }
+      smoke = SmokeOnWay(start, direction, way, smoke_light);
     }
     // All that this way does to the light goes into the path's light, and so into the sample ReSTIR GI passes on: the haze over the hit, the smoke's
     // shade, its own light [NV: RTX Remix integrator_indirect.slangh:412-419, :1240-1241; resolve.slangh:374-376]. Whoever shows the sample asks only
