@@ -146,6 +146,15 @@ int main(int argument_count, char** arguments) {
             != std::string::npos,
         "4i a test's Streamline goes without NVIDIA's downloads too");
   Check(has("if (wanted == 0 || !hold_requests()) return;\n"), "4j a request that came first is answered first");
+  const size_t hold = text.find("  const auto hold_requests = [&] {\n");
+  const std::string guard = (hold == std::string::npos) ? std::string() : text.substr(hold, text.find("\n  };\n", hold) - hold);
+  const size_t passed_over = guard.find("ready.exchange(twattila::dlaa_bridge::READY_WARMING)");
+  const size_t waited = guard.find("if (WaitForSingleObject(request, (answered_before ? 100 : 0)) != WAIT_OBJECT_0) return true;\n");
+  const size_t question = body.find("AskForNewerModels(");
+  const size_t let_in = body.find("READY_WARMED");
+  Check(passed_over != std::string::npos && waited != std::string::npos && passed_over < waited && question != std::string::npos
+            && let_in != std::string::npos && question < let_in,
+        "4k the game is passed over before the question and let in behind it");
   std::printf("%s (%d failed)\n", (failures == 0 ? "GREEN" : "RED"), failures);
   return failures == 0 ? 0 : 1;
 }

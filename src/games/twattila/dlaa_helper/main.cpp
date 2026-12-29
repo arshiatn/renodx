@@ -2476,6 +2476,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const uint32_t wanted = started & ~models_asked;
     if (wanted == 0 || !hold_requests()) return;
     models_asked |= wanted;
+    // Said before it: where NVIDIA's call does not come back, this is the log's last line.
+    LogWithTime("[TW DLAA helper] The question for NVIDIA's newer models begins: DLSS and ray tracing wait for its end.");
     const auto asked_at = std::chrono::steady_clock::now();
     const std::string line = talesofarise::dlss::AskForNewerModels(&NVSDK_NGX_UpdateFeature, (wanted & twattila::dlaa_bridge::WARM_DLSS) != 0,
                                                                    (wanted & twattila::dlaa_bridge::WARM_RECONSTRUCTION) != 0);

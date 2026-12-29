@@ -28,6 +28,9 @@ $plants = [ordered]@{
   request   = @($helper, "    while (true) {`r`n      const DWORD woken = WaitForMultipleObjects(", "    while (true) {`r`n      ask_for_models();`r`n      const DWORD woken = WaitForMultipleObjects(", '4h')
   downloads = @($generation, 'if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_NEWER_MODELS", nullptr, 0) == 0) {', 'if (true) {', '4i')
   held      = @($helper, 'if (wanted == 0 || !hold_requests()) return;', 'if (wanted == 0) return;', '4j')
+  twice     = @($helper, '  const HANDLE waits[] = {request, game, scene_lost};', "  NVSDK_NGX_UpdateFeature(nullptr, NVSDK_NGX_Feature_SuperSampling);`r`n  const HANDLE waits[] = {request, game, scene_lost};", '4a')
+  unheld    = @($helper, 'const bool answered_before = ready.exchange(twattila::dlaa_bridge::READY_WARMING) == ', 'const bool answered_before = ready.load() == ', '4k')
+  early     = @($helper, "    const auto asked_at = std::chrono::steady_clock::now();`r`n", "    std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMED);`r`n    const auto asked_at = std::chrono::steady_clock::now();`r`n", '4k')
 }
 $wrong = @()
 foreach ($name in $plants.Keys) {
