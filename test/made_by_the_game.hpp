@@ -32,6 +32,7 @@
 #include "../src/games/twattila/grass_fade.hpp"
 #include "../src/games/twattila/screen_space_shadows.hpp"
 #include "../src/games/twattila/surface_targets.hpp"
+#include "../src/games/twattila/ui_limit.hpp"
 #include "../src/games/twattila/view_share.hpp"
 #include "../src/games/twattila/water_effects.hpp"
 
@@ -42,15 +43,16 @@ struct Step {
   std::string_view installed_by;
   renodx::utils::pipeline::CreateCallback patch;
 };
-constexpr std::array<Step, 5> STEPS = {{
+constexpr std::array<Step, 6> STEPS = {{
     {.installed_by = "  twattila::anti_aliasing::Install(", .patch = twattila::view_share::internal::OnCreatePipeline},
     {.installed_by = "  twattila::screen_space_shadows::Install(", .patch = twattila::screen_space_shadows::internal::OnCreatePipeline},
     {.installed_by = "::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater)", .patch = twattila::water_effects::OnCreateWater},
     {.installed_by = "  twattila::grass_fade::Install(", .patch = twattila::grass_fade::internal::OnCreatePipeline},
+    {.installed_by = "  twattila::ui_limit::Install(", .patch = twattila::ui_limit::internal::OnCreatePipeline},
     {.installed_by = "  twattila::drawn_surface::Install(", .patch = twattila::drawn_surface::internal::OnCreatePipeline},
 }};
 // The modules that register one, by their file.
-constexpr std::array<std::string_view, 5> PATCHING_FILES = {"addon.cpp", "grass_fade.hpp", "screen_space_shadows.hpp", "surface_targets.hpp", "view_share.hpp"};
+constexpr std::array<std::string_view, 6> PATCHING_FILES = {"addon.cpp", "grass_fade.hpp", "screen_space_shadows.hpp", "surface_targets.hpp", "ui_limit.hpp", "view_share.hpp"};
 
 // addon.cpp's tables (a test's run.ps1 cuts them out of it).
 struct Rows {
@@ -58,6 +60,7 @@ struct Rows {
   std::span<const twattila::light_bounce::SunDraw> sun_draws;      // LIGHT_BOUNCE_DRAWS; may stay empty in a test without sun draws
   std::span<const twattila::water_effects::WaterShader> waters;    // WATER_SHADERS
   std::span<const uint32_t> grass = twattila::grass_fade::HASHES;  // GRASS_FADE_SHADERS
+  std::span<const uint32_t> interface_limit;                       // UI_LIMIT_SHADERS; may stay empty in a test that does not ask who is on it
 };
 
 // The modules' lists as their Install calls and forward_shadows::Install fill them, nothing registered. Once, before the first Make.
@@ -94,6 +97,7 @@ inline void Start(const Rows& rows) {
   screen_space_shadows::PatchForwardShadows(forward_shadows::CAMPAIGN_SEA, true, true, true);
   water_effects::water_shaders = rows.waters;
   grass_fade::internal::runtime.hashes = rows.grass;
+  ui_limit::internal::runtime.hashes = rows.interface_limit;
 }
 
 struct Made {
