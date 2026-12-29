@@ -413,7 +413,10 @@ class Nrd12 {
     constexpr D3D12_SHADER_RESOURCE_VIEW_DESC CLOTH_VIEW = {.Format = DXGI_FORMAT_R8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                             .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
     device_->CreateShaderResourceView(seen_cloth, &CLOTH_VIEW, Cpu(table + 5));
-    if (seen_cloth != nullptr) barriers.push_back(Transition(seen_cloth, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+    if (seen_cloth != nullptr) {
+      barriers.push_back({.Transition = {.pResource = seen_cloth, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                         .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, .StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE}});
+    }
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(written, nullptr, &written_view, Cpu(table + srv_count_));
@@ -434,7 +437,10 @@ class Nrd12 {
     list->SetPipelineState(finish_.Get());
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     barriers = {{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV}};
-    if (seen_cloth != nullptr) barriers.push_back(Transition(seen_cloth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+    if (seen_cloth != nullptr) {
+      barriers.push_back({.Transition = {.pResource = seen_cloth, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                         .StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, .StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS}});
+    }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
   }
 
