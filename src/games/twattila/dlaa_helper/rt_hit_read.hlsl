@@ -73,7 +73,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       if (moving) {
         const uint2 word = hit_words[record];
         const HitSurface drawn = hit_surfaces[word.x];
-        corner = position_pool.Load(CORNER_PLACES_OFFSET + record * 8u) + query.CommittedPrimitiveIndex() * 3u - drawn.first_vertex;
+        corner = (position_pool.Load(CORNER_PLACES_OFFSET + record * 8u) & CORNER_IN_PIECE) - (drawn.first_vertex & CORNER_IN_PIECE)
+                 + query.CommittedPrimitiveIndex() * 3u;
         at = word.y + corner / max(drawn.instance_corners, 1u);
         corner += drawn.first_value;
       }

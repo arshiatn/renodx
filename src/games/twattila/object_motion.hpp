@@ -45,6 +45,7 @@
 #include "./camera_cut.hpp"
 #include "./dxbc.hpp"
 #include "./dlaa_bridge.hpp"
+#include "./dlaa_helper/rt_body_map.h"
 #include "./fog_layers.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
@@ -122,6 +123,8 @@ struct Shaders {
   // With it (motion_past.cs; the rows' shaders their `_past` versions) the rigid objects' pasts are found by place, every
   // frame, instead of rigid_compute_shader's, and every motion says whether it is known. Without it nothing changes.
   std::span<const uint8_t> past_compute_shader;
+  // With past_compute_shader: body_answers.cs, which hands on who is who to the ray-traced scene (WriteBodies).
+  std::span<const uint8_t> body_answers_shader;
   // With past_compute_shader and a row of MotionKind::SEA: motion_sea_pixels.cs, which finds each sea pixel's water in last frame's
   // grid after the draws (Target).
   std::span<const uint8_t> sea_pixels_shader;
@@ -377,6 +380,14 @@ struct PastConstants {
 };
 enum class PastPhase : uint32_t { LISTS = 0, CLAIM = 1, SETTLE = 2, FREE = 3, FIT = 4, WIN = 5 };
 
+// The last moving draw's records among its frame's (TakeBodyRecord): its mesh and its range of instances.
+struct DrawnBody {
+  uint32_t mesh = 0;
+  uint32_t first_instance = 0;
+  uint32_t instances = 0;
+  dlaa_bridge::BodyRecord record;
+};
+
 // An in-draw vertex shader's outputs (the game's; MOTION0 / MOTION1 at `motion_register` and the next): the game's
 // pixel shaders that can follow it read only these.
 struct DrawOutput {
@@ -610,6 +621,11 @@ struct DeviceObjects {
   // With Shaders::past_compute_shader: the rigid objects' pasts by place, and the main view's whole camera constants, this
   // frame's and last frame's (in turn: cameras[camera_frame & 1] is from camera_frame).
   PastObjects past;
+  // Who is who, for the ray-traced scene (WriteBodies; null: not handed in), the frame it was written for and the last moving draw.
+  ComPtr<ID3D11ComputeShader> body_answers;
+  ComPtr<ID3D11Buffer> body_constants;
+  uint64_t bodies_frame = UINT64_MAX;
+  DrawnBody drawn_body;
   std::array<ComPtr<ID3D11Buffer>, 2> cameras;
   uint64_t camera_frame = UINT64_MAX;
   bool previous_camera = false;  // and the other one from the frame before, without a cut between them
@@ -993,6 +1009,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC motion_desc = {.ByteWidth = sizeof(MotionConstants), .Usage = D3D11_USAGE_DEFAULT,
                                          .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC rigid_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC& body_desc = rigid_desc;
   const D3D11_BUFFER_DESC past_desc = {.ByteWidth = sizeof(PastConstants), .Usage = D3D11_USAGE_DEFAULT,
                                        .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   // A motion shader, its record or capture shader (rigid: with its stream output) and its in-draw version.
@@ -1049,6 +1066,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
                      || (SUCCEEDED(device->CreateComputeShader(shaders.past_compute_shader.data(), shaders.past_compute_shader.size(),
                                                                nullptr, objects.past.compute.GetAddressOf()))
                          && SUCCEEDED(device->CreateBuffer(&past_desc, nullptr, objects.past.constants.GetAddressOf()))))
+                 && compute(shaders.body_answers_shader, &objects.body_answers)
+                 && (!objects.body_answers || SUCCEEDED(device->CreateBuffer(&body_desc, nullptr, objects.body_constants.GetAddressOf())))
                  && compute(shaders.sea_pixels_shader, &objects.sea.pixels)
                  && (!objects.sea.pixels || SUCCEEDED(device->CreateBuffer(&motion_desc, nullptr, objects.sea.pixel_constants.GetAddressOf())))
                  && SUCCEEDED(device->CreateBuffer(&motion_desc, nullptr, objects.motion_constants.GetAddressOf()));
@@ -1467,6 +1486,9 @@ inline uint32_t WrongKeptSlots(ID3D11DeviceContext* native) {
   return wrong;
 }
 
+// A frame as the helper counts the bodies' (dlaa_bridge.h rt_bodies_frame): never 0, one higher each frame.
+inline uint32_t BodyFrame(uint64_t frame) { return static_cast<uint32_t>(frame % UINT32_MAX) + 1u; }
+
 // The index and vertex buffers of the soldiers' draws that wait for their passes, a bit each by its address (OnMeshWritten).
 inline std::atomic<uint64_t> waiting_meshes = 0;
 inline uint64_t MeshBit(const void* buffer) { return uint64_t{1} << (std::hash<const void*>{}(buffer) % 64); }
@@ -1795,9 +1817,9 @@ inline bool BeginPasts(ID3D11DeviceContext* native, ID3D11Device* device, const 
   return true;
 }
 
-// After the frame's draws: its objects' pasts settled (a record goes to one object), those without one looked for further
-// out, and their records written for the next frame. The caller holds the lock and keeps the game's compute bindings.
-inline void FinishPasts(ID3D11DeviceContext* native) {
+// The past that each of the frame's objects had, claimed (PastPhase::CLAIM alone), every view of motion_past.cs left bound: FinishPasts goes on
+// from it after the frame's draws, WriteBodies asks it before. The caller holds the lock and keeps the game's compute bindings.
+inline void ClaimPasts(ID3D11DeviceContext* native) {
   auto& past = state.objects.past;
   auto& side = past.sides[past.index];
   const auto& last = past.sides[past.index ^ 1];
@@ -1805,7 +1827,6 @@ inline void FinishPasts(ID3D11DeviceContext* native) {
   constexpr std::array<UINT, 4> UNCLAIMED = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
   native->ClearUnorderedAccessViewUint(past.claims.uav.Get(), UNCLAIMED.data());
   native->ClearUnorderedAccessViewUint(past.flags.uav.Get(), EMPTY.data());
-  native->ClearUnorderedAccessViewUint(past.free_cells.uav.Get(), EMPTY.data());
   constexpr std::array<ID3D11ShaderResourceView*, 3> NO_VIEWS = {};
   const std::array<ID3D11ShaderResourceView*, 3> views = {past.cells.srv.Get(), past.next.srv.Get(), last.kept.srv.Get()};
   const std::array<ID3D11UnorderedAccessView*, 6> outputs = {past.claims.uav.Get(), past.picks.uav.Get(), side.kept.uav.Get(),
@@ -1819,6 +1840,17 @@ inline void FinishPasts(ID3D11DeviceContext* native) {
   native->CSSetShaderResources(0, 1, &streamed);
   native->CSSetShaderResources(PAST_SRV_SLOT, static_cast<UINT>(views.size()), views.data());
   DispatchPast(native, PastPhase::CLAIM, past.count);
+}
+
+// After the frame's draws: its objects' pasts settled (a record goes to one object), those without one looked for further
+// out, and their records written for the next frame. The caller holds the lock and keeps the game's compute bindings.
+inline void FinishPasts(ID3D11DeviceContext* native) {
+  auto& past = state.objects.past;
+  auto& side = past.sides[past.index];
+  const auto& last = past.sides[past.index ^ 1];
+  constexpr std::array<UINT, 4> EMPTY = {};
+  native->ClearUnorderedAccessViewUint(past.free_cells.uav.Get(), EMPTY.data());
+  ClaimPasts(native);
   DispatchPast(native, PastPhase::SETTLE, past.count);
   if (past.previous) {
     DispatchPast(native, PastPhase::FREE, last.records);
@@ -1900,6 +1932,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   constexpr bool INDEXED = std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>;
   constexpr uint32_t CARD_INDICES = 6;
   const auto& arguments = command.arguments;
+  objects.drawn_body = {};
   if constexpr (INDEXED) {
     census.cards_asked += (traced && shader.kind == MotionKind::SPRITE ? arguments.index_count / CARD_INDICES : 0u);
   }
@@ -3245,6 +3278,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       SayFallback(Fallback::SOLDIER_MESH, "a soldiers' draw whose mesh or bones can not be read, its motion not known", result);
     }
     waiting_meshes.fetch_or(MeshBit(soldier_draw.index_buffer.Get()) | MeshBit(soldier_draw.vertex_buffer.Get()), std::memory_order_relaxed);
+    objects.drawn_body = {.mesh = mesh_key, .first_instance = arguments.first_instance, .instances = arguments.instance_count,
+                          .record = {.frame = BodyFrame(frame), .first = first_record}};
     soldiers.draws.push_back(std::move(soldier_draw));
   }
   // A soldier's draw: its geometry shader (else the game's) and its first record; any other draw: the game's of both. Set before
@@ -3418,6 +3453,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   if (record && by_place) {
     auto& past = objects.past;
     stream_records(past.streamed.Get(), past.count * RIGID_RECORD_BYTES);
+    objects.drawn_body = {.mesh = mesh_key, .first_instance = arguments.first_instance, .instances = arguments.instance_count,
+                          .record = {.frame = BodyFrame(frame), .first = past.count}};
     past.count += arguments.instance_count;
     past.draws.push_back(mesh_key);
   } else if (record) {
@@ -4668,6 +4705,62 @@ inline bool MovingMesh(uint32_t mesh_key) {
   const auto& meshes = internal::state.objects.rigid_meshes;
   const auto mesh = meshes.find(mesh_key);
   return mesh != meshes.end() && internal::state.frame < mesh->second.moving_until;
+}
+
+// The records that the moving draw just drawn took, for the ray-traced scene's capture of the same draw (its mesh and instances): once, by the
+// draw right behind it. None: it is not followed in this frame.
+template <typename Arguments>
+dlaa_bridge::BodyRecord TakeBodyRecord(ID3D11Buffer* index_buffer, UINT index_offset, const Arguments& arguments) {
+  const std::unique_lock lock(internal::state.mutex);
+  const auto drawn = std::exchange(internal::state.objects.drawn_body, {});
+  if (drawn.mesh != MeshKey(index_buffer, index_offset, arguments) || drawn.first_instance != arguments.first_instance
+      || drawn.instances != arguments.instance_count) {
+    return {};
+  }
+  return drawn.record;
+}
+
+// Which of last frame's soldiers and rigid things is which of `frame`'s, drawn so far, into `answers` (rt_body_map.h BODY_ANSWERS_*), once a
+// frame: before the request that traces them. Nothing the motion reads is changed: Resolve claims anew. A thing found further out
+// alone (PastPhase::FIT) counts as new here, as it has no motion either. {}: nothing written.
+inline dlaa_bridge::BodyAnswers WriteBodies(ID3D11DeviceContext* native, uint64_t frame, ID3D11UnorderedAccessView* answers) {
+  using namespace internal;
+  const std::unique_lock lock(state.mutex);
+  auto& objects = state.objects;
+  if (answers == nullptr || !objects.body_answers || objects.bodies_frame == frame) return {};
+  objects.bodies_frame = frame;
+  LookUpSoldiers(native);
+  const auto& past = objects.past;
+  const auto& soldiers = objects.soldiers;
+  const auto records_of = [&](uint64_t of) {
+    const auto side = std::ranges::find(soldiers.records.sides, of, &soldier_motion::Records::Side::frame);
+    return side != soldiers.records.sides.end() ? side->count : 0u;
+  };
+  const bool placed = past.frame == frame && past.count != 0;
+  const auto* looked = soldiers.passes ? &soldiers.passes->sides[soldiers.records.index] : nullptr;
+  const bool soldiers_known = looked != nullptr && looked->frame == frame;
+  const dlaa_bridge::BodyAnswers bodies = {.frame = BodyFrame(frame), .soldiers_now = records_of(frame), .soldiers_last = records_of(frame - 1),
+                                           .rigid_now = (placed ? past.count : 0u),
+                                           .rigid_last = (placed && past.previous ? past.sides[past.index ^ 1].records : 0u)};
+  if (bodies.rigid_last != 0) {
+    const GameComputeBindings game = SaveComputeBindings(native);
+    ClaimPasts(native);
+    RestoreComputeBindings(native, game);
+  }
+  const auto game = soldier_motion::SaveComputeState(native);
+  const std::array<uint32_t, 4> constants = {(soldiers_known ? looked->looked_up : 0u), bodies.rigid_last};
+  native->UpdateSubresource(objects.body_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+  std::array<ID3D11ShaderResourceView*, 7> views = {};
+  if (soldiers_known) {
+    views[1] = looked->blocks.srv.Get();
+    views[5] = soldiers.passes->pasts.srv.Get();
+  }
+  views[6] = (bodies.rigid_last != 0 ? past.claims.srv.Get() : nullptr);
+  native->CSSetConstantBuffers(1, 1, objects.body_constants.GetAddressOf());
+  soldier_motion::internal::BindPass(native, objects.body_answers.Get(), views, std::array{answers});
+  native->Dispatch(dlaa_helper::BODY_ANSWERS_WIDTH / 8, dlaa_helper::BODY_ANSWERS_HEIGHT / 8, 1);
+  soldier_motion::RestoreComputeState(native, game);
+  return bodies;
 }
 
 // The moving draws' motion (`shaders`: the addon's, kept while installed) with the host's views; with in-draw shaders,

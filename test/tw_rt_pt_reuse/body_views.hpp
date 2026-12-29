@@ -26,6 +26,7 @@
 
 #include "../tw_rt_pt/check.hpp"
 #include "./last_scene.hpp"
+#include "./mirror_step.hpp"
 #include "./views.hpp"
 
 namespace tw_rt_pt {
@@ -50,6 +51,7 @@ class BodyPlays {
     if (part_ == "body_last_torch") return LastSceneTorches();
     if (part_ == "body_last_proof") return LastSceneProof();
     if (part_.starts_with("body_last_way")) return LastSceneLight(stage_).WayBack(part_);
+    if (part_ == "body_last_mirror" || part_ == "body_last_mirror_faults") return MirrorStep(stage_).Run(part_ == "body_last_mirror_faults");
     if (part_ == "body_last_rays") return LastSceneLight(stage_).Rays();
     if (part_ == "body_last") return LastScene();
     if (part_ == "body_last_off") return LastSceneMissing();

@@ -81,6 +81,8 @@ struct Moment {
   std::vector<BodyPose> bodies = {};       // in this frame's order; empty: the one box at `box`
   std::optional<bool> marked = std::nullopt;  // whether the motion tells of moved bodies; else where one did move
   std::optional<BodyPose> cluster = std::nullopt;  // one more body, a compact cluster (Picture::WriteCluster)
+  ClusterLook look = ClusterLook::SOLID;           // the cluster's
+  uint32_t step = 0;                               // WriteCluster's
   bool lamps_turned = false;                       // the lamps' list in the other order
 
   std::vector<BodyPose> Bodies() const {
@@ -148,6 +150,7 @@ struct Form {
   TableFault table = TableFault::NONE;
   std::string temporal_pass = "rt_pt_temporal.hlsl";  // Chain::temporal_pass
   bool last_scene = false;  // Falcor's option for moving scenes (-D PT_BODY_POINTS=3 with PT_LAST_SCENE)
+  bool mirrors = false;     // both lobes, and what the mirrors show is recorded (PtFrame::psr)
   bool temporal_in_last_scene = false;  // the temporal pass meets the bodies where they were
   bool no_history = false;
   bool always_joined = false;  // every point may be joined to any surface, however near (the library's thresholds at 0)
@@ -197,6 +200,7 @@ class Stage {
     chain.frame.lean = false;
     chain.frame.bounces = view.bounces;
     chain.frame.sky_first = view.sky_first;
+    chain.frame.lobes = chain.frame.shine_whole = chain.frame.psr = form.mirrors;
     chain.even_hits = true;
     chain.object_normals = true;
     chain.one_material = view.one_material;
@@ -351,7 +355,7 @@ class Stage {
     picture_->scene_eye = eye;
     if (view.sheet != sheet_ && !picture_->HangSheet(view.sheet)) return false;
     if (moment.cluster) {
-      if (!picture_->WriteCluster(*moment.cluster)) return false;
+      if (!picture_->WriteCluster(*moment.cluster, moment.look, moment.step)) return false;
     } else if (clustered_) {
       picture_->DropCluster();
     }

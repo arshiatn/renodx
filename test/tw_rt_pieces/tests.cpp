@@ -4,7 +4,7 @@
 //   I. nothing is released before the helper has worked through every request that names it (or has ended).
 // And the helper's side of a request, on numbers: which draws it lets in (rt_request_corners.hpp), and whether last frame's corners still stand
 // (rt_scene_pieces.hpp LastCorners).
-// Every planted fault must break its rule.
+// Every planted fault must break its rule (those in the header itself: run.ps1).
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -501,12 +501,153 @@ void TestLastCorners() {
   Check(!last.Hold(*request), "a scene out of the shared texture leaves none");
 }
 
+// Two sets of pieces, the second made one piece after another while the battle's whole list is in use: when the set turns, and which one goes.
+void TestTwoSets() {
+  constexpr uint32_t BATTLE = 3;  // pieces a frame
+  uint64_t handles = 0;
+  const auto add = [&](Table* table, uint32_t set) { table->Add(std::make_shared<uint64_t>(0), ++handles, PIECE, set); };
+  // Draws left out of a frame.
+  const auto stream = [](Table* table) {
+    table->Rewind();
+    uint32_t left_out = 0;
+    for (uint32_t draw = 0; draw < BATTLE; ++draw) left_out += (table->Take(900) == NO_PLACE) ? 1u : 0u;
+    return left_out;
+  };
+  const auto listed = [](const Table& table, uint32_t set) {
+    return std::ranges::count_if(table.List(), [&](const auto& piece) { return piece.number != 0 && piece.set == set; });
+  };
+  {
+    Table table;
+    for (uint32_t piece = 0; piece < BATTLE; ++piece) add(&table, 0);
+    uint32_t left_out = 0;
+    bool early = false;
+    for (uint32_t frame = 0; frame < 8; ++frame) {
+      if (frame % 2 == 1 && listed(table, 1) < BATTLE) add(&table, 1);
+      left_out += stream(&table);
+      table.Turn();
+      early = early || (table.Set() == 1 && listed(table, 1) < BATTLE);
+    }
+    Check(left_out == 0 && !early && table.Set() == 1, "a half made second set: no draw left out (" + std::to_string(left_out) + "), turned once it is whole");
+  }
+  {
+    Table table;
+    for (uint32_t piece = 0; piece < BATTLE; ++piece) add(&table, 0);
+    add(&table, 1);
+    stream(&table);
+    table.Turn();
+    table.OneSet();
+    Check(listed(table, 0) == BATTLE && listed(table, 1) == 0 && stream(&table) == 0, "one set again before the first turn: the battle's own stays");
+  }
+  {
+    Table table;
+    for (uint32_t piece = 0; piece < BATTLE; ++piece) {
+      add(&table, 0);
+      add(&table, 1);
+    }
+    stream(&table);
+    table.Turn();
+    stream(&table);  // for nothing: no request
+    table.Rewind();
+    table.OneSet();
+    Check(table.Set() == 0 && listed(table, 0) == BATTLE && listed(table, 1) == 0 && stream(&table) == 0,
+          "one set again behind a turn: the standing scene's stays, all of it to be written again");
+  }
+}
+
+// Table and helper together, frame by frame: LastCorners' word against what really was written over or let go, and the set that the last request
+// reads against the list. Path reuse comes and goes, requests are left out, refused, failed behind a steady one; a new map lets everything go.
+struct Sets {
+  uint32_t stood = 0;
+  std::string broken;
+};
+Sets RunSets(uint32_t seed) {
+  std::mt19937 random(seed);
+  const auto roll = [&](uint32_t sides) { return std::uniform_int_distribution<uint32_t>(0, sides - 1)(random); };
+  Table table;
+  twattila::dlaa_helper::LastCorners last;
+  auto shared = std::make_unique<dlaa_bridge::Shared>();
+  std::vector<uint32_t> writes(4000);  // by a piece's number
+  struct Reads {
+    uint32_t number = 0;
+    uint32_t write = 0;
+  };
+  std::vector<Reads> built;  // the scene built last
+  std::vector<uint32_t> asked;  // the pieces of the last request that went out
+  bool two_sets = false;
+  uint32_t next_write = 0;
+  Sets result;
+  const auto add = [&](uint32_t set) { return table.Add(std::make_shared<uint64_t>(0), 1, PIECE, set); };
+  const auto there = [&](uint32_t number) { return std::ranges::contains(table.List(), number, &Table::Piece::number); };
+  for (uint32_t frame = 0; frame < 300; ++frame) {
+    table.Rewind();
+    table.Sweep(false, false);
+    if (roll(20) == 0) two_sets = !two_sets;
+    if (!two_sets) table.OneSet();
+    if (std::ranges::any_of(asked, [&](uint32_t number) { return !there(number); })) {
+      result.broken = "a piece that the last request reads left the list";
+      return result;
+    }
+    if (two_sets && !table.OtherSetReady() && roll(3) == 0) add(table.Set() ^ 1u);
+    std::vector<uint32_t> drawn;
+    for (uint32_t draw = 1 + roll(5); draw != 0; --draw) {
+      uint32_t place = table.Take(600);
+      if (place == NO_PLACE && add(table.Set())) place = table.Take(600);
+      if (place == NO_PLACE) continue;
+      drawn.push_back(table.At(place).number);
+      writes[drawn.back()] = ++next_write;
+    }
+    if (roll(6) != 0) {
+      table.Tell(shared.get());
+      const bool truth = !built.empty() && std::ranges::all_of(built, [&](const Reads& read) { return there(read.number) && writes[read.number] == read.write; });
+      if (last.Hold(*shared) != truth) {
+        result.broken = truth ? "last scene's corners stand and are not used" : "last scene's corners are read and gone";
+        return result;
+      }
+      result.stood += truth ? 1 : 0;
+      const uint32_t end = roll(10);  // 0: refused, the caller knows; 1: failed behind a steady request
+      last.Begin(shared->rt_piece_set);
+      for (uint32_t index = 0; index < dlaa_bridge::RT_PIECES; ++index) {
+        if (std::ranges::contains(drawn, shared->rt_pieces[index].number)) last.Use(index, shared->rt_pieces[index].number);
+      }
+      if (end > 1) {
+        last.Built();
+        built.clear();
+        for (const uint32_t number : drawn) built.push_back({.number = number, .write = writes[number]});
+      } else {
+        last = {};  // as ScenePieces::Open: several can fail behind each other, and the table turns behind each
+        built.clear();
+      }
+      if (end != 0) {
+        table.Turn();
+        asked = drawn;
+      }
+    }
+    if (roll(40) == 0) {
+      table.LetGoAll();
+      asked.clear();
+    }
+  }
+  return result;
+}
+
+void TestSets() {
+  Sets all;
+  for (uint32_t seed = 0; seed < 300 && all.broken.empty(); ++seed) {
+    const Sets run = RunSets(seed);
+    all.stood += run.stood;
+    all.broken = run.broken;
+  }
+  Check(all.broken.empty() && all.stood > 10000, "300 battles, two sets come and go: last scene's corners stood " + std::to_string(all.stood) + " times" + (all.broken.empty() ? "" : " (" + all.broken + ")"));
+}
+
 }  // namespace
 
 int main() {
   TestPlaces();
   TestGates();
   TestLastCorners();
+  TestTwoSets();
+  TestSets();
   TestRules();
   const std::string kept = KeptScene(false);
   Check(kept.empty(), "two sets: the kept scene's is never written" + (kept.empty() ? std::string() : " (" + kept + ")"));

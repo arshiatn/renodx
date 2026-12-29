@@ -386,6 +386,10 @@ constexpr float VolumeFar(const float* view_projection) {
 //   neither the trace request's clear nor Close touches them. Sorted rays (Shader Execution Reordering) and opacity micromaps.
 // - RT_DI_OK_SHORT_HISTORY: last frame's scene is asked for (RT_SCENE_KEEP_LAST and lights that need it) and the card has too little free
 //   video memory for it. The trace request alone sets and clears it, where it decides, and keeps it at its start.
+// - RT_DI_OK_BODIES (no version; an older helper never says it): ReSTIR PT keeps its points as triangles of their bodies and reads
+//   rt_bodies_texture and what follows it. The trace request alone sets and clears it, at its start; without it the add-on writes no answers.
+// - RT_DI_OK_LAST_CORNERS (no version; an older helper never says it): ReSTIR PT asks last frame's scene, which stands or is on its way, so the
+//   corners of two scenes are wanted in turn (rt_piece_set). The trace request alone sets and clears it, where it decides about that scene.
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
@@ -398,8 +402,10 @@ constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
 constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
 constexpr uint32_t RT_DI_OK_UNIFIED_MADE = 524288;
 constexpr uint32_t RT_DI_OK_UNIFIED_NEVER = 1048576;
+constexpr uint32_t RT_DI_OK_LAST_CORNERS = 2097152;
 constexpr uint32_t RT_DI_OK_NO_SORTING = 8388608;
 constexpr uint32_t RT_DI_OK_NO_MICROMAPS = 16777216;
+constexpr uint32_t RT_DI_OK_BODIES = 33554432;
 constexpr uint32_t RT_DI_OK_MEMORY_SHORT = 131072;
 constexpr uint32_t RT_DI_OK_LOW_MEMORY = 262144;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver

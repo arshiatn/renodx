@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -24,7 +25,7 @@ using Microsoft::WRL::ComPtr;
 
 // Whether the streamed corners of the scene built last still lie where that scene left them, for rays that read last frame's too. The add-on can't
 // say it: a steady request returns before its answer, so one that failed here has turned the set all the same, and the next one names the set that
-// the last scene lies in. The helper's own piece is written anew by every scene. [NV: RTX Remix rtx_scene_manager.cpp:702-730: two buffers in turn,
+// the last scene lies in. The helper's own piece has its own turn (rt_d3d12.hpp own_turn_). [NV: RTX Remix rtx_scene_manager.cpp:702-730: two buffers in turn,
 // turned only when written again]
 class LastCorners {
  public:
@@ -42,6 +43,8 @@ class LastCorners {
     }
     return true;
   }
+  // The pieces it reads.
+  [[nodiscard]] uint32_t Count() const { return static_cast<uint32_t>(std::ranges::count_if(built_.numbers, [](uint32_t number) { return number != 0; })); }
 
  private:
   struct Scene {

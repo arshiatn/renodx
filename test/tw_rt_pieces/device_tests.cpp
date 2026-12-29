@@ -1,8 +1,10 @@
 // The add-on's shared pieces on a real Direct3D 11 device (src/games/twattila/rt_pieces.hpp Pieces): when the helper's word on a new device's test
 // counts. The helper is played by this program: it writes Shared::rt_piece_answer. Under a second of the card, some 60 MB of it.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <format>
 #include <memory>
 #include <string>
 #include <utility>
@@ -50,13 +52,13 @@ void TestWord() {
     pieces.Tell(shared.get());
     pieces.Read(shared.get());
   };
-  pieces.Begin(first.Get());
+  pieces.Begin(first.Get(), false);
   Check(pieces.Asked() == Pieces::Word::ASKED, "a new device: the test is asked");
   request();
   Check(shared->rt_piece_test[0].number != 0 && shared->rt_piece_test[1].number != 0 && shared->rt_piece_test[0].handle != 0, "its two buffers are told");
   Check(pieces.Asked() == Pieces::Word::ASKED, "a request answered at once, read by the helper's worker later: no word yet");
   for (uint32_t late = 0; late < 5; ++late) {
-    pieces.Begin(first.Get());
+    pieces.Begin(first.Get(), false);
     request();
   }
   Check(pieces.Asked() == Pieces::Word::ASKED, "five frames later still none: asked, never refused by waiting");
@@ -66,19 +68,19 @@ void TestWord() {
   Check(pieces.Asked() == Pieces::Word::GOOD && pieces.SmokeGood(), "the late word: good, the smoke's kind too");
 
   // The game makes its device anew while the last word still stands in the block (within the 10 s that the helper keeps its scene).
-  pieces.Begin(second.Get());
+  pieces.Begin(second.Get(), false);
   request();
   Check(pieces.Asked() == Pieces::Word::ASKED && WordOn(*shared, BOTH) != old_word, "a second device: asked again, the first one's word says nothing");
   shared->rt_piece_answer = WordOn(*shared, dlaa_bridge::RT_PIECE_READS);
   request();
   Check(pieces.Asked() == Pieces::Word::GOOD && !pieces.SmokeGood(), "its own word: good, the smoke stays in the texture");
 
-  pieces.Begin(first.Get());
+  pieces.Begin(first.Get(), false);
   request();
   shared->rt_piece_answer = WordOn(*shared, 0);
   request();
   Check(pieces.Asked() == Pieces::Word::REFUSED && !pieces.TakeSaid().empty(), "read wrong: refused for this device, one line");
-  pieces.Begin(second.Get());
+  pieces.Begin(second.Get(), false);
   Check(pieces.Asked() == Pieces::Word::ASKED, "and asked again with the next device");
 }
 
@@ -88,11 +90,11 @@ void TestBuffers() {
   if (!device) return;
   auto shared = std::make_unique<dlaa_bridge::Shared>();
   Pieces pieces;
-  pieces.Begin(device.Get());
+  pieces.Begin(device.Get(), false);
   pieces.Tell(shared.get());
   shared->rt_piece_answer = WordOn(*shared, BOTH);
   pieces.Read(shared.get());
-  pieces.Begin(device.Get());
+  pieces.Begin(device.Get(), false);
   Check(pieces.TakeRowTexels(4) == 0, "the first rows of a new list have a place in the same frame");
   const uint32_t room = Pieces::PieceCorners();
   const uint32_t usual = pieces.TakeCorners(room / 2);
@@ -120,8 +122,53 @@ void TestBuffers() {
   Check(empty && pieces.Waiting() != 0, "let go: out of the list, kept until the last request");
   pieces.Sweep(false, false);
   Check(pieces.Waiting() == 0, "no request ever read them: released");
-  pieces.Begin(device.Get());
+  pieces.Begin(device.Get(), false);
   Check(pieces.TakeRowTexels(4) != twattila::rt_pieces::NO_PLACE, "and the first ones behind a list let go");
+}
+
+// The helper keeps last frame's scene: the worker makes the second set beside a battle of three pieces a frame, and it goes again.
+void TestTwoSets() {
+  const ComPtr<ID3D11Device> device = NewDevice();
+  if (!device) return;
+  auto shared = std::make_unique<dlaa_bridge::Shared>();
+  Pieces pieces;
+  pieces.Begin(device.Get(), false);
+  pieces.Tell(shared.get());
+  shared->rt_piece_answer = WordOn(*shared, BOTH);
+  pieces.Read(shared.get());
+  uint32_t left_out = 0;
+  // A frame whose request goes out; how many pieces are listed behind its start.
+  const auto frame = [&](bool two_sets) {
+    pieces.Rewind();
+    pieces.Sweep(false, false);
+    pieces.Begin(device.Get(), two_sets);
+    const auto listed = std::ranges::count_if(pieces.List(), [](const auto& piece) { return piece.number != 0; });
+    for (uint32_t draw = 0; draw < 3; ++draw) left_out += (pieces.TakeCorners(Pieces::PieceCorners() - 1000) == twattila::rt_pieces::NO_PLACE) ? 1u : 0u;
+    pieces.Turn();
+    return listed;
+  };
+  for (uint32_t count = 0; count < 5; ++count) frame(false);
+  const uint32_t alone = pieces.Set();
+  uint32_t frames = 0;
+  while (pieces.Set() == alone && frames < 200) {
+    Sleep(5);
+    frame(true);
+    ++frames;
+  }
+  Check(left_out == 0 && frames < 200, std::format("the second set is made beside the frames: turned after {} of them, {} draws left out", frames, left_out));
+  uint32_t turns = 0;
+  for (uint32_t count = 0; count < 10; ++count) {
+    const uint32_t before = pieces.Set();
+    frame(true);
+    turns += (pieces.Set() != before) ? 1u : 0u;
+  }
+  Check(turns == 10 && left_out == 0, std::format("then it turns with every request ({} of 10)", turns));
+  for (uint32_t count = 0; count < 10; ++count) {
+    Sleep(5);
+    frame(false);
+  }
+  const auto listed = frame(false);
+  Check(listed <= 4 && left_out == 0 && pieces.Waiting() == 0, std::format("one set again: {} pieces listed, none waits, no draw left out", listed));
 }
 
 // The helper's side: a buffer that can not be opened (planted: no handle) ends the request, and the next one opens it.
@@ -134,11 +181,11 @@ void TestOpen() {
   }
   auto shared = std::make_unique<dlaa_bridge::Shared>();
   Pieces pieces;
-  pieces.Begin(game.Get());
+  pieces.Begin(game.Get(), false);
   pieces.Tell(shared.get());
   shared->rt_piece_answer = WordOn(*shared, BOTH);
   pieces.Read(shared.get());
-  pieces.Begin(game.Get());
+  pieces.Begin(game.Get(), false);
   const uint32_t place = pieces.TakeCorners(100);
   pieces.TakeRowTexels(4);
   pieces.Tell(shared.get());
@@ -170,6 +217,7 @@ int main() {
   SetEnvironmentVariableA("RENODX_TW_TEST_PIECE_ROWS", "65536");
   TestWord();
   TestBuffers();
+  TestTwoSets();
   TestOpen();
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;

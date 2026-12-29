@@ -304,7 +304,8 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
 Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_face_fill.h", "$out\rt_face_fill_omm.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h", "$out\rt_lift.h", "$out\rt_lift_omm.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
-  Set-Content -Path "$out\rt_recorder_build.h" -Value '#pragma once' -Encoding ascii
+  # RENODX_PT_LAST_SCENE: the bodies' temporal pass asks last frame's scene (rt_pt_last_scene.hlsli), so the helper keeps it.
+  Set-Content -Path "$out\rt_recorder_build.h" -Value (@('#pragma once') + @(if ($env:RENODX_TW_TEST_PT_BODY_POINTS -eq '3') { '#define RENODX_PT_LAST_SCENE 1' })) -Encoding ascii
   # The resident's (rt_serve.h): its burn and moments passes, nlohmann's JSON for its control files.
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_burn.h" -Vn RT_BURN "$PSScriptRoot\rt_burn.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_moments.h" -Vn RT_MOMENTS "$PSScriptRoot\rt_moments.hlsl"

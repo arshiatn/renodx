@@ -220,6 +220,7 @@ struct Settings {
   bool fog_smoke = false;
   bool water_lobe = false;  // Far Water From Waves' texture in the set (dlaa_bridge PrepareOptions::water_lobe)
   bool fog_march = false;  // the fog march's picture in the set (dlaa_bridge PrepareOptions::fog_march)
+  bool bodies = false;     // which body is which, for ReSTIR PT, in the set (dlaa_bridge PrepareOptions::bodies)
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   bool late_bounce = false;  // with it: the bounce on its solid things (dlaa_bridge PrepareOptions::late_bounce)
   bool late_reflection = false;  // and what they reflect (dlaa_bridge PrepareOptions::late_reflection)
@@ -2183,6 +2184,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .tint = settings.tint,
        .places = settings.places,
        .fog_march = settings.fog_march,
+       .bodies = settings.bodies && object_motion::KnowsPast(),
        .vertex_rows = settings.vertex_rows});
   // Another display, device or helper: NGX's sizes may be asked for again.
   const auto& bridge = dlaa_bridge::bridge;
@@ -2843,6 +2845,9 @@ inline uint32_t WriteTraceMotion(ID3D11DeviceContext* native) {
   auto& bridge = dlaa_bridge::bridge;
   auto& objects = runtime.objects;
   const bool late = std::exchange(runtime.late_motion, false);
+  if (bridge.bodies.frame != object_motion::internal::BodyFrame(runtime.frame)) {
+    bridge.bodies = {};  // no trace took them
+  }
   if (!bridge.motion.uav || !object_motion::KnowsPast()) return 0;
   const bool early = !runtime.scene_depth;
   // Before the frame's first sun light draw its depth is the kept channel 4, the same depth-stencil buffer, once the game
@@ -2860,6 +2865,13 @@ inline uint32_t WriteTraceMotion(ID3D11DeviceContext* native) {
   // The helper's last frame-generation present may still copy the bridge's motion (a no-op before a trace request, which
   // waited for it already).
   dlaa_bridge::BeforeSharedWrites(native);
+  // Which of last frame's bodies is which, once a frame: the scene's trace is its first request and the only one that reads them.
+  if (bridge.rt_bodies.uav && bridge.shared != nullptr
+      && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & dlaa_bridge::RT_DI_OK_BODIES) != 0) {
+    if (const auto bodies = object_motion::WriteBodies(native, runtime.frame, bridge.rt_bodies.uav.Get()); bodies.frame != 0) {
+      bridge.bodies = bodies;
+    }
+  }
   if (!WriteMotion(native, depth.Get(), bridge.motion.uav.Get(), &objects.trace_motion)) return 0;
   if (objects.trace_motion.written) {
     objects.trace_motion_frame = runtime.frame;

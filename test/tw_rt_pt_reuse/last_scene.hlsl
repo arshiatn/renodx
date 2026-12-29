@@ -92,10 +92,10 @@ float PtNoteStep(RTXDI_PTReservoir path) {
                         asfloat(scene_instances[set].Load4(path.body.x * 64u + 32u)));
     record = scene_instances[set].Load(path.body.x * 64u + 48u) & 0xFFFFFFu;
   }
-  const uint at = (records[record].y + path.body.y) * 36u;
-  const float3 v0 = asfloat(position_pool.Load3(at));
-  const float3 v1 = asfloat(position_pool.Load3(at + 12u));
-  const float3 v2 = asfloat(position_pool.Load3(at + 24u));
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(record, path.body.y, v0, v1, v2);  // a cluster's are streamed, not in the pool of what stands still
   return max(length(mul((float3x3)to_world, v1 - v0)), max(length(mul((float3x3)to_world, v2 - v1)), length(mul((float3x3)to_world, v0 - v2)))) / 65535.f;
 }
 

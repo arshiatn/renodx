@@ -1623,6 +1623,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   if (user_data.psr.enabled) {
 #endif
     user_data.psr.length = 0.f;
+#if defined(PT_BODY_POINTS) && PT_BODY_POINTS == 3
+    user_data.psr.moved = 0.f;
+#endif
     user_data.psr.mirror = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
     user_data.psr.active = false;
     user_data.psr.recorded = false;
@@ -2085,6 +2088,38 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #else
     if (sharp) sharp_colour = HitColour(surface_point.position, surface_point.face_normal);
 #endif
+#if defined(PT_BODY_POINTS)
+    // The hit as a triangle of its body: a new path's kept point, and with last frame's tables what a mirror shows. A flat soldier's box is no body: it
+    // turns with every ray and stands in no table of last frame's.
+    uint4 hit_body = 0u;
+#if PT_BODY_POINTS == 3
+    [branch] if ((initial || (user_data.psr.enabled && user_data.psr.active)) && HIT_CARD(query) == NO_CARD) {
+#else
+    if (initial && HIT_CARD(query) == NO_CARD) {
+#endif
+      const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+      const uint first_cluster = body_map.Load(BODY_MAP_FIRST_CLUSTER_RECORD);
+      const uint w = PT_BODY_MOVES | (surface_point.turned ? PT_BODY_BACK : 0u);
+      const uint barycentrics = BodyBarycentrics(query.CommittedTriangleBarycentrics());
+      if (record >= first_cluster) {
+        const uint number = BODY_CLUSTER | (record - first_cluster);
+        if (PT_BODY_POINTS == 2 || BodyLast(number) != BODY_STILL) hit_body = uint4(number, query.CommittedPrimitiveIndex(), barycentrics, w);
+#if PT_BODY_POINTS == 3
+      } else if (query.CommittedGeometryIndex() < PT_BODY_GEOMETRIES) {
+        hit_body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics,
+                         w | (query.CommittedGeometryIndex() << 8));
+        // A geometry whose triangles lie before its instance's first has no number in the mesh (below 0, the top bits are the draw's):
+        // the point stays a place in the world.
+        if ((hit_body.y >> 28) != 0u) hit_body = 0u;
+      }
+#else
+      } else if (PT_BODY_POINTS == 2 || query.CommittedInstanceIndex() >= body_map.Load(BODY_MAP_FIRST_PLACED)) {
+        // The triangle in the whole mesh: the instance's records follow each other, a geometry each.
+        hit_body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics, w);
+      }
+#endif
+    }
+#endif
     if (user_data.psr.enabled && user_data.psr.active) {
       // As soon as the hit is known, whether the path goes on or not: the record is the pixel's picture, not the path's.
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:208-246, called while the hit is loaded
@@ -2099,6 +2134,18 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       user_data.psr.mirror = mul(user_data.psr.mirror, float3x3(float3(1.f, 0.f, 0.f) - 2.f * turned_by.x * turned_by,
                                                                 float3(0.f, 1.f, 0.f) - 2.f * turned_by.y * turned_by,
                                                                 float3(0.f, 0.f, 1.f) - 2.f * turned_by.z * turned_by));
+#if defined(PT_BODY_POINTS) && PT_BODY_POINTS == 3
+      // What the mirrors show moved by itself: its step in the world as they turn it.
+      // src: PSRUtils.hlsli:229-240; the order of the product RTXPT's, as the matrix's own (PathTracerDenoisingLayersHandleHit.hlsli:78, :286-288).
+      user_data.psr.moved = 0.f;
+      [branch] if (hit_body.w != 0u) {
+#if defined(MUTANT_PSR_STEP_UNTURNED)
+        user_data.psr.moved = BodyStep(hit_body.xyz, (hit_body.w >> 8) & 0xFFu);  // tests only: as if no mirror turned it
+#else
+        user_data.psr.moved = mul(user_data.psr.mirror, BodyStep(hit_body.xyz, (hit_body.w >> 8) & 0xFFu));
+#endif
+      }
+#endif
       // What a mirror shows is matte without the hits' materials: with them the hit's own shading normal, colour, roughness and F0, and no
       // Russian roulette while `active` (RAB_PathTracer.hlsli:64-67, :474).
       user_data.psr.roughness = 1.f;
@@ -2209,30 +2256,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
 #endif
 #if defined(PT_BODY_POINTS)
-    // A flat soldier's box is no body: it turns with every ray and stands in no table of last frame's.
-    if (initial && HIT_CARD(query) == NO_CARD) {
-      const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-      const uint first_cluster = body_map.Load(BODY_MAP_FIRST_CLUSTER_RECORD);
-      const uint w = PT_BODY_MOVES | (surface_point.turned ? PT_BODY_BACK : 0u);
-      const uint barycentrics = BodyBarycentrics(query.CommittedTriangleBarycentrics());
-      if (record >= first_cluster) {
-        const uint number = BODY_CLUSTER | (record - first_cluster);
-        if (PT_BODY_POINTS == 2 || BodyLast(number) != BODY_STILL) surface.body = uint4(number, query.CommittedPrimitiveIndex(), barycentrics, w);
-#if PT_BODY_POINTS == 3
-      } else if (query.CommittedGeometryIndex() < PT_BODY_GEOMETRIES) {
-        surface.body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics,
-                             w | (query.CommittedGeometryIndex() << 8));
-        // A geometry whose triangles lie before its instance's first has no number in the mesh (below 0, the top bits are the draw's):
-        // the point stays a place in the world.
-        if ((surface.body.y >> 28) != 0u) surface.body = 0u;
-      }
-#else
-      } else if (PT_BODY_POINTS == 2 || query.CommittedInstanceIndex() >= body_map.Load(BODY_MAP_FIRST_PLACED)) {
-        // The triangle in the whole mesh: the instance's records follow each other, a geometry each.
-        surface.body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics, w);
-      }
-#endif
-    }
+    if (initial) surface.body = hit_body;
 #endif
     ctx.RecordPathIntersection(surface);
     if (ctx.IsPathTerminated()) break;
@@ -2275,7 +2299,7 @@ float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
   float3 normal, place;
   if (PtPictureOf(pixel, surface, normal, place)) {  // seen through standing mirrors, as PtStorePsr's
     const float last_depth = ClipOf(place, previous_view_projection).w;
-    return (last_depth > 0.f) ? PtCameraMotion(place, last_depth, ClipOf(place, view_projection).w) : 0.f;
+    return (last_depth > 0.f) ? PtPointMotion(place, place, last_depth, ClipOf(place, view_projection).w) : 0.f;
   }
 #elif defined(MUTANT_PSR_SEARCH_BY_DRAW)
   if (PtPsrStands(pixel)) return pt_psr_motion[pixel].xyz;  // tests only: FullSample's, every record
@@ -2288,7 +2312,7 @@ float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
 // A path's record into the planes, for the pixel whose surface is `surface`, and Ray Reconstruction's hit distance with it: the whole way
 // from the surface the depth shows. `stands`: the pixel has this frame's record already, whose motion and depth stay. FullSample takes both
 // from the initial pass alone, and so does this one wherever that pass left them [OURS OP-440: a later pass gives them where none did,
-// for they share the texel of the stamp]. What moves by itself behind a mirror counts as standing still until the bodies' table says where it was.
+// for they share the texel of the stamp]. Without -D PT_BODY_POINTS=3 what moves by itself behind a mirror counts as standing still.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:193-206, :229-240, :284-327; the hit distance: DLSS-RR
 // Integration Guide 3.4.9 (FullSample hands none over).
 void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
@@ -2304,11 +2328,20 @@ void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
   if (stands) return;
   const float3 picture = surface.position - psr.length * surface.view_direction;
   const float view_depth = ClipOf(picture, view_projection).w;
-  const float4 clip = ClipOf(picture, previous_view_projection);
+#if defined(PT_BODY_POINTS) && PT_BODY_POINTS == 3
+#if defined(MUTANT_PSR_STEP_EYE)
+  const float3 last_picture = picture + psr.moved + trace_step.xyz;  // tests only: the eye's step counted again
+#else
+  const float3 last_picture = picture + psr.moved;
+#endif
+#else
+  const float3 last_picture = picture;
+#endif
+  const float4 clip = ClipOf(last_picture, previous_view_projection);
 #if !defined(RT_HIT_MATERIALS)
   pt_psr_depth[pixel] = view_depth;
 #endif
-  pt_psr_motion[pixel] = float4((clip.w > 0.f) ? PtCameraMotion(picture, clip.w, view_depth) : 0.f, PT_PSR_STAMP);
+  pt_psr_motion[pixel] = float4((clip.w > 0.f) ? PtPointMotion(picture, last_picture, clip.w, view_depth) : 0.f, PT_PSR_STAMP);
 }
 
 #else

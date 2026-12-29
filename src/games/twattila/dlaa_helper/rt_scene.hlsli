@@ -32,8 +32,18 @@ RaytracingAccelerationStructure scene_previous : register(t47);
 #else
 #define scene_previous smoke_scene
 #endif
-#if defined(LAST_SCENE_PASS) || defined(PT_LAST_SCENE_BUILD)
-Buffer<uint4> records_last : register(t48);  // `records` as the last trace left them (rt_d3d12.hpp KeepLastRecords; no pass of a player's helper reads them now)
+// The passes that record what a mirror shows ask where its triangles were, by the tables alone (rt_body_place.hlsli BodyStep).
+#if defined(PT_LAST_SCENE_BUILD) || (defined(PT_BODY_POINTS) && PT_BODY_POINTS == 3)
+#define PT_LAST_TABLES
+static bool pt_asks_last = false;
+#endif
+#if defined(LAST_SCENE_PASS) || defined(PT_LAST_TABLES)
+Buffer<uint4> records_last : register(t48);  // `records` as the last trace left them (rt_d3d12.hpp KeepLastTables; no pass of a player's helper reads them now)
+#endif
+#if defined(PT_LAST_TABLES)
+// position_pool's corner places as the last trace left them (KeepLastTables): by last frame's record last frame's vertices, which stand
+// until the frame behind (rt_scene_pieces.hpp LastCorners) [NV: RTXDI FullSample SceneGeometry.hlsli:89-98].
+ByteAddressBuffer places_last : register(t49);
 #endif
 // The temporal pass of ReSTIR PT asks last frame's scene whole (-D PT_BODY_POINTS=3, PT_LAST_SCENE): its hits are read, by its own
 // records and corners. The corners of what cannot change its shape are today's.
@@ -41,14 +51,10 @@ Buffer<uint4> records_last : register(t48);  // `records` as the last trace left
 #if defined(SMOKE_READ)
 #error "PT_LAST_SCENE_BUILD: the smoke's address holds last frame's scene"
 #endif
-// 36 bytes a triangle at its normal's slot past PLACED_TRIANGLES, as position_pool has a still mesh's: the corners that last frame's
-// scene had where a thing can change its shape. The host has to write them out of last frame's vertices (step C6h).
-ByteAddressBuffer corners_last : register(t49);
-#if !defined(PLACED_TRIANGLES)
-#define PLACED_TRIANGLES CORNER_STATIC_TRIANGLES
-#endif
-static bool pt_asks_last = false;
 static float3 pt_last_step = 0.f;  // from the eye that scene stands from to today's
+// Last frame's lights: asked on the whole way back, for the lamps move and change their order also where no scene was built anew.
+static bool pt_last_lights = false;
+static float3 pt_lights_step = 0.f;  // from last frame's eye, which their places stand from, to today's
 #if !defined(PT_NOTE)
 #define PT_NOTE(what, value)  // tests only: test\tw_rt_pt_reuse\last_scene.hlsl keeps `value` as `what`
 #endif
@@ -66,14 +72,26 @@ Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle) of 
 // record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
-// The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index` and its rays; its
-// corners behind TriangleCorners. Macros, so that every other build keeps its bytes.
-#if defined(PT_LAST_SCENE_BUILD)
+// The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index`, the place of that one's corners and its rays.
+// Macros, so that every other build keeps its bytes.
+#if defined(PT_LAST_TABLES)
 uint4 SceneRecord(uint index) {
   if (pt_asks_last) return records_last[index];
   return records[index];
 }
+uint2 ScenePlace(uint index) {
+  if (pt_asks_last) return places_last.Load2(index * 8u);
+  return position_pool.Load2(CORNER_PLACES_OFFSET + index * 8u);
+}
+#define SCENE_PLACE(index) ScenePlace(index)
+#define SCENE_FIRST_PLACE(index) ScenePlace(index).x
 #define SCENE_RECORD(index) SceneRecord(index)
+#else
+#define SCENE_RECORD(index) records[index]
+#define SCENE_PLACE(index) position_pool.Load2(CORNER_PLACES_OFFSET + index * 8u)
+#define SCENE_FIRST_PLACE(index) position_pool.Load(CORNER_PLACES_OFFSET + index * 8u)
+#endif
+#if defined(PT_LAST_SCENE_BUILD)
 #define SCENE_TRACE(query, ray_flags, instances, ray)                              \
   if (pt_asks_last) {                                                              \
     PT_NOTE(rays_last, 1u)                                                         \
@@ -85,7 +103,6 @@ uint4 SceneRecord(uint index) {
     query.TraceRayInline(scene, (ray_flags), (instances), (ray));                  \
   }
 #else
-#define SCENE_RECORD(index) records[index]
 #define SCENE_TRACE(query, ray_flags, instances, ray) query.TraceRayInline(scene, (ray_flags), (instances), (ray));
 #endif
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
@@ -291,15 +308,15 @@ static const uint NO_LISTED_LIGHT = 0xFFFFFFFFu;
 ListedLight ListedLightOf(uint index, bool last) {
   return lights_all[(last ? LISTED_ROOM - listed_first : listed_first) + index];
 }
-// The torch `index` of the list of the scene a path asks, its place from today's eye.
+// The torch `index` of the list a path asks, today's or while pt_last_lights last frame's, its place from today's eye.
 #if defined(PT_LAST_SCENE_BUILD)
 ListedLight SceneTorch(uint index) {
-  ListedLight torch = ListedLightOf(index, pt_asks_last);
-  if (pt_asks_last) torch.place.xyz += pt_last_step;
+  ListedLight torch = ListedLightOf(index, pt_last_lights);
+  if (pt_last_lights) torch.place.xyz += pt_lights_step;
   return torch;
 }
 #define SCENE_TORCH(index) SceneTorch(index)
-#define SCENE_TORCHES (pt_asks_last ? listed_lights_last : listed_lights)
+#define SCENE_TORCHES (pt_last_lights ? listed_lights_last : listed_lights)
 #else
 #define SCENE_TORCH(index) ListedLightOf(index, false)
 #define SCENE_TORCHES listed_lights
@@ -476,7 +493,7 @@ void SceneRayFlags() {
 // cluster's own triangle indices [NV: vk_animated_clusters render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices
 // of their own; without index bytes three vertices a triangle in order, as dxvk-remix surface_interaction.slangh:302-318].
 uint3 MovingVertices(uint record_index, uint primitive) {
-  const uint2 place = position_pool.Load2(CORNER_PLACES_OFFSET + record_index * 8u);
+  const uint2 place = SCENE_PLACE(record_index);
   uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
   if (place.y != CORNERS_IN_ORDER) {
     // Its three bytes, from the two words around them (rt_compact.cs_6_5.hlsl reads them the same way).
@@ -497,7 +514,7 @@ uint3 FourthNumbers(uint3 corner) {
 // The UVs (UnpackUv) of a triangle's three corners, by the same vertices as TriangleCorners [NV: RTXPT DonutGeometryHelpers.hlsli:157,
 // :181-184, for the alpha test DonutBridgeCommon.hlsli:79-125]; of a soldier's solid part its cut (StandsAt). A still mesh's vertices are gone
 // after its build: its UVs are kept in uv_pool.
-// Of the scene a path asks (SCENE_RECORD); for what moves in last frame's see AlphaPasses.
+// Of the scene a path asks (SCENE_RECORD).
 uint3 TriangleUvs(uint record_index, uint primitive) {
   const uint4 record = SCENE_RECORD(record_index);
   if (record.y + primitive < CORNER_STATIC_TRIANGLES) {
@@ -513,9 +530,6 @@ uint3 TriangleUvs(uint record_index, uint primitive) {
 
 // Whether a soldier's cut may take something off this record (RECORD_SEVERED).
 bool MayBeCut(uint4 record) {
-#if defined(PT_LAST_SCENE_BUILD)
-  if (pt_asks_last) return false;  // corners_last holds no fourth number yet: the step that writes it has to bring last frame's cuts
-#endif
   return (record.w & RECORD_SEVERED) != 0u;
 }
 
@@ -648,11 +662,6 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
   // candidate; RTXPT has the texture's number in the record and no such wait (DonutBridgeCommon.hlsli:117-122). Such a row names the
   // empty view (rt_hit_textures.hpp MakeViews).
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
-#if defined(PT_LAST_SCENE_BUILD)
-  // Last frame's vertices of what moves are written over by now: this frame's would be another plant's, and nothing would show it.
-  // Without its test too, until the host keeps their places (step C6h).
-  if (pt_asks_last && record.y + primitive >= PLACED_TRIANGLES) return true;
-#endif
   const uint3 packed_uvs = TriangleUvs(record_index, primitive);  // a solid part's: its cut
   const bool passes = AlphaPassesAt(record, mask,
                                     UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y) + UnpackUv(packed_uvs.y) * barycentrics.x
@@ -701,7 +710,7 @@ uint FlagsAt(uint record_index, uint primitive, float2 barycentrics) {
 // Chrysanthou, "Visualizing Crowds in Real-Time", CGF 21(4) 2002, 5.1: a man's shadow takes the stored picture the light sees, not the
 // viewer's]. [OURS OP-525: every other ray does so too, by its way; the pick is the game's own for its camera, so a ray from there meets
 // the man as he is drawn.]
-// A card's name is its first corner's place (SceneCorner): one number for all of this frame's readers.
+// A card's name is its first corner's place (SceneCorner): one number for all of a frame's readers.
 static const uint NO_CARD = 0xFFFFFFFFu;
 // The card a ray starts on: passed over, by its name [NV: Ray Tracing Gems 6.2.2.1; "Solving Self-Intersection Artifacts in DirectX
 // Raytracing": a flat primitive is excluded by its identifier]. Set by whoever shoots, from the surface the ray leaves.
@@ -715,13 +724,10 @@ static float3 end_normal = 0.f;
 
 // The runtime flags beside a loop's own: without boxes to meet their skip flag, in the loops that know boxes no template's.
 uint CardRayFlags() {
-#if defined(PT_LAST_SCENE_BUILD)
-  if (pt_asks_last) return RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;  // its cards' corners are gone: scene_pieces holds this frame's
-#endif
   return (sun_cards_only || (flags & CARDS_MET) == 0u) ? RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES : RAY_FLAG_NONE;
 }
 
-uint CardName(uint record_index, uint number) { return position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + 6u * number; }
+uint CardName(uint record_index, uint number) { return SCENE_FIRST_PLACE(record_index) + 6u * number; }
 // A corner's fourth number, as the capture packed it. A card's six corners: A (-, -), B (-, +), C (+, +), then A C D (+, -): A's and C's UV,
 // CARD_CELL, a picture's size in the atlas, and CARD_TURN, how he stands to the sun and how deep he is (dlaa_bridge.h RT_STANDING_CARDS).
 uint CornerWord(uint place) { return SceneCorner(place).w; }
@@ -776,7 +782,7 @@ bool OfStartCard(uint record_index, uint primitive) {
 // Whether `picture` is solid at the card's `at`. The atlas holds a man's eight one after the other to the left, on over its edge a picture higher at
 // the other end [REF: the game's own vertex shader], and the corners the one the sun sees; 0.98 and 0.99 of each are the card's [REF: the same].
 bool CardPasses(uint record_index, uint card, uint turn, uint picture, float2 at) {
-  const uint4 record = records[record_index];
+  const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
   const float2 cell = UnpackUv(CornerWord(card + CARD_CELL));
   float2 low_left = UnpackUv(CornerWord(card));
@@ -1353,9 +1359,10 @@ bool GarbageTriangle(float3 a, float3 b, float3 c, float longest_edge) {
 }
 
 // The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit
-// (MovingVertices). A still mesh's vertices are gone after its build: its corners are kept in position_pool.
+// (MovingVertices). A still mesh's vertices are gone after its build: its corners are kept in position_pool, for last frame's scene too:
+// they never change. Of the scene a path asks (SCENE_RECORD).
 void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
-  const uint slot = records[record_index].y + primitive;
+  const uint slot = SCENE_RECORD(record_index).y + primitive;
   if (slot < CORNER_STATIC_TRIANGLES) {
     v0 = asfloat(position_pool.Load3(slot * 36u));
     v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
@@ -1370,31 +1377,6 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
     v2 = asfloat(SceneCorner(places.z).xyz);
   }
 }
-
-// The same of the scene a path asks (SCENE_RECORD).
-#if defined(PT_LAST_SCENE_BUILD)
-void SceneCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
-  if (pt_asks_last) {
-    const uint slot = records_last[record_index].y + primitive;
-    float3x3 corners;
-    if (slot >= PLACED_TRIANGLES) {
-      const uint at = (slot - PLACED_TRIANGLES) * 36u;
-      corners = float3x3(asfloat(corners_last.Load3(at)), asfloat(corners_last.Load3(at + 12u)), asfloat(corners_last.Load3(at + 24u)));
-    } else {
-      const uint at = slot * 36u;
-      corners = float3x3(asfloat(position_pool.Load3(at)), asfloat(position_pool.Load3(at + 12u)), asfloat(position_pool.Load3(at + 24u)));
-    }
-    v0 = corners[0];
-    v1 = corners[1];
-    v2 = corners[2];
-  } else {
-    TriangleCorners(record_index, primitive, v0, v1, v2);
-  }
-}
-#define SCENE_CORNERS(record_index, primitive, v0, v1, v2) SceneCorners(record_index, primitive, v0, v1, v2)
-#else
-#define SCENE_CORNERS(record_index, primitive, v0, v1, v2) TriangleCorners(record_index, primitive, v0, v1, v2)
-#endif
 
 // The flat normal of a triangle's three corners in the world, by their order: SafeNormalize(cross) in object space, into the world
 // (WorldNormal), SafeNormalize again [NV: RTXPT DonutGeometryHelpers.hlsli:61-65, :193, :235]. Not normalize: a triangle without area
@@ -1442,7 +1424,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   float3 v0;
   float3 v1;
   float3 v2;
-  SCENE_CORNERS(record_index, primitive, v0, v1, v2);
+  TriangleCorners(record_index, primitive, v0, v1, v2);
   const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
   surface_point.position = mul(object_to_world, float4(object_position, 1.f));
   const float3 extent = mul(abs((float3x3)object_to_world), max(abs(v0), max(abs(v1), abs(v2))));

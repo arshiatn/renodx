@@ -57,7 +57,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float3 v0;
   float3 v1;
   float3 v2;
-  SCENE_CORNERS(record_index, query.CommittedPrimitiveIndex(), v0, v1, v2);
+  TriangleCorners(record_index, query.CommittedPrimitiveIndex(), v0, v1, v2);
   v0 = OnRasterGrid(mul(object_to_world, float4(v0, 1.f)));
   v1 = OnRasterGrid(mul(object_to_world, float4(v1, 1.f)));
   v2 = OnRasterGrid(mul(object_to_world, float4(v2, 1.f)));

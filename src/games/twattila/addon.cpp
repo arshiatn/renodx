@@ -5811,6 +5811,7 @@ bool AttachAddon() {
                                                         .unit_records_compute_shader = __motion_unit_records,
                                                         .capture_pixel_shader = __motion_capture_past,
                                                         .past_compute_shader = __motion_past,
+                                                        .body_answers_shader = (ATTILA64 ? std::span<const uint8_t>(__body_answers) : std::span<const uint8_t>()),
                                                         .sea_pixels_shader = (ATTILA64 ? std::span<const uint8_t>(__motion_sea_pixels) : std::span<const uint8_t>()),
                                                         .soldiers = soldiers},
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,

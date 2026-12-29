@@ -48,6 +48,7 @@
 #include "./ask_again.hpp"
 #include "./dlaa_bridge.h"
 #include "./dlaa_helper/rrg_marker.hpp"
+#include "./dlaa_helper/rt_body_map.h"
 #include "./frame_trace.hpp"
 #include "./module_version.hpp"
 #include "./rt_pieces.hpp"
@@ -107,6 +108,21 @@ struct MaterialRequest {
   GroundRequest ground;
 };
 
+// v73, a draw's first instance among its frame's soldiers or rigid things (object_motion.hpp), the frame as Shared::rt_bodies_frame counts it.
+struct BodyRecord {
+  uint32_t frame = 0;
+  uint32_t first = RT_NO_BODY;
+};
+
+// v73: what `bridge.rt_bodies` holds (Shared::rt_bodies_frame and the four after it).
+struct BodyAnswers {
+  uint32_t frame = 0;  // 0: nothing
+  uint32_t soldiers_now = 0;
+  uint32_t soldiers_last = 0;
+  uint32_t rigid_now = 0;
+  uint32_t rigid_last = 0;
+};
+
 // A ray tracing request (rt_scene.hpp): its flags and settings, the frame's new captures (a leaf's opacity mask slice
 // each) and the meshes it drew.
 struct TraceRequest {
@@ -156,6 +172,11 @@ struct TraceRequest {
   std::span<const RtLight> air_lights;       // Shared::rt_air_lights, RT_MAX_LIGHTS at most
   float smoke_torch_light = 0.f;             // Shared::rt_volume_fill
   float smoke_brightness = 1.f;              // Shared::rt_smoke_brightness
+  // v73: each placement's, capture's and compact draw's first record (BodyRecord::first; fewer: the rest have none), and the frame they are of.
+  std::span<const uint32_t> placement_bodies;
+  std::span<const uint32_t> capture_bodies;
+  std::span<const uint32_t> compact_bodies;
+  uint32_t bodies_frame = 0;
   MaterialRequest materials;            // v77
   uint32_t smooth_edges = 0;            // Shared::rt_smooth_edges
 };
@@ -335,6 +356,7 @@ struct PrepareOptions {
   // places; 1: `bridge.rt_positions` alone, last frame's copied in the helper.
   uint32_t places = 1;
   bool fog_march = false;  // `bridge.rt_fog_march` (Fog Light), with ray tracing
+  bool bodies = false;     // `bridge.rt_bodies` (which body is which, for ReSTIR PT), with ray tracing
   // `bridge.rt_vertices`' rows, with ray tracing (0: none, the corners lie in the shared pieces: rt_pieces.hpp).
   uint32_t vertex_rows = RT_TRANSFER_HEIGHT;
 
@@ -567,6 +589,8 @@ struct Bridge {
   std::array<Texture, 2> rt_volume_all;
   std::array<Texture, 2> rt_volume_torches;
   Texture rt_fog_march;   // PrepareOptions::fog_march's
+  Texture rt_bodies;      // PrepareOptions::bodies' (Shared::rt_bodies_texture)
+  BodyAnswers bodies;     // written into it before this request's signal (before_trace); the scene's trace takes them
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
   // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
@@ -1360,6 +1384,7 @@ struct SharedSet {
   std::array<uint64_t, 2> rt_volume_all = {};
   std::array<uint64_t, 2> rt_volume_torches = {};
   uint64_t rt_fog_march = 0;
+  uint64_t rt_bodies_texture = 0;
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
@@ -1447,6 +1472,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   std::ranges::copy(set.rt_volume_all, shared.rt_volume_all);
   std::ranges::copy(set.rt_volume_torches, shared.rt_volume_torches);
   shared.rt_fog_march = set.rt_fog_march;
+  shared.rt_bodies_texture = set.rt_bodies_texture;
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
@@ -1613,7 +1639,7 @@ inline auto SetTextures() {
                                         &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_places[1], &bridge.rt_places[2], &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                                         &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                                         &bridge.rt_smoke_map, &bridge.rt_smoke_views,
-                                        &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1], &bridge.rt_volume_all[0], &bridge.rt_volume_all[1], &bridge.rt_volume_torches[0], &bridge.rt_volume_torches[1], &bridge.rt_fog_march,
+                                        &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1], &bridge.rt_volume_all[0], &bridge.rt_volume_all[1], &bridge.rt_volume_torches[0], &bridge.rt_volume_torches[1], &bridge.rt_fog_march, &bridge.rt_bodies,
                                         &bridge.rt_tint, &bridge.rt_sun_share, &bridge.rt_sun_share_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.specular_f0, &bridge.rr_hit_distance,
                                         &bridge.rt_light_surface, &bridge.rt_di_light[0], &bridge.rt_di_light[1], &bridge.rr_extra_textures[0],
                                         &bridge.rr_extra_textures[1], &bridge.rr_extra_textures[2], &bridge.fsr_masks[0], &bridge.fsr_masks[1],
@@ -1674,6 +1700,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_volume_all = {};
   bridge.rt_volume_torches = {};
   bridge.rt_fog_march = {};
+  bridge.rt_bodies = {};
+  bridge.bodies = {};
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
@@ -1846,6 +1874,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.tint = (options.tint || RecorderAsked()) && ray_tracing;
   options.water_lobe = options.water_lobe && ray_tracing;
   options.fog_march = options.fog_march && ray_tracing;
+  options.bodies = options.bodies && ray_tracing;
   options.motion_depth = options.motion_depth && ray_tracing && bridge.motion_depth_refused != native_device;
   if (!ray_tracing) {
     options.volume_cells = {};
@@ -1972,6 +2001,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_volume_all = {};
     bridge.rt_volume_torches = {};
     bridge.rt_fog_march = {};
+    bridge.rt_bodies = {};
+    bridge.bodies = {};
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
@@ -2411,6 +2442,17 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
       transferred_count = transferred_before;
       renodx::utils::log::w("[Total War] Fog Light: its picture could not be made: the fog keeps its simple light.", unmade);
+    }
+  }
+  // Which body is which: no set lost over it (the paths then keep no light with what moves).
+  if (made && options.bodies) {
+    const size_t transferred_before = transferred_count;
+    if (!make(DXGI_FORMAT_R32_UINT, &bridge.rt_bodies, &shared.rt_bodies_texture, dlaa_helper::BODY_ANSWERS_WIDTH, dlaa_helper::BODY_ANSWERS_HEIGHT)) {
+      bridge.rt_bodies = {};
+      shared.rt_bodies_texture = 0;
+      internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
+      transferred_count = transferred_before;
+      renodx::utils::log::w("[Total War] Path-traced light: the list of what moves could not be made: it keeps no light there.", unmade);
     }
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
@@ -2965,6 +3007,23 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_placement_count = static_cast<uint32_t>(std::min<size_t>(request.placements.size(), RT_PLACEMENTS));
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
+    // Which body is which, for this request alone: `before_trace` wrote the answers in front of its signal, or there are none.
+    const BodyAnswers bodies = std::exchange(bridge.bodies, {});
+    shared->rt_bodies_frame = bodies.frame;
+    shared->rt_soldier_records_now = bodies.soldiers_now;
+    shared->rt_soldier_records_last = bodies.soldiers_last;
+    shared->rt_rigid_records_now = bodies.rigid_now;
+    shared->rt_rigid_records_last = bodies.rigid_last;
+    if (bodies.frame != 0) {
+      const auto copy_records = [&](std::span<const uint32_t> records, std::span<uint32_t> to) {
+        const size_t count = (request.bodies_frame == bodies.frame ? std::min(records.size(), to.size()) : 0);
+        std::ranges::copy(records.first(count), to.begin());
+        std::ranges::fill(to.subspan(count), RT_NO_BODY);
+      };
+      copy_records(request.placement_bodies, shared->rt_placement_bodies);
+      copy_records(request.capture_bodies, shared->rt_capture_bodies);
+      copy_records(request.compact_bodies, shared->rt_compact_bodies);
+    }
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
     std::copy_n(request.compact.begin(), shared->rt_compact_count, shared->rt_compact);
     std::fill_n(shared->rt_compact_cutoffs, shared->rt_compact_count, 0.f);

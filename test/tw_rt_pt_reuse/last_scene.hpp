@@ -7,7 +7,7 @@
 // T-1, a kept point's light traced anew in a scene that stands still against the light it was stored with; T-2, the kept path's way back
 // worked out in last frame's scene against its stored target, which the pass takes in its place; T-2n, the new path taken to last frame's
 // scene and back, and where it left from; T-2c, those with an eye that moves and every place told from it. Each with a wrong build that
-// must miss it.
+// must miss it. T-2 also with the cluster as a cut soldier, a masked plant and a flat soldier's card (ClusterLook), each changed between two frames.
 
 #pragma once
 
@@ -32,6 +32,8 @@ namespace tw_rt_pt {
 class LastSceneLight {
   using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
   static constexpr const char* HAZE_FORGOTTEN = "MUTANT_HAZE_NOT_ANEW";  // a planted fault: the light traced anew has no haze on its way
+  static constexpr const char* PLACES_TODAY = "MUTANT_PLACES_TODAY";
+  static constexpr const char* LIGHTS_WITH_SCENE = "MUTANT_LIGHTS_WITH_SCENE";  // a planted fault: today's lamps where no scene was built anew
   // T-1's haze takes a fifth of the light on every part past the kept point, from the first nanometre of it on: the kept point's place is
   // off by up to a millimetre on the ground of 120 m (last_scene.hlsl PtNoteStep), as much as tw_haze::HALF's fog needs to come up. A fifth
   // and no half: every part the haze halves leaves half as many long paths to judge.
@@ -170,7 +172,7 @@ class LastSceneLight {
 
   // T-2 on the walking box and the marching unit, T-2c: a view or a wrong build a part, most of a part's time is its build.
   bool WayBack(const std::string& part) {
-    const std::map<std::string, std::string> wrong = {{"body_last_way_today", "MUTANT_LAST_PLACE_TODAY"}, {"body_last_way_number", "MUTANT_LIGHT_NUMBER_KEPT"}, {"body_last_way_new", "MUTANT_NEW_LIGHT_TODAY"}, {"body_last_way_place", "CONTROL_SURFACE_PLACE"}};
+    const std::map<std::string, std::string> wrong = {{"body_last_way_today", "MUTANT_LAST_PLACE_TODAY"}, {"body_last_way_number", "MUTANT_LIGHT_NUMBER_KEPT"}, {"body_last_way_new", "MUTANT_NEW_LIGHT_TODAY"}, {"body_last_way_place", "CONTROL_SURFACE_PLACE"}, {"body_last_way_pieces", PLACES_TODAY}, {"body_last_way_lights", LIGHTS_WITH_SCENE}};
     if (part == "body_last_way_unit") return Ways("T-2 a marching unit", Unit(), "");
     if (part == "body_last_way_eye") return Ways("T-2c an eye that moves", Walk(true), "");
     if (part == "body_last_way_step") return Ways("T-2c an eye that moves", Walk(true), "MUTANT_LAST_STEP_0");
@@ -181,6 +183,11 @@ class LastSceneLight {
       walk.cells = part == "body_last_way_cells";
       walk.name = walk.cells ? "last_cells" : "last_torch";
       return Ways(walk.cells ? "T-2 a walking box, lamps as spheres, torch cells' picks" : "T-2 a walking box, lamps as spheres", walk, "");
+    }
+    // Each look as built, then as if last frame's scene had it whole, or not at all.
+    for (const auto& [look, name, word, faulty] : LOOKS) {
+      const std::string own = std::format("body_last_way_{}", word);
+      if (part == own || part == own + "_fault") return Ways(std::format("T-2 {}", name), Walk(false, look), part == own ? "" : faulty, look == ClusterLook::CARD ? 2 : 3);
     }
     const auto fault = wrong.find(part);
     return fault != wrong.end() && Ways("T-2 a walking box", Walk(false), fault->second);
@@ -222,6 +229,19 @@ class LastSceneLight {
     bool there, anew, through_leaf, back, cluster;
   };
 
+  struct Look {
+    ClusterLook look;
+    const char* name;
+    const char* part;
+    const char* fault;
+  };
+  static constexpr const char* CUT_STANDS = "MUTANT_LAST_CUT_STANDS";
+  static constexpr const char* LEAVES_SOLID = "MUTANT_LAST_LEAVES_SOLID";
+  static constexpr const char* CARDS_GONE = "MUTANT_LAST_CARDS_GONE";
+  static constexpr std::array<Look, 3> LOOKS = {{{ClusterLook::CUT, "a cut soldier", "cut", CUT_STANDS},
+                                                 {ClusterLook::LEAVES, "a masked plant that moves", "leaves", LEAVES_SOLID},
+                                                 {ClusterLook::CARD, "a flat soldier's card", "card", CARDS_GONE}}};
+
   static constexpr uint32_t FRAMES = 14;
   static constexpr uint32_t BUILDS_NONE = 6;
   static constexpr uint32_t MISSES_LAST = 10;
@@ -244,13 +264,17 @@ class LastSceneLight {
   static Moment Lit(uint32_t number, const PictureCamera& camera) {
     return {.camera = camera, .lamps_moved = {static_cast<float>(0.05 * (number - (number >= MISSES_LAST ? 1. : 0.))), 0.f, 0.f}, .lamps_turned = (number & 1u) != 0};
   }
-  static View Walk(bool from_eye) {
-    return {.name = from_eye ? "last_eye" : "last_walk", .at = [from_eye](uint32_t number) {
+  // The card stands 4 m wide and high: as small as the others it takes light from a pixel in a thousand, and its planted fault would not show.
+  static View Walk(bool from_eye, ClusterLook look = ClusterLook::SOLID) {
+    return {.name = (look != ClusterLook::SOLID) ? std::format("last_look_{}", static_cast<uint32_t>(look)) : (from_eye ? "last_eye" : "last_walk"), .at = [from_eye, look](uint32_t number) {
               const double time = Time(number);
               Moment moment = Lit(number, Camera(from_eye ? 0.3 * time : 0.));
               const double along = 0.023 * time * std::sqrt(0.5);
               moment.bodies = {Placed(0, {2. - along, 0., 2. + along}, BOX_SIZE)};
-              moment.cluster = Placed(99, {-5. + (0.05 * time), 0., 1.}, {1.5, 1.5, 1.5});
+              const double size = (look == ClusterLook::CARD) ? 4. : 1.5;
+              moment.cluster = Placed(99, {-5. + (0.05 * time), 0., 1.}, {size, size, size});
+              moment.look = look;
+              moment.step = static_cast<uint32_t>(time);
               return moment;
             }, .from_eye = from_eye, .builds_none = BUILDS_NONE, .misses_last = MISSES_LAST};
   }
@@ -270,7 +294,7 @@ class LastSceneLight {
 
   // `seen` for every pixel with a kept path of the frames from JUDGED_FROM on, the kernels with `fault`.
   bool Each(const View& view, const std::string& fault, uint32_t start, uint32_t frames, const std::function<void(uint32_t, const Rows&)>& seen, Setting setting = Setting::UNBIASED, bool last_scene = true) {
-    Form form = {.name = "anew_told", .setting = setting, .no_word = true, .module_defines = {"PT_BODY_POINTS=3", std::format("PLACED_TRIANGLES={}u", stage_->Shown()->ClusterTriangle())}, .temporal_pass = "..\\..\\..\\..\\test\\tw_rt_pt_reuse\\last_scene.hlsl", .last_scene = last_scene};
+    Form form = {.name = "anew_told", .setting = setting, .no_word = true, .module_defines = {"PT_BODY_POINTS=3"}, .temporal_pass = "..\\..\\..\\..\\test\\tw_rt_pt_reuse\\last_scene.hlsl", .last_scene = last_scene};
     if (!fault.empty()) {
       form.module_defines.push_back(fault);
     }
@@ -282,6 +306,20 @@ class LastSceneLight {
       form.module_defines.emplace_back("MUTANT_KEEP_AGE");
     }
     form.changes = changes_;
+    // A planted fault: last frame's records by today's places, so a cluster's corners of today.
+    if (fault == PLACES_TODAY) {
+      form.changes = {{"rt_scene.hlsli", "  if (pt_asks_last) return places_last.Load2(index * 8u);\n", ""}};
+    }
+    // Last frame's scene as before it was asked whole: its cuts and alpha tests answered without its corners, its boxes passed.
+    const std::string asks_last = "#if defined(PT_LAST_SCENE_BUILD)\n  if (pt_asks_last) return {};\n#endif\n";
+    const std::map<std::string, std::pair<std::string, std::string>> stops = {
+        {CUT_STANDS, {"bool StandsAt(uint3 fourth, bool leaf, float2 barycentrics) {\n", "true"}},
+        {LEAVES_SOLID, {"bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {\n", "true"}},
+        {CARDS_GONE, {"uint CardRayFlags() {\n", "RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES"}}};
+    if (const auto stop = stops.find(fault); stop != stops.end()) {
+      const auto& [line, answer] = stop->second;
+      form.changes = {{"rt_scene.hlsli", line, line + std::vformat(asks_last, std::make_format_args(answer))}};
+    }
     if (fault == HAZE_FORGOTTEN) {
       form.changes = {{"rt_pt_reservoir.hlsli", "throughput *= FogBetween(from.position, surface_point.position, false).left;", ""}};
     }
@@ -298,7 +336,7 @@ class LastSceneLight {
   }
 
   // Several starts as built: few paths are joined further on, where the first surface is too near.
-  bool Ways(const std::string& what, const View& view, const std::string& fault) {
+  bool Ways(const std::string& what, const View& view, const std::string& fault, size_t classes = 3) {
     Tally ways;
     Tally factors;
     Tally fresh;   // T-2n: this frame's new paths that last frame's scene has too
@@ -330,14 +368,14 @@ class LastSceneLight {
       }
     };
     bool ran = true;
-    for (uint32_t start = 0; ran && start < (fault.empty() ? 10u : 1u); ++start) ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, start, FRAMES, seen);
+    for (uint32_t start = 0; ran && start < (fault.empty() ? 16u : 1u); ++start) ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, start, FRAMES, seen);
     if (!ran) return false;
     std::string by_frame;
     for (uint32_t number = JUDGED_FROM; number < FRAMES; ++number) by_frame += std::format(" {}", off[number]);
     // Each wrong build has to miss the row it is about.
     const bool of_way = fault != "MUTANT_NEW_LIGHT_TODAY" && fault != "CONTROL_SURFACE_PLACE" && fault != "MUTANT_LIGHT_NUMBER_KEPT";
     if (of_way) {
-      Check(fault.empty() ? Whole(ways, 3) : Missed(ways), std::format("{} {}: the kept path's way back against its stored target:{}{} off in frames {} up:{}", what, fault, Told(ways), Told(factors), JUDGED_FROM, by_frame));
+      Check(fault.empty() ? Whole(ways, classes) : Missed(ways), std::format("{} {}: the kept path's way back against its stored target:{}{} off in frames {} up:{}", what, fault, Told(ways), Told(factors), JUDGED_FROM, by_frame));
     }
     if (fault.empty() || fault == "MUTANT_NEW_LIGHT_TODAY") {
       Check(fault.empty() ? Whole(fresh, 3) : Missed(fresh), std::format("{} {}: T-2n, the new path there and back:{}", what, fault, Told(fresh)));

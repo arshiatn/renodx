@@ -33,14 +33,14 @@ uint BodyLast(uint now) {
 }
 
 // Which of `scene_instances` and which header word the scene a path asks has. Where nothing was built anew since the last trace, last
-// frame's scene is this one, and the other set the one before it.
-#if defined(PT_LAST_SCENE_BUILD) && !defined(MUTANT_LAST_PLACE_TODAY)
-#define BODY_ROWS(today) ((pt_asks_last && !BODIES_SAME_SCENE) ? 1u - (today) : (today))
+// frame's scene is this one (PtTemporalShift asks today's then), and the other set the one before it.
+#if defined(PT_LAST_TABLES) && !defined(MUTANT_LAST_PLACE_TODAY)
+#define BODY_ROWS(today) (pt_asks_last ? 1u - (today) : (today))
 #else
 #define BODY_ROWS(today) (today)  // MUTANT_LAST_PLACE_TODAY, tests only: today's rows for last frame's
 #endif
-#if defined(PT_LAST_SCENE_BUILD)
-#define BODY_FIRST_CLUSTER_WORD ((pt_asks_last && !BODIES_SAME_SCENE) ? BODY_MAP_FIRST_CLUSTER_RECORD_LAST : BODY_MAP_FIRST_CLUSTER_RECORD)
+#if defined(PT_LAST_TABLES)
+#define BODY_FIRST_CLUSTER_WORD (pt_asks_last ? BODY_MAP_FIRST_CLUSTER_RECORD_LAST : BODY_MAP_FIRST_CLUSTER_RECORD)
 #else
 #define BODY_FIRST_CLUSTER_WORD BODY_MAP_FIRST_CLUSTER_RECORD
 #endif
@@ -92,7 +92,7 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
   float3 v0;
   float3 v1;
   float3 v2;
-  SCENE_CORNERS(record, primitive, v0, v1, v2);
+  TriangleCorners(record, primitive, v0, v1, v2);
   body_primitive = primitive;
   const float2 barycentrics = BodyPoint(hit.z);
   precise const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
@@ -129,5 +129,32 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
   return !((hit.x & BODY_CLUSTER) != 0u && GarbageTriangle(v0, v1, v2, MAX_PART)) && area > 0.f && area < 1.0e30f
          && (!MayBeCut(held) || StandsAt(TriangleUvs(record, primitive), ((held.z >> 16) & RECORD_MASKED) != 0u, barycentrics));
 }
+
+#if PT_BODY_POINTS == 3
+// Last frame's place of this scene's point `hit` (BodyPlace's words) less today's: the same corners' weights at both, for the ray's own place
+// differs from the kept weights' by their rounding, and a wide standing triangle would seem to move. 0 where last frame's scene is not known, or did not
+// have the triangle there [NV: RTXDI FullSample SceneGeometry.hlsli:89-98 takes today's vertices then], or a cut took the point [OURS: the
+// same rule; no cut there].
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:229 (prevWorldSpacePosition - worldSpacePosition).
+float3 BodyStep(uint3 hit, uint geometry) {
+  if ((g_Const.flags & PT_LAST_SCENE) == 0u || BODIES_SAME_SCENE) return 0.f;
+#if defined(MUTANT_PSR_BODY_TODAY)
+  const uint last = (BodyLast(hit.x) >= BODY_STILL) ? BODY_STILL : hit.x;  // tests only: today's number asked of last frame's scene
+#elif defined(MUTANT_PSR_NEW_STANDS)
+  const uint last = (BodyLast(hit.x) == BODY_NONE) ? hit.x : BodyLast(hit.x);  // tests only: a new body taken for the one that had its number
+#else
+  const uint last = BodyLast(hit.x);
+#endif
+  if (last >= BODY_STILL) return 0.f;
+  float3 place, last_place, normal;
+  float area, error_scale;
+  uint record;
+  if (!BodyPlace(hit, geometry, false, place, normal, area, record, error_scale)) return 0.f;
+  pt_asks_last = true;
+  const bool stood = BodyPlace(uint3(last, hit.yz), geometry, false, last_place, normal, area, record, error_scale);
+  pt_asks_last = false;
+  return stood ? (last_place - place) : 0.f;
+}
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_BODY_PLACE_HLSLI_

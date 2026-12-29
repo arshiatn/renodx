@@ -42,6 +42,9 @@ struct PtPsr {
   float length;          // from the pixel's surface to the recorded one, the whole way (metres)
   float3x3 mirror;       // v as the mirrors show it: mul(mirror, v)
   float3 normal;
+#if defined(PT_BODY_POINTS) && PT_BODY_POINTS == 3
+  float3 moved;          // last frame's place of what they show less today's, as they show it (metres)
+#endif
   float roughness;
   uint albedo;
   uint specular_albedo;

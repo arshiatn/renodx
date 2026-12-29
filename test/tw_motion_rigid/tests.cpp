@@ -3917,6 +3917,7 @@ static void TestSoldierNumbers() {
     bool battle_sea = false;       // drawn between the soldiers
     bool sea_alone = false;        // and nothing else
     bool other_triangles = false;  // the passes are told other triangles than the drawn ones in five frames, from the third on (the first with a last frame)
+    bool bodies = false;           // the rays are told who is who before each frame's end (WriteBodies)
   };
   struct Seen {
     std::vector<std::vector<uint8_t>> pictures;  // the last frame's colours, depth, motion, its depth
@@ -3960,6 +3961,9 @@ static void TestSoldierNumbers() {
     UINT most_refused = 0;            // frames in a row whose triangles the live check refused
     size_t view_depths = 0;           // the last frame's pixels with a view depth beside the word (`view_depth`)
     size_t view_depths_apart = 0;     // more than 1 mm from the drawn depth's, or one where nothing with motion was drawn
+    size_t bodies_known = 0;          // `bodies`: soldiers whose record of the frame before must be named
+    size_t bodies_wrong = 0;          // another record, none, or a draw told another first record than its own
+    std::string bodies_text;          // the wrong ones, named
   };
 
   const auto run = [&](const Run& arm) {
@@ -3979,6 +3983,10 @@ static void TestSoldierNumbers() {
     shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
     shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
     shaders.soldiers = arm.soldiers;
+#if !defined(MOTION_RIGID_BASE)
+    const auto answers_code = CompileFile("body_answers.cs_5_0");
+    if (arm.bodies) shaders.body_answers_shader = answers_code;
+#endif
     if (arm.battle_sea) shaders.sea_pixels_shader = hosts[BATTLE_SEA].sea_pixels_code;
     om::internal::drawn_motion_format.store(arm.half ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
     om::internal::drawn_depth_format.store(arm.view_depth ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT);
@@ -4115,6 +4123,11 @@ static void TestSoldierNumbers() {
       seen.bindings_apart += WrongComputeSlots(game_slots);
       BindComputeSlots({});
     };
+    std::array<std::map<size_t, uint32_t>, 2> body_records;  // `bodies`: each soldier's record, this frame and the last
+    constexpr D3D11_TEXTURE2D_DESC ANSWERS_DESC = {.Width = 1024, .Height = 384, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {1, 0}, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    ComPtr<ID3D11Texture2D> body_texture;
+    ComPtr<ID3D11UnorderedAccessView> body_uav;
+    Require(SUCCEEDED(device->CreateTexture2D(&ANSWERS_DESC, nullptr, body_texture.GetAddressOf())) && SUCCEEDED(device->CreateUnorderedAccessView(body_texture.Get(), nullptr, body_uav.GetAddressOf())), "the answers");
     for (int frame = 0; frame < arm.frames; ++frame) {
       if (frame == arm.bytes_from) {
         tell(reshade::api::pipeline_subobject_type::vertex_shader, reshade::api::pipeline_stage::vertex_shader, SOLDIER.hash, hosts[UNITS].game_shader.Get(), hosts[UNITS].game_code);
@@ -4255,6 +4268,13 @@ static void TestSoldierNumbers() {
           context1->VSGetConstantBuffers1(om::internal::RECORD_SLOT, 1, bound_record.GetAddressOf(), &first, &count);
           if (numbered) {
             const auto& entry = soldiers.draws.back();
+#if !defined(MOTION_RIGID_BASE)
+            if (arm.bodies) {
+              const auto body = om::TakeBodyRecord(indices.Get(), INDEX_OFFSET, command.arguments);
+              seen.bodies_wrong += (body.first == entry.first_record && body.frame == om::internal::BodyFrame(frame_number) ? 0u : 1u);
+              for (UINT index = hidden; index < instances; ++index) body_records[0][thing - instances + index] = body.first + index;
+            }
+#endif
             const bool primitive = entry.number == twattila::soldier_motion::NumberForm::PRIMITIVE;
             const auto version = std::ranges::find_if(soldiers.shaders->versions, [&](const auto& known) {
               const auto& [of, made] = known;
@@ -4290,6 +4310,10 @@ static void TestSoldierNumbers() {
         context->DrawIndexedInstanced(6, instances, first_index, base_vertex, first_instance);
         if (by_the_games) context->GSSetShader(nullptr, nullptr, 0);
       };
+      write_page(0, 1.f + static_cast<float>(frame));
+      if (frame == 0) write_page(1, 100.f);  // rests from here on
+      draw_other(RIGID);
+      // Behind the first moving draw, which makes the add-on's passes: a table before them is dropped (SetSoldierKeys).
       if (arm.keys && !(arm.last_at_rest && last_frame)) {
         namespace plugin = twattila::attila64_plugin;
         constexpr uint32_t WHO = 512;  // more than the frame's things
@@ -4311,9 +4335,6 @@ static void TestSoldierNumbers() {
         }
         om::SetSoldierKeys(table_frame, keys, std::vector<std::array<float, 4>>(WHO, {-0.02f, 0.f, 0.f, (frame == 0 ? 0.f : 1.f)}));
       }
-      write_page(0, 1.f + static_cast<float>(frame));
-      if (frame == 0) write_page(1, 100.f);  // rests from here on
-      draw_other(RIGID);
       draw_soldiers(0, 5, 0, 0);
       draw_soldiers(0, 3, 0, 1);
       draw_soldiers(0, 2, 1, 0, true, false, UNITS, Special::TWIN);
@@ -4368,6 +4389,29 @@ static void TestSoldierNumbers() {
         constexpr std::array<uint8_t, sizeof(vertices)> NOTHING = {};
         context->UpdateSubresource(mesh.Get(), 0, nullptr, NOTHING.data(), 0, 0);
       }
+#if !defined(MOTION_RIGID_BASE)
+      if (arm.bodies) {
+        BindComputeSlots(game_slots);
+        const auto told = om::WriteBodies(context.Get(), frame_number, body_uav.Get());
+        seen.bindings_apart += WrongComputeSlots(game_slots);
+        BindComputeSlots({});
+        seen.bodies_wrong += (told.frame == om::internal::BodyFrame(frame_number) && told.soldiers_now != 0 && (told.soldiers_last != 0) == (frame != 0) ? 0u : 1u);
+        const auto bytes = ReadTexture(body_texture.Get(), 4);
+        // The plugin's numbers name a soldier from his second frame on. By place (soldier_past.hlsli SOLDIER_SEEN) one who moves is known from
+        // his third: a record only seen, without a velocity, is found by nothing but the same rows, and its guesses are made in the second.
+        const bool known = frame >= (arm.keys ? 1 : 2);
+        for (const auto& [soldier, record] : body_records[0]) {
+          const auto before = body_records[1].find(soldier);
+          uint32_t word = 0;
+          std::memcpy(&word, &bytes[size_t{record} * 4], 4);
+          const uint32_t right = (known && before != body_records[1].end() ? before->second + 1 : 0u);
+          seen.bodies_known += (right != 0 ? 1u : 0u);
+          seen.bodies_wrong += (word == right ? 0u : 1u);
+          if (word != right) seen.bodies_text += std::format(" [frame {}, soldier {}, record {}: 0x{:X} for 0x{:X}]", frame, soldier, record, word, right);
+        }
+        body_records[1] = std::exchange(body_records[0], {});
+      }
+#endif
       if (arm.readers != Run::Readers::LATE) EndFrame();
       if (arm.other_triangles && frame >= 2 && frame <= 6) {
         for (auto& draw : objects.soldiers.draws) ++draw.base_vertex;
@@ -4833,6 +4877,8 @@ static void TestSoldierNumbers() {
                            Run{.name = "the upscaler alone reads, SV_PrimitiveID while NVIDIA's shader has no answer", .soldiers = passes_no_answer_yet},
                            Run{.name = "the upscaler alone reads, behind NVIDIA's fast geometry shader", .soldiers = passes_by_nvidia, .wait_checked = true},
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
+                           Run{.name = "the rays told who is who", .soldiers = passes_by_vertex, .bodies = true},
+                           Run{.name = "the rays told who is who, by the plugin's numbers", .soldiers = passes_by_primitive, .keys = true, .bodies = true},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
                            Run{.name = "a reader in the middle, the view depth beside the depth", .soldiers = passes_by_geometry, .view_depth = true, .readers = Run::Readers::MIDDLE},
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},
@@ -4890,6 +4936,9 @@ static void TestSoldierNumbers() {
           ++others;
           others_apart += (std::memcmp(&seen.pictures[5][at * 4], &today.pictures[5][at * 4], 4) != 0 || std::memcmp(&seen.pictures[4][at * 8], &today.pictures[4][at * 8], 8) != 0 ? 1u : 0u);
         }
+      }
+      if (arm.bodies) {
+        Check(seen.bodies_known != 0 && seen.bodies_wrong == 0, "T-BODIES the soldiers, " + arm.name, std::format("{} soldiers to be known again, {} wrong{}", seen.bodies_known, seen.bodies_wrong, seen.bodies_text.substr(0, 1500)));
       }
       if (arm.keys) {
         const Seen drawn = run({.name = "the game's own draws", .motion = false, .last_at_rest = arm.last_at_rest, .step = STEP});
@@ -6102,6 +6151,9 @@ static void TestPortrait() {
 #include "./cards.hpp"
 #include "./sky.hpp"
 #include "./provoking.hpp"
+#if !defined(MOTION_RIGID_BASE)  // run.ps1 -Base: an older object_motion.hpp tells no bodies
+#include "./bodies.hpp"
+#endif
 
 int main(int argc, char** argv) try {
   Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts] [0xDF98CBDF's folder] [control [its scene]]");
@@ -6163,6 +6215,9 @@ int main(int argc, char** argv) try {
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"scale", TestScale}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
       {"surface", TestSurfaces}, {"portrait", TestPortrait}, {"dump", TestDump}, {"sky", sky::Test}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
+#if !defined(MOTION_RIGID_BASE)
+      {"bodies", bodies::Test},
+#endif
   };
   if (only != "all") {
     std::vector<std::string> names;

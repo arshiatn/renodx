@@ -120,12 +120,21 @@ $Controls = @(
   # D: what has more triangles than a cluster in a row, as before; E: past the end a rope joins a capture that goes on telling its own size.
   @{ Name = 'over_85_size_stays'; Cases = 'DE'; Texts = @('&& triangles / draw_instances <= UINT16_MAX)', '&& triangles / draw_instances <= (PLANTED(over_85_size_stays) ? 85u : UINT16_MAX))') }
   # E: the last frame's other captures keep no room.
+  # F: a record's number + 1; a shadow map's draw asked; draws joined whatever their records.
+  @{ Name = 'body_number_on'; Cases = 'F'; Texts = @('bodies->back() = body.first;', 'bodies->back() = body.first + (PLANTED(body_number_on) ? 1u : 0u);') }
+  @{ Name = 'body_of_a_cascade'; Cases = 'F'; Texts = @('if ((dynamic || placed) && !cascade_draw && bodies_wanted', 'if ((dynamic || placed) && (PLANTED(body_of_a_cascade) || !cascade_draw) && bodies_wanted') }
+  @{ Name = 'bodies_joined'; Cases = 'F'; Texts = @('&& first_body == (last_body == dlaa_bridge::RT_NO_BODY ? last_body : last_body + last->instances)) {', '&& (PLANTED(bodies_joined) || first_body == (last_body == dlaa_bridge::RT_NO_BODY ? last_body : last_body + last->instances))) {') }
   @{ Name = 'others_unasked'; Cases = 'E'; Texts = @('runtime.size_captures + runtime.other_captures + (runtime.other_captures / 8) >= dlaa_bridge::RT_CAPTURES;', '(!PLANTED(others_unasked) && runtime.size_captures + runtime.other_captures + (runtime.other_captures / 8) >= dlaa_bridge::RT_CAPTURES);') }
 )
 $switches = @($Controls | Where-Object { $_.Texts })
 if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
 if ($Exchange) { $Controls = @($Controls | Where-Object { $_.Part -eq 'exchange' }) }
-if ($Only) { $Controls = @($Controls | Where-Object { $_.Name -in $Only }) }
+if ($Only) {  # powershell -File hands a list over as one word
+  $Only = @($Only -split ',')
+  $unknown = @($Only | Where-Object { $_ -notin $Controls.Name })
+  if ($unknown) { throw "no planted fault here: $($unknown -join ', ')" }
+  $Controls = @($Controls | Where-Object { $_.Name -in $Only })
+}
 if ($NoControls) { $Controls = @() }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 # The tree's exe, then the faults': its own copy of the folder's headers first (rt_scene.hpp includes rt_core.hpp beside it). One after the other: each

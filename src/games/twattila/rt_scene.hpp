@@ -589,6 +589,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
                             || settings.local_lights;
   aa->places = keeps_places ? ((settings.reflections && settings.water_reflections) ? 3u : 2u) : 1u;
   aa->fog_march = settings.fog_shadows && settings.fog_light;
+  aa->bodies = settings.unified || settings.bounce_pt;  // ReSTIR PT keeps its paths on what moves
   // Torch light for smoke, in cells of the last trace's render size: another size makes the set again. With the inputs at the render
   // size, in cells of the frame to come (anti_aliasing PrepareBridge).
   aa->volume_cells = {};
@@ -654,6 +655,8 @@ inline const Host TW_HOST = {
     .moving_indexed = [](ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawIndexedArguments& arguments) {
       return object_motion::MovingMesh(object_motion::MeshKey(index_buffer, index_offset, arguments));
     },
+    .body_record = object_motion::TakeBodyRecord<renodx::utils::command_action::DrawArguments>,
+    .body_record_indexed = object_motion::TakeBodyRecord<renodx::utils::command_action::DrawIndexedArguments>,
     .moving_known = object_motion::Active,
     .main_view = frame_history::MainViewport,
     .rewrite_guides = anti_aliasing::RewriteGuides,

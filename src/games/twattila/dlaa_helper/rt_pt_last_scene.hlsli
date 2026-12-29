@@ -107,9 +107,17 @@ void PtTemporalShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RT
 #endif
   pt_before = path;
   pt_put_back = true;
-  pt_asks_last = true;
+  // Nothing built anew since the last frame: its scene is today's [NV: Falcor@759aad0:Source/Falcor/Scene/Scene.cpp:3888-3892 hands out today's
+  // top level then], by today's records and rows, from today's eye. The path's light has last frame's number even so.
+#if defined(MUTANT_LIGHTS_WITH_SCENE)
+  pt_last_lights = !BODIES_SAME_SCENE;  // tests only: that number asked of today's list
+#else
+  pt_last_lights = true;
+#endif
+  pt_asks_last = !BODIES_SAME_SCENE;
 #if !defined(MUTANT_LAST_STEP_0)
-  if (trace_step.w != 0.f) pt_last_step = trace_step.xyz;
+  if (history_step.w != 0.f) pt_lights_step = history_step.xyz;
+  if (pt_asks_last && trace_step.w != 0.f) pt_last_step = trace_step.xyz;
 #endif
   PT_NOTE(last_receiver, surface)
   if (PtToLastFrame(path)) PtShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data);
@@ -120,6 +128,7 @@ void PtTemporalEnd(inout RTXDI_PTReservoir reservoir, float numerator, float den
   if (pt_put_back) reservoir = pt_before;
   PT_NOTE(way_back, numerator)
   pt_asks_last = false;
+  pt_last_lights = false;
   pt_way_back_known = false;
   RTXDI_FinalizePTResampling(reservoir, numerator, denominator);
 }
