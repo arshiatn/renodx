@@ -357,8 +357,8 @@ $mutants = @(
   @{ N = 168; Gate = 29; File = 'rt_core.hpp'; What = 'told while real torches light the view from outside'; Anchor = '(torch_real && tw_unified_mutant != 168)'
      Edit = '(torch_real && tw_unified_mutant != 168)' },
   # Gates 30 and 31: Attila 64's program alone. 130: who reads the list (WIRING).
-  @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '.lights_for_smoke = !ListedWhole(runtime.settings),'
-     Edit = '.lights_for_smoke = (tw_unified_mutant == 130 ? !runtime.settings.all_lights : !ListedWhole(runtime.settings)),' },
+  @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '.lights_for_smoke = !whole_list,'
+     Edit = '.lights_for_smoke = (tw_unified_mutant == 130 ? !runtime.settings.all_lights : !whole_list),' },
   @{ N = 131; Gate = 30; File = 'rt_scene.hpp'; What = 'the row Half stays Half'; Anchor = ' || settings.bounce_pt_full);'
      Edit = ' || (settings.bounce_pt_full && tw_unified_mutant != 131));' },
   @{ N = 132; Gate = 30; File = 'rt_core.hpp'; What = 'its sky by rays of its own'; Anchor = '&& !bounce_pt && (own_sky_rays'

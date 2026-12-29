@@ -95,8 +95,8 @@ $mutants = @(
      Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, ray_reconstruction))' },
   @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u)'
      Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u)' },
-  @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not sent'; Anchor = 'native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);'
-     Edit = 'if (tw_host_mutant != 35) native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);' },
+  @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not filled'; Anchor = '      objects.light_table.Fill(native, listed_lights);'
+     Edit = "      static std::vector<dlaa_bridge::RtLight> last_lights;`n      const std::vector<dlaa_bridge::RtLight> filled = (tw_host_mutant == 110 ? last_lights : listed_lights);`n      last_lights = listed_lights;`n      if (tw_host_mutant != 35) objects.light_table.Fill(native, filled);" },
   @{ N = 36; Gate = 17; File = 'rt_core.hpp'; What = 'the place table left bound'; Anchor = 'native->PSSetShaderResources(60, 1, &no_mask);'
      Edit = 'if (tw_host_mutant != 36) native->PSSetShaderResources(60, 1, &no_mask);' },
   @{ N = 37; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not bound'; Anchor = 'native->PSSetShaderResources(60, 1, &table);'
@@ -227,7 +227,15 @@ $mutants = @(
   @{ N = 98; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides stop at 0.32 beside the game''s own torch look'; Anchor = 'aa->game_shine = settings.local_lights && !settings.reflections &&'
      Edit = 'aa->game_shine = tw_host_mutant != 98 && (settings.local_lights || tw_host_mutant == 100) && (!settings.reflections || tw_host_mutant == 99) &&' },
   @{ N = 99; Gate = 19; What = 'rule 6: the torches'' width in the guide of the rays'' reflections' },
-  @{ N = 100; Gate = 19; What = 'rule 6: the torches'' width where the rays do not light them' }
+  @{ N = 100; Gate = 19; What = 'rule 6: the torches'' width where the rays do not light them' },
+  @{ N = 110; Gate = 17; What = 'the place table of the last frame''s list' },
+  @{ N = 111; Gate = 17; File = 'rt_core.hpp'; What = 'the trace''s passes under the game''s predicate'
+     Anchor = "  const PredicateOff predicate_off(native);`n  runtime.trace_asked = true;"
+     Edit = "  std::optional<PredicateOff> predicate_off;`n  if (tw_host_mutant != 111) predicate_off.emplace(native);`n  runtime.trace_asked = true;" },
+  @{ N = 112; Gate = 17; File = 'rt_core.hpp'; What = 'the whole list sent without a place table'; Anchor = '    whole_list = false;'
+     Edit = '    if (tw_host_mutant != 112) whole_list = false;' },
+  @{ N = 113; Gate = 17; File = 'rt_core.hpp'; What = 'a place table for the smoke''s list'; Anchor = 'const bool listed = whole_list && !listed_lights.empty()'
+     Edit = 'const bool listed = (whole_list || tw_host_mutant == 113) && !listed_lights.empty()' }
 )
 # Not mutants: what the tests hold still, off unless a gate says so.
 $switches = @(

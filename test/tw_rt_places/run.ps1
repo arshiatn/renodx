@@ -36,7 +36,7 @@ $mutants = @(
   @{ N = 10; Gates = 'F'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the fog''s mark never taken away'
      Anchor = '    if (runtime.fog_numbers_frame != UINT64_MAX && runtime.fog_numbers_frame + 1 < runtime.frame) {'; Edit = '    if (tw_places_mutant != 10 && tw_places_mutant != 12 && runtime.fog_numbers_frame != UINT64_MAX && runtime.fog_numbers_frame + 1 < runtime.frame) {' },
   @{ N = 11; Gates = 'F'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the game''s predicate skips the mark''s end'
-     Anchor = "      // The game's predicate would skip an update too: this one is not asked for again.`n      const PredicateOff predicate_off(native);"; Edit = '      std::optional<PredicateOff> predicate_off; if (tw_places_mutant != 11) predicate_off.emplace(native);' },
+     Anchor = "  const PredicateOff predicate_off(native);`n  runtime.trace_asked = true;"; Edit = "  std::optional<PredicateOff> predicate_off;`n  if (tw_places_mutant != 11) predicate_off.emplace(native);`n  runtime.trace_asked = true;" },
   @{ N = 12; Gates = 'F'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the mark taken away behind the request'
      Anchor = '  const bool traced = dlaa_bridge::TraceScene(native, request);'
      Edit = @(

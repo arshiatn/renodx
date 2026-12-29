@@ -5,130 +5,96 @@
 
 #pragma once
 
-// The place table's maker (rt_light_table.h: what it is, its layout). No D3D11 call: the caller uploads Words().
+// The place table's buffers and passes (rt_light_table.h: what it is, its layout).
 
-#include <algorithm>
+#include <d3d11.h>
+#include <wrl/client.h>
+
 #include <array>
-#include <bit>
-#include <cassert>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <ranges>
-#include <vector>
+#include <span>
+#include <utility>
 
-#include "./dlaa_helper/rt_light_list.hpp"
-#include "./rt_light_match.h"
+#include "./compute_bindings.hpp"
+#include "./dlaa_bridge.h"
 #include "./rt_light_table.h"
 
 namespace twattila::light_table {
 
-inline constexpr uint32_t MAX_LIGHTS = 32768;  // the list's room (rt_light_list.hpp MAX_LISTED_TORCHES)
-// A torch touches at most 8 cells.
-inline constexpr size_t MAX_BYTES = RT_LIGHT_TABLE_HEADER_BYTES + (size_t{RT_LIGHT_TABLE_BUCKETS} * 4) + (size_t{MAX_LIGHTS} * 8 * 4) + (size_t{MAX_LIGHTS} * 16);
-static_assert(MAX_LIGHTS * 8 <= RT_LIGHT_TABLE_FIRST_MASK + 1);
+static_assert(RT_LIGHT_TABLE_TORCHES == dlaa_bridge::RT_LISTED_LIGHTS && RT_LIGHT_TABLE_LISTED_BYTES == sizeof(dlaa_bridge::RtLight));
+static_assert(offsetof(dlaa_bridge::RtLight, place) == 0 && offsetof(dlaa_bridge::RtLight, reach) == 12);
+static_assert(RT_LIGHT_TABLE_TORCHES * 8 <= RT_LIGHT_TABLE_FIRST_MASK + 1 && RT_LIGHT_TABLE_BUCKETS == RT_LIGHT_TABLE_BLOCK * RT_LIGHT_TABLE_BLOCK);
 
-// The table is made again only when a torch is new or gone, or moved farther than this (metres); the shaders don't ask its reach.
-// [The distance: RTX Remix's for a light that only shook. OURS: that the table has such a room at all; together with what a torch
-// moves in the records' few frames it stays inside the shaders' 0.25 m.]
-inline constexpr float MADE_AGAIN_DISTANCE = dlaa_helper::SHAKEN_LIGHT_DISTANCE;
+struct CardTable {
+  Microsoft::WRL::ComPtr<ID3D11Buffer> table;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> table_view;  // null: no table on this device
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> table_uav;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> work;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> work_uav;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> list;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> list_view;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
+  bool tried = false;
 
-class LightTable {
- public:
-  // `lights`: xyz, w the reach, the frame's whole list, at most MAX_LIGHTS. True: Words() changed and has to go to the card.
-  template <std::ranges::input_range Lights>
-  bool Update(const Lights& lights) {
-    now_.clear();
-    for (const std::array<float, 4>& light : lights) {
-      // One that is no place at all matches no draw; farther out a float has no centimetres left.
-      const bool usable = std::ranges::all_of(light, [](float value) { return std::abs(value) < 1.e5f; });
-      if (usable) now_.push_back(light);
-    }
-    assert(now_.size() <= MAX_LIGHTS);
-    if (!words_.empty() && Holds()) return false;
-
-    lights_ = now_;
-    const auto count = static_cast<uint32_t>(lights_.size());
-    // How many entries each bucket gets, then where each starts, then the entries.
-    counts_.assign(RT_LIGHT_TABLE_BUCKETS, 0);
-    size_t entries = 0;
-    for (const auto& light : lights_) {
-      ForBuckets(light, [&](uint32_t bucket) {
-        if (counts_[bucket] == RT_LIGHT_TABLE_COUNT_MAX) return;
-        ++counts_[bucket];
-        ++entries;
-      });
-    }
-    const size_t first_entry = (RT_LIGHT_TABLE_HEADER_BYTES / 4) + RT_LIGHT_TABLE_BUCKETS;
-    const size_t first_light = first_entry + entries;
-    words_.assign(first_light + (size_t{count} * 4), 0);
-    words_[0] = static_cast<uint32_t>(first_light * 4);
-    words_[1] = count;
-    uint32_t* const buckets = words_.data() + (RT_LIGHT_TABLE_HEADER_BYTES / 4);
-    uint32_t next = 0;
-    for (uint32_t bucket = 0; bucket < RT_LIGHT_TABLE_BUCKETS; ++bucket) {
-      if (counts_[bucket] != 0) buckets[bucket] = next;
-      next += counts_[bucket];
-    }
-    for (uint32_t index = 0; index < count; ++index) {
-      ForBuckets(lights_[index], [&](uint32_t bucket) {
-        const uint32_t filled = buckets[bucket] >> RT_LIGHT_TABLE_COUNT_SHIFT;
-        if (filled == RT_LIGHT_TABLE_COUNT_MAX) return;
-        words_[first_entry + (buckets[bucket] & RT_LIGHT_TABLE_FIRST_MASK) + filled] = index;
-        buckets[bucket] += 1u << RT_LIGHT_TABLE_COUNT_SHIFT;
-      });
-      for (size_t part = 0; part < 4; ++part) words_[first_light + (size_t{index} * 4) + part] = std::bit_cast<uint32_t>(lights_[index][part]);
-    }
-    return true;
-  }
-
-  const std::vector<uint32_t>& Words() const { return words_; }
-
- private:
-  static uint32_t Cell(float metres) { return static_cast<uint32_t>(static_cast<int32_t>(std::floor(metres))); }
-
-  template <typename Function>
-  static void ForBuckets(const std::array<float, 4>& light, const Function& function) {
-    for (uint32_t corner = 0; corner < 8; ++corner) {
-      std::array<uint32_t, 3> cell;
-      bool again = false;  // an axis on which both sides lie in one cell counts once
-      for (uint32_t axis = 0; axis < 3; ++axis) {
-        const uint32_t low = Cell(light[axis] - RT_LIGHT_MATCH_DISTANCE);
-        const uint32_t high = Cell(light[axis] + RT_LIGHT_MATCH_DISTANCE);
-        const bool upper = ((corner >> axis) & 1u) != 0u;
-        cell[axis] = (upper ? high : low);
-        again = again || (upper && high == low);
+  // Whether there is a table to fill: all of it made at the first call, tried once a device. `code`: rt_light_table.cs_5_0.hlsl's.
+  bool Make(ID3D11Device* device, std::span<const uint8_t> code) {
+    if (std::exchange(tried, true)) return table_view != nullptr;
+    const auto raw_buffer = [&](UINT bytes, Microsoft::WRL::ComPtr<ID3D11Buffer>* buffer, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>* view,
+                                Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>* uav) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes,
+                                      .Usage = D3D11_USAGE_DEFAULT,
+                                      .BindFlags = ((view != nullptr) ? UINT{D3D11_BIND_SHADER_RESOURCE} : 0u) | ((uav != nullptr) ? UINT{D3D11_BIND_UNORDERED_ACCESS} : 0u),
+                                      .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+      if (FAILED(device->CreateBuffer(&desc, nullptr, buffer->ReleaseAndGetAddressOf()))) return false;
+      if (uav != nullptr) {
+        const D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc = {.Format = DXGI_FORMAT_R32_TYPELESS,
+                                                           .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                           .Buffer = {.NumElements = bytes / 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+        if (FAILED(device->CreateUnorderedAccessView(buffer->Get(), &uav_desc, uav->ReleaseAndGetAddressOf()))) return false;
       }
-      if (!again) function(RtLightTableBucket(cell[0], cell[1], cell[2]));
-    }
-  }
-
-  // Whether the table still stands for the torches of now_: as many, and each has one of its own there within the limits.
-  bool Holds() {
-    if (now_.size() != lights_.size()) return false;
-    taken_.assign(lights_.size(), 0);
-    const auto take = [&](const std::array<float, 4>& light, uint32_t index) {
-      const std::array<float, 4>& held = lights_[index];
-      if (taken_[index] != 0 || std::hypot(held[0] - light[0], held[1] - light[1], held[2] - light[2]) > MADE_AGAIN_DISTANCE) return false;
-      taken_[index] = 1;
-      return true;
+      const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32_TYPELESS,
+                                                         .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+                                                         .BufferEx = {.NumElements = bytes / 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+      return view == nullptr || SUCCEEDED(device->CreateShaderResourceView(buffer->Get(), &view_desc, view->ReleaseAndGetAddressOf()));
     };
-    for (uint32_t index = 0; index < now_.size(); ++index) {
-      const std::array<float, 4>& light = now_[index];
-      if (take(light, index)) continue;  // the list's order seldom changes
-      const uint32_t bucket = words_[(RT_LIGHT_TABLE_HEADER_BYTES / 4) + RtLightTableBucket(Cell(light[0]), Cell(light[1]), Cell(light[2]))];
-      const uint32_t* const entries = words_.data() + (RT_LIGHT_TABLE_HEADER_BYTES / 4) + RT_LIGHT_TABLE_BUCKETS + (bucket & RT_LIGHT_TABLE_FIRST_MASK);
-      if (std::none_of(entries, entries + (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT), [&](uint32_t entry) { return take(light, entry); })) return false;
+    constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (code.empty() || FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateBuffer(&CONSTANTS, nullptr, constants.ReleaseAndGetAddressOf()))
+        || !raw_buffer(static_cast<UINT>(sizeof(dlaa_bridge::RtLight) * RT_LIGHT_TABLE_TORCHES), &list, &list_view, nullptr)
+        || !raw_buffer(RT_LIGHT_TABLE_WORK_BYTES, &work, nullptr, &work_uav) || !raw_buffer(RT_LIGHT_TABLE_BYTES, &table, &table_view, &table_uav)) {
+      *this = {.tried = true};
     }
-    return true;
+    return table_view != nullptr;
   }
 
-  std::vector<uint32_t> words_;
-  std::vector<std::array<float, 4>> lights_;  // what words_ holds
-  // Kept between calls for their room.
-  std::vector<std::array<float, 4>> now_;
-  std::vector<uint32_t> counts_;
-  std::vector<uint8_t> taken_;
+  // The table of `lights`, a frame's whole list (RT_LISTED_LIGHTS at most), after a true Make: made anew each time, nothing of the last
+  // one stays valid [NV: vk_gltf_renderer ec55fd4 shaders/shaderio.h:348]. It must not be bound for reading.
+  void Fill(ID3D11DeviceContext* native, std::span<const dlaa_bridge::RtLight> lights) {
+    const auto count = static_cast<UINT>(lights.size());
+    if (count != 0) {
+      const D3D11_BOX box = {.right = count * RT_LIGHT_TABLE_LISTED_BYTES, .bottom = 1, .back = 1};
+      native->UpdateSubresource(list.Get(), 0, &box, lights.data(), 0, 0);
+    }
+    constexpr std::array<UINT, 4> NO_COUNTS = {};
+    native->ClearUnorderedAccessViewUint(work_uav.Get(), NO_COUNTS.data());
+    const ComputeBindings<1, 1, 2> game_bindings(native);
+    const std::array uavs = {table_uav.Get(), work_uav.Get()};
+    native->CSSetShader(shader.Get(), nullptr, 0);
+    native->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
+    native->CSSetShaderResources(0, 1, list_view.GetAddressOf());
+    native->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
+    const UINT torch_groups = (count + RT_LIGHT_TABLE_BLOCK - 1) / RT_LIGHT_TABLE_BLOCK;
+    constexpr UINT BUCKET_GROUPS = RT_LIGHT_TABLE_BUCKETS / RT_LIGHT_TABLE_BLOCK;
+    for (const auto& [phase, groups] : {std::pair{RT_LIGHT_TABLE_COUNT, torch_groups}, {RT_LIGHT_TABLE_BLOCKS, BUCKET_GROUPS}, {RT_LIGHT_TABLE_SUMS, 1u},
+                                        {RT_LIGHT_TABLE_ADD, BUCKET_GROUPS}, {RT_LIGHT_TABLE_SCATTER, torch_groups}}) {
+      if (groups == 0) continue;
+      const std::array<uint32_t, 4> pass = {phase, count};
+      native->UpdateSubresource(constants.Get(), 0, nullptr, pass.data(), 0, 0);
+      native->Dispatch(groups, 1, 1);
+    }
+  }
 };
 
 }  // namespace twattila::light_table

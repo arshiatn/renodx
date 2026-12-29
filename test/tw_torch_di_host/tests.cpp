@@ -227,6 +227,7 @@ struct FrameIn {
   bool coloured = false;          // Coloured Shadows
   bool sun_runs = false;          // the helper's last answer has the sun among the lights
   bool masks_wait = false;        // the cut-out masks still on their way: the trace goes out, its picture is not shown
+  ID3D11Predicate* trace_predicate = nullptr;  // the same over the trace
 };
 struct FrameOut {
   uint32_t words = 0;   // b9's word of the mask's kind
@@ -259,6 +260,7 @@ struct FrameOut {
   bool share_elsewhere = false;               // any other reader's is
   uint32_t tint_at_sun = 0;                   // the same two readers' colour at t50: TINT_TRACE, TINT_SHARE; 0: none
   uint32_t tint_elsewhere = 0;
+  bool trace_predicate_back = false;          // and after the trace
 };
 constexpr uint32_t TINT_TRACE = 1;
 constexpr uint32_t TINT_SHARE = 2;
@@ -319,23 +321,29 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     if (in.all || ((in.store || in.march) && core::internal::all_lights_wanted.load())) runtime.light_history.TakeIn(in.none_drawn ? in.lights : runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
     if (in.traced) {
       runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
+      context->SetPredication(in.trace_predicate, FALSE);
       core::internal::Trace(context, (in.copies_depth ? scene->depth_copy_srv : scene->depth_srv).Get(), scene->camera.Get());
+      ComPtr<ID3D11Predicate> predicate;
+      BOOL value = TRUE;
+      context->GetPredication(&predicate, &value);
+      out.trace_predicate_back = predicate.Get() == in.trace_predicate && value == FALSE;
+      context->SetPredication(nullptr, FALSE);
       out.kinds.assign(bridge.shared->rt_light_kinds, bridge.shared->rt_light_kinds + bridge.shared->rt_light_count);
       if (bridge.light_data != nullptr) out.all.assign(mapping.begin(), mapping.begin() + bridge.shared->rt_light_total);
     }
     if (runtime.objects.light_constants) {
       context->CopyResource(scene->constants_read.Get(), runtime.objects.light_constants.Get());
     }
-    if (runtime.objects.light_table_buffer) {
+    if (ID3D11Buffer* const table = runtime.objects.light_table.table.Get(); table != nullptr) {
       D3D11_BUFFER_DESC desc = {};
-      runtime.objects.light_table_buffer->GetDesc(&desc);
+      table->GetDesc(&desc);
       desc.Usage = D3D11_USAGE_STAGING;
       desc.BindFlags = 0;
       desc.MiscFlags = 0;
       desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
       ComPtr<ID3D11Buffer> table_read;
       if (SUCCEEDED(scene->device->CreateBuffer(&desc, nullptr, &table_read))) {
-        context->CopyResource(table_read.Get(), runtime.objects.light_table_buffer.Get());
+        context->CopyResource(table_read.Get(), table);
         if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(table_read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
           out.table.assign(static_cast<const uint32_t*>(mapped.pData), static_cast<const uint32_t*>(mapped.pData) + (desc.ByteWidth / 4));
           context->Unmap(table_read.Get(), 0);
@@ -977,16 +985,42 @@ static bool Mapping(Scene* /*scene*/) {
   return !in_bounce(1.f, 1.f) && in_bounce(1.f, 0.f) && in_bounce(0.f, 1.f);
 }
 
-// Torch and Fire Lights "All": b9's bit 4, the place table with every torch at t60 for each light draw alone; the bit only with the
-// list's mapping, none of it in a frame whose light request is refused.
-static bool WholeList(Scene* scene) {
-  {
-    // A new buffer gets the whole table, whatever its maker held.
-    auto& runtime = core::internal::runtime;
-    const std::unique_lock lock(runtime.mutex);
-    runtime.objects.light_table_srv.Reset();
-    runtime.objects.light_table_buffer.Reset();
+// A predicate that skips every draw, copy, update and dispatch under SetPredication(it, FALSE); null: none.
+static ComPtr<ID3D11Predicate> NothingDrawn(Scene* scene) {
+  constexpr D3D11_QUERY_DESC DESC = {D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+  ComPtr<ID3D11Predicate> nothing_drawn;
+  if (SUCCEEDED(scene->device->CreatePredicate(&DESC, &nothing_drawn))) {
+    scene->context->Begin(nothing_drawn.Get());
+    scene->context->End(nothing_drawn.Get());
   }
+  return nothing_drawn;
+}
+
+// The place table holds the list the helper gets, that and no other: its number, places and reaches, each torch in its own cell's bucket.
+static bool TableIsTheList(const FrameOut& frame) {
+  const std::vector<uint32_t>& table = frame.table;
+  if (frame.all.empty() || table.size() != RT_LIGHT_TABLE_BYTES / 4 || table[0] != RT_LIGHT_TABLE_TORCHES_BYTE || table[1] != frame.all.size()) return false;
+  for (uint32_t index = 0; index < frame.all.size(); ++index) {
+    const bridge_api::RtLight& light = frame.all[index];
+    if (std::memcmp(&table[(RT_LIGHT_TABLE_TORCHES_BYTE / 4) + (size_t{index} * 4)], light.place, 16) != 0) return false;
+    const auto cell = [&](size_t axis) { return static_cast<uint32_t>(static_cast<int32_t>(std::floor(light.place[axis]))); };
+    const uint32_t bucket = table[(RT_LIGHT_TABLE_HEADER_BYTES / 4) + RtLightTableBucket(cell(0), cell(1), cell(2))];
+    const auto entries = table.begin() + (RT_LIGHT_TABLE_ENTRIES_BYTE / 4) + (bucket & RT_LIGHT_TABLE_FIRST_MASK);
+    if (std::find(entries, entries + (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT), index) == entries + (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT)) return false;
+  }
+  return true;
+}
+
+// Torch and Fire Lights "All": b9's bit 4, the place table with every torch at t60 for each light draw alone; the bit only with the
+// list's mapping, none of it in a frame whose light request is refused. The table is each frame's own, also under a predicate of the
+// game's.
+static bool WholeList(Scene* scene) {
+  auto& runtime = core::internal::runtime;
+  const auto no_table = [&] {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.objects.light_table = {};
+  };
+  no_table();
   // At another height each time: a new buffer can lie where the last run's table was.
   static float height = 0.f;
   height += 1.f;
@@ -997,11 +1031,46 @@ static bool WholeList(Scene* scene) {
   RunFrame(scene, {.lights = lights, .all = true});
   const FrameOut whole = RunFrame(scene, {.lights = lights, .all = true});
   bool ok = whole.words == 6u && AllBound(whole) && std::ranges::all_of(whole.seen, [](const Seen& seen) { return seen.table && !seen.table_after; })
-            && whole.table.size() > 4 && whole.table[1] == LIGHTS && whole.table[0] % 4 == 0 && (whole.table[0] / 4) + (LIGHTS * 4) <= whole.table.size();
+            && whole.all.size() == LIGHTS && TableIsTheList(whole);
   for (uint32_t light = 0; ok && light < LIGHTS; ++light) {
-    const uint32_t* torch = whole.table.data() + (whole.table[0] / 4) + (size_t{light} * 4);
-    ok = std::bit_cast<float>(torch[0]) == static_cast<float>(light) && std::bit_cast<float>(torch[1]) == height && torch[2] == 0u && std::bit_cast<float>(torch[3]) == 4.f;
+    ok = whole.all[light].place[0] == static_cast<float>(light) && whole.all[light].place[1] == height && whole.all[light].reach == 4.f;
   }
+  // Three others the next frame, then three more while the game's predicate skips what runs under it.
+  const auto three_at = [&](float x) {
+    std::vector<core::LocalLight> three;
+    for (uint32_t light = 0; light < 3; ++light) three.push_back({.light = {x + static_cast<float>(light), height, 2.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
+    return three;
+  };
+  const auto holds = [&](const FrameOut& frame, float x) {
+    return frame.words == 6u && TableIsTheList(frame)
+           && std::ranges::count_if(frame.all, [&](const bridge_api::RtLight& light) { return light.place[0] >= x && light.place[0] <= x + 2.f && light.place[2] == 2.f; }) == 3;
+  };
+  const ComPtr<ID3D11Predicate> nothing_drawn = NothingDrawn(scene);
+  const FrameOut next = RunFrame(scene, {.lights = three_at(20.f), .all = true});
+  const FrameOut skipped = RunFrame(scene, {.lights = three_at(30.f), .all = true, .trace_predicate = nothing_drawn.Get()});
+  ok = ok && holds(next, 20.f) && nothing_drawn != nullptr && holds(skipped, 30.f) && skipped.trace_predicate_back;
+  // No table to be had: the helper gets no whole list either, both sides light the nearest 128; then the table again.
+  const std::span<const uint8_t> table_code = std::exchange(core::internal::host.light_table_code, {});
+  no_table();
+  RunFrame(scene, {.all = true});
+  const FrameOut tableless = RunFrame(scene, {.all = true});
+  const Request* const tableless_request = Asked(tableless, 1);
+  const bool nearest = Lit(tableless) && tableless_request->list_flags == bridge_api::RT_LIST_SMOKE && tableless.table.empty()
+                       && std::ranges::none_of(tableless.seen, &Seen::table);
+  core::internal::host.light_table_code = table_code;
+  no_table();
+  const FrameOut again = RunFrame(scene, {.all = true});
+  const Request* const again_request = Asked(again, 1);
+  ok = ok && nearest && again.words == 6u && TableIsTheList(again) && again_request != nullptr && again_request->list_flags == bridge_api::RT_LIST_WHOLE;
+  // The list there for Smoke Light alone: no draw asks a table, and none is made.
+  no_table();
+  scene->settings.smoke_light = bridge_api::RT_VOLUME_LOW;
+  scene->settings.light_glow = 1.f;
+  RunFrame(scene, {.store = true});
+  const FrameOut smoke = RunFrame(scene, {.store = true});
+  const Request* const smoke_request = Asked(smoke, 1);
+  ok = ok && smoke.words == 2u && smoke.table.empty() && !smoke.all.empty() && smoke_request != nullptr && smoke_request->list_flags == bridge_api::RT_LIST_SMOKE;
+  scene->settings.smoke_light = 0u;
   const FrameOut unmapped = RunFrame(scene, {.all = true, .all_mapped = false});
   const FrameOut refused = RunFrame(scene, {.refuse = 4, .all = true});
   const bool left_out = NoneBound(refused) && std::ranges::none_of(refused.seen, [](const Seen& seen) { return seen.table || seen.table_after; });
@@ -1224,11 +1293,8 @@ static uint32_t FirstWord(Scene* scene, ID3D11Texture2D* source) {
 static bool UnderPredicate(Scene* scene) {
   auto* context = scene->context.Get();
   const auto& bridge = bridge_api::bridge;
-  constexpr D3D11_QUERY_DESC DESC = {D3D11_QUERY_OCCLUSION_PREDICATE, 0};
-  ComPtr<ID3D11Predicate> nothing_drawn;
-  if (FAILED(scene->device->CreatePredicate(&DESC, &nothing_drawn))) return false;
-  context->Begin(nothing_drawn.Get());
-  context->End(nothing_drawn.Get());
+  const ComPtr<ID3D11Predicate> nothing_drawn = NothingDrawn(scene);
+  if (nothing_drawn == nullptr) return false;
   constexpr std::array<FLOAT, 4> OLD_LIGHT = {5.f, 5.f, 5.f, 5.f};
   constexpr std::array<FLOAT, 4> SKIPPED_LIGHT = {7.f, 7.f, 7.f, 7.f};
   constexpr std::array<UINT, 4> OLD_SURFACE = {171u, 171u, 171u, 171u};
