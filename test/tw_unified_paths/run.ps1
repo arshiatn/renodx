@@ -353,8 +353,8 @@ $mutants = @(
      Edit = '"RayTracedTorchDi", saved) && (saved != 0.f || tw_unified_mutant == 259) && tw_unified_mutant != 258;'; AttilaOnly = $true },
   @{ N = 259; Gate = 14; File = 'addon.cpp'; What = 'its old default Off left there'; Anchor = '(saved != 0.f || tw_unified_mutant == 259)'
      Edit = '(saved != 0.f || tw_unified_mutant == 259)'; AttilaOnly = $true },
-  @{ N = 260; Gate = 7; File = 'graphics_page.hpp'; What = 'Path-Traced Torch Light grey without Ray Reconstruction'; Anchor = 'return torches_work() && !unified_on(); },'
-     Edit = 'return torches_work() && !unified_on() && (tw_unified_mutant != 260 || feature_settings::Reconstructing(*b.aa)); },' },
+  @{ N = 260; Gate = 7; File = 'graphics_page.hpp'; What = 'Path-Traced Torch Light grey without Ray Reconstruction'; Anchor = '[torches_work, unified_on] { return torches_work() && !unified_on(); },'
+     Edit = '[b, torches_work, unified_on] { return torches_work() && !unified_on() && (tw_unified_mutant != 260 || feature_settings::Reconstructing(*b.aa)); },' },
   @{ N = 253; Gate = 29; File = 'rt_core.hpp'; What = 'the torches without NVIDIA''s NRD at Built-in'; Anchor = 'torch_pair_wanted.store(settings.torch_di && settings.local_lights'
      Edit = 'torch_pair_wanted.store((settings.nrd || tw_unified_mutant != 253) && settings.torch_di && settings.local_lights' },
   @{ N = 254; Gate = 29; File = 'rt_core.hpp'; What = 'NRD asked for them before Ray Reconstruction has answered'; Anchor = '&& !internal::ReconstructionExpected(settings) && !internal::PairRefused(),'
