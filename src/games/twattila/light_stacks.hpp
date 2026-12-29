@@ -37,10 +37,9 @@ struct Workspace {
 };
 
 // `lights`: xyz, w the reach. `leads`: indices into it, the best first; `picked` gets up to `room` indices, each lead with
-// its whole stack behind it, a stack without room left out. `any_reach`: the lights at one place are one stack whatever
-// their reach (the mask's words are shadow ratios too, RT_LIGHT_WORDS_RATIO: the shaders go by the place alone there).
+// its whole stack behind it, a stack without room left out.
 template <std::ranges::random_access_range Lights, std::ranges::input_range Leads>
-void PickWhole(const Lights& lights, const Leads& leads, size_t room, bool any_reach, Workspace* workspace, std::vector<uint32_t>* picked) {
+void PickWhole(const Lights& lights, const Leads& leads, size_t room, Workspace* workspace, std::vector<uint32_t>* picked) {
   const auto count = static_cast<uint32_t>(std::ranges::size(lights));
   // Cells of twice the match distance: a light's neighbours lie in at most two of them an axis.
   const uint32_t mask = std::bit_ceil(std::max(count, 1u)) - 1u;
@@ -79,10 +78,7 @@ void PickWhole(const Lights& lights, const Leads& leads, size_t room, bool any_r
           const float z = mate[2] - light[2];
           if (!((x * x) + (y * y) + (z * z) < RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE)) continue;
           // The records are a few frames old: a reach the flicker can bring within the shaders' rule counts too.
-          if (!any_reach
-              && std::abs(mate[3] - light[3]) > (RT_LIGHT_MATCH_REACH + RT_LIGHT_REACH_FLICKER) * std::max(mate[3], light[3])) {
-            continue;
-          }
+          if (std::abs(mate[3] - light[3]) > (RT_LIGHT_MATCH_REACH + RT_LIGHT_REACH_FLICKER) * std::max(mate[3], light[3])) continue;
           seen[other] = 1u;
           stack.push_back(other);
         }

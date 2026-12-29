@@ -34,7 +34,6 @@ cbuffer rt_debug : register(b0)
 
 static const uint VIEWS = 8u;
 static const uint ALL = 9u;
-static const uint RATIO_WORDS = 256u;  // rt_debug.y
 
 // A view's colour at a render pixel.
 float3 ViewColour(uint view, uint2 render)
@@ -56,11 +55,6 @@ float3 ViewColour(uint view, uint2 render)
     case 5u: return 0.8f * specular.Load(int3(render, 0));
     case 6u: {
       const uint word = light_mask.Load(int3(render, 0));
-      // A ratio word (its top bit clear; read as bits it came out red at every ratio). With the top bit the word is the
-      // pixel's own bits (its bit 31 lit, never a blocked light).
-      if ((rt_debug.y & RATIO_WORDS) != 0u && word < 0x80000000u) {
-        return lerp(float3(0.8f, 0.8f, 0.8f), float3(0.8f, 0.f, 0.f), 1.f - saturate(asfloat(word)));
-      }
       const uint traced = (rt_debug.z >= 32u) ? 0xFFFFFFFFu : ((1u << rt_debug.z) - 1u);
       const float blocked = (float)countbits(~word & traced);
       return lerp(float3(0.8f, 0.8f, 0.8f), float3(0.8f, 0.f, 0.f), saturate(blocked / 3.f));

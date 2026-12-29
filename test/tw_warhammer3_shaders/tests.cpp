@@ -1059,7 +1059,7 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
   device->CreateSamplerState(&point_desc, &point);
   // The light: its colour, its place and reach.
   constexpr std::array<float, 8> LIGHT = {1.f, 0.7f, 0.4f, 0.f, 0.5f, 1.5f, 7.f, 9.f};
-  // rt_local_lights.hlsli's t42 (every pixel the same word) and b9 (one traced light at `place`; w 1: the word is a shadow ratio).
+  // rt_local_lights.hlsli's t42 (every pixel the same word) and b9 (one traced light at `place`).
   const auto mask_view = [&](uint32_t word) {
     const std::vector<uint32_t> words(pixels, word);
     const D3D11_TEXTURE2D_DESC desc = {.Width = PASS_WIDTH, .Height = PASS_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT,
@@ -1071,21 +1071,18 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
     device->CreateShaderResourceView(texture.Get(), nullptr, &view);
     return view;
   };
-  const auto lights_buffer = [](const std::array<float, 3>& place, bool ratio) {
+  const auto lights_buffer = [](const std::array<float, 3>& place) {
     std::array<uint32_t, (128 + 1 + 128) * 4> values = {};
     for (int k = 0; k < 3; ++k) values[k] = std::bit_cast<uint32_t>(place[k]);
     values[3] = std::bit_cast<uint32_t>(9.f);
     values[128 * 4] = 1u;
-    values[128 * 4 + 3] = ratio ? 1u : 0u;
     for (int k = 0; k < 3; ++k) values[129 * 4 + k] = std::bit_cast<uint32_t>(1.f);
     return ConstantBuffer(values.data(), sizeof(values));
   };
-  const ComPtr<ID3D11Buffer> this_light = lights_buffer({LIGHT[4], LIGHT[5], LIGHT[6]}, false);
-  const ComPtr<ID3D11Buffer> other_light = lights_buffer({LIGHT[4] + 1.f, LIGHT[5], LIGHT[6]}, false);
-  const ComPtr<ID3D11Buffer> this_light_ratio = lights_buffer({LIGHT[4], LIGHT[5], LIGHT[6]}, true);
+  const ComPtr<ID3D11Buffer> this_light = lights_buffer({LIGHT[4], LIGHT[5], LIGHT[6]});
+  const ComPtr<ID3D11Buffer> other_light = lights_buffer({LIGHT[4] + 1.f, LIGHT[5], LIGHT[6]});
   const auto reached_mask = mask_view(1u);
   const auto blocked_mask = mask_view(0u);
-  const auto half_mask = mask_view(std::bit_cast<uint32_t>(0.5f));
   // Our copies are decompiles: a few values round in the last bits. The largest difference, relative to the value (a NaN:
   // infinity).
   const auto apart = [](const std::vector<float>& a, const std::vector<float>& b, float scale) {
@@ -1133,7 +1130,6 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
       const auto ours_other = traced(reached_mask.Get(), other_light.Get());
       const auto ours_reached = traced(reached_mask.Get(), this_light.Get());
       const auto ours_blocked = traced(blocked_mask.Get(), this_light.Get());
-      const auto ours_half = traced(half_mask.Get(), this_light_ratio.Get());
       int lighted = 0;
       int shadowed_pixels = 0;
       int blocked_lit = 0;
@@ -1164,14 +1160,13 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
       }
       const float other_apart = apart(ours_other, shadowed_light, 1.f);
       const float reached_apart = apart(ours_reached, lit_light, 1.f);
-      const float half_apart = apart(ours_half, lit_light, 0.5f);
       const float twin_apart = apart(ours_twin_light, twin_light, 1.f);
       std::printf("point shadows %s (twin %s), soft edges %.0f: %d of %zu pixels lit with the map lit, %d darker with the game's map; the game's with "
                   "its map lit %d values apart from the twin (info); ours (largest apart of the value): untraced %.2g and another light traced "
-                  "%.2g from the game's with its map, traced reached %.2g from the game's with its map lit, blocked %d pixels lit, ratio 0.5 %.2g "
-                  "from half of it; our twin %.2g; CONTROL the twin under the rays: %d values apart from the game's with its map\n",
+                  "%.2g from the game's with its map, traced reached %.2g from the game's with its map lit, blocked %d pixels lit; "
+                  "our twin %.2g; CONTROL the twin under the rays: %d values apart from the game's with its map\n",
                   twin.shadowed, twin.twin, soft_edges, lighted, pixels, shadowed_pixels, DifferentValues(twin_light, lit_light), untraced_apart,
-                  other_apart, reached_apart, blocked_lit, half_apart, twin_apart, DifferentValues(twin_light, shadowed_light));
+                  other_apart, reached_apart, blocked_lit, twin_apart, DifferentValues(twin_light, shadowed_light));
       CHECK(lighted > 0, "point shadows %s: the light reaches nothing", twin.shadowed);
       BYTE_GATE(untraced_apart < 1e-5f, NewNans(ours_untraced, shadowed_light) == 0, "point shadows %s: ours untraced not the game's map", twin.shadowed);
       BYTE_GATE(other_apart < 1e-5f, NewNans(ours_other, shadowed_light) == 0, "point shadows %s: ours with another light traced not the game's map",
@@ -1179,8 +1174,6 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
       BYTE_GATE(reached_apart < 1e-5f, NewNans(ours_reached, lit_light) == 0, "point shadows %s: ours traced and reached not the game's with its map lit",
                 twin.shadowed);
       CHECK(blocked_lit == 0, "point shadows %s: ours traced and blocked still lit", twin.shadowed);
-      BYTE_GATE(half_apart < 1e-5f, NewNans(ours_half, lit_light) == 0, "point shadows %s: ours at ratio 0.5 not half the game's with its map lit",
-                twin.shadowed);
       BYTE_GATE(twin_apart < 1e-5f, NewNans(ours_twin_light, twin_light) == 0, "point shadows %s: our twin not the game's", twin.twin);
       // The control at the gates' bar: the twin is more than 1e-5 of the value from the game's with its map (bits alone the
       // GPU's two ways could give).

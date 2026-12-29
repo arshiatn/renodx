@@ -282,8 +282,7 @@ bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
   // origin (or a NaN distance) gets no ray and keeps its bit (the game's unshadowed light), so DiVisible reads it
   // visible (it read shadowed before pdf_1127, darker than the bits; W4 part 8). Exact for the light's centre (without
   // Ray Reconstruction); under it the disk point from DI's half-float origin, at most ~0.7 mm off (4K census: 0 such
-  // lights). rt_path.hlsli ReuseTexel (Torch and Fire Light in the Light Bounce) reads such a lamp lit too (LAMP 1 MM
-  // RULE; CONTROL_LAMP_FLOOR_UNLIT: unlit, as before).
+  // lights).
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
   if (UnderLitFace(face, to_light / light_distance)) return false;
   const float3 start = LightRayStart(origin, face, to_light / light_distance);

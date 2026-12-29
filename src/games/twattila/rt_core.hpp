@@ -175,7 +175,6 @@ struct Settings {
   // Path-Traced Ambient (with path_tracing): the paths bring the sky's light, the sun light draws lose the game's
   // ambient cube (rt_scene.hpp OnPathAmbientDraw), the ray-traced AO is off.
   bool path_ambient = false;
-  bool path_sky_apart = false;  // its sky averaged from each texel's rays, past ReSTIR GI's reservoirs (Raytraced reuse's choice)
   bool path_kept_cube = false;  // dlaa_bridge.h RT_PATH_KEPT_CUBE
   bool sky_picture = false;     // Sky Light at NVIDIA's: its sky is the game's own sky cube (dlaa_bridge.h RT_RESTIR_SKY_FORM_SHIFT 2)
   // Its sky from the game's environment maps as the game's light probes see them, where its Global Illumination is on
@@ -189,8 +188,6 @@ struct Settings {
   uint32_t reflection_samples = 1;
   // Reflection Reuse (bridge v19, with path tracing): the reflections' rougher lobes resample ReSTIR GI's reservoirs.
   bool reflection_reuse = false;
-  // Own ReSTIR (bridge v19, helpers 55 on): their own reservoirs instead.
-  bool reflection_own = false;
   // Steadier Water Reflections (RT_REFLECTIONS_STEADY): a mirror's within the range its neighbours show.
   bool water_steady = false;
   // Softer Water Reflections: the water's guide roughness at least WATER_SOFT_ROUGHNESS (the anti-aliasing's
@@ -269,46 +266,14 @@ struct Settings {
   // Radiance Cache Updates (with SHaRC; bridge RT_RESTIR_SHARC_RECORDS_*): the surfaces its update adds a frame, 32,768 or 65,536; 0: a path a
   // 4 x 4 block.
   uint32_t sharc_records = 0;
-  // Lean ReSTIR Reuse (Experimental, with Path Tracing; helper112, bridge RT_PATH_REUSE_LEAN): ReSTIR GI's reuse with fewer fetches.
-  bool reuse_lean = false;
-  // Near ReSTIR Reuse (Experimental, with Path Tracing; bridge RT_PATH_REUSE_NEAR): three neighbours within half the reach.
-  bool reuse_near = false;
-  // Balanced ReSTIR Light (with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
-  // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
-  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too; both of them RTXDI's own passes at the other
-  // ReSTIR rows' defaults, dlaa_helper/rt_gi_bridge.hlsli: the notes below are the helper's own reuse's). Basic by default (R-1817; Basic is RTXDI
-  // GI's default biasCorrectionMode, RTXDI-Library ReSTIRGI.cpp:38): what an add-on without the row traces with. The RT/PT
-  // preset takes Raytraced (rays_preset.hpp; ATN 12-22).
-  // Not RTXDI's Basic alone yet, in the helper:
-  // [OURS: Basic's second walk zeroes a neighbour whose Jacobian is outside 0.1-10 (rt_path.hlsli jacobian_cut, older code
-  // shared with the spatial merge); RTXDI's GI Basic has no Jacobian term there (GI/SpatialResampling.hlsli:122-177). No
-  // measurement behind it: moves to RTXDI's form in the helper (R-1812's J-kept arm).]
-  // [REF kajiya diffuse_validate.rgen.hlsl] Validate, the history's re-check with the light now (rt_path.hlsli Validate),
-  // runs in every mode; RTXDI GI has no validation pass. Off puts the light now in the stored light's place, kajiya's
-  // form too (its :89-90 write the re-traced radiance back); Basic and Raytraced keep the stored light (rt_d3d12.hpp
-  // "both or neither", 9d8b2708c), RTXDI GI's form: its reservoirs keep their stored radiance and never read it again
-  // (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229).
-  // [OURS: Validate reads HitLight at the stored hit, with no 20 % hit-distance gate.]
-  // [OURS: tying the kept / refreshed choice to the bias mode, with no measurement: R-1847's PIC-REF (kept, refreshed,
-  // no Validate) picks.]
+  // Balanced ReSTIR Light (with Path Tracing): ReSTIR GI by RTXDI's own passes (dlaa_helper/rt_gi_bridge.hlsli) with its bias correction
+  // 1 Basic, RTXDI GI's default [NV: RTXDI-Library ReSTIRGI.cpp:38], or 2 Ray Traced (RT_PATH_REUSE_BALANCED_RAYTRACED). Basic is what an
+  // add-on without the row traces with.
   uint32_t reuse_balanced = 1;
-  // Bounce History Check (Experimental, with Path Tracing; bridge RT_RESTIR_HISTORY_*, R-1847): 0 Default, the form above
-  // (Validate's re-check, the light kept with Basic and Raytraced); 1 RTXDI, RTXDI GI's form, no re-check
-  // [REF RTXDI GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229]; 2 kajiya, the re-check's light written back in
-  // every mode [REF kajiya diffuse_validate.rgen.hlsl:89-90].
-  uint32_t bounce_history = 0;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
   // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, with sharp edges.
   bool light_steady = false;
-  // With path-traced Light Bounce (helper111, bridge RT_LIGHTS_IN_BOUNCE): Torch and Fire Light in the Light Bounce (the
-  // first 32 lights' light and shadow from ReSTIR GI's reuse, one light a bounce texel, the game's light shaders adding none of it), or
-  // with light_ratio Torch and Fire Shadows from the Light Bounce (the game's light shaders keep their light, its shadow the
-  // bounce's ratio; at most 32 lights). Both Experimental, off.
-  bool lights_in_bounce = false;
-  bool light_ratio = false;
-  // With light_ratio (bridge RT_PATH_RATIO_FOLLOW): the ratio's history shorter while the camera moves. Experimental, off.
-  bool light_ratio_follow = false;
   // Torch Light in Path-Traced GI (bridge RT_PATH_TORCH_LIGHT, with lights_collected): the torches' and fires' light on
   // the screen's surfaces a path meets too, not only on those nobody saw. 64-bit Attila: on by default.
   bool path_torch_light = false;
@@ -1199,15 +1164,10 @@ struct DeviceObjects {
   // The camera and the cells of the frame's store of torch light for smoke, and the fog march's sizes (rt_smoke_light.hlsli and
   // rt_fog.hlsli rt_fog_view, b10).
   ComPtr<ID3D11Buffer> smoke_light_constants;
-  // The same for the lights in a kept bounce (Runtime::bounced_lights) of the frame `kept_lights_frame`, and a texel of 0 as
-  // their lit bits: dark at every pixel (a Load outside a texture is 0). BindLocalLights.
-  ComPtr<ID3D11Buffer> kept_light_constants;
-  uint64_t kept_lights_frame = UINT64_MAX;
   // No light, only the real form's mark and `real_light_row` (zeros: not written yet): what the game's light shaders read of
   // a real frame's torch that has no lit bits. RealLightConstants.
   ComPtr<ID3D11Buffer> real_light_constants;
   std::array<float, 4> real_light_row = {};
-  ComPtr<ID3D11ShaderResourceView> no_lit_bits;
   light_table::CardTable light_table;  // the whole list's place table (rt_light_table.h)
   ComPtr<ID3D11Buffer> reflection_flags;  // rt_reflection.hlsli's rt_reflection_flags (BindReflections)
   ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
@@ -2002,9 +1962,6 @@ struct Runtime {
   bool air_lights = false;
   bool air_apart = false;
   std::vector<dlaa_bridge::RtLight> air_brightest;
-  // This frame's trace's Torch and Fire Light in the Light Bounce: 0 none, 1 the lights' light in the bounce, 3 the
-  // bounce's shadow ratio (the Light Bounce request asks the same).
-  uint32_t lights_in_bounce = 0;
   uint32_t helper_device = 0;             // the helper's ray tracing device (a new one: its scene empty)
   uint64_t wanted_tick = 0;               // when ray tracing was last on (GetTickCount64)
   uint64_t traced_tick = 0;               // when the helper last traced a frame (GetTickCount64)
@@ -2057,8 +2014,7 @@ struct Runtime {
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
-  std::vector<std::array<float, 4>> bounced_lights;  // the lights whose own light it holds (lights_in_bounce 1), else none
-  bool bounced_plain = false;             // it holds no light that the game draws itself in a missed frame: no paths' sky, not those lights'
+  bool bounced_plain = false;             // it holds no light that the game draws itself in a missed frame: no paths' sky
   bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
   bool bounce_resolved = false;           // the last rays' bounce is in objects.resolved_bounce, not in the caller's `traced`
   uint64_t held_history_frame = UINT64_MAX;  // the frame that shows the caller's history though the bounce is there (TraceLightBounce)
@@ -2511,11 +2467,11 @@ inline bool RequestDi(ID3D11DeviceContext* native, dlaa_bridge::DiRequest reques
 // `reconstructed`: Ray Reconstruction denoises it; it then takes every pixel's own paths alone, as RTXPT [NV: RTXPT 1.9.0
 // Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
 // battles (R-2614). ReSTIR PT brings its own reuse (where it can not run the helper leaves the bit out: rt_d3d12.hpp pt_alone), and
-// the Experimental rows that read the shared samples keep them.
+// Reflection Reuse reads the shared samples.
 // Not RTXPT whole yet: it traces three quarters of the pixels then (SampleUI.h:165, :231; ours all) and draws its directions from
 // low-discrepancy numbers (SampleUI.h:241; ours are white, R-1819).
 inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
-  return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
+  return !reconstructed || unified || (settings.reflections && settings.reflection_reuse);
 }
 
 // Whether the trace request reads this frame's G-buffer normal: Half Resolution (NVIDIA)'s AO [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
@@ -2872,11 +2828,6 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC sun_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC light_constants_desc = {.ByteWidth = sizeof(LightConstants), .Usage = D3D11_USAGE_DEFAULT,
                                                   .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  constexpr uint32_t NO_LIT_BITS = 0u;
-  const D3D11_TEXTURE2D_DESC no_lit_bits_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT,
-                                                 .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-  const D3D11_SUBRESOURCE_DATA no_lit_bits_data = {.pSysMem = &NO_LIT_BITS, .SysMemPitch = sizeof(NO_LIT_BITS)};
-  ComPtr<ID3D11Texture2D> no_lit_bits;
   const D3D11_BUFFER_DESC reflection_flags_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   D3D11_BLEND_DESC red_only_desc = {};
   red_only_desc.RenderTarget[0] = {.BlendEnable = FALSE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO,
@@ -2972,10 +2923,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.air_light_constants.GetAddressOf()), "the smoke's lights' constants")
          && created(device->CreateBuffer(&fog_view_desc, nullptr, objects.smoke_light_constants.GetAddressOf()), "the smoke and fog light's constants")
-         && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.kept_light_constants.GetAddressOf()), "the kept lights' constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.real_light_constants.GetAddressOf()), "the real lights' constants")
-         && created(device->CreateTexture2D(&no_lit_bits_desc, &no_lit_bits_data, no_lit_bits.GetAddressOf()), "the kept lights' texel")
-         && created(device->CreateShaderResourceView(no_lit_bits.Get(), nullptr, objects.no_lit_bits.GetAddressOf()), "the kept lights' view")
          && created(device->CreateBuffer(&reflection_flags_desc, nullptr, objects.reflection_flags.GetAddressOf()), "the reflections' flags")
          && created(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
                                                objects.fullscreen_shader.GetAddressOf()),
@@ -7233,11 +7181,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
   }
   part_done(2);
-  // Torch and Fire Light in the Light Bounce: only while the path-traced Light Bounce ran or was kept the frame before
-  // (RaysBounceLately; its request comes after the game's light draws, which read this trace's bits or ratio).
-  const bool lights_in_bounce = (runtime.settings.lights_in_bounce || runtime.settings.light_ratio) && runtime.settings.light_bounce
-                                && runtime.settings.path_tracing && RaysBounceLately();
-  const bool light_ratio = lights_in_bounce && runtime.settings.light_ratio;
   // Path-Traced Torch Light: the helper's RTXDI passes light the listed torches where many overlap (its DI request at
   // the host's first main-view light draw); only with a denoiser for them (TorchesDenoised) and the set's textures, and
   // while the host's light draws allow it.
@@ -7327,12 +7270,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         std::erase_if(candidates, past);
       }
     }
-    // The paths light the first 32 and darken them for the game's light shaders (or give them their one ratio): a light
-    // whose colour stays out of the paths (shadows_only: Warhammer II's spot lights, a cone they don't know) would go dark
-    // or take the torches' shadow; left out, it keeps the game's light, unshadowed.
-    if (lights_in_bounce) std::erase_if(candidates, [](const LocalLight& light) { return light.shadows_only; });
-    // The shadow ratio covers the lights the bounce samples: the first 32.
-    const size_t count = std::min<size_t>({candidates.size(), runtime.settings.light_count, light_ratio ? dlaa_bridge::RT_MAX_LIGHTS : dlaa_bridge::RT_ALL_LIGHTS});
+    const size_t count = std::min<size_t>({candidates.size(), runtime.settings.light_count, dlaa_bridge::RT_ALL_LIGHTS});
     // Each light scored once, with its place. partial_sort's moves follow its comparisons alone, so the same lights land
     // in the same places, ties and NaN too. lights_last keeps its own order: a trace the helper does not take is not tried
     // again this frame (refused_frame).
@@ -7350,7 +7288,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     auto& picked = runtime.lights_picked;
     if (di_ask) {
       light_stacks::PickWhole(candidates | std::views::transform(&LocalLight::light),
-                              ranks | std::views::take(sorted) | std::views::transform(&Runtime::LightRank::index), count, light_ratio,
+                              ranks | std::views::take(sorted) | std::views::transform(&Runtime::LightRank::index), count,
                               &runtime.stack_workspace, &picked);
       di_ask = !picked.empty() || (torch_real && listed);  // empty: every stack larger than the list, or no torch in the view
     }
@@ -7396,7 +7334,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       objects.light_table.Fill(native, listed_lights);
     }
     constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(picked.size())), runtime.settings.light_glow,
-                                             std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((light_ratio ? 1u : 0u) | (di_ask ? 2u : 0u) | (all_ask ? 4u : 0u)
+                                             std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((di_ask ? 2u : 0u) | (all_ask ? 4u : 0u)
                                                                   | ((torch_real && TorchShines()) ? LIGHT_WORDS_SHINE : 0u)
                                                                   | (torch_real ? LIGHT_WORDS_REAL : 0u))};
     native->UpdateSubresource(objects.light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
@@ -7591,7 +7529,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | ((runtime.settings.micromaps && runtime.settings.fast_leaves) ? dlaa_bridge::RT_FAST_LEAVES : 0u)
                | (runtime.settings.light_importance ? dlaa_bridge::RT_LIGHT_IMPORTANCE : 0u)
                | (runtime.settings.light_steady ? dlaa_bridge::RT_LIGHT_STEADY : 0u)
-               | ((lights && lights_in_bounce) ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | ((lights && light_ratio) ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
                | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_RECONSTRUCTED : 0u)
                | (nrd ? dlaa_bridge::RT_NRD : 0u)
                | (runtime.settings.start_past ? dlaa_bridge::RT_START_PAST : 0u)
@@ -7643,9 +7580,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
       .grass_range = runtime.settings.grass_range * RangeScale(),
       .units_range = runtime.settings.units_range * FigureScale(),
-      // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       // RT_SCENE_GRASS_NEAREST_BLOCKER: helpers from before 12-29 take the first blade without it.
-      .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
+      .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u)
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
                      | dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
@@ -7834,7 +7770,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   runtime.lights_traced = counts && lights_asked;
   runtime.air_lights = counts && air_lights;
-  runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
   if (traced) {
     runtime.scene_gone = false;
     runtime.room_drawn_before = 0;
@@ -8117,10 +8052,6 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // the DLSS render scale moves them without a new target). Taken before path_ambient_on's recompute below (the
   // warm-up's last frame: its readers kept the game's ambient).
   const bool replacing = PathsReplaceAmbientNow();
-  // The same for this frame's light draws: its trace made the first torches dark for them, their light comes with the
-  // bounce (Trace's lights_in_bounce; 3, their shadow alone, leaves them lit). [OURS, as the kept bounce itself: they are
-  // drawn already, only the last frame's bounce still has their light.]
-  const bool torches_dark = runtime.traced_frame == runtime.frame && runtime.lights_in_bounce == 1;
   const auto keep_last = [&] {
     if (!torches_once && replacing) {
       KeepGameAmbient();
@@ -8130,11 +8061,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       // ambient light in again (RaysBounceLately), shows it once more and the paths' sky comes a present later (`hold`).
       runtime.plain_resolves = UINT64_MAX;
     }
-    // A bounce without the paths' sky and those lights stands for a miss as long as one with them: the game draws both itself. Not where
+    // A bounce without the paths' sky stands for a miss as long as one with it: the game draws that itself. Not where
     // this frame's request was to bring the sky (path_ambient_on; a caller starts its average anew there), nor with the row off. [OURS OP-212, as
     // the kept bounce itself: NVIDIA's samples trace in every frame they draw.]
     const bool plain = runtime.settings.light_bounce && runtime.bounced_plain && !runtime.path_ambient_on && RaysBounceLately();
-    if (!traced_kept || (!replacing && !torches_dark && !plain) || !torches_once || runtime.bounce_size != std::array{width, height}
+    if (!traced_kept || (!replacing && !plain) || !torches_once || runtime.bounce_size != std::array{width, height}
         || runtime.bounce_scale != scale) {
       return false;
     }
@@ -8194,12 +8125,6 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const bool shares = !runtime.settings.path_one_ray
                       && (always_shares || dlaa_bridge::bridge.nrd_ask_bounce
                           || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame));
-#if defined(RENODX_TW_TRACED_GI_FORM)
-  // With nothing shared the paths keep their sky, as NVIDIA's [NV: RTXPT 1.9.0 PathTracer.hlsli:256-266].
-  const bool own_sky_rays = runtime.settings.path_sky_apart && shares;
-#else
-  const bool own_sky_rays = runtime.settings.path_sky_apart;
-#endif
   // The Light Bounce alone asks ReSTIR PT; refused, its bit goes on beside today's words, so that the helper keeps its answer.
   const bool bounce_pt_ask = runtime.bounce_pt_ask_frame == runtime.frame;
   const bool bounce_pt = bounce_pt_ask && runtime.settings.bounce_pt_full;
@@ -8232,13 +8157,6 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | (shares ? dlaa_bridge::RT_PATH_REUSE : 0u)
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
-                                                     // Own Sky Rays always with Balanced ReSTIR Light Off or Basic (ATN 2026-12-08, R-162 (c)): the sky
-                                                     // through the helper's own spatial merge reads up to 3 % dark beside taller faces (gq 58's T1
-                                                     // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
-                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared (ReSTIR PT asked: neither it nor
-                                                     // the paths in its place under Ray Reconstruction use that merge): no merge to keep it from.
-                                                     | ((runtime.path_ambient_on && !bounce_pt && (own_sky_rays || (shares && runtime.unified_ask_frame != runtime.frame && runtime.settings.reuse_balanced != 2)))
-                                                            ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.
                                                      | ((runtime.path_ambient_on && (runtime.settings.path_kept_cube || runtime.settings.unified)) ? dlaa_bridge::RT_PATH_KEPT_CUBE : 0u)
@@ -8248,13 +8166,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // While ReSTIR PT runs too, whose paths read none of its light: its update's hits keep the base colours of what is
                                                      // off the screen (dlaa_helper/rt_sharc_update.hlsli), which they read until R-2386.
                                                      | (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)
-                                                     | (runtime.settings.reuse_lean ? dlaa_bridge::RT_PATH_REUSE_LEAN : 0u)
-                                                     | (runtime.settings.reuse_near ? dlaa_bridge::RT_PATH_REUSE_NEAR : 0u)
-                                                     | ((runtime.settings.reuse_balanced != 0) ? dlaa_bridge::RT_PATH_REUSE_BALANCED : 0u)
+                                                     // Helpers of bridge 109 and before ask for these three.
+                                                     | dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED
                                                      | ((runtime.settings.reuse_balanced == 2) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED : 0u)
-                                                     | ((runtime.lights_in_bounce != 0) ? dlaa_bridge::RT_PATH_LIGHTS_IN_BOUNCE : 0u)
-                                                     | ((runtime.lights_in_bounce == 3) ? dlaa_bridge::RT_PATH_LIGHT_RATIO : 0u)
-                                                     | ((runtime.lights_in_bounce == 3 && runtime.settings.light_ratio_follow) ? dlaa_bridge::RT_PATH_RATIO_FOLLOW : 0u)
                                                      | ((runtime.settings.path_torch_light || internal::TorchReal()) ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)
                                                      | (runtime.settings.path_short_range ? dlaa_bridge::RT_PATH_SHORT_RANGE : 0u)
                                                      | (haze ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)
@@ -8266,9 +8180,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .sharc_scene_scale = runtime.settings.sharc_scene_scale,
       .guides = host.guides_written(),
       .restir_flags = runtime.settings.path_tracing
-                          ? (((runtime.settings.bounce_history == 1) ? dlaa_bridge::RT_RESTIR_HISTORY_RTXDI : 0u)
-                             | ((runtime.settings.bounce_history == 2) ? dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA : 0u)
-                             | ((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
+                          ? (((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 65536) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_65536 : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 32768) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768 : 0u)
                              | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
@@ -8330,12 +8242,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   runtime.bounce_resolved = resolved;
   runtime.bounced_frame = runtime.frame;
   runtime.applied_bounce_frame = runtime.frame;
-  runtime.bounced_plain = !runtime.path_ambient_on && runtime.lights_in_bounce != 1;
-  runtime.bounced_lights.clear();
-  if (runtime.lights_in_bounce == 1) {
-    runtime.bounced_lights.assign(runtime.lights.begin(),
-                                  runtime.lights.begin() + static_cast<ptrdiff_t>(std::min<size_t>(runtime.lights.size(), dlaa_bridge::RT_MAX_LIGHTS)));
-  }
+  runtime.bounced_plain = !runtime.path_ambient_on;
   if (runtime.path_ambient_on) {
     runtime.plain_resolves = 0;
   }
@@ -8818,10 +8725,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | ((runtime.settings.specular_occlusion && !whole) ? dlaa_bridge::RT_SPECULAR_OCCLUSION : 0u)
                  | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_REFLECTIONS_RAW : 0u)
                  | (dlaa_bridge::bridge.nrd_ask_reflections ? dlaa_bridge::RT_PATH_NRD : 0u)
-                 // Whole: one fresh ray at a pixel, no reuse [NV: RTXPT IntroSample/RTReflections.hlsl:10-16]; the helper keeps the sky out of
-                 // Own ReSTIR.
+                 // Whole: one fresh ray at a pixel, no reuse [NV: RTXPT IntroSample/RTReflections.hlsl:10-16].
                  | ((runtime.settings.reflection_reuse && !whole) ? dlaa_bridge::RT_REFLECTIONS_REUSE : 0u)
-                 | ((runtime.settings.reflection_own && !whole) ? dlaa_bridge::RT_REFLECTIONS_OWN : 0u)
                  | (runtime.settings.water_steady ? dlaa_bridge::RT_REFLECTIONS_STEADY : 0u)
                  | (((runtime.settings.water_soft || runtime.settings.far_water) && runtime.water_traced) ? dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS : 0u)
                  | (runtime.settings.reflection_squared_lobe ? dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE : 0u)
@@ -9115,8 +9020,6 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
                                     runtime.debug_ambient_frame == runtime.frame && objects.debug_ambient};
   uint32_t made_bits = 0;
   for (size_t index = 0; index < made.size(); ++index) made_bits |= made[index] ? (1u << index) : 0u;
-  // The light mask's words are shadow ratios this frame (Torch and Fire Shadows from Path Tracing: rt_debug's RATIO_WORDS).
-  if (runtime.lights_in_bounce == 3) made_bits |= 256u;
   struct DebugConstants {
     std::array<uint32_t, 4> view;
     std::array<float, 4> size;
@@ -10351,9 +10254,6 @@ inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_or
 
 // For a light draw (its pixel shader with rt_local_lights.hlsli): this frame's lit bits at t42, the whole list's place table at
 // t60 and the traced lights' positions at b9; false: none traced this frame, or its DI light did not come (nothing bound).
-// A frame without a trace whose Light Bounce keeps the last one for Path-Traced Ambient (TraceLightBounce keep_last): the
-// torches whose own light is in that bounce are dark here too, or they would light the frame twice. [OURS, as the kept bounce
-// itself: NVIDIA's samples trace in their own frame and never miss one.]
 // Real torches: a draw without any of these still gets b9 with the real form's mark (nothing at t42: the game's own shadow), so no
 // torch of the frame has the other form.
 inline bool BindLocalLights(ID3D11DeviceContext* native) {
@@ -10365,23 +10265,10 @@ inline bool BindLocalLights(ID3D11DeviceContext* native) {
     auto& objects = runtime.objects;
     const std::unique_lock lock(runtime.mutex);
     const bool given_back = runtime.lights_back_frame == runtime.frame;
-    const bool traced = runtime.traced_frame == runtime.frame;
-    if (!given_back && traced && runtime.lights_traced) {
+    if (!given_back && runtime.traced_frame == runtime.frame && runtime.lights_traced) {
       mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
       table = objects.light_table.table_view.Get();
       constants = objects.light_constants.Get();
-    } else if (!given_back && !traced && internal::PathsReplaceAmbientNow() && !runtime.bounced_lights.empty() && objects.kept_light_constants) {
-      if (objects.kept_lights_frame != runtime.bounced_frame) {
-        objects.kept_lights_frame = runtime.bounced_frame;
-        internal::LightConstants kept = {};
-        std::ranges::copy(runtime.bounced_lights, kept.begin());
-        // No glow, no tiles' row (the bits are the first 32 lights' own), no RT_LIGHT_WORDS_*.
-        kept[dlaa_bridge::RT_ALL_LIGHTS][0] = std::bit_cast<float>(static_cast<uint32_t>(runtime.bounced_lights.size()));
-        const PredicateOff predicate_off(native);  // as RealLightConstants': once a frame
-        native->UpdateSubresource(objects.kept_light_constants.Get(), 0, nullptr, kept.data(), 0, 0);
-      }
-      mask = objects.no_lit_bits.Get();
-      constants = objects.kept_light_constants.Get();
     } else if (internal::TorchReal() && objects.real_light_constants) {
       constants = internal::RealLightConstants(native);
     } else {

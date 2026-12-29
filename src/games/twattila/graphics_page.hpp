@@ -198,11 +198,7 @@ struct Bindings {
   float* hud_layer = nullptr;  // Frame generation gets the HUD's own opacity (frame_generation.hpp InstallHudLayer); null: no such rows
   float* fetch_soldier_vertices = nullptr;  // object_motion.hpp SetFetchVertices (64-bit Attila); null: no such row
   float* motion_precision = nullptr;  // The motion textures' format (anti_aliasing.hpp Settings::motion_format); null: no such row
-  // With path-traced Light Bounce (rt_scene::Sliders::lights_in_bounce, light_ratio: rt_core.hpp Settings'): torch and fire
-  // light, or their shadows, from the paths' samples; null: no such rows. A game with Path-Traced GI and the rays' torch
-  // shadows binds both to its rt_scene::Sliders.
-  float* lights_in_bounce = nullptr;
-  float* light_ratio = nullptr;
+  bool path_torches = false;  // The host has the paths' torch rows (Torch Light in Path-Traced GI, Path-Traced Torch Light)
   // The host packs the light surface at its light draws (rt_core.hpp Host::torch_di_ask): Path-Traced Torch Light's row.
   bool torch_di = false;
   // Path-Traced (ReSTIR PT) on the Global Illumination slider (rt_scene.hpp UnifiedOn), with its rows and lines.
@@ -1601,13 +1597,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedPointLightShadows", .section = section, .shown = more_rays, .only_some_games = true});
     page.Take({.match = "RayTracedParticleLightShadows", .section = section, .shown = more_lights, .only_some_games = true});
 #if defined(RT_LIGHT_LIST)
-    // Who reads the torches' size without Path-Traced Torch Light (the helper's light_size): a path that meets a torch, the fog's march, and
-    // the Light Bounce that carries their light or shadows under Ray Reconstruction.
-    const auto torch_size_read = [ray_reconstruction, settings_now] {
+    // Who reads the torches' size without Path-Traced Torch Light (the helper's light_size): a path that meets a torch, the fog's march.
+    const auto torch_size_read = [settings_now] {
       const rt_scene::Settings settings = settings_now();
-      return (settings.path_tracing
-              && (settings.path_torch_light || ((settings.lights_in_bounce || settings.light_ratio) && ray_reconstruction())))
-             || rt_scene::internal::MarchesTorches(settings);
+      return (settings.path_tracing && settings.path_torch_light) || rt_scene::internal::MarchesTorches(settings);
     };
     page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_torches,
                .enabled = [torches_work, torch_di_on, torch_size_read] { return torches_work() && (torch_di_on() || torch_size_read()); }});
@@ -1626,57 +1619,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_torches, .enabled = torches_work});
 #endif
     page.Take({.match = "RayTracedGamePointShadows", .section = section, .shown = more_lights, .only_some_games = true});
-    if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {
-      // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
+    if (b.path_torches) {
       const auto more_path_lights = [more_lights, path_gi] { return more_lights() && path_gi(); };
       const auto more_path_torches = [more_path_lights, more_paths = more(&more_shadows, path_gi)] {
         return more_path_lights() || (rt_scene::PATH_TORCHES_ALONE && more_paths());
       };
-      page.Add(new Setting{
-          .key = "RayTracedLightsInBounce",
-          .binding = b.lights_in_bounce,
-          .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Torch and Fire Light from Path Tracing (Experimental)",
-          .section = section,
-          .tooltip = std::string("Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
-                                 "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
-                                 "Needs Global Illumination's Path-Traced (ReSTIR GI).")
-                     + "\nNot used with Torch and Fire Shadows from Path Tracing on."
-                     + (b.torch_di ? "\nNot used with Path-Traced Torch Light on: that lights these torches then." : "") + part_of_unified,
-          .labels = {"Off", "On"},
-          .is_enabled = [b, path_gi, torch_di_on, restir_pt_on] { return path_gi() && !torch_di_on() && *b.light_ratio == 0.f && !restir_pt_on(); },
-          .is_visible = more_lights,
-      });
-      page.Add(new Setting{
-          .key = "RayTracedLightShadowRatio",
-          .binding = b.light_ratio,
-          .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Torch and Fire Shadows from Path Tracing (Experimental)",
-          .section = section,
-          .tooltip = "The torches' and fires' own light, their shadows from the path-traced Light Bounce instead of their own\n"
-                     "rays: faster with many fires. Softer shadows that follow moving units a little later; 32 fires at most.\n"
-                     "Needs Global Illumination's Path-Traced (ReSTIR GI)."
-                     + std::string(b.torch_di ? "\nNot used with Path-Traced Torch Light on: that shadows these torches then." : "") + part_of_unified,
-          .labels = {"Off", "On"},
-          .is_enabled = [path_gi, torch_di_on, restir_pt_on] { return path_gi() && !torch_di_on() && !restir_pt_on(); },
-          .is_visible = more_lights,
-      });
-      page.Add(new Setting{
-          .key = "RayTracedLightRatioFollow",
-          .binding = &b.rt->light_ratio_follow,
-          .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Torch Shadows Follow the Camera (Experimental)",
-          .section = section,
-          .tooltip = "Those torch and fire shadows trail less behind a moving camera. Best at Half resolution and with\n"
-                     "Ray Reconstruction; at Full resolution without it a little noisier."
-                     + part_of_unified,
-          .labels = {"Off", "On"},
-          .is_enabled = [torch_di_on, restir_pt_on] { return !torch_di_on() && !restir_pt_on(); },
-          .is_visible = [b, more_path_lights] { return more_path_lights() && *b.light_ratio != 0.f; },
-      });
       page.Add(new Setting{
           .key = "RayTracedPathTorchLight",
           .binding = &b.rt->path_torch_light,

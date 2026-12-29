@@ -7,20 +7,16 @@
 // rt_gi_temporal, rt_gi_spatial and rt_gi_final. The passes and their settings are RTXPT 1.9.0's, but for the bright spots (RTX
 // Remix's filter in rt_gi_final) [REF Rtxpt\RTXDI\GITemporalResampling.hlsl, GISpatialResampling.hlsl, GIFinalShading.hlsl,
 // RtxdiApplicationSettings.cpp:80-112], and with GI_EXACT_WEIGHTS for the weights (RAB_GetGISampleTargetPdfForSurface):
-//   paths (rt_path.hlsli PathTraceTexel, GI_RTXDI) -> each texel's initial sample (reuse_samples / reuse_data, set 1 - REUSE_SET)
-//   temporal -> array 0 (with last frame's array 1), and Reflection Reuse's reservoirs (set REUSE_SET)
+//   paths (rt_path.hlsli PathTraceTexel, GI_RTXDI) -> each texel's initial sample (reuse_samples / reuse_data, SAMPLE_SET)
+//   temporal -> array 0 (with last frame's array 1), and Reflection Reuse's reservoirs (COPY_SET, with GI_COPY)
 //   spatial  -> array 1 (next frame's history)
 //   final    -> the bounce: a visibility ray, the bright spots' filter, the initial sample back in by MIS
-// The other picks of the ReSTIR rows run rt_path.hlsli's fused reuse as before. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs
-// License), included unmodified. This software contains source code provided by NVIDIA Corporation.
+// NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License), included unmodified. This software contains source code provided by NVIDIA Corporation.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
 
 #define FADE_NUMBER_KEPT  // rt_scene.hlsli
 #include "./rt_path.hlsli"
-#if defined(CONTROL_TEMPORAL_U58)
-#error "CONTROL_TEMPORAL_*: they keep the rays' origins at u58 alone, which RTXDI's form does not read: a tree before R-2377"
-#endif
 
 // The bias correction of the temporal and spatial passes: Basic, RTXPT's mode; with GI_BIAS_RAYTRACED (Balanced ReSTIR Light: Ray
 // Traced) RTXDI's ray-traced one, a visibility ray for each candidate the chosen sample is weighed against.
@@ -372,7 +368,7 @@ uint2 GiPixel(uint2 reservoir_position) { return RTXDI_ReservoirPosToPixelPos(re
 
 RTXDI_RuntimeParameters GiRuntimeParameters() {
   RTXDI_RuntimeParameters parameters = (RTXDI_RuntimeParameters)0;
-  parameters.neighborOffsetMask = gi_roles >> 16;
+  parameters.neighborOffsetMask = (gi_roles >> 16) & 0x1FFFu;
   parameters.frameIndex = frame;
   parameters.activeCheckerboardField = bounce_field;
   return parameters;
@@ -388,8 +384,7 @@ RTXDI_RandomSamplerState GiSampler(uint2 texel, uint dimension) {
 
 // The path's own sample as the paths stored it (PathTraceTexel, GI_RTXDI).
 RTXDI_GIReservoir GiInitialReservoir(uint2 texel) {
-  const uint set = 1u - REUSE_SET;
-  const Reservoir traced = LoadReservoir(reuse_samples[set], reuse_data[set], texel);
+  const Reservoir traced = LoadReservoir(reuse_samples[SAMPLE_SET], reuse_data[SAMPLE_SET], texel);
   if (!(traced.weight > 0.f)) return RTXDI_EmptyGIReservoir();
   return RTXDI_MakeGIReservoir(traced.hit, traced.hit_normal, traced.light, 1.f / traced.weight);
 }

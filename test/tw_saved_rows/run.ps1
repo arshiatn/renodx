@@ -25,7 +25,7 @@ Set-Location -LiteralPath $testBuild
 $scene = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\rt_scene.hpp')) -replace "`r`n", "`n"
 $clear = [regex]::Match($scene, '(?s)    graphics_page::ClearSavedRows\(2, \{"RayTracedSmokeQuality"\}.*?\n    \}\);\n').Value
 if ($clear -eq '') { throw "Smoke Shadow Quality's second clear is not in rt_scene.hpp" }
-$offClear = [regex]::Match($scene, '(?s)  // Steps that are gone, .*?\n  \}\n').Value
+$offClear = [regex]::Match($scene, '(?s)  graphics_page::ClearGoneStep\("RayTracedReuseBalanced", 0\.f\);.*?"RayTracedReflectionReuse", 2\.f\);[^\n]*\n').Value
 $steps = '.labels = {"", "Basic", "Ray Traced"},'
 if ($offClear -eq '' -or -not $scene.Contains($steps)) { throw "Balanced ReSTIR Light's clear or its steps are not in rt_scene.hpp" }
 $pages = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\settings_pages.hpp')) -replace "`r`n", "`n"
@@ -92,7 +92,7 @@ foreach ($row in 'RayTracedSmokeQuality', 'RayTracedReflectionReuse', 'RayTraced
   if (@($released | Select-String "^FAIL: $row ").Count -eq 0) { throw "the control released_rows_no_clear: $row passed" }
 }
 if (@($released | Select-String '^FAIL: RayTracedReflectionReuse .*, saved by an older build').Count -eq 0) { throw 'the control released_rows_no_clear: a gone step of Reflection Reuse saved again passed' }
-foreach ($control in @(@{ Exe = 'released_rows_back'; Rows = $goneRows; Rate = 6; Balanced = 5 }, @{ Exe = 'released_rows_start'; Rows = 2; Rate = 3; Balanced = 0 })) {
+foreach ($control in @(@{ Exe = 'released_rows_back'; Rows = $goneRows; Rate = 6; Balanced = 11 }, @{ Exe = 'released_rows_start'; Rows = 2; Rate = 3; Balanced = 0 })) {
   $red = @(& (Join-Path $testBuild "$($control.Exe).exe") | Select-String '^FAIL')
   $own = @($red | Select-String ' is gone: ').Count
   $rates = @($red | Select-String '^FAIL: RayTracedAOQuarter ').Count

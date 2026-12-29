@@ -205,7 +205,6 @@ struct FrameIn {
   std::vector<LightDraw> draws = {{.hash = SLM}, {.hash = SKIN}, {.hash = SLM}};
   bool copies_depth = true;       // the game copies its depth-stencil (its own ambient occlusion on)
   bool copy_overwritten = false;  // something else goes into that copy before the lights
-  bool ratio = false;             // Torch and Fire Shadows from the Light Bounce
   bool reconstruction_ends = false;  // Ray Reconstruction off between the trace and the lights
   uint32_t refuse = 0;            // the request kind the helper answers without a result
   std::vector<core::LocalLight> lights = {};  // drawn this frame, the next one's list; none: LIGHTS of them, 1 m apart
@@ -279,8 +278,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     requests.clear();
   }
   // Between presents only (Update's rows).
-  scene->settings.light_bounce = in.ratio;
-  scene->settings.path_tracing = in.ratio || in.unified;
+  scene->settings.path_tracing = in.unified;
   scene->settings.unified = in.unified;
   tw_host_masks_wait = in.masks_wait;
   // The helper's last answer on the march stands until its next one.
@@ -295,7 +293,6 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     scene->settings.smoke_quality = static_cast<uint32_t>(preset("RayTracedSmokeQuality"));
     core::SmokeMapStrength(&scene->settings, 0.f);
   }
-  scene->settings.light_ratio = in.ratio;
   scene->settings.all_lights = in.all;
   scene->settings.torch_real = in.real;
   scene->settings.torch_brightness = in.brightness;
@@ -325,7 +322,6 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   refused_kind.store(in.refuse);
   {
     const std::unique_lock lock(runtime.mutex);
-    if (in.ratio) runtime.applied_bounce_frame = runtime.frame;
     if (in.all || ((in.store || in.march) && core::internal::all_lights_wanted.load())) runtime.light_history.TakeIn(in.none_drawn ? in.lights : runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
     if (in.traced) {
       runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
@@ -740,7 +736,7 @@ static bool SmokeDraw(Scene* scene) {
     scene->settings.sun_shadows = step.shadows;
     scene->settings.smoke_cards = step.cards;
     scene->settings.fog_shadows = step.fog;
-    const FrameOut frame = RunFrame(scene, {.ratio = step.cards, .real = step.real, .store = true, .answered = step.answered, .answered_sun = step.sun, .masks_wait = step.waits});
+    const FrameOut frame = RunFrame(scene, {.real = step.real, .store = true, .answered = step.answered, .answered_sun = step.sun, .masks_wait = step.waits});
     const Request* asked = Asked(frame, 1);
     const size_t set = core::internal::runtime.frame & 1u;
     const std::array<const void*, 6> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(), bridge.rt_volume_all[set].srv.Get(),
@@ -894,14 +890,13 @@ static bool TraceRefused(Scene* scene) {
   return Kinds(refused, 1) >= 1 && Kinds(refused, 4) == 0 && !refused.composited && NoneBound(refused) && Lit(RunFrame(scene, {}));
 }
 
-// b9's word: 0 none, 1 the ratio, 2 DI, 3 both.
+// b9's word: 0 none, 2 DI.
 static bool Words(Scene* scene) {
-  const FrameOut ratio = RunFrame(scene, {.ratio = true});
-  const FrameOut both = RunFrame(scene, {.ratio = true});
+  RunFrame(scene, {});
   const FrameOut only = RunFrame(scene, {});
   scene->settings.torch_di = false;
   const FrameOut none = RunFrame(scene, {});
-  return ratio.words == 1u && both.words == 3u && only.words == 2u && none.words == 0u;
+  return only.words == 2u && none.words == 0u;
 }
 
 // Light draws of another view alone, and none at all: the next frame asks nothing.
@@ -1012,44 +1007,40 @@ static bool StacksWhole(Scene* scene) {
     return std::ranges::count_if(frame.list, [](const auto& light) { return light[0] >= 10099.f && light[0] < 10199.f; });
   };
   // The second frame's list is the first one's draws.
-  const auto listed = [&](const std::vector<core::LocalLight>& drawn, bool ratio) {
-    RunFrame(scene, {.ratio = ratio, .lights = drawn});
-    return RunFrame(scene, {.ratio = ratio, .lights = drawn});
+  const auto listed = [&](const std::vector<core::LocalLight>& drawn) {
+    RunFrame(scene, {.lights = drawn});
+    return RunFrame(scene, {.lights = drawn});
   };
   constexpr std::array<float, 3> FIRE = {4.f, 3.5f, 3.f};
   constexpr std::array<float, 3> TORCH = {10.8f, 4.09f, 1.5f};  // no two within 30 % of each other
-  const FrameOut fits = listed(lights(29, FIRE), false);
-  const FrameOut parted = listed(lights(31, FIRE), false);
-  const FrameOut torch = listed(lights(31, TORCH), false);
-  const FrameOut both = listed(lights(31, TORCH), true);
+  const FrameOut fits = listed(lights(29, FIRE));
+  const FrameOut parted = listed(lights(31, FIRE));
+  const FrameOut torch = listed(lights(31, TORCH));
   bool ok = fits.words == 2u && fits.lights == 32u && house(fits) == 3 && parted.words == 2u && parted.lights == 32u && house(parted) == 0
-            && torch.words == 2u && torch.lights == 32u && house(torch) == 1 && both.words == 3u && both.lights == 32u && house(both) == 0;
+            && torch.words == 2u && torch.lights == 32u && house(torch) == 1;
   // More lights at one place than the list holds: the 32 best, and no ask.
   std::vector<core::LocalLight> heap;
   for (int light = 0; light < 40; ++light) {
     heap.push_back({.light = {10100.f, 0.f, static_cast<float>(light) * 0.0625f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
   }
-  const FrameOut large = listed(heap, false);
+  const FrameOut large = listed(heap);
   ok = ok && large.words == 0u && large.lights == 32u;
   scene->settings.torch_di = false;
-  const FrameOut off = listed(lights(31, FIRE), false);
+  const FrameOut off = listed(lights(31, FIRE));
   return ok && off.words == 0u && off.lights == 32u && house(off) == 1;
 }
 
-// Torch and Fire Light and Shadows from Path Tracing give way to the row, whoever cleans its light.
+// Rays put torches on surfaces by Path-Traced Torch Light alone, whoever cleans its light.
 static bool Mapping(Scene* /*scene*/) {
-  const auto in_bounce = [](float torch_di, float ray_reconstruction) {
+  const auto on_surfaces = [](float torch_di, float ray_reconstruction) {
     core::Sliders sliders;
-    sliders.lights_in_bounce = 1.f;
-    sliders.light_ratio = 1.f;
     sliders.torch_di = torch_di;
     twattila::feature_settings::AaSliders aa_sliders;
     aa_sliders.method = 5.f;
     aa_sliders.ray_reconstruction = ray_reconstruction;
-    const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
-    return (settings.lights_in_bounce ? 1u : 0u) | (settings.light_ratio ? 2u : 0u);
+    return core::SettingsOf(sliders, aa_sliders, 1.f).torches_on_surfaces;
   };
-  return in_bounce(1.f, 1.f) == 0u && in_bounce(1.f, 0.f) == 0u && in_bounce(0.f, 1.f) == 3u && in_bounce(0.f, 0.f) == 3u;
+  return on_surfaces(1.f, 1.f) && on_surfaces(1.f, 0.f) && !on_surfaces(0.f, 1.f) && !on_surfaces(0.f, 0.f);
 }
 
 // A predicate that skips every draw, copy, update and dispatch under SetPredication(it, FALSE); null: none.
@@ -1284,13 +1275,11 @@ static bool RealTorches(Scene* scene) {
   RunFrame(scene, empty);
   const std::array<bool, 6> starts = {starts_over(true, 2.f), starts_over(true, 0.5f), starts_over(false, 0.5f), starts_over(false, 0.5f), starts_over(true, 0.5f), starts_over(true, 4.f)};
   wrong[4] += (starts == std::array<bool, 6>{false, false, true, false, true, false}) ? 0 : 1;
-  // Rule 0: the whole list whatever the look, without a range; Real only where the helper lights the torches; their shadows from the bounce
-  // give way to Path-Traced Torch Light, and take the nearest alone without it.
-  const auto settings_of = [](float torch_light, float torch_di, float ray_reconstruction, float ratio) {
+  // Rule 0: the whole list whatever the look, without a range; Real only where the helper lights the torches.
+  const auto settings_of = [](float torch_light, float torch_di, float ray_reconstruction) {
     core::Sliders sliders;
     sliders.torch_light = torch_light;
     sliders.torch_di = torch_di;
-    sliders.light_ratio = ratio;
     sliders.light_bounce = 2.f;
     sliders.light_range = 30.f;
     twattila::feature_settings::AaSliders aa_sliders;
@@ -1302,9 +1291,8 @@ static bool RealTorches(Scene* scene) {
   constexpr uint32_t NEAREST = bridge_api::RT_ALL_LIGHTS;
   const std::tuple on = {true, true, 0.f, NEAREST};
   const std::tuple off = {false, true, 0.f, NEAREST};
-  const std::tuple nearest_alone = {false, false, 0.f, NEAREST};
-  wrong[0] += (settings_of(0.f, 1.f, 1.f, 0.f) == on && settings_of(1.f, 1.f, 1.f, 0.f) == off && settings_of(0.f, 0.f, 1.f, 0.f) == off
-               && settings_of(0.f, 1.f, 0.f, 0.f) == on && settings_of(0.f, 1.f, 1.f, 1.f) == on && settings_of(0.f, 0.f, 1.f, 1.f) == nearest_alone)
+  wrong[0] += (settings_of(0.f, 1.f, 1.f) == on && settings_of(1.f, 1.f, 1.f) == off && settings_of(0.f, 0.f, 1.f) == off
+               && settings_of(0.f, 1.f, 0.f) == on)
                   ? 0
                   : 1;
   // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction and
@@ -1983,7 +1971,7 @@ static constexpr std::array<Gate, 33> GATES = {{
     {"the checks fail after the ask: the lights back", RefusedByChecks},
     {"the helper refuses the light request: the lights back", RefusedByHelper},
     {"the trace refused: no light request", TraceRefused},
-    {"b9's word 0 / 1 / 2 / 3", Words},
+    {"b9's word 0 / 2", Words},
     {"asks end with the main view's light draws", AsksEnd},
     {"a low-detail draw: five frames without an ask", LowDetail},
     {"off between ask and lights: the lights back", EndsInTheFrame},
@@ -1993,7 +1981,7 @@ static constexpr std::array<Gate, 33> GATES = {{
     {"the game's copy overwritten: our own copy", CopyOverwritten},
     {"no copy of the game's: our own copy", NoCopy},
     {"a burning house at the list's end: whole or not at all", StacksWhole},
-    {"the bounce's torch light gives way to the row", Mapping},
+    {"torches on surfaces by the row alone", Mapping},
     {"the whole list: its bit, its place table", WholeList},
     {"the light buffer's twin asked for", AsksForTwin},
     {"real torches: one form a frame, lit without a torch in the view", RealTorches},

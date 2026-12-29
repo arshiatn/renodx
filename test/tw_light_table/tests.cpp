@@ -324,7 +324,7 @@ struct Fault {
 constexpr std::array FAULTS = std::to_array<Fault>({
     {"marker_not_looked_at", " && t_rt_light_mask.Load(int3(0, tile_row, 0)) == RT_LIGHT_LIST_MARKER) {", ") {"},
     {"asked_not_looked_at", "(rt_light_count.w & RT_LIGHT_WORDS_ALL) != 0u && tile_row", "tile_row"},
-    {"equal_left_in", "const uint words = rt_light_count.w & (RT_LIGHT_WORDS_RATIO | RT_LIGHT_WORDS_DI);", "const uint words = rt_light_count.w;"},
+    {"equal_left_in", "const uint words = rt_light_count.w & RT_LIGHT_WORDS_DI;", "const uint words = rt_light_count.w;"},
     {"half_the_distance", "dot(offset, offset) < RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE) {\n        visibility", "dot(offset, offset) < 0.25f * RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE) {\n        visibility"},
     {"always_found", "    return false;\n  }\n  const uint words", "    visibility = 0.f;\n    return true;\n  }\n  const uint words"},
     {"never_found", "        visibility = 0.f;\n        return true;", "        return true;"},

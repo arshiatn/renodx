@@ -27,10 +27,8 @@ $mutants = @(
   @{ N = 2; Gate = 0; File = 'anti_aliasing.hpp'; What = 'any texture taken for the depth copy'
      Anchor = 'if (copy == nullptr || reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed)) return nullptr;'
      Edit = 'if (copy == nullptr || (reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed) && tw_host_mutant != 2)) return nullptr;' },
-  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '| (di_ask ? 2u : 0u) |'
-     Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
-  @{ N = 4; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the ratio bit'; Anchor = 'std::bit_cast<float>((light_ratio ? 1u : 0u)'
-     Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
+  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '((di_ask ? 2u : 0u) |'
+     Edit = '(((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
   @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS |'
      Edit = '.di_flags = ((((di_ask || sun_ask) && tw_host_mutant != 5) || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS |' },
   @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((counts && di_ask) ?'
@@ -86,13 +84,11 @@ $mutants = @(
   @{ N = 29; Gate = 3; File = 'rt_core.hpp'; What = 'the refusal ignored'; Anchor = "  if (lights_back) {`n"; Edit = "  if (lights_back && tw_host_mutant != 29) {`n" },
   @{ N = 30; Gate = 15; File = 'rt_core.hpp'; What = 'the list cut anywhere'; Anchor = "    if (!di_ask || picked.empty()) {`n      const auto best"
      Edit = "    if (!di_ask || picked.empty() || tw_host_mutant == 30) {`n      const auto best" },
-  @{ N = 31; Gate = 15; File = 'rt_core.hpp'; What = 'lights at one place told by reach with both rows on'; Anchor = 'count, light_ratio,'
-     Edit = 'count, light_ratio && tw_host_mutant != 31,' },
   @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty() || (torch_real && listed);'
      Edit = 'di_ask = !picked.empty() || (torch_real && listed) || tw_host_mutant == 32;' },
-  @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
-     Anchor = '!one_ray && sliders.torch_di == 0.f && !restir_pt;'
-     Edit = '!one_ray && (tw_host_mutant == 33 || sliders.torch_di == 0.f) && !restir_pt;' },
+  @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'torches on surfaces by rays with the row off'
+     Anchor = '.torches_on_surfaces = sliders.torch_di != 0.f || unified,'
+     Edit = '.torches_on_surfaces = sliders.torch_di != 0.f || unified || tw_host_mutant == 33,' },
   @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u)'
      Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u)' },
   @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not filled'; Anchor = '      objects.light_table.Fill(native, listed_lights);'
@@ -116,8 +112,8 @@ $mutants = @(
      Edit = 'if ((!torch_real || tw_host_mutant == 44) && (state.slm_frame' },
   @{ N = 45; Gate = 19; File = 'rt_core.hpp'; What = 'rule 4: a start-over from the slider'; Anchor = 'if (runtime.settings.torch_real != settings.torch_real) {'
      Edit = 'if (runtime.settings.torch_real != settings.torch_real || (tw_host_mutant == 45 && runtime.settings.torch_brightness != settings.torch_brightness)) {' },
-  @{ N = 46; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 0: Real without the whole list'; Anchor = '.all_lights = !(light_ratio && PathsTraced(sliders) && bounce),'
-     Edit = '.all_lights = !(light_ratio && PathsTraced(sliders) && bounce) && tw_host_mutant != 46,' },
+  @{ N = 46; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 0: Real without the whole list'; Anchor = '.all_lights = true,'
+     Edit = '.all_lights = tw_host_mutant != 46,' },
   @{ N = 47; Gate = 19; File = 'torch_di_host.hpp'; What = 'the sun draws'' end at the unlit model''s'; Anchor = 'pixel_shader) != UNLIT_SUN_SHADERS.end() &&'
      Edit = 'pixel_shader) != UNLIT_SUN_SHADERS.end() && tw_host_mutant != 47 &&' },
   @{ N = 48; Gate = 19; File = 'rt_core.hpp'; What = 'a real smooth torch told as a linear one'; Anchor = 'colour[2], static_cast<float>(falloff)};'

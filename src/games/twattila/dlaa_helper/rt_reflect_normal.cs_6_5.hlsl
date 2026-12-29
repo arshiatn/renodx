@@ -9,8 +9,8 @@
 // rays; the reflections' read what the paths' request bent. The specular albedo goes with the normal where the surfaces' F0 is there (Reflections on);
 // without it it stays by the game's normal.
 // Two builds (build.ps1). RT_REFLECT_NORMAL, the reflections' request: every pixel with a place and a normal; behind ReSTIR PT's shine
-// a solid the draw named and what shines. RT_SOLID_NORMAL (SOLID_NORMALS), the paths' request: those solids alone. It cannot ask which
-// request it is: PATH_REFLECT_ENVIRONMENT shares its bit with PATH_PERMUTE. CONTROL_REFLECT_NORMAL_SHINING (tests): only what shines.
+// a solid the draw named and what shines. RT_SOLID_NORMAL (SOLID_NORMALS), the paths' request: those solids alone.
+// CONTROL_REFLECT_NORMAL_SHINING (tests): only what shines.
 #include "./rt_path.hlsli"
 
 RWTexture2D<float4> guide_normals_written : register(u174);

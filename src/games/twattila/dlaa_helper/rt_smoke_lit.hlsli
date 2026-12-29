@@ -51,7 +51,6 @@ bool SmokeTorchesReal() { return (smoke_store & (SMOKE_STORE_TORCHES | SMOKE_STO
 // x: the share of the torches' light that arrives at `place`, y: the sun's; moved up to 2.5 cells each way across, as smoke that a RAY
 // meets [NV: RTXDI remix branch volume_lighting.slangh:284-303, :339-341; the smoke in view is drawn and reads unmoved]; outside the
 // store 0 of what is in it [:343-364]. What the store does not hold arrives whole, as on the smoke in view.
-// Without the move in Validate (rt_path.hlsli smoke_still).
 // `torches`: with real torches their whole light there, in the game's unit without the smoke's level, and x is 1; else 0.
 float2 SmokeShares(float3 place, out float3 torches) {
   torches = 0.f;
@@ -65,7 +64,7 @@ float2 SmokeShares(float3 place, out float3 torches) {
   // Held at the edge as the smoke in view is. [NV: the fog march, volume_composite_helpers.slangh:160, holds it too; her particles' own
   // look-up moves first and gives 0 to what came to lie on the edge, volume_lighting.slangh:340-347: darker in the last 2.5 cells. One
   // rule for a puff and its mirror picture.]
-  if (!smoke_still) at.xy = saturate(at.xy + ((float2)(Pcg4d(uint4(asuint(place), frame)).xy >> 8u) * exp2(-24.f) - 0.5f) * 5.f / (float2)cells.xy);
+  at.xy = saturate(at.xy + ((float2)(Pcg4d(uint4(asuint(place), frame)).xy >> 8u) * exp2(-24.f) - 0.5f) * 5.f / (float2)cells.xy);
   float2 samples;  // the torches' light without shadows; how much of the cell's sun rays counted (a point under the ground does not)
   const float4 stored = SmokeStoredAt(smoke_store & 1u, at, (float)cells.z, samples);
   const float2 sun_sums = ((smoke_store & SMOKE_STORE_SUN_ALONE) != 0u) ? stored.rg : float2(stored.a, samples.y);

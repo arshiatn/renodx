@@ -189,9 +189,6 @@ constexpr uint8_t RT_LIGHT_SHADOW_ONLY = 16;
 //   (rt_di_light): made with UAV access, R11G11B10_FLOAT or R16G16B16A16_FLOAT, at least the render size too.
 // - The three handles are SharedSet's: Publish writes them every set (0: none, so PublishEmptySet's Publish({}) zeroes
 //   them), and they are in Prepare's `transferred` (an unread set's are closed in the helper by CloseInHelper).
-// - With Torch and Fire Shadows from the Light Bounce (RT_LIGHT_RATIO) it wins in its pixels (their words the ratio 0:
-//   the listed lights dark; that bounce leaves the lights out). The addon never asks it with Torch and Fire Light in the Light
-//   Bounce (rt_scene.hpp SettingsOf); a helper asked for both leaves those lights out of that frame's bounce.
 // - DI pixels get no Screen-Space Shadows contact shadow (sss_bend clears mask bits; theirs is 0 already): a seam can
 //   show between DI and exact pixels (a 4d look line).
 constexpr uint32_t RT_DI_LIGHTS = 1;
@@ -386,17 +383,15 @@ constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on th
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
 // Shared::rt_restir_flags (v32, a Light Bounce request's; the next trace reads the paths' reach out of it, RT_RESTIR_UNIFIED_RANGE_SHIFT,
-// for the sky in the torches' memory; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
-// compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
-// back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
+// for the sky in the torches' memory): Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that
+// stream alone back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free. COMPATIBLE, older ReSTIR GI's
+// neighbours, is gone: read by helpers of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_RESTIR_COMPATIBLE = 1;
 constexpr uint32_t RT_RESTIR_DECORRELATE = 2;
 constexpr uint32_t RT_RESTIR_UNIFIED = 4;
 constexpr uint32_t RT_RESTIR_UNIFIED_HYBRID = 16;
-// Bounce History Check (Experimental; neither bit: today's, the kept light with Validate's re-check; older helpers ignore
-// them): RTXDI GI's form, no re-check (its temporal reuse keeps the stored radiance and never traces it again:
-// RTXDI-Library GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); kajiya's, the re-check writing the light it
-// traced back (rtdgi diffuse_validate.rgen.hlsl:89-90). RTXDI's wins if both are set.
+// Bounce History Check: gone, RTXDI's own passes check nothing again; read by helpers of bridge 109 and before alone. The bits are never
+// used again.
 constexpr uint32_t RT_RESTIR_HISTORY_RTXDI = 32;
 constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // With RT_PATH_SHARC, Radiance Cache Depth 3 (Experimental; older helpers ignore it: depth 2): SHaRC's update carries its
@@ -763,14 +758,11 @@ constexpr uint32_t RT_ONE_AT_A_PLACE = 1u << 27;
 // turns, Importance-Sampled picks or kept bits: nothing changing frame to frame), hard from helper108 on (106 / 107: each soft ray
 // to the same point of the light's disk, a fixed dither: black dots).
 constexpr uint32_t RT_LIGHT_STEADY = 1u << 28;
-// Torch and Fire Light in the Light Bounce (Experimental; helpers before 111 ignore it, with RT_PATH_LIGHTS_IN_BOUNCE the same
-// frame): rt_lights writes the first 32 lights' bits dark untraced (the game's light shaders add none of their light) and the
-// paths' ReSTIR GI reservoir takes those lights as candidates, their shadowed light in the bounce (rt_path.hlsli).
+// Torch and Fire Light in the Light Bounce: gone; read by helpers of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_LIGHTS_IN_BOUNCE = 1u << 29;
-// With RT_LIGHTS_IN_BOUNCE, Torch and Fire Shadows from the Light Bounce (Experimental; helpers before 111 ignore it, with
-// RT_PATH_LIGHT_RATIO the frames before): the game keeps shading those lights; each pixel's mask word is a float, the last
-// bounce's shadow ratio (shadowed over unshadowed torch light, the reservoir's light samples), for the light shaders to
-// multiply when b9's w is 1 (rt_local_lights.hlsli). The addon sends at most 32 lights with it.
+// Torch and Fire Shadows from the Light Bounce: gone, no add-on of this file sends it, and the bit is never used again. From an older
+// add-on, whose light shaders then read a mask word as a share of light but for one with its top bit set (RT_SCENE_LIGHT_BITS):
+// rt_lights sets that bit in every word it writes (rt_lights_pixel.hlsli).
 constexpr uint32_t RT_LIGHT_RATIO = 1u << 22;
 // Path flags (v8).
 constexpr uint32_t RT_PATH_TRACING = 1;
@@ -799,13 +791,11 @@ constexpr uint32_t RT_PATH_SHARC = 256;
 // Reflection Reuse from ReSTIR GI (v19, a reflections request's, with the paths' ReSTIR GI this frame): the reflections'
 // rougher lobes resample the Light Bounce's reservoir at their texel with their own rays' light.
 constexpr uint32_t RT_REFLECTIONS_REUSE = 512;
-// Own ReSTIR (v19, a reflections request's; helpers before 55 ignore it): the reflections' rougher lobes resample their
-// own reservoirs (half resolution, reused over frames and between neighbours) with their own rays' light.
+// Own ReSTIR, a step of Reflection Reuse: gone; read by helpers of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_REFLECTIONS_OWN = 1024;
 // A reflections request's: `rt_light` holds the light buffer as the reflection pass reads it, at the render pixels.
 constexpr uint32_t RT_REFLECTIONS_LIGHT = 2048;
-// Own Sky Rays (with RT_PATH_AMBIENT; older helpers ignore it): Path-Traced AO's sky past ReSTIR GI's reservoirs, the
-// plain mean of each texel's rays.
+// Own Sky Rays: gone; read by helpers of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_PATH_SKY_APART = 4096;
 // Denoiser NRD (a Light Bounce's or reflections request's; helpers without NRD or before 73 ignore it): NVIDIA's REBLUR on
 // its light (the addon then leaves its Light Bounce denoiser out, or its reflections' SSR denoiser).
@@ -835,31 +825,24 @@ constexpr uint32_t RT_REFLECTIONS_WATER_POSITIONS = 1048576;
 // and the paths' own sky, as an unseen one's (not the screen's light, with the game's specular toward the camera), and the
 // light learned from the screen stays as learned.
 constexpr uint32_t RT_PATH_SUN_LIGHT = 2097152;
-// A Light Bounce request's with path tracing and RT_PATH_REUSE (helpers before 111 ignore it): the trace's RT_LIGHTS_IN_BOUNCE
-// lights, one picked by its light and traced a shadow ray for each bounce texel in ReSTIR GI's reuse.
+// The Light Bounce request's part of RT_LIGHTS_IN_BOUNCE and of RT_LIGHT_RATIO: gone; read by helpers of bridge 109 and before
+// alone. The bits are never used again.
 constexpr uint32_t RT_PATH_LIGHTS_IN_BOUNCE = 1u << 22;
-// With RT_PATH_LIGHTS_IN_BOUNCE (the trace's RT_LIGHT_RATIO): the lights' samples left out of the bounce (the game shades
-// them), their shadow ratio kept for the next trace.
 constexpr uint32_t RT_PATH_LIGHT_RATIO = 1u << 23;
-// Lean ReSTIR Reuse (a Light Bounce request's with path tracing and RT_PATH_REUSE; helpers before 112 ignore it): the
-// reuse's neighbours by their positions and reservoirs' normals, not their whole surfaces (not with RT_PATH_LIGHTS_IN_BOUNCE).
+// Lean ReSTIR Reuse, Near ReSTIR Reuse and Balanced ReSTIR Light's own bit: the rows are gone, RTXDI's passes are ReSTIR GI's one form.
+// Every request with path tracing sends the three: helpers of bridge 109 and before take those passes with all of them alone.
 constexpr uint32_t RT_PATH_REUSE_LEAN = 1u << 24;
-// With RT_PATH_LIGHT_RATIO (older helpers ignore it): the shadow ratio's history shorter while the camera moves (Torch and
-// Fire Shadows from the Light Bounce trailed a moving camera at Half).
+// RT_PATH_LIGHT_RATIO's shorter history: gone with it, as those bits.
 constexpr uint32_t RT_PATH_RATIO_FOLLOW = 1u << 25;
-// Near ReSTIR Reuse (as RT_PATH_REUSE_LEAN's, older helpers ignore it; before it): three neighbours within half the reach.
 constexpr uint32_t RT_PATH_REUSE_NEAR = 1u << 26;
 // Torch Light in Path-Traced GI (Experimental; a path-traced Light Bounce request's with the trace's local lights, older
 // helpers ignore it): the local lights on the screen's surfaces a path meets too, not only on those nobody saw. A reflections
 // request's only with RT_PATH_SHARC.
 constexpr uint32_t RT_PATH_TORCH_LIGHT = 1u << 27;
-// Balanced ReSTIR Light (a path-traced Light Bounce request's with RT_PATH_REUSE, older helpers ignore it):
-// ReSTIR GI's spatial merge weighs the neighbours that could have made its sample (RTXDI's Basic bias correction), and
-// its history keeps a sample's stored light when it is checked again.
 constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
-// With RT_PATH_REUSE_BALANCED, Balanced ReSTIR Light Raytraced (older helpers ignore it: Basic): a neighbour could have made
-// the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour;
-// at the ReSTIR rows' defaults RTXDI's own passes, and the history's merge too).
+// Balanced ReSTIR Light at Ray Traced (a path-traced Light Bounce request's with RT_PATH_REUSE; without it Basic): a neighbour could have
+// made the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour), in the
+// history's merge too.
 constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
 // Retired (R-1815): Sky Light at Path End's bit. No add-on sends it since the row went (a path now ends with one more
 // ray, RTXPT's way); older add-ons may, and the helper's test-rows builds still read it. The value stays taken.
@@ -920,9 +903,8 @@ constexpr uint32_t RT_REFLECTION_LIMIT_SHIFT = 16;
 // BLAS, built anew each request, built for a fast build, not fast rays (helpers before R-854
 // counted other particles then).
 constexpr uint32_t RT_SCENE_SMOKE_FAST_BUILD = 1;
-// The addon's light shaders read a light mask word with its top bit set as bits under RT_LIGHT_RATIO (rt_local_lights.hlsli;
-// older helpers ignore it): rt_lights gives a pixel the ratio's texels can't serve (a corner, crack or edge, not seen by the
-// last trace) its own lights' bits, the list's first 31, instead of 1.
+// The older add-on's light shaders read a mask word with its top bit set as bits under RT_LIGHT_RATIO: gone with it; read by helpers
+// of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_SCENE_LIGHT_BITS = 2;
 // Torch Shadow Sampling Gradient (the addon's only under Ray Reconstruction; older helpers ignore it: gradient noise
 // always): rt_lights' soft-shadow threshold and spot turn as interleaved gradient noise, not NVIDIA's white noise.
@@ -1029,7 +1011,7 @@ constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
 // light (ReSTIR GI in another form than RTXDI's, the test rows, the unified mode), or it failed (version 40).
 constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
 // The game's environment came with RT_REFLECTION_WHOLE and the rays could not take it (no memory for its copy, a specular occlusion
-// of 8 bits, Own ReSTIR): the add-on sends the split's request until the textures are made again.
+// of 8 bits): the add-on sends the split's request until the textures are made again.
 constexpr uint32_t RT_NRD_OFF_REFLECT_WHOLE = 16;
 // The denoiser that takes the torches and the paths together (RT_DI_NRD, or RT_DI_UNIFIED with NRD) could not be made: the add-on
 // asks neither until the textures are made again.

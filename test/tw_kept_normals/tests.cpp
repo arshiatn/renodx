@@ -213,7 +213,7 @@ int main() {
     if ((step & REFLECTIONS) != 0) {
       write(tag + WATER, view);
       answered = TraceReflections(game.context.Get(), {.frame = frame, .width = view.width, .height = view.height,
-                                                       .flags = RT_REFLECTIONS | (((step & WATER_KEPT) != 0) ? (RT_REFLECTIONS_OWN | RT_REFLECTIONS_WATER_POSITIONS) : 0u),
+                                                       .flags = RT_REFLECTIONS | (((step & WATER_KEPT) != 0) ? RT_REFLECTIONS_WATER_POSITIONS : 0u),
                                                        .view_projection = view_projection, .eye = eye})
                  && answered;
     }

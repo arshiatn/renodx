@@ -28,11 +28,8 @@
 // today's: the old live expression after the call, never held), R4 the steps, R5 the sky requests, B1-B10 re-based.
 // Part 1b: the plan through the 6-argument call throughout (R6: the direct callers as today).
 // Part 1c (B11): no bounce kept from `traced` as the denoiser goes off where the last one was resolved at every pixel (M41).
-// Part 1d (R-2433): Torch and Fire Light from Path Tracing without Path-Traced Ambient, frames 1-60: while the rays'
-// bounce came the frame before, the trace makes the torches dark for the game's light draws (Trace's lights_in_bounce 1,
-// set here as it sets it). 10 REFUSE; 20-22 REFUSE; 30 no rays; 40-49 their shadow alone (3), 40 and 45 REFUSE. T1: a frame with
-// dark torches shows a rays' bounce, at most two frames old. T2: the misses with lit torches take the screen-space bounce:
-// 22, 30 and 40, no others (45: the last bounce has none of their light, so it is kept). T3: the first miss counted, the second not. T4: no paths' sky counted from a bounce without it.
+// Part 1d (R-2433): the rays' bounce without Path-Traced Ambient, frames 1-60: 10 REFUSE; 20-22 REFUSE; 30 no rays. T2: the misses that
+// take the screen-space bounce: 22, no others. T3: the first miss counted, the second not. T4: no paths' sky counted from a bounce without it.
 // Part 1f (N1): 1 to 20 missed frames in a row, then traced again: how often the sky is in a frame's first sun draws (the game's, where
 // it stays in, and the share of the paths' in the history shown). Under Ray Reconstruction, and where the caller forgets the rays'
 // bounce as fast (SunDraw::forgets_rays): once, but for the frame after exactly two misses (the last one still showed the sky: twice).
@@ -449,10 +446,8 @@ int main() {
   // Part 1d.
   start_again();
   {
-    const std::set<uint64_t> torches_refused = {10, 20, 21, 22, 40, 45};
-    std::set<uint64_t> dark_unlit;
+    const std::set<uint64_t> refused_at = {10, 20, 21, 22};
     std::set<uint64_t> screen_space;
-    uint64_t dark_frames = 0;
     uint64_t sky_counted = 0;
     std::array<uint64_t, 3> applied_after = {};  // frames 10, 20, 21
     bool traced_rays = false;
@@ -461,30 +456,18 @@ int main() {
       twattila::rt_scene::Settings settings = {};
       settings.light_bounce = true;
       settings.path_tracing = true;
-      settings.lights_in_bounce = true;
-      settings.light_ratio = frame >= 40 && frame <= 49;
       twattila::rt_scene::Update(settings);
-      bool dark = false;
       {
         const std::unique_lock lock(core::runtime.mutex);
         CHECK("plan", core::runtime.frame == frame);
-        if (frame != 30) {
-          core::runtime.traced_frame = frame;
-          core::runtime.lights_in_bounce = (core::RaysBounceLately() ? (settings.light_ratio ? 3u : 1u) : 0u);
-          dark = core::runtime.lights_in_bounce == 1;
-        }
+        if (frame != 30) core::runtime.traced_frame = frame;
       }
-      next_answer.store(torches_refused.contains(frame) ? Answer::REFUSE : Answer::TRACE);
+      next_answer.store(refused_at.contains(frame) ? Answer::REFUSE : Answer::TRACE);
       bool held = true;
       traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held);
       if (!traced_rays) {
         clear_traced(-1.f);
         screen_space.insert(frame);
-      }
-      const float shown = read_texel();
-      dark_frames += dark ? 1 : 0;
-      if (dark && !(shown <= static_cast<float>(frame) && shown + 2.f >= static_cast<float>(frame))) {
-        dark_unlit.insert(frame);
       }
       const std::unique_lock lock(core::runtime.mutex);
       sky_counted += (core::runtime.plain_resolves != UINT64_MAX) ? 1 : 0;
@@ -492,39 +475,12 @@ int main() {
       if (frame == 20) applied_after[1] = core::runtime.applied_bounce_frame;
       if (frame == 21) applied_after[2] = core::runtime.applied_bounce_frame;
     }
-    std::printf("Part 1d: %llu frames with dark torches; the rays' bounce counted at 10, 20, 21: %llu %llu %llu; %llu frames with a sky counted\n",
-                dark_frames, applied_after[0], applied_after[1], applied_after[2], sky_counted);
-    Print("T1 dark torches without their light", dark_unlit);
-    CHECK("T1", dark_unlit.empty() && dark_frames >= 40);
+    std::printf("Part 1d: the rays' bounce counted at 10, 20, 21: %llu %llu %llu; %llu frames with a sky counted\n",
+                applied_after[0], applied_after[1], applied_after[2], sky_counted);
     Print("T2 the screen-space bounce shown", screen_space);
-    CHECK("T2", screen_space == (std::set<uint64_t>{22, 30, 40}));
+    CHECK("T2", screen_space == (std::set<uint64_t>{22}));
     CHECK("T3", applied_after == (std::array<uint64_t, 3>{10, 20, 20}));
     CHECK("T4", sky_counted == 0);
-  }
-  // Part 1e: the torches of a kept bounce in a frame without a trace. K1: with Path-Traced Ambient replacing the game's ambient,
-  // BindLocalLights binds the kept bounce's lights (their count, no tiles' row) and a mask that is 0. K2: not replacing, or no
-  // torch in the last bounce: nothing bound (the game's light).
-  {
-    const auto bound_dark = [&](bool replacing, bool torches) {
-      {
-        const std::unique_lock lock(core::runtime.mutex);
-        core::PrepareDevice(device.Get());
-        core::runtime.traced_frame = core::runtime.frame - 1;
-        core::runtime.bounced_frame = core::runtime.frame - 1;
-        core::runtime.objects.kept_lights_frame = UINT64_MAX;
-        core::runtime.paths_replace = replacing;
-        core::runtime.bounced_lights.clear();
-        if (torches) core::runtime.bounced_lights = {{1.f, 2.f, 3.f, 40.f}, {5.f, 6.f, 7.f, 80.f}};
-      }
-      context->ClearState();
-      if (!twattila::rt_scene::BindLocalLights(context.Get())) return false;
-      ComPtr<ID3D11ShaderResourceView> mask;
-      context->PSGetShaderResources(42, 1, &mask);
-      return mask && mask == core::runtime.objects.no_lit_bits;
-    };
-    CHECK("K1", bound_dark(true, true));
-    CHECK("K2", !bound_dark(false, true) && !bound_dark(true, false));
-    context->ClearState();
   }
   // Part 1f.
   struct Route {
@@ -542,8 +498,6 @@ int main() {
     start_again();
     {
       const std::unique_lock lock(core::runtime.mutex);
-      core::runtime.lights_in_bounce = 0;
-      core::runtime.bounced_lights.clear();
       core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
       core::runtime.bounced_frame = 0;  // the warm-up behind it (PathFrames)
       if (route.resolved) core::runtime.traced_size = {1920, 1080};  // the fake helper's texture holds no more
@@ -641,8 +595,6 @@ int main() {
     start_again();
     {
       const std::unique_lock lock(core::runtime.mutex);
-      core::runtime.lights_in_bounce = 0;
-      core::runtime.bounced_lights.clear();
       core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
       core::runtime.bounced_frame = 0;
     }
@@ -672,8 +624,6 @@ int main() {
       start_again();
       {
         const std::unique_lock lock(core::runtime.mutex);
-        core::runtime.lights_in_bounce = 0;
-        core::runtime.bounced_lights.clear();
         core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
         core::runtime.bounced_frame = 0;
       }
@@ -715,8 +665,6 @@ int main() {
     start_again();
     {
       const std::unique_lock lock(core::runtime.mutex);
-      core::runtime.lights_in_bounce = 0;
-      core::runtime.bounced_lights.clear();
       if (play.sky_before) {
         core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
         core::runtime.bounced_frame = 0;
@@ -779,8 +727,6 @@ int main() {
       start_again();
       {
         const std::unique_lock lock(core::runtime.mutex);
-        core::runtime.lights_in_bounce = 0;
-        core::runtime.bounced_lights.clear();
       }
       clear_traced(0.f);
       std::array<float, 701> sky_of = {};  // the paths' sky in the bounce traced in a frame (its texel holds the frame's number)

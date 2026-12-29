@@ -74,7 +74,6 @@ constexpr std::array<FLOAT, 4> BASE = {0.25f, 0.25f, 0.25f, 0.f};
 constexpr uint32_t BASE_WORD = (13u << 6) | ((13u << 6) << 11) | ((13u << 5) << 22);
 constexpr std::array<ID3D11Buffer*, 1> NO_BUFFER = {};
 // b9's w (rt_local_lights.hlsli RT_LIGHT_WORDS_*) and the mask words of a pixel every light reaches.
-constexpr uint32_t WORDS_RATIO = 1;
 constexpr uint32_t WORDS_DI = 2;
 constexpr std::array<uint32_t, 4> ALL_LIT = {~0u, ~0u, ~0u, ~0u};
 // The guards frame's second slm draw: a point-shadowed build.
@@ -1071,7 +1070,6 @@ bool TwinLights(const Gate& gate, const Control& control) {
   const std::array<float, 4> second = light(0.f, 0.6f);
   const std::array<float, 4> decoy = light(90.f, 1.f);
   static constexpr std::array<uint32_t, 4> WORDS = {0u, ~(1u << 1), ~(1u << 2), ~0u};
-  static constexpr std::array<uint32_t, 4> RATIO_WORDS = {0u, std::bit_cast<uint32_t>(1.f), ~(1u << 1), ~0u};
   struct Case {
     const char* name;
     std::vector<std::array<float, 4>> listed;
@@ -1093,8 +1091,6 @@ bool TwinLights(const Gate& gate, const Control& control) {
       {"the first carried 0.2 m", {decoy, first}, {0, 1}, light(0.2f, 1.f), {false, false, true, true}},
       {"another light 0.3 m away", {decoy, first}, {0, 1}, light(0.3f, 1.f), {true, true, true, true}},
       {"no DI asked: the unlisted one takes its place's bit", {decoy, first}, {0, 1}, second, {false, false, true, true}, 0u},
-      {"shadow ratios: the same", {decoy, first}, {0, 1}, second, {false, true, false, true}, WORDS_RATIO, RATIO_WORDS},
-      {"shadow ratios in a frame that asked DI: the same", {decoy, first}, {0, 1}, second, {false, true, false, true}, WORDS_RATIO | WORDS_DI, RATIO_WORDS},
       {"no tiles: the list's own order", {decoy, first, second}, {}, second, {false, true, false, true}, WORDS_DI, WORDS, false}};
   struct Verdict {
     size_t wrong_cases = 0;
@@ -1328,7 +1324,6 @@ size_t WrongPicks(const Pick& pick) {
     std::iota(leads.begin(), leads.end(), 0u);
     std::ranges::shuffle(leads, random);
     const size_t room = 8 + random() % 121u;
-    const bool any_reach = set % 2 == 1;
     std::vector<std::vector<uint32_t>> wanted;
     std::vector<bool> seen(lights.size());
     size_t taken = 0;
@@ -1341,7 +1336,7 @@ size_t WrongPicks(const Pick& pick) {
           const auto& [x, y, z, reach] = lights[stack[place]];
           const auto& mate = lights[other];
           const bool close_by = std::hypot(mate[0] - x, mate[1] - y, mate[2] - z) < 0.25f;
-          if (seen[other] || !close_by || (!any_reach && std::abs(mate[3] - reach) > 0.52f * std::max(mate[3], reach))) continue;
+          if (seen[other] || !close_by || std::abs(mate[3] - reach) > 0.52f * std::max(mate[3], reach)) continue;
           seen[other] = true;
           stack.push_back(other);
         }
@@ -1352,7 +1347,7 @@ size_t WrongPicks(const Pick& pick) {
       wanted.push_back(stack);
     }
     std::vector<uint32_t> picked;
-    pick(lights, leads, room, any_reach, &picked);
+    pick(lights, leads, room, &picked);
     size_t at = 0;
     bool same = picked.size() == taken;
     for (const auto& stack : wanted) {
@@ -1370,20 +1365,17 @@ size_t WrongPicks(const Pick& pick) {
 // flat ground 1 m under each fire: the add-on's own pick (light_stacks.hpp), then as NightLights: every light once.
 template <typename Gate, typename Control>
 void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Control& control) {
-  const auto whole = [](const auto& lights, const auto& leads, size_t room, bool any_reach, std::vector<uint32_t>* picked) {
+  const auto whole = [](const auto& lights, const auto& leads, size_t room, std::vector<uint32_t>* picked) {
     twattila::light_stacks::Workspace workspace;
-    twattila::light_stacks::PickWhole(lights, leads, room, any_reach, &workspace, picked);
+    twattila::light_stacks::PickWhole(lights, leads, room, &workspace, picked);
   };
-  const auto one_cell = [](const auto& lights, const auto& leads, size_t room, bool any_reach, std::vector<uint32_t>* picked) {
+  const auto one_cell = [](const auto& lights, const auto& leads, size_t room, std::vector<uint32_t>* picked) {
     twattila::light_stacks_m62::Workspace workspace;
-    twattila::light_stacks_m62::PickWhole(lights, leads, room, any_reach, &workspace, picked);
+    twattila::light_stacks_m62::PickWhole(lights, leads, room, &workspace, picked);
   };
-  const auto plain = [](const auto&, const auto& leads, size_t room, bool, std::vector<uint32_t>* picked) {
+  const auto plain = [](const auto&, const auto& leads, size_t room, std::vector<uint32_t>* picked) {
     const auto best = leads | std::views::take(room);
     picked->assign(best.begin(), best.end());
-  };
-  const auto by_reach = [&](const auto& lights, const auto& leads, size_t room, bool, std::vector<uint32_t>* picked) {
-    whole(lights, leads, room, false, picked);
   };
   const size_t wrong = WrongPicks(whole);
   gate("light stacks, the pick", wrong == 0, Format("%zu of 200 made-up sets differ from comparing every light with every other", wrong));
@@ -1417,19 +1409,19 @@ void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Con
     double worst = 0.;
     size_t listed = 0;
   };
-  const auto half = [&](const auto& lights, const auto& leads, size_t room, bool any_reach, std::vector<uint32_t>* picked) {
-    whole(lights, leads, room, any_reach, picked);
+  const auto half = [&](const auto& lights, const auto& leads, size_t room, std::vector<uint32_t>* picked) {
+    whole(lights, leads, room, picked);
     size_t place = 0;
     std::erase_if(*picked, [&](uint32_t) { return (place++ % 2) != 0; });
   };
   // Every arm sees the same cameras and points. `pulse`: the list is older than the draws, a light's reach off its middle by
   // up to this share in each, on its own (0: the same reaches).
-  const auto run = [&](const auto& pick, uint32_t room, uint32_t words, bool any_reach, float pulse, std::span<const uint8_t> shader_bytes) {
+  const auto run = [&](const auto& pick, uint32_t room, float pulse, std::span<const uint8_t> shader_bytes) {
     std::vector<size_t> fires;
     for (size_t index = 0; index < night.size(); ++index) {
       const bool several = std::ranges::any_of(night, [&](const NightLight& other) {
         return &other != &night[index] && close_by(other, night[index])
-               && (any_reach || std::abs(other.light[3] - night[index].light[3]) <= 0.3f * std::max(other.light[3], night[index].light[3]));
+               && std::abs(other.light[3] - night[index].light[3]) <= 0.3f * std::max(other.light[3], night[index].light[3]);
       });
       if (several && std::ranges::none_of(fires, [&](size_t fire) { return close_by(night[fire], night[index]); })) fires.push_back(index);
     }
@@ -1459,7 +1451,7 @@ void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Con
       }
       std::ranges::stable_sort(ranks, std::greater{}, &std::pair<float, uint32_t>::first);
       std::vector<uint32_t> picked;
-      pick(traced | std::views::transform(&NightLight::light), ranks | std::views::take(room * 2) | std::views::values, size_t{room}, any_reach, &picked);
+      pick(traced | std::views::transform(&NightLight::light), ranks | std::views::take(room * 2) | std::views::values, size_t{room}, &picked);
       verdict.listed += picked.size();
       for (NightLight& light : lights) light.listed = -1;
       std::array<std::array<float, 4>, 128> list = {};
@@ -1495,7 +1487,7 @@ void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Con
       }
       if (records.empty()) continue;
       const std::span light_words(reinterpret_cast<const uint32_t*>(lights.data()), lights.size() * 8);
-      for (const auto& [total, di, game, unused] : LightSums(shader_bytes, light_words, records, list, static_cast<uint32_t>(picked.size()), words)) {
+      for (const auto& [total, di, game, unused] : LightSums(shader_bytes, light_words, records, list, static_cast<uint32_t>(picked.size()), WORDS_DI)) {
         ++verdict.points;
         verdict.all += total;
         verdict.lost += double(total) - di - game;
@@ -1509,32 +1501,25 @@ void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Con
     return Format("%zu DI points at 40 cameras: %.4f %% of their light in neither part, the worst point %.2e of its light off; %.1f lights listed a frame",
                   verdict.points, verdict.lost * 100., verdict.worst, double(verdict.listed) / 40.);
   };
-  for (const auto& [room, words] : {std::pair{32u, WORDS_DI}, {64u, WORDS_DI}, {128u, WORDS_DI}, {32u, WORDS_DI | WORDS_RATIO}}) {
-    const bool both = words != WORDS_DI;
-    const std::string arm = Format("a list of %u%s", room, both ? ", Torch and Fire Shadows from Path Tracing on too" : "");
-    const Verdict real = run(whole, room, words, both, 0.f, __night_lights);
+  for (const uint32_t room : {32u, 64u, 128u}) {
+    const std::string arm = Format("a list of %u", room);
+    const Verdict real = run(whole, room, 0.f, __night_lights);
     gate("fire stacks, " + arm + ": every light once", real.points >= 10000 && real.worst <= 1e-4, text(real));
     // A control passes where the gate's own light bar is false (no DI point: no light off, not passed).
-    const Verdict cut = run(plain, room, words, both, 0.f, __night_lights);
+    const Verdict cut = run(plain, room, 0.f, __night_lights);
     control("the list cut anywhere (fire stacks, " + arm + ")", cut.worst > 1e-4, text(cut));
-    if (both) {
-      const Verdict reach = run(by_reach, room, words, both, 0.f, __night_lights);
-      control("the stacks told by reach too (fire stacks, " + arm + ")", reach.worst > 1e-4, text(reach));
-    }
     // The list a few frames older than the draws, the reaches up to 0.2 apart (rt_light_match.h: 0.225 in 8 frames): a light's
     // own light at the older reach is right, so the mean over the fires' points, neither dark nor lit twice (bar 2 %).
     const auto mean = [](const Verdict& verdict) {
       return Format("%zu DI points at 40 cameras: %+.3f %% of their light too much; %.1f lights listed a frame", verdict.points, verdict.lost * -100.,
                     double(verdict.listed) / 40.);
     };
-    const Verdict old = run(whole, room, words, both, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights);
+    const Verdict old = run(whole, room, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights);
     gate("fire stacks, " + arm + ", an older list: neither dark nor lit twice", old.points >= 10000 && std::abs(old.lost) <= 0.02, mean(old));
-    const Verdict parted = run(half, room, words, both, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights);
+    const Verdict parted = run(half, room, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights);
     control("every second light of an older list left out (fire stacks, " + arm + ")", std::abs(parted.lost) > 0.02, mean(parted));
-    if (!both) {
-      const Verdict twice = run(whole, room, words, both, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights_steady);
-      control("no tolerance for an older list's reach (fire stacks, " + arm + ")", std::abs(twice.lost) > 0.02, mean(twice));
-    }
+    const Verdict twice = run(whole, room, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights_steady);
+    control("no tolerance for an older list's reach (fire stacks, " + arm + ")", std::abs(twice.lost) > 0.02, mean(twice));
   }
 }
 

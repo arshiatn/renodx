@@ -152,15 +152,9 @@ static const uint LEAF_MICROMAPS = 128u;
 // by what they give it (ReSTIR's candidates), the others keep their bits.
 static const uint LIGHT_IMPORTANCE = 16384u;
 static const uint LIGHT_STEADY = 268435456u;  // Steady Torch Shadows (dlaa_bridge.h RT_LIGHT_STEADY): rt_lights traces every reached light, hard (108 on)
-#if defined(TORCHES_IN_BOUNCE)
-// Torch and Fire Light in the Light Bounce (helper111, dlaa_bridge.h RT_LIGHTS_IN_BOUNCE): the first BOUNCE_LIGHTS lights
-// go dark in rt_lights' bits, untraced; the paths' ReSTIR GI reservoir brings their light (rt_path.hlsli).
-static const uint LIGHTS_IN_BOUNCE = 536870912u;
-static const uint BOUNCE_LIGHTS = 32u;
-// With LIGHTS_IN_BOUNCE, Torch and Fire Shadows from the Light Bounce (dlaa_bridge.h RT_LIGHT_RATIO): rt_lights writes each
-// pixel's word as the last bounce's shadow ratio (rt_bounce's NRD_BOUNCE has this value in its own word).
+// An add-on older than the end of Torch and Fire Shadows from the Light Bounce asks the torches' shadow ratio (dlaa_bridge.h RT_LIGHT_RATIO):
+// its light shaders read a word without its top bit as a share of light (rt_bounce's NRD_BOUNCE has this value in its own word).
 static const uint LIGHT_RATIO = 4194304u;
-#endif
 static const uint NRD_SUN = 2097152u;      // RT_NRD: rt_trace's soft shadows for NRD (rt_nrd_front.hlsl)
 static const uint NRD_BOUNCE = 4194304u;   // rt_bounce: its hit distance for NRD
 static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced for NRD, no history
@@ -1822,21 +1816,21 @@ static const uint DIM_PATH_THROUGH = 2u << 12;       // a vertex's pass through 
 static const uint DIM_PATH_RELEARN = 3u << 12;       // a vertex's CACHE_RELEARN
 static const uint DIM_PATH_LIGHTS = 4u << 12;        // a vertex's LocalLights picks (+ 0 / 1)
 static const uint DIM_FIRST_DIRECTION = 5u << 12;    // PathTraceTexel: a path's first direction (path x 2 + 0 / 1)
-static const uint DIM_FIRST_MERGE = 6u << 12;        // its sample into the reservoir (path x 2)
-static const uint DIM_BAND_JITTER = 7u << 12;        // the sky rays' band jitter (+ 1: free; was SKY_TURN_WHITE's)
-static const uint DIM_HISTORY_MERGE = 8u << 12;      // last frame's reservoir merged
+static const uint DIM_FIRST_MERGE = 6u << 12;        // gone
+static const uint DIM_BAND_JITTER = 7u << 12;        // gone
+static const uint DIM_HISTORY_MERGE = 8u << 12;      // gone
 static const uint DIM_PROBE_DIRECTION = 9u << 12;    // ProbeTexel: a ray's direction (ray x 2 + 0 / 1)
 static const uint DIM_PROBE_LIGHTS = 10u << 12;      // its LocalLights picks (ray x 2 + 0 / 1)
-static const uint DIM_REUSE_OWN = 11u << 12;         // ReuseTexel: its own reservoir merged
-static const uint DIM_REUSE_NEIGHBOUR = 12u << 12;   // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
-static const uint DIM_REUSE_MERGE = 13u << 12;       // a neighbour's reservoir merged (neighbour)
-static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light's point of its sphere (light x 3 + 0 / 1), its pick (+ 2)
-static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
-static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
+static const uint DIM_REUSE_OWN = 11u << 12;         // gone
+static const uint DIM_REUSE_NEIGHBOUR = 12u << 12;   // gone
+static const uint DIM_REUSE_MERGE = 13u << 12;       // gone
+static const uint DIM_REUSE_LIGHT = 14u << 12;       // gone
+static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // gone
+static const uint DIM_TEXEL_MERGE = 16u << 12;       // gone
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)
 static const uint DIM_SEEN_SHEET = 18u << 12;        // PathTraceTexel: the side of a sheet a path leaves on (path)
-static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
-static const uint DIM_REFLECT_MERGE = 20u << 12;     // a neighbour's reservoir merged (index)
+static const uint DIM_REFLECT_NEIGHBOUR = 19u << 12; // gone
+static const uint DIM_REFLECT_MERGE = 20u << 12;     // gone
 static const uint DIM_SEEN_LIGHTS = 21u << 12;       // HitLight's SeenDiffuseLight picks (0 / 1): lanes the hit's bits, no frame
 static const uint DIM_SUN_DISK = 22u << 12;          // rt_trace: a ray's point of the sun's disk (ray x 2 + 0 / 1)
                                                      // under RR its spots' turn (+ 2048)
@@ -1855,7 +1849,7 @@ static const uint DIM_SHARC_HIT = 31u << 12;         // a vertex's SharcUpdateHi
 static const uint DIM_SHARC_DIRECTION = 32u << 12;   // a vertex's next direction (vertex x 2 + 0 / 1)
 static const uint DIM_SHARC_LIGHTS = 33u << 12;      // a vertex's LocalLights picks (vertex x 2 + 0 / 1)
 static const uint DIM_CACHE_LIGHTS = 34u << 12;      // rt_cache_fill: a cell's SeenDiffuseLight picks (0 / 1)
-static const uint DIM_RTXDI_GI_SPATIAL = 35u << 12;  // ReuseTexel's RTXDI GI contest: its RTXDI sampler's seed (Pcg4d lane .y)
+static const uint DIM_RTXDI_GI_SPATIAL = 35u << 12;  // gone
 static const uint DIM_REGIR_BUILD = 36u << 12;       // rt_regir_presample: a ReGIR cell slot's RTXDI sampler (lanes the slot's)
 // Path-Traced Torch Light's RTXDI samplers (PT DI step 4c; Pcg4d lane .y, rt_rtxdi_bridge.hlsli RabSampler): a pixel's
 // in each of its passes (rt_di_shade draws none: its final ray goes to the reservoir's point).
@@ -1864,13 +1858,7 @@ static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
 static const uint DIM_KEPT_SKY_SEARCH = 40u << 12;  // rt_path.hlsli ScreenSky: its search's start (lanes the pixel, frame)
 static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
-// The unified mode's GI (U3, A2.3: the next free kinds; its -D UNIFIED_PT twins only):
-// ReuseNeighbourTexel's paired transform a frame (lanes 0, 0, frame: one for every texel; item 4).
-static const uint DIM_PAIR_FRAME = 42u << 12;
-// PathTraceTexel's hashed history permutation (lanes the 2 x 2 block taken, frame; item 5).
-static const uint DIM_GI_PERMUTE = 43u << 12;
-// PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
-static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
+// 42u << 12 to 44u << 12: gone.
 // 45u << 12: RT AO at Half Resolution (NVIDIA)'s rays (rt_ao_half.hlsl DIM_AO_HALF, ray x 2 + 0 / 1), declared there.
 // 50u << 12 and 62u << 12: AMD FSR Ray Regeneration's leaves and its shine colour's noise (rt_rrg_pack.hlsl), declared there.
 // ReSTIR GI's passes in RTXDI's form (rt_gi_bridge.hlsli GiSampler; Pcg4d lane .y).
