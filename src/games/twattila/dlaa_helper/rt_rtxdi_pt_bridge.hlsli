@@ -472,7 +472,8 @@ float PtMatteShare(RAB_Surface surface, float cosine) {
   return ((cosine >= 0.f) ? (1.f - surface.transmittance) * cosine : -surface.transmittance * cosine) * (1.f / 3.14159265f);
 }
 // The matte part alone in one place: Lambert's, less what the shine takes from the light on its way in and out. The view's half stands in the
-// shine's frame, the light's about the matte light's own normal: grass, leaves and cloth have two [OURS OP-650: NVIDIA's surface has one].
+// shine's frame [NV: as her coat's share, bsdf.h.slang:407-411, about the coat's own normal], the light's about the matte light's own normal:
+// grass, leaves and cloth have two [OURS OP-650: the light's half; her coat has none].
 // src: vk_gltf_renderer 2026.12 shaders/bsdf/bsdf_math.h.slang:447-474, bsdf.h.slang:533-547.
 float3 PtMatteValue(RAB_Surface surface, PtLobes lobes, float3 direction, float cosine) {
   const float3 lambert = surface.albedo * PtMatteShare(surface, cosine);
