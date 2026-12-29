@@ -654,6 +654,9 @@ GuidesOut DrawGuides(const Scene& scene, ID3D11ComputeShader* shader, uint32_t m
   read(textures[3].Get(), &out.roughness);
   read(textures[5].Get(), &out.hit_distance);
   read(textures[6].Get(), &out.f0);
+  // D3D11 frees what a draw let go with a flush alone: without it sixty draws keep 190 MB each.
+  context->ClearState();
+  context->Flush();
   return out;
 }
 

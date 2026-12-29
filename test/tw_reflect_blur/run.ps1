@@ -166,7 +166,7 @@ if ($CompileOnly) {
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_reflect_blur (GPU)' -Kind shared -SettleS 0 -Lock $Lock -NeedVramGb 3 -NeedRamGb 2
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_reflect_blur (GPU)' -Kind shared -SettleS 0 -Lock $Lock -NeedVramGb 3 -NeedRamGb 5
 }
 try {
   & (Join-Path $testBuild 'reflect_blur.exe') $GameShaders $testBuild | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
