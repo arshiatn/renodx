@@ -409,6 +409,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     }
   };
+#if defined(RENODX_RAY_VALIDATION)
+  twattila::dlaa_helper::ray_validation_log = LogWithTime;
+#endif
 #if defined(RENODX_RECORDER)
   if (play || serve) {
     // They share the card with other programs, which can hold it for more than the game's helper's 5 s (FENCE_TIMEOUT);
