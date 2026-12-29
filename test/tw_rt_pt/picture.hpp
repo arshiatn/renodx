@@ -1058,6 +1058,9 @@ class Picture {
     const std::array<std::array<uint32_t, 2>, 4> looks = {{{0, 0}, {0, 0x80000000u}, {HOLED, cutoff}, {HOLED_MASK | (25u << 16), cutoff}}};
     const auto [mask, limit] = looks[static_cast<size_t>(cluster_look_)];
     records[ClusterRecord()] = {0, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (LEAF_ROWS * LEAF_COLUMNS * 2), mask, limit};
+    if (other_record_apart) {
+      records[CLUSTER_RECORD + (cluster_turn_ ^ 1u)] = records[ClusterRecord()];  // an empty one's place lies behind the eye: motion 0, which would be right by chance
+    }
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
