@@ -295,8 +295,9 @@ static bool WhatIsOffered() {
       {NVIDIA, FSR, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {NVIDIA, DLSS, NATIVE, Traced::SUN_ALONE, {LEVEL_HIGH}},
       {NVIDIA, DLSS, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_HIGH}},
-      {AMD, FSR, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_HIGH}},
-      {AMD, FSR, NATIVE, Traced::SUN_ALONE, {LEVEL_HIGH}},
+      // The torches come with the ray-traced shadows: without Ray Reconstruction Torch Light Quality parts Ultra from High.
+      {AMD, FSR, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_HIGH, LEVEL_ULTRA}},
+      {AMD, FSR, NATIVE, Traced::SUN_ALONE, {LEVEL_HIGH, LEVEL_ULTRA}},
   });
   for (const State& state : states) {
     NewFile(state.vendor);

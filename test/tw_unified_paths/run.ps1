@@ -234,7 +234,7 @@ $mutants = @(
   @{ N = 297; Gate = 7; File = 'rt_core.hpp'; What = 'one line for a card without room and one that never can'; Anchor = '!= 0u ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;'
      Edit = '!= 0u || tw_unified_mutant == 297 ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;'; AttilaOnly = $true },
   @{ N = 261; Gate = 19; File = 'rt_core.hpp'; What = 'the whole list said to be the smoke''s alone'; Anchor = '.lights_for_smoke = !whole_list,'
-     Edit = '.lights_for_smoke = !whole_list || tw_unified_mutant == 261,'; AttilaOnly = $true },
+     Edit = '.lights_for_smoke = !whole_list || tw_unified_mutant == 261 || (tw_unified_mutant == 130 && runtime.settings.bounce_pt),'; AttilaOnly = $true },
   @{ N = 105; Gate = 19; File = 'rt_core.hpp'; What = 'the torches read, their list thrown away'; Anchor = '(settings.local_lights ? settings.all_lights : settings.lights_collected);'
      Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 105));' },
   @{ N = 106; Gate = 14; File = 'addon.cpp'; What = 'Specular Occlusion''s old On left'; Anchor = '"RayTracedSpecularOcclusion", saved) && saved != 1.f;'
@@ -384,8 +384,9 @@ $mutants = @(
   @{ N = 168; Gate = 29; File = 'rt_core.hpp'; What = 'told while real torches light the view from outside'; Anchor = '(torch_real && tw_unified_mutant != 168)'
      Edit = '(torch_real && tw_unified_mutant != 168)' },
   # Gates 30 and 31: Attila 64's program alone. 130: who reads the list (WIRING).
-  @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '.lights_for_smoke = !whole_list,'
-     Edit = '.lights_for_smoke = (tw_unified_mutant == 130 ? !runtime.settings.all_lights : !whole_list),' },
+  # 130's edit is mutant 261's line.
+  @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '(tw_unified_mutant == 130 && runtime.settings.bounce_pt)'
+     Edit = '(tw_unified_mutant == 130 && runtime.settings.bounce_pt)' },
   @{ N = 131; Gate = 30; File = 'rt_scene.hpp'; What = 'the row Half stays Half'; Anchor = ' || settings.bounce_pt_full);'
      Edit = ' || (settings.bounce_pt_full && tw_unified_mutant != 131));' },
   @{ N = 132; Gate = 30; File = 'rt_core.hpp'; What = 'its sky by rays of its own'; Anchor = '&& !bounce_pt && (own_sky_rays'
