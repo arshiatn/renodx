@@ -238,7 +238,7 @@ class FrameGeneration12 {
       preferences.featuresToLoad = features.data();
       preferences.numFeaturesToLoad = static_cast<uint32_t>(features.size());
       preferences.engine = sl::EngineType::eCustom;
-      preferences.engineVersion = "1.0";
+      preferences.engineVersion = talesofarise::dlss::ENGINE_VERSION;
       preferences.projectId = talesofarise::dlss::PROJECT_ID;
       if (const sl::Result result = init_(preferences, sl::kSDKVersion); result != sl::Result::eOk) {
         return Fail(std::format("Streamline did not start ({})", sl::getResultAsStr(result)));

@@ -11,6 +11,7 @@ param([Parameter(Mandatory = $true)][string]$Addon, [Parameter(Mandatory = $true
       [string]$ReShade = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\reshade_suites\reshade680_amd64\ReShade64.dll'),
       [switch]$Build, [switch]$NoBuild, [switch]$Helper)
 $ErrorActionPreference = 'Stop'
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'EoCApp.exe'
