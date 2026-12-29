@@ -1799,8 +1799,8 @@ float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
 // The screen's light a reflection's ray takes whole at a hit, `light_there`: what RTXPT's firefly filter leaves of it at this ray's part of
 // the threshold, not where only mirrors sent it on (the cone's roughness 0). One cut on the sum of what a hit gives off, at the arriving ray's part,
 // before the throughput [NV: RTXPT 303b408a PathTracerHandleHit.hlsli:299-352, PathTracerHelpers.hlsli:187-212; one cut a hit too: RTXDI fdbd9b3
-// FullSample ShadeSecondarySurfaces.hlsl:130-135, RTXPT IntroSample\IntroPathTracer.hlsl:300-304] [OURS: the screen's finished light counts as what
-// the hit gives off. The light samples in it, each cut by itself at RTXPT (PathTracerNEE.hlsli:249-260), nobody can tell apart any more].
+// FullSample ShadeSecondarySurfaces.hlsl:130-135, RTXPT IntroSample\IntroPathTracer.hlsl:300-304] [OURS OP-645: the screen's finished light counts as
+// what the hit gives off. The light samples in it, each cut by itself at RTXPT (PathTracerNEE.hlsli:249-260), nobody can tell apart any more].
 // Only with REFLECT_SEEN_FIREFLY, which no player's build has: it waits for the maintainer's word (R-2780). All it ever cuts is on the screen. The
 // game's meter (a fixed 256 x 256 picture, nine taps a texel) sees a place of 24 x 24 pixels at 4K whole and may miss one under 8 x 8, so what is cut
 // is small and very bright. At Ultra Performance a first ray's cut starts at 1.9 x the white point; a sunlit white wall loses over a tenth only in

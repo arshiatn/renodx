@@ -31149,8 +31149,8 @@ class RtScene12 {
   NrdSignal nrd_bounce_sh_;  // the Light Bounce's in SH mode (RT_SCENE_BOUNCE_SH), in nrd_bounce_'s place
   bool nrd_exact_ = false;   // RT_SCENE_NRD_EXACT of the last trace request
   bool nrd_exact_short_said_ = false;
-  // The pair or ReSTIR PT found no room: the 32 bits that were there before them go back to 16, until a new scene or the row moves. [OURS: ReSTIR PT's
-  // place comes before the exact light's.]
+  // The pair or ReSTIR PT found no room: the 32 bits that were there before them go back to 16, until a new scene or the row moves.
+  // [OURS OP-643: ReSTIR PT's place comes before the exact light's.]
   bool nrd_exact_yields_ = false;
   NrdSignal nrd_pair_;       // the torches' light and the paths' together (R-2412; RunPair), in nrd_bounce_'s place at the render size
   ComPtr<ID3D12PipelineState> nrd_gi_final_pipeline_;  // rt_gi_final_nrd (_omm)

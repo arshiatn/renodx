@@ -67,6 +67,7 @@
 #include "./attila64_plugin/cpu_isa.hpp"
 #include "./attila64_plugin/perffix_module.hpp"
 #include "./attila64_plugin_link.hpp"
+#include "./bloom_every_pixel.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
 #include "./device_loss.hpp"
@@ -408,6 +409,8 @@ void BuildRuntimeData() {
     }
   }
   twattila::sharper_ground::SetUp(&custom_shaders);
+  // The bloom's bright pass over the whole picture (bloom_every_pixel.hpp): a test switch, off.
+  twattila::bloom_every_pixel::SetUp(&custom_shaders, __bloom_every_pixel);
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own (PsychoV35's: twattila/psycho35_settings.hpp).
@@ -1809,9 +1812,13 @@ float motion_precision_row = 0.f;
 // Fast Soldier Vertices (64-bit only; object_motion.hpp SetFetchVertices): NVIDIA's form (Donut's useInputAssembler = false).
 float fetch_soldier_vertices_row = 1.f;
 
-// DLSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
+// DLSS / XeSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
 void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness) {
-  twattila::nis_sharpen::Sharpen(native, frame, sharpness, shader_injection, {.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr});
+  // NVIDIA's group size for the card: 128 threads on hers, 256 on any other [NV: NIS_Config.h:137-150 GetOptimalThreadGroupSize].
+  twattila::nis_sharpen::Sharpen(native, frame, sharpness, shader_injection,
+                                 twattila::dlaa_bridge::OnNvidia()
+                                     ? twattila::nis_sharpen::Shaders{.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr}
+                                     : twattila::nis_sharpen::Shaders{.linear = __nis_sharpen_256, .encoded = __nis_sharpen_sdr_256});
 }
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
@@ -2232,14 +2239,18 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
 constexpr auto GRASS_FADE_SHADERS = WithTwins<13>(twattila::grass_fade::HASHES);
 
 // Modded Auto Exposure: the scene metered as the game's own luma pass is about to read it (the upscaler's result where that
-// runs before the tone mapper, the particles' layer in it).
+// runs before the tone mapper, the particles' layer in it). The same scene for the bloom's test switch (bloom_every_pixel.hpp).
 constexpr auto EXPOSURE_METER_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x781681E4});
 constexpr auto OnExposureMeterDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (shader_injection.auto_exposure_highlight_protection == 0.f) return {};
+  if (shader_injection.auto_exposure_highlight_protection == 0.f && !twattila::bloom_every_pixel::asked) return {};
   auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene;
   native->PSGetShaderResources(0, 1, scene.GetAddressOf());
+  if (twattila::bloom_every_pixel::asked) {
+    twattila::bloom_every_pixel::Keep(native, scene);
+    if (shader_injection.auto_exposure_highlight_protection == 0.f) return {};
+  }
   // At 100% the slot holds what the game left there.
   Microsoft::WRL::ComPtr<ID3D11Buffer> share;
   if (twattila::view_share::internal::frame_share_x.load(std::memory_order_relaxed) != 0.f) {
@@ -2354,9 +2365,18 @@ constexpr auto OnGrassDumpDraw = []<typename Context>(Context& command) -> renod
   return {};
 };
 
-// Light Through Foliage: grass and leaves (SCENE_SHADERS), and the rigid objects drawn after them.
+// Light Through Foliage: grass and leaves (SCENE_SHADERS), and what the game draws after them. Not the rigid objects alone: with none
+// in view the frame had no copy of the foliage's depth and the row did nothing. Not the sky (0x96D6C288): the sun, whose shadows need the
+// copy, is drawn before it.
 constexpr std::array<uint32_t, 5> FOLIAGE_VERTEX_SHADERS = {0x46C616F0, 0x5B880546, 0xCABCB9D1, 0xF3741248, 0x01FA9CDE};
-constexpr std::array<uint32_t, 4> AFTER_FOLIAGE_VERTEX_SHADERS = {0x347F3DD9, 0xD830AD9B, 0xB06CB969, 0x10FE7EBC};
+constexpr auto AFTER_FOLIAGE_VERTEX_SHADERS = WithTwins<11>(std::array<uint32_t, 18>{
+    0x347F3DD9, 0xD830AD9B, 0xB06CB969, 0x10FE7EBC,  // rigid objects
+    0x4D50E1C7, 0x398BD3DF, 0xB2585ABA,              // far trees' cards (Shader Model 4, 4.1, 5)
+    0x1B9E7692, 0xE42AE09F,                          // sprite soldiers (4, 4.1)
+    0x8D0D26B9,                                      // ropes the CPU makes
+    0x5F9CD405, 0x0ECFE74C, 0xDAC80ECC, 0xC2AA8FDA,  // soldiers (4)
+    0xA691CFF4, 0x372628AB, 0xEA1AEB0E, 0x31B66A15,  // soldiers under the game's MSAA (4.1)
+});
 
 bool configured = false;
 bool attached = false;
@@ -2745,7 +2765,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   // t00 writes linear in every mode, SDR too (rrbi_ G0): every hdr_to_screen (t01-t08) encodes after it.
   aa_settings.linear_frame = true;
-  if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
+  if (!twattila::anti_aliasing::HostSharpens(aa_settings.method) || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     twattila::object_motion::SetFetchVertices(fetch_soldier_vertices_row != 0.f);
@@ -5507,6 +5527,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::bloom_every_pixel::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -6048,6 +6069,7 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnExposurePointsDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  twattila::bloom_every_pixel::Install();
   twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
@@ -6112,6 +6134,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::bloom_every_pixel::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -6177,6 +6200,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(twattila::material_id::OnMarkedDraw);
 #endif
   twattila::scene_exposure::Release();
+  twattila::bloom_every_pixel::Uninstall();
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
   if constexpr (ATTILA64) {

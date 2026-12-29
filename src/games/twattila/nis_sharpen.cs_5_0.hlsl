@@ -4,7 +4,7 @@
  */
 
 // NVIDIA Image Scaling's NVSharpen (NIS SDK v1.0.3, MIT, its file unmodified) on hdr_to_screen's output after DLSS
-// (nis_sharpen.hpp; DLSS Sharpness) [NV: NIS_Scaler.h "must occur during the post-processing phase after tone-mapping";
+// or XeSS (nis_sharpen.hpp; DLSS / XeSS Sharpness) [NV: NIS_Scaler.h "must occur during the post-processing phase after tone-mapping";
 // RTX UI guide: NIS the preferred sharpener beside DLSS, on a slider]. NIS_HDR_MODE_LINEAR: linear BT.709, 1.0 = 80 nits; the
 // frame's colour to the power `g_power`, times `g_white`, is that: taken in and out by the two wrappers below, so that NVIDIA's
 // constants hold. nis_sharpen_sdr.cs_5_0.hlsl: NIS_HDR_MODE_NONE, an SDR display's gamma 2.2 picture, 0 to 1, the same way.
@@ -13,10 +13,12 @@
 #ifndef NIS_HDR_MODE
 #define NIS_HDR_MODE 1
 #endif
-// NIS_Config.h NISOptimizer for NVIDIA's GPUs without half precision.
+// NIS_Config.h NISOptimizer for NVIDIA's GPUs without half precision; nis_sharpen_256.cs_5_0.hlsl: any other maker's.
 #define NIS_BLOCK_WIDTH 32
 #define NIS_BLOCK_HEIGHT 32
+#ifndef NIS_THREAD_GROUP_SIZE
 #define NIS_THREAD_GROUP_SIZE 128
+#endif
 
 // NIS_Main.hlsl's layout (NISConfig), `reserved0` ours.
 cbuffer nis_settings : register(b0) {
