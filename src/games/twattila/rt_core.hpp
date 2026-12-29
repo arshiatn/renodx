@@ -64,6 +64,7 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./grass_picture.hpp"
+#include "./ground_pieces.hpp"
 #include "./hit_texture_writes.hpp"
 #include "./kept_casters.hpp"
 #include "./kept_lights.hpp"
@@ -1873,6 +1874,8 @@ struct Runtime : FrameCounts {
   };
   std::vector<SentStills> sent_stills;
   bool waiting_logged = false;
+  ground_pieces::Scene ground;  // CaptureGround
+  bool ground_lost_logged = false;
   uint32_t room_refused_frame = 0;  // the trace of the newest entry
   uint64_t room_drawn_before = 0;   // what was last drawn before this frame goes with the next trace (0: nothing)
   uint32_t room_cut_frame = 0;      // the last trace that let something go for room
@@ -2616,8 +2619,10 @@ inline void ForgetLostCaptures() {
   }
 }
 
-// With the known meshes: no cloth is known, and nobody waits for room any more [NV: dxvk-remix rtx_blas_build_budget.cpp:101-106]. runtime.mutex held.
+// With the known meshes: no cloth and no piece of ground is known, and nobody waits for room any more [NV: dxvk-remix
+// rtx_blas_build_budget.cpp:101-106]. runtime.mutex held.
 inline void ForgetWaiting() {
+  runtime.ground = {};
   runtime.cloth.clear();
   runtime.waiting.clear();
   runtime.granted.clear();
@@ -3898,11 +3903,56 @@ inline uint32_t SunMapSquare(ID3D11DeviceContext* native, UINT width, UINT heigh
   return 1u + (right ? 1u : 0u) + (lower ? 2u : 0u);
 }
 
+// The camera and the depth a scene draw is drawn with; false: neither the main view's (its depth has the display's size, single-sampled)
+// nor, for `cascade_draw`, a sun map's. A cascade's draw takes the main view's matrix from this frame's main-view captures: `camera` stays
+// as it is. runtime.mutex held.
+inline bool ReadDrawView(ID3D11DeviceContext* native, uint32_t shader_hash, bool cascade_draw, Camera* camera, D3D11_TEXTURE2D_DESC* depth_desc) {
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  native->OMGetRenderTargets(0, nullptr, depth_view.GetAddressOf());
+  if (!depth_view) return false;
+  if (!cascade_draw) {
+    if (host.capture_camera != nullptr) {
+      if (!host.capture_camera(native, camera)) return false;
+    } else {
+      ComPtr<ID3D11Buffer> camera_buffer;
+      native->VSGetConstantBuffers(host.camera_slot, 1, camera_buffer.GetAddressOf());
+      if (!camera_buffer || !host.camera(camera_buffer.Get(), camera)) return false;
+    }
+  }
+  auto& depth_seen = runtime.depth_seen;
+  if (const bool seen = depth_seen.view == depth_view; !seen || StateCheck()) {
+    ComPtr<ID3D11Resource> depth_resource;
+    depth_view->GetResource(depth_resource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> depth_texture;
+    D3D11_TEXTURE2D_DESC read_desc = {};
+    const bool texture_2d = SUCCEEDED(depth_resource.As(&depth_texture));
+    if (texture_2d) {
+      depth_texture->GetDesc(&read_desc);
+    }
+    if (!seen) {
+      depth_seen = {.view = depth_view, .desc = read_desc, .texture_2d = texture_2d};
+    } else if (texture_2d != depth_seen.texture_2d || std::memcmp(&read_desc, &depth_seen.desc, sizeof(read_desc)) != 0) {
+      StateMismatch("the depth's description read once", shader_hash);
+    }
+  }
+  if (!depth_seen.texture_2d) return false;
+  *depth_desc = depth_seen.desc;
+  if (cascade_draw) {
+    return (host.cascade_target != nullptr) ? host.cascade_target(*depth_desc)
+                                            : (depth_desc->ArraySize == 4 && depth_desc->Width == depth_desc->Height);
+  }
+  const std::array<UINT, 2> main_size = host.depth_at_render_size ? host.render_size()
+                                                                   : std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height};
+  return depth_desc->SampleDesc.Count == 1 && depth_desc->Width == main_size[0] && depth_desc->Height == main_size[1];
+}
+
 // After a scene draw of the main view: a draw not yet in the scene is drawn once more into the stream-output buffer.
 // A cascade's draw before it (OnSceneDraw), and a host's (host.scene_draw: OnAnyDraw): it needs nothing the draw does, and
 // a later callback's skip of that draw would drop a post callback.
+// `ground` (CaptureGround): ground of which nothing was drawn before in this frame; not 0: a still piece, under this key.
 template <typename Context>
-void Capture(Context& command, const SceneShader& shader) {
+void Capture(Context& command, const SceneShader& shader, std::optional<uint64_t> ground = std::nullopt) {
+  const bool ground_piece = ground.value_or(0u) != 0u;
   const bool traced = frame_trace::Tracing();
   if (traced) {
     frame_trace::Mark(std::format("ray tracing capture: vs {:08X} ps {:08X}", shader.hash,
@@ -4004,7 +4054,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // with a record version by its first one (by its geometry it was a new mesh again and again; its instances' stream is
   // placed), any other by any (the terrain draws its pieces from a dynamic instance stream refilled in the same places:
   // keyed by it, pieces of earlier views stayed in the scene, black bands, pulsing shadows, ATN 2026-10-28).
-  bool dynamic = card_species == 0
+  bool dynamic = card_species == 0 && !ground_piece
                  && (shader.dynamic || shader.follows_camera || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
                      || (host.placed_row != nullptr && *host.placed_row == 0.f && !shader.rows_shader.empty()));
   BoundInput input(native, shader.hash);
@@ -4072,7 +4122,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   bool written = false;  // its first vertex buffer is the processor's to write
-  if (!dynamic && card_species == 0) {
+  if (!dynamic && card_species == 0 && !ground_piece) {
     const UINT slots = ((shader.rows_shader.empty() && shader.layout == nullptr) ? static_cast<UINT>(input.vertex_buffers.size()) : 1u);
     input.ReadVertexBuffers(slots);
     for (UINT slot = 0; slot < slots; ++slot) {
@@ -4195,8 +4245,9 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   if (moving && !placed) return;
   // The fast path (CPU): a static mesh drawn before, known by its short key while that stood for it alone, is only
-  // marked drawn (no camera, depth or full identity check). Units, leaves and placed draws take their own paths.
-  const bool short_path = !dynamic && !shader.foliage && !placed && !by_matrix;
+  // marked drawn (no camera, depth or full identity check). Units, leaves and placed draws take their own paths; so does a piece of
+  // ground, whose rows the short key does not know.
+  const bool short_path = !dynamic && !shader.foliage && !placed && !by_matrix && !ground_piece;
   uint64_t short_key = 14695981039346656037ull;
   if (short_path) {
     input.ReadVertexBuffers(1);
@@ -4327,7 +4378,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // Its place in the key tells its copies apart: once a frame, however many passes draw it. Without it, rather an object twice than one of
   // two missing.
   const bool every_draw = !told_by_place && (shader.every_draw || (by_matrix && !cascade_draw));
-  const UINT identity_slots = (placed ? 1u : static_cast<UINT>(input.vertex_buffers.size()));
+  const UINT identity_slots = ((placed || ground_piece) ? 1u : static_cast<UINT>(input.vertex_buffers.size()));
   input.ReadVertexBuffers(identity_slots);
   input.ReadIndexBuffer();
   ID3D11Buffer* const index_buffer = input.index_buffer;
@@ -4553,7 +4604,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     ForgetGoneBuffers();
     if constexpr (INDEXED) {
-      if (shader.drawn_in_passes && dynamic) {
+      if (shader.drawn_in_passes && dynamic && !ground) {
         // The same mesh at the same place drawn again in a frame is one instance [REF: RTX Remix, rtx_draw_call_tracker.cpp:237-241].
         // The places stand in a buffer the game writes for the GPU, in other bytes of it for each pass: a pass's n-th draw of a mesh is the
         // n-th captured one [OURS OP-281: the order in place of the transform Remix compares, which is not known here].
@@ -4656,6 +4707,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     if (card_species != 0) {
       key = tree_species::CardMeshKey(card_species);
+    }
+    if (ground_piece) {
+      key = *ground;  // CaptureGround asks for it: nothing is mixed in behind it
     }
     if (world_object.read) {
       if (!cascade_draw && host.main_view != nullptr && !host.main_view(native)) return;
@@ -5083,47 +5137,9 @@ void Capture(Context& command, const SceneShader& shader) {
     leave_out();
     return;
   }
-  ComPtr<ID3D11DepthStencilView> depth_view;
-  native->OMGetRenderTargets(0, nullptr, depth_view.GetAddressOf());
   Camera camera;
-  if (!depth_view) return;
-  // A cascade's draw takes the main view's matrix from this frame's main-view captures, below.
-  if (!cascade_draw) {
-    if (host.capture_camera != nullptr) {
-      if (!host.capture_camera(native, &camera)) return;
-    } else {
-      ComPtr<ID3D11Buffer> camera_buffer;
-      native->VSGetConstantBuffers(host.camera_slot, 1, camera_buffer.GetAddressOf());
-      if (!camera_buffer || !host.camera(camera_buffer.Get(), &camera)) return;
-    }
-  }
-  auto& depth_seen = runtime.depth_seen;
-  if (const bool seen = depth_seen.view == depth_view; !seen || StateCheck()) {
-    ComPtr<ID3D11Resource> depth_resource;
-    depth_view->GetResource(depth_resource.GetAddressOf());
-    ComPtr<ID3D11Texture2D> depth_texture;
-    D3D11_TEXTURE2D_DESC read_desc = {};
-    const bool texture_2d = SUCCEEDED(depth_resource.As(&depth_texture));
-    if (texture_2d) {
-      depth_texture->GetDesc(&read_desc);
-    }
-    if (!seen) {
-      depth_seen = {.view = depth_view, .desc = read_desc, .texture_2d = texture_2d};
-    } else if (texture_2d != depth_seen.texture_2d || std::memcmp(&read_desc, &depth_seen.desc, sizeof(read_desc)) != 0) {
-      StateMismatch("the depth's description read once", shader.hash);
-    }
-  }
-  if (!depth_seen.texture_2d) return;
-  const D3D11_TEXTURE2D_DESC depth_desc = depth_seen.desc;
-  if (cascade_draw) {
-    const bool cascades = (host.cascade_target != nullptr) ? host.cascade_target(depth_desc)
-                                                           : (depth_desc.ArraySize == 4 && depth_desc.Width == depth_desc.Height);
-    if (!cascades) return;
-  } else {
-    const std::array<UINT, 2> main_size = host.depth_at_render_size ? host.render_size()
-                                                                     : std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height};
-    if (depth_desc.SampleDesc.Count != 1 || depth_desc.Width != main_size[0] || depth_desc.Height != main_size[1]) return;
-  }
+  D3D11_TEXTURE2D_DESC depth_desc = {};
+  if (!ReadDrawView(native, shader.hash, cascade_draw, &camera, &depth_desc)) return;
 
   if (cascade_draw) {
     if (runtime.main_view_frame != runtime.frame && !(host.cascade_last_view && runtime.main_view_frame + 1 == runtime.frame)) return;
@@ -6738,10 +6754,151 @@ void CaptureParticles(Context& command) {
   runtime.costs.particles += count;
 }
 
+// A draw of the ground whose tiles the game's engine told before it (ground_pieces.hpp). Each mesh of a tile once a frame: one that follows
+// the camera, or that waits for room, is captured as it is drawn, as every ground is without its tiles; one that stands still is captured
+// once, by itself, and known from then on as a house is. false: no tiles are told, or not this draw's.
+template <typename Context>
+bool CaptureGround(Context& command, const SceneShader& shader) {
+  auto* native = NativeContext(command.cmd_list);
+  if (native == nullptr) return false;
+  const auto& arguments = command.arguments;
+  const size_t count = std::max(arguments.instance_count, 1u);
+  BoundInput input(native, shader.hash);
+  input.ReadVertexBuffers(2);
+  input.ReadIndexBuffer();
+  const bool told = count <= ground_pieces::next_tiles.size() && input.strides[1] == sizeof(ground_pieces::GroundTile::row)
+                    && std::ranges::all_of(ground_pieces::next_tiles.first(count), [&](const auto& tile) {
+                         return tile.index_count == arguments.index_count && tile.first_index == arguments.first_index;
+                       });
+  const auto tiles = ground_pieces::next_tiles.first(told ? count : 0);
+  ground_pieces::next_tiles = (told ? ground_pieces::next_tiles.subspan(count) : std::span<const ground_pieces::GroundTile>{});
+
+  Camera camera;
+  {
+    const std::unique_lock lock(runtime.mutex);
+    if (!told) {
+      // The rest of these tiles are drawn without their numbers: a piece named beside them could be there twice.
+      runtime.ground.places.clear();
+      if (!std::exchange(runtime.ground_lost_logged, true)) {
+        renodx::utils::log::w(std::format("[Total War] Ray tracing: a ground draw (vs {:08X}) is not of the tiles the engine told: that ground is not kept out of view (said once).",
+                                          shader.hash));
+      }
+      return false;
+    }
+    // Not kept, not in the scene test's picture, or behind the trace: Capture's own rules.
+    if (!runtime.keep_seen || runtime.settings.scene_test == 2 || runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame) return false;
+    if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return true;
+    // Another view's ground has its own camera: it takes no mesh for this frame.
+    if (D3D11_TEXTURE2D_DESC depth_desc = {}; (host.main_view != nullptr && !host.main_view(native)) || !ReadDrawView(native, shader.hash, false, &camera, &depth_desc)) return true;
+    runtime.scene_frame = runtime.frame;
+    ForgetGoneBuffers();
+  }
+  ComPtr<ID3D11Buffer> constants;
+  UINT first_constant = 0;
+  UINT constant_count = 0;
+  if (auto* native1 = Context1(native, shader.hash); native1 != nullptr) {
+    native1->VSGetConstantBuffers1(1, 1, constants.GetAddressOf(), &first_constant, &constant_count);
+  } else {
+    native->VSGetConstantBuffers(1, 1, constants.GetAddressOf());
+  }
+  ComPtr<ID3D11ShaderResourceView> heights;
+  native->VSGetShaderResources(0, 1, heights.GetAddressOf());
+  ComPtr<ID3D11Resource> height_map;
+  if (heights) {
+    heights->GetResource(height_map.GetAddressOf());
+  }
+
+  // Neighbours that are captured as drawn are one draw.
+  Context as_drawn = command;
+  as_drawn.arguments.instance_count = 0;
+  const auto capture_as_drawn = [&] {
+    if (as_drawn.arguments.instance_count != 0) {
+      Capture(as_drawn, shader, uint64_t{0});
+    }
+    as_drawn.arguments.instance_count = 0;
+  };
+  for (uint32_t index = 0; index < tiles.size(); ++index) {
+    const ground_pieces::GroundTile& tile = tiles[index];
+    const auto mix = [](uint64_t hash, std::initializer_list<uint64_t> values) {
+      for (const uint64_t value : values) hash = (hash ^ value) * 1099511628211ull;
+      return hash;
+    };
+    // One mesh of the tile: its other meshes come with the same number and rows, each in a draw of its own.
+    const uint64_t part = mix(14695981039346656037ull, {tile.tile, reinterpret_cast<uintptr_t>(input.index_buffer), input.index_offset, static_cast<uint64_t>(input.index_format),
+                                                       tile.first_index, tile.index_count});
+    // With all that its shape hangs on but the camera [NV: dxvk-remix rtx_draw_call_tracker.cpp:60-73 computeIdentityHash].
+    uint64_t key = mix(part, {reinterpret_cast<uintptr_t>(input.vertex_buffers[0]), input.strides[0], input.offsets[0],
+                              static_cast<uint32_t>(arguments.vertex_offset), reinterpret_cast<uintptr_t>(constants.Get()), first_constant, constant_count,
+                              reinterpret_cast<uintptr_t>(height_map.Get())});
+    for (const float value : tile.row) key = mix(key, {std::bit_cast<uint32_t>(value)});
+    key |= 1u;  // never 0
+    const ground_pieces::Piece piece = {
+        .key = key,
+        .box = {.low_x = tile.low_x, .low_z = tile.low_z, .high_x = tile.high_x, .high_z = tile.high_z},
+        .triangles = tile.index_count / 3,
+    };
+    bool known = false;
+    {
+      const std::unique_lock lock(runtime.mutex);
+      if (!runtime.ground.Drawn(runtime.frame, tile.tile, part)) continue;
+      if (piece.box.Still(camera.position[0], camera.position[2])) {
+        if (const auto seen = runtime.known.find(key); seen != runtime.known.end() && !seen->second.gone) {
+          known = true;
+          if (seen->second.Drawn(runtime.frame)) {
+            AddDrawn(key);
+          }
+        }
+      } else {
+        key = 0;
+      }
+    }
+    if (key != 0 && !known) {
+      Context one = command;
+      one.arguments.first_instance += index;
+      one.arguments.instance_count = 1;
+      Capture(one, shader, key);
+      const std::unique_lock lock(runtime.mutex);
+      known = runtime.captured_keys.contains(key);
+    }
+    if (known) {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.ground.places[tile.tile].pieces.push_back(piece);
+      continue;
+    }
+    if (as_drawn.arguments.instance_count != 0 && as_drawn.arguments.first_instance + as_drawn.arguments.instance_count != arguments.first_instance + index) {
+      capture_as_drawn();
+    }
+    if (as_drawn.arguments.instance_count == 0) {
+      as_drawn.arguments.first_instance = arguments.first_instance + index;
+    }
+    ++as_drawn.arguments.instance_count;
+  }
+  capture_as_drawn();
+  return true;
+}
+
+// Before a request: each piece of ground out of view is in its scene. Naming it is its draw, so it stays known as long as the helper has
+// it. runtime.mutex held.
+inline void NameGroundOutOfView(const std::array<float, 3>& eye) {
+  runtime.ground.named = 0;
+  if (!runtime.keep_seen || runtime.settings.scene_test == 2) return;
+  runtime.ground.NameOutOfView(runtime.frame, eye[0], eye[2], [](uint64_t key) {
+    if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+      ++runtime.ground.named;
+      if (known->second.Drawn(runtime.frame)) {
+        AddDrawn(key);
+      }
+    }
+  });
+}
+
 // A listed scene shader's draw (its SceneShader the callback's data).
 template <typename Context>
 void CaptureDraw(Context& command, const void*) {
   const auto& listed = command.template GetCallbackData<SceneShader>();
+  if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
+    if (listed.terrain && !ground_pieces::next_tiles.empty() && CaptureGround(command, listed)) return;
+  }
   if (listed.pixel_masks.empty()) {
     Capture(command, listed);
     return;
@@ -7885,6 +8042,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // One captured whole later in the frame brings its own.
   std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });
 #endif
+  NameGroundOutOfView(camera.position);
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -9516,6 +9674,9 @@ inline void Update(const Settings& settings) {
   const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
                            && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
   runtime.keep_seen = keep_placed && keep_seen;
+  if (!runtime.keep_seen && !runtime.ground.places.empty()) {
+    runtime.ground = {};
+  }
   // The whole list with the rays tracing the torches, or for the paths alone [NV: RTXDI FullSample
   // SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame], Smoke Light or the fog march; else the list is forgotten here, not at a
   // light draw.
@@ -10157,6 +10318,16 @@ inline void Update(const Settings& settings) {
                                           kept.unseen, static_cast<double>(kept.unseen_triangles) / 1.0e6, static_cast<double>(kept.unseen_corners) / 1.0e6,
                                           runtime.kept_cut_most,
                                           kept.limit != kept_casters::LIMIT_COUNT ? std::format(" (now: {})", kept_casters::LIMIT_NAMES[kept.limit]) : std::string()));
+        if (!runtime.ground.places.empty()) {
+          size_t pieces = 0;
+          uint64_t triangles = 0;
+          for (const auto& place : std::views::values(runtime.ground.places)) {
+            pieces += place.pieces.size();
+            for (const auto& piece : place.pieces) triangles += piece.triangles;
+          }
+          renodx::utils::log::i(std::format("[Total War] Ray tracing: kept ground: {} pieces ({:.2f} M triangles), {} of them out of view in the last request.", pieces,
+                                            static_cast<double>(triangles) / 1.0e6, runtime.ground.named));
+        }
       }
       if (costs.particles != 0) {
         renodx::utils::log::i(std::format("[Total War] Ray tracing: Smoke Shadows, {:.0f} particles a frame, most quads {}, least {:.2f}.",
@@ -10501,6 +10672,12 @@ inline void StartProfile() {
 inline std::optional<soldier_reach::Room> UnitRoom() {
   const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.unit_room;
+}
+
+// Whether the ground out of view is kept for the rays: its tiles are asked of the game's engine (ground_pieces.hpp).
+inline bool KeepsGround() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::Enabled() && internal::runtime.keep_seen;
 }
 
 // Whether ray tracing wants the bridge's textures (the anti-aliasing's DLAA makes them).

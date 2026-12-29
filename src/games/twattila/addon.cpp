@@ -3154,6 +3154,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                : 0.f);
       scales[plugin::SCALE_DEAD_UNITS] = dead_units.scale;
       scales[plugin::SCALE_SOLDIER_REACH] = soldier_reach;
+      // Keep Buildings, Trees and Ground Out of View: the ground's half, in battles.
+      scales[plugin::SCALE_GROUND_TILES] =
+          ((twattila::frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 && twattila::rt_scene::KeepsGround()) ? 1.f : 0.f);
       twattila::attila64_plugin_link::PublishScales(scales);
       // shadow_pass's Update runs every present (it ends the frame's counts), here its second site: the 32-bit one
       // below waits for the at-start tests; the port has none.

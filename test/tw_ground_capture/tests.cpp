@@ -24,7 +24,7 @@
 //   P3 the lift twice;
 //   P4 the lift kept: static rows and no `follows_camera` (10-28's fault): the shape in the scene is an earlier frame's;
 //   P5 (G5) a row of the table without `follows_camera`.
-// tests.exe <folder of the game's .cso files> <src\games\twattila>
+// tests.exe <folder of the game's .cso files> <src\games\twattila> [the second ride alone, with this fault of its lists; `off`: G18 alone]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -32,6 +32,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,6 +50,7 @@
 
 #include "../tw_device.hpp"
 
+#include "src/games/twattila/ground_pieces.hpp"
 #include "src/games/twattila/rt_core.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -519,8 +522,9 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(judged.vertices), static_cast<unsigned long long>(judged.apart), judged.farthest);
   };
 
+  const size_t first_ground = (argc > 3 ? GROUNDS.size() : 0);  // a planted fault of the second ride: that one alone
   std::printf("G1-G4 the ground captured where it is drawn\n");
-  for (size_t index = 0; index < GROUNDS.size(); ++index) {
+  for (size_t index = first_ground; index < GROUNDS.size(); ++index) {
     for (const bool dynamic_rows : {true, false}) {
       const Judged judged = ride(index, {.dynamic_rows = dynamic_rows, .capture = GROUNDS[index].capture});
       tell(dynamic_rows ? "dynamic rows, as the game" : "static rows", GROUNDS[index], judged);
@@ -534,7 +538,7 @@ int main(int argc, char** argv) {
   }
 
   std::printf("planted faults\n");
-  for (size_t index = 0; index < GROUNDS.size(); ++index) {
+  for (size_t index = first_ground; index < GROUNDS.size(); ++index) {
     const auto fails = [&](const char* arm, const Arm& planted) {
       const Judged judged = ride(index, planted);
       tell(arm, GROUNDS[index], judged);
@@ -549,6 +553,463 @@ int main(int argc, char** argv) {
     fails("P2 without the lift", {.capture = unlifted[index]});
     fails("P3 the lift twice", {.capture = twice[index]});
     fails("P4 the lift kept", {.dynamic_rows = false, .follows_camera = false, .capture = GROUNDS[index].capture});
+  }
+
+  // The second ride, KEPT (R-2507): the ground out of view, by the tiles the engine tells (ground_pieces.hpp, CaptureGround). 12 x 12 tiles of
+  // 64 m, two levels of mesh by distance, tiles of two and six meshes, custom ones that stand 60 m and 170 m out of their square with a sea
+  // tile of the same rows; the camera turns round, walks 500 m and comes back, then stands for 3,700 frames. What is out of view is not
+  // drawn, one tile in 64 is. A model of the helper holds the captures by their keys; every 7th request is refused.
+  // NVIDIA room: none has ground that follows the camera (test/AGENTS.md).
+  //   G6 each mesh of each tile drawn is in the request's scene once; one of a tile not drawn, once if it stood still when the tile was last
+  //      drawn, the helper took it, and its own box is 32 m or more away now; nothing else is;
+  //   G7 every corner there is what the game's own shader gives with THIS frame's camera, bit for bit (one of a buffer that went and came back
+  //      with other corners: as it was, until its tile's next draw);
+  //   G17 the ride meets what it is for: pieces taken, pieces named out of view, meshes captured as drawn, refused requests, meshes that wait for room.
+  //   G18 nothing told (the row off, or no plug-in): through the draws' callback the captures are byte for byte those of Capture alone, and
+  //      each mesh drawn is there once, nothing else. The digest it prints holds no address: the same from two builds.
+  // In it: a tile without indices between two others; a list with a wrong count (G9); a buffer destroyed (G10); three passes of the custom
+  // tiles, and frames that draw them without the sea (G11); several new tiles of one mesh in one draw (G13); the same tiles in another view
+  // before the main one (G16); frames in which every new mesh waits for room.
+  // Planted faults, each must turn it red (run.ps1 -Step faults: a changed copy of the add-on's source, or a word for the list here): P6 near =
+  // 22 m; P7 the box of the tile before; P8 the tile of an empty mesh told and the check of the counts out; P9 a piece named without being
+  // drawn; P10 a piece known although its request was refused; P11 one place for two tiles with the same rows; P12 a tile once a frame, not each of
+  // its meshes; P13 the tile's square for its mesh's box; P14 the tiles taken by another view's draw; P15 a mesh that waits for room left out;
+  // P16 ground without its tiles left out; P17 its passes captured one by one; P18 a piece's key with the mask's word behind it (12-29's fault: each
+  // piece was captured as drawn too).
+  const std::string_view tile_fault = (argc > 3 ? argv[3] : "");
+  // How a draw reaches the add-on: its tiles told; nothing told, by the draws' callback; Capture alone.
+  enum class Way { TOLD, UNTOLD, DIRECT };
+  struct Digest {
+    uint64_t value = 14695981039346656037ull;
+    uint64_t captures = 0;
+    std::map<uint64_t, uint64_t> keys;  // a key holds addresses: its number by its first capture stands for it
+    void Add(std::span<const std::byte> bytes) {
+      for (const std::byte one : bytes) value = (value ^ static_cast<uint64_t>(one)) * 1099511628211ull;
+    }
+  };
+  const auto second_ride = [&](Way way) {
+    const bool is_told = way == Way::TOLD;
+    Digest digest;
+    constexpr UINT SIDE = 12;
+    constexpr float METRES = 64.f;
+    constexpr uint32_t CUSTOM_NUMBER = 5000;  // a custom tile's number; the sea's under it is its plain one
+    const GameGround& plain = games[1];
+    const GameGround& custom = games[5];
+    const std::array<core::SceneShader, 2> shaders = {{
+        {.hash = 0x7E700001u, .capture_shader = GROUNDS[1].capture, .terrain = true, .follows_camera = true},
+        {.hash = 0x7E700002u, .capture_shader = GROUNDS[5].capture, .terrain = true, .follows_camera = true, .drawn_in_passes = true},
+    }};
+    core::internal::scene_shaders = shaders;
+    {
+      const std::unique_lock lock(runtime.mutex);
+      shared->rt_compact_ok = 0;
+      runtime.settings = {.sun_shadows = true};
+      runtime.frame += 1000;
+      runtime.traced_frame = 0;
+      runtime.known.clear();
+      core::internal::ForgetWaiting();
+      runtime.short_keys.clear();
+      runtime.objects = {};
+      runtime.keep_seen = true;
+    }
+    // Vertex buffers: the plain tile, one that is changed on the ride, the custom ones far out of their square.
+    const auto moved_tile = [&](float metres) {
+      std::vector<Texel> moved = tile;
+      for (size_t vertex = 0; vertex < moved.size(); vertex += 6) moved[vertex][0] += metres / METRES;
+      return moved;
+    };
+    const std::array<ComPtr<ID3D11Buffer>, 4> vertex_buffers = {make_buffer(tile.data(), tile.size() * CORNER, D3D11_BIND_VERTEX_BUFFER),
+                                                                make_buffer(tile.data(), tile.size() * CORNER, D3D11_BIND_VERTEX_BUFFER),
+                                                                make_buffer(moved_tile(60.f).data(), tile.size() * CORNER, D3D11_BIND_VERTEX_BUFFER),
+                                                                make_buffer(moved_tile(170.f).data(), tile.size() * CORNER, D3D11_BIND_VERTEX_BUFFER)};
+    struct Mesh {
+      UINT buffer = 0;
+      UINT first = 0;
+      UINT count = 0;
+      auto operator<=>(const Mesh&) const = default;
+    };
+    struct Instance {
+      uint32_t number = 0;  // the tile's
+      size_t place = 0;     // its rows
+      Mesh mesh;
+      bool is_custom = false;
+      UINT level = 0;  // 0 always, else 1 near or 2 far
+      std::array<float, 4> box = {};
+      // The model.
+      bool drawn = false;
+      bool still = false;       // when its tile was last drawn
+      bool taken = false;       // the helper has it
+      bool is_changed = false;  // since the helper took it
+      std::vector<Texel> corners;
+    };
+    const UINT all = static_cast<UINT>(indices.size());
+    std::vector<Texel> rows;
+    std::vector<Instance> instances;
+    for (UINT z = 0; z < SIDE; ++z) {
+      for (UINT x = 0; x < SIDE; ++x) {
+        const uint32_t number = (z * SIDE) + x;
+        rows.insert(rows.end(), {{METRES, 0.f, 0.f, static_cast<float>(x) * METRES}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, METRES, static_cast<float>(z) * METRES}});
+        const auto add = [&](Mesh mesh, UINT level = 0) { instances.push_back({.number = number, .place = number, .mesh = mesh, .level = level}); };
+        if (number % 4 == 0) {
+          const UINT meshes = (number % 8 == 0 ? 6u : 2u);
+          for (UINT mesh = 0; mesh < meshes; ++mesh) add({.first = mesh * 60, .count = 60});
+        } else if (number % 9 == 1) {
+          add({.count = all});
+          instances.push_back({.number = number + CUSTOM_NUMBER, .place = number, .mesh = {.buffer = (number % 2 == 0 ? 2u : 3u), .count = half}, .is_custom = true});
+        } else if (number % 7 == 3) {
+          add({.buffer = 1, .count = half});
+        } else {
+          add({.count = all}, 1);
+          add({.first = half, .count = half}, 2);
+        }
+      }
+    }
+    // As the game: neighbours of one mesh are one draw.
+    std::ranges::stable_sort(instances, {}, [](const Instance& one) { return std::pair{one.is_custom, one.mesh}; });
+    const auto place_rows = make_buffer(rows.data(), rows.size() * CORNER, D3D11_BIND_VERTEX_BUFFER);
+    const auto told_rows = make_buffer(std::vector<char>(instances.size() * 2 * ROWS_STRIDE).data(), instances.size() * 2 * ROWS_STRIDE, D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DYNAMIC);
+    UINT corners_all = 0;
+    for (const Instance& one : instances) corners_all += one.mesh.count;
+    const auto truth_buffer = make_buffer(std::vector<Texel>(corners_all).data(), size_t{corners_all} * CORNER, D3D11_BIND_STREAM_OUTPUT);
+    const std::array<Texel, 36> no_camera = {};
+    static std::array<std::pair<ID3D11Buffer*, std::array<float, 3>>, 2> eyes;  // of the main view, of the other
+    const std::array<ComPtr<ID3D11Buffer>, 2> camera_buffers = {make_buffer(no_camera.data(), sizeof(no_camera), D3D11_BIND_CONSTANT_BUFFER),
+                                                                make_buffer(no_camera.data(), sizeof(no_camera), D3D11_BIND_CONSTANT_BUFFER)};
+    for (size_t view = 0; view < eyes.size(); ++view) eyes[view].first = camera_buffers[view].Get();
+    core::internal::host = {.camera = [](ID3D11Buffer* buffer, core::Camera* camera) {
+      const auto eye = std::ranges::find(eyes, buffer, &std::pair<ID3D11Buffer*, std::array<float, 3>>::first);
+      if (eye == eyes.end()) return false;
+      camera->position = eye->second;
+      return true;
+    }};
+    ComPtr<ID3D11Texture2D> other_depth;
+    ComPtr<ID3D11DepthStencilView> other_depth_view;
+    const D3D11_TEXTURE2D_DESC other_desc = {.Width = TARGET_SIZE / 2, .Height = TARGET_SIZE / 2, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D32_FLOAT,
+                                             .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+    if (FAILED(device.native->CreateTexture2D(&other_desc, nullptr, other_depth.GetAddressOf()))
+        || FAILED(device.native->CreateDepthStencilView(other_depth.Get(), nullptr, other_depth_view.GetAddressOf()))) {
+      std::exit(2);
+    }
+
+    const auto bind = [&](const GameGround& game, UINT buffer, ID3D11Buffer* its_rows, size_t view) {
+      const std::array<ID3D11Buffer*, 2> buffers = {vertex_buffers[buffer].Get(), its_rows};
+      constexpr std::array<UINT, 2> STRIDES = {VERTEX_STRIDE, ROWS_STRIDE};
+      constexpr std::array<UINT, 2> OFFSETS = {};
+      context->IASetInputLayout(game.layout.Get());
+      context->IASetVertexBuffers(0, 2, buffers.data(), STRIDES.data(), OFFSETS.data());
+      context->IASetIndexBuffer(index_buffer.Get(), DXGI_FORMAT_R16_UINT, 0);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(game.shader.Get(), nullptr, 0);
+      const std::array<ID3D11Buffer*, 2> constants = {camera_buffers[view].Get(), heights_buffer.Get()};
+      context->VSSetConstantBuffers(0, 2, constants.data());
+      context->VSSetShaderResources(0, 1, height_view.GetAddressOf());
+      context->VSSetSamplers(0, 1, sampler.GetAddressOf());
+    };
+    // The game's own corners of every instance with the main camera.
+    const auto read_truth = [&] {
+      const UINT offset = 0;
+      context->SOSetTargets(1, truth_buffer.GetAddressOf(), &offset);
+      for (const Instance& one : instances) {
+        const GameGround& game = (one.is_custom ? custom : plain);
+        bind(game, one.mesh.buffer, place_rows.Get(), 0);
+        context->GSSetShader(game.output.Get(), nullptr, 0);
+        context->DrawIndexedInstanced(one.mesh.count, 1, one.mesh.first, 0, static_cast<UINT>(one.place));
+      }
+      context->SOSetTargets(0, nullptr, nullptr);
+      context->GSSetShader(nullptr, nullptr, 0);
+      return read_buffer(truth_buffer.Get(), 0, corners_all);
+    };
+    const auto place_camera = [&](size_t view, const std::array<float, 3>& eye) {
+      std::array<Texel, 36> camera = {};
+      camera[0] = {eye[0], eye[1], eye[2], 0.f};
+      eyes[view].second = eye;
+      context->UpdateSubresource(camera_buffers[view].Get(), 0, nullptr, camera.data(), 0, 0);
+    };
+    // Each mesh's own box, from its corners: the lift moves their height alone.
+    place_camera(0, {});
+    {
+      const auto truth = read_truth();
+      size_t at = 0;
+      for (Instance& one : instances) {
+        one.box = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+        for (const Texel& corner : std::span(truth).subspan(at, one.mesh.count)) {
+          one.box = {std::min(one.box[0], corner[0]), std::min(one.box[1], corner[2]), std::max(one.box[2], corner[0]), std::max(one.box[3], corner[2])};
+        }
+        at += one.mesh.count;
+      }
+    }
+
+    constexpr UINT TURN = 36;
+    constexpr UINT WALK = 100;
+    constexpr UINT RIDE = TURN + (WALK * 2);
+    constexpr UINT CHANGE_FRAME = 90;
+    uint64_t missing = 0;
+    uint64_t twice_or_strange = 0;
+    uint64_t apart = 0;
+    uint64_t pieces_taken = 0;
+    uint64_t pieces_named = 0;
+    uint64_t as_drawn = 0;
+    uint64_t refused_requests = 0;
+    uint64_t waited = 0;
+    uint64_t first_bad = UINT64_MAX;
+    std::map<uint64_t, std::vector<Texel>> held;  // the helper's meshes
+    std::map<uint64_t, uint64_t> held_named;      // and the request each was last in
+
+    for (UINT frame = 0; frame < RIDE + (is_told ? 3700 : 0); ++frame) {
+      const bool standing = frame >= RIDE;
+      const bool judged_frame = !standing || frame + 1 == RIDE + 3700;
+      const float turned = static_cast<float>(std::min(frame, RIDE)) * 6.2831853f / TURN;
+      const float walked = 5.f * static_cast<float>(frame < TURN ? 0 : (frame < TURN + WALK ? frame - TURN : (standing ? 0 : RIDE - frame)));
+      const std::array<float, 3> eye = {130.f + (walked * 0.8f), 3.f, 140.f + (walked * 0.6f)};
+      place_camera(0, eye);
+      place_camera(1, {eye[0] + 300.f, 3.f, eye[2]});
+      if (frame == CHANGE_FRAME) {
+        // The buffer goes, and another with other corners comes at its address.
+        std::vector<Texel> other = tile;
+        for (size_t vertex = 0; vertex < other.size(); vertex += 6) other[vertex][1] += 1.5f;
+        context->UpdateSubresource(vertex_buffers[1].Get(), 0, nullptr, other.data(), 0, 0);
+        const std::unique_lock lock(core::internal::gone_buffers.mutex);
+        core::internal::gone_buffers.handles.push_back(reinterpret_cast<uintptr_t>(vertex_buffers[1].Get()));
+        core::internal::buffers_gone.store(true);
+        for (Instance& one : instances) one.is_changed = one.is_changed || one.mesh.buffer == 1;
+      }
+      const bool waits = frame >= 50 && frame < 62;
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.waiting.clear();
+        if (waits) {
+          runtime.waiting[0x5EEDu] = {.first_frame = runtime.frame, .last_frame = runtime.frame};
+        }
+      }
+      const auto still = [](const Instance& one, const std::array<float, 3>& from) {
+        const float x = std::max({one.box[0] - from[0], from[0] - one.box[2], 0.f});
+        const float z = std::max({one.box[1] - from[2], from[2] - one.box[3], 0.f});
+        return (x * x) + (z * z) >= 32.f * 32.f;
+      };
+      const bool wrong_list = is_told && !standing && frame % 29 == 28;
+      for (Instance& one : instances) {
+        const std::array<float, 2> middle = {(static_cast<float>(one.place % SIDE) + 0.5f) * METRES - eye[0], (static_cast<float>(one.place / SIDE) + 0.5f) * METRES - eye[2]};
+        const float away = std::hypot(middle[0], middle[1]);
+        const bool in_view = away < 50.f || ((middle[0] * std::cos(turned)) + (middle[1] * std::sin(turned))) > away * 0.7f || (one.place + frame) % 64 == 0;
+        const bool level = one.level == 0 || (one.level == 1) == (away < 200.f);
+        const bool sea_left_out = !one.is_custom && one.place % 9 == 1 && one.place % 4 != 0 && frame % 5 == 0;
+        one.drawn = !standing && in_view && level && !sea_left_out;
+      }
+
+      // The draws: another view's of the same tiles, then the main one's; the custom tiles in three passes.
+      const auto draw_list = [&](bool is_custom, size_t view, UINT pass) {
+        std::vector<twattila::ground_pieces::GroundTile> told;
+        std::vector<const Instance*> listed;
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(context->Map(told_rows.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) std::exit(2);
+        std::vector<UINT> row_of;
+        UINT row = 0;
+        for (const Instance& one : instances) {
+          if (!one.drawn || one.is_custom != is_custom) continue;
+          if (one.place % 5 == 2) {
+            ++row;  // a tile whose mesh is not there yet: its row, no draw
+            if (tile_fault == "empty_told") told.push_back({.tile = 9000});
+          }
+          std::memcpy(static_cast<char*>(mapped.pData) + (size_t{row} * ROWS_STRIDE), &rows[one.place * 3], ROWS_STRIDE);
+          auto& tile_told = told.emplace_back();
+          std::memcpy(tile_told.row, &rows[one.place * 3], ROWS_STRIDE);
+          tile_told.low_x = one.box[0];
+          tile_told.low_z = one.box[1];
+          tile_told.high_x = one.box[2];
+          tile_told.high_z = one.box[3];
+          tile_told.index_count = one.mesh.count + ((wrong_list && told.size() == 1) ? 3u : 0u);
+          tile_told.first_index = one.mesh.first;
+          tile_told.tile = one.number;
+          if (tile_fault == "box_before" && !listed.empty()) {
+            const auto& box = listed.back()->box;
+            tile_told.low_x = box[0];
+            tile_told.low_z = box[1];
+            tile_told.high_x = box[2];
+            tile_told.high_z = box[3];
+          } else if (tile_fault == "square") {
+            tile_told.low_x = static_cast<float>(one.place % SIDE) * METRES;
+            tile_told.low_z = static_cast<float>(one.place / SIDE) * METRES;
+            tile_told.high_x = tile_told.low_x + METRES;
+            tile_told.high_z = tile_told.low_z + METRES;
+          }
+          listed.push_back(&one);
+          row_of.push_back(row++);
+        }
+        context->Unmap(told_rows.Get(), 0);
+        if (is_told) {
+          twattila::ground_pieces::next_tiles = told;
+        }
+        const core::SceneShader& shader = shaders[is_custom ? 1 : 0];
+        for (size_t first = 0; first < listed.size();) {
+          size_t count = 1;
+          while (first + count < listed.size() && listed[first + count]->mesh == listed[first]->mesh && row_of[first + count] == row_of[first] + count) ++count;
+          const Mesh& mesh = listed[first]->mesh;
+          bind(is_custom ? custom : plain, mesh.buffer, told_rows.Get(), view);
+          context->OMSetRenderTargets(pass == 0 ? 0 : 1, pass == 0 ? nullptr : colour_view.GetAddressOf(), view == 0 ? depth_view.Get() : other_depth_view.Get());
+          const action::DrawIndexedArguments arguments = {.index_count = mesh.count, .instance_count = static_cast<UINT>(count), .first_index = mesh.first, .vertex_offset = 0,
+                                                          .first_instance = row_of[first]};
+          action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &cmd_list, .arguments = arguments};
+          command.callback_data = &shader;
+          if (way == Way::DIRECT) {
+            core::internal::Capture(command, shader);
+          } else {
+            core::internal::CaptureDraw(command, nullptr);
+          }
+          first += count;
+        }
+        twattila::ground_pieces::next_tiles = {};
+      };
+      if (!standing) {
+        draw_list(false, 1, 0);
+        draw_list(true, 1, 0);
+        draw_list(false, 0, 1);
+        // Without its numbers a mesh's passes are told by their targets, the third one's are the second's (Runtime::pass_mesh_draws).
+        for (UINT pass = 0; pass < ((wrong_list || !is_told) ? 2u : 3u); ++pass) draw_list(true, 0, std::min(pass, 1u));
+      }
+
+      const std::unique_lock lock(runtime.mutex);
+      if (standing) {
+        // The present's walk: what no frame drew for 3,600 frames is forgotten.
+        std::erase_if(runtime.known, [&](const auto& known) { return known.second.frame + 3600 < runtime.frame; });
+      }
+      core::internal::NameGroundOutOfView(eye);
+      const bool refused = !standing && frame % 7 == 6;
+      // The model: what each tile's last draw left, before this request.
+      std::map<uint32_t, bool> tile_drawn;
+      for (const Instance& one : instances) tile_drawn[one.number] = tile_drawn[one.number] || one.drawn;
+      // A list with a wrong count: nothing is kept out of view until its tile is drawn again.
+      for (Instance& one : instances) {
+        if (wrong_list) {
+          one.still = false;
+        } else if (tile_drawn[one.number]) {
+          one.still = is_told && one.drawn && still(one, eye);
+        }
+      }
+      if (refused) {
+        ++refused_requests;
+        // Trace has read the corners before it asks. Without a read between them the next frame's stream output, which begins at the same place,
+        // and this one's are on the graphics card at once: whole meshes of the next frame then held this one's corners (12-29).
+        if (runtime.captured_vertices != 0) read_buffer(runtime.objects.captured.Get(), 0, runtime.captured_vertices);
+        core::internal::ForgetLostCaptures();
+      } else {
+        std::vector<Texel> captured;
+        if (judged_frame && runtime.captured_vertices != 0) captured = read_buffer(runtime.objects.captured.Get(), 0, runtime.captured_vertices);
+        const std::vector<Texel> truth = (judged_frame ? read_truth() : std::vector<Texel>{});
+        struct Seen {
+          int64_t there = 0;    // in the scene less in the model, by its corners on the map
+          int64_t exactly = 0;  // the same with their heights
+        };
+        std::map<uint64_t, Seen> seen;
+        const auto count_mesh = [&seen](std::span<const Texel> corners, int64_t by) {
+          std::array<uint64_t, 2> hash = {14695981039346656037ull, 14695981039346656037ull};
+          for (const Texel& corner : corners) {
+            for (const size_t part : {0, 2}) hash[0] = (hash[0] ^ std::bit_cast<uint32_t>(corner[part])) * 1099511628211ull;
+            for (const float part : corner) hash[1] = (hash[1] ^ std::bit_cast<uint32_t>(part)) * 1099511628211ull;
+          }
+          Seen& mesh = seen[hash[0]];
+          mesh.there += by;
+          seen[hash[1] | 1u].exactly += by;
+          return mesh.there;
+        };
+        for (const uint64_t key : runtime.drawn) {
+          held_named[key] = runtime.frame;
+          digest.Add(std::as_bytes(std::span(&digest.keys.try_emplace(key, digest.keys.size()).first->second, 1)));
+          if (const auto mesh = held.find(key); mesh != held.end() && judged_frame) count_mesh(mesh->second, 1);
+          pieces_named += (held.contains(key) ? 1u : 0u);
+        }
+        for (const auto& capture : runtime.captures) {
+          const auto corners = std::span(captured).subspan(capture.first_vertex, capture.vertex_count);
+          auto without_address = capture;
+          without_address.key = digest.keys.try_emplace(capture.key, digest.keys.size()).first->second;
+          digest.Add(std::as_bytes(std::span(&without_address, 1)));
+          digest.Add(std::as_bytes(corners));
+          ++digest.captures;
+          const size_t one = (capture.instances != 0 && (capture.flags & twattila::dlaa_bridge::RT_DYNAMIC) != 0) ? size_t{capture.instances} * 3 : corners.size();
+          for (size_t first = 0; first < corners.size(); first += one) count_mesh(corners.subspan(first, one), 1);
+          if ((capture.flags & twattila::dlaa_bridge::RT_DYNAMIC) != 0) {
+            as_drawn += corners.size() / one;
+            continue;
+          }
+          ++pieces_taken;
+          held[capture.key].assign(corners.begin(), corners.end());
+          held_named[capture.key] = runtime.frame;
+          auto& known = runtime.known[capture.key];
+          if (known.gone && known.captured_again) known = {};
+          known.frame = runtime.frame;
+          known.triangles = capture.vertex_count / 3;
+        }
+        std::erase_if(held, [&](const auto& mesh) { return held_named[mesh.first] + 3600 < runtime.frame; });
+        size_t at = 0;
+        for (Instance& one : instances) {
+          if (judged_frame) {
+            const auto now = std::span(truth).subspan(at, one.mesh.count);
+            at += one.mesh.count;
+            // Taken with this request, or taken again over a buffer that went.
+            const bool takes = one.drawn && one.still && (!one.taken || one.is_changed) && !waits;
+            waited += (one.drawn && one.still && !one.taken && waits ? 1u : 0u);
+            if (takes) {
+              one.taken = true;
+              one.is_changed = false;
+            }
+            if (!one.taken || !one.is_changed) one.corners.assign(now.begin(), now.end());
+            if (one.drawn) {
+              count_mesh(now, -1);
+            } else if (one.still && one.taken && still(one, eye)) {
+              count_mesh(one.corners, -1);
+            }
+          }
+        }
+        for (const auto& [hash, one] : seen) {
+          missing += static_cast<uint64_t>(std::max<int64_t>(-one.there, 0));
+          twice_or_strange += static_cast<uint64_t>(std::max<int64_t>(one.there, 0));
+          apart += static_cast<uint64_t>(std::max<int64_t>(one.exactly, 0));
+          if ((one.there != 0 || one.exactly != 0) && first_bad == UINT64_MAX) first_bad = frame;
+        }
+        // The first bad frame: which meshes.
+        for (size_t index = 0, said = 0; first_bad == frame && index < instances.size() && said < 12; ++index) {
+          const Instance& one = instances[index];
+          if (!one.drawn && !(one.still && one.taken && still(one, eye))) continue;
+          const int64_t there = count_mesh(one.corners, 0);
+          if (there == 0 || (index != 0 && said != 0 && one.mesh == instances[index - 1].mesh)) continue;
+          ++said;
+          std::printf("    tile %u (custom %d, buffer %u, %u indices from %u): %lld; drawn %d, still %d, taken %d\n", one.number, one.is_custom ? 1 : 0, one.mesh.buffer, one.mesh.count,
+                      one.mesh.first, static_cast<long long>(there), one.drawn ? 1 : 0, one.still ? 1 : 0, one.taken ? 1 : 0);
+        }
+      }
+      core::internal::ClearCaptures();
+      runtime.dynamic_vertices = 0;
+      runtime.dynamic_triangles = 0;
+      runtime.dynamic_clusters = 0;
+      if (refused) {
+        for (auto& [key, known] : runtime.known) {
+          if (known.frame == runtime.frame) known.frame = known.before;
+        }
+      }
+      ++runtime.frame;
+    }
+    std::printf("  %s: %zu meshes of tiles: %llu missing, %llu twice or strange, %llu apart (first in frame %lld); %llu pieces taken, %llu named, %llu captured as drawn, %llu waited, %llu requests refused\n",
+                is_told ? "told" : (way == Way::UNTOLD ? "nothing told" : "Capture alone"), instances.size(), static_cast<unsigned long long>(missing), static_cast<unsigned long long>(twice_or_strange), static_cast<unsigned long long>(apart),
+                static_cast<long long>(first_bad), static_cast<unsigned long long>(pieces_taken), static_cast<unsigned long long>(pieces_named),
+                static_cast<unsigned long long>(as_drawn), static_cast<unsigned long long>(waited), static_cast<unsigned long long>(refused_requests));
+    CHECK(missing == 0 && twice_or_strange == 0);  // G6
+    CHECK(apart == 0);                             // G7
+    CHECK(as_drawn > 1000 && refused_requests != 0 && (!is_told || (pieces_taken > 100 && pieces_named > 1000 && waited != 0)));  // G17
+    return digest;
+  };
+  if (tile_fault != "off") {
+    second_ride(Way::TOLD);
+  }
+  std::printf("G18 the ground without its tiles\n");
+  {
+    const Digest by_callback = second_ride(Way::UNTOLD);
+    const Digest alone = second_ride(Way::DIRECT);
+    std::printf("  %llu captures, digest %016llX by the callback; %llu, %016llX by Capture alone\n", static_cast<unsigned long long>(by_callback.captures),
+                static_cast<unsigned long long>(by_callback.value), static_cast<unsigned long long>(alone.captures), static_cast<unsigned long long>(alone.value));
+    CHECK(by_callback.captures > 1000 && by_callback.captures == alone.captures && by_callback.value == alone.value);  // G18
+  }
+  if (argc > 3) {
+    std::printf("KEPT %s\n", failures == 0 ? "PASS" : "FAILED");
+    return failures == 0 ? 0 : 1;
   }
 
   std::printf("G5 the add-on's table\n");

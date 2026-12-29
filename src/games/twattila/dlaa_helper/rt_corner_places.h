@@ -18,7 +18,8 @@ namespace twattila::dlaa_helper {
 #define RT_CORNER_NUMBER static const uint
 #endif
 
-RT_CORNER_NUMBER CORNER_STATIC_TRIANGLES = 8u << 20;  // a triangle's number under it is a still mesh's
+// A triangle's number under it is a still mesh's: 8 M for buildings, trees and the like, and a whole battle's ground out of view (4.3 M at most).
+RT_CORNER_NUMBER CORNER_STATIC_TRIANGLES = 13u << 20;
 // In position_pool, 8 bytes a record: its first vertex, and the byte in the cluster sets where its first triangle's three vertices begin
 // (a byte each, vertices of the cluster).
 RT_CORNER_NUMBER CORNER_PLACES_OFFSET = CORNER_STATIC_TRIANGLES * 36u;

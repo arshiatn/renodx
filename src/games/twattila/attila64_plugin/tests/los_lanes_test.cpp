@@ -1592,6 +1592,8 @@ int wmain(int argc, wchar_t** argv) {
          .page_full = true},
     };
     size_t default_near_bytes = 0;
+    // The ground's tiles (a step without a key) ask for two hooks behind this step: in the page_full case they get none either.
+    constexpr size_t GROUND_BYTES = 2 * LOADER_HOOK_BYTES;
     const auto los_lines = [&] { return lines_with("line of sight lanes") + lines_with("los stub at"); };
     uint32_t default_rows = 0;
     ptrdiff_t default_other_lines = 0;
@@ -1633,14 +1635,14 @@ int wmain(int argc, wchar_t** argv) {
       }
       const size_t near_at_start = near_code_used;
       if (dll_case.page_full) {
-        near_code_used = FAKE_NEAR_CODE_BYTES - default_near_bytes - 8;
+        near_code_used = FAKE_NEAR_CODE_BYTES - (default_near_bytes - GROUND_BYTES) - 8;
       }
       std::snprintf(what, sizeof(what), "T-1d, the DLL, case %ls: init accepts the game", dll_case.folder);
       Expect(plugin.init(&api) == 0, what);
       if (dll_case.page_full) {
-        std::snprintf(what, sizeof(what), "T-1d (h), the DLL: every other step got its code memory (%zu bytes, as the "
-                                           "default case)",
-                      default_near_bytes);
+        std::snprintf(what, sizeof(what), "T-1d (h), the DLL: every other step before it got its code memory (%zu bytes, as "
+                                           "the default case)",
+                      default_near_bytes - GROUND_BYTES);
         Expect(near_code_used == FAKE_NEAR_CODE_BYTES - 8 && default_near_bytes != 0, what);
         near_code_used = near_at_start + default_near_bytes;
       }

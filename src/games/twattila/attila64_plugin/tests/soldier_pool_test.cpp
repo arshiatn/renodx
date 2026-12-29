@@ -2284,6 +2284,15 @@ int wmain(int argc, wchar_t** argv) {
     uint32_t rows_applied = 0;
     uint32_t rows_refused = 0;
     std::vector<uint8_t> code_without;
+    // The game's code, with the game's bytes at the ground's two sites (a step without a key behind the pools): their jumps lead to blocks
+    // whose place moves with the pools' own.
+    const auto game_code_but_ground = [&] {
+      std::vector<uint8_t> code(At8(GAME_LO), At8(image.writable_lo));
+      for (const Site& site : {ground_tiles::PLAIN_SITE, ground_tiles::CUSTOM_SITE}) {
+        std::memcpy(code.data() + (site.address - GAME_LO), site.window.data() + SITE_MARGIN, site.length);
+      }
+      return code;
+    };
     {
       const auto [plugin, result] = load(group, true, 0, nothing);
       Check(result == 0 && LinesWith(line_of(group, "off (key)")) == 1 && pool_lines(group) == 1 && holds_game_bytes(group),
@@ -2294,7 +2303,7 @@ int wmain(int argc, wchar_t** argv) {
               "the pool's key 0: the start adds no line; calls run the game's path");
         rows_applied = plugin.block->rows_applied;
         rows_refused = plugin.block->rows_refused;
-        code_without.assign(At8(GAME_LO), At8(image.writable_lo));
+        code_without = game_code_but_ground();
       }
       const auto [off, off_result] = load(group, false, -1, nothing);
       Check(off_result == 0 && (off.block->rows_applied & RowBit(ROW_GAME_CODE)) == 0 && pool_lines(group) == 0
@@ -2312,7 +2321,7 @@ int wmain(int argc, wchar_t** argv) {
       if (changed != 0) {
         *At8(changed) ^= 1;
       }
-      std::vector<uint8_t> code(At8(GAME_LO), At8(image.writable_lo));
+      std::vector<uint8_t> code = game_code_but_ground();
       bool sharers_in = true;
       for (const Group& other : groups) {
         if (shares_key(group, other)) {

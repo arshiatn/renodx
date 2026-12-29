@@ -469,12 +469,18 @@ static void OnCameraCut(const plugin::CameraCut& cut) noexcept {
   camera_cut::NoteEngineCut(cut.thread, {.serial = cut.serial, .place = cut.place, .target = cut.target});
 }
 
+// The ground's tiles, before the game draws them and (nullptr, 0) after: read by those draws, on this thread (rt_core.hpp CaptureGround).
+static void OnGroundTiles(const plugin::GroundTile* tiles, uint32_t count) noexcept {
+  ground_pieces::next_tiles = {tiles, count};
+}
+
 static constexpr plugin::Callbacks CALLBACKS = {.before_pack = &BeforePack,
                                                 .pass_begin = &PassBegin,
                                                 .pass_end = &PassEnd,
                                                 .light_row = &OnLightRow,
                                                 .soldier_moves = &OnSoldierMoves,
-                                                .camera_cut = &OnCameraCut};
+                                                .camera_cut = &OnCameraCut,
+                                                .ground_tiles = &OnGroundTiles};
 
 // Under the mutex. The hooks see no callback after this returns, unless the wait ran out (then this add-on stays
 // loaded). Never from a callback, or under a lock a callback takes (object_motion's, rt_core's): the wait would count
@@ -1254,6 +1260,10 @@ inline void PublishScales(const std::array<float, internal::plugin::SCALE_COUNT>
       rows_scales |= bits;
     }
   }
+  // No row of its own (Block::ground_status, from version 6 on).
+  if (block->version >= 6 && block->ground_status.load(std::memory_order_acquire) == plugin::GROUND_READY) {
+    rows_scales |= 1u << plugin::SCALE_GROUND_TILES;
+  }
   uint32_t active = 0;
   for (uint32_t index = 0; index < plugin::SCALE_COUNT; ++index) {
     // Small Soldiers as Sprites: a distance scale that is not finite and above 0 cannot move a soldier (the plugin's
@@ -1315,9 +1325,10 @@ inline void Install() {
 inline void Uninstall() {
   const std::unique_lock lock(internal::mutex);
   internal::Unregister();
-  // Soldiers Out of View ends with the rays; the other scales stay (PublishScales).
+  // Soldiers Out of View and the ground's tiles end with the rays; the other scales stay (PublishScales).
   if (internal::found.load(std::memory_order_relaxed) == Found::READY && BlockV2()) {
-    internal::block->scales_active.fetch_and(~(1u << internal::plugin::SCALE_SOLDIER_REACH), std::memory_order_relaxed);
+    internal::block->scales_active.fetch_and(~((1u << internal::plugin::SCALE_SOLDIER_REACH) | (1u << internal::plugin::SCALE_GROUND_TILES)),
+                                             std::memory_order_relaxed);
   }
   // The block stays: the plugin is pinned, and a reader that saw READY (a row's visibility, a note) may still read it.
   internal::found.store(Found::DETACHED, std::memory_order_relaxed);
