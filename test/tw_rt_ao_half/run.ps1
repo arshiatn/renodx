@@ -6,7 +6,7 @@
 # ticket). -NoLock: the caller already holds the GPU lock.
 # -Fault: one place of the helper's lines changed ($faults below), the reset's lines alone, no card: exactly the lines named there fail.
 # -CompileOnly / -NoCompile: the program alone (in a build slot), then the run.
-param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [ValidateSet('', 'no_row', 'not_kept', 'cut_lost', 'gi_over_cut', 'sky_over_cut', 'votes_over_cut', 'pt_flat', 'gi_flat', 'di_flat', 'ao_flat', 'rrg_flat', 'depth_untold')][string]$Fault = '')
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [ValidateSet('', 'no_row', 'not_kept', 'cut_lost', 'gi_over_cut', 'gi_over_normals', 'sky_over_cut', 'votes_over_cut', 'pt_flat', 'gi_flat', 'di_flat', 'ao_flat', 'rrg_flat', 'depth_untold')][string]$Fault = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_ao_half'
@@ -25,6 +25,8 @@ $faults = @{
   # AMD's denoisers hear a cut from the trace's own word alone; ReSTIR GI, the kept sky and NEE-AT not at all.
   cut_lost = @{ Name = 'host_rrg_cut'; Changes = @(, @('SceneReset\(shared\) \|\| ', '')); Fails = @('AMD''s denoisers') }
   gi_over_cut = @{ Name = 'host_gi_history'; Changes = @(, @(' && !SceneReset\(shared\)', '')); Fails = @('ReSTIR GI''s history') }
+  # Its history goes on although the last frame kept no drawn normals.
+  gi_over_normals = @{ Name = 'host_gi_history'; Changes = @(, @(' && last_faces_fit', '')); Fails = @('ReSTIR GI''s reuse waits') }
   sky_over_cut = @{ Name = 'host_sky_history'; Changes = @(, @(' && !SceneReset\(shared\)', '')); Fails = @('Path-Traced Ambient''s kept sky') }
   votes_over_cut = @{ Name = 'host_neeat_cut'; Changes = @(, @('(?m)^    if \(SceneReset\(shared\)\) neeat_\.state\.Forget\(\);\n', '')); Fails = @('NEE-AT''s lists') }
   # One reader of the motion does not say that its z is there; all of them take a z nobody told them of.
