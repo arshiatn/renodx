@@ -42,11 +42,14 @@
 //    over a stone plate's. The sun half covered by a straight edge and a torch a hand from a wall give the light of their whole faces; a floor
 //    of small bright and dark squares keeps the light of each, not of their mean.
 // h. The hit a ray's caller gets (rt_scene.hlsli SurfaceHit) against the same ray's query (hit.hlsl), in the builds without micromaps.
+// J. RTX Remix's one dispatch of the update and the paths (Radiance Cache Updates at 32,768): every block and texel once at three sizes, with a
+//    checkerboard and without; the same kernel in two dispatches, the two kernels of every other number; what comes a frame later.
+//    NVIDIA room: none (counts and equal bits of our own wiring; the light in NVIDIA's rooms is a play's: review by RENODX_TW_SHARC_ONE_PASS).
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 123456789Sh] [RTXPT's shader folder, part 9's]
+// floats each; -: made up over a battlefield's size] [parts, all: 123456789ShVJ] [RTXPT's shader folder, part 9's]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -98,7 +101,9 @@ constexpr float LENS_Y = 0.5625f;
 constexpr float RADIUS = 5.f;
 // rt_sharc.hlsli: every surface a leaf.
 const Changes ALL_LEAVES = {{"const bool leaf = (record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED;", "const bool leaf = true;"}};
-constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;  // rt_path.hlsli's
+constexpr uint32_t PATH_TRACING = 1;  // rt_path.hlsli's
+constexpr uint32_t PATH_GUIDES = 64;
+constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;
 constexpr uint32_t PATH_REFLECT_FOG = 16384;
 constexpr uint32_t PATH_AMBIENT = 262144;
 
@@ -398,17 +403,22 @@ class Cache {
     for (size_t index = 0; index < buffers_.size(); ++index) gpu_->list->CopyBufferRegion(buffers_[index].Get(), 0, zero_.Get(), 0, uint64_t{ENTRIES} * strides_[index]);
     gpu_->Execute();
   }
-  void Frame(uint32_t frame, bool resolve = true, bool update = true) {
+  void ZeroCount() { gpu_->list->CopyBufferRegion(count_.Get(), 0, zero_.Get(), 0, sizeof(uint32_t)); }
+  // The constants of `frame`, for one pass: its grid.
+  SharcGrid Numbered(gpu::Pass* pass, uint32_t frame) {
     const std::array<uint32_t, 2> blocks = counted_blocks_.value_or(std::array{(picture_.width + 3) / 4, (picture_.height + 3) / 4});
     const SharcGrid grid = SharcGridOf(frame, {picture_.width, picture_.height}, blocks);
-    gpu_->list->CopyBufferRegion(count_.Get(), 0, zero_.Get(), 0, sizeof(uint32_t));
-    for (gpu::Pass* pass : {update_, resolve_}) {
-      gpu_->Set(pass, "Settings", "frame", frame);
-      gpu_->Set(pass, "Paths", "sharc_grid", SharcGridWord(blocks, counted_blocks_ ? counted_hits_ : 4u, counted_blocks_.has_value()));
-      gpu_->Set(pass, "Paths", "sharc_jitter", grid.jitter);
-      gpu_->Set(pass, "Own", "own_grid", std::array<float, 4>{grid.jitter[0], grid.jitter[1], 4.f, picture_.scale});
-      gpu_->Set(pass, "Own", "own_seed", frame);
-    }
+    gpu_->Set(pass, "Settings", "frame", frame);
+    gpu_->Set(pass, "Paths", "sharc_grid", SharcGridWord(blocks, counted_blocks_ ? counted_hits_ : 4u, counted_blocks_.has_value()));
+    gpu_->Set(pass, "Paths", "sharc_jitter", grid.jitter);
+    gpu_->Set(pass, "Own", "own_grid", std::array<float, 4>{grid.jitter[0], grid.jitter[1], 4.f, picture_.scale});
+    gpu_->Set(pass, "Own", "own_seed", frame);
+    return grid;
+  }
+  void Frame(uint32_t frame, bool resolve = true, bool update = true) {
+    ZeroCount();
+    Numbered(resolve_, frame);
+    const SharcGrid grid = Numbered(update_, frame);
     if (update) gpu_->Dispatch(update_, (grid.blocks[0] + 7) / 8, (grid.blocks[1] + 7) / 8, 1);
     if (resolve) gpu_->Dispatch(resolve_, ENTRIES / 256, 1, 1);
     gpu_->Execute();
@@ -420,6 +430,21 @@ class Cache {
   }
   // What the shader counted in the last frame.
   uint32_t Counted() { return gpu_->Read<uint32_t>(count_.Get(), 1)[0]; }
+  // Every cell's sums of the frame just updated (not resolved), its copies as one, and how many cells have more than one key.
+  std::pair<std::map<uint64_t, std::array<uint32_t, 4>>, size_t> Summed() {
+    const std::vector<uint64_t> keys = Keys();
+    const std::vector<std::array<uint32_t, 4>> all = gpu_->Read<std::array<uint32_t, 4>>(buffers_[1].Get(), ENTRIES);
+    std::map<uint64_t, std::array<uint32_t, 4>> sums;
+    size_t doubles = 0;
+    for (size_t index = 0; index < keys.size(); ++index) {
+      if (keys[index] == 0) continue;
+      const auto [cell, first] = sums.try_emplace(keys[index], all[index]);
+      if (first) continue;
+      ++doubles;
+      for (size_t channel = 0; channel < 4; ++channel) cell->second[channel] += all[index][channel];
+    }
+    return {std::move(sums), doubles};
+  }
   std::vector<uint64_t> Keys() { return gpu_->Read<uint64_t>(buffers_[0].Get(), ENTRIES); }
   // Every voxel's resolved light and samples.
   Voxels Read() {
@@ -561,11 +586,11 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "123456789ShV";
+  const std::string parts = (argc > 7) ? argv[7] : "123456789ShVJ";
   const std::string rtxpt = (argc > 8) ? argv[8] : "";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "h", "V"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "h", "V", "J"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
@@ -2383,6 +2408,352 @@ int main(int argc, char** argv) {
     Report(std::abs(one - one_ray) > 0.003, std::format("fault \"two rays shown as one\" caught: {:.4f}, known {:.4f}", one, one_ray));
     gpu::Pass shifted = view_of({{"HashGridDebugOccupancy(id.xy,", "HashGridDebugOccupancy(id.yx,"}});
     Report(places_wrong(&shifted).first > 0, "fault \"the places' rows as columns\" caught");
+    std::printf("[%.1f s]\n", seconds());
+  }
+  if (parts.find('J') != std::string::npos) {
+    // RTX Remix's one dispatch (Radiance Cache Updates at 32,768): rt_path.cs_6_5.hlsl with the update's rows in front, against (A) the same
+    // kernel in two dispatches, bit for bit, and (B) the two kernels every other number runs.
+    using Colour = std::array<float, 4>;
+    using Sums = std::map<uint64_t, std::array<uint32_t, 4>>;
+    enum class Order : uint8_t { ONE_PASS, ONE_KERNEL, PATHS_FIRST, UPDATE_FIRST };  // UPDATE_FIRST: the resolve in front of the paths
+    struct Shot {
+      uint32_t width = 480;
+      uint32_t height = 270;
+      std::array<uint32_t, 2> blocks = {198, 111};
+      uint32_t field = 0;     // the checkerboard's
+      uint32_t bounces = 1;
+      uint32_t frames = 2;
+      uint32_t dim = 0;       // so many frames with the torches at a hundredth
+      Vector step = {};       // the camera's way a frame
+      float scale = SCALE;
+      uint32_t stale = 64;
+      uint32_t flags = 0;     // the cache's
+    };
+    struct Seen {
+      std::vector<Colour> light;
+      Sums sums;  // the last frame's, by cell
+      size_t doubles = 0;  // cells with a second key in that frame
+      uint32_t records = 0;
+      std::vector<double> means;  // each frame's light
+    };
+    struct Forms {
+      gpu::Pass joined, paths, update;
+    };
+    const std::vector<std::string> filter = {"-D", "PATH_FIREFLY", "-D", "TARGET_D3D12", "-I", rtxpt};
+    const auto paths_of = [&](const Files& files, std::vector<std::string> more = {}) {
+      Files copied = files;
+      copied["rt_path.cs_6_5.hlsl"];
+      copied["rt_path.hlsli"];
+      copied["rt_sharc_update.hlsli"];
+      more.insert(more.end(), filter.begin(), filter.end());
+      std::vector<std::string> flags = {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", sharc, "-D", "SHARC", "-D", "SHARC_QUERY=1", "-D", "PATH_ONE_SAMPLE"};
+      flags.insert(flags.end(), more.begin(), more.end());
+      return gpu.Compile(copy_of(copied) + "\\rt_path.cs_6_5.hlsl", "main", flags);
+    };
+    const std::vector<std::string> both = {"-D", "SHARC_UPDATE=1", "-D", "SHARC_PROPAGATION_DEPTH=2"};
+    Forms forms = {.joined = paths_of({}, both), .paths = paths_of({}), .update = update_of({}, REMIX.depth, false, false, {}, filter)};
+
+    // What the camera sees of `triangles`.
+    std::map<std::pair<uint32_t, uint32_t>, std::map<std::string, ComPtr<ID3D12Resource>>> stages;
+    const auto show = [&](const std::vector<Triangle>& triangles, const Shot& shot, const Vector& camera) -> gpu::Views {
+      const size_t texels = size_t{shot.width} * shot.height;
+      std::vector<Colour> places(texels);
+      std::vector<Colour> normals(texels);
+      for (size_t index = 0; index < texels; ++index) {
+        const Vector ray = {(((static_cast<float>(index % shot.width) + 0.5f) / static_cast<float>(shot.width) * 2.f) - 1.f) * LENS_X,
+                            (1.f - ((static_cast<float>(index / shot.width) + 0.5f) / static_cast<float>(shot.height) * 2.f)) * LENS_Y, 1.f};
+        float nearest = 1e30f;
+        for (const Triangle& triangle : triangles) {
+          const Vector face = Cross(Minus(triangle[1], triangle[0]), Minus(triangle[2], triangle[0]));
+          const float way = Dot(Minus(triangle[0], camera), face) / Dot(ray, face);
+          if (!(way > 0.f) || way >= nearest) continue;
+          const Vector place = {camera[0] + (ray[0] * way), camera[1] + (ray[1] * way), camera[2] + (ray[2] * way)};
+          bool inside = true;
+          for (size_t corner = 0; corner < 3; ++corner) {
+            inside = inside && Dot(Cross(Minus(triangle[(corner + 1) % 3], triangle[corner]), Minus(place, triangle[corner])), face) >= 0.f;
+          }
+          if (!inside) continue;
+          nearest = way;
+          const Vector normal = Sized(face, (Dot(face, ray) > 0.f) ? -1.f : 1.f);
+          places[index] = {place[0], place[1], place[2], way * std::sqrt(Dot(ray, ray))};
+          normals[index] = {normal[0], normal[1], normal[2], 0.f};
+        }
+      }
+      std::map<std::string, ComPtr<ID3D12Resource>>& stage = stages[{shot.width, shot.height}];
+      if (stage.empty()) {
+        for (const char* name : {"positions", "guide_normals", "guide_albedo", "bounce", "light"}) stage[name] = gpu.Texture(shot.width, shot.height, DXGI_FORMAT_R32G32B32A32_FLOAT);
+        gpu.WriteTexture(stage["guide_albedo"].Get(), std::vector<Colour>(texels, {0.5f, 0.5f, 0.5f, 1.f}).data(), sizeof(Colour));
+        gpu.Execute();
+      }
+      gpu.WriteTexture(stage["positions"].Get(), places.data(), sizeof(Colour));
+      gpu.Execute();
+      gpu.WriteTexture(stage["guide_normals"].Get(), normals.data(), sizeof(Colour));
+      gpu.Execute();
+      gpu.WriteTexture(stage["bounce"].Get(), std::vector<Colour>(texels).data(), sizeof(Colour));  // a texel no path writes stays black
+      gpu.Finish();
+      gpu::Views views;
+      for (const auto& [name, texture] : stage) views[name] = {.resource = texture.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+      return views;
+    };
+    const auto play = [&](Cache* cache, const std::vector<Triangle>& triangles, Order order, Forms* used, const Shot& shot, bool every_frame = false) {
+      Seen seen;
+      cache->Clear();
+      cache->Hold(shot.blocks);
+      const bool one_kernel = order == Order::ONE_PASS || order == Order::ONE_KERNEL;
+      const std::vector<gpu::Pass*> passes = (one_kernel ? std::vector{&used->joined} : std::vector{&used->paths, &used->update});
+      const uint32_t row_width = (shot.field != 0) ? (shot.width + 1) / 2 : shot.width;
+      const uint32_t rows = SharcUpdateRows(shot.blocks[0] * shot.blocks[1], row_width);
+      const uint32_t across = (row_width + 7) / 8;
+      const uint32_t down = (shot.height + 7) / 8;
+      constexpr Vector EYE = {0.0137f, 0.0211f, 0.0073f};  // off the room's middle: a ray along a border of cells falls in either by the last bit
+      Vector camera = EYE;
+      ComPtr<ID3D12Resource> bounce;
+      for (uint32_t step = 0; step < shot.frames; ++step) {
+        const Vector last_camera = camera;
+        for (size_t axis = 0; axis < 3; ++axis) camera[axis] = EYE[axis] + (shot.step[axis] * static_cast<float>(step));
+        if (step == 0 || step == shot.dim || shot.step != Vector{}) {
+          const gpu::Views stage = show(triangles, shot, camera);
+          bounce = stage.at("bounce").resource;
+          cache->Show({.width = shot.width, .height = shot.height, .scale = shot.scale, .camera = camera, .last_camera = last_camera});
+          for (gpu::Pass* pass : passes) {
+            cache->Start(pass, &resolve, {}, {.flags = shot.flags});
+            cache->BindMore(pass, stage);
+            gpu.Set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_LOCAL_LIGHTS);
+            gpu.Set(pass, "Paths", "path_bounces", shot.bounces);
+            gpu.Set(pass, "Paths", "path_samples", 1u);
+            gpu.Set(pass, "Paths", "bounce_width", shot.width);
+            gpu.Set(pass, "Paths", "bounce_height", shot.height);
+            gpu.Set(pass, "Paths", "bounce_scale", 1u);
+            gpu.Set(pass, "Paths", "bounce_field", shot.field);
+            gpu.Set(pass, "Paths", "bounce_range", 100.f);
+            gpu.Set(pass, "Paths", "sky_range", 100.f);
+            gpu.Set(pass, "Paths", "neeat_firefly_threshold", 50.f);
+            gpu.Set(pass, "Paths", "neeat_firefly_training", 0.5f);
+          }
+          gpu.Set(&resolve, "Paths", "sharc_stale_frames", shot.stale);
+        }
+        cache->ZeroCount();
+        gpu.Execute();
+        for (gpu::Pass* pass : {passes.front(), passes.back(), &resolve}) {
+          cache->Numbered(pass, step);
+          if (step < shot.dim) gpu.Set(pass, "Lights", "light_colours", std::array{Colour{0.01f * ONE_TORCH.lights[0], 0.01f * ONE_TORCH.lights[0], 0.01f * ONE_TORCH.lights[0], 0.f}});
+        }
+        const auto update = [&] { gpu.Dispatch(&used->update, (shot.blocks[0] + 7) / 8, (shot.blocks[1] + 7) / 8, 1); };
+        const auto rest = [&] {
+          if (step + 1 == shot.frames) {
+            gpu.Execute();  // the copies wait for nothing in their own list
+            seen.records = cache->Counted();
+            std::tie(seen.sums, seen.doubles) = cache->Summed();
+          }
+          gpu.Dispatch(&resolve, ENTRIES / 256, 1, 1);
+        };
+        if (order == Order::ONE_PASS) {
+          gpu.Dispatch(&used->joined, across, down + (rows / 8), 1);
+          rest();
+        } else if (order == Order::ONE_KERNEL) {
+          gpu.Set(&used->joined, "Paths", "sharc_grid", 0u);
+          gpu.Dispatch(&used->joined, across, down, 1);
+          cache->Numbered(&used->joined, step);
+          gpu.Dispatch(&used->joined, across, rows / 8, 1);
+          rest();
+        } else if (order == Order::PATHS_FIRST) {
+          gpu.Dispatch(&used->paths, across, down, 1);
+          update();
+          rest();
+        } else {
+          update();
+          rest();
+          gpu.Dispatch(&used->paths, across, down, 1);
+        }
+        gpu.Execute();
+        if (!every_frame && step + 1 != shot.frames) continue;
+        seen.light = gpu.ReadTexture<Colour>(bounce.Get());
+        double sum = 0.0;
+        for (const Colour& texel : seen.light) sum += (double{texel[0]} + texel[1] + texel[2]) / 3.0;
+        seen.means.push_back(sum / static_cast<double>(seen.light.size()));
+      }
+      return seen;
+    };
+    // (A) Nothing differs. (B) Bars set before the first run: the counts are the same; a cell's light is off by at most a unit a sample, which the
+    // conversion cuts off, and 1e-4 of it; 0.1 % of the texels by more than 1e-3 of their light.
+    const auto same = [](const Seen& a, const Seen& b) {
+      return a.records == b.records && a.sums == b.sums && a.light.size() == b.light.size() && std::memcmp(a.light.data(), b.light.data(), a.light.size() * sizeof(Colour)) == 0;
+    };
+    struct Judged {
+      int64_t records;      // more in the one pass
+      size_t samples_off = 0;  // cells with another number of samples, or only in one of the two
+      size_t cells_off = 0;    // cells with another light
+      double texels_off = 0.0;
+      bool Passed() const { return records == 0 && samples_off == 0 && cells_off == 0 && texels_off <= 0.001; }
+      std::string Text() const { return std::format("{:+} records, {} cells with other samples, {} with other light, {:.4f} % of the texels", records, samples_off, cells_off, 100 * texels_off); }
+    };
+    const auto judge = [](const Seen& a, const Seen& b) {
+      Judged judged = {.records = int64_t{a.records} - b.records};
+      for (const auto& [key, sum] : b.sums) judged.samples_off += a.sums.contains(key) ? 0 : 1;
+      for (const auto& [key, sum] : a.sums) {
+        const auto other = b.sums.find(key);
+        if (other == b.sums.end() || other->second[3] != sum[3]) {
+          ++judged.samples_off;
+          continue;
+        }
+        for (size_t channel = 0; channel < 3; ++channel) {
+          if (std::abs(static_cast<double>(sum[channel]) - other->second[channel]) > (sum[3] & 0xFFFFu) + (1e-4 * sum[channel])) {
+            ++judged.cells_off;
+            break;
+          }
+        }
+      }
+      size_t off = 0;
+      for (size_t index = 0; index < a.light.size(); ++index) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          if (!(std::abs(a.light[index][channel] - b.light[index][channel]) <= 1e-3f * std::abs(b.light[index][channel]))) {
+            ++off;
+            break;
+          }
+        }
+      }
+      judged.texels_off = static_cast<double>(off) / static_cast<double>(std::max<size_t>(a.light.size(), 1));
+      return judged;
+    };
+
+    const std::vector<Triangle> room = MakeBox(true);
+    const std::vector<Triangle> closed_room = MakeBox();
+    const Scene room_scene = BuildScene(&gpu, room, OUTSIDE.cloth);
+    // Its cloth fades: half of the pixels' rays go through, by the pixel's own number.
+    const Scene fading_scene = BuildScene(&gpu, room, OUTSIDE.cloth, FADE_MARK | FADE_BY_NUMBER | (127u << FADE_SHARE_SHIFT));
+    const Scene closed_room_scene = BuildScene(&gpu, closed_room);
+    Cache room_cache(&gpu, &room_scene, OUTSIDE);
+    Cache fading_cache(&gpu, &fading_scene, OUTSIDE);
+    Cache dark_cache(&gpu, &closed_room_scene, ONE_TORCH);
+    Lamps day = OUTSIDE;
+    day.count = 0;
+    Cache day_cache(&gpu, &room_scene, day);
+
+    // Every block and every texel once.
+    std::vector<Shot> shots;
+    for (const std::array<uint32_t, 2>& size : {std::array{480u, 270u}, {961u, 541u}, {13u, 7u}}) {
+      for (const uint32_t field : {0u, 1u, 2u}) {
+        for (const std::array<uint32_t, 2>& blocks : {std::array{198u, 111u}, {279u, 157u}, {500u, 20u}}) {
+          // More blocks than pixels: many start on a pixel's border, which the last bit of each kernel's arithmetic decides. A random place in the block has none.
+          shots.push_back({.width = size[0], .height = size[1], .blocks = blocks, .field = field, .flags = (size[0] < blocks[0] && size[1] < blocks[1]) ? SHARC_RANDOM_PIXEL : 0u});
+        }
+      }
+    }
+    for (const Shot& shot : shots) {
+      const Seen one = play(&room_cache, room, Order::ONE_PASS, &forms, shot);
+      const Judged b = judge(one, play(&room_cache, room, Order::PATHS_FIRST, &forms, shot));
+      const bool a = same(one, play(&room_cache, room, Order::ONE_KERNEL, &forms, shot));
+      double samples = 0.0;
+      for (const auto& [key, sum] : one.sums) samples += sum[3] & 0xFFFFu;
+      Report(a && b.Passed() && samples > 0 && one.means.back() > 0.0,
+             std::format("one pass, {} x {}{}, {} x {} updates: {} the same kernel in two; against the two kernels {} ({} records, {} cells, light {:.4f})", shot.width, shot.height,
+                         (shot.field == 0) ? "" : std::format(" field {}", shot.field), shot.blocks[0], shot.blocks[1], a ? "as" : "NOT as", b.Text(), one.records, one.sums.size(), one.means.back()));
+    }
+    // 64 frames, whose light goes through the cells again and again.
+    struct Kept {
+      const char* name;
+      Cache* cache;
+      uint32_t bounces;
+    };
+    for (const auto& [name, cache, bounces] : {Kept{"three torches, sun and sky", &room_cache, 1}, Kept{"the same at Bounces 0", &room_cache, 0}, Kept{"sun and sky alone", &day_cache, 1},
+                                               Kept{"a thing that fades", &fading_cache, 1}}) {
+      const Shot shot = {.bounces = bounces, .frames = 64};
+      const Seen one = play(cache, room, Order::ONE_PASS, &forms, shot);
+      const bool a = same(one, play(cache, room, Order::ONE_KERNEL, &forms, shot));
+      const Judged b = judge(one, play(cache, room, Order::PATHS_FIRST, &forms, shot));
+      Report(a && b.Passed() && one.means.back() > 0.0, std::format("64 frames, {}: {} the same kernel in two; against the two kernels {} (light {:.4f})", name, a ? "as" : "NOT as", b.Text(), one.means.back()));
+    }
+    // The torch in a closed room goes up a hundred times, the cells holding a hit's whole light (else only its later bounces, its own is made
+    // fresh): the paths meet it one frame after today's order, no later: each frame has the light of that order's frame before (the same cells, asked
+    // by other rays: within 5 %), and the first has not yet its own. What light it has are hits without a cell, made fresh.
+    {
+      const Shot shot = {.width = 961, .height = 541, .blocks = {279, 157}, .bounces = 0, .frames = 8, .dim = 4, .flags = SHARC_WHOLE_LIGHT};
+      const std::vector<double> one = play(&dark_cache, closed_room, Order::ONE_PASS, &forms, shot, true).means;
+      const std::vector<double> two = play(&dark_cache, closed_room, Order::UPDATE_FIRST, &forms, shot, true).means;
+      const auto as = [](double a, double b) { return std::abs((a / b) - 1.0) <= 0.05; };
+      Report(as(one[5], two[4]) && as(one[6], two[5]) && as(one[7], two[6]) && !as(one[4], two[4]) && !as(one[5], two[5]),
+             std::format("a torch 100 times as bright from frame 4 on: two passes {:.5f} {:.5f} {:.5f}, one pass {:.5f} {:.5f} {:.5f}", two[3], two[4], two[5], one[4], one[5], one[6]));
+      // Numbers, no bar: a cache just emptied, and a camera that goes 5 cm a frame.
+      for (const uint32_t bounces : {0u, 1u}) {
+        for (const bool moves : {false, true}) {
+          const Shot walk = {.width = 961, .height = 541, .blocks = {279, 157}, .bounces = bounces, .frames = moves ? 24u : 6u, .step = {0.f, 0.f, moves ? 0.05f : 0.f}};
+          const std::vector<double> joined = play(&room_cache, room, Order::ONE_PASS, &forms, walk, true).means;
+          const std::vector<double> apart = play(&room_cache, room, Order::UPDATE_FIRST, &forms, walk, true).means;
+          std::string text;
+          for (size_t index = 0; index < joined.size(); ++index) text += std::format(" {:.3f}", joined[index] / apart[index]);
+          std::printf("     Bounces %u, %s, one pass over two, by frame from an empty cache:%s\n", bounces, moves ? "5 cm a frame" : "still", text.c_str());
+        }
+      }
+      // A cell whose first copy goes while its second lives has two for this one frame: the paths then meet the new, empty one.
+      const Shot crowded = {.width = 961, .height = 541, .blocks = {558, 314}, .frames = 24, .step = {0.f, 0.f, 0.05f}, .scale = 300.f, .stale = 2};
+      const Seen seen = play(&room_cache, room, Order::ONE_PASS, &forms, crowded);
+      std::printf("     cells with two copies in a crowded cache: %zu of %zu\n", seen.doubles, seen.sums.size());
+    }
+
+    // Each fault in the joined kernel, on the shot that shows it.
+    struct JoinedFault {
+      const char* name;
+      Files files;
+      Shot shot;
+      Cache* cache = nullptr;
+      std::vector<std::string> flags = {};
+    };
+    const std::string thread = "  if (SharcOnePassThread(id.xy)) return;\n#endif\n";
+    const std::vector<JoinedFault> joined_faults = {
+        {"the rows not taken off", {{"rt_sharc_update.hlsli", {{"    id.y -= rows;\n", ""}}}}, {}, &room_cache},
+        {"the paths' own number with the rows in it", {{"rt_path.cs_6_5.hlsl", {{thread + "  fade_pixel = id.xy;\n", "  fade_pixel = id.xy;\n" + thread}}}}, {}, &fading_cache},
+        {"a thread past the row's end counts", {{"rt_sharc_update.hlsli", {{"id.x < row_width && ", ""}}}}, {.width = 961, .height = 541}, &room_cache},
+        {"the row as wide as the picture on a checkerboard", {{"rt_sharc_update.hlsli", {{"(bounce_field != 0u) ? (bounce_width + 1u) / 2u : bounce_width;", "bounce_width;"}}}}, {.field = 1}, &room_cache},
+        {"the update's threads as the paths'", {{"rt_sharc_update.hlsli", {{"    cache_path = true;\n", ""}}}}, {}, &room_cache},
+        {"two torches a hit in the update", {{"rt_path.hlsli", {{"(CACHE_PATH || TORCH_REGIR) ? 1u", "TORCH_REGIR ? 1u"}}}}, {}, &room_cache},
+        {"the update at the frame's firefly limit", {{"rt_neeat.hlsli", {{"(CACHE_PATH ? neeat_firefly_training : neeat_firefly_threshold)", "neeat_firefly_threshold"}}}}, {}, &room_cache},
+        {"the paths' own factor on a cell's light", {}, {}, &room_cache, {"-D", "CONTROL_SHARC_READ_FACTOR_2"}},
+    };
+    for (const JoinedFault& fault : joined_faults) {
+      std::vector<std::string> flags = both;
+      flags.insert(flags.end(), fault.flags.begin(), fault.flags.end());
+      Forms broken = {.joined = paths_of(fault.files, flags)};
+      const Judged judged = judge(play(fault.cache, room, Order::ONE_PASS, &broken, fault.shot), play(fault.cache, room, Order::PATHS_FIRST, &forms, fault.shot));
+      Report(!judged.Passed(), std::format("fault \"{}\" caught: {}", fault.name, judged.Text()));
+    }
+
+    // What this room does not reach, by the text: the votes for NEE-AT's lights and the textures' coarser level belong to one kind of path each; the
+    // host empties the count in front of the dispatch, whichever it is, and resolves and copies the count behind it.
+    const auto kept_apart = [](const std::string& votes, const std::string& hits, const std::string& host) {
+      const auto after = [&](size_t at, const char* what) { return (at == std::string::npos) ? at : host.find(what, at); };
+      const auto once = [](const std::string& text, const char* what) {
+        const size_t at = text.find(what);
+        return at != std::string::npos && text.find(what, at + 1) == std::string::npos;
+      };
+      const size_t resolves = host.find("const auto resolve_sharc = [&] {");
+      const size_t barrier = after(resolves, "list->ResourceBarrier(1, &uav_barrier);");
+      const size_t resolved = after(barrier, "list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);");
+      const size_t counted = after(resolved, "list->CopyBufferRegion(sharc_records_readback_.Get(), place * sizeof(uint32_t), sharc_records_.Get()");
+      const size_t updates = after(counted, "          if (sharc_updates) {\n");
+      const size_t emptied = after(updates, "list->WriteBufferImmediate(1, &none, nullptr);");
+      const size_t apart = after(emptied, "            if (!sharc_joined) {\n");
+      const size_t traced = after(apart, "dispatch_hits(hits_build(path_state), paths_width, shared.rt_bounce_height + sharc_rows);");
+      const size_t behind = after(traced, "          if (sharc_joined) {\n            resolve_sharc();\n");
+      return once(votes, "if (!CACHE_PATH && light_sampler.IsTemporalFeedbackRequired())") && once(hits, "const float bias = CACHE_PATH ? (frame.level_bias + 1.f) : frame.level_bias;")
+             && behind != std::string::npos && behind - traced < 250;
+    };
+    const std::string votes = text_of(helper + "\\rt_neeat.hlsli");
+    const std::string hits = text_of(helper + "\\rt_material_hits.hlsli");
+    const std::string host = text_of(helper + "\\rt_d3d12.hpp");
+    Report(kept_apart(votes, hits, host), "votes, levels, the count and the resolve, by the text");
+    const auto without = [](std::string text, const std::string& what, const std::string& by, size_t from = 0) {
+      const size_t at = text.find(what, from);
+      if (at == std::string::npos) gpu::Fail("not in the text: " + what);
+      return text.replace(at, what.size(), by);
+    };
+    const size_t resolver = host.find("const auto resolve_sharc = [&] {");
+    Report(!kept_apart(without(votes, "!CACHE_PATH && ", ""), hits, host), "fault \"the update votes\" caught");
+    Report(!kept_apart(votes, without(hits, "CACHE_PATH ? (frame.level_bias + 1.f)", "true ? (frame.level_bias + 1.f)"), host), "fault \"the update's level on the paths' hits\" caught");
+    Report(!kept_apart(votes, hits, without(without(host, "          if (sharc_joined) {\n            resolve_sharc();\n          }\n", "", resolver), "dispatch_hits(hits_build(path_state), paths_width, shared.rt_bounce_height + sharc_rows);",
+                                            "resolve_sharc();\n          dispatch_hits(hits_build(path_state), paths_width, shared.rt_bounce_height + sharc_rows);", resolver)),
+           "fault \"the resolve in front of the paths\" caught");
+    Report(!kept_apart(votes, hits, without(host, "list->CopyBufferRegion(sharc_records_readback_.Get(), place", "// (", resolver)), "fault \"the count not copied\" caught");
+    Report(!kept_apart(votes, hits, without(host, "list->WriteBufferImmediate(1, &none, nullptr);", "", resolver)), "fault \"the count not emptied\" caught");
     std::printf("[%.1f s]\n", seconds());
   }
   std::printf("%d failure(s), %.1f s\n", failures, seconds());
