@@ -1485,11 +1485,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more_screen,
       });
     }
-    for (const auto* key : {"ScreenSpaceShadowsDistanceSoftness", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured",
+    for (const auto* key : {"ScreenSpaceShadowsDistanceSoftness",
+#if !defined(RENODX_TW_TRACED_GI_FORM)
+                            "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured", "ScreenSpaceShadowsMirrorEdges",
+#endif
                             "ScreenSpaceShadowsTorches", "ScreenSpaceShadowsTorchRange", "ScreenSpaceShadowsResolution", "ScreenSpaceShadowsContrast",
                             "ScreenSpaceShadowsHardSamples", "ScreenSpaceShadowsFadeSamples", "ScreenSpaceShadowsEdgeThreshold",
                             "ScreenSpaceShadowsIgnoreEdges", "ScreenSpaceShadowsPrecisionOffset", "ScreenSpaceShadowsAlongRay",
-                            "ScreenSpaceShadowsMirrorEdges", "ScreenSpaceShadowsPrecise", "ScreenSpaceShadowsDebugView"}) {
+                            "ScreenSpaceShadowsPrecise", "ScreenSpaceShadowsDebugView"}) {
       page.Take({.match = key, .section = section, .shown = more_screen});
     }
     if (b.smoke_strength != nullptr) {

@@ -3,6 +3,8 @@
 ## Next release: notes draft
 
 - Changed (64-bit): the **Vignette** slider is gone: this game never draws one.
+- Changed (64-bit): **Mirror Screen Edges**, **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows are gone.
+  The first was never NVIDIA's or Bend's, the other two never reached a banner in this game. The ray-traced Coloured Shadows stay.
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
   cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
   or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
@@ -144,8 +146,6 @@
 - Fixed: **the ships' sails and pennants** let about a third of the sun through in ray-traced shadows, like banners, in their
   colour with Ray Reconstruction or Path Tracing. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
   the game. (Not run in game.)
-- Changed: **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows say that they need **Light Through All
-  Banners**: unit banners are the only cloth they reach in this game. Nothing else about them changed.
 - Changed (64-bit): NVIDIA's limit for single bright samples now holds the sun's and the sky's light in bounced light and rough reflections
   too (before: torches alone). Only at Ultra Performance does the light off sunlit white walls get a little darker. (Not run in game.)
 - Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground

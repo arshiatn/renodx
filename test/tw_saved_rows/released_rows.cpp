@@ -3,7 +3,9 @@
 // process. Every released default and the released RT/PT preset's values go to this version's defaults, once, in all three presets;
 // any other value, and the same value chosen after the update, stays. TRACED_GI_FORM: the 64-bit Attila, whose Light Bounce Range in
 // metres has no row any more: whatever is saved there, its rays start at the Range row's "No limit"; without it 50 m is the default and
-// a player's own 30 m stays. run.ps1's control: the smoke quality's second clear left out and Reflection Reuse's test turned round, each must fail. The exit code is the failures' count.
+// a player's own 30 m stays. The gone rows: what a player saved under a key without a row in the 64-bit Attila acts nowhere, in no preset;
+// every other game still has the row and the player's value. run.ps1's controls: those rows back, and the start value of one of them;
+// and the smoke quality's second clear left out and Reflection Reuse's test turned round, each must fail. The exit code is the failures' count.
 #define ImTextureID ImU64
 #if defined(TRACED_GI_FORM)
 #define TWATTILA_HIT_MATERIALS
@@ -57,10 +59,13 @@ __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char* secti
 }
 }
 
+static feature::SssSliders* started_shadows = nullptr;  // the last start's
+
 // One start of the add-on. The rows keep pointers into what is made here: it stays until the process ends.
 static twattila::rt_scene::Sliders* Start() {
   auto& sliders = *new feature::AaSliders{};
   auto& shadows = *new feature::SssSliders{};
+  started_shadows = &shadows;
   auto& rays = *new twattila::rt_scene::Sliders{};
   auto* const others = new float[3]{1.f, 1.f, 0.f};
   auto* const rows = new std::vector<settings::Setting*>;
@@ -157,6 +162,35 @@ int main() {
           "RayTracedLightBounceRange " + std::to_string(saved) + ": the rays start at No limit");
   }
 #endif
+  // The gone rows, each with a value only a player sets, in all three presets.
+  struct GoneRow {
+    const char* key;
+    float saved;
+    bool (*acts)();  // the saved value, or a start value of its own, reaches the settings
+  };
+  for (const GoneRow& row : {
+           GoneRow{"ScreenSpaceShadowsMirrorEdges", 1.f, [] { return feature::SssSettings(*started_shadows).mirror_edges; }},
+           GoneRow{"ScreenSpaceShadowsBannerLight", 1.f, [] { return feature::SssSettings(*started_shadows).thin_light != 0.f; }},
+           GoneRow{"ScreenSpaceShadowsColoured", 1.f, [] { return feature::SssSettings(*started_shadows).coloured; }},
+       }) {
+    config.clear();
+    for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, row.key, row.saved);
+    Start();
+    bool as_expected = true;
+    for (size_t preset = 0; preset < presets.size(); ++preset) {
+      const bool is_read = stands(preset, row.key, row.saved);
+#if defined(TRACED_GI_FORM)
+      as_expected = as_expected && !is_read && settings::FindSetting(row.key) == nullptr && !row.acts();
+#else
+      as_expected = as_expected && is_read && row.acts();
+#endif
+    }
+#if defined(TRACED_GI_FORM)
+    check(as_expected, std::string(row.key) + " is gone: a saved value acts in no preset");
+#else
+    check(as_expected, std::string(row.key) + " stays in the other games, with the saved value");
+#endif
+  }
   config.clear();
   const auto* const fresh = Start();
   for (const Row& row : rows) {

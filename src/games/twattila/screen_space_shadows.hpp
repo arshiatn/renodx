@@ -73,7 +73,7 @@ struct Settings {
   bool sample_along_ray = false;  // Bend's BilinearSamplingOffsetMode
   float softness = 0.f;          // sss_blur's tap spacing in pixels, 0 off
   int debug_view = 0;            // 0 off, 1 the occlusion, 2 with the screen edge's limit (sss_debug)
-  bool mirror_edges = false;     // past the left, right and bottom edges: the depth mirrored (Bend's MirrorEdges)
+  bool mirror_edges = false;     // past the left, right and bottom edges: the depth mirrored (ours, not Bend's)
   float foliage_light = 0.f;     // the sun's share through the shadows grass and leaves cast (InstallFoliage)
   // The extended march (sss_bend_extended), each off by default: each occluder as thick as it is wide, `thickness` the
   // least; shadows softer away from their casters by a sun's disk of this many degrees (sss_soft); the sun's share through

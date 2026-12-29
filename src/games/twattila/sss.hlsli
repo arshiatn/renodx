@@ -25,7 +25,7 @@ cbuffer sss_settings : register(b2)
   float g_sss_along_ray;      // Bend's BilinearSamplingOffsetMode
   float g_sss_softness;       // sss_blur: its taps this many pixels apart, 0 off
   float g_sss_debug_view;     // sss_debug: 1 the occlusion, 2 with the screen edge's limit
-  float g_sss_mirror_edges;   // Bend's MirrorEdges (RenoDX)
+  float g_sss_mirror_edges;   // ours, not Bend's (RenoDX)
   float g_sss_sun_direction;  // sss_setup: sun_direction's first float in lighting_VS_PS (Attila c0.y: 1)
   float2 g_sss_render_size;   // the 3D image's (DLSS: the depth's top-left corner; else the depth's size)
   float g_sss_foliage_light;  // Light Through Foliage: the sun's share through what grass and leaves shadow (sss_depth, sss_bend)

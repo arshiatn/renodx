@@ -1,7 +1,8 @@
 # Saved rows moved once to a list's new places (tests.cpp: settings_pages.hpp MoveSavedRayReconstruction), and Rarer Objects in the Rays on once
 # (rarer_rows.cpp; its control without the clear must fail), and the rows Attila's released versions saved (released_rows.cpp, for the 64-bit
 # Attila and for the other games; its control: rt_scene.hpp without Smoke Shadow Quality's second clear, and settings_pages.hpp that keeps
-# Own ReSTIR and clears the rest, must fail in both rows). addon_rows.py: the add-ons' own text. CPU only.
+# Own ReSTIR and clears the rest, must fail in both rows; released_rows_back: the rows that left the 64-bit Attila are there again;
+# released_rows_start: Light Through Banners starts at its old value; each must fail in exactly those rows). addon_rows.py: the add-ons' own text. CPU only.
 # -Include: the embedded shaders of a twattila build (build\twattila.include).
 # The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows\<worktree>.
 param([string]$Include = '', [string]$OutDir = '')
@@ -30,10 +31,23 @@ New-Item -ItemType Directory -Force -Path (Join-Path $fault 'src\games\twattila'
 Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.hpp') -Destination (Join-Path $fault 'src\games\twattila') -Force
 Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\rt_scene.hpp') -Value $scene.Replace($clear, '') -Encoding utf8
 Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\settings_pages.hpp') -Value $pages.Replace($kept, $kept.Replace('!=', '==')) -Encoding utf8
+$sliders = Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\feature_settings.hpp')
+$gone = '#if !defined(RENODX_TW_TRACED_GI_FORM)'
+$goneRows = 3
+$start = '  float banner_light = 0.f;'
+if (-not $sliders.Contains($gone) -or -not $sliders.Contains($start)) { throw 'the gone rows of feature_settings.hpp are not found' }
+foreach ($plant in @(@{ Name = 'fault_back'; Text = $sliders.Replace($gone, '#if 1') }, @{ Name = 'fault_start'; Text = $sliders.Replace($start, '  float banner_light = 0.35f;') })) {
+  $folder = Join-Path $testBuild "$($plant.Name)\src\games\twattila"
+  New-Item -ItemType Directory -Force -Path $folder | Out-Null
+  Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.hpp') -Destination $folder -Force
+  Set-Content -LiteralPath (Join-Path $folder 'feature_settings.hpp') -Value $plant.Text -Encoding utf8
+}
 foreach ($build in @(@{ Exe = 'saved_rows'; Source = 'tests.cpp'; Define = @() }, @{ Exe = 'rarer_rows'; Source = 'rarer_rows.cpp'; Define = @() },
     @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') },
     @{ Exe = 'rarer_rows_late_default'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_LATE_DEFAULT') },
     @{ Exe = 'released_rows'; Source = 'released_rows.cpp'; Define = @('/DTRACED_GI_FORM') }, @{ Exe = 'released_rows_others'; Source = 'released_rows.cpp'; Define = @() },
+    @{ Exe = 'released_rows_back'; Source = 'released_rows.cpp'; Define = @('/DTRACED_GI_FORM', '/I', (Join-Path $testBuild 'fault_back'), '/I', "$repairRoot\src\games\twattila") },
+    @{ Exe = 'released_rows_start'; Source = 'released_rows.cpp'; Define = @('/DTRACED_GI_FORM', '/I', (Join-Path $testBuild 'fault_start'), '/I', "$repairRoot\src\games\twattila") },
     @{ Exe = 'released_rows_no_clear'; Source = 'released_rows.cpp'; Define = @('/DTRACED_GI_FORM', '/I', $fault, '/I', "$repairRoot\src\games\twattila") })) {
   & python -I -B (Join-Path $tools 'lab\build_lock.py') run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc `
     /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 @($build.Define) -Wno-deprecated-declarations /I $repairRoot /I $Include /I "$external\reshade" `
@@ -51,6 +65,12 @@ $released = @(& (Join-Path $testBuild 'released_rows_no_clear.exe'))
 $released | Select-Object -Last 1
 foreach ($row in 'RayTracedSmokeQuality', 'RayTracedReflectionReuse') {
   if (@($released | Select-String "^FAIL: $row ").Count -eq 0) { throw "the control released_rows_no_clear: $row passed" }
+}
+foreach ($control in @(@{ Exe = 'released_rows_back'; Rows = $goneRows }, @{ Exe = 'released_rows_start'; Rows = 1 })) {
+  $red = @(& (Join-Path $testBuild "$($control.Exe).exe") | Select-String '^FAIL')
+  $own = @($red | Select-String ' is gone: ').Count
+  if ($red.Count -ne $control.Rows -or $own -ne $control.Rows) { throw "the control $($control.Exe): $($red.Count) red lines, $own of gone rows, not $($control.Rows)" }
+  "the control $($control.Exe): $own gone rows caught"
 }
 & python -I -B (Join-Path $PSScriptRoot 'addon_rows.py')
 if ($LASTEXITCODE -ne 0) { throw 'addon_rows.py failed' }
