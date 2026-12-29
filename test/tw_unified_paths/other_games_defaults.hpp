@@ -85,7 +85,6 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedSwayRange", 0.f, 0.f},
     {"row", "RayTracedOffScreenSway", 1.f, 1.f},
     {"row", "RayTracedGrassShadowRange", 0.f, 0.f},
-    {"row", "RayTracedGrassShadowFix", 0.f, 0.f},
     {"row", "RayTracedGrassRange", 0.f, 0.f},
     {"row", "RayTracedUnitsRange", 0.f, 0.f},
     {"row", "RayTracedBatchedUnits", 1.f, 1.f},

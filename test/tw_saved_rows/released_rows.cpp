@@ -207,6 +207,9 @@ int main() {
     check(as_expected, std::string(row.key) + " stays in the other games, with the saved value");
 #endif
   }
+  config.clear();
+  Start();
+  check(settings::FindSetting("RayTracedGrassShadowFix") == nullptr, "RayTracedGrassShadowFix is gone in every game");
   // Ray-Traced AO Rate: the 64-bit Attila's row lost its middle place, Quarter; what the rays read (0, 1 or 2) stands behind its two places.
   const std::string rate = "RayTracedAOQuarter ";
   const auto rate_is = [&](int place, float value) {

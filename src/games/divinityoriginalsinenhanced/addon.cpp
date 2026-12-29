@@ -846,8 +846,7 @@ void ConfigureAddon() {
                                              .has_fog_shadows = false,
                                              .every_row = false});
   for (auto* setting : settings) {
-    // No draw of this game is marked as grass for the rays, and its picture is always drawn at the display's size.
-    if (setting->key == "RayTracedGrassShadowFix") setting->is_visible = [] { return false; };
+    // Its picture is always drawn at the display's size.
     if (setting->key == "RayTracingOutputResolution") {
       setting->tooltip = "More rays for every pixel, each from its own spot of it: less noise, finer shadow edges.\n"
                          "The cost grows with the rays. Match Output is 1 ray here.";

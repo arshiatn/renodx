@@ -70,8 +70,8 @@
   GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: with Ray Tracing Denoiser at Built-in, soft sun shadows are cleaned by NVIDIA's SIGMA, without its memory of older
-  frames (`maxStabilizedFrameNum` 0; `rt_soft` is gone): as wide as the sun makes them, at 4K too. Grass Shadow Fix works there
-  too. (Not run in game.)
+  frames (`maxStabilizedFrameNum` 0; `rt_soft` is gone): as wide as the sun makes them, at 4K too. (Not run in
+  game.)
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
@@ -265,6 +265,7 @@
   game.)
 - Changed (64-bit): **Short Ray Light Fix** is gone. SHaRC Radiance Cache, on by default, does this already.
 - Changed (64-bit): **Water Ray Reconstruction Guide** is gone: always NVIDIA's.
+- **Grass Shadow Fix** is gone, in every game: soft grass shadows always take the nearest blade, as with the row off. A saved On is ignored.
 
 ## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)
 
@@ -602,8 +603,6 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   shadows and the light bounce. Until now it guessed them from the depth.
 - New: **Ray-Traced AO NVIDIA Reach**, on by default: ambient occlusion rays go as far as NVIDIA's (3 m plus a tenth of
   the distance). The Range row counts when it is off, at Half Resolution and with Faster AO; else it is greyed.
-- Changed: **Grass Shadow Fix (Experimental)** is off by default: soft grass shadow edges as NVIDIA makes them, slower.
-  A saved value stays.
 - The add-on and its helper (renodx-tw-dlaa64.exe) belong together: replace both.
 
 ## Dev, skin (2026-12-22; 64-bit; built only, not installed, not run in game)

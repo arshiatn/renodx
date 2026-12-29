@@ -1972,21 +1972,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
 #if !defined(RENODX_TW_TRACED_GI_FORM)
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
 #endif
-    // R-876 fix 1b: only a denoiser's soft sun shadows (SIGMA's, at NRD and at Built-in, and AMD's) search the grass for the nearest blade (greyed elsewhere:
-    // nothing to fix).
-    page.Add(new Setting{
-        .key = "RayTracedGrassShadowFix",
-        .binding = &b.rt->grass_shadow_fix,
-        .value_type = SettingValueType::BOOLEAN,
-        .default_value = 0.f,
-        .label = "Grass Shadow Fix (Experimental)",
-        .section = section,
-        .tooltip = "Faster grass shadows, their soft edges less exact.\n"
-                   "Needs Softness above 0 and Ray Reconstruction off.",
-        .labels = {"Off", "On"},
-        .is_enabled = [b, denoised] { return b.rt->sun_softness > 0.f && !denoised(); },
-        .is_visible = [more_rays] { return more_rays() && rt_scene::internal::GrassInScene(); },
-    });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
                .tooltip = b.texts->units_range_tooltip});

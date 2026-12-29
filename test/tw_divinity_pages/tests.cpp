@@ -5,7 +5,7 @@
 //    400 stays over starts, the row's Reset gives it back; a Peak saved before the rule's key stays; a display that names 0
 //    changes nothing. The planted fault: without the key (the old rule, a saved Peak alone) the second start stays at 400.
 // 2. Divinity 1: each preset button switches the game's screen space reflections off and keeps Peak, Paper White and UI; the
-//    characters' range row is named so, the grass' shadow row (no use in this game) is hidden, the three contrast rows name this
+//    characters' range row is named so, the three contrast rows name this
 //    game's fit, Gamma Correction shows on an SDR output too, the credits name Detours. The planted fault: a Peak put to its
 //    default by a button is caught.
 #if DIVINITY == 1
@@ -161,8 +161,6 @@ int main() {
   Check(fitted == 3, "three contrast rows name this game's fit");
   Check(range, "Characters Ray Tracing Range");
   Check(detours, "the credits name Detours");
-  const auto* grass = page::FindSetting("RayTracedGrassShadowFix");
-  Check(grass == nullptr || !grass->is_visible(), "no grass shadow row");
   shader_injection.swap_chain_encoding = static_cast<float>(twattila::output_encoding::SDR);
   const auto* gamma = page::FindSetting("gamma_correction");
   Check(gamma != nullptr && gamma->is_visible(), "Gamma Correction on an SDR output");
