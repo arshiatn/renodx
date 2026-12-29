@@ -60,6 +60,8 @@ class BodyPlays {
     if (part_ == "body_last_unit_gone") return LastSceneUnit(true);
     if (part_ == "body_last_wall") return LastSceneWall();
     if (part_ == "body_last_noise") return LastSceneSpread();
+    if (part_ == "body_metal") return Metal();
+    if (part_ == "body_metal_wall") return MetalWall();
     if (part_ == "body_last_stretch") return LastSceneStretching();
     if (part_ == "body_last_start") return LastSceneMarks();
     if (part_ == "body_price") return Price();
@@ -436,6 +438,35 @@ class BodyPlays {
     for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(view, frame, 0., -1.);
     // 64 starts leave 4.3 % of error on the wall, over the 3 % the bar asks for.
     return ran && Judged(view, Anew(), WALL_FRAMES, "bar=BODY whole=.015 body=5", 4 * STARTS, 2 * STARTS);
+  }
+  // The hits' materials with the bodies' points (rt_pt_point_material.hlsli): everything is rough metal over a dark matte part, whose answer
+  // hangs on who looks. Without a move of the scene, two surfaces past the first: form A and Falcor's option both give the new paths' light.
+  // Planted: the point asked from one side for all, and the light traced anew without its first 1 / pi (3.14 times too bright behind the point).
+  static constexpr SlotsRoom METAL = {.base = .7f, .diffuse = .1f, .f0 = .6f, .roughness = .3f};
+  static constexpr const char* VIEW_KEPT = "MUTANT_POINT_VIEW_KEPT";
+  static Form Planted(Form form, const std::string& define) {
+    form.name = "view_kept";
+    form.module_defines.push_back(define);
+    return form;
+  }
+  bool Metal() {
+    View view = {.name = "body_metal", .at = [](uint32_t) { return Moment{.camera = Front(), .bodies = {WalkedBox(0.)}}; }, .bounces = 2, .material = METAL};
+    const std::string rules = "bar=BODY whole=.01 body=5";
+    Form bright = Anew();
+    bright.name = "whole_throughput";
+    bright.changes = {{"rt_pt_point_material.hlsli", "  float3 throughput = 1.f / 3.14159265f;", "  float3 throughput = 1.f;"}};
+    return Tell(view, 36) && Judged(view, Anew(false), {36}, rules, 2 * STARTS) && Judged(view, Anew(), {36}, rules, 2 * STARTS)
+           && Control(view, Planted(Anew(false), VIEW_KEPT), {36}, rules) && Control(view, bright, {36}, rules);
+  }
+  // M-3 in metal: the falling wall turns under every look, and breaks.
+  bool MetalWall() {
+    View view = Wall();
+    view.name = "body_metal_wall";
+    view.material = METAL;
+    bool ran = true;
+    for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(view, frame, 0., -1.);
+    const std::string rules = "bar=BODY whole=.015 body=5";  // LastSceneWall's
+    return ran && Judged(view, Anew(), WALL_FRAMES, rules, 4 * STARTS, 2 * STARTS) && Control(view, Planted(Anew(), VIEW_KEPT), WALL_FRAMES, rules);
   }
   // M-5: beside the same box standing there from the start, after as many frames as a pixel's ground has been in sight. A kept path has
   // the odds of the place it was found at: while the box walks they fit its light less each frame. With NVIDIA's 20 frames of history a
