@@ -26,10 +26,10 @@
 // What LightSampler.hlsli needs from outside: STATIC_ASSERT (NVIDIA's own Config.h), its debug cross, and its Luminance
 // under another name (rt_scene.hlsli has one).
 #include "PathTracer/Config.h"
-#if !defined(NEEAT_QUALITY_PRESET)
-#if defined(__NEEAT_CONFIG_HLSL__)
+#if defined(__NEEAT_CONFIG_HLSL__)  // asked first: that file names NEEAT_QUALITY_PRESET itself (NEEATConfig.h:24-26)
 #error NEEATConfig.h came before rt_neeat.hlsli: the tiles' lists would be Low's whatever the request says
 #endif
+#if !defined(NEEAT_QUALITY_PRESET)
 #include "Libraries/NEE-AT/NEEATConfig.h"
 // [OURS OP-571: the tile's side and its list's places from the request, in NVIDIA's own names, so that LightSampler.hlsli below stands as it
 // is. RTXPT compiles its path tracer again at the player's setting (Sample.cpp:2041, :2787-2789); ours is compiled before, and a build a

@@ -14691,8 +14691,9 @@ class RtScene12 {
 
   // The size of the lists this trace runs with (NEEAT_LIST_SIZES): the asked one (Torch Lists), or while its programs are being made the one
   // the lists stand at, or Low. A size over Low has four programs of its own, NVIDIA's P1b, P2 and P3 and the first surfaces' for this frame's
-  // counts, made on compiler threads from the first trace that asks [NV: RTXPT makes its passes again at the choice, LightsBaker.cpp:125-138,
-  // and the frame waits]. [OURS OP-572: where they, or the lists' memory (EnsureNeeat), are refused: Low, said.]
+  // counts. [OURS OP-668: made on compiler threads from the first trace that asks, the old size runs on. RTXPT makes its passes again at the
+  // choice, LightsBaker.cpp:125-138, and the frame waits: a stop of the game.] [OURS OP-572: where they, or the lists' memory (EnsureNeeat), are
+  // refused: Low, said.]
   // RENODX_TW_TEST_TORCH_LISTS=<digits 0 to 2> (tests): in place of the asked one, each digit for 16 frames in turn.
   uint32_t NeeatListSizeNow(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame) {
     uint32_t wanted = (shared.rt_di_flags >> dlaa_bridge::RT_DI_TORCH_LISTS_SHIFT) & 3u;

@@ -1665,7 +1665,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .label = "Torch Lists (Experimental)",
             .section = section,
             .tooltip = "How many torches each small part of the screen keeps to choose from. Higher can clean up torch light\n"
-                       "in scenes with very many torches, and needs more video memory.",
+                       "in scenes with very many torches, and needs more video memory.\n"
+                       "Needs Path-Traced Torch Light, with Torch Light at Real or Torch and Fire Shadow Lights at All.",
             .labels = {"Low", "High", "Ultra"},
             .is_enabled = [b, ray_reconstruction, unified_on] { return TorchListsAct(b, ray_reconstruction(), unified_on()); },
             .is_visible = more_torches,

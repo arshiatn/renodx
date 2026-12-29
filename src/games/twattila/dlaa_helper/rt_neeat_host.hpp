@@ -279,8 +279,9 @@ class NeeatState {
  public:
   // The next trace's lists. Starts over (no votes, the lists by power alone) after a gap in `trace`, a late part that did
   // not run, another size, of the picture or of the lists, or a trace without torches; the caller's Forget (a lost device, new
-  // buffers) does too. [NV: LBC:1074-1083 a gap and ResetFeedback, :404 textures made again. At another size of the lists RTXPT goes on,
-  // and P1b reads one frame of a list that was never written (:1168).]
+  // buffers) does too. [NV: LBC:1074-1083 a gap and ResetFeedback, :404 textures made again.] [OURS OP-668: at another size of the lists
+  // too. RTXPT does so in its reference mode alone (Sample.cpp:2136); in real time it goes on, and P1b reads one frame of a list that was
+  // never written (LBC:1168).]
   // [OURS OP-045: no sky in the list yet (RTXPT keeps it there): the sky has its own sampler until step N3. That is NVIDIA's host
   // with NEEAT_ENABLE_ENVMAP_PROCESSING 0: no sky lights, none of the EnvLights passes.]
   NeeatFrame Begin(const NeeatView& view, const NeeatSettings& settings) {
