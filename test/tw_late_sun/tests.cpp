@@ -123,7 +123,8 @@
 //              light that never changes the two are one. Without the wall nothing that the late surface mirrors is in the picture.
 //   case=parts (route=rr | nrd; R-3372, bridge v115, RT_DI_PARTS): case=torches' torches on the G-buffer surface alone, asked in their two parts and
 //              then as the one sum, in frames of the same numbers: matte x the matte colour + shine is the sum, within the three textures'
-//              steps, on >= 99.9 % of the pixels, each part at least 2 % of the light (both shares our numbers, set before the first run). mode=<RENDER_SIZES_*> chooses NEE-AT's build, picks=rtxdi RTXDI's; nrd: behind NVIDIA's denoiser.
+//              steps, on >= 99.9 % of the pixels, each part at least 2 % of the light (both shares our numbers, set before the first run). mode=<RENDER_SIZES_*> chooses NEE-AT's build, picks=rtxdi RTXDI's; nrd: behind NVIDIA's
+//              denoiser, where RTXDI picks them too.
 //              parts=refused: the program of the parts can not be made: no torches and one line in the log, never the sum (fault=sum: a helper
 //              that falls back to it must fail).
 //   case=torches (route=rr; R-3372, bridge v114, `rt_late_torches`): the path-traced torches' light on a solid late surface, in twelve frames, beside
@@ -1431,7 +1432,8 @@ int main(int argc, char** argv) {
       for (size_t at = log.find("The torches' light in two parts: its program could not be made"); at != std::string::npos; at = log.find("The torches' light in two parts: its program could not be made", at + 1)) ++said;
       Check(said == (refused ? 1u : 0u), "the log says once that the parts' program could not be made, and only then");
       const std::string_view mode = ValueOf(argc, argv, "mode=");
-      Check((log.find("NEE-AT ran: ") != std::string::npos) == !by_rtxdi && (mode.empty() || log.find(mode == "2" ? ": 5 looked at, 1 rays" : (mode == "3" ? ": 3 looked at, 1 rays" : ": 3 looked at, 2 rays")) != std::string::npos),
+      const bool by_neeat = !by_rtxdi && !by_nrd;  // behind NRD the torches are RTXDI's (rt_d3d12.hpp di_nrd_asked)
+      Check((log.find("NEE-AT ran: ") != std::string::npos) == by_neeat && (!by_neeat || mode.empty() || log.find(mode == "2" ? ": 5 looked at, 1 rays" : (mode == "3" ? ": 3 looked at, 1 rays" : ": 3 looked at, 2 rays")) != std::string::npos),
             "the row's own picker");
       Check((log.find(": torches alone.") != std::string::npos) == by_nrd, "NVIDIA's denoiser cleaned the torches with route=nrd alone");
       std::printf("PASS\n");
