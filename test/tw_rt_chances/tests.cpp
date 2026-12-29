@@ -15,7 +15,8 @@
 // fail its legs. The shader writes the draws, everything is judged here in doubles.
 // SLOT: what a hit draws and is worth by its own material (rt_material_slot.hlsli), both forms; the mean is the white furnace too: all that
 // the surface sends back of a sky of 1. `value`: a light sample's answer from the drawn direction is the lobe too. A mirror's
-// draw has no density: its share, its direction and its weight are asked instead. `furnace`: white plastic, a white half metal and a leaf at its bound give back 1.
+// draw has no density: its share, its direction and its weight are asked instead. `furnace`: white plastic, a white half metal and, seen as steeply as here, a leaf
+// at its bound give back 1.
 // NVIDIA room: none for the lobes alone; the rooms of balls ask the whole picture.
 // Not here: the leaf's coin written inline in the paths, the sun ray's own text (rt_sun_pixel.hlsli), the bounce with the G-buffer's normal.
 // [OURS: 1. a narrow lobe's own square of cells: a lobe of alpha 0.03 is smaller than one cell of the sphere (Falcor 2 tests

@@ -26,6 +26,9 @@
 // C-8 the sky from the direct light's memory, 1 at every pixel, on shiny cloth seen flat: what the shine leaves of the front's share and of the
 //   one from behind, each by its own rule, at every pixel.
 // The planted faults stand beside what they must miss, by three times its limit.
+//
+// NVIDIA room: none for C-8. Khronos' DiffuseTransmissionTest against NVIDIA's vk_gltf_renderer asks for the paths' light through cloth; the sum
+// that the light memory hands to the last pass is this module's own joint.
 
 #pragma once
 
