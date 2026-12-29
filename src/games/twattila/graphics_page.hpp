@@ -791,6 +791,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto unless_restir_pt = [restir_pt_on](std::function<bool()> shown) {
     return [restir_pt_on, shown = std::move(shown)] { return shown() && !restir_pt_on(); };
   };
+  // Not where the helper says that this card and driver can't (an older helper says nothing).
+  const auto unless_refused = [](uint32_t refusal, std::function<bool()> shown) {
+    return [refusal, shown = std::move(shown)] {
+      auto* const shared = dlaa_bridge::bridge.shared;
+      return shown() && (shared == nullptr || (std::atomic_ref(shared->rt_di_ok).load(std::memory_order_relaxed) & refusal) == 0u);
+    };
+  };
   const std::string part_of_unified = (b.unified ? "\nWith Global Illumination at ReSTIR PT: part of it." : "");
   // frame_history::EffectSteps: the render scale's steps come off these rows' own.
   const std::string finer_at_output = (b.has_scale_rows || b.upscaling_mode != nullptr)
@@ -2313,7 +2320,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto more_paths = more(&more_gi, traced_by_paths);
     const auto more_reuse = more(&more_gi, unless_restir_pt(path_gi));
     // With ReSTIR PT too: its new paths and SHaRC's own rays are sorted; its reuse passes, the water's paths and the reflections are not.
-    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering", .dxr12 = true});
+    page.Take({.match = "RayTracedPathSer", .section = section, .shown = unless_refused(dlaa_bridge::RT_DI_OK_NO_SORTING, more_paths),
+               .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the colours of what is off screen, and for reflections with rays of their own." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
@@ -2497,12 +2505,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           return more_rt_rows() && !denoised() && denoiser() != ray_regeneration::DENOISER_BUILT_IN && b.rt->ambient_quarter != 2.f && AoMethodOf(b) == AO_RAYS;
         },
     });
-    page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
-    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking",
+    const auto more_micromaps = unless_refused(dlaa_bridge::RT_DI_OK_NO_MICROMAPS, more_rt_rows);
+    page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_micromaps, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
+    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_micromaps, .label = "Opacity Micromaps: GPU Baking",
                .tooltip = "Opacity Micromaps baked on the graphics card (NVIDIA's way) instead of CPU threads:\n"
                           "frees the CPU, and new grass's and leaves' shadows settle sooner.",
                .dxr12 = true});
-    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows",
+    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_micromaps, .label = "Fast Leaf Shadows",
                .tooltip = "With Opacity Micromaps (Leaves) on, rays no longer test each leaf's and blade's exact cut-out:\n"
                           "faster shadows under trees and in fields, but coarser and darker.",
                .dxr12 = true});

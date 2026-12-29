@@ -492,6 +492,12 @@ $mutants = @(
      Edit = '(tw_unified_mutant == 304 ? anti_aliasing::GameMsaa() : light_bounce::internal::light_with_samples.load(std::memory_order_relaxed) != nullptr' },
   @{ N = 305; Gate = 7; File = 'rt_scene.hpp'; What = 'the leaves'' micromaps grey with the reflections alone'; Anchor = 'sliders->light_bounce != 0.f || sliders->reflections != 0.f);'
      Edit = 'sliders->light_bounce != 0.f || (sliders->reflections != 0.f && tw_unified_mutant != 305));' },
+  @{ N = 307; Gate = 7; File = 'graphics_page.hpp'; What = 'Shader Execution Reordering shown by the micromaps'' bit'; Anchor = 'unless_refused(dlaa_bridge::RT_DI_OK_NO_SORTING, more_paths)'
+     Edit = 'unless_refused(tw_unified_mutant == 307 ? dlaa_bridge::RT_DI_OK_NO_MICROMAPS : dlaa_bridge::RT_DI_OK_NO_SORTING, more_paths)' },
+  @{ N = 308; Gate = 7; File = 'graphics_page.hpp'; What = 'the micromaps shown where the card has none'; Anchor = 'unless_refused(dlaa_bridge::RT_DI_OK_NO_MICROMAPS, more_rt_rows)'
+     Edit = 'unless_refused(tw_unified_mutant == 308 ? 0u : dlaa_bridge::RT_DI_OK_NO_MICROMAPS, more_rt_rows)' },
+  @{ N = 309; Gate = 7; File = 'graphics_page.hpp'; What = 'Fast Leaf Shadows shown without micromaps'; Anchor = '"RayTracedFastLeafShadows", .section = section, .shown = more_micromaps,'
+     Edit = '"RayTracedFastLeafShadows", .section = section, .shown = [more_micromaps, more_rt_rows] { return tw_unified_mutant == 309 ? more_rt_rows() : more_micromaps(); },' },
   # 196's edit is mutant 195's line.
   @{ N = 196; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with the reflections off'; Anchor = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)'
      Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' },

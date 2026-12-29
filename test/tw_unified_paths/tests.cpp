@@ -976,6 +976,30 @@ static bool LeavesRow() {
   return as_expected;
 }
 
+// Sorted rays' row and the micromaps' three: gone where the helper says that the card can't, each by its own bit; an older helper says neither.
+static bool RefusedRows() {
+  PageRows& rows = Page();
+  const auto shown = [&](const char* key) { return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_visible(); };
+  static const std::array<core::SceneShader, 1> LEAVES = {{{.foliage = true}}};
+  const auto scene_before = std::exchange(core::internal::scene_shaders, LEAVES);
+  const uint32_t answer_before = bridge_api::bridge.shared->rt_di_ok;
+  rows.aa.method = 5.f;
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  tw_more_options_open = true;
+  bool as_expected = true;
+  for (const uint32_t answer : {0u, bridge_api::RT_DI_OK_NO_SORTING, bridge_api::RT_DI_OK_NO_MICROMAPS, bridge_api::RT_DI_OK_NO_SORTING | bridge_api::RT_DI_OK_NO_MICROMAPS}) {
+    bridge_api::bridge.shared->rt_di_ok = answer | bridge_api::RT_DI_OK_LIGHTS;  // another's bit beside them
+    as_expected = as_expected && shown("RayTracedPathSer") == ((answer & bridge_api::RT_DI_OK_NO_SORTING) == 0u);
+    for (const char* const key : {"RayTracedLeafMicromaps", "RayTracedGpuMicromaps", "RayTracedFastLeafShadows"}) {
+      as_expected = as_expected && shown(key) == ((answer & bridge_api::RT_DI_OK_NO_MICROMAPS) == 0u);
+    }
+  }
+  tw_more_options_open = false;
+  bridge_api::bridge.shared->rt_di_ok = answer_before;
+  core::internal::scene_shaders = scene_before;
+  return as_expected;
+}
+
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // Fast MSAA with every kind of anti-aliasing: only while the game's light buffer has samples, or where nobody notes them.
 static bool MsaaRow() {
@@ -1145,7 +1169,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   core::internal::unified_installed = false;
   const bool without_helper = as_without();
   core::internal::unified_installed = true;
-  EXPECT(RaysAPixelRows() && LeavesRow() && MsaaRow());
+  EXPECT(RaysAPixelRows() && LeavesRow() && RefusedRows() && MsaaRow());
   return cleaned_by_nrd && without_denoiser && without_helper;
 }
 

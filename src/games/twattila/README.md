@@ -270,6 +270,8 @@
 - Changed (64-bit): **Water Ray Reconstruction Guide** is gone: always NVIDIA's.
 - **Rays a Pixel**: its rows for Ray-Traced AO, Reflections and Global Illumination show only where their number counts.
 - Changed (64-bit): **Fast MSAA** shows only with the game's MSAA on.
+- **Shader Execution Reordering**, **Opacity Micromaps (Leaves)**, its GPU Baking and **Fast Leaf Shadows** show only on cards and drivers
+  that can do them.
 - Fixed: **Opacity Micromaps (Leaves)** was grey with ray-traced reflections alone, which use them too.
 - Removed, in every game: **Lean ReSTIR Reuse**, **Near ReSTIR Reuse**, **Bounce History Check**, **Own Sky Rays**, the Off step of
   **Balanced ReSTIR Light** and the Own ReSTIR step of **Reflection Reuse**. NVIDIA's ReSTIR GI, already the default, does their work.

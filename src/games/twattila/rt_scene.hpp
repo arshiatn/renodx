@@ -4076,7 +4076,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Path Tracing SER (Experimental)",
           .section = section,
-          .tooltip = "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series).\n"
+          .tooltip = "Shader execution reordering for Path Tracing (RTX 40 / 50 series, Intel Arc B-Series).\n"
                      "Faster in forests, about the same elsewhere.",
           .labels = {"Off", "On"},
           // Every kind of the helper's paths has sorted builds, ReSTIR PT's start too.
