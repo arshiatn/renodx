@@ -16619,10 +16619,10 @@ class RtScene12 {
     last_scene_asked_back_frame_ = frame;
     return true;
   }
-  // Whether `room` is too little for the first of the hits' materials beside what ReSTIR PT may still take (another mode, a new set) and what stays
-  // free. Last frame's scene, which can come between the end of their wait and the add-on's answer, goes first.
+  // Whether `room` is too little for the first of the hits' materials beside what ReSTIR PT (another mode, a new set) or the hybrid's torches may
+  // still take and what stays free. Last frame's scene, which can come between the end of their wait and the add-on's answer, goes first.
   [[nodiscard]] bool LacksFirstMaterials(uint64_t room, uint32_t frame) {
-    const uint64_t needed = FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT;
+    const uint64_t needed = FirstMaterialBytes() + paths_room_ + torches_room_ + VIDEO_ROOM_KEPT;
     if (room >= needed) return false;
     return room + AskLastSceneBack(frame) < needed;
   }
@@ -21562,6 +21562,12 @@ class RtScene12 {
 #endif
     // While they wait the add-on sends none (TakesHitMaterials): the wait asks on by itself.
     paths_room_ = (((materials_on_ || place_with_materials || materials_wait_.Waits()) && !hit_materials_refused_) ? FrameBytesToCome(shared, version) : 0u);
+    torches_room_ = 0;
+#if defined(RENODX_NRD_PAIR)
+    if (materials_on_ && !hit_materials_.Made() && paths_room_ == 0 && (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {
+      torches_room_ = PairBytesToCome(PairTakesBounce(shared)) + TorchBytesToCome(shared, version);
+    }
+#endif
     hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));
     // The ground's levels before the textures' budget: the game's memory that this request names has them already (the add-on asks for it
     // behind their draws), so the budget must count them as paid from the same request on. A budget that misses them once is half their size
@@ -33181,6 +33187,9 @@ class RtScene12 {
   // stands or stays away. The hits' materials and their textures leave it free [NV: dxvk-remix
   // rtx_texture_manager.cpp:1653-1661, which takes 2 GiB: here the sizes are known].
   uint64_t paths_room_ = 0;
+  // Where ReSTIR PT's is not to come: NVIDIA's NRD for the torches and their own memory, made unasked behind the first materials' look. Nothing
+  // waits for them.
+  uint64_t torches_room_ = 0;
   bool materials_on_ = false;  // the last trace's request
   // Smooth Shadow Edges (rt_lift.hlsl): RGBA16F at the render pixels, a slice or two (66 MB each at 4K).
   static constexpr uint32_t SMOOTH_EDGES_KEPT = 4;   // rt_scene.hlsli's

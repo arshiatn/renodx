@@ -37,6 +37,7 @@ PATHS_ROOM = "&& !hit_materials_refused_) ? FrameBytesToCome(shared, version) : 
 ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));"
 TORCHES_NRD = "\n        || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
 TORCHES = "      bytes += TorchBytesToCome(shared, version);\n"
+TORCHES_ROOM = "torches_room_ = PairBytesToCome(PairTakesBounce(shared)) + TorchBytesToCome(shared, version);"
 STANDS = "if (scene_sets_[1].tlas) return LastSceneBytes();"
 LEAVING = "    if (LastSceneLeaving()) {  // each thing once"
 LEFT = "bytes += release.last_scene_bytes;"
@@ -151,8 +152,10 @@ CHECKS = (
     ("the first materials are asked for by the smaller of two numbers", SCENE, lambda text: FIRST_ASK in body(text, "  bool OpenHitMaterials("),
      (FIRST_ASK, "if (LacksFirstMaterials(FreeVideoRoom().bytes, shared.rt_frame)) {")),
     ("and beside it", SCENE,
-     lambda text: "= FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT;" in body(text, "  [[nodiscard]] bool LacksFirstMaterials("),
-     ("FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT;", "FirstMaterialBytes() + VIDEO_ROOM_KEPT;")),
+     lambda text: "= FirstMaterialBytes() + paths_room_ + torches_room_ + VIDEO_ROOM_KEPT;" in body(text, "  [[nodiscard]] bool LacksFirstMaterials("),
+     ("FirstMaterialBytes() + paths_room_ + torches_room_ + VIDEO_ROOM_KEPT;", "FirstMaterialBytes() + torches_room_ + VIDEO_ROOM_KEPT;")),
+    ("in the hybrid NRD's for the torches and their own memory, which come behind the look unasked", SCENE,
+     lambda text: in_order(text, PATHS_ROOM, TORCHES_ROOM, "materials_wait_.Decide(", "&& OpenHitMaterials(list, shared);"), (TORCHES_ROOM, "torches_room_ = 0;")),
     ("last frame's scene goes before they are refused", SCENE,
      lambda text: "return room + AskLastSceneBack(frame) < needed;" in body(text, "  [[nodiscard]] bool LacksFirstMaterials("),
      ("return room + AskLastSceneBack(frame) < needed;", "return true;")),
