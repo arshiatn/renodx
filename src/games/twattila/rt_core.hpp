@@ -229,6 +229,8 @@ struct Settings {
   bool sun_through_sheets = false;
   // Placed grass (Attila) sways within its share (its swaying copies traced; off: all of it placed still).
   bool grass_sway = true;
+  // Grass in Ray Tracing: Every Ray (Attila 64), as asked; GrassInEveryRay says what the helper gets.
+  bool grass_every_ray = false;
   // Swaying Shadows Range (Experimental): swaying placed instances keep their swaying copies within these metres of the
   // camera (0: everywhere), placed still past them; Off-Screen Sway (Experimental) off: also only near the view.
   float sway_range = 0.f;
@@ -700,6 +702,9 @@ struct Host {
   // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome), or the others rigid too: the helper's RT_UNIT draws, which
   // Units Ray Tracing Range leaves out by distance. False: no such row (Rome Remastered marks every draw dynamic).
   bool characters_dynamic = false;
+  // With the row Grass in Ray Tracing: the distance from the camera, in the map's units, past which the game draws its grass flat on the
+  // ground. The helper leaves out by the view depth, which is never more: nothing that still stands goes.
+  float (*grass_end)() = nullptr;
   // Whether a rigid draw's mesh moves, by its bound index buffer and offset and its arguments.
   bool (*moving)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawArguments& arguments) = nullptr;
   bool (*moving_indexed)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawIndexedArguments& arguments) = nullptr;
@@ -2777,11 +2782,21 @@ inline void NoteCutOutTexture(ID3D11Resource* texture) {
   }
 }
 
+// Whether the frame's rays without colour meet grass (bridge RT_SCENE_GRASS_EVERY_RAY). Only while every blade in view is traced as it
+// is drawn: a still copy stands 1 to 10 cm beside the waving blade, and a ray that starts on the drawn one would meet it (3 to 31 % of
+// the torches' rays, R-2509). A helper that takes no compact draws (no RTX Mega Geometry on this card) has still copies alone.
+inline bool GrassInEveryRay(const Settings& settings) {
+  return settings.grass_every_ray && settings.grass_sway && settings.sway_range <= 0.f && dlaa_bridge::CompactState() != 0;
+}
+
 // Whether any ray this frame meets grass (the helper's GRASS and GRASS_STILL instance masks: the sun's rays, the AO's and Path-Traced
-// AO's short ones; the fog's, the lights', the Light Bounce's, the paths' and the reflections' pass it): else grass is not captured
+// AO's short ones, and with GrassInEveryRay the torches', which without Torch and Fire Shadows light neither fog nor smoke, and the
+// Specular Occlusion's; the Light Bounce's, the paths' and the reflections' pass it): else grass is not captured
 // (nor its indirect draws' numbers read back), the same picture. Units' cut-outs are not grass (SceneShader::grass).
 inline bool GrassMet() {
-  return runtime.settings.sun_shadows || runtime.settings.ambient_occlusion || runtime.settings.path_ambient;
+  const Settings& settings = runtime.settings;
+  return settings.sun_shadows || settings.ambient_occlusion || settings.path_ambient
+         || (GrassInEveryRay(settings) && (settings.local_lights || settings.specular_occlusion));
 }
 
 // A scene shader has a batch version (Batched Unit Capture's row shown, its texture-write events registered).
@@ -7885,6 +7900,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // One captured whole later in the frame brings its own.
   std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });
 #endif
+  float grass_range = runtime.settings.grass_range * RangeScale();
+  if (GrassInEveryRay(runtime.settings)) {
+    // What the game draws flat stays out of the rays that would meet it now. The game counts the map's units, on the campaign map too.
+    const float grass_end = host.grass_end();
+    grass_range = ((grass_range > 0.f) ? std::min(grass_range, grass_end) : grass_end);
+  }
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -7954,12 +7975,13 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .shadow_rays = runtime.settings.shadow_rays,
       .sway_range = runtime.settings.sway_range * RangeScale() * (runtime.settings.trees_sway ? -1.f : 1.f),
       .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
-      .grass_range = runtime.settings.grass_range * RangeScale(),
+      .grass_range = grass_range,
       .units_range = runtime.settings.units_range * FigureScale(),
       // RT_SCENE_GRASS_NEAREST_BLOCKER: helpers from before 12-29 take the first blade without it.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u)
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
                      | dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER
+                     | (GrassInEveryRay(runtime.settings) ? dlaa_bridge::RT_SCENE_GRASS_EVERY_RAY : 0u)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
                      | (((runtime.settings.ambient_half || AoTakesNormal(runtime.settings, reconstructed) || nrd || built_in_soft_sun || torches_from_tiles || runtime.settings.sun_through_sheets) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)

@@ -4960,7 +4960,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 31> pins = {{{"addon.cpp", "host.ground_lifted = true;", 0},
+    constexpr std::array<Pin, 32> pins = {{{"addon.cpp", "host.ground_lifted = true;", 0},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"addon.cpp", "host.occlusion_round_normal = true;", 1},
                                            {"rt_core.hpp", "(internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)", 1},
@@ -4968,8 +4968,10 @@ int main(int argc, char** argv) {
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "const float height = place.y + eye.y;", 1},
-                                           {"dlaa_helper\\rt_start_place.hlsli", "onward.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES & ~CARDS, ray);", 1},
+                                           {"dlaa_helper\\rt_start_place.hlsli", "onward.TraceRayInline(scene, RAY_FLAG_NONE, SOLID_THINGS & ~LEAVES & ~CARDS, ray);", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "const uint below = query.CommittedInstanceID() + query.CommittedGeometryIndex();", 1},
+                                           // Grass in Ray Tracing's word in both fills of b0: the trace request's, the Light Bounce's and reflections'.
+                                           {"dlaa_helper\\rt_d3d12.hpp", "SettingsLast(shared", 2},
                                            {"dlaa_helper\\rt_start_place.hlsli", "query.CommittedInstanceID()", 1},  // and no more behind the second ray query
                                            {"dlaa_helper\\rt_start_place.hlsli", "SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) onward;", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
@@ -4978,6 +4980,8 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "+ (picture_words.xy + picture_jitter.zw / clip.w) / float2(width, height);", 1},
                                            {"dlaa_helper\\rt_d3d12.hpp", "offsetof(PathConstants, jitter_words), &kept_eyes_.jitter.words, sizeof(kept_eyes_.jitter.words));", 1},
+                                           // Grass in Ray Tracing's word in both fills of b0: the trace request's, the Light Bounce's and reflections'.
+                                           {"dlaa_helper\\rt_d3d12.hpp", "SettingsLast(shared),", 2},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
                                            {"dlaa_helper\\rt_di_surface.hlsli", "if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_di_surface.hlsli", "StartPast(RayOrigin(start_place, normal,", 1},
@@ -6751,7 +6755,7 @@ int main(int argc, char** argv) {
       return make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_ONE_SAMPLE", L"REFLECT_WHOLE_FORM"}, pass, edits.empty() ? Fault() : Fault(edits));
     };
     const std::string past_line = "const bool past = !served && whole && traced && !waves && !mirror && f0_texel.a < 0.5f && PastShineLimit(id, saturate(raw_roughness));";
-    const std::string ray_line = "!OCCLUDED_KIND_A_FROM(origin, around, ray_begin, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light";
+    const std::string ray_line = "!OCCLUDED_KIND_A_FROM(origin, around, ray_begin, reflection_range, SceneRays())) {\n        float3 open_light";
     Pass limited;
     Pass without;  // no such code
     CHECK(build(&limited));
@@ -6887,9 +6891,9 @@ int main(int argc, char** argv) {
       };
       const std::vector<Arm> arms = {{nullptr, {}},
                                      {nullptr, {}, true},
-                                     {"the occlusion asked along the reflection", {{ray_line, "!OCCLUDED_KIND_A_FROM(origin, direction, ray_begin, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light"}}},
-                                     {"a reach of 10 m", {{ray_line, "!OCCLUDED_KIND_A_FROM(origin, around, ray_begin, 10.f, NO_GRASS_SMOKE)) {\n        float3 open_light"}}},
-                                     {"the ray from a drawn place meets its own triangle", {{ray_line, "!OCCLUDED_KIND_A(origin, around, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light"}}, true},
+                                     {"the occlusion asked along the reflection", {{ray_line, "!OCCLUDED_KIND_A_FROM(origin, direction, ray_begin, reflection_range, SceneRays())) {\n        float3 open_light"}}},
+                                     {"a reach of 10 m", {{ray_line, "!OCCLUDED_KIND_A_FROM(origin, around, ray_begin, 10.f, SceneRays())) {\n        float3 open_light"}}},
+                                     {"the ray from a drawn place meets its own triangle", {{ray_line, "!OCCLUDED_KIND_A(origin, around, reflection_range, SceneRays())) {\n        float3 open_light"}}, true},
                                      {"the lobe's weight left out", {{"gathered += (weight * (material ?", "gathered += (1.f * (material ?"}}}};
       for (const Arm& arm : arms) {
         Pass planted;

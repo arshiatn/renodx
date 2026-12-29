@@ -2041,6 +2041,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     // maker alone: an NVIDIA driver without clusters shows the rows too.
     const auto sway_rows = [more_rays, nvidia] { return more_rays() && nvidia(); };
     page.Take({.match = "RayTracedGrassSway", .section = section, .shown = sway_rows});
+    page.Take({.match = "RayTracedGrassEveryRay", .section = section, .shown = sway_rows, .only_some_games = true});
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = sway_rows, .label = "Swaying Shadows Range"});
     page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = sway_rows, .label = "Off-Screen Sway"});
 #if defined(RENODX_TW_TRACED_GI_FORM)

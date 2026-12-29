@@ -52,7 +52,7 @@ bool SunSeenConservative(float3 origin, float3 direction, DrawnFace face) {
 #endif
 #if defined(CONTROL_SUN_SOLID_ALL)
   sun_cards_only = true;
-  const bool blocked = Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
+  const bool blocked = Occluded(origin, direction, 1.0e4f, SUN_RAYS_GRASS_APART);
   sun_cards_only = false;
   return !blocked;
 #else
@@ -67,12 +67,12 @@ bool SunSeenConservative(float3 origin, float3 direction, DrawnFace face) {
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
 #if defined(LAST_SCENE_PASS)
   if (last) {
-    solid.TraceRayInline(scene_previous, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+    solid.TraceRayInline(scene_previous, RAY_FLAG_NONE, SUN_RAYS_GRASS_APART, ray);
   } else {
-    solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+    solid.TraceRayInline(scene, RAY_FLAG_NONE, SUN_RAYS_GRASS_APART, ray);
   }
 #else
-  solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  solid.TraceRayInline(scene, RAY_FLAG_NONE, SUN_RAYS_GRASS_APART, ray);
 #endif
   solid.Proceed();
   return solid.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
@@ -87,7 +87,7 @@ float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour,
   smoke = 1.f;
   sun_tint = 1.f;
   sun_cards_only = true;  // SmokeTransmittance below asks the flat soldiers' own cards, turned to the sun
-  float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET, t_min).x;
+  float seen = SunRay(start, direction, SUN_RAYS_GRASS_APART, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET, t_min).x;
   sun_cards_only = false;
   colour = sun_tint;
   if (seen > 0.f && pixel.near_grass) {

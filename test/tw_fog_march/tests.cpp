@@ -1019,8 +1019,8 @@ void Ends(gpu::Device* device, const Paths& paths, const std::vector<Fog>& weath
   const auto [open, unlit] = torch_light(&kernels, WALL_OPEN);
   const auto [walled, unlit_walled] = torch_light(&kernels, WALL_SHEET);
   Report(open > 0. && walled == open && unlit + unlit_walled == 0, std::format("F2 a torch with a wall 1 m behind it: {:.6g} of light, {:.6g} without the wall; {} texels whose sun share is not 1 without a sun", walled, open, unlit + unlit_walled));
-  const std::string whole_ray = "OCCLUDED_KIND_A(start, way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE)";
-  Card::Kernels long_ray = card.Make({.name = "ray_past_the_lamp", .march = {{whole_ray, "OCCLUDED_KIND_A(start, way / lamp_distance, lamp_distance + 2.f * units_per_metre, NO_GRASS_SMOKE)"}}, .slices = 32});
+  const std::string whole_ray = "OCCLUDED_KIND_A(start, way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), SceneRays())";
+  Card::Kernels long_ray = card.Make({.name = "ray_past_the_lamp", .march = {{whole_ray, "OCCLUDED_KIND_A(start, way / lamp_distance, lamp_distance + 2.f * units_per_metre, SceneRays())"}}, .slices = 32});
   const double too_long = torch_light(&long_ray, WALL_SHEET).first;
   Caught(too_long < 0.99 * open, std::format("F2 the ray 2 m longer than the way to the lamp: {:.6g} of light", too_long));
 
@@ -1033,7 +1033,7 @@ void Ends(gpu::Device* device, const Paths& paths, const std::vector<Fog>& weath
   const double without_wall = torch_light(&kernels, WALL_OPEN).first;
   const double through = torch_light(&kernels, WALL_SHEET).first;
   Report(without_wall > 0. && through == 0., std::format("F2 a torch behind a wall: {:.6g} of light, {:.6g} without the wall", through, without_wall));
-  Card::Kernels skipping = card.Make({.name = "first_2_m_left_out", .march = {{whole_ray, "OCCLUDED_KIND_A(start + way * min(MARCH_SKIP * units_per_metre / lamp_distance, 1.f), way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE)"}}, .slices = 32});
+  Card::Kernels skipping = card.Make({.name = "first_2_m_left_out", .march = {{whole_ray, "OCCLUDED_KIND_A(start + way * min(MARCH_SKIP * units_per_metre / lamp_distance, 1.f), way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), SceneRays())"}}, .slices = 32});
   const double leaked = torch_light(&skipping, WALL_SHEET).first;
   Caught(leaked > 0.01 * without_wall, std::format("F2 the first 2 m of a torch's ray left out: {:.6g} of light through the wall", leaked));
 }

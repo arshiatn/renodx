@@ -38,7 +38,7 @@ float3 CellPointNow(uint3 cell) {
 bool SeesLamp(float3 at, float3 lamp) {
   const float3 way = lamp - at;
   const float lamp_distance = length(way);
-  return lamp_distance <= LIGHT_RAY_FLOOR || !OCCLUDED_KIND_A(at, way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  return lamp_distance <= LIGHT_RAY_FLOOR || !OCCLUDED_KIND_A(at, way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), SceneRays());
 }
 
 // The first cell whose pick is the same torch and sees it, from `cell` on the line away from the torch, up to where that line leaves the

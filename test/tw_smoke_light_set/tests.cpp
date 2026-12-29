@@ -8,6 +8,7 @@
 // Without them two arrays with their age for the sun's share alone (PrepareOptions::volume_sun), wherever the rays shadow the sun or the fog.
 // 1. the rule, on the processor: made at Game's Look and at Real; none without the torches, without their light in smoke, at Simple,
 //    and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
+//    Grass in Ray Tracing (R-2509): which settings have grass captured (GrassMet);
 // 2. on the graphics card, frame by frame at 4K Ultra (and Low, Medium, Low), the player switching: made, kept, also at Real, given back at Simple (Windows' count of
 //    this process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
 //    and another device make them anew, or none if it is Simple then. Windows counts a texture from its first use by the card on: new
@@ -27,8 +28,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #define RT_LIGHT_LIST 1  // Attila 64's: Torch Light's Real
@@ -151,6 +154,26 @@ void Rules() {
   greyed("without an upscaler", other);
   scene::internal::torch_real_wanted.store(false);
   scene::internal::runtime.traced_size = {};
+  // A helper that takes compact draws (the swaying copies), then one that takes none: every blade stands still in its rays.
+  const auto answers = std::make_unique<bridge_api::Shared>();
+  uint8_t set_data = 0;
+  bridge_api::Shared* const shared_before = std::exchange(bridge_api::bridge.shared, answers.get());
+  uint8_t* const sets_before = std::exchange(bridge_api::bridge.cluster_data, &set_data);
+  answers->rt_compact_ok = 1;
+  const auto grass = [](const char* what, const scene::Settings& settings, bool wanted) {
+    scene::internal::runtime.settings = settings;
+    Check(scene::internal::GrassMet() == wanted, std::format("1 grass, {}: {}", what, wanted ? "captured" : "left out"));
+  };
+  grass("the torches alone, Sun and Contact", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true}, false);
+  grass("the torches alone, Every Ray", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_every_ray = true}, true);
+  grass("Every Ray, no torch shadows", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = false, .grass_every_ray = true}, false);
+  grass("Every Ray without Swaying Grass Shadows", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_sway = false, .grass_every_ray = true}, false);
+  grass("Every Ray, Swaying Shadows Range 50 m", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_every_ray = true, .sway_range = 50.f}, false);
+  answers->rt_compact_ok = 0;
+  grass("Every Ray on a card without swaying copies", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_every_ray = true}, false);
+  bridge_api::bridge.shared = shared_before;
+  bridge_api::bridge.cluster_data = sets_before;
+  scene::internal::runtime.settings = {};
   row("before the first trace", {}, NONE);
   sun_row("before the first trace: its cells need no traced size, but Smoke Light's are to come", {}, false);
   scene::internal::runtime.traced_size = RENDER_SIZE;

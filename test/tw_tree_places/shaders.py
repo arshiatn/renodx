@@ -6,7 +6,11 @@ repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[
 source = repo / "src/games/twattila/dlaa_helper"
 FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli", "rt_fade_word.hlsli", "rt_scene_pieces.hlsli", "rt_corner_places.h"]
 BASE = "a3626275e7"  # the last commit without the cards
-# name, kernel, text, text in its place (None: as it is)
+# The build with the hits' materials fades what the game fades. Here the fade itself is a mark on every instance that is asked for it
+# (tw_placed_materials' cell "fade" has the real one, whose helper has no cards); who is asked is the shader's own line.
+FADE_ASKS = [("#if defined(RT_HIT_MATERIALS)\n    // A tree whose far tree card", "#if 1\n    // A tree whose far tree card"),
+             ("[numthreads(", "void FadeDrawn(uint job_flags, inout uint4 tail) { tail.y |= FADE_MARK; }\n[numthreads(")]
+# name, kernel, text, text in its place (None: as it is; a list: these pairs)
 BUILDS = [
     ("KEPT_BOXES", "rt_kept_boxes", None, None),
     ("PLACE", "rt_place", None, None),
@@ -23,6 +27,9 @@ BUILDS = [
     ("PLACE_STILL_HIDDEN", "rt_place", " && !((sway_flags & SWAY_CUT) != 0u && share < 1.f)", ""),
     # Another host's frames hear the shares.
     ("PLACE_SHARE_ALWAYS", "rt_place", "(sway_flags & PLACE_CARDS) != 0u", "true"),
+    ("PLACE_FADES", "rt_place", FADE_ASKS, None),
+    # A tree that stands for its card is still faded by the game's number.
+    ("PLACE_FADES_STANDING", "rt_place", [*FADE_ASKS, ("if (share == 1.f) FadeDrawn(", "FadeDrawn(")], None),
 ]
 for name, kernel, old, new in BUILDS:
     folder = out / "shaders" / name
@@ -36,9 +43,11 @@ for name, kernel, old, new in BUILDS:
     if old:
         path = folder / f"{kernel}.cs_6_5.hlsl"
         text = path.read_text(encoding="utf-8")
-        if text.count(old) != 1 and name != "PLACE_SHARE_ALWAYS" or old not in text:
-            sys.exit(f"{name}: its text is {text.count(old)} times in the shader")
-        path.write_text(text.replace(old, new), encoding="utf-8")
+        for one, other in old if isinstance(old, list) else [(old, new)]:
+            if text.count(one) != 1 and name != "PLACE_SHARE_ALWAYS" or one not in text:
+                sys.exit(f"{name}: its text is {text.count(one)} times in the shader")
+            text = text.replace(one, other)
+        path.write_text(text, encoding="utf-8")
     subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / f"{name.lower()}.h"), "-Vn", name,
                     str(folder / f"{kernel}.cs_6_5.hlsl")], check=True, stdin=subprocess.DEVNULL)
 print(len(BUILDS), "shaders")

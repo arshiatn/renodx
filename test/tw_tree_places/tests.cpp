@@ -16,6 +16,8 @@
 //         swaying copies. At every place, every frame: a whole tree has its still copy once, hidden, and no card; one with less than half of its
 //         share on the card its still copy once, shown (its swaying copy is left out: tw_rt_bodies), and no card; every other exactly its card.
 //         More than 1,000 of each, else VOID.
+// fades   200 trees whose card has 0, 0.1, 0.4 and 1 of them: the game's fade is asked of the 50 whole meshes alone, never of a mesh that stands for a
+//         tree whose card shows too (dx12_forest_ray_tracing forest_2_update_groups.comp.hlsl:60-134, a hard change). The fade is a mark here.
 // hosts   without RT_SCENE_CARDS, and with numbers where the shares stand (Warhammer III's fade of 1000): the same bytes as before the cards.
 // A guard before every verdict: trees stood there as cards and as meshes, else VOID. Each cell has a planted fault it must fail with.
 #include <windows.h>
@@ -38,6 +40,8 @@
 #include "place.h"
 #include "place_base.h"
 #include "place_card_asked.h"
+#include "place_fades.h"
+#include "place_fades_standing.h"
 #include "place_head_kept.h"
 #include "place_kept_mute.h"
 #include "place_share_always.h"
@@ -56,6 +60,7 @@ constexpr uint32_t FAR_TREE = 32;
 constexpr uint32_t SWAY_CUT = 1;
 constexpr uint32_t CARDS = 64;
 constexpr uint32_t CARD_MASK = 0x80;
+constexpr uint32_t FADE_MARK = 1u << 23;  // rt_fade_word.hlsli, in a desc's frame
 constexpr uint32_t CARD_FLAGS = 1 | 4;  // D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE, _FORCE_OPAQUE
 constexpr size_t SPECIES = 8;
 constexpr uint32_t KEPT_FRAMES = 300;
@@ -296,6 +301,26 @@ Seen Walk(Card* card, ID3D12PipelineState* boxes, ID3D12PipelineState* place, bo
   return seen;
 }
 
+// Of the trees' meshes: the whole ones and those that stand for a fading tree, each with how many were asked for the game's fade.
+std::array<size_t, 4> Fades(Card* card, ID3D12PipelineState* boxes, ID3D12PipelineState* place) {
+  constexpr std::array<double, 4> CARD_SHARES = {0., 0.1, 0.4, 1.};
+  const Forest forest = MakeForest(200, 25);
+  Build(card, forest, boxes);
+  std::vector<double> shares;
+  for (size_t index = 0; index < forest.trees.size(); ++index) shares.push_back(CARD_SHARES[index / 50]);
+  Game game(&forest);
+  card->Frame(place, 1000, game.Frame(1000, shares), nullptr, KEPT_FRAMES, CARDS);
+  std::array<size_t, 4> seen = {};
+  for (const Desc& desc : card->Scene()) {
+    const size_t tree = TreeAt(forest, desc);
+    if (tree == forest.trees.size() || forest.meshes[desc.Record()].card) continue;
+    const size_t kind = (shares[tree] == 0.) ? 0 : 2;
+    ++seen[kind];
+    seen[kind + 1] += (desc.frame_and_flags & FADE_MARK) != 0 ? 1 : 0;
+  }
+  return seen;
+}
+
 struct Swaying {
   size_t hidden = 0;  // trees that must have their still copy hidden, shown, and their card
   size_t shown = 0;
@@ -419,6 +444,12 @@ int main() {
   Report("sways", all_there && sways.wrong == 0 && sways.strangers == 0, (all_there ? "" : "VOID, ") + say(sways));
   const Swaying still = Sways(&card, boxes.Get(), card.Pipeline(PLACE_STILL_HIDDEN).Get());
   Report("fault, a fading swaying tree's still copy stays hidden", still.wrong > 1000 && still.strangers == 0, say(still));
+
+  const auto say_fades = [](const std::array<size_t, 4>& seen) { return std::format("{} of {} whole trees asked, {} of {} that stand for a fading one", seen[1], seen[0], seen[3], seen[2]); };
+  const auto fades = Fades(&card, boxes.Get(), card.Pipeline(PLACE_FADES).Get());
+  Report("fades", fades == std::array<size_t, 4>{50, 50, 100, 0}, say_fades(fades));
+  const auto standing = Fades(&card, boxes.Get(), card.Pipeline(PLACE_FADES_STANDING).Get());
+  Report("fault, a tree that stands for its card is still faded by number", standing == std::array<size_t, 4>{50, 50, 100, 100}, say_fades(standing));
 
   const auto before = Hosts(&card, boxes.Get(), card.Pipeline(PLACE_BASE).Get());
   size_t descs = 0;

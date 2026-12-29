@@ -49,6 +49,8 @@
 //    without them: the 600 frames forget a flash of up to 5 times the light (planted: such a cell's light held at the brightness limit).
 // The bound has no walk by shares (it hangs on the neighbours), so parts 3, 6 and 10b judge a turn on a copy of the pass whose sharp read
 // is not cut at all; the pass as shipped is judged by part 14 and against the light at the very place (10, 10b, 11).
+// 22. Grass in Ray Tracing (R-2509): the wall as grass (placed, swaying) at Every Ray leaves the solid wall's bytes, as a still copy of
+//     swaying grass the open store's.
 // 15. the sun's share (Sun, a run of its own: the sixth argument "sun").
 // 16. the store and the torches' grid as the smoke on the paths' and the reflections' rays reads them (PathSmoke, a run of its own: "paths"): a
 //    ramp of the torches' light by the depth at 1,000 places within half a cell, the sun's quarter; nothing counted: all of it; outside the store
@@ -95,6 +97,7 @@
 #include <limits>
 #include <optional>
 #include <random>
+#include <map>
 #include <span>
 #include <string>
 #include <thread>
@@ -912,6 +915,8 @@ struct Asked {
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
   bool sun_there = true;                // part 15's
   uint32_t broken_step = UINT32_MAX;    // the frame in which every second torch is infinite
+  uint32_t wall_mask = 0x01;            // the wall's instance mask (rt_scene.hlsli)
+  uint32_t settings_last = 0;           // b0's last word: the instances the torches' rays meet, in its top byte
 };
 
 struct Got {
@@ -976,7 +981,7 @@ class Store {
     gpu::Pass pass = gpu_->Compile(asked.pass_file.empty() ? paths_.Source("dlaa_helper\\rt_smoke_light.hlsl") : asked.pass_file, "main", flags);
     const bool sun_alone = (asked.pass_bits & 16u) != 0u;
     state_ = (((asked.pass_bits & 4u) != 0u) ? 2u : 0u) | (((asked.pass_bits & 8u) != 0u) ? 4u : 0u) | (sun_alone ? 8u : 0u);
-    gpu_->Bind(&pass, PassViews(sun_alone), scene_);
+    gpu_->Bind(&pass, PassViews(sun_alone), scenes_.at(asked.wall_mask));
     Reader real = MakeReader("Puffs", {});
     Reader bytes = MakeReader("Bytes", {});
     Reader ages = asked.ages ? MakeReader("Ages", {}) : Reader{};
@@ -1017,6 +1022,7 @@ class Store {
       frame_ = frame;
       gpu::Device::Set(&pass, "Settings", "frame", frame);
       gpu::Device::Set(&pass, "Settings", "sun_cone", static_cast<float>(town_.softness));
+      gpu::Device::Set(&pass, "Settings", "settings_last", asked.settings_last);
       gpu::Device::Set(&pass, "Paths", "view_projection", rows);
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_cells", cells_);
       gpu::Device::Set(&pass, "SmokeLightPass", "torch_grid_eye", grid_eye_);
@@ -1432,11 +1438,14 @@ class Store {
       wall_.push_back(structure);
       return structure->GetGPUVirtualAddress();
     };
-    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = 0x01};
+    D3D12_RAYTRACING_INSTANCE_DESC instance = {};
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
     instance.AccelerationStructure = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = static_cast<UINT>(geometries.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = geometries.data()});
-    const gpu::ComPtr<ID3D12Resource> instances = gpu_->Upload(&instance, sizeof(instance));
-    scene_ = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = instances->GetGPUVirtualAddress()});
+    for (const uint32_t mask : {0x01u, 0x08u, 0x10u, 0x20u}) {
+      instance.InstanceMask = mask;
+      const gpu::ComPtr<ID3D12Resource> instances = gpu_->Upload(&instance, sizeof(instance));
+      scenes_[mask] = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = instances->GetGPUVirtualAddress()});
+    }
   }
 
   gpu::Device* gpu_;
@@ -1467,7 +1476,7 @@ class Store {
   uint32_t frame_ = 0;
   uint32_t state_ = 2;  // rt_fog_state's x for what it asked
   std::vector<gpu::ComPtr<ID3D12Resource>> wall_;
-  D3D12_GPU_VIRTUAL_ADDRESS scene_ = 0;
+  std::map<uint32_t, D3D12_GPU_VIRTUAL_ADDRESS> scenes_;  // by the wall's instance mask
   double near_ = 0.;  // the most VolumeNear was off
 };
 
@@ -1875,7 +1884,7 @@ void Sun(gpu::Device* gpu, const Paths& paths) {
   const auto counted = over(flat, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_MEDIUM, pass_copy("sun_counted", {{no_sample, "? float2(0.f, 1.f) : float2(0.f, 1.f);"}}));
   Report(!(counted[0] >= 0.99), std::format("fault, a point under the ground counted as dark, over flat ground: at least {:.4f}", counted[0]));
   const Shaded goes_on = over_ridge(bridge::RT_VOLUME_MEDIUM,
-                                    pass_copy("sun_goes_on", {{no_sample, "? (OCCLUDED_KIND_A(at + ray.Direction * (sun_query.CommittedRayT() + SHADE_RAY_OFFSET), ray.Direction, AIR_SUN_RANGE, NO_GRASS_SMOKE) ? float2(0.f, 1.f) : 1.f) : float2(0.f, 1.f);"}}));
+                                    pass_copy("sun_goes_on", {{no_sample, "? (OCCLUDED_KIND_A(at + ray.Direction * (sun_query.CommittedRayT() + SHADE_RAY_OFFSET), ray.Direction, AIR_SUN_RANGE, SUN_RAYS_GRASS_APART) ? float2(0.f, 1.f) : 1.f) : float2(0.f, 1.f);"}}));
   Report(goes_on.most > 0.01 && goes_on.judged.outside != 0, "fault, the ray goes on from where it leaves the ground, over a ridge's shaded side: " + goes_on.Words());
 
   // S9: a far hill.
@@ -3822,7 +3831,7 @@ int main(int argc, char** argv) {
   Report(first.bytes == second.bytes && first.bytes != std::array<uint32_t, 3>{} && first_smoke == second_smoke, "5 and 12 two runs, the store and the smoke's light: " + bytes_of(first) + " and " + bytes_of(second));
   // A ray that ends at any hit: the light and the light without shadows are the nearest hit's to the bit. The ray alone is changed: with other
   // branches around it the compiler rounds 8 of 442,368 numbers another way, by up to 0.57 %.
-  const std::string any_hit = pass_copy("any_hit", {{"TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)\n        bool in_air", "OCCLUDED_REACHING(query, ray, NO_GRASS_SMOKE)\n        bool in_air"}});
+  const std::string any_hit = pass_copy("any_hit", {{"TRACE_NEAREST_REACHING(query, ray, SceneRays())\n        bool in_air", "OCCLUDED_REACHING(query, ray, SceneRays())\n        bool in_air"}});
   const Got blocked = store.Run({.pass_file = any_hit, .frames = 160});
   Report(blocked.bytes == first.bytes, "5 the rays to the nearest hit against the rays to any: " + bytes_of(first) + " and " + bytes_of(blocked));
   Report(first.bytes != longer.bytes, "fault, a frame more: other bytes");
@@ -4026,6 +4035,15 @@ int main(int argc, char** argv) {
   const Got began = store.Run({.frames = 160 - RESET_STEP, .first_frame = FIRST_FRAME + RESET_STEP});
   Report(reset.bytes == began.bytes, std::format("7 a reset in frame {}: {:08X}{:08X}, a store that began there {:08X}{:08X}", RESET_STEP, reset.bytes[0], reset.bytes[1], began.bytes[0], began.bytes[1]));
   Report(first.bytes != began.bytes, "fault, the reset left out: other bytes");
+
+  constexpr uint32_t EVERY_RAY = 0xDD000000u;
+  const auto walled = [&](uint32_t mask, uint32_t word) { return store.Run({.frames = 160, .wall_mask = mask, .settings_last = word}).bytes; };
+  const std::array<uint32_t, 3> open = walled(0x10, 0u);
+  Report(open != first.bytes && walled(0x08, 0u) == open && walled(0x20, 0u) == open, "22 grass at the lower step stops no torch");
+  Report(walled(0x01, EVERY_RAY) == first.bytes && walled(0x08, EVERY_RAY) == first.bytes && walled(0x10, EVERY_RAY) == first.bytes, "22 grass at Every Ray stops them as the wall does");
+  Report(walled(0x20, EVERY_RAY) == open, "22 a still copy of swaying grass stops none at Every Ray");
+  Report(walled(0x10, 0xC5000000u) != first.bytes, "fault, the lower step called Every Ray: other bytes");
+  Report(walled(0x20, 0xFD000000u) != open, "fault, the still copies among the rays' instances: other bytes");
 
   const std::vector<Vector> limited = Expected(town, cells, town.puffs, {.limit = BRIGHTEST / LIMIT_SCALE}).light;
   const Judged whole_judged = Judge(whole.Run({.batches = 8, .diffuse_scale = LIMIT_SCALE}).real, limited);

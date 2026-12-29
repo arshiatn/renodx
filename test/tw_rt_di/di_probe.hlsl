@@ -113,11 +113,11 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float arriving = Luminance(LightArriving(index, surface, normal, direction, light_distance));
 #endif
 #if defined(PROBE_LEAF)
-      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) exact += (1.f - THIN_TRANSMITTANCE) * arriving;
+      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), PATH_RAYS_UNTIL_ROUND_2)) exact += (1.f - THIN_TRANSMITTANCE) * arriving;
       const float at_back = Luminance(ListedLightArriving(index, surface, -normal, direction, light_distance));
-      if (at_back > 0.f && !NEE_OCCLUDED(behind, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) exact += THIN_TRANSMITTANCE * at_back;
+      if (at_back > 0.f && !NEE_OCCLUDED(behind, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), PATH_RAYS_UNTIL_ROUND_2)) exact += THIN_TRANSMITTANCE * at_back;
 #else
-      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) exact += arriving;
+      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), PATH_RAYS_UNTIL_ROUND_2)) exact += arriving;
 #endif
     }
   }

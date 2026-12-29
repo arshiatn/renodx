@@ -1,6 +1,6 @@
 # Smoke Light's six arrays and two tables: when the add-on makes them and gives them back (tests.cpp). amd64, Attila 64's page. rt_scene.hpp includes
 # the add-on's embedded shaders: build renodx-twattila first (build\twattila.include).
-# -Step build (inside build_lock): the test, five mutants of the rules (rt_core.hpp StoresSmokeLight, StoresSmokeSun), one of the new arrays' clear
+# -Step build (inside build_lock): the test, seven mutants of the rules (rt_core.hpp StoresSmokeLight, StoresSmokeSun, GrassMet, GrassInEveryRay), one of the new arrays' clear
 # (dlaa_bridge.hpp Prepare) and one of the row's greying (rt_scene.hpp), each a changed copy of its header; what they all read is compiled once.
 # -Step run: the test on the graphics card (under 1 minute), the mutants' rules on the processor, each of which must fail, then the
 # mutant without the clear on the card: its arrays must be missing from Windows' count, and nothing else may fail.
@@ -15,12 +15,16 @@ if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-re
 $external = Join-Path $repairRoot 'external'
 $torches = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights;'
 $sun = 'return settings.sun_shadows || settings.fog_shadows || (settings.smoke_cards && SmokeInPaths(settings));'
+$met = '         || (GrassInEveryRay(settings) && (settings.local_lights || settings.specular_occlusion));'
+$every = 'return settings.grass_every_ray && settings.grass_sway && settings.sway_range <= 0.f && dlaa_bridge::CompactState() != 0;'
 $mutants = [ordered]@{
   none_at_real = @($torches, 'settings.local_lights;', 'settings.local_lights && !settings.torch_real;')
   none_with_torch_paths = @($torches, 'settings.local_lights;', 'settings.local_lights && !settings.torch_di;')
   made_without_torches = @($torches, ' && settings.local_lights;', ';')
   made_without_their_light = @($torches, 'settings.light_glow > 0.f && settings.local_lights', 'settings.local_lights')
   no_sun_for_the_fog = @($sun, ' || settings.fog_shadows', '')
+  grass_left_out = @($met, $met, '         ;')
+  grass_still_copies = @($every, ' && dlaa_bridge::CompactState() != 0', '')
 }
 if ($Mutant -ne '' -and -not $mutants.Contains($Mutant)) { throw "No mutant $Mutant" }
 if ($Step -ne 'run') {
@@ -72,6 +76,9 @@ foreach ($fault in $mutants.Keys) {
   if ($Mutant -ne '' -and $fault -ne $Mutant) { continue }
   $lines = @(& (Join-Path $Out "mutant_$fault.exe") rules)
   if ($LASTEXITCODE -ne 1) { throw "The mutant $fault did not fail (exit $LASTEXITCODE)" }
+  $row = @{ grass_left_out = 'FAIL 1 grass, the torches alone, Every Ray'; grass_still_copies = 'FAIL 1 grass, Every Ray on a card without swaying copies' }[$fault]
+  $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
+  if ($row -and ($failed.Count -ne 1 -or -not $failed[0].StartsWith($row))) { $lines; throw "The mutant $($fault): not its own row alone" }
   "PASS fault, $($fault): " + (@($lines | Where-Object { $_.StartsWith('FAIL') }) -join ' / ')
 }
 if ($Mutant -ne '') { exit 0 }

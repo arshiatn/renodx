@@ -33,7 +33,7 @@ float3 SlotSunLight(float3 surface, float3 behind, MaterialSlot slot, float3 vie
 #else
   const float3 light = light_kept[1].rgb * SlotValue(slot, view, toward_sun);
 #endif
-  if (!any(light > 0.f) || NEE_OCCLUDED(SlotStart(slot, toward_sun, surface, behind), toward_sun, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
+  if (!any(light > 0.f) || NEE_OCCLUDED(SlotStart(slot, toward_sun, surface, behind), toward_sun, 1.0e4f, PATH_RAYS_UNTIL_ROUND_2)) return 0.f;
   return light THROUGH_LAYERS;
 }
 

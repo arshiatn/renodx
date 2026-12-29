@@ -77,7 +77,7 @@ struct TorchStep {
 bool FogSees(float3 start, float3 lamp) {
   const float3 way = lamp - start;
   const float lamp_distance = length(way);
-  return lamp_distance <= LIGHT_RAY_FLOOR || !OCCLUDED_KIND_A(start, way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  return lamp_distance <= LIGHT_RAY_FLOOR || !OCCLUDED_KIND_A(start, way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), SceneRays());
 }
 
 // The mean of 1 / distance^2 to a lamp over the stretch `piece` of a ray that passes it at `off`, `middle` units along
@@ -377,7 +377,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             const float3 origin = at + toward_sun.xyz * (MARCH_SKIP * units_per_metre);
             const float range = (MARCH_SUN_RANGE - MARCH_SKIP) * units_per_metre;
             sun_cards_only = true;  // the sun's own cards of the flat soldiers are asked below
-            const bool sun_hidden = OCCLUDED_KIND_A(origin, toward_sun.xyz, range, NO_GRASS_SMOKE);
+            const bool sun_hidden = OCCLUDED_KIND_A(origin, toward_sun.xyz, range, SUN_RAYS_GRASS_APART);
             sun_cards_only = false;
             if (sun_hidden) {
               seen = 0.f;
