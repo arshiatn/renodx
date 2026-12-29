@@ -4,8 +4,8 @@ import pathlib, shutil, subprocess, sys
 
 repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 source = repo / "src/games/twattila/dlaa_helper"
-FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli"]
-BASE = "47d471f6f"  # the last commit without the cards
+FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli", "rt_fade_word.hlsli", "rt_scene_pieces.hlsli", "rt_corner_places.h"]
+BASE = "a3626275e7"  # the last commit without the cards
 # name, kernel, text, text in its place (None: as it is)
 BUILDS = [
     ("KEPT_BOXES", "rt_kept_boxes", None, None),
@@ -14,7 +14,7 @@ BUILDS = [
     # A kept mesh says nothing of itself: beside the weak card of a tree whose mesh rests its turn both stand.
     ("PLACE_KEPT_MUTE", "rt_place", "if ((sway_flags & PLACE_CARDS) != 0u && !grass && !card) Insert(", "if (false) Insert("),
     # Every tree is whole.
-    ("PLACE_SHARE_LOST", "rt_place", "share = 1.f - vertex_positions[job.z + instance * 4u + 3u].w;", "share = 1.f;"),
+    ("PLACE_SHARE_LOST", "rt_place", "share = 1.f - asfloat(rows_streamed.Load(rows + 60u));", "share = 1.f;"),
     # What the last frame said of the cards stays.
     ("PLACE_HEAD_KEPT", "rt_place", "scratch.Store2(ScratchCards(), uint2(0u, 0u));", ""),
     # A card without the flag NVIDIA gives her cards.
