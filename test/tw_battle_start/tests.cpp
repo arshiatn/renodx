@@ -6,6 +6,7 @@
 #define main LifetimeMain
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
+#include "src/games/twattila/hit_textures.h"
 #include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
 #pragma comment(lib, "d3dcompiler.lib")
@@ -1398,6 +1399,42 @@ int RunCase(std::string_view name) {
     Check(Lines(RAYS_OPENED) == 1 && RaysMade() == 1 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("Frame generation (DLSS) opened in") == 1,
           "each made and opened once");
     Check(Faults() == 0, "nothing failed");
+    return end();
+  }
+  if (name == "hit_textures_open") {
+    // The add-on's block for the hits' textures comes while the rays run: the helper opens it behind lists that are out, and goes on.
+    constexpr unsigned FRAMES = 30;
+    menus.Tell(WARM_DLSS | WARM_RAY_TRACING, "DLSS and ray tracing made in the menus");
+    menus.rays = true;
+    unsigned frame = 0;
+    unsigned traced = 0;
+    const auto trace = [&] {
+      menus.Frame([&] {
+        const bool ran = TraceScene(menus.game.context.Get(), {.flags = RT_SUN_SHADOWS, .frame = frame++, .width = menus.width / 2, .height = menus.height / 2});
+        traced += (ran ? 1u : 0u);
+        return ran;
+      });
+    };
+    for (const auto started = Clock::now(); traced < FRAMES && MsSince(started) < END_LIMIT;) trace();
+    Check(traced == FRAMES, "traces without the block");
+    namespace hit = twattila::hit_textures;
+    const HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(hit::Block), hit::BlockName(GetCurrentProcessId()).c_str());
+    auto* block = (mapping != nullptr) ? static_cast<hit::Block*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(hit::Block))) : nullptr;
+    Check(block != nullptr, "the block");
+    if (block == nullptr) return 1;
+    block->version = hit::BLOCK_VERSION;
+    block->bytes = sizeof(hit::Block);
+    const unsigned without_block = frame;
+    const auto session = [&] { return std::atomic_ref(block->to_addon.session).load(); };
+    for (const auto started = Clock::now(); session() == 0 && MsSince(started) < END_LIMIT;) trace();
+    const unsigned opened_after = frame - without_block;
+    Check(session() != 0, "the helper opened the block");
+    traced = 0;
+    for (unsigned more = 0; more < FRAMES; ++more) trace();
+    std::printf("RESULT hit_textures_open: open after %u frames with the block, %u of %u traced after it, %u faults in the log\n", opened_after, traced, FRAMES, Faults());
+    Check(traced == FRAMES && !bridge.failed && Faults() == 0 && Lines(RAYS_OPENED) == 1, "the rays go on in the same scene");
+    UnmapViewOfFile(block);
+    CloseHandle(mapping);
     return end();
   }
   if (name == "rays_late") {
