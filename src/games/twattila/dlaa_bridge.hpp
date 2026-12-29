@@ -1443,6 +1443,15 @@ inline void PublishEmptySet(bool another_follows = false) {
   shared.value = 0;
   bridge.value = 0;
   Publish({});
+  // A helper that opened a set of the game's can hold its requests again (READY_WARMING: its question for NVIDIA's newer models, what changed
+  // settings ask for), and left unread the old textures stay open there beside the new ones: waited for, at most as long as for the game's card
+  // (Prepare).
+  if (bridge.answered && first_answer_ms == 0) {
+    const uint64_t until = GetTickCount64() + 1000;
+    while (std::atomic_ref(shared.ready).load(std::memory_order_acquire) == READY_WARMING && GetTickCount64() < until
+           && WaitForSingleObject(bridge.process, 1) == WAIT_TIMEOUT) {
+    }
+  }
   if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire);
       (ready == 0 && another_follows) || ((ready == 0 || ready == READY_WARMING) && first_answer_ms == 0)) {
     return;
