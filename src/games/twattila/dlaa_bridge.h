@@ -187,9 +187,6 @@ constexpr uint8_t RT_LIGHT_SHADOW_ONLY = 16;
 //   (rt_di_light): made with UAV access, R11G11B10_FLOAT or R16G16B16A16_FLOAT, at least the render size too.
 // - The three handles are SharedSet's: Publish writes them every set (0: none, so PublishEmptySet's Publish({}) zeroes
 //   them), and they are in Prepare's `transferred` (an unread set's are closed in the helper by CloseInHelper).
-// - With Torch and Fire Shadows from the Light Bounce (RT_LIGHT_RATIO) it wins in its pixels (their words the ratio 0:
-//   the listed lights dark; that bounce leaves the lights out). The addon never asks it with Torch and Fire Light in the Light
-//   Bounce (rt_scene.hpp SettingsOf); a helper asked for both leaves those lights out of that frame's bounce.
 // - DI pixels get no Screen-Space Shadows contact shadow (sss_bend clears mask bits; theirs is 0 already): a seam can
 //   show between DI and exact pixels (a 4d look line).
 constexpr uint32_t RT_DI_LIGHTS = 1;
@@ -760,14 +757,11 @@ constexpr uint32_t RT_ONE_AT_A_PLACE = 1u << 27;
 // turns, Importance-Sampled picks or kept bits: nothing changing frame to frame), hard from helper108 on (106 / 107: each soft ray
 // to the same point of the light's disk, a fixed dither: black dots).
 constexpr uint32_t RT_LIGHT_STEADY = 1u << 28;
-// Torch and Fire Light in the Light Bounce (Experimental; helpers before 111 ignore it, with RT_PATH_LIGHTS_IN_BOUNCE the same
-// frame): rt_lights writes the first 32 lights' bits dark untraced (the game's light shaders add none of their light) and the
-// paths' ReSTIR GI reservoir takes those lights as candidates, their shadowed light in the bounce (rt_path.hlsli).
+// Torch and Fire Light in the Light Bounce: gone; read by helpers of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_LIGHTS_IN_BOUNCE = 1u << 29;
-// With RT_LIGHTS_IN_BOUNCE, Torch and Fire Shadows from the Light Bounce (Experimental; helpers before 111 ignore it, with
-// RT_PATH_LIGHT_RATIO the frames before): the game keeps shading those lights; each pixel's mask word is a float, the last
-// bounce's shadow ratio (shadowed over unshadowed torch light, the reservoir's light samples), for the light shaders to
-// multiply when b9's w is 1 (rt_local_lights.hlsli). The addon sends at most 32 lights with it.
+// Torch and Fire Shadows from the Light Bounce: gone, no add-on of this file sends it, and the bit is never used again. From an older
+// add-on, whose light shaders then read a mask word as a share of light but for one with its top bit set (RT_SCENE_LIGHT_BITS):
+// rt_lights sets that bit in every word it writes (rt_lights_pixel.hlsli).
 constexpr uint32_t RT_LIGHT_RATIO = 1u << 22;
 // Path flags (v8).
 constexpr uint32_t RT_PATH_TRACING = 1;
@@ -832,17 +826,14 @@ constexpr uint32_t RT_REFLECTIONS_WATER_POSITIONS = 1048576;
 // and the paths' own sky, as an unseen one's (not the screen's light, with the game's specular toward the camera), and the
 // light learned from the screen stays as learned.
 constexpr uint32_t RT_PATH_SUN_LIGHT = 2097152;
-// A Light Bounce request's with path tracing and RT_PATH_REUSE (helpers before 111 ignore it): the trace's RT_LIGHTS_IN_BOUNCE
-// lights, one picked by its light and traced a shadow ray for each bounce texel in ReSTIR GI's reuse.
+// The Light Bounce request's part of RT_LIGHTS_IN_BOUNCE and of RT_LIGHT_RATIO: gone; read by helpers of bridge 109 and before
+// alone. The bits are never used again.
 constexpr uint32_t RT_PATH_LIGHTS_IN_BOUNCE = 1u << 22;
-// With RT_PATH_LIGHTS_IN_BOUNCE (the trace's RT_LIGHT_RATIO): the lights' samples left out of the bounce (the game shades
-// them), their shadow ratio kept for the next trace.
 constexpr uint32_t RT_PATH_LIGHT_RATIO = 1u << 23;
 // Lean ReSTIR Reuse (a Light Bounce request's with path tracing and RT_PATH_REUSE; helpers before 112 ignore it): the
-// reuse's neighbours by their positions and reservoirs' normals, not their whole surfaces (not with RT_PATH_LIGHTS_IN_BOUNCE).
+// reuse's neighbours by their positions and reservoirs' normals, not their whole surfaces.
 constexpr uint32_t RT_PATH_REUSE_LEAN = 1u << 24;
-// With RT_PATH_LIGHT_RATIO (older helpers ignore it): the shadow ratio's history shorter while the camera moves (Torch and
-// Fire Shadows from the Light Bounce trailed a moving camera at Half).
+// RT_PATH_LIGHT_RATIO's shorter history: gone with it, as those bits.
 constexpr uint32_t RT_PATH_RATIO_FOLLOW = 1u << 25;
 // Near ReSTIR Reuse (as RT_PATH_REUSE_LEAN's, older helpers ignore it; before it): three neighbours within half the reach.
 constexpr uint32_t RT_PATH_REUSE_NEAR = 1u << 26;
@@ -917,9 +908,8 @@ constexpr uint32_t RT_REFLECTION_LIMIT_SHIFT = 16;
 // BLAS, built anew each request, built for a fast build, not fast rays (helpers before R-854
 // counted other particles then).
 constexpr uint32_t RT_SCENE_SMOKE_FAST_BUILD = 1;
-// The addon's light shaders read a light mask word with its top bit set as bits under RT_LIGHT_RATIO (rt_local_lights.hlsli;
-// older helpers ignore it): rt_lights gives a pixel the ratio's texels can't serve (a corner, crack or edge, not seen by the
-// last trace) its own lights' bits, the list's first 31, instead of 1.
+// The older add-on's light shaders read a mask word with its top bit set as bits under RT_LIGHT_RATIO: gone with it; read by helpers
+// of bridge 109 and before alone. The bit is never used again.
 constexpr uint32_t RT_SCENE_LIGHT_BITS = 2;
 // Torch Shadow Sampling Gradient (the addon's only under Ray Reconstruction; older helpers ignore it: gradient noise
 // always): rt_lights' soft-shadow threshold and spot turn as interleaved gradient noise, not NVIDIA's white noise.

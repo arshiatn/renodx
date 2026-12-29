@@ -4360,8 +4360,7 @@ void ConfigureAddon() {
                                              .hud_layer = (ATTILA64 ? &aa_sliders.hud_layer : nullptr),
                                              .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
                                              .motion_precision = &motion_precision_row,
-                                             .lights_in_bounce = &rt_sliders.lights_in_bounce,
-                                             .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64,
+                                             .path_torches = true, .torch_di = ATTILA64,
                                              // The slider's place only with a helper that has ReSTIR PT.
                                              .unified = ATTILA64 && twattila::dlaa_bridge::RT_UNIFIED_PATHS,
                                              .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,

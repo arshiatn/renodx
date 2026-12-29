@@ -127,8 +127,8 @@ ground past the middle distance is no darker than near the camera.
 - Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
   old default, goes on once; turn it off again if you liked that better. (Not run in game.)
 - Changed: Sky Debanding saved as on is off once, and Shadow Casters Out of View is on once.
-- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
-  (ReSTIR GI): they need it.
+- Removed: **Torch and Fire Light / Shadows from Path Tracing** and **Torch Shadows Follow the Camera** (all experimental, off unless you
+  turned them on). **Torch and Fire Shadows** and **Torch Light in Path-Traced GI** stay. (Not run in game.)
 - Fixed: Fog Shadows and Specular Occlusion that an older version had saved as on, without any ray-traced effect, are cleared once.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.

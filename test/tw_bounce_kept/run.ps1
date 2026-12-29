@@ -175,14 +175,7 @@ $mutantList = @(
      Old = "`n                        && runtime.bounce_call_layout == layout && "; New = "`n                        && " },
   @{ Name = 'M21'; File = 'twattila\rt_core.hpp'; Kills = 'H1'
      Old = 'runtime.plain_resolves = 0;  // its bounce brought'; New = '// its bounce brought' },
-  # R-2433 (part 1d): the torches' frame not kept; kept with no trace of this frame; with the shadows alone in the bounce; its
-  # sky counted though the bounce had none.
-  @{ Name = 'M42'; File = 'twattila\rt_core.hpp'; Kills = 'T1'
-     Old = '(!replacing && !torches_dark && !plain)'; New = '(!replacing && !plain)' },
-  @{ Name = 'M43'; File = 'twattila\rt_core.hpp'; Kills = 'T2'
-     Old = 'torches_dark = runtime.traced_frame == runtime.frame && runtime.lights_in_bounce == 1;'; New = 'torches_dark = runtime.lights_in_bounce == 1;' },
-  @{ Name = 'M44'; File = 'twattila\rt_core.hpp'; Kills = 'T2'
-     Old = 'runtime.lights_in_bounce == 1;'; New = 'runtime.lights_in_bounce != 0;' },
+  # Part 1d: the sky counted though the bounce had none.
   @{ Name = 'M45'; File = 'twattila\rt_core.hpp'; Kills = 'T4'
      Old = "    if (replacing) {`n      runtime.plain_resolves = 0;  // its bounce brought the paths' sky`n    }"; New = '    runtime.plain_resolves = 0;' },
   @{ Name = 'M22'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R3'
@@ -261,12 +254,10 @@ $mutantList = @(
   # A camera cut whose own bounce is missed: the old view's last bounce kept.
   @{ Name = 'M62'; File = 'twattila\rt_core.hpp'; Kills = 'C1'
      Old = '&& !camera_cut::frame_cut.load(std::memory_order_relaxed);'; New = '&& true;' },
-  # A miss while the paths bring no sky: the last bounce not kept; kept with the sky in it, or with the torches the game lights; kept in the
+  # A miss while the paths bring no sky: the last bounce not kept; kept with the sky in it; kept in the
   # frame whose request was to bring the sky; kept as the row goes off.
   @{ Name = 'M64'; File = 'twattila\rt_core.hpp'; Kills = 'Q1 B2'; Old = 'runtime.settings.light_bounce && runtime.bounced_plain && '; New = 'false && ' },
-  @{ Name = 'M65'; File = 'twattila\rt_core.hpp'; Kills = 'Q1'; Old = 'runtime.bounced_plain = !runtime.path_ambient_on && '; New = 'runtime.bounced_plain = ' },
-  @{ Name = 'M66'; File = 'twattila\rt_core.hpp'; Kills = 'T2'
-     Old = 'runtime.bounced_plain = !runtime.path_ambient_on && runtime.lights_in_bounce != 1;'; New = 'runtime.bounced_plain = !runtime.path_ambient_on;' },
+  @{ Name = 'M65'; File = 'twattila\rt_core.hpp'; Kills = 'Q1'; Old = 'runtime.bounced_plain = !runtime.path_ambient_on;'; New = 'runtime.bounced_plain = true;' },
   @{ Name = 'M67'; File = 'twattila\rt_core.hpp'; Kills = 'B2'
      Old = 'runtime.bounced_plain && !runtime.path_ambient_on && RaysBounceLately();'; New = 'runtime.bounced_plain && RaysBounceLately();' },
   @{ Name = 'M68'; File = 'twattila\rt_core.hpp'; Kills = 'Q1'; Old = 'runtime.settings.light_bounce && runtime.bounced_plain && '; New = 'runtime.bounced_plain && ' },

@@ -97,7 +97,7 @@ constexpr UINT W = 3840;
 constexpr UINT H = 2160;
 constexpr std::string_view SEQUENCE = "PPPSPPTTPPDPPGPPCPPAPBNPKSSPTAPDDPGAPCPPAPSGPTADTPPGAPBCNTKP";
 static_assert(SEQUENCE.size() == 60);
-constexpr uint32_t SCENE_FLAGS = bridge_ns::RT_SCENE_AO_HALF | bridge_ns::RT_SCENE_LIGHT_BITS;
+constexpr uint32_t SCENE_FLAGS = bridge_ns::RT_SCENE_AO_HALF;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;

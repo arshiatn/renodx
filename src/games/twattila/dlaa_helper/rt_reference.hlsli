@@ -167,9 +167,8 @@ static const uint REF_TORCHES = 12u;
 // Its synthetic control (the word's bit 8): the reference x ref_parameters[1].x, its numerators alone (REF_REFLECT's
 // shares x / y and z / w: a scaled y or w would cancel; opus_psr_rev2_read_1218.md S-c (iii)).
 static const uint REF_SCALED = 256u;
-// The word's bit 9 (RENODX_TW_REF_DIRECT): each sample also brings the texel's own direct light of the first BOUNCE_LIGHTS
-// local lights (rt_scene.hlsli BOUNCE_LIGHTS, 32: their exact sum, each with its own ray): what Torch and Fire Light from
-// Path Tracing adds to the bounce.
+// The word's bit 9 (RENODX_TW_REF_DIRECT): each sample also brings the texel's own direct light of the first 32 local lights (their
+// exact sum, each with its own ray).
 static const uint REF_DIRECT = 512u;
 // The word's bits 10-13 (RENODX_TW_REF_BREAK, rt_d3d12.hpp REF_BREAKS: 0 none): the reference wrong in one known way, so a
 // gate against it must read BIAS (ref_compare --expect-fail: CONTROL FAILED TO FAIL if it passes). src: reference_suite.md

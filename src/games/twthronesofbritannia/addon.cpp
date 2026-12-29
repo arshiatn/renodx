@@ -2455,7 +2455,7 @@ void ConfigureAddon() {
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row,
                                              .motion_in_draw = &motion_in_draw_row,
-                                             .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
+                                             .path_torches = true,
                                              .texts = &PAGE_TEXTS,
                                              .has_dlss_input = true,
                                              .foliage_light_tested = false,

@@ -4543,9 +4543,6 @@ float3 ColourShare(float3 origin, DrawnFace face, Reservoir candidate, float wei
 }
 #endif
 
-#if defined(TORCHES_IN_BOUNCE)
-#include "./rt_light_point.hlsli"
-#endif
 // ReSTIR GI's spatial reuse: a texel's reservoir merged with neighbours' on the same surface (their samples' density
 // moved to this texel: the Jacobian of their surfaces' solid angles); the chosen surface's light, if in view, is the
 // bounce.
@@ -4557,9 +4554,6 @@ void ReuseTexel(uint2 id) {
     bounce[id] = 0.f;
 #if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
     StoreReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], id, (Reservoir)0, 0.f);  // RTXDI's empty one
-#endif
-#if defined(TORCHES_IN_BOUNCE)
-    if ((lights_in_bounce & LIGHTS_MODE) == LIGHTS_RATIO_MODE) light_ratio[((lights_in_bounce & LIGHTS_RATIO_SET) != 0u) ? 1u : 0u][id] = 0.f;
 #endif
     return;
   }
@@ -4850,103 +4844,6 @@ void ReuseTexel(uint2 id) {
   // The chosen surface in view of this one (no light through walls); the integrand over its density.
   const float3 to_hit = EyePlace(combined.hit) - origin;
   const float hit_distance = length(to_hit);
-#if defined(TORCHES_IN_BOUNCE)
-  // Torch and Fire Light in the Light Bounce (helper111; 2: the local lights' light alone, a measurement) and Torch and
-  // Fire Shadows from the Light Bounce (3), only in this build (rt_reuse_lights: every other is helper110's to the byte):
-  // one of the first BOUNCE_LIGHTS local lights a texel each frame, picked by the light it would give unshadowed, apart
-  // from the reservoir (in it the sun's bounce outweighed the torches: their samples seldom chosen). Each candidate is a
-  // point of its light's sphere (light_size: the helper sets it under Ray Reconstruction and for real torches), and the
-  // light, the pick and the shadow ray are all of that point [NV: RTXDI-Library DI\InitialSampling.hlsli:272-284, a point and a
-  // number a candidate; RTXPT PathTracer\PathTracerNEE.hlsli:118-122] (the game's light stays its shader's, the
-  // centre's, as HitTorchLight's); the ray stops short of its lamp.
-  const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
-  float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
-  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)
-      && !SampleHidden(origin, face, EyePlace(combined.hit), combined.hit_normal, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {
-    // The haze and the smoke of its way are in it (PathTraceTexel).
-    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
-  }
-  float total = 0.f;  // the lights' unshadowed light here (luminance)
-  bool lit = false;
-  if (lights_mode != 0u && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
-    float3 picked_light = 0.f;
-    float3 toward_lamp = 0.f;
-    float3 lamp_point = 0.f;
-    float lamp_distance = 0.f;
-    uint picked = 0u;
-    [loop]
-    for (uint index = 0u; index < min(light_count, BOUNCE_LIGHTS); ++index) {
-      const uint4 lanes = uint4(id, frame, DIM_REUSE_LIGHT + index * 3u);
-      // The game's light is the same for every point of its sphere: its point is made for the picked one alone, below.
-      float3 light_point = lights[index].xyz;
-      if (LightReal(index)) {
-        float chance;
-        light_point = LightPoint(origin, light_point, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), true, chance);
-      }
-      float3 direction;
-      float light_distance;
-      const float3 here = LightArriving(index, origin, normal, light_point, direction, light_distance);
-      const float weight = Luminance(here);
-      if (!(weight > 0.f) || UnderFace(face, direction)) continue;
-      total += weight;
-      if (Random(lanes + uint4(0u, 0u, 0u, 2u)) * total < weight) {
-        picked_light = here;
-        toward_lamp = direction;
-        lamp_distance = light_distance;
-        lamp_point = light_point;
-        picked = index;
-      }
-    }
-    if (total > 0.f) {
-      if (!LightReal(picked)) {
-        const uint4 lanes = uint4(id, frame, DIM_REUSE_LIGHT + picked * 3u);
-        float chance;
-        lamp_point = LightPoint(origin, lights[picked].xyz, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), false, chance);
-        const float3 to_point = lamp_point - origin;
-        lamp_distance = length(to_point);
-        toward_lamp = to_point / max(lamp_distance, 1e-6f);
-      }
-      const bool lamp_under = UnderFace(face, toward_lamp);
-      const float3 lamp_start = RayStart(origin, face, toward_lamp);
-      if (any(face.normal != 0.f)) {  // aimed again from where the ray leaves
-        toward_lamp = lamp_point - lamp_start;
-        lamp_distance = length(toward_lamp);
-        toward_lamp /= max(lamp_distance, 1e-6f);
-      }
-      // A lamp point within LIGHT_RAY_FLOOR of the origin (or a NaN distance) gets no ray and is lit, the rule of
-      // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
-      // unlit there, as before (LAMP 1 MM RULE).
-#if defined(CONTROL_LAMP_FLOOR_UNLIT)
-      lit = !lamp_under && lamp_distance > LIGHT_CENTRE_FLOOR && LightReaches(lamp_start, toward_lamp, lamp_distance, RayBegin(face, SHADE_RAY_OFFSET));
-#else
-      lit = !lamp_under && (!(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(lamp_start, toward_lamp, lamp_distance, RayBegin(face, SHADE_RAY_OFFSET)));
-#endif
-      // Its light over its odds (its luminance over the sum), and what the fog leaves of it; the ratio corrects the game's own
-      // shadows, which know no fog.
-      if (lit && lights_mode != LIGHTS_RATIO_MODE) {
-        arriving += picked_light * (total / Luminance(picked_light) * TorchFogLeft(LightReal(picked), origin + toward_lamp * lamp_distance, origin));
-      }
-    }
-  }
-  if (lights_mode == LIGHTS_RATIO_MODE) {
-    // The shadow ratio's sums (the lights' light here, shadowed by the picked one's ray, and unshadowed) kept over frames at
-    // the surface last frame's texel showed; while the camera moves only a few (each frame's read of the nearest texel
-    // smears the history: at Half a moving view trailed by 2.3 times the still one's error, the scorer's torch feature).
-    const uint written = ((lights_in_bounce & LIGHTS_RATIO_SET) != 0u) ? 1u : 0u;
-    float4 kept = 0.f;
-    uint2 previous_pixel;
-    if ((lights_in_bounce & LIGHTS_RATIO_VALID) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
-      // That texel's own surface, its middle pixel's (TexelSurface): SeenLastFrame asked the reprojected pixel, which may lie across an edge.
-      const uint2 previous_texel = min(previous_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
-      if (HistoryDepthMatches(KeptPosition(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), position.xyz)) {
-        kept = light_ratio[1u - written][previous_texel];
-      }
-    }
-    const float most_frames = ((lights_in_bounce & LIGHTS_RATIO_FOLLOW) != 0u) ? RATIO_FRAMES_MOVING / (float)min(bounce_scale, 2u) : RATIO_FRAMES;
-    const float frames = min(kept.z + 1.f, most_frames);
-    light_ratio[written][id] = StoredHalf(float4(lerp(kept.xy, float2(lit ? total : 0.f, total), 1.f / frames), frames, position.w));
-  }
-#else
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u) ? bounce[id].rgb : 0.f;
 #if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0)) && !defined(REUSE_RTXDI)
   if (colour_weights) {
@@ -4964,7 +4861,6 @@ void ReuseTexel(uint2 id) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
 #endif
   }
-#endif
 #if defined(REUSE_CLAMP_TRACE)
   bounce[id] = float4(arriving, clamp_marks);
 #elif defined(REUSE_HISTORY_TRACE)

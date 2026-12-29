@@ -27,7 +27,7 @@ cbuffer Paths : register(b3) {
                            // request with Reflection Reuse from ReSTIR GI: the reservoirs' reach (rt_d3d12.hpp reuse_reach_)
   uint previous_square_root;  // 1: last frame's colour holds the light's square root (rt_path.hlsli PreviousLight)
   uint previous_positions_slice;  // last frame's positions' slice of previous_positions (rt_path.hlsli)
-  uint lights_in_bounce;          // Torch and Fire Light in the Light Bounce: LIGHTS_* below (rt_path.hlsli, rt_lights)
+  uint lights_in_bounce;          // LIGHTS_* below. Bits 0, 1, 4 to 6 and 8: gone (the torches' light and shadows from the bounce), never used again
   uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
   float sharc_scene_scale;        // SHaRC's (rt_sharc.hlsli), a paths request's
 // SHaRC's other numbers, run-time constants as in RTXPT and RTX Remix [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:35-62;
@@ -165,23 +165,6 @@ static const uint LIGHTS_OCCLUSION_NORMAL = 1u << 25;
 static const uint LIGHTS_WATER_LOBE = 1u << 26;
 // A paths request's (every build): the Rays step's one ray (dlaa_bridge.h RT_RESTIR_ONE_RAY; rt_path.hlsli `roulette_runs`).
 static const uint LIGHTS_ONE_RAY = 1u << 28;
-#if defined(TORCHES_IN_BOUNCE)
-// lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
-// a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and
-// Fire Shadows from the Light Bounce: their shadow ratio into light_ratio, the bounce without them), the light_ratio set
-// written (a bounce request's) or read (a trace's), last frame's set valid, the camera moved (RT_PATH_RATIO_FOLLOW: the
-// ratio's history RATIO_FRAMES_MOVING then), the addon's light shaders read a word with its top bit set as bits (a
-// trace's: RT_SCENE_LIGHT_BITS, rt_lights).
-static const uint LIGHTS_MODE = 3u;
-static const uint LIGHTS_RATIO_MODE = 3u;
-static const uint LIGHTS_RATIO_SET = 16u;
-static const uint LIGHTS_RATIO_VALID = 32u;
-static const uint LIGHTS_RATIO_FOLLOW = 64u;
-static const uint LIGHTS_RATIO_BITS = 256u;
-static const float RATIO_FRAMES = 12.f;  // the shadow ratio's history (frames)
-static const float RATIO_FRAMES_MOVING = 4.f;  // at Full; half of it at Half and below (a texel spans more of a moving view)
-RWTexture2D<float4> light_ratio[2] : register(u56);  // at the bounce texels: shadowed, unshadowed torch light (luminance), frames, depth (0: none)
-#endif
 static const uint PATH_START_PAST = 2147483648u;  // RT_START_PAST: StartPast
 static const uint PATH_AMBIENT_HISTORY = 16384u;  // path_flags in the trace: last trace's ambient and positions are valid
 static const uint PATH_AMBIENT_PARITY = 32768u;   // its history read from set 1 (else 0)

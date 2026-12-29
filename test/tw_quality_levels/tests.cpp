@@ -140,7 +140,7 @@ struct Game {
     }
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
                             .ssr_hierarchical = &hierarchical, .has_amd_reflections = true,
-                            .lights_in_bounce = &rays.lights_in_bounce, .light_ratio = &rays.light_ratio, .torch_di = true,
+                            .path_torches = true, .torch_di = true,
                             .unified = true, .nrd_exact = true, .quality_levels = true, .water_caustics_preset = WATER_CAUSTICS_DEFAULT,
                             .every_row = false});
     ClearSavedCaustics();

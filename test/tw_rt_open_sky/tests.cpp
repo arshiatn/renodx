@@ -145,8 +145,7 @@
 //    distance under NRD (CONTROL: share 0 and distance -1, as if no ray had been traced).
 // 20. A bounce texel's surface (TexelSurface): the bits of the form that loaded every neighbour, on flat and wavy ground, with a
 //    normal in the guide and without, places from the eye and from the map's origin. CONTROL: no texel planar.
-// 21. ReuseTexel: a plate 0.5 m before a kept sample 100 m up shades it (CONTROL: a ray that ends at 99 % of the way passes it by), and
-//    the torches' kept shadow share is of the texel's own surface (CONTROL: taken across an edge by the reprojected pixel).
+// 21. ReuseTexel: a plate 0.5 m before a kept sample 100 m up shades it (CONTROL: a ray that ends at 99 % of the way passes it by).
 // 22. Path-Traced Ambient's light in the radiance cache (rt_cache_fill, rt_cache_resolve, without the game's sun light): a cell's
 //    ambient is the game's at the surface's own normal, on ground and walls. CONTROL: the kept shade, one for all normals.
 // 23. The kept sky of a surface on screen (ScreenSky through screen_sky.cs_6_5.hlsl) at two pixels a bounce texel: of a texel of its own
@@ -6029,76 +6028,6 @@ int main(int argc, char** argv) {
       const bool holds = same == 2 && caught;
       std::printf("%s 20 a texel's surface: %zu of 2 frames the bits of the form with every load; CONTROL no texel planar: %s\n", holds ? "PASS" : "FAIL", same,
                   caught ? "other bits" : "the same (no case)");
-      if (!holds) ++failures;
-    }
-
-    // 21's torches: bounce texels of 2 x 2 pixels, the picture a pixel to the right since last frame. A texel's own pixel was then the
-    // first of the texel beside it, whose middle pixel showed the same ground, or a surface 10 m under it.
-    {
-      const Change across_edge = {"rt_path.hlsli",
-                                  {{"      if (HistoryDepthMatches(KeptPosition(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), position.xyz)) {\n", "      {\n"}}};
-      std::array<Pass, 2> passes;
-      for (size_t index = 0; index < passes.size(); ++index) {
-        changes->change = (index == 0) ? nullptr : &across_edge;
-        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"TORCHES_IN_BOUNCE", L"REUSE"}, &passes[index]));
-      }
-      changes->change = nullptr;
-      Matrix moved = down;
-      for (size_t component = 0; component < 4; ++component) moved[0][component] += 2.f / WIDTH * moved[3][component];
-      const std::vector<std::array<uint16_t, 4>> shares(places.size(), {DirectX::PackedVector::XMConvertFloatToHalf(1.f), DirectX::PackedVector::XMConvertFloatToHalf(2.f),
-                                                                        DirectX::PackedVector::XMConvertFloatToHalf(3.f), DirectX::PackedVector::XMConvertFloatToHalf(CAMERA_HEIGHT)});
-      const Texels up(places.size(), {0.f, 1.f, 0.f, 0.f});
-      const Texels nothing(places.size(), {0.f, 0.f, 0.f, 0.f});
-      const ComPtr<ID3D12Resource> previous = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-      const ComPtr<ID3D12Resource> samples = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-      const ComPtr<ID3D12Resource> data = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
-      const ComPtr<ID3D12Resource> bounce = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
-      const ComPtr<ID3D12Resource> ratio = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
-      fill(positions.Get(), places.data(), 16);
-      fill(sun_texture.Get(), sun.data(), 16);
-      fill(normal_texture.Get(), up.data(), 16);
-      fill(samples.Get(), nothing.data(), 16);
-      fill(data.Get(), nothing.data(), 16);
-      CHECK(execute());
-      // The texels whose share began anew.
-      const auto anew = [&](Pass* pass, bool other_surface) -> std::optional<size_t> {
-        Texels last = places;
-        for (size_t index = 0; index < last.size(); ++index) {
-          const size_t x = index % WIDTH;
-          if (x > 0) last[index] = places[index - 1];
-          if (other_surface && x % 2 == 1) last[index] = {2.f * places[index][0], -CAMERA_HEIGHT, 2.f * places[index][2], 2.f * places[index][3]};
-        }
-        fill(previous.Get(), last.data(), 16);
-        fill(ratio.Get(), shares.data(), 8);
-        execute();
-        bind_pass(pass, {{"scene", far_scene.tlas.Get()}, {"positions", positions.Get()}, {"previous_positions", previous.Get()}, {"sun", sun_texture.Get()},
-                         {"surface_origins", positions.Get()}, {"surface_normal", normal_texture.Get()}, {"reuse_samples", samples.Get()}, {"reuse_data", data.Get()},
-                         {"bounce", bounce.Get()}, {"light_ratio", ratio.Get()}});
-        set_uint(pass, "Settings", "width", WIDTH);
-        set_uint(pass, "Settings", "height", HEIGHT);
-        set_uint(pass, "Settings", "frame", 1);
-        set_uint(pass, "Paths", "bounce_width", WIDTH / 2);
-        set_uint(pass, "Paths", "bounce_height", HEIGHT / 2);
-        set_uint(pass, "Paths", "bounce_scale", 2);
-        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_HISTORY_VALID);
-        set_uint(pass, "Paths", "lights_in_bounce", 3u | 32u);  // LIGHTS_RATIO_MODE | LIGHTS_RATIO_VALID
-        set_constant(pass, "Paths", "previous_view_projection", moved.data(), sizeof(moved));
-        if (!dispatch(pass, WIDTH / 2, HEIGHT / 2)) return std::nullopt;
-        const std::vector<uint8_t> texels = read(ratio.Get(), 8);
-        size_t count = 0;
-        for (uint32_t y = 0; y < HEIGHT / 2; ++y) {
-          for (uint32_t x = 0; x + 1 < WIDTH / 2; ++x) count += (half_at(texels, (size_t{y} * WIDTH + x) * 4 + 2) == 1.0) ? 1 : 0;
-        }
-        return count;
-      };
-      const size_t all = size_t{WIDTH / 2 - 1} * (HEIGHT / 2);
-      const std::optional<size_t> other = anew(&passes[0], true);
-      const std::optional<size_t> own = anew(&passes[0], false);
-      const std::optional<size_t> control = anew(&passes[1], true);
-      CHECK(other && own && control);
-      const bool holds = *other == all && *own == 0 && *control == 0;
-      std::printf("%s 21 the torches' kept share: begins anew at %zu of %zu texels whose history is another surface's, at %zu on their own; CONTROL %zu\n",
-                  holds ? "PASS" : "FAIL", *other, all, *own, *control);
       if (!holds) ++failures;
     }
 

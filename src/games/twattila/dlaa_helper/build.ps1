@@ -175,8 +175,7 @@ Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE -Fh "$out\rt_reuse.h" -Vn RT_R
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REUSE -D OPACITY_MICROMAPS -Fh "$out\rt_reuse_omm.h" -Vn RT_REUSE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_RESERVOIR -Fh "$out\rt_reflect_reservoir.h" -Vn RT_REFLECT_RESERVOIR "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMAPS -Fh "$out\rt_reflect_reservoir_omm.h" -Vn RT_REFLECT_RESERVOIR_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-# Builds used only with their switches (the builds above stay as without them): Torch and Fire Light in the Light Bounce
-# (TORCHES_IN_BOUNCE: the reuse with a local light's sample a bounce texel, the local lights' trace that leaves them to it)
+# Builds used only with their switches (the builds above stay as without them):
 # Lean Reuse (REUSE_LEAN: the reuse's neighbours with fewer fetches), Near Reuse (REUSE_NEAR: fewer, nearer neighbours),
 # the reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same
 # picture in fewer registers; Balanced ReSTIR Light's Raytraced reuse
@@ -187,10 +186,8 @@ DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MIC
 # that asks (rt_d3d12.hpp rows_twins_), so every other build stays hab's code.
 # RENODX_TW_REFERENCE_BUILD set: ReSTIR GI's test switches' too (REUSE_TESTS: the paths and the
 # reuse with PT DI step 2's suspects and bias correction, rt_path.hlsli REUSE_SUSPECTS; tests only, a player's helper has none).
-$variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REUSE_LIGHTS'), @('rt_lights', 'TORCHES_IN_BOUNCE', 'rt_lights_bounce', 'RT_LIGHTS_BOUNCE'),
-              @('rt_path', 'REUSE_LEAN REUSE', 'rt_reuse_lean', 'RT_REUSE_LEAN'), @('rt_path', 'REUSE_NEAR REUSE', 'rt_reuse_near', 'RT_REUSE_NEAR'),
+$variants = @(@('rt_path', 'REUSE_LEAN REUSE', 'rt_reuse_lean', 'RT_REUSE_LEAN'), @('rt_path', 'REUSE_NEAR REUSE', 'rt_reuse_near', 'RT_REUSE_NEAR'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced', 'RT_REUSE_BALANCED_RAYTRACED'),
-              @('rt_path', 'REUSE_BALANCED_RAYTRACED TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights_balanced_raytraced', 'RT_REUSE_LIGHTS_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced', 'RT_REUSE_LEAN_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced', 'RT_REUSE_NEAR_BALANCED_RAYTRACED'),
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one', 'RT_REFLECT_ONE'), @('rt_path', 'PATH_ONE_SAMPLE', 'rt_path_one', 'RT_PATH_ONE'),
@@ -219,10 +216,9 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
 }
 foreach ($variant in $variants) {
   $defines = $variant[1].Split(' ') | ForEach-Object { '-D', $_ }
-  $path_regir = if ($variant[0] -eq 'rt_path') { $regir } else { @() }  # rt_lights_bounce today's (its twin below)
-  $compile = if ($variant[0] -eq 'rt_path' -and $defines -notcontains 'REUSE') { 'DxcHits' } else { 'Dxc' }  # the reuse lights no hit
-  & $compile -nologo -T cs_6_5 -E main -O3 @defines @path_regir -Fh "$out\$($variant[2]).h" -Vn $variant[3] "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
-  & $compile -nologo -T cs_6_9 -E main -O3 @defines @path_regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[2])_omm.h" -Vn "$($variant[3])_OMM" "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
+  $compile = if ($defines -notcontains 'REUSE') { 'DxcHits' } else { 'Dxc' }  # the reuse lights no hit
+  & $compile -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($variant[2]).h" -Vn $variant[3] "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
+  & $compile -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[2])_omm.h" -Vn "$($variant[3])_OMM" "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
 }
 # RENODX_TW_PATH_PROBE_BUILD set: the paths' probe build too (rt_path.hlsli ProbeTexel, tests only; a player's helper has none).
 # With RTXDI (the unified mode's builds), its UNIFIED_PT twin rt_path_probe_unified: the probe frame in the mode's GI
@@ -249,8 +245,8 @@ if (($env:RENODX_TW_CONTROL_DEFINES -split ' ') -contains 'UNIFIED_PT_CONTROL') 
 }
 # The unified mode's primary (RTXDI builds: the mode needs its DI; U2's verdict, ATN 12-06 / 12-08 Q25): rt_pt_primary
 # (rt_pt_primary.cs_6_5.hlsl; rt_di_initial's pass after it: bridge v34 packs the light surface after the trace) in the
-# lights' four permutations (rt_lights_di's), each with its OMM twin.
-$pt_lights = @(@('', ''), @('_torch', 'TORCH_IRRADIANCE'), @('_bounce', 'TORCHES_IN_BOUNCE'), @('_bounce_torch', 'TORCHES_IN_BOUNCE TORCH_IRRADIANCE'))
+# lights' two forms (rt_lights_di's), each with its OMM twin.
+$pt_lights = @(@('', ''), @('_torch', 'TORCH_IRRADIANCE'))
 Remove-Item "$out\rt_pt_primary_*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   $pt_stems = @()
@@ -410,7 +406,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
 # Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_MIPS and LIGHT_POWER_TILES builds, rt_regir_presample), the sky's tiles (rt_sky_tiles), rt_lights'
 # twins with its T1 (TORCH_IRRADIANCE) and rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local
 # memory from every SHaRC update).
-Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_sky_tiles.h", "$out\rt_smoke_light*.h", "$out\rt_fog_march*.h", "$out\rt_fog_cells_*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_sky_tiles.h", "$out\rt_smoke_light*.h", "$out\rt_fog_march*.h", "$out\rt_fog_cells_*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce*.h", "$out\rt_lights_di_bounce*.h", "$out\rt_reuse_lights*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
@@ -445,8 +441,6 @@ if ($rtxdi_found) {
   }
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -Fh "$out\rt_lights_torch.h" -Vn RT_LIGHTS_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D TORCH_IRRADIANCE -D OPACITY_MICROMAPS -Fh "$out\rt_lights_torch_omm.h" -Vn RT_LIGHTS_TORCH_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -Fh "$out\rt_lights_bounce_torch.h" -Vn RT_LIGHTS_BOUNCE_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_9 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -D OPACITY_MICROMAPS -Fh "$out\rt_lights_bounce_torch_omm.h" -Vn RT_LIGHTS_BOUNCE_TORCH_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   if ($sharc_flags) {
     DxcSharc rt_sharc_update rt_sharc_update_regir RT_SHARC_UPDATE_REGIR -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir -D RTXPT_SKIP_NEEAT_FEEDBACK=1 -D RTXPT_NEE_FULL_SAMPLE_COUNT=1
     $depth_3_defines = $sharc_depth_3.Split(' ') | ForEach-Object { '-D', $_ }
@@ -467,8 +461,7 @@ foreach ($variant in $compatible) {
 # The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
 # twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near /
 # Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of Balanced Raytraced (the mode's
-# reuse traces both ways either way, rt_path.hlsli REUSE_SUSPECTS: the same bytes, R-1895) or of
-# rt_reuse_lights* (Torch and Fire Light in the Light Bounce: the hybrid's GI runs those frames), SHaRC's, SER's or the
+# reuse traces both ways either way, rt_path.hlsli REUSE_SUSPECTS: the same bytes, R-1895), SHaRC's, SER's or the
 # tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary. Part 1's twins were byte-equal
 # to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks differ where they compile in: the path twins'
 # items 3 (temporal and B6 cuts), 5, 6, 9; the reuse twins' 3 (spatial cuts) and 4; both 10 and R-1812 (RTXDI GI Basic,
@@ -487,8 +480,7 @@ if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D UNIFIED_PT -D REUSE_BOIL -Fh "$out\rt_reuse_boil_unified.h" -Vn RT_REUSE_BOIL_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # Path-Traced Torch Light (PT DI step 4c): rt_lights' LIGHTS_DI build (the tiles' members, the DI pixels' words), its
-# twin with T1 (rt_lights_di_torch), both with Torch and Fire Shadows from the Light Bounce (rt_lights_di_bounce,
-# rt_lights_di_bounce_torch), and the DI passes (PATH_DI: rt_di_initial, rt_di_temporal, rt_di_spatial, rt_di_shade),
+# twin with T1 (rt_lights_di_torch), and the DI passes (PATH_DI: rt_di_initial, rt_di_temporal, rt_di_spatial, rt_di_shade),
 # each with its OMM twin. The passes' files are plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here,
 # without RTXDI's include path (rt_path_ser.lib_6_9.hlsl's way). The initial samples' and the reuse passes' rays are RTXDI's
 # conservative ones, the shading's exact (DI_CONSERVATIVE, rt_di_surface.hlsli) [NV: RTXDI FullSample
@@ -496,8 +488,6 @@ if ($rtxdi_found) {
 # light in two parts without the material's colours (R-2412). rt_di_gradient: how much the torches' light changed, for its history
 # confidence (R-2760; rt_di_confidence.hlsl, with NRD's builds below).
 $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'), @('rt_lights.cs_6_5', 'LIGHTS_DI TORCH_IRRADIANCE', 'rt_lights_di_torch', 'RT_LIGHTS_DI_TORCH'),
-               @('rt_lights.cs_6_5', 'LIGHTS_DI TORCHES_IN_BOUNCE', 'rt_lights_di_bounce', 'RT_LIGHTS_DI_BOUNCE'),
-               @('rt_lights.cs_6_5', 'LIGHTS_DI TORCHES_IN_BOUNCE TORCH_IRRADIANCE', 'rt_lights_di_bounce_torch', 'RT_LIGHTS_DI_BOUNCE_TORCH'),
                @('rt_di_initial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_initial', 'RT_DI_INITIAL'),
                @('rt_di_temporal', 'PATH_DI DI_CONSERVATIVE', 'rt_di_temporal', 'RT_DI_TEMPORAL'),
                @('rt_di_spatial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_spatial', 'RT_DI_SPATIAL'),

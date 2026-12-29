@@ -378,9 +378,6 @@ struct RaySliders {
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float bounce_history = 0.f;  // Bounce history check: 0 Default, 1 RTXDI, 2 kajiya
-  float lights_in_bounce = 0.f;
-  float light_ratio = 0.f;
-  float light_ratio_follow = 0.f;
   float path_torch_light = 0.f;
   float path_ambient = 0.f;
   float path_kept_cube = 0.f;
@@ -476,11 +473,6 @@ twattila::rt_scene::Settings RaySettings() {
   rays.reuse_lean = rays.path_tracing && on(rows.reuse_lean);
   rays.reuse_near = rays.path_tracing && on(rows.reuse_near);
   rays.bounce_history = count(rows.bounce_history, 0, 2);
-  // Torch and Fire Light / Shadows from Path Tracing (Attila's keys; rt_core.hpp Settings::lights_in_bounce, light_ratio).
-  rays.lights_in_bounce = on(rows.lights_in_bounce);
-  rays.light_ratio = on(rows.light_ratio);
-  // Torch Shadows Follow the Camera (Attila's key; rt_core's RT_PATH_RATIO_FOLLOW, with the shadows from path tracing).
-  rays.light_ratio_follow = on(rows.light_ratio_follow);
   // Torch Light in Path-Traced GI (Attila's key; rt_core's RT_PATH_TORCH_LIGHT).
   rays.path_torch_light = on(rows.path_torch_light);
   rays.path_ser = on(rows.path_ser);
@@ -762,9 +754,6 @@ const Values RAYS_RESET = {
     {"RayTracedReuseLean", 1.f},
     {"RayTracedReuseNear", 1.f},
     {"RayTracedBounceHistory", 0.f},
-    {"RayTracedLightsInBounce", 0.f},
-    {"RayTracedLightShadowRatio", 0.f},
-    {"RayTracedLightRatioFollow", 0.f},
     {"RayTracedPathTorchLight", 0.f},
     {"RayTracedPathKeptCube", 0.f},
     {"RayTracedPathSer", 0.f},
@@ -2428,19 +2417,6 @@ void BuildRuntimeData() {
                  "How bounce light checks what it kept from past frames.\n"
                  "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it.",
                  paths),
-      // Attila's torch rows from Path Tracing (graphics_page.hpp's): with Ray-traced point light shadows on.
-      ray_choice("RayTracedLightsInBounce", &rt_sliders.lights_in_bounce, 0.f, "Torch and fire light from path tracing (Experimental)", off_on,
-                 "Torches and fires lit by the path-traced Global Illumination instead of their own shadow rays: faster with many fires.\n"
-                 "Noisier (most at Half resolution), without the torches' highlights; follows the Global Illumination's strength.",
-                 [paths] { return paths() && rt_sliders.local_lights != 0.f; }),
-      ray_choice("RayTracedLightShadowRatio", &rt_sliders.light_ratio, 0.f, "Torch and fire shadows from path tracing (Experimental)", off_on,
-                 "The torches' and fires' own light, their shadows from the path-traced Global Illumination instead of their own\n"
-                 "rays: faster with many fires. Softer shadows that follow moving units a little later; 32 fires at most.",
-                 [paths] { return paths() && rt_sliders.local_lights != 0.f; }),
-      ray_choice("RayTracedLightRatioFollow", &rt_sliders.light_ratio_follow, 0.f, "Torch shadows follow the camera (Experimental)", off_on,
-                 "Those torch and fire shadows trail less behind a moving camera. Best at Half resolution and with\n"
-                 "Ray Reconstruction; at Full resolution without it a little noisier.",
-                 [paths] { return paths() && rt_sliders.local_lights != 0.f; }, [] { return rt_sliders.light_ratio != 0.f; }),
       ray_choice("RayTracedPathTorchLight", &rt_sliders.path_torch_light, 0.f, "Torch light in path-traced GI (Experimental)", off_on,
                  "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
                  "around fires. Costs more with many fires.",

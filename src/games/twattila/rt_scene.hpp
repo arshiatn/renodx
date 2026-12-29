@@ -164,11 +164,7 @@ struct Sliders {
   float bounce_history = 0.f;  // Bounce History Check: 0 Default (RTXDI's form), 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
-  // Torch and Fire Light / Shadows from Path Tracing (graphics_page.hpp Bindings::lights_in_bounce, light_ratio).
-  float lights_in_bounce = 0.f;
-  float light_ratio = 0.f;
-  float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
-  float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
+  float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = TORCH_DI_DEFAULT;  // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float keep_last_scene = 1.f;     // Keep Last Frame's Scene (the same hosts' row after it)
@@ -354,11 +350,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   // Real torches: where the helper lights them.
   const bool torch_real = sliders.torch_light == 0.f && (sliders.torch_di != 0.f || unified);
 #endif
-  // Torch and Fire Light / Shadows from Path Tracing: beside Path-Traced Torch Light, which lights and shadows every torch, both rest
-  // (their rows are grey then: graphics_page.hpp); nor in the unified mode, whose torches are ReSTIR DI's alone.
-  const bool torches_by_paths = !one_ray && sliders.torch_di == 0.f && !restir_pt;
-  const bool lights_in_bounce = torches_by_paths && sliders.lights_in_bounce != 0.f;
-  const bool light_ratio = torches_by_paths && sliders.light_ratio != 0.f;
   const auto rays_of = [density](float on) { return (on != 0.f) ? density : 1u; };
   // Smoke Light's step: the row's own, or what the helper calls Auto on this card (0 until its first trace said so).
   uint32_t smoke_light = 0;
@@ -441,12 +432,12 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // its paths know no other torch light [NV: RTXDI FullSample App/SceneRenderer.cpp:1476: every light, every frame].
       .local_lights = (sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa) || unified,
 #if defined(RT_LIGHT_LIST)
-      // Torches on surfaces by rays are NVIDIA's alone here: Path-Traced Torch Light, or ReSTIR PT (or, while they exist, the two rows
-      // from Path Tracing). Off, the game lights them itself; fog and smoke keep theirs.
-      .torches_on_surfaces = sliders.torch_di != 0.f || unified || ((lights_in_bounce || light_ratio) && PathsTraced(sliders) && bounce),
+      // Torches on surfaces by rays are NVIDIA's alone here: Path-Traced Torch Light, or ReSTIR PT. Off, the game lights them itself; fog
+      // and smoke keep theirs.
+      .torches_on_surfaces = sliders.torch_di != 0.f || unified,
       .light_count = dlaa_bridge::RT_ALL_LIGHTS,  // the nearest, for the smoke and the stand-in (dlaa_helper rt_d3d12.hpp EnsureDi)
       .light_range = 0.f,
-      .all_lights = !(light_ratio && PathsTraced(sliders) && bounce),  // [NV: RTXDI FullSample SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame]
+      .all_lights = true,  // [NV: RTXDI FullSample SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame]
 #else
       .light_count = dlaa_bridge::RT_MAX_LIGHTS << std::clamp(static_cast<int>(sliders.light_count), 0, 2),
       .light_range = sliders.light_range,
@@ -484,9 +475,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
 #endif
-      .lights_in_bounce = lights_in_bounce,
-      .light_ratio = light_ratio,
-      .light_ratio_follow = sliders.light_ratio_follow != 0.f && !restir_pt,
       // NVIDIA's one ray lights every hit with a lamp, whatever the paths' row says [NV: RTXPT IntroHitLighting.hlsli:53-81]. The row is a
       // part of ReSTIR PT too: of the reflections' own rays beside it, and of the paths that stand in for it until it runs.
       .path_torch_light = sliders.path_torch_light != 0.f || one_ray || unified,
@@ -2244,8 +2232,7 @@ inline bool DrawnLightTraced() {
   if (!(drawn[3] > 0.f)) return false;
   auto& runtime = internal::runtime;
   const std::shared_lock lock(runtime.mutex);
-  const auto& bound = (runtime.traced_frame == runtime.frame ? runtime.lights : runtime.bounced_lights);
-  return std::ranges::any_of(bound, [&](const std::array<float, 4>& light) {
+  return runtime.traced_frame == runtime.frame && std::ranges::any_of(runtime.lights, [&](const std::array<float, 4>& light) {
     const float x = light[0] - drawn[0];
     const float y = light[1] - drawn[1];
     const float z = light[2] - drawn[2];

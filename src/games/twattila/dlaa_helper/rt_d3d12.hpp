@@ -146,8 +146,6 @@
 #include "rt_fog.h"               // dxc -Fh (build.ps1)
 #include "rt_lights.h"            // dxc -Fh (build.ps1)
 #include "rt_lights_omm.h"        // dxc -Fh (build.ps1)
-#include "rt_lights_bounce.h"     // dxc -Fh (build.ps1)
-#include "rt_lights_bounce_omm.h" // dxc -Fh (build.ps1)
 #include "rt_fog_omm.h"           // dxc -Fh (build.ps1)
 #include "rt_path.h"              // dxc -Fh (build.ps1)
 #include "rt_path_omm.h"          // dxc -Fh (build.ps1)
@@ -175,8 +173,6 @@
 #include "rt_reflect_one_omm.h"   // dxc -Fh (build.ps1)
 #include "rt_reuse.h"             // dxc -Fh (build.ps1)
 #include "rt_reuse_omm.h"         // dxc -Fh (build.ps1)
-#include "rt_reuse_lights.h"      // dxc -Fh (build.ps1)
-#include "rt_reuse_lights_omm.h"  // dxc -Fh (build.ps1)
 #include "rt_reuse_lean.h"        // dxc -Fh (build.ps1)
 #include "rt_reuse_lean_omm.h"    // dxc -Fh (build.ps1)
 #include "rt_reuse_near.h"        // dxc -Fh (build.ps1)
@@ -189,8 +185,6 @@
 #include "rt_reflect_reservoir_graze_omm.h" // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced_raytraced.h"              // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced_raytraced_omm.h"          // dxc -Fh (build.ps1)
-#include "rt_reuse_lights_balanced_raytraced.h"       // dxc -Fh (build.ps1)
-#include "rt_reuse_lights_balanced_raytraced_omm.h"   // dxc -Fh (build.ps1)
 #include "rt_reuse_lean_balanced_raytraced.h"         // dxc -Fh (build.ps1)
 #include "rt_reuse_lean_balanced_raytraced_omm.h"     // dxc -Fh (build.ps1)
 #include "rt_reuse_near_balanced_raytraced.h"         // dxc -Fh (build.ps1)
@@ -348,8 +342,6 @@
 #include "rt_light_power_mips.h"
 #include "rt_light_power_mips_5.h"
 #include "rt_light_power_tiles.h"
-#include "rt_lights_bounce_torch.h"
-#include "rt_lights_bounce_torch_omm.h"
 #include "rt_lights_torch.h"
 #include "rt_lights_torch_omm.h"
 #include "rt_regir_presample.h"
@@ -393,10 +385,6 @@
 #include "rt_lights_di_omm.h"
 #include "rt_lights_di_torch.h"
 #include "rt_lights_di_torch_omm.h"
-#include "rt_lights_di_bounce.h"
-#include "rt_lights_di_bounce_omm.h"
-#include "rt_lights_di_bounce_torch.h"
-#include "rt_lights_di_bounce_torch_omm.h"
 #define RENODX_RTXDI_DI 1
 #endif
 // NVIDIA's NRD on the torches' light and the paths' in one denoiser (R-2412, RtScene12::RunPair).
@@ -467,10 +455,6 @@
 // Not in the CONTROL build (UNIFIED_PT_CONTROL's test route).
 #if defined(RENODX_RTXDI_DI) && !defined(UNIFIED_PT_CONTROL)
 #include "rt_pt_primary_a.h"
-#include "rt_pt_primary_a_bounce.h"
-#include "rt_pt_primary_a_bounce_omm.h"
-#include "rt_pt_primary_a_bounce_torch.h"
-#include "rt_pt_primary_a_bounce_torch_omm.h"
 #include "rt_pt_primary_a_omm.h"
 #include "rt_pt_primary_a_torch.h"
 #include "rt_pt_primary_a_torch_omm.h"
@@ -2100,8 +2084,6 @@ class RtScene12 {
       add_query_ahead(RT_FOG, RT_FOG_OMM);
       add_query_ahead(RT_LIGHTS, RT_LIGHTS_OMM);
       add_ahead((dxr12_ && QUERY_TWINS) ? std::span<const unsigned char>(RT_CACHE_FILL_OMM) : std::span<const unsigned char>(RT_CACHE_FILL));
-      add_query_ahead(RT_REUSE_LIGHTS, RT_REUSE_LIGHTS_OMM);
-      add_query_ahead(RT_LIGHTS_BOUNCE, RT_LIGHTS_BOUNCE_OMM);
       add_query_ahead(RT_AO_HALF, RT_AO_HALF_OMM);
       add_query_ahead(RT_REUSE_LEAN, RT_REUSE_LEAN_OMM);
       add_query_ahead(RT_REUSE_NEAR, RT_REUSE_NEAR_OMM);
@@ -2123,7 +2105,6 @@ class RtScene12 {
       add_ahead(RT_REGIR_PRESAMPLE);
       add_ahead(RT_SKY_TILES);
       add_query_ahead(RT_LIGHTS_TORCH, RT_LIGHTS_TORCH_OMM);
-      add_query_ahead(RT_LIGHTS_BOUNCE_TORCH, RT_LIGHTS_BOUNCE_TORCH_OMM);
       add_query_ahead(RT_SMOKE_LIGHT, RT_SMOKE_LIGHT_OMM);
       add_query_ahead(RT_FOG_MARCH, RT_FOG_MARCH_OMM);
       add_query_ahead(RT_FOG_CELLS_PICK, RT_FOG_CELLS_PICK_OMM);
@@ -2134,8 +2115,6 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
       add_query_ahead(RT_LIGHTS_DI, RT_LIGHTS_DI_OMM);
       add_query_ahead(RT_LIGHTS_DI_TORCH, RT_LIGHTS_DI_TORCH_OMM);
-      add_query_ahead(RT_LIGHTS_DI_BOUNCE, RT_LIGHTS_DI_BOUNCE_OMM);
-      add_query_ahead(RT_LIGHTS_DI_BOUNCE_TORCH, RT_LIGHTS_DI_BOUNCE_TORCH_OMM);
       add_query_ahead(RT_DI_INITIAL, RT_DI_INITIAL_OMM);
       add_query_ahead(RT_DI_TEMPORAL, RT_DI_TEMPORAL_OMM);
       add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
@@ -2356,14 +2335,6 @@ class RtScene12 {
       probe_note = std::format("\n[TW ray tracing] First-hit probe: {} rays from {}.rays{}.", rays.size(), probe_prefix_,
                                made ? "" : " (off: no list or no memory)");
     }
-    // Torch and Fire Light in the Light Bounce's builds (TORCHES_IN_BOUNCE; none: its rows do nothing).
-    if (!(dxr12_ ? MakePso(std::data(RT_REUSE_LIGHTS_OMM), std::size(RT_REUSE_LIGHTS_OMM), &reuse_lights_pipeline_)
-                       && MakePso(std::data(RT_LIGHTS_BOUNCE_OMM), std::size(RT_LIGHTS_BOUNCE_OMM), &lights_bounce_pipeline_)
-                 : MakePso(std::data(RT_REUSE_LIGHTS), std::size(RT_REUSE_LIGHTS), &reuse_lights_pipeline_)
-                       && MakePso(std::data(RT_LIGHTS_BOUNCE), std::size(RT_LIGHTS_BOUNCE), &lights_bounce_pipeline_))) {
-      reuse_lights_pipeline_.Reset();
-      lights_bounce_pipeline_.Reset();
-    }
     // RT AO at Half Resolution (NVIDIA)'s passes (R-1994: rt_ao_half with its DXR 1.2 build where Dxr12(), rt_ao_spatial,
     // rt_ao_temporal). None: a request that asks for it runs its own form (the add-on's RT_AMBIENT_QUARTER beside the bit),
     // the failure said on the ready line.
@@ -2407,7 +2378,7 @@ class RtScene12 {
     }
 #endif
     // Balanced ReSTIR Light Raytraced's twins, all or none (none: it runs Basic, the plain builds; the ready line says so).
-    const std::array<BalancedTwin, 4> twins = BalancedTwins();
+    const std::array<BalancedTwin, 3> twins = BalancedTwins();
     bool balanced_made = true;
     for (size_t kind = 0; kind < twins.size(); ++kind) {
       const std::span<const unsigned char> code = (dxr12_ ? twins[kind].code_omm : twins[kind].code);
@@ -2476,13 +2447,9 @@ class RtScene12 {
     if (!MakePso(std::data(RT_SKY_TILES), std::size(RT_SKY_TILES), &sky_tiles_pipeline_)) {
       sky_tiles_pipeline_.Reset();
     }
-    if (!(dxr12_ ? MakePso(std::data(RT_LIGHTS_TORCH_OMM), std::size(RT_LIGHTS_TORCH_OMM), &lights_torch_pipelines_[0])
-                       && MakePso(std::data(RT_LIGHTS_BOUNCE_TORCH_OMM), std::size(RT_LIGHTS_BOUNCE_TORCH_OMM), &lights_torch_pipelines_[1])
-                 : MakePso(std::data(RT_LIGHTS_TORCH), std::size(RT_LIGHTS_TORCH), &lights_torch_pipelines_[0])
-                       && MakePso(std::data(RT_LIGHTS_BOUNCE_TORCH), std::size(RT_LIGHTS_BOUNCE_TORCH), &lights_torch_pipelines_[1]))) {
-      for (ComPtr<ID3D12PipelineState>& state : lights_torch_pipelines_) {
-        state.Reset();
-      }
+    if (!(dxr12_ ? MakePso(std::data(RT_LIGHTS_TORCH_OMM), std::size(RT_LIGHTS_TORCH_OMM), &lights_torch_pipeline_)
+                 : MakePso(std::data(RT_LIGHTS_TORCH), std::size(RT_LIGHTS_TORCH), &lights_torch_pipeline_))) {
+      lights_torch_pipeline_.Reset();
     }
 #if defined(RENODX_SHARC)
     // rt_sharc_update's twin with T2 (none: the update keeps LocalLights' torch light while the paths take T2).
@@ -2500,11 +2467,9 @@ class RtScene12 {
       std::span<const unsigned char> code_omm;
       ComPtr<ID3D12PipelineState>* state;
     };
-    const std::array<DiBuild, 8> di_builds = {{
+    const std::array<DiBuild, 6> di_builds = {{
         {.code = RT_LIGHTS_DI, .code_omm = RT_LIGHTS_DI_OMM, .state = &lights_di_pipelines_[0]},
         {.code = RT_LIGHTS_DI_TORCH, .code_omm = RT_LIGHTS_DI_TORCH_OMM, .state = &lights_di_pipelines_[1]},
-        {.code = RT_LIGHTS_DI_BOUNCE, .code_omm = RT_LIGHTS_DI_BOUNCE_OMM, .state = &lights_di_pipelines_[2]},
-        {.code = RT_LIGHTS_DI_BOUNCE_TORCH, .code_omm = RT_LIGHTS_DI_BOUNCE_TORCH_OMM, .state = &lights_di_pipelines_[3]},
         {.code = RT_DI_INITIAL, .code_omm = RT_DI_INITIAL_OMM, .state = &di_initial_pipeline_},
         {.code = RT_DI_TEMPORAL, .code_omm = RT_DI_TEMPORAL_OMM, .state = &di_temporal_pipeline_},
         {.code = RT_DI_SPATIAL, .code_omm = RT_DI_SPATIAL_OMM, .state = &di_spatial_pipeline_},
@@ -3484,7 +3449,6 @@ class RtScene12 {
     body_table_ = {.scene = body_table_.scene};  // the meshes stay, and each knows the number of the scene it was last in (MeshPlaces)
     body_answers_.Reset();
     own_sky_ = {};
-    light_ratio_ = {};
     shine_sample_.Reset();
     shine_kept_ = {};
     reflect_samples_ = {};
@@ -3942,15 +3906,11 @@ class RtScene12 {
         std::pair{"kept_copy_wanted", &RtScene12::kept_copy_wanted_},
         std::pair{"kept_copy_frame", &RtScene12::kept_copy_frame_},
         std::pair{"reuse_frame", &RtScene12::reuse_frame_},
-        std::pair{"reuse_lights_mode", &RtScene12::reuse_lights_mode_},
         std::pair{"reuse_parity", &RtScene12::reuse_parity_},
         std::pair{"reuse_size", &RtScene12::reuse_size_},
         std::pair{"sky_frame", &RtScene12::sky_frame_},
         std::pair{"sky_parity", &RtScene12::sky_parity_},
         std::pair{"sky_size", &RtScene12::sky_size_},
-        std::pair{"ratio_parity", &RtScene12::ratio_parity_},
-        std::pair{"ratio_frame", &RtScene12::ratio_frame_},
-        std::pair{"ratio_size", &RtScene12::ratio_size_},
         std::pair{"reflect_frame", &RtScene12::reflect_frame_},
         std::pair{"reflect_parity", &RtScene12::reflect_parity_},
         std::pair{"reflect_size", &RtScene12::reflect_size_},
@@ -4044,8 +4004,6 @@ class RtScene12 {
         history("reuse_surface_1", [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }, HISTORY_REUSE, BY_BOUNCE, {"reuse_parity"}),
         history("own_sky_0", [](RtScene12* scene) { return std::addressof(scene->own_sky_[0]); }, HISTORY_SKY, BY_BOUNCE, {"sky_parity"}),
         history("own_sky_1", [](RtScene12* scene) { return std::addressof(scene->own_sky_[1]); }, HISTORY_SKY, BY_BOUNCE, {"sky_parity"}),
-        history("light_ratio_0", [](RtScene12* scene) { return std::addressof(scene->light_ratio_[0]); }, HISTORY_RATIO, BY_BOUNCE, {"ratio_parity"}),
-        history("light_ratio_1", [](RtScene12* scene) { return std::addressof(scene->light_ratio_[1]); }, HISTORY_RATIO, BY_BOUNCE, {"ratio_parity"}),
         history("reflect_samples_0", [](RtScene12* scene) { return std::addressof(scene->reflect_samples_[0]); }, HISTORY_REFLECT, BY_REFLECTIONS,
                 {"reflect_parity"}),
         history("reflect_samples_1", [](RtScene12* scene) { return std::addressof(scene->reflect_samples_[1]); }, HISTORY_REFLECT, BY_REFLECTIONS,
@@ -4181,7 +4139,6 @@ class RtScene12 {
         nrd("nrd_occlusion_normal_roughness", NRD_OCCLUSION_NORMAL_ROUGHNESS),
         nrd("nrd_occlusion_signal", NRD_OCCLUSION_SIGNAL),
         UseName{"own_sky", OWN_SKY, [](RtScene12* scene) { return scene->own_sky_.data(); }, 2},
-        UseName{"light_ratio", LIGHT_RATIO, [](RtScene12* scene) { return scene->light_ratio_.data(); }, 2},
         UseName{"shine_sample", SHINE_SAMPLE, [](RtScene12* scene) { return std::addressof(scene->shine_sample_); }},
         UseName{"reuse_surface_0", SURFACE_ORIGIN, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
         UseName{"reuse_surface_1", SURFACE_NORMAL, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }},
@@ -4675,10 +4632,10 @@ class RtScene12 {
     std::string layout_report;  // the fields that start at their first value
     for (const auto& [name, value] : FieldSpans()) {
       // Those of the histories left out above.
-      constexpr std::array<std::string_view, 34> PER_PIXEL = {
+      constexpr std::array<std::string_view, 30> PER_PIXEL = {
           "ambient_view_projection", "ambient_frame", "ambient_parity", "lights_frame", "lights_mode_traced", "copied_slice", "previous_positions_slice",
-          "trace_positions_slice", "water_frame", "path_ambient_frame", "kept_copy_wanted", "kept_copy_frame", "reuse_frame", "reuse_lights_mode",
-          "reuse_parity", "reuse_size", "sky_frame", "sky_parity", "sky_size", "ratio_parity", "ratio_frame", "ratio_size", "reflect_frame", "reflect_parity",
+          "trace_positions_slice", "water_frame", "path_ambient_frame", "kept_copy_wanted", "kept_copy_frame", "reuse_frame",
+          "reuse_parity", "reuse_size", "sky_frame", "sky_parity", "sky_size", "reflect_frame", "reflect_parity",
           "reflect_size", "paths_frame", "copied_frame", "paths_copied_frame", "light_frame", "specular_frame", "sun_traced_frame", "history_valid",
           "specular_history_valid", "history_used"};
       if (playback_.inputs_at_render.has_value() && std::ranges::find(PER_PIXEL, std::string_view(name)) != PER_PIXEL.end()) continue;
@@ -7164,7 +7121,7 @@ class RtScene12 {
     // While Torch Light in PT GI's T1 is held (asked within HISTORY_FRAMES), or a loaded recording's request asks it (a
     // lab swaps a config's stems right after the load, before T1 exists: R-883 S4), rt_lights' twins run in its place: a
     // swap of it would measure the twin on both sides. Lab jobs that swap rt_lights keep bit 27 clear (the twins are no stems).
-    if (stem == "rt_lights" && !code.empty() && lights_torch_pipelines_[0] && (torch_irradiance_ || playback_.torch_light)) {
+    if (stem == "rt_lights" && !code.empty() && lights_torch_pipeline_ && (torch_irradiance_ || playback_.torch_light)) {
       *why = "rt_lights' twins (rt_lights_torch) run in its place while Torch Light in PT GI (bit 27) is on";
       return false;
     }
@@ -7590,7 +7547,7 @@ class RtScene12 {
     std::string_view without = "the hybrid runs";  // what a failure leaves, for the log
     [[nodiscard]] bool NeverMade() const { return started && pipelines.empty() && !making.valid(); }
   };
-  // The primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's; the torches'
+  // The primary in the lights' permutations at torch_written ? 1 : 0, as rt_lights_di's; the torches'
   // first pick is rt_di_initial's pass after it, in the DI request (d_s8h_1211 2.3).
   // The GI stream's (U3) follow: the last UNIFIED_GI_KERNELS, all or none with the primary's, at
   // unified_set_.pipelines[UNIFIED_PRIMARY_KERNELS + their index]. Paths' twin table (gi_state) finds them by their stem.
@@ -7598,8 +7555,6 @@ class RtScene12 {
   static inline const auto UNIFIED_KERNELS = std::to_array<UnifiedKernel>({
       {.stem = "rt_pt_primary_a", .code = RT_PT_PRIMARY_A, .code_omm = RT_PT_PRIMARY_A_OMM},
       {.stem = "rt_pt_primary_a_torch", .code = RT_PT_PRIMARY_A_TORCH, .code_omm = RT_PT_PRIMARY_A_TORCH_OMM},
-      {.stem = "rt_pt_primary_a_bounce", .code = RT_PT_PRIMARY_A_BOUNCE, .code_omm = RT_PT_PRIMARY_A_BOUNCE_OMM},
-      {.stem = "rt_pt_primary_a_bounce_torch", .code = RT_PT_PRIMARY_A_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_A_BOUNCE_TORCH_OMM},
       {.stem = "rt_path_unified", .code = RT_PATH_UNIFIED, .code_omm = RT_PATH_UNIFIED_OMM},
       {.stem = "rt_path_one_unified", .code = RT_PATH_ONE_UNIFIED, .code_omm = RT_PATH_ONE_UNIFIED_OMM},
       {.stem = "rt_reuse_unified", .code = RT_REUSE_UNIFIED, .code_omm = RT_REUSE_UNIFIED_OMM},
@@ -7608,7 +7563,7 @@ class RtScene12 {
       {.stem = "rt_reuse_compatible_unified", .code = RT_REUSE_COMPATIBLE_UNIFIED, .code_omm = RT_REUSE_COMPATIBLE_UNIFIED_OMM},
       {.stem = "rt_reuse_boil_unified", .code = RT_REUSE_BOIL_UNIFIED},
   });
-  static constexpr size_t UNIFIED_PRIMARY_KERNELS = 4;
+  static constexpr size_t UNIFIED_PRIMARY_KERNELS = 2;
   static constexpr size_t UNIFIED_GI_KERNELS = 7;
   static_assert(UNIFIED_KERNELS.size() == UNIFIED_PRIMARY_KERNELS + UNIFIED_GI_KERNELS);
 #if defined(RENODX_UNIFIED_PT_MODULE)
@@ -7697,8 +7652,7 @@ class RtScene12 {
   // The Light Bounce's and reflections' rt_path_flags bits that follow the content (no row), and those of the denoiser route
   // and its feed (Ray Reconstruction or NRD, the square-root feed, the raw reflections: route events, A10.1). No bit collides
   // between the two request kinds. Their requests' own mode bits (rt_restir_flags, rt_reflection_flags) are mode events.
-  static constexpr uint32_t UNIFIED_PATH_RUNTIME_FLAGS = dlaa_bridge::RT_PATH_LIGHTS_IN_BOUNCE | dlaa_bridge::RT_PATH_LIGHT_RATIO
-                                                         | dlaa_bridge::RT_PATH_RATIO_FOLLOW | dlaa_bridge::RT_PATH_SUN_LIGHT
+  static constexpr uint32_t UNIFIED_PATH_RUNTIME_FLAGS = dlaa_bridge::RT_PATH_SUN_LIGHT
                                                          | dlaa_bridge::RT_REFLECTIONS_LIGHT | dlaa_bridge::RT_REFLECTIONS_FOG
                                                          | dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS;
   static constexpr uint32_t UNIFIED_PATH_ROUTE_FLAGS = dlaa_bridge::RT_PATH_RECONSTRUCTED | dlaa_bridge::RT_PATH_NRD
@@ -8908,7 +8862,6 @@ class RtScene12 {
       NrdSignal* nrd_occlusion = nullptr;
       bool bounce_sh = false;       // the Light Bounce's in SH mode, resolved at the render pixels
       bool bounce_sheets = false;   // its paths let light through the cloth a pixel shows (rt_path.hlsli SeenSheetShare)
-      bool lights_carried = false;  // Torch and Fire Light in the Light Bounce lately: no SH mode
       // The Light Bounce's denoiser in one of its two forms (they share the inputs' descriptors), made when first asked for;
       // null: refused (said by EnsureNrd).
       const auto bounce_denoiser = [&](bool sh) -> NrdSignal* {
@@ -8946,7 +8899,7 @@ class RtScene12 {
       };
 #if defined(RENODX_NRD_PAIR)
       // The pair in its place at the render size: for the unified mode's paths, for any beside torches that wait for them, and for the
-      // hybrid's while its torches are the pair's too, and HISTORY_FRAMES on, as lights_carried below: a denoiser made anew stops a frame for
+      // hybrid's while its torches are the pair's too, and HISTORY_FRAMES on: a denoiser made anew stops a frame for
       // 31 to 191 ms [NV: RTXDI FullSample SceneRenderer.cpp:907-911, :1131-1135, one REBLUR for good, with a light in view or without]
       // [OURS OP-663: gone after HISTORY_FRAMES, for its memory]. Not where the torches went through it alone in this frame already: one
       // run a frame.
@@ -9019,15 +8972,8 @@ class RtScene12 {
           // SH mode (RT_SCENE_BOUNCE_SH) below the render size [NV: NRD README.md:659], with the normals its resolve needs and a
           // light direction that belongs to the light: whether this request's passes write one is known only at them (below),
           // so the last request's answer picks here, and a pick that proves wrong is changed there.
-          // While Torch and Fire Light in the Light Bounce is asked, and HISTORY_FRAMES on (the add-on asks it only in frames
-          // with a light), the NORMAL form: the reuse that carries those lights writes no direction, and each change of form
-          // makes a denoiser anew (31 to 191 ms and an empty history).
-          if ((requested & dlaa_bridge::RT_PATH_LIGHTS_IN_BOUNCE) != 0) {
-            nrd_lights_frame_ = frame;
-          }
-          lights_carried = nrd_lights_frame_ != UINT32_MAX && nrd_lights_frame_ + HISTORY_FRAMES >= frame;
           // AMD's rays leave no direction (the paths' own builds, below).
-          bounce_sh = path_traced && !rrg_runs && !lights_carried && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
+          bounce_sh = path_traced && !rrg_runs && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
                       && shared.rt_bounce_scale > 1 && nrd_direction_written_ && !nrd_bounce_sh_.failed;
           if (NrdSignal& other = (bounce_sh ? nrd_bounce_ : nrd_bounce_sh_); other.denoiser && WaitFor(own_value_)) {
             other.denoiser.reset();
@@ -9532,10 +9478,6 @@ class RtScene12 {
         const std::array<uint32_t, 3> reuse_size = {shared.rt_bounce_width, shared.rt_bounce_height, std::max(shared.rt_bounce_scale, 1u)};
         static const bool reuse_off = GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) != 0;
         const uint32_t light_count = ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0) ? SharedLightCount(shared, version) : 0u;
-        const uint32_t lights_test = LightsInBounceTest();
-        const uint32_t lights_asked = ((requested & dlaa_bridge::RT_PATH_LIGHTS_IN_BOUNCE) != 0)
-                                          ? (((requested & dlaa_bridge::RT_PATH_LIGHT_RATIO) != 0) ? 3u : std::max(lights_test, 1u))
-                                          : lights_test;
         // Half the paths: every second pixel, the others the next frame, filled in by NVIDIA's denoiser (NRD's checkerboard with ReSTIR GI on
         // RTXDI's [NV: RTXDI FullSample SceneRenderer.cpp:1499-1511: Black with BLACK]). The field is Black's, of the number NRD
         // gets too (nrd_d3d12.hpp Run), so that both mean the same pixels [NV: RTXDI-Library ReSTIRDI.cpp:257-271; NRD REBLUR_Common_SpatialFilter.hlsli:76-83]. Never under Ray
@@ -9552,8 +9494,6 @@ class RtScene12 {
         const RTXDI_ReservoirBufferParameters gi_layout = rtxdi::CalculateReservoirBufferParameters(
             shared.rt_bounce_width, shared.rt_bounce_height, (bounce_field != 0) ? rtxdi::CheckerboardMode::Black : rtxdi::CheckerboardMode::Off);
 #if defined(RENODX_UNIFIED_PT_MODULE)
-        // Lamps the game's trace left dark for the bounce this frame, or their shadow ratio: only the reuse gives them.
-        const bool lights_need_reuse = light_count != 0 && (lights_asked >= 2u || (lights_asked == 1u && lights_dark_frame_ == frame));
         // ReSTIR PT (R-1865, NVIDIA RTXDI's): decided before the reuse, for on its frames no part of the other GI runs, nor does its
         // memory stay. The terms that keep it out, each with its word in the log.
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -9636,7 +9576,6 @@ class RtScene12 {
                    {!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0, " NRD"},
 #endif
                    {pt_hybrid && rrg_runs, " AMD"},
-                   {lights_need_reuse, " lights"},
                    {pt_probe, " probe"},
                    {test_rows, " rows"},
                    {!pt_formats_, " formats"}}) {
@@ -9705,11 +9644,10 @@ class RtScene12 {
           }
         }
         // Where the mode is asked and ReSTIR PT can not run: under Ray Reconstruction each pixel's own paths for the denoiser alone, as the
-        // hybrid there (R-2614) and NVIDIA's "BRDF" mode (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:962-967),
-        // but for the lamps above (harness only: the add-on asks neither row with ReSTIR PT; mode 1 only once the trace left them dark);
+        // hybrid there (R-2614) and NVIDIA's "BRDF" mode (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:962-967);
         // else ReSTIR GI in RTXDI's form, without its memory the own paths too. The hybrid's request says itself whether it reuses
         // (RT_PATH_REUSE; under Ray Reconstruction for its reflections' samples), and its ReSTIR GI looks after its memory itself.
-        const bool pt_alone = pt_asked && !pt_hybrid && !pt_module && !lights_need_reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0;
+        const bool pt_alone = pt_asked && !pt_hybrid && !pt_module && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0;
         // Not made while ReSTIR PT waits for room, nor, made where room was short, for its first frame: it would take what was just let
         // go. What it still holds it keeps: the next look counts it.
         const bool pt_waits = pt_asked && !reuse_samples_[0] && (PtWantsRoom(frame) || (pt_short_ && pt_ready_ && !pt_module));
@@ -9834,14 +9772,6 @@ class RtScene12 {
           flags |= PATH_LOCAL_LIGHTS;
         }
         list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
-        const bool lights_possible = reuse_lights_pipeline_ && path_traced && reuse && light_count != 0;
-        const bool ratio_written = lights_possible && lights_asked == 3u && EnsureHistory(HISTORY_RATIO, frame, std::max(shared.rt_bounce_scale, 1u));
-        const uint32_t lights_mode = (lights_possible && (lights_asked != 3u || ratio_written)) ? lights_asked : 0u;
-        // Ours (design 2.9a): mode 1 carries its lights only when this frame's trace left them dark: not under Path-Traced
-        // Torch Light (its DI pixels' light DI's, the others' exact bits), nor the frame it is first asked, after a bounce
-        // gap or a remade reuse history (the game lit them: today's one-frame doubles). reuse_lights_mode_ keeps the asked
-        // mode for the next trace. Mode 2 (a measurement) always carries.
-        const uint32_t carried_mode = (lights_mode == 1u && lights_dark_frame_ != frame ? 0u : lights_mode);
         // ReSTIR PT's paths, the water's too, meet the local lights at every hit, whatever Torch Light in Path-Traced GI says. The reflections' too
         // where the add-on asks: with SHaRC (its voxels hold the torches' later light, the hit's own is theirs to make) and with real
         // torches (rt_path.hlsli TORCH_LIGHT_IN_PATHS).
@@ -9952,30 +9882,8 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
         if (const auto sent = SentLights(shared, version); !sent.empty()) first_kind = sent[0].kind;
 #endif
-        const float carried_light_size = ((neeat_paths || (first_kind & dlaa_bridge::RT_LIGHT_REAL) != 0 || (carried_mode != 0 && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0))
-                                              ? shared.rt_light_size : 0.f);
+        const float carried_light_size = ((neeat_paths || (first_kind & dlaa_bridge::RT_LIGHT_REAL) != 0) ? shared.rt_light_size : 0.f);
         set_light_size(carried_light_size);
-        // Their ratio's history shorter while the camera moves (RT_PATH_RATIO_FOLLOW): its registers changed since the last
-        // paths' beyond a jitter, which adds a multiple of the w row to the x and y rows (what is left over a row's length:
-        // radians turned, metres moved; the w row has none).
-        const bool ratio_follows = ratio_written && version >= 31 && (requested & dlaa_bridge::RT_PATH_RATIO_FOLLOW) != 0 && [&] {
-          const std::array<float, 16> rows_now = EyeRows(shared.rt_view_projection);
-          const std::array<float, 16> rows_before = EyeRows(previous_view_projection_);
-          const float* w_row = rows_now.data() + 12;
-          const float w_length = (w_row[0] * w_row[0]) + (w_row[1] * w_row[1]) + (w_row[2] * w_row[2]);
-          for (const size_t row : {size_t{0}, size_t{1}, size_t{3}}) {
-            const float* now = rows_now.data() + (row * 4);
-            const float* before = rows_before.data() + (row * 4);
-            std::array<float, 4> change = {now[0] - before[0], now[1] - before[1], now[2] - before[2], now[3] - before[3]};
-            const float jitter = (row != 3 && w_length > 0.f) ? ((change[0] * w_row[0]) + (change[1] * w_row[1]) + (change[2] * w_row[2])) / w_length : 0.f;
-            for (size_t index = 0; index < change.size(); ++index) change[index] -= jitter * w_row[index];
-            const float length = std::sqrt((now[0] * now[0]) + (now[1] * now[1]) + (now[2] * now[2]));
-            if (length <= 0.f) continue;
-            const float turned = std::sqrt((change[0] * change[0]) + (change[1] * change[1]) + (change[2] * change[2])) / length;
-            if (turned > 1e-5f || std::abs(change[3]) / length > 1e-3f) return true;
-          }
-          return false;
-        }();
         // RENODX_TW_REUSE_NO_SPATIAL / _NO_VALIDATE / _NO_SKY / _SEEN_LIGHTS_FRAME (tests, read once): ReSTIR GI's
         // parts left out (the last the raw paths' too); _SPATIAL_CLAMP / _SKY_DIRECTION / _NO_JACOBIAN_CUT / _HISTORY_PLAIN /
         // _NEIGHBOUR_VISIBILITY / _JACOBIAN_SATURATE its bias suspects (PT DI step 2's G0); RENODX_TW_REUSE_BIAS=0 / 2 the spatial
@@ -9991,8 +9899,7 @@ class RtScene12 {
         // writes the re-traced radiance; OURS: HitLight at the stored hit, no 20 % hit-distance gate]; tying the kept light
         // to the bias mode [OURS: unmeasured; R-1847's PIC-REF (Basic + kept / + _TEST_REUSE_REFRESH / + _NO_VALIDATE) picks].
         // Without a log line: in any other build the usual shaders run;
-        // with SHaRC its paths do (the reuse is the tests'), with Torch and Fire Light in the Light Bounce its reuse does
-        // (the paths are the tests'). _VALIDATE_RESCALE and _VALIDATE_KEEP_CHROMA mean nothing under TORCH_REGIR (the
+        // with SHaRC its paths do (the reuse is the tests'). _VALIDATE_RESCALE and _VALIDATE_KEEP_CHROMA mean nothing under TORCH_REGIR (the
         // light now is a fresh T2 draw, not the sample's own: rt_path.hlsli Validate; pd3c_ Nit 6).
         // RENODX_TW_UNIFIED_PAIRED / _PERMUTE_HASH / _PERMUTE_CONSTANT / _DUAL_MOTION / _B6 / _RTXDI_DEFAULTS: the unified
         // mode's GI arms (U3 items 4, 5, 6, 9, 10; rt_reuse_bits.h), read by its twins only, never suspects (the mode
@@ -10114,24 +10021,20 @@ class RtScene12 {
             .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f * std::min(UnitsPerMetre(shared, version), 1.f), NO_RANGE_LIMIT),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = (last_places_ ? 0u : previous_positions_slice_),
-            // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
-            // keeps their shadow ratio (ratio_written below). Torch Light in Path-Traced GI (RT_PATH_TORCH_LIGHT): the
+            // Torch Light in Path-Traced GI (RT_PATH_TORCH_LIGHT): the
             // local lights on the screen's surfaces a path meets too (LIGHTS_IN_PATHS). Sky Light at Path End
             // (RT_PATH_TAIL_SKY, the paths' or the reflections' request): LIGHTS_TAIL_SKY. Short Ray Light Fix
             // (RT_PATH_SHORT_RANGE): LIGHTS_SHORT_RANGE. Ray Reconstruction (RT_PATH_RECONSTRUCTED, with or without ReSTIR GI):
             // LIGHTS_RECONSTRUCTED (the Own Sky Rays' white form, R-1819 C4). A reflections request's roughness guide in its
             // lobe's linear roughness (RT_REFLECTION_LOBE_GUIDE, R-2033): LIGHTS_LOBE_GUIDE; its occlusion's rays round the normal
             // (RT_REFLECTION_OCCLUSION_NORMAL): LIGHTS_OCCLUSION_NORMAL.
-            .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
-                                | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
-                                | (ratio_follows ? 64u : 0u)
+            .lights_in_bounce = (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
 #if defined(RENODX_NEEAT)
                                 | (neeat_paths ? ((neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT) | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT)
                                                   | (neeat_.ListSize() << LIGHTS_NEEAT_LISTS_SHIFT))
                                                : 0u)
 #endif
                                 | (shine_in_paths ? LIGHTS_SHINE_IN_PATHS : 0u)
-                                | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (rays_step ? LIGHTS_ONE_RAY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)
@@ -10275,12 +10178,12 @@ class RtScene12 {
         const bool reuse_suspects = reuse && path_tests_pipeline_
                                     && ((reuse_tests & REUSE_SUSPECT_BITS) != 0
                                         || (reuse_tests & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_BIAS_PAIRWISE)) == 0);
-        const bool rtxdi_asked = carried_mode == 0 && reuse_rtxdi_pipeline_ && (reuse_tests & REUSE_TEST_RTXDI) != 0;
+        const bool rtxdi_asked = reuse_rtxdi_pipeline_ && (reuse_tests & REUSE_TEST_RTXDI) != 0;
         // The GI stream in the unified mode (U3; unified_pt.md A8.1, A8.2): its paths, boiling filter and reuse run their
         // -D UNIFIED_PT twins (gi_state) when the Light Bounce asks the mode (RT_RESTIR_UNIFIED, not sent back to the hybrid:
         // R-797) and the mode's primary ran this frame (unified_primary_frame_: the mode's pipelines adopted, this frame's
         // route, U2's predicate). A frame whose hybrid pick has no twin runs the hybrid's GI, paths and reuse alike, never
-        // one of each: Torch and Fire Light in the Light Bounce carrying its lights, the RTXDI GI contest, the tests' builds,
+        // one of each: the RTXDI GI contest, the tests' builds,
         // the probe frame (unless its twin rt_path_probe_unified was built: K-U3's helper streams), the test rows' twins,
         // SHaRC (U3's optional pairs are not built yet), a SwapStem of rt_path or rt_reuse (a lab A/B: the twin would run in
         // the swapped stem's place on both sides, R-1796 S2). Path Tracing SER asked: the mode's compute paths, as the
@@ -10297,11 +10200,10 @@ class RtScene12 {
         constexpr bool gi_swapped = false;  // SwapStem: recorder builds only
 #endif
         // The terms that keep the GI out of the mode, each with its Log Details word (one list: the predicate and the line).
-        const std::array<std::pair<bool, const char*>, 11> gi_terms = {{{!GiTwinTest(), " ReSTIR PT"},
+        const std::array<std::pair<bool, const char*>, 10> gi_terms = {{{!GiTwinTest(), " ReSTIR PT"},
                                                                          {!path_traced, " no paths"},
                                                                          {!unified_asked, " not asked"},
                                                                          {unified_primary_frame_ != frame, " no primary"},
-                                                                         {carried_mode != 0, " lights"},
                                                                          {rtxdi_asked, " rtxdi"},
                                                                          {reuse_suspects, " tests"},
                                                                          {probe_frame && !probe_twin, " probe"},
@@ -10365,8 +10267,8 @@ class RtScene12 {
               {.hybrid = reuse_lean_pipeline_.Get(), .stem = "rt_reuse_lean_unified"},
               {.hybrid = reuse_near_pipeline_.Get(), .stem = "rt_reuse_near_unified"},
               {.hybrid = reuse_balanced_raytraced_pipelines_[0].Get(), .stem = "rt_reuse_unified"},
-              {.hybrid = reuse_balanced_raytraced_pipelines_[2].Get(), .stem = "rt_reuse_lean_unified"},
-              {.hybrid = reuse_balanced_raytraced_pipelines_[3].Get(), .stem = "rt_reuse_near_unified"},
+              {.hybrid = reuse_balanced_raytraced_pipelines_[1].Get(), .stem = "rt_reuse_lean_unified"},
+              {.hybrid = reuse_balanced_raytraced_pipelines_[2].Get(), .stem = "rt_reuse_near_unified"},
               {.hybrid = reuse_compatible_pipeline_.Get(), .stem = "rt_reuse_compatible_unified"},
               {.hybrid = reuse_compatible_balanced_raytraced_pipeline_.Get(), .stem = "rt_reuse_compatible_unified"},
               {.hybrid = reuse_boil_pipeline_.Get(), .stem = "rt_reuse_boil_unified"},
@@ -10482,14 +10384,14 @@ class RtScene12 {
                                 && ((restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0 || compatible_test);
         // ReSTIR GI in RTXDI's own form (R-2377; rt_gi_bridge.hlsli) at the ReSTIR rows' defaults: Lean, Near and Balanced ReSTIR
         // Light on (Basic, or Ray Traced: RTXDI's two bias corrections), Matched ReSTIR Neighbours off, Bounce History Check not
-        // kajiya's (ATN Q43). Any other pick keeps rt_path.hlsli's fused reuse, as does what RTXDI's form has no place for: the lights
-        // the reuse carries, the unified mode, the probe, a swapped stem and the reuse's test switches (but the mode's arms).
+        // kajiya's (ATN Q43). Any other pick keeps rt_path.hlsli's fused reuse, as does what RTXDI's form has no place for:
+        // the unified mode, the probe, a swapped stem and the reuse's test switches (but the mode's arms).
         constexpr uint32_t GI_ROWS = dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
         constexpr uint32_t GI_OTHER_TESTS = (REUSE_TEST_NO_SPATIAL | REUSE_TEST_NO_VALIDATE | REUSE_TEST_NO_SKY | REUSE_TEST_SEEN_LIGHTS_FRAME | REUSE_SUSPECT_BITS
                                              | REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT | REUSE_TEST_RTXDI);
         const bool gi_raytraced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0;
         const bool gi_rtxdi = reuse && path_gi_pipeline_ && version >= 31 && (requested & GI_ROWS) == GI_ROWS && (!gi_raytraced || gi_spatial_raytraced_pipeline_)
-                              && !compatible && !history_kajiya && carried_mode == 0 && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light
+                              && !compatible && !history_kajiya && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light
                               && (reuse_tests & GI_OTHER_TESTS) == 0 && EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
         // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
         // 2 the bright spots' filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation;
@@ -11708,9 +11610,7 @@ class RtScene12 {
           const bool lean = reuse_lean_pipeline_ && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_LEAN) != 0) || lean_test);
           const bool nearer = reuse_near_pipeline_ && ((version >= 31 && (requested & dlaa_bridge::RT_PATH_REUSE_NEAR) != 0) || near_test);
           ID3D12PipelineState* reuse_state = reuse_pipeline_.Get();
-          if (carried_mode != 0) {
-            reuse_state = reuse_lights_pipeline_.Get();
-          } else if (rtxdi) {
+          if (rtxdi) {
             reuse_state = reuse_rtxdi_pipeline_.Get();
           } else if (reuse_suspects) {
             reuse_state = reuse_tests_pipeline_.Get();
@@ -11727,7 +11627,7 @@ class RtScene12 {
           if (balanced || rtxdi_defaults) {
             const bool balanced_raytraced = !rtxdi_defaults && (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0
                                             && reuse_balanced_raytraced_pipelines_[0];
-            const std::array<BalancedTwin, 4> twins = BalancedTwins();
+            const std::array<BalancedTwin, 3> twins = BalancedTwins();
             const auto twin = std::ranges::find_if(twins, [&](const BalancedTwin& each) { return (this->*each.plain).Get() == reuse_state; });
             if (twin != twins.end()) {
               balanced_mode = balanced_raytraced ? 2u : 1u;
@@ -11745,17 +11645,11 @@ class RtScene12 {
           }
           list->SetPipelineState(gi_state(reuse_state));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
-          if (ratio_written) {
-            ratio_frame_ = frame;
-            ratio_parity_ ^= 1u;
-            ratio_size_ = reuse_size;
-          }
         }
         if (reuse) {
           reuse_frame_ = frame;
           reuse_way_ = (unified_gi ? 0u : (PATH_REUSE_SMOKE | (((constants.flags & PATH_REFLECT_FOG) != 0) ? PATH_REUSE_HAZE : 0u)));
           reuse_reach_ = ((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range;
-          reuse_lights_mode_ = lights_mode;
           reuse_parity_ ^= 1u;
           reuse_size_ = reuse_size;
         }
@@ -12167,7 +12061,7 @@ class RtScene12 {
       nrd_light_ran = nrd_light_ran || rrg_shows;
       if (!reflections && (requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         // Whether SH mode could take the next request like this one, asked or not (RT_NRD_OFF_BOUNCE_SH): the add-on asks by it.
-        const bool sh_possible = nrd_light_ran && path_traced && guide_normals_ && shared.rt_guides != 0 && nrd_direction_written_ && !lights_carried
+        const bool sh_possible = nrd_light_ran && path_traced && guide_normals_ && shared.rt_guides != 0 && nrd_direction_written_
                                  && !nrd_bounce_sh_.failed;
         if (version >= 40) {
           NoteNrd(dlaa_bridge::RT_NRD_OFF_BOUNCE_SH, sh_possible);
@@ -13427,7 +13321,7 @@ class RtScene12 {
     HISTORY_REFLECT,
     HISTORY_WATER,
     HISTORY_SKY,
-    HISTORY_RATIO,
+    HISTORY_RATIO_GONE,  // its place stays: recordings hold history_used_ whole
     HISTORY_KINDS
   };
   static constexpr uint32_t HISTORY_FRAMES = 600;
@@ -13501,9 +13395,9 @@ class RtScene12 {
     NRD_AMBIENT_NORMAL_ROUGHNESS,
     NRD_AMBIENT_SIGNAL,
     OWN_SKY,  // u54-u55 (helpers 107 on): Path-Traced Ambient's own sky at the bounce texels, two sets
-    LIGHT_RATIO = OWN_SKY + 2,  // u56-u57 (helpers 111 on): Torch and Fire Shadows from the Light Bounce's ratio, two sets
-    SURFACE_ORIGIN = LIGHT_RATIO + 2,  // u58: ReSTIR GI's bounce texels' rays' origins, set 0 of SURFACE_ORIGINS
-    SURFACE_NORMAL,                    // u59: their normals as this frame's paths found them
+    LIGHT_RATIO_GONE = OWN_SKY + 2,         // u56-u57: gone, their places stay (every register after them is fixed)
+    SURFACE_ORIGIN = LIGHT_RATIO_GONE + 2,  // u58: ReSTIR GI's bounce texels' rays' origins, set 0 of SURFACE_ORIGINS
+    SURFACE_NORMAL,                         // u59: their normals as this frame's paths found them
     // The reference build's (rt_reference.hlsli u60-u72): the candidate's batch sums, the reference's group sums, the
     // run's state; the table twice in the heap (the second, the frozen copies', for the reference's slices). The slot rule
     // (PT DI step 2): one enum in both builds, every new slot after REF_STATE at a fixed register, null where unused
@@ -13843,7 +13737,6 @@ class RtScene12 {
   // of its own (critic O-DI4; 8192 would need rt_path.hlsli's RTXDI_NEIGHBOUR_OFFSETS too).
   static constexpr UINT RTXDI_OFFSET_COUNT = 1024;   // rt_path.hlsli RTXDI_NEIGHBOUR_OFFSETS
   static constexpr uint32_t LIGHTS_IN_PATHS = 128;  // rt_camera.hlsli (PathConstants::lights_in_bounce)
-  static constexpr uint32_t LIGHTS_RATIO_BITS = 256;  // rt_camera.hlsli: a trace's, the addon reads flagged bits (RT_SCENE_LIGHT_BITS)
   static constexpr uint32_t LIGHTS_REGIR = 512;  // rt_camera.hlsli: a paths request's ReGIR cells built
   // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at
   // screen hits
@@ -13881,7 +13774,7 @@ class RtScene12 {
     float sky_range = 2.f;  // rt_camera.hlsli
     uint32_t previous_square_root = 0;  // RT_PATH_COLOR_SQUARE_ROOT
     uint32_t previous_positions_slice = 0;  // kept_positions_' slice with last frame's
-    uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
+    uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
     // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's but the fixed point [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140],
@@ -14050,23 +13943,6 @@ class RtScene12 {
       camera[axis] = static_cast<float>(-((cofactors[0][axis] * w[0]) + (cofactors[1][axis] * w[1]) + (cofactors[2][axis] * w[2])) / determinant);
     }
     return camera;
-  }
-  // Torch and Fire Light in the Light Bounce for the harness without an addon asking (RENODX_TW_LIGHTS_IN_BOUNCE: 1 as asked,
-  // 2 the bounce holding only the lights' light: a measurement, 3 Torch and Fire Shadows from the Light Bounce); 0 none.
-  static uint32_t LightsInBounceTest() {
-    static const uint32_t test = [] {
-      std::array<wchar_t, 4> value = {};
-      if (GetEnvironmentVariableW(L"RENODX_TW_LIGHTS_IN_BOUNCE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0u;
-      switch (value[0]) {
-        case L'2':
-          return 2u;
-        case L'3':
-          return 3u;
-        default:
-          return 1u;
-      }
-    }();
-    return test;
   }
 #if defined(RENODX_NRD)
   // NRD's texture of a signal (nrd_d3d12.hpp), with a place in the trace's descriptors when rt_nrd_front.hlsl writes it (0: none).
@@ -18097,7 +17973,7 @@ class RtScene12 {
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC texture_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (UINT set = 0; set < 2; ++set) {
-      for (const UINT descriptor : {REUSE_SAMPLES, REUSE_DATA, REFLECT_SAMPLES, REFLECT_DATA, OWN_SKY, LIGHT_RATIO}) {
+      for (const UINT descriptor : {REUSE_SAMPLES, REUSE_DATA, REFLECT_SAMPLES, REFLECT_DATA, OWN_SKY, LIGHT_RATIO_GONE}) {
         device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor + set));
       }
     }
@@ -20245,14 +20121,13 @@ class RtScene12 {
 
   // An effect's history (textures of its own at the textures' size, ~1.3 GB at 4K for all four), made when it is first
   // used and kept marked by `frame`; false: it could not be made. `scale`: the render pixels a side of a bounce texel, for the kinds on the
-  // Light Bounce's grid (ReSTIR GI's, the own sky, the torch shadow ratio), whose texels all lie in that grid; 0: as it is.
+  // Light Bounce's grid (ReSTIR GI's, the own sky), whose texels all lie in that grid; 0: as it is.
   bool EnsureHistory(History kind, uint32_t frame, uint32_t scale = 1) {
     history_used_[kind] = frame;
     // Made for another Light Bounce Resolution: made again below, without a history.
-    ID3D12Resource* const on_grid = (kind == HISTORY_REUSE)   ? reuse_samples_[0].Get()
-                                    : (kind == HISTORY_SKY)   ? own_sky_[0].Get()
-                                    : (kind == HISTORY_RATIO) ? light_ratio_[0].Get()
-                                                              : nullptr;
+    ID3D12Resource* const on_grid = (kind == HISTORY_REUSE) ? reuse_samples_[0].Get()
+                                    : (kind == HISTORY_SKY) ? own_sky_[0].Get()
+                                                            : nullptr;
     if (on_grid != nullptr && scale != 0) {
       const uint64_t held = on_grid->GetDesc().Width;
       const uint64_t wanted = (positions_->GetDesc().Width + scale - 1) / scale;
@@ -20272,10 +20147,8 @@ class RtScene12 {
           drop({std::addressof(reuse_samples_[0]), std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[0]), std::addressof(reuse_data_[1]),
                 std::addressof(reuse_surface_[0]), std::addressof(reuse_surface_[1]), std::addressof(reuse_surface_[2])},
                {REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL, SURFACE_ORIGINS, SURFACE_ORIGINS + 1});
-        } else if (kind == HISTORY_SKY) {
-          drop({std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
         } else {
-          drop({std::addressof(light_ratio_[0]), std::addressof(light_ratio_[1])}, {LIGHT_RATIO, LIGHT_RATIO + 1});
+          drop({std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
         }
       }
     }
@@ -20362,18 +20235,6 @@ class RtScene12 {
           slow_report_ += std::format("{}[TW ray tracing] The own sky's history made at frame {}.", (slow_report_.empty() ? "" : "\n"), frame);
         }
         sky_frame_ = UINT32_MAX;
-        return true;
-      case HISTORY_RATIO:
-        // Torch and Fire Shadows from the Light Bounce's shadow ratio, two sets (~130 MB at 4K, Full).
-        if (light_ratio_[0]) return true;
-        for (UINT set = 0; set < 2; ++set) {
-          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &light_ratio_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)) {
-            light_ratio_ = {};
-            return false;
-          }
-        }
-        for (UINT set = 0; set < 2; ++set) Written(light_ratio_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, LIGHT_RATIO + set);
-        ratio_frame_ = UINT32_MAX;
         return true;
       case HISTORY_REFLECT:
         // Own ReSTIR's two sets (half the render pixels: ~130 MB at 4K).
@@ -21438,9 +21299,6 @@ class RtScene12 {
     }
 #endif
     if (shine_sample_ && shine_kept_.frame + unused_frames < frame && WaitFor(own_value_)) release("reflections' part of the Light Bounce", {std::addressof(shine_sample_)}, {SHINE_SAMPLE});
-    if (light_ratio_[0] && unused(HISTORY_RATIO)) {
-      release("torch shadow ratio's", {std::addressof(light_ratio_[0]), std::addressof(light_ratio_[1])}, {LIGHT_RATIO, LIGHT_RATIO + 1});
-    }
     if (reflect_samples_[0] && unused(HISTORY_REFLECT)) {
       release("Own ReSTIR", {std::addressof(reflect_samples_[0]), std::addressof(reflect_samples_[1]), std::addressof(reflect_data_[0]), std::addressof(reflect_data_[1])},
               {REFLECT_SAMPLES, REFLECT_SAMPLES + 1, REFLECT_DATA, REFLECT_DATA + 1});
@@ -26461,15 +26319,6 @@ class RtScene12 {
       }
     }
 #endif
-    // Torch and Fire Light in the Light Bounce (helper111): the paths take the first 32 lights; rt_lights leaves them dark
-    // (only after a bounce that carried them), or with RT_LIGHT_RATIO (Torch and Fire Shadows from the Light Bounce) writes
-    // the last bounce's shadow ratio (whenever asked: the game's light shaders read the words as ratios; 1 until one is kept).
-    const bool lights_asked = local_lights && lights_bounce_pipeline_ && ((shared.rt_flags & dlaa_bridge::RT_LIGHTS_IN_BOUNCE) != 0 || LightsInBounceTest() != 0);
-    const bool light_ratio = lights_asked && ((shared.rt_flags & dlaa_bridge::RT_LIGHT_RATIO) != 0 || LightsInBounceTest() == 3u);
-    const bool lights_in_bounce = light_ratio || (lights_asked && reuse_lights_mode_ != 0 && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 >= frame);
-    const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame, 0) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
-    // Its pixels the ratio can't serve traced, their own bits (the addon's light shaders read them: RT_SCENE_LIGHT_BITS).
-    const bool ratio_bits = light_ratio && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_BITS) != 0 || LightsInBounceTest() == 3u);
     // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input. Its reach
     // (R-2378 N20, R-2905): the player's own range or NVIDIA's 3 m where the add-on asks for them, both + 0.1 of the view depth
     // (RT_SCENE_AO_NRD_RANGE; not with a test's range, nor with REBLUR's AO under Ray Reconstruction, which NVIDIA does not run).
@@ -26498,7 +26347,9 @@ class RtScene12 {
                              | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_PROFILE | dlaa_bridge::RT_ONE_AT_A_PLACE | dlaa_bridge::RT_GPU_MICROMAPS
                              | (ao_checkerboard ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)))
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
-            | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
+            | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)
+            // An older add-on's: its light shaders read the words as bits by the top one (rt_lights_pixel.hlsli).
+            | ((local_lights && (shared.rt_flags & dlaa_bridge::RT_LIGHT_RATIO) != 0) ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             // Not for the boxes alone: with the smoke's map every pixel would shoot an empty smoke ray at the sun.
             | (((smoke_built || sun_cards_built) && smoke_scene) ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u) | (cards_met_ ? TRACE_CARDS_MET : 0u) | (still_noise ? TRACE_SUN_NOISE_STILL : 0u)
             | (denoised_sun ? dlaa_bridge::RT_NRD : 0u) | (denoised_ambient ? TRACE_NRD_AMBIENT : 0u),
@@ -26521,8 +26372,8 @@ class RtScene12 {
     list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
     list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress());
     // The trace's history: the ambient visibility and the local lights' bits kept over frames, valid when the last trace
-    // was the frame before (its positions and camera kept for the projection; the lights' bits also with the same Torch and
-    // Fire Light in the Light Bounce: its lights' kept bits were never traced). Its constants bound every trace.
+    // was the frame before (its positions and camera kept for the projection; the lights' bits also with the same Path-Traced
+    // Torch Light). Its constants bound every trace.
     const bool lights_kept = local_lights && version >= 11 && EnsureHistory(HISTORY_LIGHTS, frame);
     const bool own_ambient_history = version >= 11 && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !denoised_ambient && !ao_half;
     const bool ambient_kept = (own_ambient_history || lights_kept) && EnsureHistory(HISTORY_AMBIENT, frame);
@@ -26565,7 +26416,7 @@ class RtScene12 {
     // Nor of real torches (a list that found no room): this light knows neither the fog on a torch's way nor the most one sample may bring,
     // the paths' own ray does (rt_path.hlsli TorchLight).
     const bool torch_written = local_lights && SentLights(shared, version).empty() && (version < 32 || (shared.rt_light_kinds[0] & dlaa_bridge::RT_LIGHT_REAL) == 0)
-                               && lights_torch_pipelines_[0] && torch_light_frame_ != UINT32_MAX
+                               && lights_torch_pipeline_ && torch_light_frame_ != UINT32_MAX
                                && torch_light_frame_ + HISTORY_FRAMES >= frame
                                && (torch_irradiance_ || Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &torch_irradiance_));
     if (torch_written) {
@@ -26707,11 +26558,8 @@ class RtScene12 {
 #endif
     // Path-Traced Torch Light (v32 RT_DI_LIGHTS, PT DI step 4c; v35: decided here, its passes the DI request's): rt_lights'
     // LIGHTS_DI build (its DI pixels: a tile listing more than four lights they reach), then RTXDI's DI passes there (Di),
-    // their light into the addon's two DI textures. With
-    // Torch and Fire Shadows from the Light Bounce (mode 3) it wins in its pixels (design 2.9: rt_lights_di_bounce, their
-    // words the ratio 0; that bounce leaves the lights out). With Torch and Fire Light in the Light Bounce (mode 1) too
-    // (design 2.9a): this trace is then mode 0's (each listed light DI's or exact bits) and the frame's bounce leaves the
-    // lights out (lights_dark below). A switch of it drops the lights' kept bits once (their mode).
+    // their light into the addon's two DI textures. A switch of it drops the
+    // lights' kept bits once (their mode).
 #if defined(RENODX_RTXDI_DI)
     // Before v35 the passes ran in this request (the light surface packed before it): not honoured by this helper, said once a
     // process (no v32-v34 sender exists outside the harness: the add-on sends RT_DI_LIGHTS from bridge v35 on).
@@ -26886,10 +26734,7 @@ class RtScene12 {
     // frame without its DI request then leaves ambient_frame_ at the last frame: the next trace runs once without the AO and
     // lights' history (exact, no stale positions).
     const bool positions_to_di = di && ambient_kept && !places_turn_ && !copy_kept && !history_kept;
-    // Ours (design 2.9a): Torch and Fire Light in the Light Bounce leaves its lights dark for this frame's bounce only
-    // without DI (under DI the settings' RT_LIGHTS_IN_BOUNCE bit is unread: rt_lights_di has no TORCHES_IN_BOUNCE code).
-    const bool lights_dark = lights_in_bounce && !light_ratio && !di;
-    const uint32_t traced_mode = (lights_dark ? 1u : (light_ratio ? 3u : 0u)) | (di ? 4u : 0u);
+    const uint32_t traced_mode = di ? 4u : 0u;
     [[maybe_unused]] bool di_history = false;
     // The last trace's normals, beside its places (rt_camera.hlsli LastTraceFace).
     [[maybe_unused]] const std::pair<ID3D12Resource*, UINT> last_faces = LastFaces(frame, history_kept ? trace_positions_slice_ : AMBIENT_NORMALS_SLICE);
@@ -26920,9 +26765,7 @@ class RtScene12 {
                                           // The sky as the Light Bounce reads it (its own words, below), or the memory and the paths would have two.
                                           | (di_sky ? (PATH_AMBIENT | (path_kept_cube_ ? PATH_KEEP_CUBE : 0u)) : 0u)
                                           | ao_checkerboard_flags,
-                                 .previous_positions_slice = (history_kept && !last_places_) ? trace_positions_slice_ : 0u,
-                                 // The last bounce's shadow ratio: its texels, the set it wrote.
-                                 .lights_in_bounce = (light_ratio ? (3u | ((ratio_parity_ == 0) ? 16u : 0u) | (ratio_kept ? 32u : 0u) | (ratio_bits ? LIGHTS_RATIO_BITS : 0u)) : 0u)};
+                                 .previous_positions_slice = (history_kept && !last_places_) ? trace_positions_slice_ : 0u};
 #if defined(RENODX_REGIR)
       if (di && lights_all) constants.lights_in_bounce |= LIGHTS_ALL;
 #endif
@@ -26931,11 +26774,6 @@ class RtScene12 {
         // FullSample PolymorphicLight.hlsli:21, :788, a number as far off].
         const float reach = PT_REACH_METRES[(shared.rt_restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) & 3u];
         constants.sky_range = ((reach > 0.f) ? reach : 1.0e4f) * units_per_metre;
-      }
-      if (light_ratio) {
-        constants.bounce_width = ratio_size_[0];
-        constants.bounce_height = ratio_size_[1];
-        constants.bounce_scale = ratio_size_[2];
       }
       SetEye(shared, version, ambient_view_projection_, &constants);
       const auto& trace_eye = (last_places_ ? last_places_eye_ : (history_kept ? kept_eyes_.slices[trace_positions_slice_] : kept_eyes_.ambient));
@@ -27191,7 +27029,7 @@ class RtScene12 {
       // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks.
       // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
       Mark(list, L"unified primary");
-      list->SetPipelineState(unified_set_.pipelines[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)].compute.Get());
+      list->SetPipelineState(unified_set_.pipelines[torch_written ? 1 : 0].compute.Get());
       if (gradient_noise) {
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | LIGHTS_GRADIENT_NOISE, 1);
       }
@@ -27304,13 +27142,9 @@ class RtScene12 {
     if (local_lights && !unified_primary) {
       Mark(list, L"local lights");
 #if defined(RENODX_RTXDI_DI)
-      const ComPtr<ID3D12PipelineState>& lights_state =
-          (di ? lights_di_pipelines_[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)]
-              : (lights_in_bounce ? (torch_written ? lights_torch_pipelines_[1] : lights_bounce_pipeline_)
-                                  : (torch_written ? lights_torch_pipelines_[0] : lights_pipeline_)));
+      const ComPtr<ID3D12PipelineState>& lights_state = (di ? lights_di_pipelines_[torch_written ? 1 : 0] : (torch_written ? lights_torch_pipeline_ : lights_pipeline_));
 #else
-      const ComPtr<ID3D12PipelineState>& lights_state = (torch_written ? lights_torch_pipelines_[lights_in_bounce ? 1 : 0]
-                                                                       : (lights_in_bounce ? lights_bounce_pipeline_ : lights_pipeline_));
+      const ComPtr<ID3D12PipelineState>& lights_state = (torch_written ? lights_torch_pipeline_ : lights_pipeline_);
 #endif
       list->SetPipelineState(lights_state.Get());
       if (gradient_noise) {
@@ -27319,9 +27153,6 @@ class RtScene12 {
       list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
       if (gradient_noise) {
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
-      }
-      if (lights_dark) {
-        lights_dark_frame_ = frame;
       }
     }
     // The trace request's own rt_di_ok values (its own cleared at Trace's start), before the list is closed and submitted: a
@@ -32764,7 +32595,7 @@ class RtScene12 {
   // The local lights' bits kept over frames (HISTORY_LIGHTS), the last trace that wrote them and its lights.
   std::array<ComPtr<ID3D12Resource>, 2> light_history_;
   uint32_t lights_frame_ = UINT32_MAX;
-  uint32_t lights_mode_traced_ = 0;  // the last kept lights' bits' Torch and Fire Light in the Light Bounce mode (0 none, 1, 3 the ratio), | 4 with DI
+  uint32_t lights_mode_traced_ = 0;  // 4: the last kept lights' bits are Path-Traced Torch Light's trace's
   std::array<std::array<float, 4>, dlaa_bridge::RT_ALL_LIGHTS> previous_lights_ = {};
   uint32_t previous_light_count_ = 0;
   // The frame's light map (b4's light_previous, Record) and that frame (UINT32_MAX: none): its paths requests copy it.
@@ -32815,9 +32646,6 @@ class RtScene12 {
   uint32_t fog_cells_refused_ = UINT32_MAX;
   std::array<ComPtr<ID3D12PipelineState>, 4> fog_cells_pipelines_;
   ComPtr<ID3D12PipelineState> lights_pipeline_;
-  // Torch and Fire Light in the Light Bounce (TORCHES_IN_BOUNCE builds): the local lights' trace, the reuse.
-  ComPtr<ID3D12PipelineState> lights_bounce_pipeline_;
-  ComPtr<ID3D12PipelineState> reuse_lights_pipeline_;
   ComPtr<ID3D12PipelineState> bounce_pipeline_;
   // Paths (v8): last frame's colour (the DLAA input), the G-buffer guides, the reflections' outputs; the history and the
   // cache of the helper's own; the pipelines.
@@ -33198,18 +33026,16 @@ class RtScene12 {
     std::span<const unsigned char> code;
     std::span<const unsigned char> code_omm;
   };
-  static std::array<BalancedTwin, 4> BalancedTwins() {
+  static std::array<BalancedTwin, 3> BalancedTwins() {
     return {{
         {&RtScene12::reuse_pipeline_, RT_REUSE_BALANCED_RAYTRACED, RT_REUSE_BALANCED_RAYTRACED_OMM},
-        {&RtScene12::reuse_lights_pipeline_, RT_REUSE_LIGHTS_BALANCED_RAYTRACED,
-         RT_REUSE_LIGHTS_BALANCED_RAYTRACED_OMM},
         {&RtScene12::reuse_lean_pipeline_, RT_REUSE_LEAN_BALANCED_RAYTRACED,
          RT_REUSE_LEAN_BALANCED_RAYTRACED_OMM},
         {&RtScene12::reuse_near_pipeline_, RT_REUSE_NEAR_BALANCED_RAYTRACED,
          RT_REUSE_NEAR_BALANCED_RAYTRACED_OMM},
     }};
   }
-  std::array<ComPtr<ID3D12PipelineState>, 4> reuse_balanced_raytraced_pipelines_;
+  std::array<ComPtr<ID3D12PipelineState>, 3> reuse_balanced_raytraced_pipelines_;
   uint32_t balanced_logged_ = 0;  // the Balanced ReSTIR Light mode at its last log line (0 none, 1 Basic, 2 Raytraced)
   ComPtr<ID3D12PipelineState> path_tests_pipeline_;   // the paths' build with ReSTIR GI's test switches (REUSE_TESTS)
   ComPtr<ID3D12PipelineState> reuse_tests_pipeline_;  // the reuse's (REUSE_TESTS)
@@ -33234,7 +33060,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> light_power_tiles_pipeline_;
   ComPtr<ID3D12PipelineState> regir_pipeline_;
   ComPtr<ID3D12PipelineState> sky_tiles_pipeline_;  // the sky's tiles, in the cells' buffer
-  std::array<ComPtr<ID3D12PipelineState>, 2> lights_torch_pipelines_;  // rt_lights' and rt_lights_bounce's twins with T1
+  ComPtr<ID3D12PipelineState> lights_torch_pipeline_;                  // rt_lights' twin with T1
   ComPtr<ID3D12PipelineState> sharc_update_regir_pipeline_;            // rt_sharc_update's twin with T2 (SHaRC builds)
   ComPtr<ID3D12Resource> regir_cells_;
   uint32_t regir_frame_ = UINT32_MAX;  // its cells' frame
@@ -33326,9 +33152,8 @@ class RtScene12 {
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's
   // copy of the surface (the last DI trace's), the tiles' listed lights, RTXDI's reservoirs (di_pages_) and neighbour
   // offsets, that trace's lights; the last trace that ran it.
-  // rt_lights_di, its twin with T1 (rt_lights_di_torch), both with Torch and Fire Shadows from the Light Bounce
-  // (rt_lights_di_bounce, rt_lights_di_bounce_torch)
-  std::array<ComPtr<ID3D12PipelineState>, 4> lights_di_pipelines_;
+  // rt_lights_di, its twin with T1 (rt_lights_di_torch)
+  std::array<ComPtr<ID3D12PipelineState>, 2> lights_di_pipelines_;
   ComPtr<ID3D12PipelineState> di_initial_pipeline_;
   ComPtr<ID3D12PipelineState> di_temporal_pipeline_;
   ComPtr<ID3D12PipelineState> di_spatial_pipeline_;
@@ -33555,10 +33380,6 @@ class RtScene12 {
   // Their first rays' reach then (rt_path.hlsli FirstRange): the samples Reflection Reuse from ReSTIR GI can take. Not
   // recorded: read in the frame that set it alone (its flag needs reuse_frame_ == frame).
   float reuse_reach_ = 0.f;
-  uint32_t reuse_lights_mode_ = 0;     // its Torch and Fire Light in the Light Bounce mode as asked, carried or not (rt_camera.hlsli LIGHTS_MODE; 0: none)
-  // The last trace whose rt_lights left Torch and Fire Light in the Light Bounce's lights dark (mode 1 without Path-Traced
-  // Torch Light): that frame's bounce carries them (design 2.9a; not recorded, as torch_irradiance_frame_).
-  uint32_t lights_dark_frame_ = UINT32_MAX;
   uint32_t reuse_parity_ = 0;          // this frame's set
   std::array<uint32_t, 3> reuse_size_ = {};  // the bounce's size and scale they are at
   std::array<ComPtr<ID3D12Resource>, 2> own_sky_;  // Path-Traced Ambient's own sky at the bounce texels (rt_path.hlsli ScreenSky)
@@ -33566,12 +33387,6 @@ class RtScene12 {
   uint32_t screen_light_frame_ = UINT32_MAX;  // the last frame a pass asked what the surfaces on the screen send back
   uint32_t sky_parity_ = 0;                  // the set the next paths write
   std::array<uint32_t, 3> sky_size_ = {};    // the bounce's size and scale it is at
-  // Torch and Fire Shadows from the Light Bounce (rt_path.hlsli ReuseTexel, rt_lights): the ratio's two sets at the bounce
-  // texels, the set the next bounce writes, the frame and texels of the last.
-  std::array<ComPtr<ID3D12Resource>, 2> light_ratio_;
-  uint32_t ratio_parity_ = 0;
-  uint32_t ratio_frame_ = UINT32_MAX;
-  std::array<uint32_t, 3> ratio_size_ = {};
   ComPtr<ID3D12PipelineState> reflect_reservoir_pipeline_;  // Own ReSTIR's reservoirs
   std::array<ComPtr<ID3D12Resource>, 2> reflect_samples_;
   std::array<ComPtr<ID3D12Resource>, 2> reflect_data_;
@@ -33657,7 +33472,6 @@ class RtScene12 {
   };
   // Whether the last Light Bounce request NRD denoised left its light's own direction (`direction_written`): SH mode's pick.
   bool nrd_direction_written_ = true;
-  uint32_t nrd_lights_frame_ = UINT32_MAX;  // the last one that asked for Torch and Fire Light in the Light Bounce
   std::string_view nrd_bounce_form_said_;  // the log's last word on the Light Bounce's form
 #endif
   // GPU times (but with RENODX_TW_NO_GPU_TIMES): each slot's timestamps (a trace: its start, its TLAS, its trace, its end; paths:
@@ -33898,7 +33712,6 @@ class RtScene12 {
     // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
     std::array<std::optional<uint32_t>, NRD_SIGNALS> recorded_nrd;
     bool nrd_direction_written = true;
-    uint32_t nrd_lights_frame = UINT32_MAX;
 #endif
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
@@ -33973,7 +33786,6 @@ class RtScene12 {
       if (recorded_nrd_[signal]) objects.recorded_nrd[signal] = recorded_nrd_[signal]->kept.last_frame;
     }
     objects.nrd_direction_written = nrd_direction_written_;
-    objects.nrd_lights_frame = nrd_lights_frame_;
     objects.pair = pair_;
 #endif
     return objects;
@@ -34071,7 +33883,6 @@ class RtScene12 {
       nrd.used_frame = shifted(objects.nrd[signal]->second);
     }
     nrd_direction_written_ = objects.nrd_direction_written;
-    nrd_lights_frame_ = shifted(objects.nrd_lights_frame);
     pair_ = objects.pair;
 #if defined(RENODX_NRD_PAIR)
     // Its next look is a frame's number: asked anew.

@@ -152,15 +152,9 @@ static const uint LEAF_MICROMAPS = 128u;
 // by what they give it (ReSTIR's candidates), the others keep their bits.
 static const uint LIGHT_IMPORTANCE = 16384u;
 static const uint LIGHT_STEADY = 268435456u;  // Steady Torch Shadows (dlaa_bridge.h RT_LIGHT_STEADY): rt_lights traces every reached light, hard (108 on)
-#if defined(TORCHES_IN_BOUNCE)
-// Torch and Fire Light in the Light Bounce (helper111, dlaa_bridge.h RT_LIGHTS_IN_BOUNCE): the first BOUNCE_LIGHTS lights
-// go dark in rt_lights' bits, untraced; the paths' ReSTIR GI reservoir brings their light (rt_path.hlsli).
-static const uint LIGHTS_IN_BOUNCE = 536870912u;
-static const uint BOUNCE_LIGHTS = 32u;
-// With LIGHTS_IN_BOUNCE, Torch and Fire Shadows from the Light Bounce (dlaa_bridge.h RT_LIGHT_RATIO): rt_lights writes each
-// pixel's word as the last bounce's shadow ratio (rt_bounce's NRD_BOUNCE has this value in its own word).
+// An add-on older than the end of Torch and Fire Shadows from the Light Bounce asks the torches' shadow ratio (dlaa_bridge.h RT_LIGHT_RATIO):
+// its light shaders read a word without its top bit as a share of light (rt_bounce's NRD_BOUNCE has this value in its own word).
 static const uint LIGHT_RATIO = 4194304u;
-#endif
 static const uint NRD_SUN = 2097152u;      // RT_NRD: rt_trace's soft shadows for NRD (rt_nrd_front.hlsl)
 static const uint NRD_BOUNCE = 4194304u;   // rt_bounce: its hit distance for NRD
 static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced for NRD, no history
@@ -1799,7 +1793,7 @@ static const uint DIM_PROBE_LIGHTS = 10u << 12;      // its LocalLights picks (r
 static const uint DIM_REUSE_OWN = 11u << 12;         // ReuseTexel: its own reservoir merged
 static const uint DIM_REUSE_NEIGHBOUR = 12u << 12;   // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
 static const uint DIM_REUSE_MERGE = 13u << 12;       // a neighbour's reservoir merged (neighbour)
-static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light's point of its sphere (light x 3 + 0 / 1), its pick (+ 2)
+static const uint DIM_REUSE_LIGHT = 14u << 12;       // gone (a local light's point and pick in the bounce)
 static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
 static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)

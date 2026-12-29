@@ -461,9 +461,6 @@ static bool Rows(Scene* /*scene*/) {
     core::Sliders sliders;
     sliders.sun_shadows = on(0);
     sliders.torch_di = on(1);
-    sliders.lights_in_bounce = on(2);
-    sliders.light_ratio = on(3);
-    sliders.light_ratio_follow = on(3);
     sliders.path_short_range = on(4);
     sliders.reflections = 1.f;
     sliders.reflection_reuse = static_cast<float>((set >> 5) & 3u);
@@ -525,9 +522,6 @@ static bool Rows(Scene* /*scene*/) {
     want.local_lights = true;  // also where Shadows is not Ray-Traced
     want.lights_collected = true;
     want.path_torch_light = true;
-    want.lights_in_bounce = false;
-    want.light_ratio = false;
-    want.light_ratio_follow = false;
     want.path_short_range = false;
     want.reflection_reuse = false;
     want.reflection_own = sliders.reflection_reuse != 0.f;
@@ -961,10 +955,7 @@ static PageRows& Page(bool with_river_mirror = true, bool fresh = false, bool to
     bindings.light_bounce_strength = &rows.strength;
     bindings.ssr_hierarchical = &rows.hierarchical;
     bindings.has_amd_reflections = ATTILA64;
-    if (torches) {
-      bindings.lights_in_bounce = &rows.rays.lights_in_bounce;
-      bindings.light_ratio = &rows.rays.light_ratio;
-    }
+    bindings.path_torches = torches;
     bindings.torch_di = true;
     bindings.unified = true;
     bindings.river_mirror = with_river_mirror;
@@ -1140,16 +1131,13 @@ static bool MsaaRow() { return true; }
 static bool PageInTheMode(Scene* /*scene*/) {
   PageRows& rows = Page();
   rows.rays.sun_shadows = 1.f;
-  rows.rays.light_ratio = 1.f;
 #if defined(RT_LIGHT_LIST)  // every torch, by Path-Traced Torch Light: the mod's own count, range, picks and steady rays have no row
-  constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight", "RayTracedTorchDi",
-                                 "RayTracedTorchLists", KEPT_CUBE_ROW};
+  constexpr std::array GREYED = {"RayTracedPathTorchLight", "RayTracedTorchDi", "RayTracedTorchLists", KEPT_CUBE_ROW};
   for (const char* gone : {"RayTracedLightImportance", "RayTracedLightSteady", "RayTracedLightCount", "RayTracedLightRange"}) {
     EXPECT(std::ranges::find(rows.settings, std::string(gone), &renodx::utils::settings::Setting::key) == rows.settings.end());
   }
 #else
-  constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
-                                 "RayTracedTorchDi", "RayTracedTorchLists", KEPT_CUBE_ROW, "RayTracedLightImportance", "RayTracedLightSteady"};
+  constexpr std::array GREYED = {"RayTracedPathTorchLight", "RayTracedTorchDi", "RayTracedTorchLists", KEPT_CUBE_ROW, "RayTracedLightImportance", "RayTracedLightSteady"};
 #endif
 #if defined(RENODX_TW_TRACED_GI_FORM)  // its Range is every traced form's: T16
   constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "PathTracingBounces"};
@@ -1176,11 +1164,8 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(enabled("RayTracedColouredShadows"));
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   page::ChooseAo(rows.bindings, page::AO_PATHS);
-  // Beside Path-Traced Torch Light the torches' light and shadows from the bounce rest.
-  rows.rays.torch_di = 1.f;
-  EXPECT(!enabled("RayTracedLightShadowRatio") && !enabled("RayTracedLightsInBounce") && !enabled("RayTracedLightRatioFollow"));
   rows.rays.torch_di = 0.f;
-  EXPECT(as_without() && enabled("RayTracedTorchDi") && enabled("RayTracedLightShadowRatio") && !enabled("RayTracedColouredShadows"));
+  EXPECT(as_without() && enabled("RayTracedTorchDi") && !enabled("RayTracedColouredShadows"));
   // With the Light Bounce at 0 % no path runs: Coloured Shadows act.
   rows.strength = 0.f;
   const bool coloured_without_paths = enabled("RayTracedColouredShadows");
@@ -1238,12 +1223,12 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays.sun_shadows = 1.f;
   const bool look_with_rays = std::ranges::all_of(TORCH_LOOK, shown);
 #if defined(RT_LIGHT_LIST)
-  // With Path-Traced Torch Light off nothing reads their quality nor last frame's scene, and their size only a path that meets one, the fog's march and a Light
-  // Bounce that carries them under Ray Reconstruction: each alone wakes it. Fog and smoke keep their light.
+  // With Path-Traced Torch Light off nothing reads their quality nor last frame's scene, and their size only a path that meets one and the fog's
+  // march: each alone wakes it. Fog and smoke keep their light.
   constexpr std::array ASLEEP = {"RayTracedLightSoftness", "RayTracedTorchQuality", "RayTracedKeepLastScene"};
   const core::Sliders rays_before = rows.rays;
   const bool fog_march = std::exchange(core::internal::host.fog_march, true);
-  rows.rays.path_torch_light = rows.rays.light_ratio = rows.rays.lights_in_bounce = 0.f;
+  rows.rays.path_torch_light = 0.f;
   rows.rays.fog_shadows = rows.rays.fog_light = rows.rays.light_glow = 1.f;
   const auto wakes = [&](float* value, float to) {
     const float before = std::exchange(*value, to);
@@ -1253,13 +1238,10 @@ static bool PageInTheMode(Scene* /*scene*/) {
   };
   const bool by_the_fog = wakes(&rows.rays.fog_light, 1.f) && !wakes(&rows.rays.light_glow, 0.f);
   rows.rays.fog_light = 0.f;
-  const bool asleep = std::ranges::none_of(ASLEEP, enabled) && enabled("RayTracedLightGlow") && by_the_fog && wakes(&rows.rays.path_torch_light, 1.f)
-                      && wakes(&rows.rays.light_ratio, 1.f) && wakes(&rows.rays.lights_in_bounce, 1.f);
+  const bool asleep = std::ranges::none_of(ASLEEP, enabled) && enabled("RayTracedLightGlow") && by_the_fog && wakes(&rows.rays.path_torch_light, 1.f);
   rows.strength = 0.f;  // no path runs
   const bool woken_by_no_path = wakes(&rows.rays.path_torch_light, 1.f);
   rows.strength = 1.f;
-  rows.aa.ray_reconstruction = 0.f;
-  const bool carried_by_nrd = wakes(&rows.rays.light_ratio, 1.f);
   rows.rays = rays_before;
   core::internal::host.fog_march = fog_march;
   rows.rays.torch_di = 1.f;
@@ -1274,7 +1256,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
     bridge_api::bridge.rr_refused = false;
     return acts;
   };
-  const bool awake = std::ranges::all_of(ASLEEP, enabled) && !carried_by_nrd && !woken_by_no_path && keeps_scene(true) && !keeps_scene(false) && lists_with_it;
+  const bool awake = std::ranges::all_of(ASLEEP, enabled) && !woken_by_no_path && keeps_scene(true) && !keeps_scene(false) && lists_with_it;
   rows.aa.ray_reconstruction = 1.f;
   rows.rays.torch_di = 0.f;
   // Its two lines while the mod's older torch shadows stand in.
@@ -1318,17 +1300,11 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(says("RayTracingRaysShadows", "sun's shadows") && !says("RayTracingRaysShadows", "torches"));
   EXPECT(says("RayTracedSmokeLight", "Rests while Path-Traced Torch Light or ReSTIR PT runs"));
 #endif
-  // The torches' shadow ratio takes the place of their light from the bounce (rt_core.hpp light_ratio).
-  const bool light_under_the_ratio = enabled("RayTracedLightsInBounce");
-  rows.rays.light_ratio = 0.f;
-  const bool light_alone = enabled("RayTracedLightsInBounce");
-  EXPECT(!light_under_the_ratio && light_alone);
   // Real torches: in every path (rt_core.hpp RT_PATH_TORCH_LIGHT).
   const bool with_game_torches = enabled("RayTracedPathTorchLight");
   core::internal::torch_real_wanted = true;
   const bool paths_at_real = enabled("RayTracedPathTorchLight");
   core::internal::torch_real_wanted = false;
-  rows.rays.light_ratio = 1.f;
   EXPECT(with_game_torches && !paths_at_real);
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   // In the mode its own start is sorted: the row does not ask for SHaRC or the reflections.
@@ -1375,14 +1351,13 @@ static bool PageInTheMode(Scene* /*scene*/) {
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   page::ChooseAo(rows.bindings, page::AO_PATHS);
   const auto as_restir_pt = [&] {
-    return std::ranges::none_of(HIDDEN, shown) && std::ranges::all_of(OWN, shown) && !enabled("RayTracedLightsInBounce") && !enabled("RayTracedLightShadowRatio")
-           && !enabled("RayTracedLightRatioFollow") && enabled("RayTracedPathTorchLight");
+    return std::ranges::none_of(HIDDEN, shown) && std::ranges::all_of(OWN, shown) && enabled("RayTracedPathTorchLight");
   };
   const bool with_nrd = shown("RayTracedBouncePt") && as_restir_pt();
   core::internal::bounce_pt_full.store(false);
   // Refused: ReSTIR GI's rows, and the quality, which asks again.
   const bool refused = shown("RayTracedBouncePt") && std::ranges::all_of(HIDDEN, shown) && shown("PathTracedUnifiedQuality") && !shown("PathTracedUnifiedBounces")
-                       && shown("PathTracedUnifiedRange") == ATTILA64 && enabled(KEPT_CUBE_ROW) && enabled("RayTracedPathTorchLight") && enabled("RayTracedLightShadowRatio");
+                       && shown("PathTracedUnifiedRange") == ATTILA64 && enabled(KEPT_CUBE_ROW) && enabled("RayTracedPathTorchLight");
   core::internal::bounce_pt_full.store(true);
   rows.rays.denoiser = 0.f;
   const bool built_in = !shown("RayTracedBouncePt") && as_without();
@@ -1444,7 +1419,6 @@ static bool SharingRows() {
   const auto& sharing = **std::ranges::find(rows.settings, std::string("RayTracedReuseBalanced"), &renodx::utils::settings::Setting::key);
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   rows.aa.ray_reconstruction = 1.f;
-  rows.rays.light_ratio = 0.f;  // it reads the shared samples too; the gate before this one leaves it on
   EXPECT(!sharing.is_enabled());
   rows.rays.reflections = 1.f;
   rows.rays.reflection_reuse = 1.f;
@@ -1509,16 +1483,14 @@ static bool Sharing(Scene* scene) {
   EXPECT(sun_softness == 0.f);
   bridge_api::bridge.reconstruction_answered = true;
   EXPECT(missed && (after_missed & (REUSE | RECONSTRUCTED)) == 0u);
-  // The rows that read the shared samples.
-  for (bool core::Settings::* const row : {&core::Settings::lights_in_bounce, &core::Settings::light_ratio, &core::Settings::reflection_reuse}) {
-    scene->settings.reflections = true;
-    scene->settings.*row = true;
-    const uint32_t read = word(true);
-    scene->settings.reflections = false;
-    const uint32_t without_reflections = word(true);
-    scene->settings.*row = false;
-    EXPECT((read & REUSE) != 0u && ((without_reflections & REUSE) != 0u) == (row != &core::Settings::reflection_reuse));
-  }
+  // The row that reads the shared samples.
+  scene->settings.reflection_reuse = true;
+  scene->settings.reflections = true;
+  const uint32_t read = word(true);
+  scene->settings.reflections = false;
+  const uint32_t without_reflections = word(true);
+  scene->settings.reflection_reuse = false;
+  EXPECT((read & REUSE) != 0u && (without_reflections & REUSE) == 0u);
   scene->settings.reuse_balanced = 2;
   scene->settings.path_sky_apart = true;
   for (const bool reconstructing : {true, false, true}) {
@@ -1991,10 +1963,6 @@ static bool SurfaceTorches(Scene* scene) {
     sliders.light_steady = sliders.light_importance = 1.f;
     EXPECT(run(settings()) == every);
     sliders = before;
-    // The torches' light and shadows from the bounce rest beside it.
-    sliders.light_ratio = sliders.lights_in_bounce = 1.f;
-    EXPECT(run(settings()) == every);
-    sliders = before;
     // ReSTIR PT brings the torches, whatever the row says.
     sliders.unified = 1.f;
     const Out mode = run(settings());
@@ -2020,18 +1988,6 @@ static bool SurfaceTorches(Scene* scene) {
   short_range.torches_on_surfaces = true;
   short_range.light_range = 0.5f;  // one stands at a metre (Present)
   EXPECT(run(short_range) == off);
-  // Off, their shadows or light from the bounce work as before.
-  sliders.light_ratio = 1.f;
-  const Out ratio = run(settings());
-  say("off, their shadows from the bounce", ratio);
-  EXPECT((ratio.trace.flags & (bridge_api::RT_LOCAL_LIGHTS | bridge_api::RT_LIGHT_RATIO)) == (bridge_api::RT_LOCAL_LIGHTS | bridge_api::RT_LIGHT_RATIO)
-         && ratio.trace.light_count == bridge_api::RT_MAX_LIGHTS && !settings().all_lights);
-  sliders.light_ratio = 0.f;
-  sliders.lights_in_bounce = 1.f;
-  const Out in_bounce = run(settings());
-  say("off, their light from the bounce", in_bounce);
-  EXPECT((in_bounce.trace.flags & (bridge_api::RT_LOCAL_LIGHTS | bridge_api::RT_LIGHTS_IN_BOUNCE | bridge_api::RT_LIGHT_RATIO))
-         == (bridge_api::RT_LOCAL_LIGHTS | bridge_api::RT_LIGHTS_IN_BOUNCE));
   return true;
 }
 #endif
@@ -3023,10 +2979,7 @@ static bool RaysWords(Scene* scene) {
     sliders.unified_bounces = 3.f;
     sliders.bounce_history = 2.f;
     sliders.path_sky_apart = 1.f;
-    sliders.torch_di = 0.f;  // else the next three rest whatever the one ray does
-    sliders.lights_in_bounce = 1.f;
-    sliders.light_ratio = 1.f;
-    sliders.light_ratio_follow = 1.f;
+    sliders.torch_di = 0.f;
     sliders.path_short_range = 1.f;
     sliders.path_torch_light = 0.f;
 #if !defined(RENODX_TW_TRACED_GI_FORM)
@@ -3094,10 +3047,7 @@ struct BouncePlayer {
     sliders.light_bounce = 2.f;
     sliders.light_bounce_resolution = 1.f;
     sliders.path_sky_apart = 1.f;
-    sliders.torch_di = 0.f;  // else the next three rest
-    sliders.lights_in_bounce = 1.f;
-    sliders.light_ratio = 1.f;
-    sliders.light_ratio_follow = 1.f;
+    sliders.torch_di = 0.f;
     sliders.path_short_range = 1.f;
     sliders.reflections = 1.f;
     sliders.reflection_reuse = 1.f;
@@ -3168,9 +3118,6 @@ static bool BouncePtWords(Scene* scene) {
         settings.bounce_pt = true;
         settings.bounce_pt_full = true;
         settings.path_bounces = 3u;
-        settings.lights_in_bounce = false;
-        settings.light_ratio = false;
-        settings.light_ratio_follow = false;
         settings.path_short_range = false;
         settings.reflection_reuse = false;
         settings.reflection_own = true;

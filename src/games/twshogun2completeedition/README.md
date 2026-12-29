@@ -21,6 +21,8 @@
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness, the ambient occlusion's Temporal
   Smoothing and Denoiser. Set them again if you liked yours better.
+- Removed: **Torch and fire light / shadows from path tracing** and **Torch Shadows Follow the Camera** (all experimental, off unless you
+  turned them on). (Not run in game.)
 - Changed: **Reflection reuse** saved at **Own ReSTIR**, as the old RT/PT preset did, goes to Off once. (Not run in game.)
 - Changed: **GT-VBAO** ambient occlusion is cleaned up the way NVIDIA's own sample does it: **Temporal Smoothing** and
   **Denoiser** are on by default, without the fixed blur it always had. Both off: its plain result, with its noise. Under Ray

@@ -26,10 +26,9 @@ cbuffer rt_local_lights : register(b9) {
 #endif
 };
 
-// b9's w, bits: what this frame's mask words are. RATIO: each pixel's shadow ratio (bridge RT_LIGHT_RATIO). DI: the frame
-// asked Path-Traced Torch Light (bridge RT_DI_LIGHTS): the word 0 marks a pixel whose listed lights the helper's DI lights
-// (elsewhere at most 4 of its list's lights reach a pixel, so without RATIO no other word is 0).
-static const uint RT_LIGHT_WORDS_RATIO = 1u;
+// b9's w, bits: what this frame's mask words are. DI: the frame asked Path-Traced Torch Light (bridge RT_DI_LIGHTS): the word 0 marks a
+// pixel whose listed lights the helper's DI lights (elsewhere at most 4 of its list's lights reach a pixel, so no other word is 0). Its
+// value 1 was the shadow ratio's (bridge RT_LIGHT_RATIO), never used again.
 static const uint RT_LIGHT_WORDS_DI = 2u;
 #if defined(RT_LIGHT_LIST)
 // The frame asked for a picker over the whole list of torches (Torch and Fire Lights "All"; Attila's light shaders alone
@@ -116,10 +115,7 @@ bool RtLocalLightTraced(int2 render_pixel, float3 light_position, out float visi
   }
   if (nearest >= 32u) return false;
   const uint pixel_word = t_rt_light_mask.Load(int3(render_pixel, 0));
-  // b9's w 1 (Torch and Fire Shadows from the Light Bounce, bridge RT_LIGHT_RATIO): the word is the pixel's shadow ratio
-  // (a float 0-1, the same for all its lights), or with its top bit set its own bits (RT_SCENE_LIGHT_BITS: a corner, crack
-  // or edge the ratio can't serve, traced; the list's light 31 reads that bit, lit); else its bits.
-  visibility = (rt_light_count.w != 0u && pixel_word < 0x80000000u) ? saturate(asfloat(pixel_word)) : (float)((pixel_word >> nearest) & 1u);
+  visibility = (float)((pixel_word >> nearest) & 1u);
   return true;
 }
 
@@ -165,7 +161,7 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
     }
     return false;
   }
-  const uint words = rt_light_count.w & (RT_LIGHT_WORDS_RATIO | RT_LIGHT_WORDS_DI);
+  const uint words = rt_light_count.w & RT_LIGHT_WORDS_DI;
 #else
   const uint words = rt_light_count.w;
 #endif
@@ -200,13 +196,10 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
   if (placed >= 32u) return false;
   const uint pixel_word = t_rt_light_mask.Load(int3(render_pixel, 0));
   if (own >= 32u) {
-    // With RATIO too, the word 0 may be the ratio 0: the light at its place decides, as in every other pixel (the pick then
-    // lists every light at one place or none, so none goes dark by it).
     if (words == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;
     own = placed;
   }
-  visibility = ((rt_light_count.w & RT_LIGHT_WORDS_RATIO) != 0u && pixel_word < 0x80000000u) ? saturate(asfloat(pixel_word))
-                                                                                             : (float)((pixel_word >> own) & 1u);
+  visibility = (float)((pixel_word >> own) & 1u);
   return true;
 }
 

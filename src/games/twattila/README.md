@@ -18,8 +18,7 @@
     at Game's Look.
   - Gone, for every torch counts now: **Importance-Sampled Torch Shadows**, **Steady Torch Shadows**, **Torch and Fire Shadow Lights** and
     **Torch and Fire Shadow Range**.
-  - While it is on, Torch and Fire Light from Path Tracing and Torch and Fire Shadows from Path Tracing rest; Smoke Light rests while Torch Light
-    is at Real.
+  - While it is on, Smoke Light rests while Torch Light is at Real.
 - New (64-bit): **Keep Last Frame's Scene** (Ray Tracing; Off / On; default On): remembers where everything stood one frame ago, as NVIDIA's RTXDI
   does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory, turns itself off when memory
   runs low, and makes room for the torches first. It works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
@@ -176,8 +175,8 @@
   memory. (Not run in game.)
 - Fixed: when there is no room in video memory for the textures of the upscaler and the rays, or the graphics driver refuses one, the
   Graphics page says so under Anti-Aliasing. What the driver refuses is no longer tried again every minute. (Not run in game.)
-- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
-  (ReSTIR GI): they need it. Both also rest while Path-Traced Torch Light is on (64-bit).
+- Removed: **Torch and Fire Light / Shadows from Path Tracing** and **Torch Shadows Follow the Camera** (all experimental, off unless you
+  turned them on). **Path-Traced Torch Light** does this better (64-bit). (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).

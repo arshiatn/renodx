@@ -148,8 +148,8 @@
   before. **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
 - Changed: saved values of the denoiser (now NVIDIA's NRD), Light Through Banners, Coloured Shadows, Water Caustics and Sky
   Debanding go back to the standard once.
-- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
-  (ReSTIR GI): they need it.
+- Removed: **Torch and Fire Light / Shadows from Path Tracing** and **Torch Shadows Follow the Camera** (all experimental, off unless you
+  turned them on). **Torch and Fire Shadows** and **Torch Light in Path-Traced GI** stay. (Not run in game.)
 - Fixed: Fog Shadows and Specular Occlusion that an older version had saved as on, are cleared once.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.

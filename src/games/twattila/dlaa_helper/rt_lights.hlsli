@@ -26,12 +26,6 @@ static const uint PATH_TORCH_SHEETS = 4096u;
 static const uint LIGHT_RAYS_ALWAYS = 4u;  // the list's first, traced every frame
 static const uint LIGHT_RAYS_TURNS = 4u;   // and the others' a frame
 static const uint LIGHT_IMPORTANCE_RAYS = 2u;
-// Torch and Fire Shadows from the Light Bounce: a pixel's texels' ratios further apart than this hold a shadow's edge or a
-// shadow narrower than a texel (a crack's): their blend lit the shadowed side; it gets its own bits (LIGHTS_RATIO_BITS).
-static const float RATIO_SPREAD = 0.1f;
-// The spread's rays at most this many a pixel (the bits' with Importance: 2 a pixel and their kept bits; 4 lights at every
-// pixel cost 2.6 ms at 4K against the bits' 1.9).
-static const uint RATIO_SPREAD_LIGHTS = 3u;
 
 // What a light for its shadow alone (LIGHT_SHADOW_ONLY; its colour is 0) gives a surface by its brightness, all around it.
 float3 ShadowOnlyArriving(uint light, float3 surface, float3 normal, out float3 direction, out float light_distance) {
