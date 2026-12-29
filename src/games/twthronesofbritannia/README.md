@@ -2,6 +2,10 @@
 
 ## Next release: notes draft
 
+- Fixed: **VFX Brightness** follows the effect's picture: on the campaign map shore foam and lightning now follow the slider, sparks, rain
+  and blood mist no longer do. Battles are unchanged. (Not run in game.)
+- Fixed: with **Particle Resolution** at Half or Quarter and DLSS smoke stood up to 1 pixel (Half) or 3 pixels (Quarter) off its place at
+  the right and lower side. (Not run in game.)
 - Fixed: greyed-out buttons, such as those that add a player or an AI in the multiplayer battle setup, were drawn far too strong, up to
   ten times. (Not run in game.)
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
