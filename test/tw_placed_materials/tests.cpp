@@ -327,7 +327,8 @@ class Scene {
   std::function<void()> before_request;  // right before each trace's request
   std::function<void()> behind_trace;    // while the frame's table still stands
   bool layers = false;                   // the add-on was started with the see-through layers' rays; before Open
-  bool late_bounce = false;              // and with the bounced light on what is drawn late
+  bool traces_light = false;             // before Open: the set has the bounce light's, the reflections' and the torches' textures
+  bool late_bounce = false;              // the add-on was started with the bounced light on what is drawn late
   uint32_t layer_cap = 4;                // the most see-through layers of a pixel
   std::array<float, 16> layer_unproject = {};  // TraceLayers' camera (LateRequest::inverse_view_projection)
   std::array<float, 4> eye = {};         // the place that the frame's places are from; w 0: the map's origin
@@ -403,7 +404,7 @@ class Scene {
     bridge_api::fill_trace.store([] { hit::pages.Fill(); });
     constexpr DWORD READY_MS = 300000;  // as tw_mask_rays: against a hang only, its pipelines take minutes on a full PC
     bridge_api::first_answer_ms = READY_MS;
-    if (!PrepareBridge()) End("the bridge");
+    if (!Prepare()) End("the bridge");
     auto& bridge = bridge_api::bridge;
     for (const ULONGLONG until = GetTickCount64() + READY_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
       if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 300 s");
@@ -411,13 +412,13 @@ class Scene {
     if (!UseSet()) End("the bridge's set");
   }
 
-  bool PrepareBridge() const {
-    return bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
-                               {.late_light = layers, .late_bounce = late_bounce, .see_through = layers});
+  bool Prepare() const {
+    return bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true, DXGI_FORMAT_UNKNOWN, traces_light, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+                               {.torch_di = traces_light, .late_light = layers, .late_bounce = late_bounce, .see_through = layers});
   }
   // As the add-on in each frame: a GPU reset leaves the set's fence at all ones, and the bridge makes a new set, empty. False: not yet.
   bool UseSet() {
-    if (!PrepareBridge()) return false;
+    if (!Prepare()) return false;
     auto& bridge = bridge_api::bridge;
     if (filled_ == bridge.rt_positions.texture) return true;
     filled_ = bridge.rt_positions.texture;
@@ -4030,6 +4031,7 @@ int main(int argc, char** arguments) {
     scene.shows_leaf = true;
   }
   scene.layers = cell.starts_with("layers");
+  scene.traces_light = cell == "layers_plates" || cell == "layers_tree" || cell == "layers_lists";
   scene.late_bounce = cell == "layers_lists";
   if (cell == "layers_room" || cell == "layers_make" || cell == "layers_handles" || (cell == "layers" && !fault.empty() && fault != "turned")) {
     const std::string_view of = (fault.empty() ? cell.substr(std::string_view("layers_").size()) : fault);
@@ -4040,8 +4042,7 @@ int main(int argc, char** arguments) {
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
   scene.WaitForTraces();
   if (scene.layers) {
-    const bool rays = cell == "layers_plates" || cell == "layers_tree" || cell == "layers_lists";
-    const int code = rays ? LayerRaysCell(&scene, arguments[1], cell, fault) : LayersCell(&scene, cell, fault);
+    const int code = scene.traces_light ? LayerRaysCell(&scene, arguments[1], cell, fault) : LayersCell(&scene, cell, fault);
     std::fflush(stdout);
     std::_Exit(code);
   }
