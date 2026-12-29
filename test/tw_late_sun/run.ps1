@@ -48,6 +48,10 @@ if ($Rows.Count -eq 0) {
     'case=bounce route=builtin', 'case=bounce route=builtin bed=1', 'case=bounce route=amd bed=1',
     'case=bounce route=nrd fault=raw', 'case=bounce route=nrd bed=1 fault=bed', 'case=bounce route=nrd bed=1 move=1 fault=motion',
     'case=bounce route=nrd start=apart fault=lost', 'case=bounce route=nrd idle=1 fault=idle',
+    # Its own way to the camera, and smoke and haze before the wall. fault=flat, fault=haze and fault=sum (below) want a helper that has the fault (not in this list).
+    'case=bounce route=nrd bed=1 near=1 depth=1', 'case=bounce route=rr smoke=1',
+    # The torches' light in its two parts against the one sum, by NEE-AT's three builds, RTXDI and behind NVIDIA's denoiser; the parts' program refused.
+    'case=parts route=rr mode=0', 'case=parts route=rr mode=2', 'case=parts route=rr mode=3', 'case=parts route=rr picks=rtxdi', 'case=parts route=nrd mode=0', 'case=parts route=rr parts=refused',
     # What a solid late surface mirrors.
     'case=reflect route=rr', 'case=reflect route=rr gloss=mirror', 'case=reflect route=rr gloss=matte', 'case=reflect route=rr sharc=1', 'case=reflect route=rr material=0',
     'case=reflect route=rr bed=1', 'case=reflect route=rr slope=1', 'case=reflect route=rr wall=1 bounce=0', 'case=reflect route=rr bed=1 fault=bed',
@@ -79,6 +83,12 @@ $caught = @{
   bounce_motion = $bounced
   bounce_lost = "FAIL: the late surface's cleaned light is the G-buffer surface's own at its place"
   bounce_idle = 'FAIL: the denoiser made at its first request'
+  bounce_flat = "FAIL: the late surface's cleaned light is the G-buffer surface's own at its place"
+  bounce_haze = $bounced
+  parts_sum = 'FAIL: no torches where the program of their parts can not be made'
+  reflect_ground = $bounced
+  reflect_unbent = $bounced
+  reflect_matte = $bounced
   reflect_bed = $bounced
   torches_bed = $bounced
   torches_words = $bounced
@@ -96,7 +106,7 @@ foreach ($row in $Rows) {
   if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
   if ($row -match 'fault=(\w*)') {
     # A fault's run must fail by its own check: no ticket, no helper, a set-up's check or the time limit shows nothing.
-    $line = $caught[$(if ($row -like 'case=turns*fault=depth*') { 'depth_turns' } elseif ($row -match '^case=(bounce|reflect|torches)\b.*fault=(\w*)') { "$($Matches[1])_$($Matches[2])" } else { $Matches[1] })]
+    $line = $caught[$(if ($row -like 'case=turns*fault=depth*') { 'depth_turns' } elseif ($row -match '^case=(bounce|reflect|torches|parts)\b.*fault=(\w*)') { "$($Matches[1])_$($Matches[2])" } else { $Matches[1] })]
     if ($LASTEXITCODE -eq 0 -or -not $line -or -not @($lines | Where-Object { "$_".StartsWith($line) }).Count) { $failed += "$row (NOT PROVEN: '$line' missing)" }
   } elseif ($LASTEXITCODE -ne 0) {
     $failed += $row

@@ -99,6 +99,13 @@
 //              gives the late paths' hit distances the scale of a unit of 1 m must fail pixel by pixel: the filter takes them for four times as near.
 //              cut=1 (route=nrd): the light is four times as bright until the tenth frame, whose trace says that the camera was cut (RT_DI_RESET). A
 //              helper whose late denoiser keeps its history there must fail: too bright, by 25 % or more.
+//              near=1 depth=1 (route=nrd bed=1): the thing comes 5 % nearer in each frame and stays at its pixels, over a ground that stands still: its
+//              motion is the change of its view depth alone (NRD's 2.5D motion, IN_MV.z [NV: NRD 8f54396 README.md "IN_MV"]). fault=flat
+//              (RENODX_TW_TEST_SIGMA_FAULT=late_no_depth in a helper that has it: the late denoiser is not told of that z): each frame loses its
+//              history, which must fail pixel by pixel.
+//              smoke=1 (route=rr): a sheet of smoke with a light of its own over the surface, before the wall in the sun and the plate, in the game's
+//              haze. The bar above, on the same frames of the ground's own pixel. A helper that lays the whole way's haze over the smoke's light too
+//              must fail (fault=haze, its kernel): too dark. The row first shows that smoke and haze change the light.
 //   case=reflect (route=rr; R-3372, bridge v113, `rt_late_reflection`): what a solid late surface mirrors, one GGX ray a pixel in twelve frames
 //              with its Fresnel in it, beside the whole reflections' own on a G-buffer surface of the same place, triangle, normal, gloss and F0,
 //              in case=bounce's scene under a cube of the game's whose faces have a colour each. The bar above, and in the last frame the hit
@@ -113,6 +120,11 @@
 //              the reflections' own constants (rt_d3d12.hpp trace_again) must fail by the light, too bright: its hits then ask the radiance cache,
 //              which is filled from the same picture and goes a fifth of the way to a new light in a frame (rt_path.hlsli CACHE_BLEND). Under a
 //              light that never changes the two are one. Without the wall nothing that the late surface mirrors is in the picture.
+//   case=parts (route=rr | nrd; R-3372, bridge v115, RT_DI_PARTS): case=torches' torches on the G-buffer surface alone, asked in their two parts and
+//              then as the one sum, in frames of the same numbers: matte x the matte colour + shine is the sum, within the three textures'
+//              steps, on >= 99.9 % of the pixels. mode=<RENDER_SIZES_*> chooses NEE-AT's build, picks=rtxdi RTXDI's; nrd: behind NVIDIA's denoiser.
+//              parts=refused: the program of the parts can not be made: no torches and one line in the log, never the sum (fault=sum: a helper
+//              that falls back to it must fail).
 //   case=torches (route=rr; R-3372, bridge v114, `rt_late_torches`): the path-traced torches' light on a solid late surface, in twelve frames, beside
 //              the DI request's own (rt_di_light) on a G-buffer surface of the same place, triangle, normal and material (the game's light
 //              surface). Five torches as sphere lights and three of the game's, all over the surface, two behind the caster. The bar as with
@@ -159,6 +171,8 @@
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
 #include "src/games/twattila/rt_material_forms.h"
+#include "test/tw_haze_curve.hpp"
+#include "test/tw_smoke_scene.hpp"
 
 #include <DirectXPackedVector.h>
 #include <execution>
@@ -177,6 +191,7 @@ constexpr double FAR_PLANE = 5000.0;
 constexpr double PLATE_Y = 2.0;
 constexpr double BED_Y = 1.5;  // water=1
 constexpr double ROPES_Y = 4.0;
+constexpr double NEARER = 0.05;  // near=1: of the late surface's way to the camera, in each frame
 constexpr double CASTER_Y = 7.0;
 constexpr double EYE_Y = 6.0;
 constexpr double WALL_AHEAD = 17.0;  // wall=1: from the first frame's eye along +z, a metre behind the late surface
@@ -268,7 +283,8 @@ int main(int argc, char** argv) {
   const bool turns = HasWord(argc, argv, "case=turns");
   const uint32_t places = (HasWord(argc, argv, "places=3") ? 3 : 1);
   const bool reflects = HasWord(argc, argv, "case=reflect");  // in case=bounce's scene, by its bars
-  const bool lit = HasWord(argc, argv, "case=torches");       // the same
+  const bool in_parts = HasWord(argc, argv, "case=parts");
+  const bool lit = in_parts || HasWord(argc, argv, "case=torches");  // the same
   const bool bounces = reflects || lit || HasWord(argc, argv, "case=bounce");
   const bool leaning = bounces && HasWord(argc, argv, "slope=1");
   const bool striped = bounces && HasWord(argc, argv, "stripes=1");
@@ -280,6 +296,7 @@ int main(int argc, char** argv) {
   const bool torch_hits = paths_alone && HasWord(argc, argv, "torches=1");
   const bool with_torches = lit || torch_hits;
   const bool with_materials = paths_alone && HasWord(argc, argv, "materials=1");
+  const bool smoky = paths_alone && HasWord(argc, argv, "smoke=1");
   const bool roofed = paths_alone && HasWord(argc, argv, "roof=1");
   const bool cut = paths_alone && HasWord(argc, argv, "cut=1");
   if (const std::string_view units = ValueOf(argc, argv, "units="); !units.empty()) bridge.metres_per_unit = static_cast<float>(std::atof(std::string(units).c_str()));
@@ -287,7 +304,8 @@ int main(int argc, char** argv) {
   const bool roomless = HasWord(argc, argv, "room=1");
   const bool skewed = HasWord(argc, argv, "skew=1");
   const bool away = HasWord(argc, argv, "away=1");
-  const bool moving = turns || HasWord(argc, argv, "move=1");
+  const bool nearing = HasWord(argc, argv, "near=1");
+  const bool moving = turns || nearing || HasWord(argc, argv, "move=1");
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
   const std::string_view depth_word = ValueOf(argc, argv, "depth=");
   const bool four_channels = !depth_word.empty();
@@ -304,6 +322,11 @@ int main(int argc, char** argv) {
   const bool waits = HasWord(argc, argv, "waits=1");
   if (HasWord(argc, argv, "fault=one_list")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"one_late_list");
   if (HasWord(argc, argv, "fault=raw")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"bounce_run_refused");
+  if (HasWord(argc, argv, "fault=flat")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"late_no_depth");
+  if (HasWord(argc, argv, "fault=sum")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"parts_sum");
+  const bool refused = HasWord(argc, argv, "parts=refused");
+  if (refused) SetEnvironmentVariableW(L"RENODX_TW_TEST_PARTS_REFUSED", L"1");
+  if (const std::string_view mode = ValueOf(argc, argv, "mode="); !mode.empty()) SetEnvironmentVariableA("RENODX_TW_TEST_DLSS_MODE", std::string(mode).c_str());
   if (HasWord(argc, argv, "fault=words")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"late_torch_words");
   if (HasWord(argc, argv, "fault=sun_picks")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"late_torch_sun_picks");
   // case=torches: who picks them.
@@ -360,7 +383,8 @@ int main(int argc, char** argv) {
     std::array<float, 16> view_projection = {};
     std::array<float, 16> late_rows = {};
   };
-  const auto view_at = [&](uint32_t step) {
+  const auto view_at = [&](uint32_t of_step) {
+    const uint32_t step = (nearing ? 0 : of_step);  // near=1: the camera stands still
     const double pitch = 35.0 * 3.14159265358979 / 180.0;
     const double yaw = (moving ? step * 0.25 : 0.0) * 3.14159265358979 / 180.0;
     View view = {.eye = {eye[0] + (moving ? step * 0.06 : 0.0), eye[1], eye[2] + (moving ? step * 0.03 : 0.0)},
@@ -438,6 +462,8 @@ int main(int argc, char** argv) {
     if (const std::pair<uint32_t, double> asked = {moving ? step : 0u, ground_y}; std::exchange(made, asked) == asked) return;
     view = view_at(step);
     const View before = view_at(step == 0 ? 0 : step - 1);
+    const double plate_y = (nearing ? EYE_Y - ((EYE_Y - PLATE_Y) * std::pow(1.0 - NEARER, step)) : PLATE_Y);
+    const double ground_plane = (ground_y == PLATE_Y ? plate_y : ground_y);
     std::for_each(std::execution::par, rows.begin(), rows.end(), [&](UINT y) {
       for (UINT x = 0; x < width; ++x) {
         const size_t pixel = (size_t{y} * TEXTURE_WIDTH) + x;
@@ -451,8 +477,9 @@ int main(int argc, char** argv) {
         };
         const auto motion_at = [&](double plane, float* further) {
           const double distance = (plane - EYE_Y) / way[1];
+          const double was_distance = ((nearing && plane == plate_y) ? distance / (1.0 - NEARER) : distance);  // along its own pixel's ray
           Vector from_before = {};
-          for (size_t axis = 0; axis < 3; ++axis) from_before[axis] = view.eye[axis] + (way[axis] * distance) - before.eye[axis];
+          for (size_t axis = 0; axis < 3; ++axis) from_before[axis] = view.eye[axis] + (way[axis] * was_distance) - before.eye[axis];
           const double depth = Dot(before.forward, from_before);
           if (further != nullptr) *further = static_cast<float>(depth - distance);
           const double was_x = ((Dot(before.right, from_before) / (depth * tan_x)) + 1.0) * 0.5 * width;
@@ -466,9 +493,9 @@ int main(int argc, char** argv) {
         const bool cloth = coloured && way[1] < 0.0 && cloth_x > caster[0] && cloth_x < caster[2] && cloth_z > caster[1] && cloth_z < caster[3];
         // The wall is as wide as the picture there.
         const double wall_y = view.eye[1] + (way[1] * (eye[2] + WALL_AHEAD - view.eye[2]) / way[2]);
-        on_wall[pixel] = static_cast<uint8_t>(walled && wall_y > ground_y && wall_y < WALL_HEIGHT);
-        const float plate_depth = (cloth || (on_wall[pixel] != 0 && wall_y > PLATE_Y)) ? 0.f : depth_at(PLATE_Y);
-        const float ground_depth = depth_at(cloth ? caster_y : (on_wall[pixel] != 0 ? wall_y : ground_y));
+        on_wall[pixel] = static_cast<uint8_t>(walled && wall_y > ground_plane && wall_y < WALL_HEIGHT);
+        const float plate_depth = (cloth || (on_wall[pixel] != 0 && wall_y > PLATE_Y)) ? 0.f : depth_at(plate_y);
+        const float ground_depth = depth_at(cloth ? caster_y : (on_wall[pixel] != 0 ? wall_y : ground_plane));
         positions[pixel] = {};
         if (ground_depth > 0.f) {
           // rt_positions_eye.cs_5_0.hlsl's sums.
@@ -506,9 +533,9 @@ int main(int argc, char** argv) {
           }
         }
         if (moving) {
-          ground_motion[pixel] = (ground_depth > 0.f ? motion_at(ground_y, (four_channels ? &ground_further[pixel] : nullptr)) : HalfMotion{});
+          ground_motion[pixel] = (ground_depth > 0.f ? motion_at(ground_plane, (four_channels ? &ground_further[pixel] : nullptr)) : HalfMotion{});
           if (four_channels) late_further[pixel] = ground_further[pixel];
-          late_motion[pixel] = (covered ? motion_at(PLATE_Y, (four_channels ? &late_further[pixel] : nullptr)) : ground_motion[pixel]);
+          late_motion[pixel] = (covered ? motion_at(plate_y, (four_channels ? &late_further[pixel] : nullptr)) : ground_motion[pixel]);
         }
       }
     });
@@ -565,6 +592,19 @@ int main(int argc, char** argv) {
       corners.push_back({x, (high ? 8.f : 0.f), z[far_end ? 1 : 0], 1.f});
     }
   }
+  if (smoky) {
+    // One sheet that stands in the world, brighter than what is behind it, as the add-on's rt_smoke_cards hands it over.
+    const tw_test::SmokeCard card = {.middle = {static_cast<float>(eye[0]), 4.5f, static_cast<float>(eye[2] + 9.0)}, .side = {7.5f, 0.f, 0.f}, .up = {0.f, 0.f, 9.f}, .own_light = 2.f};
+    const std::array<uint32_t, 6> packed = tw_test::PackSmokeWords(card);
+    constexpr std::array<std::array<float, 2>, 6> ENDS = {{{-1.f, -1.f}, {1.f, -1.f}, {1.f, 1.f}, {-1.f, -1.f}, {1.f, 1.f}, {-1.f, 1.f}}};
+    for (size_t corner = 0; corner < ENDS.size(); ++corner) {
+      std::array<float, 4> place = {0.f, 0.f, 0.f, std::bit_cast<float>(packed[corner])};
+      for (size_t axis = 0; axis < 3; ++axis) {
+        place[axis] = card.middle[axis] + (ENDS[corner][0] * card.side[axis]) + (ENDS[corner][1] * card.up[axis]) + (static_cast<float>(sun[axis]) * card.radius);
+      }
+      corners.push_back(place);
+    }
+  }
   if (roofed) quad(eye[0] - 30.0, eye[2] - 30.0, eye[0] + 30.0, eye[2] + 60.0, 9.0);
   if (walled) {
     for (const auto& [right, high] : {std::pair{false, false}, {true, false}, {true, true}, {false, false}, {true, true}, {false, true}}) {
@@ -581,6 +621,7 @@ int main(int argc, char** argv) {
   for (uint32_t first = 0; first < corners.size(); first += 6) {
     captures.push_back({.key = 11 + first, .first_vertex = first, .vertex_count = 6, .flags = RT_DYNAMIC | (first == 0 ? RT_TERRAIN : 0u) | ((coloured && first == 6) ? RT_THIN : 0u)});
   }
+  if (smoky) captures.back().flags = RT_DYNAMIC | RT_FOLIAGE | RT_SMOKE | RT_SMOKE_CARDS | RT_SMOKE_NOT_SUN;
   const auto clear = [&](ID3D11Texture2D* texture, UINT pixel_bytes) { fill(texture, zeros.data(), TEXTURE_WIDTH * pixel_bytes); };
   // Nothing of this program is on the card any more.
   const auto leave_card = [&] {
@@ -863,7 +904,7 @@ int main(int argc, char** argv) {
     Check(bridge.rt_water_lobe.texture != nullptr, "the rivers' waves, shared by D3D11");
     ID3D11Texture2D* const late_answer = (lit ? bridge.rt_late_torches : (reflects ? bridge.rt_late_reflection : bridge.rt_late_bounce)).texture.Get();
     Check(late_answer != nullptr && bridge.rt_late_material.texture != nullptr && bridge.rt_late_drawn.texture != nullptr, "the late answer's textures, shared by D3D11");
-    Check((!reflects && !lit) || (reconstructed && bridge.rt_late_bounce.texture == nullptr), "case=reflect and case=torches under Ray Reconstruction, their light alone asked for");
+    Check((!reflects && !lit) || ((reconstructed || in_parts) && bridge.rt_late_bounce.texture == nullptr), "case=reflect and case=torches under Ray Reconstruction, their light alone asked for");
     Check(!with_torches || (bridge.rt_light_surface.texture != nullptr && bridge.rt_di_light[0].texture != nullptr && bridge.rt_late_reflection.texture == nullptr), "the torches' textures");
     // The game's sun light, its sky's six colours (+x, -x, +y, -y, +z, -z), their scales (rt_sun.cs_5_0.hlsl).
     sun_texels[2] = (sunny_reuse ? std::array{300.f, 270.f, 210.f, 1.f} : std::array{3.f, 2.7f, 2.1f, 1.f});
@@ -1021,6 +1062,16 @@ int main(int argc, char** argv) {
                .materials = {&BLACK, 1}, .places = {&NO_PLACES, 1}, .moving_values = handles[3], .moving_surfaces = BLACK_SURFACES, .capture_surfaces = BLACK_CAPTURES};
     }
     bool dressed = with_materials;  // they are sent
+    bool misty = smoky;             // the smoke and the haze are there
+    const RtCapture sheet = captures.back();
+    const auto weather = [&](bool there) {
+      misty = there;
+      captures.resize((corners.size() / 6) - (there ? 0 : 1), sheet);
+      if (there) captures.back() = sheet;
+      std::ranges::copy((there ? tw_haze::MISTY : tw_haze::Fog{}), sun_texels.begin() + tw_haze::FOG_TEXEL);
+      fill(bridge.rt_sun.texture.Get(), sun_texels.data(), sizeof(sun_texels));
+    };
+    if (smoky) weather(true);
     bool by_pt = false;             // the frames' Light Bounce is ReSTIR PT's
     bool camera_cut = false;        // the next trace says so
     bool new_scene = false;         // the next trace says so: the helper lets its radiance cache go
@@ -1071,7 +1122,7 @@ int main(int argc, char** argv) {
     const auto bounce = [&](uint32_t reuse) {
       return TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width, .bounce_height = height, .rays = 1, .range = 60.f,
                                               .view_projection = view.view_projection, .eye = eye_now(),
-                                              .path_flags = RT_PATH_TRACING | path_route | RT_PATH_AMBIENT | RT_PATH_KEPT_CUBE | RT_PATH_SUN_LIGHT | cached | reuse | (burning ? RT_PATH_TORCH_LIGHT : 0u),
+                                              .path_flags = RT_PATH_TRACING | path_route | RT_PATH_AMBIENT | RT_PATH_KEPT_CUBE | RT_PATH_SUN_LIGHT | cached | reuse | (burning ? RT_PATH_TORCH_LIGHT : 0u) | (misty ? RT_REFLECTIONS_FOG : 0u),
                                               .path_bounces = (pt_bounce ? 1u : 2u), .path_samples = 1, .guides = true,
                                               .restir_flags = (1u << RT_RESTIR_SKY_FORM_SHIFT) | (by_pt ? RT_RESTIR_PT_BOUNCE : 0u)});
     };
@@ -1094,7 +1145,7 @@ int main(int argc, char** argv) {
       return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (burning ? RT_LOCAL_LIGHTS : 0u) | route, .kept_frames = (new_scene ? 1u : 0u), .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
                                              .captures = captures, .lights = (burning ? std::span(torch_places) : std::span<std::array<float, 4>>()), .light_colours = torch_colours, .light_kinds = torch_kinds,
                                              .view_projection = view.view_projection, .eye = eye_now(), .light_size = (burning ? 0.1f : 0.f), .scene_flags = amd_word,
-                                             .di_flags = (burning ? (RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u)) : 0u) | (camera_cut ? RT_DI_RESET : 0u),
+                                             .di_flags = (burning ? (RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u) | ((in_parts && by_nrd) ? RT_DI_NRD : 0u)) : 0u) | (camera_cut ? RT_DI_RESET : 0u),
                                              .all_lights = ((tiles || !burning) ? std::span<const RtLight>() : std::span<const RtLight>(torch_list)), .middle_grey = middle_grey,
                                              .materials = (dressed ? black : MaterialRequest{})});
     };
@@ -1207,7 +1258,7 @@ int main(int argc, char** argv) {
           light_picture((step < WARM_FRAMES) ? PICTURE_LIGHT_BEFORE : PICTURE_LIGHT);
         }
         // The light without and with the torches or the materials, each from an empty cache: its cells keep what an unseen surface sent before.
-        new_scene = (torch_hits || with_materials) && step == first_step;
+        new_scene = (torch_hits || with_materials || smoky) && step == first_step;
         camera_cut = cut && step == CUT_STEP;
         if (camera_cut || (cut && step == first_step)) {
           auto texels = sun_texels;
@@ -1297,6 +1348,91 @@ int main(int argc, char** argv) {
       }
     };
 
+    if (in_parts) {
+      constexpr uint32_t FRAMES = 6;
+      fill(bridge.rt_light_surface.texture.Get(), std::vector(PIXELS, light_surface_of(own_shine, GREY)).data(), TEXTURE_WIDTH * sizeof(std::array<uint32_t, 4>));
+      for (const auto& light : bridge.rt_di_light) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        light.texture->GetDesc(&desc);
+        Check(desc.Format == DXGI_FORMAT_R11G11B10_FLOAT, "the torches' two textures in R11G11B10");
+      }
+      // A frame whose torches are asked in parts or as the one sum; whether the helper lit them.
+      const auto asked = [&](uint32_t form) {
+        if (!traced()) return false;
+        for (const auto& light : bridge.rt_di_light) clear(light.texture.Get(), 4);
+        const bool answered = TraceDi(game.context.Get(), {.frame = frame, .width = width, .height = height, .di_flags = RT_DI_LIGHTS | form | (by_nrd ? RT_DI_NRD : 0u)});
+        finished();
+        return answered && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_LIGHTS) != 0;
+      };
+      using Pair = std::array<std::vector<uint8_t>, 2>;
+      const auto both = [&] { return Pair{ReadBack(game, bridge.rt_di_light[0].texture.Get(), 4), ReadBack(game, bridge.rt_di_light[1].texture.Get(), 4)}; };
+      const auto texel = [](const std::vector<uint8_t>& bytes, size_t pixel) {
+        DirectX::XMFLOAT3 light;
+        DirectX::XMStoreFloat3(&light, DirectX::PackedVector::XMLoadFloat3PK(reinterpret_cast<const DirectX::PackedVector::XMFLOAT3PK*>(bytes.data()) + pixel));
+        return Light{light.x, light.y, light.z};
+      };
+      Check(Reached([&] { return asked(0u); }), "the torches' one sum answered once");
+      if (refused) {
+        for (uint32_t step = 0; step < FRAMES; ++step) {
+          const bool shone = asked(RT_DI_PARTS);
+          const Pair light = both();
+          Check(!shone && std::ranges::all_of(light, [](const std::vector<uint8_t>& bytes) { return std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0; }); }),
+                "no torches where the program of their parts can not be made");
+        }
+        Check(asked(0u), "the one sum still answered");
+      } else {
+        Check(Reached([&] { return asked(RT_DI_PARTS); }), "the torches' two parts answered once");
+        std::array<Pair, 2> pictures;  // in parts, the one sum
+        for (size_t form = 0; form < pictures.size(); ++form) {
+          frame = 1000;  // no last frame, and the same numbers
+          for (uint32_t step = 0; step < FRAMES; ++step) Check(asked(form == 0 ? RT_DI_PARTS : 0u), "a frame with torches");
+          pictures[form] = both();
+        }
+        // TwPointLightMatteColour of the surface's words.
+        const double root = std::lround(std::sqrt(GREY) * 255.0) / 255.0;
+        const double colour = root * root * (1.0 - (own_shine.reflectance / 255.0));
+        size_t pixels = 0;
+        size_t wrong = 0;
+        std::array<double, 3> means = {};  // matte x colour, shine, the sum
+        double furthest = 0.0;             // in steps
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          if (counted[pixel] == 0) continue;
+          ++pixels;
+          const std::array<Light, 2> parts = {texel(pictures[0][0], pixel), texel(pictures[0][1], pixel)};
+          const std::array<Light, 2> sums = {texel(pictures[1][0], pixel), texel(pictures[1][1], pixel)};  // a texture a light model
+          bool within = true;
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const auto step_at = [&](double value) { return std::exp2(std::floor(std::log2(std::max(value, std::exp2(-14.0)))) - (channel == 2 ? 5.0 : 6.0)); };
+            const double sum = double{sums[0][channel]} + sums[1][channel];
+            const double matte = parts[0][channel] * colour;
+            const double steps_off = std::abs(matte + parts[1][channel] - sum) / ((step_at(parts[0][channel]) * colour) + step_at(parts[1][channel]) + step_at(sum));
+            within = within && steps_off <= 1.0;
+            furthest = std::max(furthest, steps_off);
+            means[0] += matte;
+            means[1] += parts[1][channel];
+            means[2] += sum;
+          }
+          wrong += static_cast<size_t>(!within);
+        }
+        for (double& mean : means) mean /= 3.0 * static_cast<double>(std::max<size_t>(pixels, 1));
+        std::printf("  parts: matte x colour %.4f + shine %.4f, the one sum %.4f on the mean; %zu of %zu pixels further apart than the textures' steps, at most %.2f of them\n", means[0], means[1],
+                    means[2], wrong, pixels, furthest);
+        Check(pixels > 1000000 && means[0] > 0.02 * means[2] && means[1] > 0.02 * means[2] && means[2] > 0.0, "both parts have light");
+        Check(wrong * 1000 <= pixels, "the matte light x its colour + the shine is the one sum");
+      }
+      std::printf("  %s\n", TraceStatus().c_str());
+      leave_card();
+      std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
+      const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      size_t said = 0;
+      for (size_t at = log.find("The torches' light in two parts: its program could not be made"); at != std::string::npos; at = log.find("The torches' light in two parts: its program could not be made", at + 1)) ++said;
+      Check(said == (refused ? 1u : 0u), "the log says once that the parts' program could not be made, and only then");
+      const std::string_view mode = ValueOf(argc, argv, "mode=");
+      Check((log.find("NEE-AT ran: ") != std::string::npos) == !by_rtxdi && (mode.empty() || log.find(mode == "2" ? ": 5 looked at, 1 rays" : (mode == "3" ? ": 3 looked at, 1 rays" : ": 3 looked at, 2 rays")) != std::string::npos),
+            "the row's own picker");
+      std::printf("PASS\n");
+      return 0;
+    }
     Check(Reached(traced) && Reached([&] { return traced() && own_light(0u); }), "every kind of request answered once");
     constexpr ULONGLONG PROGRAMS = 420000;  // ReSTIR PT's, on a busy processor
     if (pt_bounce) {
@@ -1306,7 +1442,7 @@ int main(int argc, char** argv) {
     }
     // Its denoiser is made here: from a frame number past the runs' (as room=1), or their first frame, number 1001, finds it unused for 600.
     if (cleaned && with_materials) frame = 3000;
-    if (pt_bounce || torch_hits || with_materials) Check(Reached([&] { return traced() && own_light(0u) && late_bounce(frame, true); }), "this form's late request answered once");
+    if (pt_bounce || torch_hits || with_materials || smoky) Check(Reached([&] { return traced() && own_light(0u) && late_bounce(frame, true); }), "this form's late request answered once");
     if (unified && lit) {
       Check(Reached([&] { return traced() && torches() && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_UNIFIED) != 0; }, nullptr, PROGRAMS),
             "a frame of ReSTIR PT");
@@ -1334,7 +1470,7 @@ int main(int argc, char** argv) {
       finished();
       Check(!untouched(), "an answer once there is room");
     }
-    if (cleaned && moving) {
+    if (cleaned && moving && !nearing) {
       frame = 3000;
       place(1, PLATE_Y);
       Check(std::ranges::count_if(late_motion, [](const HalfMotion& motion) { return motion != HalfMotion{}; }) > 1000000, "the picture moves");
@@ -1384,12 +1520,14 @@ int main(int argc, char** argv) {
     // The G-buffer surface's light without and with the torches or the materials, no late paths beside it: they add to the ground's cache.
     Lights plain;
     Lights changed;
-    if (torch_hits || with_materials) {
+    if (torch_hits || with_materials || smoky) {
       burning = false;
       dressed = false;
+      if (smoky) weather(false);
       run(1000, PLATE_Y, 0u, &plain, nullptr);
       burning = with_torches;
       dressed = with_materials;
+      if (smoky) weather(true);
       run(1000, PLATE_Y, 0u, &changed, nullptr);
     }
     if (bed || moving || apart_start || idle || filtered || watered || sunny_reuse || pt_bounce || (lit && leaning) || (cleaned && !by_nrd)) {
@@ -1439,6 +1577,11 @@ int main(int argc, char** argv) {
       const double brighter = compare(plain.sum, changed.sum).mean;
       std::printf("  the G-buffer surface's light against one without the %s: %.2f %% brighter on the mean\n", (torch_hits ? "torches" : "materials"), 100.0 * brighter);
       Check(torch_hits ? brighter >= 0.05 : brighter <= -0.05, "what the paths hit is lit by the torches (torches=1), black by its material (materials=1)");
+    }
+    if (smoky) {
+      const Compared other = compare(plain.sum, changed.sum);
+      std::printf("  the G-buffer surface's light against one without smoke and haze: at most %.2f %% apart, %.2f %% on the mean\n", 100.0 * other.furthest, 100.0 * other.mean);
+      Check(other.furthest >= 0.1, "smoke and haze change the light on the surface");
     }
     const Compared result = compare(right.sum, shown.sum);
     // The last frame, pixel by pixel.
@@ -1527,6 +1670,7 @@ int main(int argc, char** argv) {
       return count;
     };
     Check(!with_torches || (times("NEE-AT ran: ") != 0) == !by_rtxdi, "the row's own picker");
+    Check(!smoky || times("Smoke in the Light Bounce: ") != 0, "the paths met the smoke's cards");
     Check((times("NEE-AT picks the torches at the paths' hits") != 0) == torch_hits && times("a build of the paths' hits failed") == 0, "NEE-AT's builds of the paths' hits with torches=1 alone");
     Check((times("Hit materials: the paths' hits read them") != 0) == with_materials, "the builds that read materials with materials=1 alone");
     constexpr std::string_view MADE = "NRD REBLUR (late light: solid things): ";
