@@ -11,11 +11,11 @@
 // X2 the exposure as at the build: one context.
 // G1 FSR's chain has two pictures. G2 with the HUD's opacity: its own picture is registered (premultiplied, AMD's double buffering), no
 //    HUD-less one beside it; laid over the HUD-less image it gives the frame within 1 ten-bit step; its alpha is the opacity where that
-//    is not 0. G3 a frame whose opacity was not written: the picture stays, its alpha is the difference's (1 on the solid text).
+//    is not 0; the chain's own picture is the HUD-less image, in a menu and without the opacity the frame. G3 a frame whose opacity was not written: the picture stays, its alpha is the difference's (1 on the solid text).
 // G4 a menu's frame: an empty one is registered. G5 a set without the opacity: the HUD-less image, no picture.
 // G6 a throw of AMD's in Configure, in the call back's dispatch and in both DestroyContext: an answer with code 3, the process lives.
 // Planted faults (run.ps1 -Overlay, -Defines), each must be red: the motion not copied (U1), CONTROL_XESS_FLAGS_DIFFER (X1), Configure
-// without FfxCaught (G6), three pictures (G1), the layer left out (G2).
+// without FfxCaught (G6), three pictures (G1), the layer left out (G2), the frame in the chain in place of the HUD-less image (G2).
 // tests.exe [child <u | x | g>]: exit code = the parts that failed as bits (u 1, x 2, g 4), 16 not run.
 #include <windows.h>
 #include <d3d12.h>
@@ -97,9 +97,10 @@ struct Copier {
   ComPtr<ID3D12GraphicsCommandList> list;
   ComPtr<ID3D12Fence> fence;
 
-  explicit Copier(ID3D12Device* on) : device(on) {
+  // `own_queue`: a swap chain's, for its pictures; else one of its own.
+  explicit Copier(ID3D12Device* on, ID3D12CommandQueue* own_queue = nullptr) : device(on), queue(own_queue) {
     const D3D12_COMMAND_QUEUE_DESC desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
-    REQUIRE(SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))));
+    if (!queue) REQUIRE(SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))));
     REQUIRE(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
     REQUIRE(SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))));
     REQUIRE(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
@@ -146,11 +147,11 @@ struct Copier {
   }
 };
 
-Picture Read(ID3D12Resource* texture) {
+Picture Read(ID3D12Resource* texture, ID3D12CommandQueue* queue = nullptr) {
   ComPtr<ID3D12Device> device;
   REQUIRE(SUCCEEDED(texture->GetDevice(IID_PPV_ARGS(&device))));
   Picture picture;
-  Copier(device.Get()).Copy(texture, &picture, true);
+  Copier(device.Get(), queue).Copy(texture, &picture, true);
   return picture;
 }
 
@@ -436,6 +437,12 @@ void Generation() {
     Check(hud.width == WIDTH && hud.height == HEIGHT && hud.texel == 8 && most <= 1. && alpha_off <= 0.001,
           std::string(what) + ": over the HUD-less image it is " + std::to_string(most) + " steps from the frame (1), its alpha off by " + std::to_string(alpha_off) + " (0.001)");
   };
+  // The picture AMD's chain presented last against `wanted`, bit for bit.
+  const auto presented_is = [&](const Picture& wanted, const char* what) {
+    ComPtr<ID3D12Resource> picture;
+    REQUIRE(SUCCEEDED(maker->chain->GetBuffer((maker->chain->GetCurrentBackBufferIndex() + maker->pictures - 1) % maker->pictures, IID_PPV_ARGS(&picture))));
+    Check(Read(picture.Get(), maker->queue).bytes == wanted.bytes, what);
+  };
   constexpr uint32_t HUD_FLAGS = FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA | FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING;
 
   shared->fg_hud_alpha = hud_alpha;
@@ -446,6 +453,7 @@ void Generation() {
   Check(maker->hud != nullptr && maker->hud_flags == HUD_FLAGS && !maker->hudless,
         "G2 the HUD's picture registered with flags " + std::to_string(maker->hud_flags) + ", the HUD-less image " + (maker->hudless ? "beside it" : "not"));
   compose([&](size_t at) { return opacity.bytes[at] != 0 ? opacity.bytes[at] / 255. : -1.; }, "G2 the HUD's picture");
+  presented_is(hudless, "G2 the chain's own picture is the HUD-less image");
   shared->fg_hud_alpha_written = 0;
   present(1);
   compose([&](size_t at) { return opacity.bytes[at] == 255 && at % WIDTH % 7 == 0 ? 1. : -1.; }, "G3 no opacity written");
@@ -454,12 +462,14 @@ void Generation() {
   shared->fg_hudless_valid = 0;
   present(1);
   Check(maker->hud == nullptr && maker->hud_flags == 0, "G4 a menu's frame: an empty picture is registered");
+  presented_is(frame, "G4 the chain's own picture is the frame");
   shared->fg_inputs = 1;
   shared->fg_hudless_valid = 1;
   shared->fg_hud_alpha = 0;
   REQUIRE(generation->Open(*shared, bridge_api::VERSION));
   present(2);
   Check(maker->hud == nullptr && maker->hudless, "G5 without the opacity: the HUD-less image, no picture");
+  presented_is(frame, "G5 the chain's own picture is the frame");
   maker->throws = true;
   std::printf("G6 AMD throws from here on: a missing PASS line below = the process ended\n");
   const uint32_t answer = maker->generate();

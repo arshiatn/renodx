@@ -2,6 +2,7 @@
 #pragma once
 
 #include <d3d12.h>
+#include <dxgi1_6.h>
 
 #include <array>
 #include <cstdint>
@@ -16,6 +17,8 @@ struct Maker {
   bool upscale_message = false;
 
   uint32_t pictures = 0;  // the frame generation chain's
+  IDXGISwapChain4* chain = nullptr;
+  ID3D12CommandQueue* queue = nullptr;  // its
   uint32_t generation_flags = 0;
   bool generation_message = false;
   ID3D12Resource* hud = nullptr;  // the last registered (null: an empty one)

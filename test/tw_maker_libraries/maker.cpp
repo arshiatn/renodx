@@ -1,6 +1,6 @@
 // A stand-in for amd_fidelityfx_loader_dx12.dll and libxess.dll (run.ps1 copies it to both names, in the test's folder only): it makes no
 // picture, notes what the helper's classes give it (maker.h) and throws, as AMD's Direct3D part does, where the test asks for it. Its swap
-// chain is DXGI's own.
+// chain is DXGI's own, its pictures kept over their present (FLIP_SEQUENTIAL) for the test to read.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -47,13 +47,17 @@ __declspec(dllexport) ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxC
   } else if (desc->type == FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_FOR_HWND_DX12) {
     const auto* create = reinterpret_cast<const ffxCreateContextDescFrameGenerationSwapChainForHwndDX12*>(desc);
     maker.pictures = create->desc->BufferCount;
+    DXGI_SWAP_CHAIN_DESC1 desc = *create->desc;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> chain;
     if (FAILED(create->dxgiFactory->QueryInterface(IID_PPV_ARGS(&factory)))
-        || FAILED(factory->CreateSwapChainForHwnd(create->gameQueue, create->hwnd, create->desc, nullptr, nullptr, &chain))
+        || FAILED(factory->CreateSwapChainForHwnd(create->gameQueue, create->hwnd, &desc, nullptr, nullptr, &chain))
         || FAILED(chain->QueryInterface(IID_PPV_ARGS(create->swapchain)))) {
       return FFX_API_RETURN_ERROR;
     }
+    maker.chain = *create->swapchain;
+    maker.queue = create->gameQueue;
   }
   return FFX_API_RETURN_OK;
 }
