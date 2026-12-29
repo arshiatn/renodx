@@ -50,12 +50,14 @@
 #include "./ray_regeneration.hpp"
 #include "./light_bounce.hpp"
 #include "./rt_light_match.h"
-#include "./water_effects.hpp"
 #include "./screen_space_lights.hpp"
 #include "./settings_pages.hpp"
 #include "./ssr_hiz.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
 #include "./ssr_nvidia.hpp"
+#endif
+#ifdef TWATTILA_HIT_MATERIALS
+#include "./water_effects.hpp"  // its shaders are embedded only in the games that have Water Clarity
 #endif
 
 // Ray tracing in the Total War games (rt_core.hpp's core with the TW games' passes and settings): at the game's ambient
