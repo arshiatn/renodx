@@ -1271,26 +1271,23 @@ static bool PageInTheMode(Scene* /*scene*/) {
   const bool awake = std::ranges::all_of(ASLEEP, enabled) && !carried_by_nrd && !woken_by_no_path && keeps_scene(true) && !keeps_scene(false) && lists_with_it;
   rows.aa.ray_reconstruction = 1.f;
   rows.rays.torch_di = 0.f;
-  // Its two lines while the mod's older torch shadows stand in.
-  const auto notes = [&](uint32_t off, bool reconstructing) {
+  // Its line while the mod's older torch shadows stand in.
+  const auto note = [&](uint32_t off, bool reconstructing) {
     bridge_api::bridge.shared->rt_nrd_off = off;
     bridge_api::bridge.reconstructing = reconstructing;
     rows.rays.torch_di = 1.f;
     core::Update({.sun_shadows = true, .local_lights = true, .torch_di = true});
-    const auto said = [&](std::string_view start) {
-      return std::ranges::any_of(rows.settings, [&](const auto* setting) { return setting->label.starts_with(start) && setting->is_visible != nullptr && setting->is_visible(); });
-    };
-    const uint32_t lines = (said("Path-Traced Torch Light needs more free video memory") ? 1u : 0u) | (said("Path-Traced Torch Light can not run") ? 2u : 0u);
+    const bool said = std::ranges::any_of(rows.settings, [](const auto* setting) {
+      return setting->label.starts_with("Path-Traced Torch Light can not run") && setting->is_visible != nullptr && setting->is_visible();
+    });
     rows.rays.torch_di = 0.f;
     bridge_api::bridge.shared->rt_nrd_off = 0;
     bridge_api::bridge.reconstructing = true;
-    return lines;
+    return said;
   };
-  constexpr uint32_t REFUSED = bridge_api::RT_NRD_OFF_PAIR;
-  constexpr uint32_t NO_ROOM = REFUSED | bridge_api::RT_NRD_OFF_PAIR_ROOM;
-  bool lines = notes(NO_ROOM, false) == 1u && notes(REFUSED, false) == 2u && notes(0, false) == 0u && notes(NO_ROOM, true) == 0u && notes(REFUSED, true) == 0u;
+  bool lines = note(bridge_api::RT_NRD_OFF_PAIR, false) && !note(0, false) && !note(bridge_api::RT_NRD_OFF_PAIR, true);
   tw_more_options_open = false;  // also for who never opened More Options
-  lines = notes(NO_ROOM, false) == 1u && notes(REFUSED, false) == 2u && lines;
+  lines = note(bridge_api::RT_NRD_OFF_PAIR, false) && lines;
 #else
   constexpr bool asleep = true;
   constexpr bool awake = true;
@@ -3661,31 +3658,16 @@ static bool NrdTorches(Scene* scene) {
   Present(scene);
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
   const auto refused = Asked(1);
-  EXPECT(refused.has_value() && (refused->di & TRACE) == 0u && (refused->di & bridge_api::RT_DI_UNIFIED_WAITS) != 0u);
-  // Not while Ray Reconstruction runs, which needs none of it.
-  bridge.reconstructing = true;
-  Present(scene);
-  TraceAt(scene, Place::AMBIENT_OCCLUSION);
-  bridge.reconstructing = false;
-  const auto by_reconstruction = Asked(1);
-  EXPECT(by_reconstruction.has_value() && (by_reconstruction->di & bridge_api::RT_DI_UNIFIED_WAITS) == 0u);
+  EXPECT(refused.has_value() && (refused->di & TRACE) == 0u);
   Present(scene);
   EXPECT(core::UnifiedStateNow() == core::UnifiedState::FALLS_BACK);  // the page's line, though nothing asks for the mode any more
   EXPECT(pixels_a_texel() == 2.f);
-  bridge.shared->rt_nrd_off = 0;  // a new battle: the helper takes its refusal back
+  bridge.shared->rt_nrd_off = 0;  // new textures: the helper tries it again
   EXPECT(pixels_a_texel() == 1.f);
   Present(scene);
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
   const auto again = Asked(1);
   EXPECT(again.has_value() && (again->di & TRACE) == TRACE);
-  // Refused for want of room: not asked either, but the page says that the helper looks for it; its bits go by themselves.
-  bridge.shared->rt_nrd_off = bridge_api::RT_NRD_OFF_PAIR | bridge_api::RT_NRD_OFF_PAIR_ROOM;
-  Present(scene);
-  TraceAt(scene, Place::AMBIENT_OCCLUSION);
-  const auto waits = Asked(1);
-  const core::UnifiedState waits_state = core::UnifiedStateNow();
-  bridge.shared->rt_nrd_off = 0;
-  EXPECT(waits.has_value() && (waits->di & TRACE) == 0u && waits_state == core::UnifiedState::NO_ROOM);
   // ReSTIR PT's own memory refused: the player's resolution until the helper sees room, though the mode is asked on. Its pipelines late: not
   // so; they can never be made: so too, until a new helper has them.
   const auto pixels_after = [&](int frames) {
@@ -3844,15 +3826,12 @@ static bool NrdTorches(Scene* scene) {
     EXPECT(passes({.name = "H", .light = TorchLight::OWN, .game = false, .kinds = {2, 4}, .di = OWN, .scale = 2}));
     EXPECT(passes({.name = "M1", .light = TorchLight::OWN, .game = false, .kinds = {4}, .di = OWN, .scale = 2, .no_bounce = true}));
     EXPECT(passes(NORMAL));
-    // Refused (64 alone is no refusal): the game's torches with the mod's shadows, and nobody waits for ReSTIR PT.
-    for (const uint32_t off : {bridge_api::RT_NRD_OFF_PAIR_ROOM, bridge_api::RT_NRD_OFF_PAIR, bridge_api::RT_NRD_OFF_PAIR | bridge_api::RT_NRD_OFF_PAIR_ROOM}) {
-      bridge.shared->rt_nrd_off = off;
-      Present(scene);
-      TraceAt(scene, Place::AMBIENT_OCCLUSION);
-      const auto trace = Asked(1);
-      EXPECT(trace.has_value() && (trace->di & OWN) == ((off & bridge_api::RT_NRD_OFF_PAIR) != 0u ? 0u : OWN) && (trace->flags & bridge_api::RT_LOCAL_LIGHTS) != 0u
-             && (trace->di & bridge_api::RT_DI_UNIFIED_WAITS) == 0u);
-    }
+    // It could not be made: the game's torches with the mod's shadows.
+    bridge.shared->rt_nrd_off = bridge_api::RT_NRD_OFF_PAIR;
+    Present(scene);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    const auto without_it = Asked(1);
+    EXPECT(without_it.has_value() && (without_it->di & OWN) == 0u && (without_it->flags & bridge_api::RT_LOCAL_LIGHTS) != 0u);
     bridge.shared->rt_nrd_off = 0;
     scene->settings.light_bounce = false;
     EXPECT(passes({.name = "no Light Bounce", .light = TorchLight::OWN, .game = false, .kinds = {4}, .di = OWN, .bounces = false}));

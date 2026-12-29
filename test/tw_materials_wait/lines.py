@@ -30,7 +30,7 @@ def in_order(text, *parts):
     return -1 not in places and places == sorted(places)
 
 
-TRACE_MASK = "~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED | twattila::dlaa_bridge::RT_DI_UNIFIED_WAITS)"
+TRACE_MASK = "~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED)"
 EXPECTED = "(di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0"
 COUNTS = "  [[nodiscard]] uint64_t FrameBytesToCome("
 PATHS_ROOM = "&& !hit_materials_refused_) ? FrameBytesToCome(shared, version) : 0u);"

@@ -2482,11 +2482,6 @@ inline bool UnifiedExpected() {
          || (runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstruction_answered && ReconstructionExpected(runtime.settings));
 }
 
-// ReSTIR PT is chosen and rests, for the helper has no denoiser for it (PairRefused). Under the lock.
-inline bool UnifiedWaits() {
-  return runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstructing && PairRefused();
-}
-
 // This frame's DI request, under the lock: NRD's as its trace's was. `before_bounce`: the Light Bounce's request goes out next.
 inline bool RequestDi(ID3D11DeviceContext* native, dlaa_bridge::DiRequest request, bool before_bounce) {
   const CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
@@ -7589,7 +7584,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                                        : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)) : 0u)
-                  | (UnifiedExpected() ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u) | (UnifiedWaits() ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)
+                  | (UnifiedExpected() ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u) | (fog_march_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME : 0u)
                   | (smoke_sun_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SUN : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
@@ -9054,10 +9049,9 @@ enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, PAUSED, NO_R
 inline UnifiedState UnifiedStateNow() {
   const auto& runtime = internal::runtime;
   const std::shared_lock lock(internal::runtime.mutex);
-  // Its denoiser could not be made: not asked any more (UnifiedAsked), and the page says so, or that the helper looks for room for it.
+  // Its denoiser could not be made: not asked any more (UnifiedAsked), and the page says so.
   if (runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.nrd_ask_bounce && internal::PairRefused()) {
-    const bool for_room = (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_PAIR_ROOM) != 0u;
-    return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);
+    return UnifiedState::FALLS_BACK;
   }
   // The mode, or the Light Bounce alone.
   const auto asked = [&runtime](uint64_t frame) { return frame != UINT64_MAX && frame + 1 >= runtime.frame; };
@@ -9068,14 +9062,11 @@ inline UnifiedState UnifiedStateNow() {
   return (!runtime.unified_never && GetTickCount64() < runtime.unified_ready_tick) ? UnifiedState::GETTING_READY : UnifiedState::FALLS_BACK;
 }
 
-// Why the mod's older torch shadows stand in for Path-Traced Torch Light, for its lines on the page: the helper has no denoiser for it, for
-// want of video memory (it looks again by itself) or for good.
-enum class TorchStandIn : uint8_t { NONE, NO_ROOM, NEVER };
-inline TorchStandIn TorchStandInNow() {
+// Whether the mod's older torch shadows stand in for Path-Traced Torch Light, for its line on the page: the helper could not make its denoiser.
+inline bool TorchesStandIn() {
   const auto& runtime = internal::runtime;
   const std::shared_lock lock(internal::runtime.mutex);
-  if (!runtime.settings.torch_di || !runtime.settings.local_lights || internal::ReconstructionExpected(runtime.settings) || !internal::PairRefused()) return TorchStandIn::NONE;
-  return (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_PAIR_ROOM) != 0u ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;
+  return runtime.settings.torch_di && runtime.settings.local_lights && !internal::ReconstructionExpected(runtime.settings) && internal::PairRefused();
 }
 
 // Every present: the settings and a new frame; scene keys unseen for RELEASE_FRAMES forgotten (the helper released them).
