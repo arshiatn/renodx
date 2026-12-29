@@ -31,6 +31,8 @@
 // T23 (Attila 64) That one row shown and clickable at every traced place of the Global Illumination slider, at no other; no row in metres.
 // T24 The torches NRD cleans with ReSTIR PT's light: every kind of frame, and the last torch's leaving, asked once without one; with the whole
 //    list too, which keeps torches out of the view.
+//    Attila 64's trace waits for the first sun draw there, which gives the game's ambient light back itself when it misses; so the Light
+//    Bounce's own two lines for it are held by the frames whose trace went out and whose bounce did not: a camera cut, a torch refused.
 // Built twice (run.ps1): without RENODX_TW_TRACED_GI_FORM as the other games, with it as Attila 64.
 // T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset; the button's word to the helper, printed.
 // T13 (Attila 64) A ReShade.ini of an older version through addon.cpp's own chain of revisions (run.ps1 cuts it out of the file): what still
@@ -83,6 +85,11 @@
 // T31 Every form of the Light Bounce's paths and the reflections' rays ask for the smoke, ReSTIR PT running or not, from their first frame on:
 //    over the helper's own lines (run.ps1 cuts them out of rt_d3d12.hpp). The light without rays asks for none.
 // T32 Each of ReSTIR PT's kernels that build.ps1 says traces has its build for a scene with micromaps in the helper's list, the others none.
+// T34 The place of the trace where the game's ambient occlusion pass runs (own test: our wiring into the game's frame, RTXPT makes its own).
+//    Attila 64: rays that read the G-buffer's normal (ray-traced AO at Half Resolution under every denoiser, all of NRD's, Built-in's soft
+//    sun) ask nothing at that pass and leave its picture alone (no post callback), and ask once at the first of two sun draws, behind
+//    the game's decals; rays that read none (Ray Reconstruction with paths or with AO at every pixel, a hard sun) ask once at that pass.
+//    The other games: always at that pass. Bar, written before the first run: every count of every cell exact, 3 frames each.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -262,16 +269,18 @@ static std::optional<Words> Asked(uint32_t kind) {
 }
 
 enum class Place : uint8_t { AMBIENT_OCCLUSION, SUN };
-static void TraceAt(Scene* scene, Place place) {
+// One draw of the game's there. Whether something of ours waits behind it (its post callback).
+static bool DrawAt(Scene* scene, Place place) {
   core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
   auto* context = scene->context.Get();
   const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
   Draw draw = {.cmd_list = &scene->cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}};
+  bool waits = false;
   if (place == Place::AMBIENT_OCCLUSION) {
     context->PSSetShaderResources(twattila::ao_pass::internal::DEPTH_SLOT, 1, scene->depth.GetAddressOf());
     context->PSSetConstantBuffers(twattila::ao_pass::internal::CAMERA_SLOT, 1, scene->camera.GetAddressOf());
-    core::OnAmbientOcclusionDraw.template operator()<int>(draw);
+    waits = core::OnAmbientOcclusionDraw.template operator()<int>(draw).post_callback != nullptr;
   } else {
     static const twattila::light_bounce::SunDraw SUN_DRAW = {.camera_slot = 5};
     context->PSSetShaderResources(SUN_DRAW.gbuffer_slot + 3, 1, scene->depth.GetAddressOf());
@@ -280,6 +289,15 @@ static void TraceAt(Scene* scene, Place place) {
     core::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(draw);
   }
   context->ClearState();
+  return waits;
+}
+
+// The frame's trace, started at `place`: the ambient occlusion pass can leave it to the first sun draw (T34).
+static void TraceAt(Scene* scene, Place place) {
+  DrawAt(scene, place);
+  if (place == Place::AMBIENT_OCCLUSION && core::internal::runtime.trace_left_frame == core::internal::runtime.frame) {
+    DrawAt(scene, Place::SUN);
+  }
 }
 
 // A battle's frames: the trace, the first sun draw's light, the Light Bounce. `stands`: the caller's history is of its last call.
@@ -734,6 +752,51 @@ static bool CameraCuts(Scene* scene, Place place) {
 }
 static bool CutAtAmbientOcclusion(Scene* scene) { return CameraCuts(scene, Place::AMBIENT_OCCLUSION); }
 static bool CutAtSun(Scene* scene) { return CameraCuts(scene, Place::SUN); }
+
+static bool TracePlace(Scene* scene) {
+  struct Cell {
+    const char* name;
+    core::Settings settings;
+    bool reconstructing;
+    bool reads_normal;
+  };
+  const std::array<Cell, 9> cells = {{
+      {"AO at half resolution, Ray Reconstruction", {.ambient_occlusion = true, .ambient_half = true}, true, true},
+      {"AO at half resolution, NRD", {.ambient_occlusion = true, .ambient_half = true, .nrd = true}, false, true},
+      {"AO at half resolution, Built-in", {.ambient_occlusion = true, .ambient_half = true}, false, true},
+      {"AO at every pixel, NRD", {.ambient_occlusion = true, .nrd = true}, false, true},
+      {"AO at every pixel, Ray Reconstruction", {.ambient_occlusion = true}, true, false},
+      {"the soft sun, Built-in", {.sun_shadows = true, .sun_softness = 0.5f}, false, true},
+      {"a hard sun, Built-in", {.sun_shadows = true, .sun_softness = 0.f}, false, false},
+      {"the sun and the paths, NRD", {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .nrd = true}, false, true},
+      {"the sun and the paths, Ray Reconstruction", {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true}, true, false},
+  }};
+  const auto traces = [] {
+    const std::unique_lock lock(words_mutex);
+    return std::ranges::count(asked, 1u, &Words::kind);
+  };
+  for (const Cell& cell : cells) {
+    scene->settings = cell.settings;
+    bridge_api::bridge.reconstructing = cell.reconstructing;
+    const bool left = ATTILA64 && cell.reads_normal;
+    for (int frame = 0; frame < 3; ++frame) {
+      Present(scene);
+      const bool waits = DrawAt(scene, Place::AMBIENT_OCCLUSION);
+      const auto at_pass = traces();
+      DrawAt(scene, Place::SUN);
+      const auto at_sun = traces();
+      DrawAt(scene, Place::SUN);
+      const auto after = traces();
+      if (tw_unified_mutant == 0 && frame == 0) {
+        std::printf("  %s: %lld at the pass, %lld at the first sun draw, %lld at the second, a picture of ours over the pass's %u\n", cell.name, static_cast<long long>(at_pass),
+                    static_cast<long long>(at_sun - at_pass), static_cast<long long>(after - at_sun), waits ? 1u : 0u);
+      }
+      EXPECT(at_pass == (left ? 0 : 1) && at_sun == 1 && after == 1);
+      EXPECT(waits == (cell.settings.ambient_occlusion && !left));
+    }
+  }
+  return true;
+}
 
 static bool State(Scene* scene) {
   using enum core::UnifiedState;
@@ -2025,6 +2088,7 @@ static bool ShineInPaths(Scene* scene) {
   frame({.pass = false});
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u);
   EXPECT(core::internal::TraceTakesGuides(scene->settings, false, true));
+  EXPECT(!core::internal::TraceReadsNormals(scene->settings, false, true));  // the cloth's mark alone, which no decal changes
   sliders.light_count = 3.f;
   frame({.pass = false});
   EXPECT(core::internal::ListedWhole(scene->settings) && core::internal::TraceTakesGuides(scene->settings, false, true));
@@ -2858,9 +2922,16 @@ static bool NrdTorches(Scene* scene) {
     UINT scale = 1;
     bool no_bounce = false;                     // the Light Bounce can not go, known before
     bool stands = true;
+    bool cut = false;                           // the game's word for a camera cut, at a move below the limit: none on the way back
+    bool torch_refused = false;                 // the trace takes no torch: the game lights them
   };
   const auto passes = [&](const Row& row) {
-    Present(scene);
+    Present(scene, row.cut ? 1.f : 0.f);
+    if (row.cut) {
+      twattila::camera_cut::frame_number.store(static_cast<uint32_t>(aa::internal::runtime.frame));
+      twattila::camera_cut::NoteEngineCut(GetCurrentThreadId());
+    }
+    torches_refused = row.torch_refused;
     refused_kind.store(row.refuse);
     TraceAt(scene, Place::AMBIENT_OCCLUSION);
     {
@@ -2869,7 +2940,7 @@ static bool NrdTorches(Scene* scene) {
     }
     const ComPtr<ID3D11Texture2D> light = bridge.rt_light.texture;
     if (row.no_bounce) bridge.rt_light.texture.Reset();
-    bool held = row.stands;
+    bool held = row.stands && !row.cut;  // light_bounce.hpp's
     core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, row.scale, scene->traced.Get(), row.stands, &held,
                                      {.depth_stencil = reinterpret_cast<ID3D11DepthStencilView*>(scene), .strength = 2.f});  // not read by the stand-in
     bridge.rt_light.texture = light;
@@ -2882,6 +2953,7 @@ static bool NrdTorches(Scene* scene) {
       return own_request && !trace_di({.frame = static_cast<uint32_t>(frame), .width = WIDTH, .height = HEIGHT, .di_flags = bridge_api::RT_DI_LIGHTS});
     });
     refused_kind.store(0);
+    torches_refused = false;
     std::array<uint32_t, 3> kinds = {};
     size_t count = 0;
     bool strengths = true;
@@ -2897,7 +2969,8 @@ static bool NrdTorches(Scene* scene) {
     const auto torch = Asked(4);
     const std::shared_lock lock(runtime.mutex);
     const bool game = runtime.lights_back_frame == runtime.frame || runtime.di_frame != runtime.frame;
-    const bool ok = trace.has_value() && (trace->di & ~bridge_api::RT_DI_RESET) == TRACE && kinds == row.kinds && strengths && told == row.light && game == row.game
+    const bool ok = trace.has_value() && trace->di == ((row.torch_refused ? uint32_t{bridge_api::RT_DI_UNIFIED} : TRACE) | (row.cut ? uint32_t{bridge_api::RT_DI_RESET} : 0u))
+                    && kinds == row.kinds && strengths && told == row.light && game == row.game
                     && (torch.has_value() ? torch->di : 0u) == row.di && own == (row.light == TorchLight::OWN && runtime.di_frame == runtime.frame);
     if (tw_unified_mutant == 0) {
       std::printf("  %s: requests %u %u %u, torches 0x%X, draw %u, game %u%s\n", row.name, kinds[0], kinds[1], kinds[2], torch.has_value() ? torch->di : 0u,
@@ -2961,6 +3034,22 @@ static bool NrdTorches(Scene* scene) {
   core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &stands);
   EXPECT(passes({.name = "K2 after a sun draw's M3", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
   EXPECT(!paths_sky());
+  EXPECT(passes(NORMAL));
+  // The trace went out and its Light Bounce did not, where the last one may not be shown: it is the old view's (a camera cut), or its
+  // torches are lit by the game now. The stand-in is shown, with the game's ambient light from here on.
+  const auto last_not_shown = [&] {
+    const std::shared_lock lock(runtime.mutex);
+    return runtime.applied_bounce_frame != runtime.frame && !runtime.paths_replace;
+  };
+  EXPECT(paths_sky());
+  EXPECT(passes({.name = "M4 at a camera cut", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE, .refuse = 2, .cut = true}));
+  EXPECT(last_not_shown());
+  EXPECT(passes({.name = "K2 after the cut's M4", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(passes(NORMAL));
+  EXPECT(paths_sky());
+  EXPECT(passes({.name = "M4, its torch refused", .light = TorchLight::OWN, .game = true, .kinds = {2}, .di = 0, .refuse = 2, .torch_refused = true}));
+  EXPECT(last_not_shown());
+  EXPECT(passes({.name = "K2 after that M4", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
   EXPECT(passes(NORMAL));
   // The mode's first frame after the hybrid's bounces (as many as its history needs to hold no sky): the last is held, no torches in it (K2).
   scene->settings.unified = false;
@@ -3237,7 +3326,7 @@ static bool MicromapBuilds(Scene* /*scene*/) {
   return true;
 }
 
-static constexpr std::array<Gate, 39> GATES = {{
+static constexpr std::array<Gate, 40> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -3277,6 +3366,7 @@ static constexpr std::array<Gate, 39> GATES = {{
     {"T32 ReSTIR PT's builds for micromaps", MicromapBuilds},
     {"T30 the two forms of Sky Light", SkyLight, ATTILA64},
     {"T33 the game's fog in NVIDIA's", SkyInFog, ATTILA64},
+    {"T34 the trace behind the game's decals", TracePlace},
 }};
 
 int main(int count, char** /*arguments*/) {

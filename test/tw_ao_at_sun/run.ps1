@@ -13,7 +13,7 @@
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game = 'twattila', [string]$Revision = '', [string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
   [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'one_mask')][string]$Part = '',
-  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'sky', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice', 'unwritten')][string[]]$Fault = @(''),
+  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'sky', 'half_reader', 'left', 'left_look', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice', 'unwritten')][string[]]$Fault = @(''),
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 # build_cache: side by side
@@ -42,6 +42,10 @@ $faults = @{
   sky = @{ File = 'addon.cpp'; Old = '(0xC64DB947, \.standard = true, \.ao_slot = 4, \.sky_slot = )5'; New = '${1}6'; Fails = "T13 the sky's cube" }
   # The half-size reflection pass below 100 % left out of the readers.
   half_reader = @{ File = 'ao_readers.hpp'; Old = 'MainOrHalfViewport\(native\)'; New = 'MainViewport(native)'; Fails = 'T10 the environment pass at half size' }
+  # The trace left to the sun draws: ours stays at the slot where the game's pass ran; the torches' Game's Look keeps the pass's picture.
+  left = @{ File = 'ao_at_sun.hpp'; Old = 'if \(!rt_scene::internal::active\.load\(std::memory_order_relaxed\) && \(GamePassHasIt\(\) \|\| !runtime\.wanted\)\) return \{\};'
+    New = 'if (GamePassHasIt() || (!runtime.wanted && !rt_scene::internal::active.load(std::memory_order_relaxed))) return {};'; Fails = 'T17 the trace left' }
+  left_look = @{ File = 'rt_scene.hpp'; Old = 'open_share = runtime\.objects\.combined_srv;'; New = ''; Fails = "T17 a torch under the Game's Look" }
 
   # one_mask: the open share of the frame before.
   late = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'ao_at_sun.hpp'; Old = 'runtime\.drawn = light_bounce::TraceBefore\(native, draw, objects\.target\.Get\(\)\);'

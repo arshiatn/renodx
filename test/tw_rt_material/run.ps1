@@ -6,7 +6,8 @@
 # lacks is in the census's packs). -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxpt, -Donut: the maintainer's local copies
 # (never in this repository).
 # -Step build: the exes alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: what -Step build made;
-# default both. -Parts: D the decode, N the NVIDIA forms. -Only: one writer's hash, with its differences.
+# default both. -Parts: D the decode, N the NVIDIA forms, and L9 again over a copy of the shaders where a tree's leaf is as thick as the
+# alpha that cuts it, which must fail. -Only: one writer's hash, with its differences.
 # -Old, -New <folders>: two source trees (the parts B1 and B3); -PairFault: a fault planted in the new one's copy (burn, turned), which must fail.
 # -LimitS: a part that runs longer on the card is stopped and fails.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
@@ -105,6 +106,20 @@ try {
   }
   if ($Parts -match 'N') {
     if (-not (Invoke-Part 'rt_material_nvidia.exe' @($repoRoot, $Bin, $Rtxpt, "$Donut\include") 'last_run_nvidia.txt')) { $failed += 'the NVIDIA forms' }
+  }
+  if ($Parts -match 'N') {
+    $planted = Join-Path $OutDir 'planted_leaf'
+    foreach ($folder in 'src\games\twattila', 'test\tw_rt_material') { New-Item -ItemType Directory -Force -Path (Join-Path $planted $folder) | Out-Null }
+    Copy-Item -Force (Join-Path $repoRoot 'src\games\twattila\*.h'), (Join-Path $repoRoot 'src\games\twattila\*.hlsli') (Join-Path $planted 'src\games\twattila')
+    Copy-Item -Recurse -Force (Join-Path $repoRoot 'src\games\twattila\dlaa_helper') (Join-Path $planted 'src\games\twattila')
+    Copy-Item -Force (Join-Path $testRoot 'nvidia.hlsl') (Join-Path $planted 'test\tw_rt_material')
+    $path = Join-Path $planted 'src\games\twattila\dlaa_helper\rt_material.hlsli'
+    $text = [IO.File]::ReadAllText($path)
+    $changed = $text.Replace('decoded.opacity = leaf ? MaterialLeafAlpha(inputs, hit, uv) : 1.f;', 'decoded.opacity = diffuse.a;')
+    if ($changed -eq $text) { throw 'no thickness of a leaf in rt_material.hlsli' }
+    [IO.File]::WriteAllText($path, $changed)
+    $green = Invoke-Part 'rt_material_nvidia.exe' @($planted, $Bin, $Rtxpt, "$Donut\include", 'leaf') 'last_run_planted.txt'
+    if ($green -or -not (Select-String -LiteralPath (Join-Path $OutDir 'last_run_planted.txt') -Pattern '^FAIL L9 a leaf' -Quiet)) { $failed += 'the planted leaf, which L9 must see' }
   }
   if ($failed) { throw "Hit material test failed: $($failed -join ', ')" }
 } finally {

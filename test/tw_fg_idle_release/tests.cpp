@@ -59,17 +59,17 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 #include "../no_dialogs.hpp"
 #include "src/games/twattila/dlaa_bridge.hpp"
+#include "test/tw_helper_log.hpp"
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX FG idle release test";
 extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
@@ -85,12 +85,6 @@ constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
 constexpr uint32_t CYCLES = 4;
 constexpr DWORD FRAME_MS = 16;
-constexpr const char* LOG = "renodx-tw-dlaa64.log";
-
-std::string ReadLog() {
-  std::ifstream file(LOG, std::ios::binary);
-  return {std::istreambuf_iterator<char>(file), {}};
-}
 
 // The number behind `before` on each of the log's lines that hold `line`, in order.
 std::vector<long> Numbers(const std::string& log, const std::string& line, const std::string& before) {
@@ -103,7 +97,7 @@ std::vector<long> Numbers(const std::string& log, const std::string& line, const
   return numbers;
 }
 
-std::vector<long> Releases() { return Numbers(ReadLog(), "Frame generation off for 10 s: its memory released", " -> "); }
+std::vector<long> Releases() { return Numbers(tw_test::ReadHelperLog(), "Frame generation off for 10 s: its memory released", " -> "); }
 
 int Child(std::string_view part) {
   const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"TwFgIdleRelease"};
@@ -191,7 +185,7 @@ int Child(std::string_view part) {
   bool ready = false;
   while (!ready && GetTickCount64() - asked < 300000) ready = frame(false);
   for (int count = 0; ready && count < 120; ++count) frame(false);
-  const std::vector<long> bases = Numbers(ReadLog(), "Memory at the set's first request answered", "video ");
+  const std::vector<long> bases = Numbers(tw_test::ReadHelperLog(), "Memory at the set's first request answered", "video ");
   if (!ready || bases.empty()) {
     std::printf("NOT RUN: DLSS never answered (%s)\n", bridge_api::bridge.status.c_str());
     bridge_api::Shutdown();
@@ -216,7 +210,7 @@ int Child(std::string_view part) {
       }
     }
     const ULONGLONG waited = (refused_at == 0 ? 0 : GetTickCount64() - refused_at);
-    const size_t lines = Numbers(ReadLog(), WAITS, "(0x").size();
+    const size_t lines = Numbers(tw_test::ReadHelperLog(), WAITS, "(0x").size();
     const auto alive = [] { return WaitForSingleObject(bridge_api::bridge.process, 0) == WAIT_TIMEOUT; };
     check(refused_at != 0 && lines == 1 && !failed && alive(),
           std::format("Q1 the wait {} the status, {} lines of it, frame generation {}, the helper {}", (refused_at != 0 ? "is" : "is not"), lines,
@@ -295,7 +289,7 @@ int Child(std::string_view part) {
     check(Releases().size() == released_before + 1, std::format("the release's line came {} ms after the last request, with it on", GetTickCount64() - last_request));
     on("again after its requests just stopped");
     // How long a step held up the game's next request (an answer later than 5 s turns DLSS off).
-    for (const long step : Numbers(ReadLog(), "Frame generation off for 10 s: its memory released", "longest step ")) std::printf("  a release's longest step: %ld ms\n", step);
+    for (const long step : Numbers(tw_test::ReadHelperLog(), "Frame generation off for 10 s: its memory released", "longest step ")) std::printf("  a release's longest step: %ld ms\n", step);
   } else {
     struct Stretch {
       uint32_t frames = 0;
@@ -346,7 +340,7 @@ int Child(std::string_view part) {
     for (const uint32_t other : {bridge_api::FG_BACKEND_FSR, bridge_api::FG_BACKEND_XESS}) {
       const char* const name = bridge_api::FG_BACKEND_NAMES[other];
       if (alone[other] < 0) continue;
-      const size_t lines = Numbers(ReadLog(), LET_GO, "memory now ").size();
+      const size_t lines = Numbers(tw_test::ReadHelperLog(), LET_GO, "memory now ").size();
       if (other == bridge_api::FG_BACKEND_XESS) {
         request.frame_limit = 5;
         const std::optional<Stretch> limited_again = stretch(bridge_api::FG_BACKEND_DLSS, 2000);
@@ -361,26 +355,26 @@ int Child(std::string_view part) {
       const long over = helper_memory() - alone[other];
       std::printf("SWITCH %s %ld MB over it alone\n", name, over);
       check(over <= 144, std::format("W1 {} holds {} MB more than before DLSS's first start (at most 144)", name, over));
-      check(Numbers(ReadLog(), LET_GO, "memory now ").size() == lines + 1, std::format("W1 one line of DLSS's release beside {}", name));
+      check(Numbers(tw_test::ReadHelperLog(), LET_GO, "memory now ").size() == lines + 1, std::format("W1 one line of DLSS's release beside {}", name));
     }
     // A second switch (a new set) while DLSS's release waits for its second step.
     if (alone[bridge_api::FG_BACKEND_XESS] >= 0) {
       constexpr const char* BESIDE = "frame generation let go beside the requests";
-      const size_t lines = Numbers(ReadLog(), LET_GO, "memory now ").size();
-      const size_t beside_before = Numbers(ReadLog(), BESIDE, " in ").size();
+      const size_t lines = Numbers(tw_test::ReadHelperLog(), LET_GO, "memory now ").size();
+      const size_t beside_before = Numbers(tw_test::ReadHelperLog(), BESIDE, " in ").size();
       const bool started = stretch(bridge_api::FG_BACKEND_DLSS, 2000) && stretch(bridge_api::FG_BACKEND_FSR, 3000)
                            && stretch(bridge_api::FG_BACKEND_XESS, 14000);
       const long over = helper_memory() - alone[bridge_api::FG_BACKEND_XESS];
       check(started && over <= 144, std::format("W3 DLSS, FSR for 3 s, then XeSS: {} MB more than XeSS alone (at most 144)", over));
-      check(Numbers(ReadLog(), LET_GO, "memory now ").size() == lines + 1, "W3 one line of DLSS's release beside the third");
-      const std::vector<long> beside = Numbers(ReadLog(), BESIDE, " in ");
-      const std::vector<long> starts = Numbers(ReadLog(), "Frame generation (XeSS) started", " in ");
+      check(Numbers(tw_test::ReadHelperLog(), LET_GO, "memory now ").size() == lines + 1, "W3 one line of DLSS's release beside the third");
+      const std::vector<long> beside = Numbers(tw_test::ReadHelperLog(), BESIDE, " in ");
+      const std::vector<long> starts = Numbers(tw_test::ReadHelperLog(), "Frame generation (XeSS) started", " in ");
       check(beside.size() == beside_before + 2,
             std::format("W7 XeSS's, then FSR's chain let go beside the requests ({} and {} ms; XeSS's start took its request {} ms)",
                         (beside.size() < 2 ? -1 : beside[beside.size() - 2]), (beside.empty() ? -1 : beside.back()), (starts.empty() ? -1 : starts.back())));
       check(stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after XeSS");
       // Away from XeSS while its chain is still being made (parked): W8 reads this switch's order too.
-      const auto xess_starts = [&] { return Numbers(ReadLog(), "Frame generation (XeSS) started", " in ").size(); };
+      const auto xess_starts = [&] { return Numbers(tw_test::ReadHelperLog(), "Frame generation (XeSS) started", " in ").size(); };
       const size_t starts_before = xess_starts();
       backend = bridge_api::FG_BACKEND_XESS;
       for (const ULONGLONG switched = GetTickCount64(); xess_starts() == starts_before && GetTickCount64() - switched < 30000;) frame(true);
@@ -388,11 +382,11 @@ int Child(std::string_view part) {
       check(xess_starts() == starts_before + 1 && stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after an XeSS chain still being made");
       // W9 off for longer than the idle time: the chain ends beside the requests, and it starts again. Then its requests just stop
       // (alt-tab), its set still open: it goes on with the next one.
-      const size_t beside_off = Numbers(ReadLog(), BESIDE, " in ").size();
+      const size_t beside_off = Numbers(tw_test::ReadHelperLog(), BESIDE, " in ").size();
       off();
       uint32_t missed = 0;
       for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < 5000;) missed += (frame(false) ? 0u : 1u);
-      check(Numbers(ReadLog(), BESIDE, " in ").size() == beside_off + 1, std::format("W9 FSR off: its chain let go beside the requests, {} frames missed", missed));
+      check(Numbers(tw_test::ReadHelperLog(), BESIDE, " in ").size() == beside_off + 1, std::format("W9 FSR off: its chain let go beside the requests, {} frames missed", missed));
       check(stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "W9 FSR on again");
       const size_t released = Releases().size();
       for (const ULONGLONG stopped = GetTickCount64(); Releases().size() == released && GetTickCount64() - stopped < 22000;) {
@@ -409,17 +403,17 @@ int Child(std::string_view part) {
     bool release_waits = false;
     for (uint32_t attempt = 1; attempt <= 3 && !release_waits; ++attempt) {
       before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
-      const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();
+      const size_t lines_before = Numbers(tw_test::ReadHelperLog(), LET_GO, "memory now ").size();
       const ULONGLONG switched = GetTickCount64();
       between = stretch(bridge_api::FG_BACKEND_FSR, 5000);
       std::printf("  W2 attempt %u: DLSS back %llu ms after the switch to FSR\n", attempt, GetTickCount64() - switched);
-      log_before = ReadLog();
+      log_before = tw_test::ReadHelperLog();
       release_waits = Numbers(log_before, LET_GO, "memory now ").size() == lines_before;
     }
     check(release_waits, "W2 the release still waits when DLSS comes back");
     const std::optional<Stretch> again = stretch(bridge_api::FG_BACKEND_DLSS, 14000);
     const std::string again_status = bridge_api::FrameGenerationStatus();
-    const std::string log_after = ReadLog();
+    const std::string log_after = tw_test::ReadHelperLog();
     check(before && between && again && again->missed == 0, std::format("W2 DLSS again 5 s after the switch: {} frames missed", (again ? static_cast<int>(again->missed) : -1)));
     check(before && again && again->per_second >= before->per_second / 2.0,
           std::format("W2 {:.1f} frames a second again, {:.1f} before (at least half)", (again ? again->per_second : 0.0), (before ? before->per_second : 0.0)));
@@ -440,7 +434,7 @@ int Child(std::string_view part) {
     std::map<std::string, bool> early;
     std::string running;
     bool ended = false;
-    std::ifstream lines(LOG, std::ios::binary);
+    std::istringstream lines(tw_test::ReadHelperLog());
     for (std::string line; std::getline(lines, line);) {
       if (line.find("frame generation let go beside the requests") != std::string::npos) {
         ended = true;
@@ -464,7 +458,8 @@ int Child(std::string_view part) {
       std::printf("  %s\n", log_after.substr(at, log_after.find_first_of("\r\n", at) - at).c_str());
     }
   }
-  const std::string log = ReadLog();
+  const std::string log = tw_test::ReadHelperLog();
+  check(tw_test::IsHelperLogOf(log), "the log is this run's own helper's");
   check(log.find("Present keeps failing") == std::string::npos && log.find("GPU reset") == std::string::npos && log.find("Fault ") == std::string::npos,
         "no failing present, no lost device, no fault in the helper's log");
   uint32_t errors = 0;
@@ -519,7 +514,10 @@ int main(int argc, char** argv) {
   for (const char* const part : {"idle", "switch", "refused"}) {
     if (argc > 1 && std::strcmp(argv[1], part) != 0) continue;
     SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_STARTS_REFUSED", (std::strcmp(part, "refused") == 0 ? L"5" : nullptr));
-    DeleteFileA(LOG);
+    if (!tw_test::PutHelperLogAway()) {
+      std::puts("FAIL: the helper of the run before still holds its log");
+      return 1;
+    }
     std::wstring command = L"\"" + path + L"\" child " + std::wstring(part, part + std::strlen(part));
     STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = desktop_name, .dwFlags = STARTF_USESTDHANDLES,
                             .hStdInput = GetStdHandle(STD_INPUT_HANDLE), .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), .hStdError = GetStdHandle(STD_ERROR_HANDLE)};

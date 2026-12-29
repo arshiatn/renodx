@@ -110,13 +110,13 @@ constexpr auto OnGamePass = []<typename Context>(Context& /*command*/) -> renodx
 };
 
 // Each sun draw's first hook, so its finalize is the last: the game's view at the ao_slot again after what was bound for the draw, ours
-// or the rays' (rt_scene OnSunDraw). Where the game's pass ran the slot is not touched.
+// or the rays' (rt_scene OnSunDraw, also where the game's pass ran: it can leave the trace to these draws).
 constexpr auto OnSunDrawSlot = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = ao_pass::internal::NativeContext(command.cmd_list);
   if (native == nullptr) return {};
   {
     const std::shared_lock lock(runtime.mutex);
-    if (GamePassHasIt() || (!runtime.wanted && !rt_scene::internal::active.load(std::memory_order_relaxed))) return {};
+    if (!rt_scene::internal::active.load(std::memory_order_relaxed) && (GamePassHasIt() || !runtime.wanted)) return {};
   }
   ID3D11ShaderResourceView* game_view = nullptr;  // its reference held until then
   native->PSGetShaderResources(command.template GetCallbackData<T>().ao_slot, 1, &game_view);

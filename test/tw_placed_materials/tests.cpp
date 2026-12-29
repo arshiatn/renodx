@@ -49,9 +49,11 @@
 //            game's pixel shader draws them from the same textures, address modes and constants, tw_rt_material's bars; all 13 layouts; the
 //            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface. A writer whose corners' vectors the
 //            placement turns (a unit's, grass') is met a third time, on a second copy of the mesh that stands turned beside the first. How thick a leaf is: the alpha
-//            of its colour texture, 180 of 255 all over it, whatever the rain, the fire and the fade make of the alpha that cuts it.
+//            of its colour texture where a ray of its length reads 16 pixels of the camera's [NV: dx12_forest_ray_tracing 86e32b7 raytrace_utils.h:
+//            52-58], each mip of another alpha, under the cut-off and over it, to .05 of a mip; whatever the rain, the fire and the fade make of the
+//            alpha that cuts it, and however wide the path's cone is there.
 //            All sixteen pairs of address modes. With DXR 1.2, where a hit reads once with the game's own sampler out of the heap.
-//            Faults (run.ps1's, in the helper): roles, address, address_axes, corners, last_scene, opacity, placement.
+//            Faults (run.ps1's, in the helper): roles, address, address_axes, corners, last_scene, opacity, placement, leaf_width, leaf_reach.
 //   decoded_dxr11   the same with DXR 1.1 (RENODX_TW_NO_DXR12), whose builds pick one of the static samplers. Faults: address, address_axes.
 //   counted  40 s of a still view: every texture the hits read keeps its finest mip. Faults: not_counted, slice.
 // The ground (rt_terrain_join.hlsli at a hit):
@@ -125,11 +127,13 @@
 #include <random>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_helper_log.hpp"
 #include "../tw_ssr_shared.hpp"
 
 #include "src/games/twattila/dlaa_bridge.hpp"
@@ -730,6 +734,10 @@ class Scene {
 
  public:
   static constexpr std::array<float, 3> EYE = {MIDDLE[0], EYE_HEIGHT, MIDDLE[1]};
+  static constexpr std::array<float, 16> VIEW_PROJECTION = {EYE_HEIGHT / MIDDLE[0], 0.f, 0.f, -EYE_HEIGHT,
+                                                            0.f, 0.f, -EYE_HEIGHT / MIDDLE[1], EYE_HEIGHT,
+                                                            0.f, -1.f, 0.f, EYE_HEIGHT - NEAR_PLANE,
+                                                            0.f, -1.f, 0.f, EYE_HEIGHT};
   static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
@@ -740,10 +748,6 @@ class Scene {
   }
 
  private:
-  static constexpr std::array<float, 16> VIEW_PROJECTION = {EYE_HEIGHT / MIDDLE[0], 0.f, 0.f, -EYE_HEIGHT,
-                                                            0.f, 0.f, -EYE_HEIGHT / MIDDLE[1], EYE_HEIGHT,
-                                                            0.f, -1.f, 0.f, EYE_HEIGHT - NEAR_PLANE,
-                                                            0.f, -1.f, 0.f, EYE_HEIGHT};
   const std::wstring READ_NAME = std::format(L"Local\\tw_placed_materials_{}", GetCurrentProcessId());
 
   static std::array<float, 3> CornerOf(uint32_t corner) {
@@ -1042,27 +1046,32 @@ class SmoothMaps {
     return static_cast<uint8_t>(std::lround((alpha ? 180.f : 128.f) + ((alpha ? 70.f : 90.f) * wave)));
   }
   // `modes`: of wrap, mirror, clamp and border, for each axis by itself.
-  // `colour_alpha`: the colour map's alpha all over it, in place of its wave.
-  void Make(ID3D11Device* device, UINT side, UINT mips, uint32_t modes = 3, std::optional<uint8_t> colour_alpha = {}) {
+  // `colour_alphas`: the colour map alone has a mip for each, down to one texel, with that alpha all over it in place of its wave.
+  void Make(ID3D11Device* device, UINT side, UINT mips, uint32_t modes = 3, std::span<const uint8_t> colour_alphas = {}) {
     for (uint32_t map = 0; map < MATERIAL_MAPS; ++map) {
       const bool array = map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_DECAL_NORMALS;
       const UINT slices = (array ? static_cast<UINT>(decode_bench::SLICES) : 1u);
+      const bool by_mip = map == MATERIAL_MAP_DIFFUSE && !colour_alphas.empty();
+      const UINT map_mips = (by_mip ? static_cast<UINT>(colour_alphas.size()) : mips);
+      const UINT map_side = (by_mip ? 1u << (map_mips - 1u) : side);
       std::vector<std::vector<std::array<uint8_t, 4>>> texels;
       std::vector<D3D11_SUBRESOURCE_DATA> data;
       for (uint32_t slice = 0; slice < slices; ++slice) {
-        for (UINT mip = 0; mip < mips; ++mip) {
-          const UINT width = side >> mip;
+        for (UINT mip = 0; mip < map_mips; ++mip) {
+          const UINT width = map_side >> mip;
           auto& level = texels.emplace_back(size_t{width} * width);
           for (size_t at = 0; at < level.size(); ++at) {
             const float u = (static_cast<float>(at % width) + 0.5f) / static_cast<float>(width);
             const float v = (static_cast<float>(at / width) + 0.5f) / static_cast<float>(width);
             for (uint32_t channel = 0; channel < 4; ++channel) level[at][channel] = Texel(map, slice, channel, u, v);
-            if (map == MATERIAL_MAP_DIFFUSE && colour_alpha) level[at][3] = *colour_alpha;
+            if (by_mip) {
+              level[at][3] = colour_alphas[mip];
+            }
           }
           data.push_back({.pSysMem = level.data(), .SysMemPitch = width * 4});
         }
       }
-      const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = mips, .ArraySize = slices, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {1, 0},
+      const D3D11_TEXTURE2D_DESC desc = {.Width = map_side, .Height = map_side, .MipLevels = map_mips, .ArraySize = slices, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {1, 0},
                                          .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
       ComPtr<ID3D11Texture2D> texture;
       Check(device->CreateTexture2D(&desc, data.data(), &texture), "a smooth map");
@@ -1319,12 +1328,19 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
   maps.Make(scene->device.Get(), 64, 1, 4);
-  constexpr uint8_t LEAF_ALPHA = 180;
+  // A leaf's colour map: 512 texels wide, 20 of alpha more from mip to mip. Half of the rays are as long as makes 16 pixels of the camera's
+  // LEAF_LEVELS[0] there, half LEAF_LEVELS[1]; the path's cone is so wide that the colour is read from the last mip a hit reads, 5.
+  constexpr std::array<uint8_t, 10> LEAF_ALPHAS = {60, 80, 100, 120, 140, 160, 180, 200, 220, 240};
+  constexpr std::array<double, 2> LEAF_LEVELS = {2.4, 4.6};
+  constexpr float WIDE_CONE = 6.f;
+  constexpr uint32_t LEAF_WAIT_FRAMES = 400;
+  const double pixel_angle = std::atan(2. / (HEIGHT * std::hypot(Scene::VIEW_PROJECTION[4], Scene::VIEW_PROJECTION[5], Scene::VIEW_PROJECTION[6])));
   SmoothMaps leaf_maps;
-  leaf_maps.Make(scene->device.Get(), 64, 1, 3, LEAF_ALPHA);
+  leaf_maps.Make(scene->device.Get(), 64, 1, 3, LEAF_ALPHAS);
   uint32_t leaves = 0;
   uint32_t thick_wrong = 0;  // hits on leaves
   uint32_t cut_other = 0;    // those whose cutting alpha is another one: the control that the two can be told apart
+  double longest = 0;        // of the rays onto leaves
   scene->grass_whole = true;
   scene->surfaces.grass_fade = -1.f;
   scene->kept_frames = 1;
@@ -1401,14 +1417,52 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
       if (!leaf.Make(&bench, shaders, writer, decode_bench::RUNS[1], {}, &error)) End(error);
       leaf.DrawGame(scene, &bench, leaf_maps, nullptr, nullptr);
       Mesh mesh = {.key = ++key, .given = &leaf.given};
+      // Texels a metre: the root of the triangle's area in the map over that in the world.
+      const bool halves = leaf.shader.layout == material::Layout::BRANCH || leaf.shader.layout == material::Layout::LEAF;
+      const auto uv_of = [&](size_t corner) {
+        const auto& words = leaf.given.corners[corner];
+        using DirectX::PackedVector::XMConvertHalfToFloat;
+        if (halves) return std::array<double, 2>{XMConvertHalfToFloat(static_cast<uint16_t>(words[0])), XMConvertHalfToFloat(static_cast<uint16_t>(words[0] >> 16))};
+        return std::array<double, 2>{std::bit_cast<float>(words[0]), std::bit_cast<float>(words[1])};
+      };
+      const std::array<std::array<double, 2>, 3> uvs = {uv_of(0), uv_of(1), uv_of(2)};
+      const double uv_area = std::abs(((uvs[1][0] - uvs[0][0]) * (uvs[2][1] - uvs[0][1])) - ((uvs[2][0] - uvs[0][0]) * (uvs[1][1] - uvs[0][1])));
+      const auto& places = leaf.made.places;
+      double squared = 0;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const size_t a = (axis + 1) % 3;
+        const size_t b = (axis + 2) % 3;
+        const double part = ((places[1][a] - places[0][a]) * (places[2][b] - places[0][b])) - ((places[1][b] - places[0][b]) * (places[2][a] - places[0][a]));
+        squared += part * part;
+      }
+      const double texels = static_cast<double>(1u << (LEAF_ALPHAS.size() - 1)) * std::sqrt(uv_area / std::sqrt(squared));
+      auto rays = leaf.Rays();
+      for (size_t ray = 0; ray < rays.size(); ++ray) {
+        const double length = std::exp2(LEAF_LEVELS[ray % 2]) / (16. * pixel_angle * texels);
+        for (size_t axis = 0; axis < 3; ++axis) rays[ray].origin[axis] += static_cast<float>((length - 0.5) * leaf.made.facing[axis]);
+        rays[ray].reach = static_cast<float>(length + 0.5);
+        rays[ray].ring = std::bit_cast<uint32_t>(WIDE_CONE);
+        longest = std::max(longest, length);
+      }
+      auto answers = TraceCase(scene, &leaf, &mesh, &bench, leaf_maps, rays, true);
+      const auto coarse = [](const helper::HitReadDecoded& answer) { return answer.finest[0] != 0; };
+      for (uint32_t frame = 0; frame < LEAF_WAIT_FRAMES && std::ranges::any_of(answers, coarse); ++frame) {
+        Sleep(5);
+        leaf.DrawGame(scene, &bench, leaf_maps, nullptr, nullptr);
+        answers = TraceCase(scene, &leaf, &mesh, &bench, leaf_maps, rays, false);
+      }
       uint32_t wrong = 0;
-      for (const auto& answer : TraceCase(scene, &leaf, &mesh, &bench, leaf_maps, leaf.Rays(), true)) {
-        if ((answer.state & helper::HIT_READ_THERE) == 0 || !(std::abs((answer.opacity * 255.f) - LEAF_ALPHA) <= 1.f)) ++wrong;
-        if (std::abs((std::bit_cast<decode_bench::Result>(answer.result).alpha * 255.f) - LEAF_ALPHA) > 8.f) ++cut_other;
+      double off = 0;
+      for (size_t ray = 0; ray < answers.size(); ++ray) {
+        const double want = LEAF_ALPHAS[0] + (LEAF_LEVELS[ray % 2] * (LEAF_ALPHAS[1] - LEAF_ALPHAS[0]));
+        const double apart = ((answers[ray].state & helper::HIT_READ_THERE) != 0 ? std::abs((answers[ray].opacity * 255.) - want) : 255.);
+        off = std::max(off, apart);
+        wrong += apart <= 1. && !coarse(answers[ray]) ? 0u : 1u;
+        cut_other += std::abs((std::bit_cast<decode_bench::Result>(answers[ray].result).alpha * 255.) - want) > 8. ? 1u : 0u;
       }
       ++leaves;
       thick_wrong += wrong;
-      if (wrong != 0) std::printf("  0x%08X form %08X: %u hits with another opacity than its colour map's\n", writer.hash, writer.form, wrong);
+      if (wrong != 0) std::printf("  0x%08X form %08X: %u hits without its colour map's finest mip or with another opacity than the map's at their length, %.1f of 255 off at most\n", writer.hash, writer.form, wrong, off);
     }
     ++asked;
     const bool loose = static_cast<double>(all.left_out) > decode_bench::LEFT_OUT * static_cast<double>(all.left_out + all.texels + all.cut);
@@ -1423,7 +1477,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   const auto turned_of = [&](material::Layout layout) { return turned_layouts[static_cast<size_t>(layout)]; };
   std::printf("  %u units' writers, %u of grass, %u others on a turned second copy: %u wrong there\n", turned_of(material::Layout::UNIT), turned_of(material::Layout::GRASS),
               std::accumulate(turned_layouts.begin(), turned_layouts.end(), 0u) - turned_of(material::Layout::UNIT) - turned_of(material::Layout::GRASS), turned_wrong);
-  std::printf("  %u writers of leaves: %u hits with a wrong opacity; %u whose cutting alpha is another one\n", leaves, thick_wrong, cut_other);
+  std::printf("  %u writers of leaves, met from up to %.1f m: %u hits with a wrong opacity; %u whose cutting alpha is another one\n", leaves, longest, thick_wrong, cut_other);
   const bool passed = failed == 0 && last_scene == 0 && leaves != 0 && thick_wrong == 0 && cut_other != 0 && turned_of(material::Layout::UNIT) != 0 && turned_of(material::Layout::GRASS) != 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
   std::printf("decoded: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
@@ -2919,7 +2973,7 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
 
 // The add-on's four shared buffers without materials: it lets them go once the helper is done with the last request that named them
 // (rt_material_table.hpp Begin), the helper lets go of its own hold on them.
-int LetGoCell(Scene* scene, std::string_view cell, const std::filesystem::path& log_path) {
+int LetGoCell(Scene* scene, std::string_view cell) {
   constexpr uint32_t WITH = 20;  // frames with materials
   const bool fails = cell == "told_failed";
   const bool by_row = cell == "row_off";
@@ -3060,7 +3114,9 @@ int LetGoCell(Scene* scene, std::string_view cell, const std::filesystem::path& 
   uint32_t unopened = 0;
   uint32_t layer_errors = 0;
   bool layer = false;
-  std::ifstream log(log_path);
+  const std::string helper_log = tw_test::ReadHelperLog();
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");  // the set-up's end, no bar (main)
+  std::istringstream log(helper_log);
   for (std::string line; std::getline(log, line);) {
     restarted += line.find("Started again after a failed request") != std::string::npos ? 1u : 0u;
     let_go += line.find("no memory for their pools: the rays go on without") != std::string::npos ? 1u : 0u;
@@ -3113,16 +3169,7 @@ int main(int argc, char** arguments) {
   } else if (steps) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", L"+1000,30");
   }
-  std::array<wchar_t, MAX_PATH> own = {};
-  GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
-  const std::filesystem::path log_path = std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log";
-  // The play before may still have its helper ending: it holds the log, and this play would read its lines. Moved away as the helper
-  // itself does it, so that the last play can still be read.
-  const std::filesystem::path old_log_path = log_path.parent_path() / "renodx-tw-dlaa64.old.log";
-  for (const ULONGLONG until = GetTickCount64() + 60000;
-       MoveFileExW(log_path.c_str(), old_log_path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND; Sleep(20)) {
-    if (GetTickCount64() > until) End("the helper of the play before still holds its log");
-  }
+  if (!tw_test::PutHelperLogAway()) End("the helper of the play before still holds its log");
   if (cell == "moving_whole") {
     SetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", L"1");
   }
@@ -3151,7 +3198,7 @@ int main(int argc, char** arguments) {
     std::_Exit(code);
   }
   if (lets_go) {
-    const int code = LetGoCell(&scene, cell, log_path);
+    const int code = LetGoCell(&scene, cell);
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);
@@ -3401,7 +3448,10 @@ int main(int argc, char** arguments) {
   bar("a tile and a soldier have no surface", bars.strange == 0);
   bar("no placed mesh, no entry: every tile without a surface", left == 0);
   // The helper's own lines.
-  std::ifstream log(log_path);
+  const std::string helper_log = tw_test::ReadHelperLog();
+  // The set-up's end (3), no bar: a planted fault must end in 1 by a bar of its own.
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");
+  std::istringstream log(helper_log);
   uint32_t layer_errors = 0;
   uint32_t made = 0;
   uint32_t refused = 0;

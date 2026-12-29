@@ -187,6 +187,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (levels) {
     if (kind == MATERIAL_KIND_BLEND) hit.colour.w = 0.f;
     hit.level = log2(STEPS.x);
+    hit.leaf_level = hit.level;
     hit.second_level = log2(STEPS.y);
     hit.world_level = log2(STEPS.z);
   }

@@ -546,6 +546,14 @@ $mutants = @(
      Edit = 'if (fog_drawn && bridge.options.fog_sky && objects.fog_sky_faces && tw_unified_mutant != 244) {' }
   @{ N = 245; Gate = 38; File = 'rt_core.hpp'; What = 'the age of the cube''s copy taken for that of the fog''s draw'; Anchor = '|| tw_unified_mutant == 245)'
      Edit = '|| tw_unified_mutant == 245)' }
+  # Gate 39: Attila 64's program alone has the lines.
+  @{ N = 240; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'the rays before the game''s decals'; Anchor = 'traces_here = !internal::TraceReadsNormals('
+     Edit = 'traces_here = tw_unified_mutant == 240 ? true : tw_unified_mutant == 241 ? false : !internal::TraceReadsNormals(' },
+  # 241's edit is mutant 240's line.
+  @{ N = 241; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'rays that read no normal left to the sun draw too'; Anchor = 'tw_unified_mutant == 241 ? false : '
+     Edit = 'tw_unified_mutant == 241 ? false : ' },
+  @{ N = 242; Gate = 39; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'the last frame''s AO over the pass''s picture'; Anchor = '(!traces_here || internal::TracedAmbient() == nullptr)'
+     Edit = '((!traces_here && tw_unified_mutant != 242) || internal::TracedAmbient() == nullptr)' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

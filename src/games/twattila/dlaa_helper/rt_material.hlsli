@@ -79,12 +79,13 @@ struct MaterialPoint {
   float level;
   float second_level;
   float world_level;
+  float leaf_level;  // of the first UV, where a leaf's thickness is read (MaterialLeafAlpha)
 };
 
 struct MaterialDecoded {
   float3 colour;    // linear, what the game's lights read (skin's too)
   float alpha;      // against MaterialCutOff; without the dissolve's pattern
-  float opacity;    // the colour texture's own alpha, before burn, pattern and fade: how thick a leaf is; 1 where nothing is a leaf
+  float opacity;    // how thick a leaf is (MaterialLeafAlpha), before burn, pattern and fade; 1 where nothing is a leaf
   float3 normal;    // unit; as the game stores it, not turned to the ray
   float gloss;
   float3 specular;  // skin: its three mask channels
@@ -258,6 +259,17 @@ float4 MaterialColour(MATERIAL_INPUTS inputs, uint form, uint map, float2 uv, fl
   }
   return inputs.Sample(map, float3(uv, 0.f), MATERIAL_FINEST);
 }
+
+// The kinds that let light through as a leaf does (rt_material_slot.hlsli).
+bool MaterialIsLeaf(uint kind) {
+  return kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD || kind == MATERIAL_KIND_CAMPAIGN_PLANT
+         || kind == MATERIAL_KIND_CAMPAIGN_TREE;
+}
+
+// How thick a leaf is: its colour texture's alpha as it is read, under the cut-off as over it [NV: dx12_forest_ray_tracing 86e32b7
+// shaders/renderer/raytrace_beauty_gi.rgen.hlsl:542-547, shaders/nvpro/pbr_mat_eval.h:576]. MaterialColour's alpha is no thickness: under
+// the cut-off its 1 says that the hit is solid.
+float MaterialLeafAlpha(MATERIAL_INPUTS inputs, MaterialPoint hit, float2 uv) { return inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.leaf_level).a; }
 
 // The game's fire over a colour and its alpha, in FireWeight's words. `fire_form`: which of its UVs.
 float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float2 uv, float level, float burn, float time, inout FireInputs fire) {
@@ -528,7 +540,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.fire_form = leaf ? FIRE_LEAF : FIRE_BRANCH;
-  decoded.opacity = diffuse.a;
+  decoded.opacity = leaf ? MaterialLeafAlpha(inputs, hit, uv) : 1.f;
   decoded.fire.colour = diffuse.rgb;
   decoded.fire.alpha = diffuse.a;
   decoded.fire.burnt = burnt.rgb;
@@ -601,7 +613,7 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   decoded.fade = 1.f;
   decoded.specular = 1.f;
   decoded.gloss = 0.3f;  // Remix's legacy pair, as the floor's (MaterialSurfaceOf)
-  decoded.opacity = diffuse.a;
+  decoded.opacity = MaterialLeafAlpha(inputs, hit, uv);
   float3 colour = lerp(diffuse.rgb, burnt.rgb, burn);
   const float opacity = saturate(lerp(diffuse.a, burnt.a, burn));
   const float pattern = lerp(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 100.f, 0.f), MaterialScaledLevel(hit.level, 100.f)).x, 1.1f, burn);
@@ -654,13 +666,12 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
   if (pattern < hit.uv.w) at.x = hit.uv.x + (tdd ? frac(view + 0.255f) : view + 0.25f);
   const float burn = tdd ? ((pattern < hit.instance[0].w) ? 1.f : 0.f) : hit.instance[0].w;
   float4 colour = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, at, hit.level);
-  const float opacity = colour.a;
   [branch] if (burn != 0.f) colour = lerp(colour, MaterialColour(inputs, form, MATERIAL_MAP_BURNT, at, hit.level), burn);
   const float3 bent = 2.f * inputs.Sample(MATERIAL_MAP_TREE_NORMALS, float3(at, 0.f), hit.level).xyz - 1.f;
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
-  decoded.opacity = opacity;
+  decoded.opacity = MaterialLeafAlpha(inputs, hit, at);
   decoded.alpha = min(pattern - hit.instance[0].z, colour.a - 0.5f) + 0.5f;
   // Where the camera is near the tree itself stands. (The game's distance is to the point that the atlas pushes out of the card, a
   // crown's radius off at most.)
@@ -744,7 +755,7 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.alpha = diffuse.a;
-  decoded.opacity = diffuse.a;
+  decoded.opacity = MaterialIsLeaf(kind) ? MaterialLeafAlpha(inputs, hit, uv) : 1.f;
   decoded.colour = diffuse.rgb;
   decoded.normal = MaterialUnit(hit.normal);
   decoded.specular = 1.f;
