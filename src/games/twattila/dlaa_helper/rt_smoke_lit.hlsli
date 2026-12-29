@@ -12,10 +12,12 @@
 // a reservoir's sample [NV: RTX Remix a437ee8 resolve.slangh:158-176 hands over the card's normal, but her light at a place
 // (volume_lighting.slangh:363 getIrradiance, spherical_harmonics.slangh:76-81) asks none; her sky goes into the same store,
 // environment_light.slangh:34-75]. Its strength is the mean over all sides, what evenly scattering smoke sends on [NV: Falcor 2 897e642
-// isotropic_phase_function.slang:7-24, 1 / (4 pi)]; Remix's is 3.5 times that, 0.282 of the light from all sides, which the torches have here
-// (SMOKE_TORCH_LEVEL). In view the game takes the sky at the camera's axis, or by the normals of a picture that has them (vfx00 :247, :611-615).
+// isotropic_phase_function.slang:7-24, 1 / (4 pi); dx12_forest_ray_tracing 86e32b7 renderer/fog_common.h:170, :395 lights its fog by the sky's
+// mean]; Remix's is 3.5 times that, 0.282 of the light from all sides, which the torches have here (SMOKE_TORCH_LEVEL). In view the game takes
+// the sky at the camera's axis, or by the normals of a picture that has them (vfx00 :247, :611-615).
 // [OURS OP-639: the sky is the game's six colours, and nothing shades it, past the store's sides neither, as on the smoke in view. Remix sends a
-// ray for hers, which is off by default and then holds only what lies above the horizon, and has nothing past the sides (:364).]
+// ray for hers, which is off by default and then holds only what lies above the horizon, and has nothing past the sides (:364); the forest sends
+// none and dims hers by up to .35 where the sun is shaded (fog_common.h:375).]
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIT_HLSLI_
 
