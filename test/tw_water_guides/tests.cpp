@@ -1338,7 +1338,8 @@ std::vector<water::WaterShader> WaterTable(const std::filesystem::path& game_sha
 
 // S7 the add-on's table of the game's sun draws (addon.cpp LIGHT_BOUNCE_DRAWS), its sun_map_slot against the textures the shaders themselves name:
 // every standard draw with a sun map has its slot, the map's constants at b1 and 720 bytes long; the others none, the skins' on purpose (a standard
-// draw comes before them). Planted fault 11: C64DB947's map at another slot.
+// draw comes before them). Planted fault 11: C64DB947's map at another slot. The light on the waters' beds takes its hook at these draws behind the one
+// that binds the shadows' mask, else the mask is not there yet. Planted fault 12: that one registered last.
 void SunMapTable(const std::filesystem::path& game_shaders) {
   const std::vector<uint8_t> bytes = ReadFile(std::filesystem::path(repo_root) / "src/games/twattila/addon.cpp");
   const std::string addon(bytes.begin(), bytes.end());
@@ -1399,6 +1400,14 @@ void SunMapTable(const std::filesystem::path& game_shaders) {
       std::format("S7 the sun draws' maps: {} rows, {} standard ones with a map, {} skins' left out on purpose, {} off the shaders' own bindings", ours.rows, ours.standard_maps, ours.skin_maps, ours.wrong));
   const Read fault = read(std::regex_replace(table, std::regex(R"((0xC64DB947,[^}]*\.sun_map_slot = )8)"), "$014"));
   Bar(fault.wrong == 0, true, std::format("S7 planted fault 11, C64DB947's map at t4: {} off", fault.wrong));
+  constexpr std::string_view MASK = "twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);";
+  constexpr std::string_view BED_LIGHT = "twattila::water_light::OnSunDraw, {";
+  const auto behind = [&](const std::string& text) {
+    const size_t bed_light = text.find(BED_LIGHT);
+    return bed_light != std::string::npos && text.rfind(MASK) < bed_light;
+  };
+  Bar(behind(addon), false, "S7 addon.cpp takes the bed light's hook behind the shadow mask's");
+  Bar(behind(addon + std::string(MASK)), true, "S7 planted fault 12, the shadow mask's hook last");
 }
 
 // One of the game's water pixel shaders with a vertex shader that hands it a flat sea at height 0.

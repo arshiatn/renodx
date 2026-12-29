@@ -1,4 +1,6 @@
 // Fog Strength on the layers that carry the game's fog themselves (src/games/twattila/fog_layers.hpp).
+// NVIDIA room: none (looked at NV-SDK rooms' table: no room has a game's shader that carries its own fog); the measure is the game's own bytes, for
+// our patch and Attila's data.
 // fog_layers.exe bytes <the game's .cso folder>;<another> <The Dawnless Days' .cso folder> (no card)
 //   B1. Patch takes 1,042 of the game's shaders and 311 of the mod's, no other; the add-on's list is the census' 606 (rows.h).
 //   B2. Each of them, by Microsoft's own disassembler: the game's lines, one more temp, one constant buffer declared, and the seven
