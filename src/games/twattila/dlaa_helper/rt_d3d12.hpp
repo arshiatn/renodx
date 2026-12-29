@@ -16273,7 +16273,10 @@ class RtScene12 {
   [[nodiscard]] bool DecideLastScene(const dlaa_bridge::Shared& shared, uint32_t version) {
     const uint32_t frame = shared.rt_frame;
     video_room_before_ = std::exchange(video_room_last_, UINT64_MAX);
-    const bool row = version >= 24 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0 && !ChecksPlaces() && ptlas_ == nullptr;
+    // Not in a new scene's first trace (kept frames 1): both top levels go with the scene before, and nobody could ask it in this trace
+    // (last_scene_valid_) [NV: dxvk-remix a437ee8 rtx_accel_manager.cpp:106-114, from rtx_scene_manager.cpp:421; RTXPT Sample.cpp:606-611].
+    const bool new_scene = version >= 24 && shared.rt_kept_frames == 1;
+    const bool row = version >= 24 && !new_scene && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0 && !ChecksPlaces() && ptlas_ == nullptr;
     // The row chosen again asks at once, as ReSTIR PT's mode does (EnsurePt).
     if (row && !last_scene_row_) {
       last_scene_failures_ = 0;
@@ -16407,7 +16410,7 @@ class RtScene12 {
       goes = !row || !used || asked_back || room.bytes < VIDEO_ROOM_FLOOR;
       if (goes) {
         last_scene_refused_ = wanted;
-        say(!row ? "given back, its row is off" : (!used ? "given back, nobody asks it" : "given back for its memory"));
+        say(new_scene ? "given back with the scene before" : (!row ? "given back, its row is off" : (!used ? "given back, nobody asks it" : "given back for its memory")));
         // Whoever took its memory may ask for more as soon as a new one stands (more repaired clusters, the second buffer of what moves, the
         // game): that one waits as after a refusal [OURS OP-276, with RTX Remix's wait: no NVIDIA program gives this scene back].
         if (asked_back || room.bytes < VIDEO_ROOM_FLOOR) {

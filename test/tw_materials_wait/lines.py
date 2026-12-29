@@ -53,6 +53,7 @@ KEPT = "const uint64_t kept = VIDEO_ROOM_KEPT + (to_come != 0 ? to_come + (VIDEO
 ITS_ROOM = "last_scene_refused_ = room.bytes < LastSceneBytes() + (frame_bytes != 0 ? 0u : sun_bytes) + kept;"
 ITS_STEP = "&& room.bytes >= LastSceneStepBytes(second, sized) + kept) {"
 BEGINS = "} else if (!second.tlas && wanted && !asked_back && worker_free && "
+NEW_SCENE = "const bool row = version >= 24 && !new_scene && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0"
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
@@ -140,6 +141,9 @@ CHECKS = (
      (PICTURE, PICTURE.replace("(paths_frame_ == last_scene_user_frame_ || di_frame_ == last_scene_user_frame_)", "(frame_bytes == 0 || pt_unasked_ == 0)"))),
     ("and the last trace's, not the last battle's", SCENE, lambda text: PICTURE in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (PICTURE, PICTURE.replace(" && last_scene_user_frame_ + 1 == frame", ""))),
+    ("it goes with the scene before a new one", SCENE,
+     lambda text: in_order(body(text, "  [[nodiscard]] bool DecideLastScene("), "const bool new_scene = version >= 24 && shared.rt_kept_frames == 1;", NEW_SCENE),
+     (NEW_SCENE, NEW_SCENE.replace("!new_scene && ", ""))),
     ("it does not wait with them", SCENE, lambda text: BEGINS in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (BEGINS, BEGINS.replace("worker_free", "!materials_wait_.Waits() && worker_free"))),
     ("the first ones are asked for with the ground's levels", SCENE,
