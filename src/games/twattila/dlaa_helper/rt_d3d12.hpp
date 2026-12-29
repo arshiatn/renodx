@@ -26921,7 +26921,7 @@ class RtScene12 {
     const bool cloth_asked = table_cloth_met_ && (di || (shared.rt_scene_flags & (dlaa_bridge::RT_SCENE_PATHS_FOLLOW | dlaa_bridge::RT_SCENE_SUN_SHEETS)) != 0);
     if (cloth_asked && !seen_cloth_ && !seen_cloth_refused_) {
       // One table for every slot: no list on the GPU may still use the view.
-      seen_cloth_refused_ = (!seen_cloth_pipeline_ && !MakePso((dxr12_ ? RT_SEEN_CLOTH_OMM : RT_SEEN_CLOTH), (dxr12_ ? std::size(RT_SEEN_CLOTH_OMM) : std::size(RT_SEEN_CLOTH)), &seen_cloth_pipeline_))
+      seen_cloth_refused_ = (!seen_cloth_pipeline_ && !MakePso((dxr12_ ? std::data(RT_SEEN_CLOTH_OMM) : std::data(RT_SEEN_CLOTH)), (dxr12_ ? std::size(RT_SEEN_CLOTH_OMM) : std::size(RT_SEEN_CLOTH)), &seen_cloth_pipeline_))
                             || !WaitFor(own_value_) || !Texture(DXGI_FORMAT_R8_UNORM, &seen_cloth_);
       if (seen_cloth_refused_) {
         slow_report_ += std::format("{}[TW ray tracing] No room to find the awnings and tents on the screen: they show no light from behind.", slow_report_.empty() ? "" : "\n");
