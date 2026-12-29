@@ -1226,9 +1226,9 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays.sun_shadows = 1.f;
   const bool look_with_rays = std::ranges::all_of(TORCH_LOOK, shown);
 #if defined(RT_LIGHT_LIST)
-  // With Path-Traced Torch Light off nothing reads their quality, and their size only a path that meets one, the fog's march and a Light
+  // With Path-Traced Torch Light off nothing reads their quality nor last frame's scene, and their size only a path that meets one, the fog's march and a Light
   // Bounce that carries them under Ray Reconstruction: each alone wakes it. Fog and smoke keep their light.
-  constexpr std::array ASLEEP = {"RayTracedLightSoftness", "RayTracedTorchQuality"};
+  constexpr std::array ASLEEP = {"RayTracedLightSoftness", "RayTracedTorchQuality", "RayTracedKeepLastScene"};
   const core::Sliders rays_before = rows.rays;
   const bool fog_march = std::exchange(core::internal::host.fog_march, true);
   rows.rays.path_torch_light = rows.rays.light_ratio = rows.rays.lights_in_bounce = 0.f;
@@ -1251,7 +1251,15 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays = rays_before;
   core::internal::host.fog_march = fog_march;
   rows.rays.torch_di = 1.f;
-  const bool awake = std::ranges::all_of(ASLEEP, enabled) && !carried_by_nrd && !woken_by_no_path;
+  // Under Ray Reconstruction NVIDIA's path tracer picks the torches and reads no scene of the last frame, but where it was refused.
+  const auto keeps_scene = [&](bool refused) {
+    rows.aa.ray_reconstruction = 1.f;
+    bridge_api::bridge.rr_refused = refused;
+    const bool acts = enabled("RayTracedKeepLastScene");
+    bridge_api::bridge.rr_refused = false;
+    return acts;
+  };
+  const bool awake = std::ranges::all_of(ASLEEP, enabled) && !carried_by_nrd && !woken_by_no_path && keeps_scene(true) && !keeps_scene(false);
   rows.aa.ray_reconstruction = 1.f;
   rows.rays.torch_di = 0.f;
   // Its two lines while the mod's older torch shadows stand in.

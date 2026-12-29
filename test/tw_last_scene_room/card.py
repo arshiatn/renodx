@@ -65,7 +65,8 @@ day_late too.
  day_none_fault  The same rule with 256 MB free. Fault: only the sun's part of that memory goes by the set.
  day_late The torches' memory is refused until trace 700, then not: the sun is back at most 30 traces behind the wait that runs then.
           Fault (judge only): after a refusal the sun asks for the set no more.
-NOT here: a pool heap refused while the set stands (needs memory step 5).
+NOT here: a pool heap refused while the set stands (needs memory step 5). Beside torches cleaned by NRD: nrd.ps1, a play of a recording, for the
+harness asks no RT_DI_NRD; it wants these lab words too.
 """
 import pathlib
 import re
@@ -146,6 +147,7 @@ CHOICE = '        if (write_set->cluster_room < std::min<uint64_t>('
 SUN_IN = '    const bool sun_in = sun_asked && scenes_kept_ == 2;\n'
 DI_SUN = '    bool di_sun = di && sun_in;\n'
 TEMPLATES = '      const TemplatesRefusedTest& refused_test = TestTemplatesRefused();\n      if (refused_test.sizes ||'
+NRD = '            scene_goes_first = SceneGoesFirst(&pair_scene_, frame, room, needed + VIDEO_ROOM_KEPT);\n'
 STRUCTURES = '        const bool blases_refused_by_test = TestTemplatesRefused().blas && own_value_ + 1 >= TestTemplatesRefused().from;\n'
 LAB = (
     (DECIDE, r'''  // Lab words (test/tw_last_scene_room/card.py).
@@ -242,6 +244,7 @@ LAB = (
     (SUN_IN, SUN_IN.replace('scenes_kept_ == 2', '(scenes_kept_ == 2 || LabFault(L"none"))')),
     (DI_SUN, DI_SUN.replace('sun_in', 'sun_in && scenes_kept_ == 2')),
     (TEMPLATES, '      if (LabIs(L"refused") && scene_ == 160) return true;\n' + TEMPLATES),
+    (NRD, NRD.replace('= SceneGoesFirst', '= !LabFault(L"nrd") && SceneGoesFirst')),  # nrd.ps1's fault
     (STRUCTURES, STRUCTURES.replace('= TestTemplatesRefused().blas', '= (LabIs(L"restart") && scene_ >= 160) || (TestTemplatesRefused().blas').replace('.from;', '.from);')),
 )
 
