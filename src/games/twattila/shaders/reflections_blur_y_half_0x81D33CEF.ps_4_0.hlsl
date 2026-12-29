@@ -65,18 +65,20 @@ Texture2D<float4> s_blur_parameters_buffer : register(t5);
 Texture2D<uint4> t_ssr_stencil : register(t50);  // the pass's: 1 what it draws
 
 // The pass's occlusion at a pixel: of the four half-size texels round `place` (SV_Position), as near as each is, those as far from the eye
-// within 5 %; none: the first of the four [NV: RTXPT IntroSample/AOTemporalUpscale.hlsl:51-89, her depth being near / z]. What the pass did not
-// draw holds 0, which the sampler's read would lay over every outline: the stencil leaves it out, and first of the four it counts as 1, as the sky
-// does in hers [OURS OP-671: the stencil, for skin has a depth but no reflection].
+// within 5 %; none: the first of the four [NV: RTXPT IntroSample/AOTemporalUpscale.hlsl:51-89]. What the pass did not draw (the sky; skin, which has a
+// depth) holds 0, which the sampler's read would lay over every outline: the stencil leaves it out, there too [OURS OP-671: the first one drawn;
+// hers takes the sky's 1, which left single pixels without occlusion where the far floor ends].
 float DrawnOcclusion(float2 place)
 {
   float2 size;
   s_blur_parameters_buffer.GetDimensions(size.x, size.y);
   const float2 texels = place * 0.5f - 0.5f;
   const float2 part = frac(texels);
-  const float depth = projection._m32 / (gbuffer_channel_4_sampler.Load(int3(place, 0)).x - projection._m22);
+  // 1 / z times the projection's own number: her near / z, but for a factor.
+  const float depth = abs(gbuffer_channel_4_sampler.Load(int3(place, 0)).x - projection._m22);
   float2 sum = 0.f;
   float first = 1.f;
+  bool any_drawn = false;
   for (int index = 0; index < 4; ++index) {
     const int2 offset = int2(index & 1, index >> 1);
     const int2 texel = clamp(int2(floor(texels)) + offset, 0, int2(size) - 1);
@@ -84,8 +86,9 @@ float DrawnOcclusion(float2 place)
     const int3 pixel = int3(ReflectionPixel(uint2(texel), 0.5f, g_viewport_dimensions.xy), 0);
     if ((t_ssr_stencil.Load(pixel).y & 15u) != 1u) continue;
     const float occlusion = s_blur_parameters_buffer.Load(int3(texel, 0)).y;
-    if (index == 0) first = occlusion;
-    if (abs(depth * (gbuffer_channel_4_sampler.Load(pixel).x - projection._m22) / projection._m32 - 1.f) < 0.05f) {
+    if (!any_drawn) first = occlusion;
+    any_drawn = true;
+    if (abs(abs(gbuffer_channel_4_sampler.Load(pixel).x - projection._m22) - depth) < depth * 0.05f) {
       sum += float2(occlusion, 1.f) * (nearness.x * nearness.y);
     }
   }

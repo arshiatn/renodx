@@ -510,8 +510,10 @@ void TestSkyBrightness() {
       } else if (half_size) {
         const Plant undrawn = {.blur = {{"DrawnOcclusion(v0.xy)).xwyz", "s_blur_parameters_buffer.SampleLevel(s_blur_parameters_buffer_s, g_screen_size.zw * v0.xy, 0).y).xwyz"}}};
         const Plant passes = {.blur = {{"const bool filtered_sky = rt_blur == RT_BLUR_CENTRE &&", "const bool filtered_sky = false &&"}}};
+        const Plant base = {.blur = {{"if (!any_drawn) first = occlusion;", "if (index == 0) first = occlusion;"}}};
         run(", undrawn texels in the factor", true, &undrawn);
         run(", the blur without its own read", true, &passes);
+        run(", 1 where the first texel is not drawn", true, &base);
       }
     }
     before_draw = nullptr;
@@ -530,12 +532,13 @@ struct HalfSizeUpscale {
   size_t other_depth = 0;  // texels left out for their depth
   size_t none_left = 0;    // pixels for which all four are
 
-  double At(UINT x, UINT y) {
+  // Nothing where none is left and the first is the sky's: hers holds 1 there [GTAOPass.hlsl:55-59], ours takes the first one drawn (S7 judges it).
+  std::optional<double> At(UINT x, UINT y) {
     const std::array<double, 2> place = {(x + 0.5) * 0.5 - 0.5, (y + 0.5) * 0.5 - 0.5};
     const double depth = 1. - depths[size_t{y} * W + x];
     double sum = 0.;
     double weights = 0.;
-    double base = 1.;  // the sky's texels hold 1 [GTAOPass.hlsl:55-59]
+    std::optional<double> base;
     for (UINT corner = 0; corner < 4; ++corner) {
       const UINT across = static_cast<UINT>(place[0]) + (corner & 1u);
       const UINT down = static_cast<UINT>(place[1]) + (corner >> 1u);
@@ -625,7 +628,7 @@ void TestSkyPlace() {
         }
         if (!inside) continue;
         ++judged;
-        const double full_size = hers.At(x, y) / occlusion[index];
+        const double full_size = hers.At(x, y).value() / occlusion[index];
         double off = 0.;
         for (int k = 0; k < 3; ++k) {
           const double channel_off = std::abs(got[index][k] / (truth[index][k] * full_size) - 1.);
@@ -644,7 +647,7 @@ void TestSkyPlace() {
   const Plant even = {.blur = {{"* (nearness.x * nearness.y)", "* 1.f"}}};
   const Plant sharpest = {.blur = {{"t_terrain.SampleGrad(s_linear_clamp, map_place, map_across, map_down)", "t_terrain.SampleLevel(s_linear_clamp, map_place, 0.f)"}}};
   const Plant first = {.includes = ChangedInclude("reflection_pixel.hlsli", "texel * 2u + uint2(texel.y & 1u, texel.x & 1u)", "texel * 2u")};
-  const Plant any_depth = {.blur = {{" < 0.05f)", " < 1e9f)"}}};
+  const Plant any_depth = {.blur = {{" < depth * 0.05f)", " < 1e9f)"}}};
   run(", the depth of its 2 x 2's first pixel", &depth);
   run(", the four texels' occlusion alike", &even);
   run(", the map at its sharpest", &sharpest);
@@ -656,8 +659,8 @@ void TestSkyPlace() {
   Off();
 }
 
-// S12, a second surface: every eighth pixel of a row lies half as far away, and so do blocks of 5 x 5, each with an occlusion of its own; a sky and a
-// map of 1 as in S9, so a pixel is its occlusion and every drawn pixel is judged, at outlines too. A single pixel often has none of its depth round it.
+// S12, a second surface: single pixels lie half as far away, and so do blocks of 5 x 5, each with an occlusion of its own; a sky and a map of 1 as in
+// S9, so a pixel is its occlusion and the drawn pixels are judged, at outlines too. A single pixel has none of its depth round it.
 void TestSkySecondSurface() {
   Off();
   method = nv::Method::NVIDIA;
@@ -667,7 +670,7 @@ void TestSkySecondSurface() {
   for (UINT y = 0; y < H; ++y) {
     for (UINT x = 0; x < W; ++x) {
       const size_t index = size_t{y} * W + x;
-      const bool nearer = stencil[index][1] == 1u && (((x + 3 * y) % 8 == 0) || (x / 5 % 6 == 0 && y / 5 % 6 == 0));
+      const bool nearer = stencil[index][1] == 1u && (((x + 7 * y) % 29 == 0) || (x / 5 % 6 == 0 && y / 5 % 6 == 0));
       if (nearer) hers.depths[index] = 1.f - 2.f * (1.f - hers.depths[index]);
       hers.occlusion[index] = (nearer ? 0.2f : 0.7f) + 0.02f * static_cast<float>((x * 7 + y * 5) % 11);
     }
@@ -694,8 +697,10 @@ void TestSkySecondSurface() {
       for (UINT x = 2; x + 2 < W; ++x) {
         const size_t index = size_t{y} * W + x;
         if (stencil[index][1] != 1u) continue;
+        const auto truth = hers.At(x, y);
+        if (!truth) continue;
         ++judged;
-        const double off = std::abs(got[index][0] / hers.At(x, y) - 1.);
+        const double off = std::abs(got[index][0] / *truth - 1.);
         worst = Worst(worst, off);
         over += (off <= 0.01) ? 0 : 1;
       }
@@ -705,7 +710,7 @@ void TestSkySecondSurface() {
                     hers.other_depth, hers.none_left));
   };
   run("", nullptr);
-  const Plant any_depth = {.blur = {{" < 0.05f)", " < 1e9f)"}}};
+  const Plant any_depth = {.blur = {{" < depth * 0.05f)", " < 1e9f)"}}};
   const Plant corner = {.blur = {{"gbuffer_channel_4_sampler.Load(pixel).x", "gbuffer_channel_4_sampler.Load(int3(texel * 2, 0)).x"}}};
   const Plant none = {.blur = {{"sum.x / sum.y : first;", "sum.x / sum.y : 1.f;"}}};
   run(", a texel of any depth", &any_depth);

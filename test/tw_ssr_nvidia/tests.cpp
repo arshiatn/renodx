@@ -54,10 +54,10 @@
 // S10 a cube (256 and 1024 a side) whose own further levels are black: the same bits; one bright texel in each 4 x 4 of 1024: their mean within 2 %.
 // S11 rays on land, water marched: not a bit of the picture depends on the filtered sky.
 // S12 what the half-size blur works out anew, against full size, inside the outlines within 1 %: the place on the sunlit map, the map's level; the occlusion
-//    against NVIDIA's upscale of a half-size one, also with a second surface at half the distance, every drawn pixel.
+//    against NVIDIA's upscale of a half-size one, also with a second surface at half the distance.
 // Planted there ("arm"): the limit on the mixed colour, the lobe of a level more and less, the lower half not held, a left at 0 (S2, S3); the game's level
 // 2 copied (S10); the game's sampler, the decoded gloss (at half size in the second blur alone too), roughness x 8 (S4); the occlusion left out and taken
-// twice, undrawn texels in the factor, the half-size blur without its own read (S9, S7); nine taps on land (S5); the hit's sky at level 0 (S6); the condition
+// twice, undrawn texels in the factor, the half-size blur without its own read, 1 where the first texel is not drawn (S9, S7); nine taps on land (S5); the hit's sky at level 0 (S6); the condition
 // without the rays (S11); the depth of another pixel, the four texels alike, the map at its sharpest, a texel another pixel, of any depth, its depth from
 // another pixel, no occlusion where none is left (S12). In the host (sky_host --planted <name>): plain_levels (S3),
 // no_build, same_cube, slot_left, update_unasked, built_left (S8), buffers_left (P11).
