@@ -40,6 +40,9 @@
 // T14 torch and fire light has no ambient occlusion of ours with the in-game SSAO off (direct light: NVIDIA's form): after a sun
 //    draw that read GT-VBAO or the rays' AO, at 100 % and 67 %, a white 1 x 1 or nothing at the slot, a torch's draw that binds
 //    nothing anew there has the game's view: 160 of 160 (20 shaders, 8 set-ups). CONTROL: each of the 8 sun draws read ours.
+// T17 (Attila 64) the game's AO pass ran and left the rays to the sun draws (rt_scene.hpp OnAmbientOcclusionDraw; own test: our wiring at the
+//    game's draws): the sun draw reads the rays' AO in every pixel, not the pass's picture, which is at the slot again after it; the
+//    environment pass (t7) reads what the sun draw read; a torch reads it under Darkens' "Game's Look", ones under "NVIDIA's".
 // T15 the builds at the sun draw read neither the game's SSAO constants (b1: nothing sets them with it off) nor its quad's texture
 //    coordinates.
 // T16 with Anti-Aliasing off (its default) in a host that asks for no camera (Rome II, Thrones of Britannia) the hook still knows the
@@ -942,6 +945,53 @@ void TestTorches(const Recorded& recorded) {
   Present({.wanted = false});
 }
 
+#if defined(AO_GAME_ATTILA) && defined(RENODX_TW_TRACED_GI_FORM)
+// T17, after TestTorches: the torches have their hook from here on.
+void TestTraceLeft(const Recorded& recorded) {
+  constexpr std::array<UINT, 2> WHOLE = {WIDTH, HEIGHT};
+  constexpr uint16_t HALF = 0x3800;  // the rays' AO, 0.5
+  const std::vector<uint16_t> half(size_t{WIDTH} * HEIGHT, HALF);
+  const Texture traced = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, half.data(), 2);
+  const Scene scene = MakeScene(recorded, WHOLE);
+  ID3D11ShaderResourceView* const game = scene.blurred.srv.Get();
+  auto& runtime = core::internal::runtime;
+  rays = {.ambient = traced.srv.Get()};
+  Restart();
+  Present({.wanted = false});
+  GamePass(scene, WHOLE);
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.trace_left_frame = runtime.frame;
+  }
+  const auto at_sun = SunRead(scene, WHOLE, SUN, SUN_AO_SLOT, game);
+  const bool back = AtSlot(SUN_AO_SLOT).Get() == game;
+  std::array<UINT, 2> size = {};
+  size_t wrong = size_t{WIDTH} * HEIGHT;
+  if (at_sun && at_sun.Get() != game) {
+    wrong = static_cast<size_t>(std::ranges::count_if(Read<std::array<uint16_t, 4>>(at_sun.Get(), &size), [](const auto& texel) { return texel[0] != HALF; }));
+  }
+  Check(wrong == 0 && size == WHOLE && back, "T17 the trace left to the sun draw: %zu pixels it reads not the rays' AO (bar 0), %u x %u, the pass's picture at the slot after it: %d", wrong, size[0],
+        size[1], back ? 1 : 0);
+  BindSun(scene, WHOLE, READER_AO_SLOT, game, Row(SUN));
+  ComPtr<ID3D11ShaderResourceView> during;
+  Command(READER, QUAD, [&] { during = AtSlot(READER_AO_SLOT); });
+  Check(at_sun.Get() != game && during == at_sun && AtSlot(READER_AO_SLOT).Get() == game, "T17 the environment pass (t7) reads what the sun draw read, the game's view back after it");
+  action::Register(core::OnTorchAmbientDraw, {.shader_hash = TORCHES[0], .command_types = action::COMMAND_TYPE_DIRECT_DRAW});
+  const bool indirect_alone = runtime.settings.ambient_indirect_alone;
+  for (const bool game_look : {true, false}) {
+    runtime.settings.ambient_indirect_alone = !game_look;
+    BindSun(scene, WHOLE, SUN_AO_SLOT, game, Row(SUN));
+    Command(TORCHES[0], QUAD, [&] { during = AtSlot(SUN_AO_SLOT); });
+    const bool ones = during && during.Get() != game && during != at_sun && Read<float>(during.Get(), &size) == std::vector<float>{1.f};
+    Check((game_look ? (at_sun.Get() != game && during == at_sun) : ones) && AtSlot(SUN_AO_SLOT).Get() == game, "T17 a torch under %s reads %s, the game's view back after it",
+          game_look ? "the Game's Look" : "NVIDIA's", game_look ? "what the sun draw read" : "ones");
+  }
+  runtime.settings.ambient_indirect_alone = indirect_alone;
+  rays = {};
+  Present({.wanted = false});
+}
+#endif
+
 #if defined(AO_GAME_ATTILA)
 // T10 at half the view's size, after TestRays (rt_scene's device objects).
 void TestHalfSizeReader(const Recorded& recorded) {
@@ -1473,6 +1523,10 @@ int Run(int argc, char** argv) {
   TakeMessages("the rays' AO");
   TestTorches(frames[1]);
   TakeMessages("the torches");
+#if defined(AO_GAME_ATTILA) && defined(RENODX_TW_TRACED_GI_FORM)
+  TestTraceLeft(frames[1]);
+  TakeMessages("the trace left to the sun draws");
+#endif
 #if defined(AO_GAME_ATTILA)
   TestHalfSizeReader(frames[1]);
   TakeMessages("the half-size reader");

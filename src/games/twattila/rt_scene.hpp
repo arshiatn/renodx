@@ -638,7 +638,7 @@ static ComPtr<ID3D11UnorderedAccessView> hit_distance_target;  // that draw's (O
 // Our AO (the rays', else GT-VBAO) on the marched reflections' environment alone, not on what a reflection met [NV: RTXPT 1.9.0
 // IntroSample/DeferredLightingCombine.hlsl:82-87]: at t46, where BindReflections left it empty, as the specular occlusion (every build of the
 // game's reflection pass dims its environment by it and leaves its own AO out). The main view's pass, at the scene's size or at half of it
-// (its g_buffers_scale). The rays' also where the sun draws read it (OnSunDraw: the in-game SSAO off). Only where the pass itself mixes
+// (its g_buffers_scale). The rays' also where the sun draws read it (OnSunDraw). Only where the pass itself mixes
 // what was met into its picture (the game's march, before the game's blurs); not with ssr_nvidia.hpp's (PrepareReflectionDraw).
 inline void BindAmbientOnEnvironment(ID3D11DeviceContext* native) {
   if (!frame_history::MainOrHalfViewport(native)) return;
@@ -1320,7 +1320,9 @@ inline void TurnLightRingBeforeTrace(ID3D11DeviceContext* native, UINT camera_sl
 
 // The game's ambient occlusion pass (pre callback): this frame's trace; after it (post), the traced ambient visibility over
 // its result: the rays' AO replaces the game's and GT-VBAO, the frame the rays start included (the pass writes white for
-// them from the next present on: rt_ambient_alone).
+// them from the next present on: rt_ambient_alone). Attila 64: a trace that reads the G-buffer's normal is left to the frame's first
+// sun draw (OnSunDraw, as with the in-game SSAO off): the game draws its decals' normals into the G-buffer between the two, and the
+// rays take the whole one [NV: RTXPT 1.9.0 IntroSample.cpp:158, :182-187].
 constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
                                             Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
@@ -1356,8 +1358,16 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     if (frame_history::MainViewport(native)) {
       anti_aliasing::NoteMainCamera(camera.Get());
     }
-    internal::Trace(native, depth.Get(), camera.Get());
-    if (!keep_ambient && internal::TracedAmbient() == nullptr) return {};
+    bool traces_here = true;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    traces_here = !internal::TraceReadsNormals(runtime.settings, internal::NrdAsked(runtime.settings), internal::ReconstructionExpected(runtime.settings));
+#endif
+    if (traces_here) {
+      internal::Trace(native, depth.Get(), camera.Get());
+    } else {
+      runtime.trace_left_frame = runtime.frame;
+    }
+    if (!keep_ambient && (!traces_here || internal::TracedAmbient() == nullptr)) return {};
     return {.post_callback = [](Context& post, const void*) {
       auto* post_native = internal::NativeContext(post.cmd_list);
       if (post_native == nullptr) return;
@@ -1369,7 +1379,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         post_runtime.debug_ambient_frame = post_runtime.frame;
       }
       ID3D11ShaderResourceView* ambient = internal::TracedAmbient();
-      if (ambient == nullptr) return;
+      if (ambient == nullptr || post_runtime.trace_left_frame == post_runtime.frame) return;
       post_runtime.ambient_frame = post_runtime.frame;
       std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> viewports = {};
       UINT viewport_count = static_cast<UINT>(viewports.size());
@@ -1497,8 +1507,9 @@ static std::atomic<uint64_t> shadow_map = 0;
 
 // A sun light draw (pre callback): the frame's first writes the sun's direction (from its lighting buffer, as the game's
 // layout for the draw says) for the next trace. A frame not traced yet (no ambient occlusion pass in the game, its SSAO
-// off, or a miss at that pass) is traced here, from the draw's G-buffer depth and camera. Without the rays' AO in that
-// pass's target this frame (ambient_frame) each draw then reads the traced ambient visibility in place of its AO.
+// off, a trace that pass left to this draw, or a miss there) is traced here, from the draw's G-buffer depth and camera.
+// Without the rays' AO in that pass's target this frame (ambient_frame) each draw then reads the traced ambient visibility
+// in place of its AO.
 constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
@@ -2405,8 +2416,8 @@ constexpr std::array<uint32_t, 20> TORCH_AO_SHADERS = {
 // sky's light alone [NV: RTXPT 1.9.0 IntroSample/DeferredLightingCombine.hlsl:135-137, IntroSample.cpp:165-173: direct
 // light takes none]. [OURS: a view at the game's draw; RTXPT owns its lighting pass and leaves the factor out.] The game's view and
 // sampler back in a finalize callback: a later callback can draw the light itself (bypass). Clamped: a border would mix in.
-// Darkens' "Game's Look" keeps the game's own picture; where that was left white for the Light Bounce's march (ao_pass::LeftWhite), its
-// open share stands there.
+// Darkens' "Game's Look" keeps the game's own picture; where that was left white for the Light Bounce's march (ao_pass::LeftWhite) or for
+// rays traced at the sun draws, what the sun draws read stands there.
 constexpr auto OnTorchAmbientDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   constexpr UINT AO_SLOT = 4;
   constexpr UINT AO_SAMPLER = 0;
@@ -2416,11 +2427,15 @@ constexpr auto OnTorchAmbientDraw = []<typename Context>(Context& command) -> re
   if (!drawn_ao && !internal::active.load(std::memory_order_relaxed)) return {};
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !frame_history::MainViewport(native)) return {};
-  const ComPtr<ID3D11ShaderResourceView> open_share = (left_white ? ao_pass::GtvbaoView(native) : nullptr);
+  ComPtr<ID3D11ShaderResourceView> open_share = (left_white ? ao_pass::GtvbaoView(native) : nullptr);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   const bool game_look = !runtime.settings.ambient_indirect_alone;
-  if ((game_look && !open_share) || (!drawn_ao && runtime.ambient_frame != runtime.frame)) return {};
+  const bool rays_at_sun = runtime.trace_left_frame == runtime.frame && runtime.combined_frame == runtime.frame;
+  if (rays_at_sun) {
+    open_share = runtime.objects.combined_srv;
+  }
+  if ((game_look && !open_share) || (!drawn_ao && !rays_at_sun && runtime.ambient_frame != runtime.frame)) return {};
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (runtime.torch_open_device != device) {

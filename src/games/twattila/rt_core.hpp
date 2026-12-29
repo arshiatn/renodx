@@ -2019,6 +2019,7 @@ struct Runtime {
   uint64_t sun_drawn_frame = UINT64_MAX;  // the last frame the game drew its sun, also without the bridge (RaysShadowTheSun)
   uint64_t combined_frame = UINT64_MAX;   // the frame `combined` was made in
   uint64_t ambient_frame = UINT64_MAX;    // the frame an ambient occlusion pass took the traced ambient visibility
+  uint64_t trace_left_frame = UINT64_MAX;  // the frame whose ambient occlusion pass left the trace to the first sun draw
   uint64_t debug_ambient_frame = UINT64_MAX;  // the frame the game's AO pass drew into objects.debug_ambient
   float debug_ambient_mapping = 1.f;          // where its sun draws read it (KeepDebugAmbient), against a pixel's share of the picture
   // The frame the sun texture's texels 10 to 13 were written in (OnFogDraw). A whole frame without a fog draw: Trace takes their
@@ -2495,19 +2496,22 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
   return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
 
-// Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides or guides_before_trace;
-// anti_aliasing's Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
+// Whether the trace request reads this frame's G-buffer normal: Half Resolution (NVIDIA)'s AO [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode; for the sun at Built-in too (BuiltInSoftSun's `reconstructed`).
-// Coloured Shadows look a cloth's colour up in the last frame's guides (rt_sun.hlsli ThinColour): in new ones where the last frame's
-// were rewritten for Ray Reconstruction (Settings::guides_rewritten).
-// AMD FSR Ray Regeneration reads them for every signal, the rays' Light Bounce too
+// AMD FSR Ray Regeneration reads the guides for every signal, the rays' Light Bounce too
 // [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
-// The torches picked from the tiles' lists read the cloth's mark in them (TilesPickTorches).
-inline bool TraceTakesGuides(const Settings& settings, bool nrd, bool reconstructed) {
-  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed) || TilesPickTorches(settings)
-         || (settings.coloured_shadows && settings.guides_rewritten)
+inline bool TraceReadsNormals(const Settings& settings, bool nrd, bool reconstructed) {
+  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && (settings.path_tracing || settings.ray_regeneration))));
+}
+
+// Whether it reads this frame's G-buffer guides, written before it (Host::trace_guides or guides_before_trace; anti_aliasing's
+// Settings::trace_guides makes and allows them): for that normal; for the cloth's mark, which the torches picked from the tiles' lists read
+// (TilesPickTorches; no decal changes it); and for Coloured Shadows, which look a cloth's colour up in the last frame's guides (rt_sun.hlsli
+// ThinColour): in new ones where the last frame's were rewritten for Ray Reconstruction (Settings::guides_rewritten).
+inline bool TraceTakesGuides(const Settings& settings, bool nrd, bool reconstructed) {
+  return TraceReadsNormals(settings, nrd, reconstructed) || TilesPickTorches(settings) || (settings.coloured_shadows && settings.guides_rewritten);
 }
 
 // A mesh in the scene drawn this frame (its key), for the helper. Past RT_DRAWN the helper is not told: it takes those
