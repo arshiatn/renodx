@@ -59,6 +59,7 @@
 #include "./camera_rows.hpp"
 #include "./gpu_completion.hpp"
 #include "./pt_psr_share.hpp"
+#include "./root_signature.hpp"
 #include "./rt_body_map.h"
 #include "./rt_body_pairs.hpp"
 #include "./rt_camera.hpp"
@@ -1951,15 +1952,12 @@ class RtScene12 {
         .pStaticSamplers = samplers.data(),
         .Flags = dxr12_ ? D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED : D3D12_ROOT_SIGNATURE_FLAG_NONE,
     };
-    ComPtr<ID3DBlob> serialized;
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                                                   .NumDescriptors = HIT_TEXTURES_FIRST + HitTextures::DESCRIPTORS,
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     const D3D12_DESCRIPTOR_HEAP_DESC views_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = DESCRIPTOR_COUNT};
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                               IID_PPV_ARGS(root_signature_.GetAddressOf())))) {
-      return Fail("Ray tracing: the root signature failed");
+    if (std::string why; FAILED(MakeRootSignature(device_.Get(), root_desc, root_signature_.GetAddressOf(), &why))) {
+      return Fail("Ray tracing: the root signature failed (" + why + ")");
     }
     if (dxr12_) {
       // A sampler for each pair of a mask's address modes, U's in the index's low two bits as in its record (MaterialAddress's numbers,
@@ -7321,9 +7319,7 @@ class RtScene12 {
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                                                   .NumDescriptors = static_cast<UINT>(moments_.outputs.size() * (MOMENT_PLANES + 1)),
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    ComPtr<ID3DBlob> serialized;
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(moments_.root.GetAddressOf())))
+    if (FAILED(MakeRootSignature(device_.Get(), root_desc, moments_.root.GetAddressOf()))
         || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(moments_.heap.GetAddressOf())))) {
       *why = "the moments' root signature or descriptors failed";
       moments_ = {};
@@ -19009,14 +19005,11 @@ class RtScene12 {
         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(encoder_ranges.size()), .pDescriptorRanges = encoder_ranges.data()}};
     const D3D12_STATIC_SAMPLER_DESC point = {.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                                              .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .MaxLOD = D3D12_FLOAT32_MAX};
-    const auto signature = [&](const D3D12_ROOT_SIGNATURE_DESC& desc, ComPtr<ID3D12RootSignature>* made) {
-      ComPtr<ID3DBlob> serialized;
-      return SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-             && SUCCEEDED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(made->ReleaseAndGetAddressOf())));
-    };
-    if (!signature({.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data(), .NumStaticSamplers = 1, .pStaticSamplers = &linear},
-                   &sky_bake_.root)
-        || !signature({.NumParameters = 1, .pParameters = &encoder_table, .NumStaticSamplers = 1, .pStaticSamplers = &point}, &sky_bake_.encoder_root)) {
+    if (FAILED(MakeRootSignature(device_.Get(),
+                                 {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data(), .NumStaticSamplers = 1, .pStaticSamplers = &linear},
+                                 sky_bake_.root.ReleaseAndGetAddressOf()))
+        || FAILED(MakeRootSignature(device_.Get(), {.NumParameters = 1, .pParameters = &encoder_table, .NumStaticSamplers = 1, .pStaticSamplers = &point},
+                                    sky_bake_.encoder_root.ReleaseAndGetAddressOf()))) {
       return false;
     }
     const std::array<std::span<const uint8_t>, SkyBake::PASSES> programs = {
@@ -27211,12 +27204,8 @@ class RtScene12 {
       }
       const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()),
                                                    .pParameters = parameters.data()};
-      ComPtr<ID3DBlob> serialized;
-      ComPtr<ID3DBlob> errors;
-      if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), errors.GetAddressOf()))
-          || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(made.root.GetAddressOf())))) {
-        *why = std::format("pipeline {} ({}): root signature {}", index, compute.shaderFileName != nullptr ? compute.shaderFileName : "?",
-                           errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : std::string());
+      if (std::string words; FAILED(MakeRootSignature(device_.Get(), root_desc, made.root.GetAddressOf(), &words))) {
+        *why = std::format("pipeline {} ({}): root signature {}", index, compute.shaderFileName != nullptr ? compute.shaderFileName : "?", words);
         return false;
       }
       const D3D12_COMPUTE_PIPELINE_STATE_DESC state_desc = {

@@ -31,6 +31,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_helper/root_signature.hpp"
 #include "../../src/games/twattila/dlaa_helper/rt_ray_generation.hpp"
 #include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
@@ -414,12 +415,7 @@ class Gpu {
     const D3D12_ROOT_PARAMETER table = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                                         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
     const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = 1, .pParameters = &table, .NumStaticSamplers = static_cast<UINT>(samplers.size()), .pStaticSamplers = samplers.data(), .Flags = D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED};
-    ComPtr<ID3DBlob> serialized;
-    ComPtr<ID3DBlob> errors;
-    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&kernel->root)))) {
-      return false;
-    }
+    if (FAILED(twattila::dlaa_helper::MakeRootSignature(device_.Get(), desc, &kernel->root))) return false;
     if (ray_generation) {
       kernel->record = Buffer(twattila::dlaa_helper::RAY_RECORD, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* record = nullptr;

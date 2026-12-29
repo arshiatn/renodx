@@ -25,6 +25,7 @@
 #include <string_view>
 #include <vector>
 
+#include "./root_signature.hpp"
 #include "./rt_neeat_host.hpp"
 
 #include "rt_neeat_ClearFeedbackHistory.h"  // dxc -Fh (build.ps1)
@@ -74,11 +75,7 @@ class Neeat12 {
     const D3D12_ROOT_PARAMETER table = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                                         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
     const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = 1, .pParameters = &table};
-    Microsoft::WRL::ComPtr<ID3DBlob> serialized;
-    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(root_.GetAddressOf())))) {
-      return false;
-    }
+    if (FAILED(MakeRootSignature(device, desc, root_.GetAddressOf()))) return false;
     struct Pass {
       std::string_view entry;
       std::span<const unsigned char> code;
