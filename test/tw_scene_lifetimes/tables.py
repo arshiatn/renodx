@@ -12,6 +12,25 @@ import sys
 OURS = 'BindHeaps(list);\n{0}list->SetComputeRootSignature(root_signature_.Get());\n{0}BindTables(list, LiveTable());\n'
 # Who may bind heaps by itself: ours, the recorder's own list, the sky's bake and the micromaps' baker, whose callers bind anew or end the list.
 OWN_HEAPS = {'BindHeaps': 1, 'AddMoments': 1, 'BakeSky': 1, 'BakeMicromapsOnGpu': 1}
+# The far trees' step has a planted fault of its own in the recorder's build (tw_tree_cards, cell all fault=heaps): read here with its switch as the
+# player's build has it, true. Another text than this one stays, and is a fault.
+PLANTED = ('''#if defined(RENODX_RECORDER)
+        const bool stands_again = tree_cards_test_ != L"heaps";  // RENODX_TW_TEST_TREE_CARDS=heaps (tests only, a planted fault): one heap, the first table
+#else
+        constexpr bool stands_again = true;
+#endif
+        if (stands_again) {
+          BindHeaps(list);
+        } else {
+          ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
+          list->SetDescriptorHeaps(1, heaps);
+        }
+        list->SetComputeRootSignature(root_signature_.Get());
+        BindTables(list, stands_again ? LiveTable() : descriptors_->GetGPUDescriptorHandleForHeapStart());
+''', '''        BindHeaps(list);
+        list->SetComputeRootSignature(root_signature_.Get());
+        BindTables(list, LiveTable());
+''')
 
 
 def faults(text):
@@ -32,7 +51,7 @@ def faults(text):
 
 
 def main():
-    text = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
+    text = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8-sig').replace('\r\n', '\n').replace(*PLANTED)
     said = faults(text)
     for one in said:
         print('FAIL', one)
