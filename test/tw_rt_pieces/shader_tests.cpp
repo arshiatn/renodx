@@ -1,6 +1,8 @@
 // What the shared pieces ask of three shaders, on their own text as C++ (shaders.py, hlsl_as_cpp.hpp), without a card:
 //   rt_sway: its four modes over random marks, runs' borders inside a group of 64, runs that end empty: every kept cluster once, in its own run, in order;
 //   rt_own_skies against rt_skies: the same captures are skies, with the reach of the helper's camera (rt_camera.hpp) against the add-on's.
+//   the two readers of a hit's corner values (rt_material_hits.hlsli ReadHitEntry, rt_hit_read.hlsl): the draw's corner by its record's place, with
+//   the helper's own piece in either half (rt_d3d12.hpp own_turn_ on top of the place) and in the add-on's pieces.
 // Every planted fault must be found.
 #include <algorithm>
 #include <array>
@@ -15,6 +17,9 @@
 #include <vector>
 
 #include "./hlsl_as_cpp.hpp"
+#include "src/games/twattila/dlaa_helper/rt_corner_places.h"
+using twattila::dlaa_helper::CORNER_IN_PIECE;
+using twattila::dlaa_helper::CORNER_PLACES_OFFSET;
 #include "shaders.inc"  // written by shaders.py
 #include "src/games/twattila/dlaa_helper/rt_camera.hpp"
 #include "src/games/twattila/dlaa_helper/rt_cluster_places.hpp"
@@ -296,6 +301,34 @@ void TestSkies() {
   Check(planted != 0, std::format("planted, a dome around the camera counts by its size alone: {} captures differ", planted));
 }
 
+// A draw's corners begin at `first` of the own piece (its surface keeps that number alone, its records' places have the half on top) or of an
+// add-on's (both have the piece); a record of it is one cluster, which begins further on.
+uint32_t WrongCorners(uint32_t (*corner)(const PlacePool&, uint32_t, uint32_t, uint32_t), uint32_t half) {
+  using namespace twattila::dlaa_helper;
+  std::mt19937 random(8);
+  const auto roll = [&](uint32_t sides) { return std::uniform_int_distribution<uint32_t>(0, sides - 1)(random); };
+  uint32_t wrong = 0;
+  for (uint32_t draw = 0; draw < 1000; ++draw) {
+    const bool own = roll(2) == 0;
+    const uint32_t first = roll(1u << 25);
+    const uint32_t cluster = 3 * roll(1000);
+    const uint32_t triangle = roll(128);
+    const uint32_t piece = (own ? half : CORNER_STREAMED_PIECE + roll(CORNER_PIECES - CORNER_STREAMED_PIECE)) << CORNER_PIECE_SHIFT;
+    wrong += (corner({.place = piece + first + cluster}, roll(1000), own ? first : piece + first, triangle) != cluster + (3 * triangle)) ? 1 : 0;
+  }
+  return wrong;
+}
+
+void TestHitCorners() {
+  for (const auto& [name, corner] : {std::pair{"ReadHitEntry", &Corner_hit_entry}, std::pair{"rt_hit_read", &Corner_hit_read}}) {
+    const uint32_t first = WrongCorners(corner, 0);
+    const uint32_t second = WrongCorners(corner, 1);
+    Check(first == 0 && second == 0, std::format("{}: 1,000 hits' corners with the own piece in its first half {} wrong, in its second {}", name, first, second));
+  }
+  const uint32_t planted = WrongCorners(&Corner_hit_entry_turn_left, 1);
+  Check(planted != 0, std::format("planted, the place's piece left on: {} of 1,000 wrong", planted));
+}
+
 }  // namespace
 
 int main() {
@@ -306,6 +339,7 @@ int main() {
   const std::string run_places = FirstWrong(Run_sway_run_places, 600);
   Check(!run_places.empty(), "planted, a run's start written by its first cluster alone: " + (run_places.empty() ? std::string("NOT FOUND") : run_places));
   TestSkies();
+  TestHitCorners();
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;
 }

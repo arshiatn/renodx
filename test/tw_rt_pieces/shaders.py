@@ -45,5 +45,25 @@ PARTS = {
     # The centred test left out: a battle's dome, smaller than the view reaches, stays.
     'own_skies_not_centred': shader('dlaa_helper/rt_own_skies.hlsl', [(' <= reach && !centred)', ' <= reach)')]),
 }
-OUT.write_text('// Written by shaders.py.\n' + ''.join(f'namespace {name} {{\nusing namespace hlsl;\n{text}\n}}  // namespace {name}\n' for name, text in PARTS.items()), encoding='utf-8')
-print('shaders.py:', ', '.join(PARTS))
+
+
+def corner(name, planted=False):
+    """Which corner of its draw a hit's triangle begins with, by its record's place: that expression of a reader of the hits, as a function."""
+    text = (GAME / 'dlaa_helper' / name).read_text(encoding='utf-8').replace('\r\n', '\n')
+    found = re.findall(r'(\(position_pool\.Load\([^;]*?first_vertex[^;]*?\* 3u);', text)
+    if len(found) != 1:
+        sys.exit(f'{name}: a hit\'s corner read {len(found)} times, not once')
+    read = found[0].replace('query.CommittedPrimitiveIndex()', 'primitive').replace('drawn.first_vertex', 'first_vertex').replace('surface.first_vertex', 'first_vertex')
+    read = re.sub(r'\brecord\b', 'record_index', read)
+    # The own piece's turn left on the place, as before last frame's scene had corners of its own.
+    return read.replace('& CORNER_IN_PIECE)', ')', 1) if planted else read
+
+
+CORNERS = {'hit_entry': corner('rt_material_hits.hlsli'), 'hit_read': corner('rt_hit_read.hlsl'), 'hit_entry_turn_left': corner('rt_material_hits.hlsli', True)}
+PLACES = """struct PlacePool {
+  uint32_t place;
+  uint32_t Load(uint32_t) const { return place; }
+};
+"""
+OUT.write_text('// Written by shaders.py.\n' + PLACES + ''.join(f'inline uint32_t Corner_{name}(const PlacePool& position_pool, uint32_t record_index, uint32_t first_vertex, uint32_t primitive) {{\n  return {text};\n}}\n' for name, text in CORNERS.items()) + ''.join(f'namespace {name} {{\nusing namespace hlsl;\n{text}\n}}  // namespace {name}\n' for name, text in PARTS.items()), encoding='utf-8')
+print('shaders.py:', ', '.join([*PARTS, *CORNERS]))
