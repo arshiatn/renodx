@@ -75,9 +75,9 @@ namespace twattila::dlaa_bridge {
 // (rr_last_guides).
 // v97 to v99: no block has them (other branches' numbers).
 // v100 (R-2402): the HUD's own opacity for frame generation, at the block's end (fg_hud_alpha).
-// v118 (no bytes, R-3741): the helper's last guide pass may lay RTX Remix's roughness factor over the shine guide (RR_LAST_ROUGHNESS). An older
+// v119 (no bytes, R-3741): the helper's last guide pass may lay RTX Remix's roughness factor over the shine guide (RR_LAST_ROUGHNESS). An older
 // helper would leave it out in the frames whose mirrors it paints, and the picture would change with them: refused.
-constexpr uint32_t VERSION = 118;
+constexpr uint32_t VERSION = 119;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
