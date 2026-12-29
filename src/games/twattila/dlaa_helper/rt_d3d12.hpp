@@ -12570,7 +12570,7 @@ class RtScene12 {
                               .textures = decided.textures,
                               .build = late_build,
                               .di_pass = (SigmaFault(L"late_torch_words") ? std::array<uint32_t, 8>{} : decided.di_pass)};
-        late_torch_passes_.di_pass[2] &= ~DI_SUN;
+        late_torch_passes_.di_pass[2] &= ~(DI_SUN | DI_SKY | DI_SKY_LAST);
         if (with_sun && !SigmaFault(L"late_torch_sun_picks")) {
           // Then none of the ground's picks beside them: those are of the sun and the torches together, these things' of the torches alone.
           // Reuse between the two would be right on average, but with sparks as bright as the sun [OURS: NVIDIA's second surface picks among
