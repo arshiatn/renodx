@@ -281,9 +281,12 @@ struct AllocationRetry {
 // a437ee8 rtx_accel_manager.cpp:2555-2568, compared before every build; dx12_forest_ray_tracing renderer_scene.cpp:349, room for the most
 // the card may place]: what passes the room is cut (rt_d3d12.hpp place_end).
 struct PlacedCount {
+  static constexpr uint32_t CARD_SHARE = 8;  // the sprite soldiers' boxes stand behind the placed ones, in one of so many parts of the room
+
   uint64_t own = 0;       // the processor's instances
   uint64_t drawn = 0;     // the placed instances this request draws
   uint64_t standing = 0;  // the newest count read, and what each trace since then drew
+  uint64_t cards = 0;     // the sprite soldiers
 
   // A new placed mesh's instances are placed by the request that builds it.
   constexpr void AddCapture(bool dynamic, bool instanced, uint32_t instances) {
@@ -294,7 +297,7 @@ struct PlacedCount {
       ++own;
     }
   }
-  [[nodiscard]] constexpr uint64_t Most() const { return own + drawn + standing; }
+  [[nodiscard]] constexpr uint64_t Most() const { return std::max(own + drawn + standing + cards, cards * CARD_SHARE); }
 };
 
 // The room for `most` descs, a power of two (rt_place's table) up to `limit`; `room` itself where that holds them or has reached the limit.

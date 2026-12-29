@@ -2955,6 +2955,14 @@ void TestPlacedRoom() {
   Check(first.own == 905 && first.drawn == 200000 && PlacedRoomFor(first.Most(), START, LIMIT) == 262144, "placed room: a battle's first request");
   Check(PlacedRoomFor(first.own, START, LIMIT) == START, "placed room, fault: the new meshes' instances left out");
 
+  // Sprite soldiers alone: each finds his box in his part of the room, up to the 65,536 of the largest one.
+  for (const auto& [cards, room_for_them] : {std::pair{16384u, START}, std::pair{16385u, 2 * START}, std::pair{65536u, LIMIT}, std::pair{90000u, LIMIT}}) {
+    const uint32_t grown = PlacedRoomFor(PlacedCount{.own = 5, .cards = cards}.Most(), START, LIMIT);
+    Check(grown == room_for_them && std::min(cards, 65536u) <= grown / PlacedCount::CARD_SHARE, std::format("placed room: {} sprite soldiers", cards));
+  }
+  Check(PlacedRoomFor(PlacedCount{.own = 5, .drawn = 60000}.Most(), START, LIMIT) / PlacedCount::CARD_SHARE < 60000, "placed room, fault: a soldier counted as one place");
+  Check(PlacedRoomFor(PlacedCount{.own = 5, .drawn = 125000, .cards = 10000}.Most(), START, LIMIT) == 2 * START, "placed room: the soldiers beside many placed ones");
+
   // A full card, 4,000 requests, the room wanted in each: asked at 0, 60, 180, 420, 900, 1,860 and 3,780.
   AllocationRetry retry;
   uint32_t asks = 0;

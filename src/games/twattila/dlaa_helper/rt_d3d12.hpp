@@ -22144,10 +22144,12 @@ class RtScene12 {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         most.AddCapture((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0, (capture.flags & dlaa_bridge::RT_INSTANCED) != 0, capture.instances);
         // A sprite soldier's card has a box behind the placed ones (card_descs).
-        most.drawn += (((capture.flags & dlaa_bridge::RT_STANDING_CARDS) != 0) ? capture.vertex_count / 6 : 0u);
+        if (geo_normals_ != nullptr && ptlas_ == nullptr && (capture.flags & dlaa_bridge::RT_STANDING_CARDS) != 0) {
+          most.cards += capture.vertex_count / 6;
+        }
       }
       // The kept meshes that the processor places, counted only where its whole share would not fit.
-      if (most.drawn + most.standing + CPU_INSTANCES > placed_capacity_) {
+      if (most.Most() + CPU_INSTANCES > placed_capacity_) {
         for (const auto& [key, mesh] : meshes_) {
           if (!mesh.placed) {
             most.own += std::max<size_t>(mesh.transforms.size(), 1);
@@ -24308,7 +24310,7 @@ class RtScene12 {
           // Without room for its picture's places (`masked`) a card would be a solid square: the sun's alone, as before.
           if ((capture.flags & dlaa_bridge::RT_STANDING_CARDS) == 0 || placement.record == UINT32_MAX || !placement.masked) continue;
           const uint32_t cards = capture.vertex_count / 6;
-          const uint32_t taken = std::min(cards, (placed_capacity_ / 8) - card_descs);
+          const uint32_t taken = std::min(cards, (placed_capacity_ / PlacedCount::CARD_SHARE) - card_descs);
           if (taken != 0) {
             card_runs.push_back({capture.first_vertex, taken, placement.record});
           }
@@ -24317,7 +24319,7 @@ class RtScene12 {
             need_missing(capture.flags, NEED_CARD_ROOM, {.draws = 1, .triangles = (cards - taken) * 2, .corners = uint64_t{cards - taken} * 6});
             if (cards_in_rays && !std::exchange(cards_room_said_, true)) {
               slow_report_ += std::format("{}[TW ray tracing] Room for {} sprite soldiers in every ray: the others are in the sun's shadow alone.",
-                                          (slow_report_.empty() ? "" : "\n"), placed_capacity_ / 8);
+                                          (slow_report_.empty() ? "" : "\n"), placed_capacity_ / PlacedCount::CARD_SHARE);
             }
           }
         }
