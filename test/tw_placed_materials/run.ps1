@@ -170,6 +170,10 @@ $HelperFaults = @(
   @{ Name = 'again_solid'; Cells = 'again'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("        hit_materials_asked_again_ = true;`n", '')) },
   @{ Name = 'again_order'; Cells = 'again_late'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(@("      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {`n        RefuseHitMaterials(`"no memory for their pools`");`n      }`n      if (!hit_materials_left_out_", '      if (!hit_materials_left_out_'),
       @("        hit_materials_asked_again_ = true;`n      }`n", "        hit_materials_asked_again_ = true;`n      }`n      if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {`n        RefuseHitMaterials(`"no memory for their pools`");`n      }`n")) },
+  # The add-on is never told that they are out; the word stays through a new battle; a new battle asks again for what a failed request left out.
+  @{ Name = 'out_untold'; Cells = 'refused,refused_room'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('return !hit_materials_refused_ && !material_pools_refused_ && !materials_wait_.Waits();', 'return !material_pools_refused_ && !materials_wait_.Waits();')) },
+  @{ Name = 'out_for_good'; Cells = 'refused,refused_room'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('if (!hit_materials_left_out_ && std::exchange(hit_materials_refused_, false)) {', 'if (false) {')) },
+  @{ Name = 'left_out_again'; Cells = 'refused_rays'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('if (!hit_materials_left_out_ && std::exchange(hit_materials_refused_, false)) {', 'if (std::exchange(hit_materials_refused_, false)) {')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )

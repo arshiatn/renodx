@@ -36,7 +36,8 @@
 //   refused_steps        a new mesh of 48,000 triangles in every frame, on a card with 1,000 MB left at the 30th trace: more is asked for where
 //                        the corners need another heap, it is given below 896 MB, and at 512 all of them go. The new meshes' hits are held
 //                        against theirs too.
-//   In every refused cell the add-on is told so (Shared::rt_room), in the others never.
+//   In every refused cell the add-on is told so (Shared::rt_room), in the others never. The new battle at the end takes that word back (rt_d3d12.hpp,
+//   rt_kept_frames 1), except where a failed request left the materials out (refused_rays, refused_reset).
 //   told         as refused, and the add-on goes by the word as rt_core.hpp does: it sends no materials, its four shared buffers go once the helper is
 //                done with the last request that named them, not before, and the helper holds none of them: nobody can open them any more.
 //   told_failed  that last request fails, and no other trace follows it: the buffers go all the same. Fault: failed_untold.
@@ -3818,6 +3819,7 @@ int main(int argc, char** arguments) {
     }
   }
 
+  const bool told_out = bridge_api::RefusesHitMaterials();
   // The scene let go of (a new battle): rt_place does not run, its last entries still stand in both halves.
   scene.kept_frames = 1;
   uint32_t left = 0;
@@ -3907,7 +3909,8 @@ int main(int argc, char** arguments) {
   } else {
     bar("the helper made its materials and kept them", made != 0 && refused == 0);
   }
-  bar(refuses ? "the add-on is told that they are out" : "the add-on is told nothing", bridge_api::RefusesHitMaterials() == refuses);
+  bar(refuses ? "the add-on is told that they are out" : "the add-on is told nothing", told_out == refuses);
+  bar(restarts ? "a new battle does not ask for them again" : "a new battle takes materials", bridge_api::RefusesHitMaterials() == restarts);
   if (grows) bar("the placed room grew", grown);
   if (steps) {
     // rt_d3d12.hpp MaterialsGrow. The rays' own pools start some of the heaps, unasked: the no can come two of them late.
