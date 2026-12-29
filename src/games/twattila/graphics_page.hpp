@@ -1733,7 +1733,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .tooltip = "Remembers where everything stood one frame ago, as NVIDIA's RTXDI does.\n"
                        "Moving shadows leave much less of a trail in torch light.\n"
                        "Uses about 0.6 to 3.2 GB of video memory. Turns itself off when memory runs low.\n"
-                       "Works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT.",
+                       "Only without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT.",
             .labels = {"Off", "On"},
             .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on()); },
             .is_visible = more_torches,
@@ -1751,7 +1751,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .section = section,
             .tooltip = "How many torches each spot tries, and how many neighbours it shares their light with (NVIDIA RTXDI).\n"
                        "Unbiased and Ultra: NVIDIA's presets of these names, without the flicker filter. Ultra tries more: slower.\n"
-                       "Works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT.\n"
+                       "Only without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT.\n"
                        "With Ray Reconstruction NVIDIA's path tracer picks the torches by your Upscaling Mode.",
             .labels = {"Standard", "Unbiased", "Ultra"},
             .is_enabled = [b, ray_reconstruction, unified_on] {
@@ -1808,7 +1808,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     if (b.sprites_every_ray) {
       page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more(&more_shadows, ray_traced), .label = "Sprite Soldiers in Ray Tracing",
-                 .tooltip = "Flat far soldiers in shadows, ambient light, bounce light and reflections. Every Ray needs Object Motion.", .enabled = ray_traced});
+                 .tooltip = "Flat far soldiers. Sun Only: in the sun's shadows. Every Ray (default): also in ambient light, bounce light, torches and reflections; needs Object Motion Vectors.", .enabled = ray_traced});
     } else {
       page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more_rays,
                  .label = (b.far_cards_tested && b.sprites_tested) ? "" : "Sprite Soldier Shadows (Experimental)"});
