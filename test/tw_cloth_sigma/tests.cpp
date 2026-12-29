@@ -702,6 +702,7 @@ int main(int argc, char** argv) {
       const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin, arm.toward_sun);
       sun_texels[0] = {arm.toward_sun[0], arm.toward_sun[1], arm.toward_sun[2], 1.f};
       CHECK(filled && fill(sun.Get(), sun_texels.data(), 16));
+      CHECK(fill(tint.Get(), std::vector<uint8_t>(size_t{WIDTH} * HEIGHT * 4).data(), 4));  // no arm reads the filter of the one before
       Chain chain;
       const ClothWords words = words_with_paths(arm.alone_fault);
       if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get(), arm.sheets, arm.planted_finish, arm.alone ? &words : nullptr) != 0) return 2;
