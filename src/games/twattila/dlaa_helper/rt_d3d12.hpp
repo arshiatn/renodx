@@ -33043,7 +33043,7 @@ class RtScene12 {
       }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
       if (sun_cards_blas_) blas_names[sun_cards_blas_->GetGPUVirtualAddress()] = 0x5303E00000000001ull;
-      if (ropes_blas_) blas_names[ropes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000003ull;
+      if (ropes_blas_) blas_names[ropes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000004ull;
       if (smoke_boxes_blas_) blas_names[smoke_boxes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000002ull;
       if (card_box_blas_) blas_names[card_box_blas_->GetGPUVirtualAddress()] = 0x5303E00000000003ull;
     }
