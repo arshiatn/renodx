@@ -147,6 +147,11 @@ static float pt_main_chance;
 static bool pt_main_shine_drawn;
 static float3 pt_named_value;
 static bool pt_named_shine_drawn;
+// The depth at which the path being walked met water as a surface last (0: never), and whether its kept sample's way did so behind the kept point:
+// the walk that makes a kept light anew (PtShiftToPoint) goes straight through sheets, so such a point stays a place in the world, its light the one
+// it was kept with. Told with the sample, for the library names the point's surface again after the walk.
+static uint pt_water_depth = 0u;
+static bool pt_named_crossed = false;
 #else
 static float pt_main_share;
 static float pt_named_share;
@@ -1531,6 +1536,7 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
 #if defined(PT_POINT_VALUES)
     pt_named_value = pt_main_value;
     pt_named_shine_drawn = pt_main_shine_drawn;
+    pt_named_crossed = pt_water_depth > ctx.GetSelectedRcVertexLength();
 #else
     pt_named_share = pt_main_share;
 #endif
@@ -1772,6 +1778,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(RT_HIT_MATERIALS)
   // The path's ray cone, for its textures' level: a pixel's at the surface it starts from, wider with each ray and draw.
 #if defined(PT_POINT_VALUES)
+  pt_water_depth = 0u;
   PathCone cone = PtStartCone(ctx.GetIntersectionSurface());
 #else
   PathCone cone = CameraCone();
@@ -2036,6 +2043,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
 #if defined(RT_HIT_MATERIALS)
     const bool met_water = asks_water && hit && RecordIsWater(query.CommittedInstanceID() + query.CommittedGeometryIndex());
+#if defined(PT_POINT_VALUES)
+    if (met_water) pt_water_depth = ctx.GetBounceDepth();
+#endif
     cone = ScatteredCone(cone, mirrored ? 1e30f : ray_sample.outPdf, lobe_roughness, lobe_share);
     if (hit) ConeReaches(query.CommittedRayT(), cone);
 #endif
@@ -2265,6 +2275,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(PT_POINT_VALUES)
           pt_named_value = pt_main_value;
           pt_named_shine_drawn = pt_main_shine_drawn;
+          pt_named_crossed = pt_water_depth > ctx.GetSelectedRcVertexLength();
           if (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) {
             pt_named_value = PtPointValue(from, OctahedralDecode(pt_main_arriving), PT_SKY_LIGHT, true);
           }
@@ -2424,12 +2435,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         if ((hit_body.y >> 28) != 0u) hit_body = 0u;
       }
 #if defined(RT_HIT_MATERIALS)
-      // Nor is a sheet of water one, nor has a path a body that met one as a surface behind its kept point: the walk that makes a kept light anew
-      // (PtShiftToPoint) goes straight through sheets. Its point stays a place in the world, its light the one it was kept with.
-      [branch] if (met_water) {
-        hit_body = 0u;
-        if (initial) pt_named_body = 0u;
-      }
+      if (met_water) hit_body = 0u;  // nor is a sheet of water one
 #endif
 #else
       } else if (PT_BODY_POINTS == 2 || query.CommittedInstanceIndex() >= body_map.Load(BODY_MAP_FIRST_PLACED)) {

@@ -108,6 +108,8 @@ RTXDI_PTReservoir RTXDI_MakePTReservoir(const float3 target, const uint seed, co
   RTXDI_PTReservoir reservoir = PtLibraryMakeReservoir(target, seed, index, rc_vertex_length, path_length, partial_jacobian, rc_wi_pdf, position, normal, radiance, pdf);
 #if defined(MUTANT_BODY_OF_THE_SKY)
   if (rc_vertex_length <= path_length && pt_named_body.w != 0u) {  // tests only: the sky's point keeps the number of the surface its ray left
+#elif defined(PT_POINT_VALUES) && !defined(MUTANT_WATER_BODY_KEPT)  // tests only: a point with water behind it keeps its body
+  if (rc_vertex_length < path_length && pt_named_body.w != 0u && !pt_named_crossed) {
 #else
   if (rc_vertex_length < path_length && pt_named_body.w != 0u) {
 #endif

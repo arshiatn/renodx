@@ -211,7 +211,7 @@ void PtShiftToPoint(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTX
     // The haze on this part dims all behind it (RAB_PathTrace's `suffix_left`); its own light is each frame's new path's.
     throughput *= FogBetween(PT_LEAVING_PLACE(from), met.place.position, false).left;
 #if !defined(MUTANT_WATER_NOT_ANEW)  // tests only
-    // The water on it too, on the straight way: a path that met a sheet as a surface behind its point has no body (RAB_PathTrace).
+    // The water on it too, on the straight way: a path that met a sheet as a surface behind its point has no body (pt_named_crossed).
     const float3 way_on = met.place.position - PT_LEAVING_PLACE(from);
     const float way_length = max(length(way_on), 1e-6f);
     throughput *= PtWaterLeft(from, way_on / way_length, way_length);
