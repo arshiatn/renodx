@@ -16119,6 +16119,10 @@ class RtScene12 {
 
   // The second set, or a step of it, is with its worker or came from it in this trace.
   [[nodiscard]] bool LastSceneOnItsWay() const { return last_scene_making_.valid() || last_scene_coming_ != nullptr; }
+  // The video memory a set's clusters and their structures hold.
+  [[nodiscard]] uint64_t ClusterBytesOf(const SceneSet& set) const {
+    return tiled_pools_ ? set.heaps.size() * (uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES) : set.budget.mapped + set.blases_bytes;
+  }
 
 #if defined(RENODX_NVAPI_CLUSTERS)
   static constexpr uint64_t POOL_HEAP_BYTES = uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES;
@@ -16161,8 +16165,7 @@ class RtScene12 {
     for (const DynamicBlas& grass : drawn_grass_) bytes += grass.bytes[grass.written];
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (clusters_) {
-      const auto held = [this](const SceneSet& set) { return tiled_pools_ ? set.heaps.size() * POOL_HEAP_BYTES : set.budget.mapped + set.blases_bytes; };
-      const uint64_t clusters = held(scene_sets_[1]) + (last_scene_coming_ ? held(last_scene_coming_->set) : 0);
+      const uint64_t clusters = ClusterBytesOf(scene_sets_[1]) + (last_scene_coming_ ? ClusterBytesOf(last_scene_coming_->set) : 0);
       bytes += ((clusters != 0) ? clusters : LastSceneStepBytes({}, SizeLastSceneClusters()));
     }
 #endif
@@ -16179,7 +16182,9 @@ class RtScene12 {
   // counts first]. Its bytes; 0: there is none.
   [[nodiscard]] uint64_t AskLastSceneBack(uint32_t frame) {
     last_scene_asked_back_frame_ = frame;
-    return ((scene_sets_[1].tlas || LastSceneOnItsWay() || LastSceneLeaving()) ? LastSceneBytes() : 0u);
+    if (scene_sets_[1].tlas) return LastSceneBytes();
+    if (LastSceneLeaving()) return last_scene_left_bytes_;  // a new set's would be more
+    return (LastSceneOnItsWay() ? LastSceneBytes() : 0u);
   }
   // Whether `room` is too little for the first of the hits' materials beside what ReSTIR PT may still take (another mode, a new set) and what stays
   // free. Last frame's scene, which can come between the end of their wait and the add-on's answer, goes first.
@@ -16192,6 +16197,8 @@ class RtScene12 {
   // (LastSceneLeaving).
   void ThrowLastSceneAway() {
     SceneSet& set = last_scene_coming_->set;
+    // A step holds its clusters alone, beside what its set may have left.
+    last_scene_left_bytes_ = (set.tlas ? LastSceneBytes() : (LastSceneLeaving() ? last_scene_left_bytes_ : 0u) + ClusterBytesOf(set));
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.tlas), .last_scene = true});
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.clas), .last_scene = true});
     releases_.push_back({.value = own_value_ + 1, .heaps = std::move(set.heaps), .resource = std::move(set.cluster_blases), .last_scene = true});
@@ -16201,6 +16208,7 @@ class RtScene12 {
   void GiveLastSceneBack() {
     SceneSet& second = scene_sets_[1];
     if (second.tlas) {
+      last_scene_left_bytes_ = LastSceneBytes();
       HoldByScene("top", {.resource = std::move(second.tlas), .last_scene = true});
     }
     if (second.next_tlas) {
@@ -31345,6 +31353,7 @@ class RtScene12 {
   uint32_t last_scene_user_frame_ = UINT32_MAX;        // the last frame a trace decided RTXDI's temporal pass or the sun's (UINT32_MAX: never)
   uint32_t last_scene_asked_back_frame_ = UINT32_MAX;  // the last frame something lacked memory beside it
   uint64_t last_scene_ended_ = 0;                      // the trace that ended the last of its memory
+  uint64_t last_scene_left_bytes_ = 0;                 // the bytes of what went last (LastSceneLeaving)
   uint32_t last_scene_failures_ = 0;      // tries refused and sets given back for their memory, each doubles the wait
   uint32_t last_scene_from_frame_ = 0;    // the frame the standing set came
   bool last_scene_step_refused_ = false;  // the last try was for a step of the standing set, and the card gave no memory
