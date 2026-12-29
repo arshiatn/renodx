@@ -24,6 +24,7 @@ struct Outcome {
   size_t count_apart = 0;     //   of them with other vertex, primitive, pixel or compute counts
   std::map<int, std::array<uint64_t, 11>> counts;  // a counted event's statistics
   std::vector<std::string> notes;
+  std::vector<std::string> apart;                  // every copy with other bytes: the first 40 notes are soon full of counts
   std::map<std::string, Live> live;  // by native id
 
   void Note(std::string text) {
@@ -75,7 +76,8 @@ static Outcome Replay(Frame* frame, const Around& around = {}) {
         ++outcome.compared;
         if (bytes != 0) {
           ++outcome.different;
-          outcome.Note(std::format("{}: {} ({}, {}) differs in {} bytes", at, copy.id, copy.kind, copy.reason, bytes));
+          outcome.apart.push_back(std::format("{}: {} ({}, {}) differs in {} bytes", at, copy.id, copy.kind, copy.reason, bytes));
+          outcome.Note(outcome.apart.back());
         }
       }
       if (copy.desc["BindFlags"].get<UINT>() & D3D11_BIND_DEPTH_STENCIL) {

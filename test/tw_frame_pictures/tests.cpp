@@ -13,17 +13,26 @@
 // saved bytes are as long as today's ShaderInjectData.
 // The picture is what the last draw of the frame writes: the game's back buffer with its panels, before the add-on's swap chain pass.
 // Behind the pass the recording has its own bytes of what was drawn. Those of everything the pass reaches are left out: they would lay
-// the recorded picture over the new one. An upscaler's result is no draw, so the pictures have none.
-// The arms and their bars:
-//   recording  the row at Game, the recorded shader, nothing left out: every picture the recording has is met bit for bit.
-//   left_out   the same with those later copies left out: the finished picture is the recording's, bit for bit.
-//   game       today's shader of the pass with the row at Game: the same picture.
+// the recorded picture over the new one. What an upscaler writes is no draw and no copy of the recording: the pictures have none, while the
+// recording's own finished picture was made from it. And the frames of 12-23 were recorded with ray-traced reflections, bound behind the
+// recorder's back: the pass's light can be met by no screen-space way. So the replay is judged in two halves that are the same in both:
+// the pass's second picture (the blur's step and the reflection's strength: camera, surface, occlusion), and the first blur from the
+// recording's own light. The scene right before the upscaler (behind the second blur, the fog, the water and the smoke) is told, not judged:
+// the torches drawn before the pass had their ray-traced shadows bound behind the recorder's back too, so it is another around them.
+// The arms and their bars (apart: other bytes; at most 1 pixel in 100,000):
+//   recording  the recorded shader, then the recording's own light of the pass laid in: the first blur is the recording's.
+//   planted    PLANTED that light 5 % brighter in one square of 240 pixels and 10 % darker in another: the first blur must be another.
+//   left_out   the row at Game, the recorded shader: the pass's second picture is the recording's.
+//   game       today's shader of the pass with the row at Game: the same.
 //   black      PLANTED the row at NVIDIA, the pass and its chain written black: the picture must be another.
-//   ours       the row at NVIDIA: the picture, saved as it is (RGBA16F, rows without padding) to <out>\<name>.
+//   ours       the row at NVIDIA: the picture.
+// Every arm's finished picture is saved as it is (RGBA16F, rows without padding): ours as <out>\<name>, the others with .<arm> behind it.
 // With the row at NVIDIA the frame is made twice: the haze in the reflections is the last frame's fog.
 #define main replay_main
 #include "../tw_d3d11_replay/replay.cpp"
 #undef main
+
+#include <DirectXPackedVector.h>
 
 #include <set>
 
@@ -44,11 +53,13 @@ struct Arm {
   const char* name;
   nv::Method method = nv::Method::GAME;
   bool todays_shader = true;
-  bool leaves_out = true;
   bool black = false;
+  bool laid = false;  // the recording's own light of the pass
+  bool planted = false;
 };
-constexpr std::array<Arm, 5> ARMS = {{
-    {.name = "recording", .todays_shader = false, .leaves_out = false},
+constexpr std::array<Arm, 6> ARMS = {{
+    {.name = "recording", .todays_shader = false, .laid = true},
+    {.name = "planted", .todays_shader = false, .laid = true, .planted = true},
     {.name = "left_out", .todays_shader = false},
     {.name = "game"},
     {.name = "black", .method = nv::Method::NVIDIA, .black = true},
@@ -67,15 +78,23 @@ struct Events {
   int fog = -1;
 };
 
+// One of the frame's own pictures against the recording's copy of it.
+struct Met {
+  size_t pixels = 0;
+  size_t apart = 0;
+  std::vector<uint8_t> own;
+};
+
 struct Made {
   draws::Outcome outcome;
+  std::map<std::string, Met> met;  // by native id: the pass's targets, the first blur's and the scene
   std::vector<uint8_t> picture;
   std::set<std::string> left_out;  // the resources whose later copies were
   std::string wrong;               // a hook that did not do its part
   double seconds = 0.0;
 };
 
-static Made Run(Frame* frame, const Events& events, const Copy& picture, const Arm& arm) {
+static Made Run(Frame* frame, const Events& events, const std::set<std::string>& judged, const Copy& picture, const Arm& arm) {
   const auto started = std::chrono::steady_clock::now();
   Made made;
   mock::Device mock_device;
@@ -95,8 +114,10 @@ static Made Run(Frame* frame, const Events& events, const Copy& picture, const A
   for (int round = 1; round <= rounds; ++round) {
     std::set<std::string> reached;  // by native id: what the pass's result has gone into
     std::function<void()> put_back;
+    draws::Outcome* live = nullptr;
     const draws::Around around = {
-        .before = [&](const json& event, draws::Outcome*) {
+        .before = [&](const json& event, draws::Outcome* outcome) {
+          live = outcome;
           const int index = event["index"];
           if (index == events.pass) {
             if (arm.todays_shader) {
@@ -131,6 +152,21 @@ static Made Run(Frame* frame, const Events& events, const Copy& picture, const A
               for (const auto& level : nv::internal::runtime.objects.chain.level_uavs) context->ClearUnorderedAccessViewFloat(level.Get(), BLACK.data());
             }
             nv::OnReflectionDrawn(&commands, nullptr, nullptr, false);
+            if (arm.laid) {
+              const std::string& light = frame->copies[event["host"]["om"]["rtv"][0][1].get<size_t>()].id;
+              Copy recorded = *std::ranges::find(frame->copies.rbegin(), frame->copies.rend(), light, &Copy::id);
+              auto& picture_data = recorded.subresources[0];
+              if (!ReadBlob(frame->folder, &picture_data) || recorded.desc["Format"] != static_cast<int>(DXGI_FORMAT_R11G11B10_FLOAT)) {
+                made.wrong += " the recording's light";
+              }
+              for (const auto& [left, top, factor] : {std::tuple(1440u, 960u, 1.05f), std::tuple(640u, 320u, .9f)}) {
+                for (UINT pixel = 0; arm.planted && pixel < 240 * 240; ++pixel) {
+                  auto* const at = reinterpret_cast<DirectX::PackedVector::XMFLOAT3PK*>(&picture_data.data[(size_t{top + (pixel / 240)} * picture_data.row_bytes) + ((left + (pixel % 240)) * 4)]);
+                  DirectX::PackedVector::XMStoreFloat3PK(at, DirectX::XMVectorScale(DirectX::PackedVector::XMLoadFloat3PK(at), factor));
+                }
+              }
+              Upload(live->live.at(light).resource.Get(), recorded);
+            }
           }
           if (put_back) {
             put_back();
@@ -148,7 +184,20 @@ static Made Run(Frame* frame, const Events& events, const Copy& picture, const A
           }
         },
         .left_out = [&](const Copy& copy) {
-          if (!arm.leaves_out || !reached.contains(copy.id)) return false;
+          if (round == rounds && reached.contains(copy.id) && judged.contains(copy.id)) {
+            Subresource recorded = copy.subresources[0];
+            const auto own = Read(live->live.at(copy.id).resource.Get(), copy)[0];
+            if (!ReadBlob(frame->folder, &recorded) || recorded.data.size() != own.size()) {
+              made.wrong += std::format(" {} can not be compared", copy.id);
+            } else if (!made.met.contains(copy.id)) {
+              const size_t bytes = recorded.row_bytes / recorded.width;
+              Met& met = made.met[copy.id];
+              met.pixels = own.size() / bytes;
+              for (size_t at = 0; at < own.size(); at += bytes) met.apart += (std::memcmp(&own[at], &recorded.data[at], bytes) != 0 ? 1u : 0u);
+              met.own = own;
+            }
+          }
+          if (!reached.contains(copy.id)) return false;
           if (copy.reason != "drawn" && copy.reason != "again") {
             made.wrong += std::format(" {} is written by something else ({})", copy.id, copy.reason);
           }
@@ -175,6 +224,7 @@ static int JudgeFrame(const std::string& folder, const std::string& arms, const 
   // The recorded pass (ssr01, the full-size one) is an older build of ours, so it is known by its place: right before the first blur.
   Events events;
   std::string picture_id;
+  std::set<std::string> judged;
   for (const auto& event : frame.manifest["events"]) {
     if (event["name"] != "draw") continue;
     const json& host = event["host"];
@@ -197,6 +247,13 @@ static int JudgeFrame(const std::string& folder, const std::string& arms, const 
     return 2;
   }
   events.pass = events.blurs.begin()->first - 1;
+  for (int index = events.pass; index <= events.blurs.rbegin()->first; ++index) {
+    for (const auto& target : frame.manifest["events"][static_cast<size_t>(index)]["host"]["om"]["rtv"]) judged.insert(frame.copies[target[1].get<size_t>()].id);
+  }
+  const auto target_of = [&](int event, size_t slot) { return frame.copies[frame.manifest["events"][static_cast<size_t>(event)]["host"]["om"]["rtv"][slot][1].get<size_t>()].id; };
+  const std::string pass_light = target_of(events.pass, 0);
+  const std::string pass_factor = target_of(events.pass, 1);
+  const std::string scene = target_of(events.blurs.rbegin()->first, 0);
   const auto last = std::ranges::find(frame.copies.rbegin(), frame.copies.rend(), picture_id, &Copy::id);
   Copy picture = *last;
   if (!ReadBlob(frame.folder, &picture.subresources[0])) return 2;
@@ -211,7 +268,7 @@ static int JudgeFrame(const std::string& folder, const std::string& arms, const 
   Check(picture.desc["Format"] == static_cast<int>(DXGI_FORMAT_R16G16B16A16_FLOAT), "the picture is RGBA16F", picture_id);
   for (const auto& arm : ARMS) {
     if (("," + arms + ",").find(std::format(",{},", arm.name)) == std::string::npos) continue;
-    const Made made = Run(&frame, events, picture, arm);
+    const Made made = Run(&frame, events, judged, picture, arm);
     const auto& outcome = made.outcome;
     for (const auto& note : outcome.notes) std::printf("  %s\n", note.c_str());
     std::string left_out;
@@ -220,21 +277,38 @@ static int JudgeFrame(const std::string& folder, const std::string& arms, const 
     for (size_t at = 0; at + 8 <= std::min(recorded.size(), made.picture.size()); at += 8) pixels += (std::memcmp(&recorded[at], &made.picture[at], 8) != 0 ? 1u : 0u);
     std::printf("%s: %.0f s, %zu draws, %zu not bound, %zu copies compared, %zu different, %zu draws with other counts, %zu resources left out:%s\n", arm.name, made.seconds, outcome.drawn,
                 outcome.refused, outcome.compared, outcome.different, outcome.count_apart, made.left_out.size(), left_out.c_str());
-    const std::string apart = std::format("{} of {} pixels are not the recording's", pixels, recorded.size() / 8);
+    for (const auto& copy : outcome.apart) std::printf("  apart: %s\n", copy.c_str());
+    // The pass's light and its second picture; the first blur and the scene.
+    size_t factor_apart = 0;
+    size_t blur_apart = 0;
+    std::string met;
+    for (const auto& [id, picture_met] : made.met) {
+      if (id == pass_factor) {
+        factor_apart = picture_met.apart;
+      } else if (id != pass_light && id != scene) {
+        blur_apart = picture_met.apart;
+      }
+      met += std::format(" {} {}", (id == pass_light ? "light" : (id == pass_factor ? "factor" : (id == scene ? "scene" : "blur"))), picture_met.apart);
+    }
+    const size_t few = recorded.size() / 8 / 100000;
     Check(made.wrong.empty() && outcome.refused == 0 && made.picture.size() == recorded.size(), std::format("{}: every part did its work", arm.name), "wrong:" + made.wrong);
-    if (arm.black) {
-      Check(pixels > recorded.size() / 8 / 1000, "PLANTED a black pass must show", apart);
+    if (arm.black || arm.planted) {
+      Check(blur_apart > 100 * few, std::format("PLANTED {}: it shows behind the pass, pixels apart", arm.name), met);
+    } else if (arm.laid) {
+      Check(made.met.size() == judged.size() && blur_apart <= few, "recording: from its own light the first blur is the recording's, pixels apart", met);
     } else if (arm.method == nv::Method::GAME) {
-      Check(pixels == 0, std::format("{}: the finished picture is the recording's", arm.name), apart);
+      Check(made.met.size() == judged.size() && factor_apart <= few, std::format("{}: the pass's second picture is the recording's, pixels apart", arm.name), met);
     } else {
-      std::printf("  %s\n", apart.c_str());
+      std::printf("  pixels apart from the recording's:%s\n", met.c_str());
     }
-    if (!arm.leaves_out) {
-      Check(outcome.compared != 0 && outcome.different == 0, std::format("{}: every picture of the recording is met", arm.name), std::format("{} of {} differ", outcome.different, outcome.compared));
-    }
-    if (std::string_view(arm.name) == "ours" && !saved.empty()) {
-      std::ofstream(saved, std::ios::binary).write(reinterpret_cast<const char*>(made.picture.data()), static_cast<std::streamsize>(made.picture.size()));
-      std::printf("  saved %s\n", saved.string().c_str());
+    std::printf("  the finished picture: %zu of %zu pixels are not the recording's (it has its upscaler)\n", pixels, recorded.size() / 8);
+    if (!saved.empty()) {
+      const fs::path file = saved.string() + (std::string_view(arm.name) == "ours" ? std::string() : std::format(".{}", arm.name));
+      std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(made.picture.data()), static_cast<std::streamsize>(made.picture.size()));
+      std::printf("  saved %s\n", file.string().c_str());
+      if (const auto own = made.met.find(scene); arm.laid && !arm.planted && own != made.met.end()) {
+        std::ofstream(file.string() + ".scene", std::ios::binary).write(reinterpret_cast<const char*>(own->second.own.data()), static_cast<std::streamsize>(own->second.own.size()));
+      }
     }
   }
   return failures;

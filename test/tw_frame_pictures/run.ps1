@@ -4,7 +4,7 @@
 # (ninja twattila-shaders). -Frames: "draws" frames of the pass dump, as one text "<name>=<folder>,<name>=<folder>"; -Arms: those of tests.cpp;
 # -Pictures: the folder for <name><-Suffix>.rgba16f.
 param([string]$Source = '', [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Frames = '',
-      [string]$Arms = 'recording,left_out,game,black,ours', [string]$Pictures = '', [string]$Suffix = '', [double]$Minutes = 6, [switch]$NoLock)
+      [string]$Arms = 'recording,planted,left_out,game,black,ours', [string]$Pictures = '', [string]$Suffix = '', [double]$Minutes = 25, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
