@@ -67,6 +67,7 @@
 #include "./attila64_plugin/cpu_isa.hpp"
 #include "./attila64_plugin/perffix_module.hpp"
 #include "./attila64_plugin_link.hpp"
+#include "./bloom_every_pixel.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
 #include "./device_loss.hpp"
@@ -408,6 +409,8 @@ void BuildRuntimeData() {
     }
   }
   twattila::sharper_ground::SetUp(&custom_shaders);
+  // The bloom's bright pass over the whole picture (bloom_every_pixel.hpp): a test switch, off.
+  twattila::bloom_every_pixel::SetUp(&custom_shaders, __bloom_every_pixel);
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own (PsychoV35's: twattila/psycho35_settings.hpp).
@@ -2232,14 +2235,18 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
 constexpr auto GRASS_FADE_SHADERS = WithTwins<13>(twattila::grass_fade::HASHES);
 
 // Modded Auto Exposure: the scene metered as the game's own luma pass is about to read it (the upscaler's result where that
-// runs before the tone mapper, the particles' layer in it).
+// runs before the tone mapper, the particles' layer in it). The same scene for the bloom's test switch (bloom_every_pixel.hpp).
 constexpr auto EXPOSURE_METER_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x781681E4});
 constexpr auto OnExposureMeterDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (shader_injection.auto_exposure_highlight_protection == 0.f) return {};
+  if (shader_injection.auto_exposure_highlight_protection == 0.f && !twattila::bloom_every_pixel::asked) return {};
   auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene;
   native->PSGetShaderResources(0, 1, scene.GetAddressOf());
+  if (twattila::bloom_every_pixel::asked) {
+    twattila::bloom_every_pixel::Keep(native, scene);
+    if (shader_injection.auto_exposure_highlight_protection == 0.f) return {};
+  }
   // At 100% the slot holds what the game left there.
   Microsoft::WRL::ComPtr<ID3D11Buffer> share;
   if (twattila::view_share::internal::frame_share_x.load(std::memory_order_relaxed) != 0.f) {
@@ -5516,6 +5523,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::bloom_every_pixel::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -6057,6 +6065,7 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnExposurePointsDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  twattila::bloom_every_pixel::Install();
   twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
@@ -6121,6 +6130,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::bloom_every_pixel::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -6186,6 +6196,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(twattila::material_id::OnMarkedDraw);
 #endif
   twattila::scene_exposure::Release();
+  twattila::bloom_every_pixel::Uninstall();
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
   if constexpr (ATTILA64) {
