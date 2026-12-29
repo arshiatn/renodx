@@ -10,6 +10,7 @@ cbuffer Paths : register(b3) {  // rt_camera.hlsli's last two
   float neeat_firefly_threshold;
   float neeat_firefly_training;
 };
+#define CACHE_PATH false  // rt_camera.hlsli: no path here fills the light cache
 #if defined(PATH_FIRES)
 // The helper's own picks and weights at a path's hit, as rt_path.hlsli's builds have them. PROBE_FIRES: 1 NVIDIA's exact weights, 3 her faster ones.
 static const uint LIGHTS_FIRES = 1u;
