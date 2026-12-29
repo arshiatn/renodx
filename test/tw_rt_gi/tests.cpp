@@ -882,14 +882,15 @@ int main(int argc, char** argv) {
                                               {helper + "rt_path.cs_6_5.hlsl", {}, &paths_general},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"REUSE"}, &older_reuse}}};
   // Whether `mutant` changes `source`: the bridge's and the scene's text in every pass, the moved surfaces' in the ray-traced ones, the paths', the
-  // Rays step's and a pass's own in that one. The one ray's faults (part 25) in its own two passes alone, and theirs in no other part.
+  // Rays step's and a pass's own in that one. The one ray's faults (part 25) in its own two passes alone, and theirs in no other part;
+  // the drawn triangle's rule (part 35) in the paths alone.
   const auto changes = [&](const Mutant& mutant, const PassSource& source) {
     const std::string changed = mutant.file;
     if (mutant.part == 25) return (changed == "rt_path.hlsli" && source.pass == &one_ray) || (changed == "rt_sharc_path.hlsli" && source.pass == &one_ray_sharc);
     if (source.pass == &one_ray || source.pass == &one_ray_sharc || source.pass == &older_reuse) return false;
     if (source.pass == &paths_general) return mutant.part == 34 && changed == "rt_path.hlsli";  // runs in part 34 alone
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
-    if (changed == "rt_gi_bridge.hlsli" || changed == "rt_scene.hlsli") return is_pass;
+    if (changed == "rt_gi_bridge.hlsli" || (changed == "rt_scene.hlsli" && mutant.part != 35)) return is_pass;
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
     if (changed == "rt_path.hlsli" || changed == "rt_smoke_rays.hlsli" || changed == "rt_scene.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
     if (changed == "rt_bounce.cs_6_5.hlsl" || changed == "rt_path.cs_6_5.hlsl") return source.file.ends_with(changed);

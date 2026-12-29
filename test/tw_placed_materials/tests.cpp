@@ -3010,7 +3010,7 @@ int LetGoCell(Scene* scene, std::string_view cell, const std::filesystem::path& 
     for (uint32_t tries = 0; tries < 500 && scene->surfaces.VertexValues() != nullptr; ++tries) {
       Sleep(20);
       const uint32_t before = done();
-      scene->surfaces.Begin(scene->device.Get(), false, &fresh);
+      scene->surfaces.Begin(scene->device.Get(), false, false, &fresh);
       late += (scene->surfaces.VertexValues() != nullptr && static_cast<int32_t>(before - last_named) >= 0) ? 1u : 0u;
       early += (scene->surfaces.VertexValues() == nullptr && static_cast<int32_t>(done() - last_named) < 0) ? 1u : 0u;
     }
