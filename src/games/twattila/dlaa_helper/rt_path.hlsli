@@ -1826,12 +1826,12 @@ float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
 // before the throughput [NV: RTXPT 303b408a PathTracerHandleHit.hlsli:299-352, PathTracerHelpers.hlsli:187-212; one cut a hit too: RTXDI fdbd9b3
 // FullSample ShadeSecondarySurfaces.hlsl:130-135, RTXPT IntroSample\IntroPathTracer.hlsl:300-304] [OURS: the screen's finished light counts as what
 // the hit gives off. The light samples in it, each cut by itself at RTXPT (PathTracerNEE.hlsli:249-260), nobody can tell apart any more].
-// Only with REFLECT_SEEN_FIREFLY, which no player's build has: it waits for the maintainer's word (R-2780). All it ever cuts is on the screen. The
+// In every DLSS mode (the maintainer, 12-27, R-2780); not with CONTROL_REFLECT_NO_FIREFLY (tests). All it ever cuts is on the screen. The
 // game's meter (a fixed 256 x 256 picture, nine taps a texel) sees a place of 24 x 24 pixels at 4K whole and may miss one under 8 x 8, so what is cut
 // is small and very bright. At Ultra Performance a first ray's cut starts at 1.9 x the white point; a sunlit white wall loses over a tenth only in
 // weathers whose white point ends at 8 or less (30 of 671). Without the game's environment in the rays nothing is cut: the split form, Reflection
 // Reuse and Own ReSTIR, whose samples are read again whole.
-#if defined(REFLECT_SEEN_FIREFLY) && defined(REFLECT_WHOLE_FORM) && defined(PATH_FIREFLY)
+#if !defined(CONTROL_REFLECT_NO_FIREFLY) && defined(REFLECT_WHOLE_FORM) && defined(PATH_FIREFLY)
 float3 SeenLightKept(float3 light_there) {
   if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && path_place.cone.roughness > 0.f) return light_there * FireflyShare(light_there, path_place.cone.firefly_k);
   return light_there;
