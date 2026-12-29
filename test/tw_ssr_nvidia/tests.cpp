@@ -71,12 +71,13 @@
 // H4 the fog draw leaves the game's compute shader, b0 to b2, t0, u0 and s0 and the draw's own bindings, the march the game's t0 to t9; of two fog
 //    draws in one frame the first's numbers count.
 // H6 the numbers are the weather's own (1e-5), Fog Strength exactly as handed over, another one from the next fog draw on.
-// H7 the texture refused once, and the cube's view: no haze, the reflections stand, one log line each, asked again in the 60th frame behind it.
+// H7 the texture refused once, and the cube's view: no haze, the reflections stand, one log line each, asked again in the 60th frame behind it; another
+//    cube at once.
 // Planted faults of the haze's shaders ("arm", each over its bar on more than half of the hits): the fog in front of the surface not taken off;
 // its own light left out, dimmed again, behind the ray's weight (F1b); the curve begun anew at the mirror; the sky read from the eye to the hit, in
 // the view's axes, the way turned round; WIRING: the eye's place left out; the haze before the shine (F6); the strength not used, or as a factor (F5).
 // Planted in the host (run.ps1, a second program: tests.exe .. haze_host --planted <name>), each caught by the bar in brackets: plain_cube (H1), first_level (H1),
-// eight_views (H4), every_draw (H4), kept (H2), strength (H6), asked_always (H7).
+// eight_views (H4), every_draw (H4), kept (H2), strength (H6), asked_always, another_waits (H7).
 // Must fail, each printed as "arm": P5 a shader refused once never asked for again, and asked for in every frame;
 // P11 the rays not held (the early return without a chain), their form left 0 with a chain;
 // P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection, the
@@ -1626,6 +1627,18 @@ void TestHazeHost() {
     Bar(stands && tries_meanwhile == 1 && first_haze == 60 && log_lines - lines == 1, false,
         std::format("H7 {} refused once: the picture as without the haze {}, {} tries in 60 frames, there again in frame {}, {} log line(s)", of_view ? "the cube's view" : "the numbers' texture", stands, tries_meanwhile, first_haze, log_lines - lines));
   }
+  fog::OnDestroyDevice(&mock_device);
+  present(1.f);
+  refuse_cubes = true;
+  fog_draw(buffers, game_sky.Get());
+  present(1.f);
+  refuse_cubes = false;
+  fog_draw(buffers, game_sky.Get());
+  present(1.f);
+  const bool same_waits = !hazy();
+  fog_draw(buffers, cube.Get());
+  present(1.f);
+  Bar(same_waits && hazy(), false, std::format("H7 another cube behind a refused one: at once {}, the refused one waits {}", hazy(), same_waits));
   table[CREATE_TEXTURE_2D] = reinterpret_cast<void*>(real_create_numbers);
   table[CREATE_SHADER_RESOURCE_VIEW] = reinterpret_cast<void*>(real_create_view);
   VirtualProtect(&table[CREATE_TEXTURE_2D], 3 * sizeof(void*), protection, &protection);

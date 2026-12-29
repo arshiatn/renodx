@@ -32,6 +32,7 @@ $faults = @(
   @('kept', 'battle_fog.hpp', 'if (!runtime.written || !wanted) {', 'if ((!runtime.written && !PLANTED(kept)) || !wanted) {', 'H2 '),
   @('strength', 'battle_fog.hpp', 'strength = {runtime.strength};', 'strength = {PLANTED(strength) ? 1.f : runtime.strength};', 'H6 '),
   @('asked_always', 'battle_fog.hpp', 'if (objects.again.Waits(runtime.frame)) return {};', 'if (objects.again.Waits(runtime.frame) && !PLANTED(asked_always)) return {};', 'H7 '),
+  @('another_waits', 'battle_fog.hpp', 'if (objects.refused_sky != 0 && objects.refused_sky != sky_address) {', 'if (objects.refused_sky != 0 && objects.refused_sky != sky_address && !PLANTED(another_waits)) {', 'H7 another cube'),
   @('plain_levels', 'sky_filter.hpp', 'constexpr UINT PLAIN_LEVELS = 6;', 'static const struct { operator UINT() const { return PLANTED(plain_levels) ? 8u : 6u; } } PLAIN_LEVELS{};', 'S3 the host'),
   @('no_build', 'sky_filter.hpp', '&& state.draws == draws)', '&& (state.draws == draws || PLANTED(no_build)))', 'S8 a sky drawn'),
   @('same_cube', 'sky_filter.hpp', '&& state.cube == resource &&', '&& state.cube && (state.cube == resource || PLANTED(same_cube)) &&', 'S8 a new cube'),
