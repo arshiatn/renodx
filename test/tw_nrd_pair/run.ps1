@@ -1,4 +1,4 @@
-# The pair's finishing pass as the helper calls it (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_94d2fa2, as build.ps1's)
+# The pair's finishing pass as the helper calls it (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_94d2fa2_mix, as build.ps1's)
 # through dlaa_helper/nrd_d3d12.hpp, under D3D12's debug layer; then each of $mutants, a changed copy of the header, and of
 # $shaderMutants, of the shader of the torches' two parts, must fail in the row it names. None can hang the card: a list the debug layer says something against is not executed, the others read
 # and write textures of the test's own. amd64.
@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2_mix' }
 $testBuild = if ($Out -ne '') { $Out } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_pair') (Split-Path -Leaf $root) }
 
 # The line that must be said, how often the header says the text, what it says, what the mutant says.
@@ -46,6 +46,7 @@ $wrong = @(
   @('pair_depth_unit', 'FAIL validation_depth'),
   @('pair_no_history', 'FAIL validation_there')
 )
+$thresholdMix = "    common.isDisocclusionThresholdMixAvailable = threshold_mix != nullptr;`n"
 $pictureTexture = "      Add(nrd::ResourceType::OUT_VALIDATION, DXGI_FORMAT_R8G8B8A8_UNORM);`n"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
@@ -75,6 +76,8 @@ if (-not $NoCompile) {
   if ($text.Split([string[]]@($pictureTexture), [StringSplitOptions]::None).Count -ne 2) { throw 'nrd_d3d12.hpp must add the validation picture once' }
   $builds += , @('validation', $text)
   $builds += , @('validation_unwired', $text.Replace($pictureTexture, ''))
+  if ($text.Split([string[]]@($thresholdMix), [StringSplitOptions]::None).Count -ne 2) { throw 'nrd_d3d12.hpp must tell NRD of the threshold''s texture once' }
+  $builds += , @('validation_unmixed', $text.Replace($thresholdMix, ''))
   foreach ($build in $builds) {
     New-Item -ItemType Directory -Force -Path "$testBuild\$($build[0])" | Out-Null
     [IO.File]::WriteAllText("$testBuild\$($build[0])\nrd_d3d12.hpp", $build[1])
@@ -99,13 +102,13 @@ try {
   & (Join-Path $testBuild 'nrd_pair.exe') "$testBuild\finish_pair.cso" "$testBuild\finish_parts.cso"
   if ($LASTEXITCODE -ne 0) { throw 'NRD pair test failed' }
   foreach ($arm in '', 'half') {
-    & (Join-Path $testBuild 'validation.exe') "$testBuild\finish_pair.cso" $arm
+    & (Join-Path $testBuild 'validation.exe') "$testBuild\finish_pair.cso" "$testBuild\finish_parts.cso" $arm
     if ($LASTEXITCODE -ne 0) { throw "NRD validation picture: test failed $arm" }
   }
   if (-not $NoMutants) {
-    foreach ($fault in $wrong + , @('unwired', 'FAIL validation_there')) {
-      $said = @(if ($fault[0] -eq 'unwired') { & (Join-Path $testBuild 'validation_unwired.exe') "$testBuild\finish_pair.cso" }
-                else { & (Join-Path $testBuild 'validation.exe') "$testBuild\finish_pair.cso" $fault[0] })
+    foreach ($fault in $wrong + @(@('unwired', 'FAIL validation_there'), @('unmixed', 'FAIL validation_mix'))) {
+      $said = @(if ($fault[0].StartsWith('un')) { & (Join-Path $testBuild "validation_$($fault[0]).exe") "$testBuild\finish_pair.cso" "$testBuild\finish_parts.cso" }
+                else { & (Join-Path $testBuild 'validation.exe') "$testBuild\finish_pair.cso" "$testBuild\finish_parts.cso" $fault[0] })
       if ($LASTEXITCODE -eq 0 -or @($said | Where-Object { $_.Contains($fault[1]) }).Count -eq 0) {
         $said
         throw "NRD validation picture: $($fault[0]) not caught ($($fault[1]))"

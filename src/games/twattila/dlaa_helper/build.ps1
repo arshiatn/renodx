@@ -643,20 +643,18 @@ if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notc
   $sdk_missing += "XeSS SDK 3.0.2, xess_d3d12.h and its three DLLs ($xess)"
 }
 # NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 8f54396 + the four lines of
-# 94d2fa2 (our report 119), source only) for the Denoiser setting when it sits built in build\downloads\nrd\NRD_94d2fa2: git clone, git
+# 94d2fa2 (our report 119), source only) for the Denoiser setting when it sits built in build\downloads\nrd\NRD_94d2fa2_mix: git clone, git
 # checkout 8f54396, `any( uv != mirrorUv )` to `any( uv != saturate( uv ) )` in Shaders (4 places), then cmake
 # -S . -B _Build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl
 # -DCMAKE_CXX_FLAGS=-mssse3 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNRD_STATIC_LIBRARY=ON
 # -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF -DSHADERMAKE_FXC_PATH=<fxc.exe>
-# -DNRD_SUPPORTS_CHECKERBOARD=ON -DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF,
-# cmake --build _Build --target NRD. The one off is NVIDIA's own switch (its README: "prefer to disable unused
-# functionality to increase performance") for what the helper never asks:
-# CommonSettings::isDisocclusionThresholdMixAvailable false (no IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly
-# (REBLUR's default, used) and quad intrinsics stay in. RENODX_TW_NRD_PERFORMANCE_BUILD set:
-# build\downloads\nrd\NRD_94d2fa2_perf, the same plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
+# -DNRD_SUPPORTS_CHECKERBOARD=ON -DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=ON,
+# cmake --build _Build --target NRD. The last one is for the light behind bumpy mirrors (rt_nrd_front.hlsl pair_threshold_mix).
+# Anti-firefly (REBLUR's default, used) and quad intrinsics stay in. RENODX_TW_NRD_PERFORMANCE_BUILD set:
+# build\downloads\nrd\NRD_94d2fa2_perf, without that one (NRD then reads no such texture), plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
 # "better performance and worse image quality"; every REBLUR: AO, Light Bounce, reflections; tests only until ATN picks
 # it). Its library goes into the helper (else the build fails).
-$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_94d2fa2_perf' } else { 'NRD_94d2fa2' })"
+$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_94d2fa2_perf' } else { 'NRD_94d2fa2_mix' })"
 $nrd_include = @()
 $nrd_library = @()
 $nrd_defines = @()

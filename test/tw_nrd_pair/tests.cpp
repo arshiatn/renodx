@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
   _set_error_mode(_OUT_TO_STDERR);
   if (argc < 3) {
-    std::printf("usage: tests.exe <finish_pair.cso> <finish_parts.cso>\n");
+    std::printf("usage: tests.exe <finish_pair.cso> <finish_parts.cso> [the validation build: an arm]\n");
     return 2;
   }
 #define CHECK(x)                                       \
@@ -386,7 +386,7 @@ int main(int argc, char** argv) {
 
 #if __has_include("rt_recorder_build.h")
   {
-    const std::string arm = (argc > 2) ? argv[2] : "";
+    const std::string arm = (argc > 3) ? argv[3] : "";
     const bool half = arm == "half";
     SetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_INPUTS", L"1");
     if (half) {
@@ -462,14 +462,14 @@ int main(int argc, char** argv) {
     constexpr uint32_t NAMES = 24;                      // the fields' rows with their names
     constexpr uint32_t BAR = FIELD_HEIGHT * 95 / 100;   // from here on fields 8 and 11 show their colours' scale
     constexpr uint32_t BOX = HEIGHT / 15;               // the jitter's small box, 16 rows down
-    // The share of a field's texels over the wall (its columns before `wall_end`), or over the sky, for which `wrong` holds.
-    const auto share_of = [&](uint32_t field, bool sky, const auto& wrong, uint32_t wall_end = SKY_FROM - 8) {
+    // The share of a field's texels over the wall (its columns from `wall_begin` to `wall_end`), or over the sky, for which `wrong` holds.
+    const auto share_of = [&](uint32_t field, bool sky, const auto& wrong, uint32_t wall_end = SKY_FROM - 8, uint32_t wall_begin = 0) {
       size_t count = 0;
       size_t found = 0;
       for (uint32_t y = NAMES; y < BAR; ++y) {
         for (uint32_t x = 0; x < FIELD_WIDTH; ++x) {
           const uint32_t source = (4 * x) + 2;  // the picture's column it shows
-          if (sky ? (source < SKY_FROM + 8) : (source >= wall_end)) continue;
+          if (sky ? (source < SKY_FROM + 8) : (source < wall_begin || source >= wall_end)) continue;
           ++count;
           found += wrong(shown[(size_t{(field / 4 * FIELD_HEIGHT) + y} * WIDTH) + (field % 4 * FIELD_WIDTH) + x]) ? 1 : 0;
         }
@@ -512,6 +512,29 @@ int main(int argc, char** argv) {
     const double matte_young = share_of(8, false, red_side, ALWAYS_SEEN);
     const double shine_young = share_of(11, false, red_side, ALWAYS_SEEN);
     row("validation_history", std::max(matte_young, shine_young) <= 0.01, std::format("{:.4f} of the wall's matte light and {:.4f} of its shine under half", matte_young, shine_young));
+
+    // As behind a bumpy mirror: the wall's depth jumps by 4 % every frame, more than disocclusionThreshold and less than the alternate one. With
+    // `threshold_mix` 1 (the left half) the history holds, with 0 it starts again [NV: NRD README.md:475-477].
+    if (arm.empty()) {
+      std::vector<uint8_t> mix(PIXELS);
+      for (size_t index = 0; index < PIXELS; ++index) mix[index] = (index % WIDTH < SKY_FROM / 2) ? 255u : 0u;
+      const ComPtr<ID3D12Resource> mix_texture = texture(DXGI_FORMAT_R8_UNORM, mix.data(), 1, SHOWN);
+      CHECK(mix_texture && execute());
+      const std::array<float, 4> eye = {static_cast<float>(MOVING_FRAMES) * MOVED * 2.f / RECT_WIDTH / x_scale * WALL, 0.f, 0.f, 0.f};
+      std::vector<float> jumping = view_z;
+      for (uint32_t frame = MOVING_FRAMES + 1; frame <= 2 * MOVING_FRAMES; ++frame) {
+        for (size_t index = 0; index < PIXELS; ++index) {
+          if (view_z[index] < 1.0e7f) jumping[index] = WALL * ((frame % 2 == 0) ? 1.04f : 1.f);
+        }
+        CHECK(new_light() && copy(in_view_z, jumping.data(), 4, true, WRITTEN));
+        CHECK(denoiser.Run(list.Get(), 0, camera, eye, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false, {}, mix_texture.Get()));
+        if (!execute()) return 1;
+      }
+      CHECK(copy(picture, shown.data(), 4, false, denoiser.StateOf(nrd::ResourceType::OUT_VALIDATION)));
+      const double looser = std::max(share_of(8, false, red_side, (SKY_FROM / 2) - 8), share_of(11, false, red_side, (SKY_FROM / 2) - 8));
+      const double strict = std::min(share_of(8, false, red_side, SKY_FROM - 8, (SKY_FROM / 2) + 8), share_of(11, false, red_side, SKY_FROM - 8, (SKY_FROM / 2) + 8));
+      row("validation_mix", looser <= 0.01 && strict >= 0.99, std::format("under half their history: {:.4f} of the wall with the looser test, {:.4f} without", looser, strict));
+    }
     std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
     return (failures == 0) ? 0 : 1;
   }

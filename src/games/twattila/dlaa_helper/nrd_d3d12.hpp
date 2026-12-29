@@ -234,13 +234,15 @@ class Nrd12 {
   // aa_dlaa_prepare keeps finite).
   // `confidence`: how much of the history holds, the matte light's and the shine's (IN_DIFF_CONFIDENCE, IN_SPEC_CONFIDENCE; the caller's,
   // R8_UNORM, of any size, over the last frame's picture [NV: NRDDescs.h:54-55]; in NON_PIXEL_SHADER_RESOURCE through Run); null: none.
+  // `threshold_mix`: where the depth test takes disocclusionThresholdAlternate, 0 to 1 (IN_DISOCCLUSION_THRESHOLD_MIX, as the confidence; NRD
+  // then leaves its own for strandMaterialID out [NV: NRDSettings.h:151]); null: none.
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
   // main :3481]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: main :3472-3473, :3481].
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
            bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion,
            bool motion_depth,
-           const std::array<ID3D12Resource*, 2>& confidence = {}) {
+           const std::array<ID3D12Resource*, 2>& confidence = {}, ID3D12Resource* threshold_mix = nullptr) {
     const bool first = runs_ == 0;
     nrd::CommonSettings common = {};
     NrdView view = {};
@@ -267,6 +269,7 @@ class Nrd12 {
 #endif
     const bool confident = confidence[0] != nullptr && confidence[1] != nullptr;
     common.isHistoryConfidenceAvailable = confident;
+    common.isDisocclusionThresholdMixAvailable = threshold_mix != nullptr;
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatch_count = 0;
@@ -300,6 +303,7 @@ class Nrd12 {
     for (size_t lobe = 0; lobe < confidence.size(); ++lobe) {
       confidence_textures[lobe] = {.resource = confidence[lobe], .format = DXGI_FORMAT_R8_UNORM, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     }
+    Texture threshold_mix_texture = {.resource = threshold_mix, .format = DXGI_FORMAT_R8_UNORM, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     for (uint32_t index = 0; index < dispatch_count; ++index) {
       const nrd::DispatchDesc& dispatch = dispatches[index];
       const nrd::PipelineDesc& pipeline = desc.pipelines[dispatch.pipelineIndex];
@@ -316,6 +320,7 @@ class Nrd12 {
                              : (item.type == nrd::ResourceType::IN_MV && screen_space)           ? screen_motion_texture
                              : (item.type == nrd::ResourceType::IN_DIFF_CONFIDENCE && confident) ? confidence_textures[0]
                              : (item.type == nrd::ResourceType::IN_SPEC_CONFIDENCE && confident) ? confidence_textures[1]
+                             : (item.type == nrd::ResourceType::IN_DISOCCLUSION_THRESHOLD_MIX)   ? threshold_mix_texture
                                                                                                  : own_[item.type];
           if (item.descriptorType == nrd::DescriptorType::TEXTURE) {
             Shown(&texture, table, srv++, &barriers);
@@ -351,7 +356,7 @@ class Nrd12 {
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, units_per_metre, settings, screen_motion, motion_depth, confidence);
+      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, units_per_metre, settings, screen_motion, motion_depth, confidence, threshold_mix);
       second_call_ = false;
       return again;
     }

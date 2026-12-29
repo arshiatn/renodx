@@ -78,7 +78,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 matte = REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb;
   TwPointLightSurface surface = (TwPointLightSurface)0;
   if (torches) surface = DiLightSurface(light_surface[id.xy], positions[id.xy].xyz);
-  if ((pair_flags & PAIR_MIRRORS) != 0u && mirrored_motion[id.xy].w == PAIR_MIRRORED) {
+  if ((pair_flags & PAIR_MIRRORS) != 0u && mirrored_motion[id.xy].w > 0.f) {
     // Both parts of what a mirror shows, finished; the bounce would get the mirror's own colour and the Strength, so nothing there.
     const float3 seen = (matte * PairSeenColour(seen_matte_colour[id.xy])) + (REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * PairSeenColour(seen_shine_colour[id.xy]));
     reflection[id.xy] = float4(DiRounded(DiKept(seen), false), 2.f);

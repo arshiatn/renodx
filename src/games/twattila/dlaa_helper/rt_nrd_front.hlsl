@@ -30,6 +30,8 @@
 static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.hpp)
 #if defined(NRD_FRONT_PAIR)
 static const float METAL_MATERIAL = 1.f;  // [NV: NRD-Sample a4f1be9 Shared.hlsli:61 MATERIAL_ID_METAL], the id material_id.hlsli leaves free
+static const float STRAND_MATERIAL = 2.f;  // nrd_settings.hpp NRD_STRAND_MATERIAL
+static const float NRD_STRAND_METRES = 80e-6f;  // nrd_settings.hpp's
 #endif
 
 #if defined(NRD_FRONT_BOUNCE)
@@ -137,11 +139,12 @@ RWTexture2D<float4> reflection : register(u20);             // the paths' shine,
 Texture2D<float4> guide_albedo : register(t13);
 Texture2D<float4> render_motion : register(t16);
 RWTexture2D<float> mirrored_way : register(u31);    // metres
-RWTexture2D<float4> pt_psr_motion : register(u148);  // out: every pixel's motion, NRD's IN_MV [NV: PT/FinalShading.hlsl:196-209]; w PAIR_MIRRORED or 0
+RWTexture2D<float4> pt_psr_motion : register(u148);  // out: every pixel's motion, NRD's IN_MV [NV: PT/FinalShading.hlsl:196-209]; w PT_PSR_STAMP's number where a mirror shows something, else 0
 RWTexture2D<float4> pt_psr_normal : register(u149);
 RWTexture2D<uint> pt_psr_albedo : register(u150);    // out: the colour the matte light was divided by
 RWTexture2D<uint> pt_psr_specular : register(u151);  // out: the shine's
 RWTexture2D<uint> pt_psr_light : register(u196);
+RWTexture2D<unorm float> pair_threshold_mix : register(u197);  // out: NRD's IN_DISOCCLUSION_THRESHOLD_MIX
 RWTexture2D<float4> bounce : register(u9);
 RWTexture2D<float> hit_distance : register(u44);
 RWTexture2D<uint4> light_surface : register(u78);    // rt_di_surface.hlsli's, read with PAIR_TORCHES: what their light was shaded on
@@ -193,6 +196,16 @@ float PairHit(float metres, float depth, float roughness) {
   return (metres > 0.f) ? REBLUR_FrontEnd_CompressHitDist(metres, depth, ReblurHitDistanceParameters(), roughness) : 0.f;
 }
 
+// Whether the w of the mirrors' motion is this frame's: a mirror shows something there.
+bool PairMirrored(float stamp) { return stamp > 0.f && ((uint)stamp & 0xFFFFu) == (pair_flags >> PAIR_STAMP_SHIFT); }
+
+// How far what the mirrors show beside a pixel is turned from what they show at it: a bumpy mirror throws two neighbours' rays apart, and the depth
+// behind it jumps from frame to frame with nothing new there [NV: RTXPT PostProcess.hlsl:67-80; NRD README.md:636].
+float PairNeighbourTurn(int2 neighbour, float3 normal) {
+  neighbour = clamp(neighbour, 0, int2(pair_width, pair_height) - 1);
+  return PairMirrored(pt_psr_motion[neighbour].w) ? 1.f - dot(normal, normalize(pt_psr_normal[neighbour].xyz)) : 0.02f;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= pair_width || id.y >= pair_height) return;
@@ -236,8 +249,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 shine_colour = PairShineColour(torches, surface, specular_f0_guide[pixel].rgb);
     if ((pair_flags & PAIR_MIRRORS) != 0u) {
       const float4 seen_motion = pt_psr_motion[pixel];
-      mirrored = seen_motion.w > 0.f && ((uint)seen_motion.w & 0xFFFFu) == (pair_flags >> PAIR_STAMP_SHIFT);
-      pt_psr_motion[pixel] = mirrored ? float4(seen_motion.xyz, PAIR_MIRRORED) : float4(render_motion[pixel].xyz, 0.f);
+      mirrored = PairMirrored(seen_motion.w);
+      pt_psr_motion[pixel] = mirrored ? seen_motion : float4(render_motion[pixel].xyz, 0.f);  // the stamp stays: the pixels beside it ask for it (PairNeighbourTurn)
     }
     [branch] if (mirrored) {
       // The mirror's own colours beside the seen surface's, by how much of a metal it is [NV: FinalShading.hlsl:133-147, HelperFunctions.hlsli:62-71].
@@ -296,6 +309,21 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   view_z[pixel] = depth;
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, NrdMaterialId(guide_texel.a));
+  if ((pair_flags & PAIR_MIRRORS) != 0u) {
+    float threshold_mix = 0.f;
+    if (mirrored) {
+      // [NV: RTXPT PostProcess.hlsl:82-99, :184-187]
+      const float3 normal = normalize(pt_psr_normal[pixel].xyz);
+      const float turned = PairNeighbourTurn(pixel + int2(-1, 0), normal) + PairNeighbourTurn(pixel + int2(1, 0), normal)
+                           + PairNeighbourTurn(pixel + int2(0, -1), normal) + PairNeighbourTurn(pixel + int2(0, 1), normal);
+      threshold_mix = saturate((turned - 0.00002f) * 25.f);
+    } else if (NrdMaterialId(guide_texel.a) == STRAND_MATERIAL) {
+      // The texture takes the place of NRD's own for grass, leaves and cloth, so theirs stands in it [NV: REBLUR_TemporalAccumulation.cs.hlsl:223-231].
+      const float pixel_size = 2.f * abs(depth) / ((float)pair_height * length(view_projection[1].xyz));
+      threshold_mix = NRD_GetNormalizedStrandThickness(NRD_STRAND_METRES * ReblurHitDistanceParameters().x / REBLUR_HIT_DISTANCE_PARAMETERS.x, pixel_size);
+    }
+    pair_threshold_mix[pixel] = threshold_mix;
+  }
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
   // "lightDistance == 0"]. Both are compressed before they are mixed [NV: NRD .agents/skills/nrd-integration-review/SKILL.md:230;

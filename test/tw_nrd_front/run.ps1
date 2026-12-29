@@ -3,7 +3,7 @@
 # must fail in the row it names. The shaders are translated first, without a ticket; then the shader as it is and the mutants, all in one program
 # (one after the other, only the passes each one's row needs), have a ticket each. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_94d2fa2\Shaders, as build.ps1's).
+# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_94d2fa2_mix\Shaders, as build.ps1's).
 # Each of the two holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock), at most -AtOnce (1: 5 GB of memory; 2: both at once, 10 GB) at a time. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself), and they run one after the other.
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_94d2fa2\Shaders' }
+if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_94d2fa2_mix\Shaders' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder, one a worktree.
@@ -159,9 +159,16 @@ $mutants = @(
   @('PAIR.paths_shine.shine', 'select(isfinite(paths_shine), max(paths_shine, 0.f), 0.f)', 'select(isfinite(paths_shine), paths_shine, 0.f)'),  # beside a torch: alone, REBLUR's packing takes a light below 0 out too
   # What a mirror shows (PAIR_MIRRORS): each thing the denoiser hears of it taken from the mirror itself, and the reverse.
   @('PAIR.mirrors.view_z', '      depth = dot(float4(position.xyz - (mirrored_way[pixel] * view), 1.f), view_projection[3]);', ''),
-  @('PAIR.mirrors.motion', 'float4(seen_motion.xyz, PAIR_MIRRORED)', 'float4(render_motion[pixel].xyz, PAIR_MIRRORED)'),
+  @('PAIR.mirrors.motion', 'mirrored ? seen_motion :', 'mirrored ? float4(render_motion[pixel].xyz, seen_motion.w) :'),
   @('PAIR.mirrors.motion', 'float4(render_motion[pixel].xyz, 0.f)', 'float4(seen_motion.xyz, 0.f)'),  # the other pixels without theirs
-  @('PAIR.mirrors.motion', ' && ((uint)seen_motion.w & 0xFFFFu) == (pair_flags >> PAIR_STAMP_SHIFT)', ''),  # last frame's too
+  @('PAIR.mirrors.motion', ' && ((uint)stamp & 0xFFFFu) == (pair_flags >> PAIR_STAMP_SHIFT)', ''),  # last frame's too
+  # How much looser NRD's depth test is there (pair_threshold_mix).
+  @('PAIR.mirrors.threshold', '} else if (NrdMaterialId(guide_texel.a) == STRAND_MATERIAL) {', '} else if (false) {'),  # grass and leaves lose NRD's own
+  @('PAIR.mirrors_fine.threshold', ' / REBLUR_HIT_DISTANCE_PARAMETERS.x', ''),  # its hair three times as thick
+  @('PAIR.mirrors.threshold', ' : 0.02f;', ' : 0.f;'),  # nothing at a mirror's edge
+  @('PAIR.mirrors.threshold', 'const float3 normal = normalize(pt_psr_normal[pixel].xyz);', 'const float3 normal = normalize(guide_normals[pixel].xyz + 1e-6f);'),  # the mirror's own
+  @('PAIR.mirrors.threshold', 'mirrored ? seen_motion :', 'mirrored ? float4(seen_motion.xyz, 0.5f) :'),  # what a neighbour finds hangs on who came first
+  @('PAIR.mirrors.threshold', 'pixel + int2(0, 1)', 'pixel + int2(0, -1)'),
   @('PAIR.mirrors.seen_normal', '  if (mirrored) guide_texel = float4(pt_psr_normal[pixel].xyz, 0.f);', ''),
   @('PAIR.mirrors.roughness', 'mirrored ? pt_psr_normal[pixel].w : guide_roughness[pixel]', 'guide_roughness[pixel]'),
   @('PAIR.mirrors.colours', ', metalness));', ', 1.f));'),  # painted metal and glass as bare metal
@@ -173,8 +180,8 @@ $mutants = @(
   @('PAIR.mirrors.shine', '((shine.rgb * shine_colour) + ', '('),  # the torches' own shine at the mirror
   @('PAIR.mirrors_alone.matte', 'view, OctahedralDecode(way))', 'view, -OctahedralDecode(way))'),
   @('PAIR.mirrors_alone.shine', 'pt_psr_normal[pixel].w, matte_colour', 'guide_roughness[pixel], matte_colour'),
-  @('PAIR_FINISH.mirrors.reflection', ' && mirrored_motion[id.xy].w == PAIR_MIRRORED', ' && false', 'rt_nrd_finish.hlsl'),
-  @('PAIR_FINISH.mirrors.reflection', '(pair_flags & PAIR_MIRRORS) != 0u && mirrored_motion[id.xy].w == PAIR_MIRRORED', '(pair_flags & PAIR_MIRRORS) != 0u', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.mirrors.reflection', ' && mirrored_motion[id.xy].w > 0.f', ' && false', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.mirrors.reflection', '(pair_flags & PAIR_MIRRORS) != 0u && mirrored_motion[id.xy].w > 0.f', '(pair_flags & PAIR_MIRRORS) != 0u', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.mirrors.reflection', 'PairSeenColour(seen_matte_colour[id.xy])', 'PairSeenColour(seen_shine_colour[id.xy])', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.mirrors.bounce', '    bounce[id.xy] = float4(0.f, 0.f, 0.f, bounce[id.xy].w);', '', 'rt_nrd_finish.hlsl'),  # shown twice
   @('PAIR_FINISH.mirrors.torch_light', "bounce[id.xy].w);`n    if (torches) torch_light[id.xy] = 0.f;", 'bounce[id.xy].w);', 'rt_nrd_finish.hlsl'),
