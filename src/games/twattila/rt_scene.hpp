@@ -193,6 +193,7 @@ struct Sliders {
   float unified_reflections = 0.f;  // Reflections in Path Tracing: 0 Shared Paths, 1 Own Pass
   float no_caustics = 0.f;          // Path Tracing without Caustics (graphics_page.hpp's row)
   float water_in_light = 0.f;       // Water in Bounced Light: 0 Auto, by Path Tracing Quality; 1 Straight, 2 Bend
+  float pt_fallback = 0.f;          // Light Reuse in New Areas: 0 Auto, by Path Tracing Quality; 1 On, 2 Off
   // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128 (RT_LIGHT_LIST: no such row, every torch)
@@ -254,7 +255,7 @@ struct Sliders {
 #endif
   float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
-  float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts)
+  float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts; the screen's reflections too)
   float reflection_limit = 0.f;     // Reflections on Rough Surfaces: 0 Every Surface, 1 Medium Rough, 2 Smooth Only (REFLECTION_LIMITS)
   float reflection_limit_test = 0.f;  // Reflection Ray Limit (Test), over that row: the linear roughness from which on no surface gets a ray of its own; 0: none
   float reflection_faint = 0.f;     // Skip Faint Reflections (Test): 0 off, 1 RTX Remix's rule, 2 NRD-Sample's share
@@ -514,6 +515,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .no_caustics = sliders.no_caustics != 0.f,
       // [NV: RTX Remix a437ee8 rtx_options.cpp:434, :492, :514: straight through at Low, Medium and High, a surface at Ultra]
       .water_bent = (sliders.water_in_light == 0.f) ? (sliders.unified_quality >= 2.f) : (sliders.water_in_light >= 2.f),
+      .pt_fallback = (sliders.pt_fallback == 0.f) ? (sliders.unified_quality < 1.f) : (sliders.pt_fallback < 2.f),
       .reflections_unified = reflections_unified,
       .bounce_pt = bounce_pt,
       .bounce_pt_full = bounce_pt_full,
@@ -4498,7 +4500,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .tooltip = "NVIDIA: dull things shine as real materials do, darker than in the game.\n"
                        "Game's Look: the game's own brightness.",
             .labels = {"NVIDIA", "Game's Look"},
-            .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_enabled = [sliders, aa] {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+              if (ssr_nvidia::Reflects()) return true;  // the screen's reflections take it too
+#endif
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f;
+            },
             .is_visible = internal::WholeReflections,
         },
         new renodx::utils::settings::Setting{

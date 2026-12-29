@@ -44,6 +44,8 @@
 // the second reads sky and occlusion itself. Every pixel is traced, not only those the
 // draw shines on: the blur weighs by confidence, and untraced neighbours would thin out a small shiny thing. Under Ray
 // Reconstruction ssr_rr_hits_nvidia makes its specular hit distance from the march's lengths. D3D11, single-sample.
+// Shine on Rough Surfaces at NVIDIA: on that land the second blur lays on her strength (SsrNvidiaShine, from the table shine_table.cs makes
+// once) in place of the game's factor, and so does the march at a hit.
 // The row's other method, AMD's (ssr_amd.hpp), takes the same way: its picture lies in the chain's place, confidence 1 where
 // it reflects; the flags' last level 0 tells it from a chain.
 namespace twattila::ssr_nvidia {
@@ -60,8 +62,10 @@ static std::array<std::span<const uint8_t>, BLUR_SHADERS.size()> blur_codes = {}
 namespace internal {
 
 constexpr UINT FLAGS_SLOT = 10;         // rt_reflection.hlsli rt_reflection_flags
-// The blurs': the rays' light, the material, the chain, the mark (half size: the stencil), the water's lobe, the filtered sky, the map.
+// The blurs': the rays' light, the material, the chain, the mark (half size: the stencil), the water's lobe, the filtered sky, the map, the
+// strength's table.
 constexpr UINT FIRST_BLUR_SLOT = 47;
+constexpr UINT BLUR_VIEWS = 8;
 // The second blur's at half size: the occlusion the draw had, the rays' (rt_reflection.hlsli t_rt_specular_occlusion) and the ambient one
 // (t_ssr_ambient), and where the draw had them.
 constexpr std::array<UINT, 2> OCCLUSION_SLOTS = {46, 55};
@@ -73,7 +77,9 @@ constexpr UINT LIGHTING_SLOT = 11;      // the half-size blur's: the reflection 
 constexpr float MOST_STEPS = 512.f;     // the march's, at Reflection Quality 1 [NV: RTXPT IntroSample/ReflectionRenderer.cpp RenderSSR]
 constexpr uint32_t IDLE_FRAMES = 600;   // without a chain, then its textures go (made again at the next one)
 constexpr UINT TOP_LEVEL = 11;          // the march's highest level at most [NV: SSRPasses.hlsl:490]
-constexpr UINT MARCH_VIEWS = 10;        // ssr_nvidia.cs's t0 to t9
+constexpr UINT MARCH_VIEWS = 11;        // ssr_nvidia.cs's t0 to t10
+constexpr UINT SHINE_TABLE_SIDE = 64;   // [NV: RTXPT BRDFLUTGenerator.hlsl:22]
+constexpr uint32_t NVIDIA_SHINE = 4;    // rt_reflection.hlsli RtNvidiaShine, beside the rays' form in the flags' y
 
 // ssr_nvidia.cs's ssr_nvidia.
 struct MarchSettings {
@@ -83,8 +89,10 @@ struct MarchSettings {
   uint32_t frame = 0;
   uint32_t steps = 0;
   int32_t top_level = 0;
+  uint32_t nvidia_shine = 0;
+  std::array<uint32_t, 3> padding = {};
 };
-static_assert(sizeof(MarchSettings) == 2 * 16);
+static_assert(sizeof(MarchSettings) == 3 * 16);
 
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
@@ -95,6 +103,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> march;
   ComPtr<ID3D11ComputeShader> blur;
   ComPtr<ID3D11ComputeShader> hit_distance;
+  ComPtr<ID3D11ComputeShader> fill_shine_table;
   std::array<ComPtr<ID3D11PixelShader>, BLUR_SHADERS.size()> game_blurs;
   ComPtr<ID3D11Buffer> march_settings;
   ComPtr<ID3D11Buffer> hit_distance_settings;
@@ -103,6 +112,7 @@ struct DeviceObjects {
   LevelledTexture pyramid;  // the view's size
   LevelledTexture chain;    // the size of the view's part of the reflection target
   LevelledTexture lengths;  // the chain's, one level; under Ray Reconstruction alone
+  LevelledTexture shine_table;  // 16 KB, once a device, at the first draw with NVIDIA's strength
   // The full-size draw's third target (reflections_blur_y's t50).
   std::array<UINT, 2> mark_size = {};
   ComPtr<ID3D11RenderTargetView> mark_rtv;
@@ -113,6 +123,7 @@ struct Runtime {
   std::shared_mutex mutex;
   Method method = Method::GAME;
   ssr_amd::Settings amd;
+  bool nvidia_shine = false;  // Shine on Rough Surfaces
   uint32_t steps = 0;
   uint32_t frame = 0;
   uint32_t idle_frames = 0;     // since the last chain
@@ -151,7 +162,7 @@ struct Runtime {
   // The game's bindings a blur draw changed, put back after it.
   struct {
     ComPtr<ID3D11PixelShader> shader;
-    std::array<ComPtr<ID3D11ShaderResourceView>, 7> views;
+    std::array<ComPtr<ID3D11ShaderResourceView>, BLUR_VIEWS> views;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11Buffer> flags;
     std::array<ComPtr<ID3D11Buffer>, 2> pass_constants;
@@ -207,7 +218,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
   };
   objects.made = compute(__ssr_depth, &objects.depth) && compute(__ssr_depth_down, &objects.depth_down)
                  && compute(__ssr_nvidia, &objects.march) && compute(__ssr_nvidia_blur, &objects.blur)
-                 && compute(__ssr_rr_hits_nvidia, &objects.hit_distance)
+                 && compute(__ssr_rr_hits_nvidia, &objects.hit_distance) && compute(__shine_table, &objects.fill_shine_table)
                  && constants(sizeof(MarchSettings), &objects.march_settings)
                  && constants(sizeof(ssr_hiz::internal::HitDistanceSettings), &objects.hit_distance_settings)
                  && constants(4 * sizeof(uint32_t), &objects.flags)
@@ -267,7 +278,7 @@ inline bool PrepareMark(std::array<UINT, 2> size) {
 
 // This frame's pyramid, march and chain, from the draw's own: `game_constants` its camera, lighting and parameters (b0-b2),
 // `inputs` its normals, the pyramid's place, its light, material, colours, the filtered sky, its terrain map and stencil, then the fog
-// (battle_fog.hpp LastFrames).
+// (battle_fog.hpp LastFrames) and the strength's table.
 inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_view, const std::array<ID3D11Buffer*, 3>& game_constants,
                   std::array<ID3D11ShaderResourceView*, MARCH_VIEWS> inputs, const MarchSettings& settings, bool measure) {
   auto& objects = runtime.objects;
@@ -353,10 +364,11 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
     native->PSSetShaderResources(OCCLUSION_SLOTS[index], 1, runtime.occlusion_views[index].GetAddressOf());
   }
   const auto shader = std::ranges::find(BLUR_SHADERS, command.matched_shader_hash) - BLUR_SHADERS.begin();
-  const std::array<ID3D11ShaderResourceView*, 7> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
-                                                          runtime.chain_view.Get(),
-                                                          (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get(),
-                                                          runtime.water_lobe_view.Get(), runtime.sky_view.Get(), runtime.map_view.Get()};
+  const std::array<ID3D11ShaderResourceView*, BLUR_VIEWS> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
+                                                                   runtime.chain_view.Get(),
+                                                                   (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get(),
+                                                                   runtime.water_lobe_view.Get(), runtime.sky_view.Get(), runtime.map_view.Get(),
+                                                                   objects.shine_table.view.Get()};
   native->PSSetShader(objects.game_blurs[shader].Get(), nullptr, 0);
   native->PSSetShaderResources(FIRST_BLUR_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, objects.trilinear_clamp.GetAddressOf());
@@ -469,6 +481,17 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
                 && (runtime.half_size || internal::PrepareMark({target_desc.Width, target_desc.Height}));
     runtime.sky_view = made ? sky_filter::Ready(native, device.Get(), views[4].Get(), objects.trilinear_clamp.Get()) : nullptr;
     made = runtime.sky_view != nullptr;
+    if (made && runtime.nvidia_shine && !objects.shine_table.view) {
+      constexpr UINT SIDE = internal::SHINE_TABLE_SIDE;
+      made = MakeLevels(device.Get(), {SIDE, SIDE}, 1, DXGI_FORMAT_R16G16_FLOAT, &objects.shine_table);
+      if (made) {
+        const ComputeBindings<1, 0> game_bindings(native);
+        const pass_timing::OwnPass mark(native, "shine_table", pass_timing::Stage::COMPUTE);
+        native->CSSetShader(objects.fill_shine_table.Get(), nullptr, 0);
+        native->CSSetUnorderedAccessViews(0, 1, objects.shine_table.level_uavs[0].GetAddressOf(), nullptr);
+        native->Dispatch(SIDE / 8, SIDE / 8, 1);
+      }
+    }
     if (amd) {
       const auto built = made ? ssr_amd::Build(native, device.Get(),
                                                {.normals = views[0].Get(),
@@ -522,20 +545,21 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
     if (!amd) {
       internal::Build(native, views[3].Get(), {constants[0].Get(), constants[1].Get(), constants[2].Get()},
                       {views[0].Get(), nullptr, views[6].Get(), views[2].Get(), views[1].Get(), runtime.sky_view.Get(), views[5].Get(),
-                       views[8].Get(), fog.numbers.Get(), fog.sky.Get()},
+                       views[8].Get(), fog.numbers.Get(), fog.sky.Get(), objects.shine_table.view.Get()},
                       {.view_size = view_size,
                        .chain_size = chain_size,
                        .buffers_scale = buffers_scale,
                        .frame = runtime.frame,
                        .steps = runtime.steps,
-                       .top_level = static_cast<int32_t>(std::min(internal::TOP_LEVEL, levels(view_size)))},
+                       .top_level = static_cast<int32_t>(std::min(internal::TOP_LEVEL, levels(view_size))),
+                       .nvidia_shine = (runtime.nvidia_shine ? 1u : 0u)},
                       runtime.measures);
       runtime.last_level = levels(view_size) - 1;
       runtime.chain_view = objects.chain.view;
       runtime.lengths_view = objects.lengths.view;
     }
     // x stays 0: with the water traced nothing is left to march.
-    const std::array<uint32_t, 4> flags = {0u, form, 1u, runtime.last_level};
+    const std::array<uint32_t, 4> flags = {0u, form | (runtime.nvidia_shine ? internal::NVIDIA_SHINE : 0u), 1u, runtime.last_level};
     native->UpdateSubresource(objects.flags.Get(), 0, nullptr, flags.data(), 0, 0);
     if (!runtime.half_size) {
       constexpr FLOAT NOT_DRAWN[4] = {};
@@ -563,6 +587,12 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
   runtime.game_depth = depth_stencil;
   runtime.drawing = true;
   return true;
+}
+
+// Whether a method of these stands in the game's march's place.
+inline bool Reflects() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.method != Method::GAME;
 }
 
 // Between the two: whether this draw's lengths become Ray Reconstruction's distances (OnReflectionDrawn writes them).
@@ -635,9 +665,9 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   return true;
 }
 
-// Every present: the row, its Quality (x the most steps), AMD's own settings, a new frame. Another method: the memory back; no
+// Every present: the row, its Quality (x the most steps), AMD's own settings, Shine on Rough Surfaces, a new frame. Another method: the memory back; no
 // pass for long (the game's reflections off, or the rays reflect everything): the textures'.
-inline void Update(Method method, float quality, const ssr_amd::Settings& amd = {}) {
+inline void Update(Method method, float quality, const ssr_amd::Settings& amd = {}, bool nvidia_shine = false) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   if (method != runtime.method) {
@@ -649,6 +679,7 @@ inline void Update(Method method, float quality, const ssr_amd::Settings& amd = 
     sky_filter::Release();
   }
   runtime.amd = amd;
+  runtime.nvidia_shine = nvidia_shine;
   runtime.steps = static_cast<uint32_t>(std::max((method == Method::AMD ? ssr_amd::MOST_STEPS : internal::MOST_STEPS) * quality, 1.f));
   runtime.idle_frames = runtime.built ? 0u : (runtime.idle_frames + 1u);
   if (runtime.idle_frames == internal::IDLE_FRAMES) {

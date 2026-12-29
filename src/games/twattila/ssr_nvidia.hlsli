@@ -10,6 +10,7 @@
 #ifndef SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
 #define SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
 
+#include "./material_shine.hlsli"
 #include "./rr_specular.hlsli"
 
 // Whether the G-buffer's third target (`material`: its w) marks water.
@@ -31,6 +32,14 @@ Texture2D<float4> t_ssr_chain : register(t49);
 SamplerState s_ssr_chain : register(s8);  // linear, between the levels too, clamped
 // The filtered sky (sky_filter.hlsli), bound there and at the reflection pass, with that sampler.
 TextureCube<float4> t_filtered_sky : register(t52);
+// The strength's a and b (shine_table.cs), bound at the second blur.
+Texture2D<float2> t_shine_table : register(t54);
+
+// NVIDIA's strength of a reflection the screen or the filtered sky gives (Shine on Rough Surfaces), in place of the game's factor x its
+// specular colour. `f0`: the reflectance x that colour; `n_dot_v`: the normal and the way to whoever looks.
+float3 SsrNvidiaShine(Texture2D<float2> table, SamplerState linear_clamp, float3 f0, float n_dot_v, float roughness) {
+  return MaterialShineOfFiltered(f0, table.SampleLevel(linear_clamp, float2(saturate(n_dot_v), roughness), 0.f));
+}
 
 // The chain's light at `uv` of the view, blurred as wide as `roughness` asks: level roughness x `last_level`, the full-size
 // view's last one [NV: DeferredLightingCombine.hlsl:86, IntroSample.cpp:1166]. `half_size`: the chain begins at half size, so

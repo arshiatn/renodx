@@ -98,8 +98,9 @@
   brighter. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Medium traces them in the same pass as
-  the picture's own paths, as RTX Remix does, so what they learn shows one frame later. Ultra is what it was and stays the
-  default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
+  the picture's own paths, as RTX Remix does, so what they learn shows one frame later. At Medium and High each path now meets 4
+  surfaces, RTX Remix's start value, not 2: shiny things that stand behind others came out 2 to 4 % too dark. Ultra is what it was and
+  stays the default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Fast, Medium,
   Unbiased and Ultra for how many torches each spot tries. Fast and Medium need fewer rays, but torch light is darker beside shadows and
   under trees. It works only without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's Ultra takes Ultra. (Not run in game.)
@@ -212,6 +213,9 @@
 - New (64-bit, Experimental, off by default): **Fewer Rays by DLSS Mode**: bounced light from half of the pixels in DLSS Performance and
   Ultra Performance, from three of four in the other modes, as in NVIDIA's path tracer. Faster on slow cards, a little more noise; the
   level Low turns it on. For Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
+- New (64-bit): **Light Reuse in New Areas**, for Path-Traced (ReSTIR PT): what a place starts with when it has just come into view.
+  On: light from the last picture, as in NVIDIA's RTXDI sample. Off: its own light only, as in NVIDIA's Falcor. Auto, the default: On at Path Tracing Quality Fast,
+  Off at Medium and Ultra, where new ground came out too dark for a moment while the camera moved. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path Tracing without Caustics**: Path-Traced (ReSTIR PT) leaves out the light that
   shiny things throw onto dull ones, for fewer bright specks. Mirrors, shine and Water Caustics stay. Needs Hit Materials on.
   (Not run in game.)
@@ -261,6 +265,11 @@
 - New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
   1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
   Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
+- Fixed (64-bit): with Reflection Method NVIDIA or AMD FidelityFX, ships and sails no longer mirror a white floor at sea. The game's map from
+  above is plain white where it shows no land; the deep sea's own colour stands there now. Game: as in the original. (Not run in game.)
+- New (64-bit): **Shine on Rough Surfaces** also works without ray tracing, with Reflection Method NVIDIA or AMD FidelityFX. NVIDIA's
+  is the default there too: rough stone, roofs and sails mirror less, as in NVIDIA's RTXPT. Game's Look: as before. Water keeps the
+  game's. (Not run in game.)
 - New (64-bit): Ambient Occlusion's **Darkens**, for GT-VBAO and RTAO. NVIDIA's, the default: only light from the sky gets darker.
   Game's Look: torch light and reflections too, as before.
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100% and in-game Screen Space Reflections at the lower step, reflections had none

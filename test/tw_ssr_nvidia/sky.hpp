@@ -279,7 +279,9 @@ float BandGloss(int band) { return static_cast<float>(ReadGloss(1. - band / 15.)
 
 // A floor and a wall before the sky, in 16 roughnesses side by side; `water`: every surface left of the middle is water.
 Scene SkyScene(bool water = false, std::array<UINT, 2> view = {W, H}, float far_plane = 0.f) {
+  const auto format = std::exchange(normal_format, DXGI_FORMAT_R32G32B32A32_FLOAT);  // read below; tw_ssr_amd has another
   Scene scene = MakeScene({.name = "sky", .view = view, .kind = 2, .yaw = 50.f, .roughness = 0.4f, .far_plane = far_plane});
+  normal_format = format;
   auto normals = Read<Rgba>(scene.normal.srv.Get());
   for (size_t index = 0; index < normals.size(); ++index) normals[index][3] = BandGloss(SkyBand(static_cast<UINT>(index % W)));
   scene.normal = MakeSurface(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, normals.data(), sizeof(Rgba));
@@ -333,7 +335,7 @@ std::vector<Rgba> Blurred(const Scene& scene, const Pass& pass, bool half_size) 
   auto* const parameters = pass.parameters.srv.Get();
   draw(0, {normal, pass.reflection.srv.Get(), parameters}, 1, first, pass.view);
   if (half_size) {
-    draw(2, {normal, white.Get(), material, scene.depth.srv.Get(), first.srv.Get(), parameters}, 4, second, scene.shot.view);
+    draw(2, {normal, (game_colour ? game_colour : white).Get(), material, scene.depth.srv.Get(), first.srv.Get(), parameters}, 4, second, scene.shot.view);
   } else {
     draw(1, {normal, material, first.srv.Get(), parameters}, 2, second, scene.shot.view);
   }
@@ -564,6 +566,90 @@ void TestSkyBrightness() {
   Off();
 }
 
+// S13: a sky without light, so that a surface shows the map alone. Unpainted (plain white) it is the deep sea; painted, also with the game's brightest
+// snow and with white but for one step of BC3's red, it is the map's own colour squared; the game's own reflections keep their white floor.
+void TestUnpaintedMap() {
+  Off();
+  method = nv::Method::NVIDIA;
+  const Scene scene = SkyScene();
+  const auto game_cube = std::exchange(cube, MakeCube(1, {std::vector<Rgba>(6, Rgba{0.f, 0.f, 0.f, 1.f})}));
+  sun = {1.f, 1.f, 1.f};
+  const auto old_sea = std::exchange(deep_sea, {0.02f, 0.05f, 0.09f});
+  constexpr float GREY = 0.5f;
+  const auto map_of = [](const Rgba& colour) { return Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, colour); };
+  const Surface grey = map_of({GREY, GREY, GREY, 1.f});
+  struct Ground {
+    const char* name;
+    Rgba colour;
+    bool painted;
+  };
+  constexpr std::array<Ground, 3> GROUNDS = {{{"no land", {1.f, 1.f, 1.f, 1.f}, false}, {"the brightest snow", {0.968f, 0.984f, 0.968f, 1.f}, true}, {"white but for a step of red", {0.989f, 1.f, 1.f, 1.f}, true}}};
+  for (const bool half_size : {false, true}) {
+    const Pass pass = SkyPass(scene, half_size);
+    // The pass's own target, then the picture behind the blurs.
+    const auto pictures = [&](const Surface& map, bool ours, const Plant* plant) {
+      before_draw = [&map] { context->PSSetShaderResources(5, 1, map.srv.GetAddressOf()); };
+      std::array<std::vector<Rgba>, 2> read;
+      if (ours) {
+        NewFrame();
+      } else {
+        Off();
+      }
+      DrawReflections(scene, pass, half_size);
+      Unbind();
+      std::optional<PlantedShaders> planted;
+      if (plant != nullptr) {
+        planted.emplace(*plant, half_size);
+        DrawReflections(scene, pass, half_size);
+        Unbind();
+      }
+      read[0] = Read<Rgba>(pass.reflection.srv.Get());
+      if (ours) {
+        NoPicture();
+        read[1] = Blurred(scene, pass, half_size);
+      }
+      before_draw = nullptr;
+      return read;
+    };
+    const auto known = pictures(grey, true, nullptr)[1];
+    const Plant all_land = {.includes = ChangedInclude("sky_filter.hlsli", "return any(map < 0.995f);", "return true;")};
+    const Plant low_bar = {.includes = ChangedInclude("sky_filter.hlsli", "return any(map < 0.995f);", "return any(map < 0.96f);")};
+    for (const Ground& ground : GROUNDS) {
+      const Surface map = map_of(ground.colour);
+      for (const Plant* const plant : {static_cast<const Plant*>(nullptr), ground.painted ? &low_bar : &all_land}) {
+        const auto picture = pictures(map, true, plant)[1];
+        size_t judged = 0;
+        double worst = 0.;
+        for (size_t index = 0; index < picture.size(); ++index) {
+          if (known[index][0] <= 1e-3f) continue;
+          ++judged;
+          for (int k = 0; k < 3; ++k) {
+            const double light = ground.painted ? (static_cast<double>(ground.colour[k]) * ground.colour[k]) : deep_sea[k];
+            worst = Worst(worst, std::abs(picture[index][k] / static_cast<double>(known[index][k]) * (GREY * GREY) / light - 1.));
+          }
+        }
+        Bar(worst <= 0.005 && judged > 100000, plant != nullptr,
+            std::format("S13 {} size, {}{}: {} pixels over the map off by {:.3f} % at most", half_size ? "half" : "full", ground.name,
+                        (plant == nullptr) ? "" : (ground.painted ? ", a lower bar" : ", all of it taken for land"), judged, 100. * worst));
+      }
+    }
+    // The game's own: the bits of the pass before the change, a white floor under the horizon.
+    const Surface white_map = map_of(GROUNDS[0].colour);
+    const auto now = pictures(white_map, false, nullptr)[0];
+    const auto code = Compile(PASS_FILES[half_size ? 1 : 0], "ps_5_0", {}, all_land.includes);
+    planted_pass = Pixel(code->GetBufferPointer(), code->GetBufferSize());
+    const auto before = pictures(white_map, false, nullptr)[0];
+    planted_pass.Reset();
+    const size_t lit = static_cast<size_t>(std::ranges::count_if(now, [](const Rgba& texel) { return texel[0] > 1e-3f; }));
+    Bar(std::memcmp(now.data(), before.data(), now.size() * sizeof(Rgba)) == 0 && lit > 25000, false,
+        std::format("S13 {} size, the game's own reflections: the same bits, {} texels over the white floor lit", half_size ? "half" : "full", lit));
+  }
+  deep_sea = old_sea;
+  cube = game_cube;
+  sun = {};
+  Off();
+}
+
 // S12: what the half-size blur works out anew, against the full-size pass and its blurs: the place on the sunlit map and the map's level (a sky
 // that is all map; the map a ramp in u and v, its third colour the level's number), and the occlusion (a wave of 16 pixels) at the pixel itself.
 void TestSkyPlace() {
@@ -777,12 +863,14 @@ void TestSkyUnderRays() {
   Off();
 }
 
-// ID3D11Device::CreateTexture2D, failing for a cube while `refuse_skies`.
+// ID3D11Device::CreateTexture2D, failing for a cube while `refuse_skies`, for the strength's table (shine.hpp) while `refuse_shine_table`.
 using CreateCube = HRESULT(__stdcall*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
 CreateCube real_create_cube = nullptr;
 bool refuse_skies = false;
+bool refuse_shine_table = false;
 HRESULT __stdcall RefusingSkies(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
   if (refuse_skies && (desc->MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) != 0u) return E_OUTOFMEMORY;
+  if (refuse_shine_table && desc->Width == 64 && desc->Format == DXGI_FORMAT_R16G16_FLOAT) return E_OUTOFMEMORY;
   return real_create_cube(self, desc, data, texture);
 }
 

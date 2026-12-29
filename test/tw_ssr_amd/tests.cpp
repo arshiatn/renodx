@@ -18,7 +18,7 @@
 //    ends with 4096 steps.
 // P1c which pixels have a ray and whose light it is too: the rule on the processor, every pixel. AMD counts a tile's pixels
 //    outside the view as the sky (they read 0, the farthest).
-// S9 the brightness of the sky filtered by roughness in this method's picture (tw_ssr_nvidia/tests.cpp; sky.hpp).
+// S9 the brightness of the sky filtered by roughness in this method's picture (tw_ssr_nvidia/tests.cpp; sky.hpp). N2, N4 NVIDIA's strength under it (shine.hpp).
 // P2 the denoiser over 32 frames of a moving camera, full size and half: the picture within one step of its 16 bits on every
 //    pixel AMD's own (same rays, the 1.3 sample's order of textures) shows, or on all but 1.1 x the share by which AMD's own without the
 //    optimizer differs from itself; its fourth value 1 on every pixel smoother than the threshold and 0 on every other.
@@ -49,6 +49,7 @@
 // time: no bar; the GPU time of each pass and the memory (a report, beside whatever else runs). life: P4 alone.
 #include "../tw_ssr_nvidia/haze.hpp"
 #include "../tw_ssr_nvidia/pass.hpp"
+#include "../tw_ssr_nvidia/shine.hpp"
 #include "../tw_ssr_nvidia/sky.hpp"
 
 namespace {
@@ -1316,6 +1317,8 @@ int main(int argc, char** argv) {
   }
   Start(1, true);
   TestSkyBrightness();
+  TestShineStrength();
+  TestShineGamesLook();
   TestDenoiser(false);
   TestDenoiser(true);
   for (const bool half_size : {false, true}) {

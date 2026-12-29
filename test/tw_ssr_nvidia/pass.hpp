@@ -354,14 +354,16 @@ ComPtr<ID3D11ShaderResourceView> white;
 ComPtr<ID3D11ShaderResourceView> cube;
 ComPtr<ID3D11Buffer> injected;
 // What a test changes of the pass's inputs, for a while: the sun on the map (0: the map is black), the game's ambient occlusion (null: 1), its
-// sampler of the cube (null: linear), our shader of the pass, more bindings before the draw.
+// sampler of the cube (null: linear), our shader of the pass, more bindings before the draw; its reflectance (null: 1).
 std::array<float, 3> sun = {};
+std::array<float, 3> deep_sea = {1.f, 1.f, 1.f};  // what stands for the map's plain white: the light of a white floor, but in S13
 ComPtr<ID3D11ShaderResourceView> game_occlusion;
 ComPtr<ID3D11ShaderResourceView> rays_occlusion;  // what ao_readers.hpp puts in its place for the draw alone; null: nothing
 bool held_too_early = false;                      // planted: the blurs get the view of before that
 ComPtr<ID3D11SamplerState> sky_sampler;
 ComPtr<ID3D11PixelShader> planted_pass;
 std::function<void()> before_draw;
+ComPtr<ID3D11ShaderResourceView> game_colour;
 
 // The sky the passes read of the game's cube (sky_filter.hpp), until the next one or the method's end.
 ID3D11ShaderResourceView* Filtered(ID3D11ShaderResourceView* of) { return twattila::sky_filter::Ready(context.Get(), device.Get(), of, linear_clamp.Get()); }
@@ -428,10 +430,12 @@ void BindReflectionPass(const Scene& scene, const Pass& pass) {
   context->OMSetRenderTargets(2, targets.data(), nullptr);
   BindTriangle(pass.view);
   const std::array<ID3D11ShaderResourceView*, 10> views = {
-      scene.normal.srv.Get(), white.Get(), scene.material.srv.Get(), scene.depth.srv.Get(), cube.Get(),
+      scene.normal.srv.Get(), (game_colour ? game_colour : white).Get(), scene.material.srv.Get(), scene.depth.srv.Get(), cube.Get(),
       white.Get(), scene.light.srv.Get(), (game_occlusion ? game_occlusion : white).Get(), scene.stencil.srv.Get(), white.Get()};
   context->PSSetShaderResources(0, 10, views.data());
-  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f, 0.f, sun[0], sun[1], sun[2]});
+  std::array<float, 48> lights = {0.f, 0.f, -1.f, 0.f, sun[0], sun[1], sun[2]};
+  std::ranges::copy(deep_sea, lights.begin() + 32);
+  const ComPtr<ID3D11Buffer> lighting = Constants(lights);
   const std::array<ID3D11Buffer*, 3> buffers = {scene.camera.Get(), lighting.Get(), pass.constants.Get()};
   context->PSSetConstantBuffers(0, 3, buffers.data());
   context->PSSetConstantBuffers(13, 1, injected.GetAddressOf());
@@ -473,8 +477,9 @@ bool DrawReflections(const Scene& scene, const Pass& pass, bool half_size, ID3D1
 
 nv::Method method = nv::Method::NVIDIA;  // the test's
 twattila::ssr_amd::Settings amd_settings;
+bool nvidia_shine = false;  // Shine on Rough Surfaces at NVIDIA
 
-void NewFrame() { nv::Update(method, 1.f, amd_settings); }
+void NewFrame() { nv::Update(method, 1.f, amd_settings, nvidia_shine); }
 
 void Off() { nv::Update(nv::Method::GAME, 1.f); }
 

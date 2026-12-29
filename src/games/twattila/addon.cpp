@@ -2753,7 +2753,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       reflection_method, shader_injection.ssr_quality,
       {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::dlaa_bridge::bridge.reconstructing)),
        .denoise = ssr_denoiser != 0.f && !twattila::dlaa_bridge::bridge.reconstructing,
-       .units_per_metre = shader_injection.units_per_metre});
+       .units_per_metre = shader_injection.units_per_metre},
+      rt_sliders.reflection_material == 0.f);
   twattila::battle_fog::Update(rt_sliders.reflection_fog != 0.f && reflection_method != twattila::ssr_nvidia::Method::GAME, shader_injection.fog_strength);
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
   rt_settings.screen_chain = reflection_method != twattila::ssr_nvidia::Method::GAME && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;

@@ -6,6 +6,7 @@
 // One level of the filtered sky (sky_filter.hlsli): the mean of the source over the lobe of its roughness, seen head on, by 64 draws of
 // GGX's distribution, each from a plain level as coarse as the draw is rare [NV: RTXPT 1.9.0 CubemapProcessing.hlsl:97-157: the last
 // tenth of the lobe left out, a draw at most 4 x the light round the mirror's direction].
+#include "./material_shine.hlsli"
 #include "./sky_filter.hlsli"
 
 TextureCube<float4> t_source : register(t0);  // sky_filter_hold, its plain levels down to 8 x 8 a face [NV: EnvMapBaker.cpp:310]
@@ -43,12 +44,10 @@ void main(uint3 texel : SV_DispatchThreadID)
   [loop]
   for (uint index = 0u; index < DRAWS; ++index)
   {
-    const float angle = 2.f * PI * float(index) / float(DRAWS);
-    const float rank = float(reversebits(index)) * 2.3283064365386963e-10f * 0.9f;
-    const float cosine = sqrt((1.f - rank) / (1.f + (alpha_squared - 1.f) * rank));
-    const float sine = sqrt(1.f - cosine * cosine);
-    // The half vector (cos angle x sine, sin angle x sine, cosine) mirrors the normal.
-    const float3 way = float3(cos(angle) * sine, sin(angle) * sine, cosine) * (2.f * cosine) - float3(0.f, 0.f, 1.f);
+    // The half vector mirrors the normal.
+    const float3 facet = MaterialShineFacet(index, DRAWS, alpha_squared, 0.9f);
+    const float cosine = facet.z;
+    const float3 way = facet * (2.f * cosine) - float3(0.f, 0.f, 1.f);
     if (way.z <= 0.f) continue;
     const float spread = cosine * cosine * (alpha_squared - 1.f) + 1.f;
     const float density = alpha_squared / max(PI * spread * spread, 0.0001f);

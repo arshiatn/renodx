@@ -179,6 +179,7 @@ void main(
   r0.xyz = r0.xyz * r0.www;
 #ifdef RENODX_ATTILA_REFLECT
   const float3 to_eye = r0.xyz;
+  const float n_dot_v = dot(r0.xyz, r1.xyz);
 #endif
   r0.w = dot(-r0.xyz, r1.xyz);
   r0.w = r0.w + r0.w;
@@ -234,7 +235,13 @@ void main(
     } else {
       chain = SsrNvidiaChain(v0.xy * g_viewport_dimensions.zw, roughness, rt_reflection_flags.w, true);
     }
-    o0.xyz = lerp(o0.xyz, chain.rgb * (fresnel * r2.xyz), chain.a);
+    [branch]
+    if (RtNvidiaShine((uint)floor(material * 255.f + 0.5f), g_flags)) {
+      // As at full size (reflections_blur_y).
+      o0.xyz = lerp(r3.xzw * r3.yyy, chain.rgb, chain.a) * SsrNvidiaShine(t_shine_table, s_ssr_chain, r2.w * r2.xyz, n_dot_v, roughness);
+    } else {
+      o0.xyz = lerp(o0.xyz, chain.rgb * (fresnel * r2.xyz), chain.a);
+    }
   }
 #endif
   return;

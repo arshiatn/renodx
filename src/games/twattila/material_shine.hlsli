@@ -5,8 +5,8 @@
 
 // The one place of the rough shine: the value, the chance and the draw of a GGX reflection, for torches (tw_point_light.hlsli),
 // ReSTIR PT's lobes (dlaa_helper/rt_rtxdi_pt_bridge.hlsli) and materials at ray hits (dlaa_helper/rt_material.hlsli). No registers,
-// no inputs: for fxc (SM4, SM5) and dxc (SM6) alike. RTXPT's method written new here: its files' licence does not allow a copy under
-// this file's.
+// no inputs: for fxc (SM4, SM5) and dxc (SM6) alike; the reflections without rays too (ssr_nvidia.hlsli, sky_filter.cs). RTXPT's method
+// written new here: its files' licence does not allow a copy under this file's.
 #ifndef SRC_GAMES_TWATTILA_MATERIAL_SHINE_HLSLI_
 #define SRC_GAMES_TWATTILA_MATERIAL_SHINE_HLSLI_
 
@@ -43,6 +43,30 @@ float3 MaterialShineBounces(float alpha, float n_dot_v, float3 f0) {
 // rr_specular.hlsli tells Ray Reconstruction of them].
 float3 MaterialShineFresnel(float3 f0, float cosine) {
   return f0 + (saturate(50.f * f0.g) - f0) * pow(max(1.f - cosine, 0.f), 5.f);
+}
+
+// The strength of a reflection that comes filtered by its roughness already: F0 x a + b, `split` (shine_table.cs), x the light that
+// bounces on between the facets [NV: RTXPT 1.9.0 IntroSample/DeferredLightingCombine.hlsl:90-104, the split sum of Karis 2013 and
+// Fdez-Aguera's many bounces of 2019]. A traced ray takes MaterialShineBounces instead [NV: BxDF.hlsli], Ray Reconstruction's guide a
+// fit of the same two numbers (rr_specular.hlsli RrSpecularAlbedo). The far end as in MaterialShineFresnel.
+// Left out: her factor on the scattered light beside it, 1 - (F0 x a + b) + the many bounces (:102). The game's light, its torches and the Light
+// Bounce hold 1 - reflectance already (light_bounce.hlsli BounceDiffuseAlbedo) and the rays lay no more on it, as her path tracer [NV:
+// BxDF.hlsli:845-850]; at the game's low F0 hers would even brighten it, by 1 to 2 %.
+float3 MaterialShineOfFiltered(float3 f0, float2 split) {
+  const float3 once = f0 * split.x + saturate(50.f * f0.g) * split.y;
+  const float lost = 1.f - (split.x + split.y);
+  const float3 average = f0 + (1.f - f0) / 21.f;
+  return once * (1.f + average / (1.f - lost * average) * lost);
+}
+
+// Draw `index` of `count` of GGX's distribution, z along the normal: a half vector by Hammersley's points, out of the lobe's inner
+// `share` [NV: RTXPT 1.9.0 CubemapProcessing.hlsl, BRDFLUTGenerator.hlsl; Karis 2013].
+float3 MaterialShineFacet(uint index, uint count, float alpha_squared, float share) {
+  const float angle = 6.28318531f * float(index) / float(count);
+  const float rank = float(reversebits(index)) * 2.3283064365386963e-10f * share;
+  const float cosine = sqrt((1.f - rank) / (1.f + (alpha_squared - 1.f) * rank));
+  const float sine = sqrt(saturate(1.f - cosine * cosine));  // a narrow lobe's cosine rounds to over 1
+  return float3(cos(angle) * sine, sin(angle) * sine, cosine);
 }
 
 // f x n.l.

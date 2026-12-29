@@ -127,6 +127,8 @@ struct PtFrame {
   float roulette_continue = 0.8f;
   uint32_t disocclusion_samples = 4;
   uint32_t torch_tries = 4;  // PtConstants::torch_tries [NV: the same file, :394]
+  // The temporal pass's fallback, last frame's path of the same pixel. 1: where no last place fits. 0: none. 2 (tests): everywhere.
+  uint32_t temporal_fallback = 1;
 #if defined(RENODX_PT_REUSE_TESTS)
   PtReuse reuse = PT_REUSES[0];
 #endif
@@ -171,6 +173,9 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   }
   // src: RTX Remix a437ee8 rtx_options.cpp:434, :492, :514.
   frame->water_bent = quality == PtQuality::ULTRA;
+  // Both forms are NVIDIA's (dlaa_bridge.h RT_RESTIR_PT_FALLBACK). Off, a new place takes none of the wrong old place's light, too dark on open
+  // ground; Fast has no pass in space, so there it would show one new path alone.
+  frame->temporal_fallback = (quality == PtQuality::FAST) ? 1u : 0u;
   // The presets' numbers are for paths whose surfaces take the sky as a light sample (sky_picked): there a cut surface keeps its pick's part
   // of the sky and loses its own leaving ray's, as in NVIDIA's sample. With her numbers the cut takes more here than there while a path's
   // surfaces are matte (OP-005): all walls at 0.05 2.5 to 4.5 % against 1.1 to 2.7 %, calculated; gone with the hits' shine (R-2386 S6).
@@ -233,6 +238,13 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
   // that shows it: Falcor's shift, its temporal pass's too (spec:falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), or the last ray
   // of the direct light (spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:95).
   temporal.enableVisibilityBeforeCombine = ((frame.balanced_raytraced || frame.sky_first || frame.lobes) ? 1 : 0);
+  if (frame.temporal_fallback == 0) {
+    temporal.enableFallbackSampling = 0;
+  } else if (frame.temporal_fallback == 2) {
+    // No two normals agree this well, so every place misses its own last one; the fallback asks no normal
+    // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:102).
+    temporal.normalThreshold = 2.f;
+  }
 
   decorrelation.decorrelationFactor = frame.decorrelation_factor;
   switch (frame.arm) {

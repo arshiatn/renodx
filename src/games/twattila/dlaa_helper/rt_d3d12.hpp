@@ -9048,7 +9048,8 @@ class RtScene12 {
   // again, as NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:1657). It never starts on a frame read
   // before this one (pt_from_frame_), so that the history ends on the exact frame.
   uint32_t StartPt(const dlaa_bridge::Shared& shared) {
-    constexpr uint32_t ROWS = (3u << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (3u << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) | dlaa_bridge::RT_RESTIR_WATER_BENT;
+    constexpr uint32_t ROWS = (3u << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (3u << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) | dlaa_bridge::RT_RESTIR_WATER_BENT
+                              | dlaa_bridge::RT_RESTIR_PT_FALLBACK;
     const bool on = pt_ready_ && AsksPt(shared.rt_restir_flags);
     const uint32_t mode = (AsksPtHybrid(shared.rt_restir_flags) ? 3u : 1u);
     if (on != std::exchange(pt_started_, on)) {
@@ -10127,6 +10128,9 @@ class RtScene12 {
         if (version >= dlaa_bridge::RT_WATER_BENT_VERSION) {
           pt_frame.water_bent = (restir_flags & dlaa_bridge::RT_RESTIR_WATER_BENT) != 0;  // the player's row
         }
+        if (version >= dlaa_bridge::RT_PT_FALLBACK_VERSION) {
+          pt_frame.temporal_fallback = ((restir_flags & dlaa_bridge::RT_RESTIR_PT_FALLBACK) != 0) ? 1u : 0u;  // the player's row
+        }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         // RENODX_TW_DECORRELATE=<PtArm's letters> and RENODX_TW_DECORRELATE_FACTOR=<value> (tests only): the module's arms; "fc" too, f.
         static const std::pair<PtArm, float> pt_arm = [] {
@@ -10140,6 +10144,7 @@ class RtScene12 {
         // RENODX_TW_TEST_PT_CUT=<value>, RENODX_TW_TEST_PT_ROULETTE=<chance> and RENODX_TW_TEST_PT_BOOST=<count> (tests only): the paths'
         // minimum throughput, their chance to go on from the second bounce (1: no roulette) and the uncovered places' neighbours in place of
         // the preset's. Without the sky's map no cut is above 0.01 (rt_rtxdi_pt_bridge.hlsli).
+        // RENODX_TW_TEST_PT_FALLBACK=<0, 1 or 2> (tests only): PtFrame::temporal_fallback.
         static const auto pt_number = [](const wchar_t* name) {
           std::array<wchar_t, 16> value = {};
           return (GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size())) != 0) ? std::optional(std::wcstof(value.data(), nullptr)) : std::nullopt;
@@ -10147,9 +10152,11 @@ class RtScene12 {
         static const std::optional<float> pt_cut = pt_number(L"RENODX_TW_TEST_PT_CUT");
         static const std::optional<float> pt_roulette = pt_number(L"RENODX_TW_TEST_PT_ROULETTE");
         static const std::optional<float> pt_boost = pt_number(L"RENODX_TW_TEST_PT_BOOST");
+        static const std::optional<float> pt_fallback = pt_number(L"RENODX_TW_TEST_PT_FALLBACK");
         pt_frame.minimum_throughput = pt_cut.value_or(pt_frame.minimum_throughput);
         pt_frame.roulette_continue = pt_roulette.value_or(pt_frame.roulette_continue);
         pt_frame.disocclusion_samples = static_cast<uint32_t>(pt_boost.value_or(static_cast<float>(pt_frame.disocclusion_samples)));
+        pt_frame.temporal_fallback = static_cast<uint32_t>(pt_fallback.value_or(static_cast<float>(pt_frame.temporal_fallback)));
         static const bool pt_probe = GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", nullptr, 0) != 0;
 #if defined(RENODX_PT_REUSE_TESTS)
         pt_frame.reuse = TestPtReuse().reuse;
@@ -10718,9 +10725,10 @@ class RtScene12 {
           sharc_blocks = sharc_target_.Blocks(frame, {width, height}, sharc_target, sharc_records, static_cast<uint32_t>(SLOTS));
         }
         const SharcGrid sharc_grid = SharcGridOf(frame, {width, height}, sharc_blocks);
-        // Radiance Cache Depth 3 keeps its 4 surfaces past the first [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:50-53, the same pair of depths]: no
-        // voxel answers there before the second and half of them only at the third, so a path of 2 would hand back too little light.
-        constants.sharc_grid = SharcGridWord(sharc_blocks, (sharc_target != 0 && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) == 0) ? 2u : 4u, sharc_target != 0);
+        // 4 surfaces past the first, RTX Remix's start value [NV: dxvk-remix rtx_options.h:801], also at a number of records, where her levels
+        // set 2 (rtx_options.cpp:491, :513): there a path's last surface stored no light in a cell that nothing had filled yet, and reflections
+        // read that (2 to 4 % of a gold ball's light, R-3266). The records stay as many. RTXPT's depth 3 has the same 4 (SharcIntegration.h:50-53).
+        constants.sharc_grid = SharcGridWord(sharc_blocks, 4u, sharc_target != 0);
         constants.sharc_jitter = sharc_grid.jitter;
         constants.probe_mode = probe_mode;
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each

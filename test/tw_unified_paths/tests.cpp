@@ -484,6 +484,7 @@ static bool Rows(Scene* /*scene*/) {
     sliders.unified_range = static_cast<float>(set % 4);
     sliders.no_caustics = on(3);
     sliders.water_in_light = static_cast<float>((set >> 3) % 3);
+    sliders.pt_fallback = static_cast<float>((set >> 4) % 3);
 #if defined(RENODX_TW_TRACED_GI_FORM)
     sliders.bounce_camera_range = 50.f * on(4);
 #endif
@@ -493,6 +494,8 @@ static bool Rows(Scene* /*scene*/) {
     EXPECT(want.no_caustics == (sliders.no_caustics != 0.f));
     // Water in Bounced Light: by Path Tracing Quality, bent at Ultra alone, unless the row says it.
     EXPECT(want.water_bent == ((sliders.water_in_light == 0.f) ? sliders.unified_quality == 2.f : sliders.water_in_light == 2.f));
+    // Light Reuse in New Areas: by Path Tracing Quality, on at Fast alone, unless the row says it.
+    EXPECT(want.pt_fallback == ((sliders.pt_fallback == 0.f) ? sliders.unified_quality == 0.f : sliders.pt_fallback == 1.f));
 #if defined(RENODX_TW_TRACED_GI_FORM)
     EXPECT(want.bounce_camera_range == sliders.bounce_camera_range);
 #endif
@@ -669,6 +672,11 @@ static bool BattleStart(Scene* scene) {
   scene->settings.bounce_camera_range = 0.f;
   EXPECT(without_caustics.bounce.has_value() && without_caustics.bounce->restir == (ASK | SkyForm(without_caustics.bounce->paths) | bridge_api::RT_RESTIR_NO_CAUSTICS)
          && without_caustics.bounce->camera_range == 50.f && on_the_map == 12.5f);
+  // Light Reuse in New Areas: its bit alone.
+  scene->settings.pt_fallback = true;
+  const Bounced reuses = BounceFrame(scene, {});
+  scene->settings.pt_fallback = false;
+  EXPECT(reuses.bounce.has_value() && reuses.bounce->restir == (ASK | SkyForm(reuses.bounce->paths) | bridge_api::RT_RESTIR_PT_FALLBACK));
   // Water in Bounced Light: its bit alone, in the paths' request.
   scene->settings.water_bent = true;
   const Bounced bent = BounceFrame(scene, {});
@@ -2702,6 +2710,7 @@ static bool ShineRows(Scene* /*scene*/) {
   constexpr const char* HAZE = "RayTracedReflectionFog";
   constexpr const char* FAINT = "RayTracedReflectionFaint";
   constexpr const char* CAUSTICS = "PathTracedNoCaustics";
+  constexpr const char* NEW_AREAS = "PathTracedNewAreas";
   constexpr const char* DISTANCE = "RayTracedBounceCameraRange";
   constexpr const char* FEWER = "RayTracedPathsByDlss";
   PageRows& rows = Page();
@@ -2740,6 +2749,7 @@ static bool ShineRows(Scene* /*scene*/) {
     EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && !shown(TAKEN) && !shown(STEADY));
     EXPECT(row(FAINT).default_value == 0.f && row(FAINT).labels.size() == 3 && !row(FAINT).is_enabled());  // the paths bring the shine
     EXPECT(row(CAUSTICS).default_value == 0.f && row(DISTANCE).default_value == 0.f && row(FEWER).default_value == 0.f && shown(CAUSTICS) && !shown(DISTANCE) && !shown(FEWER));
+    EXPECT(row(NEW_AREAS).default_value == 0.f && row(NEW_AREAS).labels.size() == 3 && row(NEW_AREAS).binding == &rows.rays.pt_fallback && shown(NEW_AREAS));
     *row(ROW).binding = 1.f;
     EXPECT(shown(ROW) && shown(TAKEN) && row(FAINT).is_enabled());
     *row(ROW).binding = 0.f;
@@ -2763,7 +2773,7 @@ static bool ShineRows(Scene* /*scene*/) {
     EXPECT(!shown(DISTANCE) && !shown(FEWER));
     rows.aa.ray_reconstruction = 1.f;
     page::ChooseGi(rows.bindings, page::GI_OFF);
-    EXPECT(!shown(CAUSTICS) && !shown(DISTANCE));
+    EXPECT(!shown(CAUSTICS) && !shown(NEW_AREAS) && !shown(DISTANCE));
     page::ChooseGi(rows.bindings, page::GI_PATHS);
     // Steadier Water: under whole reflections with the Built-in denoiser alone, elsewhere always.
     for (const bool whole : {true, false}) {
