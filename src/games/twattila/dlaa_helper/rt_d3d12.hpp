@@ -4275,7 +4275,8 @@ class RtScene12 {
         buffer("drawn_grass_blas_1_second", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[1].blas[1]); }),
         buffer("smoke_blas", [](RtScene12* scene) { return std::addressof(scene->smoke_blas_); }),
         buffer("sun_cards_blas", [](RtScene12* scene) { return std::addressof(scene->sun_cards_blas_); }),
-        buffer("ropes_blas", [](RtScene12* scene) { return std::addressof(scene->ropes_blas_); }),
+        buffer("ropes_blas", [](RtScene12* scene) { return std::addressof(scene->ropes_.blas[0]); }),
+        buffer("ropes_blas_second", [](RtScene12* scene) { return std::addressof(scene->ropes_.blas[1]); }),
         buffer("smoke_boxes", [](RtScene12* scene) { return std::addressof(scene->smoke_boxes_); }),
         buffer("smoke_boxes_blas", [](RtScene12* scene) { return std::addressof(scene->smoke_boxes_blas_); }),
         buffer("card_box_blas", [](RtScene12* scene) { return std::addressof(scene->card_box_blas_); }),
@@ -17388,7 +17389,7 @@ class RtScene12 {
   [[nodiscard]] uint64_t LastSceneBytes() const {
     uint64_t bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width + units_.bytes[units_.written];
     for (const DynamicBlas& grass : drawn_grass_) bytes += grass.bytes[grass.written];
-    bytes += water_.bytes[water_.written];
+    bytes += water_.bytes[water_.written] + ropes_.bytes[ropes_.written];
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (clusters_ || PathsAskLastScene()) {
       const uint64_t clusters = ClusterBytesOf(scene_sets_[1]) + (last_scene_coming_ ? ClusterBytesOf(last_scene_coming_->set) : 0);
@@ -17493,7 +17494,7 @@ class RtScene12 {
     if (corners_too && WaitFor(own_value_)) {
       WriteLastViews();
     }
-    for (DynamicBlas* const dynamic : {&units_, &drawn_grass_[0], &drawn_grass_[1], &water_}) {
+    for (DynamicBlas* const dynamic : {&units_, &drawn_grass_[0], &drawn_grass_[1], &water_, &ropes_}) {
       const uint32_t other = 1 - dynamic->written;
       if (dynamic->blas[other]) {
         HoldByScene("units", {.resource = std::move(dynamic->blas[other]), .last_scene = true, .last_scene_bytes = dynamic->bytes[other]});
@@ -25790,16 +25791,18 @@ class RtScene12 {
       smoke_record = ropes_record + static_cast<uint32_t>(ropes_count);
       unit_layout.resize(unit_count);
       // A BLAS of these draws refitted while they are those of its last build (rebuilt every UNITS_REBUILD_FRAMES), in place or, while
-      // the last frame's scene points at that one, into the other buffer; false: no room for it.
+      // the last frame's scene points at that one, into the other buffer; false: no room for it. No `layout`: the ropes, built anew each
+      // time for their rays, as NVIDIA builds strands [NV: RTXCR AccelerationStructure.cpp:110].
       const auto build_dynamic = [&](DynamicBlas* dynamic, const D3D12_RAYTRACING_GEOMETRY_DESC* first_geometry, size_t count,
                                      std::vector<uint64_t>* layout, bool* refitted) {
         const uint32_t source = dynamic->written;
         uint32_t target = ((scenes_kept_ == 2) ? 1 - source : source);
-        const bool refit = dynamic->blas[source] && *layout == dynamic->layout && dynamic->refits < UNITS_REBUILD_FRAMES;
+        const bool refit = layout != nullptr && dynamic->blas[source] && *layout == dynamic->layout && dynamic->refits < UNITS_REBUILD_FRAMES;
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-            .Flags = BuildFlags(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
-                                | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE),
+            .Flags = BuildFlags(layout != nullptr
+                                    ? (D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE)
+                                    : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
             .NumDescs = static_cast<UINT>(count),
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
             .pGeometryDescs = first_geometry,
@@ -25837,9 +25840,11 @@ class RtScene12 {
                                    .SourceAccelerationStructureData = refit ? dynamic->blas[source]->GetGPUVirtualAddress() : 0,
                                    .ScratchAccelerationStructureData = scratch_needed}});
         scratch_needed = Align(scratch_needed + (refit ? info.UpdateScratchDataSizeInBytes : info.ScratchDataSizeInBytes), 256);
-        dynamic->refits = refit ? dynamic->refits + 1 : 0;
-        dynamic->layout = std::move(*layout);
-        *refitted = refit;
+        if (layout != nullptr) {
+          dynamic->refits = refit ? dynamic->refits + 1 : 0;
+          dynamic->layout = std::move(*layout);
+          *refitted = refit;
+        }
         return true;
       };
       // The units without Mega Geometry (with it: its clusters, below).
@@ -25880,11 +25885,10 @@ class RtScene12 {
       // The smoke: built anew each request (its particles change), for its rays' traversal; Smoke BLAS Fast Build
       // (RT_SCENE_SMOKE_FAST_BUILD, or RENODX_TW_SMOKE_FAST_BUILD for the harness) for a fast build (262,144 particles at
       // 4K: 1.69 -> 1.03 ms), the rays meeting its particles in another order.
-      // `smokes`: false for the ropes, which are traced by every ray and whose strips NVIDIA builds for that [NV: RTXCR AccelerationStructure.cpp:110].
-      const auto build_sun_alone = [&](ComPtr<ID3D12Resource>* blas, uint64_t* bytes, const D3D12_RAYTRACING_GEOMETRY_DESC* first, size_t count, bool smokes = true) {
+      const auto build_sun_alone = [&](ComPtr<ID3D12Resource>* blas, uint64_t* bytes, const D3D12_RAYTRACING_GEOMETRY_DESC* first, size_t count) {
         if (count == 0) return false;
         static const bool fast_build_test = GetEnvironmentVariableW(L"RENODX_TW_SMOKE_FAST_BUILD", nullptr, 0) != 0;
-        const bool fast_build = smokes && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0 || fast_build_test);
+        const bool fast_build = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0 || fast_build_test;
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             .Flags = BuildFlags(fast_build ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
@@ -25913,7 +25917,9 @@ class RtScene12 {
         return true;
       };
       const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + water_count + drawn_grass_count + ropes_count;
-      ropes_built = build_sun_alone(std::addressof(ropes_blas_), &ropes_bytes_, sun_alone_geometries - ropes_count, ropes_count, false);
+      if (ropes_count != 0) {
+        ropes_built = build_dynamic(&ropes_, sun_alone_geometries - ropes_count, ropes_count, nullptr, nullptr);
+      }
       sun_cards_built = build_sun_alone(std::addressof(sun_cards_blas_), &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
       // The add-on's one smoke capture (RT_SMOKE), after them.
       const uint32_t smoke_flags = (smoke_count != 0 ? unit_sources[unit_sources.size() - smoke_count].capture_flags : 0u);
@@ -26774,7 +26780,7 @@ class RtScene12 {
     }
     // With the solid cut-outs' mask: every ray that meets solids meets them, and those that drop what asks look for them apart (OccludedSolid).
     if (ropes_built && instance_count < CPU_INSTANCES) {
-      AddInstance(slot, &instance_count, ropes_blas_->GetGPUVirtualAddress(), ropes_record, true, nullptr, ROPES_PLACE, CUT_OUT_INSTANCE);
+      AddInstance(slot, &instance_count, ropes_.blas[ropes_.written]->GetGPUVirtualAddress(), ropes_record, true, nullptr, ROPES_PLACE, CUT_OUT_INSTANCE);
       triangles += ropes_triangles;
     }
     // The smoke in a TLAS of its own (built after the scene's), its instance the slot's last desc, the sun's cards' the one
@@ -29665,13 +29671,14 @@ class RtScene12 {
       }
       idle = {};
     }
-    if (water_.blas[water_.written] && water_.used_frame + RELEASE_FRAMES < scene_frame) {
-      for (auto& blas : water_.blas) {
+    for (DynamicBlas* const idle : {&water_, &ropes_}) {
+      if (!idle->blas[idle->written] || idle->used_frame + RELEASE_FRAMES >= scene_frame) continue;
+      for (auto& blas : idle->blas) {
         if (blas) {
           HoldByScene("units", {.resource = std::move(blas)});
         }
       }
-      water_ = {};
+      *idle = {};
     }
 #if defined(RENODX_RECORDER)
     // RENODX_TW_CENSUS_FRAME=<frame>[,<frame>...] (R-1968 3.1 (h), tests): the bake census at the end of those frames' trace
@@ -34069,9 +34076,11 @@ class RtScene12 {
       for (const auto& blas : water_.blas) {
         if (blas) blas_names[blas->GetGPUVirtualAddress()] = 0x3A7E200000000000ull;
       }
+      for (const auto& blas : ropes_.blas) {
+        if (blas) blas_names[blas->GetGPUVirtualAddress()] = 0x5303E00000000004ull;
+      }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
       if (sun_cards_blas_) blas_names[sun_cards_blas_->GetGPUVirtualAddress()] = 0x5303E00000000001ull;
-      if (ropes_blas_) blas_names[ropes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000004ull;
       if (smoke_boxes_blas_) blas_names[smoke_boxes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000002ull;
       if (card_box_blas_) blas_names[card_box_blas_->GetGPUVirtualAddress()] = 0x5303E00000000003ull;
     }
@@ -34400,14 +34409,13 @@ class RtScene12 {
   DynamicBlas units_;                                          // the units' without Mega Geometry
   std::array<DynamicBlas, DRAWN_GRASS_VERSIONS> drawn_grass_;  // grass captured as drawn, both paths (R-1867), by layout
   DynamicBlas water_;                                          // the frame's sheets of water (RT_WATER)
+  DynamicBlas ropes_;                                          // the ropes' crossed strips (RT_ROPE), built anew each time
   uint32_t drawn_grass_release_frames_ = RELEASE_FRAMES;       // unused frames before a version goes (Initialize)
   // The smoke's BLAS (built each request).
   ComPtr<ID3D12Resource> smoke_blas_;
   uint64_t smoke_bytes_ = 0;
   ComPtr<ID3D12Resource> sun_cards_blas_;  // the sprite soldiers and far trees only the sun meets (RT_SUN_ONLY)
   uint64_t sun_cards_bytes_ = 0;
-  ComPtr<ID3D12Resource> ropes_blas_;  // the ropes' crossed strips (RT_ROPE)
-  uint64_t ropes_bytes_ = 0;
   ComPtr<ID3D12Resource> smoke_boxes_;  // the smoke's cards as boxes (rt_smoke_boxes.cs_6_5.hlsl), and their BLAS
   ComPtr<ID3D12Resource> smoke_boxes_blas_;
   uint64_t smoke_boxes_bytes_ = 0;
