@@ -1457,7 +1457,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     if (b.rays_hit_materials == nullptr) {
       page.Take({.match = "RayTracedLeafLight", .section = section, .shown = rays});
     }
-    page.Take({.match = "RayTracedColouredShadows", .section = section, .shown = rays, .tooltip = b.texts->coloured_shadows_tooltip});
+    // With this page's strength: not every host gives AppendSettings one, and at a Light Bounce of 0 % no path runs.
+    const auto settings_now = [b] {
+      return rt_scene::SettingsOf(*b.rt, *b.aa, (b.light_bounce_strength != nullptr) ? *b.light_bounce_strength : 1.f);
+    };
+    page.Take({.match = "RayTracedColouredShadows", .section = section, .shown = rays, .tooltip = b.texts->coloured_shadows_tooltip,
+               .enabled = [b, settings_now] {
+                 return feature_settings::Upscaling(*b.aa) && b.rt->sun_shadows != 0.f && !settings_now().path_tracing;
+               }});
     page.Take({.match = "RayTracedSmokeShadows", .section = section, .shown = rays,
                .label = b.smoke_shadows_tested ? "Smoke Shadows" : "Smoke Shadows (Experimental)"});
     page.Add(MoreOptions(section, &more_shadows, [b] { return ShadowMethodOf(b) != SHADOW_GAME || b.smoke_strength != nullptr; }));
@@ -1530,8 +1537,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
 #if defined(RT_LIGHT_LIST)
     // Who reads the torches' size without Path-Traced Torch Light (the helper's light_size): a path that meets a torch, the fog's march, and
     // the Light Bounce that carries their light or shadows under Ray Reconstruction.
-    const auto torch_size_read = [b, ray_reconstruction] {
-      const rt_scene::Settings settings = rt_scene::SettingsOf(*b.rt, *b.aa, 1.f);
+    const auto torch_size_read = [ray_reconstruction, settings_now] {
+      const rt_scene::Settings settings = settings_now();
       return (settings.path_tracing
               && (settings.path_torch_light || ((settings.lights_in_bounce || settings.light_ratio) && ray_reconstruction())))
              || rt_scene::internal::MarchesTorches(settings);

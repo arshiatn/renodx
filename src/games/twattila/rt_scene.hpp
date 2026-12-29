@@ -3567,7 +3567,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Simple: only the 32 brightest torches, no shadows.\n"
                      "Ultra needs up to 1.2 GB of video memory at 4K.\n"
 #if defined(RT_LIGHT_LIST)
-                     "Rests while Path-Traced Torch Light is on with Torch Light at Real.",
+                     "Rests while Path-Traced Torch Light or ReSTIR PT runs with Torch Light at Real.",
 #else
                      "Rests while Torch Light is at Real.",
 #endif

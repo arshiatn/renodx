@@ -1055,12 +1055,15 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays.fog_light = 0.f;
   const bool asleep = std::ranges::none_of(ASLEEP, enabled) && enabled("RayTracedLightGlow") && by_the_fog && wakes(&rows.rays.path_torch_light, 1.f)
                       && wakes(&rows.rays.light_ratio, 1.f) && wakes(&rows.rays.lights_in_bounce, 1.f);
+  rows.strength = 0.f;  // no path runs
+  const bool woken_by_no_path = wakes(&rows.rays.path_torch_light, 1.f);
+  rows.strength = 1.f;
   rows.aa.ray_reconstruction = 0.f;
   const bool carried_by_nrd = wakes(&rows.rays.light_ratio, 1.f);
   rows.rays = rays_before;
   core::internal::host.fog_march = fog_march;
   rows.rays.torch_di = 1.f;
-  const bool awake = std::ranges::all_of(ASLEEP, enabled) && !carried_by_nrd;
+  const bool awake = std::ranges::all_of(ASLEEP, enabled) && !carried_by_nrd && !woken_by_no_path;
   rows.aa.ray_reconstruction = 1.f;
   rows.rays.torch_di = 0.f;
   // Its two lines while the mod's older torch shadows stand in.
@@ -1095,14 +1098,14 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(asleep && awake);
   EXPECT(lines);
 #if defined(RT_LIGHT_LIST)
-  // The mod's own torch shadows are gone here: no more rays for them. Smoke Light rests beside Path-Traced Torch Light alone.
+  // The mod's own torch shadows are gone here: no more rays for them. Smoke Light rests beside real torches alone.
   const auto& fresh = Page(true, true).settings;
   renodx::utils::settings::settings = &rows.settings;
   const auto says = [&](const char* key, const char* words) {
     return (*std::ranges::find(fresh, std::string(key), &renodx::utils::settings::Setting::key))->tooltip.find(words) != std::string::npos;
   };
   EXPECT(says("RayTracingRaysShadows", "sun's shadows") && !says("RayTracingRaysShadows", "torches"));
-  EXPECT(says("RayTracedSmokeLight", "Rests while Path-Traced Torch Light is on"));
+  EXPECT(says("RayTracedSmokeLight", "Rests while Path-Traced Torch Light or ReSTIR PT runs"));
 #endif
   // The torches' shadow ratio takes the place of their light from the bounce (rt_core.hpp light_ratio).
   const bool light_under_the_ratio = enabled("RayTracedLightsInBounce");

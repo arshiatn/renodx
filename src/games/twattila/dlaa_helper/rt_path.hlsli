@@ -2163,11 +2163,14 @@ bool ThinHitRelit(uint record_flags) {
 // at every hit; no hit takes the screen's light: IntroSample\IndirectPathTracer.hlsl:106-175; RTX Remix a437ee8 integrator.slangh:215-276].
 // Not where the older reuse runs: its Validate reads HitLight again and puts that in the sample's place (`relit`, rt_sharc_path.hlsli).
 // CONTROL_THIN_SEEN (tests): the screen's and the cache's answer, as before. MUTANT_CLOTH_AS_LEAVES (tests): cloth by the rule of leaves.
+// MUTANT_LEAVES_AS_CLOTH (tests): leaves by the rule of cloth.
 bool ThinHitLitThere(uint record_flags) {
 #if defined(CONTROL_THIN_SEEN)
   return false;
 #elif defined(MUTANT_CLOTH_AS_LEAVES)
   return SeenLightRelit() && ThinHitRelit(record_flags);
+#elif defined(MUTANT_LEAVES_AS_CLOTH)
+  return SurfaceTransmittance(record_flags) > 0.f;
 #elif defined(GI_RTXDI)
   return ThinHitRelit(record_flags);
 #else
