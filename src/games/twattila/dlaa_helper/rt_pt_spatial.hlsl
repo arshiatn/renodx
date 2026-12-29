@@ -34,6 +34,7 @@
 #include "Rtxdi/PT/DuplicationMap.hlsli"
 #include "Rtxdi/Utils/Checkerboard.hlsli"  // before the resampling, which calls it without an include of its own
 #include "Rtxdi/PT/HybridShift.hlsli"  // first: its light sample's question keeps its name
+#include "./rt_pt_point_material.hlsli"
 #define RAB_GetConservativeVisibility(surface, place) PtVertexVisible(surface, place, neighborReservoir.worldNormal)
 #include "Rtxdi/PT/SpatialResampling.hlsli"
 #undef RAB_GetConservativeVisibility

@@ -26,8 +26,19 @@ static bool pt_put_back = false;
 // to the point first, no ray for the light where that is closed.
 void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHybridShiftPerFrameParameters frame_parameters,
              RTXDI_PTHybridShiftRuntimeParameters parameters, RTXDI_PTReconnectionParameters reconnection, inout float3 target, inout float jacobian,
-             inout RAB_PathTracerUserData user_data) {
+             inout RAB_PathTracerUserData user_data
+#if defined(PT_POINT_VALUES)
+             ,
+             bool light_anew
+#endif
+) {
   const bool on_triangle = path.body.w != 0u && path.weightSum > 0.f;
+#if defined(PT_POINT_VALUES)
+  PtShiftToPoint(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data, light_anew);
+  if (!light_anew) return;
+  if (on_triangle) {
+    PT_NOTE(light_anew, path.radiance)
+#else
   RAB_Surface point_surface = RAB_EmptySurface();
   float2 light_point = 0.f;
   float light_odds = 0.f;
@@ -44,6 +55,7 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
     } else {
       path.radiance = 0.f;
     }
+#endif
   } else if (path.rcVertexLength == path.pathLength && !RTXDI_ConnectsToNeeLight(path)) {
     // The sky is the point (HybridShiftTraceRays.slang:301-308, branch 1): read again, as the ray that left brought it, no ray.
     const float3 direction = PtSkyVertexDirection(path.translatedWorldPosition, surface);
@@ -78,12 +90,59 @@ bool PtToLastFrame(inout RTXDI_PTReservoir path) {
   return true;
 }
 
+// The rays, places and lamps from here on are last frame's; `path` as it was is kept for PtTemporalEnd.
+void PtAskLastFrame(RTXDI_PTReservoir path) {
+  pt_before = path;
+  pt_put_back = true;
+  // Nothing built anew since the last frame: its scene is today's [NV: Falcor@759aad0:Source/Falcor/Scene/Scene.cpp:3888-3892 hands out today's
+  // top level then], by today's records and rows, from today's eye. The path's light has last frame's number even so.
+#if defined(MUTANT_LIGHTS_WITH_SCENE)
+  pt_last_lights = !BODIES_SAME_SCENE;  // tests only: that number asked of today's list
+#else
+  pt_last_lights = true;
+#endif
+  pt_asks_last = !BODIES_SAME_SCENE;
+#if !defined(MUTANT_LAST_STEP_0)
+  if (history_step.w != 0.f) pt_lights_step = history_step.xyz;
+  if (pt_asks_last && trace_step.w != 0.f) pt_last_step = trace_step.xyz;
+#endif
+}
+
 void PtTemporalShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHybridShiftPerFrameParameters frame_parameters,
                      RTXDI_PTHybridShiftRuntimeParameters parameters, RTXDI_PTReconnectionParameters reconnection, inout float3 target, inout float jacobian,
                      inout RAB_PathTracerUserData user_data) {
   if (!parameters.isPrevFrame) {
     PT_NOTE(path, path)
   }
+#if defined(PT_POINT_VALUES)
+  // The same steps as below round one call: every further one is a path tracer with all the materials' code more in this program.
+  const bool last_scene = (g_Const.flags & PT_LAST_SCENE) != 0u;
+  bool stands = true;
+  if (!parameters.isPrevFrame) {
+    pt_kept_target = path.targetFunction;
+  } else if (last_scene) {
+    target = 0.f;
+    jacobian = 0.f;
+    if (!(path.weightSum > 0.f)) return;
+#if !defined(LAB_KEPT_WAY_TRACED)
+    if (pt_chosen_kept) {
+      pt_way_back_known = true;
+      target = pt_kept_target;
+      jacobian = 1.f / pt_kept_jacobian;
+      return;
+    }
+#endif
+    PtAskLastFrame(path);
+    PT_NOTE(last_receiver, surface)
+    stands = PtToLastFrame(path);
+  }
+  if (stands) PtShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data, last_scene);
+  if (!parameters.isPrevFrame) {
+    pt_kept_jacobian = jacobian;
+  } else {
+    PT_NOTE(way_back_jacobian, jacobian)
+  }
+#else
   if ((g_Const.flags & PT_LAST_SCENE) == 0u) {
     RTXDI_ComputeHybridShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data);
     return;
@@ -105,23 +164,11 @@ void PtTemporalShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RT
     return;
   }
 #endif
-  pt_before = path;
-  pt_put_back = true;
-  // Nothing built anew since the last frame: its scene is today's [NV: Falcor@759aad0:Source/Falcor/Scene/Scene.cpp:3888-3892 hands out today's
-  // top level then], by today's records and rows, from today's eye. The path's light has last frame's number even so.
-#if defined(MUTANT_LIGHTS_WITH_SCENE)
-  pt_last_lights = !BODIES_SAME_SCENE;  // tests only: that number asked of today's list
-#else
-  pt_last_lights = true;
-#endif
-  pt_asks_last = !BODIES_SAME_SCENE;
-#if !defined(MUTANT_LAST_STEP_0)
-  if (history_step.w != 0.f) pt_lights_step = history_step.xyz;
-  if (pt_asks_last && trace_step.w != 0.f) pt_last_step = trace_step.xyz;
-#endif
+  PtAskLastFrame(path);
   PT_NOTE(last_receiver, surface)
   if (PtToLastFrame(path)) PtShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data);
   PT_NOTE(way_back_jacobian, jacobian)
+#endif
 }
 
 void PtTemporalEnd(inout RTXDI_PTReservoir reservoir, float numerator, float denominator) {
