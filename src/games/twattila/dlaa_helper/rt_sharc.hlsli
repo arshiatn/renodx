@@ -44,6 +44,8 @@ static const uint SHARC_COUNTS = SHARC_CAPACITY - 5u;
 // (MakeSharcHit): no hit has a glow (0) or a material (1) before the hits' materials are known.
 #define SHARC_SEPARATE_EMISSIVE 1
 #define SHARC_MATERIAL_DEMODULATION 1
+// SHARC_ENABLE_SH_ENCODING stays 0, as in RTX Remix [NV: sharc.slangh:39]: the cache's hits are matte (rt_material_slot.hlsli), a
+// voxel's light has no view.
 #include "SharcCommon.h"
 #include "./rt_sharc_bits.h"
 // Depth 4 with the cache reading itself hung the GPU (the 5090, R-1631).
