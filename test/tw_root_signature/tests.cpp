@@ -8,6 +8,9 @@
  * D3D12SerializeRootSignature belongs to Windows' own. On Windows 10 that one is older than flag 0x800 (SAMPLER_HEAP_DIRECTLY_INDEXED) and
  * must refuse it. No such core can be loaded on Windows 11, so OldCore stands in for the export: it refuses each flag above those of
  * Windows 10 2004 and counts its calls. A device on the graphics card, no work sent to it. argv[1]: the helper's sources (R7).
+ * P1: a ray generation shader's state object (rt_ray_generation.hpp) asks neither for micromaps nor for a depth, by the description
+ * CreateStateObject is handed: D3D12 gives a made object's back to nobody, and a card with micromaps takes the flag without a word.
+ * argv[2]: the shader (ray_generation.hlsl). CONTROL_PIPELINE_MICROMAPS puts the flag back: P1 must be red.
  * Built with CONTROL_ROOT_SIGNATURE_BOTH_WAYS: the lab word's own rows instead (B1, B2).
  */
 #include <windows.h>
@@ -29,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "../tw_device.hpp"
 
@@ -63,6 +67,7 @@ inline ID3D12Device* other_device = nullptr;  // run.ps1's planted fault "other_
 #undef D3D12SerializeRootSignature
 
 #include "../../src/games/twattila/dlaa_helper/gpu_completion.hpp"
+#include "rt_ray_generation.hpp"
 
 namespace {
 
@@ -83,6 +88,41 @@ using QueryInterfaceCall = HRESULT(STDMETHODCALLTYPE*)(IUnknown*, REFIID, void**
   }
   return real_query(self, wanted, found);
 }
+
+using CreateStateObjectCall = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device5*, const D3D12_STATE_OBJECT_DESC*, REFIID, void**);
+constexpr size_t CREATE_STATE_OBJECT = 62;  // its place in ID3D12Device5's method table (d3d12.h); at another one P1 notes no call
+[[maybe_unused]] CreateStateObjectCall real_create = nullptr;
+[[maybe_unused]] std::vector<D3D12_RAYTRACING_PIPELINE_CONFIG1> pipelines_asked;
+
+[[maybe_unused]] HRESULT STDMETHODCALLTYPE NoteStateObject(ID3D12Device5* self, const D3D12_STATE_OBJECT_DESC* desc, REFIID wanted, void** made) {
+  for (UINT index = 0; index < desc->NumSubobjects; ++index) {
+    if (desc->pSubobjects[index].Type == D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1) {
+      pipelines_asked.push_back(*static_cast<const D3D12_RAYTRACING_PIPELINE_CONFIG1*>(desc->pSubobjects[index].pDesc));
+    }
+  }
+  return real_create(self, desc, wanted, made);
+}
+
+// An object whose method table is a copy (to the end of its memory at most) with one entry replaced, while this stands.
+class [[maybe_unused]] ReplacedMethod {
+ public:
+  ReplacedMethod(IUnknown* object, size_t place, void* method) : object_(reinterpret_cast<void***>(object)), table_(*object_) {
+    MEMORY_BASIC_INFORMATION memory = {};
+    VirtualQuery(table_, &memory, sizeof(memory));
+    std::memcpy(copy_.data(), table_, std::min<size_t>(sizeof(copy_), static_cast<uint8_t*>(memory.BaseAddress) + memory.RegionSize - reinterpret_cast<uint8_t*>(table_)));
+    copy_[place] = method;
+    *object_ = copy_.data();
+  }
+  ReplacedMethod(const ReplacedMethod&) = delete;
+  ReplacedMethod& operator=(const ReplacedMethod&) = delete;
+  ~ReplacedMethod() { *object_ = table_; }
+  [[nodiscard]] void* Real(size_t place) const { return table_[place]; }
+
+ private:
+  void*** object_;
+  void** table_;
+  std::array<void*, 512> copy_ = {};
+};
 
 }  // namespace
 
@@ -175,22 +215,31 @@ int main(int argc, [[maybe_unused]] char** argv) {
   make("R3 the cure", RAYS, true, 0, "");
   make("R4 old flags", D3D12_ROOT_SIGNATURE_FLAG_NONE, true, 0, "");
   {
-    // The device's method table copied (to the end of its memory at most), entry 0 replaced, for these two rows.
-    void*** const object = reinterpret_cast<void***>(device.Get());
-    void** const table_of_device = *object;
-    MEMORY_BASIC_INFORMATION memory = {};
-    VirtualQuery(table_of_device, &memory, sizeof(memory));
-    std::array<void*, 512> without = {};
-    std::memcpy(without.data(), table_of_device,
-                std::min<size_t>(sizeof(without), static_cast<uint8_t*>(memory.BaseAddress) + memory.RegionSize - reinterpret_cast<uint8_t*>(table_of_device)));
-    real_query = reinterpret_cast<QueryInterfaceCall>(without[0]);
-    without[0] = reinterpret_cast<void*>(&QueryWithoutConfiguration);
-    *object = without.data();
+    const ReplacedMethod without(device.Get(), 0, reinterpret_cast<void*>(&QueryWithoutConfiguration));
+    real_query = reinterpret_cast<QueryInterfaceCall>(without.Real(0));
     make("R5 no interface, old flags", D3D12_ROOT_SIGNATURE_FLAG_NONE, true, 1, "");
     make("R5 no interface, 0x800", RAYS, false, 1, "0x80070057 Unsupported bit-flag set");
-    *object = table_of_device;
   }
   make("R6 unknown bit", static_cast<D3D12_ROOT_SIGNATURE_FLAGS>(1u << 30), false, 0, "root signature flags");
+  {
+    ComPtr<ID3D12Device5> rays;
+    ComPtr<ID3D12RootSignature> signature;
+    std::ifstream file((argc > 2) ? argv[2] : "", std::ios::binary);
+    const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::array<uint8_t, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES> record = {};
+    ComPtr<ID3D12StateObject> made;
+    HRESULT result = E_FAIL;
+    if (!code.empty() && SUCCEEDED(device.As(&rays)) && SUCCEEDED(MakeRootSignature(device.Get(), desc(RAYS), &signature, nullptr))) {
+      const ReplacedMethod noting(rays.Get(), CREATE_STATE_OBJECT, reinterpret_cast<void*>(&NoteStateObject));
+      real_create = reinterpret_cast<CreateStateObjectCall>(noting.Real(CREATE_STATE_OBJECT));
+      made = twattila::dlaa_helper::MakeRayGeneration(rays.Get(), signature.Get(), {reinterpret_cast<const unsigned char*>(code.data()), code.size()}, L"RayGen", record.data(), &result);
+    }
+    const bool noted = pipelines_asked.size() == 1;
+    Row("P1 a ray generation shader's pipeline",
+        noted && made != nullptr && pipelines_asked[0].Flags == D3D12_RAYTRACING_PIPELINE_FLAG_NONE && pipelines_asked[0].MaxTraceRecursionDepth == 0,
+        std::format("0x{:08X}, asked for {} times, flags 0x{:X}, depth {}", static_cast<uint32_t>(result), pipelines_asked.size(),
+                    noted ? static_cast<uint32_t>(pipelines_asked[0].Flags) : 0u, noted ? pipelines_asked[0].MaxTraceRecursionDepth : 0u));
+  }
   {
     const auto count = [](const std::string& text, std::string_view wanted) {
       uint32_t found = 0;

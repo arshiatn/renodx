@@ -421,7 +421,7 @@ class Gpu {
       uint8_t* record = nullptr;
       if (FAILED(kernel->record->Map(0, nullptr, reinterpret_cast<void**>(&record)))) return false;
       HRESULT made = E_FAIL;
-      kernel->rays = twattila::dlaa_helper::MakeRayGeneration(device_.Get(), kernel->root.Get(), has_micromaps_,
+      kernel->rays = twattila::dlaa_helper::MakeRayGeneration(device_.Get(), kernel->root.Get(),
                                                               {static_cast<const unsigned char*>(object->GetBufferPointer()), object->GetBufferSize()}, L"RayGen", record, &made);
       kernel->record->Unmap(0, nullptr);
       if (kernel->rays == nullptr) {

@@ -1213,25 +1213,32 @@ class RtScene12 {
 #endif
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_9};
     D3D12_FEATURE_DATA_D3D12_OPTIONS binding = {};
-    // DXR 1.2's micromaps, reordering and SHaRC on any vendor's GPU that reports it (ATN 11-27, O11 b: Experimental and
-    // untested on AMD / Intel); else the DXR 1.1 path the harness's no_dxr12 modes run.
-    dxr12_ = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2
-             && GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0
-             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
-             && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9
-             // The masks' samplers out of the heap [spec: HLSL_SM_6_6_DynamicResources.md "Device Capability"].
-             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &binding, sizeof(binding)))
-             && binding.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
-    // Whether the driver really sorts at MaybeReorderThread, which may do nothing [DirectX-Specs d3d/Raytracing.md:1276-1305]. The Windows
-    // SDK's d3d12.h (10.0.28000) has no OPTIONS22 yet: number and struct from the Agility SDK 1.621.0's d3d12.h:2774, :3351-3357.
+    // Opacity micromaps are ray tier 1.2's. RENODX_TW_TEST_NO_MICROMAPS=1: as a card without them that sorts (Intel's Arc B).
+    const bool takes_micromaps = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2 && GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_MICROMAPS", nullptr, 0) == 0;
+    // Whether the driver really sorts at MaybeReorderThread, which may do nothing: a question of its own, not the tier's [DirectX-Specs
+    // d3d/Raytracing.md:1273-1305]. The Windows SDK's d3d12.h (10.0.28000) has no OPTIONS22 yet: number and struct from the Agility SDK
+    // 1.621.0's d3d12.h:2774, :3351-3357.
     struct {
       BOOL ShaderExecutionReorderingActuallyReorders;
       BOOL CreateByteOffsetViewsSupported;
       UINT Max1DDispatchSize;
       UINT Max1DDispatchMeshSize;
     } options22 = {};
-    reorders_ = dxr12_ && SUCCEEDED(device_->CheckFeatureSupport(static_cast<D3D12_FEATURE>(65), &options22, sizeof(options22)))
-                && options22.ShaderExecutionReorderingActuallyReorders != FALSE;
+    const bool sorts = SUCCEEDED(device_->CheckFeatureSupport(static_cast<D3D12_FEATURE>(65), &options22, sizeof(options22)))
+                       && options22.ShaderExecutionReorderingActuallyReorders != FALSE;
+    // The shader model 6.9 builds on any vendor's GPU that has micromaps or sorts (ATN 11-27, O11 b: Experimental and untested on AMD /
+    // Intel); else the DXR 1.1 path the harness's no_dxr12 modes run. Without micromaps the driver must ignore the ray queries' flag for
+    // them [hlsl-specs 0024-opacity-micromaps.md "Runtime Additions"], so a card that only sorts runs the same builds [OURS OP-652: also with
+    // Path Tracing's sorting row off, which can be moved at any time: both sets would cost twice the programs].
+    dxr12_ = (takes_micromaps || sorts)
+             && GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0
+             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
+             && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9
+             // The masks' samplers out of the heap [spec: HLSL_SM_6_6_DynamicResources.md "Device Capability"].
+             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &binding, sizeof(binding)))
+             && binding.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+    micromaps_ = dxr12_ && takes_micromaps;
+    reorders_ = dxr12_ && sorts;
     // SHaRC's shaders: 64-bit atomics on its buffers (shader model 6.6) and 16-bit types.
     D3D12_FEATURE_DATA_SHADER_MODEL sharc_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_6};
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 sharc_int64 = {};
@@ -1596,7 +1603,7 @@ class RtScene12 {
         }
         return MakeClusterRoom(&made) && UseClusterRoom(&made);
       };
-      allow_micromaps(dxr12_ && bake_micromaps_);
+      allow_micromaps(micromaps_ && bake_micromaps_);
       clusters_ = size_clusters();
       if (!clusters_ && cluster_limit_ > CLUSTER_TIERS[2]) {
         cluster_limit_ = CLUSTER_TIERS[2];
@@ -2171,7 +2178,7 @@ class RtScene12 {
       }
 #endif
 #if defined(RENODX_OMM_SDK)
-      if (dxr12_ && bake_micromaps_) {
+      if (micromaps_ && bake_micromaps_) {
         add_ahead(RT_OMM_UVS);
         add_ahead(RT_OMM_MASK);
       }
@@ -2188,7 +2195,7 @@ class RtScene12 {
     // Beside them the sky map's bake, whose root signature is its own (one that fails: EnsureSkyMap tries again and says so).
     const std::future<bool> sky_programs = std::async(std::launch::async, [this] { return MakeSkyPrograms(); });
     make_ahead();
-    // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
+    // The shader model 6.9 builds, whose ray queries use the micromaps; else (or when they fail) DXR 1.1's.
     const bool dxr12_reported = dxr12_;
     dxr12_ = dxr12_ && MakePso(std::data(RT_TRACE_OMM), std::size(RT_TRACE_OMM), &trace_pipeline_)
              && MakePso(std::data(RT_TRACE_AO_HIT_OMM), std::size(RT_TRACE_AO_HIT_OMM), &trace_ao_hit_pipeline_)
@@ -2213,6 +2220,7 @@ class RtScene12 {
 #endif
       material_twins_.clear();
       sorted_twins_.clear();
+      micromaps_ = false;  // the DXR 1.1 builds' ray queries don't say its flag
       reorders_ = false;
       if (dxr12_reported) {
         make_ahead();  // the DXR 1.1 builds of all of them
@@ -2780,7 +2788,7 @@ class RtScene12 {
 #endif
     std::string gpu_baker = "no micromaps";
 #if defined(RENODX_OMM_SDK)
-    if (dxr12_ && bake_micromaps_) {
+    if (micromaps_ && bake_micromaps_) {
       gpu_baker = MakePso(std::data(RT_OMM_UVS), std::size(RT_OMM_UVS), &omm_gpu_.clamp) ? std::string() : "rt_omm_uvs";
       MakePso(std::data(RT_OMM_MASK), std::size(RT_OMM_MASK), &omm_mask_pipeline_);  // none: no mask reaches the CPU baker (ReadMasks)
     }
@@ -2839,7 +2847,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(uvs_.Get(), nullptr, &uvs_written, Descriptor(UVS_WRITTEN));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &uvs_written, Descriptor(UNUSED_U5));
     WriteNullPathDescriptors();
-    status_ = std::format("Ray tracing ready ({}{}{}; {}{})", dxr12_ ? "DXR 1.2: opacity micromaps" : "DXR 1.1",
+    status_ = std::format("Ray tracing ready ({}{}{}; {}{})", micromaps_ ? "DXR 1.2: opacity micromaps" : (dxr12_ ? "shader model 6.9" : "DXR 1.1"),
                           std::string(reorders_ ? ", shader execution reordering" : (dxr12_ ? ", the driver sorts no rays" : "")) + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: " + sharc_failed_))
                               + (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
 #if defined(RENODX_REGIR) && defined(RENODX_SHARC)
@@ -2852,9 +2860,9 @@ class RtScene12 {
                               + (reuse_compatible_pipeline_ ? "" : ", no Matched ReSTIR Neighbours: its reuse builds failed")
 #endif
                               ,
-                          (dxr12_ && bake_micromaps_) ? (gpu_micromaps_ ? "; leaf micromaps: NVIDIA OMM SDK (CPU, GPU)"
-                                                                        : "; leaf micromaps: NVIDIA OMM SDK (CPU; GPU off: " + gpu_baker + ")")
-                                                      : std::string(),
+                          (micromaps_ && bake_micromaps_) ? (gpu_micromaps_ ? "; leaf micromaps: NVIDIA OMM SDK (CPU, GPU)"
+                                                                            : "; leaf micromaps: NVIDIA OMM SDK (CPU; GPU off: " + gpu_baker + ")")
+                                                          : std::string(),
                           sdk,
                           clusters_ ? std::format("; Mega Geometry: room for {} clusters a frame, up to {} (templates of {} bytes), {} MB",
                                                   cluster_room_, cluster_limit_, template_bytes_,
@@ -3716,6 +3724,9 @@ class RtScene12 {
     return report;
   }
   [[nodiscard]] bool Dxr12() const { return dxr12_; }
+  // What the device can do (settled in Initialize): rt_di_ok's RT_DI_OK_NO_SORTING, RT_DI_OK_NO_MICROMAPS.
+  [[nodiscard]] bool Sorts() const { return reorders_; }
+  [[nodiscard]] bool TakesMicromaps() const { return micromaps_; }
   // The garbage triangles the scene data left out so far (far off; stretched parts: units, grass, cloth; stretched
   // others; with a corner that is no number) and the last capture that had some (its key).
   struct LeftOut {
@@ -5072,7 +5083,7 @@ class RtScene12 {
           .Triangles = triangles,
       };
       D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {};
-      if ((record.flags & MESH_MICROMAPS) != 0) {
+      if ((record.flags & MESH_MICROMAPS) != 0 && micromaps_) {
         ComPtr<ID3D12Resource> inputs;
         uint64_t indices_offset = 0;
         if (!BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + transforms_bytes + vertices_bytes), std::addressof(mesh.micromaps), std::addressof(inputs), &indices_offset,
@@ -5089,7 +5100,7 @@ class RtScene12 {
                     .OmmTriangles = {.pTriangles = &triangles, .pOmmLinkage = &linkage}};
         uploads.push_back(std::move(inputs));
         mesh.baked = true;
-      } else if (bake_unbaked && mesh.foliage && !mesh.thin && record.triangles <= MICROMAP_TRIANGLES && bake_micromaps_ && dxr12_) {
+      } else if (bake_unbaked && mesh.foliage && !mesh.thin && record.triangles <= MICROMAP_TRIANGLES && bake_micromaps_ && micromaps_) {
         if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
           // Its record: UV offset, first triangle, RecordWord, its alpha cut-off (as the rebake reads it).
           std::array<uint32_t, 4> placement = {};
@@ -5159,7 +5170,7 @@ class RtScene12 {
       }
       set.descs.resize(record.clusters);
       std::memcpy(set.descs.data(), chunk.data() + sizeof(record), uint64_t{record.clusters} * 16);
-      if ((record.flags & SET_MICROMAPS) != 0 && !TestNoSetMicromaps()
+      if ((record.flags & SET_MICROMAPS) != 0 && micromaps_ && !TestNoSetMicromaps()
           && !BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + (uint64_t{record.clusters} * 16)), std::addressof(set.micromaps), std::addressof(set.micromap_inputs),
                                      &set.micromap_indices, LOAD_KEPT, &uploads)) {
         *why = "a cluster set's micromaps could not be built";
@@ -21360,7 +21371,7 @@ class RtScene12 {
       for (auto& [key, set] : sets_) set.micromaps_tried = false;
     }
     // Templates off (R-058): none, a set's micromaps feed only its templates.
-    size_t set_micromap_room = (cluster_micromaps_ && bake_micromaps_ && dxr12_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0 && !templates_off
+    size_t set_micromap_room = (cluster_micromaps_ && bake_micromaps_ && micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0 && !templates_off
                                 && !TestNoSetMicromaps())
                                    ? std::min<size_t>((gpu_bakes ? MICROMAP_GPU_BAKES : 0u) + SET_MICROMAP_READS,
                                                       MICROMAP_BAKES - std::min(MICROMAP_BAKES, MicromapsUnderWay()))
@@ -22214,7 +22225,7 @@ class RtScene12 {
     // Micromaps baked, or a waiting mesh whose mask is whole by now, in a still view (no capture, no compact draw): the part below
     // runs for them all the same, as RTXPT takes its bake queue up every frame [OmmBuildQueue.cpp:723-741], with one row of vertices
     // nothing reads (the buffer's states stay those of a request with captures).
-    const bool micromap_work = dxr12_ && (!micromaps_baked_.empty() || !micromap_links_.empty()
+    const bool micromap_work = micromaps_ && (!micromaps_baked_.empty() || !micromap_links_.empty()
                                           || (bake_micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0
                                               && std::ranges::any_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MaskBakes(waiting.mask); })));
     if (micromap_work) vertex_end = std::max(vertex_end, 1u);
@@ -22632,7 +22643,7 @@ class RtScene12 {
       // rows read: that slot's next trace): their arrays built now from the bakes'
       // upload buffers (none when every triangle has a special index), their BLASes again below.
       std::vector<MicromapArray> micromap_arrays;
-      if (dxr12_ && !micromaps_baked_.empty()) {
+      if (micromaps_ && !micromaps_baked_.empty()) {
         std::vector<D3D12_RAYTRACING_OPACITY_MICROMAP_ARRAY_DESC> array_descs(micromaps_baked_.size());
         std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> array_builds;
         uint64_t array_scratch = 0;
@@ -22823,7 +22834,7 @@ class RtScene12 {
       // positions copied), without room `kept`: it waits at the queue's back (build order [OURS-4]), whatever RT_MICROMAPS
       // (a player who turns Opacity Micromaps on gets every mesh baked: RTXPT queues all when baking starts).
       std::vector<MicromapRead> micromap_reads = std::move(set_micromap_reads);
-      leaf_micromaps_ = bake_micromaps_ && dxr12_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0;
+      leaf_micromaps_ = bake_micromaps_ && micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0;
       size_t micromap_room = leaf_micromaps_
                                  ? MICROMAP_BAKES - std::min(MICROMAP_BAKES, MicromapsUnderWay())
                                  : 0u;
@@ -22934,7 +22945,7 @@ class RtScene12 {
             built_placed.back().surface = shared.rt_capture_surfaces[index];
           }
         }
-        if (const uint32_t mask = shared.rt_capture_slices[index]; placement.masked && !mesh.thin && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES
+        if (const uint32_t mask = shared.rt_capture_slices[index]; placement.masked && !mesh.thin && bake_micromaps_ && micromaps_ && mesh.triangles <= MICROMAP_TRIANGLES
                                                                    && MayBake(mask)
                                                                    && (micromap_room != 0 || !defer_drop)) {
           const bool bakes_now = micromap_room != 0 && MaskBakes(mask);
@@ -26610,7 +26621,7 @@ class RtScene12 {
     const char* drawn_grass_word = (drawn_grass_version != nullptr) ? (drawn_grass_refitted ? "refitted" : "rebuilt") : "none";
     status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (drawn grass {}; terrain {:.2f}, grass and leaves {:.2f}; {}) | {} meshes ({} new, {} "
                           "micromaps, {} MB), {} + {} placed instances ({} with those kept){}, {:.1f} M triangles",
-                          dxr12_ ? "DXR 1.2" : "DXR 1.1", denoisers, static_cast<double>(dynamic_built ? dynamic_triangles : 0u) / 1.0e6, drawn_grass_word,
+                          micromaps_ ? "DXR 1.2" : (dxr12_ ? "shader model 6.9" : "DXR 1.1"), denoisers, static_cast<double>(dynamic_built ? dynamic_triangles : 0u) / 1.0e6, drawn_grass_word,
                           static_cast<double>(dynamic_built ? terrain_triangles : 0u) / 1.0e6,
                           static_cast<double>(dynamic_built ? grass_triangles : 0u) / 1.0e6,
                           units_clustered ? std::format("{} clusters ({} from templates), {} compact draws of {} sets", clusters_built, templated_built,
@@ -27946,7 +27957,7 @@ class RtScene12 {
 
   // Whether a placed alpha-tested mesh's BLAS is built so that an instance may leave its micromaps out: only while the hits read materials, which
   // say what fades ("may result in some reductions in traversal performance", DirectX-Specs Raytracing.md:4218).
-  [[nodiscard]] bool OmmsOff(bool placed_cut_out) const { return placed_cut_out && dxr12_ && hit_materials_.Made(); }
+  [[nodiscard]] bool OmmsOff(bool placed_cut_out) const { return placed_cut_out && micromaps_ && hit_materials_.Made(); }
 
   // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid.
   static UINT InstanceMask(const Mesh& mesh) {
@@ -28075,7 +28086,7 @@ class RtScene12 {
   }
   // A ray generation shader of the scene's root signature (rt_ray_generation.hpp).
   ComPtr<ID3D12StateObject> MakeRayGeneration(std::span<const unsigned char> code, const wchar_t* name, uint8_t* record, HRESULT* result = nullptr) {
-    ComPtr<ID3D12StateObject> made = dlaa_helper::MakeRayGeneration(device_.Get(), root_signature_.Get(), dxr12_, code, name, record, result);
+    ComPtr<ID3D12StateObject> made = dlaa_helper::MakeRayGeneration(device_.Get(), root_signature_.Get(), code, name, record, result);
 #if defined(RENODX_RECORDER)
     if (made) {
       KeepCode(made.Get(), code.data(), code.size());
@@ -30787,7 +30798,8 @@ class RtScene12 {
   LoadWaits load_waits_ = {};
   LoadWaits input_waits_ = {};  // StageRequests', beside it
 #endif
-  bool dxr12_ = false;
+  bool dxr12_ = false;      // the shader model 6.9 builds run
+  bool micromaps_ = false;  // the device takes opacity micromaps (ray tier 1.2)
   bool shader_model_6_6_ = false;
   bool sharc_supported_ = false;  // SHaRC's shader model, 64-bit and 16-bit types
   bool warp_ = false;  // WARP (the harness's CPU runs): rt_place's MODE_FILL after the write

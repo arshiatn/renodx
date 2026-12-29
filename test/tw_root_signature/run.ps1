@@ -1,8 +1,8 @@
-# Are the helper's root signatures packed by the D3D12 core that made the device (tests.cpp)? Two steps:
-#   -Step build    the test, five planted faults and the lab word's own rows (in a build slot)
-#   -Step card     seven programs, under 1 s each: they make a device and send it no work. One shared ticket of the maintainer's GPU lock.
-# Without -Step: both. -Core: the Agility SDK 1.621.0's D3D12Core.dll. -Out: the programs' folder.
-param([ValidateSet('', 'build', 'card')][string]$Step = '', [string]$Out = '',
+# Are the helper's root signatures packed by the D3D12 core that made the device, and what does its ray pipeline ask for (tests.cpp)? Two steps:
+#   -Step build    the test, six planted faults and the lab word's own rows (in a build slot)
+#   -Step card     eight programs, under 1 s each: they make a device and send it no work. One shared ticket of the maintainer's GPU lock.
+# Without -Step: both. -Core: the Agility SDK 1.621.0's D3D12Core.dll. -Bin: dxc.exe's folder. -Out: the programs' folder.
+param([ValidateSet('', 'build', 'card')][string]$Step = '', [string]$Out = '', [string]$Bin = '',
       [string]$Core = 'D:\Dev\renodx\build\downloads\agility\1.621.0\extracted\build\native\bin\x64\D3D12Core.dll')
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -10,7 +10,9 @@ $helper = Join-Path $repoRoot 'src\games\twattila\dlaa_helper'
 if ($Out -eq '') { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_root_signature') (Split-Path -Leaf $repoRoot) }
 New-Item -ItemType Directory -Force -Path (Join-Path $Out 'D3D12') | Out-Null
 
-# Each fault: its file, the text it changes there, the text in its place, the rows that must be red.
+if ($Bin -eq '') { $Bin = Join-Path $repoRoot 'bin' }
+
+# Each fault: its file, the text it changes there, the text in its place, the rows that must be red. No file: a lab word of the product's.
 $query = 'if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(core.GetAddressOf())))) {'
 $export = 'D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, packed.ReleaseAndGetAddressOf(), words.ReleaseAndGetAddressOf())'
 $create = 'result = device->CreateRootSignature('
@@ -22,10 +24,13 @@ $plants = [ordered]@{
   other_device = @('root_signature.hpp', $create, 'result = other_device->CreateRootSignature(', @('R3'))
   place_back = @('fg_d3d12.hpp', 'MakeRootSignature(device_.Get(), root_desc, ui_signature_.GetAddressOf())',
     'D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr)', @('R7'))
+  pipeline_flag = @('', '/DCONTROL_PIPELINE_MICROMAPS', '', @('P1'))
 }
 
 if ($Step -in '', 'build') {
   if (-not (Test-Path -LiteralPath (Join-Path $Out 'D3D12\D3D12Core.dll'))) { Copy-Item -LiteralPath $Core -Destination (Join-Path $Out 'D3D12') }
+  & (Join-Path $Bin 'dxc.exe') -nologo -T lib_6_5 -Fo (Join-Path $Out 'ray_generation.cso') (Join-Path $PSScriptRoot 'ray_generation.hlsl')
+  if ($LASTEXITCODE -ne 0) { throw 'Root signature test: ray_generation.hlsl failed' }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $Out
@@ -39,6 +44,10 @@ if ($Step -in '', 'build') {
   & $compile 'both_ways' $helper @('/DCONTROL_ROOT_SIGNATURE_BOTH_WAYS')
   foreach ($name in $plants.Keys) {
     $file, $from, $to, $null = $plants[$name]
+    if ($file -eq '') {
+      & $compile "plant_$name" $helper @($from)
+      continue
+    }
     $folder = Join-Path $Out "plant_$name"
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
     Get-ChildItem -LiteralPath $helper -File | Where-Object Extension -in '.hpp', '.cpp' | Copy-Item -Destination $folder -Force
@@ -62,7 +71,8 @@ if ($Step -in '', 'card') {
     }
     foreach ($name in @('plain', 'both_ways') + @($plants.Keys | ForEach-Object { "plant_$_" })) {
       $planted = $name -like 'plant_*'
-      $lines = @(& (Join-Path $Out "$name.exe") $(if ($planted) { Join-Path $Out $name } else { $helper }))
+      $sources = if ($planted -and $plants[$name.Substring(6)][0] -ne '') { Join-Path $Out $name } else { $helper }
+      $lines = @(& (Join-Path $Out "$name.exe") $sources (Join-Path $Out 'ray_generation.cso'))
       $code = $LASTEXITCODE
       "=== $name (exit $code)"
       $lines
