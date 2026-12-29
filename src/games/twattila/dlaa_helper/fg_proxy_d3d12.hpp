@@ -285,8 +285,9 @@ class ProxyFrameGeneration12 {
         const ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12 presents = {.header = {.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12}};
         return fsr_.Dispatch(&fsr_chain_, &presents.header);
       });
-      // Not taken: the chain goes (its last reference waits for its presents) and the next present makes a new one.
-      if (waited != FFX_API_RETURN_OK) {
+      // Not taken, or the device removed (AMD's fences then read all ones: no wait, and its thread can still hold the picture): the chain
+      // goes, and that thread with it; the next present makes a new one.
+      if (waited != FFX_API_RETURN_OK || Lost()) {
         DestroyChain();
       }
     }
@@ -461,8 +462,9 @@ class ProxyFrameGeneration12 {
     if (backend_ == dlaa_bridge::FG_BACKEND_FSR) {
       // Every frame: a registered picture lies over all frames, also while nothing is generated [AMD: frame-interpolation-api.md "UI
       // Composition"], so a menu takes it back. Without AMD's own copy, whose lack of memory it does not tell: its frames read this picture
-      // until their composition is done ["Resource Lifetime"]. The next present has this queue wait for that (FrameInterpolationSwapchainDX12.cpp
-      // :2187-2190), so the frame after the next may write it again: two pictures, as AMD's sample has them (fsrapirendermodule.cpp:1999).
+      // until their composition is done ["Resource Lifetime"]. The next present waits for that [frame-interpolation-swap-chain.md "Backbuffer
+      // Count"; the published chain has this queue wait: FrameInterpolationSwapchainDX12.cpp:2187-2190], so the frame after the next may write
+      // it again: two pictures, as AMD's sample has them (fsrapirendermodule.cpp:1999).
       const ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 hud = {
           .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12},
           .uiResource = (layered ? ffxApiGetResourceDX12(hud_picture, FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{}),

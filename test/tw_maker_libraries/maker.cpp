@@ -31,6 +31,12 @@ void ThrowWhereAsked() {
   if (maker.throws) throw 1;
 }
 
+ULONG WatchedReferences() {
+  if (maker.watched == nullptr) return 0;
+  maker.watched->AddRef();
+  return maker.watched->Release();
+}
+
 }  // namespace
 
 extern "C" {
@@ -66,6 +72,7 @@ __declspec(dllexport) ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxC
 
 __declspec(dllexport) ffxReturnCode_t ffxDestroyContext(ffxContext* context, const ffxAllocationCallbacks*) {
   *context = nullptr;
+  maker.references_at_end = WatchedReferences();
   ThrowWhereAsked();
   return FFX_API_RETURN_OK;
 }
@@ -114,7 +121,10 @@ __declspec(dllexport) ffxReturnCode_t ffxDispatch(ffxContext*, const ffxDispatch
     return FFX_API_RETURN_OK;
   }
   ThrowWhereAsked();
-  if (desc->type == FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12 && maker.hud == nullptr) ++maker.waits;
+  if (desc->type == FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12 && maker.hud == nullptr) {
+    ++maker.waits;
+    maker.references_at_wait = WatchedReferences();
+  }
   return FFX_API_RETURN_OK;
 }
 

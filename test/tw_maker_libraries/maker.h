@@ -28,6 +28,9 @@ struct Maker {
   uint32_t hud_state = 0;
   uint32_t huds = 0;
   uint32_t waits = 0;  // for its presents, with an empty picture registered
+  ID3D12Resource* watched = nullptr;  // set by the test, which holds a reference
+  ULONG references_at_wait = 0;       // of it, at the last wait
+  ULONG references_at_end = 0;        // of it, as the last of AMD's contexts went
   bool hudless = false;  // the last frame's HUDLessColor
   uint32_t (*generate)() = nullptr;  // the call back, as AMD's present calls it: its answer
 

@@ -19,10 +19,12 @@
 //    wait for its presents: the chain is made anew.
 // G7 no memory for the second picture (RENODX_TW_TEST_FG_HUD_PICTURE_REFUSED): the HUD-less image, no picture registered, the chain's own
 //    picture is the frame, and the menu's line says it.
+// G8 the device removed, then a set without frame generation: AMD's chain goes, and its thread with it, before the pictures.
 // Planted faults (run.ps1 -Overlay, -Defines), each must be red: the motion not copied (U1), CONTROL_XESS_FLAGS_DIFFER (X1), Configure
 // without FfxCaught (G6), three pictures (G1), the layer left out (G2), the frame in the chain in place of the HUD-less image (G2), the HUD's
 // picture named in another state (G2), the motion's scale left at 0 (U1), the same HUD picture each frame (G2), AMD's double buffering asked
-// for (G2), no wait before the pictures go (G5), the refusal overlooked (G7), the wait's throw passed over (G6).
+// for (G2), no wait before the pictures go (G5), the pictures let go in front of the wait (G5), the refusal overlooked (G7), the wait's
+// throw passed over (G6), the chain kept on a removed device (G8).
 // tests.exe [child <u | x | g>]: exit code = the parts that failed as bits (u 1, x 2, g 4), 16 not run.
 #include <windows.h>
 #include <d3d12.h>
@@ -494,9 +496,13 @@ void Generation() {
   present(1);
   const bool registered = maker->hud != nullptr;
   const uint32_t waits = maker->waits;
+  const ComPtr<ID3D12Resource> watched = maker->hud;
+  maker->watched = watched.Get();
   shared->fg_hud_alpha = 0;
   REQUIRE(generation->Open(*shared, bridge_api::VERSION));
-  Check(registered && maker->hud == nullptr && maker->waits == waits + 1, "G5 the picture is taken back and AMD's presents are waited for before it goes");
+  Check(registered && maker->hud == nullptr && maker->waits == waits + 1 && maker->references_at_wait == 2,
+        "G5 the picture is taken back and AMD's presents are waited for before it goes: " + std::to_string(maker->references_at_wait) + " references at the wait (2)");
+  maker->watched = nullptr;
   present(2);
   Check(maker->hud == nullptr && maker->hudless, "G5 without the opacity: the HUD-less image, no picture");
   presented_is(frame, "G5 the chain's own picture is the frame");
@@ -524,6 +530,21 @@ void Generation() {
   generation.reset();
   Check(true, "G6 both ends came back");
   maker->throws = false;
+  generation = std::make_unique<helper::ProxyFrameGeneration12>();
+  REQUIRE_START(*generation, addon.adapter.Get(), Folder(), bridge_api::FG_BACKEND_FSR, true);
+  REQUIRE(generation->Open(*shared, bridge_api::VERSION));
+  present(1);
+  const ComPtr<ID3D12Resource> held = maker->hud;
+  maker->watched = held.Get();
+  maker->references_at_end = 0;
+  ComPtr<ID3D12Device5> device;
+  REQUIRE(SUCCEEDED(maker->queue->GetDevice(IID_PPV_ARGS(&device))));
+  device->RemoveDevice();
+  generation->Close();
+  Check(held != nullptr && maker->references_at_end == 2,
+        "G8 the device removed: AMD's chain goes before the picture: " + std::to_string(maker->references_at_end) + " references at its end (2)");
+  maker->watched = nullptr;
+  generation.reset();
   DestroyWindow(window);
 }
 
