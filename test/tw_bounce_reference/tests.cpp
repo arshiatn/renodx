@@ -101,6 +101,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "../../src/games/twattila/light_bounce.h"
 
 using Microsoft::WRL::ComPtr;
@@ -420,6 +421,7 @@ using Views = std::vector<std::pair<UINT, ID3D11ShaderResourceView*>>;
 void Draw(ID3D11PixelShader* shader, const std::vector<ID3D11RenderTargetView*>& targets, const Views& views, UINT width, UINT height,
           ID3D11BlendState* blend = nullptr) {
   if (compile_only) return;
+  tw_test::EndIfAsked([] { context->Flush(); });
   std::array<ID3D11ShaderResourceView*, 64> none = {};
   context->PSSetShaderResources(0, static_cast<UINT>(none.size()), none.data());
   context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);

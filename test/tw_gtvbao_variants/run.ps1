@@ -5,10 +5,12 @@
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Direction: tests.cpp --direction instead (the pass's surface direction against NVIDIA's own text; -Base isn't used).
 # -Flat: tests.cpp --flat instead (open ground, a wall and a kerb under NVIDIA's bias; -Base isn't used).
+# -LimitMinutes: the program is asked to end after it.
 # -OutDir: where the program is built and run. -Step build / run: one half (the build queue's part, the GPU lock's part).
 param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$NoLock, [switch]$Direction, [switch]$Flat, [string]$OutDir = '',
-      [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
+      [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [double]$LimitMinutes = 10)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_variants'
 # Test programs only in the maintainer's excluded folder, one a worktree.
@@ -45,13 +47,13 @@ if ($NoLock) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_gtvbao_variants (GPU)' -Kind 'shared' -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_gtvbao_variants (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 2 -NeedRamGb 3 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
   $ErrorActionPreference = 'Continue'
-  & (Join-Path $testBuild 'gtvbao_variants.exe') $repairRoot $baseCopies $Png @mode 2>&1 | ForEach-Object { "$_" } |
+  Invoke-OnCard (Join-Path $testBuild 'gtvbao_variants.exe') (@($repairRoot, $baseCopies, $Png) + $mode) -Minutes $LimitMinutes -NoLock |
     Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO variants test failed' }
 } finally {

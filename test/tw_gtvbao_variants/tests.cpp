@@ -65,6 +65,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 namespace attila {
 #include "src/games/twattila/shared.h"
@@ -359,6 +360,7 @@ class Pass {
 
   // Frame `frame`'s AO into `values` (W x H; `scale` 2: at half size, in the corner; 4 / 3: at 3/4).
   void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values, float scale = 1.f) {
+    tw_test::EndIfAsked();  // the frame before this one was read back
     attila::ShaderInjectData injection = rows;
     injection.ssao_auto_thickness = auto_thickness ? 1.f : 0.f;
     injection.ssao_frame = static_cast<float>(frame);
