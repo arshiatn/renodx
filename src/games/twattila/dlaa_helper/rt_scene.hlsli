@@ -1735,6 +1735,7 @@ static const uint DIM_GI_PERMUTE = 43u << 12;
 // PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
 static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
 // 45u << 12: RT AO at Half Resolution (NVIDIA)'s rays (rt_ao_half.hlsl DIM_AO_HALF, ray x 2 + 0 / 1), declared there.
+// 50u << 12 and 62u << 12: AMD FSR Ray Regeneration's leaves and its shine colour's noise (rt_rrg_pack.hlsl), declared there.
 // ReSTIR GI's passes in RTXDI's form (rt_gi_bridge.hlsli GiSampler; Pcg4d lane .y).
 static const uint DIM_GI_TEMPORAL = 46u << 12;  // rt_gi_temporal
 static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial

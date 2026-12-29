@@ -7,7 +7,7 @@
 // is needed: AMD's denoiser is not loaded. Rows (a group each, `groups` picks some):
 // bindings: the registers rt_rrg_constants.h promises the host; no finite test on a result a compiler may take for a number.
 // normals: every code, the axes, random ones: AMD's encoder's bits; AMD's decoder back.
-// guides: roughness (G-buffer's and lobes'), albedos. signals: distances, light, occlusion. extremes: bad values in each input.
+// guides: roughness (G-buffer's and lobes'), albedos. shine: the shine colour's noise. signals: distances, light, occlusion. extremes: bad values in each input.
 // scene: depth, motion, AMD's position from the host's matrices, last frame's depth, the jitter; the host's own faults must
 // fail there (CONTROL lines); AMD's view along -z; small: its short form, the mutants'. campaign: the same picture in units of 25 m. smoke, reflect, finish, check: their rows' names.
 // material (R-2757): a reflections' light with its material: divided in the pack by the stored specular albedo, at least 0.01, multiplied
@@ -126,6 +126,22 @@ struct Packed {
   std::vector<Half4> second_light;
 };
 
+// rt_scene.hlsli's Random once more: pcg4d of (x, y, frame, dimension), its lane .y.
+float Random(uint32_t x, uint32_t y, uint32_t frame, uint32_t dimension) {
+  std::array<uint32_t, 4> v = {x, y, frame, dimension};
+  for (uint32_t& lane : v) lane = lane * 1664525u + 1013904223u;
+  const auto mix = [&] {
+    v[0] += v[1] * v[3];
+    v[1] += v[2] * v[0];
+    v[2] += v[0] * v[1];
+    v[3] += v[1] * v[2];
+  };
+  mix();
+  for (uint32_t& lane : v) lane ^= lane >> 16;
+  mix();
+  return static_cast<float>(v[1] >> 8) * (1.f / 16777216.f);
+}
+
 Inputs Flat(uint32_t width, uint32_t height, uint32_t scale = 1) {
   Inputs inputs = {.width = width, .height = height, .scale = scale};
   inputs.positions.assign(inputs.Pixels(), {0.f, 0.f, 10.f, 10.f});
@@ -232,6 +248,12 @@ class Suite {
     const Texture motion = plane(inputs.motion, inputs.width, inputs.height);
     const Texture first = plane(inputs.first, out.width, out.height);
     const Texture second = plane(inputs.second, out.width, out.height);
+    // The sample's random number, ours: DIM_RRG_ALBEDO.
+    std::vector<Float4> rolls(inputs.Texels());
+    for (size_t index = 0; index < rolls.size(); ++index) {
+      rolls[index][0] = Random(static_cast<uint32_t>(index % out.width), static_cast<uint32_t>(index / out.width), constants.frame, 62u << 12);
+    }
+    const Texture roll = plane(rolls, out.width, out.height);
     const Texture f0 = inputs.f0.empty() ? Texture{} : plane(inputs.f0, inputs.width, inputs.height);
     // The formats the host gives (denoiserconfig.json's).
     const std::array<DXGI_FORMAT, 7> formats = {DXGI_FORMAT_R32_FLOAT,
@@ -241,7 +263,7 @@ class Suite {
                                                 DXGI_FORMAT_R10G10B10A2_UNORM,
                                                 (place == TRACE) ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT,
                                                 (place == TORCHES) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8_UNORM};
-    Bindings bindings = {{"t1", &positions}, {"t2", &sun_texture}, {"t40", &normals}, {"t41", &roughness}, {"t42", &diffuse}, {"t43", &specular}, {"t44", &motion}, {"t45", &first}, {"t46", &second}};
+    Bindings bindings = {{"t1", &positions}, {"t2", &sun_texture}, {"t40", &normals}, {"t41", &roughness}, {"t42", &diffuse}, {"t43", &specular}, {"t44", &motion}, {"t45", &first}, {"t46", &second}, {"t49", &roll}};
     if (!inputs.f0.empty()) bindings["t47"] = &f0;
     for (size_t index = 0; index < out.textures.size(); ++index) {
       out.textures[index] = card.Make(out.width, out.height, formats[index]);
@@ -420,6 +442,7 @@ void TestGuides(Suite& suite) {
       const bool squared = (kind & 2u) != 0;
       RrgConstants constants = FlatConstants(inputs, place);
       constants.flags |= (lobe_guide ? RRG_LOBE_GUIDE : 0u) | (squared ? RRG_SQUARED_LOBE : 0u);
+      constants.frame = 1234;
       const Packed ours = suite.Pack(suite.pack[place], place, inputs, constants);
       // The formulas of rr_specular.hlsli once more, in double.
       double worst = 0.0;
@@ -459,14 +482,49 @@ void TestGuides(Suite& suite) {
       if (place == TRACE || place == BOUNCE) Row(rough == 0, "roughness", "%s: %zu texels differ from the sample's", PLACES[place], rough);
       const Suite::Decoded decoded = suite.Decode(ours);
       double albedo_error = 0.0;
+      double shine_error = 0.0;
       for (size_t index = 0; index < inputs.Pixels(); ++index) {
         for (size_t k = 0; k < 3; ++k) {
-          albedo_error = std::max({albedo_error, std::abs(static_cast<double>(decoded.diffuse[index][k]) - inputs.diffuse[index][k]), std::abs(static_cast<double>(decoded.specular_material[index][k]) - inputs.specular[index][k])});
+          albedo_error = std::max(albedo_error, std::abs(static_cast<double>(decoded.diffuse[index][k]) - inputs.diffuse[index][k]));
+          shine_error = std::max(shine_error, std::abs(static_cast<double>(decoded.specular_material[index][k]) - inputs.specular[index][k]));
         }
       }
-      // sqrt in 1023 steps, squared again: 2 x sqrt x half a step, at most 1 / 1023.
-      Row(albedo_error <= 1.2 / 1023.0, "specular albedo", "%s: AMD's Square gives both albedos back within %.5f", PLACES[place], albedo_error);
+      // sqrt in 1023 steps, squared again: 2 x sqrt x half a step, at most 1 / 1023; the shine colour's noise adds up to 1 / 1024.
+      Row(albedo_error <= 1.2 / 1023.0 && shine_error <= 1.2 / 1023.0 + ((place == REFLECT) ? 0.0 : 1.0 / 1024.0), "specular albedo",
+          "%s: AMD's Square gives the matte colour back within %.5f, the shine colour within %.5f", PLACES[place], albedo_error, shine_error);
     }
+  }
+}
+
+// The shine colour's noise: 64 colours, each on 4,096 pixels, come back on the average where the steps alone are up to .00096 off,
+// and two frames differ. The reflections, whose light is divided by the stored steps, have none.
+void TestShineNoise(Suite& suite) {
+  Inputs inputs = Flat(512, 512);
+  const auto colour = [](size_t index) { return 0.01f + (0.98f * static_cast<float>((index / 512 / 64 * 8) + (index % 512 / 64)) / 63.f); };
+  for (size_t index = 0; index < inputs.Pixels(); ++index) inputs.specular[index] = {colour(index), colour(index), colour(index), 0.f};
+  for (size_t place = 0; place < PLACES.size(); ++place) {
+    RrgConstants constants = FlatConstants(inputs, place);
+    constants.frame = 77;
+    const Packed first = suite.Pack(suite.pack[place], place, inputs, constants);
+    constants.frame = 78;
+    const Packed second = suite.Pack(suite.pack[place], place, inputs, constants);
+    std::array<double, 64> sums = {};
+    size_t changed = 0;
+    size_t torn = 0;
+    for (size_t index = 0; index < inputs.Pixels(); ++index) {
+      const double root = static_cast<double>(first.specular[index] & 1023u) / 1023.0;
+      sums[(index / 512 / 64 * 8) + (index % 512 / 64)] += root * root / 4096.0;
+      changed += (first.specular[index] != second.specular[index]) ? 1 : 0;
+      torn += ((first.specular[index] & 1023u) != ((first.specular[index] >> 10) & 1023u)) ? 1 : 0;
+    }
+    double worst = 0.0;
+    for (size_t index = 0; index < sums.size(); ++index) worst = std::max(worst, std::abs(sums[index] - (0.01 + (0.98 * static_cast<double>(index) / 63.0))));
+    if (place == REFLECT) {
+      Row(changed == 0, "shine noise", "%s: %zu texels of two frames differ", PLACES[place], changed);
+      continue;
+    }
+    Row(worst <= 0.0002, "shine noise", "%s: the mean of 4,096 pixels at most %.6f off its colour", PLACES[place], worst);
+    Row(torn == 0 && changed > inputs.Pixels() / 4, "shine noise", "%s: %zu of %zu texels differ between two frames, grey stays grey but on %zu", PLACES[place], changed, inputs.Pixels(), torn);
   }
 }
 
@@ -1686,7 +1744,7 @@ void TestCheckerboard(Suite& suite) {
   }
 }
 
-constexpr std::array<std::pair<const char*, void (*)(Suite&)>, 14> GROUPS = {{{"bindings", TestBindings}, {"normals", TestNormals}, {"guides", TestGuides}, {"signals", TestSignals}, {"extremes", TestExtremes}, {"scene", TestScene}, {"campaign", TestCampaign}, {"smoke", TestSmoke}, {"reflect", TestReflect}, {"finish", TestFinish}, {"material", TestMaterial}, {"check", TestCheck}, {"checkerboard", TestCheckerboard}, {"small", TestSmall}}};
+constexpr std::array<std::pair<const char*, void (*)(Suite&)>, 15> GROUPS = {{{"bindings", TestBindings}, {"normals", TestNormals}, {"guides", TestGuides}, {"shine", TestShineNoise}, {"signals", TestSignals}, {"extremes", TestExtremes}, {"scene", TestScene}, {"campaign", TestCampaign}, {"smoke", TestSmoke}, {"reflect", TestReflect}, {"finish", TestFinish}, {"material", TestMaterial}, {"check", TestCheck}, {"checkerboard", TestCheckerboard}, {"small", TestSmall}}};
 
 // Planted faults: a changed shader, and the row of a group that must fail with it. `places`: the builds the group runs.
 struct Mutant {
@@ -1737,9 +1795,17 @@ const std::vector<Mutant> MUTANTS = {
     {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "max(held, sqrt(ReflectAlphaOf(0.f, squared_lobe)))", "held"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "ReflectAlphaOf(0.f, squared_lobe)", "LEAST_REFLECT_ALPHA"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {TRACE}, "sqrt(ReflectAlphaOf(held, squared_lobe))", "held"},
-    {"specular albedo", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "sqrt(HeldShare(guide_specular_albedo[pixel].rgb))", "HeldShare(guide_specular_albedo[pixel].rgb)"},
+    {"specular albedo", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "sqrt(specular_share)", "specular_share"},
     {"diffuse albedo", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "sqrt(HeldShare(guide_diffuse_albedo[pixel].rgb))", "HeldShare(guide_diffuse_albedo[pixel].rgb)"},
     {"specular albedo", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "guide_specular_albedo[pixel]", "guide_diffuse_albedo[pixel]"},
+    // Its noise: behind the root, a number for each colour, WIRING: every frame alike, in the reflections too.
+    {"specular albedo", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "sqrt(saturate(abs(specular_share + dither)))", "saturate(abs(sqrt(specular_share) + dither))"},
+    {"shine noise", "shine", "rt_rrg_pack.hlsl", {TRACE}, "const float dither = lerp(-1.f, 1.f, Random(uint4(id.xy, rrg.frame, DIM_RRG_ALBEDO))) / 1024.f;",
+     "const float3 dither = lerp(-1.f, 1.f, float3(Random(uint4(id.xy, rrg.frame, DIM_RRG_ALBEDO)), Random(uint4(id.xy, rrg.frame, DIM_RRG_ALBEDO + 1u)), Random(uint4(id.xy, rrg.frame, DIM_RRG_ALBEDO + 2u)))) / 1024.f;"},
+    {"shine noise", "shine", "rt_rrg_pack.hlsl", {TORCHES}, "Random(uint4(id.xy, rrg.frame, DIM_RRG_ALBEDO))", "Random(uint4(id.xy, 0u, DIM_RRG_ALBEDO))"},
+    {"shine noise", "shine", "rt_rrg_pack.hlsl", {BOUNCE}, "sqrt(saturate(abs(specular_share + dither)))", "sqrt(specular_share)"},
+    {"specular albedo", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "round(1023.f * sqrt(specular_share)) / 1023.f",
+     "sqrt(saturate(abs(specular_share + lerp(-1.f, 1.f, Random(uint4(id.xy, rrg.frame, DIM_RRG_ALBEDO))) / 1024.f)))"},
     // The signals.
     {"bounce miss", "signals", "rt_rrg_pack.hlsl", {BOUNCE}, "met ? HitMetres(hit) : RRG_FAR", "HitMetres(hit)"},
     {"bounce miss", "signals", "rt_rrg_pack.hlsl", {BOUNCE}, "met ? HitMetres(hit) : RRG_FAR", "met ? HitMetres(hit) : 0.f"},

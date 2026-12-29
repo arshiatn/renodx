@@ -25032,6 +25032,8 @@ class RtScene12 {
     // signal unused for a while gives its memory back.
     bool nrd_sun = false;
     bool nrd_ambient = false;
+    // [AMD: denoising.md:305 advises the occlusion and the matte bounce in one context; ours go into two: the bounce is traced in a
+    // later request and at a size of its own.]
     // AMD FSR Ray Regeneration (R-2413): what it takes of this trace; `rrg_runs`: it denoises this frame's rays, unseen beside NRD or
     // (`rrg_shows`) in its place. The rays are white noise then, for NRD beside it too; the AO keeps
     // NRD's form and reach (`ao_hit_distance`).
