@@ -2207,7 +2207,7 @@ bool MakeWaves(const std::filesystem::path& dumps) {
     if (code.empty()) return false;
     const auto made = made_by_the_game::Make(&game_device, code, reshade::api::pipeline_stage::pixel_shader, hash, {builds::OnInitWater});
     const auto flat = twattila::water_effects::PatchFlatWaves(twattila::screen_space_shadows::WholeLight(hash), *std::ranges::find(WATER, hash, &twattila::water_effects::WaterShader::hash));
-    if (!made.patched[2] || !made.patched[4] || flat.empty() || FAILED(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, water.today.ReleaseAndGetAddressOf()))
+    if (!made.patched[2] || !made.patched[5] || flat.empty() || FAILED(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, water.today.ReleaseAndGetAddressOf()))
         || FAILED(device->CreatePixelShader(flat.data(), flat.size(), nullptr, wave_scene.own[hash].GetAddressOf()))) {
       std::printf("SETUP: %08X as the game gets it is not made (its flat whole-light build %zu bytes)\n", hash, flat.size());
       return false;
