@@ -290,6 +290,7 @@ struct Pending {
 // The draw between the callback and its post callback.
 struct Drawn {
   ID3D11DeviceContext* native = nullptr;
+  uint32_t pixel_shader = 0;
   ID3D11PixelShader* whole_light = nullptr;  // `objects` holds it
   Head head = Head::RIVER;
   uint32_t layer = 0;
