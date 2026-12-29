@@ -404,10 +404,11 @@ void main(uint3 id : SV_DispatchThreadID) {
       const Neighbours neighbours = LoadNeighbours(int2(pixel));
       const float3 surface_normal = SurfaceNormalOf(int2(pixel), position, neighbours);
       const float3 shine_plane = PlaneTrusted(position, surface_normal, neighbours, true) ? surface_normal : 0.f;
-      const float first_roughness = GuideRoughness(saturate(guide_roughness[pixel]));
-      first_alpha = ReflectAlpha(first_roughness);
+      // The bridge's own (PtLobesOf). Not ReflectAlpha: the word it asks, PATH_SQUARED_LOBE, only a reflections request has.
+      const float first_roughness = saturate(guide_roughness[pixel]);
+      first_alpha = first_roughness * first_roughness;
       first_view = saturate(dot(LobeNormal(normal, shine_plane, eye_direction), eye_direction));
-      split = MaterialSplitOf(MaterialBrightness(guide_albedo[pixel].rgb), first_f0, sqrt(first_alpha), LobeShares(first_view, first_alpha));
+      split = MaterialSplitOf(MaterialBrightness(guide_albedo[pixel].rgb), first_f0, first_roughness, LobeShares(first_view, first_alpha));
     }
 #else
     const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
