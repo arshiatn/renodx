@@ -32,7 +32,7 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_
              "RT_SMOKE_TABLE_HEIGHT", "RT_SMOKE_START_ROW", "RT_SMOKE_TORCH_ROW", "RT_SMOKE_ENTRY_ROW", "RT_SMOKE_ROW_WORDS", "RT_SMOKE_ENTRIES",
              # v77's: the two fields of RtPlacement::surface (one holds the word's low 12 bits, the other the rest), sizes, places.
              "ROOM_VERSION", "RT_REFUSED",
-             "MATERIALS_VERSION", "RT_WATER_LOBE_VERSION", "RT_PIECES_VERSION", "RT_PIECES", "RT_FIRST_PIECE", "RT_PIECE_CORNER", "RT_NO_ROWS", "RT_PIECE_TEST_BYTES", "RT_SHARC_FORM_GUIDE", "RT_SHARC_FORM_RTXPT",
+             "MATERIALS_VERSION", "RT_WATER_LOBE_VERSION", "RT_WATER_BENT_VERSION", "RT_PIECES_VERSION", "RT_PIECES", "RT_FIRST_PIECE", "RT_PIECE_CORNER", "RT_NO_ROWS", "RT_PIECE_TEST_BYTES", "RT_SHARC_FORM_GUIDE", "RT_SHARC_FORM_RTXPT",
              "RT_SURFACE_NUMBER", "RT_VALUES_FIRST_SHIFT", "RT_NO_VALUES", "RT_NO_CORNERS", "RT_MATERIALS", "RT_SURFACES",
              "RT_CONSTANT_ROWS", "RT_CONSTANT_ROW_BYTES", "RT_SURFACE_REGISTERS", "RT_VERTEX_VALUE_BYTES", "RT_VERTEX_VALUES",
              "RT_INSTANCE_VALUE_BYTES", "RT_INSTANCE_VALUES", "RT_SURFACE_CONSTANT_BYTES", "RT_MATERIAL_CONSTANT_BYTES", "RT_FRAME_TIME",
@@ -57,7 +57,7 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
                 "LIGHTS_SHORT_RANGE": "lights_in_bounce",
                 "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce",
-                "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce", "LIGHTS_OCCLUSION_NORMAL": "lights_in_bounce", "LIGHTS_WATER_LOBE": "lights_in_bounce",
+                "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce", "LIGHTS_OCCLUSION_NORMAL": "lights_in_bounce", "LIGHTS_WATER_LOBE": "lights_in_bounce", "LIGHTS_WATER_BENT": "lights_in_bounce",
                 "LIGHTS_ONE_RAY": "lights_in_bounce",
                 "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
                 "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce",
