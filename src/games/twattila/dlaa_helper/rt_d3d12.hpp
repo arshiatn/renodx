@@ -171,6 +171,7 @@
 #include "rt_material_draws.h"    // dxc -Fh (build.ps1)
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
 #include "rt_smoke_boxes.h"       // dxc -Fh (build.ps1)
+#include "rt_water_heights.h"     // dxc -Fh (build.ps1)
 #include "rt_own_skies.h"         // dxc -Fh (build.ps1)
 #include "rt_tlas_instances.h"    // dxc -Fh (build.ps1)
 #include "rt_cards.h"             // dxc -Fh (build.ps1)
@@ -2090,7 +2091,7 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SCENE_DATA, RT_SCENE_DATA_MATERIALS, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_OWN_SKIES, RT_SMOKE_BOXES, RT_TLAS_INSTANCES, RT_CACHE_BASES, RT_CARDS, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_SCENE_DATA, RT_SCENE_DATA_MATERIALS, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_OWN_SKIES, RT_SMOKE_BOXES, RT_WATER_HEIGHTS, RT_TLAS_INSTANCES, RT_CACHE_BASES, RT_CARDS, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
                RT_GI_SPATIAL}) {
         add_ahead(code);
       }
@@ -2303,6 +2304,7 @@ class RtScene12 {
         || !MakePso(std::data(RT_SCENE_DATA), std::size(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(std::data(RT_PLACE), std::size(RT_PLACE), &place_pipeline_)
         || !MakePso(std::data(RT_KEPT_BOXES), std::size(RT_KEPT_BOXES), &kept_boxes_pipeline_)
         || !MakePso(std::data(RT_SMOKE_BOXES), std::size(RT_SMOKE_BOXES), &smoke_boxes_pipeline_)
+        || !MakePso(std::data(RT_WATER_HEIGHTS), std::size(RT_WATER_HEIGHTS), &water_heights_pipeline_)
         || !MakePso(std::data(RT_OWN_SKIES), std::size(RT_OWN_SKIES), &own_skies_pipeline_)
         || !MakePso(std::data(RT_TLAS_INSTANCES), std::size(RT_TLAS_INSTANCES), &tlas_instances_pipeline_)
         || !MakePso(std::data(RT_CARDS), std::size(RT_CARDS), &cards_pipeline_)
@@ -4230,6 +4232,8 @@ class RtScene12 {
         buffer("smoke_tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_scratch_); }),
         buffer("units_blas", [](RtScene12* scene) { return std::addressof(scene->units_.blas[0]); }),
         buffer("units_blas_second", [](RtScene12* scene) { return std::addressof(scene->units_.blas[1]); }),
+        buffer("water_blas", [](RtScene12* scene) { return std::addressof(scene->water_.blas[0]); }),
+        buffer("water_blas_second", [](RtScene12* scene) { return std::addressof(scene->water_.blas[1]); }),
         buffer("drawn_grass_blas_0", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas[0]); }),
         buffer("drawn_grass_blas_0_second", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas[1]); }),
         buffer("drawn_grass_blas_1", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[1].blas[0]); }),
@@ -5727,6 +5731,8 @@ class RtScene12 {
             texture.height = render_height + dlaa_bridge::LightTileRows(render_height);
           }
         }
+        // RENODX_TW_PLAY_WATER's row behind the recorded corners.
+        if (name == "vertices" && GetEnvironmentVariableW(L"RENODX_TW_PLAY_WATER", nullptr, 0) != 0) texture.height = dlaa_bridge::RT_TRANSFER_HEIGHT;
         if (!make(name, texture, handle)) return false;
       }
     }
@@ -6143,6 +6149,53 @@ class RtScene12 {
       sky_fog_ = false;
     }
     edit(block.get());
+    // RENODX_TW_PLAY_WATER=<x>,<y>,<z>,<half a side>,<rt_material_forms.h MATERIAL_WATER_ bits> (tests, takes with the hits' materials): a level sheet
+    // of water around that place in every trace. It has no constants: a sea's (0x20) takes no light, a river's (0) all but a ten-thousandth a metre.
+    struct ToldWater {
+      std::array<float, 3> place = {};
+      float half = 0.f;  // 0: none
+      uint32_t form = 0;
+    };
+    static const ToldWater told_water = [] {
+      std::array<char, 96> value = {};
+      ToldWater told;
+      if (GetEnvironmentVariableA("RENODX_TW_PLAY_WATER", value.data(), static_cast<DWORD>(value.size())) != 0
+          && sscanf_s(value.data(), "%f,%f,%f,%f,%i", &told.place[0], &told.place[1], &told.place[2], &told.half, reinterpret_cast<int*>(&told.form)) != 5) {
+        told.half = 0.f;
+      }
+      return told;
+    }();
+    std::vector<dlaa_bridge::RtSurface> surfaces = request.materials.surfaces;
+    std::vector<std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES>> constant_places = request.materials.places;
+    const auto corners_texture = playback_.textures.find("vertices");
+    const bool plays_water = request.header.request == 1 && told_water.half != 0.f;
+    uint32_t water_row = 0;  // of the corners' texture, its last
+    if (plays_water) {
+      const auto corners = (corners_texture != playback_.textures.end()) ? corners_texture->second->GetDesc() : D3D12_RESOURCE_DESC{};
+      if (block->rt_values_generation == 0 || request.materials.materials == nullptr || corners.Format != DXGI_FORMAT_R32G32B32A32_FLOAT
+          || corners.Width != dlaa_bridge::RT_TRANSFER_WIDTH || block->rt_capture_count >= dlaa_bridge::RT_CAPTURES) {
+        *report = std::format("RENODX_TW_PLAY_WATER asks a take with the hits' materials ({}, {}), a texture of corners ({} wide, format {}) and a free capture ({} taken)", block->rt_values_generation,
+                              request.materials.materials != nullptr, corners.Width, static_cast<uint32_t>(corners.Format), block->rt_capture_count);
+        return false;
+      }
+      water_row = corners.Height - 1;
+      constexpr uint32_t MATERIAL = dlaa_bridge::RT_MATERIALS - 1;
+      // The request's own: the loading ahead may be at another set of them already.
+      std::const_pointer_cast<dlaa_bridge::RtMaterial[]>(request.materials.materials)[MATERIAL] = {.form = MATERIAL_KIND_WATER | told_water.form};
+      block->rt_material_count = dlaa_bridge::RT_MATERIALS;
+      surfaces.push_back({.material = MATERIAL, .places_row = static_cast<uint32_t>(constant_places.size()), .layout = 14, .instance_corners = 6});
+      constant_places.emplace_back().fill(0xFF);
+      const uint32_t capture = block->rt_capture_count++;
+      block->rt_captures[capture] = {.key = 0x5741544552FFFFFFull, .first_vertex = water_row * dlaa_bridge::RT_TRANSFER_WIDTH, .vertex_count = 6,
+                                     .flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_WATER};
+      block->rt_capture_slices[capture] = 0;
+      block->rt_capture_bodies[capture] = 0;
+      block->rt_capture_cutoffs[capture] = 0.f;
+      block->rt_capture_surfaces[capture] = dlaa_bridge::RT_SURFACES + static_cast<uint32_t>(surfaces.size()) - request.materials.placed;
+      block->rt_capture_values[capture] = dlaa_bridge::RT_NO_CORNERS;
+      block->rt_capture_rows[capture] = dlaa_bridge::RT_NO_ROWS;
+      block->rt_moving_surface_count = static_cast<uint32_t>(surfaces.size()) - request.materials.placed;
+    }
     // The add-on's turns (dlaa_bridge.hpp TakePlaces, TraceScene, TraceBounce, TraceReflections).
     ID3D12Resource* places = nullptr;
     if (playback_.places_count > 1) {
@@ -6167,6 +6220,7 @@ class RtScene12 {
     ID3D12GraphicsCommandList4* list = RecorderList();
     ComPtr<ID3D12Resource> sun_upload;
     ComPtr<ID3D12Resource> fog_upload;
+    ComPtr<ID3D12Resource> water_upload;
     const UnsubmittedList unsubmitted = {.scene = this};
     const auto sun_texture = playback_.textures.find("sun");
     if (list != nullptr) {
@@ -6180,28 +6234,28 @@ class RtScene12 {
                                                                && !PlaySlices(list, report)) {
         return false;
       }
-      // `texels` over the sun texture's from `first` on, in the first row.
-      const auto write_sun = [&](ComPtr<ID3D12Resource>* upload, UINT first, std::span<const std::array<float, 4>> texels) {
+      // `texels` over the texture's from `first` on, in one row.
+      const auto write_texels = [&](ID3D12Resource* texture, ComPtr<ID3D12Resource>* upload, UINT first, UINT row, std::span<const std::array<float, 4>> texels) {
         *upload = Buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         void* mapped = nullptr;
-        if (!*upload || sun_texture->second->GetDesc().Format != DXGI_FORMAT_R32G32B32A32_FLOAT || FAILED((*upload)->Map(0, nullptr, &mapped))) {
-          *report = "the sun texture's texels could not be written (not RGBA32F, or no memory)";
+        if (!*upload || texture->GetDesc().Format != DXGI_FORMAT_R32G32B32A32_FLOAT || FAILED((*upload)->Map(0, nullptr, &mapped))) {
+          *report = "the sun's or the water's texels could not be written (not RGBA32F, or no memory)";
           return false;
         }
         std::memcpy(mapped, texels.data(), texels.size_bytes());
         (*upload)->Unmap(0, nullptr);
-        const auto to_copy = Transition(sun_texture->second.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        const auto to_copy = Transition(texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         list->ResourceBarrier(1, &to_copy);
-        const D3D12_TEXTURE_COPY_LOCATION destination = {.pResource = sun_texture->second.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        const D3D12_TEXTURE_COPY_LOCATION destination = {.pResource = texture, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
         const D3D12_TEXTURE_COPY_LOCATION source = {
             .pResource = upload->Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = static_cast<UINT>(texels.size()), .Height = 1, .Depth = 1, .RowPitch = 256}}};
-        list->CopyTextureRegion(&destination, first, 0, 0, &source, nullptr);
-        const auto copied = Transition(sun_texture->second.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        list->CopyTextureRegion(&destination, first, row, 0, &source, nullptr);
+        const auto copied = Transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &copied);
         return true;
       };
-      if (sun != nullptr && sun_texture != playback_.textures.end() && !write_sun(&sun_upload, 0, {sun, 1})) return false;
+      if (sun != nullptr && sun_texture != playback_.textures.end() && !write_texels(sun_texture->second.Get(), &sun_upload, 0, 0, {sun, 1})) return false;
       // RENODX_TW_PLAY_BATTLE_FOG=<a file of 64 bytes>: the battle fog's four texels (rt_battle_fog.hlsli) in every request, for a
       // recording made without them. Another size: a run without its fog would read as one with it.
       if (std::array<wchar_t, MAX_PATH> fog_path = {};
@@ -6212,7 +6266,14 @@ class RtScene12 {
           *report = "RENODX_TW_PLAY_BATTLE_FOG: not a file of 64 bytes";
           return false;
         }
-        if (!write_sun(&fog_upload, 10, fog)) return false;
+        if (!write_texels(sun_texture->second.Get(), &fog_upload, 10, 0, fog)) return false;
+      }
+      if (plays_water) {
+        const auto& [x, y, z] = told_water.place;
+        const float half = told_water.half;
+        const std::array<std::array<float, 4>, 6> sheet = {{{x - half, y, z - half, 1.f}, {x - half, y, z + half, 1.f}, {x + half, y, z + half, 1.f},
+                                                           {x - half, y, z - half, 1.f}, {x + half, y, z + half, 1.f}, {x + half, y, z - half, 1.f}}};
+        if (!write_texels(corners_texture->second.Get(), &water_upload, 0, water_row, sheet)) return false;
       }
       ServeStamp(list, SERVE_END);
     }
@@ -6319,8 +6380,8 @@ class RtScene12 {
     switch (request.header.request) {
       case 1: {
         if (played_pieces_.corners != 0 && !StreamIntoPieces(block.get(), request.materials, report)) return false;
-        MaterialTables tables = {.materials = request.materials.materials, .surfaces = request.materials.surfaces, .placed = request.materials.placed,
-                                 .places = request.materials.places};
+        MaterialTables tables = {.materials = request.materials.materials, .surfaces = std::move(surfaces), .placed = request.materials.placed,
+                                 .places = std::move(constant_places)};
         // Handles made anew: OpenGround closes those it took. Only where the scene holds other levels, as the add-on sends them.
         for (size_t sum = 0; block->rt_ground_size != 0 && hit_materials_.GroundGeneration() != block->rt_ground_generation && sum < request.ground.size(); ++sum) {
           HANDLE handle = nullptr;
@@ -13508,7 +13569,8 @@ class RtScene12 {
   // The smoke's place, behind the cluster BLASes', which never enters the partitioned TLAS: the smoke's desc sits past
   // instance_count. R-1867 [OURS: the PTLAS buffers keep their size]: the drawn grass's instance takes it there.
   static constexpr uint32_t SMOKE_PLACE = MAX_INSTANCES + CLUSTER_BLASES;
-  static constexpr uint32_t PTLAS_INSTANCES = SMOKE_PLACE + 1;
+  static constexpr uint32_t WATER_PLACE = SMOKE_PLACE + 1;  // the smoke's is the drawn grass's
+  static constexpr uint32_t PTLAS_INSTANCES = WATER_PLACE + 1;
   static constexpr uint32_t PTLAS_PARTITION_SIZE = 256;
   static constexpr uint64_t PTLAS_WRITES_OFFSET = 0;
   static constexpr uint64_t PTLAS_OPS_OFFSET = uint64_t{PTLAS_INSTANCES} * 104;
@@ -13615,6 +13677,9 @@ class RtScene12 {
   static constexpr UINT SOLID_INSTANCE = 0x01;
   static constexpr UINT SMOKE_INSTANCE = 0x02;
   static constexpr UINT TABLE_CLOTH_INSTANCE = 0x02;  // in the main TLAS, beside a solid's (rt_scene.hlsli TABLE_CLOTH)
+  // Water alone there, always opaque, where table cloth never is: cloth's own ray culls what is opaque [NV: RTXDI fdbd9b3 SampleScene.cpp:328-338,
+  // RAB_VisibilityTest.hlsli:37-39, one bit for both kinds of geometry, parted by the ray's cull flag]. No bit is left for one of its own.
+  static constexpr UINT WATER_INSTANCE = TABLE_CLOTH_INSTANCE;
   static constexpr UINT SUN_CARDS_INSTANCE = 0x01;  // beside it in the smoke's TLAS (rt_scene.hlsli SUN_CARDS)
   static constexpr UINT SMOKE_BOXES_INSTANCE = 0x04;  // there too: the rays that do not go to the sun (rt_smoke_rays.hlsli SMOKE_BOXES)
   static constexpr UINT LEAF_INSTANCE = 0x04;
@@ -17074,6 +17139,7 @@ class RtScene12 {
   [[nodiscard]] uint64_t LastSceneBytes() const {
     uint64_t bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width + units_.bytes[units_.written];
     for (const DynamicBlas& grass : drawn_grass_) bytes += grass.bytes[grass.written];
+    bytes += water_.bytes[water_.written];
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (clusters_ || PathsAskLastScene()) {
       const uint64_t clusters = ClusterBytesOf(scene_sets_[1]) + (last_scene_coming_ ? ClusterBytesOf(last_scene_coming_->set) : 0);
@@ -17178,7 +17244,7 @@ class RtScene12 {
     if (corners_too && WaitFor(own_value_)) {
       WriteLastViews();
     }
-    for (DynamicBlas* const dynamic : {&units_, &drawn_grass_[0], &drawn_grass_[1]}) {
+    for (DynamicBlas* const dynamic : {&units_, &drawn_grass_[0], &drawn_grass_[1], &water_}) {
       const uint32_t other = 1 - dynamic->written;
       if (dynamic->blas[other]) {
         HoldByScene("units", {.resource = std::move(dynamic->blas[other]), .last_scene = true, .last_scene_bytes = dynamic->bytes[other]});
@@ -22781,6 +22847,11 @@ class RtScene12 {
     const DynamicBlas* drawn_grass_version = nullptr;  // the drawn grass's BLAS version built or refitted (none: null)
     bool drawn_grass_refitted = false;
     uint32_t drawn_grass_record = 0;  // its first capture's record
+    uint64_t water_triangles = 0;
+    uint32_t water_record = 0;  // its first sheet's
+    bool water_built = false;
+    bool water_refitted = false;
+    bool water_heights_written = false;  // rt_water_heights.hlsl
     bool smoke_built = false;      // the smoke's BLAS (SMOKE_INSTANCE)
     bool smoke_boxes_built = false;  // its cards as boxes (SMOKE_BOXES_INSTANCE)
     bool sun_cards_built = false;  // the sun's cards' (SUN_CARDS_INSTANCE)
@@ -23547,9 +23618,9 @@ class RtScene12 {
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = captures[index];
         if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) continue;
-        // Smoke, the cards only the sun meets and grass captured as drawn have BLASes of their own (CapturePart).
+        // Smoke, the cards only the sun meets, water and grass captured as drawn have BLASes of their own (CapturePart).
         constexpr uint32_t DRAWN_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
-        if ((capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY)) != 0 || (capture.flags & DRAWN_GRASS) == DRAWN_GRASS) continue;
+        if ((capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY | dlaa_bridge::RT_WATER)) != 0 || (capture.flags & DRAWN_GRASS) == DRAWN_GRASS) continue;
         count.AddCapture(capture.vertex_count / 3, ThingTriangles(capture.flags, capture.instances));
       }
       return count;
@@ -23740,7 +23811,7 @@ class RtScene12 {
       if (capture.vertex_count < 3 || uint64_t{capture.first_vertex} + capture.vertex_count > TRANSFER_VERTICES) continue;  // told where they are built
       const bool dynamic = (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0;
       constexpr uint32_t DRAWN_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
-      const bool clustered = clusters_ && dynamic && (capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY)) == 0 && (capture.flags & DRAWN_GRASS) != DRAWN_GRASS;
+      const bool clustered = clusters_ && dynamic && (capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY | dlaa_bridge::RT_WATER)) == 0 && (capture.flags & DRAWN_GRASS) != DRAWN_GRASS;
       card_captures.push_back(index);
       card_draws.push_back({.key = capture.key, .turn = turn_of(capture.flags), .capture = true, .built = clustered,
                             .clusters = (clustered ? CapturedClusters(capture.vertex_count / 3, ThingTriangles(capture.flags, capture.instances)) : 0),
@@ -24663,9 +24734,9 @@ class RtScene12 {
       const auto drawn_grass = [&](uint32_t record_flags, uint32_t capture_flags) {
         return (record_flags & RECORD_MASKED) != 0 && (capture_flags & dlaa_bridge::RT_GRASS) != 0 && !sun_alone(record_flags, capture_flags);
       };
-      // Each capture's part, taken once, in the captures' order (the rest, the drawn grass, the sun-alone captures).
+      // Each capture's part, taken once, in the captures' order (the rest, the water, the drawn grass, the sun-alone captures).
       // The smoke last, whatever the captures' order: the sun's cards have a BLAS without it (`sun_cards_count` below).
-      enum class CapturePart : uint32_t { REST, DRAWN_GRASS, SUN_CARDS, SMOKE };
+      enum class CapturePart : uint32_t { REST, WATER, DRAWN_GRASS, SUN_CARDS, SMOKE };
       std::vector<CapturePart> capture_part(capture_count, CapturePart::REST);
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = captures[index];
@@ -24675,6 +24746,8 @@ class RtScene12 {
           capture_part[index] = ((record_flags & RECORD_SMOKE) != 0 ? CapturePart::SMOKE : CapturePart::SUN_CARDS);
         } else if (drawn_grass(record_flags, capture.flags)) {
           capture_part[index] = CapturePart::DRAWN_GRASS;
+        } else if ((capture.flags & dlaa_bridge::RT_WATER) != 0) {
+          capture_part[index] = CapturePart::WATER;
         }
       }
       std::vector<uint32_t> capture_order(capture_count);
@@ -24722,7 +24795,7 @@ class RtScene12 {
         const dlaa_bridge::RtCapture& capture = captures[index];
         const auto& placement = placements[index];
         const bool updated = (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0
-                             && (capture_part[index] == CapturePart::DRAWN_GRASS || (capture_part[index] == CapturePart::REST && !clusters_));
+                             && (capture_part[index] == CapturePart::DRAWN_GRASS || capture_part[index] == CapturePart::WATER || (capture_part[index] == CapturePart::REST && !clusters_));
         // Those built from clusters below (`unit_count`).
         const bool clustered = clusters_ && (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0 && capture_part[index] == CapturePart::REST;
         const auto [moving, values] = brings_materials ? moving_draws[index] : std::pair<HitMaterialData::Moving, uint32_t>{};
@@ -25046,6 +25119,7 @@ class RtScene12 {
       // rebuilds, never refits to these (R-1867; the best practices' "Rebuild BLASes after large deformations": other
       // draws with the same counts are one).
       std::vector<uint64_t> drawn_grass_layout;
+      std::vector<uint64_t> water_layout;
       // Each unit draw, for Mega Geometry's clusters.
       struct UnitSource {
         uint32_t first_vertex = 0;
@@ -25160,6 +25234,9 @@ class RtScene12 {
           if (capture_part[index] == CapturePart::DRAWN_GRASS) {
             drawn_grass_layout.insert(drawn_grass_layout.end(), {layout_word, capture.key});
             drawn_grass_triangles += capture.vertex_count / 3;
+          } else if (capture_part[index] == CapturePart::WATER) {
+            water_layout.insert(water_layout.end(), {layout_word, capture.key});
+            water_triangles += capture.vertex_count / 3;
           } else {
             // The drawn grass in its own BLAS leaves the rest forced opaque when nothing else of it is masked (R-1867 N2:
             // only it left out, so frames without drawn grass keep their flags).
@@ -25362,8 +25439,16 @@ class RtScene12 {
       const size_t drawn_grass_count = drawn_grass_end - unit_count;
       // `capture_order` puts every drawn grass capture in this tail: its layout is the tail's.
       assert(drawn_grass_layout.size() == 2 * drawn_grass_count);
-      // The drawn grass's and the smoke's records follow the units' captures' (one each, in capture order).
-      drawn_grass_record = units_record + static_cast<uint32_t>(unit_count);
+      // The water before it, on both paths in a BLAS of its own: only the rays that ask for water meet it.
+      const size_t water_end = unit_count;
+      while (unit_count != 0 && (unit_sources[unit_count - 1].capture_flags & dlaa_bridge::RT_WATER) != 0) {
+        --unit_count;
+      }
+      const size_t water_count = water_end - unit_count;
+      assert(water_layout.size() == 2 * water_count);
+      water_record = units_record + static_cast<uint32_t>(unit_count);
+      // The drawn grass's and the smoke's records follow the units' captures' and the water's (one each, in capture order).
+      drawn_grass_record = water_record + static_cast<uint32_t>(water_count);
       smoke_record = drawn_grass_record + static_cast<uint32_t>(drawn_grass_count);
       unit_layout.resize(unit_count);
       // A BLAS of these draws refitted while they are those of its last build (rebuilt every UNITS_REBUILD_FRAMES), in place or, while
@@ -25423,6 +25508,23 @@ class RtScene12 {
       if (unit_count != 0 && !clusters_) {
         units_built = build_dynamic(&units_, unit_geometries.data(), unit_count, &unit_layout, &units_refitted);
       }
+      if (water_count != 0) {
+        water_built = build_dynamic(&water_, unit_geometries.data() + unit_count, water_count, &water_layout, &water_refitted);
+        if (water_built && hit_materials_.Made()) {
+          // [OURS OP-694: the game's water is an open sheet, no body with an inside: which ways can lie under it.]
+          Mark(list, L"water heights");
+          list->SetPipelineState(water_heights_pipeline_.Get());
+          list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, hit_materials_.BeginWaterHeights(list, slot_index));
+          for (const D3D12_RAYTRACING_GEOMETRY_DESC& sheet : std::span(unit_geometries).subspan(unit_count, water_count)) {
+            list->SetComputeRootShaderResourceView(ROOT_POSITIONS, sheet.Triangles.VertexBuffer.StartAddress);
+            list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 1, &sheet.Triangles.VertexCount, 0);
+            list->Dispatch((sheet.Triangles.VertexCount + 63) / 64, 1, 1);
+          }
+          list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+          list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, tlas_scratch_->GetGPUVirtualAddress());
+          water_heights_written = true;
+        }
+      }
       if (drawn_grass_count != 0) {
         // The version built for this layout refits; a layout none holds rebuilds an empty one, else the least recently
         // used one (DRAWN_GRASS_VERSIONS).
@@ -25432,7 +25534,7 @@ class RtScene12 {
             return std::pair{held.blas[held.written] != nullptr, held.used_frame};
           });
         }
-        if (build_dynamic(std::to_address(drawn_grass_slot), unit_geometries.data() + unit_count, drawn_grass_count,
+        if (build_dynamic(std::to_address(drawn_grass_slot), unit_geometries.data() + unit_count + water_count, drawn_grass_count,
                           &drawn_grass_layout, &drawn_grass_refitted)) {
           drawn_grass_version = std::to_address(drawn_grass_slot);
         }
@@ -25471,7 +25573,7 @@ class RtScene12 {
         scratch_needed = Align(scratch_needed + info.ScratchDataSizeInBytes, 256);
         return true;
       };
-      const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + drawn_grass_count;
+      const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + water_count + drawn_grass_count;
       sun_cards_built = build_sun_alone(std::addressof(sun_cards_blas_), &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
       // The add-on's one smoke capture (RT_SMOKE), after them.
       const uint32_t smoke_flags = (smoke_count != 0 ? unit_sources[unit_sources.size() - smoke_count].capture_flags : 0u);
@@ -26300,8 +26402,8 @@ class RtScene12 {
                                   (slow_report_.empty() ? "" : "\n"), meshes_.size(), bytes >> 20, chunks, BLAS_CHUNK_BYTES >> 20,
                                   separate_bytes >> 20);
     }
-    // The units' instances hold the frame's dynamic triangles but the drawn grass's (the smoke's counted with them).
-    const uint64_t units_triangles = dynamic_triangles - drawn_grass_triangles;
+    // The units' instances hold the frame's dynamic triangles but the drawn grass's and the water's (the smoke's counted with them).
+    const uint64_t units_triangles = dynamic_triangles - drawn_grass_triangles - water_triangles;
     if (units_clustered) {
       // The rest's cluster BLASes (solid but for swaying leaves) and the grass's.
       for (const size_t blas : {size_t{0}, size_t{1}, size_t{2}}) {
@@ -26325,6 +26427,10 @@ class RtScene12 {
       AddInstance(slot, &instance_count, drawn_grass_version->blas[drawn_grass_version->written]->GetGPUVirtualAddress(), drawn_grass_record, true, nullptr, SMOKE_PLACE,
                   clusters_ ? GRASS_SWAY_INSTANCE : GRASS_INSTANCE);
       triangles += drawn_grass_triangles;
+    }
+    if (water_built && instance_count < CPU_INSTANCES) {
+      AddInstance(slot, &instance_count, water_.blas[water_.written]->GetGPUVirtualAddress(), water_record, false, nullptr, WATER_PLACE, WATER_INSTANCE);
+      triangles += water_triangles;
     }
     // The smoke in a TLAS of its own (built after the scene's), its instance the slot's last desc, the sun's cards' the one
     // before it (the CPU's stay far below):
@@ -26713,7 +26819,7 @@ class RtScene12 {
                                 // rt_material.hlsli MaterialLevelBias. The output is the last upscaler request's (0: none yet).
                                 -1.f - (0.5f * (std::log2(static_cast<float>(std::max(shared.output_width, shared.rt_width)) / static_cast<float>(std::max(shared.rt_width, 1u)))
                                                 + std::log2(static_cast<float>(std::max(shared.output_height, shared.rt_height)) / static_cast<float>(std::max(shared.rt_height, 1u))))),
-                                version >= dlaa_bridge::GROUND_VERSION ? &shared : nullptr);
+                                version >= dlaa_bridge::GROUND_VERSION ? &shared : nullptr, water_heights_written);
     }
 #if defined(RENODX_RECORDER)
     if (!drop_.asked.empty() && !drop_.applied && !drop_.said) {
@@ -29214,6 +29320,14 @@ class RtScene12 {
       }
       idle = {};
     }
+    if (water_.blas[water_.written] && water_.used_frame + RELEASE_FRAMES < scene_frame) {
+      for (auto& blas : water_.blas) {
+        if (blas) {
+          HoldByScene("units", {.resource = std::move(blas)});
+        }
+      }
+      water_ = {};
+    }
 #if defined(RENODX_RECORDER)
     // RENODX_TW_CENSUS_FRAME=<frame>[,<frame>...] (R-1968 3.1 (h), tests): the bake census at the end of those frames' trace
     // requests (the helper log; no line per frame otherwise).
@@ -29243,7 +29357,7 @@ class RtScene12 {
 #endif
     // The drawn grass's word early: the bridge's status line holds 255 characters. In the profile too (R-1867: whether a
     // game's drawn grass keys repeat, so its versions refit).
-    const bool dynamic_built = units_built || units_clustered || drawn_grass_version != nullptr;
+    const bool dynamic_built = units_built || units_clustered || drawn_grass_version != nullptr || water_built;
     const char* drawn_grass_word = (drawn_grass_version != nullptr) ? (drawn_grass_refitted ? "refitted" : "rebuilt") : "none";
     status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (drawn grass {}; terrain {:.2f}, grass and leaves {:.2f}; {}) | {} meshes ({} new, {} "
                           "micromaps, {} MB), {} + {} placed instances ({} with those kept){}, {:.1f} M triangles",
@@ -33600,6 +33714,9 @@ class RtScene12 {
           if (blas) blas_names[blas->GetGPUVirtualAddress()] = 0xD4A3600000000000ull + drawn_grass_slot;
         }
       }
+      for (const auto& blas : water_.blas) {
+        if (blas) blas_names[blas->GetGPUVirtualAddress()] = 0x3A7E200000000000ull;
+      }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
       if (sun_cards_blas_) blas_names[sun_cards_blas_->GetGPUVirtualAddress()] = 0x5303E00000000001ull;
       if (smoke_boxes_blas_) blas_names[smoke_boxes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000002ull;
@@ -33910,6 +34027,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> place_pipeline_;
   ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
   ComPtr<ID3D12PipelineState> smoke_boxes_pipeline_;
+  ComPtr<ID3D12PipelineState> water_heights_pipeline_;
   ComPtr<ID3D12PipelineState> own_skies_pipeline_;
   ComPtr<ID3D12PipelineState> tlas_instances_pipeline_;
   ComPtr<ID3D12PipelineState> cards_pipeline_;
@@ -33927,6 +34045,7 @@ class RtScene12 {
   };
   DynamicBlas units_;                                          // the units' without Mega Geometry
   std::array<DynamicBlas, DRAWN_GRASS_VERSIONS> drawn_grass_;  // grass captured as drawn, both paths (R-1867), by layout
+  DynamicBlas water_;                                          // the frame's sheets of water (RT_WATER)
   uint32_t drawn_grass_release_frames_ = RELEASE_FRAMES;       // unused frames before a version goes (Initialize)
   // The smoke's BLAS (built each request).
   ComPtr<ID3D12Resource> smoke_blas_;
@@ -35714,6 +35833,8 @@ class RtScene12 {
   void ForgetDynamicBlases() {
     units_.layout.clear();
     units_.refits = 0;
+    water_.layout.clear();
+    water_.refits = 0;
     for (DynamicBlas& held : drawn_grass_) {
       held.layout.clear();
       held.refits = 0;

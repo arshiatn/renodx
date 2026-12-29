@@ -60,7 +60,7 @@
 //    edge and .75 mm of its picture's, to the bit.
 // W1 1 on the cloth of an awning (its picture: the lower three quarters of its left half) and nowhere else: not on its posts, a house over it, an
 //    awning whose picture is not on the card yet, a sail (its draw has the mark), or the ground. Also where an opaque plate with the awnings' mask
-//    bit lies 1 cm over it: water does. Faults: opaque things met too; the picture not asked; the solids' bit asked; the picture read turned.
+//    bit lies 1 cm over it: water does (rt_d3d12.hpp WATER_INSTANCE). Faults: opaque things met too; the water not opaque; the picture not asked; the solids' bit asked; the picture read turned.
 // W2 into the light surface: the sheet's bit where W1 says 1 and the game's own light model lights the pixel (1 of 0 to 3), all else as it was.
 //    Fault: every light model.
 // W3 nobody asks: 0 everywhere.
@@ -660,21 +660,25 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> corner_buffer = upload(corners.data(), corners.size() * 12);
     const ComPtr<ID3D12Resource> uv_pool = upload(uvs.data(), uvs.size() * 4);
     const ComPtr<ID3D12Resource> thing_records = upload(words.data(), words.size() * 16);
-    std::array<D3D12_RAYTRACING_INSTANCE_DESC, THINGS.size()> placed = {};
-    for (uint32_t index = 0; index < THINGS.size(); ++index) {
-      const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
-          .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-          .Flags = Product::GeometryFlags(THINGS[index].flags, false),
-          .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = corner_buffer->GetGPUVirtualAddress() + (index * 72), .StrideInBytes = 12}}};
-      placed[index] = {.InstanceID = index, .InstanceMask = THINGS[index].mask,
-                       .AccelerationStructure = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-                                                       .pGeometryDescs = &geometry})};
-      placed[index].Transform[0][0] = placed[index].Transform[1][1] = placed[index].Transform[2][2] = 1.f;
-    }
-    const ComPtr<ID3D12Resource> placed_buffer = upload(placed.data(), sizeof(placed));
-    build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = static_cast<UINT>(placed.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-           .InstanceDescs = placed_buffer->GetGPUVirtualAddress()});
-    const ComPtr<ID3D12Resource> things_tlas = kept.back();
+    const auto place = [&](uint32_t water_flags) {
+      std::array<D3D12_RAYTRACING_INSTANCE_DESC, THINGS.size()> placed = {};
+      for (uint32_t index = 0; index < THINGS.size(); ++index) {
+        const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+            .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            .Flags = Product::GeometryFlags((index == 5) ? water_flags : THINGS[index].flags, false),
+            .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = corner_buffer->GetGPUVirtualAddress() + (index * 72), .StrideInBytes = 12}}};
+        placed[index] = {.InstanceID = index, .InstanceMask = THINGS[index].mask,
+                         .AccelerationStructure = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                                                         .pGeometryDescs = &geometry})};
+        placed[index].Transform[0][0] = placed[index].Transform[1][1] = placed[index].Transform[2][2] = 1.f;
+      }
+      const ComPtr<ID3D12Resource> placed_buffer = upload(placed.data(), sizeof(placed));
+      build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = static_cast<UINT>(placed.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+             .InstanceDescs = placed_buffer->GetGPUVirtualAddress()});
+      return kept.back();
+    };
+    const ComPtr<ID3D12Resource> things_tlas = place(THINGS[5].flags);
+    const ComPtr<ID3D12Resource> open_water_tlas = place(RECORD_THIN);
     std::vector<uint8_t> picture(size_t{PICTURE} * PICTURE);
     for (size_t texel = 0; texel < picture.size(); ++texel) picture[texel] = (texel % PICTURE < PICTURE / 2 && texel / PICTURE < PICTURE * 3 / 4) ? 255 : 0;
     const ComPtr<ID3D12Resource> cloth_picture = texture(PICTURE, PICTURE, DXGI_FORMAT_R8_UNORM);
@@ -732,11 +736,11 @@ int main(int argc, char** argv) {
       size_t light_wrong = 0;
       size_t left = 0;  // W3
     };
-    const auto ask = [&](const char* name, Answers* answers) {
+    const auto ask = [&](const char* name, Answers* answers, ID3D12Resource* scene) {
       Pass pass;
       const ComPtr<ID3D12Resource> seen_cloth = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
       if (!make_pass(name, &pass)
-          || !bind_pass(&pass, {{"scene", things_tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", thing_records.Get()}, {"uv_pool", uv_pool.Get()},
+          || !bind_pass(&pass, {{"scene", scene}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", thing_records.Get()}, {"uv_pool", uv_pool.Get()},
                                 {"hit_texture_table", texture_rows.Get()}, {"hit_texture_views", cloth_picture.Get()}, {"seen_cloth", seen_cloth.Get()}, {"light_surface", light_surface.Get()}})
           || !fill(light_surface.Get(), light_texels.data(), 16)) {
         return false;
@@ -772,11 +776,15 @@ int main(int argc, char** argv) {
     Answers any;
     Answers skin;
     Answers turned;
-    CHECK(ask("seen", &now) && ask("seen_cull", &cull) && ask("seen_whole", &whole) && ask("seen_any", &any) && ask("seen_skin", &skin) && ask("seen_turned", &turned));
+    Answers open_water;
+    ID3D12Resource* const things = things_tlas.Get();
+    CHECK(ask("seen", &now, things) && ask("seen_cull", &cull, things) && ask("seen_whole", &whole, things) && ask("seen_any", &any, things)
+          && ask("seen_skin", &skin, things) && ask("seen_turned", &turned, things) && ask("seen", &open_water, open_water_tlas.Get()));
     const size_t cloth = static_cast<size_t>(std::ranges::count(right, uint8_t{1}));
     std::printf("cloth at %zu pixels, %zu of them under the plate\n", cloth, under_plate[1]);
     say(cloth > 200000 && now.wrong == std::array<size_t, 2>{}, "W1 the cloth of an awning is found, and nothing else");
     say(cull.wrong[1] >= under_plate[1] && cull.wrong[1] > 50000, "W1 PLANTED FAULT opaque things are met too: seen, under the plate");
+    say(open_water.wrong[1] >= under_plate[1] && open_water.wrong[1] > 50000, "W1 PLANTED FAULT water that is not opaque: seen, under it");
     say(whole.wrong[0] > 50000, "W1 PLANTED FAULT the picture is not asked: seen");
     say(any.wrong[0] > 50000, "W1 PLANTED FAULT the solids' bit is asked: seen");
     say(turned.wrong[0] > 50000 && turned.wrong[1] > 50000, "W1 PLANTED FAULT the picture read turned: seen");

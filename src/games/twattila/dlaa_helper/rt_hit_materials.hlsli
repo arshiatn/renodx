@@ -54,6 +54,10 @@ static const uint HIT_CONSTANT_CLOTH_BACK = 3u;
 static const uint HIT_CONSTANT_SAIL_SCALE = 6u;
 static const uint HIT_CONSTANT_GAMMA = 7u;
 static const uint HIT_CONSTANT_CAMPAIGN_TREE_FADE = 8u;
+// MATERIAL_KIND_WATER.
+static const uint HIT_CONSTANT_WATER_F0 = 0u;
+static const uint HIT_CONSTANT_WATER_LOSS = 1u;      // a colour: a metre of depth, of a sea a metre of the way under water
+static const uint HIT_CONSTANT_WATER_LOSS_WAY = 4u;  // a metre of the way; under 0: a sea, whose colour goes by it
 // MATERIAL_KIND_RIGID, _UNIT and _ROCK.
 static const uint HIT_CONSTANT_FACTION = 0u;  // four colours
 static const uint HIT_CONSTANT_DECAL_RECT = 12u;
@@ -98,8 +102,9 @@ struct HitFrame {
   float grass_fade;  // 1 / Grass Height Distance - 1
   float leaf_light;  // how strong a leaf's far side is (rt_material_slot.hlsli MakeSlot)
   float level_bias;  // rt_material.hlsli MaterialLevelBias of the frame's display and render sizes
-  uint padding[2];
+  uint2 water_heights;  // rt_water_heights.hlsl: the lowest and the highest place of the frame's water, in WaterHeight's words; y 0: no water
 };
+float WaterHeight(uint word) { return asfloat(((word >> 31u) != 0u) ? (word & 0x7FFFFFFFu) : ~word); }
 static const uint HIT_NO_ENTRIES = 0xFFFFFFFFu;
 
 #if !defined(HIT_MATERIALS_WRITTEN)
@@ -114,10 +119,10 @@ StructuredBuffer<HitCorner> hit_moving_values : register(t26, space5);
 StructuredBuffer<HitMaterialRecord> hit_materials : register(t3, space5);
 
 // Which kind's words the corners of a layout (rt_material_inputs.hpp Layout) hold; 0: none.
-static const uint HIT_LAYOUTS = 14u;
+static const uint HIT_LAYOUTS = 15u;
 static const uint HIT_LAYOUT_KINDS[HIT_LAYOUTS] = {
     0u, MATERIAL_KIND_RIGID, MATERIAL_KIND_BLEND, MATERIAL_KIND_BRANCH, MATERIAL_KIND_LEAF, MATERIAL_KIND_UNIT, MATERIAL_KIND_GRASS, MATERIAL_KIND_CLOTH,
-    MATERIAL_KIND_SAIL, MATERIAL_KIND_ROPE, MATERIAL_KIND_IMPOSTER, MATERIAL_KIND_BILLBOARD, MATERIAL_KIND_CAMPAIGN_PLANT, MATERIAL_KIND_CAMPAIGN_TREE,
+    MATERIAL_KIND_SAIL, MATERIAL_KIND_ROPE, MATERIAL_KIND_IMPOSTER, MATERIAL_KIND_BILLBOARD, MATERIAL_KIND_CAMPAIGN_PLANT, MATERIAL_KIND_CAMPAIGN_TREE, MATERIAL_KIND_WATER,
 };
 
 #if defined(MATERIAL_INPUTS)

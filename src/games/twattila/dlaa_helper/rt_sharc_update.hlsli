@@ -119,6 +119,7 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
         // Rtxpt\Shaders\IntroSample\SHaRCUpdate.hlsl:144].
         float3 sky = SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal));
 #endif
+        sky *= WATER_LEFT(false, origin, direction, ray.TMax);
 #if defined(PATH_FIREFLY)
         sky *= FireflyShare(sky, cone.firefly_k);  // as in the paths (rt_path.hlsli EscapedSky), at the training paths' threshold
 #endif
@@ -205,13 +206,18 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
     // weight has the dimming in it already; no SharcLimited (Remix has none on it).
     if (vertex != 0u) {
       const FogOnWay fog = FogBetween(origin, position, false);
-      const float3 haze = SharcInput(fog.light);
+      // The water on it too, as in the paths (rt_path.hlsli); never on the camera's own part.
+      const float3 water_left = WATER_LEFT(false, origin, direction, query.CommittedRayT());
+      const float3 haze = SharcInput(fog.light) * ((direction.y > 0.f) ? water_left : 1.f);
       arriving += throughput * haze;
-      throughput *= fog.left;
+      throughput *= fog.left * water_left;
       if (writes && (path_flags & PATH_REFLECT_FOG) != 0u) {
         SharcUpdateMiss(sharc, state, haze);  // adds light, counts no sample
         SharcSetThroughput(state, fog.left);
       }
+#if defined(RT_HIT_MATERIALS)
+      if (writes) SharcSetThroughput(state, water_left);
+#endif
     }
     float3 own = 0.f;
     if (vertex != 0u || whole) {

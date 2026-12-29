@@ -29,10 +29,13 @@ class SkyMap {
                                GAME_LOOK = 1,
                                NVIDIA = 2 };
 
-  SkyMap(Gpu* gpu, Form form) {
+  // `even`: 1 on every side.
+  SkyMap(Gpu* gpu, Form form, bool even = false) {
     record_.form = static_cast<uint32_t>(form);
-    record_.linear_part = {{{0.25f, 0.25f, 0.25f, 0.f}, {0.4f, 0.4f, 0.4f, 0.f}, {-0.1f, -0.1f, -0.1f, 0.f}}};
-    record_.quadratic = {{{0.2f, 0.2f, 0.2f, 0.f}, {-0.3f, -0.3f, -0.3f, 0.f}, {0.1f, 0.1f, 0.1f, 0.f}}};
+    if (!even) {
+      record_.linear_part = {{{0.25f, 0.25f, 0.25f, 0.f}, {0.4f, 0.4f, 0.4f, 0.f}, {-0.1f, -0.1f, -0.1f, 0.f}}};
+      record_.quadratic = {{{0.2f, 0.2f, 0.2f, 0.f}, {-0.3f, -0.3f, -0.3f, 0.f}, {0.1f, 0.1f, 0.1f, 0.f}}};
+    }
     constexpr uint32_t SIDE = 64;
     cube_ = gpu->Texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT, 6);
     std::vector<Row4> texels(size_t{SIDE} * SIDE);

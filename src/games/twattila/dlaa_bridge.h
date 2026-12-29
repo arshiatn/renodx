@@ -747,6 +747,9 @@ constexpr uint32_t RT_ROOM_REFUSED_SHIFT = 2;
 constexpr uint32_t RT_ROOM_COUNT = UINT32_MAX >> RT_ROOM_REFUSED_SHIFT;
 // With RT_TERRAIN: the bed of the sea (R-2931), whose shader writes its own colour and no weighted layers: no terrain bake holds it.
 constexpr uint32_t RT_SEA_FLOOR = 262144;
+// With RT_DYNAMIC: a sheet of water (rt_water.hpp), solid, with a surface of its own that says what it mirrors and how much light a way under it
+// takes. In a structure of its own that only the rays that ask for water meet (rt_scene.hlsli WATER_AT_HITS): every shadow ray passes it.
+constexpr uint32_t RT_WATER = 131072;
 // With RT_SMOKE: the corners' w hold smoke_words.hlsli, the game's own picture of each particle, in place of a disc's UV.
 constexpr uint32_t RT_SMOKE_CARDS = 16384;
 // With RT_SMOKE: no triangles for the sun, it has the smoke's map.

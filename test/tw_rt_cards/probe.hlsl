@@ -152,7 +152,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
       }
     }
 #else
-    const SurfaceHit hit = TraceSurface(ray);
+    const SurfaceHit hit = TraceSurface(ray, PATH_RAYS_UNTIL_ROUND_2);
     if (hit.status != COMMITTED_NOTHING) {
       const SurfacePoint hit_point = HitSurfacePoint(hit.instance_id + hit.geometry_index, hit.primitive_index, hit.barycentrics, hit.object_to_world, ask.direction, hit.card);
       answer.status = 1u;

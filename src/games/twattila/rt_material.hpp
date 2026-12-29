@@ -199,8 +199,16 @@ enum class Constant : uint8_t {
   RAIN_TERRAIN_SPECULAR,
   RAIN_TERRAIN_REFLECTANCE,
   WIND_DIRECTION,
+  SEA_BED_LIGHT_SCATTER,  // water's own three: a draw's, though they stand last
+  REFRACTION_LIGHT_SCATTER,
+  TRANSPARENCY_SCALE,
 };
-constexpr size_t CONSTANT_COUNT = 36;
+constexpr size_t CONSTANT_COUNT = 39;
+// A draw's own constant, not the frame's.
+constexpr bool OfDraw(Constant constant) { return constant < Constant::TERRAIN_VERTEX_HEIGHT_BUFFER || constant >= Constant::SEA_BED_LIGHT_SCATTER; }
+static_assert(static_cast<uint32_t>(Constant::SEA_BED_LIGHT_SCATTER) == MATERIAL_CONSTANT_SEA_BED_LIGHT_SCATTER);
+static_assert(static_cast<uint32_t>(Constant::REFRACTION_LIGHT_SCATTER) == MATERIAL_CONSTANT_REFRACTION_LIGHT_SCATTER);
+static_assert(static_cast<uint32_t>(Constant::TRANSPARENCY_SCALE) == MATERIAL_CONSTANT_TRANSPARENCY_SCALE);
 static_assert(static_cast<uint32_t>(Constant::UNLIT) == MATERIAL_CONSTANT_UNLIT);
 static_assert(static_cast<uint32_t>(Constant::DISSOLVE_ENABLE) == MATERIAL_CONSTANT_DISSOLVE_ENABLE);
 static_assert(static_cast<uint32_t>(Constant::UNTEXTURED) == MATERIAL_CONSTANT_UNTEXTURED);
@@ -263,6 +271,9 @@ constexpr auto CONSTANT_NAMES = std::to_array<ConstantName>({
     {"weather_shared", "g_rain_terrain_specular_strength", Constant::RAIN_TERRAIN_SPECULAR},
     {"weather_shared", "g_rain_terrain_reflectivity", Constant::RAIN_TERRAIN_REFLECTANCE},
     {"wind_PS", "wind_direction_PS", Constant::WIND_DIRECTION},
+    {"lighting_VS_PS", "g_sea_bed_light_scatter", Constant::SEA_BED_LIGHT_SCATTER},
+    {"lighting_VS_PS", "g_refraction_light_scatter", Constant::REFRACTION_LIGHT_SCATTER},
+    {"OceanSharedConstants", "g_transparency_exponential_scale", Constant::TRANSPARENCY_SCALE},
 });
 
 constexpr uint8_t NO_SLOT = 0xFF;
@@ -291,7 +302,7 @@ struct Map {
   std::array<uint8_t, ROLE_COUNT> samplers = {};  // NO_SLOT: D3D11's default sampler
   std::array<Place, CONSTANT_COUNT> constants = {};
   uint32_t form = MATERIAL_KIND_FLOOR;
-  // The draw's own constants (before Constant::TERRAIN_VERTEX_HEIGHT_BUFFER): their registers, and where each constant's first float is among them
+  // The draw's own constants (OfDraw): their registers, and where each constant's first float is among them
   // (NO_PLACE: it reads none). None for MATERIAL_KIND_FLOOR.
   std::array<ConstantRange, MAX_CONSTANT_RANGES> ranges = {};
   uint32_t range_count = 0;
@@ -312,7 +323,9 @@ inline std::optional<Family> FamilyOf(uint32_t shader_hash) {
 inline uint32_t FormOf(uint32_t shader_hash) {
   shader_hash = blended_foliage::SolidOf(shader_hash);
   const auto writer = std::ranges::lower_bound(WRITER_FORMS, shader_hash, {}, &WriterForm::hash);
-  return (writer != WRITER_FORMS.end() && writer->hash == shader_hash) ? writer->form : MATERIAL_KIND_FLOOR;
+  if (writer != WRITER_FORMS.end() && writer->hash == shader_hash) return writer->form;
+  const auto water = std::ranges::lower_bound(WATER_FORMS, shader_hash, {}, &WriterForm::hash);
+  return (water != WATER_FORMS.end() && water->hash == shader_hash) ? water->form : MATERIAL_KIND_FLOOR;
 }
 
 inline Map ReadMap(const dxbc::Reflection& reflection, Family family, uint32_t form = MATERIAL_KIND_FLOOR) {
@@ -342,8 +355,7 @@ inline Map ReadMap(const dxbc::Reflection& reflection, Family family, uint32_t f
     if (variable == reflection.variables.end()) continue;
     map.constants[static_cast<size_t>(constant)] = {.slot = static_cast<uint8_t>(binding->slot),
                                                     .offset = static_cast<uint16_t>(name.empty() ? 0 : variable->offset)};
-    const bool of_draw = constant < Constant::TERRAIN_VERTEX_HEIGHT_BUFFER;
-    if ((form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR || !of_draw) continue;
+    if ((form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR || !OfDraw(constant)) continue;
     uint32_t end = variable->offset + variable->size;
     if (name.empty()) {
       for (const auto& other : reflection.variables) {
@@ -371,7 +383,8 @@ inline Map ReadMap(const dxbc::Reflection& reflection, Family family, uint32_t f
   std::ranges::copy(merged, map.ranges.begin());
   map.range_count = static_cast<uint32_t>(merged.size());
   map.registers = registers;
-  for (size_t constant = 0; constant < static_cast<size_t>(Constant::TERRAIN_VERTEX_HEIGHT_BUFFER); ++constant) {
+  for (size_t constant = 0; constant < CONSTANT_COUNT; ++constant) {
+    if (!OfDraw(static_cast<Constant>(constant))) continue;
     const auto& [slot, offset] = map.constants[constant];
     uint32_t before = 0;
     for (const ConstantRange& range : merged) {

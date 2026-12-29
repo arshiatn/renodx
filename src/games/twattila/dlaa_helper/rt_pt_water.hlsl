@@ -64,6 +64,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
   RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) return;
+#if defined(RT_HIT_MATERIALS)
+  water_dry_start = true;
+#endif
   const float3 f0 = PtLinearF0(PT_GUIDE_F0(pixel));
   // A mirror without a colour of its own: the game's shader multiplies its share in.
   surface.albedo = 0.f;

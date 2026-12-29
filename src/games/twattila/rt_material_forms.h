@@ -31,8 +31,14 @@
 #define MATERIAL_KIND_CAMPAIGN_TREE  12u
 #define MATERIAL_KIND_BLEND          13u
 // A rock that adds its colour, normal and weight to the ground's sums (MATERIAL_KIND_RIGID's layers): the game's join of the ground finishes
-// its material (rt_material_hits.hlsli). 14 stays free for water.
+// its material (rt_material_hits.hlsli).
 #define MATERIAL_KIND_ROCK           15u
+// Water in the rays' scene (rt_water.hpp): no colour, only the share of the light that it mirrors and what a way under it leaves.
+#define MATERIAL_KIND_WATER          14u
+
+// With MATERIAL_KIND_WATER alone: the battle's rivers and planes, which the game lets mirror 15 %. Without it: 2 %.
+#define MATERIAL_WATER_GAME_RIVER 0x10u
+#define MATERIAL_WATER_SEA        0x20u  // the seas' and lakes' law: the light goes by the way under water alone, a river's by the depth too
 
 #define MATERIAL_FACTION      0x10u    // a colour mask and three faction colours
 #define MATERIAL_BODY         0x20u    // a unit's skin: no colours of its own, a fourth faction colour over it
@@ -131,6 +137,9 @@
 #define MATERIAL_CONSTANT_BLEND_BUFFER            18u  // whole buffers from here on
 #define MATERIAL_CONSTANT_BLEND_SCALES_BUFFER     19u
 #define MATERIAL_CONSTANT_HEIGHT_BUFFER           20u
+#define MATERIAL_CONSTANT_SEA_BED_LIGHT_SCATTER   36u  // water's three, behind the frame's constants
+#define MATERIAL_CONSTANT_REFRACTION_LIGHT_SCATTER 37u
+#define MATERIAL_CONSTANT_TRANSPARENCY_SCALE      38u
 
 // The ground's at a hit (dlaa_helper/rt_terrain_join.hlsli): the registers of its buffer. The levels, a frame's words (the join's form + 1, 0:
 // the game drew none; the whole-map layer's blends), its textures in TERRAIN_MAP_* order as a material's (PackMaterialTexture), then the

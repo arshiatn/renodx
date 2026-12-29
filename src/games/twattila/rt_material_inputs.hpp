@@ -117,8 +117,9 @@ enum class Layout : uint8_t {
   BILLBOARD,
   CAMPAIGN_VEGETATION,
   CAMPAIGN_TREE,
+  WATER,  // no values of its corners (rt_water.hpp); LayoutOf never says it, the draw does
 };
-constexpr size_t LAYOUT_COUNT = 14;
+constexpr size_t LAYOUT_COUNT = 15;
 
 // NORMAL0 (the instance's colour): the Tessellation's domain shader (0x1C0B3B3A, after 0x9AEE504E) has no such output, so a
 // tessellated object's is 0 at a hit too.
