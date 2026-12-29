@@ -30,6 +30,8 @@
 // the whole ground.
 #pragma once
 
+#include <ranges>
+
 #include "../tw_hit_value.hpp"
 #include "./shine.hpp"
 
@@ -120,6 +122,20 @@ class HitsTest : private ShineTest {
     Lit(rough, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the roughness left out",
                 .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before;"}}});
     Lit(smooth, {.no_caustics = true, .mutant = "the mirror taken for a matte lobe", .plant = {{"rt_rtxdi_pt_bridge.hlsli", "  bool matte_before = false;", "  bool matte_before = true;"}}});
+  }
+
+  // Part mirror_sky: what the mirror tile leaves for Ray Reconstruction where the polished wall in it shows the sky (PT_PSR_SOLID_SKY): the light the
+  // pixel gets, to 11 bits, and the same in the next frame, whose draws are others; polished stone, which has a matte lobe too, leaves its own
+  // surface's record alone. Planted: the two mirrors' share left out; the stone's sky told as well.
+  void RunMirrorSky() {
+    if (!Tables()) return Check(false, "Hits: the cube");
+    const Wall metal = {.name = "polished metal", .base = 0.9f, .f0 = 0.6f};
+    const Wall stone = {.name = "polished stone", .base = 0.5f, .diffuse = 0.5f, .f0 = 0.04f};
+    ShowsSky(metal, true);
+    ShowsSky(stone, false);
+    ShowsSky(metal, true, {{"rt_rtxdi_pt_bridge.hlsli", "user_data.psr.sky = ctx.GetPathThroughput() * sky;", "user_data.psr.sky = sky;"}});
+    ShowsSky(stone, false, {{"rt_rtxdi_pt_bridge.hlsli", "if (open && lone && user_data.psr.enabled)", "if (open && mirrored && user_data.psr.enabled)"},
+                            {"rt_pt_initial.hlsl", "if (PT_PSR_ON && !user_data.psr.recorded && any(", "if (PT_PSR_ON && any("}});
   }
 
  private:
@@ -431,6 +447,51 @@ class HitsTest : private ShineTest {
 
   mutable ComPtr<ID3D12Resource> hit_frame_;    // the newest picture's
   mutable std::map<std::string, Vector> sums_;  // Judge's right light by the wall's name: every row sees the same pixels
+
+  // `sky`: every pixel of the mirror tile has the sky's mark and the wall's light; else none has. `plant`: a fault, which must be seen.
+  void ShowsSky(const Wall& wall, bool sky, const std::vector<Planted>& plant = {}) const {
+    const std::string title = std::format("Hits, the sky in {}", wall.name);
+    Picture picture(gpu_, repository_, include_);
+    if (!Fill(&picture, wall, "")) return Check(false, title + ": the scene");
+    const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindPlanes(&picture);
+    size_t mirrors = 0;
+    size_t wrong = 0;
+    double worst = 0.;
+    std::array<std::vector<uint32_t>, 2> frames;
+    for (uint32_t frame = 0; frame < 2; ++frame) {
+      gpu_->planted = plant;
+      Chain chain(&picture);
+      const bool ran = RunFrames({.name = wall.name, .psr = true}, first_index_ + (frame * 100), &chain, false, 1);  // one camera
+      const bool planted = frame != 0 || std::ranges::all_of(gpu_->planted, [](const Planted& one) { return one.found == 1; });
+      gpu_->planted.clear();
+      if (!ran || !planted) return Check(false, title + (ran ? ": the planted text is not there once" : ": the passes"));
+      const std::vector<Row4> positions = picture.Positions();
+      const std::vector<Row4> motions = gpu_->ReadTexture<Row4>(planes.at("pt_psr_motion").Get(), 16);
+      frames[frame] = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_albedo").Get(), 4);
+      const auto stamp = static_cast<float>((chain.frame.index & 0x7FFFFFu) + 1u);
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        if (RegionOf(positions[pixel]) != MIRROR) {
+          frames[frame][pixel] = 0;
+          continue;
+        }
+        ++mirrors;
+        const bool marked = motions[pixel][3] == -stamp && motions[pixel][1] == 2.f;
+        if (!sky || !marked) {
+          wrong += (marked == sky) ? 0 : 1;
+          continue;
+        }
+        const double light = tw_hit::Hit::Luminance(Sent(wall, WayUp(positions[pixel], chain.Now().eye)));
+        const double off = std::abs((frames[frame][pixel] & 0x7FFu) - (2047. * std::sqrt(light / (light + 1.))));
+        worst = std::max(worst, off);
+        wrong += (off <= 2.) ? 0 : 1;
+      }
+    }
+    const size_t apart = static_cast<size_t>(std::ranges::count(std::views::transform(std::views::iota(size_t{0}, frames[0].size()), [&](size_t pixel) { return !sky || frames[0][pixel] == frames[1][pixel]; }), false));
+    const std::string text = std::format("{}: {} of {} mirror pixels {} (the worst by {:.2f} of 11 bits' steps, limit 2), {} other in the next frame", title, wrong, mirrors,
+                                         sky ? "without that light in the guide" : "with a mark for it", worst, apart);
+    if (plant.empty()) return Check(mirrors >= 400 && wrong == 0 && apart == 0, text);
+    Check(mirrors >= 400 && wrong * 10 > mirrors, std::format("{} is seen: {}", sky ? "the mirrors' share left out" : "a stone's sky told", text));
+  }
 
   // What the mirror shows (rt_pt_psr.hlsli): the wall's own normal turned by the ground, its roughness, its matte colour, a shine.
   void Record(const Wall& wall, const std::string& mutant = "") const {

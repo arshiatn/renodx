@@ -1625,6 +1625,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     user_data.psr.mirror = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
     user_data.psr.active = false;
     user_data.psr.recorded = false;
+#if defined(PT_PICTURE_KEPT)
+    user_data.psr.sky = 0.f;
+#endif
   }
   // What the haze leaves on the parts past the kept point: it goes into every light handed to the library, for MultiplyPathThroughput
   // changes the path's weight alone, never the light the reservoir keeps (InitialSamplingPathTracerContext.hlsli:50-53, :348).
@@ -1989,6 +1992,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         }
       }
 #undef NRD_ASKS
+#endif
+#if defined(PT_PICTURE_KEPT)
+      if (open && lone && user_data.psr.enabled) user_data.psr.sky = ctx.GetPathThroughput() * sky;
 #endif
       if (open && any(sky > 0.f)) {
 #if defined(PT_BODY_POINTS)

@@ -134,8 +134,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #else
     const float3 stable = share * steady;
 #endif
-    const uint3 colour = uint3(sqrt(stable / (max(stable.r, max(stable.g, stable.b)) + 1.f)) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
-    user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);
+    user_data.psr.albedo = PtPackSteadyLight(stable);
     user_data.psr.specular_albedo = 0u;
     user_data.psr.roughness = 0.f;
   }

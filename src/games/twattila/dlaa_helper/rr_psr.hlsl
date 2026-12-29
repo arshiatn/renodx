@@ -17,6 +17,8 @@
 // A sky in the water (1 in the record's motion.y) has no layer's colours; its light, without noise, is mixed into the matte colour of the
 // three's sum: the root of what ReinhardMax leaves of it stands in the albedo's place.
 // src: DenoisingGuidesBaker.hlsl:354-357, :475-479 (MIX_STABLE_RADIANCE, on as shipped).
+// A solid mirror that shows the sky alone (2 there, rt_pt_psr.hlsli PT_PSR_SOLID_SKY) has no other layer: no colours, no roughness, and that light in
+// the matte colour (a sky's layer is left out :428-429, the mix :475-479). Normal, motion and depth stay the mirror's.
 #include "../rr_specular.hlsli"
 
 Texture2D<float4> psr_motion : register(t0);
@@ -44,6 +46,17 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const float4 seen_motion = psr_motion[pixel];
   const float mark = normals[pixel].w;
   const float4 seen_normal = psr_normal[pixel];
+#if !defined(MUTANT_SOLID_SKY_LEFT)  // tests only: the mirror keeps its own guides
+  if (seen_motion.w == -stamp && seen_motion.y == 2.f) {
+    if (mark < 0.f) return;
+    const float3 stable = Colour(psr_albedo[pixel]).rgb;
+    const float mean = dot(stable, 1.f / 3.f);
+    diffuse_albedo[pixel] = float4(RrDiffuseAlbedo(lerp(stable, (float3)0.5f, 0.2f) * (mean / (sqrt(mean) + 1e-7f)), 0.f), 1.f);
+    specular_albedo[pixel] = float4((float3)0.f, 1.f);
+    roughness[pixel] = 0.f;
+    return;
+  }
+#endif
   if (seen_motion.w == -stamp && mark == -1.f) {
     const float share = seen_motion.x;
     const bool sky = seen_motion.y != 0.f;

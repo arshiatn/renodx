@@ -1179,7 +1179,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "caustics", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "caustics", "mirror_sky", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1221,6 +1221,7 @@ int main(int argc, char** argv) {
       if (wanted("sheets_hybrid")) SheetHybridTest(&gpu, argv[1], argv[3], (argc > 5) ? argv[5] : "").Run();
       if (wanted("dark")) SkyTest(&gpu, argv[1], argv[3]).RunDark();
       if (wanted("hits")) HitsTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("mirror_sky")) HitsTest(&gpu, argv[1], argv[3]).RunMirrorSky();
       if (wanted("caustics")) HitsTest(&gpu, argv[1], argv[3]).RunCaustics();
       if (wanted("slots")) {
         SlotsTest(&gpu, argv[1], argv[3]).Run();
