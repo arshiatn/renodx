@@ -453,12 +453,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #endif
     player->ReadAhead(recording);
     player->UsePipelineList(folder + L"\\renodx-tw-player-pipelines.txt");
+    // Set by a runner whose time limit has passed (test/tw_stop_program.ps1): a player killed in the middle of its card work can
+    // cost a reset of the whole card.
+    const HANDLE asked_to_end = CreateEventW(nullptr, TRUE, FALSE, std::format(L"Local\\renodx_tw_stop_{}", GetCurrentProcessId()).c_str());
     std::string report;
     // any_gpu (tests): a fake vendor reaches ray tracing as a real AMD / Intel player does with FSR / XeSS.
     const bool played = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(play_factory.GetAddressOf())))
                         && SUCCEEDED(play_factory->EnumAdapters1(0, play_adapter.GetAddressOf())) && player->Initialize(play_adapter.Get(), folder, dred, true)
                         && player->PlayRecording(recording, dump,
                                                  [&] {
+                                                   if (WaitForSingleObject(asked_to_end, 0) == WAIT_OBJECT_0) {
+                                                     player->Close();  // waits for its last requests
+                                                     LogWithTime("[TW player] FAILED: ended between two requests, as its runner asked.");
+                                                     TerminateProcess(GetCurrentProcess(), 124);
+                                                   }
                                                    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER,
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
