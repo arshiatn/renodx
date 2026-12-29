@@ -13,7 +13,8 @@
 //       stored - 1|, and what is allowed for that place there
 //   [2] |the two ways' factors' product - 1|, the stored light, the pixel's rays into today's scene, into last frame's
 //   [3] the way back's receiver: its cosine toward the point, the point's vertex number; what [1].y would be with every hit met head on;
-//       the light anew over the stored one, by luminance
+//       the light anew over the stored one, by luminance. With the hits' materials (last_water.hpp) [1].y is how far the stored point may lie off, metres, and
+//       [3].z 1 the way from the point to the next surface or the sky goes through the sheet | 2 a place in the world with surfaces behind it
 //   [4] the new path: 1 there is one | 2 last frame's scene has it too | 4 it comes back from there | 8 [5].zw are known; surfaces, light
 //       and vertex number as above
 //   [5] the new path: its target after both ways against the one it has where it is, |after / before - 1|, and so its move's factor; its
@@ -36,11 +37,20 @@ static float pt_note_numerator = 0.f;
 #define PT_NOTE_rays_today(value) pt_note_rays_today += value;
 #define PT_NOTE_rays_last(value)  pt_note_rays_last += value;
 #define PT_NOTE_path(value)       if (!pt_asks_last) PtNotePath(value);
+// With the hits' materials a kept path stores what arrives at its point (PT_POINT_VALUES), and one whose way there is closed is not walked.
+#if defined(RT_HIT_MATERIALS)
+#define PT_NOTE_light_anew(value)       \
+  if (!pt_asks_last && jacobian > 0.f && any(target > 0.f)) { \
+    pt_note_light = path.arrives;       \
+    pt_note_anew = true;                \
+  }
+#else
 #define PT_NOTE_light_anew(value) \
   if (!pt_asks_last) {            \
     pt_note_light = value;        \
     pt_note_anew = true;          \
   }
+#endif
 #define PT_NOTE_last_way(value)    if (!pt_asks_last) pt_note_way = value;
 #define PT_NOTE_last_normal(value) if (!pt_asks_last) pt_note_normal = value;
 #define PT_NOTE_leaving_way(value) if (!pt_asks_last) pt_note_leaving_way = value;
@@ -111,7 +121,11 @@ float PtNoteMove(RAB_Surface surface, inout RTXDI_PTReservoir path, bool from_la
   const bool joined = ShouldEvaluateTemporalReconnection(path);
   float3 target = 1.f;
   jacobian = 1.f;
+#if defined(RT_HIT_MATERIALS)
+  PtShift(surface, path, g_Const.restirPT.hybridShift, frames, g_Const.restirPT.reconnection, target, jacobian, user_data, true);
+#else
   PtShift(surface, path, g_Const.restirPT.hybridShift, frames, g_Const.restirPT.reconnection, target, jacobian, user_data);
+#endif
   if (joined) EvaluateReconnection(g_Const.restirPT.hybridShift, target, surface, path, true);
   return (jacobian > 0.f) ? RTXDI_Luminance(target) : 0.f;
 }
@@ -208,6 +222,13 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     }
     rows[1].y = allowed;
     rows[3].z = head_on;
+#if defined(RT_HIT_MATERIALS)
+    rows[1].y = coarse;
+    const float sheet = WaterHeight(hit_frame[0].water_heights.y);
+    const float point_height = kept.translatedWorldPosition.y;
+    const float next_height = (pt_note_leaving_way > 0.f) ? point_height + OctahedralDecode(kept.arriving).y * pt_note_leaving_way : 1.0e4f;
+    rows[3].z = on_triangle ? float((point_height < sheet) != (next_height < sheet)) : (kept.rcVertexLength < kept.pathLength) ? 2.f : 0.f;
+#endif
     if (pt_chosen_kept && (g_Const.flags & PT_LAST_SCENE) != 0u && RTXDI_Luminance(pt_kept_target) > 0.f) {
       rows[0].w += 8.f;
       const float traced = (pt_note_back_jacobian > 0.f) ? pt_note_numerator / pt_note_back_jacobian : 0.f;

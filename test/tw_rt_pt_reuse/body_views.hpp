@@ -26,6 +26,7 @@
 
 #include "../tw_rt_pt/check.hpp"
 #include "./last_scene.hpp"
+#include "./last_water.hpp"
 #include "./mirror_step.hpp"
 #include "./views.hpp"
 
@@ -48,6 +49,7 @@ class BodyPlays {
     if (part_ == "body_last_light_cells") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS_BY_CELLS);
     if (part_ == "body_last_light_sun") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::SUN);
     if (part_ == "body_last_light_sky") return LastSceneLight(stage_).StoredSky();
+    if (LastSceneWater::Has(part_)) return LastSceneWater(stage_).Run(part_ == "body_last_water_bent");
     if (part_ == "body_last_torch") return LastSceneTorches();
     if (part_ == "body_last_proof") return LastSceneProof();
     if (part_.starts_with("body_last_way")) return LastSceneLight(stage_).WayBack(part_);

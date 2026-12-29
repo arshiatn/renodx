@@ -65,6 +65,40 @@ struct WayWater {
   double Seen() const { return shroud ? tw_fog_of_war::Left() : 1.; }
 };
 
+// Every surface of `picture` matte and of `land`'s colours, water_room.hlsli's (`shiny_bed`: what lies under its height shines too), its sheets
+// `water`. `told`: the frame's words name the sheets. `kept` holds the buffers. Back come the HitFrame and each record's word.
+struct WaterTables {
+  std::array<uint32_t, 16> frame = {};                 // rt_hit_materials.hlsli HitFrame
+  std::array<std::array<uint32_t, 2>, 64> words = {};  // by record: the box's is the water's
+};
+inline WaterTables GiveWater(Gpu* gpu, const std::string& repository, const WayWater& water, const std::array<float, 3>& land, bool shiny_bed, bool told, Picture* picture,
+                             std::vector<ComPtr<ID3D12Resource>>* kept) {
+  std::string file = repository + "/test/tw_rt_pt/water_room.hlsli";
+  std::ranges::replace(file, '\\', '/');
+  picture->module_defines = {"RT_HIT_MATERIALS", "HIT_MATERIAL_ROOM=\"" + file + "\""};
+  picture->hits_room = BytesOf(std::array<float, 4>{land[0], land[1], land[2], shiny_bed ? 1.f : 0.f});
+  WaterTables tables;
+  tables.frame[14] = UINT32_MAX;
+  if (told && !picture->water_heights.empty()) {
+    tables.frame[14] = std::bit_cast<uint32_t>(picture->water_heights.front()) | 0x80000000u;
+    tables.frame[15] = std::bit_cast<uint32_t>(picture->water_heights.back()) | 0x80000000u;
+  }
+  std::array<std::array<uint32_t, 32>, 2> surfaces = {};  // HitSurface; 1: the water's
+  const auto word = [](double value) { return std::bit_cast<uint32_t>(static_cast<float>(value)); };
+  surfaces[1][8] = word(water.f0);
+  for (size_t channel = 0; channel < 3; ++channel) surfaces[1][9 + channel] = word(-std::log(water.colour[channel]));
+  surfaces[1][12] = word((water.way < 0.) ? -1. : -std::log(water.way));
+  tables.words[1][0] = 1;
+  const auto give = [&](const char* name, const auto& rows) {
+    kept->push_back(gpu->Upload(rows.data(), sizeof(rows)));
+    picture->added[name] = {.resource = kept->back().Get(), .elements = static_cast<UINT>(rows.size()), .stride = sizeof(rows[0])};
+  };
+  give("hit_frame", std::array{tables.frame});
+  give("hit_surfaces", surfaces);
+  give("hit_words", tables.words);
+  return tables;
+}
+
 class WaterWayTest {
  public:
   void RunBent() {
@@ -228,32 +262,9 @@ class WaterWayTest {
     // One colour: ReSTIR PT shows no light on the tiles without any, one in 16 of the picture's own.
     picture.more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_ONE_COLOUR"};
     picture.bounce_range = picture.sky_range = 1.0e4f;
-    std::string file = repository_ + "/test/tw_rt_pt/water_room.hlsli";
-    std::ranges::replace(file, '\\', '/');
-    picture.module_defines = {"RT_HIT_MATERIALS", "HIT_MATERIAL_ROOM=\"" + file + "\""};
-    picture.hits_room = BytesOf(std::array<float, 4>{room.land[0], room.land[1], room.land[2], room.shiny_bed ? 1.f : 0.f});
-    std::array<uint32_t, 16> frame = {};  // rt_hit_materials.hlsli HitFrame
-    frame[14] = UINT32_MAX;
+    GiveWater(gpu_, repository_, water, room.land, room.shiny_bed, room.told, &picture, &kept_);
     if (bent_) picture.more_lights_in_bounce |= 8192;  // rt_camera.hlsli LIGHTS_WATER_BENT
     picture.path_bounces = bounces_;
-    if (room.told && !room.sheets.empty()) {
-      frame[14] = std::bit_cast<uint32_t>(room.sheets.front()) | 0x80000000u;
-      frame[15] = std::bit_cast<uint32_t>(room.sheets.back()) | 0x80000000u;
-    }
-    std::array<std::array<uint32_t, 32>, 2> surfaces = {};  // HitSurface; 1: the water's
-    const auto word = [](double value) { return std::bit_cast<uint32_t>(static_cast<float>(value)); };
-    surfaces[1][8] = word(water.f0);
-    for (size_t channel = 0; channel < 3; ++channel) surfaces[1][9 + channel] = word(-std::log(water.colour[channel]));
-    surfaces[1][12] = word((water.way < 0.) ? -1. : -std::log(water.way));
-    std::array<std::array<uint32_t, 2>, 64> words = {};  // by record: the box's is the water's
-    words[1][0] = 1;
-    const auto give = [&](const char* name, const auto& rows) {
-      kept_.push_back(gpu_->Upload(rows.data(), sizeof(rows)));
-      picture.added[name] = {.resource = kept_.back().Get(), .elements = static_cast<UINT>(rows.size()), .stride = sizeof(rows[0])};
-    };
-    give("hit_frame", std::array{frame});
-    give("hit_surfaces", surfaces);
-    give("hit_words", words);
     if (water.shroud) {
       const std::vector<std::array<uint32_t, 4>> ground = tw_fog_of_war::Ground();
       kept_.push_back(gpu_->Upload(ground.data(), ground.size() * sizeof(ground[0])));
@@ -692,6 +703,7 @@ class WaterWayTest {
         chain.frame.sky_first = true;
         twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain.frame);
         chain.frame.water_bent = bent;
+        chain.frame.reach = RANGE;  // the player's: without it MUTANT_MIRROR_PLAYER_RANGE changes nothing
         chain.frame.arm = twattila::dlaa_helper::PtArm::INITIAL_ONLY;
         chain.Restart(700'000 + (seed * 8));
         if (!chain.WholeFrame(camera)) return Check(false, test + ": the kernels");
@@ -739,6 +751,7 @@ class WaterWayTest {
     chain.frame.psr = true;
     twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain.frame);
     chain.frame.water_bent = bent;
+    chain.frame.reach = SHEET / 2.f;  // V-5's
     chain.Restart(800'000);
     for (uint32_t number = 0; number < 3; ++number) {
       if (!chain.WholeFrame(camera)) return Check(false, test + ": the kernels");
@@ -750,6 +763,7 @@ class WaterWayTest {
     const auto stamp = static_cast<float>((chain.frame.index & 0x7FFFFFu) + 1u);
     size_t mirrors = 0;
     size_t wrong = 0;
+    size_t wrong_inside = 0;  // of them not among the picture's own two outermost pixels, whose colour PICTURE_EVEN_HITS makes bright (picture.hlsl)
     std::string first;
     for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
       const Row4& place = positions[pixel];
@@ -757,9 +771,14 @@ class WaterWayTest {
       ++mirrors;
       const double expected = SHEET * std::hypot(place[0] - eye[0], eye[1], place[2] - eye[2]) / eye[1];
       if (motions[pixel][3] == stamp && std::abs((distances[pixel] / expected) - 1.) < 0.002 && std::abs(normals[pixel][1]) > 0.999f) continue;
+      const size_t x = pixel % PICTURE_WIDTH;
+      const size_t y = pixel / PICTURE_WIDTH;
+      const bool edge = x < 2 || y < 2 || x + 2 >= PICTURE_WIDTH || y + 2 >= PICTURE_HEIGHT;
+      wrong_inside += edge ? 0 : 1;
+      if (!fault && wrong < 40) std::printf("     wrong at x %zu, y %zu%s: %.3f m for %.3f, normal y %.4f\n", x, y, edge ? ", the edge" : "", distances[pixel], expected, normals[pixel][1]);
       if (++wrong == 1) first = std::format("; pixel {}: {:.3f} m for {:.3f}, normal y {:.4f}, stamp {} for {}", pixel, distances[pixel], expected, normals[pixel][1], motions[pixel][3], stamp);
     }
-    Check(mirrors >= PICTURE_PIXELS / 20 && (fault ? wrong > mirrors * 9 / 10 : wrong == 0), std::format("{}: {} of {} pixels wrong{}", test, wrong, mirrors, first));
+    Check(mirrors >= PICTURE_PIXELS / 20 && (fault ? wrong > mirrors * 9 / 10 : wrong == 0), std::format("{}: {} of {} pixels wrong, {} of them inside{}", test, wrong, mirrors, wrong_inside, first));
   }
 
   void OwnPixel(const std::optional<Fault>& fault) {

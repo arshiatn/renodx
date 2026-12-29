@@ -25,6 +25,7 @@
 #include "./bodies.hpp"
 #include "./body_views.hpp"
 #include "./fade.hpp"
+#include "./last_water.hpp"
 #include "./pairs.hpp"
 #include "./views.hpp"
 
@@ -111,6 +112,7 @@ struct Worker {
   std::unique_ptr<Picture> picture;
   std::unique_ptr<Stage> stage;
   std::unique_ptr<PairTest> pairs;
+  std::vector<ComPtr<ID3D12Resource>> room;  // LastSceneWater::Fill's
 
   bool Create(const std::string& repository, const std::string& dxc, const std::string& include, const std::string& part) {
     gpu = std::make_unique<Gpu>();
@@ -126,6 +128,7 @@ struct Worker {
     if (part == "sky_walk" || FadePlays::Has(part)) {
       picture->sky_cube = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
     }
+    if (LastSceneWater::Has(part)) return LastSceneWater::Fill(gpu.get(), repository, picture.get(), &room);
     const bool edge = part == "edge" || part == "board" || part == "pair_edge";
     return edge ? picture->CreateSoftEdge(part == "board") : picture->Create();
   }

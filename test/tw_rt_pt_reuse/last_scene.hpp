@@ -314,7 +314,7 @@ class LastSceneLight {
     const std::string asks_last = "#if defined(PT_LAST_SCENE_BUILD)\n  if (pt_asks_last) return {};\n#endif\n";
     const std::map<std::string, std::pair<std::string, std::string>> stops = {
         {CUT_STANDS, {"bool StandsAt(uint3 fourth, bool leaf, float2 barycentrics) {\n", "true"}},
-        {LEAVES_SOLID, {"bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {\n", "true"}},
+        {LEAVES_SOLID, {"bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word, float3 origin, float3 way) {\n", "true"}},
         {CARDS_GONE, {"uint CardRayFlags() {\n", "RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES"}}};
     if (const auto stop = stops.find(fault); stop != stops.end()) {
       const auto& [line, answer] = stop->second;

@@ -117,6 +117,8 @@ struct View {
   std::optional<tw_haze::Fog> haze = std::nullopt;  // Picture::haze
   const SkyMap* sky_map = nullptr;                  // the paths' sky; else the picture's
   std::optional<SlotsRoom> material = std::nullopt;  // every hit's, in the truth too (GiveMaterial); without: the builds without materials
+  bool water_bent = false;                           // PtFrame::water_bent
+  std::vector<std::string> room_defines = {};        // or of a picture that has its materials already (last_water.hpp)
   // With last frame's scene: the frame that builds none, where nothing may move, and the one that is not given last frame's.
   std::optional<uint32_t> builds_none = std::nullopt;
   std::optional<uint32_t> misses_last = std::nullopt;
@@ -202,6 +204,7 @@ class Stage {
     chain.frame.lean = false;
     chain.frame.bounces = view.bounces;
     chain.frame.sky_first = view.sky_first;
+    chain.frame.water_bent = view.water_bent;
     chain.frame.lobes = chain.frame.shine_whole = chain.frame.psr = form.mirrors;
     chain.even_hits = true;
     chain.object_normals = true;
@@ -347,6 +350,7 @@ class Stage {
   void BuildPasses(const View& view, const std::vector<std::string>& defines) {
     picture_->module_defines.clear();
     if (view.material) hit_frame_ = GiveMaterial(gpu_, repository_, *view.material, picture_);
+    picture_->module_defines.insert(picture_->module_defines.end(), view.room_defines.begin(), view.room_defines.end());
     picture_->module_defines.insert(picture_->module_defines.end(), defines.begin(), defines.end());
   }
   bool Place(const Moment& moment, const View& view) {

@@ -135,7 +135,7 @@ enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
                                 MICROMAPS_SOLID };
 
-// CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
+// CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. BANK: FIELD's squares and such a wall of the like, 120 m long. HOUSE: the corner of two walls 12 m high at
 // x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground. GRASS: a mat of it
 // 0.1 m above the ground (x -4 to 0, z 0 to 7), met only by the rays that ask for grass.
 // With `grass` in WALL or HOUSE a level plate of GRASS_SIDE from GRASS_CORNER on, which only the rays that ask for grass meet.
@@ -146,6 +146,7 @@ enum class SkyScene : uint8_t { OPEN,
                                 GRASS,
                                 FIELD,
                                 WALL,
+                                BANK,
                                 HOUSE,
                                 RIDGE };
 
@@ -456,7 +457,7 @@ class Picture {
       for (const float side : {1.f, -1.f}) Quad({0.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {DOWN[0] * side, DOWN[1], 0.f});
       return Fill();
     }
-    if (scene == SkyScene::FIELD) {
+    if (scene == SkyScene::FIELD || scene == SkyScene::BANK) {
       constexpr float AROUND = 60.f;
       constexpr float SIDE = 4.f;
       for (float z = -AROUND; z < AROUND; z += SIDE) {
@@ -464,9 +465,11 @@ class Picture {
       }
       for (const float z : {-FAR_AWAY, AROUND}) Quad({-FAR_AWAY, 0.f, z}, {0.f, 0.f, FAR_AWAY - AROUND}, {2.f * FAR_AWAY, 0.f, 0.f});
       for (const float x : {-FAR_AWAY, AROUND}) Quad({x, 0.f, -AROUND}, {0.f, 0.f, 2.f * AROUND}, {FAR_AWAY - AROUND, 0.f, 0.f});
-      return Fill();
+      if (scene == SkyScene::FIELD) return Fill();
+      for (float z = -AROUND; z < AROUND; z += SIDE) Quad({0.f, 0.f, z}, {0.f, SIDE, 0.f}, {0.f, 0.f, SIDE});
+    } else {
+      Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
     }
-    Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
     if (scene == SkyScene::GRASS) {
       constexpr uint32_t GRASS_STILL_COPIES = 0x20;  // rt_scene.hlsli GRASS_STILL's
       box_triangle_ = ClusterTriangle();
