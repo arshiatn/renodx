@@ -91,6 +91,7 @@ $released | Select-Object -Last 1
 foreach ($row in 'RayTracedSmokeQuality', 'RayTracedReflectionReuse', 'RayTracedReuseBalanced') {
   if (@($released | Select-String "^FAIL: $row ").Count -eq 0) { throw "the control released_rows_no_clear: $row passed" }
 }
+if (@($released | Select-String '^FAIL: RayTracedReflectionReuse .*, saved by an older build').Count -eq 0) { throw 'the control released_rows_no_clear: a gone step of Reflection Reuse saved again passed' }
 foreach ($control in @(@{ Exe = 'released_rows_back'; Rows = $goneRows; Rate = 6; Balanced = 5 }, @{ Exe = 'released_rows_start'; Rows = 2; Rate = 3; Balanced = 0 })) {
   $red = @(& (Join-Path $testBuild "$($control.Exe).exe") | Select-String '^FAIL')
   $own = @($red | Select-String ' is gone: ').Count

@@ -1,7 +1,7 @@
 // The rows a player of Attila v2.0 to v2.5.7 has saved, through the clears of rt_scene.hpp AppendSettings and settings_pages.hpp
 // ClearSavedSunSoftness and ClearSavedOwnReflections, the real page (graphics_page.hpp Apply) and the settings' own load, over a fake ReShade.ini in this
 // process. Every released default and the released RT/PT preset's values go to this version's defaults, once, in all three presets;
-// any other value, and the same value chosen after the update, stays. TRACED_GI_FORM: the 64-bit Attila, whose Light Bounce Range in
+// any other value, and the same value chosen after the update, stays, but a step that is gone goes to the default at every start. TRACED_GI_FORM: the 64-bit Attila, whose Light Bounce Range in
 // metres has no row any more: whatever is saved there, its rays start at the Range row's "No limit"; without it 50 m is the default and
 // a player's own 30 m stays. The gone rows: what a player saved under a key without a row in the 64-bit Attila acts nowhere, in no preset;
 // every other game still has the row and the player's value. run.ps1's controls: those rows back, and the start value of one of them;
