@@ -87,16 +87,23 @@ class WaterWayTest {
       }
       PlateOverBent(DARK_SEA, by, 8, std::nullopt);
     }
+    for (const double depth : {0.5, 2.}) PlateOverBent(RIVER, By::MODULE_REUSE, 1, std::nullopt, depth);
     BedUnderBent({.f0 = 0.02f}, By::EXACT, {}, wrong_angle);
     PlateOverBent(RIVER, By::EXACT, 8, exact_no_loss);
     PlateOverBent(DARK_SEA, By::EXACT, 8, Fault{PATHS, "    if (sheet.face_normal.y > 0.f) throughput *= WaterInSight(sheet.position);  // met from above\n", ""});
     PlateOverBent(DARK_SEA, By::MODULE, 8, Mutant("MUTANT_WATER_IN_SIGHT"));
-    BedUnderBent({.f0 = 0.02f}, By::MODULE_PICKS, {}, Mutant("MUTANT_WATER_JOINED"));
+    PlateOverBent(SEA, By::MODULE_PICKS, 1, Mutant("MUTANT_WATER_JOINED"));  // the bed is the second surface there, which picks a sky
     BedUnderBent({.f0 = 0.02f}, By::MODULE_PICKS, {}, Mutant("MUTANT_WATER_LEAVING_PART"));
     BedUnderBent({.f0 = 0.15f}, By::MODULE, {.pair = true}, Mutant("MUTANT_WATER_TWICE"));
     PlateOverBent(RIVER, By::MODULE, 1, Mutant("MUTANT_WATER_LATE_BUDGET"));
     ShinyBed(std::nullopt);
     ShinyBed(Mutant("MUTANT_WATER_SKY_MATTE"));
+    for (const Mirror mirror : {Mirror::MODULE, Mirror::HYBRID, Mirror::LATE}) {
+      for (const bool bent : {false, true}) MirrorUnder(mirror, bent, std::nullopt);
+    }
+    MirrorUnder(Mirror::MODULE, false, Mutant("MUTANT_MIRROR_PLAYER_RANGE"));
+    MirrorUnder(Mirror::HYBRID, false, Fault{PATHS, "water_mirror_start = mirror;", "water_mirror_start = false;"});
+    MirrorUnder(Mirror::LATE, false, Fault{LATE, "water_mirror_start = mirror;", "water_mirror_start = false;"});
     bent_ = false;
   }
 
@@ -134,6 +141,9 @@ class WaterWayTest {
       UnderAnEvenSky({.f0 = 0.15f}, by, false, std::nullopt);
       for (const Water& water : {RIVER, SEA, DARK_SEA}) UnderAnEvenSky(water, by, true, std::nullopt);
     }
+    // Joints through a sheet near what they join and far from it.
+    for (const double depth : {0.5, 2.}) UnderAnEvenSky(RIVER, By::MODULE_REUSE, true, std::nullopt, depth);
+    UnderAnEvenSky(RIVER, By::MODULE_REUSE, true, joint_dry, 2.);
     UnderAnEvenSky(RIVER, By::MODULE, true, part_dry);
     UnderAnEvenSky(RIVER, By::MODULE_REUSE, true, joint_dry);
     UnderAnEvenSky(RIVER, By::MODULE_PICKS, true, pick_dry);
@@ -149,6 +159,7 @@ class WaterWayTest {
   using PtConstants = twattila::dlaa_helper::PtConstants;
   inline static const std::string WAY = "rt_water_way.hlsli";
   inline static const std::string PATHS = "rt_path.hlsli";
+  inline static const std::string LATE = "rt_late_reflect.hlsl";
   inline static const std::string EXACT = "rt_reference.hlsli";
   inline static const std::string BRIDGE = "rt_rtxdi_pt_bridge.hlsli";
   // One of the bridge's own words for tests.
@@ -360,7 +371,7 @@ class WaterWayTest {
     picture->added["ref_state"] = {.resource = state.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = REF_STATE_WORDS};
     picture->added["ref_group_sum"] = {.resource = sums.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
     picture->more_constants["ReferenceParameters"] = std::vector<uint8_t>(80);
-    picture->more_constants["Reference"] = BytesOf(std::array<uint32_t, 8>{0, SAMPLES, 0, 0, SAMPLES, 300 | (unified_hits_ ? 1u << 21 : 0u), PICTURE_WIDTH, PICTURE_HEIGHT});  // rt_reference.hlsli REF_FULL, REF_UNIFIED_HITS
+    picture->more_constants["Reference"] = BytesOf(std::array<uint32_t, 8>{unified_hits_ ? 1u << 21 : 0u, SAMPLES, 0, 0, SAMPLES, 300, PICTURE_WIDTH, PICTURE_HEIGHT});  // rt_reference.hlsli REF_FULL, REF_UNIFIED_HITS
     if (!picture->Run("rt_reference.cs_6_5.hlsl", {"REF_PATHS"}, ConstantsAt(1, camera), camera, camera)) return std::nullopt;
     std::vector<Row4> light = gpu_->ReadTexture<Row4>(sums.Get(), sizeof(Row4));
     for (Row4& texel : light) {
@@ -372,8 +383,9 @@ class WaterWayTest {
   // The mean of SEEDS last frames of FRAMES from no history, at Medium.
   std::optional<std::vector<Row4>> ModuleLight(Picture* picture, const PictureCamera& camera, By by, const std::optional<Fault>& fault) {
     using twattila::dlaa_helper::PtArm;
-    constexpr uint32_t SEEDS = 4;
-    constexpr uint32_t FRAMES = 4;
+    // Bent, a pixel's light is all or nothing: 4 frames' mean is off by up to 0.46 % by chance, near the limit; 64 frames' by 0.12 %.
+    const uint32_t SEEDS = bent_ ? 64 : 4;
+    const uint32_t FRAMES = (bent_ && by == By::MODULE) ? 1 : 4;  // without reuse the frames before are nothing to it
     picture->shared_defines = {"UNIFIED_PT", "PATH_REGIR"};
     if (by == By::MODULE_PICKS) {
       if (!even_sky_) even_sky_.emplace(gpu_, SkyMap::Form::GAME_LOOK, true);
@@ -402,13 +414,12 @@ class WaterWayTest {
   }
 
   // W-2 and, with `plate`, W-3: the light with the sheet over the light without it.
-  void UnderAnEvenSky(const Water& water, By by, bool plate, const std::optional<Fault>& fault) {
-    constexpr double DEPTH = 1.;
+  void UnderAnEvenSky(const Water& water, By by, bool plate, const std::optional<Fault>& fault, double depth = 1.) {
     constexpr float PLATE = 60.f;
-    const std::string test = std::format("{} {}, F0 {}, {}{}", plate ? "W-3 a plate over" : "W-2 the bed of", water.name, water.f0, Name(by), fault ? ", PLANTED one place without the water" : "");
+    const std::string test = std::format("{} {}, F0 {}, {}{}", plate ? "W-3 a plate over" : "W-2 the bed of", (depth == 1.) ? std::string(water.name) : std::format("{} {} m deep", water.name, depth), water.f0, Name(by), fault ? ", PLANTED one place without the water" : "");
     const PictureCamera camera = plate ? PictureCameraAt({0., PLATE - 1.5, 0.}, 0., 1.5) : PictureCameraAt({0., 6., 0.}, 0.3, -0.9);
     const std::optional<float> plate_height = plate ? std::optional{PLATE} : std::nullopt;
-    std::optional<Picture> wet = Make(water, {.sheets = {static_cast<float>(DEPTH)}, .plate = plate_height});
+    std::optional<Picture> wet = Make(water, {.sheets = {static_cast<float>(depth)}, .plate = plate_height});
     std::optional<Picture> dry = Make(water, {.plate = plate_height});
     if (!wet || !dry) return Check(false, test + ": the scenes");
     const std::optional<std::vector<Row4>> with = Light(&*wet, camera, by, fault);
@@ -421,7 +432,7 @@ class WaterWayTest {
     double worst = 0.;
     std::string text;
     for (size_t channel = 0; channel < 3; ++channel) {
-      const double expected = plate ? sky * water.Seen() * OverTheHalf([&](double cosine) { return Through(water, cosine) * Loss(water, channel, DEPTH, DEPTH / cosine); }) : sky;
+      const double expected = plate ? sky * water.Seen() * OverTheHalf([&](double cosine) { return Through(water, cosine) * Loss(water, channel, depth, depth / cosine); }) : sky;
       const double share = lit[channel] / bare[channel];
       worst = std::max(worst, std::isfinite(share) ? std::abs((share / expected) - 1.) : 1e9);
       text += std::format(" {:.4f} for {:.4f}", share, expected);
@@ -550,13 +561,13 @@ class WaterWayTest {
     Check(lit[3] >= PICTURE_PIXELS / 4. && (fault ? off > 3. * limit : off <= limit), std::format("{}: {:.4f} for {:.4f} ({:.0f} pixels)", test, lit[1], expected, lit[3]));
   }
 
-  void PlateOverBent(const Water& water, By by, uint32_t bounces, const std::optional<Fault>& fault) {
+  void PlateOverBent(const Water& water, By by, uint32_t bounces, const std::optional<Fault>& fault, double depth = 1.) {
     constexpr float PLATE = 60.f;
     constexpr double BED = 0.5;
-    const std::string test = std::format("V-3 a plate over bending water, {}, {} bounce(s), {}{}", water.name, bounces, Name(by), Planted(fault));
+    const std::string test = std::format("V-3 a plate over bending water, {}, {} bounce(s), {}{}", (depth == 1.) ? std::string(water.name) : std::format("{} {} m deep", water.name, depth), bounces, Name(by), Planted(fault));
     const PictureCamera camera = PictureCameraAt({0., PLATE - 1.5, 0.}, 0., 1.5);
     bounces_ = bounces;
-    std::optional<Picture> wet = Make(water, {.sheets = {1.f}, .plate = PLATE, .land = {static_cast<float>(BED), static_cast<float>(BED), 0.5f}});
+    std::optional<Picture> wet = Make(water, {.sheets = {static_cast<float>(depth)}, .plate = PLATE, .land = {static_cast<float>(BED), static_cast<float>(BED), 0.5f}});
     if (!wet) return Check(false, test + ": the scene");
     const std::optional<std::vector<Row4>> light = Light(&*wet, camera, by, fault);
     if (!light) return Check(false, test + ": the kernels");
@@ -565,9 +576,9 @@ class WaterWayTest {
     std::string text;
     for (size_t channel = 0; channel < 3; ++channel) {
       const double mirrored = OverTheHalf([&](double cosine) { return 1. - Through(water, cosine); });
-      const double down = OverTheHalf([&](double cosine) { return Through(water, cosine) * Loss(water, channel, 1., 1. / BentCosine(cosine)); });
+      const double down = OverTheHalf([&](double cosine) { return Through(water, cosine) * Loss(water, channel, depth, depth / BentCosine(cosine)); });
       const double out = OverTheHalf([&](double cosine) { return 1. - MirroredBelow(water, cosine); });
-      const double kept = OverTheHalf([&](double cosine) { return MirroredBelow(water, cosine) * Loss(water, channel, 1., 1. / cosine); });
+      const double kept = OverTheHalf([&](double cosine) { return MirroredBelow(water, cosine) * Loss(water, channel, depth, depth / cosine); });
       const bool one = bounces == 1 && by != By::EXACT;  // the exact picture's paths have no end
       const double expected = water.Seen() * (mirrored + (down * BED * out / (one ? 1. : 1. - (BED * kept))));
       worst = std::max(worst, std::isfinite(lit[channel]) ? std::abs((lit[channel] / expected) - 1.) : 1e9);
@@ -593,6 +604,85 @@ class WaterWayTest {
     unified_hits_ = false;
     const double off = std::isfinite(lit[1][1]) ? std::abs((lit[1][1] / lit[0][1]) - 1.) : 1e9;
     Check(lit[0][3] >= PICTURE_PIXELS / 4. && lit[0][1] > 0.1 && (fault ? off > 3. * LIMIT : off <= LIMIT), std::format("{}: {:.4f} for the exact picture's {:.4f}", test, lit[1][1], lit[0][1]));
+  }
+
+  // Polished metal 20 m under a sheet, the player's Range 10 m: the mirror shows the sky by what the sheet lets out at each pixel's own angle, at every
+  // level alike. What the sheet mirrors comes from black ground.
+  enum class Mirror : uint8_t { MODULE,
+                                HYBRID,
+                                LATE };
+  void MirrorUnder(Mirror mirror, bool bent, const std::optional<Fault>& fault) {
+    constexpr std::array<const char*, 3> NAMES = {"ReSTIR PT's", "the hybrid's", "a late surface's"};
+    constexpr uint32_t PATH_REFLECTIONS = 2;
+    constexpr uint32_t PATH_REFLECT_WHOLE = 2048;
+    constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536;
+    constexpr float RANGE = 10.f;
+    constexpr uint32_t SEEDS = 64;
+    const std::string test = std::format("V-5 {} mirror under a sheet past the player's Range, {}{}", NAMES[static_cast<size_t>(mirror)], bent ? "bent" : "straight", Planted(fault));
+    const Water water = {.f0 = 0.15f};
+    const std::array<double, 3> eye = {0., 2., -1.};
+    const PictureCamera camera = PictureCameraAt(eye, 0., -0.6);
+    std::array<double, 2> light = {};
+    double expected = 0.;
+    size_t pixels = 0;
+    for (const bool sheet : {true, false}) {
+      std::optional<Picture> picture = Make(water, {.sheets = sheet ? std::vector<float>{2.f * RANGE} : std::vector<float>{}, .land = {0.f, 0.f, 0.5f}});
+      if (!picture) return Check(false, test + ": the scene");
+      picture->more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_WATER=0"};
+      picture->bounce_range = RANGE;
+      const ComPtr<ID3D12Resource> late = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      if (mirror == Mirror::MODULE) {
+        picture->shared_defines = {"UNIFIED_PT", "PATH_REGIR"};
+        picture->fault = fault;
+      } else {
+        if (!picture->Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, test + ": the picture");
+        picture->more_path_flags = PATH_REFLECTIONS | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT;
+        if (bent) picture->more_lights_in_bounce |= 8192;  // rt_camera.hlsli LIGHTS_WATER_BENT
+        picture->added["late_reflection"] = {.resource = late.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+        picture->fault = fault;
+        // The late surface is the ground itself, polished metal.
+        if (mirror == Mirror::LATE) {
+          picture->changes = {{LATE, "const LateSurface late = LateSurfaceAt(int2(id.xy));", "LateSurface late;\n  late.position = positions[id.xy];\n  late.normal = float3(0.f, 1.f, 0.f);"},
+                              {LATE, "const ForwardSurface own = UnpackForwardSurface(late_material[id.xy], late_drawn[id.xy]);",
+                               "ForwardSurface own = (ForwardSurface)0;\n  own.normal = float3(0.f, 1.f, 0.f);\n  own.specular = own.reflectance = 1.f;"}};
+        }
+      }
+      std::vector<double> sums(PICTURE_PIXELS);
+      for (uint32_t seed = 0; seed < SEEDS; ++seed) {
+        if (mirror != Mirror::MODULE) {
+          const bool ran = (mirror == Mirror::LATE) ? picture->Run(LATE, {"LATE_SURFACE", "REFLECT_WHOLE_FORM"}, ConstantsAt(1 + seed, camera), camera, camera)
+                                                    : picture->Run("rt_path.cs_6_5.hlsl", {"REFLECT", "REFLECT_WHOLE_FORM"}, ConstantsAt(1 + seed, camera), camera, camera);
+          if (!ran) return Check(false, test + ": the kernel");
+          const std::vector<Row4> shown = (mirror == Mirror::LATE) ? gpu_->ReadTexture<Row4>(late.Get(), sizeof(Row4)) : picture->Reflection();
+          for (size_t pixel = 0; pixel < sums.size(); ++pixel) sums[pixel] += shown[pixel][1] / SEEDS;
+          continue;
+        }
+        Chain chain(&*picture);
+        chain.frame.lobes = true;
+        chain.frame.shine_whole = true;
+        chain.frame.sky_first = true;
+        twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain.frame);
+        chain.frame.water_bent = bent;
+        chain.frame.arm = twattila::dlaa_helper::PtArm::INITIAL_ONLY;
+        chain.Restart(700'000 + (seed * 8));
+        if (!chain.WholeFrame(camera)) return Check(false, test + ": the kernels");
+        const std::vector<Row4> shown = picture->Reflection();
+        for (size_t pixel = 0; pixel < sums.size(); ++pixel) sums[pixel] += shown[pixel][1] / SEEDS;
+      }
+      const std::vector<Row4> positions = picture->Positions();
+      for (size_t pixel = 0; pixel < sums.size(); ++pixel) {
+        const Row4& place = positions[pixel];
+        if (!(place[3] > 0.f) || std::abs(place[1]) > 0.001f || std::abs(place[0]) > 3.2f || place[2] < 0.35f || place[2] > 5.4f) continue;
+        light[sheet ? 0 : 1] += sums[pixel];
+        if (!sheet) continue;
+        ++pixels;
+        expected += 1. - MirroredBelow(water, eye[1] / std::hypot(place[0] - eye[0], eye[1], place[2] - eye[2]));
+      }
+    }
+    const double count = std::max<double>(static_cast<double>(pixels), 1.);
+    const double off = std::isfinite(light[0]) ? std::abs((light[0] / light[1] * count / expected) - 1.) : 1e9;
+    const bool whole = pixels >= PICTURE_PIXELS / 20 && std::abs((light[1] / count / 2.) - 1.) < 0.02;  // the cube's light without a sheet
+    Check(whole && (fault ? off > 3. * LIMIT : off <= LIMIT), std::format("{}: {:.4f} for {:.4f} of the light without the sheet ({:.4f}; {} pixels)", test, light[0] / light[1], expected / count, light[1] / count, pixels));
   }
 
   void OwnPixel(const std::optional<Fault>& fault) {

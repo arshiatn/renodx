@@ -2065,7 +2065,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         if (MUTANT_LIVE) sky *= 1.001f;  // as EscapedSky's
 #endif
       } else if (!primary) {
-#if defined(MUTANT_WATER_LEAVING_PART)
+#if defined(MUTANT_WATER_LEAVING_PART) && defined(RT_HIT_MATERIALS)
         if (!mirrored || PT_FROM_WATER(from)) sky = PtLeavingPart(sky, direction, ray_sample.outPdf);  // tests only: the share of a ray that a pick stands beside
 #else
         if (!mirrored) sky = PtLeavingPart(sky, direction, ray_sample.outPdf);
