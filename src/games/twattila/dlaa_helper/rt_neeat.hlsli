@@ -13,7 +13,7 @@
 // training paths) also -D RTXPT_SKIP_NEEAT_FEEDBACK=1 [NV: Config.h:53-60]. At the first surfaces the picks are compiled in, one
 // build for each pair in rt_neeat_host.hpp NEEAT_PICKS, by RTXPT's own names: -D RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=<torches
 // looked at for a ray> -D RTXPT_NEE_FULL_SAMPLE_COUNT=<shadow rays a surface> [NV: Sample.cpp:1320-1326 "It helps performance a
-// lot when these are baked in"]. A build with both kinds of path (CACHE_PATH) has neither of the three: it
+// lot when these are baked in"]. A build with both kinds of path (CACHE_PATH) gets none of these words, it
 // asks at run time. Without them (the paths, whose builds are many) they are the request's, RTXPT's other form [NV:
 // PathTracerNEE.hlsli:289-293, :322-328 PtConsts.NEECandidateSamples, NEEFullSamples]. The tiles' lists (rt_neeat_host.hpp
 // NEEAT_LIST_SIZES) are the same two ways: -D NEEAT_QUALITY_PRESET=<0 to 2>, NVIDIA's own name, or the request's.

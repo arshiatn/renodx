@@ -10,8 +10,11 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_UPDATE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_UPDATE_HLSLI_
 
-#if defined(GI_RTXDI)
+#if defined(GI_RTXDI) && !SHARC_QUERY
 #error The cache's update is no ReSTIR GI pass: its paths have no roulette and no reservoir
+#endif
+#if defined(PATH_REORDER) && SHARC_ENABLE_RESPONSIVE_LIGHTING
+#error SharcGetResponsiveIndexOffset reads a key back that this path wrote before the sort: mark the keys reordercoherent first (hlsl-specs 0027)
 #endif
 #if defined(UNIFIED_PT) || defined(HIT_SHINE)
 #error The light cache holds matte light alone: an update that shines needs NVIDIA's least roughness of 0.4 first [NV: SHARC AGENTS.md:313, :455-459]
@@ -276,5 +279,32 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
 #endif
   return arriving;
 }
+
+#if SHARC_QUERY
+// RTX Remix's one dispatch (SharcUpdateRows) [NV: integrate_indirect.slangh:83-119, RXg:117-135]: true: `id` was a thread of the update's rows,
+// its path is done; else `id` is now the paths' texel. The paths read the cells the last frame's resolve left; this frame's comes behind them.
+bool SharcOnePassThread(inout uint2 id) {
+  const uint2 blocks = uint2(sharc_grid & 0x1FFFu, (sharc_grid >> 13u) & 0x1FFFu);
+  const uint row_width = (bounce_field != 0u) ? (bounce_width + 1u) / 2u : bounce_width;  // the paths' dispatch (rt_checkerboard.hlsli)
+  const uint rows = SharcUpdateRows(blocks.x * blocks.y, row_width);
+  if (id.y >= rows) {
+    id.y -= rows;
+    return false;
+  }
+  const uint index = id.y * row_width + id.x;
+  // [OURS: the test of id.x. A thread past the row's end, in the last group across, has the number of the next row's first ones: their paths
+  // would be traced and counted twice. RTX Remix's ray generation shader, her default, has no such thread.]
+  if (id.x < row_width && index < blocks.x * blocks.y) {
+    cache_path = true;
+    // rt_sharc_update.hlsl's main, line by line: called from there too, as one function, dxc writes the update's own kernels in another order.
+    const uint2 cell = uint2(index % blocks.x, index / blocks.x);
+    const uint2 pixel = SharcUpdatePixel(cell);
+    fade_pixel = pixel;
+    if (any(pixel >= uint2(width, height)) || light_kept[1].w <= 0.f) return true;
+    CacheUpdatePath(pixel, cell, uint3(pixel, frame), view_projection, Camera(), true);
+  }
+  return true;
+}
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_UPDATE_HLSLI_

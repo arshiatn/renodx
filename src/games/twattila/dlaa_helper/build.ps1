@@ -41,7 +41,7 @@ $kernels = [ordered]@{}
 # as RTXPT sorts its path tracer and that tracer's SHaRC training pass, not its reflection pass [NV: RTXPT Rtxpt\Shaders\PathTracerSample.hlsl
 # :142-155, Rtxpt\Sharc\SharcIntegration.cpp:345-346, Rtxpt\Shaders\IntroSample\RTReflections.hlsl:82]. And ReSTIR PT's start, not its reuse passes nor the water's paths [NV: Falcor 759aad0
 # PathTracer.h:181 and Source\Modules\ReSTIRPathTracing; RTXDI FullSample GlassPass.hlsl].
-$sorted_builds = '^((rt_path(_sharc)?(_one|_gi)?(_rows|_nrd)?|rt_sharc_update(_d3r2)?(_regir)?)_omm(_neeat)?|rt_pt_initial(_nrd)?(_matte)?_omm)(_materials)?\.h$'
+$sorted_builds = '^((rt_path(_sharc)?(_one|_gi)?(_joined)?(_rows|_nrd)?|rt_sharc_update(_d3r2)?(_regir)?)_omm(_neeat)?|rt_pt_initial(_nrd)?(_matte)?_omm)(_materials)?\.h$'
 $sorted_twins = [Collections.Generic.List[string]]::new()
 Remove-Item "$out\rt_path_ser*.h" -ErrorAction SilentlyContinue  # their names before
 function Dxc {
@@ -361,6 +361,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   # propagation depth 3 with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli
   # :23-26]; SHaRC's default depth 2 stays rt_sharc_update's [NV: SHARC include\SharcCommon.h:94-99].
   $sharc_depth_3 = 'SHARC_PROPAGATION_DEPTH=3 SHARC_ENABLE_CACHE_RESAMPLING=1 SHARC_RESAMPLING_DEPTH_MIN=2'
+  $sharc_joined = 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2'
   # The reflections that read it: a twin of every build above but the test rows' (rt_d3d12.hpp reflect_sharc_twins_).
   $sharc_reflect = foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'))) {
     foreach ($graze in @(@('', ''), @(' BACK_FACING_COSINE=0.05f', '_graze'))) {
@@ -372,6 +373,10 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   }
   foreach ($sharc_shader in $sharc_reflect + @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE GI_RTXDI', 'rt_path_sharc_gi', 'RT_PATH_SHARC_GI'),
+                              # RTX Remix's one dispatch for the update and the paths (rt_sharc_update.hlsli SharcOnePassThread) [NV: dxvk-remix a437ee8
+                              # integrate_indirect.slangh:83-119]; neither of NEE-AT's words of the update's builds below, its paths ask at run time.
+                              @('rt_path.cs_6_5', "SHARC_QUERY=1 $sharc_joined PATH_ONE_SAMPLE", 'rt_path_sharc_one_joined', 'RT_PATH_SHARC_ONE_JOINED'),
+                              @('rt_path.cs_6_5', "SHARC_QUERY=1 $sharc_joined PATH_ONE_SAMPLE GI_RTXDI", 'rt_path_sharc_gi_joined', 'RT_PATH_SHARC_GI_JOINED'),
                               @('rt_late_path', 'SHARC_QUERY=1 LATE_SURFACE', 'rt_late_path_sharc', 'RT_LATE_PATH_SHARC'),
                               @('rt_late_reflect', 'SHARC_QUERY=1 LATE_SURFACE REFLECT_WHOLE_FORM', 'rt_late_reflect_sharc', 'RT_LATE_REFLECT_SHARC'),
                               @('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),
@@ -671,6 +676,10 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -Fh "$out\rt_path$($rays[0])_nrd_omm.h" -Vn "RT_PATH$($rays[0].ToUpper())_NRD_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     if (Test-Path "$sharc\include\SharcCommon.h") {
       DxcSharc rt_path.cs_6_5 "rt_path_sharc$($rays[0])_nrd" "RT_PATH_SHARC$($rays[0].ToUpper())_NRD" -D SHARC_QUERY=1 -D NRD_HIT_CLAMP @own @regir
+      if ($own) {
+        $defines = $sharc_joined.Split(' ') | ForEach-Object { '-D', $_ }
+        DxcSharc rt_path.cs_6_5 "rt_path_sharc$($rays[0])_joined_nrd" "RT_PATH_SHARC$($rays[0].ToUpper())_JOINED_NRD" -D SHARC_QUERY=1 @defines -D NRD_HIT_CLAMP @own @regir
+      }
     }
   }
   # The late surfaces' paths for a REBLUR of their own (rt_d3d12.hpp nrd_late_bounce_), and its front.

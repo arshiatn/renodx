@@ -21,13 +21,20 @@
 #define SMOKE_LIT
 #endif
 #include "./rt_path.hlsli"
+// Radiance Cache Updates at 32,768 (SHARC_UPDATE and SHARC_QUERY): the cache's own paths run in this dispatch too.
+#if SHARC_UPDATE && SHARC_QUERY
+#include "./rt_sharc_update.hlsli"
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
-  fade_pixel = id.xy;
 #if defined(UNSEEN_IN_GROUP) && !defined(MUTANT_D2_SLOT_UNSET)
   group_slot = index;
 #endif
+#if SHARC_UPDATE && SHARC_QUERY
+  if (SharcOnePassThread(id.xy)) return;
+#endif
+  fade_pixel = id.xy;
 #if defined(REFLECT)
   ReflectPixel(id.xy);
 #elif defined(PATH_PROBE)
