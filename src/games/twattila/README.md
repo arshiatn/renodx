@@ -312,7 +312,8 @@
 ## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game; on since 12-26)
 
 - New: **Water Caustics** is the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
-  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed. NVIDIA's photon footprints
+  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed (with the game's own shadows
+  too since 12-29, whichever water is drawn first; in half shade as strong as the sun that is left). NVIDIA's photon footprints
   ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 110 MB of video memory, 135 MB
   near rivers, given back about a minute after the last battle water.
 - The row's default is 1 (the light as it is); a saved 0.5, the old pattern's default, becomes 1 once. RT/PT Quality's Low turns it off,

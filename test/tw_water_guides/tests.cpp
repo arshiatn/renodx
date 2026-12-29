@@ -99,6 +99,7 @@
 // M31 the fill without the paths' condition (B31), M32 the surfaces' pass with 0 (B32).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame | fog... <weathers.tsv>]   |   tests.exe off
+// tables (in place of time): S7 and B9's table alone, no card.
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B11, B14, B15, the hooks' B13).
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
 #include <windows.h>
@@ -1335,6 +1336,71 @@ std::vector<water::WaterShader> WaterTable(const std::filesystem::path& game_sha
   return table;
 }
 
+// S7 the add-on's table of the game's sun draws (addon.cpp LIGHT_BOUNCE_DRAWS), its sun_map_slot against the textures the shaders themselves name:
+// every standard draw with a sun map has its slot, the map's constants at b1 and 720 bytes long; the others none, the skins' on purpose (a standard
+// draw comes before them). Planted fault 11: C64DB947's map at another slot.
+void SunMapTable(const std::filesystem::path& game_shaders) {
+  const std::vector<uint8_t> bytes = ReadFile(std::filesystem::path(repo_root) / "src/games/twattila/addon.cpp");
+  const std::string addon(bytes.begin(), bytes.end());
+  const size_t from = addon.find("LIGHT_BOUNCE_DRAWS = {{");
+  const size_t to = addon.find("}};", from);
+  const std::string table = ((from == std::string::npos || to == std::string::npos) ? std::string() : addon.substr(from, to + 2 - from));
+  struct Read {
+    size_t rows = 0;
+    size_t standard_maps = 0;
+    size_t skin_maps = 0;
+    size_t wrong = 0;
+  };
+  const auto read = [&](const std::string& text) {
+    static const std::regex ROW(R"(\{\.shader_hash = 0x([0-9A-F]{8}),([^}]*)\})");
+    static const std::regex SLOT(R"(\.sun_map_slot = (\d+))");
+    Read result;
+    for (std::sregex_iterator found(text.begin(), text.end(), ROW), end; found != end; ++found) {
+      ++result.rows;
+      const auto hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16));
+      const std::string fields = (*found)[2].str();
+      const bool standard = fields.find(".standard = true") != std::string::npos;
+      std::smatch slot;
+      const UINT told = (std::regex_search(fields, slot, SLOT) ? static_cast<UINT>(std::stoul(slot[1].str())) : UINT_MAX);
+      const std::vector<uint8_t> code = GameCode(game_shaders, hash);
+      ComPtr<ID3D11ShaderReflection> reflection;
+      if (code.empty() || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())))) {
+        ++result.wrong;
+        continue;
+      }
+      UINT map = UINT_MAX;
+      UINT constants = UINT_MAX;
+      D3D11_SHADER_DESC desc = {};
+      reflection->GetDesc(&desc);
+      for (UINT index = 0; index < desc.BoundResources; ++index) {
+        D3D11_SHADER_INPUT_BIND_DESC bound = {};
+        reflection->GetResourceBindingDesc(index, &bound);
+        const std::string_view name = bound.Name;
+        if (bound.Type == D3D_SIT_TEXTURE && (name == "g_tShadowBuffer_SM50" || name == "g_tHardShadowBuffer_SM41" || name == "sHardShadowBuffer")) {
+          map = bound.BindPoint;
+        } else if (bound.Type == D3D_SIT_CBUFFER && name == "shadowmap_PS") {
+          constants = bound.BindPoint;
+        }
+      }
+      D3D11_SHADER_BUFFER_DESC shadow = {};
+      if (constants != UINT_MAX) reflection->GetConstantBufferByName("shadowmap_PS")->GetDesc(&shadow);
+      result.standard_maps += (standard && map != UINT_MAX) ? 1 : 0;
+      result.skin_maps += (!standard && map != UINT_MAX) ? 1 : 0;
+      const bool right = told == (standard ? map : UINT_MAX) && (told == UINT_MAX || (constants == 1 && shadow.Size == 720));
+      if (!right) {
+        ++result.wrong;
+        std::printf("  %08X: the table's sun map t%d, the shader's t%d, its constants b%d, %u bytes\n", hash, static_cast<int>(told), static_cast<int>(map), static_cast<int>(constants), shadow.Size);
+      }
+    }
+    return result;
+  };
+  const Read ours = read(table);
+  Bar(ours.rows == 50 && ours.standard_maps == 20 && ours.skin_maps == 20 && ours.wrong == 0, false,
+      std::format("S7 the sun draws' maps: {} rows, {} standard ones with a map, {} skins' left out on purpose, {} off the shaders' own bindings", ours.rows, ours.standard_maps, ours.skin_maps, ours.wrong));
+  const Read fault = read(std::regex_replace(table, std::regex(R"((0xC64DB947,[^}]*\.sun_map_slot = )8)"), "$014"));
+  Bar(fault.wrong == 0, true, std::format("S7 planted fault 11, C64DB947's map at t4: {} off", fault.wrong));
+}
+
 // One of the game's water pixel shaders with a vertex shader that hands it a flat sea at height 0.
 struct GameWater {
   uint32_t hash = 0;
@@ -1540,6 +1606,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
   aa::late_guides_shader = __aa_rr_late_guides;
   aa::surface_guides_shader = __aa_rr_surface_guides;
   aa::last_guides_shader = __aa_rr_guides_last;
+  SunMapTable(game_shaders);
   const std::vector<water::WaterShader> table = WaterTable(game_shaders);
   water::water_shaders = table;
   // Rivers' reflectance (38 / 255) in the planted water: the river form of the bed's share.
@@ -3570,6 +3637,15 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef TW_WATER_GUIDES_HELD
+  if (argc > 4 && std::string(argv[4]) == "tables") {
+    repo_root = argv[1];
+    SunMapTable(argv[3]);
+    WaterTable(argv[3]);
+    std::printf("WATER GUIDES, the tables: %s (%d)\n", failures == 0 ? "ALL PASSED" : "FAILED", failures);
+    return failures;
+  }
+#endif
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
