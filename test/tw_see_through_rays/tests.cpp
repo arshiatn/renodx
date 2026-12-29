@@ -332,13 +332,14 @@ bool Mix(gpu::Device* gpu, gpu::Pass* flat, std::string* text) {
   *text = TextOf(mean, known);
   return Exact(mean, known);
 }
-// Each of `plates` and, behind it in the list, its other side.
+// Each of `plates` and, behind it in the list, its other side: 2 mm on, as the walk steps over what lies at the very same length of its straight rays.
 std::vector<Plate> BothSides(const std::vector<Plate>& plates) {
   std::vector<Plate> sides;
   for (const Plate& plate : plates) {
     sides.push_back(plate);
     sides.push_back(plate);
     sides.back().turned = true;
+    sides.back().place += 0.002f;
   }
   return sides;
 }
