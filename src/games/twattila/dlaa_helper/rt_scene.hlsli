@@ -32,8 +32,10 @@ RaytracingAccelerationStructure scene_previous : register(t47);
 #else
 #define scene_previous smoke_scene
 #endif
-#if defined(PT_LAST_SCENE_BUILD)
+// The passes that record what a mirror shows ask where its triangles were, by the tables alone (rt_body_place.hlsli BodyStep).
+#if defined(PT_LAST_SCENE_BUILD) || (defined(PT_BODY_POINTS) && PT_BODY_POINTS == 3)
 #define PT_LAST_TABLES
+static bool pt_asks_last = false;
 #endif
 #if defined(LAST_SCENE_PASS) || defined(PT_LAST_TABLES)
 Buffer<uint4> records_last : register(t48);  // `records` as the last trace left them (rt_d3d12.hpp KeepLastTables; no pass of a player's helper reads them now)
@@ -49,7 +51,6 @@ ByteAddressBuffer places_last : register(t49);
 #if defined(SMOKE_READ)
 #error "PT_LAST_SCENE_BUILD: the smoke's address holds last frame's scene"
 #endif
-static bool pt_asks_last = false;
 static float3 pt_last_step = 0.f;  // from the eye that scene stands from to today's
 #if !defined(PT_NOTE)
 #define PT_NOTE(what, value)  // tests only: test\tw_rt_pt_reuse\last_scene.hlsl keeps `value` as `what`
@@ -70,7 +71,7 @@ ByteAddressBuffer position_pool : register(t18);
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
 // The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index`, the place of that one's corners and its rays.
 // Macros, so that every other build keeps its bytes.
-#if defined(PT_LAST_SCENE_BUILD)
+#if defined(PT_LAST_TABLES)
 uint4 SceneRecord(uint index) {
   if (pt_asks_last) return records_last[index];
   return records[index];
@@ -82,6 +83,12 @@ uint2 ScenePlace(uint index) {
 #define SCENE_PLACE(index) ScenePlace(index)
 #define SCENE_FIRST_PLACE(index) ScenePlace(index).x
 #define SCENE_RECORD(index) SceneRecord(index)
+#else
+#define SCENE_RECORD(index) records[index]
+#define SCENE_PLACE(index) position_pool.Load2(CORNER_PLACES_OFFSET + index * 8u)
+#define SCENE_FIRST_PLACE(index) position_pool.Load(CORNER_PLACES_OFFSET + index * 8u)
+#endif
+#if defined(PT_LAST_SCENE_BUILD)
 #define SCENE_TRACE(query, ray_flags, instances, ray)                              \
   if (pt_asks_last) {                                                              \
     PT_NOTE(rays_last, 1u)                                                         \
@@ -93,9 +100,6 @@ uint2 ScenePlace(uint index) {
     query.TraceRayInline(scene, (ray_flags), (instances), (ray));                  \
   }
 #else
-#define SCENE_RECORD(index) records[index]
-#define SCENE_PLACE(index) position_pool.Load2(CORNER_PLACES_OFFSET + index * 8u)
-#define SCENE_FIRST_PLACE(index) position_pool.Load(CORNER_PLACES_OFFSET + index * 8u)
 #define SCENE_TRACE(query, ray_flags, instances, ray) query.TraceRayInline(scene, (ray_flags), (instances), (ray));
 #endif
 SamplerState alpha_sampler : register(s0);  // linear, wrapping

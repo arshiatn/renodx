@@ -150,6 +150,7 @@ struct Form {
   TableFault table = TableFault::NONE;
   std::string temporal_pass = "rt_pt_temporal.hlsl";  // Chain::temporal_pass
   bool last_scene = false;  // Falcor's option for moving scenes (-D PT_BODY_POINTS=3 with PT_LAST_SCENE)
+  bool mirrors = false;     // both lobes, and what the mirrors show is recorded (PtFrame::psr)
   bool temporal_in_last_scene = false;  // the temporal pass meets the bodies where they were
   bool no_history = false;
   bool always_joined = false;  // every point may be joined to any surface, however near (the library's thresholds at 0)
@@ -199,6 +200,7 @@ class Stage {
     chain.frame.lean = false;
     chain.frame.bounces = view.bounces;
     chain.frame.sky_first = view.sky_first;
+    chain.frame.lobes = chain.frame.shine_whole = chain.frame.psr = form.mirrors;
     chain.even_hits = true;
     chain.object_normals = true;
     chain.one_material = view.one_material;

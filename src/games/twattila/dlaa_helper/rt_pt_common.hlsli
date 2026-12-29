@@ -113,12 +113,12 @@ RWByteAddressBuffer pt_selection : register(u112);
   parameters.prevCameraPos = PT_PREVIOUS_EYE; \
   parameters.prevPrevCameraPos = PT_SECOND_PREVIOUS_EYE;
 
-// The camera's part of the motion of the point at `position`, `view_depth` from this camera and `last_depth` from the last frame's (over 0):
+// The motion of the point at `position`, `last_position` last frame, `view_depth` from this camera and `last_depth` from the last frame's (over 0):
 // both cameras look at the point itself, each without its jitter. Not from the pixel: the picture's jitter may lie beside the rows
 // (rt_camera.hlsli jitter_words), and the difference would keep it.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:193-206 GetPSRMotionVector.
-float3 PtCameraMotion(float3 position, float last_depth, float view_depth) {
-  float2 moved = UnshearedScreen(position, previous_view_projection) - UnshearedScreen(position, view_projection);
+float3 PtPointMotion(float3 position, float3 last_position, float last_depth, float view_depth) {
+  float2 moved = UnshearedScreen(last_position, previous_view_projection) - UnshearedScreen(position, view_projection);
 #if defined(MUTANT_MOTION_JITTER_KEPT)
   moved -= PictureShift(view_depth) * float2(width, height);  // tests only: from the pixel, as before
 #endif
@@ -139,7 +139,7 @@ float3 PtMotion(uint2 pixel, float3 position, float view_depth) {
   const float last_depth = ((g_Const.flags & PT_GAME_DEPTH) != 0u) ? (view_depth + shared_motion.z) : ClipOf(position, previous_view_projection).w;
   if (!(last_depth > 0.f)) return 0.f;
   if ((g_Const.flags & PT_GAME_MOTION) != 0u) return float3(shared_motion.xy, last_depth - view_depth);
-  return PtCameraMotion(position, last_depth, view_depth);
+  return PtPointMotion(position, position, last_depth, view_depth);
 }
 
 // A surface's material as NVIDIA's sample's G-buffer has it (RtxdiApplicationBridge\RAB_Material.hlsli:26-33).
