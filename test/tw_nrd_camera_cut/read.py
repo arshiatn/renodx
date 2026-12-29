@@ -44,6 +44,7 @@ def light(play):
     data = chunks[kind][4 if kind == CROP else 0:]
     fmt, width, _height, _slices, row_bytes, _first, rows, _mips = struct.unpack_from("<8I", data)
     dtype = {10: np.float16, 2: np.float32}[fmt]
+    width = min(width, row_bytes // (4 * np.dtype(dtype).itemsize))  # a crop has its own columns alone
     texels = np.frombuffer(data, dtype, rows * row_bytes // np.dtype(dtype).itemsize, 32).reshape(rows, -1)[:, :width * 4]
     return texels.reshape(rows, width, 4)[..., :3].astype(np.float64) @ LUMA
 

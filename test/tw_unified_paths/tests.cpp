@@ -2088,6 +2088,7 @@ static bool ShineInPaths(Scene* scene) {
   frame({.pass = false});
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u);
   EXPECT(core::internal::TraceTakesGuides(scene->settings, false, true));
+  EXPECT(!core::internal::TraceReadsNormals(scene->settings, false, true));  // the cloth's mark alone, which no decal changes
   sliders.light_count = 3.f;
   frame({.pass = false});
   EXPECT(core::internal::ListedWhole(scene->settings) && core::internal::TraceTakesGuides(scene->settings, false, true));
