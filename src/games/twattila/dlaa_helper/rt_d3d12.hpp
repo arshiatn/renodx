@@ -8789,8 +8789,9 @@ class RtScene12 {
 #if defined(RENODX_NRD_PAIR)
       // The pair in its place at the render size: for the unified mode's paths, for any beside torches that wait for them, and for the
       // hybrid's while its torches are the pair's too, and HISTORY_FRAMES on, as lights_carried below: a denoiser made anew stops a frame for
-      // 31 to 191 ms [NV: RTXDI FullSample SceneRenderer.cpp:1131-1135, one REBLUR with a light in view or without]. Not where the torches
-      // went through it alone in this frame already: one run a frame.
+      // 31 to 191 ms [NV: RTXDI FullSample SceneRenderer.cpp:907-911, :1131-1135, one REBLUR for good, with a light in view or without]
+      // [OURS OP-663: gone after HISTORY_FRAMES, for its memory]. Not where the torches went through it alone in this frame already: one
+      // run a frame.
       const auto pair_takes = [&, amd_runs = rrg_runs] {  // as decided before the rays: not where AMD's dispatch failed after them
         if (!path_traced || amd_runs || shared.rt_bounce_scale > 1 || shared.rt_bounce_width != shared.rt_width || shared.rt_bounce_height != shared.rt_height
             || !((pt_asked && !pt_hybrid) || pair_.waiting_frame == frame || (nrd_pair_.denoiser && TorchesAskedLately(frame)))) {
@@ -14536,6 +14537,8 @@ class RtScene12 {
   // barrier between the two. In a later list they come from COMMON, where a buffer is promoted to the one and then to the other as well
   // [Microsoft: Using Resource Barriers to Synchronize Resource States in Direct3D 12, Common state promotion].
   static constexpr D3D12_RESOURCE_STATES READ_AND_COPIED = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE;
+  static constexpr uint64_t LIST_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(dlaa_bridge::RtLight);
+  static constexpr uint64_t MAP_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(uint32_t);
   // The frame's torches as RTXDI's picks read them (rt_scene.hlsli lights_all), once a frame: all the add-on sent (`whole`), else
   // b4's 128, into the half the last trace did not use, and each one's place in the other list (MatchLights; after a skipped trace
   // or a restart every torch is new). Then b4's words on them for `slot`'s request. None (listed_lights_ 0): no torch, or no
@@ -14562,8 +14565,6 @@ class RtScene12 {
           behind = {};  // real torches stand in no cell
         }
       }
-      constexpr uint64_t LIST_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(dlaa_bridge::RtLight);
-      constexpr uint64_t MAP_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(uint32_t);
       if ((count != 0 || !behind.empty()) && (!lights_all_ || !light_maps_ || slot->listed_data == nullptr)) {
         if (!lights_all_ || !light_maps_) {
           lights_all_ = Buffer(LIST_BYTES * 2, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
@@ -18689,7 +18690,8 @@ class RtScene12 {
     return nrd_bounce_.denoiser && nrd_bounce_.size == std::array{shared.rt_width, shared.rt_height};
   }
   // Whether the pair takes the Light Bounce's light, so that this one's own denoiser goes for it: in the whole mode, asked or waiting; else
-  // where it cleans at the render size. At half size, or while AMD's cleans the bounce, both stay.
+  // where it cleans at the render size. At half size both stay. Beside AMD's too the making counts it as free (EnsurePair, by
+  // RT_DI_BEFORE_BOUNCE, which the add-on sets whoever cleans the bounce): the question no less.
   [[nodiscard]] bool PairTakesBounce(const dlaa_bridge::Shared& shared) const {
     return (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_WAITS)) != 0 || BounceNrdAtRenderSize(shared);
   }
@@ -19654,17 +19656,27 @@ class RtScene12 {
 #endif
     if (!sent) return 0;
     const D3D12_RESOURCE_DESC size = positions_->GetDesc();
-    // A page more where NVIDIA's NRD cleans them (Di's gradient): asked for, or to come with the pair, which only a frame without Ray
-    // Reconstruction gets.
+    // Where NVIDIA's NRD cleans them, asked for or to come with the pair, which only a frame without Ray Reconstruction gets.
 #if defined(RENODX_NRD_PAIR)
-    const bool gradient = di_gradient_pipeline_
-                          && ((shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0
-                              || (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0);
+    const bool by_nrd = (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0
+                        || (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0;
+    const bool gradient = by_nrd && di_gradient_pipeline_;  // Di's: a page more
 #else
+    [[maybe_unused]] constexpr bool by_nrd = false;
     constexpr bool gradient = false;
 #endif
-    return DiMissingBytes(true, sun, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off),
-                          DiPages::Asked(gradient));
+    uint64_t bytes = DiMissingBytes(true, sun, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off),
+                                    DiPages::Asked(gradient));
+#if defined(RENODX_REGIR)
+    // Their list (KeepListedLights), and the cells the picks take them from there, where NEE-AT never does (EnsureTorchCells; the powers'
+    // MIP chain: a third more).
+    bytes += ((lights_all_ && light_maps_) ? 0u : (LIST_BYTES + MAP_BYTES) * 2);
+    if (by_nrd && regir_pipeline_ && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty()) {
+      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)
+               + (light_pdf_ ? 0u : uint64_t{LIGHT_PDF_SIZE[0]} * LIGHT_PDF_SIZE[1] * sizeof(float) * 4 / 3);
+    }
+#endif
+    return bytes;
   }
 
   // Path-Traced Torch Light's own memory for `layout`'s pixels, kept until no trace needs it for HISTORY_FRAMES (ExpireHistory); `rtxdi`:
@@ -25068,7 +25080,7 @@ class RtScene12 {
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : EveryNrd()) {
       // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame. The torches' too, while they may
-      // come back; behind that the last Light Bounce it cleaned counts as any signal's, or it would stay beside that one's new denoiser.
+      // come back [OURS OP-663]; behind that the last Light Bounce it cleaned counts as any signal's, or it would stay beside that one's new denoiser.
 #if defined(RENODX_NRD_PAIR)
       const bool torches_may_return = signal == &nrd_pair_ && (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) == 0 && TorchesAskedLately(frame);
 #else
