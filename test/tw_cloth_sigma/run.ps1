@@ -68,6 +68,12 @@ if (-not $NoCompile) {
   $words = [regex]::Matches([IO.File]::ReadAllText("$helper\rt_d3d12.hpp"), '(?s)\n(  static constexpr uint32_t RECORD_MASKED = 1;.+?\n  static constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS GeometryFlags\(.+?\n  \}\r?\n)')
   if ($words.Count -ne 1) { throw "rt_d3d12.hpp must say GeometryFlags once, not $($words.Count) times" }
   [IO.File]::WriteAllText("$testBuild\geometry_flags.inc", $words[0].Groups[1].Value)
+  # The helper's own answer to which words the trace gets for cloth, cut out; and with the texture asked for by the colour alone (S11's fault).
+  $words = [regex]::Matches([IO.File]::ReadAllText("$helper\rt_d3d12.hpp"), '(?s)\n(    constexpr uint32_t COLOURED = .+?\n    const bool tint_guides = [^\n]+\n)')
+  $asked = 'tint_ && (coloured || sun_sheets)'
+  if ($words.Count -ne 1 -or -not $words[0].Groups[1].Value.Contains($asked)) { throw 'rt_d3d12.hpp: the words for the sun through cloth not found' }
+  [IO.File]::WriteAllText("$testBuild\cloth_words.inc", $words[0].Groups[1].Value)
+  [IO.File]::WriteAllText("$testBuild\cloth_words_fault.inc", $words[0].Groups[1].Value.Replace($asked, 'tint_ && coloured'))
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $testBuild

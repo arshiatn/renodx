@@ -207,7 +207,8 @@
 //    low under it: K 1 each time, no colour of the sheet's own, and its share, 89 of 255, in the filter's alpha, also without a light model; on skin alpha 0.
 //    Without the flag as before: K 1 above, 0 under it, alpha 0. Mutants, all with the low sun (the start's step
 //    toward a high one alone brings the ray past the sheet): the memory asks the front alone; the rays start in front whichever
-//    side the sun is on (the cloth's filter is taken twice); the share left out of the alpha. (Ours: K and the alpha go into the game's own draw.)
+//    side the sun is on (the cloth's filter is taken twice); the share left out of the alpha. (NVIDIA room: Khronos DiffuseTransmissionTest, Teacup and Plant looked at, they
+//    hold the same split; none hands a share to another program's sun draw.)
 // 35. The drawn triangle (R-2725, rt_scene.hlsli DrawnFace) over a wall of one sheet 400 m before the eye (a ray leaves 6 mm off it), 3 frames with their history:
 //    its G-buffer normal 60 degrees off toward a torch 5 m to that side, 1 m behind the wall: no light at any pixel, 1 m before it: today's within 1 %, in
 //    RTXDI's passes and in rt_lights' bits. A plant's card (which no torch's ray meets), its normal 70 degrees off: the torch behind it gives no shine and

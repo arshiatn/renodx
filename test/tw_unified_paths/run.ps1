@@ -676,6 +676,20 @@ $mutants = @(
      Edit = 'runtime.settings.sun_through_sheets && (!runtime.masks_wait || tw_unified_mutant == 325)' }
   @{ N = 326; Gate = 41; File = 'rt_scene.hpp'; What = 'asked though a sun shader has no split'; Anchor = '&& screen_space_shadows::SheetsSplit();'
      Edit = '&& (screen_space_shadows::SheetsSplit() || tw_unified_mutant == 326);' }
+  # 327 to 329, 334 to 336: with paths the split stands without the straight colour.
+  @{ N = 327; Gate = 41; File = 'rt_scene.hpp'; What = 'the split of the cloth seen hangs on Coloured Shadows'; Anchor = 'settings.sun_through_sheets = settings.shadows_only &&'
+     Edit = 'settings.sun_through_sheets = (settings.coloured_shadows || tw_unified_mutant != 327) && settings.shadows_only &&' }
+  @{ N = 328; Gate = 41; File = 'rt_scene.hpp'; What = 'the memory''s sun without a texture for it'; Anchor = 'aa->sun_share && (settings.coloured_shadows || settings.sun_through_sheets);'
+     Edit = 'aa->sun_share && (settings.coloured_shadows || (settings.sun_through_sheets && tw_unified_mutant != 328));' }
+  @{ N = 329; Gate = 41; File = 'rt_core.hpp'; What = 'nothing at the game''s draw with paths'; Anchor = 'if ((runtime.settings.coloured_shadows || runtime.settings.sun_through_sheets) &&'
+     Edit = 'if ((runtime.settings.coloured_shadows || (runtime.settings.sun_through_sheets && tw_unified_mutant != 329)) &&' }
+  @{ N = 334; Gate = 41; File = 'addon.cpp tint'; What = 'no texture made for it with paths'; Anchor = '|| rt_settings.sun_through_sheets;'
+     Edit = '|| (rt_settings.sun_through_sheets && tw_unified_mutant != 334);' }
+  @{ N = 335; Gate = 41; File = 'rt_core.hpp'; What = 'asked while the casters of a map just made are drawn'; Anchor = '((shadow_map.load(std::memory_order_relaxed) != 0 && runtime.map_named_frame != runtime.frame)'
+     Edit = '(tw_unified_mutant == 335 || (shadow_map.load(std::memory_order_relaxed) != 0 && (runtime.map_named_frame != runtime.frame || tw_unified_mutant == 336))' }
+  # 336's edit is mutant 335's line.
+  @{ N = 336; Gate = 41; File = 'rt_core.hpp'; What = 'the same in the frame whose sun draw names it'; Anchor = '|| tw_unified_mutant == 336)'
+     Edit = '|| tw_unified_mutant == 336)' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'
@@ -721,6 +735,10 @@ if ($last -lt 0 -or -not $addon.Substring($last).StartsWith("`n  }`n#endif`n  tw
 $first = $addon.IndexOf('    aa_settings.water_guide = ', [StringComparison]::Ordinal)
 if ($first -lt 0) { throw 'addon.cpp: the water''s guide not found' }
 [IO.File]::WriteAllText((Join-Path $testBuild 'attila64_water_guide.hpp'), (Edit-Lines $addon.Substring($first, $addon.IndexOf(';', $first) - $first + 1) 'addon.cpp water'), $utf8)
+# The line that asks for the texture of the sun's filter.
+$first = $addon.IndexOf('    aa_settings.tint = ', [StringComparison]::Ordinal)
+if ($first -lt 0) { throw 'addon.cpp: the texture of the sun''s filter not found' }
+[IO.File]::WriteAllText((Join-Path $testBuild 'attila64_tint.hpp'), (Edit-Lines $addon.Substring($first, $addon.IndexOf(';', $first) - $first + 1) 'addon.cpp tint'), $utf8)
 # The helper's lines that say who meets the smoke and which trace makes its boxes, and ReSTIR PT's kernels as the recorder build lists them, with the
 # list of build.ps1: those that trace have a build for micromaps too.
 $helper = [IO.File]::ReadAllText((Join-Path $twattila 'dlaa_helper\rt_d3d12.hpp')).Replace("`r`n", "`n")

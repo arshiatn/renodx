@@ -49,6 +49,9 @@
 // S11 cloth that light goes through, by the guides' mark, with PATH_SUN_SHEETS (R-2749, the bars before the first run): the filter's alpha is
 //    THIN_TRANSMITTANCE, 89 of 255, at every pixel of it and 0 at every other, after the finish too, and the rays are those without the flag; without
 //    the flag alpha 0 everywhere. The trace that takes another mark for cloth's, and the finish that writes its own 1, must fail it.
+//    With paths (no Coloured Shadows' bits; the words are the helper's own lines, cut out): the same alpha, no colour in the filter, and no sun on
+//    the ground behind the flag. The helper that makes the filter for the colour alone must fail it.
+//    (NVIDIA room: Khronos DiffuseTransmissionTest, Teacup and Plant looked at, they hold the same split; none hands a share to another program's sun draw.)
 // `built_in`, a part of its own: the sun at Ray Tracing Denoiser's Built-in, SIGMA without history (OP-066), by the edge of the board's shadow
 // in the picture's middle and of a second board's in its corner. The bars are the brief's, from before the first run (12-24).
 // Arms: `history` (as at NRD), `turn` and `still` without one, the blue noise's 4 frames in turn or its first in every frame (SUN_NOISE_STILL).
@@ -121,8 +124,11 @@ constexpr std::array<uint8_t, 4> FLAG_COLOUR = {204, 51, 26, 255};
 constexpr float THIN_TRANSMITTANCE = 0.35f;  // rt_scene.hlsli's
 constexpr std::array<float, 3> FLAG_LIGHT = {THIN_TRANSMITTANCE, THIN_TRANSMITTANCE * 51.f / 204.f, THIN_TRANSMITTANCE * 26.f / 204.f};
 // The trace's words (rt_scene.hlsli, rt_sun.hlsli, rt_camera.hlsli).
-constexpr uint32_t FLAGS = 1u | 16u | (1u << 25) | (1u << 30) | 2097152u;  // SUN_SHADOWS, CLOTH_LIGHT, SHEETS_MET, PART_SUN, NRD_SUN
-constexpr uint32_t PATH_FLAGS = 1048576u | 2097152u;                       // PATH_TINT, PATH_TINT_GUIDES
+constexpr uint32_t CLOTH_LIGHT = 16u;
+constexpr uint32_t FLAGS = 1u | CLOTH_LIGHT | (1u << 25) | (1u << 30) | 2097152u;  // SUN_SHADOWS, CLOTH_LIGHT, SHEETS_MET, PART_SUN, NRD_SUN
+constexpr uint32_t PATH_TINT = 1048576u;
+constexpr uint32_t PATH_TINT_GUIDES = 2097152u;
+constexpr uint32_t PATH_FLAGS = PATH_TINT | PATH_TINT_GUIDES;
 constexpr uint32_t PATH_GUIDES = 64u;
 constexpr uint32_t PATH_SUN_SHEETS = 8388608u;
 constexpr float GUIDE_LIT_BEHIND = 4.f;  // material_id.hlsli
@@ -519,9 +525,35 @@ int main(int argc, char** argv) {
     ID3D12Resource* normals = nullptr;
     ID3D12Resource* penumbra = nullptr;
     ID3D12Resource* translucency = nullptr;
+    bool finish_colour = true;
+  };
+  struct ClothWords {
+    uint32_t path_flags = 0;
+    bool finish_colour = false;
+  };
+  const auto words_with_paths = [&](bool fault) {
+    const struct {
+      uint32_t rt_flags = 0;
+      uint32_t rt_scene_flags = dlaa_bridge::RT_SCENE_AO_GUIDES | dlaa_bridge::RT_SCENE_SUN_SHEETS;
+      uint32_t rt_guides = 1;
+    } shared;
+    constexpr uint32_t version = dlaa_bridge::VERSION;
+    constexpr bool tint_ = true;
+    constexpr bool guide_albedo_ = true;
+    constexpr bool guide_normals_ = true;
+    const auto words = [](bool coloured, bool tint, bool tint_guides, bool sun_sheets) {
+      return ClothWords{.path_flags = PATH_GUIDES | (tint ? PATH_TINT : 0u) | (tint_guides ? PATH_TINT_GUIDES : 0u) | (sun_sheets ? PATH_SUN_SHEETS : 0u), .finish_colour = coloured};
+    };
+    if (fault) {
+#include "cloth_words_fault.inc"
+      return words(coloured, tint, tint_guides, sun_sheets);
+    }
+#include "cloth_words.inc"
+    return words(coloured, tint, tint_guides, sun_sheets);
   };
   // `guide_normals` null: a frame without guides.
-  const auto make_chain = [&](Chain* chain, const char* trace_name, const char* front_name, ID3D12Resource* guide_normals, bool sheets = false, bool planted_finish = false) {
+  // `alone`: the words of a request with paths, whose cloth lets no sun straight through.
+  const auto make_chain = [&](Chain* chain, const char* trace_name, const char* front_name, ID3D12Resource* guide_normals, bool sheets = false, bool planted_finish = false, const ClothWords* alone = nullptr) {
     const std::vector<uint8_t>& last_pass = planted_finish ? finish_fault : finish;
     CHECK(make_pass(trace_name, &chain->trace) && make_pass(front_name, &chain->front));
     std::string error;
@@ -546,9 +578,11 @@ int main(int argc, char** argv) {
     CHECK(bind_pass(&chain->trace, traced));
     CHECK(bind_pass(&chain->front, {{"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"guide_normals", guide_normals},
                                     {"view_z", chain->view_z}, {"normal_roughness", chain->normals}, {"penumbra", chain->penumbra}, {"translucency", chain->translucency}}));
-    const uint32_t path_flags = PATH_FLAGS | ((guide_normals != nullptr) ? PATH_GUIDES : 0u) | (sheets ? PATH_SUN_SHEETS : 0u);
+    const uint32_t path_flags = (alone != nullptr) ? alone->path_flags : (PATH_FLAGS | ((guide_normals != nullptr) ? PATH_GUIDES : 0u) | (sheets ? PATH_SUN_SHEETS : 0u));
+    const uint32_t flags = (alone != nullptr) ? (FLAGS & ~CLOTH_LIGHT) : FLAGS;
+    chain->finish_colour = alone == nullptr || alone->finish_colour;
     for (Pass* pass : {&chain->trace, &chain->front}) {
-      set(pass, "Settings", "flags", &FLAGS, 4);
+      set(pass, "Settings", "flags", &flags, 4);
       set(pass, "Settings", "width", &WIDTH, 4);
       set(pass, "Settings", "height", &HEIGHT, 4);
       set(pass, "Settings", "sun_cone", &SUN_CONE, 4);
@@ -568,7 +602,7 @@ int main(int argc, char** argv) {
   const auto denoise_frame = [&](Chain* chain, uint32_t frame) {
     const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN, chain->sigma.keeps_history);
     if (!chain->sigma.Run(list.Get(), 0, VIEW, {}, {}, frame, false, WIDTH, HEIGHT, 1.f, &settings, nullptr, false)) return false;
-    chain->sigma.Finish(list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, visibility.Get(), DXGI_FORMAT_R8_UNORM, tint.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+    chain->sigma.Finish(list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, visibility.Get(), DXGI_FORMAT_R8_UNORM, chain->finish_colour ? tint.Get() : nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
     return execute();
   };
 
@@ -637,12 +671,14 @@ int main(int argc, char** argv) {
       std::array<float, 3> toward_sun = TOWARD_SUN;
       bool sheets = false;  // PATH_SUN_SHEETS
       bool planted_finish = false;
+      bool alone = false;  // the words of a request with paths
+      bool alone_fault = false;
       std::vector<uint8_t> rays = {};
       std::vector<uint8_t> normals = {};
       std::vector<uint8_t> shown = {};
       std::vector<uint8_t> filter = {};  // after the finish
     };
-    std::array<Arm, 18> arms = {{{"now", "trace", "front", true, true},
+    std::array<Arm, 20> arms = {{{"now", "trace", "front", true, true},
                                  {"no_bit", "trace", "front", true, false},
                                  {"to_the_sun", "trace", "front", false, true},
                                  {"trace_fault", "trace_skin_fault", "front", true, true},
@@ -659,13 +695,16 @@ int main(int argc, char** argv) {
                                  {"mark_fault", "trace_mark_fault", "front", true, true},
                                  {"cloth", "trace", "front", true, true, false, TOWARD_SUN, true},
                                  {"cloth_mark", "trace_sheet_fault", "front", true, true, false, TOWARD_SUN, true},
-                                 {"cloth_finish", "trace", "front", true, true, false, TOWARD_SUN, true, true}}};
+                                 {"cloth_finish", "trace", "front", true, true, false, TOWARD_SUN, true, true},
+                                 {"paths", "trace", "front", true, true, false, TOWARD_SUN, true, false, true},
+                                 {"paths_fault", "trace", "front", true, true, false, TOWARD_SUN, true, false, true, true}}};
     for (Arm& arm : arms) {
       const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin, arm.toward_sun);
       sun_texels[0] = {arm.toward_sun[0], arm.toward_sun[1], arm.toward_sun[2], 1.f};
       CHECK(filled && fill(sun.Get(), sun_texels.data(), 16));
       Chain chain;
-      if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get(), arm.sheets, arm.planted_finish) != 0) return 2;
+      const ClothWords words = words_with_paths(arm.alone_fault);
+      if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get(), arm.sheets, arm.planted_finish, arm.alone ? &words : nullptr) != 0) return 2;
       for (uint32_t frame = 0; frame <= WARM_FRAMES; ++frame) CHECK(trace_frame(&chain, frame) && denoise_frame(&chain, frame));
       arm.rays = read(sun_rays.Get(), 4);
       arm.shown = read(visibility.Get(), 1);
@@ -697,7 +736,7 @@ int main(int argc, char** argv) {
     const auto same = [&](const std::vector<uint8_t>& left, const std::vector<uint8_t>& right) {
       return [&](size_t texel) { return std::memcmp(left.data() + (texel * 4), right.data() + (texel * 4), 4) == 0; };
     };
-    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk, mark_fault, cloth, cloth_mark, cloth_finish] = arms;
+    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk, mark_fault, cloth, cloth_mark, cloth_finish, paths, paths_fault] = arms;
     for (const Arm& arm : arms) {
       for (size_t place = 0; place < PLACES.size(); ++place) {
         std::printf("%-11s %-38s %zu pixels, lit %zu, without light %zu, SIGMA's normal as without the bit %zu\n", arm.name, PLACES[place].name, count(place, is_lit(arm))[0],
@@ -768,6 +807,26 @@ int main(int argc, char** argv) {
         "S11 the filter's alpha has cloth's share after the finish too, 0 beside cloth, and nothing else changes");
     say(alphas_wrong(cloth_mark, 89) > 100000, "S11 PLANTED FAULT the trace that takes another mark for cloth's: seen");
     say(alphas_wrong(cloth_finish, 89) > 100000, "S11 PLANTED FAULT the finish that writes its own 1: seen");
+    // The ground in the flag's shadow, well inside it; with Coloured Shadows part of it lies in the board's too.
+    const Region behind = RegionOf("behind the flag", {-1.f, 0.6f, -2.6f, -0.6f}, true);
+    size_t ground = 0;
+    size_t lit_with_paths = 0;
+    size_t lit_without = 0;
+    size_t coloured = 0;
+    for (uint32_t y = behind.y; y < behind.y + behind.height; ++y) {
+      for (uint32_t x = behind.x; x < behind.x + behind.width; ++x) {
+        const size_t texel = (size_t{y} * WIDTH) + x;
+        if (place_of[texel] < PLACES.size()) continue;
+        ++ground;
+        lit_with_paths += (paths.shown[texel] != 0) ? 1 : 0;
+        lit_without += (cloth.shown[texel] != 0) ? 1 : 0;
+      }
+    }
+    for (size_t texel = 0; texel < place_of.size(); ++texel) coloured += (paths.filter[texel * 4] != 0 || paths.filter[(texel * 4) + 1] != 0 || paths.filter[(texel * 4) + 2] != 0) ? 1 : 0;
+    std::printf("with paths: alpha wrong %zu pixels, the filter coloured at %zu; behind the flag %zu of %zu ground pixels lit (with Coloured Shadows %zu); the planted words: alpha wrong %zu\n", alphas_wrong(paths, 89), coloured, lit_with_paths, ground,
+                lit_without, alphas_wrong(paths_fault, 89));
+    say(alphas_wrong(paths, 89) == 0 && coloured == 0 && ground > 100000 && lit_with_paths == 0 && lit_without > 100000, "S11 with paths: cloth's share, no colour, and no straight sun behind the flag");
+    say(alphas_wrong(paths_fault, 89) > 100000, "S11 PLANTED FAULT the filter made for Coloured Shadows alone: seen");
     std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
     return (failures == 0) ? 0 : 1;
   }

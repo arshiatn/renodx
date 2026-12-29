@@ -3961,9 +3961,11 @@ static bool MicromapBuilds(Scene* /*scene*/) {
   return true;
 }
 
-// T37 (Attila 64) The sun through cloth (R-2749): the trace's scene bit with Coloured Shadows, the rays' shadows alone, this frame's guides and every sun
-//    shader split as expected; not in a frame whose last one drew the game's own shadow map, nor while the picture waits for the cut-outs'
-//    masks; the cloth marked and the guides made at the trace for it alone. (No NVIDIA room has this add-on's requests.)
+// T37 (Attila 64) The sun through cloth (R-2749): the trace's scene bit with the rays' shadows alone, this frame's guides and every sun shader split as
+//    expected, whether paths run (hybrid, unified), whatever Coloured Shadows says; not in a frame whose last one drew the game's own shadow map, nor
+//    in a new map's first, nor while the picture waits for the cut-outs' masks; the cloth marked and the guides made at the trace for it alone. With
+//    paths the colour's two bits stay out of the trace, and the share still reaches the game's draw: its texture is made, the sun's in the torches'
+//    memory too, and stands at t50. (No NVIDIA room has this add-on's requests.)
 #if defined(RENODX_TW_TRACED_GI_FORM)
 static bool SunThroughSheets(Scene* scene) {
   constexpr uint32_t GUIDES = bridge_api::RT_SCENE_AO_GUIDES;
@@ -3978,8 +3980,21 @@ static bool SunThroughSheets(Scene* scene) {
     ~Split() {
       twattila::screen_space_shadows::split_sheets = false;
       twattila::screen_space_shadows::internal::runtime.sheets_not_as_expected = false;
+      core::internal::shadow_map.store(0);
+      bridge_api::bridge.rt_tint = {};
+      bridge_api::bridge.options.tint = false;
     }
   } const split;
+  auto& bridge = bridge_api::bridge;
+  bridge.rt_tint = MakeTexture(scene->device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+  bridge.options.tint = true;
+  const D3D11_TEXTURE2D_DESC map_desc = {1024, 1024, 1, 1, DXGI_FORMAT_R32_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SHADER_RESOURCE_VIEW_DESC map_view_desc = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11Texture2D> map;
+  ComPtr<ID3D11ShaderResourceView> map_view;
+  EXPECT(bridge.rt_tint.srv && SUCCEEDED(scene->device->CreateTexture2D(&map_desc, nullptr, &map))
+         && SUCCEEDED(scene->device->CreateShaderResourceView(map.Get(), &map_view_desc, &map_view)));
+  const uint64_t map_handle = reinterpret_cast<uintptr_t>(map.Get());
   twattila::feature_settings::AaSliders aa_sliders;
   aa_sliders.method = 5.f;
   aa_sliders.ray_reconstruction = 1.f;
@@ -4001,6 +4016,9 @@ static bool SunThroughSheets(Scene* scene) {
     bool map_empty = true;  // the last frame's sun draw took the rays' occlusion, so this frame's shadow map has no caster
     bool masks_wait = false;
     bool guides = true;
+    bool map_known = true;
+    bool shadowless = false;
+    Place place = Place::AMBIENT_OCCLUSION;
   };
   const auto settings_now = [&] {  // of a game with cloth (ThinInScene), as Coloured Shadows needs
     static const std::array CLOTH = {core::SceneShader{.thin = true}};
@@ -4016,29 +4034,77 @@ static bool SunThroughSheets(Scene* scene) {
       const std::unique_lock lock(runtime.mutex);
       runtime.occlusion_frame = runtime.frame - (in.map_empty ? 1 : 2);
       runtime.masks_wait = in.masks_wait;
+      runtime.sun_shadowless = in.shadowless;
     }
+    core::internal::shadow_map.store(map_handle);
+    if (!in.map_known) core::internal::OnDestroyMeshBuffer(nullptr, {map_handle});
     guides_stand = in.guides;
-    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    if (in.place == Place::SUN) {
+      scene->context->PSSetShaderResources(10, 1, map_view.GetAddressOf());
+      DrawAt(scene, Place::SUN);
+    } else {
+      TraceAt(scene, in.place);
+    }
     guides_stand = true;
     const auto trace = Asked(1);
     const uint32_t word = trace ? trace->scene & SHEETS : UINT32_MAX;
     const bool marked = (twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u;
-    const bool holds = word == wanted && marked == cloth_marked;
-    if (!holds && tw_unified_mutant == 0) std::printf("  %s: word 0x%x, wanted 0x%x, cloth %smarked\n", what, word, wanted, marked ? "" : "not ");
+    constexpr uint32_t COLOUR = bridge_api::RT_COLOURED_SHADOWS | bridge_api::RT_LEAF_LIGHT;
+    const uint32_t colour = trace ? trace->flags & COLOUR : UINT32_MAX;
+    const bool straight = sliders.coloured_shadows != 0.f && sliders.light_bounce == 0.f;
+    // What the game's sun draw reads at t50.
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.occlusion_frame = runtime.frame;  // its texture is not asked here
+    }
+    core::Occlusion(scene->context.Get(), nullptr, true);
+    ComPtr<ID3D11ShaderResourceView> tint;
+    scene->context->PSGetShaderResources(50, 1, &tint);
+    scene->context->ClearState();
+    const bool stands = scene->settings.sun_through_sheets || scene->settings.coloured_shadows;
+    const bool holds = word == wanted && marked == cloth_marked && colour == (straight ? COLOUR : 0u) && tint == (stands ? bridge.rt_tint.srv : nullptr)
+                       && scene->settings.coloured_shadows == straight;
+    if (!holds && tw_unified_mutant == 0) {
+      std::printf("  %s: word 0x%x, wanted 0x%x, cloth %smarked, the colour's bits 0x%x, t50 %s\n", what, word, wanted, marked ? "" : "not ", colour, tint ? "the texture" : "nothing");
+    }
     return holds;
   };
   bool ok = asks("the first frame", {}, SHEETS, true);
   ok = asks("the game's own shadow map", {.map_empty = false}, GUIDES, true) && ok;
   ok = asks("the masks waited for", {.masks_wait = true}, GUIDES, true) && ok;
   ok = asks("no guides", {.guides = false}, 0u, true) && ok;
+  ok = asks("the map made again", {.map_known = false}, GUIDES, true) && ok;
+  ok = asks("a new map at the sun draw that traces", {.map_known = false, .place = Place::SUN}, GUIDES, true) && ok;
+  ok = asks("the same map at the next", {.place = Place::SUN}, SHEETS, true) && ok;
+  ok = asks("the in-game shadows off", {.map_known = false, .shadowless = true}, SHEETS, true) && ok;
   ok = asks("again", {}, SHEETS, true) && ok;
   core::Settings alone;
   const bool nobody = core::internal::TraceTakesGuides(alone, false, true);
   alone.sun_through_sheets = true;
   ok = !nobody && core::internal::TraceTakesGuides(alone, false, true) && ok;
+  // Both sides' light is the material's, no row's (RTXPT 303b408 BxDF.hlsli:845-846 asks no mode).
   sliders.coloured_shadows = 0.f;
-  ok = asks("Coloured Shadows off", {}, 0u, false) && ok;
+  ok = asks("Coloured Shadows off", {}, SHEETS, true) && ok;
   sliders.coloured_shadows = 1.f;
+  sliders.light_bounce = 1.f;
+  for (const float unified : {0.f, 1.f}) {
+    sliders.unified = unified;
+    ok = asks((unified != 0.f) ? "path tracing, unified" : "path tracing, hybrid", {}, SHEETS, true) && ok;
+    aa::Settings aa_settings;
+    const core::Settings rt_settings = settings_now();
+#include "attila64_tint.hpp"
+    ok = aa_settings.tint && ok;
+  }
+  // With the sun in the torches' memory its share has a texture of its own.
+  sliders.torch_di = 1.f;
+  aa::Settings aa_settings;
+  core::Configure(settings_now(), &aa_settings);
+  const bool share_made = aa_settings.sun_share && aa_settings.sun_share_tint;
+  if (!share_made && tw_unified_mutant == 0) std::printf("  the sun in the torches' memory: share %d, its texture %d\n", aa_settings.sun_share, aa_settings.sun_share_tint);
+  ok = share_made && ok;
+  sliders.torch_di = 0.f;
+  sliders.unified = 0.f;
+  sliders.light_bounce = 0.f;
   twattila::screen_space_shadows::internal::runtime.sheets_not_as_expected = true;
   ok = asks("a sun shader without the split", {}, 0u, false) && ok;
   twattila::screen_space_shadows::internal::runtime.sheets_not_as_expected = false;
@@ -4099,6 +4165,7 @@ static constexpr std::array<Gate, 42> GATES = {{
 
 int main(int count, char** /*arguments*/) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  SetEnvironmentVariableA("RENODX_TW_TEST_SUN_IN_MEMORY", "1");  // T37's textures; asked once a process
   if (count > 1) {  // the lines of other_games_defaults.hpp
     for (const auto& line : OtherGamesNow()) {
       std::printf("    {\"%s\", \"%s\", %#.9gf, %#.9gf},\n", line.list.c_str(), line.key.c_str(), line.value, line.start);

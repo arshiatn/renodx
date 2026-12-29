@@ -28,7 +28,7 @@
 // channel 3's rgb: no shine); where it is behind, s x K x (1 - reflectance) x albedo^2 x |cosine| x the sun; each within one 16-bit step of the
 // game's value (at least 2^-20), at K 1 and 0.5; beside the ambient light the same light added, within two; at K 0 nothing. The memory's
 // function (TW_POINT_LIGHT_THROUGH) within one step of the drawn light. Must fail: the patch without the split; the whole light x (1 - s), its
-// shine too.
+// shine too; the share x the cloth's colour, which the matte light has already.
 // "patches" in the place of the dxc folder: only what needs no card: in every standard build of addon.cpp's table (the multisampled and
 // low-definition ones too) the split is five instructions more and one operand changed; the water's two mirror views take no patch.
 // SunLightWeight: above 0 wherever the game adds light, 0 for a texel without a normal (NaN), never below 0.
@@ -824,6 +824,7 @@ int main(int argc, char** argv) {
   size_t unsplit_front = 0;  // channels each fault draws wrong
   size_t unsplit_behind = 0;
   size_t shine_through = 0;
+  size_t coloured_twice = 0;
   for (const Shader& shader : SHADERS) {
     if (shader.model != SLM || shader.hash == 0x9ECED7F8) continue;
     const std::array<Game::Loaded, 2> before = {game.Load(shader, true, Game::SunPatch::ABOVE_ONE), game.Load(shader, false, Game::SunPatch::ABOVE_ONE)};
@@ -883,6 +884,8 @@ int main(int argc, char** argv) {
         const std::vector<Float4> beside = game.Draw(split[0], beside_ambient, 0.f, {1.f, 1.f}, occlusion, SHEET_SHARE);
         const std::vector<Float4> unsplit = game.Draw(before[0], surfaces, 0.f, {1.f, 1.f}, occlusion, SHEET_SHARE);
         const std::vector<Float4> all_through = game.Draw(before[0], surfaces, 0.f, {1.f, 1.f}, 1.f - (share_of_sun * (1.f - SHEET_SHARE)));
+        // The matte term has the cloth's colour already: the share times a usual sail's (.19) in the alpha.
+        const std::vector<Float4> twice = game.Draw(split[0], surfaces, 0.f, {1.f, 1.f}, occlusion, SHEET_SHARE * 0.19f);
         for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
           if (pixel == NO_NORMAL) continue;
           const double cosine = function[pixel].n_dot_l;
@@ -899,6 +902,7 @@ int main(int argc, char** argv) {
             if (!(std::abs(double(beside[pixel][channel]) - ambient_before[pixel][channel] - wanted) <= 2.0 * std::max(HalfStep(beside[pixel][channel]), std::ldexp(1.0, -20)))) ++not_beside;
             if (!(off(unsplit) <= 1.0)) ++((cosine > 0.0) ? unsplit_front : unsplit_behind);
             if (!(off(all_through) <= 1.0)) ++shine_through;
+            if (!(off(twice) <= 1.0)) ++coloured_twice;
             if (share_of_sun != 1.f) continue;
             const double function_off = std::abs(double(function[pixel].light[channel]) - picture[pixel][channel]) / step;
             function_worst = std::max(function_worst, function_off);
@@ -913,6 +917,7 @@ int main(int argc, char** argv) {
   }
   report(unsplit_front > 0 && unsplit_behind > 0, std::format("planted, must be caught: the patch without the split: {} channels in front, {} behind outside", unsplit_front, unsplit_behind));
   report(shine_through > 0, std::format("planted, must be caught: the shine x (1 - s) too: {} channels outside", shine_through));
+  report(coloured_twice > 0, std::format("planted, must be caught: the share x the cloth's colour: {} channels outside", coloured_twice));
   std::printf("INFO fxc and dxc apart by at most %llu ulp\n", static_cast<unsigned long long>(fxc_dxc_ulp));
   report(weights_wrong == 0 && weights > 0, std::format("SunLightWeight: {} surfaces, {} wrong", weights, weights_wrong));
   for (const Fault& fault : faults) report(fault.outside > 0, std::format("planted, must be caught: {}: {} surfaces outside", fault.name, fault.outside));
