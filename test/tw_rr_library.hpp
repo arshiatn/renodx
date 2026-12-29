@@ -39,6 +39,7 @@
 #include "../src/games/twattila/dlaa_helper/ngx_mode.hpp"
 #include "../src/utils/float16.hpp"
 #include "./tw_device.hpp"
+#include "./tw_end_if_asked.hpp"
 
 namespace tw_rr {
 
@@ -351,7 +352,11 @@ class Library {
     return SUCCEEDED(device_->CreateCommittedResource(&HEAP, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(texture->ReleaseAndGetAddressOf())));
   }
 
-  bool Open() { return (SUCCEEDED(allocator_->Reset()) && SUCCEEDED(list_->Reset(allocator_.Get(), nullptr))) || Fail("the command list"); }
+  // Before each request to the card; the one before it is done (Execute waits).
+  bool Open() {
+    tw_test::EndIfAsked();
+    return (SUCCEEDED(allocator_->Reset()) && SUCCEEDED(list_->Reset(allocator_.Get(), nullptr))) || Fail("the command list");
+  }
 
   bool Wait() {
     if (FAILED(queue_->Signal(fence_.Get(), ++value_)) || FAILED(fence_->SetEventOnCompletion(value_, event_))) return Fail("the fence");
