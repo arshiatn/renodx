@@ -57,6 +57,7 @@
 #include "../../utils/state.hpp"
 #include "./bound_slots.hpp"
 #include "./camera_cut.hpp"
+#include "./cloth_table.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./dxbc.hpp"
@@ -559,6 +560,9 @@ struct SceneShader {
   // Its draws from a first vertex buffer the processor writes are cloth: Attila's flags are rigid meshes it moves, by the shader the
   // buildings have. Their alpha test stays: NVIDIA asks it first, then the light's share [NV: RTXDI fdbd9b3 RAB_VisibilityTest.hlsli:82-142].
   bool thin_when_written = false;
+  // Its still draws are cloth where their picture is (cloth_table.hpp): Attila's awnings, tents and banners have the buildings' shaders. Such a
+  // mesh is captured by `cut_out_shader`, whose corners have the picture's coordinates.
+  bool cloth_by_picture = false;
   // Its draws with one of these pixel shaders are thin: the ships' sails and pennants among the soldiers' draws (Attila, Thrones).
   std::span<const uint32_t> thin_pixel_shaders;
   bool sun_facing = false;  // sprite soldiers, far trees: never compact (a quad each), their capture version reads rt_sun at sun_slot
@@ -1068,6 +1072,7 @@ struct DeviceObjects {
   std::vector<ComPtr<ID3D11VertexShader>> rows_shaders;     // as the scene shaders (placed ones)
   std::vector<ComPtr<ID3D11VertexShader>> cut_out_shaders;  // as the scene shaders (SceneShader::cut_out_shader)
   std::vector<ComPtr<ID3D11GeometryShader>> cut_out_outputs;
+  std::array<ComPtr<ID3D11ShaderResourceView>, cloth_table::MASK_COUNT> cloth_masks;  // ClothMask
   std::vector<ComPtr<ID3D11GeometryShader>> rows_outputs;
   std::vector<ComPtr<ID3D11VertexShader>> faded_rows_shaders;  // as the scene shaders (SceneShader::faded_rows_shader)
   std::vector<ComPtr<ID3D11GeometryShader>> faded_rows_outputs;
@@ -1841,6 +1846,9 @@ struct Runtime {
   };
   gtl::flat_hash_map<uint64_t, Waiting> waiting;
   gtl::flat_hash_set<uint64_t> granted;  // by the last plan
+  // The meshes of SceneShader::cloth_by_picture: a cloth_table::Mask each, or CLOTH_ASKED while its picture's key is on its way. Beside `known`, whose entry each new capture wipes.
+  static constexpr uint32_t CLOTH_ASKED = UINT32_MAX;
+  gtl::flat_hash_map<uint64_t, uint32_t> cloth;
   // The still captures of the traces whose answer isn't here yet: the told room is without them [NV: RTXMG streaming.cpp:1206-1210].
   struct SentStills {
     uint32_t frame = 0;
@@ -2560,8 +2568,9 @@ inline void ForgetLostCaptures() {
   }
 }
 
-// With the known meshes: nobody waits for room any more [NV: dxvk-remix rtx_blas_build_budget.cpp:101-106]. runtime.mutex held.
+// With the known meshes: no cloth is known, and nobody waits for room any more [NV: dxvk-remix rtx_blas_build_budget.cpp:101-106]. runtime.mutex held.
 inline void ForgetWaiting() {
+  runtime.cloth.clear();
   runtime.waiting.clear();
   runtime.granted.clear();
   runtime.sent_stills.clear();
@@ -2622,6 +2631,7 @@ inline void ForgetGoneBuffers() {
       runtime.plants.erase(key);
       runtime.waiting.erase(key);
       runtime.granted.erase(key);  // never another mesh's [NV: dxvk-remix rtx_blas_build_budget.h:110, :124]
+      runtime.cloth.erase(key);
       if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
         known->second.gone = true;
         known->second.captured_again = false;
@@ -3272,6 +3282,62 @@ inline std::optional<Mask> MaskOf(ID3D11DeviceContext* native, ID3D11ShaderResou
   return Mask{.word = id | (shader.mask_channel << dlaa_bridge::RT_MASK_CHANNEL_SHIFT) | (cut.kept_below ? dlaa_bridge::RT_MASK_KEPT_BELOW : 0u)
                       | (address_modes << dlaa_bridge::RT_MASK_ADDRESS_U_SHIFT) | (MaskRewritten(texture) ? dlaa_bridge::RT_MASK_REWRITTEN : 0u),
               .cutoff = cut.cutoff, .texture = texture, .version = version};
+}
+
+#ifdef TWATTILA_HIT_MATERIALS
+// Which cloth the picture is that the bound pixel shader paints with (cloth_table.hpp). Runtime::CLOTH_ASKED: its key is on its way, or nobody knows
+// where this shader has its picture. runtime.mutex held.
+inline uint32_t ClothByPicture(ID3D11DeviceContext* native, uint32_t pixel_shader) {
+  const auto map = rt_material::FindMap(pixel_shader);
+  const uint8_t slot = map ? map->textures[static_cast<size_t>(rt_material::Role::DIFFUSE)] : rt_material::NO_SLOT;
+  if (slot == rt_material::NO_SLOT) return Runtime::CLOTH_ASKED;
+  ComPtr<ID3D11ShaderResourceView> view;
+  native->PSGetShaderResources(slot, 1, view.GetAddressOf());
+  if (!view) return Runtime::CLOTH_ASKED;
+  D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
+  view->GetDesc(&view_desc);
+  ComPtr<ID3D11Resource> resource;
+  ComPtr<ID3D11Texture2D> texture;
+  view->GetResource(resource.GetAddressOf());
+  if (view_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || FAILED(resource.As(&texture))) return cloth_table::NONE;
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  const uint32_t width = hit_textures::Side(desc.Width, view_desc.Texture2D.MostDetailedMip);
+  const uint32_t height = hit_textures::Side(desc.Height, view_desc.Texture2D.MostDetailedMip);
+  const uint32_t mips = std::min(view_desc.Texture2D.MipLevels, desc.MipLevels - view_desc.Texture2D.MostDetailedMip);
+  const DXGI_FORMAT family = hit_textures::FamilyOf(view_desc.Format).typeless;
+  if (!cloth_table::Fits(width, height, family, mips)) return cloth_table::NONE;
+  auto& pages = hit_textures::pages;
+  const uint32_t id = pages.Use(view.Get());
+  if (id == HIT_TEXTURE_NONE) return cloth_table::NONE;
+  if (!pages.Keep(id)) return Runtime::CLOTH_ASKED;
+  const auto key = pages.KeyOf(id);
+  return key ? static_cast<uint32_t>(cloth_table::MaskOf(*key, width, height, family, mips)) : Runtime::CLOTH_ASKED;
+}
+#endif
+
+// The picture of a cloth_table mask as the capture's own (Mask::word: its id alone, no channel and no cut-off), made once a device. `word` 0: no page
+// for it on this PC. runtime.mutex held.
+inline Mask ClothMask(ID3D11Device* device, uint32_t cloth) {
+  auto& picture = runtime.objects.cloth_masks.at(cloth - 1);
+  if (!picture) {
+    const auto blocks = cloth_table::BlocksOf(cloth);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = cloth_table::MASK_SIZE, .Height = cloth_table::MASK_SIZE, .MipLevels = 1, .ArraySize = 1,
+                                       .Format = DXGI_FORMAT_BC4_UNORM, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = blocks.data(), .SysMemPitch = cloth_table::MASK_BLOCKS * cloth_table::BLOCK_BYTES};
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, picture.GetAddressOf()))) {
+      return {};
+    }
+  }
+  auto& pages = hit_textures::pages;
+  const uint32_t id = pages.Use(picture.Get(), hit_textures::DEFINE_KEEP_TOP | hit_textures::DEFINE_ONE_CHANNEL);
+  if (id == HIT_TEXTURE_NONE || !pages.Keep(id)) return {};
+  ComPtr<ID3D11Resource> texture;
+  picture->GetResource(texture.GetAddressOf());
+  return {.word = id, .texture = texture.Get(), .version = pages.Version(texture.Get())};
 }
 
 // Every 64th frame: each mesh in the rays keeps its mask, drawn, placed or kept out of view, and each cluster set the mask its micromaps are
@@ -4193,6 +4259,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // turn dropped the old level up to 3 frames before the new one's turn (ATN: shadows gone and back at each change).
   bool place = false;
   bool new_still = false;  // a still mesh to capture that the helper has not, or has in its shape before
+  uint32_t cloth = cloth_table::NONE;  // where a placed mesh's picture is cloth
 #ifdef TWATTILA_HIT_MATERIALS
   const rt_material::Surfaces::Streamed* added_values = nullptr;  // of a placed mesh that gets its corners' values beside this draw
 #endif
@@ -4515,6 +4582,35 @@ void Capture(Context& command, const SceneShader& shader) {
     } else if (by_matrix && !own_place && runtime.settings.debug_log) {
       ++runtime.object_report.not_read[shader.hash];
     }
+#ifdef TWATTILA_HIT_MATERIALS
+    // Never `thin` in the key: the shadow maps' draws, which bind no picture, are of the same mesh and take its answer.
+    if (shader.cloth_by_picture && placed && !dynamic && !thin) {
+      const auto [answer, added] = runtime.cloth.try_emplace(key, Runtime::CLOTH_ASKED);
+      if (added) {
+        note_buffers(key);
+      }
+      // Asked before its first capture: another distance of a model whose picture is known is cloth from its first frame on. One captured for the next
+      // trace already is asked at its next draw.
+      if (answer->second == Runtime::CLOTH_ASKED && !cascade_draw && !runtime.captured_keys.contains(key)) {
+        answer->second = ClothByPicture(native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache));
+        if (answer->second != Runtime::CLOTH_ASKED && answer->second != cloth_table::NONE) {
+          // In the rays as a solid: captured once more, over the one that stands.
+          if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+            known->second.reshaped = !known->second.gone || known->second.reshaped;
+            known->second.gone = true;
+            known->second.captured_again = false;
+          }
+          if (runtime.settings.debug_log) {
+            renodx::utils::log::i(std::format("[Total War] Ray tracing: cloth by its picture: vs {:08X}, mask {}, {} triangles.", shader.hash, answer->second, vertex_count / 3));
+          }
+        }
+      }
+      if (answer->second != Runtime::CLOTH_ASKED && answer->second != cloth_table::NONE) {
+        cloth = answer->second;
+        cut_out = false;  // these pictures have no holes where a model shows them, and one number a mesh is its mask or its cloth
+      }
+    }
+#endif
     runtime.last_key = key;
     if (short_path) {
       const auto [entry, added] = runtime.short_keys.try_emplace(short_key, Runtime::ShortKey{.key = key});
@@ -4855,7 +4951,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // Behind the tests that leave a draw out for good [NV: rtx_blas_build_budget.h:41-46: what is not ready is not planned]; what the frame has
   // no room for comes later and lets the grant lapse.
-  if (new_still && WaitsForRoom(key, triangles, foliage ? vertex_count : 0u)) {
+  if (new_still && WaitsForRoom(key, triangles, (foliage || cloth != cloth_table::NONE) ? vertex_count : 0u)) {
     if (traced) {
       Count(CENSUS_LEFT_OUT);
     }
@@ -4900,6 +4996,12 @@ void Capture(Context& command, const SceneShader& shader) {
       mask->GetDesc(&view_desc);
       renodx::utils::log::w(std::format("[Total War] Ray tracing: vs {:08X}: its opacity mask (DXGI format {}) can not reach the helper: {} (said once a shader).",
                                         shader.hash, static_cast<uint32_t>(view_desc.Format), cut_out ? "solid in the rays" : "left out of the rays"));
+    }
+  }
+  if (cloth != cloth_table::NONE && !place) {
+    opacity = ClothMask(device, cloth);
+    if (opacity.word == 0) {
+      cloth = cloth_table::NONE;  // solid, as before
     }
   }
   // A unit stays solid (left out, it would lose its shadow) without room for its corners, or with Leaf Micromaps off (rays that skip alpha
@@ -4983,7 +5085,7 @@ void Capture(Context& command, const SceneShader& shader) {
   const uint32_t flags = (shader.terrain ? dlaa_bridge::RT_TERRAIN : 0u) | (dynamic ? dlaa_bridge::RT_DYNAMIC : 0u)
                          | (sea_floor ? dlaa_bridge::RT_SEA_FLOOR : 0u)
                          | (foliage ? dlaa_bridge::RT_FOLIAGE : 0u) | ((placed || world_object.read) ? dlaa_bridge::RT_INSTANCED : 0u)
-                         | (thin ? dlaa_bridge::RT_THIN : 0u) | ((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)
+                         | ((thin || cloth != cloth_table::NONE) ? dlaa_bridge::RT_THIN : 0u) | ((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)
                          // Sprite soldiers and far trees let no light through where a path meets them, as grass.
                          | ((shader.grass || shader.sun_facing) ? dlaa_bridge::RT_GRASS : 0u)
                          | (shader.sun_facing ? dlaa_bridge::RT_SUN_ONLY : 0u) | (shader.far_tree ? dlaa_bridge::RT_SCATTERED : 0u)
@@ -5078,7 +5180,7 @@ void Capture(Context& command, const SceneShader& shader) {
       values = nullptr;
     }
   } else if (values != nullptr) {
-    corner_values = (plant != nullptr) ? &values->rest[plant->upright ? 1 : 0] : &(cut_out ? values->cut_out : values->capture);
+    corner_values = (plant != nullptr) ? &values->rest[plant->upright ? 1 : 0] : &((cut_out || cloth != cloth_table::NONE) ? values->cut_out : values->capture);
     if (!corner_values->output || vertex_count > dlaa_bridge::RT_VERTEX_VALUES) {
       values = nullptr;
       corner_values = nullptr;
@@ -5322,8 +5424,9 @@ void Capture(Context& command, const SceneShader& shader) {
     capture_vertex_shader = rest.shader.Get();
     stream_output = rest.output.Get();
   } else if (!place || sway) {
-    capture_vertex_shader = (cut_out ? objects.cut_out_shaders : objects.capture_shaders)[index].Get();
-    stream_output = (cut_out ? objects.cut_out_outputs : objects.capture_outputs)[index].Get();
+    const bool with_coordinates = cut_out || cloth != cloth_table::NONE;
+    capture_vertex_shader = (with_coordinates ? objects.cut_out_shaders : objects.capture_shaders)[index].Get();
+    stream_output = (with_coordinates ? objects.cut_out_outputs : objects.capture_outputs)[index].Get();
   }
 
   // Before anything of the game's is unbound: these returns leave its state alone.
@@ -7732,7 +7835,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     for (size_t index = 0; index < runtime.captures.size(); ++index) {
       const auto& capture = runtime.captures[index];
       if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
-        const bool alpha_tested = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0;
+        // Alpha-tested, or cloth by its picture: a sail or a flag without holes has no mask.
+        const bool masked = (capture.flags & (dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN)) != 0 && runtime.masks[index].word != 0;
         Runtime::Known& seen = runtime.known[capture.key];
         const bool over_old = seen.gone && seen.captured_again && seen.reshaped && seen.triangles != 0;
         const uint32_t triangles_before = seen.triangles;
@@ -7749,11 +7853,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.triangles_before = triangles_before;
         seen.triangles = capture.vertex_count / 3;
         seen.placed_mesh = (capture.flags & dlaa_bridge::RT_INSTANCED) != 0;
-        seen.corners = (alpha_tested ? capture.vertex_count : 0u);
+        seen.corners = (masked ? capture.vertex_count : 0u);
         ++stills.meshes;
         stills.triangles += seen.triangles;
         stills.corners += seen.corners;
-        seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});
+        seen.mask = (masked ? runtime.masks[index] : Mask{});
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
 #ifdef TWATTILA_HIT_MATERIALS
         // A request without one surface brings no materials (Surfaces::Request): the helper took no corners from it.
