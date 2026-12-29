@@ -62,7 +62,8 @@ day_late too.
           page speaks until the next set, which comes with the sun at most 30 traces behind the wait. Fault: the torches' request clears the page's bit.
  day_tight  By day, room for the set, not for the torches' memory beside it: neither is made while the sun asks, which the harness ends two frames
           before a run does. Fault: the need without that memory.
- day_none_fault  The same rule with 256 MB free. Fault: only the sun's part of that memory goes by the set.
+ day_none_fault  The same rule with 256 MB free, where the sun is refused before anything is asked for it. Fault: it is asked for all the same, and
+          only the sun's part of that memory goes by the set. (Without the first half nothing is made and the fault has nothing to show.)
  day_late The torches' memory is refused until trace 700, then not: the sun is back at most 30 traces behind the wait that runs then.
           Fault (judge only): after a refusal the sun asks for the set no more.
 NOT here: a pool heap refused while the set stands (needs memory step 5). Beside torches cleaned by NRD: nrd.ps1, a play of a recording, for the
@@ -144,6 +145,7 @@ CLUSTERS_LAND = '    if (cluster_growing_.valid() && cluster_growing_.wait_for('
 INSIDE = '    bool room_grows_now = tiled_pools_ && clusters_;\n'
 STILL = '      return (draw.flags & dlaa_bridge::RT_INSTANCED) != 0 && sway_rows.contains('
 CHOICE = '        if (write_set->cluster_room < std::min<uint64_t>('
+SUN_ASKED = '      sun_asked = !sun_left_out;\n'
 SUN_IN = '    const bool sun_in = sun_asked && scenes_kept_ == 2;\n'
 DI_SUN = '    bool di_sun = di && sun_in;\n'
 TEMPLATES = '      const TemplatesRefusedTest& refused_test = TestTemplatesRefused();\n      if (refused_test.sizes ||'
@@ -241,6 +243,7 @@ LAB = (
     (INSIDE, INSIDE.replace('&& clusters_', '&& clusters_ && !LabPlants()')),  # the worker makes the plants' room
     (STILL, '      if (LabPlants() && draw.set == 13) return true;\n' + STILL),
     (CHOICE, CHOICE.replace('(write_set', '((LabIs(L"late") && lab_landed_ == scene_) || write_set')),
+    (SUN_ASKED, SUN_ASKED.replace('!sun_left_out', '!sun_left_out || LabFault(L"none")')),
     (SUN_IN, SUN_IN.replace('scenes_kept_ == 2', '(scenes_kept_ == 2 || LabFault(L"none"))')),
     (DI_SUN, DI_SUN.replace('sun_in', 'sun_in && scenes_kept_ == 2')),
     (TEMPLATES, '      if (LabIs(L"refused") && scene_ == 160) return true;\n' + TEMPLATES),
