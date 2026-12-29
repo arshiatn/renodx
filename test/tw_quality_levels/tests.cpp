@@ -1133,16 +1133,16 @@ static bool ReflectionOcclusion() {
     for (const float traced : {0.f, 1.f, 2.f}) {  // Off or GT-VBGI, Rays, ReSTIR GI
       for (const float unified : {0.f, 1.f}) {
         for (const float rays_reflect : {0.f, 1.f}) {
-          for (const float method : {NATIVE, DLSS, FSR}) {
+          for (const float method : {0.f, DLSS, FSR}) {
             for (const bool knows_cube : {false, true}) {
               for (const bool whole : {false, true}) {
                 for (const float saved : {0.f, 1.f}) {
                   core::internal::ambient_cube = (knows_cube ? 1u : 0u);
                   core::internal::whole_ready.store(whole);
                   // Beside it the sun's shadows and an ambient occlusion by rays, which bring no sky.
-                  const core::Settings asked = core::SettingsOf({.sun_shadows = 1.f, .ambient_occlusion = 1.f, .light_bounce = traced, .unified = unified,
-                                                                 .specular_occlusion = saved, .reflections = rays_reflect}, {.method = method}, 1.f);
-                  EXPECT(asked.specular_occlusion == (traced != 0.f && method != NATIVE && knows_cube && !(rays_reflect != 0.f && whole)));
+                  const core::Settings asked = core::SettingsOf({.sun_shadows = 1.f, .unified = unified, .ambient_occlusion = 1.f, .light_bounce = traced,
+                                                                 .reflections = rays_reflect, .specular_occlusion = saved}, {.method = method}, 1.f);
+                  EXPECT(asked.specular_occlusion == (traced != 0.f && method != 0.f && knows_cube && !(rays_reflect != 0.f && whole)));
                 }
               }
             }
