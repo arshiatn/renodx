@@ -2667,7 +2667,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   // the budget).
   ULONGLONG asked = 0;
   QueryUnbiasedInterruptTime(&asked);
-  // [OURS] Held: 100 ms, as the helper looks for a request before its warm-ahead.
+  // Held: [OURS OP-669: 100 ms, as the helper looks for a request before its warm-ahead.]
   const Answered answered = Answer(held ? 100 : (may_open ? OPEN_FIRST_MS : 20000), held || may_open);
   if (kind == PRESENT_FRAME) bridge.present_answer_ticks += bridge.answer_ticks - answer_ticks_before;
   if (answered == Answered::BUSY) {
