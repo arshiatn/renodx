@@ -1459,6 +1459,7 @@ static bool NvidiaDefaults(Scene* scene) {
   const auto writes = [](std::string_view key) { return std::ranges::find(page::RAYS_PRESET, key, &std::pair<std::string, float>::first) != std::end(page::RAYS_PRESET); };
   const bool torches_preset = writes("RayTracedTorchDi") && !writes("RayTracedLightCount") && !writes("RayTracedLightImportance");
   // What the helper gets of the button, once the paths bring the sky: the torches on what a path meets with it.
+  rows.rays.torch_di = 0.f;  // real torches ask for it whatever the row says
   scene->settings = core::SettingsOf(rows.rays, rows.aa, 1.f);
   std::optional<Words> bounce;
   for (int frame = 0; frame < 160; ++frame) {
@@ -1774,7 +1775,7 @@ static bool SurfaceTorches(Scene* scene) {
   // As a range that leaves every torch out did it.
   core::Settings short_range = settings();
   short_range.torches_on_surfaces = true;
-  short_range.light_range = 1.f;
+  short_range.light_range = 0.5f;  // one stands at a metre (Present)
   EXPECT(run(short_range) == off);
   // Off, their shadows or light from the bounce work as before.
   sliders.light_ratio = 1.f;
@@ -2235,6 +2236,7 @@ static bool ShineInPaths(Scene* scene) {
   EXPECT(matte(frame({.pass = false}), ALONE));
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u);  // ReSTIR GI's paths too, whatever cleans them
   sliders.light_bounce = 0.f;
+  sliders.torch_di = 0.f;
   EXPECT(!frame({.pass = false}).fog_room);
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) == 0u);
   // Path-Traced Torch Light without paths: its memory asks for the cloth too, and the trace for the guides that hold the mark, also where
@@ -2726,6 +2728,7 @@ struct BouncePlayer {
 
   Bounced Frame(Scene* scene) const {
     const uint32_t before = bridge_api::gpu_vendor.exchange(vendor);
+    if (vendor == twattila::ray_regeneration::AMD_VENDOR) bridge_api::bridge.shared->rt_di_ok |= bridge_api::RT_DI_OK_RAY_REGENERATION;  // Restart took it
     scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
     bridge_api::gpu_vendor.store(before);
     aa::Settings configured = twattila::feature_settings::AaSettings(aa_sliders);
@@ -2846,6 +2849,7 @@ static bool BouncePtWords(Scene* scene) {
     // the torches (rt_d3d12.hpp pair_takes), and AMD's is asked for the rest.
     BouncePlayer mode;
     mode.sliders.unified = 1.f;
+    mode.aa_sliders.ray_reconstruction = 0.f;
     mode.vendor = twattila::ray_regeneration::AMD_VENDOR;
     std::array<Bounced, 3> shown;
     std::array<core::Settings, 3> settings;
