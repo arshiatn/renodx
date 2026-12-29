@@ -95,7 +95,7 @@ float MaterialMetalness(float bright_matte, float bright_specular) {
 }
 
 // The two parts' F0 x F0, each by its share: what the many bounces of a half metal take, not the square of its mixed F0. An F0 under
-// MATERIAL_DIELECTRIC stays as it is. [OURS: the share of metal is solved from the game's two colours, by Donut's rule; NVIDIA's surface
+// MATERIAL_DIELECTRIC stays as it is. [OURS OP-649: the share of metal is solved from the game's two colours, by Donut's rule; NVIDIA's surface
 // brings its own.]
 float3 MaterialF0Square(float bright_matte, float3 f0) {
   const float metal = MaterialMetalness(bright_matte, MaterialBrightness(f0));

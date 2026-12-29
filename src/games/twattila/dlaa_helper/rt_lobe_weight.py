@@ -20,7 +20,7 @@ n.v 0.001 to 1.] Its axes are ours too: x = sqrt(n.v (1 + alpha) / (n.v + alpha)
 texel centres (on n.v and the linear roughness, RTXPT's BRDFLUTGenerator.hlsl, this size is 5.9 % off at grazing smooth lobes).
 
 W, the second number, is the same mean of w (1 - v.h)^5: with a Fresnel of F0 and F90 the lobe sends back F0 (E - W) + F90 W [NV:
-vk_gltf_renderer 2026.12 bsdf_tables.h.slang:85-94, the split-sum table's two channels]. Stored is W - E (1 - n.v)^5 + 0.96 [OURS: only how
+vk_gltf_renderer 2026.12 bsdf_tables.h.slang:85-94, the split-sum table's two channels]. Stored is W - E (1 - n.v)^5 + 0.96 [OURS OP-648: only how
 it is stored]: W itself is not smooth on E's columns, straight reads are up to 0.20 off at smooth lobes near the rim, these 0.0008.
 
 The integral in the visible normals' own cap: z uniform over it, phi uniform. For one theta "the reflected ray rises above the

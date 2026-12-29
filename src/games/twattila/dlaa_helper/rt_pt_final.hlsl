@@ -138,7 +138,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     const PtLobes lobes = PtLobesOf(surface);
 #if defined(LOBE_SHARES)
     // That sky is a sum over all directions, so what the shine leaves of it is the mean over them
-    // [NV: vk_gltf_renderer 2026.12 bsdf_ambient.h.slang:43-44; OURS: its sample had one direction, which this pass no longer has].
+    // [NV: vk_gltf_renderer 2026.12 bsdf_ambient.h.slang:43-44] [OURS OP-651: its sample had one direction, which this pass no longer has].
     sky_left = MaterialMatteWhole(lobes.split);
 #if MATTE_FORM == 0
     sky_left *= 1.f - MaterialShineAll(lobes.split.f0, lobes.split.f90, LobeShares(saturate(lobes.view.z), lobes.alpha));
