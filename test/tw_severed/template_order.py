@@ -3,7 +3,8 @@
 # Then their sizes (NewTemplates, TakeTemplateSizes): a second one beside sized templates leaves the places as they are and no draw takes it
 # until its answer is back.
 # PLANTED, must fail: the second ones taken at their set's first draw; the places back at the driver's most; a draw takes it at once; a draw without one names
-# template 0, another set's (on the card a stranger's cluster over its neighbours: tested here alone).
+# template 0, another set's (on the card a stranger's cluster over its neighbours: tested here alone); a set that stands from triangles on a
+# full card gets templates.
 # Usage: python -I template_order.py <build folder> [--clang <clang-cl.exe>] [--root <repo root whose src is read, default this one>]
 # Compiles: run it inside tools/tw's build lock. Exit 0 PASS.
 import argparse
@@ -29,9 +30,11 @@ AT_FIRST_DRAW = """          if (Severed(draw.flags) && template_builds + set.cl
             add_templates(draw.set, set, set.twin_first, true, false);
           }
 """
+STANDS = "        if (full_card_requests_ != 0 && !room_opening && stood_in_.sets.contains(draw.set)) continue;\n"
 FITS = "      set->twin_fits = !set->places.asked;\n"
 PLANTS = {  # form: part, text, planted
     "planted": ("loops", OWN, OWN + AT_FIRST_DRAW),
+    "full_card": ("loops", STANDS, ""),
     "back_at_most": ("new", FITS, FITS + "      set->places = WorstPlaces(set->clusters, cluster_most_blocks_);\n"),
     "too_early": ("new", FITS, "      set->twin_fits = true;\n"),
     "none_is_0": ("picked", "set.twin_first : UINT32_MAX", "set.twin_first : 0u"),

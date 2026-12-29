@@ -49,6 +49,10 @@ struct Helper {
   uint64_t own_value_ = 0;
   bool templates_off = false;
   uint64_t twins_refused_ = 0;
+  // A card with room for all, behind the opening, until a case says otherwise.
+  uint32_t full_card_requests_ = 0;
+  StoodIn stood_in_;
+  bool room_opening = false;
   // The last request's.
   std::vector<Templates> built;
   std::vector<std::pair<bool, bool>> built_kinds;  // asked, with micromaps
@@ -265,6 +269,24 @@ int main() {
     Expect(helper.Holds(20, false, true, UINT32_MAX), "10. an answer that can't be right: at the most for good");
     helper.Answer({helper.Make(true)}, {384, 128});
     Expect(helper.Holds(20, false, true, 7), "10. a second one fits there, its answer changes nothing");
+  }
+  {
+    Helper helper = Made(100, {{1, 30}, {2, 30}});
+    helper.full_card_requests_ = 32;
+    helper.stood_in_.sets[1] = 2;
+    helper.Record({Draw(1, HORSE), Draw(2, HORSE)});
+    Expect(!helper.Own(1) && helper.Own(2), "11. a full card: one that stands from triangles stays so, a new one gets its templates");
+    helper.full_card_requests_ = 0;
+    helper.Record({Draw(1, HORSE), Draw(2, HORSE)});
+    Expect(helper.Own(1), "11. with room again it gets them too");
+  }
+  {
+    Helper helper = Made(100, {{1, 30}});
+    helper.full_card_requests_ = 32;
+    helper.stood_in_.sets[1] = 2;
+    helper.room_opening = true;
+    helper.Record({Draw(1, HORSE)});
+    Expect(helper.Own(1), "12. in the opening it gets them on a full card");
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return failures == 0 ? 0 : 1;
