@@ -57,7 +57,8 @@
 //    frames and a cloud of surfaces among walls, in and out of the cells, against the sum over all lights: the mean within
 //    3 standard errors (of 16 blocks of frames; at most 0.5 %) at 29 and 128 lights, 1,000 and 9,576 of the whole list, cells of
 //    0.5 m, the only ones a player has, the cells' centre 1.7 m and (128)
-//    40 m up. The draws are the same each run; should a change put a cell past 3
+//    40 m up; before the cells the helper's two parts, the powers' tiles and the sky's, whose words stay as they are
+//    (mutant: one part alone). The draws are the same each run; should a change put a cell past 3
 //    (0.9 % by chance), judge it over 1024 other frames (1025-2048) too: past 3 again on the same side fails. A surface's
 //    noise is told, with another repository's (its uniform candidates) beside it. Mutant: lights left out that do not
 //    reach a cell's centre (its volume: part 12).
@@ -169,9 +170,12 @@
 //    The map (rt_env.hlsli) in both its forms: as it is, with a lobe of 40 times the sky around it, and in the Game's Look: the same bars against
 //    the same rays, and in the first the try beside the ray less noisy than the ray alone; the try in every second frame alone (OP-559); on cloth. The
 //    tiles: 131,072 picks of the bright map against its importance (chi-square over 32 x 32 blocks of it, |z| <= 4), each pick's number one over
-//    its texel's share, no word beside their part of the buffer written. Mutants: the sample's density a whole sphere's, in every frame and, as
-//    FullSample has it, in those without the map's try; the map's chance 1 for the surface ray; the map's pick joined twice, or not at all; its
-//    tiles read from the torches' part; never made; made of another map, which the look at the tiles alone sees too.
+//    its texel's share, no word beside their part of the buffer written; the next frame's hold under 1 % of the same (mutant: the frame left out of
+//    their random numbers). With nothing but that sky the try has to take a quarter of the ray's noise away (mutant: the importance turned half
+//    round for picks and chances alike, right in the mean). A black map: no sky, no NaN, the sun and the torches as ever. Mutants: the game's cube
+//    in its place; a NaN written where no sky comes. Others: the tiles' walk without the importance's MIPs; the sample's density a whole sphere's, in
+//    every frame and, as FullSample has it, in those without the map's try; the map's chance 1 for the surface ray; the map's pick joined twice, or
+//    not at all; its tiles read from the torches' part; never made; made of another map, which the look at the tiles alone sees too.
 //    TW_RT_DI_BEFORE=<repository>: its four passes give the same bits without DI_SKY.
 //    And on cloth that light goes through (LIGHT_SURFACE_SHEET), the floor itself, open above and below, half of the 29 torches under it: the sky is
 //    t x the one below + (1 - t) x the one above, by the game's formula; the torches as sheet_truth.hlsli has them; the sun the front's. Also as it
@@ -2001,7 +2005,7 @@ int main(int argc, char** argv) {
     constexpr uint32_t MAP_SIDE = 1024;  // ENV_IMPORTANCE_SIZE
     constexpr uint32_t MAP_MIPS = 11;
     constexpr uint32_t SKY_PICKS = 1024 * 128;  // SkyTiles', behind as many of the torches' powers
-    const auto make_map = [&](const EnvFit& record, float lobe, SkyMap* map) {
+    const auto make_map = [&](const EnvFit& record, float lobe, SkyMap* map, double turn = 1.0) {  // -1: its importance turned half round
       // The fitted map's light, and `lobe` times (1, 0.9, 0.7) more within some 8 degrees of a direction 35 degrees up.
       const auto light_along = [&](const std::array<double, 3>& way) {
         constexpr std::array<double, 3> LOBE = {-0.7094, 0.5736, 0.4096};
@@ -2038,7 +2042,7 @@ int main(int argc, char** argv) {
         const double radius = 1.0 - std::abs(past);
         const double angle = ((radius > 0.0) ? ((std::abs(y) - std::abs(x)) / radius) + 1.0 : 0.0) * std::numbers::pi / 4.0;
         const double across = radius * std::sqrt(2.0 - (radius * radius));
-        const Float4 light = light_along({std::copysign(std::cos(angle) * across, x), std::copysign(std::sin(angle) * across, y), std::copysign(1.0 - (radius * radius), past)});
+        const Float4 light = light_along({turn * std::copysign(std::cos(angle) * across, x), std::copysign(std::sin(angle) * across, y), turn * std::copysign(1.0 - (radius * radius), past)});
         map->chances[texel] = 0.5f * (((0.2126f + (1.f / 3.f)) * light[0]) + ((0.7152f + (1.f / 3.f)) * light[1]) + ((0.0722f + (1.f / 3.f)) * light[2]));
       }
       std::vector<float> level = map->chances;
@@ -2056,8 +2060,13 @@ int main(int argc, char** argv) {
       return execute();
     };
     SkyMap bright_map;
+    SkyMap turned_map;
     SkyMap look_map;
-    CHECK(make_map({.form = 2, .scale = 1.f, .base = {0.4f, 0.45f, 0.55f, 1.f}}, 18.f, &bright_map));
+    SkyMap black_map;
+    constexpr EnvFit BRIGHT = {.form = 2, .scale = 1.f, .base = {0.4f, 0.45f, 0.55f, 1.f}};
+    CHECK(make_map(BRIGHT, 18.f, &bright_map));
+    CHECK(make_map(BRIGHT, 18.f, &turned_map, -1.0));
+    CHECK(make_map({.form = 1, .scale = 1.44f}, 0.f, &black_map));
     CHECK(make_map({.form = 1, .scale = 1.44f, .base = {0.4f, 0.45f, 0.55f, 1.f}, .linear_part = {{{}, {0.2f, 0.25f, 0.35f, 0.f}, {}}}}, 0.f, &look_map));
 
     struct Arm {
@@ -2080,6 +2089,7 @@ int main(int argc, char** argv) {
       bool ray_alone = false;            // with it, but without a try of it
       const SkyMap* tiles_of = nullptr;  // planted: the tiles made of this one
       bool no_tiles = false;             // planted: the tiles never made
+      bool alone = false;                // the sun down
     };
     enum Class : size_t { GROUND, WALL, CARDS, SKIN, PLAIN, CLASSES };
     constexpr std::array<const char*, CLASSES> CLASS_NAMES = {"ground", "by the wall", "under the cards", "skin", "without a memory"};
@@ -2110,6 +2120,7 @@ int main(int argc, char** argv) {
       const Shader sums_build = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
                                  .defines = {L"PATH_DI", L"PROBE_SKY", L"SKY_POINTS=32", L"BLOCK_FRAMES=" + std::to_wstring(block_frames), L"EVERY=" + std::to_wstring(arm.every),
                                              L"FIRST_FRAME=" + std::to_wstring(first_frame), L"STEP=" + std::to_wstring(STEP)}};
+      day[0][3] = (arm.alone ? 0.f : 1.f);
       scene_tlas = arm.tlas;
       const std::array<Float4, 4>& camera_rows = arm.from_eye ? FROM_EYE : LOOKING_DOWN;
       fill(positions_texture.Get(), (arm.from_eye ? placed_from_eye : placed).data(), 16);
@@ -2208,6 +2219,7 @@ int main(int argc, char** argv) {
       std::vector<Float4> sums(zeros.size());
       const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, zeros.size() * sizeof(Float4));
       std::memcpy(sums.data(), bytes.data(), bytes.size());
+      day[0][3] = 1.f;
       std::array<std::array<double, BLOCKS>, CLASSES> skies = {};
       std::array<std::array<double, BLOCKS>, CLASSES> rests = {};
       std::array<double, CLASSES> exact = {};
@@ -2238,7 +2250,13 @@ int main(int argc, char** argv) {
         exact_rest[kind] += truth[1];
         found->noise[kind] += std::sqrt(std::max((squares / arm.frames) - ((sum / arm.frames) * (sum / arm.frames)), 0.0));
       }
-      const auto mean_of = [](const std::array<double, BLOCKS>& blocks, double over, double* mean, double* error) {
+      const auto mean_of = [](const std::array<double, BLOCKS>& blocks, double exact_light, double* mean, double* error) {
+        // Where no such light is: any at all is far off, none is right.
+        if (exact_light == 0.0 && std::ranges::all_of(blocks, [](double block) { return block == 0.0; })) {
+          *mean = 1.0;
+          return;
+        }
+        const double over = std::max(exact_light, 1e-6);
         for (const double block : blocks) *mean += block / over / BLOCKS;
         double deviation = 0.0;
         for (const double block : blocks) deviation += ((block / over) - *mean) * ((block / over) - *mean) / (BLOCKS - 1);
@@ -2246,14 +2264,8 @@ int main(int argc, char** argv) {
       };
       for (size_t kind = 0; kind < CLASSES; ++kind) {
         mean_of(skies[kind], exact[kind], &found->mean[kind], &found->error[kind]);
-        // Where nothing but the sky gives light: any other light at all is far off, none is right.
-        const bool dark = exact_rest[kind] == 0.0 && std::ranges::all_of(rests[kind], [](double block) { return block == 0.0; });
-        if (dark) {
-          found->rest[kind] = 1.0;
-        } else {
-          mean_of(rests[kind], std::max(exact_rest[kind], 1e-6), &found->rest[kind], &found->rest_error[kind]);
-        }
-        found->noise[kind] /= exact[kind];
+        mean_of(rests[kind], exact_rest[kind], &found->rest[kind], &found->rest_error[kind]);
+        found->noise[kind] /= std::max(exact[kind], 1e-6);
       }
       return true;
     };
@@ -2268,7 +2280,7 @@ int main(int argc, char** argv) {
     };
     ID3D12Resource* const open_floor = floor_scene.tlas.Get();
     ID3D12Resource* const shaded = shade_scene.tlas.Get();
-    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, CLOTH_TURNED, CLOTH_LOW_CARDS, CLOTH_LIT_BELOW, BRIGHT_MAP, BRIGHT_RAY, LOOK_MAP, MAP_COMES, CLOTH_MAP, ARMS };
+    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, CLOTH_TURNED, CLOTH_LOW_CARDS, CLOTH_LIT_BELOW, BRIGHT_MAP, BRIGHT_RAY, LOOK_MAP, MAP_COMES, CLOTH_MAP, SKY_ALONE, RAY_ALONE, BLACK_MAP, ARMS };
     const std::array<Arm, ARMS> arms = {{
         {.name = "an open floor, 29 torches, the learned scale", .torches = 29, .tlas = open_floor, .open = true, .learned = true},
         {.name = "a wall and cards, no torch", .torches = 0, .tlas = shaded},
@@ -2288,6 +2300,9 @@ int main(int argc, char** argv) {
         {.name = "the sky's map in the Game's Look, no torch", .torches = 0, .tlas = shaded, .map = &look_map},
         {.name = "the bright map in every second frame, 3 torches", .torches = 3, .tlas = shaded, .map = &bright_map, .map_every = 2},
         {.name = "cloth under the bright map, 3 torches on its two sides", .torches = 3, .tlas = open_floor, .cloth = true, .map = &bright_map},
+        {.name = "the bright map and no other light", .torches = 0, .tlas = open_floor, .map = &bright_map, .alone = true},
+        {.name = "the bright map and no other light, by the surface ray alone", .torches = 0, .tlas = open_floor, .map = &bright_map, .ray_alone = true, .alone = true},
+        {.name = "a black map, 3 torches", .torches = 3, .tlas = shaded, .map = &black_map},
     }};
     std::array<Found, ARMS> right;
     bool part41 = true;
@@ -2302,10 +2317,10 @@ int main(int argc, char** argv) {
         double widest = std::ranges::max(now.error);
         for (size_t kind = 0; kind < SKIN; ++kind) widest = std::max(widest, now.rest_error[kind]);
         const double over = 3.0 * widest / BAR;
-        if (tw_test::TranslatesAhead() || over <= 1.0 || asked.frames >= MOST_FRAMES) break;  // no card, no error to go by
+        if (tw_test::TranslatesAhead() || !(over > 1.0) || asked.frames >= MOST_FRAMES) break;  // no card, or a NaN: no error to go by
         asked.frames = std::min(MOST_FRAMES, (static_cast<uint32_t>(asked.frames * over * over * 1.5 / BLOCKS) + 1) * BLOCKS);
       }
-      bool passed = now.stray == 0;
+      bool passed = now.stray == 0 && (arm != BLACK_MAP || std::ranges::max(now.noise) == 0.0);
       for (size_t kind = 0; kind < CLASSES; ++kind) {
         passed = passed && now.pixels[kind] >= 300 && !off(now.mean[kind], now.error[kind]) && (kind >= SKIN || !off(now.rest[kind], now.rest_error[kind]));
       }
@@ -2318,22 +2333,32 @@ int main(int argc, char** argv) {
       std::printf("%s 41 a frame's noise under the bright map on open ground: %.3f with the map's own try, %.3f by the surface ray alone (must be more)\n", calmer ? "PASS" : "FAIL",
                   right[BRIGHT_MAP].noise[GROUND], right[BRIGHT_RAY].noise[GROUND]);
     }
+    // One pick serves the sun, the torches and the sky, and whom it takes makes most of that noise: the map's own try shows under a sky alone.
+    const auto calm = [&right](const Found& now) { return now.noise[GROUND] <= 0.75 * right[RAY_ALONE].noise[GROUND]; };
+    part41 = part41 && calm(right[SKY_ALONE]);
+    std::printf("%s 41 the same with no other light: %.3f with the map's own try, %.3f by the surface ray alone (at most 0.75 of it)\n", calm(right[SKY_ALONE]) ? "PASS" : "FAIL",
+                right[SKY_ALONE].noise[GROUND], right[RAY_ALONE].noise[GROUND]);
+    constexpr uint32_t UNTOUCHED = 0xA5A5A5A5u;
+    // A frame's tiles between two parts as long as theirs, two words a slot.
+    const auto draw_tiles = [&](const Shader& shader, const SkyMap& made_of, uint32_t frame, std::vector<uint32_t>* after) {
+      after->assign(size_t{SKY_PICKS} * 3 * 2, UNTOUCHED);
+      const ComPtr<ID3D12Resource> picks = default_buffer(after->data(), after->size() * sizeof(uint32_t));
+      std::map<std::string, Bound> bound = {{"regir_cells", {picks.Get(), DXGI_FORMAT_R32G32_UINT, SKY_PICKS * 3}}};
+      bind_map(made_of, &bound);
+      Pass tiles;
+      if (!make_pass(shader, &tiles)) return false;
+      bind_pass(&tiles, bound);
+      set_constants(&tiles, frame, 0, RECONSTRUCTED);
+      if (!dispatch(&tiles, 1024 / 256, 128)) return false;
+      const std::vector<uint8_t> bytes = read_buffer(picks.Get(), 0, after->size() * sizeof(uint32_t));
+      std::memcpy(after->data(), bytes.data(), bytes.size());
+      return true;
+    };
     // The tiles by themselves; then, planted, another map's judged by this one's chances.
     for (const SkyMap* const made_of : {&bright_map, &look_map}) {
-      constexpr uint32_t UNTOUCHED = 0xA5A5A5A5u;
       constexpr uint32_t BLOCK = 32;
-      const std::vector<uint32_t> before(size_t{SKY_PICKS} * 3 * 2, UNTOUCHED);
-      const ComPtr<ID3D12Resource> picks = default_buffer(before.data(), before.size() * sizeof(uint32_t));
-      std::map<std::string, Bound> bound = {{"regir_cells", {picks.Get(), DXGI_FORMAT_R32G32_UINT, SKY_PICKS * 3}}};
-      bind_map(*made_of, &bound);
-      Pass tiles;
-      CHECK(make_pass(ours[TILES], &tiles));
-      bind_pass(&tiles, bound);
-      set_constants(&tiles, 1, 0, RECONSTRUCTED);
-      CHECK(dispatch(&tiles, 1024 / 256, 128));
-      std::vector<uint32_t> after(before.size());
-      const std::vector<uint8_t> bytes = read_buffer(picks.Get(), 0, after.size() * sizeof(uint32_t));
-      std::memcpy(after.data(), bytes.data(), bytes.size());
+      std::vector<uint32_t> after;
+      CHECK(draw_tiles(ours[TILES], *made_of, 1, &after));
       const double total = std::accumulate(bright_map.chances.begin(), bright_map.chances.end(), 0.0);
       std::vector<double> expected(size_t{MAP_SIDE / BLOCK} * (MAP_SIDE / BLOCK));
       std::vector<double> picked(expected.size());
@@ -2371,6 +2396,19 @@ int main(int argc, char** argv) {
       std::printf("%s 41 the sky's tiles%s: %u picks, %zu without one over their texel's share, z %.2f over %zu blocks (the least expects %.1f), %zu words beside them written\n",
                   passed ? "PASS" : "FAIL", made_of == &bright_map ? "" : ", mutant (made of another map; must fail)", SKY_PICKS, wrong, z, expected.size(), least, outside);
     }
+    // Two frames' tiles, slot by slot.
+    for (const bool planted : {false, true}) {
+      const Shader shader = (planted ? with_mutant(ours[TILES], L"rt_sky_tiles.hlsl", "uint4(id.xy, frame,", "uint4(id.xy, 1u,") : ours[TILES]);
+      std::array<std::vector<uint32_t>, 2> drawn;
+      CHECK(draw_tiles(shader, bright_map, 1, &drawn[0]));
+      CHECK(draw_tiles(shader, bright_map, 2, &drawn[1]));
+      uint32_t shared = 0;
+      for (size_t slot = SKY_PICKS; slot < size_t{SKY_PICKS} * 2; ++slot) shared += (drawn[0][slot * 2] == drawn[1][slot * 2]) ? 1 : 0;
+      const bool passed = (shared * 100 < SKY_PICKS) != planted;
+      part41 = part41 && passed;
+      std::printf("%s 41 the sky's tiles of two frames%s: %u of %u picks the same (under 1 %%)\n", passed ? "PASS" : "FAIL",
+                  planted ? ", mutant (the frame left out of their random numbers; must fail)" : "", shared, SKY_PICKS);
+    }
     constexpr size_t EVERY_PASS = 5;
     constexpr size_t NO_PASS = 6;
     struct Fault {
@@ -2385,7 +2423,8 @@ int main(int argc, char** argv) {
     constexpr const char* JOINED = "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);";
     constexpr const char* MAP_JOINED = "RTXDI_CombineDIReservoirs(joined, map_pick, RTXDI_GetNextRandom(rng), map_pick.targetPdf);";
     static const SkyMap* const other_map = &look_map;
-    const std::array<Fault, 27> FAULTS = {{
+    static const SkyMap* const turned = &turned_map;
+    const std::array<Fault, 31> FAULTS = {{
         {"the sky joined twice", WALLS, 0, L"rt_di_initial.hlsli", JOINED,
          "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf); RTXDI_CombineDIReservoirs(joined, sky_pick, 0.5f, sky_pick.targetPdf);"},
         {"its index the sun's", WALLS, 0, L"rt_di_initial.hlsli", "sky_alone.environmentLightParams.lightIndex = SKY_LIGHT;", "sky_alone.environmentLightParams.lightIndex = SUN_LIGHT;"},
@@ -2417,6 +2456,12 @@ int main(int argc, char** argv) {
         {"its tiles read from the torches' part", BRIGHT_MAP, 0, L"rt_di_initial.hlsli", "SkyTiles(), candidate);", "RegirLightTiles(), candidate);"},
         {.name = "its tiles never made", .arm = BRIGHT_MAP, .pass = NO_PASS, .plant = [](Arm* arm) { arm->no_tiles = true; }},
         {.name = "its tiles made of another map", .arm = BRIGHT_MAP, .pass = NO_PASS, .plant = [](Arm* arm) { arm->tiles_of = other_map; }},
+        {"the importance's MIPs left out of the tiles' walk", BRIGHT_MAP, TILES, L"PresamplingFunctions.hlsli",
+         "int lastMipLevel = max(0, int(floor(log2(max(pdfTextureSize.x, pdfTextureSize.y)))) - 1);", "int lastMipLevel = 0;"},
+        {.name = "the importance turned half round for picks and chances alike", .arm = SKY_ALONE, .pass = NO_PASS, .plant = [](Arm* arm) { arm->map = turned; }},
+        {"the game's cube in a black map's place", BLACK_MAP, 3, L"rt_sky.hlsli", "if (env_fit[0].form != 0u) return EnvEval(direction, mip);", "if (false) return EnvEval(direction, mip);"},
+        {"a NaN written where no sky comes", BLACK_MAP, 3, L"rt_di_shade.hlsl", "di_sky[pixel] = float4(DiRounded(DiKept(arriving), false), 0.f);",
+         "di_sky[pixel] = float4(any(arriving > 0.f) ? arriving : (float3)asfloat(0x7FC00000u), 0.f);"},
     }};
     for (const Fault& fault : FAULTS) {
       Kernels shaders = ours;
@@ -2431,10 +2476,11 @@ int main(int argc, char** argv) {
       Found now;
       CHECK(measure(arm, shaders, &now));
       std::string by;
+      if (fault.arm == SKY_ALONE && !calm(now)) by += " no calmer than the ray alone;";
       for (size_t kind = 0; kind < CLASSES; ++kind) {
-        if (std::abs(now.mean[kind] - 1.0) > BAR + (3.0 * now.error[kind])) by += std::format(" mean, {};", CLASS_NAMES[kind]);
+        if (!(std::abs(now.mean[kind] - 1.0) <= BAR + (3.0 * now.error[kind]))) by += std::format(" mean, {};", CLASS_NAMES[kind]);
         if (now.noise[kind] > 1.2 * right[fault.arm].noise[kind]) by += std::format(" noise, {};", CLASS_NAMES[kind]);
-        if (kind < SKIN && std::abs(now.rest[kind] - 1.0) > BAR + (3.0 * now.rest_error[kind])) by += std::format(" the rest, {};", CLASS_NAMES[kind]);
+        if (kind < SKIN && !(std::abs(now.rest[kind] - 1.0) <= BAR + (3.0 * now.rest_error[kind]))) by += std::format(" the rest, {};", CLASS_NAMES[kind]);
       }
       part41 = part41 && !by.empty();
       std::printf("%s 41 mutant (%s; %s), caught by:%s%s\n", by.empty() ? "FAIL" : "PASS", fault.name, arm.name, by.empty() ? " nothing" : by.c_str(), say(now).c_str());
@@ -3899,12 +3945,14 @@ int main(int argc, char** argv) {
       double noise_50 = 0.0;  // a frame's deviation over the exact light, by surface: the middle one and the 75th in 100
       double noise_75 = 0.0;
       size_t lit = 0;
+      size_t sky_part = 0;  // bytes of the sky's part that the torches' passes changed
     };
     struct Cells {
       float size;
       float centre;  // their centre's height
       uint32_t lights;
       uint32_t samples = 8;  // a slot's candidates (REGIR_BUILD_SAMPLES)
+      uint32_t parts = 2;    // of the buffer before the cells: the powers' tiles, the sky's as many (rt_rtxdi_bridge.hlsli SkyTiles)
     };
     // The whole list past b4's 128: torches as theirs.
     std::vector<ListedTorch> many(9576);
@@ -3916,7 +3964,7 @@ int main(int argc, char** argv) {
     const auto onion = [&](const Cells& scene, bool by_power, uint32_t* slots) {
       constexpr uint32_t LIGHTS_PER_CELL = 512;
       rtxdi::RISBufferSegmentAllocator segments;
-      if (by_power) segments.AllocateSegment(TILE_PICKS);
+      for (uint32_t part = 0; by_power && part < scene.parts; ++part) segments.AllocateSegment(TILE_PICKS);
       const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = LIGHTS_PER_CELL}, segments);
       const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
       ReGIR_Parameters regir = {.commonParams = {.localLightSamplingFallbackMode = static_cast<uint32_t>(by_power ? REGIR_LOCAL_LIGHT_FALLBACK_MODE_POWER_RIS
@@ -3963,7 +4011,9 @@ int main(int argc, char** argv) {
       uint32_t slots = 0;
       const ReGIR_Parameters regir = onion(scene, by_power, &slots);
       const uint32_t elements = regir.commonParams.risBufferOffset + slots;
-      const ComPtr<ID3D12Resource> cells = default_buffer(nullptr, size_t{elements} * 8);
+      constexpr uint8_t UNTOUCHED = 0xA5;
+      const std::vector<uint8_t> untouched(size_t{elements} * 8, UNTOUCHED);
+      const ComPtr<ID3D12Resource> cells = default_buffer(untouched.data(), untouched.size());
       const std::vector<Float4> zeros(size_t{SURFACES} * BLOCKS);
       const ComPtr<ID3D12Resource> output = default_buffer(zeros.data(), zeros.size() * sizeof(Float4));
       const std::map<std::string, Bound> bound = bind_powers({
@@ -3998,6 +4048,9 @@ int main(int argc, char** argv) {
       const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, zeros.size() * sizeof(Float4));
       std::vector<Float4> sums(zeros.size());
       std::memcpy(sums.data(), bytes.data(), bytes.size());
+      if (by_power) {
+        found->sky_part = std::ranges::count_if(read_buffer(cells.Get(), size_t{TILE_PICKS} * 8, size_t{TILE_PICKS} * 8), [](uint8_t byte) { return byte != UNTOUCHED; });
+      }
       double exact = 0.0;
       std::array<double, BLOCKS> blocks = {};
       std::vector<double> noise;
@@ -4033,7 +4086,7 @@ int main(int argc, char** argv) {
     for (const Cells& scene : {Cells{0.5f, 1.7f, 29}, Cells{0.5f, 1.7f, 128}, Cells{0.5f, 40.f, 128}, Cells{0.5f, 1.7f, 1000}, Cells{0.5f, 1.7f, 9576}}) {
       Torch now;
       CHECK(torch({}, powers_shader, {}, scene, &now));
-      const bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005;
+      const bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005 && now.sky_part == 0;
       part17 = part17 && passed;
       std::string beside;
       if (argc > 4 && scene.lights <= 128) {
@@ -4043,9 +4096,9 @@ int main(int argc, char** argv) {
                              other.noise_75);
       }
       std::printf("%s 17 the paths' torch light, %u lights, cells of %g m (%u samples a slot), their centre %g m up: %.5f of the exact sum (standard error %.5f, %.1f of them off), noise %.3f / %.3f "
-                  "(median / p75 of %zu lit surfaces)%s\n",
+                  "(median / p75 of %zu lit surfaces), %zu bytes of the sky's part changed%s\n",
                   passed ? "PASS" : "FAIL", scene.lights, scene.size, scene.samples, scene.centre, now.mean, now.error, std::abs(now.mean - 1.0) / now.error,
-                  now.noise_50, now.noise_75, now.lit, beside.c_str());
+                  now.noise_50, now.noise_75, now.lit, now.sky_part, beside.c_str());
     }
     {
       Torch left_out;
@@ -4054,6 +4107,12 @@ int main(int argc, char** argv) {
       part17 = part17 && caught;
       std::printf("%s 17 mutant (only the lights that reach the volume's centre alone): %.5f (standard error %.5f; must be under 1 by over 3)\n", caught ? "PASS" : "FAIL",
                   left_out.mean, left_out.error);
+    }
+    {
+      Torch over_it;
+      CHECK(torch({}, powers_shader, {}, {.size = 0.5f, .centre = 1.7f, .lights = 29, .parts = 1}, &over_it));
+      part17 = part17 && over_it.sky_part != 0;
+      std::printf("%s 17 mutant (one part alone before the cells): %zu bytes of the sky's part changed (must be more than 0)\n", over_it.sky_part != 0 ? "PASS" : "FAIL", over_it.sky_part);
     }
     // The same pick at a cloth (di_probe.hlsl PROBE_LEAF): its side, its share, its ray's start. Without the walls the faults give 0.83,
     // 1.44 and 1.17 of the sum.
