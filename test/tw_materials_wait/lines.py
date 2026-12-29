@@ -177,7 +177,7 @@ CHECKS = (
     ("and what grows, else with the lower number", SCENE,
      lambda text: "paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);" in body(text, "  [[nodiscard]] bool MaterialsGrow("),
      ("paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR", "VIDEO_ROOM_FLOOR : VIDEO_ROOM_FLOOR")),
-    ("what grows is asked for at three places, two of them without last frame's scene too", SCENE, lambda text: text.count("MaterialsGrow(") == 6,
+    ("what grows is asked for at four places (the see-through layers' too), two of them without last frame's scene too", SCENE, lambda text: text.count("MaterialsGrow(") == 7,
      ("return MaterialsGrow(HitMaterialData::RoomBytes(capacity)", "return MaterialsFit(HitMaterialData::RoomBytes(capacity)")),
     ("a new heap for their corners is asked for with the one that comes ahead", SCENE, lambda text: "(tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);" in text,
      ("PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u", "PoolHeapsFor(tiles) : 0u")),
