@@ -2731,6 +2731,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::dlaa_bridge::bridge.reconstructing)),
        .denoise = ssr_denoiser != 0.f && !twattila::dlaa_bridge::bridge.reconstructing,
        .units_per_metre = shader_injection.units_per_metre});
+  twattila::battle_fog::Update(rt_sliders.reflection_fog != 0.f && reflection_method != twattila::ssr_nvidia::Method::GAME, shader_injection.fog_strength);
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
   rt_settings.screen_chain = reflection_method != twattila::ssr_nvidia::Method::GAME && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
   rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
@@ -3617,9 +3618,9 @@ void ConfigureAddon() {
         .section = twattila::feature_settings::AA_SECTION,
         .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.\n"
                    "With Sky Light at NVIDIA's also over the sky that lights the ground.\n"
-                   "Takes about 100 MB of video memory; nothing extra with ray-traced reflections on.",
+                   "About 100 MB of video memory when only the bounced light is ray-traced; else nothing extra.",
         .labels = {"Off", "On"},
-        .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
+        .is_enabled = [] { return ((rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders)) || shader_injection.ssr_hierarchical != 0.f; },
     });
   }
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
@@ -5535,6 +5536,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::battle_fog::Install(twattila::rt_scene::FOG_SHADERS, __rt_fog_numbers);
   twattila::ssr_nvidia::Install();
 #endif
   if constexpr (ATTILA64) {
@@ -6174,6 +6176,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::ssr_nvidia::Uninstall();
+  twattila::battle_fog::Uninstall();
 #endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
   if constexpr (ATTILA64) {

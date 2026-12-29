@@ -2358,8 +2358,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Take({.match = "RayTracedFarWater", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionGraze", .section = section, .shown = rays});
       page.Take({.match = "RayTracedReflectionLight", .section = section, .shown = rays, .only_some_games = true});
-      // In Attila 64 (ReSTIR PT is a method) the haze lies on the Light Bounce's paths too.
-      page.Take({.match = "RayTracedReflectionFog", .section = section, .shown = [b, rays, gi_traced] { return rays() || (b.unified && gi_traced()); }, .only_some_games = true});
+      // In Attila 64 (ReSTIR PT is a method) the haze lies on the Light Bounce's paths too, and on NVIDIA's and AMD's reflections from the screen.
+      page.Take({.match = "RayTracedReflectionFog", .section = section,
+                 .shown = [b, rays, gi_traced] { return rays() || (b.unified && gi_traced()) || (b.has_amd_reflections && ReflectionMethodOf(b) != REFLECTION_GAME); },
+                 .only_some_games = true});
       page.Take({.match = "RayTracedReflectionLobe", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSpecularOcclusion", .section = section, .shown = always, .label = b.texts->specular_occlusion_label});
       page.Take({.match = "RayTracedSkipGameReflections", .section = section, .shown = rays, .only_some_games = true});
