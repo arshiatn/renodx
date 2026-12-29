@@ -19,7 +19,12 @@ MESH = r'\b(?:HoldByScene|ReleaseBlas|ReleaseMesh)\('
 TAKES = [(re.compile(takes), hold and re.compile(hold), before, after) for takes, hold, before, after in (
     (rf'(?:releases_\.push_back\(|^\s*\.\w+ = ).*std::move\([^()]*{THING}\)', None, 0, 0),
     (rf'{THING}(?:\.Reset\(\)| = nullptr| = \{{\}})', None, 0, 0),
-    (r'\bmicromap(?:s|_inputs) = std::move\(', HOLD, 10, 0),
+    (r'\bmicromaps = std::exchange\(', r'\bReleaseBlas\(&\w+(?:\.|->)micromaps, 0, "micromaps"\)', 4, 0),
+    (r'\bmicromap_inputs = std::move\(', HOLD, 10, 0),
+    # A place gives nothing back by itself, and a moved one stays full: it is exchanged, or taken for the way back (TakePlace).
+    (r'(?<!\* )(?<!uint32_t )\bmicromaps = (?!std::exchange\()|std::move\([^()]*\b(?:micromaps|array)\)', None, 0, 0),
+    (r'\bmicromaps_baked_\.push_back\(std::move\(made\.bake\)\)', r'releases_\.push_back\(TakePlace\(&made\.array\)\)', 2, 0),
+    (r'made\.bake->positions\)\}', r'releases_\.push_back\(TakePlace\(&made\.array\)\)', 2, 0),
     (rf'{TOP} = (?:std::move|Buffer)\(', MESH, 10, 0),
     (r'\bmesh = \{\.blas = ', MESH, 10, 0),
     (rf'for \(auto\* \w+ : \{{std::addressof\([^()]*{THING}\)', HOLD, 0, 1),
@@ -45,8 +50,8 @@ UNUSED = re.compile(r'^(?:releases_\.push_back\(.*std::move\(set\.\w+\)|set\.tla
 HOLDERS = {
     'void UsePlacedRoom(': ('HoldByScene("top"',),
     'bool UseClusterRoom(': ('HoldByScene("clusters"',),
-    'void ReleaseMesh(': ('ReleaseBlas(&', 'HoldByScene("micromaps"'),
-    'void ReleaseBlas(': ('HoldByScene("blas"',),
+    'void ReleaseMesh(': ('ReleaseBlas(&mesh->blas', 'ReleaseBlas(&mesh->micromaps, frame, "micromaps")'),
+    'void ReleaseBlas(': ('HoldByScene(kind',),
     'void GiveLastSceneBack(': ('HoldByScene("top"', 'HoldByScene("clusters", {.resource', 'HoldByScene("clusters", {.heaps', 'HoldByScene("units"'),
 }
 

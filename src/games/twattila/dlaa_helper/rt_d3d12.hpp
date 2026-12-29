@@ -5242,11 +5242,11 @@ class RtScene12 {
           *why = "a mesh's micromaps could not be built";
           break;
         }
-        LifeMade("micromaps", mesh.micromaps.Get());
+        LifePlaced("micromaps", &mesh.micromaps);
         list->ResourceBarrier(1, &uav_barrier);
         linkage = {.OpacityMicromapIndexBuffer = {.StartAddress = inputs->GetGPUVirtualAddress() + indices_offset, .StrideInBytes = 4},
                    .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT, .OpacityMicromapBaseLocation = 0,
-                   .OpacityMicromapArray = mesh.micromaps ? mesh.micromaps->GetGPUVirtualAddress() : 0};
+                   .OpacityMicromapArray = mesh.micromaps.address};
         geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,  // never cloth (below)
                     .OmmTriangles = {.pTriangles = &triangles, .pOmmLinkage = &linkage}};
         uploads.push_back(std::move(inputs));
@@ -5327,7 +5327,7 @@ class RtScene12 {
                                      &set.micromap_indices, LOAD_KEPT, &uploads)) {
         *why = "a cluster set's micromaps could not be built";
       }
-      LifeMade("micromaps", set.micromaps.Get());
+      LifePlaced("micromaps", &set.micromaps);
     }
     // A recording from before SET_TEMPLATE_ONCE says of a set's templates only that they ask: which of them are cloth stands in the draws of its
     // first request. A cloth set drawn later alone is built from triangles then: the same light, other cluster counts.
@@ -5451,7 +5451,7 @@ class RtScene12 {
         size_requests.push_back(NewTemplates(key, &set, false));
         for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
           const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg =
-              TemplateArguments(set, cluster, set.template_flags, set.micromaps != nullptr);
+              TemplateArguments(set, cluster, set.template_flags, static_cast<bool>(set.micromaps));
           if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
             const auto first_corner = set_poses_.at(key).begin() + set.descs[cluster][0];
             told.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
@@ -8567,7 +8567,7 @@ class RtScene12 {
         BlasChunk& chunk = blas_pools_[release.pool][release.chunk];
         chunk.free.Give(release.offset, release.units);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-        if (life_) life_->Line(std::format("back blas {} {}", release.life, own_fence_->GetCompletedValue()));
+        if (life_ && release.life != 0) life_->Line(std::format("back {} {} {}", release.kind, release.life, own_fence_->GetCompletedValue()));
 #endif
         if (release.chunk != 0 && chunk.free.free.size() == 1 && chunk.free.free.begin()->second == BLAS_CHUNK_UNITS) chunk.buffer.Reset();
       }
@@ -13221,7 +13221,8 @@ class RtScene12 {
     parts[9].held += scene_sets_[1].blases_bytes;
     return parts;
   }
-  // The static BLASes' pools (BlasPlace): chunks of 32 MB in 256-byte units; a BLAS past 8 MB takes a buffer of its own.
+  // The static BLASes' and the opacity micromap arrays' pools (BlasPlace): chunks of 32 MB in 256-byte units; one past 8 MB takes a
+  // buffer of its own.
   static constexpr uint64_t BLAS_CHUNK_BYTES = 32ull << 20;
   static constexpr uint32_t BLAS_CHUNK_UNITS = static_cast<uint32_t>(BLAS_CHUNK_BYTES / D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
   static constexpr uint64_t BLAS_OWN_BYTES = BLAS_CHUNK_BYTES / 4;
@@ -15312,22 +15313,26 @@ class RtScene12 {
   // A static BLAS's memory (suballocated as NVIDIA's RTXMU does: a committed buffer each cost 64 KB at least and a driver
   // allocation, hundreds of new meshes at once a hitch): a place in one of the pools' chunks (BLAS_CHUNK_BYTES buffers,
   // 256-byte units: the builds' and the compacted BLASes' pools, so short-lived builds leave no holes among the kept), or
-  // a buffer of its own past BLAS_OWN_BYTES.
+  // a buffer of its own past BLAS_OWN_BYTES. An opacity micromap array takes one among the kept [NV: dxvk-remix
+  // rtx_opacity_micromap_manager.cpp:2196-2210: 256-byte places of the size asked, in shared chunks, not compacted; DXR: arrays and
+  // structures may stand in one buffer].
   struct BlasPlace {
     ComPtr<ID3D12Resource> own;
     uint32_t pool = 0;
     uint32_t chunk = 0;
     uint32_t offset = 0;  // units
     uint32_t units = 0;   // 0: none (or its own)
+    uint64_t bytes = 0;    // asked for
     uint64_t address = 0;  // GPU (0: none)
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     uint64_t life = 0;  // LifeLog's number of a place in a chunk
 #endif
+    [[nodiscard]] explicit operator bool() const { return address != 0; }
   };
   struct Mesh {
     BlasPlace blas;
     MeshPlaces places;  // where the processor placed it (BodyTable::scene)
-    ComPtr<ID3D12Resource> micromaps;  // its opacity micromap array (DXR 1.2), kept while the BLAS lives
+    BlasPlace micromaps;  // its opacity micromap array (DXR 1.2), kept while the BLAS lives
     uint64_t build = 0;
     uint64_t bytes = 0;
     uint32_t drawn_frame = 0;
@@ -15372,7 +15377,8 @@ class RtScene12 {
     uint64_t last_scene_bytes = 0;  // what comes free with it then
     uint32_t still_frame = 0;       // the rt_frame that let its still mesh go (ReleaseMesh; 0: something else)
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-    uint64_t life = 0;  // the place's (BlasPlace)
+    uint64_t life = 0;             // the place's (BlasPlace; 0: no scene has held it)
+    const char* kind = nullptr;    // HoldByScene's
 #endif
   };
   // A thing a finished bottom or top level points at, let go while `scene` was the newest: kept until no request can ask that scene
@@ -15496,7 +15502,7 @@ class RtScene12 {
   // A bake a request takes up: its array (none when every triangle has a special index) and what its linkage reads.
   struct MicromapArray {
     std::unique_ptr<MicromapBake> bake;
-    ComPtr<ID3D12Resource> array;
+    BlasPlace array;  // gives nothing back by itself: whoever drops it hands it to releases_ (TakePlace)
     ComPtr<ID3D12Resource> inputs;  // a CPU bake's upload (data, descs, indices), a GPU bake's indices
     uint64_t indices_offset = 0;
   };
@@ -15597,7 +15603,7 @@ class RtScene12 {
     uint64_t generation = 0;  // which set this is under its key (a bake for an older one is dropped)
     // Its opacity micromaps (alpha-tested sets, grass: baked once like the leaves'): the array and the upload holding a
     // triangle's index each at `micromap_indices`; its templates are built with them. `micromaps_tried`: read once.
-    ComPtr<ID3D12Resource> micromaps;
+    BlasPlace micromaps;
     ComPtr<ID3D12Resource> micromap_inputs;
     uint64_t micromap_indices = 0;
     bool micromaps_tried = false;
@@ -17596,7 +17602,7 @@ class RtScene12 {
     if (micromaps) {
       arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
       arg.opacityMicromapIndexBufferStride = 4;
-      arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
+      arg.opacityMicromapArray = set.micromaps.address;
       arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
     }
     return arg;
@@ -22310,9 +22316,8 @@ class RtScene12 {
     const auto free_set = [&](ClusterSet* set) {
       pending_set_frees_.push_back({.value = own_value_ + 1, .offset = set->offset, .units = set->units});
       FreeTemplates(set);
-      for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
-        if (*kept) HoldByScene((kept == std::addressof(set->micromaps)) ? "micromaps" : nullptr, {.resource = std::move(*kept)});
-      }
+      ReleaseBlas(&set->micromaps, 0, "micromaps");
+      if (set->micromap_inputs) HoldByScene(nullptr, {.resource = std::move(set->micromap_inputs)});
     };
     // The scene's first request has its pools and one step of clusters whatever the card has left: without them there is no ray scene at all.
     const HeapAllowance pools_allowed = (scene_traced_ ? heaps_allowed_.needed : HeapAllowance{});
@@ -22831,7 +22836,7 @@ class RtScene12 {
           set.template_flags = draw_flags(draw.flags);
           new_templated_sets.push_back(&set);
           size_requests.push_back(NewTemplates(draw.set, &set, false));
-          add_templates(draw.set, set, first_template, set.template_flags, masked && set.micromaps);
+          add_templates(draw.set, set, first_template, set.template_flags, masked && static_cast<bool>(set.micromaps));
         } else if (!templates_dropped) {
           const std::unordered_set<uint64_t> used = used_sets();
           for (auto& [key, other] : sets_) {
@@ -23661,7 +23666,7 @@ class RtScene12 {
         // The micromaps its templates were built with: the array, the indices.
         std::array<uint64_t, 2> micromap_places = {};
         if (templated_run && masked && set.micromaps) {
-          micromap_places = {set.micromaps->GetGPUVirtualAddress(), set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices};
+          micromap_places = {set.micromaps.address, set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices};
         }
         if (in_pieces) {
           pieces_.UseInScene(draw.first_vertex);
@@ -24382,7 +24387,7 @@ class RtScene12 {
             data_address = inputs->GetGPUVirtualAddress();
             descs_address = data_address + descs_offset;
           }
-          ComPtr<ID3D12Resource> array;
+          BlasPlace array;
           if (!baked->histogram.empty()) {
             D3D12_RAYTRACING_OPACITY_MICROMAP_ARRAY_DESC& array_desc = array_descs[array_builds.size()];
             array_desc = {
@@ -24400,11 +24405,9 @@ class RtScene12 {
             };
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
             device_->GetRaytracingAccelerationStructurePrebuildInfo(&array_inputs, &info);
-            array = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
-                           D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+            array = PlaceBlas(info.ResultDataMaxSizeInBytes, KEPT_POOL, nullptr);
             if (!array) continue;
-            array_builds.push_back({.DestAccelerationStructureData = array->GetGPUVirtualAddress(), .Inputs = array_inputs,
+            array_builds.push_back({.DestAccelerationStructureData = array.address, .Inputs = array_inputs,
                                     .ScratchAccelerationStructureData = array_scratch});
             array_scratch = Align(array_scratch + info.ScratchDataSizeInBytes, 256);
           }
@@ -24412,7 +24415,7 @@ class RtScene12 {
             baked.reset();  // all its triangles wholly opaque or clear: it keeps its templates
             continue;
           }
-          micromap_arrays.push_back({.bake = std::move(baked), .array = std::move(array), .inputs = std::move(inputs), .indices_offset = indices_offset});
+          micromap_arrays.push_back({.bake = std::move(baked), .array = std::exchange(array, {}), .inputs = std::move(inputs), .indices_offset = indices_offset});
         }
         std::erase(micromaps_baked_, nullptr);
         if (!array_builds.empty() && !TestBakeNoRoom(1) && ensure_scratch(array_scratch)) {
@@ -24433,11 +24436,10 @@ class RtScene12 {
             // The set's templates again, with the micromaps (the old ones given back once the GPU is past this request).
             ClusterSet& set = sets_.at(made.bake->key);
             FreeTemplates(&set);
-            for (auto* kept : {std::addressof(set.micromaps), std::addressof(set.micromap_inputs)}) {
-              if (*kept) HoldByScene((kept == std::addressof(set.micromaps)) ? "micromaps" : nullptr, {.resource = std::move(*kept)});
-            }
-            set.micromaps = std::move(made.array);
-            LifeMade("micromaps", set.micromaps.Get());
+            ReleaseBlas(&set.micromaps, 0, "micromaps");
+            if (set.micromap_inputs) HoldByScene(nullptr, {.resource = std::move(set.micromap_inputs)});
+            set.micromaps = std::exchange(made.array, {});
+            LifePlaced("micromaps", &set.micromaps);
             set.micromap_inputs = std::move(made.inputs);
             set.micromap_indices = made.indices_offset;
             ++micromap_tally_[3];
@@ -24452,9 +24454,11 @@ class RtScene12 {
           }
           std::erase_if(micromap_arrays, [](const MicromapArray& made) { return made.bake->set; });
         } else if (!array_builds.empty()) {
-          // No scratch memory now: the bakes stay listed [NVIDIA RTX Remix, rtx_opacity_micromap_manager.cpp:2468-2470].
+          // No scratch memory now: the bakes stay listed [NVIDIA RTX Remix, rtx_opacity_micromap_manager.cpp:2468-2470], their places go
+          // back.
           for (MicromapArray& made : micromap_arrays) {
             if (made.array) {
+              releases_.push_back(TakePlace(&made.array));
               micromaps_baked_.push_back(std::move(made.bake));
             }
           }
@@ -24689,9 +24693,8 @@ class RtScene12 {
             std::fill_n(mapped, mesh.triangles, static_cast<uint32_t>(special));
             specials->Unmap(0, nullptr);
             // The array and the old inputs are read by this list's array build: let go once the GPU is past it.
-            for (ComPtr<ID3D12Resource>* replaced : {std::addressof(made.array), std::addressof(made.inputs)}) {
-              if (*replaced) releases_.push_back({.value = own_value_ + 1, .resource = std::move(*replaced)});
-            }
+            if (made.array) releases_.push_back(TakePlace(&made.array));
+            if (made.inputs) releases_.push_back({.value = own_value_ + 1, .resource = std::move(made.inputs)});
             made.inputs = std::move(specials);
             made.indices_offset = 0;
           }
@@ -24714,7 +24717,7 @@ class RtScene12 {
             .OpacityMicromapIndexBuffer = {.StartAddress = made.inputs->GetGPUVirtualAddress() + made.indices_offset, .StrideInBytes = 4},
             .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT,
             .OpacityMicromapBaseLocation = 0,
-            .OpacityMicromapArray = made.array ? made.array->GetGPUVirtualAddress() : 0,
+            .OpacityMicromapArray = made.array.address,
         };
         micromap_geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES,
@@ -24736,7 +24739,7 @@ class RtScene12 {
         }
         if (details_) {
           slot->micromap_builds += std::format("; micromap BLAS {} triangles, {} KB, {} levels, {}", mesh.triangles,
-                                               made.array ? (made.array->GetDesc().Width >> 10) : 0u, made.bake->histogram.size(),
+                                               made.array.bytes >> 10, made.bake->histogram.size(),
                                                made.bake->gpu ? "GPU bake" : "CPU bake");
         }
         ReleaseBlas(&mesh.blas);
@@ -24744,9 +24747,9 @@ class RtScene12 {
         mesh.bytes = bytes;
         mesh.build = ++builds_;
         mesh.omms_off = omms_off;
-        if (mesh.micromaps) HoldByScene("micromaps", {.resource = std::move(mesh.micromaps)});
-        mesh.micromaps = std::move(made.array);
-        LifeMade("micromaps", mesh.micromaps.Get());
+        ReleaseBlas(&mesh.micromaps, 0, "micromaps");
+        mesh.micromaps = std::exchange(made.array, {});
+        LifePlaced("micromaps", &mesh.micromaps);
         slot->compactions.emplace_back(made.bake->key, mesh.build);
 #if defined(RENODX_RECORDER)
         mesh.baked = true;
@@ -24760,7 +24763,8 @@ class RtScene12 {
       // What they did not keep (their positions and inputs; the arrays of leaves gone) goes once the GPU is past this request.
       for (MicromapArray& made : micromap_arrays) {
         if (!made.bake) continue;  // in micromap_links_
-        for (ComPtr<ID3D12Resource>* resource : {std::addressof(made.array), std::addressof(made.inputs), std::addressof(made.bake->positions)}) {
+        if (made.array) releases_.push_back(TakePlace(&made.array));
+        for (ComPtr<ID3D12Resource>* resource : {std::addressof(made.inputs), std::addressof(made.bake->positions)}) {
           if (*resource) releases_.push_back({.value = own_value_ + 1, .resource = std::move(*resource)});
         }
       }
@@ -25727,8 +25731,18 @@ class RtScene12 {
     const auto held = [](const std::vector<BlasChunk>& chunks) { return std::ranges::count_if(chunks, [](const BlasChunk& chunk) { return chunk.buffer != nullptr; }); };
     if (const auto chunks = static_cast<size_t>(held(blas_pools_[BUILD_POOL]) + held(blas_pools_[KEPT_POOL])); details_ && chunks != blas_chunks_logged_) {
       blas_chunks_logged_ = chunks;
-      slow_report_ += std::format("{}[TW ray tracing] Static BLASes: {} meshes, {} MB in {} pool chunks of {} MB (as buffers of their own {} MB).",
-                                  (slow_report_.empty() ? "" : "\n"), meshes_.size(), bytes >> 20, chunks, BLAS_CHUNK_BYTES >> 20,
+      size_t arrays = 0;
+      uint64_t array_bytes = 0;
+      const auto count_array = [&](const BlasPlace& micromaps) {
+        if (!micromaps) return;
+        ++arrays;
+        array_bytes += micromaps.bytes;
+        separate_bytes += (micromaps.bytes + 0xFFFFu) & ~uint64_t{0xFFFFu};
+      };
+      for (const auto& [key, mesh] : meshes_) count_array(mesh.micromaps);
+      for (const auto& [key, set] : sets_) count_array(set.micromaps);
+      slow_report_ += std::format("{}[TW ray tracing] Static BLASes: {} meshes, {} MB, and {} micromap arrays, {} MB, in {} pool chunks of {} MB (as buffers of their own {} MB).",
+                                  (slow_report_.empty() ? "" : "\n"), meshes_.size(), bytes >> 20, arrays, array_bytes >> 20, chunks, BLAS_CHUNK_BYTES >> 20,
                                   separate_bytes >> 20);
     }
     // The units' instances hold the frame's dynamic triangles but the drawn grass's (the smoke's counted with them).
@@ -26884,7 +26898,7 @@ class RtScene12 {
         slow_report_ += std::format(" {}{:X}={}/{}", (captured ? "mesh" : "set"), key, ((stands == standing.end()) ? 0 : stands->second), count);
       }
       slow_report_ += std::format("\nBaked (request {}): {} of {} sets have micromaps, {} got them now.", own_value_ + 1,
-                                  std::ranges::count_if(sets_, [](const auto& entry) { return entry.second.micromaps != nullptr; }), sets_.size(), set_bakes_taken);
+                                  std::ranges::count_if(sets_, [](const auto& entry) { return static_cast<bool>(entry.second.micromaps); }), sets_.size(), set_bakes_taken);
     }
     scene_traced_ = true;
     if (!std::exchange(pools_said_, true)) {
@@ -28883,6 +28897,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     // No line for a set's micromap indices: a GPU bake's are shared by its sets, and they go with their array. Number 0: the place that
     // made the thing forgot LifeMade, so nothing would tell its end; the checker refuses the line.
+    release.kind = kind;
     if (life_ && kind != nullptr) {
       life_->Line(std::format("held {} {} {}", kind, (release.resource ? LifeNumber(release.resource.Get()) : release.life), scene_));
     }
@@ -28959,7 +28974,7 @@ class RtScene12 {
   // trace's rt_frame.
   void ReleaseMesh(Mesh* mesh, uint32_t frame) {
     ReleaseBlas(&mesh->blas, frame);
-    if (mesh->micromaps) HoldByScene("micromaps", {.resource = std::move(mesh->micromaps), .still_frame = frame});
+    ReleaseBlas(&mesh->micromaps, frame, "micromaps");
     pending_frees_.push_back({.value = own_value_ + 1, .record = mesh->record, .normal_offset = mesh->normal_offset,
                               .triangles = mesh->triangles, .uv_offset = mesh->uv_offset, .first_instance = mesh->first_instance,
                               .instances = static_cast<uint32_t>(mesh->transforms.size())});
@@ -28991,14 +29006,26 @@ class RtScene12 {
 #endif
   }
 
-  // A place of `bytes` for a static BLAS in `pool` (BUILD_POOL, KEPT_POOL): the first chunk with room, else a new chunk;
-  // past BLAS_OWN_BYTES a buffer of its own. Its address is 0 when there is no memory.
-  BlasPlace PlaceBlas(uint64_t bytes, uint32_t pool) {
-    BlasPlace place;
+  // LifeLog: a place ReleaseBlas will be given is in use from here on.
+  void LifePlaced([[maybe_unused]] const char* kind, [[maybe_unused]] BlasPlace* place) {
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (life_ && place->units != 0) place->life = ++LifeLog::things;
+#endif
+    LifeMade(kind, place->own.Get());
+  }
+
+  // A place of `bytes` for a static BLAS or a micromap array in `pool` (BUILD_POOL, KEPT_POOL): the first chunk with room, else a new
+  // chunk; past BLAS_OWN_BYTES a buffer of its own. Its address is 0 when there is no memory. `kind`: LifePlaced's, null when the taker
+  // tells it itself (a micromap array may still go without a scene).
+  BlasPlace PlaceBlas(uint64_t bytes, uint32_t pool, const char* kind = "blas") {
+    // The micromap arrays' buffers have told their use by the flag as well.
+    const D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                                       | (micromaps_ ? D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_FLAG_NONE);
+    BlasPlace place = {.bytes = bytes};
     if (bytes > BLAS_OWN_BYTES) {
-      place.own = Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+      place.own = Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, flags, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
       if (place.own) place.address = place.own->GetGPUVirtualAddress();
-      LifeMade("blas", place.own.Get());
+      if (kind != nullptr) LifePlaced(kind, &place);
       return place;
     }
     const auto units = static_cast<uint32_t>((bytes + D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT - 1)
@@ -29010,8 +29037,7 @@ class RtScene12 {
       // A new chunk, in the place of one let go if there is one.
       chunk = static_cast<uint32_t>(std::ranges::find_if(chunks, [](const BlasChunk& other) { return !other.buffer; }) - chunks.begin());
       if (chunk == chunks.size()) chunks.emplace_back();
-      chunks[chunk].buffer = Buffer(BLAS_CHUNK_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+      chunks[chunk].buffer = Buffer(BLAS_CHUNK_BYTES, D3D12_HEAP_TYPE_DEFAULT, flags, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
       if (!chunks[chunk].buffer) return place;
       chunks[chunk].free.free = {{units, BLAS_CHUNK_UNITS - units}};
       place.offset = 0;
@@ -29020,23 +29046,27 @@ class RtScene12 {
     place.chunk = chunk;
     place.units = units;
     place.address = chunks[chunk].buffer->GetGPUVirtualAddress() + (uint64_t{place.offset} * D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-    if (life_) place.life = ++LifeLog::things;
-#endif
+    if (kind != nullptr) LifePlaced(kind, &place);
     return place;
   }
 
-  // A static BLAS's place given back once no request can ask a scene that holds it. `still_frame`: Release's.
-  void ReleaseBlas(BlasPlace* place, uint32_t still_frame = 0) {
-    if (place->own || place->units != 0) {
-      Release release = {.resource = std::move(place->own), .pool = place->pool, .chunk = place->chunk, .offset = place->offset, .units = place->units,
-                         .still_frame = still_frame};
+  // A place on its way back, by this request's number (HoldByScene gives it a later one); `place` is empty after it.
+  Release TakePlace(BlasPlace* place) {
+    Release release = {.value = own_value_ + 1, .resource = std::move(place->own), .pool = place->pool, .chunk = place->chunk, .offset = place->offset, .units = place->units};
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      release.life = place->life;
+    release.life = place->life;
 #endif
-      HoldByScene("blas", std::move(release));
-    }
     *place = {};
+    return release;
+  }
+
+  // The place of a static BLAS, or of a micromap array one points at (`kind`: HoldByScene's), given back once no request can ask a scene
+  // that holds it. `still_frame`: Release's.
+  void ReleaseBlas(BlasPlace* place, uint32_t still_frame = 0, const char* kind = "blas") {
+    if (!*place) return;
+    Release release = TakePlace(place);
+    release.still_frame = still_frame;
+    HoldByScene(kind, std::move(release));
   }
 
   // A set's templates from `first` on (UINT32_MAX: none) given back once the GPU is past this request.
@@ -30766,7 +30796,7 @@ class RtScene12 {
   // A bake's micromaps built again on `list` (LoadRecordingState): its inputs uploaded as Record uploads a CPU bake's (the
   // data, descs, indices at 256-byte places), its array (none when every triangle has a special index); the scratch kept in
   // `keep` until the list is done, its inputs for `inputs_lifetime`. False: a truncated bake or no memory.
-  bool BuildRecordedMicromaps(ID3D12GraphicsCommandList4* list, std::span<const uint8_t> bytes, ComPtr<ID3D12Resource>* array, ComPtr<ID3D12Resource>* inputs,
+  bool BuildRecordedMicromaps(ID3D12GraphicsCommandList4* list, std::span<const uint8_t> bytes, BlasPlace* array, ComPtr<ID3D12Resource>* inputs,
                               uint64_t* indices_offset, LoadLifetime inputs_lifetime, std::vector<ComPtr<ID3D12Resource>>* keep) {
     MicromapBytes sizes = {};
     if (bytes.size() < sizeof(sizes)) return false;
@@ -30802,13 +30832,11 @@ class RtScene12 {
     };
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
     device_->GetRaytracingAccelerationStructurePrebuildInfo(&array_inputs, &info);
-    *array = LoadBuffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
-                        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, LOAD_KEPT);
+    *array = PlaceBlas(info.ResultDataMaxSizeInBytes, KEPT_POOL, nullptr);
     ComPtr<ID3D12Resource> scratch = LoadBuffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
                                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, LOAD_LIST);
     if (!*array || !scratch) return false;
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {.DestAccelerationStructureData = (*array)->GetGPUVirtualAddress(),
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {.DestAccelerationStructureData = array->address,
                                                                        .Inputs = array_inputs,
                                                                        .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
     list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
