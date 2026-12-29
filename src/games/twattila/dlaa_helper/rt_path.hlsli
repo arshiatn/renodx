@@ -2245,22 +2245,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     const uint record_flags = COMMITTED_FLAGS(query);
     const bool lit_there = may_relearn && vertex <= PATH_BOUNCES && ThinHitLitThere(record_flags);
 #if defined(PATH_FIRES)
-    // A burning wall's own light, before anything can end the path here, the extra segment's too [NV: PathTracerHandleHit.hlsli:296-415]. Of the
-    // ray that left the first surface only behind a mirror: any other first surface has its lamps' whole light.
-    HitMaterial material = (HitMaterial)0;
-    bool material_read = false;
-    [branch] if (neeat_fires && ((vertex == 0u) ? (path_after_mirror && (path_flags & PATH_LOCAL_LIGHTS) != 0u) : UnseenLocalLights())
-                 && query.CommittedTriangleFrontFace() && (record_flags & RECORD_ENTRY) == 0u && hit_frame[0].entries_first != HIT_NO_ENTRIES
-                 && hit_entries[hit_frame[0].entries_first + query.CommittedInstanceIndex()].lights.x != 0u) {
-      material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
-      material_read = true;
-      RTXDI_RandomSamplerState fire_rng = RabSampler(uint4(seed, frame, DIM_PATH_LIGHTS + TORCH_KIND_SHIFT + path * 32u + vertex * 2u + 1u));
-      const FireRay fire_ray = {origin, position, fire_scatter_chance, throughput * path_place.colour, cone.firefly_k};
-      radiance += throughput
-                  * FireMet(NeeatSampler(path_place.pixel, fire_near_screen), material.fire_lights.x - 1u,
-                            FireUnpackScale(uint2(material.fire_lights.y, material.fire_lights.z & 0xFFFFu)),
-                            material.fire_triangle - records[query.CommittedInstanceID()].y, material.glow, fire_ray, fire_rng);
-    }
+    // Whether this is a burning wall whose light the path takes: of the ray that left the first surface only behind a mirror, any other first
+    // surface has its lamps' whole light.
+    const bool burning = neeat_fires && ((vertex == 0u) ? (path_after_mirror && (path_flags & PATH_LOCAL_LIGHTS) != 0u) : UnseenLocalLights())
+                         && query.CommittedTriangleFrontFace() && (record_flags & RECORD_ENTRY) == 0u && hit_frame[0].entries_first != HIT_NO_ENTRIES
+                         && hit_entries[hit_frame[0].entries_first + query.CommittedInstanceIndex()].lights.x != 0u;
 #endif
 #if defined(MUTANT_CELL_OF_START) && defined(HITS_LIT_THERE)
     const bool narrow = !CellAnswers(query.CommittedRayT(), cone, CacheCellSize(origin));  // tests only
@@ -2269,6 +2258,27 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #endif
     float3 light_there;
     const uint known = KnownLight(position, normal, query.CommittedRayT(), !lit_there && SCREEN_ROUTE_AND PROBE_SCREEN(vertex), NARROW_OR relearn, light_there);
+#if defined(PATH_FIRES)
+    // The wall's own light, before anything can end the path here, the extra segment's too [NV: PathTracerHandleHit.hlsli:296-415]. One place
+    // reads the material for it and for the path that goes on: a second one makes the kernel two thirds larger.
+    HitMaterial material = (HitMaterial)0;
+    bool goes_on = known != KNOWN_SCREEN;
+#if defined(PATH_SEGMENT)
+    goes_on = goes_on && vertex <= PATH_BOUNCES;
+#endif
+#if defined(PATH_ROULETTE)
+    goes_on = goes_on && !roulette_ended;
+#endif
+    [branch] if (goes_on || burning) material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+    [branch] if (burning) {
+      RTXDI_RandomSamplerState fire_rng = RabSampler(uint4(seed, frame, DIM_PATH_LIGHTS + TORCH_KIND_SHIFT + path * 32u + vertex * 2u + 1u));
+      const FireRay fire_ray = {origin, position, fire_scatter_chance, throughput * path_place.colour, cone.firefly_k};
+      radiance += throughput
+                  * FireMet(NeeatSampler(path_place.pixel, fire_near_screen), material.fire_lights.x - 1u,
+                            FireUnpackScale(uint2(material.fire_lights.y, material.fire_lights.z & 0xFFFFu)),
+                            material.fire_triangle - records[query.CommittedInstanceID()].y, material.glow, fire_ray, fire_rng);
+    }
+#endif
     if (known == KNOWN_SCREEN) {
       radiance += throughput * light_there;
 #if defined(PATH_PROBE)
@@ -2303,9 +2313,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #endif
 #endif
 #if defined(RT_HIT_MATERIALS)
-#if defined(PATH_FIRES)
-    [branch] if (!material_read) material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
-#else
+#if !defined(PATH_FIRES)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
 #endif
     const MaterialSlot slot = SlotOf(material, record_flags, -direction);
