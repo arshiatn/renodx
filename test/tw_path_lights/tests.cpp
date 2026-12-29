@@ -16,6 +16,14 @@
 //    d. T 0: the bytes of a build without the filter;
 //    e. the sun on what a path meets, and a torch beside it: each cut alone;
 //    f. a surface the screen shows: the sun by the screen's traced visibility. By hand 1581 +- 32 paths a frame meet one, so four frames.
+// g. The filter on what a rough reflection's ray takes whole from the screen (rt_path.hlsli SeenLightKept, REFLECT_SEEN_FIREFLY), in the
+//    reflections' whole form: a floor and a wall of roughness 0.88, both on the screen with one light. Every texel min(1, T x K), K by its
+//    own ray (a second build stores its direction) with NVIDIA's density of the bounded cap, and the light's colour kept. A mirror, a request
+//    without the game's environment and a player's build keep every byte; T 0 too. The two routes of a request without the game's finished light
+//    (the prepared light, with the ambient put back or not) as well. The path's rays after the first go nowhere in these cells: a surface off
+//    the screen would hand on a second surface's light, cut at both rays' parts. That one has a cell of its own, by its bounds. The same for
+//    the game's sky, an even cube, where the floor has no wall: cut in every build, a player's too, and whole in a mirror. No fog in it. Then,
+//    printed alone: what is left of a sunlit white wall, by the DLSS mode, with the exposure the wall itself brings.
 // Each planted fault must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>
 #include <algorithm>
@@ -46,16 +54,26 @@ constexpr uint32_t TEXELS = SIZE * SIZE;
 constexpr uint32_t SHARC_ENTRIES = 1u << 22u;  // rt_sharc.hlsli's
 // rt_path.hlsli's.
 constexpr uint32_t PATH_TRACING = 1;
+constexpr uint32_t PATH_REFLECTIONS = 2;
 constexpr uint32_t PATH_GUIDES = 64;
 constexpr uint32_t PATH_SUN_TRACED = 128;
 constexpr uint32_t PATH_LIGHT = 256;
+constexpr uint32_t PATH_REFLECT_WHOLE = 2048;
 constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;
+constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536;
 constexpr uint32_t PATH_AMBIENT = 262144;
 constexpr uint32_t PATH_KEEP_LIGHT = 524288;
 constexpr uint32_t PATH_SUN_LIGHT = 2097152;
+constexpr uint32_t PATH_LIGHT_FINAL = 67108864;
 constexpr uint32_t PATH_NRD = 268435456;
+constexpr uint32_t PATH_SQUARED_LOBE = 536870912;
 constexpr uint32_t OPEN_SKY = PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_NRD;
 constexpr uint32_t ON_SCREEN = PATH_TRACING | PATH_GUIDES | PATH_SUN_TRACED | PATH_LIGHT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT;
+constexpr uint32_t SHARE_REFLECTION = PATH_REFLECTIONS | PATH_GUIDES | PATH_LIGHT | PATH_LIGHT_FINAL | PATH_REFLECT_WHOLE | PATH_SQUARED_LOBE;
+constexpr uint32_t REFLECTION = SHARE_REFLECTION | PATH_REFLECT_ENVIRONMENT;
+constexpr uint32_t PREPARED_REFLECTION = REFLECTION & ~PATH_LIGHT_FINAL;
+constexpr uint32_t AMBIENT_REFLECTION = PREPARED_REFLECTION | PATH_KEEP_LIGHT;  // the hall's ambient is 0
+constexpr uint32_t LOBE_WEIGHTS = 64;  // the side of the lobe's table of mean weights
 
 int failures = 0;
 void Report(bool passed, const std::string& what) {
@@ -94,6 +112,7 @@ struct Light {
   Vector sky = {};
   float sun = 0.f;
   Vector to_sun = {0.f, 1.f, 0.f};
+  Vector cube = {};  // the game's sky for the reflections, the same all round
 };
 
 struct Settings {
@@ -103,6 +122,9 @@ struct Settings {
   float sun_cone = 0.f;
   float visibility = 1.f;  // the screen's of the sun
   uint32_t frame = 1;
+  float roughness = 0.f;   // of all the screen shows
+  Vector seen_light = {};  // the light buffer's, everywhere
+  float next_range = 100.f;  // how far a path's rays go after the first
 };
 
 struct Picture {
@@ -114,7 +136,7 @@ struct Picture {
 class Stage {
  public:
   Stage(gpu::Device* gpu, const std::vector<Quad>& quads, const std::vector<Quad>& shown, const Eye& eye, const Light& light)
-      : gpu_(gpu), scene_(BuildScene(gpu, TrianglesOf(quads))) {
+      : eye_place(eye.place), gpu_(gpu), scene_(BuildScene(gpu, TrianglesOf(quads))) {
     const Vector right = Cross(eye.up, eye.ahead);
     for (size_t axis = 0; axis < 3; ++axis) {
       view_[0][axis] = right[axis] / eye.lens;
@@ -124,7 +146,7 @@ class Stage {
     for (Texel& row : view_) row[3] = -Dot({row[0], row[1], row[2]}, eye.place);
     view_[2][3] = 0.1f;
     places.resize(TEXELS);
-    std::vector<Texel> normals(TEXELS);
+    normals.resize(TEXELS);
     for (uint32_t index = 0; index < TEXELS; ++index) {
       const float x = (((static_cast<float>(index % SIZE) + 0.5f) / SIZE * 2.f) - 1.f) * eye.lens;
       const float y = (1.f - ((static_cast<float>(index / SIZE) + 0.5f) / SIZE * 2.f)) * eye.lens;
@@ -163,6 +185,23 @@ class Stage {
     texture("nrd_direction", SIZE, SIZE, nullptr);
     texture("nrd_hit_distance", SIZE, SIZE, nullptr, DXGI_FORMAT_R32_FLOAT);
     texture("traced_visibility", SIZE, SIZE, nullptr, DXGI_FORMAT_R16_UNORM);
+    texture("guide_roughness", SIZE, SIZE, nullptr, DXGI_FORMAT_R32_FLOAT);
+    texture("light", SIZE, SIZE, nullptr);
+    texture("reflection", SIZE, SIZE, nullptr);
+    if (light.cube != Vector{}) {
+      texture("cube_texel", 1, 1, std::array{Texel{light.cube[0], light.cube[1], light.cube[2], 0.f}}.data());  // a 0: no clouds known, no fog
+      textures_["environment"] = gpu->Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 6);
+      const D3D12_TEXTURE_COPY_LOCATION texel = {.pResource = textures_["cube_texel"].Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+      for (UINT side = 0; side < 6; ++side) {
+        const D3D12_TEXTURE_COPY_LOCATION face = {.pResource = textures_["environment"].Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = side};
+        gpu->list->CopyTextureRegion(&face, 0, 0, 0, &texel, nullptr);
+      }
+      gpu->Finish();
+      views_["environment"] = {.resource = textures_["environment"].Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+    }
+    texture("reflect_lobe_weight", LOBE_WEIGHTS, LOBE_WEIGHTS, nullptr, DXGI_FORMAT_R16_UNORM);
+    gpu->WriteTexture(textures_["reflect_lobe_weight"].Get(), std::vector<uint16_t>(size_t{LOBE_WEIGHTS} * LOBE_WEIGHTS, 65535).data(), 2);
+    gpu->Finish();
     kept_ = gpu->Buffer(sizeof(kept));
     gpu->Write(kept_.Get(), kept.data(), sizeof(kept));
     records_ = gpu->Buffer(256);
@@ -177,6 +216,8 @@ class Stage {
   Picture Run(gpu::Pass* pass, const Settings& settings, const gpu::Views& cache) {
     const std::vector<uint16_t> visibility(TEXELS, static_cast<uint16_t>(std::lround(settings.visibility * 65535.f)));
     gpu_->WriteTexture(textures_["traced_visibility"].Get(), visibility.data(), 2);
+    gpu_->WriteTexture(textures_["guide_roughness"].Get(), std::vector<float>(TEXELS, settings.roughness).data(), 4);
+    gpu_->WriteTexture(textures_["light"].Get(), std::vector<Texel>(TEXELS, {settings.seen_light[0], settings.seen_light[1], settings.seen_light[2], 1.f}).data(), sizeof(Texel));
     gpu_->Execute();
     gpu::Views views = views_;
     views.insert(cache.begin(), cache.end());
@@ -193,7 +234,7 @@ class Stage {
     set("Paths", "path_flags", settings.flags);
     set("Paths", "path_bounces", settings.bounces);
     set("Paths", "path_samples", 1u);
-    set("Paths", "bounce_range", 100.f);
+    set("Paths", "bounce_range", settings.next_range);
     set("Paths", "sky_range", 100.f);
     set("Paths", "sharc_scene_scale", 50.f);
     set("Paths", "sharc_frames", 100u);
@@ -206,10 +247,13 @@ class Stage {
     set("Lights", "light_count", 1u);
     gpu_->Dispatch(pass, SIZE / 8, SIZE / 8, 1);
     gpu_->Execute();
+    if ((settings.flags & PATH_REFLECTIONS) != 0) return {.light = gpu_->ReadTexture<Texel>(textures_["reflection"].Get())};
     return {.light = gpu_->ReadTexture<Texel>(textures_["bounce"].Get()), .direction = gpu_->ReadTexture<Texel>(textures_["nrd_direction"].Get())};
   }
 
-  std::vector<Texel> places;
+  std::vector<Texel> places;   // w: from the eye
+  std::vector<Texel> normals;  // 0: nothing is shown
+  Vector eye_place;
 
  private:
   gpu::Device* gpu_;
@@ -228,14 +272,30 @@ double Mean(const std::vector<Texel>& light) {
   return sum / static_cast<double>(light.size());
 }
 
-// RTXPT's part of the threshold after one scatter off a matt surface at `cosine` [NV: PathTracerHelpers.hlsli:181-196; Utils.hlsli FastSqrt,
-// FastACos: its root of 1 is 0.989].
-double KeptPart(double cosine) {
+// RTXPT's part of the threshold after one scatter with `density` a unit of solid angle [NV: PathTracerHelpers.hlsli:181-196; Utils.hlsli
+// FastSqrt, FastACos: its root of 1 is 0.989].
+double KeptPartOf(double density) {
   const auto quick_root = [](double value) { return double{std::bit_cast<float>(0x1FBD1DF5u + (std::bit_cast<uint32_t>(static_cast<float>(value)) >> 1))}; };
-  const double turn = (cosine > 0.0) ? std::max(-1.0, 1.0 - (std::numbers::pi / cosine / (2.0 * std::numbers::pi))) : -1.0;
+  const double turn = (density > 0.0) ? std::max(-1.0, 1.0 - (1.0 / density / (2.0 * std::numbers::pi))) : -1.0;
   const double near_angle = (1.570796 - (0.156583 * std::abs(turn))) * quick_root(1.0 - std::abs(turn));
   const double angle = 2.0 * ((turn >= 0.0) ? near_angle : (3.141593 - near_angle));
   return 32.0 / (32.0 + (angle * angle)) * quick_root(1.0);
+}
+// The same off a matt surface at `cosine`.
+double KeptPart(double cosine) { return KeptPartOf(cosine / std::numbers::pi); }
+
+// The density of a ray `ray` that a surface of `normal` and `roughness` mirrors toward `view` (unit vectors), drawn from the bounded cap of
+// the visible normals [NV: RTXPT Microfacet.hlsli:105-150; Eto and Tokuyoshi 2023, Bounded VNDF Sampling, Listing 2].
+double BoundedDensity(const Vector& normal, const Vector& view, const Vector& ray, double roughness) {
+  const double alpha2 = std::pow(roughness, 4.0);
+  const Vector half = Sized({view[0] + ray[0], view[1] + ray[1], view[2] + ray[2]}, 1.f);
+  const double cosine = Dot(normal, half);
+  const double facing = Dot(normal, view);
+  const double beside = 1.0 - (facing * facing);
+  const double wide = 1.0 + std::sqrt(beside);
+  const double bound = (1.0 - alpha2) * wide * wide / ((wide * wide) + (alpha2 * facing * facing));
+  const double spread = (cosine * cosine * (alpha2 - 1.0)) + 1.0;
+  return alpha2 / (std::numbers::pi * spread * spread) / (2.0 * ((bound * facing) + std::sqrt((alpha2 * beside) + (facing * facing))));
 }
 
 struct Judged {
@@ -270,14 +330,25 @@ int main(int argc, char** argv) {
   // build.ps1's rt_path_one_nrd, its _neeat twin and rt_path_sharc_one_nrd; `reservoir`: the _gi_nrd ones, whose texels are ReSTIR GI's.
   enum class Build { GRID, LISTS, READER };
   const std::map<Build, const char*> names = {{Build::GRID, "grid"}, {Build::LISTS, "lists"}, {Build::READER, "reader"}};
-  const auto pass_of = [&](Build build, bool reservoir = false, Files changes = {}) {
-    std::vector<std::string> flags = {"-I", helper, "-I", argv[3], "-I", argv[5], "-D", "PATH_REGIR", "-D", "PATH_FIREFLY", "-D", "TARGET_D3D12", "-D", "NRD_HIT_CLAMP", "-D", "PATH_ONE_SAMPLE"};
-    if (reservoir) flags.insert(flags.end(), {"-D", "GI_RTXDI"});
+  const auto compiled = [&](Build build, const std::vector<std::string>& defines, Files changes) {
+    std::vector<std::string> flags = {"-I", helper, "-I", argv[3], "-I", argv[5], "-D", "PATH_REGIR", "-D", "PATH_FIREFLY", "-D", "TARGET_D3D12"};
+    for (const std::string& define : defines) flags.insert(flags.end(), {"-D", define});
     if (build == Build::LISTS) flags.insert(flags.end(), {"-D", "PATH_NEEAT"});
     if (build == Build::READER) flags.insert(flags.end(), {"-T", "cs_6_6", "-I", argv[4], "-D", "SHARC", "-D", "SHARC_QUERY=1"});
     // The files on the way to a changed one are in its folder too: each include is looked for beside its file first.
     for (const char* file : {"rt_path.cs_6_5.hlsl", "rt_path.hlsli"}) changes[file];
     return gpu.Compile(variants.Copy(changes) + "\\rt_path.cs_6_5.hlsl", "main", flags);
+  };
+  const auto pass_of = [&](Build build, bool reservoir = false, const Files& changes = {}) {
+    std::vector<std::string> defines = {"NRD_HIT_CLAMP", "PATH_ONE_SAMPLE"};
+    if (reservoir) defines.emplace_back("GI_RTXDI");
+    return compiled(build, defines, changes);
+  };
+  // build.ps1's rt_reflect_one_whole and rt_reflect_one_whole_sharc; `seen`: with the filter on the screen's whole light.
+  const auto reflection_of = [&](Build build, bool seen, const Files& changes = {}) {
+    std::vector<std::string> defines = {"REFLECT_ONE_SAMPLE", "REFLECT", "REFLECT_WHOLE_FORM"};
+    if (seen) defines.emplace_back("REFLECT_SEEN_FIREFLY");
+    return compiled(build, defines, changes);
   };
   const std::array<ComPtr<ID3D12Resource>, 3> cache = {gpu.Buffer(uint64_t{SHARC_ENTRIES} * 8), gpu.Buffer(uint64_t{SHARC_ENTRIES} * 16), gpu.Buffer(uint64_t{SHARC_ENTRIES} * 16)};
   const gpu::Views empty_cache = {{"sharc_keys", {.resource = cache[0].Get(), .elements = SHARC_ENTRIES, .stride = 8}},
@@ -310,6 +381,11 @@ int main(int argc, char** argv) {
   const Eye up = {.place = {0.f, -1.f, 0.f}, .ahead = {0.f, 1.f, 0.f}, .up = {0.f, 0.f, 1.f}, .lens = 0.02f};
   Stage plate_open(&gpu, {plate}, {face}, up, {.sun = 1.f});
   Stage plate_shaded(&gpu, {plate, half_plane}, {face}, up, {.sun = 1.f});
+  const std::vector<Quad> hall_sides = {{.corner = {-9.f, 0.f, -9.f}, .along = {18.f, 0.f, 0.f}, .across = {0.f, 0.f, 12.f}, .normal = {0.f, 1.f, 0.f}},
+                                        {.corner = {-9.f, 0.f, 3.f}, .along = {18.f, 0.f, 0.f}, .across = {0.f, 9.f, 0.f}, .normal = {0.f, 0.f, -1.f}}};
+  const Eye into_hall = {.place = {0.f, 3.f, -7.f}, .ahead = {0.f, 0.f, 1.f}, .up = {0.f, 1.f, 0.f}, .lens = 1.f};
+  Stage hall(&gpu, hall_sides, hall_sides, into_hall, {});
+  Stage open_floor(&gpu, {hall_sides[0]}, {hall_sides[0]}, into_hall, {.cube = {0.2f, 0.4f, 2.4f}});  // `seen_light`'s of the cells
 
   // The cells, each true on the shipped text.
   const float cone = std::tan(5.f * std::numbers::pi_v<float> / 180.f);
@@ -397,6 +473,106 @@ int main(int argc, char** argv) {
     return Ratio(four_frames(0.4f, visibility), low, visibility, 0.001, &on_screen);
   };
 
+  // The light a rough hall's rays take from the screen. `ways`: the same rays, each with its direction in its light's place.
+  constexpr float HALL_ROUGHNESS = 0.88f;
+  constexpr float SHARE_ROUGHNESS = 0.7f;  // without the environment no ray leaves past ROUGH_LIMIT
+  const std::string ray = "PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal)";
+  const Files ray_ways = {{"rt_path.hlsli", {{"const float3 sample_light = " + ray + ";", "const float3 sample_light = any(" + ray + " > 0.f) ? direction * 0.5f + 0.5f : 0.f;"}}}};
+  const Files sky_ways = {{"rt_path.hlsli", {{"float3 environment_light = SkyThroughFog(origin, direction, true);", "float3 environment_light = direction * 0.5f + 0.5f;"}}}};
+  const auto rough_reflection = [&](gpu::Pass* pass, gpu::Pass* ways, Stage* stage, uint32_t flags = REFLECTION) {
+    Settings settings = {.flags = flags, .roughness = HALL_ROUGHNESS, .seen_light = {0.2f, 0.4f, 2.4f}, .next_range = 0.01f};
+    const Picture whole = run(stage, pass, settings);
+    const Picture turned = run(stage, ways, settings);
+    Judged judged = {.passed = true, .text = "the light kept, known"};
+    double worst = 0.0;
+    double worst_colour = 0.0;
+    size_t rays = 0;
+    for (const float threshold : {1.2f, 0.8f, 0.4f}) {
+      settings.threshold = threshold;
+      const Picture cut = run(stage, pass, settings);
+      double kept = 0.0;
+      double known = 0.0;
+      rays = 0;
+      for (size_t index = 0; index < TEXELS; ++index) {
+        const double weight = Average(whole.light[index]);  // the lobe's: the light's mean is 1
+        if (!(weight > 0.01)) continue;
+        const Texel& place = stage->places[index];
+        Vector way = {};
+        for (size_t axis = 0; axis < 3; ++axis) way[axis] = static_cast<float>((turned.light[index][axis] / weight * 2.0) - 1.0);
+        ++rays;
+        const Vector normal = {stage->normals[index][0], stage->normals[index][1], stage->normals[index][2]};
+        const Vector view = Sized(Minus(stage->eye_place, {place[0], place[1], place[2]}), 1.f);
+        // FastACos jumps by 2 % where it turns over, at a density of 1 / (2 pi), so the part jumps by 1.1 %: a texel within 0.2 % of it, the
+        // direction's own precision, may have either side's.
+        const double density = BoundedDensity(normal, view, Sized(way, 1.f), HALL_ROUGHNESS);
+        const double light = Average(cut.light[index]);
+        double share = std::min(1.0, threshold * KeptPartOf(density));
+        for (const double beside : {0.998, 1.002}) {
+          const double other = std::min(1.0, threshold * KeptPartOf(density * beside));
+          if (std::abs((light / weight) - other) < std::abs((light / weight) - share)) share = other;
+        }
+        kept += light;
+        known += share * weight;
+        worst = std::max(worst, std::abs((light / weight / share) - 1.0));
+        for (size_t channel = 0; channel < 3; ++channel) worst_colour = std::max(worst_colour, std::abs((cut.light[index][channel] / light / settings.seen_light[channel]) - 1.0));
+      }
+      judged.passed = judged.passed && rays >= 5000 && std::abs((kept / std::max(known, 1e-9)) - 1.0) <= 0.003;
+      judged.text += std::format(" {:.4f} {:.4f},", kept / static_cast<double>(std::max<size_t>(rays, 1)), known / static_cast<double>(std::max<size_t>(rays, 1)));
+    }
+    judged.passed = judged.passed && worst <= 0.01 && worst_colour <= 0.003;
+    judged.text += std::format(" {} rays, the worst {:.3f} %, its colour {:.4f} %", rays, 100 * worst, 100 * worst_colour);
+    return judged;
+  };
+  // Where the ray's first surface is off the screen the light is a second one's: both rays' parts count, the second's by a matt surface at an
+  // angle nobody stores, so between its least and its most. These texels are dark once the rays after the first go nowhere. About 210 a frame.
+  const auto second_surface = [&](gpu::Pass* pass, gpu::Pass* ways) {
+    constexpr float THRESHOLD = 0.4f;
+    double least = 1e30;
+    double most = 0.0;
+    size_t judged = 0;
+    for (uint32_t frame = 1; frame <= 8; ++frame) {
+      Settings settings = {.flags = REFLECTION, .frame = frame, .roughness = HALL_ROUGHNESS, .seen_light = {0.2f, 0.4f, 2.4f}};
+      const Picture whole = run(&hall, pass, settings);
+      const Picture turned = run(&hall, ways, settings);
+      settings.next_range = 0.01f;
+      const Picture first = run(&hall, pass, settings);
+      settings.next_range = 100.f;
+      settings.threshold = THRESHOLD;
+      const Picture cut = run(&hall, pass, settings);
+      for (size_t index = 0; index < TEXELS; ++index) {
+        const double light = Average(whole.light[index]);  // the lobe's weight x the first surface's base colour of 0.5
+        if (!(light > 0.01) || Average(first.light[index]) > 0.0) continue;
+        ++judged;
+        const Texel& place = hall.places[index];
+        Vector way = {};
+        for (size_t axis = 0; axis < 3; ++axis) way[axis] = static_cast<float>((turned.light[index][axis] / light) - 1.0);
+        const Vector normal = {hall.normals[index][0], hall.normals[index][1], hall.normals[index][2]};
+        const Vector view = Sized(Minus(hall.eye_place, {place[0], place[1], place[2]}), 1.f);
+        const double second_part = Average(cut.light[index]) / light / (THRESHOLD * KeptPartOf(BoundedDensity(normal, view, Sized(way, 1.f), HALL_ROUGHNESS)));
+        least = std::min(least, second_part);
+        most = std::max(most, second_part);
+      }
+    }
+    const double lower = KeptPart(1e-6);
+    const double upper = KeptPart(1.0);
+    return Judged{.passed = judged >= 1000 && least >= 0.99 * lower && most <= 1.01 * upper,
+                  .text = std::format("the second ray's part from {:.4f} to {:.4f}, by hand within {:.4f} to {:.4f} ({} rays)", least, most, lower, upper, judged)};
+  };
+  // Every byte at a threshold of 0.4 as `other` has it at 0.
+  const auto uncut = [&](gpu::Pass* pass, gpu::Pass* other, Stage* stage, uint32_t flags, float roughness, float threshold = 0.4f) {
+    Settings settings = {.flags = flags, .roughness = roughness, .seen_light = {0.2f, 0.4f, 2.4f}, .next_range = 0.01f};
+    const Picture whole = run(stage, other, settings);
+    settings.threshold = threshold;
+    const Picture cut = run(stage, pass, settings);
+    size_t lit = 0;
+    size_t changed = 0;
+    for (size_t index = 0; index < TEXELS; ++index) {
+      lit += (Average(whole.light[index]) > 0.0) ? 1 : 0;
+      changed += (std::memcmp(&whole.light[index], &cut.light[index], sizeof(Texel)) != 0) ? 1 : 0;
+    }
+    return Judged{.passed = lit >= 5000 && changed == 0, .text = std::format("{} of {} lit texels changed", changed, lit)};
+  };
+
   std::map<Build, gpu::Pass> shipped;
   std::map<Build, gpu::Pass> shipped_reservoir;
   for (const auto& [build, name] : names) {
@@ -426,6 +602,50 @@ int main(int argc, char** argv) {
       for (size_t index = 0; index < TEXELS; ++index) other += (std::memcmp(&ours.light[index], &theirs.light[index], sizeof(Texel)) != 0) ? 1 : 0;
     }
     Report(other == 0, std::format("d: at a threshold of 0 {} texels are other than a build's without the filter", other));
+  }
+  gpu::Pass player = reflection_of(Build::GRID, false);
+  std::map<Build, gpu::Pass> seen;
+  std::map<Build, gpu::Pass> ways;
+  for (const Build build : {Build::GRID, Build::READER}) {
+    seen.emplace(build, reflection_of(build, true));
+    ways.emplace(build, reflection_of(build, true, ray_ways));
+    gpu::Pass* pass = &seen.at(build);
+    const auto report = [&](const char* cell, const Judged& judged) { Report(judged.passed, std::format("{} {}: {}", cell, names.at(build), judged.text)); };
+    report("g", rough_reflection(pass, &ways.at(build), &hall));
+    report("g, the prepared light", rough_reflection(pass, &ways.at(build), &hall, PREPARED_REFLECTION));
+    report("g, the prepared light and the ambient", rough_reflection(pass, &ways.at(build), &hall, AMBIENT_REFLECTION));
+    if (build == Build::GRID) report("g, a second surface", second_surface(pass, &ways.at(build)));  // SHaRC's reader asks the screen at the first alone
+    report("g, a mirror", uncut(pass, pass, &hall, REFLECTION, 0.f));
+    report("g, no environment in the rays", uncut(pass, pass, &hall, SHARE_REFLECTION, SHARE_ROUGHNESS));
+  }
+  const auto players = [&](gpu::Pass* pass) { return uncut(pass, pass, &hall, REFLECTION, HALL_ROUGHNESS); };
+  {
+    const Judged judged = players(&player);
+    Report(judged.passed, "g, a player's build: " + judged.text);
+    const Judged without = uncut(&seen.at(Build::GRID), &player, &hall, REFLECTION, HALL_ROUGHNESS, 0.f);
+    Report(without.passed, "g, a threshold of 0 against a player's build: " + without.text);
+  }
+  std::map<Build, gpu::Pass> toward_sky;
+  for (const auto& [build, name] : names) {
+    gpu::Pass pass = reflection_of(build, false);
+    toward_sky.emplace(build, reflection_of(build, false, sky_ways));
+    const Judged rough = rough_reflection(&pass, &toward_sky.at(build), &open_floor);
+    Report(rough.passed, std::format("g, the sky {}: {}", name, rough.text));
+    const Judged mirror = uncut(&pass, &pass, &open_floor, REFLECTION, 0.f);
+    Report(mirror.passed, std::format("g, the sky in a mirror {}: {}", name, mirror.text));
+  }
+  // The day sun's 32.3 (its luminance 33.0) on a base colour of 0.8. The wall is on the screen, so the game's white point has it: at least 0.86 x
+  // a place as large as a wall there (autoexposure00_0x00016F65: 4.09 of middle grey), up to the weather's absolute white, 10 in the darkest twentieth
+  // (1.55).
+  for (const auto& [mode, strength] : {std::pair{"DLAA", 1.f}, {"Quality", 0.2f}, {"Balanced", 0.1f}, {"Performance", 0.05f}, {"Ultra Performance", 0.01f}}) {
+    constexpr float WALL = 25.8f;
+    Settings settings = {.flags = REFLECTION, .roughness = HALL_ROUGHNESS, .seen_light = {WALL, WALL, WALL}, .next_range = 0.01f};
+    const double whole = Mean(run(&hall, &seen.at(Build::GRID), settings).light);
+    const auto left = [&](float grey) {
+      settings.threshold = strength * grey * 1000.f / std::sqrt(0.18f);
+      return Mean(run(&hall, &seen.at(Build::GRID), settings).light) / whole;
+    };
+    std::printf("INFO g, %s: of a sunlit white wall in a surface of roughness 0.88 %.3f is left, %.3f in a weather whose white point ends at 10\n", mode, left(4.09f), left(1.55f));
   }
   std::printf("[%.1f s]\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
 
@@ -462,6 +682,43 @@ int main(int argc, char** argv) {
         [&](gpu::Pass* pass) { return by_the_screen(pass, 1.f); });
   fault("the mean of the sun's rays is cut, not each", "f, half the sun", {{"rt_path.hlsli", {{"FireflyShare((visibility > 0.f) ? light / visibility : light,", "FireflyShare(light,"}}}},
         [&](gpu::Pass* pass) { return by_the_screen(pass, 0.5f); });
+  const auto reflection_fault = [&](const char* name, const char* cell, const Files& changes, const auto& judge, Build build = Build::GRID, bool filtered = true) {
+    gpu::Pass pass = reflection_of(build, filtered, changes);
+    const Judged judged = judge(&pass);
+    Report(!judged.passed, std::format("fault \"{}\" caught by {}: {}", name, cell, judged.text));
+  };
+  const auto g = [&](gpu::Pass* pass) { return rough_reflection(pass, &ways.at(Build::GRID), &hall); };
+  const std::string own_density = "mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),";
+  reflection_fault("a reflection cut by the luminance", "g", {{"rt_neeat.hlsli", {{"FireflyFilterShort(Average(light), neeat_firefly, path_k)", "FireflyFilterShort(NeeatNvidiaLuminance(light), neeat_firefly, path_k)"}}}}, g);
+  reflection_fault("every reflected ray has a mirror's part", "g", {{"rt_path.hlsli", {{own_density, "1e30f,"}}}}, g);
+  reflection_fault("the whole cap's density for the bounded one's", "g",
+                   {{"rt_path.hlsli", {{own_density, "mirror ? 1e30f : GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha),"}}}}, g);
+  reflection_fault("the ray's cone does not reach the seen hit", "g",
+                   {{"rt_path.hlsli", {{"    path_place.cone = cone;\n    path_place.throughput = throughput;\n#endif\n    const uint record_index", "    path_place.throughput = throughput;\n#endif\n    const uint record_index"}}}}, g);
+  reflection_fault("it does not reach it in SHaRC's reader", "g",
+                   {{"rt_sharc_path.hlsli", {{"    path_place.cone = cone;\n    path_place.throughput = throughput;\n#endif\n    if (vertex == 0u) {", "    path_place.throughput = throughput;\n#endif\n    if (vertex == 0u) {"}}}},
+                   [&](gpu::Pass* pass) { return rough_reflection(pass, &ways.at(Build::READER), &hall); }, Build::READER);
+  reflection_fault("the prepared light is not cut", "g, the prepared light", {{"rt_path.hlsli", {{"light_there = SeenLightKept(screen_light);", "light_there = screen_light;"}}}},
+                   [&](gpu::Pass* pass) { return rough_reflection(pass, &ways.at(Build::GRID), &hall, PREPARED_REFLECTION); });
+  reflection_fault("the prepared light is not cut where the ambient is put back", "g, the prepared light and the ambient",
+                   {{"rt_path.hlsli", {{"light_there = SeenLightKept(screen_light + albedo * AmbientAt(hit_normal));", "light_there = screen_light + albedo * AmbientAt(hit_normal);"}}}},
+                   [&](gpu::Pass* pass) { return rough_reflection(pass, &ways.at(Build::GRID), &hall, AMBIENT_REFLECTION); });
+  reflection_fault("only the first ray's cone reaches a second surface", "g, a second surface",
+                   {{"rt_path.hlsli", {{"    path_place.cone = cone;\n    path_place.throughput = throughput;\n#endif\n    const uint record_index", "    if (vertex == 0u) path_place.cone = cone;\n    path_place.throughput = throughput;\n#endif\n    const uint record_index"}}}},
+                   [&](gpu::Pass* pass) { return second_surface(pass, &ways.at(Build::GRID)); });
+  reflection_fault("a mirror is cut too", "g, a mirror", {{"rt_path.hlsli", {{" && path_place.cone.roughness > 0.f) return light_there", ") return light_there"}}}},
+                   [&](gpu::Pass* pass) { return uncut(pass, pass, &hall, REFLECTION, 0.f); });
+  reflection_fault("a request without the environment is cut too", "g, no environment in the rays",
+                   {{"rt_path.hlsli", {{"if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && path_place.cone", "if (path_place.cone"}}}},
+                   [&](gpu::Pass* pass) { return uncut(pass, pass, &hall, SHARE_REFLECTION, SHARE_ROUGHNESS); });
+  reflection_fault("a player's build has it", "g, a player's build", {{"rt_path.hlsli", {{"#if defined(REFLECT_SEEN_FIREFLY) && defined(REFLECT_WHOLE_FORM)", "#if defined(REFLECT_WHOLE_FORM)"}}}}, players, Build::GRID, false);
+  const auto sky = [&](gpu::Pass* pass) { return rough_reflection(pass, &toward_sky.at(Build::GRID), &open_floor); };
+  reflection_fault("the sky a rough reflection meets is not cut", "g, the sky",
+                   {{"rt_path.hlsli", {{"        if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n", ""}}}}, sky, Build::GRID, false);
+  reflection_fault("it is cut at the camera's part, not the ray's", "g, the sky",
+                   {{"rt_path.hlsli", {{"FireflyShare(environment_light, path_start.firefly_k)", "FireflyShare(environment_light, 1.f)"}}}}, sky, Build::GRID, false);
+  reflection_fault("a mirror's sky is cut too", "g, the sky in a mirror", {{"rt_path.hlsli", {{"if (!mirror) environment_light *=", "environment_light *="}}}},
+                   [&](gpu::Pass* pass) { return uncut(pass, pass, &open_floor, REFLECTION, 0.f); }, Build::GRID, false);
   std::printf("%d failure(s), %.1f s\n", failures, std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
   return (failures == 0) ? 0 : 1;
 }

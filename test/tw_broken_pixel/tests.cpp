@@ -211,7 +211,7 @@ void TestPaths(const std::string& repository, const std::string& dxc_folder, con
   // The copy with the lines before, and the probe on it.
   const auto write = [&](const std::string& name, const std::string& text) { std::ofstream(out + "\\" + name) << text; };
   std::string unguarded = tw_d3d11::Source(helper + "\\rt_path.hlsli");
-  for (const auto& [now, before] : {std::pair{"light_there = clamp(light[pixel], 0.f, 65504.f);", "light_there = max(light[pixel], 0.f);"},
+  for (const auto& [now, before] : {std::pair{"light_there = SeenLightKept(clamp(light[pixel], 0.f, 65504.f));", "light_there = SeenLightKept(max(light[pixel], 0.f));"},
                                     std::pair{"screen_light = clamp(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f, 65504.f);",
                                               "screen_light = max(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f);"},
                                     std::pair{"return min((previous_square_root != 0u) ? color * color : color, 65504.f);", "return (previous_square_root != 0u) ? color * color : color;"}}) {
