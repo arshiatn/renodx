@@ -7,7 +7,8 @@
 // the normal always: the one the rays were spread around [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5], the
 // G-buffer's where the request's guides hold it (GuidesHeld), else from the depth as the rays' start. The sun's and the
 // ambient's is turned to the side the camera sees (rt_nrd_normal.hlsli), as their rays'; the Light Bounce's and the
-// reflections' is the G-buffer's as it is, since the paths' rays spread around that one (rt_path.hlsli). NRD_FRONT_SUN (SIGMA;
+// reflections' is the guide's as it is: their own request wrote the one its light stands about there (rt_reflect_normal.cs_6_5.hlsl:
+// RT_SOLID_NORMAL behind the paths, RT_REFLECT_NORMAL behind the reflections). NRD_FRONT_SUN (SIGMA;
 // rt_trace.cs_6_5.hlsl: each pixel's ray toward a point of the sun's disk, its lit share and blocker's distance): the
 // penumbra's world radius and the share that came through what blocked it (leaves, cloth, smoke; one ray under NRD) as its
 // translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' mean compressed hit distance as rt_trace made it

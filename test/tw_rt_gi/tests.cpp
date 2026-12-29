@@ -971,6 +971,20 @@ int main(int argc, char** argv) {
   };
   uint32_t frame = 0;
   const Mutant* planted = nullptr;  // the control that runs
+  // The host's source, LF, with the running control's text in it where that is the host's.
+  const auto host_with_fault = [&]() {
+    std::string text = host;
+    std::erase(text, '\r');
+    if (planted != nullptr && std::strcmp(planted->file, "rt_d3d12.hpp") == 0) {
+      const size_t at = text.find(planted->from);
+      if (at == std::string::npos || text.find(planted->from, at + 1) != std::string::npos) {
+        std::printf("FAIL: rt_d3d12.hpp has not the text of the fault \"%s\" once\n", planted->name);
+        std::exit(1);
+      }
+      text.replace(at, planted->from.size(), planted->to);
+    }
+    return text;
+  };
   std::array<float, 4> positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
   bool positions_moved = false;
   bool places_from_eye = false;
@@ -2127,24 +2141,43 @@ int main(int argc, char** argv) {
     }
     return sum / 8.0;
   };
-  // P7: an overhanging wall, f = (0, -.43, .90) under a pixel normal straight up: of that normal's light (1 + n.f) / 2 comes from before the triangle. P12: what a ray
-  // under the triangle leaves behind it.
+  // P7: an overhanging wall, f = (0, -.43, .90) under a pixel normal straight up: that normal is bent over the triangle by each texel's eye (tw_drawn_normal.hpp SolidNormal), and
+  // (1 + n.f) / 2 of the bent one's light comes from before the triangle; 0.285 not bent. P12: what a ray under the triangle leaves behind it.
   const auto part_overhang = [&]() {
     constexpr double COSINE = -0.43;
     const double sine = std::sqrt(1.0 - (COSINE * COSINE));
-    constexpr double SEEN = 0.5 * (1.0 + COSINE);
-    bool holds = true;
+    // The host writes the light's normals into the guide behind the paths' rays, before all that reads them there: AMD's pack, NRD's front, REBLUR and its
+    // finish in SH mode.
+    const std::string host_now = host_with_fault();
+    size_t place = 0;
+    bool holds = std::ranges::all_of(std::array{"Mark(list, L\"path tracing\");", "Mark(list, L\"reuse\");",
+                                                "const bool solids_bent = path_traced && solid_normal_pipeline_ && geo_normals_ && (denoised_light",
+                                                "(solids_bent ? solid_normal_pipeline_ : reflect_normal_pipeline_)", "list->SetPipelineState(normals.Get());",
+                                                "Mark(list, L\"AMD Ray Regeneration\");", "Mark(list, L\"NRD inputs\");", "Mark(list, L\"NRD REBLUR\");", "denoiser->FinishSh("},
+                                     [&](const char* text) { return (place = host_now.find(text, place)) != std::string::npos; });
+    std::printf("   the solids' normals stand in the guide before what denoises reads it: %s\n", holds ? "yes" : "NO");
     for (const auto& [scene, distance] : {std::pair{&wall_60, 60.f}, std::pair{&wall_6000, 6000.f}}) {
       show_normal({0.0, 1.0, 0.0});
       const double whole = drawn_light(*scene, distance, level_face, false);
+      std::vector<Float4> places;  // from the eye
+      read(positions.Get(), &places);
+      constexpr uint32_t EVERY = 8;  // render pixels
+      double seen = 0.0;
+      for (uint32_t y = EVERY / 2; y < HEIGHT; y += EVERY) {
+        for (uint32_t x = EVERY / 2; x < WIDTH; x += EVERY) {
+          const Float4& at = places[(size_t{y} * WIDTH) + x];
+          const double away = std::hypot(double{at.x}, double{at.y}, double{at.z});
+          seen += tw_test::SolidShare({0.0, COSINE, sine}, {-at.x / away, -at.y / away, -at.z / away}) / (double{WIDTH / EVERY} * (HEIGHT / EVERY));
+        }
+      }
       show_normal({0.0, COSINE, sine});
       const double alone = drawn_light(*scene, distance, level_face, false) / whole;
       const double reused = drawn_light(*scene, distance, level_face, true) / whole;
       const double no_face = drawn_light(*scene, distance, 0u, false) / whole;
       const double plant = drawn_light(*scene, distance, level_plant, false) / whole;
-      const bool right = whole > 0.0 && std::abs((alone / SEEN) - 1.0) <= 0.02 && std::abs((reused / SEEN) - 1.0) <= 0.02;
-      const bool caught = std::abs((no_face / SEEN) - 1.0) > 0.1 && plant > 1.1 * SEEN;
-      std::printf("   %.0f m: %.4f of the open light alone, %.4f after 16 frames of reuse (%.4f +- 2 %%); planted: no drawn normal %.4f, the plant's bit %.4f%s\n", distance, alone, reused, SEEN, no_face, plant,
+      const bool right = whole > 0.0 && std::abs((alone / seen) - 1.0) <= 0.02 && std::abs((reused / seen) - 1.0) <= 0.02;
+      const bool caught = std::abs((no_face / seen) - 1.0) > 0.1 && plant > 1.1 * seen;
+      std::printf("   %.0f m: %.4f of the open light alone, %.4f after 16 frames of reuse (%.4f +- 2 %%); planted: no drawn normal %.4f, the plant's bit %.4f%s\n", distance, alone, reused, seen, no_face, plant,
                   (right && caught) ? "" : "  OFF");
       holds = holds && right && caught;
 
@@ -2199,8 +2232,8 @@ int main(int argc, char** argv) {
       }
       const double share = static_cast<double>(under) / TEXELS;
       const double share_nrd = static_cast<double>(under_nrd) / TEXELS;
-      const bool kept = wrong == 0 && wrong_nrd == 0 && std::abs(share - (1.0 - SEEN)) < 0.01 && std::abs(share_nrd - (1.0 - SEEN)) < 0.01;
-      std::printf("   %.0f m: %.4f of the rays under the triangle (%.4f), %zu samples not as they should be (dark, 50 km off); NRD's %.4f, %zu not (dark, distance 0)%s\n", distance, share, 1.0 - SEEN, wrong,
+      const bool kept = wrong == 0 && wrong_nrd == 0 && std::abs(share - (1.0 - seen)) < 0.01 && std::abs(share_nrd - (1.0 - seen)) < 0.01;
+      std::printf("   %.0f m: %.4f of the rays under the triangle (%.4f), %zu samples not as they should be (dark, 50 km off); NRD's %.4f, %zu not (dark, distance 0)%s\n", distance, share, 1.0 - seen, wrong,
                   share_nrd, wrong_nrd, kept ? "" : "  OFF");
       holds = holds && kept;
     }
@@ -2306,16 +2339,7 @@ int main(int argc, char** argv) {
     const std::array<std::array<float, 3>, 6> wall_left = {{{LEFT, 0.f, -HALF}, {LEFT, 0.f, HALF}, {LEFT, HALF, HALF}, {LEFT, 0.f, -HALF}, {LEFT, HALF, HALF}, {LEFT, HALF, -HALF}}};
     const std::array<std::array<float, 3>, 6> wall_top = {{{-HALF, 0.f, 0.f}, {HALF, 0.f, 0.f}, {HALF, HALF, 0.f}, {-HALF, 0.f, 0.f}, {HALF, HALF, 0.f}, {-HALF, HALF, 0.f}}};
     // The surfaces past the first that the host hands on for 0 asked, read in its source.
-    std::string host_now = host;
-    std::erase(host_now, '\r');
-    if (planted != nullptr && std::strcmp(planted->file, "rt_d3d12.hpp") == 0) {
-      const size_t at = host_now.find(planted->from);
-      if (at == std::string::npos || host_now.find(planted->from, at + 1) != std::string::npos) {
-        std::printf("FAIL: rt_d3d12.hpp has not the text of the fault \"%s\" once\n", planted->name);
-        std::exit(1);
-      }
-      host_now.replace(at, planted->from.size(), planted->to);
-    }
+    const std::string host_now = host_with_fault();
     const std::string handed_on = "pt_frame.bounces : std::clamp(shared.rt_path_bounces, 0u, 8u)";
     const size_t sent = host_now.find(handed_on);
     const uint32_t bounces = (sent != std::string::npos && host_now.find(handed_on, sent + 1) == std::string::npos) ? 0u : 1u;
@@ -3246,7 +3270,10 @@ int main(int argc, char** argv) {
       {"N2b NRD's distance of a ray under the triangle left alone", "rt_path.hlsli", "nrd_first_hit = 0.f;", "", 35},
       {"N2b the kept point of a ray under the triangle left alone", "rt_path.hlsli", "first_position = origin + direction * GI_SKY_DISTANCE;", "", 35},
       {"N2b the kept point of a ray under the triangle a metre off", "rt_path.hlsli", "first_position = origin + direction * GI_SKY_DISTANCE;", "first_position = origin + direction;", 35},
-      {"N2b a sheet seen from behind not turned", "rt_path.hlsli", "if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);", "", 36},
+      {"N2b a sheet seen from behind not turned", "rt_path.hlsli", "if (!face.plant) normal = LobeNormal(normal, face.normal, normalize(Camera() - position.xyz));", "", 36},
+      {"a matte solid's normal turned but not bent", "rt_path.hlsli", "normal = LobeNormal(normal, face.normal, normalize(Camera() - position.xyz));", "normal = NrdNormal(normal, face.normal, Camera() - position.xyz);", 35},
+      {"the solids' normals never written for the denoiser (WIRING)", "rt_d3d12.hpp", "const bool solids_bent = path_traced && solid_normal_pipeline_ && geo_normals_ && (denoised_light", "const bool solids_bent = false && (denoised_light", 35},
+      {"the solids' normals written by the reflections' pass (WIRING)", "rt_d3d12.hpp", "(solids_bent ? solid_normal_pipeline_ : reflect_normal_pipeline_)", "reflect_normal_pipeline_", 35},
       {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = initial_direction;", 17},
       {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",

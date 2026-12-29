@@ -223,6 +223,7 @@
 #include "rt_reflect_one_whole_rows_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_filter_whole.h"             // dxc -Fh (build.ps1)
 #include "rt_reflect_normal.h"                   // dxc -Fh (build.ps1)
+#include "rt_solid_normal.h"                     // dxc -Fh (build.ps1)
 #include "rt_env_fit.h"                          // dxc -Fh (build.ps1)
 #include "rt_env_base.h"                         // dxc -Fh (build.ps1)
 #include "rt_env_mip.h"                          // dxc -Fh (build.ps1)
@@ -2171,6 +2172,7 @@ class RtScene12 {
       // The whole ones (RT_REFLECTION_WHOLE): what Attila's reflections ask from their second frame on.
       add_ahead(RT_REFLECT_FILTER_WHOLE);
       add_ahead(RT_REFLECT_NORMAL);
+      add_ahead(RT_SOLID_NORMAL);
       add_query_ahead(RT_REFLECT_WHOLE, RT_REFLECT_WHOLE_OMM);
       add_query_ahead(RT_REFLECT_ONE_WHOLE, RT_REFLECT_ONE_WHOLE_OMM);
       if (clusters_) {
@@ -8691,6 +8693,12 @@ class RtScene12 {
                                     (slow_report_.empty() ? "" : "\n"));
       }
     }
+    if (path_traced && geo_normals_ && guide_normals_writable_ && !solid_normal_tried_) {
+      solid_normal_tried_ = true;
+      const bool made = MakePso(std::data(RT_SOLID_NORMAL), std::size(RT_SOLID_NORMAL), &solid_normal_pipeline_);
+      slow_report_ += std::format("{}[TW ray tracing] Light Bounce: the pass for its solids' normals {}.", (slow_report_.empty() ? "" : "\n"),
+                                  (made ? "made" : "failed: the denoiser keeps the game's"));
+    }
     const bool whole_form = whole_wanted && reflect_whole_pipeline_;
     const bool rr_sole_denoiser = raw && whole_form;
     // The host sent the game's environment (v37, RT_REFLECTION_WHOLE): the rays' light whole, misses and all (rt_path.hlsli
@@ -9149,7 +9157,7 @@ class RtScene12 {
           if (guide_specular_albedo_) textures.emplace_back(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
         if (reflections) textures.emplace_back(specular_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        if ((lobes_sent || reflections || shine_limit != 0) && specular_f0_) textures.emplace_back(specular_f0_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (specular_f0_) textures.emplace_back(specular_f0_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);  // the solids' pass reads it without a lobe too
         if (reflections || lobes_sent) {
           textures.emplace_back(reflection_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           if (hit_distance_) textures.emplace_back(hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -11931,14 +11939,18 @@ class RtScene12 {
                                 .fog_lights = fog_ && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0
                                               && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0});
 #endif
-        // The lobes' own normals for the one that denoises them: after every ray that reads the G-buffer's.
-        if (environment && guides && guide_normals_writable_ && (raw || denoised_light)) {
+        // The light's own normals for what denoises it, behind this request's rays. The paths' request brings its drawn solids', the reflections' every
+        // lobe's. Between the two the add-on writes the water's guides alone (aa_rr_guides.cs_5_0.hlsl WATER_ALONE): the reflections' rays read the solids
+        // bent. Where it writes all of them anew, the solids' again.
+        const bool solids_bent = path_traced && solid_normal_pipeline_ && geo_normals_ && (denoised_light || (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0);
+        if (guides && guide_normals_writable_ && (solids_bent || (environment && (raw || denoised_light)))) {
           std::vector<D3D12_RESOURCE_BARRIER> written = {Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
           if (specular_albedo_writable_) {
             written.push_back(Transition(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
           }
           list->ResourceBarrier(static_cast<UINT>(written.size()), written.data());
-          list->SetPipelineState(reflect_normal_pipeline_.Get());
+          const ComPtr<ID3D12PipelineState>& normals = (solids_bent ? solid_normal_pipeline_ : reflect_normal_pipeline_);
+          list->SetPipelineState(normals.Get());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
           for (auto& barrier : written) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
           list->ResourceBarrier(static_cast<UINT>(written.size()), written.data());
@@ -33030,6 +33042,10 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> reflect_one_whole_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_normal_pipeline_;
   bool whole_tried_ = false;
+  // The same pass's build for the paths' request (build.ps1 SOLID_NORMALS): its drawn solids' normals for what denoises the bounce. Made on the first paths
+  // request with the draws' triangles, and whether it was tried.
+  ComPtr<ID3D12PipelineState> solid_normal_pipeline_;
+  bool solid_normal_tried_ = false;
   bool whole_r8_said_ = false;       // RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion said (Y19)
   bool filter_whole_tried_ = false;  // reflect_filter_whole_pipeline_ tried (the first R16_FLOAT occlusion's request, d7hc N2)
   bool whole_ran_said_ = false;      // the form the first request that asked RT_REFLECTION_WHOLE ran, said (R-2322 Y24 / Y28)

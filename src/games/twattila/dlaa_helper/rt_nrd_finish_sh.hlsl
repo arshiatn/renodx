@@ -30,7 +30,7 @@
 Texture2D<float4> sh0 : register(t0);
 Texture2D<float4> positions : register(t1);  // the render pixels', w their distance from the camera (0 the sky)
 Texture2D<float4> sh1 : register(t2);
-Texture2D<float4> guide_normals : register(t3);  // the render pixels' (x 0: none)
+Texture2D<float4> guide_normals : register(t3);  // the render pixels' the paths' light stands about (rt_reflect_normal.cs_6_5.hlsl RT_SOLID_NORMAL; 0: none)
 Texture2D<float> texel_view_z : register(t4);    // the denoised texels' view depth (IN_VIEWZ)
 RWTexture2D<float4> written : register(u0);
 cbuffer Resolve : register(b0, space1) {  // NRD's root signature (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX)
