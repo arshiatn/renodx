@@ -1,12 +1,13 @@
 # Copyright (C) 2026 ArshiaTN
 # SPDX-License-Identifier: MIT
 """Rows of the HDR page and one present-time switch, read from the add-ons' source (Troy, Pharaoh; Warhammer, II and III: the rows
-"Peak" and "graphics" alone; the games of PEAK_ONLY: "Peak" alone):
+"Peak" and "graphics" alone; the games of PEAK_ONLY: "Peak" alone; Shogun 2 and Ryse: "own reflections" too):
   Reset       every row of the picture's sections stands in ApplyResetPreset or the Reset button at its own default (it "resets active
               image controls")
   graphics    the rows for the size particles are drawn at stand in the button alone: SDR and preset Off run ApplyResetPreset
   Peak        its slider goes down to 100 nits: a display's own peak below the minimum is saved, then clamped at the next start
   camera cut  OnPresent hands camera_cut to the histories (with Anti-Aliasing Off, SMAA or CMAA2 nothing else does)
+  own reflections  a saved Own ReSTIR is cleared before the settings are read, in Shogun 2 after the [Shogun 2 DLSS] copy
   CONTROL     each one planted in a copy of the text: must be found
 
   python -I addon_rows.py"""
@@ -18,6 +19,8 @@ GAMES = Path(__file__).resolve().parents[2] / "src/games"
 ADDONS = ("twtroy", "twpharaohdynasties")
 PEAK_ADDONS = ("twwarhammer", "twwarhammer2", "twwarhammer3")
 PEAK_ONLY = ("twattila", "twshogun2completeedition", "ruse", "rysesonofrome", "talesofarise", "expeditionsrome")
+OWN_REFLECTIONS = {"twshogun2completeedition": '"SettingsRevision", 1);', "rysesonofrome": None}  # with the end of its copy of older settings
+CLEAR = "  twattila::graphics_page::ClearSavedOwnReflections();\n"
 SECTIONS = ("Psycho", "User Grading", "Extra", "VFX")  # General holds the display's own values, Output the screen's
 PARTICLE_SIZE = ("VfxHalfResolution", "VfxFullResolutionEdges", "VfxParticleSmoothing", "VfxParticleSmear")
 
@@ -39,6 +42,20 @@ def peak_faults(source):
     found = least_faults(source)
     if '"VfxHalfResolution"' in code[start:code.index("\n}\n", start)]:
         found.append("VfxHalfResolution is in ApplyResetPreset, so preset Off changes it")
+    return found
+
+
+def own_reflections_faults(source, copy_end):
+    code = re.sub(r"(?m)^\s*//.*$", "", source)
+    start = code.index("void ConfigureAddon() {")
+    configure = code[start:code.index("\n}\n", start)]
+    found = []
+    if configure.count(CLEAR) != 1:
+        found.append("a saved Own ReSTIR is not cleared once in ConfigureAddon")
+    elif copy_end is not None and configure.index(copy_end) > configure.index(CLEAR):
+        found.append("a saved Own ReSTIR is cleared before the older settings are copied")
+    if code.index("\n  ConfigureAddon();") > code.index("settings::Use(DLL_PROCESS_ATTACH"):
+        found.append("the settings are read before ConfigureAddon")
     return found
 
 
@@ -101,6 +118,19 @@ def main():
         failed += len(found) + (not caught)
         print(f"{'FAIL' if found else 'PASS'} {addon}: {'; '.join(found) or 'Peak from 100'}")
         print(f"{'PASS' if caught else 'FAIL'} {addon} CONTROL .min = 100.f, -> .min = 400.f,: {'caught' if caught else 'not caught'}")
+    for addon, copy_end in OWN_REFLECTIONS.items():
+        source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
+        found = own_reflections_faults(source, copy_end)
+        failed += len(found)
+        print(f"{'FAIL' if found else 'PASS'} {addon}: {'; '.join(found) or 'a saved Own ReSTIR is cleared before the settings are read'}")
+        plants = {"the call left out": source.replace(CLEAR, ""),
+                  "the settings read first": source.replace("\n  ConfigureAddon();", "\n  settings::Use(DLL_PROCESS_ATTACH);\n  ConfigureAddon();", 1)}
+        if copy_end is not None:
+            plants["the call before the copy"] = source.replace(CLEAR, "").replace("void ConfigureAddon() {\n", "void ConfigureAddon() {\n" + CLEAR)
+        for name, planted in plants.items():
+            caught = planted != source and len(own_reflections_faults(planted, copy_end)) > len(found)
+            failed += not caught
+            print(f"{'PASS' if caught else 'FAIL'} {addon} CONTROL {name}: {'caught' if caught else 'not caught'}")
     print("ADDON ROWS: " + (f"{failed} FAILED" if failed else "ALL PASSED"))
     return 1 if failed else 0
 

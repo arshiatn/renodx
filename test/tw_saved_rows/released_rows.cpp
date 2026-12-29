@@ -1,9 +1,9 @@
 // The rows a player of Attila v2.0 to v2.5.7 has saved, through the clears of rt_scene.hpp AppendSettings and settings_pages.hpp
-// ClearSavedSunSoftness, the real page (graphics_page.hpp Apply) and the settings' own load, over a fake ReShade.ini in this
+// ClearSavedSunSoftness and ClearSavedOwnReflections, the real page (graphics_page.hpp Apply) and the settings' own load, over a fake ReShade.ini in this
 // process. Every released default and the released RT/PT preset's values go to this version's defaults, once, in all three presets;
 // any other value, and the same value chosen after the update, stays. TRACED_GI_FORM: the 64-bit Attila, whose Light Bounce Range in
 // metres has no row any more: whatever is saved there, its rays start at the Range row's "No limit"; without it 50 m is the default and
-// a player's own 30 m stays. run.ps1's control: the smoke quality's second clear left out, must fail. The exit code is the failures' count.
+// a player's own 30 m stays. run.ps1's control: the smoke quality's second clear left out and Reflection Reuse's test turned round, each must fail. The exit code is the failures' count.
 #define ImTextureID ImU64
 #if defined(TRACED_GI_FORM)
 #define TWATTILA_HIT_MATERIALS
@@ -108,6 +108,7 @@ int main() {
       {.key = "RayTracedLightBounceResolution", .released = {1.f}, .now = 0.f, .own = 2.f},
       {.key = "PathTracingBounces", .released = {2.f}, .now = 1.f, .own = 1.f},  // the row ends at 4
       {.key = "RayTracedSheetsUnselfed", .released = {0.f}, .now = 1.f, .own = 1.f},
+      {.key = "RayTracedReflectionReuse", .released = {2.f}, .now = 0.f, .own = 1.f},
   };
   const std::string global = settings::global_name;
   const std::array<std::string, 3> presets = {global + "-preset1", global + "-preset2", global + "-preset3"};

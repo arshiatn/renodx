@@ -1,6 +1,7 @@
 # Saved rows moved once to a list's new places (tests.cpp: settings_pages.hpp MoveSavedRayReconstruction), and Rarer Objects in the Rays on once
 # (rarer_rows.cpp; its control without the clear must fail), and the rows Attila's released versions saved (released_rows.cpp, for the 64-bit
-# Attila and for the other games; its control: rt_scene.hpp without Smoke Shadow Quality's second clear must fail). CPU only.
+# Attila and for the other games; its control: rt_scene.hpp without Smoke Shadow Quality's second clear, and settings_pages.hpp that keeps
+# Own ReSTIR and clears the rest, must fail in both rows). addon_rows.py: the add-ons' own text. CPU only.
 # -Include: the embedded shaders of a twattila build (build\twattila.include).
 # The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows\<worktree>.
 param([string]$Include = '', [string]$OutDir = '')
@@ -16,15 +17,19 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-# The control's headers: this folder's own beside a rt_scene.hpp with the fault, which graphics_page.hpp includes by ./ as well (a second one
+# The control's headers: this folder's own beside a rt_scene.hpp and a settings_pages.hpp with the faults, which graphics_page.hpp includes by ./ as well (a second one
 # from the product's folder would not compile); what they include from elsewhere is found from the product's folder (/I).
 $scene = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\rt_scene.hpp')) -replace "`r`n", "`n"
 $clear = [regex]::Match($scene, '(?s)    graphics_page::ClearSavedRows\(2, \{"RayTracedSmokeQuality"\}.*?\n    \}\);\n').Value
 if ($clear -eq '') { throw "Smoke Shadow Quality's second clear is not in rt_scene.hpp" }
+$pages = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\settings_pages.hpp')) -replace "`r`n", "`n"
+$kept = '"RayTracedReflectionReuse", saved) && saved != 2.f;'
+if (-not $pages.Contains($kept)) { throw "Reflection Reuse's clear is not in settings_pages.hpp" }
 $fault = Join-Path $testBuild 'fault_clear'
 New-Item -ItemType Directory -Force -Path (Join-Path $fault 'src\games\twattila') | Out-Null
 Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.hpp') -Destination (Join-Path $fault 'src\games\twattila') -Force
 Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\rt_scene.hpp') -Value $scene.Replace($clear, '') -Encoding utf8
+Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\settings_pages.hpp') -Value $pages.Replace($kept, $kept.Replace('!=', '==')) -Encoding utf8
 foreach ($build in @(@{ Exe = 'saved_rows'; Source = 'tests.cpp'; Define = @() }, @{ Exe = 'rarer_rows'; Source = 'rarer_rows.cpp'; Define = @() },
     @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') },
     @{ Exe = 'rarer_rows_late_default'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_LATE_DEFAULT') },
@@ -40,10 +45,15 @@ foreach ($exe in 'saved_rows', 'rarer_rows', 'released_rows', 'released_rows_oth
   & (Join-Path $testBuild "$exe.exe")
   if ($LASTEXITCODE -ne 0) { throw "$exe failed" }
 }
-foreach ($exe in 'rarer_rows_no_clear', 'released_rows_no_clear') {
-  & (Join-Path $testBuild "$exe.exe") | Select-Object -Last 1
-  if ($LASTEXITCODE -eq 0) { throw "the control $exe passed" }
+& (Join-Path $testBuild 'rarer_rows_no_clear.exe') | Select-Object -Last 1
+if ($LASTEXITCODE -eq 0) { throw 'the control rarer_rows_no_clear passed' }
+$released = @(& (Join-Path $testBuild 'released_rows_no_clear.exe'))
+$released | Select-Object -Last 1
+foreach ($row in 'RayTracedSmokeQuality', 'RayTracedReflectionReuse') {
+  if (@($released | Select-String "^FAIL: $row ").Count -eq 0) { throw "the control released_rows_no_clear: $row passed" }
 }
+& python -I -B (Join-Path $PSScriptRoot 'addon_rows.py')
+if ($LASTEXITCODE -ne 0) { throw 'addon_rows.py failed' }
 $late = @(& (Join-Path $testBuild 'rarer_rows_late_default.exe') | Select-String '^FAIL: 64-bit, (Reset|No RT/PT \(Recommended\)|RT/PT) turns it on').Count
 if ($late -ne 3) { throw "the control with the late default: $late of 3 buttons caught" }
 'SAVED ROWS: every test PASS, the controls caught'
