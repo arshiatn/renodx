@@ -149,7 +149,7 @@ class ShineTest {
     };
     faulty(three, "FAULT_HAZE_NOT_ITS_LIGHT", {{bridge, "const float3 own = ctx.GetPathThroughput() * suffix_left * fog.light;", "const float3 own = 0.f;"}});
     faulty(three, "FAULT_HAZE_NOT_DIMMED", {target, {bridge, "suffix_left *= fog.left;", ""}, {bridge, "ctx.MultiplyPathThroughput(fog.left);", ""}});
-    faulty(three, "FAULT_HAZE_SUFFIX_IN_WEIGHT", {{bridge, "if (initial && ctx.GetRcVertexLength() < ctx.GetBounceDepth()) {", "if (false) {"}});
+    faulty(three, "FAULT_HAZE_SUFFIX_IN_WEIGHT", {{bridge, "if (initial && ctx.GetRcVertexLength() < ctx.GetBounceDepth()) {\n        suffix_left *= fog.left;", "if (false) {\n        suffix_left *= fog.left;"}});
     faulty(bent, "FAULT_HAZE_NOT_IN_TARGET", {target});
     faulty(bent, "FAULT_HAZE_FIRST_PART_LATER", {{target.file, target.from, "left = FogBetween(PT_LEAVING_PLACE(surface), position, false).left;"},
                                                 {bridge, "FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary)", "FogBetween(PT_LEAVING_PLACE(from), surface_point.position, false)"}});

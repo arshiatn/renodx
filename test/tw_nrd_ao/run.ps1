@@ -89,7 +89,7 @@ $mutants = @(
   @('torch/list', 'rt_lights.hlsli', 'VisibilityReach(reach, SHADE_RAY_OFFSET), SceneRays());', 'VisibilityReach(reach, SHADE_RAY_OFFSET), ((SceneRays() == 1u) ? SceneRays() : SOLID_THINGS));'),  # one kind of ray left at the lower step
   @('every_ray/solid_before_grass', 'rt_trace.cs_6_5.hlsl', 'if (AMBIENT_GRASS && !GrassInEveryRay()) {', 'if (AMBIENT_GRASS) {'),  # the short ray to the still copies beside it
   @('half_every_ray/blade_up_normal', 'rt_ao_half.hlsl', ' && !GrassInEveryRay()', ''),
-  @('sun_every_ray/solid_with_grass_behind', 'rt_sun_pixel.hlsli', 'SUN_RAYS_GRASS_APART, unselfed ? sheet : NO_SHEET, start_t_min)', 'SceneRays(), unselfed ? sheet : NO_SHEET, start_t_min)'),  # the sun's ray given the row
+  @('sun_every_ray/solid_with_grass_behind', 'rt_sun_pixel.hlsli', 'SUN_RAYS_GRASS_APART, start_t_min)', 'SceneRays(), start_t_min)'),  # the sun's ray given the row
   @('torch/list_deep', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  for (uint query##_asked = 0u; query##_asked < 256u && query.Proceed(); ++query##_asked) { \'),  # a cap of 256 candidates again
   @('torch/fog_deep', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  for (uint query##_asked = 0u; query##_asked < 256u && query.Proceed(); ++query##_asked) { \'),  # a cap of 256 candidates again
   @('torch/ambient_distance_deep', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  for (uint query##_asked = 0u; query##_asked < 256u && query.Proceed(); ++query##_asked) { \'),  # a cap of 256 candidates again

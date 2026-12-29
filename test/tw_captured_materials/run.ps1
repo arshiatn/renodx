@@ -80,7 +80,7 @@ $Faults = @(
   # Every cut-out colour map taken for BC1.
   @{ Name = 'any_format'; Cell = 'holes'; File = 'rt_material_table.hpp'; From = 'if (view_desc.Format == DXGI_FORMAT_BC1_UNORM || view_desc.Format == DXGI_FORMAT_BC1_UNORM_SRGB) record.form'; To = 'record.form' },
   # A writer's material stays the one of its first draw, whatever is bound at the next.
-  @{ Name = 'second_kept'; Cell = 'second'; File = 'rt_material_table.hpp'; From = '.material = MaterialOf(native, *writer, form),'; To = '.material = [&] { static std::unordered_map<const Writer*, uint32_t> first; return first.try_emplace(writer, MaterialOf(native, *writer, form)).first->second; }(),' },
+  @{ Name = 'second_kept'; Cell = 'second'; File = 'rt_material_table.hpp'; From = '            .material = MaterialOf(native, *writer, form),'; To = '            .material = [&] { static std::unordered_map<const Writer*, uint32_t> first; return first.try_emplace(writer, MaterialOf(native, *writer, form)).first->second; }(),' },
   # Every draw by a vertex shader with such a list is thin; the bound culling not asked.
   @{ Name = 'every_shader'; Cell = 'sail'; From = '!= shader.thin_pixel_shaders.end());'; To = '!= shader.thin_pixel_shaders.end() || !shader.thin_pixel_shaders.empty());' },
   @{ Name = 'one_side'; Cell = 'sail'; From = '((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)'; To = '0u' },

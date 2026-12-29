@@ -869,9 +869,9 @@ int main(int argc, char** argv) {
         {"the player's range on its rays", {{"ray.TMax = SHARC_RAY_LENGTH;", "ray.TMax = (vertex == 0u) ? SHARC_RAY_LENGTH : bounce_range;"}}, 'A', 0.0},
         {"RTXPT's last ray missing", {}, 'F', 0.822 / 0.868, with(RTXPT, [](Numbers* numbers) { numbers->flags &= ~uint32_t{SHARC_LAST_RAY}; })},
         {"RTXPT's numbers at depth 2", {}, 'F', 0.812 / 0.868, with(RTXPT, [](Numbers* numbers) { numbers->depth = 2; })},
-        {"the haze's own light left out", {{"const float3 haze = SharcInput(fog.light);", "const float3 haze = 0.f;"}}, 'H', 0.25},
+        {"the haze's own light left out", {{"const float3 haze = SharcInput(fog.light) * ((direction.y > 0.f) ? water_left : 1.f);", "const float3 haze = 0.f;"}}, 'H', 0.25},
         {"the haze's dimming left out", {{"SharcSetThroughput(state, fog.left);", "SharcSetThroughput(state, 1.f);"}}, 'H', 1.875},
-        {"the haze's own light dimmed by its own part", {{"const float3 haze = SharcInput(fog.light);", "const float3 haze = SharcInput(fog.light) * fog.left;"}}, 'H', 0.625},
+        {"the haze's own light dimmed by its own part", {{"const float3 haze = SharcInput(fog.light) * ((direction.y > 0.f) ? water_left : 1.f);", "const float3 haze = SharcInput(fog.light) * fog.left;"}}, 'H', 0.625},
         {"RTXPT's last hit lit and handed back", {{last, last + "      SharcUpdateMiss(sharc, state, 1.f);\n"}}, 'F', 0.921 / 0.868, RTXPT},
     };
     for (const Fault& fault : faults) {

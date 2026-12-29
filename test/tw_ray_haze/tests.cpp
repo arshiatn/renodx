@@ -515,9 +515,9 @@ int main(int argc, char** argv) {
   fault("the haze of what the first ray met left out", "first", Build::ONE,
         {{"rt_path.hlsli", {{"ThroughFog(sample_light, smoke_start, smoke_start + direction * first_distance)", "sample_light"}}}}, a_first);
   fault("the later parts' own light dimmed by their own haze", "later", Build::GENERAL,
-        {{"rt_path.hlsli", {{"      radiance += throughput * fog.light;\n      throughput *= fog.left;\n", "      throughput *= fog.left;\n      radiance += throughput * fog.light;\n"}}}}, a_later);
+        {{"rt_path.hlsli", {{"      radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);\n      throughput *= fog.left;\n", "      throughput *= fog.left;\n      radiance += throughput * fog.light;\n"}}}}, a_later);
   fault("SHaRC's reader without the later parts", "later", Build::READER,
-        {{"rt_sharc_path.hlsli", {{"      radiance += throughput * fog.light;\n      throughput *= fog.left;\n", ""}}}}, a_later);
+        {{"rt_sharc_path.hlsli", {{"      radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);\n      throughput *= fog.left;\n", ""}}}}, a_later);
   fault("the haze's colour without its blend toward the sky's", "sky", Build::ONE,
         {{"rt_path.hlsli", {{"sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)], battle, seen ?", "sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)], float4(battle.x, 0.f, battle.zw), seen ?"}}}},
         [&](gpu::Pass* pass) { return later(pass, 0, HALF_SKY, 2.5, bright_cube.Get()); });

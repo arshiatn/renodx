@@ -733,7 +733,7 @@ void Walk(char** argv, gpu::Device* device, Builds* builds) {
   reflection_fault("the ray's cone does not reach the seen hit", "g",
                    {{"rt_path.hlsli", {{"    path_place.cone = cone;\n    path_place.throughput = throughput;\n#endif\n    const uint record_index", "    path_place.throughput = throughput;\n#endif\n    const uint record_index"}}}}, g);
   reflection_fault("it does not reach it in SHaRC's reader", "g",
-                   {{"rt_sharc_path.hlsli", {{"    path_place.cone = cone;\n    path_place.throughput = throughput;\n#endif\n    if (vertex == 0u) {", "    path_place.throughput = throughput;\n#endif\n    if (vertex == 0u) {"}}}},
+                   {{"rt_sharc_path.hlsli", {{"    path_place.cone = cone;\n    path_place.throughput = throughput;\n#endif\n    const float3 water_left", "    path_place.throughput = throughput;\n#endif\n    const float3 water_left"}}}},
                    [&](gpu::Pass* pass) { return rough_reflection(pass, &ways.at(Build::READER), &hall); }, Build::READER);
   reflection_fault("the prepared light is not cut", "g, the prepared light", {{"rt_path.hlsli", {{"light_there = SeenLightKept(screen_light);", "light_there = screen_light;"}}}},
                    [&](gpu::Pass* pass) { return rough_reflection(pass, &ways.at(Build::GRID), &hall, PREPARED_REFLECTION); });
