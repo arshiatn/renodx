@@ -1,5 +1,6 @@
 // Fog Strength's hook of its layers' draws (src/games/twattila/fog_layers.hpp), as the add-on runs it: the add-on's own create callback, the draws once
 // through command_action's RunCallbacks and once through its fast dispatch (tw_draw_dispatch's ReShade), a real D3D11 context under them.
+// NVIDIA room: none (no light in it: which buffer stands at which draw).
 // fog_hooks.exe <the rope DF98CBDF's .cso>
 // The pixel stage's b7 is empty between draws. Two features take it, each in its own shaders' draws: this one (rivers, ropes, wakes, dust) and VFX
 // Brightness' list of pictures (lit particles). Who binds it takes it off in the same draw's finalize callback.
@@ -7,9 +8,13 @@
 //   H2. A hook behind it leaves the draw out (no post callback runs then): nothing after it.
 //   H3. Strength 1: nothing is ever bound.
 //   H4. A foreign buffer at b7 at strength 1: one line in the log over all draws; the draw has our buffer with "the game's fog"; nothing after it.
+//       H4b. The device's first draw on a deferred context, which starts empty: it doesn't stand for the immediate one, where the foreign buffer is.
 //   H5. The slider moves: a buffer of its own for each value, none while it rests.
 //   H6. Indexed draws as the others; a shader that is no layer keeps what stands at b7.
 //   H7. The device goes: its buffer with it. Uninstalled: nothing is bound.
+//   H8. A shader that the game let go of and Direct3D destroys inside the hook's own call, and the buffer that goes with the device: the lock is free
+//       there (the destroy events take the pipelines' locks, under which a shader's making asks for it). The lock is only tried.
+//   H9. An indirect draw as the others (RunCallbacks alone: the fast dispatch leaves it).
 #define main DispatchMain
 #include "test/tw_draw_dispatch/tests.cpp"
 #undef main
@@ -56,6 +61,7 @@ static std::string AtSlot() {
 struct FogList : TestList {
   void draw(uint32_t, uint32_t, uint32_t, uint32_t) override { log_lines.push_back("draw " + AtSlot()); }
   void draw_indexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override { log_lines.push_back("draw " + AtSlot()); }
+  void draw_or_dispatch_indirect(reshade::api::indirect_command, reshade::api::resource, uint64_t, uint32_t, uint32_t) override { log_lines.push_back("draw " + AtSlot()); }
 };
 
 // Another feature's hook of the same shader, registered behind ours.
@@ -75,6 +81,30 @@ static void Expect(FogList* list, Kind kind, const std::string& row, const std::
     Bar(said == wanted, std::format("{}, {}: {}{}", row, fast_path ? "fast dispatch" : "RunCallbacks", said, said == wanted ? "" : ", wanted " + wanted));
     if (fast_path) Bar(fast_taken == taken + 1, row + ": the fast dispatch took it");
   }
+}
+
+// H8: what the destroyed thing's callback saw.
+struct Gone {
+  bool in_call = false;
+  bool told_in_call = false;
+  bool lock_free = false;
+};
+static Gone gone;
+static void TellWhenGone(IUnknown* object) {
+  ComPtr<ID3DDestructionNotifier> notifier;
+  if (object == nullptr || FAILED(object->QueryInterface(IID_PPV_ARGS(&notifier)))) return;  // then ExpectFree is red
+  UINT id = 0;
+  notifier->RegisterDestructionCallback(
+      [](void*) {
+        gone.told_in_call = gone.in_call;
+        gone.lock_free = fog::internal::runtime.mutex.try_lock();
+        if (gone.lock_free) fog::internal::runtime.mutex.unlock();
+      },
+      nullptr, &id);
+}
+static void ExpectFree(const std::string& row) {
+  Bar(gone.told_in_call, row + ": destroyed inside the call");  // else nothing was asked here
+  Bar(gone.lock_free, row + ": the lock is free there");
 }
 
 int main(int argc, char** argv) {
@@ -143,6 +173,62 @@ int main(int argc, char** argv) {
     Expect(list.get(), Kind::DRAW, "H4 a foreign buffer", "later 1 0 | draw 1 0 | post 1 0 | SKIP | after empty");
   }
   Bar(warnings.size() == 1 && warnings[0].find("slot 7") != std::string::npos, std::format("H4 one line in the log ({})", warnings.size()));
+
+  ComPtr<ID3D11DeviceContext> deferred;
+  CHECK(SUCCEEDED(native_device->CreateDeferredContext(0, &deferred)));
+  fog::OnDestroyDevice(device.get());
+  list->native = deferred;
+  RunCommand(list.get(), Kind::DRAW, false);
+  list->native = native_context;
+  native_context->PSSetConstantBuffers(fog::SLOT, 1, foreign.GetAddressOf());
+  Bar(RunCommand(list.get(), Kind::DRAW, false) == "later 1 0 | draw 1 0 | post 1 0 | SKIP", "H4b behind a deferred context's first draw our buffer stands in for the foreign one");
+
+  // H9.
+  fog::Update(2.f);
+  log_lines.clear();
+  InvokeBool<api_event::draw_or_dispatch_indirect>(static_cast<command_list*>(list.get()), reshade::api::indirect_command::draw, reshade::api::resource{1}, uint64_t{0}, 1u, 16u);
+  std::string indirect;
+  for (const auto& line : log_lines) indirect += line + " | ";
+  indirect += "after " + AtSlot();
+  Bar(indirect == "later 2 1 | draw 2 1 | post 2 1 | after empty", "H9 an indirect draw: " + indirect);
+
+  // H8. The hook alone: no other call on the context between.
+  ComPtr<ID3D11Multithread> threads;
+  CHECK(SUCCEEDED(native_context.As(&threads)));
+  const auto at_draw = [&](const std::string& row) {
+    gone = {};
+    ComPtr<ID3D11PixelShader> shader;
+    native_device->CreatePixelShader(other.code.data(), other.code.size(), nullptr, &shader);
+    TellWhenGone(shader.Get());
+    // Bound once: its last release puts it off to a later call on the context, the next one after SetMultithreadProtected (ReShade: twice a present).
+    native_context->PSSetShader(shader.Get(), nullptr, 0);
+    native_context->PSSetShader(nullptr, nullptr, 0);
+    shader.Reset();
+    threads->SetMultithreadProtected(threads->SetMultithreadProtected(TRUE));
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = list.get(), .arguments = {.vertex_count = 3, .instance_count = 1}};
+    gone.in_call = true;
+    const auto result = fog::OnFogLayerDraw(command);
+    gone.in_call = false;
+    if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
+    native_context->Flush();
+    ExpectFree(row);
+  };
+  at_draw("H8 the strength's buffer is there");
+  fog::Update(1.5f);
+  at_draw("H8 a new strength");
+  fog::OnDestroyDevice(device.get());
+  at_draw("H8 a device's first draw");
+  // Never bound, so its last release destroys it at once.
+  ComPtr<ID3D11Buffer> unbound;
+  CHECK(SUCCEEDED(native_device->CreateBuffer(&DESC, &initial, &unbound)));
+  gone = {};
+  TellWhenGone(unbound.Get());
+  fog::internal::runtime.buffer.Swap(unbound);
+  unbound.Reset();
+  gone.in_call = true;
+  fog::OnDestroyDevice(device.get());
+  gone.in_call = false;
+  ExpectFree("H8 the device goes");
 
   native_context->PSSetConstantBuffers(fog::SLOT, 1, foreign.GetAddressOf());
   Bind(list.get(), pipeline_stage::pixel_shader, OTHER);

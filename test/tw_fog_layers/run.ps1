@@ -33,7 +33,12 @@ $faults = @(
      To = "renodx::utils::command_action::CallbackResult<Context> kept;`n  (PLANTED(off_in_post) ? kept.post_callback : kept.finalize_callback) = [](Context& drawn, const void*) {" }
   @{ With = 'off_in_post'; From = "SLOT, 1, &none);`n  }};"; To = "SLOT, 1, &none);`n  };`n  return kept;" }
   @{ Name = 'left_on'; Hooks = 'H1 strength 2'; From = 'if (drawn_native == nullptr) return;'; To = 'if (drawn_native == nullptr || PLANTED(left_on)) return;' }
-  @{ Name = 'foreign_unseen'; Hooks = 'H4 a foreign buffer'; From = 'slot_free.store(!found,'; To = 'slot_free.store(!found || PLANTED(foreign_unseen),' }
+  @{ Name = 'foreign_unseen'; Hooks = 'H4 a foreign buffer'; From = 'slot_free.store(!found &&'; To = 'slot_free.store(PLANTED(foreign_unseen) || !found &&' }
+  @{ Name = 'deferred_says_free'; Hooks = 'H4b '; From = 'native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE'; To = '(PLANTED(deferred_says_free) || native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)' }
+  @{ Name = 'lock_at_draw'; Hooks = 'H8 .*: the lock is free'; From = '  native->PSSetConstantBuffers(SLOT, 1, buffer.GetAddressOf());'
+     To = "  std::unique_lock held(runtime.mutex, std::defer_lock);`n  if (PLANTED(lock_at_draw)) held.lock();`n  native->PSSetConstantBuffers(SLOT, 1, buffer.GetAddressOf());" }
+  @{ Name = 'lock_at_device_end'; Hooks = 'H8 the device goes: the lock is free'; From = '  internal::runtime.buffer.Swap(buffer);'; To = "  if (PLANTED(lock_at_device_end)) internal::runtime.buffer.Reset();`n  internal::runtime.buffer.Swap(buffer);" }
+  @{ Name = 'no_indirect'; Hooks = 'H9 '; From = '| renodx::utils::command_action::COMMAND_TYPE_INDIRECT'; To = '| (PLANTED(no_indirect) ? 0u : renodx::utils::command_action::COMMAND_TYPE_INDIRECT)' }
 )
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $bad = @()

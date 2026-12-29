@@ -209,37 +209,52 @@ constexpr auto OnFogLayerDraw = []<typename Context>(Context& command) -> renodx
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return {};
+  // No call on the context or the device under the lock: Direct3D destroys what the game let go of inside one, on this thread, and those events take
+  // the pipelines' locks, under which CodeBefore asks for this one (view_share.hpp Bind).
   auto& runtime = internal::runtime;
-  const std::unique_lock lock(runtime.mutex);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  if (runtime.device != device) {
-    runtime.device = device;
-    runtime.buffer.Reset();
-    runtime.buffer_strength = -1.f;
+  ComPtr<ID3D11Buffer> buffer;
+  bool known = false;
+  bool made = false;
+  {
+    const std::shared_lock lock(runtime.mutex);
+    known = runtime.device == device;
+    made = known && runtime.buffer_strength == strength;
+    if (made) {
+      buffer = runtime.buffer;
+    }
+  }
+  if (!known) {
     // Nobody is known to leave anything here; if somebody does, a buffer of ours has to stand there at a strength of 1 too.
     ComPtr<ID3D11Buffer> found;
     native->PSGetConstantBuffers(SLOT, 1, found.GetAddressOf());
     if (found) {
       renodx::utils::log::w("[Total War] Fog Strength: a foreign constant buffer stands at the pixel shaders' slot 7; the fog layers' draws take it off.");
     }
-    internal::slot_free.store(!found, std::memory_order_relaxed);
+    // A deferred context starts empty and knows nothing.
+    internal::slot_free.store(!found && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE, std::memory_order_relaxed);
   }
-  if (strength == 1.f && internal::slot_free.load(std::memory_order_relaxed)) return {};
-  if (runtime.buffer_strength != strength) {
-    // A new one for each value: an update would be recorded into this context's list, and another context could read the buffer before it.
-    const std::array<float, 4> values = {strength, (strength != 1.f) ? 1.f : 0.f, 0.f, 0.f};
-    constexpr D3D11_BUFFER_DESC DESC = {.ByteWidth = sizeof(values), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = values.data()};
-    runtime.buffer.Reset();
-    runtime.buffer_strength = strength;  // tried once a value
-    if (const HRESULT result = device->CreateBuffer(&DESC, &initial, runtime.buffer.GetAddressOf()); FAILED(result)) {
-      renodx::utils::log::e(std::format("[Total War] Fog Strength: its constant buffer could not be made (0x{:08X}): rivers, ropes, wakes and dust keep the game's fog.",
-                                        static_cast<uint32_t>(result)));
+  const bool idle = strength == 1.f && internal::slot_free.load(std::memory_order_relaxed);
+  if (!made) {
+    if (!idle) {
+      // A new one for each value: an update would be recorded into this context's list, and another context could read the buffer before it.
+      const std::array<float, 4> values = {strength, (strength != 1.f) ? 1.f : 0.f, 0.f, 0.f};
+      constexpr D3D11_BUFFER_DESC DESC = {.ByteWidth = sizeof(values), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = values.data()};
+      if (const HRESULT result = device->CreateBuffer(&DESC, &initial, buffer.GetAddressOf()); FAILED(result)) {
+        renodx::utils::log::e(std::format("[Total War] Fog Strength: its constant buffer could not be made (0x{:08X}): rivers, ropes, wakes and dust keep the game's fog.",
+                                          static_cast<uint32_t>(result)));
+      }
     }
+    ComPtr<ID3D11Buffer> kept = buffer;
+    const std::unique_lock lock(runtime.mutex);
+    runtime.device.Swap(device);  // the old ones go after the lock
+    runtime.buffer.Swap(kept);
+    runtime.buffer_strength = idle ? -1.f : strength;  // tried once a value
   }
-  if (!runtime.buffer) return {};
-  native->PSSetConstantBuffers(SLOT, 1, runtime.buffer.GetAddressOf());
+  if (idle || !buffer) return {};
+  native->PSSetConstantBuffers(SLOT, 1, buffer.GetAddressOf());
   return {.finalize_callback = [](Context& drawn, const void*) {
     auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&drawn_native);
@@ -274,10 +289,12 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  ComPtr<ID3D11Buffer> buffer;  // these two go after the lock
+  ComPtr<ID3D11Device> gone;
   const std::unique_lock lock(internal::runtime.mutex);
   if (internal::runtime.device.Get() != native) return;
-  internal::runtime.buffer.Reset();
-  internal::runtime.device.Reset();
+  internal::runtime.buffer.Swap(buffer);
+  internal::runtime.device.Swap(gone);
   internal::slot_free.store(false, std::memory_order_relaxed);
 }
 
