@@ -122,6 +122,7 @@ inline const Values RAYS_PRESET = {
     {"PathTracingBounces", 1.f},
     {"RayTracedReflections", 1.f},
     {"RayTracedReflectionSamples", 1.f},
+    {"RayTracedReflectionLimit", 0.f},  // every surface its own ray, NVIDIA's
     {"RayTracedReflectionReuse", 0.f},  // Off
     {"RayTracedWaterReflections", 1.f},
     {"RayTracedWaterSteady", 1.f},

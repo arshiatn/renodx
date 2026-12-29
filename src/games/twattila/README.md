@@ -215,6 +215,9 @@
   the game. (Not run in game.)
 - Changed (64-bit): NVIDIA's limit for single bright samples now holds the sun's and the sky's light in bounced light and rough reflections
   too (before: torches alone). Only at Ultra Performance does the light off sunlit white walls get a little darker. (Not run in game.)
+- Changed (64-bit): the same limit now holds the light that rough ray-traced reflections take from the picture. (Not run in game.)
+- New (64-bit): **Reflections on Rough Surfaces**: which surfaces get a reflection ray of their own. Every Surface (the default, as before), Medium
+  Rough or Smooth Only. The others show the sky there, dimmed by what stands around them: fewer rays, less exact. (Not run in game.)
 - Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground
   (Ray-Traced Shadow Softness), with ReSTIR PT too. (Not run in game.)
 - New (64-bit, on by default): **Fog on Reflected and Bounced Light**: the weather's haze also lies over what ray-traced water and armour

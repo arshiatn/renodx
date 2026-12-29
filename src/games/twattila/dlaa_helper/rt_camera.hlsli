@@ -60,6 +60,13 @@ cbuffer Paths : register(b3) {
   float4 jitter;        // how far this frame's picture is moved: xy render pixels (x right, y down), zw pixels x view depth
   float4 last_jitter;   // the frame before's
   float4 jitter_words;  // xy: the part of jitter.xy `view_projection` does not hold, zw: of last_jitter.xy `previous_view_projection`
+// Only in the builds that ask it: the row's size is in a build's bytes.
+#if defined(REFLECT_WHOLE_FORM) || defined(SHINE_FROM_BOUNCE) || defined(LATE_SURFACE)
+  float free_88;
+  float reflection_limit;  // the linear roughness from which on a pixel sends no reflection ray of its own (PastShineLimit); 0: none
+  uint shine_kept;         // 1: this frame's Light Bounce keeps its rays' shine (rt_path.hlsli shine_sample)
+  uint free_91;
+#endif
 #if defined(LATE_SURFACE)
   // Behind PathConstants, in the late request's own buffer (rt_d3d12.hpp Late): rt_positions' rows, then which surfaces.
   float4 late_unproject[4];

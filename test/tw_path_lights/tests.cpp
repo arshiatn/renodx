@@ -16,10 +16,10 @@
 //    d. T 0: the bytes of a build without the filter;
 //    e. the sun on what a path meets, and a torch beside it: each cut alone;
 //    f. a surface the screen shows: the sun by the screen's traced visibility. By hand 1581 +- 32 paths a frame meet one, so four frames.
-// g. The filter on what a rough reflection's ray takes whole from the screen (rt_path.hlsli SeenLightKept, REFLECT_SEEN_FIREFLY), in the
+// g. The filter on what a rough reflection's ray takes whole from the screen (rt_path.hlsli SeenLightKept), in the
 //    reflections' whole form: a floor and a wall of roughness 0.88, both on the screen with one light. Every texel min(1, T x K), K by its
 //    own ray (a second build stores its direction) with NVIDIA's density of the bounded cap, and the light's colour kept. A mirror, a request
-//    without the game's environment and a player's build keep every byte; T 0 too. The two routes of a request without the game's finished light
+//    without the game's environment and a build with CONTROL_REFLECT_NO_FIREFLY keep every byte; T 0 too. A player's build has it. The two routes of a request without the game's finished light
 //    (the prepared light, with the ambient put back or not) as well. The path's rays after the first go nowhere in these cells: a surface off
 //    the screen would hand on a second surface's light, cut at both rays' parts. That one has a cell of its own, by its bounds. The same for
 //    the game's sky, an even cube, where the floor has no wall: cut in every build, a player's too, and whole in a mirror. No fog in it. Then,
@@ -348,7 +348,7 @@ int main(int argc, char** argv) {
   // build.ps1's rt_reflect_one_whole and rt_reflect_one_whole_sharc; `seen`: with the filter on the screen's whole light.
   const auto reflection_of = [&](Build build, bool seen, const Files& changes = {}) {
     std::vector<std::string> defines = {"REFLECT_ONE_SAMPLE", "REFLECT", "REFLECT_WHOLE_FORM"};
-    if (seen) defines.emplace_back("REFLECT_SEEN_FIREFLY");
+    if (!seen) defines.emplace_back("CONTROL_REFLECT_NO_FIREFLY");
     return compiled(build, defines, changes);
   };
   const std::array<ComPtr<ID3D12Resource>, 3> cache = {gpu.Buffer(uint64_t{SHARC_ENTRIES} * 8), gpu.Buffer(uint64_t{SHARC_ENTRIES} * 16), gpu.Buffer(uint64_t{SHARC_ENTRIES} * 16)};
@@ -604,7 +604,7 @@ int main(int argc, char** argv) {
     }
     Report(other == 0, std::format("d: at a threshold of 0 {} texels are other than a build's without the filter", other));
   }
-  gpu::Pass player = reflection_of(Build::GRID, false);
+  gpu::Pass without_filter = reflection_of(Build::GRID, false);
   std::map<Build, gpu::Pass> seen;
   std::map<Build, gpu::Pass> ways;
   for (const Build build : {Build::GRID, Build::READER}) {
@@ -619,12 +619,11 @@ int main(int argc, char** argv) {
     report("g, a mirror", uncut(pass, pass, &hall, REFLECTION, 0.f));
     report("g, no environment in the rays", uncut(pass, pass, &hall, SHARE_REFLECTION, SHARE_ROUGHNESS));
   }
-  const auto players = [&](gpu::Pass* pass) { return uncut(pass, pass, &hall, REFLECTION, HALL_ROUGHNESS); };
   {
-    const Judged judged = players(&player);
-    Report(judged.passed, "g, a player's build: " + judged.text);
-    const Judged without = uncut(&seen.at(Build::GRID), &player, &hall, REFLECTION, HALL_ROUGHNESS, 0.f);
-    Report(without.passed, "g, a threshold of 0 against a player's build: " + without.text);
+    const Judged judged = uncut(&without_filter, &without_filter, &hall, REFLECTION, HALL_ROUGHNESS);
+    Report(judged.passed, "g, a build without it: " + judged.text);
+    const Judged without = uncut(&seen.at(Build::GRID), &without_filter, &hall, REFLECTION, HALL_ROUGHNESS, 0.f);
+    Report(without.passed, "g, a threshold of 0 against a build without it: " + without.text);
   }
   std::map<Build, gpu::Pass> toward_sky;
   for (const auto& [build, name] : names) {
@@ -712,7 +711,7 @@ int main(int argc, char** argv) {
   reflection_fault("a request without the environment is cut too", "g, no environment in the rays",
                    {{"rt_path.hlsli", {{"if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && path_place.cone", "if (path_place.cone"}}}},
                    [&](gpu::Pass* pass) { return uncut(pass, pass, &hall, SHARE_REFLECTION, SHARE_ROUGHNESS); });
-  reflection_fault("a player's build has it", "g, a player's build", {{"rt_path.hlsli", {{"#if defined(REFLECT_SEEN_FIREFLY) && defined(REFLECT_WHOLE_FORM)", "#if defined(REFLECT_WHOLE_FORM)"}}}}, players, Build::GRID, false);
+  reflection_fault("a player's build has it not", "g", {{"rt_path.hlsli", {{"#if !defined(CONTROL_REFLECT_NO_FIREFLY) && defined(REFLECT_WHOLE_FORM)", "#if defined(REFLECT_SEEN_FIREFLY) && defined(REFLECT_WHOLE_FORM)"}}}}, g);
   const auto sky = [&](gpu::Pass* pass) { return rough_reflection(pass, &toward_sky.at(Build::GRID), &open_floor); };
   reflection_fault("the sky a rough reflection meets is not cut", "g, the sky",
                    {{"rt_path.hlsli", {{"        if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n", ""}}}}, sky, Build::GRID, false);

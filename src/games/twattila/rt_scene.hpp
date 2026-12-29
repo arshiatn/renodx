@@ -243,6 +243,9 @@ struct Sliders {
   float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts)
+  float reflection_limit = 0.f;     // Reflections on Rough Surfaces: 0 Every Surface, 1 Medium Rough, 2 Smooth Only (REFLECTION_LIMITS)
+  float reflection_limit_test = 0.f;  // Reflection Ray Limit (Test), over that row: the linear roughness from which on no surface gets a ray of its own; 0: none
+  float reflection_faint = 0.f;     // Skip Faint Reflections (Test): 0 off, 1 RTX Remix's rule, 2 NRD-Sample's share
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
 };
@@ -309,6 +312,10 @@ inline bool PathsBringSky(const Sliders& sliders) {
 inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_reconstruction) {
   return internal::unified_installed && sliders.unified != 0.f && path_ambient && HelperDenoises(sliders, ray_reconstruction);
 }
+
+// The linear roughness from which on a surface sends no reflection ray of its own, by the row Reflections on Rough Surfaces; 0: none [NV: NVIDIA's
+// Unreal Engine 4 ray tracing guide .6; Omniverse RTX Real-Time 2.0 .3].
+inline constexpr std::array<float, 3> REFLECTION_LIMITS = {0.f, 0.6f, 0.3f};
 
 // `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
 // trace for them, so they keep ray tracing off).
@@ -422,6 +429,12 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflection_squared_lobe = internal::whole_ready.load(std::memory_order_relaxed),
       .reflection_graze = sliders.reflection_graze != 0.f && !reflections_unified,
       .reflection_material = sliders.reflection_material == 0.f,
+      .reflection_limit = (reflections_unified || internal::host.ground_colour.empty())
+                              ? 0u
+                              : static_cast<uint32_t>(std::lround(((sliders.reflection_limit_test > 0.f) ? std::min(sliders.reflection_limit_test, 1.f)
+                                                                                                         : REFLECTION_LIMITS[static_cast<size_t>(std::clamp(sliders.reflection_limit, 0.f, 2.f))])
+                                                                  * 255.f)),
+      .reflection_faint = static_cast<uint32_t>(std::clamp(sliders.reflection_faint, 0.f, 2.f)),
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
       // its paths know no other torch light [NV: RTXDI FullSample App/SceneRenderer.cpp:1476: every light, every frame].
@@ -554,7 +567,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->fog_sky = !internal::host.fog_numbers.empty() && (aa->whole_reflections || (settings.light_bounce && settings.reflection_fog));
   aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;
   if (aa->whole_reflections && settings.reflection_squared_lobe) {
-    aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
+    constexpr std::array NVIDIA_MARKS = {anti_aliasing::SHINE_MARKS_NVIDIA, anti_aliasing::SHINE_MARKS_FAINT, anti_aliasing::SHINE_MARKS_SHARE};
+    aa->shine_marks = (settings.reflection_material ? NVIDIA_MARKS[settings.reflection_faint] : anti_aliasing::SHINE_MARKS_GAME);
   }
   const bool unified_nrd = settings.nrd && settings.unified;  // by the rows alone, as trace_guides
   aa->torch_di = settings.torch_di && settings.local_lights;
@@ -711,6 +725,48 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
     native->PSGetShaderResources(4, 1, environment.GetAddressOf());
     native->PSGetShaderResources(6, 1, light_buffer.GetAddressOf());
     native->PSGetShaderResources(8, 1, depth_stencil.GetAddressOf());
+    // The colour of the ground under the horizon into the sun texture, for the reflections past Settings::reflection_limit (rt_ground.cs_5_0.hlsl):
+    // of the map this pass is about to read, bound with its lighting buffer. Once a frame, in front of the frame's one request (Reflections).
+    {
+      auto& runtime = internal::runtime;
+      const std::unique_lock lock(runtime.mutex);
+      const auto& bridge = dlaa_bridge::bridge;
+      auto& objects = runtime.objects;
+      const bool asked = runtime.settings.reflections && runtime.settings.reflection_limit != 0 && bridge.ray_tracing && bridge.rt_sun.uav
+                         && runtime.traced_frame == runtime.frame && runtime.reflected_frame != runtime.frame;
+      if (asked && !objects.ground_colour_shader) {
+        ComPtr<ID3D11Device> device;
+        native->GetDevice(device.GetAddressOf());
+        device->CreateComputeShader(internal::host.ground_colour.data(), internal::host.ground_colour.size(), nullptr, objects.ground_colour_shader.GetAddressOf());
+      }
+      if (asked && objects.ground_colour_shader) {
+        ComPtr<ID3D11Buffer> lighting;
+        ComPtr<ID3D11ShaderResourceView> map;
+        native->PSGetConstantBuffers(1, 1, lighting.GetAddressOf());
+        native->PSGetShaderResources(5, 1, map.GetAddressOf());
+        D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+        if (map) map->GetDesc(&view);
+        if (!lighting || view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
+          map.Reset();  // the shader then marks it as missing
+          if (!std::exchange(runtime.ground_missing_logged, true)) {
+            renodx::utils::log::w("[Total War] Ray-traced reflections: the game's map from above is missing: rough surfaces reflect the sky alone.");
+          }
+        }
+        const internal::ComputeState kept(native);  // the shader, b0, t0, t1, u0, u1
+        ComPtr<ID3D11Buffer> game_third;
+        ComPtr<ID3D11ShaderResourceView> game_seventh;
+        native->CSGetConstantBuffers(2, 1, game_third.GetAddressOf());
+        native->CSGetShaderResources(6, 1, game_seventh.GetAddressOf());
+        dlaa_bridge::BeforeSharedWrites(native);
+        native->CSSetConstantBuffers(2, 1, lighting.GetAddressOf());
+        native->CSSetShaderResources(6, 1, map.GetAddressOf());
+        native->CSSetUnorderedAccessViews(0, 1, bridge.rt_sun.uav.GetAddressOf(), nullptr);
+        native->CSSetShader(objects.ground_colour_shader.Get(), nullptr, 0);
+        native->Dispatch(1, 1, 1);
+        native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
+        native->CSSetShaderResources(6, 1, game_seventh.GetAddressOf());
+      }
+    }
   }
   const bool reflected = BindReflections(cmd_list, false, true, depth_stencil.Get(), light_buffer.Get(), environment.Get());
   bool water_traced = false;
@@ -4298,6 +4354,51 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                        "Game's Look: the game's own brightness.",
             .labels = {"NVIDIA", "Game's Look"},
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_visible = internal::WholeReflections,
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedReflectionLimit",
+            .binding = &sliders->reflection_limit,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Reflections on Rough Surfaces",
+            .section = section,
+            .tooltip = "Which surfaces get a reflection ray of their own. Every Surface is NVIDIA's.\n"
+                       "The others show the sky there, dimmed by what stands around them: fewer rays, less exact.",
+            .labels = {"Every Surface", "Medium Rough", "Smooth Only"},
+            .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_visible = [] { return !internal::host.ground_colour.empty(); },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedReflectionLimitTest",
+            .binding = &sliders->reflection_limit_test,
+            .default_value = 0.f,
+            .label = "Reflection Ray Limit (Test)",
+            .section = section,
+            .tooltip = "From this roughness on a surface gets no reflection ray of its own: the sky, dimmed by what stands around it.\n"
+                       "0: every surface gets one.",
+            .min = 0.f,
+            .max = 1.f,
+            .format = "%.2f",
+            .is_enabled = [sliders, aa] {
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && !SettingsOf(*sliders, *aa, 1.f).reflections_unified;
+            },
+            .is_visible = [] { return !internal::host.ground_colour.empty(); },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedReflectionFaint",
+            .binding = &sliders->reflection_faint,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Skip Faint Reflections (Test)",
+            .section = section,
+            .tooltip = "No reflection ray where a surface reflects next to nothing: faster, that little shine is lost.",
+            .labels = {"Off", "RTX Remix's Rule", "NRD Sample's Rule"},
+            // The unified paths under Ray Reconstruction bring the shine without the marks (dlaa_helper/rt_path.hlsli ReflectPixel).
+            .is_enabled = [sliders, aa] {
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->reflection_material == 0.f
+                     && !SettingsOf(*sliders, *aa, 1.f).reflections_unified;
+            },
             .is_visible = internal::WholeReflections,
         },
         new renodx::utils::settings::Setting{

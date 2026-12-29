@@ -471,8 +471,8 @@ $mutants = @(
      Edit = '.environment_size = (sky_sent && tw_unified_mutant != (shine ? 171 : 205)) ? runtime.environment_side : ((haze && tw_unified_mutant != 222) ? runtime.fog_sky_size : 0u),' },
   @{ N = 172; Gate = 33; File = 'rt_core.hpp'; What = 'without the count of its copies'; Anchor = '.environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,'
      Edit = '.environment_count = ((sky_sent && tw_unified_mutant != 172) || (haze && !sky_sent && tw_unified_mutant != 223)) ? runtime.environment_count : 0u,' },
-  @{ N = 173; Gate = 33; File = 'rt_core.hpp'; What = 'asked behind reflections that were not whole'; Anchor = '&& runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture'
-     Edit = '&& (runtime.reflect_whole || tw_unified_mutant == 173) && (runtime.reflected_frame + 1 >= runtime.frame || tw_unified_mutant == 174) && (bridge.specular_f0.texture || tw_unified_mutant == 175)' },
+  @{ N = 173; Gate = 33; File = 'rt_core.hpp'; What = 'asked behind reflections that were not whole'; Anchor = 'const bool whole_stands = runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture'
+     Edit = 'const bool whole_stands = (runtime.reflect_whole || tw_unified_mutant == 173) && (runtime.reflected_frame + 1 >= runtime.frame || tw_unified_mutant == 174) && (bridge.specular_f0.texture || tw_unified_mutant == 175)' },
   # 174 and 175: their edit is mutant 173's line.
   @{ N = 174; Gate = 33; File = 'rt_core.hpp'; What = 'asked though last frame had no reflection pass'; Anchor = 'const bool shine = runtime.settings.reflections_unified'
      Edit = 'const bool shine = runtime.settings.reflections_unified' },
@@ -524,6 +524,11 @@ $mutants = @(
      Edit = '(shine || tw_unified_mutant != 191)' },
   @{ N = 192; Gate = 33; File = 'rt_core.hpp'; What = 'NVIDIA''s material at Game''s Look'; Anchor = '(runtime.settings.reflection_material || tw_unified_mutant == 192)'
      Edit = '(runtime.settings.reflection_material || tw_unified_mutant == 192)' },
+  @{ N = 267; Gate = 21; File = 'rt_scene.hpp'; What = 'faint reflections skipped with the game''s look'; Anchor = '(settings.reflection_material ? NVIDIA_MARKS[settings.reflection_faint] : anti_aliasing::SHINE_MARKS_GAME)'
+     Edit = '((settings.reflection_material || (tw_unified_mutant == 267 && settings.reflection_faint != 0u)) ? NVIDIA_MARKS[tw_unified_mutant == 268 ? 0u : settings.reflection_faint] : anti_aliasing::SHINE_MARKS_GAME)' },
+  # 268's edit is mutant 267's line.
+  @{ N = 268; Gate = 21; File = 'rt_scene.hpp'; What = 'Skip Faint Reflections does nothing'; Anchor = '[tw_unified_mutant == 268 ? 0u : settings.reflection_faint]'
+     Edit = '[tw_unified_mutant == 268 ? 0u : settings.reflection_faint]' },
   @{ N = 193; Gate = 33; File = 'rt_core.hpp'; What = 'the haze with its row off'; Anchor = '(runtime.settings.reflection_fog || tw_unified_mutant == 193)'
      Edit = '(runtime.settings.reflection_fog || tw_unified_mutant == 193)' },
   @{ N = 194; Gate = 34; File = 'graphics_page.hpp'; What = 'rows the shared paths never read'; Anchor = 'return rays() && !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified; };'
@@ -649,7 +654,15 @@ $mutants = @(
      Edit = 'return TorchListsAct(b, ray_reconstruction() && (tw_unified_mutant == 333 || !dlaa_bridge::bridge.rr_refused), unified_on());' },
   @{ N = 331; Gate = 7; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Keep Last Frame''s Scene grey where Ray Reconstruction was refused'
      Anchor = '.is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on()); },'
-     Edit = '.is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction() && (tw_unified_mutant == 331 || !dlaa_bridge::bridge.rr_refused), unified_on()); },' }
+     Edit = '.is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction() && (tw_unified_mutant == 331 || !dlaa_bridge::bridge.rr_refused), unified_on()); },' },
+  @{ N = 263; Gate = 40; File = 'graphics_page.hpp'; What = 'the limit''s row under the shared paths'; Anchor = '.match = "RayTracedReflectionLimit", .section = section, .shown = own_rays'
+     Edit = '.match = "RayTracedReflectionLimit", .section = section, .shown = [rays, own_rays] { return (tw_unified_mutant == 263) ? rays() : own_rays(); }' }
+  @{ N = 264; Gate = 40; File = 'rt_scene.hpp'; What = 'the limit sent under the shared paths'; Anchor = '.reflection_limit = (reflections_unified ||'
+     Edit = '.reflection_limit = ((reflections_unified && tw_unified_mutant != 264) ||' }
+  @{ N = 265; Gate = 40; File = 'rt_core.hpp'; What = 'the bounce''s limit at the game''s look'; Anchor = '&& runtime.settings.reflection_squared_lobe && runtime.settings.reflection_material)'
+     Edit = '&& runtime.settings.reflection_squared_lobe && (runtime.settings.reflection_material || tw_unified_mutant == 265))' }
+  @{ N = 266; Gate = 40; File = 'rt_scene.hpp'; What = 'the tester''s limit left out'; Anchor = '((sliders.reflection_limit_test > 0.f) ?'
+     Edit = '((sliders.reflection_limit_test > 0.f && tw_unified_mutant != 266) ?' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'

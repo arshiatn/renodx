@@ -177,6 +177,8 @@ static std::span<const uint8_t> depth_change_shader = {};
 constexpr uint32_t SHINE_MARKS_NONE = 0;
 constexpr uint32_t SHINE_MARKS_NVIDIA = 1;  // no F0
 constexpr uint32_t SHINE_MARKS_GAME = 2;    // the game's own factor is 0
+constexpr uint32_t SHINE_MARKS_FAINT = 3;   // no F0, or a shine of at most 1 %
+constexpr uint32_t SHINE_MARKS_SHARE = 4;   // no F0, or a shine under 0.5 % of all the surface reflects
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
 constexpr uint32_t WATER_GUIDE_NVIDIA = 0;
 constexpr uint32_t WATER_GUIDE_CONSTANT = 1;

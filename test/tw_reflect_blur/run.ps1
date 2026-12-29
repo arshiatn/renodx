@@ -23,13 +23,20 @@
 #     pixel's fourth channel today's + 8 exactly where, for 1, reflectance or (off the skin) the specular colour is 0 in all channels,
 #     for 2, the game's own second blur (0x81D33CEF, no occlusion) gives a reflection of 1 nothing in all channels; the normals
 #     unchanged; with 0 today's. The F0 texture: (reflectance x the colour, on skin x 1) ^ (1 / 2.2) within 1/255, alpha 1 on water alone.
+#  B8 (commit 1 of the roughness limit, RTX Remix's 1 % rule) B7's bars on dull surfaces (reflectance 0 to 24 / 255, some sky) with g_shine_marks 3 and 4
+#     besides: + 8 also where, for 3, the larger of the specular albedo and of the Fresnel at the view is at most 0.01, for 4 the shine's share of the
+#     reflectance is under 0.005, both by a formula written apart in the test, a pixel within 0.2 % of the limit left out (at most 1 % of them); never on
+#     the sky or water; skin with a black mask keeps its ray where it shines. Every other guide (both albedos, F0, roughness, hit distance), in B7 too,
+#     byte for byte what the shader without the two rules writes. NVIDIA room: none (tools\nvsdk\nv_rooms has light and pictures, no G-buffer of a game).
 #  A half-size texel stands for the render pixel its reflection was made for (reflection_pixel.hlsli, 12-22).
 #  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size X's mark and light read at pixel 2t + 1; the half-size Y without its Fresnel, and with the occlusion
 #  on the rays' light; each Y's traced light without the factor; b10.y, g_flags, the mark, the water flag and the holes ignored
 #  (each shader); B6 (each shader): the mark of 2 asked after b10.z 2, its form's number the centre's, b10.y read without its bits,
 #  the game's factor (X: the light itself, not 0) on the light that holds its material, and the mark taken on water that keeps the game's own; the copy with one face for all, without its side test, with an alpha of always 1, and with the first face's cover in all, the fog's cube without its block, with the block's first texel alone,
 #  over the reflections' own slices, and refused when it is smaller; B7: red alone, F0 in place of the
-#  specular colour under the game's look, F0 without its power, water's alpha left 0, a sheet without its mark.
+#  specular colour under the game's look, F0 without its power, water's alpha left 0, a sheet without its mark; B8: the specular albedo
+#  asked alone, a limit of 0.001, a Fresnel that ends at 1, alpha in place of the roughness, a share of 0.05, the matte colour not squared, the specular albedo
+#  0 where faint, F0 read twice (told, not judged: the driver's rounding), skin asked for NVIDIA's 1 alone, the sky marked, water's -1 with 1 alone.
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
 # -OutDir (so no build slot is held while the run waits for the GPU), refused if a source changed since. The run holds a shared
@@ -45,7 +52,7 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 . (Join-Path $PSScriptRoot '..\source_stamp.ps1')
 $stamp = Join-Path $testBuild 'sources.txt'
 $sources = @($PSCommandPath, (Join-Path $PSScriptRoot 'tests.cpp'), (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl'), (Join-Path $twattila 'reflection_pixel.hlsli')) +
-    ('aa_rr_guides.cs_5_0.hlsl', 'aa_rr_guides_models.cs_5_0.hlsl', 'material_id.hlsli', 'rt_reflection.hlsli', 'rt_reflection_blur.hlsli' | ForEach-Object { Join-Path $twattila $_ }) +
+    ('aa_rr_guides.cs_5_0.hlsl', 'aa_rr_guides_models.cs_5_0.hlsl', 'material_id.hlsli', 'rr_specular.hlsli', 'rt_reflection.hlsli', 'rt_reflection_blur.hlsli' | ForEach-Object { Join-Path $twattila $_ }) +
     (Get-ChildItem -LiteralPath (Join-Path $twattila 'shaders') -Filter 'reflections_blur_*.hlsl').FullName
 
 if ($RunOnly) {
@@ -121,10 +128,22 @@ $guides = & $read (Join-Path $twattila 'aa_rr_guides.cs_5_0.hlsl')
 Build-Shader 'guides' 'cs_5_0' $models
 $guideFaults = [ordered]@{
   red = @('any(material.rgb > 0.f)', 'any(material.rrr > 0.f)')
-  f0 = @('(skin && g_shine_marks == SHINE_MARKS_NVIDIA)', 'skin')
+  f0 = @('(skin && g_shine_marks != SHINE_MARKS_GAME)', 'skin')
   gamma = @('pow(max(colour.a, 0.f), 1.f / 2.2f) * pow(max(skin ? (float3)1.f : material.rgb, 0.f), 1.f / 2.2f)', 'f0')
   water = @('water ? 1.f : 0.f);', '0.f);')
   sheet = @('(MaterialIsSheet(game_stencil[id.xy].g) ? GUIDE_SHEET : 0.f) + ', '')
+  plain = @('(!shines || faint)', '!shines')  # no fault: B7's and B8's own measure of the other guides
+  faint_albedo = @('max(shine, fresnel) <= 0.01f', 'shine <= 0.01f')
+  faint_limit = @('max(shine, fresnel) <= 0.01f', 'max(shine, fresnel) <= 0.001f')
+  faint_far = @('(saturate((50.f * colour.a) * tint.g) - head_on)', '(1.f - head_on)')
+  faint_alpha = @('const float shine = dot(specular, luminance);', 'const float shine = dot(RrSpecularAlbedo(colour.a * tint, linear_roughness * linear_roughness, n_dot_v), luminance);')
+  share_limit = @('0.005f * (shine', '0.05f * (shine')
+  share_matte = @('dot(diffuse, luminance)', 'dot(colour.rgb, luminance)')
+  albedo_dark = @('(shine + dot(diffuse, luminance)));', "(shine + dot(diffuse, luminance)));`n  if (faint) specular_albedo[id.xy] = 0.f;")
+  f0_twice = @('colour.a * dot(tint, luminance)', 'dot(f0, luminance)')
+  skin = @('(skin && g_shine_marks != SHINE_MARKS_GAME)', '(skin && g_shine_marks == 1u)')
+  sky = @('!sky && (!shines', '(!shines')
+  water_left = @('(g_shine_marks != 0u && water)', '(g_shine_marks == 1u && water)')
 }
 foreach ($fault in $guideFaults.Keys) {
   Build-Shader "guides.$fault" 'cs_5_0' (Edit-Once $models '#include "./aa_rr_guides.cs_5_0.hlsl"' (Edit-Once $guides $guideFaults[$fault][0] $guideFaults[$fault][1]))
@@ -147,7 +166,7 @@ if ($CompileOnly) {
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_reflect_blur (GPU)' -Kind shared -SettleS 0 -Lock $Lock -NeedVramGb 3 -NeedRamGb 2
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_reflect_blur (GPU)' -Kind shared -SettleS 0 -Lock $Lock -NeedVramGb 3 -NeedRamGb 5
 }
 try {
   & (Join-Path $testBuild 'reflect_blur.exe') $GameShaders $testBuild | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')

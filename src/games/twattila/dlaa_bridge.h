@@ -77,7 +77,8 @@ namespace twattila::dlaa_bridge {
 // v100 (R-2402): the HUD's own opacity for frame generation, at the block's end (fg_hud_alpha).
 // v101 to v104: no block has them (other branches' numbers).
 // v105 (R-2987): the corners' values of meshes that stand in the scene without them, at the block's end (rt_added_corners).
-constexpr uint32_t VERSION = 105;
+// v106 (no bytes, R-2757): from which roughness on a surface gets no reflection ray of its own (RT_REFLECTION_LIMIT_SHIFT).
+constexpr uint32_t VERSION = 106;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -90,6 +91,7 @@ constexpr uint32_t MOVING_VERSION = 94;  // its own landing's number; a later on
 constexpr uint32_t FG_HUD_ALPHA_VERSION = 100;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t ADDED_CORNERS_VERSION = 105;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_FOG_MARCH_VERSION = 90;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_REFLECTION_LIMIT_VERSION = 106;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RR_LAST_GUIDES_VERSION = 96;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -893,6 +895,10 @@ constexpr uint32_t RT_REFLECTION_OCCLUSION_NORMAL = 16384;
 // The shine is NVIDIA's material whole: its light comes with the Fresnel in it (`rt_reflection`'s alpha 2), so the game's reflection
 // pass multiplies no strength of its own on. Without it the light is the game's to multiply.
 constexpr uint32_t RT_REFLECTION_MATERIAL = 4096;
+// Bits 16 to 23, with RT_REFLECTION_WHOLE and Squared Lobe: the linear roughness x 255 from which on a surface sends no reflection ray of
+// its own (0: every surface sends one, as with older helpers) [NV: RTXPT IntroSample traces every surface; Omniverse RT 2.0 ends at 0.3, UE
+// 4's RTX guide at 0.6]. In a bounce request: the reflections of the last frame were whole, and this frame's will ask the same.
+constexpr uint32_t RT_REFLECTION_LIMIT_SHIFT = 16;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (helpers before R-854
 // counted other particles then).

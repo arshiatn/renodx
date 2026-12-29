@@ -207,6 +207,8 @@ struct Settings {
   bool reflection_fog = false;
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   bool reflection_material = true;  // Shine on Rough Surfaces: NVIDIA's (dlaa_bridge.h RT_REFLECTION_MATERIAL), else the game's look
+  uint32_t reflection_limit = 0;    // dlaa_bridge.h RT_REFLECTION_LIMIT_SHIFT's number, 0 where the paths bring the shine
+  uint32_t reflection_faint = 0;    // Skip Faint Reflections (Test), with NVIDIA's shine: anti_aliasing.hpp SHINE_MARKS_NVIDIA, _FAINT, _SHARE
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
   // nearest and brightest go with the trace; their lit bits and positions for the light draws: BindLocalLights. At most
   // `light_count` of them (v31: up to RT_ALL_LIGHTS, each 8 x 8 tile its own RT_MAX_LIGHTS), those within `light_range`
@@ -747,6 +749,9 @@ struct Host {
   // Empty: OnFogDraw writes nothing.
   std::span<const uint8_t> fog_numbers;
   const float* fog_strength = nullptr;
+  // rt_ground's code: the colour of the ground under the horizon, for the reflections without a ray of their own (Settings::reflection_limit).
+  // Empty: the sky there alone, and no such limit.
+  std::span<const uint8_t> ground_colour;
   // The game's fog shader reads the fog march (rt_fog.hlsli TWATTILA_FOG_MARCH): the Fog Light row, and b10 at the fog's draws.
   bool fog_march = false;
   // A row (0: off) for placed draws in a clip-space game; off, they are captured every frame. Null: always placed.
@@ -1206,6 +1211,7 @@ struct DeviceObjects {
   ID3D11Resource* fog_sky_resource = nullptr;            // held by `fog_sky_faces` (null without it)
   uint32_t fog_sky_side = 0;                             // its faces' side
   ComPtr<ID3D11ComputeShader> light_copy_shader;  // Host::light_copy's, made at its first R16G16B16A16F light buffer
+  ComPtr<ID3D11ComputeShader> ground_colour_shader;  // Host::ground_colour's, made at the first pass that asks a limit
   ComPtr<ID3D11ComputeShader> fog_numbers_shader;  // Host::fog_numbers', made at its first fog draw
   ComPtr<ID3D11Texture2D> combined;
   ComPtr<ID3D11ShaderResourceView> combined_srv;
@@ -2066,6 +2072,7 @@ struct Runtime {
   std::chrono::steady_clock::time_point sky_cover_missing = {};  // a battle's fog, and no cover for its sky: since then
   std::string_view whole_missing;         // what the last frame's whole reflections lacked, as logged
   bool light_copy_logged = false;
+  bool ground_missing_logged = false;
   bool light_missing_logged = false;
   // Path-Traced Ambient: on once the paths ran PATH_AMBIENT_FRAMES in a row with the game's ambient (the helper learns
   // the scale from its ambient cube to the screen's light meanwhile), the paths' frames so far.
@@ -8091,9 +8098,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   sky_picture_missing.store(runtime.settings.sky_picture && runtime.path_ambient_on && !sky_picture, std::memory_order_relaxed);
   // The shine in the paths, only behind a frame whose reflections were whole: its pass then shows this light and the cube is its copy (without
   // NVIDIA's Sky Light above this frame's comes later). Without that pass the shine would be missing from the picture.
-  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing
-                     && runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
-                     && host.lobe_roughness_guide && host.guides_written();
+  const bool whole_stands = runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
+                            && host.lobe_roughness_guide && host.guides_written();
+  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing && whole_stands;
   // The haze on every path (dlaa_helper/rt_path.hlsli FogBetween), whoever denoises it, with the reflections off too: the numbers of the last
   // frame's fog draw, for the game draws its fog after this, and the fog's cube as it was copied last: with NVIDIA's Sky Light just above. Beside
   // the shine or that sky, whose cube comes in the same texture, only at that one's side.
@@ -8167,7 +8174,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
 #endif
                                  )
                           : 0u,
-      .reflection_flags = shine ? (dlaa_bridge::RT_SHINE_IN_PATHS | (runtime.settings.reflection_material ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)) : 0u,
+      .reflection_flags = (shine ? (dlaa_bridge::RT_SHINE_IN_PATHS | (runtime.settings.reflection_material ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)) : 0u)
+                          // The reflections that follow leave the rough surfaces to this request's rays, where the helper can.
+                          | ((whole_stands && runtime.settings.reflections && runtime.settings.reflection_squared_lobe && runtime.settings.reflection_material)
+                                 ? (runtime.settings.reflection_limit << dlaa_bridge::RT_REFLECTION_LIMIT_SHIFT) : 0u),
       .environment_size = sky_sent ? runtime.environment_side : (haze ? runtime.fog_sky_size : 0u),
       .environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,
       .strength = draw.strength,
@@ -8724,7 +8734,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                             | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
                             | (internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)
                             | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u)
-                            | (whole ? dlaa_bridge::RT_REFLECTION_WHOLE : 0u)
+                            | (whole ? (dlaa_bridge::RT_REFLECTION_WHOLE | (runtime.settings.reflection_limit << dlaa_bridge::RT_REFLECTION_LIMIT_SHIFT)) : 0u)
                             | ((whole && runtime.settings.reflection_material && bridge.specular_f0.texture) ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)
                             | ((runtime.settings.far_water && runtime.water_traced && internal::water_lobe_written != nullptr && internal::water_lobe_written(runtime.frame))
                                    ? dlaa_bridge::RT_REFLECTION_WATER_LOBE

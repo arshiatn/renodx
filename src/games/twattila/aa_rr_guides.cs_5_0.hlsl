@@ -67,7 +67,9 @@ static const float WATER_F0 = 0.02f;
 static const float WATER_CONSTANT = 5.f / 255.f;
 static const uint WATER_GUIDE_CONSTANT = 1u;  // anti_aliasing.hpp WATER_GUIDE_*
 #if defined(TW_RR_MODELS)
-static const uint SHINE_MARKS_NVIDIA = 1u;  // anti_aliasing.hpp SHINE_MARKS_*
+static const uint SHINE_MARKS_GAME = 2u;   // anti_aliasing.hpp SHINE_MARKS_*
+static const uint SHINE_MARKS_FAINT = 3u;  // as NVIDIA's, and no ray for a shine of at most 1 %
+static const uint SHINE_MARKS_SHARE = 4u;  // as NVIDIA's, and none for one under 0.5 % of all the surface reflects
 #endif
 #ifdef TW_RR_LATE
 static const uint LATE_BED = 1u;         // anti_aliasing.hpp LATE_*
@@ -327,9 +329,22 @@ void main(uint3 id : SV_DispatchThreadID)
   // For the whole reflections: water, whose rays keep its own normal, and what does not shine, in any channel: without F0 for NVIDIA's
   // material, without the factor of the game's second blur for its look. That factor (reflectance + a share of at least 0 of the way up
   // to saturate(60 x reflectance), x the specular colour, on skin too) is 0 only where one of the two is.
-  const bool shines = colour.a > 0.f && ((skin && g_shine_marks == SHINE_MARKS_NVIDIA) || any(material.rgb > 0.f));
+  const bool shines = colour.a > 0.f && ((skin && g_shine_marks != SHINE_MARKS_GAME) || any(material.rgb > 0.f));
+  // SHINE_MARKS_FAINT: the larger of the specular albedo and of the material's Fresnel at the view, luminances, at most 0.01 [NV: RTX Remix
+  // opaque_surface_material_interaction.slangh:1326-1337, rtx_options.h:816]. The Fresnel's far end is the material's own (material_shine.hlsli
+  // MaterialShineFresnel), not Remix's 1, and the albedo's bias falls with it, where Remix keeps it (brdf.slangh:717-724) [OURS OP-641: the ray's
+  // light is multiplied by that Fresnel]. SHINE_MARKS_SHARE: the shine's share of the reflectance
+  // under 0.005 [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:499-511]; its own program draws such a shine all the same (:521 holds the matte
+  // lobe's chance at 0.75). Not from f0 (the note above `coded_f0`: test/tw_trace_guides T5).
+  const float3 luminance = float3(0.2126f, 0.7152f, 0.0722f);
+  const float3 tint = skin ? (float3)1.f : material.rgb;
+  const float head_on = colour.a * dot(tint, luminance);
+  const float fresnel = head_on + (saturate((50.f * colour.a) * tint.g) - head_on) * pow(max(1.f - saturate(n_dot_v), 0.f), 5.f);
+  const float shine = dot(specular, luminance);
+  const bool faint = (g_shine_marks == SHINE_MARKS_FAINT && max(shine, fresnel) <= 0.01f)
+                     || (g_shine_marks == SHINE_MARKS_SHARE && shine < 0.005f * (shine + dot(diffuse, luminance)));
   const float marks = MaterialId(game_stencil[id.xy].g) + (MaterialIsSheet(game_stencil[id.xy].g) ? GUIDE_SHEET : 0.f) + (sun_lit_skin ? GUIDE_LIT_BEHIND : 0.f)
-                      + ((g_shine_marks != 0u && !sky && !shines) ? NO_SHINE_MARK : 0.f);
+                      + ((g_shine_marks != 0u && !sky && (!shines || faint)) ? NO_SHINE_MARK : 0.f);
   normals[id.xy] = float4(guide_normal, (g_shine_marks != 0u && water) ? -1.f : marks);
 #else
   normals[id.xy] = float4(world_normal, 0.f);
