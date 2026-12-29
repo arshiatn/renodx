@@ -28,8 +28,8 @@ $mutants = @(
      Edit = '| ((di_ask || unified_ask || tw_unified_mutant != 2) && camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET' },
   @{ N = 169; Gate = 0; File = 'rt_core.hpp'; What = 'the cut not told to the frame''s other requests'; Anchor = 'camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_SCENE_RESET'
      Edit = '(camera_cut::untold_cut.load(std::memory_order_relaxed) && tw_unified_mutant != 169) ? dlaa_bridge::RT_SCENE_RESET' },
-  @{ N = 290; Gate = 0; File = 'rt_core.hpp'; What = 'Torch Lists told to the mode, whose torches RTXDI picks'; Anchor = '((runtime.settings.unified && (unified_ask || UnifiedExpected()))'
-     Edit = '((runtime.settings.unified && (unified_ask || UnifiedExpected()) && tw_unified_mutant != 290)' },
+  @{ N = 332; Gate = 0; File = 'rt_core.hpp'; What = 'Torch Lists told to the mode, whose torches RTXDI picks'; Anchor = '((runtime.settings.unified && (unified_ask || UnifiedExpected()))'
+     Edit = '((runtime.settings.unified && (unified_ask || UnifiedExpected()) && tw_unified_mutant != 332)' },
   @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || sky_starts);'
      Edit = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || (sky_starts && tw_unified_mutant != 3));' },
   @{ N = 4; Gate = 2; File = 'rt_core.hpp'; What = 'the sky without the game''s cube'; Anchor = '(runtime.settings.path_kept_cube || runtime.settings.unified)'
