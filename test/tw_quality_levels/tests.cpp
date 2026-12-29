@@ -718,11 +718,11 @@ static bool SavedLevels() {
   // One row by hand: nothing is written, the number stays.
   old_start([&](const Game& game) {
     low(game);
-    game.Set(BALANCED, 0.f);
+    game.Set(BALANCED, 2.f);
   });
   {
     const auto game = new_start();
-    EXPECT(level(*game) == (std::pair<int, int>{LEVEL_LOW, 1}) && game->Value(BALANCED) == 0.f && game->Value(BOUNCES) == 1.f && game->Value(JOINED) == 0.f);
+    EXPECT(level(*game) == (std::pair<int, int>{LEVEL_LOW, 1}) && game->Value(BALANCED) == 2.f && game->Value(BOUNCES) == 1.f && game->Value(JOINED) == 0.f);
     EXPECT(game->Shown() == "Custom");
   }
   // A settings file that names the joined row, at its default too: it stays.

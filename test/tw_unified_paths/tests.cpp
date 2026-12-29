@@ -2358,6 +2358,10 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
   const auto nvidias = [&](const FrameOut& out) {
     return form(out) == 2u && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies + 1 && out.copied == 1u && !out.missing && out.textures;
   };
+  // The reflections' pass asks with Reflections off too: for their occlusion alone. Beside whole reflections nobody asks for it.
+  const auto asked_for = [](const FrameOut& out, uint32_t wanted) {
+    return out.reflections && (out.reflections->paths & (bridge_api::RT_REFLECTIONS | bridge_api::RT_SPECULAR_OCCLUSION)) == wanted;
+  };
   const auto passes = [&]() -> bool {
     core::internal::whole_ready.store(false);
     core::internal::runtime.sky_cube_refused = {UINT32_MAX, 0};
@@ -2377,8 +2381,8 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
       EXPECT(new_slices());
       for (int again = 0; again < 4; ++again) {
         const FrameOut out = frame(BATTLE);
-        EXPECT(nvidias(out) && out.reflections.has_value() == reflections);
-        EXPECT(!reflections || out.reflections->cube == SIDE || again == 0);
+        EXPECT(nvidias(out) && (reflections || asked_for(out, bridge_api::RT_SPECULAR_OCCLUSION)));
+        EXPECT(!reflections || (asked_for(out, bridge_api::RT_REFLECTIONS) && out.reflections->cube == SIDE) || again == 0);
       }
       // The game's Screen Space Reflections off: no reflection pass.
       for (int again = 0; again < 3; ++again) {
@@ -2395,7 +2399,8 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
       frame(CAMPAIGN);
       const FrameOut on_map = frame(CAMPAIGN);
       EXPECT(games_look(on_map, true) && on_map.copied == reflections);
-      EXPECT(on_map.reflections.has_value() == reflections && (!reflections || on_map.reflections->cube == MAP_SIDE));
+      EXPECT(asked_for(on_map, reflections ? bridge_api::RT_REFLECTIONS : bridge_api::RT_SPECULAR_OCCLUSION));
+      EXPECT(!reflections || on_map.reflections->cube == MAP_SIDE);
       EXPECT(nvidias(frame(BATTLE)));
       EXPECT(cube_lines.load() == (reflections ? 4 : 2));  // no cube and the large one, once each
       // Every traced place of the slider.
