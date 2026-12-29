@@ -3,10 +3,10 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root. -Rtxpt: RTXPT 303b408's root, -Donut: the
 # Donut e50042f4 it pins (both the maintainer's local copies, never in this repository). -Out: the test program's folder.
 # On the graphics card, under a shared ticket of tools/tw's GPU lock. -Step build (inside build_lock), then -Step run, so no
-# build slot waits for the card; without it both. -Parts: some of the six parts alone, e.g. 24. Part 5 has a process and a
-# log of its own, each with the whole test's limit: beside other jobs the five in one passed it.
+# build slot waits for the card; without it both. -Parts: some of the seven parts alone, e.g. 24. Parts 5 and 7 have a process and a
+# log of their own, each with the whole test's limit: beside other jobs the five in one passed it.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Rtxpt = '', [string]$Donut = '', [string]$Out = '',
-      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '123456')
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '1234567')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -28,7 +28,7 @@ if ($Step -eq 'build') { return }
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_neeat (GPU)' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {
-  foreach ($group in @(($Parts -replace '5', ''), ($Parts -replace '[^5]', ''))) {
+  foreach ($group in @(($Parts -replace '[57]', ''), ($Parts -replace '[^5]', ''), ($Parts -replace '[^7]', ''))) {
     if ($group -eq '') { continue }
     $arguments = @($repairRoot, $Bin, "$Rtxdi\Include", $Rtxpt, "$Donut\include", $Out, $group) | ForEach-Object { "`"$_`"" }
     $log = Join-Path $Out "last_run_$group.txt"

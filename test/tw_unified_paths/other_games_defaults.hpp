@@ -76,6 +76,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedTorchDi", 0.f, 0.f},
     {"row", "RayTracedKeepLastScene", 1.f, 1.f},
     {"row", "RayTracedTorchQuality", 0.f, 0.f},
+    {"row", "RayTracedTorchLists", 0.f, 0.f},
     {"row", "RayTracedTorchLight", 1.f, 1.f},
     {"row", "RayTracedTorchBrightness", 100.f, 100.f},
     {"row", "RayTracedSpriteShadows", 1.f, 0.f},

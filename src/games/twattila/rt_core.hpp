@@ -315,6 +315,7 @@ struct Settings {
   bool torch_di = false;
   bool keep_last_scene = true;  // Keep Last Frame's Scene (bridge RT_SCENE_KEEP_LAST)
   uint32_t torch_quality = 0;  // Torch Light Quality, the bridge's number (RT_DI_TORCH_QUALITY_SHIFT)
+  uint32_t torch_lists = 0;    // Torch Lists (RT_DI_TORCH_LISTS_SHIFT); not sent with ReSTIR PT, whose torches RTXDI picks
   // Torch Light "Real" (dlaa_bridge.h RT_LIGHT_REAL; torch_falloff.hlsli): every torch a sphere light as RTX Remix makes one, its
   // light without an end, so with all_lights. `torch_brightness`: on each torch's colour, 1 as Remix ships
   // [NV: dxvk-remix rtx_light_utils.cpp:181 lightConversionIntensityFactor]. In effect: TorchReal.
@@ -7563,7 +7564,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .lobe_guide = runtime.settings.ray_regeneration && host.lobe_roughness_guide,
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
-      .di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
+      .di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)
+                                                          | ((runtime.settings.unified && (unified_ask || UnifiedExpected()))
+                                                                 ? 0u : (runtime.settings.torch_lists << dlaa_bridge::RT_DI_TORCH_LISTS_SHIFT)))
+                                                       : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)) : 0u)
                   | (UnifiedExpected() ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u) | (UnifiedWaits() ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)

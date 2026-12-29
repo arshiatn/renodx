@@ -511,8 +511,9 @@ if ($rtxdi_found) {
 # 303b408a, its Rtxpt\Shaders) and the Donut commit it pins (e50042f4, its include folder), both unmodified in build\downloads with
 # their licences (NVIDIA RTX SDKs License; MIT), never committed here. NVIDIA's own passes (its LightsBaker.hlsl, one build an
 # entry point, its default defines), the late passes' inputs (rt_neeat_inputs) and the pass that picks (rt_neeat_first, rt_neeat.hlsli's
-# Build: torches looked at and rays compiled in, a build for each pair of rt_neeat_host.hpp NEEAT_PICKS). Without them, or with
-# another version of a file read here, the build fails (checked above, where the paths' builds get them: $neeat_paths).
+# Build: torches looked at and rays compiled in, a build for each pair of rt_neeat_host.hpp NEEAT_PICKS). The first surfaces and the three
+# passes that read the size of the tiles' lists have a build for each of NVIDIA's (rt_neeat_host.hpp NEEAT_LIST_SIZES; no name: Low). Without
+# them, or with another version of a file read here, the build fails (checked above, where the paths' builds get them: $neeat_paths).
 Remove-Item "$out\rt_neeat_*.h", "$out\RTXPT_LICENSE.txt" -ErrorAction SilentlyContinue
 $neeat_include = @()
 if ($neeat_found) {
@@ -521,14 +522,20 @@ if ($neeat_found) {
   foreach ($entry in 'ResetLightProxyCounters', 'ResetPastToCurrentHistory', 'ComputeWeights', 'ComputeProxyCounts', 'ComputeProxyBaselineOffsets', 'CreateProxyJobs',
                      'ExecuteProxyJobs', 'ClearFeedbackHistory', 'ProcessFeedbackHistoryPreFilterA', 'ProcessFeedbackHistoryPreFilterB', 'ProcessFeedbackHistoryP0',
                      'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') {
-    Dxc -nologo -T cs_6_5 -E $entry -O3 -Zsb -enable-16bit-types -D RTXPT_SHADER_DEBUG=0 -D NEEAT_QUALITY_PRESET=0 -D TARGET_D3D12 -I "$donut\include" -Fh "$out\rt_neeat_$entry.h" -Vn "RT_NEEAT_$($entry.ToUpper())" "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"
+    $sizes = if ($entry -in 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') { '', '_high', '_ultra' } else { , '' }
+    for ($size = 0; $size -lt $sizes.Count; ++$size) {
+      $name = "rt_neeat_$entry$($sizes[$size])"
+      Dxc -nologo -T cs_6_5 -E $entry -O3 -Zsb -enable-16bit-types -D RTXPT_SHADER_DEBUG=0 -D NEEAT_QUALITY_PRESET=$size -D TARGET_D3D12 -I "$donut\include" -Fh "$out\$name.h" -Vn $name.ToUpper() "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"
+    }
   }
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_neeat_inputs.h" -Vn RT_NEEAT_INPUTS "$PSScriptRoot\rt_neeat_inputs.hlsl"
   foreach ($picks in @(@(3, 2), @(5, 1), @(3, 1))) {
-    $name = "rt_neeat_first_$($picks[0])_$($picks[1])"
-    $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', "RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=$($picks[0])", '-D', "RTXPT_NEE_FULL_SAMPLE_COUNT=$($picks[1])", '-I', "$rtxpt\Rtxpt\Shaders")
-    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_neeat_first.hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+    foreach ($size in 0, 1, 2) {
+      $name = "rt_neeat_first_$($picks[0])_$($picks[1])$(('', '_high', '_ultra')[$size])"
+      $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', "RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=$($picks[0])", '-D', "RTXPT_NEE_FULL_SAMPLE_COUNT=$($picks[1])", '-D', "NEEAT_QUALITY_PRESET=$size", '-I', "$rtxpt\Rtxpt\Shaders")
+      Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_neeat_first.hlsl"
+      Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+    }
   }
 }
 # The reference build's RTXDI GI contest (RENODX_TW_REUSE_RTXDI; rt_path.hlsli RtxdiPackTexel, ReuseTexel with REUSE_RTXDI)

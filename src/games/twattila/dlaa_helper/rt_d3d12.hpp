@@ -415,16 +415,28 @@
 #endif
 // NVIDIA's adaptive light sampling (NEE-AT, RTXPT 303b408) in place of its DI passes: NVIDIA's own passes, the inputs of the late
 // ones and the pass that picks (rt_neeat_first), a build for each pair of torches looked at and rays (rt_neeat_host.hpp
-// NEEAT_PICKS), each with its OMM twin.
+// NEEAT_PICKS) and each size of the tiles' lists (NEEAT_LIST_SIZES), each with its OMM twin.
 #if defined(RENODX_RTXDI_DI) && __has_include("rt_neeat_first_3_2.h") && __has_include("Libraries/NEE-AT/NEEATBaker.hlsli") && __has_include(<nvsdk_ngx.h>)
 #include "./ngx_mode.hpp"
 #include "./rt_neeat_d3d12.hpp"
 #include "rt_neeat_first_3_1.h"
 #include "rt_neeat_first_3_1_omm.h"
+#include "rt_neeat_first_3_1_high.h"
+#include "rt_neeat_first_3_1_high_omm.h"
+#include "rt_neeat_first_3_1_ultra.h"
+#include "rt_neeat_first_3_1_ultra_omm.h"
 #include "rt_neeat_first_3_2.h"
 #include "rt_neeat_first_3_2_omm.h"
+#include "rt_neeat_first_3_2_high.h"
+#include "rt_neeat_first_3_2_high_omm.h"
+#include "rt_neeat_first_3_2_ultra.h"
+#include "rt_neeat_first_3_2_ultra_omm.h"
 #include "rt_neeat_first_5_1.h"
 #include "rt_neeat_first_5_1_omm.h"
+#include "rt_neeat_first_5_1_high.h"
+#include "rt_neeat_first_5_1_high_omm.h"
+#include "rt_neeat_first_5_1_ultra.h"
+#include "rt_neeat_first_5_1_ultra_omm.h"
 #include "rt_neeat_inputs.h"
 #include "rt_neeat_twins.h"
 #define RENODX_NEEAT 1
@@ -3489,7 +3501,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_NEEAT)
     neeat_.Release();
-    neeat_refused_pixels_ = UINT64_MAX;
+    neeat_refused_pixels_.fill(UINT64_MAX);
     neeat_frame_ = UINT32_MAX;
     neeat_wanted_frame_ = UINT32_MAX;
 #endif
@@ -8452,6 +8464,9 @@ class RtScene12 {
     // RENODX_TW_TEST_UNIFIED_IDLE_GOES=1 (tests only, a planted fault): the idle scene goes all the same.
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_IDLE_GOES", nullptr, 0) != 0) return false;
     // A recording's lock step waits for a sorted twin as for the sets: main.cpp holds the recording's start back meanwhile.
+#if defined(RENODX_NEEAT)
+    if (neeat_making_.valid() && neeat_making_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return true;
+#endif
     if (std::ranges::any_of(sorted_twins_, [](const auto& entry) {
           const auto& [own, twin] = entry;
           return twin.making.valid() && twin.making.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
@@ -9767,7 +9782,7 @@ class RtScene12 {
 #else
         const bool neeat_asked = !module_paths;
 #endif
-        const bool neeat_paths = torch_light && neeat_asked && listed_whole_ && neeat_frame_ == frame && neeat_.Holds(width, height)
+        const bool neeat_paths = torch_light && neeat_asked && listed_whole_ && neeat_frame_ == frame && neeat_.Holds(width, height, neeat_.ListSize())
                                  && !neeat_twin_failed_ && neeat_swapped_.empty();
 #else
         constexpr bool neeat_paths = false;
@@ -10037,7 +10052,9 @@ class RtScene12 {
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
 #if defined(RENODX_NEEAT)
-                                | (neeat_paths ? ((neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT) | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT)) : 0u)
+                                | (neeat_paths ? ((neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT) | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT)
+                                                  | (neeat_.ListSize() << LIGHTS_NEEAT_LISTS_SHIFT))
+                                               : 0u)
 #endif
                                 | (shine_in_paths ? LIGHTS_SHINE_IN_PATHS : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
@@ -12788,6 +12805,9 @@ class RtScene12 {
     for (auto& [own, twin] : sorted_twins_) {
       if (twin.making.valid()) twin.making.wait();
     }
+#if defined(RENODX_NEEAT)
+    if (neeat_making_.valid()) neeat_making_.wait();
+#endif
     // The unified mode's and ReSTIR PT's pipeline workers use the device: done before the scene's device goes (a removed device held by
     // a running worker would block the next scene's, A10.2). Side by side, so one pipeline's time.
     unified_stop_ = true;
@@ -13715,9 +13735,10 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_ONE_RAY = 1u << 28;  // rt_camera.hlsli: a paths request's RT_RESTIR_ONE_RAY
   static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
   // rt_camera.hlsli, a paths request's whose hits pick the torches by NEE-AT (neeat_twins_): the torches looked at and the rays there
-  // (NEEAT_PICKS).
+  // (NEEAT_PICKS), the size of the tiles' lists (NEEAT_LIST_SIZES).
   static constexpr uint32_t LIGHTS_NEEAT_CANDIDATES_SHIFT = 16;
   static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
+  static constexpr uint32_t LIGHTS_NEEAT_LISTS_SHIFT = 2;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   static constexpr std::array<float, 4> PT_REACH_METRES = {0.f, 100.f, 50.f, 25.f};  // RT_RESTIR_UNIFIED_RANGE_SHIFT's rows (0: no end, NVIDIA's)
@@ -14795,9 +14816,88 @@ class RtScene12 {
   }
 #endif
 #if defined(RENODX_NEEAT)
+  // The build of neeat_first_pipelines_ and NEEAT_SIZED_KERNELS for a DLSS mode's counts.
+  static size_t NeeatFirstBuild(uint32_t dlss_mode) {
+    const NeeatPickCounts& picks = NEEAT_PICKS[dlss_mode];
+    return (picks.candidates == 5) ? 1 : ((picks.rays == 1) ? 2 : 0);
+  }
+
+#if defined(RENODX_RECORDER)
+  // RENODX_TW_TEST_TORCH_LISTS_REFUSED=programs or memory (tests): those of every size over Low are refused.
+  static bool TestRefusesLists(std::string_view what) {
+    std::array<char, 16> value = {};
+    return GetEnvironmentVariableA("RENODX_TW_TEST_TORCH_LISTS_REFUSED", value.data(), static_cast<DWORD>(value.size())) != 0 && std::string_view(value.data()) == what;
+  }
+#endif
+
+  // The size of the lists this trace runs with (NEEAT_LIST_SIZES): the asked one (Torch Lists), or while its programs are being made the one
+  // the lists stand at, or Low. A size over Low has four programs of its own, NVIDIA's P1b, P2 and P3 and the first surfaces' for this frame's
+  // counts. [OURS OP-668: made on compiler threads from the first trace that asks, the old size runs on. RTXPT makes its passes again at the
+  // choice, LightsBaker.cpp:125-138, and the frame waits: a stop of the game.] [OURS OP-572: where they, or the lists' memory (EnsureNeeat), are
+  // refused: Low, said.]
+  // RENODX_TW_TEST_TORCH_LISTS=<digits 0 to 2> (tests): in place of the asked one, each digit for 16 frames in turn.
+  uint32_t NeeatListSizeNow(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame) {
+    uint32_t wanted = (shared.rt_di_flags >> dlaa_bridge::RT_DI_TORCH_LISTS_SHIFT) & 3u;
+#if defined(RENODX_RECORDER)
+    static const std::string test_sizes = [] {
+      std::array<char, 16> value = {};
+      GetEnvironmentVariableA("RENODX_TW_TEST_TORCH_LISTS", value.data(), static_cast<DWORD>(value.size()));
+      return std::string(value.data());
+    }();
+    if (!test_sizes.empty()) wanted = static_cast<uint32_t>(test_sizes[frame / 16 % test_sizes.size()] - '0');
+#endif
+    const uint64_t pixels = uint64_t{shared.rt_width} * shared.rt_height;
+    const uint32_t asked = NeeatListSizeFor(wanted, shared.rt_width, shared.rt_height);
+    if (asked < std::min(wanted, 2u) && !std::exchange(neeat_lists_cut_said_, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] NEE-AT: Torch Lists {} has more places at {} x {} than one buffer can show: {}.", slow_report_.empty() ? "" : "\n",
+                                  NEEAT_LIST_NAMES[std::min(wanted, 2u)], shared.rt_width, shared.rt_height, NEEAT_LIST_NAMES[asked]);
+    }
+    const size_t build = NeeatFirstBuild(NeeatMode(shared, version));
+    const auto ready = [&](uint32_t size) { return size == 0 || (neeat_.HasSized(size) && neeat_first_sized_[size - 1][build] != nullptr); };
+    if (!ready(asked) && pixels < neeat_refused_pixels_[asked]) {
+      if (!neeat_making_.valid()) {
+        neeat_making_ = std::async(std::launch::async, [this, size = asked, build, passes = !neeat_.HasSized(asked)] {
+          NeeatSizedMade made = {.size = size, .build = build};
+          OnCompilerThreads(made.passes.size() + 1, [&](size_t index) {
+            if (index == made.passes.size()) {
+              const SizedKernel& kernel = NEEAT_SIZED_KERNELS[size - 1][build];
+              const std::span<const unsigned char> code = (dxr12_ ? kernel.code_omm : kernel.code);
+              HRESULT result = S_OK;
+              MakePso(code.data(), code.size(), &made.first, &result);
+            } else if (passes) {
+              made.passes[index] = neeat_.MakePass(device_.Get(), Neeat12::SIZED_PASSES[size - 1][index]);
+            }
+          });
+          made.whole = made.first != nullptr && (!passes || std::ranges::all_of(made.passes, [](const auto& pass) { return pass != nullptr; }));
+          if (!passes) made.passes = {};
+          return made;
+        });
+      }
+      // Waited for in the lock step (a recording, a play), as a sorted twin.
+      if (Lockstep() || neeat_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        NeeatSizedMade made = neeat_making_.get();
+#if defined(RENODX_RECORDER)
+        made.whole = made.whole && !TestRefusesLists("programs");
+#endif
+        if (made.whole) {
+          if (!neeat_.HasSized(made.size)) neeat_.TakeSized(made.size, std::move(made.passes));
+          neeat_first_sized_[made.size - 1][made.build] = std::move(made.first);
+        } else {
+          neeat_refused_pixels_[made.size] = 0;
+          slow_report_ += std::format("{}[TW ray tracing] NEE-AT: the programs of Torch Lists {} could not be made: Low.", slow_report_.empty() ? "" : "\n",
+                                      NEEAT_LIST_NAMES[made.size]);
+        }
+      }
+    }
+    if (pixels >= neeat_refused_pixels_[asked]) return 0;
+    if (ready(asked)) return asked;
+    const uint32_t kept = NeeatListSizeFor(neeat_.ListSize(), shared.rt_width, shared.rt_height);
+    return (ready(kept) && pixels < neeat_refused_pixels_[kept]) ? kept : 0;
+  }
+
   // NEE-AT's buffers at the render size and `slot`'s upload; false: none, or no memory for them (said; tried again
   // for fewer pixels or a new set; RTXDI's passes pick then). RENODX_TW_TEST_TORCH_PICKER=rtxdi (tests): RTXDI's passes always.
-  bool EnsureNeeat(uint32_t width, uint32_t height, Slot* slot) {
+  bool EnsureNeeat(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame, Slot* slot) {
 #if defined(RENODX_RECORDER)
     static const bool rtxdi_picks = [] {
       std::array<char, 16> value = {};
@@ -14806,7 +14906,9 @@ class RtScene12 {
     }();
     if (rtxdi_picks) return false;
 #endif
-    if (!neeat_inputs_pipeline_ || uint64_t{width} * height >= neeat_refused_pixels_) return false;
+    const uint32_t width = shared.rt_width;
+    const uint32_t height = shared.rt_height;
+    if (!neeat_inputs_pipeline_ || uint64_t{width} * height >= neeat_refused_pixels_[0]) return false;
     bool made = true;
     if (slot->neeat_data == nullptr) {
       slot->neeat = Buffer(Neeat12::UPLOAD_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -14816,15 +14918,24 @@ class RtScene12 {
                             nvidia::PolymorphicLightInfoEx::empty());
       }
     }
-    if (made && !neeat_.Holds(width, height)) {
+    if (const uint32_t size = NeeatListSizeNow(shared, version, frame); made && !neeat_.Holds(width, height, size)) {
       // Their views are written over the old ones: no list on the GPU may still read those.
       if (!WaitFor(own_value_)) return false;
-      made = neeat_.MakeResources(device_.Get(), width, height, &neeat_bytes_);
+      made = neeat_.MakeResources(device_.Get(), width, height, size, &neeat_bytes_);
+#if defined(RENODX_RECORDER)
+      if (size != 0) made = made && !TestRefusesLists("memory");
+#endif
+      if (!made && size != 0) {
+        neeat_refused_pixels_[size] = uint64_t{width} * height;
+        slow_report_ += std::format("{}[TW ray tracing] NEE-AT: no memory for Torch Lists {} at {} x {}: Low.", slow_report_.empty() ? "" : "\n",
+                                    NEEAT_LIST_NAMES[size], width, height);
+        made = neeat_.MakeResources(device_.Get(), width, height, 0, &neeat_bytes_);
+      }
       neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
       neeat_said_ = {};
     }
     if (!made) {
-      neeat_refused_pixels_ = uint64_t{width} * height;
+      neeat_refused_pixels_[0] = uint64_t{width} * height;
       slow_report_ += std::format("{}[TW ray tracing] NEE-AT: no memory for its lists at {} x {}: RTXDI's passes pick the torches.",
                                   slow_report_.empty() ? "" : "\n", width, height);
     }
@@ -14888,7 +14999,7 @@ class RtScene12 {
     if (SceneReset(shared)) neeat_.state.Forget();
     // Its first trace after a gap has no last list (NeeatState::StartsOver).
     auto* to_previous = reinterpret_cast<uint32_t*>(slot->neeat_data + Neeat12::TO_PREVIOUS_OFFSET);
-    if (neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height)) {
+    if (neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height, neeat_.ListSize())) {
       std::fill_n(to_previous, listed_lights_, NO_MATCHING_LIGHT);
     } else {
       std::ranges::copy(listed_maps_.current_to_previous, to_previous);
@@ -14911,7 +15022,7 @@ class RtScene12 {
     std::memcpy(view.view_projection.data(), rows.data(), sizeof(rows));
     // The clip depth at the camera itself: -near x far / (far - near), or that above 0 where the near plane is 1.
     view.reversed_depth = (rows[8] * view.camera[0]) + (rows[9] * view.camera[1]) + (rows[10] * view.camera[2]) + rows[11] > 0.f;
-    const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{});
+    const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize()});
     std::memcpy(slot->neeat_data, &lists.control, sizeof(lists.control));
     const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};
     std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), thresholds.data(), sizeof(thresholds));
@@ -14930,14 +15041,18 @@ class RtScene12 {
     neeat_frame_ = frame;
     const NeeatPickCounts& picks = NEEAT_PICKS[view.dlss_mode];
     neeat_picks_ = picks;
-    // Once a size, a mode and with or without the filter.
-    const std::array<uint32_t, 4> said = {shared.rt_width, shared.rt_height, view.dlss_mode, (lists.firefly_threshold > 0.f) ? 1u : 0u};
+    // Once a size, a mode, with or without the filter and a size of the lists.
+    const uint32_t size = neeat_.ListSize();
+    const std::array<uint32_t, 5> said = {shared.rt_width, shared.rt_height, view.dlss_mode, (lists.firefly_threshold > 0.f) ? 1u : 0u, size};
     if (std::exchange(neeat_said_, said) != said) {
-      slow_report_ += std::format("{}[TW ray tracing] NEE-AT ran: {} torches at {} x {}, {}: {} looked at, {} rays, firefly threshold {:.4g}, {} MB.",
+      slow_report_ += std::format("{}[TW ray tracing] NEE-AT ran: {} torches at {} x {}, {}: {} looked at, {} rays, firefly threshold {:.4g}, {} MB, Torch Lists {}: "
+                                  "{} places a tile of {} x {}.",
                                   slow_report_.empty() ? "" : "\n", listed_lights_, shared.rt_width, shared.rt_height, NGX_MODE_NAMES[view.dlss_mode],
-                                  picks.candidates, picks.rays, lists.firefly_threshold, neeat_bytes_ >> 20);
+                                  picks.candidates, picks.rays, lists.firefly_threshold, neeat_bytes_ >> 20, NEEAT_LIST_NAMES[size],
+                                  NEEAT_LIST_SIZES[size].places, NEEAT_LIST_SIZES[size].tile, NEEAT_LIST_SIZES[size].tile);
     }
-    return neeat_first_pipelines_[(picks.candidates == 5) ? 1 : ((picks.rays == 1) ? 2 : 0)].Get();
+    const size_t build = NeeatFirstBuild(view.dlss_mode);
+    return (size == 0 ? neeat_first_pipelines_[build] : neeat_first_sized_[size - 1][build]).Get();
   }
 #endif
 #if defined(NRD_SAMPLER_ARMS)
@@ -26281,7 +26396,7 @@ class RtScene12 {
     // sun in the torches' memory (RT_DI_SUN) the frame is RTXDI's.
     const bool whole_list = di_asked && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty();
 #if defined(RENODX_NEEAT)
-    bool neeat = whole_list && !unified_ready && !sun_in && !di_nrd_asked && EnsureNeeat(shared.rt_width, shared.rt_height, slot);
+    bool neeat = whole_list && !unified_ready && !sun_in && !di_nrd_asked && EnsureNeeat(shared, version, frame, slot);
     if (neeat) neeat_wanted_frame_ = frame;
 #else
     constexpr bool neeat = false;
@@ -32744,7 +32859,8 @@ class RtScene12 {
   // NEE-AT in their place (rt_neeat_first; RecordNeeat): its builds (3 torches looked at and 2 rays, 5 and 1, 3 and 1), its inputs'
   // pass (null: not one of its builds could be made), NVIDIA's passes and buffers, the memory they take, the last trace that
   // ran them with its counts and firefly thresholds (the picks', the training's; the frame's paths take them), the last that had
-  // their buffers for it (ExpireHistory), the fewest pixels there was none for (until Close), what the log last said.
+  // their buffers for it (ExpireHistory), by the lists' size the fewest pixels there was none for (until Close; 0: its programs were refused),
+  // what the log last said.
   std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_pipelines_;
   ComPtr<ID3D12PipelineState> neeat_inputs_pipeline_;
   Neeat12 neeat_;
@@ -32760,8 +32876,33 @@ class RtScene12 {
   std::set<std::string> neeat_swapped_;
   bool neeat_twin_failed_ = false;
   bool neeat_hits_said_ = false;
-  uint64_t neeat_refused_pixels_ = UINT64_MAX;
-  std::array<uint32_t, 4> neeat_said_ = {};
+  std::array<uint64_t, NEEAT_LIST_SIZES.size()> neeat_refused_pixels_ = {UINT64_MAX, UINT64_MAX, UINT64_MAX};
+  std::array<uint32_t, 5> neeat_said_ = {};
+  // The tiles' lists over Low (NeeatListSizeNow), by their row of NEEAT_LIST_SIZES less one: the first surfaces' builds in
+  // neeat_first_pipelines_' order, their pipelines, and those being made (one job at a time).
+  static constexpr std::array<const char*, NEEAT_LIST_SIZES.size()> NEEAT_LIST_NAMES = {"Low", "High", "Ultra"};
+  struct SizedKernel {
+    std::span<const unsigned char> code;
+    std::span<const unsigned char> code_omm;
+  };
+  static inline const std::array<std::array<SizedKernel, 3>, NEEAT_LIST_SIZES.size() - 1> NEEAT_SIZED_KERNELS = {{
+      {{{.code = RT_NEEAT_FIRST_3_2_HIGH, .code_omm = RT_NEEAT_FIRST_3_2_HIGH_OMM},
+        {.code = RT_NEEAT_FIRST_5_1_HIGH, .code_omm = RT_NEEAT_FIRST_5_1_HIGH_OMM},
+        {.code = RT_NEEAT_FIRST_3_1_HIGH, .code_omm = RT_NEEAT_FIRST_3_1_HIGH_OMM}}},
+      {{{.code = RT_NEEAT_FIRST_3_2_ULTRA, .code_omm = RT_NEEAT_FIRST_3_2_ULTRA_OMM},
+        {.code = RT_NEEAT_FIRST_5_1_ULTRA, .code_omm = RT_NEEAT_FIRST_5_1_ULTRA_OMM},
+        {.code = RT_NEEAT_FIRST_3_1_ULTRA, .code_omm = RT_NEEAT_FIRST_3_1_ULTRA_OMM}}},
+  }};
+  std::array<std::array<ComPtr<ID3D12PipelineState>, 3>, NEEAT_LIST_SIZES.size() - 1> neeat_first_sized_;
+  struct NeeatSizedMade {
+    uint32_t size = 0;
+    size_t build = 0;
+    Neeat12::SizedPipelines passes;  // null: the size had them
+    ComPtr<ID3D12PipelineState> first;
+    bool whole = false;
+  };
+  std::future<NeeatSizedMade> neeat_making_;
+  bool neeat_lists_cut_said_ = false;
 #endif
   ComPtr<ID3D12Resource> light_surface_;
   ComPtr<ID3D12Resource> light_surface_previous_;

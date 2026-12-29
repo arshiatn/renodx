@@ -100,6 +100,7 @@ constexpr const char* BOUNCES = "PathTracingBounces";
 constexpr const char* SHADOWS = "RayTracedSunShadows";
 constexpr const char* UPDATES = "RayTracedSharcUpdates";
 constexpr const char* TORCHES = "RayTracedTorchQuality";
+constexpr const char* LISTS = "RayTracedTorchLists";
 constexpr const char* EXACT = "RayTracedNrdExact";
 constexpr const char* CAUSTICS = "WaterCaustics";
 constexpr const char* JOINED = "RayTracedSharcDepth";  // the row that joins in the made-up newer table; no shipped table has it
@@ -899,11 +900,19 @@ static bool RestirPt() {
   game.Move(LEVEL_HIGH);
   EXPECT(game.Value(RR) == 1.f && game.Value("PathTracedUnifiedQuality") == 1.f && game.Shown() == "High");
   // Torch Light Quality: ReSTIR PT's torches are RTXDI's always; in the hybrid they are where NVIDIA's NRD cleans them, whatever their look.
+  // Torch Lists: for NVIDIA's NEE-AT, which lights the torches wherever RTXDI does not. No level writes it.
   EXPECT(game.Value(TORCHES) == 0.f && game.Row(TORCHES)->is_enabled());
+  EXPECT(game.Value(LISTS) == 0.f && !game.Row(LISTS)->is_enabled() && core::SettingsOf(game.rays, game.aa, 1.f).torch_lists == 0u);
+  game.Set(LISTS, 2.f);
+  EXPECT(game.Shown() == "High" && core::SettingsOf(game.rays, game.aa, 1.f).torch_lists == 2u);
   game.Move(LEVEL_ULTRA);
+  EXPECT(game.Value(LISTS) == 2.f);
   EXPECT(game.Value(TORCHES) == 2.f && game.Shown() == "Ultra" && core::SettingsOf(game.rays, game.aa, 1.f).torch_quality == 4u);
   game.Press("RT/PT");
   EXPECT(game.Value(TORCHES) == 0.f && game.Shown() == "High" && !game.Row(TORCHES)->is_enabled());
+  game.Set("RayTracedTorchDi", 0.f);
+  EXPECT(!game.Row(LISTS)->is_enabled());
+  game.Set("RayTracedTorchDi", 1.f);
   for (const int gi : {page::GI_PATHS, page::GI_UNIFIED}) {
     page::ChooseGi(b, gi);
     for (const float look : {0.f, 1.f}) {
@@ -911,6 +920,7 @@ static bool RestirPt() {
         game.Set("RayTracedTorchLight", look);
         game.Set(RR, reconstructs);
         EXPECT(game.Row(TORCHES)->is_enabled() == (gi == page::GI_UNIFIED || reconstructs == 0.f));
+        EXPECT(game.Row(LISTS)->is_enabled() == (gi == page::GI_PATHS && reconstructs == 1.f));
       }
     }
   }

@@ -39,7 +39,7 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_
              "GROUND_VERSION", "RT_GROUND_CONSTANTS_FIRST", "RT_GROUND_CONSTANT_BYTES", "RT_GROUND_SUMS", "RT_GROUND_LEVELS", "RT_GROUND_LEAST_SIZE", "RT_GROUND_MAPS", "RT_GROUND_REFUSED",
              "RR_LAST_GUIDES_VERSION", "FG_HUD_ALPHA_VERSION", "MOVING_VERSION", "RT_MOVING_SURFACES", "RT_ALL_SURFACES", "RT_MOVING_VALUES", "RT_FRAME_CONSTANTS_FIRST"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2, "RT_RESTIR_SKY_FORM_SHIFT": 2, "RT_DI_TORCH_QUALITY_SHIFT": 3,
-          "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2,
+          "RT_DI_TORCH_LISTS_SHIFT": 2, "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2, "LIGHTS_NEEAT_LISTS_SHIFT": 2,
           "RT_ROOM_REFUSED_SHIFT": 30, "RT_MASK_CHANNEL_SHIFT": 2, "RT_MASK_ADDRESS_U_SHIFT": 2, "RT_MASK_ADDRESS_V_SHIFT": 2}  # a shift and its field's width in bits
 FIELD_MASKS = {"RT_MASK_ID"}  # a field given by its bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
@@ -57,7 +57,8 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce", "LIGHTS_OCCLUSION_NORMAL": "lights_in_bounce", "LIGHTS_WATER_LOBE": "lights_in_bounce",
                 "LIGHTS_ONE_RAY": "lights_in_bounce",
                 "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
-                "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce"}
+                "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce",
+                "LIGHTS_NEEAT_LISTS_SHIFT": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [
   (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",

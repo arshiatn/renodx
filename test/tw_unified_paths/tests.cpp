@@ -385,6 +385,7 @@ static bool TraceWords(Scene* scene) {
     torches = (input & 1) != 0;
     scene->settings.unified = (input & 2) != 0;
     scene->settings.torch_quality = 4;  // Ultra, told with the torches alone
+    scene->settings.torch_lists = 2;    // Ultra too, for NVIDIA's NEE-AT, which sleeps in the mode
     const bool cut = (input & 4) != 0;
     // The frames before: a camera at rest (a jump right after a jump is a fast camera, not a cut), the light draws' list.
     for (int frame = 0; frame < 10; ++frame) {
@@ -393,7 +394,9 @@ static bool TraceWords(Scene* scene) {
     }
     Present(scene, cut ? 5000.f : 0.f);
     TraceAt(scene, Place::AMBIENT_OCCLUSION);
-    const uint32_t mode = (torches ? (bridge_api::RT_DI_LIGHTS | (4u << bridge_api::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (scene->settings.unified ? MODE : 0u);
+    const uint32_t mode = (torches ? (bridge_api::RT_DI_LIGHTS | (4u << bridge_api::RT_DI_TORCH_QUALITY_SHIFT)
+                                      | (scene->settings.unified ? 0u : (2u << bridge_api::RT_DI_TORCH_LISTS_SHIFT)))
+                                   : 0u) | (scene->settings.unified ? MODE : 0u);
     const auto trace = Asked(1);
     EXPECT(trace.has_value());
     if (tw_unified_mutant == 0) std::printf("  torches %u, mode %u, cut %u: rt_di_flags 0x%X\n", input & 1, (input >> 1) & 1, input >> 2, trace->di);
@@ -1131,13 +1134,14 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays.sun_shadows = 1.f;
   rows.light_ratio = 1.f;
 #if defined(RT_LIGHT_LIST)  // every torch, by Path-Traced Torch Light: the mod's own count, range, picks and steady rays have no row
-  constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight", "RayTracedTorchDi", KEPT_CUBE_ROW};
+  constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight", "RayTracedTorchDi",
+                                 "RayTracedTorchLists", KEPT_CUBE_ROW};
   for (const char* gone : {"RayTracedLightImportance", "RayTracedLightSteady", "RayTracedLightCount", "RayTracedLightRange"}) {
     EXPECT(std::ranges::find(rows.settings, std::string(gone), &renodx::utils::settings::Setting::key) == rows.settings.end());
   }
 #else
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
-                                 "RayTracedTorchDi", KEPT_CUBE_ROW, "RayTracedLightImportance", "RayTracedLightSteady"};
+                                 "RayTracedTorchDi", "RayTracedTorchLists", KEPT_CUBE_ROW, "RayTracedLightImportance", "RayTracedLightSteady"};
 #endif
 #if defined(RENODX_TW_TRACED_GI_FORM)  // its Range is every traced form's: T16
   constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "PathTracingBounces"};
