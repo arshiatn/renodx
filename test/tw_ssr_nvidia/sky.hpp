@@ -523,13 +523,16 @@ void TestSkyBrightness() {
 }
 
 // S12: what the half-size blur works out anew, against the full-size pass and its blurs: the place on the sunlit map and the map's level (a sky
-// that is all map; the map a ramp in u and v, its third colour the level's number), and the occlusion (a wave of 16 pixels) between the drawn texels.
+// that is all map; the map a ramp in u and v, its third colour the level's number), and the occlusion (a wave of 16 pixels) between the drawn texels,
+// against NVIDIA's own upscale of a half-size occlusion [RTXPT Rtxpt/Shaders/IntroSample/AOTemporalUpscale.hlsl:51-88] on the processor. A texel holds
+// the value of one whole pixel of its 2 x 2 and weighs from the middle of the four, so on a slope hers is up to half a pixel off full size: 1.852 % here.
 void TestSkyPlace() {
   Off();
   method = nv::Method::NVIDIA;
   const Scene scene = SkyScene();
   const auto stencil = Read<std::array<uint8_t, 2>>(scene.stencil.srv.Get());
   const auto normals = Read<Rgba>(scene.normal.srv.Get());
+  const auto depths = Read<float>(scene.depth.srv.Get());
   constexpr UINT SIDE = 1024;
   constexpr UINT LEVELS = 11;
   std::vector<std::vector<Rgba>> levels;
@@ -549,7 +552,7 @@ void TestSkyPlace() {
   ComPtr<ID3D11ShaderResourceView> map;
   Must(device->CreateTexture2D(&desc, data.data(), texture.GetAddressOf()), "the map");
   Must(device->CreateShaderResourceView(texture.Get(), nullptr, map.GetAddressOf()), "the map's view");
-  const auto wave = [](UINT at) { return std::abs(std::fmod(static_cast<float>(at) + 0.5f, 16.f) - 8.f) / 8.f; };  // its bends at the multiples of 8
+  const auto wave = [](UINT at) { return std::abs(std::fmod(static_cast<float>(at) + 0.5f, 16.f) - 8.f) / 8.f; };
   std::vector<float> occlusion(size_t{W} * H);
   for (size_t index = 0; index < occlusion.size(); ++index) occlusion[index] = 0.6f + 0.2f * wave(static_cast<UINT>(index % W)) + 0.2f * wave(static_cast<UINT>(index / W));
   game_occlusion = MakeSurface(W, H, DXGI_FORMAT_R32_FLOAT, 0, occlusion.data(), sizeof(float)).srv;
@@ -573,14 +576,34 @@ void TestSkyPlace() {
     return Blurred(scene, pass, half_size);
   };
   const auto truth = picture(false, nullptr);
+  size_t other_depth = 0;  // texels that hers leaves out for their depth
+  const auto upscaled = [&](UINT x, UINT y) {
+    const std::array<double, 2> place = {(x + 0.5) * 0.5 - 0.5, (y + 0.5) * 0.5 - 0.5};
+    const double depth = depths[size_t{y} * W + x];
+    double sum = 0.;
+    double weights = 0.;
+    for (UINT corner = 0; corner < 4; ++corner) {
+      const UINT across = static_cast<UINT>(place[0]) + (corner & 1u);
+      const UINT down = static_cast<UINT>(place[1]) + (corner >> 1u);
+      const size_t pixel = size_t{down * 2 + (across & 1u)} * W + across * 2 + (down & 1u);  // [IntroSampleCommon.hlsli:124-134]
+      if (std::abs(depths[pixel] - depth) >= 0.05 * depth) {
+        ++other_depth;
+        continue;
+      }
+      const double weight = (1. - std::abs(place[0] - across)) * (1. - std::abs(place[1] - down));
+      sum += occlusion[pixel] * weight;
+      weights += weight;
+    }
+    return sum / weights;
+  };
   const auto run = [&](const std::string& name, const Plant* plant) {
     const auto got = picture(true, plant);
     std::array<double, 3> worst = {};
     size_t judged = 0;
+    other_depth = 0;
     for (UINT y = 2; y + 2 < H; ++y) {
       for (UINT x = 2; x + 2 < W; ++x) {
-        // Where the wave bends, no four texels hold it; at an outline and where floor and wall meet, a quad's steps are nobody's.
-        if (x % 8 == 0 || x % 8 == 7 || y % 8 == 0 || y % 8 == 7) continue;
+        // At an outline and where floor and wall meet, a quad's steps are nobody's.
         const size_t index = size_t{y} * W + x;
         bool inside = stencil[index][1] == 1u;
         for (const size_t beside : {index - 2 * W - 2, index - 2 * W, index - 2 * W + 2, index - 2, index + 2, index + 2 * W - 2, index + 2 * W, index + 2 * W + 2}) {
@@ -588,19 +611,23 @@ void TestSkyPlace() {
         }
         if (!inside) continue;
         ++judged;
-        for (int k = 0; k < 3; ++k) worst[k] = Worst(worst[k], std::abs(got[index][k] / static_cast<double>(truth[index][k]) - 1.));
+        const double full_size = upscaled(x, y) / occlusion[index];
+        for (int k = 0; k < 3; ++k) worst[k] = Worst(worst[k], std::abs(got[index][k] / (truth[index][k] * full_size) - 1.));
       }
     }
     Bar(std::ranges::max(worst) <= 0.01 && judged > 1000000, plant != nullptr,
-        std::format("S12 half size against full{}: {} pixels off by {:.3f} % (the map's u), {:.3f} % (v), {:.3f} % (its level) at most", name, judged, 100. * worst[0], 100. * worst[1], 100. * worst[2]));
+        std::format("S12 half size against full, the occlusion by NVIDIA's upscale{}: {} pixels off by {:.3f} % (the map's u), {:.3f} % (v), {:.3f} % (its level) at most; {} texels left out by her depth", name, judged, 100. * worst[0],
+                    100. * worst[1], 100. * worst[2], other_depth));
   };
   run("", nullptr);
   const Plant depth = {.blur = {{"gbuffer_channel_4_sampler.Load(int3(v0.xy, 0)).x", "0.5f"}}};
   const Plant even = {.blur = {{"* (nearness.x * nearness.y)", "* 1.f"}}};
   const Plant sharpest = {.blur = {{"t_terrain.SampleGrad(s_linear_clamp, map_place, map_across, map_down)", "t_terrain.SampleLevel(s_linear_clamp, map_place, 0.f)"}}};
+  const Plant first = {.includes = ChangedInclude("reflection_pixel.hlsli", "texel * 2u + uint2(texel.y & 1u, texel.x & 1u)", "texel * 2u")};
   run(", another depth", &depth);
   run(", the four texels' occlusion alike", &even);
   run(", the map at its sharpest", &sharpest);
+  run(", a texel always its 2 x 2's first pixel", &first);
   before_draw = nullptr;
   game_occlusion.Reset();
   sun = {};

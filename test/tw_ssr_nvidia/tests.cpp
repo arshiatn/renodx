@@ -53,11 +53,12 @@
 //    second view refused: the game's blurs too; no reference on the game's cube left.
 // S10 a cube (256 and 1024 a side) whose own further levels are black: the same bits; one bright texel in each 4 x 4 of 1024: their mean within 2 %.
 // S11 rays on land, water marched: not a bit of the picture depends on the filtered sky.
-// S12 what the half-size blur works out anew, against full size, inside the outlines within 1 %: the place on the sunlit map, the map's level, the occlusion.
+// S12 what the half-size blur works out anew, against full size, inside the outlines within 1 %: the place on the sunlit map, the map's level; the occlusion
+//    against NVIDIA's upscale of a half-size one.
 // Planted there ("arm"): the limit on the mixed colour, the lobe of a level more and less, the lower half not held, a left at 0 (S2, S3); the game's level
 // 2 copied (S10); the game's sampler, the decoded gloss (at half size in the second blur alone too), roughness x 8 (S4); the occlusion left out and taken
 // twice, undrawn texels in the factor, the half-size blur without its own read (S9, S7); nine taps on land (S5); the hit's sky at level 0 (S6); the condition
-// without the rays (S11); another depth, the four texels alike, the map at its sharpest (S12). In the host (sky_host --planted <name>): plain_levels (S3),
+// without the rays (S11); another depth, the four texels alike, the map at its sharpest, a texel another pixel (S12). In the host (sky_host --planted <name>): plain_levels (S3),
 // no_build, same_cube, slot_left, update_unasked, built_left (S8), buffers_left (P11).
 // The game's haze between a surface and what its ray met (R-2893: ssr_haze.hlsli, battle_fog.hpp), on a mirror floor before a wall 60 m away in
 // a light of 1, the truth in doubles from the exact mirror (haze.hpp, whose first lines name NVIDIA's rooms looked at):

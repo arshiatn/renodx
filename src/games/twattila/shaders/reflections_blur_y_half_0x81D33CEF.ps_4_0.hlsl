@@ -65,7 +65,8 @@ Texture2D<float4> s_blur_parameters_buffer : register(t5);
 Texture2D<uint4> t_ssr_stencil : register(t50);  // the pass's: 1 what it draws
 
 // The pass's occlusion at a pixel: of the four half-size texels round `place` (SV_Position), as near as each is, those it drew. The others
-// hold 0, which the sampler's read would lay over every outline [OURS OP-671: her sample has no half size].
+// hold 0, which the sampler's read would lay over every outline [NV: the weights, RTXPT IntroSample/AOTemporalUpscale.hlsl:51-88; OURS OP-671:
+// left out is what the pass did not draw, by its stencil; hers leaves out another depth].
 float DrawnOcclusion(float2 place)
 {
   float2 size;

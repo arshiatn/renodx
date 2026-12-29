@@ -631,6 +631,11 @@ struct Denoiser {
     }
     reprojected = Texture(size, DXGI_FORMAT_R16G16B16A16_FLOAT);
     lengths = Texture(size, DXGI_FORMAT_R32G32_FLOAT);
+    // The first frame reads the last one's: a new texture may hold an old one's memory.
+    constexpr std::array<FLOAT, 4> NONE = {};
+    for (const auto* pair : {&depth, &normals, &roughness, &radiance, &variance, &samples, &average}) {
+      for (const auto& texture : *pair) context->ClearUnorderedAccessViewFloat(Out(texture), NONE.data());
+    }
   }
 
   // Frame `frame` (from 0) of what the host was given. The rays' list and the random pairs are the host's (P1c, P0n).
