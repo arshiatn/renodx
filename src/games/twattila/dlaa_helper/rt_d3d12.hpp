@@ -8178,6 +8178,7 @@ class RtScene12 {
     std::erase_if(releases_, [&](const Release& release) {
       if (release.value > completed) return false;
       if (release.last_scene) {
+        last_scene_left_bytes_ = (last_scene_ended_ == scene_ ? last_scene_left_bytes_ : 0u) + release.last_scene_bytes;
         last_scene_ended_ = scene_;
       }
       if (release.units != 0) {
@@ -14936,8 +14937,9 @@ class RtScene12 {
     uint32_t chunk = 0;
     uint32_t offset = 0;
     uint32_t units = 0;
-    bool last_scene = false;  // the second set's (GiveLastSceneBack)
-    uint32_t still_frame = 0;  // the rt_frame that let its still mesh go (ReleaseMesh; 0: something else)
+    bool last_scene = false;        // the second set's (GiveLastSceneBack)
+    uint64_t last_scene_bytes = 0;  // what comes free with it then
+    uint32_t still_frame = 0;       // the rt_frame that let its still mesh go (ReleaseMesh; 0: something else)
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     uint64_t life = 0;  // the place's (BlasPlace)
 #endif
@@ -16222,7 +16224,12 @@ class RtScene12 {
   // What last frame's scene gives back, made, on its way or leaving; 0: there is none.
   [[nodiscard]] uint64_t LastSceneSpare() const {
     if (scene_sets_[1].tlas) return LastSceneBytes();
-    if (LastSceneLeaving()) return last_scene_left_bytes_;  // a new set's would be more
+    if (LastSceneLeaving()) {  // each thing once, and what went in this very trace; a new set's would be more
+      uint64_t bytes = (last_scene_ended_ == scene_ ? last_scene_left_bytes_ : 0u);
+      for (const SceneHold& hold : held_by_scene_) bytes += hold.release.last_scene_bytes;
+      for (const Release& release : releases_) bytes += release.last_scene_bytes;
+      return bytes;
+    }
     return (LastSceneOnItsWay() ? LastSceneBytes() : 0u);
   }
   // Last frame's scene is optional itself, made or on its way: it goes with the next trace, and counts as free until the card's number has it, else
@@ -16249,22 +16256,24 @@ class RtScene12 {
   // (LastSceneLeaving).
   void ThrowLastSceneAway() {
     SceneSet& set = last_scene_coming_->set;
-    // A step holds its clusters alone, beside what its set may have left.
-    last_scene_left_bytes_ = (set.tlas ? LastSceneBytes() : (LastSceneLeaving() ? last_scene_left_bytes_ : 0u) + ClusterBytesOf(set));
-    releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.tlas), .last_scene = true});
+    // Before anything moves. A step holds its clusters alone.
+    const uint64_t top_bytes = (set.tlas ? set.tlas->GetDesc().Width : 0u);
+    const uint64_t cluster_bytes = ClusterBytesOf(set);
+    releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.tlas), .last_scene = true, .last_scene_bytes = top_bytes});
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.clas), .last_scene = true});
-    releases_.push_back({.value = own_value_ + 1, .heaps = std::move(set.heaps), .resource = std::move(set.cluster_blases), .last_scene = true});
+    releases_.push_back({.value = own_value_ + 1, .heaps = std::move(set.heaps), .resource = std::move(set.cluster_blases), .last_scene = true, .last_scene_bytes = cluster_bytes});
     last_scene_coming_.reset();
   }
   // The second set let go, once no request can ask a scene that points at it. What moves keeps the buffer written last.
   void GiveLastSceneBack() {
     SceneSet& second = scene_sets_[1];
     if (second.tlas) {
-      last_scene_left_bytes_ = LastSceneBytes();
-      HoldByScene("top", {.resource = std::move(second.tlas), .last_scene = true});
+      const uint64_t top_bytes = second.tlas->GetDesc().Width;
+      HoldByScene("top", {.resource = std::move(second.tlas), .last_scene = true, .last_scene_bytes = top_bytes});
     }
     if (second.next_tlas) {
-      HoldByScene(nullptr, {.resource = std::move(second.next_tlas), .last_scene = true});
+      const uint64_t top_bytes = second.next_tlas->GetDesc().Width;
+      HoldByScene(nullptr, {.resource = std::move(second.next_tlas), .last_scene = true, .last_scene_bytes = top_bytes});
     }
     if (last_scene_coming_ && last_scene_coming_->set.tlas) {
       ThrowLastSceneAway();
@@ -16277,13 +16286,14 @@ class RtScene12 {
       HoldByScene("clusters", {.resource = std::move(second.clas), .last_scene = true});
     }
     if (second.cluster_blases) {
-      HoldByScene("clusters", {.heaps = std::move(second.heaps), .resource = std::move(second.cluster_blases), .last_scene = true});
+      const uint64_t cluster_bytes = ClusterBytesOf(second);
+      HoldByScene("clusters", {.heaps = std::move(second.heaps), .resource = std::move(second.cluster_blases), .last_scene = true, .last_scene_bytes = cluster_bytes});
     }
     second = {};
     for (DynamicBlas* const dynamic : {&units_, &drawn_grass_[0], &drawn_grass_[1]}) {
       const uint32_t other = 1 - dynamic->written;
       if (dynamic->blas[other]) {
-        HoldByScene("units", {.resource = std::move(dynamic->blas[other]), .last_scene = true});
+        HoldByScene("units", {.resource = std::move(dynamic->blas[other]), .last_scene = true, .last_scene_bytes = dynamic->bytes[other]});
       }
       dynamic->bytes[other] = 0;
     }
@@ -31460,7 +31470,7 @@ class RtScene12 {
   uint32_t last_scene_user_frame_ = UINT32_MAX;        // the last frame a trace decided RTXDI's temporal pass or the sun's (UINT32_MAX: never)
   uint32_t last_scene_asked_back_frame_ = UINT32_MAX;  // the last frame something lacked memory beside it
   uint64_t last_scene_ended_ = 0;                      // the trace that ended the last of its memory
-  uint64_t last_scene_left_bytes_ = 0;                 // the bytes of what went last (LastSceneLeaving)
+  uint64_t last_scene_left_bytes_ = 0;                 // the bytes that went in that trace (LastSceneSpare)
   uint32_t last_scene_failures_ = 0;      // tries refused and sets given back for their memory, each doubles the wait
   uint32_t last_scene_from_frame_ = 0;    // the frame the standing set came
   bool last_scene_step_refused_ = false;  // the last try was for a step of the standing set, and the card gave no memory

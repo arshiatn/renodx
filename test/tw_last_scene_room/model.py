@@ -3,9 +3,9 @@
 set that are refused at once or a few traces later on a worker, clusters without a size, a placed room on its way, committed buffers, a row that
 goes off, a user that leaves; a card that refuses the first set's larger room alone, more repaired clusters, the second buffer of what moves, the
 room at its most; a card that gives the first set's growth past its end, as Windows does. Behind each battle quiet traces in which the card gives
-all: the set must come back (calm). And the sun by day after a refused torches' memory or refused starts of its rays (Day). Each trace asks the
-rules below; each planted fault must break one. A copy of the C++ by hand: change both. Not in it: the sun's own bytes in the set's need, the GPU's
-fence, ReSTIR PT, the pools and the placed room asking the set back.
+all: the set must come back (calm). And the sun by day after a refused torches' memory or refused starts of its rays (Day), and the bytes that
+leave with the set, behind the GPU's fence (Leaving). Each trace asks the rules below; each planted fault must break one. A copy of the C++ by hand: change both. Not in the battles: the sun's own bytes in the set's need, the
+GPU's fence, ReSTIR PT, the pools and the placed room asking the set back.
   python -I model.py    0: no rule broken and every fault found
 """
 import random
@@ -22,6 +22,8 @@ FAULTS = ('no choice by bytes', 'no choice by room', 'last scene kept behind the
           'the row switched off and on counts as a refusal', 'an old refusal of a step is never forgotten', 'the set stays though the card is nearly full',
           'the set leaves only at the last heaps')
 DAY_FAULTS = ('the sun asks no more after a refusal', 'the scene is asked for while the rays\' starts wait')
+LEAVING_FAULTS = ('a step thrown away names its set\'s bytes again', 'a set thrown away names buffers that were never made',
+                  'what went in this very trace is not named')
 
 
 def parts(first, last):
@@ -420,6 +422,41 @@ class Day:
         return f'{self.begun} sets begun for {self.failures} refusals' if self.begun > self.failures + 1 else None
 
 
+class Leaving:
+    """The set goes and a step of it comes back from its worker a few traces later, or a whole set is thrown away as it came. The card's number is one
+    trace old. That number and the bytes named beside it (LastSceneSpare) make what is free in the end, in each trace until all has gone: with more
+    named an asker is told yes without the room, with fewer no although it comes."""
+
+    def __init__(self, seed, fault):
+        r = random.Random(seed)
+        lag, step, size = r.randint(1, 3), r.random() < .6, HEAP * r.randint(8, 50)  # traces until the fence has passed a request
+        thrown, moving = (11 + r.randint(0, 5), HEAP * r.randint(1, 3)) if step else (10, size), r.randint(20, 200)
+        held, releases, old_number, left, went, ended = [], [], 0, 0, 0, 0
+        end = (size if step else 0) + thrown[1]
+        self.broken = None
+        for at in range(10, 30):
+            leaving = ended == at or held or releases
+            if at == thrown[0]:  # ThrowLastSceneAway
+                left = (left if step and leaving else 0) + thrown[1] + (0 if step else moving)
+                releases.append((at, thrown[1]))
+            if step and at == 10:  # GiveLastSceneBack
+                left = size
+                held.append(size)
+            elif held:
+                releases.append((at, held.pop()))
+            gone = [mb for value, mb in releases if value <= at - lag]
+            releases = [thing for thing in releases if thing[0] > at - lag]
+            if gone:
+                went, ended = sum(gone), at
+            named = (went if ended == at and fault != LEAVING_FAULTS[2] else 0) + sum(held) + sum(mb for _, mb in releases)
+            if fault == LEAVING_FAULTS[0 if step else 1] and (ended == at or held or releases):
+                named = left
+            coming = end - (thrown[1] if at < thrown[0] else 0)  # a step that is still with its worker names nothing yet
+            if old_number + named != coming and self.broken is None:
+                self.broken = f'trace {at}: {old_number} MB free and {named} named, {coming} in the end'
+            old_number += sum(gone)
+
+
 def run(fault, battles, counts=None):
     broken = []
     for seed in range(battles):
@@ -464,6 +501,7 @@ def main():
     broken = run(None, 300, counts)
     days = [Day(seed, None).broken() for seed in range(300)]
     broken += [f'day {seed}, {line}' for seed, line in enumerate(days) if line]
+    broken += [f'leaving {seed}, {line}' for seed, line in enumerate(Leaving(seed, None).broken for seed in range(300)) if line]
     print('\n'.join(broken[:12]))
     for stuck in (True, False):
         begun, thrown = ([row[at] for row in counts if row[0] == stuck] for at in (1, 2))
@@ -480,8 +518,12 @@ def main():
         found = next((line for line in (Day(seed, fault).broken() for seed in range(300)) if line), None)
         print(f'planted: {fault}: {found or "NOT FOUND"}')
         missed += [] if found else [fault]
-    faults = len(FAULTS) + len(DAY_FAULTS)
-    print(f"{'FAIL' if broken or missed else 'PASS'} last scene's room: {len(broken)} rules broken in 300 battles and 300 days, {faults - len(missed)} of {faults} planted faults found")
+    for fault in LEAVING_FAULTS:
+        found = next((line for line in (Leaving(seed, fault).broken for seed in range(300)) if line), None)
+        print(f'planted: {fault}: {found or "NOT FOUND"}')
+        missed += [] if found else [fault]
+    faults = len(FAULTS) + len(DAY_FAULTS) + len(LEAVING_FAULTS)
+    print(f"{'FAIL' if broken or missed else 'PASS'} last scene's room: {len(broken)} rules broken in 300 battles, 300 days and 300 leavings, {faults - len(missed)} of {faults} planted faults found")
     return 1 if broken or missed else 0
 
 

@@ -38,10 +38,11 @@ ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_RO
 TORCHES_NRD = "\n        || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
 TORCHES = "      bytes += TorchBytesToCome(shared, version);\n"
 STANDS = "if (scene_sets_[1].tlas) return LastSceneBytes();"
-LEAVING = "if (LastSceneLeaving()) return last_scene_left_bytes_;"
+LEAVING = "    if (LastSceneLeaving()) {  // each thing once"
+LEFT = "bytes += release.last_scene_bytes;"
 ON_ITS_WAY = "return (LastSceneOnItsWay() ? LastSceneBytes() : 0u);"
-SET_LEFT = "      last_scene_left_bytes_ = LastSceneBytes();\n"
-STEP_LEFT = "(LastSceneLeaving() ? last_scene_left_bytes_ : 0u) + ClusterBytesOf(set));"
+SET_LEFT = "const uint64_t top_bytes = second.tlas->GetDesc().Width;"
+STEP_LEFT = "const uint64_t cluster_bytes = ClusterBytesOf(set);"
 FIRST_ASK = "if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_before_), shared.rt_frame)) {"
 LANDS = " || MaterialsGrow(grows, AskLastSceneBack(frame))) && MakeMaterialRoom("
 GROWS = "if (asks && !MaterialsGrow(grows) && !MaterialsGrow(grows, AskLastSceneBack(frame))) {"
@@ -160,12 +161,12 @@ CHECKS = (
     ("it is asked back, and counts as free while it leaves", SCENE,
      lambda text: in_order(body(text, "  [[nodiscard]] uint64_t AskLastSceneBack("), "last_scene_asked_back_frame_ = frame;", "return LastSceneSpare();")
      and in_order(body(text, "  [[nodiscard]] uint64_t LastSceneSpare() const {"), STANDS, LEAVING, ON_ITS_WAY),
-     (LEAVING, "if (LastSceneLeaving()) return 0u;")),
-    ("with the bytes that leave, not a new one's", SCENE, lambda text: LEAVING in text, (LEAVING, "if (LastSceneLeaving()) return LastSceneBytes();")),
+     (LEAVING, "    if (LastSceneLeaving()) return 0u;\n    if (false) {  // each thing once")),
+    ("with the bytes that leave, not a new one's", SCENE, lambda text: LEFT in text, (LEFT, "bytes = LastSceneBytes();")),
     ("noted before the set lets go of them", SCENE,
-     lambda text: in_order(body(text, "  void GiveLastSceneBack() {"), SET_LEFT, "std::move(second.tlas)", "std::move(second.heaps)"), (SET_LEFT, "")),
-    ("a step thrown away beside its leaving set adds to them", SCENE, lambda text: in_order(body(text, "  void ThrowLastSceneAway() {"), STEP_LEFT, "releases_.push_back("),
-     (STEP_LEFT, "ClusterBytesOf(set));")),
+     lambda text: in_order(body(text, "  void GiveLastSceneBack() {"), SET_LEFT, "std::move(second.tlas)", "std::move(second.heaps)"), (SET_LEFT, "const uint64_t top_bytes = 0;")),
+    ("a step thrown away beside its leaving set adds to them", SCENE, lambda text: in_order(body(text, "  void ThrowLastSceneAway() {"), STEP_LEFT, "std::move(set.heaps)", ".last_scene_bytes = cluster_bytes"),
+     (STEP_LEFT, "constexpr uint64_t cluster_bytes = 0;")),
     ("a scene on its way counts as well", SCENE, lambda text: ON_ITS_WAY in text, (ON_ITS_WAY, "return 0u;")),
     ("last frame's scene comes back only beside ReSTIR PT's room", SCENE,
      lambda text: in_order(body(text, "  [[nodiscard]] bool DecideLastScene("), KEPT, ITS_ROOM), (KEPT, "const uint64_t kept = VIDEO_ROOM_KEPT;")),
