@@ -633,10 +633,12 @@ void TestUnpaintedMap() {
                         (plant == nullptr) ? "" : (ground.painted ? ", a lower bar" : ", all of it taken for land"), judged, 100. * worst));
       }
     }
-    // The game's own: the bits of the pass before the change, a white floor under the horizon.
+    // The game's own: the bits of the pass before the deep sea came in (its text then), a white floor under the horizon.
     const Surface white_map = map_of(GROUNDS[0].colour);
     const auto now = pictures(white_map, false, nullptr)[0];
-    const auto code = Compile(PASS_FILES[half_size ? 1 : 0], "ps_5_0", {}, all_land.includes);
+    const auto code = Compile(PASS_FILES[half_size ? 1 : 0], "ps_5_0",
+                              {{"const bool land = MapShowsLand(r6.xyz);", ""},
+                               {"land ? r6.xyz : (g_deep_water_colour.xyz * sun_colour.xyz * saturate(-sun_direction.y))", "r6.xyz"}});
     planted_pass = Pixel(code->GetBufferPointer(), code->GetBufferSize());
     const auto before = pictures(white_map, false, nullptr)[0];
     planted_pass.Reset();
