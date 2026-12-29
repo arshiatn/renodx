@@ -11,7 +11,7 @@
 // CONTROL b: the table read through a linear clamping sampler at the same 0-1 place, so its corners half a texel off, must
 // fail 1.
 // CONTROL c: a lobe narrower than linear roughness 0.08 read as that one's, as the table before R-2541 did, must fail 1.
-// 2. The unified path tracer's reading of both numbers (rt_path.hlsli LobeShares): the first as 1, the second, the part that Schlick's
+// 2. The unified path tracer's reading of both numbers (rt_lobe_shares.hlsli LobeShares): the first as 1, the second, the part that Schlick's
 // (1 - v.h)^5 carries, within 0.001 of its integral. CONTROL d: that part stored as it is, on the first one's columns; CONTROL e: the
 // integral of a fourth power: both must fail 2.
 // 3. The means of both over the view that material_shine.hlsli MaterialShineMeans takes, within 0.0003 of the integral's; CONTROL f: the
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
   CHECK(argc == 3);
   const std::string paths = std::string(argv[1]) + "\\src\\games\\twattila\\dlaa_helper\\rt_path.hlsli";
   const std::string lobe = FunctionText(paths, "float LobeMeanWeight");  // the first in the file: the builds' without LOBE_SHARES
-  const std::string shares = FunctionText(paths, "float2 LobeShares");
+  const std::string shares = FunctionText(std::string(argv[1]) + "\\src\\games\\twattila\\dlaa_helper\\rt_lobe_shares.hlsli", "float2 LobeShares");
   const std::string means = FunctionText(std::string(argv[1]) + "\\src\\games\\twattila\\material_shine.hlsli", "float2 MaterialShineMeans");
   const std::string fit = FunctionText(std::string(argv[2]) + "\\NRD.hlsli", "float3 _NRD_EnvironmentTerm_Rtg");
   CHECK(!lobe.empty() && !fit.empty() && !shares.empty() && !means.empty());

@@ -410,28 +410,30 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 screen_albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
     // The sky and the bounced light behind a sheet: only where the paths bring its sky (REF_SHEET_SEEN).
     const float bounce_share = (!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share : 0.f;
-    // The direct term's rays to every light's centre, also with REF_LIGHT_DISK (ku0a_ MUST 1: u (0.5, 0.5) gave lights >= 1
-    // a fixed off-centre point, frac(0.5 + R2 x index)). Without `matte_left`: a finished sum, each light's direction gone.
-    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefFirstLights(origin, origin_behind, face_normal, normal, false, false, 0.f, primary, overflow) : 0.f;
     // What a shiny surface's shine leaves of the matte light, as the unified path tracer's first surface has it (rt_rtxdi_pt_bridge.hlsli
     // PtMatteValue): the view's half in the shine's frame, as REF_REFLECT's below, the light's by each draw's own cosine about `normal`. Not in
     // the furnace, whose hits are plain white: its sum asks the geometry alone.
     const float3 first_f0 = LobeF0(specular_f0_guide[pixel].rgb);
     const bool shares_light = (ref_word & REF_UNIFIED_HITS) != 0u && !furnace && any(first_f0 > 0.f);
     const float3 eye_direction = normalize(Camera() - surface);
-    float first_alpha = 1.f;
-    float first_view = 1.f;
-    MaterialSplit split = (MaterialSplit)0;
+    RefShares first_shares = REF_NO_SHARES;
     if (shares_light) {
       const Neighbours neighbours = LoadNeighbours(int2(pixel));
       const float3 surface_normal = SurfaceNormalOf(int2(pixel), position, neighbours);
       const float3 shine_plane = PlaneKnown(int2(pixel), position, surface_normal, neighbours, true) ? surface_normal : 0.f;
       // The bridge's own (PtLobesOf). Not ReflectAlpha: the word it asks, PATH_SQUARED_LOBE, only a reflections request has.
       const float first_roughness = saturate(guide_roughness[pixel]);
-      first_alpha = first_roughness * first_roughness;
-      first_view = saturate(dot(LobeNormal(normal, shine_plane, eye_direction), eye_direction));
-      split = MaterialSplitOf(MaterialBrightness(guide_albedo[pixel].rgb), first_f0, first_roughness, LobeShares(first_view, first_alpha));
+      first_shares.on = true;
+      first_shares.colour = guide_albedo[pixel].rgb;
+      first_shares.normal = normal;
+      first_shares.eye = eye_direction;
+      first_shares.alpha = first_roughness * first_roughness;
+      first_shares.view = saturate(dot(LobeNormal(normal, shine_plane, eye_direction), eye_direction));
+      first_shares.split = MaterialSplitOf(MaterialBrightness(first_shares.colour), first_f0, first_roughness, LobeShares(first_shares.view, first_shares.alpha));
     }
+    // The direct term's rays to every light's centre, also with REF_LIGHT_DISK (ku0a_ MUST 1: u (0.5, 0.5) gave lights >= 1
+    // a fixed off-centre point, frac(0.5 + R2 x index)). Each real torch's light with what the shine leaves of it.
+    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefFirstLights(origin, origin_behind, face_normal, normal, false, false, 0.f, primary, first_shares, overflow) : 0.f;
 #else
     const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
@@ -491,16 +493,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       path_start = ScreenCone(position.w, side_share * max(dot(RefCosineDirection(leaving_normal, u), leaving_normal), 0.f) / 3.14159265f, 1.f, side_share);
 #endif
       float3 matte_left = 1.f;
-      if (shares_light) {
-        const float3 drawn = RefCosineDirection((variant == REF_SAME_ROUTE) ? normal : leaving_normal, u);
-        const float cosine = dot(drawn, normal);
-        if (cosine >= 0.f) {
-          matte_left = MaterialMatteFront(split, LobeShares(saturate(cosine), first_alpha), guide_albedo[pixel].rgb, first_alpha, normal, eye_direction, drawn);
-        } else {
-          matte_left = MaterialMatteBehind(split, first_view);
-        }
-        matte_left *= MaterialMatteWhole(split);
-      }
+      if (shares_light) matte_left = RefMatteLeft(first_shares, RefCosineDirection((variant == REF_SAME_ROUTE) ? normal : leaving_normal, u));
       const float3 direction = RefCosineDirection(normal, u);
       const bool under = UnderFace(primary.face, direction);  // no light from there, the sample counts
       const float3 start = RefStartToward(origin, primary, direction);

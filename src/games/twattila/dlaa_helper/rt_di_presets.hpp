@@ -5,7 +5,7 @@
  * The numbers are those of NVIDIA's RTXDI SDK and RTXPT (NVIDIA RTX SDKs License); no code of them is copied.
  */
 
-// The values of one direct-light memory for torches, sun and sky (R-2545, step A1): four sets NVIDIA ships, each whole, and
+// The values of one direct-light memory for torches, sun and sky (R-2545, step A1): five sets NVIDIA ships, each whole, and
 // the torches' own. Never mix two sets: which rays agree with which rule is what makes a set right (test/tw_rt_sun_light: the
 // sun's half shadow with each set against the light known by formula). The last frame's part of a set gives way to one of
 // three whole history forms (DiHistoryForm); rt_di_settings.hpp fills NVIDIA's block from both.
@@ -31,11 +31,13 @@ namespace twattila::dlaa_helper {
 // How the torch tries find their torches (RTXDI ReSTIRDI_LocalLightSamplingMode).
 enum class TorchPick : uint32_t {
   EVEN = 0,   // every torch alike
+  POWER = 1,  // by brightness, from tiles drawn so out of the whole list (rt_light_pdf.hlsl LIGHT_POWER_TILES)
   CELLS = 2,  // ReGIR: from a list the pixel's cell of the world drew by light
 };
 
 // What a reused light is weighed with (RTXDI RTXDI_BIAS_CORRECTION_*).
 enum class ReuseTest : uint32_t {
+  NONE = 0,     // nothing asked: darker still, and for a moment too bright where a surface was just uncovered [NV: RTXDI Doc/NoiseAndBias.md:53]
   SURFACE = 1,  // the light the other pixel would get, no ray: dark around shadows
   RAY = 3,      // the same with a ray from the other pixel
 };
@@ -93,7 +95,13 @@ struct DiPreset {
   bool reuse_final_ray;
   uint32_t final_ray_max_age;
   float final_ray_max_distance;
-  bool drop_blocked_light;  // only right if every ray sees the same things (with leaves in the final ray alone: -76 %)
+  // Only right if every ray sees the same things, every reused pixel is asked with a ray and no old answer is kept. Fast and Medium break it:
+  // darker beside shadows and under leaves, which NVIDIA accepts (RTXDI Doc/NoiseAndBias.md:47, :59).
+  bool drop_blocked_light;
+
+  // How much each light changed goes to the denoiser (rt_di_gradient.hlsl; NVIDIA's NRD alone, Ray Reconstruction takes none
+  // [NV: FullSample SceneRenderer.cpp:1530-1531]).
+  bool change_for_denoiser;
 };
 
 // With the sun or the sky in the list: a ray at every reused pixel, the final ray always new.
@@ -132,6 +140,7 @@ inline constexpr DiPreset FULLSAMPLE_UNBIASED = {
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
     .final_ray_max_distance = 16.f,                // LIB:97, as above
     .drop_blocked_light = false,                   // UI:253: FullSample's one switch for both ("Discard Invisible Samples", UI:928)
+    .change_for_denoiser = true,                   // UI:265
 };
 
 // A request without the sun and the sky in its list (TorchPreset): FULLSAMPLE_UNBIASED without their tries, with the neighbours' boost
@@ -171,6 +180,7 @@ inline constexpr DiPreset TORCHES_ONLY = {
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
     .final_ray_max_distance = 16.f,                // LIB:97, as above
     .drop_blocked_light = false,                   // UI:253: FullSample's one switch for both ("Discard Invisible Samples", UI:928)
+    .change_for_denoiser = true,                   // UI:265
 };
 
 // `preset` while the sky is no light of the memory: its try and the surface ray's, which only the sky pays for (step A4), are 0,
@@ -188,6 +198,48 @@ constexpr DiPreset SurfaceRayAlone(DiPreset preset) {
   preset.sky_by_importance = false;
   return preset;
 }
+
+// FullSample's fastest preset: four tries, and no question to the other pixel, last frame's or a neighbour's, whether its light reaches it:
+// the darkest beside shadows. Left out of it: half of the pixels a frame (UI:197), which NVIDIA's guide says to avoid with Ray Reconstruction
+// [NV: DLSS-RR Integration Guide 3.5]. [OURS OP-686: with NRD too, where FullSample lights half (SceneRenderer.cpp:1499-1512); RTX Remix lights
+// every pixel with NRD (rtx_sparse_rendering.cpp:324-328), and the torches share one denoiser with the paths, which has one such switch]
+inline constexpr DiPreset FULLSAMPLE_FAST = {
+    .torch_tries = 4,                // UI:201, :203
+    .torch_pick = TorchPick::POWER,  // UI:199
+    .light_triangle_tries = 0,
+    .sun_tries = 1,                                // UI:205
+    .sky_tries = 1,                                // LIB:47
+    .surface_ray_tries = 0,                        // UI:204
+    .surface_ray_cutoff = 0.0001f,                 // LIB:41
+    .surface_ray_min_distance = 0.001f,            // LIB:42
+    .sky_by_importance = true,                     // LIB:44; FullSample: while the frame has a sky (SceneRenderer.cpp:1484)
+    .first_pick_ray = true,                        // LIB:43
+    .history_frames = 20,                          // LIB:56
+    .history_test = ReuseTest::NONE,               // UI:209
+    .history_depth_threshold = 0.1f,               // LIB:58
+    .history_normal_threshold = 0.5f,              // LIB:59
+    .skip_fresh_history_ray = true,                // UI:206
+    .permutation = true,                           // LIB:61
+    .permutation_roughness_threshold = 0.f,        // LIB:55, never set
+    .history_fallback = true,                      // LIB:63
+    .neighbours = 2,                               // UI:211, 1 before the rounding
+    .boost_neighbours = 2,                         // UI:212
+    .boost_below_history = 0,                      // LIB:86
+    .neighbour_radius = 32.f,                      // LIB:83
+    .neighbour_test = ReuseTest::NONE,             // UI:210
+    .neighbour_depth_threshold = 0.1f,             // LIB:81
+    .neighbour_normal_threshold = 0.5f,            // LIB:82
+    .neighbour_material_test = true,               // LIB:84
+    .leave_out_naive_samples = false,              // LIB:85
+    .neighbour_table = NeighbourTable::QUADRANTS,  // LIB:87
+    .flicker_filter = 0.2f,                        // UI:207-208
+    .final_ray = true,                             // LIB:95
+    .reuse_final_ray = true,                       // UI:213
+    .final_ray_max_age = 4,                        // LIB:96
+    .final_ray_max_distance = 16.f,                // LIB:97
+    .drop_blocked_light = true,                    // UI:206
+    .change_for_denoiser = false,                  // UI:215
+};
 
 // FullSample's start preset (UserInterface.h:214): no ray at the neighbours, the final ray kept for a few frames.
 inline constexpr DiPreset FULLSAMPLE_MEDIUM = {
@@ -225,6 +277,7 @@ inline constexpr DiPreset FULLSAMPLE_MEDIUM = {
     .final_ray_max_age = 4,                        // LIB:96
     .final_ray_max_distance = 16.f,                // LIB:97
     .drop_blocked_light = true,                    // UI:228
+    .change_for_denoiser = true,                   // UI:240
 };
 
 inline constexpr DiPreset FULLSAMPLE_ULTRA = {
@@ -262,12 +315,16 @@ inline constexpr DiPreset FULLSAMPLE_ULTRA = {
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
     .final_ray_max_distance = 16.f,                // LIB:97, as above
     .drop_blocked_light = false,                   // UI:279
+    .change_for_denoiser = true,                   // UI:291
 };
 
-// Torch Light Quality (dlaa_bridge.h RT_DI_TORCH_QUALITY_SHIFT). Two of FullSample's presets are not in it yet: Fast (1: half of the
-// pixels a frame) and Medium (2: it throws blocked light out, drop_blocked_light).
+// Torch Light Quality (dlaa_bridge.h RT_DI_TORCH_QUALITY_SHIFT), FullSample's presets by their names.
 enum class TorchQuality : uint32_t {
   OWN = 0,  // TORCHES_ONLY
+  // These two never with the sun in the memory: rt_di_shade.hlsl leaves the sun's final ray to StoreSun, so its pick would pass for an
+  // asked one.
+  FAST = 1,
+  MEDIUM = 2,
   UNBIASED = 3,
   ULTRA = 4,
 };
@@ -276,13 +333,21 @@ enum class TorchQuality : uint32_t {
 // torches, and the cells hold them all. Unbiased still tries 8 evenly from the whole list, as FullSample does (UI:246-247).
 constexpr DiPreset TorchPreset(TorchQuality quality, bool from_cells) {
   DiPreset preset = TORCHES_ONLY;
-  if (quality == TorchQuality::UNBIASED) {
+  if (quality == TorchQuality::FAST) {
+    preset = WithoutSky(FULLSAMPLE_FAST);  // 4 tries either way (UI:200-201)
+  } else if (quality == TorchQuality::MEDIUM) {
+    preset = WithoutSky(FULLSAMPLE_MEDIUM);  // 8 tries either way (UI:223-225)
+  } else if (quality == TorchQuality::UNBIASED) {
     preset = WithoutSky(FULLSAMPLE_UNBIASED);
   } else if (quality == TorchQuality::ULTRA) {
     preset = WithoutSky(FULLSAMPLE_ULTRA);  // 16 tries either way (UI:274-275)
   }
   preset.sun_tries = 0;
-  preset.torch_pick = ((from_cells && quality != TorchQuality::UNBIASED) ? TorchPick::CELLS : TorchPick::EVEN);
+  if (!from_cells) {
+    preset.torch_pick = TorchPick::EVEN;  // a tile's list has neither cells nor power tiles
+  } else if (preset.torch_pick == TorchPick::EVEN && quality != TorchQuality::UNBIASED) {
+    preset.torch_pick = TorchPick::CELLS;  // the torches' own set
+  }
   return preset;
 }
 
@@ -323,6 +388,7 @@ inline constexpr DiPreset INTRO_STEP_8 = {
     .final_ray_max_age = 4,                          // PIN:114, not read without the reuse
     .final_ray_max_distance = 16.f,                  // PIN:115, as above
     .drop_blocked_light = true,                      // its own code, IntroReSTIRDI_Final.hlsl:96
+    .change_for_denoiser = false,                    // it has no such pass
 };
 
 // The scene that the ray from last frame's pixel asks.
@@ -331,8 +397,8 @@ enum class HistoryScene : uint32_t {
   LAST_FRAME,  // kept whole, with its own light places: only a frame that has it may run such a form
 };
 
-// How last frame's light is reused, whole: it takes the place of DiPreset's history_frames, history_test (a ray in each form),
-// history_depth_threshold and history_normal_threshold. Never one field alone: how long a history may be depends on the scene
+// How last frame's light is reused, whole: it takes the place of DiPreset's history_frames, history_depth_threshold and
+// history_normal_threshold; the set keeps its own history_test. Never one field alone: how long a history may be depends on the scene
 // its ray asks (20 frames asked in this frame's scene leave a trail behind a moving shadow).
 struct DiHistoryForm {
   uint32_t frames;

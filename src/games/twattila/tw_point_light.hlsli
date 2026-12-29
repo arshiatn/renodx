@@ -78,6 +78,12 @@ float TwPointLightFalloff(float3 position, float4 light, bool linear_falloff, ou
 // n.h, then the lobe is lowered by what the lamp spreads it, which knows the view's angle; the lamp is smaller for rough things in both. Not
 // Donut's rule (brdf.hlsli:105-127; Karis 2013), the point toward the mirror's direction and a lowering that holds straight on alone: with
 // RTXPT's masking 5 times the light at 80 degrees.
+// TW_POINT_LIGHT_SPLIT (rt_di_shade.hlsl beside unified paths; the includer brings LobeShares): the light that bounces twice between the facets by
+// the lobe's own table, each of the material's two parts by its own F0, as the paths' first surface has it, in place of RTXPT's fit over the mixed
+// one [NV: vk_gltf_renderer 2026.12 bsdf.h.slang:517-527].
+#if defined(TW_POINT_LIGHT_SPLIT)
+float3 TwPointLightMatteColour(TwPointLightSurface surface);
+#endif
 float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixel, float3 camera_position, float lamp_tangent) {
   if (!(dot(light_to_pixel, light_to_pixel) > 0.f)) return 0.f;  // no direction at the lamp's own point
   static const float EARLIER = 0.05f;
@@ -120,7 +126,12 @@ float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixe
     // MaterialShine has the density at the lamp's centre: this one in its place.
     lowered *= MaterialFacets(alpha, n_dot_h) / MaterialFacets(alpha, normalize(view + light).z);
   }
+#if defined(TW_POINT_LIGHT_SPLIT)
+  const MaterialSplit split = MaterialSplitOf(MaterialBrightness(TwPointLightMatteColour(surface)), f0, roughness, LobeShares(saturate(view.z), alpha));
+  return 3.14159265f * lowered * MaterialShineSplit(view, light, alpha, f0, split);
+#else
   return 3.14159265f * lowered * MaterialShine(view, light, alpha, f0);
+#endif
 }
 #endif
 

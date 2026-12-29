@@ -109,7 +109,9 @@ class ShineTest {
            .shown_in = {{.region = WHITE_HALF_METAL}}});
     Judge({.name = "a closed room", .room = true, .mutant = "FAULT_BOUNCES_BY_THE_MIXED_F0", .changes = {{split, "split.f0_square = MaterialF0Square(bright_matte, f0);", "split.f0_square = f0 * f0;"}},
            .shown_in = {{.region = WHITE_HALF_METAL, .shine = true}}});
-    for (const bool faulty : {false, true}) TakesTheMemorysSky(faulty);
+    for (const bool marked : {false, true}) {
+      for (const bool faulty : {false, true}) TakesTheMemorysSky(marked, faulty);
+    }
     NothingMet();
     MatteTakesNoShine();
     KeepsItsHistory();
@@ -897,23 +899,26 @@ class ShineTest {
     Check(lengths == 0 && farthest < 0.01 && bare * 5 <= metals, std::format("Shine, {}: {} wrong hit distances{}, {} pixels of the tiles without a reflection's ray, {} of them of {} on metal; the mirror's off by at most {:.1e} of itself", at.name, lengths, first_wrong, none, bare, metals, farthest));
   }
 
-  // The direct light's memory with a sky of 1 at every pixel; it must live as long as the picture draws.
-  ComPtr<ID3D12Resource> GiveMemorysSky(Picture* picture) const {
+  // The direct light's memory with a sky of 1 at every pixel; it must live as long as the picture draws. `marked`: what the shine leaves is in it.
+  ComPtr<ID3D12Resource> GiveMemorysSky(Picture* picture, bool marked = false) const {
     ComPtr<ID3D12Resource> memory = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    const std::vector<std::array<uint16_t, 4>> ones(PICTURE_PIXELS, {0x3C00, 0x3C00, 0x3C00, 0});
+    const std::vector<std::array<uint16_t, 4>> ones(PICTURE_PIXELS, {0x3C00, 0x3C00, 0x3C00, static_cast<uint16_t>(marked ? 0x3C00 : 0)});
     gpu_->Fill(memory.Get(), 0, ones.data(), 8);
     picture->added["di_sky"] = {.resource = memory.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
     return memory;
   }
 
   // The sky that the direct light's memory brings (PT_SKY_DIRECT, here 1 at every pixel) goes into the matte light past the paths, a sum over
-  // all directions: what the shine leaves of it is the view's half alone, no noise in it. Planted fault: it comes whole.
-  void TakesTheMemorysSky(bool faulty) const {
-    const std::string title = std::format("{}Shine, the memory's sky", faulty ? "FAULT_MEMORYS_SKY_WHOLE: " : "");
+  // all directions: what the shine leaves of it is the view's half alone, no noise in it. Planted fault: it comes whole. `marked`: the memory says that
+  // the share is in it already, by the sky's own direction (rt_di_shade.hlsl StoreSky): it comes as it is. Planted fault: the mark not read, the share twice.
+  void TakesTheMemorysSky(bool marked, bool faulty) const {
+    const char* const fault_name = marked ? "FAULT_MEMORYS_SKY_SHARED_TWICE: " : "FAULT_MEMORYS_SKY_WHOLE: ";
+    const std::string title = std::format("{}Shine, the memory's sky{}", faulty ? fault_name : "", marked ? " with its mark" : "");
+    const TextChange fault = marked ? TextChange{"rt_pt_final.hlsl", "if (di_sky[pixel].w > 0.f) sky_left = 1.f;", ""} : TextChange{"rt_pt_final.hlsl", "di_sky[pixel].rgb * sky_left", "di_sky[pixel].rgb"};
     Picture picture(gpu_, repository_, include_);
-    const Case at = {.name = "the memory's sky", .changes = faulty ? std::vector<TextChange>{{"rt_pt_final.hlsl", "di_sky[pixel].rgb * sky_left", "di_sky[pixel].rgb"}} : std::vector<TextChange>{}};
+    const Case at = {.name = "the memory's sky", .changes = faulty ? std::vector<TextChange>{fault} : std::vector<TextChange>{}};
     if (!Fill(&picture, at)) return Check(false, title + ": the scene");
-    const ComPtr<ID3D12Resource> memory = GiveMemorysSky(&picture);
+    const ComPtr<ID3D12Resource> memory = GiveMemorysSky(&picture, marked);
     Chain chain(&picture);
     Set(at, &chain);
     chain.frame.sky_first = false;
@@ -945,13 +950,14 @@ class ShineTest {
         right = split.FrontWhole(Dot(LobeNormalOf({normals[pixel][0], normals[pixel][1], normals[pixel][2]}, view), view)) * split.GameColour();
         least = std::min(least, right);
         must += (std::abs(1. - right) > 0.004) ? 1 : 0;
+        if (marked) right = 1.;
       }
       ++pixels[kind];
       off[kind] += (std::abs(bounce[pixel][1] - right) <= 0.003) ? 0 : 1;
     }
     // Seen steeply the right share is close to 1: the fault shows in the flatter part of the tiles alone, there at every pixel.
     Check(pixels[0] >= 3000 && pixels[1] >= 5000 && off[0] == 0 && must >= 3000 && (faulty ? off[1] >= must : off[1] == 0),
-          std::format("{}: off by more than 0.003 at {} of {} pixels of the matte ground and {} of {} of the tiles ({} must be with the whole sky; their least share {:.3f})", title, off[0], pixels[0], off[1], pixels[1], must, least));
+          std::format("{}: off by more than 0.003 at {} of {} pixels of the matte ground and {} of {} of the tiles ({} must be with the fault; their least share {:.3f})", title, off[0], pixels[0], off[1], pixels[1], must, least));
   }
 
   // Where the camera sees the sky: no shine, no mark, and Ray Reconstruction's distance for nothing.

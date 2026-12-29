@@ -17,6 +17,10 @@
 #if !defined(POINT_FILE)
 #define POINT_FILE "../../src/games/twattila/dlaa_helper/rt_light_point.hlsli"
 #endif
+#if defined(LOBE_SHARES)  // a real torch's shine beside unified paths, as rt_di_shade.hlsl takes it
+#define TW_POINT_LIGHT_SPLIT
+#include "../../src/games/twattila/dlaa_helper/rt_lobe_shares.hlsli"
+#endif
 #include FALLOFF_FILE
 #include SCENE_FILE
 #if !defined(CAMERA_FILE)

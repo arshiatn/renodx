@@ -361,6 +361,8 @@
 #include "rt_di_shade_omm.h"
 #include "rt_di_shade_parts.h"
 #include "rt_di_shade_parts_omm.h"
+#include "rt_di_shade_shares.h"
+#include "rt_di_shade_shares_omm.h"
 #include "rt_di_spatial.h"
 #include "rt_di_spatial_omm.h"
 #include "rt_di_temporal.h"
@@ -2092,6 +2094,7 @@ class RtScene12 {
       add_query_ahead(RT_DI_TEMPORAL, RT_DI_TEMPORAL_OMM);
       add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
       add_query_ahead(RT_DI_SHADE, RT_DI_SHADE_OMM);
+      add_query_ahead(RT_DI_SHADE_SHARES, RT_DI_SHADE_SHARES_OMM);
       if (PartsAhead()) {
         for (const PartsBuild& build : parts_builds_) {
           if (!build.code.empty()) add_query_ahead(build.code, build.code_omm);
@@ -2393,6 +2396,11 @@ class RtScene12 {
       for (const DiBuild& build : di_builds) {
         build.state->Reset();
       }
+    }
+    // Not one of them: without it the torches keep the plain shading, and the memory's sky its short form (rt_pt_final.hlsl sky_left).
+    if (di_made && !(dxr12_ ? MakePso(std::data(RT_DI_SHADE_SHARES_OMM), std::size(RT_DI_SHADE_SHARES_OMM), &di_shade_shares_pipeline_)
+                            : MakePso(std::data(RT_DI_SHADE_SHARES), std::size(RT_DI_SHADE_SHARES), &di_shade_shares_pipeline_))) {
+      di_shade_shares_pipeline_.Reset();
     }
     make_late(RT_LATE_TORCHES, RT_LATE_TORCHES_OMM, &late_torch_pipelines_[0]);
     if (di_made && PartsAhead()) {
@@ -3439,6 +3447,7 @@ class RtScene12 {
     di_refusal_ = {};
     di_sun_refusal_ = {};
     di_sky_refusal_ = {};
+    torch_cells_refusal_ = {};
     torch_grid_entries_ = 0;
     torch_grid_frame_ = UINT32_MAX;
     lift_.Reset();
@@ -7937,6 +7946,7 @@ class RtScene12 {
       di_refusal_ = {};
       di_sun_refusal_ = {};
       di_sky_refusal_ = {};
+      torch_cells_refusal_ = {};
       // The hits' materials too, and they wait for ReSTIR PT once more; not where a failed request left them out. What the old scene's last
       // trace had no memory for is refused first: this scene's first trace would else refuse it for this whole scene.
       if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {
@@ -8103,6 +8113,7 @@ class RtScene12 {
         di_refusal_ = {};
         di_sun_refusal_ = {};
         di_sky_refusal_ = {};
+        torch_cells_refusal_ = {};
       }
       // The last trace's frame had a Light Bounce that asked it, and the mode it belongs to still stands.
       const bool pt_asked_last = pt_asked_frame_ != UINT32_MAX && pt_asked_frame_ == unified_last_.frame && (unified_asked || pt_asked_hybrid_);
@@ -10016,7 +10027,7 @@ class RtScene12 {
         }
 #endif
 #if defined(RENODX_REGIR)
-        const bool regir = torch_light && listed_lights_ != 0 && (neeat_paths || EnsureTorchCells());
+        const bool regir = torch_light && listed_lights_ != 0 && (neeat_paths || EnsureTorchCells(frame));
         // T1: the trace's torch light at the render pixels this frame (the last paths' row on); only with T2, which covers
         // the same lights (without ReGIR TorchLight is LocalLights: the first 32).
         if (torch_light) {
@@ -11958,6 +11969,9 @@ class RtScene12 {
         DiPreamble(list, decided.di_pass);
         if (seen_cloth_holds_) MarkSeenCloth(list, SEEN_CLOTH_MARK, decided.size[0], decided.size[1]);
         ID3D12PipelineState* shade = di_shade_pipeline_.Get();
+        if (decided.matte_shares) {
+          shade = di_shade_shares_pipeline_.Get();
+        }
         if (in_parts) {
           ((decided.neeat != nullptr) ? decided.neeat : shade) = parts_program;
         }
@@ -12022,7 +12036,7 @@ class RtScene12 {
 #endif
           const std::array<uint32_t, 2> grid = {(decided.size[0] + 2) / 3, (decided.size[1] + 2) / 3};  // rt_di_confidence.hlsli GRADIENT_BLOCK
           const bool last_known = pair_confidence_.luminance[0] && (decided.di_pass[2] & 1u) != 0 && pair_.luminance_frame + 1 == decided.frame
-                                  && pair_.cleaned_frame + 1 == decided.frame && arm != L'0'
+                                  && pair_.cleaned_frame + 1 == decided.frame && decided.change_for_denoiser && arm != L'0'
                                   && di_pages_.held == 3;  // two hold no last trace's picks [NV: RTX Remix a437ee8 rtx_rtxdi_rayquery.cpp:545-549]
           if (last_known && pair_confidence_.grid != grid && WaitFor(own_value_)) {
             // Exactly the blocks' size, for NRD reads them over their whole width. Their views change once the GPU is past the lists that
@@ -12214,6 +12228,7 @@ class RtScene12 {
       // The next trace's DI history (RTXDI's passes ran), and its AO and lights' history (H2's copy made).
       if (passes && decided.neeat == nullptr) {
         di_frame_ = decided.frame;
+        di_answers_kept_ = decided.answers_kept;
         di_pages_.last_output = decided.output_page;
         di_trace_size_ = decided.size;
         if (with_sky) {
@@ -14368,9 +14383,27 @@ class RtScene12 {
     return onion;
   }
 
-  // The torches' powers' texture and their cells' buffer, the sky's tiles in it, made at the first request that picks from them; false: none.
-  bool EnsureTorchCells() {
+  // The bytes still to be made of the torches' powers' texture (its MIP chain: a third more) and their cells' buffer. 0: both stand, or no
+  // pipeline picks from them.
+  [[nodiscard]] uint64_t TorchCellsBytes() const {
+    if (!regir_pipeline_) return 0;
+    return (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)
+           + (light_pdf_ ? 0u : uint64_t{LIGHT_PDF_SIZE[0]} * LIGHT_PDF_SIZE[1] * sizeof(float) * 4 / 3);
+  }
+  // Those two, the sky's tiles in the buffer, made at the first request that picks from them. False: none, said once, tried again
+  // (MemoryRefusal).
+  bool EnsureTorchCells(uint32_t frame) {
     if (!regir_pipeline_) return false;
+    const uint64_t bytes = TorchCellsBytes();
+    if (bytes == 0) return true;
+    if (torch_cells_refusal_.Waits(bytes, frame)) return false;
+    const auto refused = [&] {
+      if (torch_cells_refusal_.failures == 0) {
+        slow_report_ += std::format("{}[TW ray tracing] The torches' cells could not be made ({} MB): tried again later.", (slow_report_.empty() ? "" : "\n"), bytes >> 20);
+      }
+      torch_cells_refusal_.Refused(TorchCellsBytes(), frame);
+      return false;
+    };
     if (!light_pdf_) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -14384,11 +14417,13 @@ class RtScene12 {
       if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
                                                   IID_PPV_ARGS(light_pdf_.GetAddressOf())))) {
         light_pdf_.Reset();
-        return false;
+        return refused();
       }
       Name(light_pdf_.Get());
     }
-    return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);
+    if (!GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)) return refused();
+    torch_cells_refusal_ = {};
+    return true;
   }
 
   void WriteCellsView() {
@@ -16549,9 +16584,11 @@ class RtScene12 {
     if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && positions_) {
       const D3D12_RESOURCE_DESC size = positions_->GetDesc();
       // Two pages: the sun is never in the memory with NVIDIA's NRD, whose change detector alone wants the third.
-      sun_bytes = DiMissingBytes(true, true, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off),
-                                 DiPages::Asked(false));
-      if (di_sun_refusal_.Waits(sun_bytes, frame)) sun_bytes = 0;  // refused: it does not come before its next look (as in TorchBytesToCome)
+      const RTXDI_ReservoirBufferParameters layout =
+          rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off);
+      if (!di_sun_refusal_.Waits(DiMissingBytes(true, true, layout, DiPages::Asked(false)), frame)) {  // refused: it does not come before its next look (as in TorchBytesToCome)
+        sun_bytes = DiRoomToTake(true, layout, DiPages::Asked(false));
+      }
     }
 #endif
     const auto say = [&](std::string_view what) {
@@ -18152,6 +18189,8 @@ class RtScene12 {
   // With REF_UNIFIED_HITS: 9, those hits too, and a surface's matte light and its shine share the light (material_shine.hlsli
   // MaterialSplitOf), at the first surface too.
   static constexpr const char* REF_LIGHT_SET_UNIFIED = "ref_paths_9";
+  // Behind it, with REF_DIRECT: what the first surface's shine leaves of each real torch's matte light is in the direct term too.
+  static constexpr const char* REF_LIGHT_SET_DIRECT_UNIFIED = "_direct_2";
   // Behind it, REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
   static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "_environment";
   // Behind it, with NVIDIA's material in the light (PATH_REFLECT_MATERIAL): the form of its many bounces. 1, to 12-27, wrote no name: RTXPT's
@@ -18520,6 +18559,7 @@ class RtScene12 {
       uint32_t light_count = 0;
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + REFERENCE_PATH_BYTES + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::string light_set = (run.unified_hits ? REF_LIGHT_SET_UNIFIED : REF_LIGHT_SET);
+      if (run.direct && run.unified_hits && run.effect != ReferenceEffect::REFLECT) light_set += REF_LIGHT_SET_DIRECT_UNIFIED;
       if (run.effect == ReferenceEffect::REFLECT) {
         constexpr uint32_t WITH_MATERIAL = PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL;
         if (!run.light) light_set = "none";
@@ -20438,6 +20478,17 @@ class RtScene12 {
     }
     return bytes;
   }
+  // The free memory that RTXDI's part takes on its way there: the pages it holds in another count go before the new ones are made (EnsureDi), so
+  // their room is the new ones' [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201: the free memory plus what it holds itself]. With
+  // `sun` the cells beside it, which its torches and its sky are picked from (EnsureTorchCells).
+  [[nodiscard]] uint64_t DiRoomToTake(bool sun, const RTXDI_ReservoirBufferParameters& layout, uint32_t pages) const {
+    uint64_t bytes = DiMissingBytes(true, sun, layout, pages);
+    if (di_reservoirs_ && di_pages_.held != pages) bytes -= std::min(bytes, uint64_t{di_reservoirs_->GetDesc().Width});
+#if defined(RENODX_REGIR)
+    if (sun) bytes += TorchCellsBytes();
+#endif
+    return bytes;
+  }
   // What the torches' memory still takes of a frame that sends any, or the sun in it. Record makes it before NRD's pair and ReSTIR PT, as the pair
   // without a question (EnsureDi), and it goes HISTORY_FRAMES after the last trace that asked it: who looks for room beside it counts it. The
   // sun's part asks by itself: refused, it does not come before its next look (R-2545).
@@ -20461,14 +20512,13 @@ class RtScene12 {
     [[maybe_unused]] constexpr bool by_nrd = false;
     constexpr bool gradient = false;
 #endif
-    uint64_t bytes = DiMissingBytes(true, sun, layout, DiPages::Asked(gradient));
+    uint64_t bytes = DiRoomToTake(sun, layout, DiPages::Asked(gradient));
 #if defined(RENODX_REGIR)
-    // Their list (KeepListedLights), and the cells the picks take them from there, where NEE-AT never does (EnsureTorchCells; the powers'
-    // MIP chain: a third more).
+    // Their list (KeepListedLights), and the cells the picks take them from there, where NEE-AT never does (EnsureTorchCells; with the sun
+    // they are in the sum).
     bytes += ((lights_all_ && light_maps_) ? 0u : (LIST_BYTES + MAP_BYTES) * 2);
-    if (by_nrd && regir_pipeline_ && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty()) {
-      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)
-               + (light_pdf_ ? 0u : uint64_t{LIGHT_PDF_SIZE[0]} * LIGHT_PDF_SIZE[1] * sizeof(float) * 4 / 3);
+    if (!sun && by_nrd && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty()) {
+      bytes += TorchCellsBytes();
     }
 #endif
     return bytes;
@@ -26067,7 +26117,7 @@ class RtScene12 {
                                                                               : "the DI pipelines");
     }
     // All the room its memory still needs, asked before anything is made or kept for it: RTXDI's part, which torches alone take without
-    // asking, and its rays' starts. Without it the exact ray draws the sun, the paths bring the sky, and it is asked again later
+    // asking, its rays' starts and the cells (DiRoomToTake). Without it the exact ray draws the sun, the paths bring the sky, and it is asked again later
     // [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209]. Left out without a question or a word while ReSTIR PT, which goes first,
     // has no memory yet (dlaa_bridge.h RT_DI_UNIFIED_EXPECTED), and while the torches' own waits for its next look (EnsureDi, the same question).
     bool sun_left_out = false;
@@ -26081,6 +26131,7 @@ class RtScene12 {
           || di_sun_refusal_.Waits(sun_bytes, frame)) {
         sun_left_out = true;
       } else {
+        const uint64_t room = DiRoomToTake(true, di_layout, DiPages::Asked(di_gradient));
         uint64_t free_bytes = FreeVideoRoom().bytes;
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         // RENODX_TW_TEST_SUN_ROOM_MB=<MB> (tests only): no more than that free, for this question alone.
@@ -26088,11 +26139,11 @@ class RtScene12 {
           free_bytes = std::min(free_bytes, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
         }
 #endif
-        if (free_bytes < sun_bytes + VIDEO_ROOM_KEPT) {
+        if (free_bytes < room + VIDEO_ROOM_KEPT) {
           if (di_sun_refusal_.failures == 0) {
             slow_report_ += std::format("{}[TW ray tracing] The sun in the torches' memory has no room ({} MB with {} MB more left free, {} MB free): the exact ray "
                                         "draws it, tried again later.",
-                                        slow_report_.empty() ? "" : "\n", sun_bytes >> 20, VIDEO_ROOM_KEPT >> 20, free_bytes >> 20);
+                                        slow_report_.empty() ? "" : "\n", room >> 20, VIDEO_ROOM_KEPT >> 20, free_bytes >> 20);
           }
           di_sun_refusal_.Refused(sun_bytes, frame);
           sun_left_out = true;
@@ -27023,7 +27074,7 @@ class RtScene12 {
 #else
     constexpr bool cells_idle = false;
 #endif
-    bool lights_all = whole_list && (neeat || cells_idle || EnsureTorchCells());
+    bool lights_all = whole_list && (neeat || cells_idle || EnsureTorchCells(frame));
     KeepListedLights(list, shared, version, frame, !di_asked || lights_all, slot);
     lights_all = lights_all && listed_whole_;
 #if defined(RENODX_NEEAT)
@@ -27294,7 +27345,7 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
       const DiPreset& sun_preset = ((lights_all || listed_lights_ == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED);
       // The sky by a try of its map and by the surface's own ray; by that ray alone in a frame without the map, its tiles or their buffer.
-      bool sky_by_map = di_sky && sky_form_ != 0 && sky_tiles_pipeline_ && EnsureTorchCells();
+      bool sky_by_map = di_sky && sky_form_ != 0 && sky_tiles_pipeline_ && EnsureTorchCells(frame);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       sky_by_map = sky_by_map && TestDiSky() != DiSkyTest::RAY;
 #endif
@@ -27306,6 +27357,11 @@ class RtScene12 {
       const DiPreset di_preset = di_sun ? (di_sky ? SurfaceRayAlone(FULLSAMPLE_UNBIASED) : WithoutSky(FULLSAMPLE_UNBIASED)) : TorchPreset(torch_quality, false);
       constexpr const char* torch_list = "the tiles' lists";
 #endif
+      // A set that reads the final rays' answers begins its history anew behind one that did not store them: a pick without one reads
+      // "blocked", a few dark frames [NV: FullSample stores them with every preset, ShadingHelpers.hlsli:93-96].
+      if (di_preset.reuse_final_ray && !di_answers_kept_) {
+        di_history = false;
+      }
       D3D12_GPU_VIRTUAL_ADDRESS last_scene = (last_scene_valid_ ? scene_sets_[1 - scene_turn_].tlas->GetGPUVirtualAddress() : 0);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (last_scene != 0) {
@@ -27356,6 +27412,12 @@ class RtScene12 {
                    .sun_left_out = sun_left_out || (sun_asked && !sun_in),
                    .sky_by_map = sky_by_map,
                    .last_scene = last_scene,
+                   .answers_kept = di_preset.reuse_final_ray,
+                   .change_for_denoiser = di_preset.change_for_denoiser,
+                   // By the last trace's paths, for this trace's are decided behind this. Without room for the torches' whole list some pixels keep the
+                   // game's own draw (rt_lights_pixel.hlsli), so all keep the plain light; with the sun in the memory every surface is its.
+                   .matte_shares = di_shade_shares_pipeline_ && !neeat && !di_nrd_asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
+                                   && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && pt_lobes_ && lobe_weight_ && (lights_all || di_sun),
                    .nrd = di_nrd_asked,
                    // By the list the picks take: real torches light a view without one of them too.
                    .squared_shine = di_shine != 0 && listed_lights_ != 0
@@ -27381,7 +27443,10 @@ class RtScene12 {
         if (!di_sun && std::exchange(torch_quality_said_, torch_quality) != torch_quality) {
           slow_report_ += std::format("{}[TW ray tracing] Torch Light Quality {}: {} tries a pixel from {}, {} neighbours, flicker filter {}.",
                                       slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(torch_quality), di_preset.torch_tries,
-                                      (di_preset.torch_pick == TorchPick::CELLS) ? "the cells" : torch_list, di_preset.neighbours, di_preset.flicker_filter);
+                                      (di_preset.torch_pick == TorchPick::CELLS)   ? "the cells"
+                                      : (di_preset.torch_pick == TorchPick::POWER) ? "the power tiles"
+                                                                                   : torch_list,
+                                      di_preset.neighbours, di_preset.flicker_filter);
         }
       }
     }
@@ -33627,6 +33692,7 @@ class RtScene12 {
   MemoryRefusal di_sky_refusal_;  // its sky's plane
   MemoryRefusal gi_refusal_;      // ReSTIR GI's, its samples and RTXDI's part (EnsureGi's bytes)
   MemoryRefusal reuse_copy_refusal_;  // the reflections' copy of its samples (EnsureReuseCopy)
+  MemoryRefusal torch_cells_refusal_;  // the torches' cells and their powers (EnsureTorchCells)
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's
   // copy of the surface (the last DI trace's), the tiles' listed lights, RTXDI's reservoirs (di_pages_) and neighbour
@@ -33637,6 +33703,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> di_temporal_pipeline_;
   ComPtr<ID3D12PipelineState> di_spatial_pipeline_;
   ComPtr<ID3D12PipelineState> di_shade_pipeline_;
+  ComPtr<ID3D12PipelineState> di_shade_shares_pipeline_;  // the same beside unified paths that carry the shine (DiTrace::matte_shares)
   // The light in two parts (dlaa_bridge.h RT_DI_PARTS): RTXDI's shading, then NEE-AT's picks in the order of `neeat_first_pipelines_`,
   // for each size of the tiles' lists (NEEAT_LIST_SIZES). Only a switch of the add-on asks for them, so they are made ahead where it stands (PartsAhead), else at the first such request, and no other program waits for them or
   // fails with them [NV: RTX Remix RtxOptions.md:776, ahead is what a player's menus reach].
@@ -33763,6 +33830,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> sun_share_;
   ComPtr<ID3D12Resource> sun_share_tint_;
   uint32_t di_frame_ = UINT32_MAX;  // the last DI request that ran the passes (the next trace's DI history)
+  bool di_answers_kept_ = false;    // its reservoirs hold their final rays' answers (DiPreset::reuse_final_ray)
   std::array<uint32_t, 2> di_trace_size_ = {};  // di_frame_'s rt_width x rt_height
   uint32_t di_decided_frame_ = UINT32_MAX;  // the last trace that needed and had their memory (its lifetime: ExpireHistory)
   // What a trace that decided DI leaves its frame's DI request (Di, bridge v35): Di replays its states and bindings in a list
@@ -33792,7 +33860,10 @@ class RtScene12 {
     bool sun_left_out = false;    // no room for it, or last frame's scene does not stand: nothing is missing
     bool sky_by_map = false;      // its settings have a try of the sky's map: Di makes the sky's tiles
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
+    bool answers_kept = false;         // its set's DiPreset::reuse_final_ray
+    bool change_for_denoiser = false;  // its set's
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
+    bool matte_shares = false;         // the last trace's paths had the shine and shared the light with it: so do its torches and its sky
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
     bool squared_shine = false;  // its torches shine by NVIDIA's GGX (real ones, DI_NVIDIA_SHINE)
     PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter; its motion is the DI request's
@@ -34250,6 +34321,7 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
     uint32_t di_sky_frame = UINT32_MAX;
+    bool di_answers_kept = false;
     uint32_t listed_frame = UINT32_MAX;
     uint32_t listed_half = 0;
     std::vector<LightPlace> listed_places;
@@ -34287,6 +34359,7 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     objects.di_frame = di_frame_;
     objects.di_sky_frame = di_sky_frame_;
+    objects.di_answers_kept = di_answers_kept_;
     objects.listed_frame = listed_frame_;
     objects.listed_half = listed_half_;
     objects.listed_places = listed_places_;
@@ -34358,10 +34431,12 @@ class RtScene12 {
     di_sky_refusal_ = {};
     gi_refusal_ = {};
     reuse_copy_refusal_ = {};
+    torch_cells_refusal_ = {};
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
     di_sky_frame_ = shifted(objects.di_sky_frame);
+    di_answers_kept_ = objects.di_answers_kept;
     listed_frame_ = shifted(objects.listed_frame);
     listed_half_ = objects.listed_half;
     listed_places_ = objects.listed_places;

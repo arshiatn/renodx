@@ -24,9 +24,9 @@ foreach ($line in '.quality_levels = ATTILA64,',
   if (([regex]::Matches($addon, [regex]::Escape($line))).Count -ne 1) { throw "addon.cpp: not found once: $line" }
 }
 
-# N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail; Edit: the line as it ships unless mutant N runs.
+# N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail, or a constant of tests.cpp for it; Edit: the line as it ships unless mutant N runs.
 $mutants = @(
-  # The faults of 1, 26, 52, 54, 55, 57 and 61 are in tests.cpp's tables; this line is any one of its file.
+  # The faults of 1, 26, 52, 54, 55, 57, 61, 64 and 65 are in tests.cpp's tables; this line is any one of its file.
   @{ N = 1; Gate = 0; File = 'rays_preset.hpp'; What = 'a key misspelt'; Anchor = 'enum QualityLevel : int {'; Edit = 'enum QualityLevel : int {' },
   @{ N = 2; Gate = 2; File = 'graphics_page.hpp'; What = 'Effects at Output Resolution left off'; Anchor = 'if (level == LEVEL_HIGH) {'
      Edit = 'if (level == LEVEL_HIGH && tw_level_mutant != 2) {' },
@@ -101,6 +101,13 @@ $mutants = @(
      Edit = '&& (tw_level_mutant == 69 || !TorchQualityActs(b, reconstructs, restir_pt));' },
   @{ N = 68; Gate = 3; File = 'graphics_page.hpp'; What = 'NRD Exact Light unseen without a level'; Anchor = 'if (key == "RayTracedNrdExact") {'
      Edit = 'if (key == "RayTracedNrdExact" && tw_level_mutant != 68) {' },
+  @{ N = 62; Gate = 'TORCH_GATE'; File = 'rt_scene.hpp'; What = 'the row''s numbers from the time it had three steps'
+     Anchor = 'static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.torch_quality), 0, 4))'
+     Edit = '(tw_level_mutant == 62 ? std::array{0u, 3u, 4u}[std::clamp(static_cast<int>(sliders.torch_quality), 0, 2)] : static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.torch_quality), 0, 4)))' },
+  @{ N = 63; Gate = 'TORCH_GATE'; File = 'graphics_page.hpp'; What = 'Fast and Medium by each other''s names'; Anchor = '.labels = {"Standard", "Fast", "Medium", "Unbiased", "Ultra"},'
+     Edit = '.labels = {"Standard", (tw_level_mutant == 63 ? "Medium" : "Fast"), (tw_level_mutant == 63 ? "Fast" : "Medium"), "Unbiased", "Ultra"},' },
+  @{ N = 64; Gate = 0; File = 'rays_preset.hpp'; What = 'Ultra''s torches at a step of the time the row had three'; Anchor = 'struct LevelRow {'; Edit = 'struct LevelRow {' },
+  @{ N = 65; Gate = 'TORCH_GATE'; File = 'rays_preset.hpp'; What = 'the torches'' step not in the saved file'; Anchor = 'struct LevelRow {'; Edit = 'struct LevelRow {' },
   @{ N = 31; Gate = 3; File = 'graphics_page.hpp'; What = 'the places made anew under a held mouse'; Anchor = 'if (!held) {'
      Edit = 'if (!held || tw_level_mutant == 31 || (tw_level_mutant == 32 && std::ranges::find(places, current) == places.end())) {' },
   # 32's edit is mutant 31's line.

@@ -392,7 +392,7 @@ static bool TraceWords(Scene* scene) {
   for (uint32_t input = 0; input < 8; ++input) {
     torches = (input & 1) != 0;
     scene->settings.unified = (input & 2) != 0;
-    scene->settings.torch_quality = 4;  // Ultra, told with the torches alone
+    scene->settings.torch_quality = 1 + (input >> 1);  // each step once, told with the torches alone
     scene->settings.torch_lists = 2;    // Ultra too, for NVIDIA's NEE-AT, which sleeps in the mode
     const bool cut = (input & 4) != 0;
     // The frames before: a camera at rest (a jump right after a jump is a fast camera, not a cut), the light draws' list.
@@ -402,7 +402,7 @@ static bool TraceWords(Scene* scene) {
     }
     Present(scene, cut ? 5000.f : 0.f);
     TraceAt(scene, Place::AMBIENT_OCCLUSION);
-    const uint32_t mode = (torches ? (bridge_api::RT_DI_LIGHTS | (4u << bridge_api::RT_DI_TORCH_QUALITY_SHIFT)
+    const uint32_t mode = (torches ? (bridge_api::RT_DI_LIGHTS | ((1u + (input >> 1)) << bridge_api::RT_DI_TORCH_QUALITY_SHIFT)
                                       | (scene->settings.unified ? 0u : (2u << bridge_api::RT_DI_TORCH_LISTS_SHIFT)))
                                    : 0u) | (scene->settings.unified ? MODE : 0u);
     const auto trace = Asked(1);
@@ -479,10 +479,10 @@ static bool Rows(Scene* /*scene*/) {
     sliders.unified_bounces = 1.f + static_cast<float>((set >> 2) % 3);
     sliders.unified_quality = static_cast<float>(set % 3);
     sliders.unified_range = static_cast<float>(set % 4);
-    sliders.torch_quality = static_cast<float>(set % 3);
+    sliders.torch_quality = static_cast<float>(set % 5);
     const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
     core::Settings want = map();
-    EXPECT(!want.unified && want.torch_quality == (std::array{0u, 3u, 4u}[set % 3]));
+    EXPECT(!want.unified && want.torch_quality == set % 5);
     // Off: as without the place, whatever keeps it from running.
     sliders.unified = 1.f;
     core::Settings plain = want;
