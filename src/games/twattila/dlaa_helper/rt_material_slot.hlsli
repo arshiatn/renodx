@@ -124,6 +124,12 @@ float SlotFrostbite(float roughness, float n_dot_v, float n_dot_l, float l_dot_h
   return light_scatter * view_scatter * lerp(1.f, 1.f / 1.51f, roughness);
 }
 
+// Its matte part alone, as it is beside the shine: the shine is neither drawn nor counted.
+void SlotWithoutShine(inout MaterialSlot slot) {
+  slot.matte = 1.f;
+  slot.mirror = true;
+}
+
 // SlotValue's two lobes. A mirror's shine is not here: it is no light sample's direction (SlotDraw).
 void SlotParts(MaterialSlot slot, float3 view, float3 light, out float3 matte, out float3 shine) {
   matte = 0.f;

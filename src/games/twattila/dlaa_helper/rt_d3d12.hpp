@@ -9577,7 +9577,8 @@ class RtScene12 {
                             .reconstructed = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0,
                             .sky_first = pt_ambient && !sky_brought,
                             .sky_direct = pt_ambient && sky_brought,
-                            .sky_picked = sky_form_ != 0};  // BakeSky, at the top of this trace
+                            .sky_picked = sky_form_ != 0,  // BakeSky, at the top of this trace
+                            .no_caustics = (restir_flags & dlaa_bridge::RT_RESTIR_NO_CAUSTICS) != 0};
 #if (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)) && defined(RENODX_RTXDI_DI)
         if (TestDiSky() == DiSkyTest::TWICE) {
           pt_frame.sky_first = pt_ambient;
@@ -9701,6 +9702,9 @@ class RtScene12 {
               }
             }
 #endif
+            if (pt_frame.no_caustics) {
+              words += " no caustics";
+            }
             words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? (PT_SKY_BY_TILES ? " sky picked from tiles" : " sky picked") : "");
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
             words += std::format(" roulette={}", pt_frame.roulette_continue);
@@ -10524,6 +10528,10 @@ class RtScene12 {
         }
         constants.bounce_field = ((reflections && gi_frame_ == frame) ? gi_field_ : bounce_field);
         constants.smoke_store = smoke_store;
+        // Bounced Light Distance, for paths that are each pixel's own: nothing shared between pixels, and Ray Reconstruction behind them.
+        if (path_traced && !reuse && !pt_module && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0 && version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION) {
+          constants.bounce_camera_range = std::max(shared.rt_bounce_camera_range, 0.f);
+        }
         light_field = bounce_field;
         const uint32_t paths_width = (bounce_field != 0) ? (shared.rt_bounce_width + 1) / 2 : shared.rt_bounce_width;
         if (gi_rtxdi) {
@@ -13925,7 +13933,7 @@ class RtScene12 {
     float free_88 = 0.f;
     float reflection_limit = 0.f;
     uint32_t shine_kept = 0;
-    uint32_t free_91 = 0;
+    float bounce_camera_range = 0.f;
   };
   static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212
                 && offsetof(PathConstants, neeat_firefly_threshold) == 232 && offsetof(PathConstants, neeat_firefly_training) == 236

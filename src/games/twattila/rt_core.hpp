@@ -163,6 +163,7 @@ struct Settings {
   bool light_bounce = false;
   uint32_t light_bounce_rays = 4;
   float light_bounce_range = 10.f;  // metres
+  float bounce_camera_range = 0.f;  // metres (dlaa_bridge.h rt_bounce_camera_range); 0: none
   float light_bounce_resolution = 1.f;  // its texels at 1 / 2^this of the render size
   // Path tracing (bridge v8, dlaa_helper/rt_path.hlsli): the ray-traced Light Bounce's rays become paths going on past
   // what the screen sees (`path_bounces` surfaces past the first), shaded from a world radiance cache and the game's
@@ -329,6 +330,7 @@ struct Settings {
   bool unified = false;
   uint32_t unified_quality = 0;
   uint32_t unified_range = 0;
+  bool no_caustics = false;  // RT_RESTIR_NO_CAUSTICS, for ReSTIR PT's paths
   // With `unified`, Ray Reconstruction and the whole reflections: shine, mirrors and water in ReSTIR PT's paths too (dlaa_bridge.h
   // RT_SHINE_IN_PATHS) [NV: RTXDI FullSample LightingPasses/PT/GenerateInitialSamples.hlsl:26-83: one path for matte and shine].
   bool reflections_unified = false;
@@ -8177,7 +8179,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                              | ((runtime.settings.sharc && runtime.settings.sharc_records == 32768) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768 : 0u)
                              | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
                                     ? ((bounce_pt_ask ? dlaa_bridge::RT_RESTIR_PT_BOUNCE : dlaa_bridge::RT_RESTIR_UNIFIED) | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
-                                       | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
+                                       | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT)
+                                       | (runtime.settings.no_caustics ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS : 0u))
                                     : 0u)
 #if defined(RENODX_TW_TRACED_GI_FORM)
                              // The sky as NVIDIA's map, the game's look kept (R-2383) or not (`sky_picture`). Not for a game whose six colours follow
@@ -8194,6 +8197,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .environment_size = sky_sent ? runtime.environment_side : (haze ? runtime.fog_sky_size : 0u),
       .environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,
       .strength = draw.strength,
+      .camera_range = runtime.settings.bounce_camera_range * RangeScale(),
   };
   // The torches right before it, at a texel a render pixel: this request then adds the paths' light to theirs and cleans the sum
   // [NV: RTXDI FullSample SceneRenderer.cpp:1131-1135].

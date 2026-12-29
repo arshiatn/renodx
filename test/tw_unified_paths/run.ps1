@@ -38,6 +38,12 @@ $mutants = @(
      Edit = '(runtime.sun_frame == runtime.frame && (shows_last || tw_unified_mutant == 5))' },
   @{ N = 6; Gate = 2; File = 'rt_core.hpp'; What = 'after a gap the sky on top of the game''s'; Anchor = '(runtime.path_ambient_on && runtime.path_frames != 0)'
      Edit = '(runtime.path_ambient_on && (runtime.path_frames != 0 || tw_unified_mutant == 6))' },
+  @{ N = 334; Gate = 2; File = 'rt_core.hpp'; What = 'Path Tracing without Caustics not told'; Anchor = '(runtime.settings.no_caustics ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS'
+     Edit = '((runtime.settings.no_caustics && tw_unified_mutant != 334) ? dlaa_bridge::RT_RESTIR_NO_CAUSTICS' },
+  @{ N = 335; Gate = 2; File = 'rt_core.hpp'; What = 'Bounced Light Distance not told'; Anchor = '.camera_range = runtime.settings.bounce_camera_range * RangeScale(),'
+     Edit = '.camera_range = (tw_unified_mutant == 335 ? 0.f : runtime.settings.bounce_camera_range * RangeScale()),' },
+  @{ N = 336; Gate = 34; File = 'graphics_page.hpp'; What = 'Bounced Light Distance shown in ReSTIR PT'; Anchor = 'return path_gi() && ray_reconstruction() && !restir_pt_on(); },'
+     Edit = 'return path_gi() && ray_reconstruction() && (tw_unified_mutant == 336 || !restir_pt_on()); },'; AttilaOnly = $true },
   @{ N = 7; Gate = 2; File = 'rt_core.hpp'; What = 'the bounce asks without its frame''s trace'; Anchor = '| ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)'
      Edit = '| ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask || tw_unified_mutant == 7)' },
   @{ N = 8; Gate = 2; File = 'rt_core.hpp'; What = 'asked without a denoiser running'

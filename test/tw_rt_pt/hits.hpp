@@ -103,6 +103,25 @@ class HitsTest : private ShineTest {
     EndsAtItsLastHit();
   }
 
+  // Part caustics (PT_NO_CAUSTICS): behind the matte ground a smooth wall gives the light of its matte part alone, a rough one all it had; in the
+  // mirror tile, where no matte lobe came before it, the smooth wall shines as ever. Planted: the row does nothing; the roughness left out;
+  // the mirror taken for a matte lobe. That no path is joined at such a wall is the constants' (tests.cpp, settings).
+  void RunCaustics() {
+    if (!Tables()) return Check(false, "Hits: the cube");
+    const Wall smooth = {.name = "a smooth wall", .base = 0.8f, .diffuse = 0.4f, .f0 = 0.5f, .roughness = 0.15f};
+    const Wall rough = {.name = "a rougher wall", .base = 0.8f, .diffuse = 0.4f, .f0 = 0.5f, .roughness = 0.4f};
+    const std::string rule = "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;";
+    for (const bool torch : {false, true}) {
+      Lit(smooth, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
+      Lit(rough, {.torch = torch, .on_ground = true, .matched = true, .no_caustics = true});
+      Lit(smooth, {.torch = torch, .no_caustics = true});
+    }
+    Lit(smooth, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the row does nothing", .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = false;"}}});
+    Lit(rough, {.on_ground = true, .matched = true, .no_caustics = true, .mutant = "the roughness left out",
+                .plant = {{"rt_rtxdi_pt_bridge.hlsli", rule, "shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before;"}}});
+    Lit(smooth, {.no_caustics = true, .mutant = "the mirror taken for a matte lobe", .plant = {{"rt_rtxdi_pt_bridge.hlsli", "  bool matte_before = false;", "  bool matte_before = true;"}}});
+  }
+
  private:
   struct Wall {
     std::string name;
@@ -137,8 +156,9 @@ class HitsTest : private ShineTest {
     return picture->CreateWallAhead();
   }
   // `matte`: the kernels are those without the shine's code (PT_MATTE).
-  static bool RunFrames(const Case& at, uint32_t index, Chain* chain, bool matte = false, uint32_t frames = FRAMES) {
+  static bool RunFrames(const Case& at, uint32_t index, Chain* chain, bool matte = false, uint32_t frames = FRAMES, bool no_caustics = false) {
     Set(at, chain);
+    chain->frame.no_caustics = no_caustics;
     chain->frame.lobes = !matte;
     chain->frame.shine_whole = !matte;
     chain->Restart(index);
@@ -278,6 +298,7 @@ class HitsTest : private ShineTest {
     bool matched = false;
     uint32_t rows = PICTURE_HEIGHT;  // the picture's upper rows that are asked
     uint32_t frames = FRAMES;
+    bool no_caustics = false;
     std::string mutant;  // a define, or what `plant` does
     std::vector<Planted> plant;
   };
@@ -303,7 +324,9 @@ class HitsTest : private ShineTest {
     front.behind = false;
     const auto value = [&](const Wall& which, const Lamp& by, const Vector& way) {
       const double reach = (WALL_AT - position[2]) / way[2];
-      return Met(which, way, lamp.matte).Value(Toward(by, {position[0] + (way[0] * reach), position[1] + (way[1] * reach), WALL_AT}));
+      const tw_hit::Hit hit = Met(which, way, lamp.matte);
+      const Vector toward = Toward(by, {position[0] + (way[0] * reach), position[1] + (way[1] * reach), WALL_AT});
+      return (lamp.no_caustics && lamp.on_ground && which.roughness <= twattila::dlaa_helper::PT_CAUSTIC_ROUGHNESS) ? hit.Matte(toward) : hit.Value(toward);
     };
     // One value in every direction.
     if (lamp.matte && !lamp.torch) return value(wall, lamp, {0., 0.5, 1.}) / value(white, front, {0., 0.5, 1.});
@@ -331,7 +354,8 @@ class HitsTest : private ShineTest {
     const Wall white = {.name = "a white wall", .base = 0.8f, .diffuse = 0.8f, .roughness = 1.f};
     const std::string title = std::format("Hits, {}, {} {}{}{}{}", wall.name, lamp.torch ? "a torch" : "the sun", lamp.behind ? "behind it" : "before it",
                                           lamp.matte ? ", without the shine's code" : "", lamp.on_ground ? ", on the matte ground, matched neighbours" : "",
-                                          lamp.rows < PICTURE_HEIGHT ? std::format(", the upper {} rows after {} frames", lamp.rows, lamp.frames) : "");
+                                          lamp.rows < PICTURE_HEIGHT ? std::format(", the upper {} rows after {} frames", lamp.rows, lamp.frames) : "")
+                              + (lamp.no_caustics ? ", without caustics" : "");
     const ComPtr<ID3D12Resource> dark = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     const std::vector<std::array<uint16_t, 4>> nothing(16, {0, 0, 0, 0x3C00});
     for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(dark.Get(), side, nothing.data(), 8);
@@ -362,7 +386,7 @@ class HitsTest : private ShineTest {
       for (size_t which = 0; which < 2; ++which) {
         gpu_->planted = (which == 0 && seed == 0) ? lamp.plant : std::vector<Planted>{};
         Chain chain(&pictures[which]);
-        const bool ran = RunFrames({.name = wall.name, .matched = lamp.matched}, first_index_ + (seed * 2 * lamp.frames), &chain, lamp.matte, lamp.frames);
+        const bool ran = RunFrames({.name = wall.name, .matched = lamp.matched}, first_index_ + (seed * 2 * lamp.frames), &chain, lamp.matte, lamp.frames, lamp.no_caustics);
         const bool planted = std::ranges::all_of(gpu_->planted, [](const Planted& one) { return one.found == 1; });
         gpu_->planted.clear();
         if (!ran || !planted) return Check(false, title + (ran ? ": the planted text is not there once" : ": the passes"));

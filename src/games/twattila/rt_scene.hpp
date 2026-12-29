@@ -182,6 +182,7 @@ struct Sliders {
   float unified_bounces = 1.f;  // lit surfaces past the first: 1 (RTXDI's default) to 3
   float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m; Attila 64: both forms' Range (LIGHT_RANGE_METRES)
   float unified_reflections = 0.f;  // Reflections in Path Tracing: 0 Shared Paths, 1 Own Pass
+  float no_caustics = 0.f;          // Path Tracing without Caustics (graphics_page.hpp's row)
   // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128 (RT_LIGHT_LIST: no such row, every torch)
@@ -224,6 +225,7 @@ struct Sliders {
   float path_sky_apart = 0.f;  // Own Sky Rays (the helper's own reuse alone): off, the sky's samples go through ReSTIR GI
 #if defined(RENODX_TW_TRACED_GI_FORM)
   float sky_light = 0.f;  // Sky Light (graphics_page.hpp's row): 0 Game's Look, 1 NVIDIA's
+  float bounce_camera_range = 0.f;  // Bounced Light Distance (graphics_page.hpp's row): metres, 0 no limit
 #endif
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
@@ -393,6 +395,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_bounce_rays = std::min(static_cast<uint32_t>(sliders.light_bounce_rays) * rays_of(sliders.rays_paths), 16u),
 #if defined(RENODX_TW_TRACED_GI_FORM)
       .light_bounce_range = LIGHT_RANGE_METRES[std::clamp(static_cast<int>(sliders.unified_range), 0, 3)],
+      .bounce_camera_range = sliders.bounce_camera_range,
 #else
       .light_bounce_range = sliders.light_bounce_range,
 #endif
@@ -502,6 +505,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .unified = unified,
       .unified_quality = std::array<uint32_t, 3>{1u, 0u, 2u}[std::clamp(static_cast<int>(sliders.unified_quality), 0, 2)],
       .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
+      .no_caustics = sliders.no_caustics != 0.f,
       .reflections_unified = reflections_unified,
       .bounce_pt = bounce_pt,
       .bounce_pt_full = bounce_pt_full,

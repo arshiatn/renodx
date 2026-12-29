@@ -178,6 +178,11 @@
   Graphics page says so under Anti-Aliasing. What the driver refuses is no longer tried again every minute. (Not run in game.)
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. Both also rest while Path-Traced Torch Light is on (64-bit).
+- New (64-bit, Experimental, off by default): **Bounced Light Distance**: surfaces farther from the camera get no light from other
+  surfaces, only sun, torches and sky. Faster on slow cards, but far places look flat and dark; NVIDIA's forest demo uses 50 m. For
+  Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
+- New (64-bit, Experimental, off by default): **Path Tracing without Caustics**: Path-Traced (ReSTIR PT) leaves out the light that
+  shiny things throw onto dull ones, for fewer bright specks. Mirrors, shine and Water Caustics stay. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).

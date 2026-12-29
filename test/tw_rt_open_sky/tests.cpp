@@ -7421,6 +7421,7 @@ int main(int argc, char** argv) {
         bool haze = false;
         bool screen = false;                   // the picture's own light is bound (a kernel that reads it)
         bool open = false;                     // the kept sky wanted
+        float camera_range = 0.f;              // Bounced Light Distance
       };
       struct Brought {
         std::vector<Texel> matte;
@@ -7450,6 +7451,7 @@ int main(int argc, char** argv) {
           set_uint(pass, "Paths", "shine_kept", run.served ? 1u : 0u);
           set_uint(pass, "ShineRoom", "room_light", run.light);
           set_float(pass, "ShineRoom", "room_level", run.level);
+          if (run.camera_range > 0.f) set_float(pass, "Paths", "bounce_camera_range", run.camera_range);
         };
         const auto take = [&](ID3D12Resource* source, auto* texels) {
           const std::vector<uint8_t> bytes = read(source, sizeof((*texels)[0]));
@@ -7676,6 +7678,41 @@ int main(int argc, char** argv) {
         const ShineRun run = {.scene = &near_wall, .look = &low_look, .surfaces = &grid, .light = 2, .level = 0.f, .ambient = false};
         const double shine = apart(sums_of(bounce, reflect, run, 8, everywhere).shine, sums_of(nullptr, &reflect_pass, alone(run), 4, everywhere).shine);
         told((shine <= 0.01) == (arm.fault == nullptr), "E4 a black wall, no matte sky: the shine at most " + percent(shine) + " off" + control(arm.fault));
+      }
+
+      // L7, Bounced Light Distance: past it a pixel has what it would have if nothing its rays meet gave light, its sky too; nearer, and with the
+      // row at 0, every pixel is as before. The ray is the same one: compared pixel by pixel.
+      for (const Arm& arm : {Arm{nullptr, {}, {}}, Arm{"the ray's length taken for the camera's distance", {{"    if (past_bounce_range) {", "    if (bounce_camera_range > 0.f && query.CommittedRayT() > bounce_camera_range) {"}}, {}},
+                             Arm{"the sky lost too", {{"if (EscapedSky(throughput,", "if (!past_bounce_range && EscapedSky(throughput,"}}, {}},
+                             Arm{"every pixel past it", {{"&& position.w > bounce_camera_range &&", "&&"}}, {}}}) {
+        Pair own_pair;
+        Pass* bounce = nullptr;
+        Pass* reflect = nullptr;
+        CHECK(planted(arm, &own_pair, &bounce, &reflect));
+        const float edge = 14.f;  // the eye's distance from the middle of the ground it sees
+        ShineRun run = alone({.scene = &near_wall, .look = &low_look, .surfaces = &grid, .open = true});
+        const Brought whole = bring(&bounce_pass, nullptr, run);
+        run.level = 0.f;
+        const Brought unlit = bring(&bounce_pass, nullptr, run);
+        run.level = 1.f;
+        run.camera_range = edge;
+        const Brought now = bring(bounce, nullptr, run);
+        std::array<size_t, 2> pixels = {};
+        std::array<size_t, 2> off = {};
+        size_t changed = 0;
+        size_t sky = 0;
+        for (size_t index = 0; index < whole.matte.size(); ++index) {
+          const size_t far_one = (low_look.at[index][3] > edge) ? 1 : 0;
+          ++pixels[far_one];
+          const Texel& wanted = (far_one != 0) ? unlit.matte[index] : whole.matte[index];
+          off[far_one] += (now.matte[index] == wanted && now.open[index] == whole.open[index]) ? 0 : 1;
+          changed += (far_one != 0 && unlit.matte[index] != whole.matte[index]) ? 1 : 0;
+          sky += (far_one != 0 && whole.open[index][1] + whole.open[index][2] + unlit.matte[index][1] + unlit.matte[index][2] > 0.f) ? 1 : 0;
+        }
+        const bool asked = pixels[0] * 10 > whole.matte.size() && pixels[1] * 10 > whole.matte.size() && changed * 20 > pixels[1] && sky * 20 > pixels[1];
+        told((asked && off[0] + off[1] == 0) == (arm.fault == nullptr),
+             "L7 Bounced Light Distance: " + std::to_string(off[0]) + " of " + std::to_string(pixels[0]) + " nearer pixels changed, " + std::to_string(off[1]) + " of " + std::to_string(pixels[1])
+                 + " farther ones not without the surfaces' light alone (" + std::to_string(changed) + " had such light, " + std::to_string(sky) + " the sky)" + control(arm.fault));
       }
 
       // E5: cloth, from its front and from its other side.
@@ -7947,7 +7984,7 @@ int main(int argc, char** argv) {
       // L6: the radiance cache's own paths have no word of the limit: no entry can hang on it.
       for (const bool given : {false, true}) {
         std::vector<Edit> edits;
-        if (given) edits = {{"#if defined(REFLECT_WHOLE_FORM) || defined(SHINE_FROM_BOUNCE) || defined(LATE_SURFACE)\n  float free_88;", "#if 1\n  float free_88;"}, {"(float2(cell) + sharc_jitter)", "(float2(cell) + sharc_jitter + reflection_limit)"}};
+        if (given) edits = {{"#if defined(REFLECT_WHOLE_FORM) || defined(BOUNCE_CAMERA_RANGE) || defined(LATE_SURFACE)\n  float free_88;", "#if 1\n  float free_88;"}, {"(float2(cell) + sharc_jitter)", "(float2(cell) + sharc_jitter + reflection_limit)"}};
         Pass cache;
         CHECK(make_pass(L"rt_sharc_update.hlsl", {L"SHARC", L"SHARC_UPDATE=1", L"SHARC_PROPAGATION_DEPTH=2", L"RT_HIT_MATERIALS", L"PATH_FIREFLY", L"TARGET_D3D12", room}, &cache, Fault(edits)));
         D3D12_SHADER_BUFFER_DESC words = {};

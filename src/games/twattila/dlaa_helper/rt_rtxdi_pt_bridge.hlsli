@@ -419,13 +419,16 @@ float3 PtDome(float3 normal, float3 direction) {
 // more kept over the paths' loop once took 18 % of its pass (R-1952).
 static const uint PT_SLOT_KIND = 3u;
 static const uint PT_SLOT_PLAIN = 4u;
+static const uint PT_SLOT_SHINELESS = 8u;  // SlotWithoutShine (PT_NO_CAUSTICS)
 // The normal that says on which side of a surface its rays leave: a path's by its slot (SlotSide), a first surface's by its plane (PtSideNormal).
 #define PT_SIDE_NORMAL(surface) (RAB_IsSurfaceValid(surface) ? PtSideNormal(surface) : SlotSide((surface).slot & PT_SLOT_KIND, (surface).normal, (surface).face_normal))
 uint PtSlotWord(MaterialSlot slot, float opacity) { return slot.kind | (slot.plain ? PT_SLOT_PLAIN : 0u) | ((uint)(saturate(opacity) * 65535.f + 0.5f) << 16); }
 MaterialSlot PtSlotOf(RAB_Surface surface) {
   const MaterialNormals normals = {surface.face_normal, surface.normal};
-  return MakeSlot(surface.slot & PT_SLOT_KIND, (surface.slot & PT_SLOT_PLAIN) != 0u, surface.albedo, surface.specular_f0, surface.roughness, (float)(surface.slot >> 16) / 65535.f,
-                  surface.transmittance, hit_frame[0].leaf_light, normals, surface.view_direction);
+  MaterialSlot slot = MakeSlot(surface.slot & PT_SLOT_KIND, (surface.slot & PT_SLOT_PLAIN) != 0u, surface.albedo, surface.specular_f0, surface.roughness,
+                               (float)(surface.slot >> 16) / 65535.f, surface.transmittance, hit_frame[0].leaf_light, normals, surface.view_direction);
+  if ((surface.slot & PT_SLOT_SHINELESS) != 0u) SlotWithoutShine(slot);
+  return slot;
 }
 // The sky along `direction` from `start` as such a surface sends it on (SlotValue's units): its two lobes have the two skies of a shiny primary (PtSkies)
 // until R-2383's environment map, or a mirror seen in a mirror would show another sky than the mirror. FullSample has one for both
@@ -1634,6 +1637,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   // Every surface can be a mirror: without a budget two that face each other would send a path to and fro as long as anything is left of it.
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:87-98, :506.
   uint mirror_budget = PT_MIRROR_BOUNCES;
+  // PT_NO_CAUSTICS: a surface before this one sent the path on by a matte lobe, or by a shine rougher than PT_CAUSTIC_ROUGHNESS [NV: Falcor
+  // PathTracer.slang:457-468]. A matte lobe to the far side counts too [OURS OP-691: Falcor counts it as a transmission; the joint behind a
+  // leaf would then ask a pixel's own path before it].
+  bool matte_before = false;
+  bool shineless = false;  // and so this hit has its matte part alone
 #if defined(PT_PICTURE_KEPT)
   bool lone = false;  // every surface so far was a mirror without another lobe (pt_psr_picture)
 #endif
@@ -1700,6 +1708,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ray_sample.brdfTimesNoL = PtClearOfFace(from, ray_sample.outDirection) ? PtLobeColour(from) * ray_sample.outPdf : 0.f;
     }
     ctx.SetBrdfRaySample(ray_sample);
+#if defined(RT_HIT_MATERIALS)
+    matte_before = matte_before || !ray_sample.properties.IsSpecular() || from.roughness > PT_CAUSTIC_ROUGHNESS;
+#endif
     const bool mirrored = ray_sample.properties.IsDelta();
     // From the first draw on, as long as every one is a mirror's: PSRUtils.hlsli:157-191.
     if (user_data.psr.enabled) user_data.psr.active = mirrored && (primary || user_data.psr.active);
@@ -2060,6 +2071,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
       BendHitNormal(material, -ray.Direction);
       hit_slot = SlotOf(material, SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16, -ray.Direction);
+      shineless = (g_Const.flags & PT_NO_CAUSTICS) != 0u && matte_before && !hit_slot.plain && hit_slot.roughness <= PT_CAUSTIC_ROUGHNESS;
+      if (shineless) SlotWithoutShine(hit_slot);
     }
     sharp_colour = hit_slot.base;
 #else
@@ -2183,7 +2196,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.albedo = hit_slot.base;
     surface.specular_f0 = hit_slot.f0;
     surface.roughness = hit_slot.roughness;
-    surface.slot = PtSlotWord(hit_slot, material.opacity);
+    surface.slot = PtSlotWord(hit_slot, material.opacity) | (shineless ? PT_SLOT_SHINELESS : 0u);
 #else
     surface.transmittance = SurfaceTransmittance(SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16);
     surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);

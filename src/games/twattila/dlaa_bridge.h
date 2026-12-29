@@ -422,6 +422,9 @@ constexpr uint32_t RT_RESTIR_SKY_FORM_SHIFT = 17;
 // With RT_PATH_TRACING: the Rays step's one ray (Attila 64), not Path Tracing at 0 Bounces: neither the firefly filter nor the roulette
 // [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:111-161]. Older helpers ignore it.
 constexpr uint32_t RT_RESTIR_ONE_RAY = 2097152;
+// With RT_RESTIR_UNIFIED or RT_RESTIR_PT_BOUNCE: ReSTIR PT without caustics, the light that smooth surfaces throw onto matte ones [NV:
+// Falcor 759aad0 PathTracer.h:177 disableCaustics, off by default]. Older helpers ignore it.
+constexpr uint32_t RT_RESTIR_NO_CAUSTICS = 1u << 26;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;
@@ -1596,7 +1599,9 @@ struct Shared {
   // RT_BOUNCE_STRENGTH_VERSION. The addon's: the Light Bounce's Strength, which the game's sun draw puts on the bounce, in a Light Bounce
   // request (0: 1). With RT_DI_NRD NRD weighs the light as the picture gets it.
   float rt_bounce_strength = 0.f;
-  uint32_t rt_bounce_strength_fill = 0;
+  // The addon's (in its padding; an older addon leaves it 0: none, an older helper ignores it): Bounced Light Distance, a Light Bounce
+  // request's: a surface farther from the camera (as rt_bounce_range) gets only the sky from its own paths' rays under Ray Reconstruction.
+  float rt_bounce_camera_range = 0.f;
   // v94, the materials of what moves: how many surfaces it has this frame, and the stream-output buffer of its corners' values (as
   // rt_vertex_values, under the same rt_values_generation).
   uint32_t rt_moving_surface_count = 0;
@@ -1831,7 +1836,7 @@ static_assert(SharedBytes(89) == offsetof(Shared, rt_smoke_brightness) + sizeof(
               "v90 starts right after v89's block in both builds");
 static_assert(SharedBytes(RT_FOG_MARCH_VERSION) == offsetof(Shared, rt_air_fill) + sizeof(uint32_t),
               "v91 starts right after v90's block in both builds");
-static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == offsetof(Shared, rt_bounce_strength_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == offsetof(Shared, rt_bounce_camera_range) + sizeof(float),
               "v94 starts right after v91's block in both builds");
 static_assert(SharedBytes(MOVING_VERSION) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
               "v96 starts right after v94's block in both builds");

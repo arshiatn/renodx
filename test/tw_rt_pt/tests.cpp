@@ -307,6 +307,19 @@ void CheckPresets() {
                       with_sky.minimum_throughput, with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine,
                       unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
   }
+  // Without caustics no path is joined at a surface that may lose its shine by the path before it (PT_NO_CAUSTICS): the library joins above its
+  // threshold, the shine is lost up to PT_CAUSTIC_ROUGHNESS. Nothing else changes.
+  {
+    PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true};
+    const PtConstants before = MakePtConstants(frame);
+    frame.no_caustics = true;
+    const PtConstants after = MakePtConstants(frame);
+    const std::set<std::string> changed = DifferentFields(after, before);
+    Check(after.restirPT.reconnection.roughnessThreshold == PT_CAUSTIC_ROUGHNESS && before.restirPT.reconnection.roughnessThreshold < PT_CAUSTIC_ROUGHNESS && after.flags == (before.flags | PT_NO_CAUSTICS)
+              && changed.contains("restirPT.reconnection.roughnessThreshold") && changed.size() <= 2,
+          std::format("nf-caustics-off-row: paths are joined at surfaces rougher than {} (before {}), flags {}, {} fields differ", after.restirPT.reconnection.roughnessThreshold,
+                      before.restirPT.reconnection.roughnessThreshold, after.flags, changed.size()));
+  }
   // The direct light's memory brought the first surface's sky (PT_SKY_DIRECT): the paths hold none, so there is no shade to ask over time,
   // and the water's paths bring their own sky beside grass, as with PT_SKY_FIRST.
   {
@@ -1166,7 +1179,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "overhang", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "caustics", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots", "forms", "cells", "sky_pick", "sky_tiles", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same", "faces"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1208,6 +1221,7 @@ int main(int argc, char** argv) {
       if (wanted("sheets_hybrid")) SheetHybridTest(&gpu, argv[1], argv[3], (argc > 5) ? argv[5] : "").Run();
       if (wanted("dark")) SkyTest(&gpu, argv[1], argv[3]).RunDark();
       if (wanted("hits")) HitsTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("caustics")) HitsTest(&gpu, argv[1], argv[3]).RunCaustics();
       if (wanted("slots")) {
         SlotsTest(&gpu, argv[1], argv[3]).Run();
         LightsTest(&gpu, argv[1], argv[3]).RunHits();

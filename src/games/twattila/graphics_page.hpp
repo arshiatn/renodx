@@ -2328,6 +2328,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = restir_pt_on,
       });
       page.Add(new Setting{
+          .key = "PathTracedNoCaustics",
+          .binding = &b.rt->no_caustics,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Path Tracing without Caustics (Experimental)",
+          .section = section,
+          .tooltip = "Leaves out the light that shiny things throw onto dull ones: fewer bright specks, a little less light.\n"
+                     "Mirrors, shine and Water Caustics stay as they are.",
+          .labels = {"Off", "On"},
+          .is_visible = restir_pt_on,
+      });
+      page.Add(new Setting{
           .key = "PathTracedUnifiedReflections",
           .binding = &b.rt->unified_reflections,
           .value_type = SettingValueType::INTEGER,
@@ -2381,6 +2393,26 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
 #if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Add(new Setting{
+        .key = "RayTracedBounceCameraRange",
+        .binding = &b.rt->bounce_camera_range,
+        .value_type = SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Bounced Light Distance (Experimental)",
+        .section = section,
+        .tooltip = "Surfaces farther from the camera than this get no light from other surfaces, only sun, torches and sky.\n"
+                   "Faster on slow cards, but far places look flat and dark. NVIDIA's forest demo uses 50 m. 0: no limit.",
+        .min = 0.f,
+        .max = 500.f,
+        .format = "%d m",
+        // Grey while another row shares the paths' samples between pixels.
+        .is_enabled = [b, upscaling] {
+          const rt_scene::Settings settings = rt_scene::SettingsOf(*b.rt, *b.aa, 1.f);
+          return upscaling() && !rt_scene::internal::SharesSamples(settings, settings.ray_reconstruction, settings.unified);
+        },
+        // Each pixel's own paths alone: under Ray Reconstruction, not in ReSTIR PT (dlaa_helper/rt_path.hlsli BOUNCE_CAMERA_RANGE).
+        .is_visible = [path_gi, ray_reconstruction, restir_pt_on] { return path_gi() && ray_reconstruction() && !restir_pt_on(); },
+    });
     page.Add(new Setting{
         .key = "PathTracedSkyLight",
         .binding = &b.rt->sky_light,

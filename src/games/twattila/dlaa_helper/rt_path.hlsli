@@ -38,6 +38,13 @@ static bool probe_running = false;
 #define MUTANT_LIVE true
 #endif
 
+// The Light Bounce's builds whose paths are each pixel's own, for a denoiser that takes them as they come (Ray Reconstruction): Bounced Light
+// Distance can end them at the first surface they meet (past_bounce_range). Not with ReSTIR GI or ReSTIR PT, whose neighbours would
+// carry light over the edge; NVIDIA has no program with both.]
+#if defined(PATH_ROULETTE) && !defined(GI_RTXDI) && !defined(NRD_HIT_CLAMP) && !defined(PATH_TEST_ROWS)
+#define BOUNCE_CAMERA_RANGE
+#endif
+
 // The Light Bounce's builds whose one ray also serves the shine of a pixel past the player's limit for reflection rays (PathTraceTexel, ReflectPixel
 // `served`): one ray a texel, its hits with their own materials and light, nothing between the ray and the picture that is not the shine's too
 // (samples shared with neighbours, NRD's own distances, the test rows).
@@ -2323,6 +2330,12 @@ static float nrd_first_hit = 1e30f;
 #else
 #define PATH_ENDS_HERE (vertex > PATH_BOUNCES)
 #endif
+#if defined(BOUNCE_CAMERA_RANGE)
+// The pixel's surface lies past the player's Bounced Light Distance: its rays are sent all the same, and one that meets nothing brings the sky, but
+// what one meets gives no light [NV: dx12_forest_ray_tracing 86e32b7 shaders\renderer\raytrace_beauty_gi.rgen.hlsl:1168-1187 no bounce past
+// giMaxDistance, :1507-1519 the sky of the ray that is left; its default 50 m: renderer_settings.hpp:49].
+static bool past_bounce_range = false;
+#endif
 #if defined(SHARC)
 #include "./rt_sharc_path.hlsli"
 #else
@@ -2397,6 +2410,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
       }
       break;
     }
+#if defined(BOUNCE_CAMERA_RANGE)
+    if (past_bounce_range) {
+      SER_CHECK(0u)
+      first_distance = query.CommittedRayT();
+      break;
+    }
+#endif
     PATH_SORT(PATH_ENDS_HERE)
     if (vertex == 0u) first_distance = query.CommittedRayT();
 #if defined(PATH_CONE)
@@ -3303,6 +3323,9 @@ void PathTraceTexel(uint2 id) {
   const uint samples = max(path_samples, 1u);
 #endif
   const float first_range = FirstRange();
+#if defined(BOUNCE_CAMERA_RANGE)
+  past_bounce_range = bounce_camera_range > 0.f && position.w > bounce_camera_range && !reuse;
+#endif
 #if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
   // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl has none]; Path Tracing at 0 Bounces has it after the
   // screen's surface [NV: PathTracerHandleHit.hlsli:490].
