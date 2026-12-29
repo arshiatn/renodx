@@ -52,7 +52,9 @@ void main(uint3 id : SV_DispatchThreadID)
   if (drawn.x == 0u || !MotionDepthMatches(asfloat(drawn.x), t_depth[id.xy])) return;
   const ForwardSurface surface = UnpackForwardSurface(t_material[id.xy], drawn);
   const float game_roughness = GlossReflectRoughness(1.f - surface.roughness, g_reflection_squared_lobe != 0u);
-  // GAME_SHINE as in aa_rr_guides.cs_5_0.hlsl: the width of the light that Ray Reconstruction cleans here where no ray's lobe stands in it.
+  // GAME_SHINE as in aa_rr_guides.cs_5_0.hlsl: the width of the light that Ray Reconstruction cleans here where no ray's lobe stands in it
+  // [OURS OP-656, the join of the two: NVIDIA's guide wants the roughness of the light that is shown, which is the game's own shine then
+  // (DLSS-RR 310.9.16 3.4.4). Fading skin counts as every other surface: its draw has no mark for it].
   const float linear_roughness = ((g_late_layers & GAME_SHINE) != 0u) ? GameShineRoughness(1.f - surface.roughness, false)
                                                                      : ReflectGuideRoughness(game_roughness, g_reflection_squared_lobe != 0u);
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
