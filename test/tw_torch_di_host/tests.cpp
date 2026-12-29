@@ -656,25 +656,39 @@ static bool RangeKeepsSmoke(Scene* scene) {
   return ok;
 }
 
+// The set's arrays for the smoke's store: none, for the torches with the sun's share beside them (Smoke Light at High), for the sun alone.
+enum Arrays { NONE, BOTH, SUN_ALONE };
+constexpr uint32_t STORE_QUALITY = bridge_api::RT_VOLUME_HIGH;
+static void MakeStore(Scene* scene, Arrays arrays) {
+  auto& bridge = bridge_api::bridge;
+  bridge.options.volume_cells = (arrays == BOTH) ? bridge_api::VolumeCells(STORE_QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 3>{};
+  bridge.options.volume_sun = arrays == SUN_ALONE;
+  const auto texture = [&](bool there, DXGI_FORMAT format) { return there ? MakeTexture(scene->device.Get(), format) : bridge_api::Texture{}; };
+  for (size_t set = 0; set < 2; ++set) {
+    bridge.rt_volume_light[set] = texture(arrays != NONE, (arrays == BOTH) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
+    bridge.rt_volume_age[set] = texture(arrays != NONE, DXGI_FORMAT_R8_UNORM);
+    bridge.rt_volume_all[set] = texture(arrays == BOTH, DXGI_FORMAT_R16G16_FLOAT);
+    bridge.rt_volume_torches[set] = texture(arrays == BOTH, DXGI_FORMAT_R32G32B32A32_UINT);
+  }
+}
+
 // The smoke's own draw (OnSmokeLightDraw) around a switch and a lost helper device. It has this frame's set of the store, the camera it
 // was made with and our sampler only where this frame's trace asked for the torches' light or the sun's share in it and one of the helper's last
 // RT_VOLUME_ANSWER_FRAMES answers on that part stands, and gives all of it back; the shader's word names the parts that do, and with Ray-Traced
 // Fog Shadows the fog before a puff takes its light there. Else b9's torches
 // alone light it and the surface's shadow stands for the sun's: before the first answer, after a lost device (the new scene has answered
-// nothing), at Game's Look before the set has the arrays. At Simple and at Real the sun's share has a store of its own once the set has it.
+// nothing), at High before the set has the arrays. At Simple the sun's share has a store of its own once the set has it. Real torches: RealTorchesInSmoke.
 static bool SmokeDraw(Scene* scene) {
   auto& bridge = bridge_api::bridge;
   const auto& objects = core::internal::runtime.objects;
-  constexpr uint32_t QUALITY = bridge_api::RT_VOLUME_HIGH;
   constexpr int LAST = bridge_api::RT_VOLUME_ANSWER_FRAMES;
-  enum Arrays { NONE, BOTH, SUN_ALONE };
   struct Step {
     bool row;         // Smoke Light at High, else Simple
     bool real;        // Torch Light
     Arrays arrays;    // what the set has
     int answered;     // the helper's last answer, frames ago
     int sun;          // the same on the sun's share
-    uint32_t state;   // the draw's word: 2 the torches, 4 the sun, 8 the sun alone in the arrays, 16 the fog before a puff takes its light; 0: it has no store
+    uint32_t state;   // the draw's word: 2 the torches, 4 the sun, 8 the sun alone in the arrays, 16 the fog before a puff takes its light, 32 the torches are real ones; 0: it has no store
     bool shadows = true;  // Ray-Traced Shadows
     bool cards = false;   // the smoke's cards and a Light Bounce that meets them: without the rays' sun its share is stored for them
     bool fog = true;      // Ray-Traced Fog Shadows: the same for the fog before a puff
@@ -704,8 +718,8 @@ static bool SmokeDraw(Scene* scene) {
       {false, false, SUN_ALONE, 1, 1, 28, false},
       {true, false, SUN_ALONE, 1, 1, 28},  // back to High, the set not made again yet
       {true, false, BOTH, 1, 1, 22},
-      {true, true, BOTH, 1, 1, 20},    // to Real, the set not made again yet
-      {true, true, SUN_ALONE, 1, 1, 28},
+      {true, true, BOTH, 1, 1, 20},    // to Real: the last answer is the game's torches' still
+      {true, true, BOTH, 1, 1, 54},    // and 32: real torches
       {true, false, NONE, 1, 1, 0},   // back to Game's Look, the arrays not made yet
       {true, false, BOTH, -1, -1, 0},
       {true, false, BOTH, 0, 0, 22},
@@ -716,24 +730,13 @@ static bool SmokeDraw(Scene* scene) {
       {true, false, BOTH, 1, 1, 0, true, false, true, true},
   }};
   const std::array<const void*, 6> none = {nullptr, nullptr, nullptr, nullptr, nullptr, scene->game_sampler.Get()};
-  const auto make = [&](Arrays arrays) {
-    bridge.options.volume_cells = (arrays == BOTH) ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 3>{};
-    bridge.options.volume_sun = arrays == SUN_ALONE;
-    const auto texture = [&](bool there, DXGI_FORMAT format) { return there ? MakeTexture(scene->device.Get(), format) : bridge_api::Texture{}; };
-    for (size_t set = 0; set < 2; ++set) {
-      bridge.rt_volume_light[set] = texture(arrays != NONE, (arrays == BOTH) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
-      bridge.rt_volume_age[set] = texture(arrays != NONE, DXGI_FORMAT_R8_UNORM);
-      bridge.rt_volume_all[set] = texture(arrays == BOTH, DXGI_FORMAT_R16G16_FLOAT);
-      bridge.rt_volume_torches[set] = texture(arrays == BOTH, DXGI_FORMAT_R32G32B32A32_UINT);
-    }
-  };
   scene->settings.torch_di = false;
   RunFrame(scene, {.store = true});  // its torches are the next frame's
   bool ok = true;
   for (size_t index = 0; index < STEPS.size(); ++index) {
     const Step& step = STEPS[index];
-    make(step.arrays);
-    scene->settings.smoke_light = step.row ? QUALITY : 0u;
+    MakeStore(scene, step.arrays);
+    scene->settings.smoke_light = step.row ? STORE_QUALITY : 0u;
     scene->settings.sun_shadows = step.shadows;
     scene->settings.smoke_cards = step.cards;
     scene->settings.fog_shadows = step.fog;
@@ -742,7 +745,7 @@ static bool SmokeDraw(Scene* scene) {
     const size_t set = core::internal::runtime.frame & 1u;
     const std::array<const void*, 6> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(), bridge.rt_volume_all[set].srv.Get(),
                                               bridge.rt_volume_age[set].srv.Get(), objects.smoke_light_constants.Get(), objects.linear_clamp.Get()};
-    const uint32_t wanted = (step.row && !step.real && step.arrays == BOTH) ? bridge_api::RT_DI_LIGHT_VOLUME_SMOKE : 0u;
+    const uint32_t wanted = (step.row && step.arrays == BOTH) ? bridge_api::RT_DI_LIGHT_VOLUME_SMOKE : 0u;
     const uint32_t wanted_sun = ((step.shadows || step.cards || step.fog) && (step.arrays == SUN_ALONE || (step.arrays == BOTH && step.row))) ? bridge_api::RT_DI_LIGHT_VOLUME_SUN : 0u;
     const bool right = asked != nullptr && (asked->di_flags & (bridge_api::RT_DI_LIGHT_VOLUME_SMOKE | bridge_api::RT_DI_LIGHT_VOLUME_SUN)) == (wanted | wanted_sun)
                        && frame.store_bound == ((step.state != 0) ? store : none) && frame.store_after == none && frame.store_state == step.state
@@ -750,8 +753,61 @@ static bool SmokeDraw(Scene* scene) {
     if (!right) std::printf("  step %zu: asked %x, the draw's word %u (%u wanted)\n", index, (asked != nullptr) ? asked->di_flags : 0u, frame.store_state, step.state);
     ok = ok && right;
   }
-  make(NONE);
-  bridge.options.volume_sun = false;
+  MakeStore(scene, NONE);
+  return ok;
+}
+
+// Smoke Light with real torches: the set makes its arrays, each trace asks for the store at the row's step, and the draw's word says that it
+// holds their whole light (32), but only with an answer from a frame since they are real ones, and the same back to the game's. Not at Simple,
+// nor without torch light in fog and smoke.
+static bool RealTorchesInSmoke(Scene* scene) {
+  auto& bridge = bridge_api::bridge;
+  struct Step {
+    bool real;
+    bool row;
+    float glow;
+    int answered;
+    uint32_t state;
+  };
+  static constexpr std::array<Step, 13> STEPS = {{
+      {false, true, 1.7f, 1, 18},
+      {true, true, 1.7f, 1, 0},   // the last answer: a share, of the game's torches
+      {true, true, 1.7f, 0, 50},
+      {true, true, 1.7f, 2, 50},  // of the first frame with real ones
+      {true, true, 1.7f, 4, 0},
+      {true, true, 1.7f, 1, 50},
+      {true, false, 1.7f, 1, 0},
+      {true, true, 0.f, 1, 0},
+      {true, true, 1.7f, 1, 50},
+      {false, true, 1.7f, 1, 0},  // the last answer: real torches' light
+      {false, true, 1.7f, 1, 18},
+      {false, true, 1.7f, 2, 18},
+      {true, true, 1.7f, -1, 0},
+  }};
+  scene->settings.torch_di = false;
+  scene->settings.sun_shadows = false;
+  scene->settings.smoke_cards = false;
+  scene->settings.fog_shadows = true;
+  scene->settings.light_glow = 1.7f;
+  RunFrame(scene, {.store = true});  // its torches are the next frame's
+  MakeStore(scene, BOTH);
+  bool ok = true;
+  for (size_t index = 0; index < STEPS.size(); ++index) {
+    const Step& step = STEPS[index];
+    scene->settings.smoke_light = step.row ? STORE_QUALITY : 0u;
+    scene->settings.light_glow = step.glow;
+    const FrameOut frame = RunFrame(scene, {.real = step.real, .store = true, .answered = step.answered});
+    const Request* asked = Asked(frame, 1);
+    aa::Settings options;
+    core::Configure(scene->settings, &options);
+    const bool stored = step.row && step.glow > 0.f;
+    const bool right = asked != nullptr && ((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u) == stored && (!stored || asked->volume_quality == STORE_QUALITY)
+                       && frame.store_state == step.state && (frame.store_bound[0] != nullptr) == (step.state != 0u) && options.volume_quality == (stored ? STORE_QUALITY : 0u)
+                       && options.volume_cells == (stored ? bridge_api::VolumeCells(STORE_QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 3>{});
+    if (!right) std::printf("  step %zu: asked %x, the draw's word %u (%u wanted), the set's step %u\n", index, (asked != nullptr) ? asked->di_flags : 0u, frame.store_state, step.state, options.volume_quality);
+    ok = ok && right;
+  }
+  MakeStore(scene, NONE);
   return ok;
 }
 
@@ -1920,7 +1976,7 @@ static bool OldFogKeepsFarTorches(Scene* scene) {
   return ok && Asked(whole, 1) != nullptr && Asked(whole, 1)->air_lights == 0u && whole.fog_lights;
 }
 
-static constexpr std::array<Gate, 32> GATES = {{
+static constexpr std::array<Gate, 33> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -1953,6 +2009,7 @@ static constexpr std::array<Gate, 32> GATES = {{
     {"Fog Light moved in a running battle", MarchRowMoves},
     {"the older fog pass has the torches past the range row", OldFogKeepsFarTorches},
     {"NVIDIA's Sky Light: the light request brings the sky cube of its own sun draw", SunBringsSky},
+    {"real torches light the smoke's store", RealTorchesInSmoke},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.

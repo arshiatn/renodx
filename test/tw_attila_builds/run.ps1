@@ -44,7 +44,7 @@ if ($Step -ne 'run') {
 # text (once in it), what stands there instead (more pairs may follow). Each of W's still reads the store's ages
 # (t46): without them the test turns the shader away before it measures anything.
 $planted = @(
-  @('W', '', 'vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_fog.hlsli', 'SmokeStoredColour(stored.xyz)', 'stored.xyz'),
+  @('W', '', 'vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_light.hlsli', 'float3 torches = SmokeStoredColour(light);', 'float3 torches = light;'),
   @('W', '', 'vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_fog.hlsli', '((1.f - beyond) * asfloat(rt_light_count.y))', '(1.f - beyond)'),
   @('W', '', 'vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_light.hlsli', '(((rt_fog_state.x & 8u) != 0u) ? light.xy : float2(light.w, SmokeStoredSamples(at).y))', 'float2(light.w, SmokeStoredSamples(at).y)'),
   @('W', '', 'vfx01 ps_main', 'vfx01_0xF5379F78.ps_5_0.hlsl', 'shaders\vfx01_0xF5379F78.ps_5_0.hlsl', '(1.5f * r2.x)', '1.5f'),

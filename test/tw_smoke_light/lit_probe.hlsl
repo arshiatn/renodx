@@ -24,8 +24,16 @@ cbuffer Ramp : register(b0, space9) {
 // Two rows a place: the torches' share, the sun's, the near plane; the torches' light without shadows.
 [numthreads(1, 1, 1)]
 void Light(uint3 id : SV_DispatchThreadID) {
-  results[id.x * 2u] = float4(SmokeShares(places[id.x].xyz), SmokeStoreNear(), 0.f);
+  float3 torches;
+  results[id.x * 2u] = float4(SmokeShares(places[id.x].xyz, torches), SmokeStoreNear(), 0.f);
   results[id.x * 2u + 1u] = float4(SmokeTorchesAt(places[id.x].xyz), 0.f);
+}
+
+// The light of a grey card without the sun and the sky, as a ray from the camera meets it at each place.
+[numthreads(1, 1, 1)]
+void Lit(uint3 id : SV_DispatchThreadID) {
+  const float along = length(places[id.x].xyz);
+  results[id.x] = float4(SmokeLit(0.f, places[id.x].xyz / along, along, (SmokeWords)0, 1.f, 0.f, 1.f), 1.f);
 }
 
 // What the smoke on a ray sends back, w what it lets through.

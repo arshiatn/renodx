@@ -2042,6 +2042,8 @@ struct Runtime {
   // mark away, so a reader asks the mark, never the age.
   uint64_t fog_numbers_frame = UINT64_MAX;
   uint64_t smoke_light_frame = UINT64_MAX;  // the frame whose trace asked for the store of light for smoke and may count on a part of it
+  bool smoke_torches_real = false;          // the torches it asked for were real ones, and the first request since they are or are not
+  uint32_t smoke_torches_since = 0;
   uint64_t fog_march_frame = UINT64_MAX;    // the frame whose trace counts and asked for the fog march
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
@@ -2230,11 +2232,10 @@ inline bool StoresSmokeSun(const Settings& settings) {
 }
 
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
-// without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps
-// the brightest torches [OURS OP-349: that a store without a reader takes no memory is RTX Remix's RtxPass, rtx_resources.cpp:1810-1830].
-// By the choice, not TorchReal(), which waits for the set.
+// without the torches. With Torch Light at Real the helper lights it out of the light cells [NV: dxvk-remix a437ee8
+// rtx_global_volumetrics.cpp:717-771], and it holds the torches' whole light.
 inline bool StoresSmokeLight(const Settings& settings) {
-  return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;
+  return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights;
 }
 // Whether the fog march adds the torches' light to the fog.
 inline bool MarchesTorches(const Settings& settings) {
@@ -7641,12 +7642,16 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool counts = traced && ((!masks_wait && !runtime.sets_wait) || TracedLately());
   // The answer to this frame's request is still on its way: one of the last frames' stands for it, the torches' and the sun's each for itself
   // (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE, _SUN).
-  const auto answered = [&](uint32_t* last_written) {
+  const auto answered = [&](uint32_t* last_written, uint32_t since) {
     const uint32_t written = std::atomic_ref(*last_written).load(std::memory_order_acquire);
-    return written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES;
+    return written != 0 && request.frame - written <= std::min(dlaa_bridge::RT_VOLUME_ANSWER_FRAMES, request.frame - since);
   };
-  const bool smoke_torches_there = counts && smoke_light_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_frame);
-  const bool smoke_sun_there = counts && smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame);
+  // A set from before the torches became real ones, or the game's again, holds the other kind of light (state bit 32).
+  if (std::exchange(runtime.smoke_torches_real, torch_real) != torch_real) {
+    runtime.smoke_torches_since = request.frame;
+  }
+  const bool smoke_torches_there = counts && smoke_light_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_frame, runtime.smoke_torches_since);
+  const bool smoke_sun_there = counts && smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame, 0u);
   // The fog before a puff is lit out of the store where the fog behind it is (rt_smoke_fog.hlsli).
   const bool smoke_fog = runtime.settings.fog_shadows && (smoke_torches_there || smoke_sun_there);
   runtime.smoke_light_frame = ((smoke_torches_there || smoke_sun_there) ? runtime.frame : UINT64_MAX);
@@ -7660,7 +7665,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       std::array<uint32_t, 4> size;
     };
     // The marched pixel in its block of 2 x 2, as rt_fog_march.hlsl takes it from the frame.
-    FogView view = {.state = {(fog_march_ask ? 1u : 0u) | (smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u) | (smoke_fog ? 16u : 0u),
+    FogView view = {.state = {(fog_march_ask ? 1u : 0u) | (smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u) | (smoke_fog ? 16u : 0u)
+                                  | ((smoke_torches_there && torch_real) ? 32u : 0u),
                               (((request.frame & 3u) + 1u) >> 1u) & 1u, request.frame & 1u, request.frame},
                     .size = {render_size[0], render_size[1], (render_size[0] + 1u) / 2u, (render_size[1] + 1u) / 2u}};
     static_assert(sizeof(view) == 112, "objects.smoke_light_constants' bytes");

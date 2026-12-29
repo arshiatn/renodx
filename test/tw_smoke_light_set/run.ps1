@@ -13,13 +13,13 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_smoke_light_set' }
 $external = Join-Path $repairRoot 'external'
-$torches = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;'
+$torches = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights;'
 $sun = 'return settings.sun_shadows || settings.fog_shadows || (settings.smoke_cards && SmokeInPaths(settings));'
 $mutants = [ordered]@{
-  made_at_real = @($torches, ' && !settings.torch_real;', ';')
-  none_at_games_look = @($torches, '!settings.torch_real;', '!settings.torch_di;')
-  made_without_torches = @($torches, ' && settings.local_lights && !settings.torch_real;', ' && !settings.torch_real;')
-  made_without_their_light = @($torches, 'settings.light_glow > 0.f && settings.local_lights && !settings', 'settings.local_lights && !settings')
+  none_at_real = @($torches, 'settings.local_lights;', 'settings.local_lights && !settings.torch_real;')
+  none_with_torch_paths = @($torches, 'settings.local_lights;', 'settings.local_lights && !settings.torch_di;')
+  made_without_torches = @($torches, ' && settings.local_lights;', ';')
+  made_without_their_light = @($torches, 'settings.light_glow > 0.f && settings.local_lights', 'settings.local_lights')
   no_sun_for_the_fog = @($sun, ' || settings.fog_shadows', '')
 }
 if ($Mutant -ne '' -and -not $mutants.Contains($Mutant)) { throw "No mutant $Mutant" }
@@ -59,7 +59,8 @@ if ($Step -ne 'run') {
   if ($Mutant -eq '') {
     $clear = 'if (initial_data == nullptr && texture != &bridge.rt_vertices) {'
     Build-Mutant 'not_cleared' 'dlaa_bridge.hpp' $clear 'if (initial_data == nullptr && texture != &bridge.rt_vertices && slices == 1) {'
-    Build-Mutant 'greyed_late' 'rt_scene.hpp' '!internal::torch_real_wanted.load(std::memory_order_relaxed)' '!internal::TorchReal()'
+    $greying = 'return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f;'
+    Build-Mutant 'greyed_at_real' 'rt_scene.hpp' $greying $greying.Replace(';', ' && !internal::torch_real_wanted.load(std::memory_order_relaxed);')
   }
 }
 if ($Step -eq 'build') { return }
@@ -74,10 +75,10 @@ foreach ($fault in $mutants.Keys) {
   "PASS fault, $($fault): " + (@($lines | Where-Object { $_.StartsWith('FAIL') }) -join ' / ')
 }
 if ($Mutant -ne '') { exit 0 }
-$lines = @(& (Join-Path $Out 'mutant_greyed_late.exe') rules)
+$lines = @(& (Join-Path $Out 'mutant_greyed_at_real.exe') rules)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
-if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real')) { $lines; throw "The mutant greyed_late: not the row at Real alone (exit $LASTEXITCODE)" }
-"PASS fault, greyed_late: $($failed[0])"
+if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 2 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real') -or -not $failed[1].StartsWith('FAIL 1 the row, Real chosen, but no Ray Reconstruction')) { $lines; throw "The mutant greyed_at_real: not the row at Real alone, with Ray Reconstruction and with NRD (exit $LASTEXITCODE)" }
+"PASS fault, greyed_at_real: $($failed -join ' / ')"
 $lines = @(Invoke-OnCard -Exe (Join-Path $Out 'mutant_not_cleared.exe') -Minutes 2 -VramGb 2 -RamGb 1)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 2 video memory')) { $lines; throw "The mutant not_cleared: not the memory's row alone (exit $LASTEXITCODE)" }

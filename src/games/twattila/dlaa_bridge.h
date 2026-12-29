@@ -83,7 +83,9 @@ namespace twattila::dlaa_bridge {
 // v108: no block has it (another branch's number).
 // v109 (no bytes, R-3741): the helper's last guide pass may lay RTX Remix's roughness factor over the shine guide (RR_LAST_ROUGHNESS). An older
 // helper would leave it out in the frames whose mirrors it paints, and the picture would change with them: refused.
-constexpr uint32_t VERSION = 109;
+// v110 (no bytes, R-2522): with real torches (RT_LIGHT_REAL) the store of torch light holds their whole light, from the light cells. An older
+// helper would leave it dark: refused.
+constexpr uint32_t VERSION = 110;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -253,7 +255,8 @@ constexpr uint32_t RT_DI_UNIFIED_WAITS = 1u << 23;
 // game is ahead of the graphics card (up to 3 frames [MS: IDXGIDevice1::SetMaximumFrameLatency, the default]). So the add-on takes
 // an answer for a promise while it is younger than 8 frames, RTX Remix's window for what comes late from another thread with its
 // frame's number: kMaxFramesInFlight x 2 [NV: dxvk-remix a437ee8 rtx_objectpicking.cpp:28-31, rtx_utils.h:50]; a broken promise reads
-// the light that set was written with last.
+// the light that set was written with last. With real torches (RT_LIGHT_REAL, v110) the set holds their whole light, out of the light cells of
+// rt_fog_cells.hlsli, and rt_volume_torches is not written; no memory for those cells: no answer.
 constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
 // Torch Light Quality, three bits beside RT_DI_LIGHTS (no version of their own: an older helper ignores them): which of RTXDI's presets the
 // torches' passes run, by rt_di_presets.hpp TorchQuality's numbers; 0: the torches' own set, as before the bits.
@@ -1502,7 +1505,7 @@ struct Shared {
   float rt_capture_cutoffs[RT_CAPTURES] = {};
   float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};
   // v75, torch light for smoke (RT_DI_LIGHT_VOLUME_SMOKE; dlaa_helper/rt_smoke_light.hlsl). The addon's: the two sets, texture arrays
-  // of VolumeCells' cells and slices: the light (RGBA16F: r the brightness of the torches' as a white wall facing them shows it, g and b
+  // of VolumeCells' cells and slices: the light (RGBA16F: r the brightness of the torches' as a white wall facing them shows it (real ones' x 1 / 64), g and b
   // its colour as Co and Cg, a the average of the sun's samples, each 0 or 1; or R16G16_FLOAT, a store of the sun alone: x that average, y
   // the share of frames with a sample), its age in frames (R8_UNORM, a share of 128); 0: none. And the step asked (RT_VOLUME_*).
   uint64_t rt_volume_light[2] = {};
@@ -1577,7 +1580,7 @@ struct Shared {
   uint32_t rt_ground_held = 0;
   uint32_t rt_ground_padding = 0;  // the block ends on 8 bytes
   // v87. The addon's, beside rt_volume_light's two sets: the brightness of the torches at the same points without their shadows, averaged
-  // alike (R16G16_FLOAT, the light's size; y the share of frames with a sample of the sun), and the torches (R32G32B32A32_UINT,
+  // alike (R16G16_FLOAT, the light's size; y the share of frames with a sample of the sun; x with real torches theirs), and the torches (R32G32B32A32_UINT,
   // RT_SMOKE_TABLE_WIDTH x RT_SMOKE_TABLE_HEIGHT); 0: none, as in a store of the sun alone.
   uint64_t rt_volume_all[2] = {};
   uint64_t rt_volume_torches[2] = {};

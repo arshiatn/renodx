@@ -225,8 +225,8 @@ $mutants = @(
      Edit = "[b, rays, more_lights, torches_work, unified_on, why] {`n            return (tw_unified_mutant == 314 ? more_lights() : (rays() && b.rt->local_lights != 0.f)) &&"; AttilaOnly = $true },
   @{ N = 316; Gate = 7; File = 'rt_scene.hpp'; What = 'more rays said for the torches'' own shadows'; Anchor = '"The sun''s shadows take the extra rays with Ray Reconstruction or at Softness 0."'
      Edit = '(tw_unified_mutant == 316 ? "The torches'' and fires'' shadows take the extra rays, the sun''s too." : "The sun''s shadows take the extra rays with Ray Reconstruction or at Softness 0.")'; AttilaOnly = $true },
-  @{ N = 317; Gate = 7; File = 'rt_scene.hpp'; What = 'Smoke Light said to rest at Real alone'; Anchor = '"Rests while Path-Traced Torch Light or ReSTIR PT runs with Torch Light at Real."'
-     Edit = '"" + std::string(tw_unified_mutant == 317 ? "Rests while Torch Light is at Real." : "Rests while Path-Traced Torch Light or ReSTIR PT runs with Torch Light at Real.")'; AttilaOnly = $true },
+  @{ N = 317; Gate = 7; File = 'rt_scene.hpp'; What = 'Smoke Light said to rest with real torches'; Anchor = '"Ultra needs up to 1.2 GB of video memory at 4K."'
+     Edit = '"Ultra needs up to 1.2 GB of video memory at 4K." + std::string(tw_unified_mutant == 317 ? "\nRests while Torch Light is at Real." : "")'; AttilaOnly = $true },
   @{ N = 96; Gate = 17; File = 'light_bounce.hpp'; What = 'noise that stands still under Ray Reconstruction'
      Anchor = '(dlaa_bridge::bridge.reconstructing ? -static_cast<float>(1u'; Edit = '((dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96) ? -static_cast<float>(1u' },
   @{ N = 100; Gate = 18; File = 'rt_core.hpp'; What = 'AMD''s denoiser not asked for'; Anchor = '(runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)'

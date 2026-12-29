@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Real torches for the fog march (rt_fog_march.hlsl): cells of space in the camera's view, each with one torch picked for the fog in it, its
-// weight and whether the cell sees it, renewed each frame by four passes (rt_fog_cells.hlsl) in the form of RTX Remix's volume resampling
+// Real torches for the fog march (rt_fog_march.hlsl) and for the smoke's store of light (rt_smoke_light.hlsl): cells of space in the camera's
+// view, each with one torch picked for the air in it, its weight and whether the cell sees it, renewed each frame by four passes (rt_fog_cells.hlsl) in the form of RTX Remix's volume resampling
 // [NV: dxvk-remix a437ee8 rtx_global_volumetrics.cpp:560-860 the passes and their order, :202-208 the cells' size; the picks: Ouyang et al.
 // 2021, "ReSTIR GI", Lin et al. 2021, "Fast Volume Rendering with Spatiotemporal Reservoir Resampling"]. Written from the method, no
 // text of hers. After rt_scene.hlsli (PATH_REGIR: the torches' whole list) and rt_camera.hlsli.
@@ -13,6 +13,7 @@
 #include "./rt_light_point.hlsli"
 #include "./rt_smoke_light.hlsli"
 
+#if !defined(FOG_CELLS_READ)  // the smoke's store reads the picks alone and has its own words, `fog_cells` among them
 cbuffer FogMarchPass : register(b1) {  // rt_d3d12.hpp RecordFogMarch, 8 words, the same for the four passes and the march
   uint2 march_size;        // texels across and down: (render size + 1) / 2
   uint march_bits;         // 1 the march's history holds, 2 torches asked, 4 they are real ones, 8 the cells' last picks hold
@@ -28,6 +29,7 @@ cbuffer FogMarchLast : register(b2) {
   float fog_cells_last_near;
   float3 march_last_eye;      // the last march's camera, from this frame's eye
 };
+#endif
 // Set 0: what the frame's own passes write, set 1: its final picks, which the march and the next frame read. The keys: each cell's torch
 // and whether it is seen, so that no pass reads another cell of what it writes (the same picks in every run).
 RWBuffer<uint4> fog_picks[2] : register(u7, space4);

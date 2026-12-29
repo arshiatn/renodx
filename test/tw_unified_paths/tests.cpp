@@ -1303,14 +1303,14 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(asleep && awake);
   EXPECT(lines);
 #if defined(RT_LIGHT_LIST)
-  // The mod's own torch shadows are gone here: no more rays for them. Smoke Light rests beside real torches alone.
+  // The mod's own torch shadows are gone here: no more rays for them. Smoke Light goes on with real torches.
   const auto& fresh = Page(true, true).settings;
   renodx::utils::settings::settings = &rows.settings;
   const auto says = [&](const char* key, const char* words) {
     return (*std::ranges::find(fresh, std::string(key), &renodx::utils::settings::Setting::key))->tooltip.find(words) != std::string::npos;
   };
   EXPECT(says("RayTracingRaysShadows", "sun's shadows") && !says("RayTracingRaysShadows", "torches"));
-  EXPECT(says("RayTracedSmokeLight", "Rests while Path-Traced Torch Light or ReSTIR PT runs"));
+  EXPECT(says("RayTracedSmokeLight", "How finely torches light smoke") && !says("RayTracedSmokeLight", "Rests"));
 #endif
   // The torches' shadow ratio takes the place of their light from the bounce (rt_core.hpp light_ratio).
   const bool light_under_the_ratio = enabled("RayTracedLightsInBounce");
