@@ -190,9 +190,15 @@ class FaceTest {
     // an unbent one (252, 1.012 %).
     constexpr double LEAST_UNDER = 0.0045;
     const Fault no_rule = {"rt_path.hlsli", "if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {\n      // Under a solid's triangle: no ray", "if (false) {\n      // Under a solid's triangle: no ray"};
-    // The same rays from the camera's side of the triangle: they end on it.
-    const Fault onto_it = {"rt_path.hlsli", "const float3 start = RayStart(ray_origin, face, direction);\n    float3 sample_light = 0.f;\n    if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {\n      // Under a solid's triangle: no ray",
-                           "const float3 start = OffsetRay(ray_origin, face.normal, face.normal);\n    float3 sample_light = 0.f;\n    if (false) {\n      // Under a solid's triangle: no ray"};
+    // The same rays from the camera's side of the triangle: they end on it. Between the start and the question stands the drawn lobe's own (asleep here).
+    const std::string between =
+        "    float3 sample_light = 0.f;\n"
+        "#if defined(SHINE_FROM_BOUNCE) && defined(SHINE_DRAWN_LOBE)\n"
+        "    // The shine has asked its plane in its weight. Turned for a cloth's other side by the matte light's normal, the triangle would swallow its flat draws.\n"
+        "    if (!shine.drew && UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {\n"
+        "#else\n";
+    const Fault onto_it = {"rt_path.hlsli", "const float3 start = RayStart(ray_origin, face, direction);\n" + between + "    if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {\n      // Under a solid's triangle: no ray",
+                           "const float3 start = OffsetRay(ray_origin, face.normal, face.normal);\n" + between + "    if (false) {\n      // Under a solid's triangle: no ray"};
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
     struct Look {
       const char* name;

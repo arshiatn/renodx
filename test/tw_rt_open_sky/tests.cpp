@@ -8245,7 +8245,7 @@ int main(int argc, char** argv) {
           const Surfaces eight = surfaces_of({{0.3f, STONE, 0.3f}, {0.6f, STONE, 0.3f}, {0.6f, DARK_METAL, 0.05f}, {0.3f, METAL, 0.02f}, {0.6f, METAL, 0.02f}, {0.6f, METAL, 0.f}, {0.6f, STONE, 0.05f}, {0.5f, HALF_METAL, 0.3f}});
           const Look seen = look_from(eye_at(std::asin(0.8) * 180.0 / PI), {}, false, false);
           const ShineRun run = {.scene = &closed_scene, .look = &seen, .surfaces = &eight};
-          const Edit no_roulette = {"roulette_runs = !reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = false;"};
+          const Edit no_roulette = {"roulette_runs = (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "roulette_runs = false;"};
           Pass plain_bounce;
           CHECK(shine_pass(&plain_bounce, false, {no_roulette}));
           for (const bool shipped : {false, true}) {
