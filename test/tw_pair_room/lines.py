@@ -1,5 +1,6 @@
-"""NRD's pair and the calls around rt_pair_room.hpp as they ship (R-2412), read from the sources: each once as it is, and once more with the fault
-that leaves it out, which must be told. What only a play can show stands in tests.cpp's model.
+"""NRD's pair, NRD for the bounced light on solid late things and the calls around rt_pair_room.hpp as they ship (R-2412), read from the
+sources: each once as it is, and once more with the fault that leaves it out, which must be told. What only a play can show stands in
+tests.cpp's model; a texture that is refused, on the card, in tw_late_sun (case=bounce route=nrd refused=1).
 lines.py <repository>"""
 import pathlib
 import re
@@ -55,6 +56,12 @@ THEIR_LIST = "    bytes += ((lights_all_ && light_maps_) ? 0u : (LIST_BYTES + MA
 THEIR_CELLS = "      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)\n"
 CELLS_MADE = "return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);"
 MAKING = "&& EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0)"
+LATE = "      if (bounced && late_paths_.denoised) {\n        // Its denoiser, made at the first request"
+LATE_END = "\n#else\n      bounced = bounced && !late_paths_.denoised;\n"
+LATE_MADE = "        bounced = EnsureNrd(&nrd_late_bounce_, nrd::Denoiser::REBLUR_DIFFUSE, "
+LATE_ANEW = "    signals.back() = &nrd_late_bounce_;\n"
+ANEW = "    for (NrdSignal* signal : EveryNrd()) {\n      signal->denoiser.reset();\n      signal->failed = false;\n"
+NO_VIEWS = "        if (texture.descriptor != 0) Written(nullptr, texture.format, texture.descriptor);\n      }\n      slow_report_ += "
 BEFORE = "request.di_flags |= dlaa_bridge::RT_DI_NRD | (before_bounce ? dlaa_bridge::RT_DI_BEFORE_BOUNCE : 0u);"
 # What, the file, whether it holds, the fault: a line (or how often it has to be there) and what stands there instead.
 CHECKS = (
@@ -78,6 +85,12 @@ CHECKS = (
     ("the add-on is told", SCENE, lambda text: in_order(body(text, PAIR), MADE_NOW, TOLD), (TOLD, "")),
     ("it is not tried again before the textures are new", SCENE,
      lambda text: STAYS_OFF in text and "nrd_pair_.failed = false" not in text and text.count("signal->failed = false;") == 1, (STAYS_OFF, "")),
+    ("NRD for the bounced light on solid late things is made without a look at the free memory", SCENE,
+     lambda text: LATE_MADE in text[text.index(LATE):text.index(LATE_END)]
+     and not any(word in text[text.index(LATE):text.index(LATE_END)] for word in ("FreeVideoRoom", "VIDEO_ROOM_", "SceneGoesFirst(", "BytesToCome(")),
+     (LATE_MADE, LATE_MADE.replace("EnsureNrd(", "FreeVideoRoom().bytes >= VIDEO_ROOM_KEPT && EnsureNrd("))),
+    ("it is tried again with new textures", SCENE, lambda text: LATE_ANEW in text and ANEW in text, (LATE_ANEW, "")),
+    ("no view names what a refused denoiser had made", SCENE, lambda text: NO_VIEWS in text, (NO_VIEWS, "      }\n      slow_report_ += ")),
     ("the bounce stays with the pair while its torches may come back", SCENE, lambda text: STAYS in text and LATELY in text,
      (STAYS, "pair_.waiting_frame == frame || (nrd_pair_.denoiser && pair_.asked_frame == frame)")),
     ("behind that the pair is kept no longer than any signal's denoiser", SCENE, lambda text: RETURNS in text and NOT_BY_RR in text, (RETURNS, "const bool torches_may_return = signal == &nrd_pair_;")),

@@ -3268,7 +3268,6 @@ class RtScene12 {
       signal->failed = false;
     }
     late_views_ = {};
-    late_bounce_room_ = {};
 #if defined(RENODX_NRD_PAIR)
     pair_confidence_ = {};
 #endif
@@ -12026,33 +12025,17 @@ class RtScene12 {
       torched = late_torches_ && shared.version >= dlaa_bridge::RT_LATE_TORCHES_VERSION && shared.rt_late_torched != 0 && holds(late_torch_passes_);
 #if defined(RENODX_NRD)
       if (bounced && late_paths_.denoised) {
-        // Its denoiser, made at the first request that asks it. Without one there is no answer (the texture's w stays 0), and these things
-        // keep the game's ambient light: raw, one path a pixel is noise that nothing cleans.
+        // Its denoiser, made at the first request that asks it, without a look at the card's free memory [NV: RTXDI FullSample
+        // SceneRenderer.cpp:905-909; dxvk-remix rtx_nrd_context.cpp:353-357]. Refused, there is no answer (the texture's w stays 0), and these
+        // things keep the game's ambient light: raw, one path a pixel is noise that nothing cleans.
         const D3D12_RESOURCE_DESC size = late_bounce_->GetDesc();
-        if (!nrd_late_bounce_.denoiser && !nrd_late_bounce_.failed) {
-          // What the frame's paths still take goes first, as for the hits' materials [NV: dxvk-remix a437ee8 rtx_texture_manager.cpp:1653-1661:
-          // what the renderer's own buffers will take comes off the room of what can do without] [OURS OP-655: counted, and asked for a denoiser].
-          const uint64_t needed = (size.Width * size.Height * LATE_BOUNCE_NRD_BYTES) + FrameBytesToCome(shared, shared.version) + VIDEO_ROOM_KEPT;
-          const uint64_t room = FreeVideoRoom().bytes;
-          const bool said = late_bounce_room_.Refused();
-          bounced = (!said || late_bounce_room_.Due(traced.frame)) && late_bounce_room_.Decide(traced.frame, room, needed, 0) == PairRoom::Look::YES;
-          if (!bounced && !said) {
-            slow_report_ += std::format("{}[TW ray tracing] No room for a denoiser of the bounced light on solid things that fade: {} MB free, {} MB needed. "
-                                        "They keep the game's ambient light until there is.",
-                                        slow_report_.empty() ? "" : "\n", room >> 20, needed >> 20);
-          }
-        }
         static constexpr std::array<NrdTexture, 4> TEXTURES = {{{nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, LATE_BOUNCE_VIEW_Z},
                                                                 {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, LATE_BOUNCE_NORMAL_ROUGHNESS},
                                                                 {nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, LATE_BOUNCE_SIGNAL},
                                                                 {nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0}}};
-        bounced = bounced
-                  && EnsureNrd(&nrd_late_bounce_, nrd::Denoiser::REBLUR_DIFFUSE, "NRD REBLUR (late light: solid things)",
-                               {std::data(RT_NRD_FRONT_LATE_BOUNCE), std::size(RT_NRD_FRONT_LATE_BOUNCE)}, {std::data(RT_NRD_FINISH_BOUNCE), std::size(RT_NRD_FINISH_BOUNCE)},
-                               static_cast<uint32_t>(size.Width), size.Height, TEXTURES, traced.frame);
-        if (bounced) {
-          late_bounce_room_.Made();
-        }
+        bounced = EnsureNrd(&nrd_late_bounce_, nrd::Denoiser::REBLUR_DIFFUSE, "NRD REBLUR (late light: solid things)",
+                            {std::data(RT_NRD_FRONT_LATE_BOUNCE), std::size(RT_NRD_FRONT_LATE_BOUNCE)}, {std::data(RT_NRD_FINISH_BOUNCE), std::size(RT_NRD_FINISH_BOUNCE)},
+                            static_cast<uint32_t>(size.Width), size.Height, TEXTURES, traced.frame);
       }
 #else
       bounced = bounced && !late_paths_.denoised;
@@ -18933,7 +18916,8 @@ class RtScene12 {
       // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
       if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return std::string("no memory");
       for (const NrdTexture& texture : textures) {
-        ID3D12Resource* const resource = made->Add(texture.type, texture.format);
+        const bool refused = signal == &nrd_late_bounce_ && &texture == &textures.back() && SigmaFault(L"late_bounce_texture");  // the others stand
+        ID3D12Resource* const resource = (refused ? nullptr : made->Add(texture.type, texture.format));
         if (resource == nullptr) return std::string("no memory");
         if (texture.descriptor != 0) Written(resource, resource->GetDesc().Format, texture.descriptor);
 #if defined(NRD_INPUT_HASH)
@@ -32021,9 +32005,6 @@ class RtScene12 {
   std::array<NrdSignal, dlaa_bridge::RT_LATE_LAYERS> nrd_late_;
   std::array<const Nrd12*, dlaa_bridge::RT_LATE_LAYERS> late_views_ = {};  // whose inputs LATE_VIEW_Z's views name (null: none known)
   NrdSignal nrd_late_bounce_;  // the bounced light on the solid late surfaces, but under Ray Reconstruction (Late)
-  PairRoom late_bounce_room_;
-  // REBLUR_DIFFUSE's pools a pixel and its inputs and output, with the rounding of small textures [NV: NRD 8f54396 README.md MEMORY USAGE].
-  static constexpr uint64_t LATE_BOUNCE_NRD_BYTES = 63;
   NrdSignal nrd_ambient_;
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;

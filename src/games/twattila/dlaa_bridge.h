@@ -1631,7 +1631,7 @@ struct Shared {
   // RT_LATE_BOUNCE_VERSION: the light that bounces onto the solid late surfaces, by the paths of the same frame's Light Bounce request
   // started from them. All three of the late textures' size, or 0: none. The add-on's draws write the first two (surface_export.hpp
   // Target, read by forward_surface.hlsli), and the add-on clears the third before each request that asks. Raw where that Light Bounce
-  // request had RT_PATH_RECONSTRUCTED, else through a REBLUR of that layer's own (v112); no answer while there is no room for it.
+  // request had RT_PATH_RECONSTRUCTED, else through a REBLUR of that layer's own (v112); no answer where that one can not be made.
   uint64_t rt_late_material = 0;  // R32G32B32A32_UINT
   uint64_t rt_late_drawn = 0;     // R32G32B32A32_UINT, xy written
   uint64_t rt_late_bounce = 0;    // R16G16B16A16_FLOAT: rgb as rt_bounce's, w 1: traced in this request (0: no answer)

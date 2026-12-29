@@ -16,7 +16,6 @@
 
 namespace {
 
-using twattila::dlaa_helper::PairRoom;
 using twattila::dlaa_helper::SceneWait;
 
 constexpr int64_t FLOOR = 512;                        // under it last frame's scene goes by itself (VIDEO_ROOM_FLOOR)
@@ -461,37 +460,12 @@ void WaitCells() {
   WaitCell("another takes 1 MB too much meanwhile", {.left = CELLS + KEPT - SCENE, .taken = 1}, {.looks = 3, .refused_at = 9});
 }
 
-// PairRoom, which NRD for the bounced light on solid late things asks (rt_d3d12.hpp Late): the frames of its looks where the card has no room until `from`.
-void RoomCell(const char* what, int from, const std::vector<int>& want) {
-  PairRoom room;
-  std::vector<int> looks;
-  bool made = false;
-  constexpr uint32_t FIRST = UINT32_MAX - 100;  // the frame's number starts again on the way
-  for (int frame = 0; frame < 2000 && !made; ++frame) {
-    const uint32_t now = FIRST + static_cast<uint32_t>(frame);
-    if (room.Refused() && !room.Due(now)) continue;
-    looks.push_back(frame);
-    made = room.Decide(now, static_cast<uint64_t>(frame >= from ? CELLS + KEPT : CELLS + KEPT - 1), static_cast<uint64_t>(CELLS + KEPT), 0) == PairRoom::Look::YES;
-  }
-  const bool right = looks == want && made && !room.Refused();
-  failures += (right ? 0 : 1);
-  if (!right || tw_pair_mutant == 0) {
-    std::printf("  the late denoiser, %s: %s: %zu looks, the last at frame %d\n", what, (right ? "right" : "WRONG"), looks.size(), looks.empty() ? -1 : looks.back());
-  }
-}
-
-void RoomCells() {
-  RoomCell("room at once", 0, {0});
-  RoomCell("none for 300 frames: looked for after 60, 120 and 240 more", 300, {0, 60, 180, 420});
-}
-
 }  // namespace
 
 int main() {
   std::printf("as it ships\n");
   Cells();
   WaitCells();
-  RoomCells();
   bool passed = failures == 0;
   constexpr struct {
     int number;
@@ -515,8 +489,6 @@ int main() {
       {69, "WIRING: a new scene tries a pair again that can not be made"},
       {70, "WIRING: last frame's scene goes for the pair"},
       {71, "WIRING: last frame's scene stays under 512 MB"},
-      {72, "the wait for the late denoiser does not grow"},
-      {73, "a yes leaves the late denoiser refused"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_pair_mutant = number;
@@ -524,7 +496,6 @@ int main() {
     std::printf("fault %d: %s\n", number, what);
     Cells();
     WaitCells();
-    RoomCells();
     std::printf("fault %d: %s (%d cells red)\n", number, (failures != 0 ? "CAUGHT" : "MISSED"), failures);
     passed = passed && failures != 0;
   }

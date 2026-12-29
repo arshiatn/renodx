@@ -81,9 +81,10 @@
 //              here. The bar above, and pixel by pixel in the last frame: within 4/255 of the picture's mean light on >= 99 % of the late pixels.
 //              move=1 (with bed=1), start=apart, fault=motion, fault=lost: as with case=soft. stripes=1: every second 32 pixels lean 40 degrees to the
 //              camera, triangle and all: the filter must know this surface's own normal. idle=1: 700 frames without a late request: the log has
-//              its denoiser made twice and given back once (fault=idle: 467 frames, which must fail). room=1: no memory free on the card at first:
-//              no answer (w 0), said once, and the denoiser is made when there is room. Every such row: its memory at most 63 bytes a pixel, and
-//              none of it under Ray Reconstruction. fault=raw: the denoiser does not run (RENODX_TW_TEST_SIGMA_FAULT=bounce_run_refused). It must fail.
+//              its denoiser made twice and given back once (fault=idle: 467 frames, which must fail). room=1: 600 MB free on the card by its own word:
+//              nobody asks for them, the denoiser is made at the first request (RULED (240)). refused=1: the last of its textures can not be made
+//              (RENODX_TW_TEST_SIGMA_FAULT=late_bounce_texture): no answer (w 0), said once, not tried again in 400 frames, and the trace and the
+//              Light Bounce go on. Every such row: its memory at most 63 bytes a pixel, and none of it under Ray Reconstruction. fault=raw: the denoiser does not run (RENODX_TW_TEST_SIGMA_FAULT=bounce_run_refused). It must fail.
 //              move=1: the first late request comes in motion, and the shared motion behind it is the bytes that were written before it: the
 //              denoiser's restart clears what REBLUR binds for writing, and the frame's reflections read the motion next. skew=1: at the end the
 //              camera's rows 1.1 times as long, the same picture, but clip w is no view depth: NRD takes no such camera, so no answer (w 0), never
@@ -313,6 +314,7 @@ int main(int argc, char** argv) {
   if (const std::string_view units = ValueOf(argc, argv, "units="); !units.empty()) bridge.metres_per_unit = static_cast<float>(std::atof(std::string(units).c_str()));
   const bool cleaned = bounces && !reconstructed;  // the light on the late surface has a denoiser of its own
   const bool roomless = HasWord(argc, argv, "room=1");
+  const bool textures_refused = HasWord(argc, argv, "refused=1");
   const bool skewed = HasWord(argc, argv, "skew=1");
   const bool away = HasWord(argc, argv, "away=1");
   const bool nearing = HasWord(argc, argv, "near=1");
@@ -356,8 +358,8 @@ int main(int argc, char** argv) {
       SetEnvironmentVariableW(L"RENODX_TW_DI_TEST", L"128");  // no flicker filter
     }
   }
-  constexpr uint32_t ROOMLESS_TRACES = 400;  // more than the first answers take
-  if (roomless) SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", (L"600,0," + std::to_wstring(ROOMLESS_TRACES)).c_str());
+  if (roomless) SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", L"600");
+  if (textures_refused) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"late_bounce_texture");
   const std::string_view guides = ValueOf(argc, argv, "guides=");
   const bool coloured = HasWord(argc, argv, "colour=1");
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
@@ -1483,18 +1485,28 @@ int main(int argc, char** argv) {
       amd_word = (by_amd ? RT_SCENE_RAY_REGENERATION : 0u);
     }
     if (roomless) {
-      // The card full: no answer, asked again in the next frames too. Then room, and its next look (60 frames later).
       frame = 3000;
-      for (uint32_t step = 0; step < 3; ++step) {
-        Check(traced() && bounce(0u) && late_bounce(frame, true), "a frame on a full card");
-        finished();
-        Check(untouched(), "no answer without room for the denoiser");
-      }
-      for (uint32_t step = 0; step < ROOMLESS_TRACES; ++step) Check(traced(), "a frame until there is room");
-      frame += 60;
-      Check(traced() && bounce(0u) && late_bounce(frame, true), "a frame with room");
+      Check(traced() && bounce(0u) && late_bounce(frame, true), "a frame on a full card");
       finished();
-      Check(!untouched(), "an answer once there is room");
+      Check(!untouched(), "an answer without a question for free memory");
+    }
+    if (textures_refused) {
+      frame = 3000;
+      for (uint32_t step = 0; step < 400; ++step) {
+        Check(traced() && bounce(0u) && late_bounce(frame, true), "a frame without the late denoiser");
+        if (step % 100 != 0 && step != 399) continue;
+        finished();
+        Check(untouched(), "no answer where the denoiser can not be made");
+      }
+      leave_card();
+      const std::string log = ReadHelperLog();
+      Check(tw_test::IsHelperLogOf(log), "the log is this run's own helper's");
+      constexpr std::string_view NAME = "NRD REBLUR (late light: solid things): ";
+      const size_t said = log.find(NAME);
+      Check(said != std::string::npos && log.compare(said + NAME.size(), 9, "no memory") == 0 && log.find(NAME, said + 1) == std::string::npos,
+            "the log says once that the late denoiser can not be made, and it is not tried again");
+      std::printf("PASS\n");
+      return 0;
     }
     if (cleaned && moving && !nearing) {
       frame = 3000;
@@ -1709,13 +1721,13 @@ int main(int argc, char** argv) {
     Check((times("NEE-AT picks the torches at the paths' hits") != 0) == torch_hits && times("a build of the paths' hits failed") == 0, "NEE-AT's builds of the paths' hits with torches=1 alone");
     Check((times("Hit materials: the paths' hits read them") != 0) == with_materials, "the builds that read materials with materials=1 alone");
     constexpr std::string_view MADE = "NRD REBLUR (late light: solid things): ";
-    const std::array<size_t, 3> life = {times(MADE), times("An NRD denoiser released (unused for 600 frames)"), times("No room for a denoiser of the bounced light")};
+    const std::array<size_t, 2> life = {times(MADE), times("An NRD denoiser released (unused for 600 frames)")};
     uint64_t megabytes = 0;
     if (const size_t at = log.find(MADE); at != std::string::npos) megabytes = std::strtoull(log.c_str() + at + MADE.size(), nullptr, 10);
-    std::printf("  its denoiser made %zu, given back %zu, without room %zu; %llu MB\n", life[0], life[1], life[2], static_cast<unsigned long long>(megabytes));
-    Check(life == std::array<size_t, 3>{(cleaned ? ((idle || away) ? 2u : 1u) : 0u), (idle ? 1u : 0u), (roomless ? 1u : 0u)},
-          "the denoiser made at its first request, given back 600 frames after its last one or 120 into Ray Reconstruction, refused once on a full card, none under Ray Reconstruction");
-    Check(!cleaned || (megabytes << 20) <= uint64_t{63} * inputs[0] * inputs[1], "the denoiser's memory at most what the helper asks to be free for it");
+    std::printf("  its denoiser made %zu, given back %zu; %llu MB\n", life[0], life[1], static_cast<unsigned long long>(megabytes));
+    Check(life == std::array<size_t, 2>{(cleaned ? ((idle || away) ? 2u : 1u) : 0u), (idle ? 1u : 0u)},
+          "the denoiser made at its first request, given back 600 frames after its last one or 120 into Ray Reconstruction, none under Ray Reconstruction");
+    Check(!cleaned || (megabytes << 20) <= uint64_t{63} * inputs[0] * inputs[1], "the denoiser's memory at most 63 bytes a pixel");
     const char* const noise_file = (in_memory ? "torches_noise_sun.txt" : "torches_noise.txt");
     double noise = 0.0;  // 0: a row that does not measure it
     if (by_rtxdi && !tiles && !unified && !bed && !leaning && !behind && !watered) {

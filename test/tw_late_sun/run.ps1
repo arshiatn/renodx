@@ -42,7 +42,7 @@ if ($Rows.Count -eq 0) {
     'case=bounce route=rr slope=1', 'case=bounce route=rr pt=1', 'case=bounce route=rr torches=1', 'case=bounce route=rr materials=1', 'case=bounce route=rr bed=1 fault=bed',
     # The same light behind that surface's own denoiser, and its planted faults.
     'case=bounce route=nrd', 'case=bounce route=nrd sharc=1', 'case=bounce route=nrd bed=1', 'case=bounce route=nrd bed=1 move=1', 'case=bounce route=nrd slope=1',
-    'case=bounce route=nrd view=2560', 'case=bounce route=nrd stripes=1', 'case=bounce route=nrd start=apart', 'case=bounce route=nrd idle=1', 'case=bounce route=nrd room=1',
+    'case=bounce route=nrd view=2560', 'case=bounce route=nrd stripes=1', 'case=bounce route=nrd start=apart', 'case=bounce route=nrd idle=1', 'case=bounce route=nrd room=1', 'case=bounce route=nrd refused=1',
     'case=bounce route=nrd move=1', 'case=bounce route=nrd skew=1', 'case=bounce route=nrd away=1',
     'case=bounce route=nrd materials=1', 'case=bounce route=nrd units=25 roof=1', 'case=bounce route=nrd cut=1',
     'case=bounce route=builtin', 'case=bounce route=builtin bed=1', 'case=bounce route=amd bed=1',
