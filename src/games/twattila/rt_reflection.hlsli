@@ -74,6 +74,12 @@ bool SsrNvidiaBound() {
 }
 
 #ifdef RENODX_ATTILA_REFLECT
+// Whether a pixel mirrors the filtered sky (sky_filter.hlsli): land no ray lights, under NVIDIA's or AMD's screen-space reflections. The
+// pass and its blurs ask alike. `material_flags`: the G-buffer's third target's w x 255 (4: water).
+bool RtFilteredSky(uint material_flags, int pass_flags) {
+  return SsrNvidiaBound() && (material_flags & 4u) == 0u && (!RtReflectionsBound() || RtWholeBarred(pass_flags));
+}
+
 #include "./water_lobe.hlsli"
 Texture2D<uint2> t_water_lobe : register(t51);  // Far Water From Waves (ssr_nvidia.hpp HoldRays); unbound: 0
 

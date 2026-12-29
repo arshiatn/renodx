@@ -26,6 +26,7 @@
 #include <iterator>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -40,12 +41,17 @@
 
 namespace {
 int log_lines = 0;
+std::multimap<reshade::addon_event, void*> events;  // what a header's Install asks ReShade for
 }
 
 extern "C" __declspec(dllexport) const char* const NAME = "Screen-space reflections test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   ++log_lines;
   std::printf("  log: %s\n", message);
+}
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* callback) { events.emplace(event, callback); }
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* callback) {
+  std::erase_if(events, [&](const auto& asked) { return asked.first == event && asked.second == callback; });
 }
 
 namespace {
@@ -67,7 +73,14 @@ std::string reference_folder;
 std::string game_folder;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
-mock::Device mock_device;
+struct TestDevice : mock::Device {
+  reshade::api::resource get_resource_from_view(reshade::api::resource_view view) const override {
+    ComPtr<ID3D11Resource> of;
+    reinterpret_cast<ID3D11View*>(view.handle)->GetResource(of.GetAddressOf());
+    return {reinterpret_cast<uint64_t>(of.Get())};
+  }
+};
+TestDevice mock_device;
 mock::CommandList commands;
 
 bool Bar(bool passed, bool must_fail, const std::string& text) {
@@ -227,6 +240,7 @@ struct Shot {
   float roughness = 0.f;
   bool water = false;
   std::array<float, 2> jitter = {};  // pixels
+  float far_plane = 0.f;             // 0: none; the near one is 1
 };
 
 Matrix View(const Shot& shot) {
@@ -244,6 +258,9 @@ Matrix View(const Shot& shot) {
 
 // The projection's _m20 and _m21.
 std::array<float, 2> Offset(const Shot& shot) { return {2.f * shot.jitter[0] / shot.view[0], 2.f * shot.jitter[1] / shot.view[1]}; }
+
+// The projection's _m22: a depth is it x (1 - 1 / view z).
+float DepthAtInfinity(const Shot& shot) { return (shot.far_plane > 0.f) ? (shot.far_plane / (shot.far_plane - 1.f)) : 1.f; }
 
 struct Scene {
   Shot shot;
@@ -280,7 +297,8 @@ Scene MakeScene(const Shot& shot) {
     std::array<uint32_t, 2> size = {};
     float roughness = 0.f;
     uint32_t water = 0;
-  } own = {.lens = {SCALE_X, SCALE_Y, offset[0], offset[1]}, .size = shot.view, .roughness = shot.roughness, .water = shot.water ? 1u : 0u};
+    float depth_at_infinity = 1.f;
+  } own = {.lens = {SCALE_X, SCALE_Y, offset[0], offset[1]}, .size = shot.view, .roughness = shot.roughness, .water = shot.water ? 1u : 0u, .depth_at_infinity = DepthAtInfinity(shot)};
   for (int row = 0; row < 3; ++row) {
     for (int column = 0; column < 3; ++column) own.to_world[row][column] = view[column][row];
   }
@@ -297,8 +315,8 @@ Scene MakeScene(const Shot& shot) {
       for (int row = 0; row < 4; ++row) camera[at * 4 + column * 4 + row] = matrix[row][column];
     }
   };
-  const Matrix projection = {{{SCALE_X, 0.f, 0.f, 0.f}, {0.f, SCALE_Y, 0.f, 0.f}, {offset[0], offset[1], 1.f, 1.f}, {0.f, 0.f, -1.f, 0.f}}};
-  const Matrix inverse_projection = {{{1.f / SCALE_X, 0.f, 0.f, 0.f}, {0.f, 1.f / SCALE_Y, 0.f, 0.f}, {0.f, 0.f, 0.f, -1.f}, {-offset[0] / SCALE_X, -offset[1] / SCALE_Y, 1.f, 1.f}}};
+  const Matrix projection = {{{SCALE_X, 0.f, 0.f, 0.f}, {0.f, SCALE_Y, 0.f, 0.f}, {offset[0], offset[1], own.depth_at_infinity, 1.f}, {0.f, 0.f, -own.depth_at_infinity, 0.f}}};
+  const Matrix inverse_projection = {{{1.f / SCALE_X, 0.f, 0.f, 0.f}, {0.f, 1.f / SCALE_Y, 0.f, 0.f}, {0.f, 0.f, 0.f, -1.f / own.depth_at_infinity}, {-offset[0] / SCALE_X, -offset[1] / SCALE_Y, 1.f, 1.f}}};
   const auto multiply = [](const Matrix& a, const Matrix& b) {
     Matrix product = {};
     for (int row = 0; row < 4; ++row) {
@@ -316,7 +334,7 @@ Scene MakeScene(const Shot& shot) {
   put(17, inverse_projection);
   put(21, multiply(inverse_projection, own.to_world));
   camera[100] = 1.f;
-  camera[101] = 13000.f;
+  camera[101] = (shot.far_plane > 0.f) ? shot.far_plane : 13000.f;
   const auto size = [&camera](size_t at, UINT across, UINT down) {
     camera[at] = static_cast<float>(across);
     camera[at + 1] = static_cast<float>(down);
@@ -335,6 +353,16 @@ ComPtr<ID3D11SamplerState> linear_clamp;
 ComPtr<ID3D11ShaderResourceView> white;
 ComPtr<ID3D11ShaderResourceView> cube;
 ComPtr<ID3D11Buffer> injected;
+// What a test changes of the pass's inputs, for a while: the sun on the map (0: the map is black), the game's ambient occlusion (null: 1), its
+// sampler of the cube (null: linear), our shader of the pass, more bindings before the draw.
+std::array<float, 3> sun = {};
+ComPtr<ID3D11ShaderResourceView> game_occlusion;
+ComPtr<ID3D11SamplerState> sky_sampler;
+ComPtr<ID3D11PixelShader> planted_pass;
+std::function<void()> before_draw;
+
+// The sky the passes read of the game's cube (sky_filter.hpp), until the next one or the method's end.
+ID3D11ShaderResourceView* Filtered(ID3D11ShaderResourceView* of) { return twattila::sky_filter::Ready(context.Get(), device.Get(), of, linear_clamp.Get()); }
 
 void MakeShared() {
   constexpr char SOURCE[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1); }";
@@ -379,7 +407,7 @@ Pass MakePass(const Scene& scene, bool half_size) {
   const UINT by = half_size ? 2 : 1;
   pass.reflection = MakeSurface(width / by, height / by, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET);
   pass.parameters = MakeSurface(width / by, height / by, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET);
-  pass.view = {(scene.shot.view[0] + by - 1) / by, (scene.shot.view[1] + by - 1) / by};
+  pass.view = {scene.shot.view[0] / by, scene.shot.view[1] / by};  // rounded down, as the game's viewport is (anti_aliasing.hpp ScaledLength)
   // The recorded frame's b2 (as test/tw_water_guides).
   pass.constants = Constants(std::array<float, 24>{0.f, 1.f, 20.f, 0.f, 0.4f, 1.f, 0.9f, 1.f, 0.1f, 0.996f, 0.99f, 0.f,
                                                    2.f, 5.f, 0.06f, 0.f, 0.5f, 0.5f, 28672.f, -28672.f, half_size ? 0.5f : 1.f, 0.f, 0.f, 0.f});
@@ -399,20 +427,22 @@ void BindReflectionPass(const Scene& scene, const Pass& pass) {
   BindTriangle(pass.view);
   const std::array<ID3D11ShaderResourceView*, 10> views = {
       scene.normal.srv.Get(), white.Get(), scene.material.srv.Get(), scene.depth.srv.Get(), cube.Get(),
-      white.Get(), scene.light.srv.Get(), white.Get(), scene.stencil.srv.Get(), white.Get()};
+      white.Get(), scene.light.srv.Get(), (game_occlusion ? game_occlusion : white).Get(), scene.stencil.srv.Get(), white.Get()};
   context->PSSetShaderResources(0, 10, views.data());
-  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
+  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f, 0.f, sun[0], sun[1], sun[2]});
   const std::array<ID3D11Buffer*, 3> buffers = {scene.camera.Get(), lighting.Get(), pass.constants.Get()};
   context->PSSetConstantBuffers(0, 3, buffers.data());
   context->PSSetConstantBuffers(13, 1, injected.GetAddressOf());
   std::array<ID3D11SamplerState*, 8> samplers = {};
   for (UINT slot = 0; slot < 8; ++slot) samplers[slot] = ((slot >= 2 && slot <= 5) ? point_clamp : linear_clamp).Get();
+  if (sky_sampler) samplers[0] = sky_sampler.Get();
   context->PSSetSamplers(0, 8, samplers.data());
+  if (before_draw) before_draw();
 }
 
 void Unbind() {
-  constexpr std::array<ID3D11ShaderResourceView*, 52> NONE = {};
-  context->PSSetShaderResources(0, 52, NONE.data());
+  constexpr std::array<ID3D11ShaderResourceView*, 54> NONE = {};
+  context->PSSetShaderResources(0, 54, NONE.data());
   context->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -428,7 +458,7 @@ bool DrawReflections(const Scene& scene, const Pass& pass, bool half_size, ID3D1
   static const auto HALF = Pixel(__0x66006BEA.data(), __0x66006BEA.size());
   SetRenderSize(scene.shot);
   BindReflectionPass(scene, pass);
-  context->PSSetShader((half_size ? HALF : FULL).Get(), nullptr, 0);
+  context->PSSetShader((planted_pass ? planted_pass : (half_size ? HALF : FULL)).Get(), nullptr, 0);
   const bool ours = nv::OnReflectionDraw(&commands, distance != nullptr);
   context->Draw(3, 0);
   nv::OnReflectionDrawn(&commands, distance, guide, false);
@@ -441,6 +471,17 @@ twattila::ssr_amd::Settings amd_settings;
 void NewFrame() { nv::Update(method, 1.f, amd_settings); }
 
 void Off() { nv::Update(nv::Method::GAME, 1.f); }
+
+// ReShade's event to all that asked for it. True: one of them keeps the game's call back.
+template <reshade::addon_event EVENT, typename... Arguments>
+bool Fire(Arguments&&... arguments) {
+  bool stopped = false;
+  const auto [first, last] = events.equal_range(EVENT);
+  for (auto asked = first; asked != last; ++asked) {
+    stopped = reinterpret_cast<typename reshade::addon_event_traits<EVENT>::decl>(asked->second)(arguments...) || stopped;
+  }
+  return stopped;
+}
 
 // What command_action gives a blur's callback.
 struct BlurContext {
