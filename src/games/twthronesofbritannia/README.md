@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: greyed-out buttons, such as those that add a player or an AI in the multiplayer battle setup, were drawn far too strong, up to
+  ten times. (Not run in game.)
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
   land's own light showed in them. (Not run in game.)
 - Fixed: in sea battles below 100 % render scale (every DLSS mode but DLAA) the marks of selected ships could show as long stripes on

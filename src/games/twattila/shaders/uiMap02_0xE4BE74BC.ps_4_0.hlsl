@@ -30,7 +30,7 @@ void main(
   if (r0.x != 0) discard;
   o0.xyzw = v1.xyzw;
 
-  // Restore the UNORM clamp lost to the FP16 upgrade.
+  // The vertex colour is packed in 4 bytes and can't leave 0..1: this changes nothing.
   o0.xyzw = saturate(o0.xyzw);
 
   // Vertex colour goes out unencoded (ignores in-game gamma), so it was made for a
