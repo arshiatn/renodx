@@ -9,8 +9,8 @@
 // 32, votes that carry over, the run's first light patched into the instance.
 // [OURS: on the GPU, since the burn is a number in the game's instance stream; RTXPT walks its scene on the processor.]
 // [OURS: the radiance. Attila's materials have no emission value. The one measure of a fire's brightness is the point light the
-// game draws for it, its twin: a torch whose centre lies in the placement's box, in the mesh's own space, and that did not stand
-// there before the fire (FIRE_MATCH). The triangles share
+// game draws for it, its twin: a torch whose fire the game hung on a mesh (TORCH_OF_FIRE) and whose centre lies in the placement's
+// box, in the mesh's own space (FIRE_MATCH). The triangles share
 // the twin's flux F = 4 pi^2 k colour reach^2 by area x FireWeight, with k = 1/30 (the smooth fall-off) or 1/12 (the linear
 // one). A large fire in full burn gives all of F (the sum of pi x radiance x area over the twin's triangles), any other a share
 // of it, and at path hits the twin itself gives the rest (rt_fire_weight.hlsli FireReach, FireAlight): F in all, always.]
@@ -19,8 +19,7 @@
 // One pass per FIRE_MODE, a UAV barrier between them; fire_args is read as indirect arguments after FIRE_FIT.
 //   0 FIRE_CLEAR  slots / 64      all bits, counts and patches
 //   1 FIRE_LIST   slots / 64      the burning slots, in any order: only bits come from it
-//   2 FIRE_MATCH  torches / 64    which torches a burning slot holds, and which slots hold one; reads the torches' part of
-//                                 fire_current_to_past
+//   2 FIRE_MATCH  torches / 64    which torches a burning slot holds, and which slots hold one
 //   3 FIRE_FIT    1               the runs of triangles, clusters and tasks; a slot that does not fit is left out whole
 //   4 FIRE_AREA   indirect 0      a task's mean glows, as few of them anew as the scroll allows, and its area x weight
 //   5 FIRE_SUM    indirect 1      a run's
@@ -29,11 +28,32 @@
 //   8 FIRE_WRITE  indirect 0      the triangles, the clusters, the two history maps
 //   9 FIRE_FILL   blocks / 64     the unused places: black, no history
 //  10 FIRE_PATCH  indirect 1      the slot's entry: its first light, the scale, the form, the burn; the run kept for the next frame
-// A frame without torches: FIRE_CLEAR alone, with no torches. Else the slots keep last frame's patches, whose lights are gone.
-// A frame without a fire: all passes, FIRE_MATCH counts how long the torches stand there.
+// A frame without a torch of a mesh's fire: none of them, and nobody reads the shares or the entries' lights in it.
 // FIRE_PACK_RTXDI: for the unified's list, which has no clusters (fire_cluster_block 0).
 // Build: dxc -T cs_6_5 -enable-16bit-types -I <RTXPT>\Rtxpt\Shaders -D TARGET_D3D12 -D FIRE_MODE=<n>.
+//        For the helper: -T cs_6_6, -D RT_HIT_MATERIALS and the hits' own defines (build.ps1).
 #include "./rt_fire_pack.hlsli"
+
+cbuffer Fire : register(b0, space3) {
+  uint fire_slot_count;
+  uint fire_torch_count;
+  uint fire_frame;  // counts up by one a frame; never 0
+  float fire_time;  // the game's seconds; the helper's builds read FIRE_TIME's instead
+  // The blocks of the light list: absolute places. The host's: twice what fire_counts wanted last, at least 4,096 triangles.
+  uint fire_first;
+  uint fire_block;
+  uint fire_cluster_first;
+  uint fire_cluster_block;
+  uint fire_task_block;  // the room of fire_tasks, fire_task_areas and fire_runs; at most MAX_TASKS
+  uint fire_past_valid;  // 0: the light list starts over
+  uint fire_past_first;  // the last frame's fire_first
+  float fire_past_time;  // and its fire_time
+  // The placement whose burn fire_counts gives, by its key; FIRE_NO_KEY: the one that burns least above fire_watched_above.
+  uint fire_watched;
+  float fire_watched_above;
+  uint fire_place_entries;  // rt_place's table_entries
+};
+
 #include "./rt_fire_inputs.hlsli"
 
 #define FIRE_CLEAR 0
@@ -58,9 +78,6 @@ static const uint NO_LIGHT = NEEAT_INVALID_LIGHT_INDEX;
 // measures what the points leave to chance.
 static const uint FIRE_READS = 128u;
 static const float FIRE_TURN_SECONDS = 4.f / 60.f;  // at most so long from one turn to the next
-// So many frames outside every fire, and a torch stood there before it. The burn may be some frames older than its light.
-static const uint FIRE_TORCH_STOOD = 30u;
-static const uint FIRE_TORCH_ROOM = 32768u;  // rt_light_list.hpp MAX_LISTED_TORCHES
 
 struct FireRun {
   uint slot;
@@ -80,25 +97,6 @@ struct FirePast {
   uint cluster;
 };
 
-cbuffer Fire : register(b0, space3) {
-  uint fire_slot_count;
-  uint fire_torch_count;
-  uint fire_frame;  // counts up by one a frame; never 0
-  float fire_time;  // the game's seconds
-  // The blocks of the light list: absolute places. The host's: twice what fire_counts wanted last, at least 4,096 triangles.
-  uint fire_first;
-  uint fire_block;
-  uint fire_cluster_first;
-  uint fire_cluster_block;
-  uint fire_task_block;  // the room of fire_tasks, fire_task_areas and fire_runs; at most MAX_TASKS
-  uint fire_past_valid;  // 0: the light list starts over
-  uint fire_past_first;  // the last frame's fire_first
-  float fire_past_time;  // and its fire_time
-  // The placement whose burn fire_counts gives, by its key; FIRE_NO_KEY: the one that burns least above fire_watched_above.
-  uint fire_watched;
-  float fire_watched_above;
-};
-
 RWStructuredBuffer<uint> fire_slot_bits : register(u0, space3);   // holds a torch
 RWStructuredBuffer<uint> fire_torch_bits : register(u1, space3);  // held by a slot
 RWStructuredBuffer<uint> fire_twin_bits : register(u2, space3);   // is a twin: triangles give some or all of its light at path hits
@@ -113,9 +111,6 @@ RWStructuredBuffer<float> fire_task_areas : register(u6, space3);
 RWStructuredBuffer<float2> fire_means : register(u7, space3);
 RWStructuredBuffer<float2> fire_past_means : register(u17, space3);
 RWStructuredBuffer<FirePast> fire_past : register(u8, space3);
-// The frames a torch has stood outside every fire, FIRE_TORCH_STOOD at most, below the frame << 8. Two frames' lists of
-// FIRE_TORCH_ROOM, the even frames' first.
-RWStructuredBuffer<uint> fire_torch_ages : register(u18, space3);
 // Two sets of three groups: the tasks, the runs.
 RWStructuredBuffer<uint> fire_args : register(u9, space3);
 // For the host's read-back. Wanted: also what did not fit.
@@ -132,11 +127,18 @@ static const uint COUNT_BURNING = 8u;
 static const uint COUNT_WATCHED_KEY = 9u;
 static const uint COUNT_WATCHED_BURN = 10u;
 static const uint COUNT_WATCHED_TIME = 11u;
-static const uint COUNT_STOOD = 12u;  // torches in a fire's box that stood there before it
+static const uint COUNT_NO_BOX = 12u;  // torches of a mesh's fire in no burning mesh's box: they keep all of their light
 static const uint COUNTS = 13u;
+static const uint COUNT_TIME = 13u;  // behind what is cleared: this frame's time and the last one's, which the card alone knows
+static const uint COUNT_PAST_TIME = 14u;
 RWStructuredBuffer<uint> fire_counts : register(u10, space3);
-// A slot's patch: first light (NO_LIGHT: its hits give none), the scale (FirePackScale) and form << 16, the burn.
-RWStructuredBuffer<uint4> fire_entries : register(u11, space3);
+#if defined(RT_HIT_MATERIALS)
+#define FIRE_TIME hit_frame[0].time
+#define FIRE_PAST_TIME asfloat(fire_counts[COUNT_PAST_TIME])
+#else
+#define FIRE_TIME fire_time
+#define FIRE_PAST_TIME fire_past_time
+#endif
 // NEE-AT's (rt_neeat_host.hpp NeeatResources).
 RWStructuredBuffer<PolymorphicLightInfo> fire_lights : register(u12, space3);
 RWStructuredBuffer<PolymorphicLightInfoEx> fire_lights_ex : register(u13, space3);
@@ -158,16 +160,18 @@ bool HoldsTorch(FireSlot slot, float3 place) {
   return all(in_mesh >= slot.box_low) && all(in_mesh <= slot.box_high);
 }
 
-// F: the light a torch gives in all, as pi x radiance x area. Not positive where a value is not finite. (A real torch's,
-// torch_falloff.hlsli, once a list brings them here: TORCH_FIT_LINEAR for the 1 / 12, TORCH_FIT_SMOOTH for the 1 / 30, and
-// `falls_linearly` the kind's LIGHT_LINEAR bit alone.)
+// F: the light a torch gives in all, as pi x radiance x area: 1/30 (the smooth fall-off) or 1/12 (the linear one) for the game's,
+// torch_falloff.hlsli's for a real one, as rt_neeat_host.hpp PackTorch. Not positive where a value is not finite.
 float3 TorchFlux(FireTorch torch) {
   static const float PI = 3.14159265f;
-  const float3 flux = max(torch.colour, 0.f) * (4.f * PI * PI * torch.reach * torch.reach * ((torch.falls_linearly != 0u) ? 1.f / 12.f : 1.f / 30.f));
+  const bool falls_linearly = (torch.kind & LIGHT_LINEAR) != 0u;
+  const float game_share = falls_linearly ? 1.f / 12.f : 1.f / 30.f;
+  const float real_share = falls_linearly ? TORCH_FIT_LINEAR : TORCH_FIT_SMOOTH;
+  const float3 flux = max(torch.colour, 0.f) * (4.f * PI * PI * torch.reach * torch.reach * (((torch.kind & TORCH_REAL) != 0u) ? real_share : game_share));
   return all(isfinite(torch.colour)) && all(isfinite(flux)) ? flux : -1.f;
 }
 
-void TriangleCorners(FireSlot slot, uint triangle_index, out float3 places[3], out float2 uvs[3]) {
+void FireTriangleCorners(FireSlot slot, uint triangle_index, out float3 places[3], out float2 uvs[3]) {
   [unroll]
   for (uint index = 0u; index < 3u; ++index) {
     const FireCorner corner = FireCornerAt(slot, triangle_index, index);
@@ -194,7 +198,7 @@ float TriangleGlow(FireSlot slot, uint triangle_index, uint half_taken, uint par
   if (!(factor > 0.f)) return 0.f;
   float3 places[3];
   float2 uvs[3];
-  TriangleCorners(slot, triangle_index, places, uvs);
+  FireTriangleCorners(slot, triangle_index, places, uvs);
   const float4 texels = FireTexels(slot);
   const float4 edge1 = float4(uvs[1] - uvs[0], FireUv(slot.form, uvs[1] - uvs[0])) * texels;
   const float4 edge2 = float4(uvs[2] - uvs[0], FireUv(slot.form, uvs[2] - uvs[0])) * texels;
@@ -207,7 +211,7 @@ float TriangleGlow(FireSlot slot, uint triangle_index, uint half_taken, uint par
     float2 at = float2(uint2(0xC13FA9A9u, 0x91E10DA6u) * index >> 8u) / 16777216.f;
     if (at.x + at.y > 1.f) at = 1.f - at;
     const float2 uv = uvs[0] + (uvs[1] - uvs[0]) * at.x + (uvs[2] - uvs[0]) * at.y;
-    sum += FireWeight(slot.form, FireRead(slot, uv, 0.f, 0.f, fire_time));
+    sum += FireGlowAt(slot, triangle_index, at, uv, FIRE_TIME);
   }
   return sum / ((float)reads * factor);
 }
@@ -232,7 +236,13 @@ void main(uint id : SV_DispatchThreadID) {
   }
   if (id < fire_torch_count) fire_torch_shares[id] = 0.f;
   if (id < COUNTS) fire_counts[id] = 0u;
-  if (id < fire_slot_count) fire_entries[id] = uint4(NO_LIGHT, 0u, 0u, 0u);
+#if defined(RT_HIT_MATERIALS)
+  if (id == 0u) {
+    fire_counts[COUNT_PAST_TIME] = fire_counts[COUNT_TIME];
+    fire_counts[COUNT_TIME] = asuint(FIRE_TIME);
+  }
+#endif
+  if (id < fire_slot_count) FireWriteEntry(id, NO_LIGHT, 0u, FIRE_NONE, 0.f);
 }
 #elif FIRE_MODE == FIRE_LIST
 [numthreads(64, 1, 1)]
@@ -246,33 +256,29 @@ void main(uint id : SV_DispatchThreadID) {
 }
 #elif FIRE_MODE == FIRE_MATCH
 // A thread a torch, its loop over the slots: thousands of torches side by side, few slots burn.
-// [OURS: a light that stood there before the fire is not the fire's. RTXPT's emitters have no torch beside them. A street torch
-// or a brazier beside a wall lies in the box of a large house, and its light comes from its own flame, not from that house's
-// walls. One first seen when the house already burns counts as the fire's: the game does not say whose it is.]
+// Whether a torch is a mesh's fire the game says itself [NV: RTXPT 1.9.0 ExtendedScene.cpp:253-273, LBC:664-709: the scene ties
+// a lamp and a mesh]. A torch without its word keeps all of its light, whatever box it stands in.
+// [OURS OP-047: which mesh it is does not come along. The box names it; a torch in several belongs to all of them, by area x
+// weight.]
 [numthreads(64, 1, 1)]
 void main(uint id : SV_DispatchThreadID) {
   if (id >= fire_torch_count) return;
-  const float3 place = FireTorchAt(id).place;
-  const uint past = (fire_past_valid != 0u) ? fire_current_to_past[id] : NO_LIGHT;
-  uint age = 0u;
-  if (past < FIRE_TORCH_ROOM) {
-    const uint stored = fire_torch_ages[(fire_frame - 1u) % 2u * FIRE_TORCH_ROOM + past];
-    if (stored >> 8u == ((fire_frame - 1u) & 0xFFFFFFu)) age = stored & 0xFFu;
-  }
-  const bool stood = age >= FIRE_TORCH_STOOD;
+  const FireTorch torch = FireTorchAt(id);
+  if ((torch.kind & TORCH_OF_FIRE) == 0u) return;
   const uint burning = min(fire_counts[COUNT_BURNING], fire_slot_count);
   bool held = false;
   [loop]
-  for (uint index = 0u; index < burning && !(held && stood); ++index) {
+  for (uint index = 0u; index < burning; ++index) {
     const uint slot = fire_burning[index];
-    if (!HoldsTorch(FireSlotAt(slot), place)) continue;
+    if (!HoldsTorch(FireSlotAt(slot), torch.place)) continue;
     held = true;
-    if (!stood) InterlockedOr(fire_slot_bits[slot / 32u], 1u << (slot % 32u));
+    InterlockedOr(fire_slot_bits[slot / 32u], 1u << (slot % 32u));
   }
-  if (!held && !stood) ++age;
-  fire_torch_ages[fire_frame % 2u * FIRE_TORCH_ROOM + id] = (fire_frame << 8u) | age;
-  if (held && stood) InterlockedAdd(fire_counts[COUNT_STOOD], 1u);
-  if (held && !stood) InterlockedOr(fire_torch_bits[id / 32u], 1u << (id % 32u));
+  if (held) {
+    InterlockedOr(fire_torch_bits[id / 32u], 1u << (id % 32u));
+  } else {
+    InterlockedAdd(fire_counts[COUNT_NO_BOX], 1u);
+  }
 }
 #elif FIRE_MODE == FIRE_FIT
 // One thread in the slots' order: a slot without room takes none, and a smaller one after it may still fit [NV: LBC:730-743].
@@ -283,7 +289,7 @@ void main() {
   uint3 wanted = 0u;
   uint runs = 0u;
   uint left_out = 0u;
-  uint3 watched = uint3(FIRE_NO_KEY, 0u, asuint(fire_time));  // key, burn, time
+  uint3 watched = uint3(FIRE_NO_KEY, 0u, asuint(FIRE_TIME));  // key, burn, time
   const uint words = DividedUp(fire_slot_count, 32u);
   [loop]
   for (uint word = 0u; word < words; ++word) {
@@ -360,12 +366,14 @@ void main(uint group : SV_GroupID, uint lane : SV_GroupThreadID) {
   const uint past = PastRun(slot).first;
   const uint past_means = past - fire_past_first + task.y;
   const float factor = 0.5f * max(FireBurnFactor(slot.form, slot.burn), 0.f);
+  const float now = FIRE_TIME;
+  const float before = FIRE_PAST_TIME;
   if (lane == 0u) due_count = 0u;
   GroupMemoryBarrierWithGroupSync();
   for (uint index = lane; index < count; index += 64u) {
     float3 places[3];
     float2 uvs[3];
-    TriangleCorners(slot, task.y + index, places, uvs);
+    FireTriangleCorners(slot, task.y + index, places, uvs);
     task_areas[index] = FireStoredArea(places) * factor;
     const float2 edge1 = FireUv(slot.form, uvs[1] - uvs[0]);
     const float2 edge2 = FireUv(slot.form, uvs[2] - uvs[0]);
@@ -374,11 +382,11 @@ void main(uint group : SV_GroupID, uint lane : SV_GroupThreadID) {
     const float pace = min(height / 12.f, FIRE_SCROLL * FIRE_TURN_SECONDS);
     // Neighbours' turns fall on different frames.
     const float offset = frac((float)(task.y + index) * 0.618034f);
-    const float turn = floor(FIRE_SCROLL * fire_time / pace + offset);
-    const bool kept = past != NO_LIGHT && FIRE_SCROLL * abs(fire_time - fire_past_time) <= pace;
+    const float turn = floor(FIRE_SCROLL * now / pace + offset);
+    const bool kept = past != NO_LIGHT && FIRE_SCROLL * abs(now - before) <= pace;
     if (kept) {
       task_halves[index] = fire_past_means[past_means + index];
-      if (turn == floor(FIRE_SCROLL * fire_past_time / pace + offset)) continue;
+      if (turn == floor(FIRE_SCROLL * before / pace + offset)) continue;
     }
     uint place;
     InterlockedAdd(due_count, kept ? 1u : 2u, place);
@@ -468,12 +476,14 @@ void main(uint group : SV_GroupID, uint lane : SV_GroupThreadID) {
   const FireRun run = fire_runs[task.x];
   const FireSlot slot = FireSlotAt(run.slot);
   const uint end = min(run.triangles, task.y + TASK_TRIANGLES);
-  const float3 radiance = 0.5f * max(FireBurnFactor(slot.form, slot.burn), 0.f) * run.scale;
+  // In the list a triangle's light is over the game's diffuse scale, the torches' unit there (rt_neeat_host.hpp PackTorch): else a
+  // torch would weigh 250 times too much against a wall. Whoever takes a sample of it multiplies again (rt_fire_hits.hlsli).
+  const float3 radiance = 0.5f * max(FireBurnFactor(slot.form, slot.burn), 0.f) / FireDiffuseScale() * run.scale;
   const FirePast past_run = PastRun(slot);
   for (uint index = task.y + lane; index < end; index += 64u) {
     float3 places[3];
     float2 uvs[3];
-    TriangleCorners(slot, index, places, uvs);
+    FireTriangleCorners(slot, index, places, uvs);
     const uint light = run.first + index;
     // The light, and its place in its cluster: ProcessClusters makes both final [NV: LBS:798-818].
     PolymorphicLightInfoFull record = FirePackTriangle(places, Determinant(slot.rows) < 0.f, dot(fire_means[light - fire_first], 1.f) * radiance);
@@ -537,7 +547,6 @@ void main(uint id : SV_DispatchThreadID) {
     fire_past[slot.key] = now;
   }
   if (!any(run.scale > 0.f)) return;
-  const uint2 scale = FirePackScale(run.scale);
-  fire_entries[run.slot] = uint4(run.first, scale.x, scale.y | (slot.form << 16u), asuint(slot.burn));
+  FireWriteEntry(run.slot, run.first, FirePackScale(run.scale), slot.form, slot.burn);
 }
 #endif

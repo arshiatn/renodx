@@ -177,6 +177,10 @@ static const uint LIGHTS_OCCLUSION_NORMAL = 1u << 25;
 static const uint LIGHTS_WATER_LOBE = 1u << 26;
 // A paths request's (every build): the Rays step's one ray (dlaa_bridge.h RT_RESTIR_ONE_RAY; rt_path.hlsli `roulette_runs`).
 static const uint LIGHTS_ONE_RAY = 1u << 28;
+// Burning Walls (rt_fire_hits.hlsli), a request's whose hits pick by NEE-AT, in the frame whose list holds the burning meshes' triangles alone:
+// the walls give their own light at the paths' hits, and their lamps the rest of theirs.
+static const uint LIGHTS_FIRES = 1u << 29;
+static const uint LIGHTS_FIRES_APPROXIMATE = 1u << 31;  // the light samples weighed against the rays by NVIDIA's faster form
 static const uint PATH_START_PAST = 2147483648u;  // RT_START_PAST: StartPast
 static const uint PATH_AMBIENT_HISTORY = 16384u;  // path_flags in the trace: last trace's ambient and positions are valid
 static const uint PATH_AMBIENT_PARITY = 32768u;   // its history read from set 1 (else 0)

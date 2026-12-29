@@ -487,12 +487,16 @@ if ($neeat_found) {
   Copy-Item "$rtxpt\LICENSE.txt" "$out\RTXPT_LICENSE.txt" -Force -ErrorAction Stop
   foreach ($entry in 'ResetLightProxyCounters', 'ResetPastToCurrentHistory', 'ComputeWeights', 'ComputeProxyCounts', 'ComputeProxyBaselineOffsets', 'CreateProxyJobs',
                      'ExecuteProxyJobs', 'ClearFeedbackHistory', 'ProcessFeedbackHistoryPreFilterA', 'ProcessFeedbackHistoryPreFilterB', 'ProcessFeedbackHistoryP0',
-                     'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') {
+                     'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3', 'ProcessClusters') {
     $sizes = if ($entry -in 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') { '', '_high', '_ultra' } else { , '' }
     for ($size = 0; $size -lt $sizes.Count; ++$size) {
       $name = "rt_neeat_$entry$($sizes[$size])"
       Dxc -nologo -T cs_6_5 -E $entry -O3 -Zsb -enable-16bit-types -D RTXPT_SHADER_DEBUG=0 -D NEEAT_QUALITY_PRESET=$size -D TARGET_D3D12 -I "$donut\include" -Fh "$out\$name.h" -Vn $name.ToUpper() "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"
     }
+  }
+  # The fires' lights behind the torches (rt_fire_lights.hlsl, a build a pass): they read the scene and the hits' materials.
+  for ($mode = 0; $mode -le 10; ++$mode) {
+    Dxc -nologo -T cs_6_6 -E main -O3 -enable-16bit-types @regir -D TARGET_D3D12 -D RT_HIT_MATERIALS -D FIRE_MODE=$mode -I "$rtxpt\Rtxpt\Shaders" -Fh "$out\rt_fire_$mode.h" -Vn "RT_FIRE_$mode" "$PSScriptRoot\rt_fire_lights.hlsl"
   }
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_neeat_inputs.h" -Vn RT_NEEAT_INPUTS "$PSScriptRoot\rt_neeat_inputs.hlsl"
   foreach ($picks in @(@(3, 2), @(5, 1), @(3, 1))) {

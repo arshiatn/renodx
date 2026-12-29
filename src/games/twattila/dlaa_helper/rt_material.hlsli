@@ -298,6 +298,32 @@ float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float
   return lerp(colour, soot, max(burn - 0.025f, 0.f));
 }
 
+// Which of FireWeight's forms a draw's material burns by and the instance's burn, as the decoders below hand them to MaterialBurn, for who
+// must know before a point is decoded (rt_fire_inputs.hlsli). Grass burns without a glow (FIRE_NONE).
+uint MaterialFire(uint form, uint4 instance[4], out float burn) {
+  burn = 0.f;
+  switch (form & MATERIAL_KIND) {
+    case MATERIAL_KIND_RIGID:
+    case MATERIAL_KIND_UNIT:
+      if ((form & MATERIAL_WIND) != 0u) {
+        burn = asfloat(instance[2].z);
+        return FIRE_CLOTH;
+      }
+      if ((form & (MATERIAL_FIRE | MATERIAL_BLOOD)) != MATERIAL_FIRE) return FIRE_NONE;
+      burn = asfloat(((form & MATERIAL_KIND) == MATERIAL_KIND_UNIT) ? instance[1].z : instance[2].x);
+      return FIRE_MESH;
+    case MATERIAL_KIND_BRANCH:
+    case MATERIAL_KIND_LEAF:
+      burn = asfloat(instance[0].z);
+      return ((form & MATERIAL_KIND) == MATERIAL_KIND_LEAF) ? FIRE_LEAF : FIRE_BRANCH;
+    case MATERIAL_KIND_ROPE:
+      burn = asfloat(instance[0].x);
+      return FIRE_ROPE;
+    default:
+      return FIRE_NONE;
+  }
+}
+
 // Two scrolling normal maps (flags and burning cloth in the wind).
 float3 MaterialWindNormal(MATERIAL_INPUTS inputs, float2 uv, float level, float time) {
   const float first = 1.f + 0.5f * sin(0.67f * time) * sin(1.5f * time) * sin(0.2f * time);

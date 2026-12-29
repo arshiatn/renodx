@@ -12,6 +12,8 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SWAY_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SWAY_HLSLI_
 
+#include "./rt_place_key.hlsli"
+
 static const uint SWAY_CUT = 1u;      // swaying copies left out past the range or the view
 static const uint SWAY_IN_VIEW = 2u;  // swaying copies only near the view
 static const uint SWAY_GRASS_FADE = 0xFC00u;  // bits 10 to 15: Grass Fades Out, percent of Grass Ray Tracing Range (0: a hard end)
@@ -40,23 +42,6 @@ bool SwayTraced(float3 origin, float4 row0, float4 row1, float4 row3, float rang
 // view-projection's row 3; 0: any). Its shadows farther off are a few pixels at most.
 bool InViewRange(float3 origin, float4 row3, float range) {
   return range <= 0.f || abs(dot(row3, float4(origin, 1.f))) <= range;
-}
-
-// The key of a cell of a record's things.
-// 64 bits, as the keys NVIDIA's hash grid stores and compares [NV: SHaRC HashGridCommon.h:179-197, :268-285]; there the cell
-// itself, here two hashes of 32 of it (record and place take 92 bits). With one hash, 5 of 150,000 things at places by chance shared
-// another's key and were left out of the rays, and things of one mesh at one height more often: the first hash gives up to half of such
-// cells a twin a few hundred cells away, the two together none.
-uint2 CellKey(uint record, int3 cell) {
-  uint key = record * 0x9E3779B1u;
-  key = (key ^ asuint(cell.x)) * 0x85EBCA77u;
-  key = (key ^ asuint(cell.y)) * 0xC2B2AE3Du;
-  key = (key ^ asuint(cell.z)) * 0x27D4EB2Fu;
-  uint check = (record ^ 0x165667B1u) * 0x27D4EB2Fu;
-  check = (check ^ (check >> 15) ^ asuint(cell.x)) * 0x9E3779B1u;
-  check = (check ^ (check >> 15) ^ asuint(cell.y)) * 0x85EBCA77u;
-  check = (check ^ (check >> 15) ^ asuint(cell.z)) * 0xC2B2AE3Du;
-  return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;
 }
 
 // The same for a grass patch at `origin`, thinned out over the last part of its range (SWAY_GRASS_FADE of `flags`): each patch is kept or left

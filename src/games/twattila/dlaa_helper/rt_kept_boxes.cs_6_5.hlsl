@@ -14,7 +14,7 @@
 ByteAddressBuffer rows_streamed : register(t7);  // the placed draws' rows, 16 bytes a texel
 // Per capture, three each: first vertex, vertex count, ...; record, ..., its bridge flags; ..., ..., its rows' first texel (rt_scene_data.cs_6_5.hlsl).
 StructuredBuffer<uint4> capture_table : register(t8);
-// Two a record: the smallest corner and 1 (0: no box), the largest.
+// Two a record: the smallest corner and 1 (0: no box), the largest and how many triangles the mesh has (rt_fire_inputs.hlsli).
 RWStructuredBuffer<float4> kept_boxes_written : register(u8);
 
 cbuffer Dispatch : register(b1) {
@@ -65,5 +65,5 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   }
   const bool any_corner = low.x <= high.x;
   kept_boxes_written[placement.x * 2u] = any_corner ? float4(low, 1.f) : 0.f;
-  kept_boxes_written[placement.x * 2u + 1u] = any_corner ? float4(high, 0.f) : 0.f;
+  kept_boxes_written[placement.x * 2u + 1u] = any_corner ? float4(high, (float)(capture.y / 3u)) : 0.f;
 }

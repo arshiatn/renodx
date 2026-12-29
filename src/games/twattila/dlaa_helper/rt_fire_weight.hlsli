@@ -17,6 +17,9 @@ static const uint FIRE_LEAF = 3u;    // 75F9138C, EFA58B76, TDD's 613FCA73, D0A0
 static const uint FIRE_ROPE = 4u;    // 48582FE0 (v1.w)
 static const uint FIRE_CLOTH = 5u;   // 11EF5BB2 as weightedcloth (v10.y)
 
+// dlaa_bridge.h RT_LIGHT_OF_FIRE, a bit of a listed light's kind: the game hung this light's fire on a mesh.
+static const uint TORCH_OF_FIRE = 128u;
+
 // What the formula reads at a point, or its means over a triangle.
 struct FireInputs {
   // The material's linear colour before the fire: faction colours, dirt and damage in it, and the rigid meshes' maps divided by

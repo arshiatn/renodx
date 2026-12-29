@@ -182,6 +182,9 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // A bit beside the falloff's (kinds 8 and 9; bits 1 and 2 are R-1639's): the light is a real one, RTX Remix's sphere light fitted
 // to that falloff (torch_falloff.hlsli).
 constexpr uint8_t RT_LIGHT_REAL = 8;
+// Another (no bytes and no version of its own: an older helper leaves it out): the game hung this light's fire on a mesh: a building, a
+// barricade, a ship, a tree. That mesh's burning triangles then give its light where paths land (rt_fire_lights.hlsl).
+constexpr uint8_t RT_LIGHT_OF_FIRE = 128;
 // Another bit beside them (no bytes and no version of its own: an older helper reads neither the bit nor the w): a light for its
 // shadow alone, a spot light whose cone only the game's shader knows. Its sent colour is 0, so the paths, the fog and the torch
 // lists take no light of it; the colour's w is its brightness, by which Importance-Sampled Torch Shadows pick its ray

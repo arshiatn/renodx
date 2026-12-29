@@ -10,6 +10,12 @@ cbuffer Paths : register(b3) {  // rt_camera.hlsli's last two
   float neeat_firefly_threshold;
   float neeat_firefly_training;
 };
+#if defined(PATH_FIRES)
+// The helper's own picks and weights at a path's hit, as rt_path.hlsli's builds have them. PROBE_FIRES: 1 NVIDIA's exact weights, 3 her faster ones.
+static const uint LIGHTS_FIRES = 1u;
+static const uint LIGHTS_FIRES_APPROXIMATE = 2u;
+static const uint lights_in_bounce = PROBE_FIRES;
+#endif
 #include "../../src/games/twattila/dlaa_helper/rt_neeat.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_fire_hits.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_fire_inputs.hlsli"
@@ -80,12 +86,26 @@ void Light(uint id : SV_DispatchThreadID) {
     const FireTorch torch = FireTorchAt(light);
     const float light_distance = length(torch.place - position);
     const float falloff = saturate(1.f - light_distance / torch.reach);
-    sum.y += kept * torch.colour.r * falloff * ((torch.falls_linearly != 0u) ? 1.f : falloff) * max(torch.place.y - position.y, 0.f) / (light_distance * chance);
+    sum.y += kept * torch.colour.r * falloff * (((torch.kind & LIGHT_LINEAR) != 0u) ? 1.f : falloff) * max(torch.place.y - position.y, 0.f) / (light_distance * chance);
   }
   probe_light[id] = float4(sum.xy / (float)probe_samples, sum.zw);
 }
 
 StructuredBuffer<uint4> probe_entries : register(t3);  // fire_entries
+
+#if defined(PATH_FIRES)
+// A white floor, as a hit that takes the walls' light alone (rt_slot_light.hlsli SlotTorches).
+struct FloorFires {
+  float3 position;
+  float3 normal;
+  float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance) {
+    light_point = 0.f;
+    point_chance = 1.f;
+    if (light < neeat_control[0].AnalyticLightCount) return 0.f;
+    return FireArriving(light, position, random, FireDiffuseScale(), light_point, point_chance) * saturate(dot(normal, normalize(light_point - position)));
+  }
+};
+#endif
 
 // The light samples' part and the rays' of the same light, for a white floor whose next ray leaves by its cosine.
 [numthreads(64, 1, 1)]
@@ -97,13 +117,24 @@ void Rays(uint id : SV_DispatchThreadID) {
   RTXDI_RandomSamplerState rng = RTXDI_InitRandomSampler(uint2(id, probe_seed), 1u, 9u);
   float2 sum = 0.f;
   for (uint index = 0u; index < probe_samples; ++index) {
+#if defined(PATH_FIRES)
+    for (uint sent = 0u; probe_ways == 1u && sent < NEEAT_RAYS; ++sent) {
+      const FloorFires surface = {position, normal};
+      NeeatPick pick = NeeatPickLight(light_sampler, surface, rng);
+      if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
+      pick.scatter_chance = max(normalize(pick.light_point - position).y, 0.f) / 3.14159265f;
+      const NeeatPath path = {float3(1.f, 1.f, 1.f), 1.f, 1.f};
+      sum.x += pick.arriving.r * NeeatWeight(light_sampler, pick, path, rng);
+    }
+#else
     if (probe_ways == 1u) {
       LightSample light_sample = LightSample::make();
       light_sample.LightIndex = light_sampler.SampleGlobal(NeeatRandom(rng), light_sample.SelectionPdf);
       LightCluster::MaybeUnwrap(neeat_lights, light_sample.LightIndex, light_sample.SelectionPdf, NeeatRandom(rng));
       if (light_sample.LightIndex >= neeat_control[0].AnalyticLightCount) {
         float3 place;
-        const float3 arriving = FireArriving(light_sample.LightIndex, position, normal, rng, place, light_sample.SolidAnglePdf);
+        const float3 arriving = FireArriving(light_sample.LightIndex, position, float2(NeeatRandom(rng), NeeatRandom(rng)), FireDiffuseScale(), place, light_sample.SolidAnglePdf)
+                                * saturate(dot(normal, normalize(place - position)));
         light_sample.LightSampleableByBSDF = true;
         const float scatter_chance = max(normalize(place - position).y, 0.f) / 3.14159265f;
         if (any(arriving > 0.f)) {
@@ -112,6 +143,7 @@ void Rays(uint id : SV_DispatchThreadID) {
         }
       }
     }
+#endif
     const float high = NeeatRandom(rng);
     const float angle = 6.2831853f * NeeatRandom(rng);
     const float3 direction = float3(sqrt(high) * cos(angle), sqrt(1.f - high), sqrt(high) * sin(angle));
@@ -150,7 +182,8 @@ void Rays(uint id : SV_DispatchThreadID) {
 #if PROBE_FAULT == PROBE_MESH_ENTRY
     met_slot = 0u;  // as the mesh's record would say for all its placements
 #endif
-    sum.y += FireMet(light_sampler, probe_entries[met_slot], met, FireWeight(slot.form, FireRead(slot, uv, 0.f, 0.f, 0.f)), ray, rng).r;
+    const uint4 entry = probe_entries[met_slot];
+    sum.y += FireMet(light_sampler, entry.x, FireUnpackScale(uint2(entry.y, entry.z & 0xFFFFu)), met, FireWeight(slot.form, FireRead(slot, uv, 0.f, 0.f, 0.f)), ray, rng).r;
   }
   probe_light[id] = float4(sum / (float)probe_samples, 0.f, 0.f);
 }

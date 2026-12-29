@@ -123,6 +123,9 @@ uint HitInputs::Texture(uint map, float slice) { return MaterialTexture(hit_mate
 float4 HitInputs::BlendScale(uint index) { return (blend != 0u) ? hit_blends[blend - 1u].scales[index] : 0.f; }
 float4 HitInputs::BlendConstant(uint index) { return (blend != 0u) ? hit_blends[blend - 1u].constants[index] : 0.f; }
 
+#if defined(PATH_FIRES)
+static float hit_counted_level = -1e30f;  // the level that a hit's textures are counted at, where it reads finer ones (ReadHitMaterial)
+#endif
 float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
   const uint id = Texture(map, place.z);
   uint descriptor = 0u;  // whole before the read, as in GroundInputs::Sample
@@ -135,7 +138,11 @@ float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
   // A decal's slice has a texture of its own, and the add-on relates the first alone to the colour texture ReadHitMaterial counts. The maps at
   // the second UV (the second colour map, tiled dirt's clean mask) lie at another level than the colour texture's; the detail map, whose
   // number the second colour map shares, is counted with them.
+#if defined(PATH_FIRES)
+  if (map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_SECOND_COLOUR || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, max(unit_level, hit_counted_level));
+#else
   if (map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_SECOND_COLOUR || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);
+#endif
   const uint word = hit_materials[material].textures[map];
   const float level = max(own_level + MaterialLimitLevel(unit_level, size, mips), 0.f);
   const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(descriptor)];
@@ -157,6 +164,12 @@ float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
 static MaterialDecoded hit_decoded;  // rt_hit_decoded.hlsl reads it
 #endif
 
+// The game's diffuse scale: 0.004 with its HDR on, else 1; 0 is not known yet.
+float FireDiffuseScale() {
+  const float scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+  return (scale > 0.f) ? scale : 1.f;
+}
+
 struct HitMaterial {
   bool there;  // false: a surface that has none (water, soldiers and animals, flat soldiers' cards, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
   bool from_cell;  // HitAlbedo's cell was asked, for its colour or a texture's stand-in: SHaRC's update keeps that cell (rt_sharc_update.hlsli)
@@ -166,6 +179,11 @@ struct HitMaterial {
   float fade;
   MaterialSurface surface;
   MaterialNormals normals;
+#if defined(PATH_FIRES)
+  float glow;             // FireWeight here, 0: it does not burn, or a map that it reads is not on the card
+  uint3 fire_lights;      // HitEntry::lights
+  uint fire_triangle;     // its place in hit_corners
+#endif
 #if defined(SEE_THROUGH)
   bool layer_known;  // a leaf or a blade whose colour texture is on the card
   float layer_alpha;  // MaterialDecoded's
@@ -385,7 +403,31 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     // By the join's numbers: without one in this frame they are an older frame's. HitAlbedo's colour is the picture's, with the fog of war in it.
     now.shroud = (Shroud)0;
     if ((form & MATERIAL_SHROUD) != 0u && ground.x != 0u && has_own_colour) now.shroud = ReadShroud((GroundInputs)0);
+#if defined(PATH_FIRES)
+    // A burning surface that gives light is read at the finest level the card holds, as its mean in the list was (rt_fire_inputs.hlsli
+    // FireGlowAt). [OURS OP-047: RTXPT reads a hit at its cone's level (PathTracerBridgeDonut.hlsli:68-82); its emission is one map, this glow a
+    // formula over three, whose value of the maps' means is .47 to 1.44 of its true mean.] The textures are still counted at the cone's.
+    // CONTROL_FIRE_CONE_LEVEL (tests): at the cone's.
+    float burn;
+    const bool burns = neeat_fires && entry.lights.x != 0u && MaterialFire(form, entry.instance, burn) != FIRE_NONE && !missing
+                       && IS_HIT_TEXTURE(inputs.Texture(MATERIAL_MAP_FIRE, 0.f)) && hit_texture_table[inputs.Texture(MATERIAL_MAP_FIRE, 0.f)].mips != 0u;
+    if (burns) {
+      result.fire_lights = entry.lights;
+      result.fire_triangle = triangle_place;
+#if !defined(CONTROL_FIRE_CONE_LEVEL)
+      hit_counted_level = ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) ? min(hit.level, hit.second_level) : hit.level;
+      hit.level = MATERIAL_FINEST;
+      hit.second_level = MATERIAL_FINEST;
+      hit.world_level = MATERIAL_FINEST;
+      hit.leaf_level = MATERIAL_FINEST;
+#endif
+    }
+#endif
     const MaterialDecoded decoded = MaterialDecode(inputs, form, HitMaterialDraw(surface, form), now, hit);
+#if defined(PATH_FIRES)
+    if (burns) result.glow = FireWeight(decoded.fire_form, decoded.fire);
+    hit_counted_level = -1e30f;
+#endif
 #if defined(HIT_DECODED)
     hit_decoded = decoded;
 #endif

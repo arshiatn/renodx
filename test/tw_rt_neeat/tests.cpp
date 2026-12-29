@@ -95,7 +95,7 @@ constexpr uint32_t REQUESTED = 3;  // not compiled in: a build asks the request
 
 NeeatView ViewOf(uint64_t trace, uint32_t width, uint32_t height, size_t lights, float middle_grey = 0.18f, uint32_t dlss_mode = BALANCED) {
   // Looking along +z, a reversed depth without a far plane.
-  return {.trace = trace, .dlss_mode = dlss_mode, .width = width, .height = height, .lights = static_cast<uint32_t>(lights), .camera = CAMERA, .view_projection = {{{ZOOM_X, 0.f, 0.f, -ZOOM_X * CAMERA[0]}, {0.f, ZOOM_Y, 0.f, -ZOOM_Y * CAMERA[1]}, {0.f, 0.f, 0.f, NEAR_PLANE}, {0.f, 0.f, 1.f, -CAMERA[2]}}}, .reversed_depth = true, .middle_grey = middle_grey};
+  return {.trace = trace, .dlss_mode = dlss_mode, .width = width, .height = height, .torches = static_cast<uint32_t>(lights), .camera = CAMERA, .view_projection = {{{ZOOM_X, 0.f, 0.f, -ZOOM_X * CAMERA[0]}, {0.f, ZOOM_Y, 0.f, -ZOOM_Y * CAMERA[1]}, {0.f, 0.f, 0.f, NEAR_PLANE}, {0.f, 0.f, 1.f, -CAMERA[2]}}}, .reversed_depth = true, .middle_grey = middle_grey};
 }
 
 // `count` torches in a square town of `side` metres round the floor's middle, two at every third place.
@@ -395,6 +395,37 @@ void PartHost(const Paths& paths) {
   fresh.Forget();
   const bool told = unforgotten && fresh.StartsOver(11, 300, 100, 0) && starts_over(begin(11, 300, 300));  // tw_rt_ao_half: who tells it at a cut
   fresh.LateRan();
+  // Fires behind the torches (rt_fire_lights.hlsl): 300 torches, 4,096 places for triangles, 128 for clusters.
+  NeeatState burning;
+  const auto fires = [&burning](uint64_t trace, uint32_t torches, uint32_t triangles, uint32_t clusters) {
+    NeeatView view = ViewOf(trace, 200, 100, torches);
+    view.fire_triangles = triangles;
+    view.fire_clusters = clusters;
+    return burning.Begin(view, {.light_room = 65536});
+  };
+  fires(1, 250, 0, 0);
+  burning.LateRan();
+  const NeeatFrame alight = fires(2, 300, 4096, 128);
+  burning.LateRan();
+  const NeeatFrame after = fires(3, 280, 0, 0);
+  const auto right = [](const NeeatFrame& frame, uint32_t torches, uint32_t triangles, uint32_t clusters, uint32_t past_torches, uint32_t past_lights) {
+    const nvidia::NEEAT::ControlData& control = frame.control;
+    const nvidia::NEEAT::LightsBakerConstants& constants = control.BakerConstants;
+    const bool on = clusters != 0;
+    return control.AnalyticLightCount == torches && control.TriangleLightCount == triangles && control.LightClusterCount == clusters
+           && control.TotalLightCount == torches + triangles + clusters && control.HistoricTotalLightCount == past_lights && frame.past_torches == past_torches
+           && constants.EnableLightClusters == (on ? 1u : 0u) && constants.LightClusterLODExponent == (on ? 2.f : 0.f) && constants.LightClusterLODMultiplier == (on ? 3000.f : 0.f)
+           && constants.LightClusterBrightnessExponent == (on ? 0.5f : 0.f) && std::max(constants.CurrentWeightsBufferOffset, constants.HistoricWeightsBufferOffset) == 65537;
+  };
+  Report(right(alight, 300, 4096, 128, 250, 250) && right(after, 280, 0, 0, 300, 4524), "1 the fires' triangles and clusters are in the counts, the last list's torches told apart from its other lights");
+  Report(!right(alight, 300, 4096, 128, 4524, 250) && !right(after, 280, 0, 0, 4524, 4524), "1 fault all_lights_for_the_last_torches");
+  const std::string burning_steps = names(alight.early);
+  const std::string after_steps = names(after.early);
+  // Groups of 128 lights, 4,524 of them (LightsBaker.hlsl LLB_NUM_COMPUTE_THREADS), then 280.
+  Report((burning_steps.find("ComputeWeights 2x1; | ProcessClusters 1x1; | ProcessFeedbackHistoryP0") != std::string::npos) && (burning_steps.find("ResetLightProxyCounters 36x1") != std::string::npos) && (burning_steps.find("ComputeProxyCounts 36x1") != std::string::npos)
+             && !(after_steps.find("ProcessClusters") != std::string::npos) && (after_steps.find("ResetPastToCurrentHistory 36x1") != std::string::npos) && (after_steps.find("ComputeProxyCounts 3x1") != std::string::npos),
+         "1 the steps with fires: " + burning_steps);
+  Report(NeeatLightRoom(32768, 32768) == 32768 && NeeatLightRoom(32768, 32769) == 65536 && NeeatLightRoom(131072, 5) == 131072 && NeeatLightRoom(32768, NEEAT_MAX_LIGHTS) == NEEAT_MAX_LIGHTS, "1 the lights' room doubles and never shrinks");
   const auto sized = [&fresh](uint64_t trace, uint32_t list_size) { return fresh.Begin(ViewOf(trace, 300, 100, 300), {.list_size = list_size}); };
   const bool larger_lists = !fresh.StartsOver(12, 300, 100, 0) && fresh.StartsOver(12, 300, 100, 1) && starts_over(sized(12, 1));
   fresh.LateRan();
@@ -459,7 +490,11 @@ void PartHost(const Paths& paths) {
       Rule{"another size of the lists has new buffers", "rt_neeat_d3d12.hpp",
            "width_ == width && height_ == height && list_size_ == list_size;", "width_ == width && height_ == height;"},
       Rule{"the hits read the lists at the size they stand at", "rt_d3d12.hpp",
-           "| (neeat_.ListSize() << LIGHTS_NEEAT_LISTS_SHIFT))\n", ")\n"},
+           "| (neeat_.ListSize() << LIGHTS_NEEAT_LISTS_SHIFT)\n", "\n"},
+      Rule{"the hits know the burning walls in the frame whose list has them alone", "rt_d3d12.hpp",
+           "| ((fires_frame_ == frame) ? (LIGHTS_FIRES |", "| ((fires_frame_ != UINT32_MAX) ? (LIGHTS_FIRES |"},
+      Rule{"DLAA weighs the walls' light samples exactly, the others by NVIDIA's faster form", "rt_d3d12.hpp",
+           "(neeat_picks_.exact_weights ? 0u : LIGHTS_FIRES_APPROXIMATE)", "(neeat_picks_.exact_weights ? LIGHTS_FIRES_APPROXIMATE : 0u)"},
       Rule{"the first surfaces too", "rt_d3d12.hpp",
            "return (size == 0 ? neeat_first_pipelines_[build] : neeat_first_sized_[size - 1][build]).Get();", "return neeat_first_pipelines_[build].Get();"},
       Rule{"the light in two parts too", "rt_d3d12.hpp",
@@ -470,7 +505,9 @@ void PartHost(const Paths& paths) {
       Rule{"the list passes too", "rt_neeat_d3d12.hpp",
            "            pipeline = sized_pipelines_[list_size_ - 1][sized - passes.begin()].Get();\n", ""},
       Rule{"the lists' numbers are made for it", "rt_d3d12.hpp",
-           "neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize()});", "neeat_.state.Begin(view, NeeatSettings{});"},
+           "neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize(), .light_room = neeat_.LightRoom()});", "neeat_.state.Begin(view, NeeatSettings{.light_room = neeat_.LightRoom()});"},
+      Rule{"the weights' halves stand where its buffers have them", "rt_d3d12.hpp",
+           "neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize(), .light_room = neeat_.LightRoom()});", "neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize()});"},
       Rule{"a change of it has no last list", "rt_d3d12.hpp",
            "neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height, neeat_.ListSize())", "neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height, 0)"},
       Rule{"NVIDIA's settings before ours can not compile", "rt_neeat.hlsli",

@@ -83,10 +83,11 @@ struct NeeatPickCounts {
   float firefly_filter;
   std::array<uint32_t, 3> traced = {1, 1, 1};
   bool even_first_ray = false;
+  bool exact_weights = false;  // a burning triangle's light samples against the paths' rays (rt_fire_hits.hlsli), else NVIDIA's faster form
 };
 inline constexpr std::array<uint32_t, 3> THREE_QUARTERS_TRACED = {2, 2, 3};
 inline constexpr std::array<uint32_t, 3> HALF_TRACED = {2, 1, 1};
-inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f, THREE_QUARTERS_TRACED, true},
+inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f, THREE_QUARTERS_TRACED, true, true},
                                                                 {3, 2, 0.2f, THREE_QUARTERS_TRACED, true},
                                                                 {5, 1, 0.1f, THREE_QUARTERS_TRACED, true},
                                                                 {3, 1, 0.05f, HALF_TRACED, false},
@@ -148,6 +149,7 @@ struct NeeatSettings {
   float disocclusion_ratio = 1.5f;     // of the depths [NV: LightsBaker.h:327]
   float near_screen_threshold = 0.3f;  // the ray cone's width / its length [NV: LightsBaker.h:306]
   uint32_t list_size = 0;              // the row of NEEAT_LIST_SIZES, the one its buffers were made for [NV: SampleUI.h:216]
+  uint32_t light_room = MAX_LISTED_TORCHES;  // the lights those buffers have room for (NeeatLightRoom)
 };
 
 // A buffer or texture of NEE-AT's: LightsBaker.hlsl's name and register (u; t for the last three). A buffer has no height.
@@ -165,8 +167,12 @@ struct NeeatResource {
   uint32_t height;
 };
 
-// One half of the weights' room: the halves take turns (NeeatState), for the longest list there is.
-inline constexpr uint32_t NEEAT_WEIGHTS_ROOM = MAX_LISTED_TORCHES + 1;
+// The room for a frame's lights: `room`, the one there is, doubled until they fit, never smaller again [NV: LBC:848-853].
+inline uint32_t NeeatLightRoom(uint32_t room, uint32_t lights) {
+  assert(room != 0 && lights <= NEEAT_MAX_LIGHTS);
+  while (room < lights) room *= 2;
+  return std::min<uint32_t>(room, NEEAT_MAX_LIGHTS);
+}
 
 // What the caller makes for a render size, NVIDIA's sizes and formats [NV: LBC:280-430]. The sky's (u10, t12) and the two
 // debug outputs (u125, u126) stay null views: no sky is in the list (NeeatState), and nothing is drawn for DebugDrawType 0.
@@ -209,8 +215,8 @@ inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height
 }
 
 // A step of the frame's list: an entry point of LightsBaker.hlsl and its groups, or (no entry) the upload of the torches,
-// their extra records and the two maps (LightMaps), which must wait for the steps before it. `barrier`: every UAV write
-// before it must be done.
+// their extra records and the two maps (LightMaps), which must wait for the steps before it, and behind it the fires' triangles
+// (rt_fire_lights.hlsl) where there are any. `barrier`: every UAV write before it must be done.
 struct NeeatStep {
   const char* entry;
   std::array<uint32_t, 3> groups;
@@ -221,6 +227,7 @@ struct NeeatStep {
 // (after this frame's depth and motion, before the first pass that picks a torch).
 struct NeeatFrame {
   nvidia::NEEAT::ControlData control;
+  uint32_t past_torches = 0;  // the last list's, whose map to this one is sent; its other lights' own passes write theirs
   std::vector<NeeatStep> early;
   std::vector<NeeatStep> late;
   // The pickers' constants, b3's neeat_firefly_* (rt_camera.hlsli): every pass's, and that of SHaRC's training paths.
@@ -233,7 +240,11 @@ struct NeeatView {
   uint32_t dlss_mode;  // RENDER_SIZES_*: the row of NEEAT_PICKS
   uint32_t width;
   uint32_t height;
-  uint32_t lights;
+  uint32_t torches;
+  // Behind them, in this order [NV: LBC:1178-1190]: the places for the burning placements' triangles and for those triangles'
+  // clusters, used or not (rt_fire_host.hpp FireBlocks). 0 and 0: nothing burns.
+  uint32_t fire_triangles = 0;
+  uint32_t fire_clusters = 0;
   std::array<float, 3> camera;
   std::array<std::array<float, 4>, 4> view_projection;  // the camera's registers: clip = (dot(position, [0]), ...)
   bool reversed_depth;                                  // 1 at the near plane
@@ -256,9 +267,9 @@ inline constexpr float TORCH_FIT_LINEAR = 0.0256234743f;
 // smooth fall-off's integral of (1 - x)^2 x^2) or 1/12 (the linear one's of (1 - x) x^2), x pi, which the game's diffuse
 // light leaves out.]
 // A real torch (RT_LIGHT_REAL) has no end: pi x its light at 1 metre, NVIDIA's flux of a point light (:267-328). The game's
-// diffuse scale (0.004) stays out of both: only shares and ratios of the power are read (LightsBaker.hlsl:218-226, :909,
-// :1035-1118) and every light in the list is a torch. With fires or the sky in it, whose power is in the lit scene's unit, it
-// has to go in.
+// diffuse scale (0.004 or 1) stays out of both: only shares and ratios of the power are read (LightsBaker.hlsl:218-226, :909,
+// :1035-1118). The card alone knows it (rt_scene.hlsli SUN_LIGHT_TEXEL), so a fire's triangles come into the torches' unit and
+// not the other way round (rt_fire_lights.hlsl FIRE_WRITE), as the sky will have to.
 // Black where a value is not finite: no chance in any list.
 inline nvidia::PolymorphicLightInfo PackTorch(const LightPlace& light, const std::array<float, 3>& colour, uint32_t kind) {
   nvidia::PolymorphicLightInfo info = {};
@@ -297,9 +308,10 @@ class NeeatState {
   // with NEEAT_ENABLE_ENVMAP_PROCESSING 0: no sky lights, none of the EnvLights passes.]
   NeeatFrame Begin(const NeeatView& view, const NeeatSettings& settings) {
     // The torches alone, never LISTED_LIGHTS: room counted as black torches makes every torch's part of the list coarser.
-    assert(view.lights <= MAX_LISTED_TORCHES && view.dlss_mode < NEEAT_PICKS.size());
+    const uint32_t lights = view.torches + view.fire_triangles + view.fire_clusters;
+    assert(view.torches <= MAX_LISTED_TORCHES && lights <= settings.light_room && view.dlss_mode < NEEAT_PICKS.size());
     NeeatFrame frame = {};
-    if (view.lights == 0) {
+    if (view.torches == 0) {
       // All zero: the pick sees an empty list [NV: LBC:1049-1062, its form for a bake it skips].
       Forget();
       return frame;
@@ -332,16 +344,22 @@ class NeeatState {
     const uint32_t vote_groups_y = groups(view.height, LLB_NUM_COMPUTE_THREADS_2D);
 
     nvidia::NEEAT::ControlData& control = frame.control;
-    control.TotalLightCount = view.lights;
-    control.AnalyticLightCount = view.lights;
+    control.TotalLightCount = lights;
+    control.AnalyticLightCount = view.torches;
+    control.TriangleLightCount = view.fire_triangles;
+    control.LightClusterCount = view.fire_clusters;
     control.HistoricTotalLightCount = last_control_.TotalLightCount;
+    frame.past_torches = last_control_.AnalyticLightCount;
     control.LastFrameTemporalFeedbackAvailable = voted ? 1 : 0;
     control.LastFrameLocalSamplesAvailable = (voted && last_control_.LastFrameTemporalFeedbackAvailable != 0) ? 1 : 0;
     control.ImportanceSamplingType = 2;  // NEE-AT
     control.TemporalFeedbackRequired = 1;
     control.TotalMaxFeedbackCount = voted ? vote_groups_x * vote_groups_y * LLB_NUM_COMPUTE_THREADS_2D * LLB_NUM_COMPUTE_THREADS_2D : 0;
     control.GlobalFeedbackUseWeight = voted ? std::clamp(settings.vote_share, 0.f, 0.95f) : 0.f;
-    control.LocalToGlobalSampleRatio = voted ? 0.65f : 0.f;  // not read: rt_neeat.hlsli NEEAT_TILE_CANDIDATES
+    // [OURS OP-045: also without votes. RTXPT sends 0 then (LBC:1147), but its picks have the share compiled in and so have ours
+    // (rt_neeat.hlsli NEEAT_TILE_CANDIDATES); its exact weight of a ray that meets a triangle reads it here (LightSampler.hlsli
+    // GetCandidateSampleCounts), and with another share than the picks' the two weights do not add up to 1.]
+    control.LocalToGlobalSampleRatio = 0.65f;
     control.LocalSamplingResolution = NeeatTiles(view.width, view.height, settings.list_size);
     control.TileBufferHeight = control.LocalSamplingResolution.y;
     control.ScreenSpaceVsWorldSpaceThreshold = settings.near_screen_threshold;
@@ -360,8 +378,15 @@ class NeeatState {
     constants.DepthDisocclusionThreshold = settings.disocclusion_ratio;
     constants.EnableMotionReprojection = last_control_.LastFrameTemporalFeedbackAvailable;
     constants.ReservoirHistoryDropoff = settings.vote_keep;
-    constants.CurrentWeightsBufferOffset = odd_ ? 0 : NEEAT_WEIGHTS_ROOM;
-    constants.HistoricWeightsBufferOffset = odd_ ? NEEAT_WEIGHTS_ROOM : 0;
+    // The weights' two halves take turns, each with room for the longest list.
+    constants.CurrentWeightsBufferOffset = odd_ ? 0 : settings.light_room + 1;
+    constants.HistoricWeightsBufferOffset = odd_ ? settings.light_room + 1 : 0;
+    if (view.fire_clusters != 0) {  // [NV: LightsBaker.h:322-325]
+      constants.EnableLightClusters = 1;
+      constants.LightClusterLODExponent = 2.f;
+      constants.LightClusterLODMultiplier = 3000.f;
+      constants.LightClusterBrightnessExponent = 0.5f;
+    }
     constants.EnvMapParams.Transform = {{{{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}}};
     constants.EnvMapParams.InvTransform = constants.EnvMapParams.Transform;
     constants.EnvMapParams.ColorMultiplier = {1.f, 1.f, 1.f};
@@ -377,21 +402,22 @@ class NeeatState {
     // [NV: LBC:1227-1297].
     const std::array<uint32_t, 3> clean_groups = {groups(view.width, LLB_PREPROCESS_BLOCK_SIZE_INNER), groups(view.height, LLB_PREPROCESS_BLOCK_SIZE_INNER), 1};
     const std::array<uint32_t, 3> vote_groups = {vote_groups_x, vote_groups_y, 1};
-    const std::array<uint32_t, 3> light_groups = {groups(view.lights, LLB_NUM_COMPUTE_THREADS), 1, 1};
+    const std::array<uint32_t, 3> light_groups = {groups(lights, LLB_NUM_COMPUTE_THREADS), 1, 1};
     const bool clean = voted && settings.clean_votes;
     if (clean) frame.early.push_back({"ProcessFeedbackHistoryPreFilterA", clean_groups, true});
-    // One more than the torches: the last counts the pixels without a vote.
-    frame.early.push_back({"ResetLightProxyCounters", {groups(view.lights + 1, LLB_NUM_COMPUTE_THREADS), 1, 1}, !clean});
-    frame.early.push_back({"ResetPastToCurrentHistory", {groups(std::max(control.HistoricTotalLightCount, view.lights), LLB_NUM_COMPUTE_THREADS), 1, 1}, false});
+    // One more than the lights: the last counts the pixels without a vote.
+    frame.early.push_back({"ResetLightProxyCounters", {groups(lights + 1, LLB_NUM_COMPUTE_THREADS), 1, 1}, !clean});
+    frame.early.push_back({"ResetPastToCurrentHistory", {groups(std::max(control.HistoricTotalLightCount, lights), LLB_NUM_COMPUTE_THREADS), 1, 1}, false});
     frame.early.push_back({nullptr, {}, true});
     if (clean) frame.early.push_back({"ProcessFeedbackHistoryPreFilterB", clean_groups, true});
-    frame.early.push_back({"ComputeWeights", {groups(view.lights, LLB_LOCAL_BLOCK_SIZE * LLB_NUM_COMPUTE_THREADS), 1, 1}, true});
+    frame.early.push_back({"ComputeWeights", {groups(lights, LLB_LOCAL_BLOCK_SIZE * LLB_NUM_COMPUTE_THREADS), 1, 1}, true});
+    if (view.fire_clusters != 0) frame.early.push_back({"ProcessClusters", {groups(view.fire_clusters, LLB_NUM_COMPUTE_THREADS), 1, 1}, true});  // [NV: LBC:1336-1345]
     if (voted) frame.early.push_back({"ProcessFeedbackHistoryP0", vote_groups, true});
     frame.early.push_back({"ComputeProxyCounts", light_groups, true});
     frame.early.push_back({"ComputeProxyBaselineOffsets", {1, 1, 1}, true});
     frame.early.push_back({"CreateProxyJobs", light_groups, true});
     // The jobs' number is known on the GPU alone: their bound, the shader skips the rest [NV: LBC:1407-1415].
-    frame.early.push_back({"ExecuteProxyJobs", {groups(view.lights + groups(RTXPT_LIGHTING_MAX_SAMPLING_PROXIES, LLB_MAX_PROXIES_PER_TASK), LLB_NUM_COMPUTE_THREADS), 1, 1}, true});
+    frame.early.push_back({"ExecuteProxyJobs", {groups(lights + groups(RTXPT_LIGHTING_MAX_SAMPLING_PROXIES, LLB_MAX_PROXIES_PER_TASK), LLB_NUM_COMPUTE_THREADS), 1, 1}, true});
 
     // The late part [NV: LBC:1471-1550].
     const nvidia::uint2 tiles = control.LocalSamplingResolution;

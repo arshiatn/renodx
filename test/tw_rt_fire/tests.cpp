@@ -91,7 +91,7 @@ struct Torch {
   std::array<float, 3> place;
   float reach;
   std::array<float, 3> colour;
-  uint32_t linear;
+  uint32_t kind;  // dlaa_bridge.h RtLight::kind
 };
 struct Corner {
   std::array<float, 3> place;
@@ -110,7 +110,7 @@ struct Run {
 struct Counts {
   uint32_t triangles_wanted, clusters_wanted, tasks_wanted, left_out, twins, runs, triangles, clusters, burning, watched_key;
   float watched_burn, watched_time;
-  uint32_t stood;
+  uint32_t no_box;
 };
 using Entry = std::array<uint32_t, 4>;
 
@@ -119,6 +119,7 @@ struct Scene {
   std::vector<Torch> torches;
   std::vector<Corner> corners;
   std::vector<uint32_t> torch_past;  // the torches' places in the last frame's list; none: all are new
+  float diffuse_scale = 1.f;         // the game's; 0: not known yet
 };
 struct Blocks {
   uint32_t triangles = 4096;
@@ -265,12 +266,12 @@ void PlaceStill(Scene* scene, const Transform& build, const std::vector<Transfor
 }
 
 Torch TorchAt(const Vector& place, bool linear, std::array<float, 3> colour = {1.f, 1.f, 1.f}, float reach = 10.f) {
-  return {.place = {static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2])}, .reach = reach, .colour = colour, .linear = linear ? 1u : 0u};
+  return {.place = {static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2])}, .reach = reach, .colour = colour, .kind = twattila::dlaa_bridge::RT_LIGHT_OF_FIRE | (linear ? 1u : 0u)};
 }
 
 // F, a torch's light in all.
 double Flux(const Torch& torch, size_t channel = 0) {
-  return 4. * PI * PI * ((torch.linear != 0) ? 1. / 12. : 1. / 30.) * double{torch.colour[channel]} * double{torch.reach} * double{torch.reach};
+  return 4. * PI * PI * ((torch.kind & 1) != 0 ? 1. / 12. : 1. / 30.) * double{torch.colour[channel]} * double{torch.reach} * double{torch.reach};
 }
 
 // A solid box's twelve triangles, facing out.
@@ -298,15 +299,15 @@ struct Fault {
 };
 
 // Other forms of a triangle's mean weight (TriangleGlow).
-const std::string POINT_READ = "FireRead(slot, uv, 0.f, 0.f, fire_time)";
-const Fault WIDE_READ = {"rt_fire_lights.hlsl", POINT_READ, "FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, (uvs[1] - uvs[0]) * (2.f / 3.f), (uvs[2] - uvs[0]) * (2.f / 3.f), fire_time)"};
+const std::string POINT_READ = "FireGlowAt(slot, triangle_index, at, uv, FIRE_TIME)";
+const Fault WIDE_READ = {"rt_fire_lights.hlsl", POINT_READ, "FireWeight(slot.form, FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, (uvs[1] - uvs[0]) * (2.f / 3.f), (uvs[2] - uvs[0]) * (2.f / 3.f), fire_time))"};
 Fault Reads(int count) { return {"rt_fire_lights.hlsl", "FIRE_READS = 128u", std::format("FIRE_READS = {}u", count)}; }
-Fault ShareRead(int side) { return {"rt_fire_lights.hlsl", POINT_READ, std::format("FireRead(slot, uv, (uvs[1] - uvs[0]) / {}.f, (uvs[2] - uvs[0]) / {}.f, fire_time)", side, side)}; }
+Fault ShareRead(int side) { return {"rt_fire_lights.hlsl", POINT_READ, std::format("FireWeight(slot.form, FireRead(slot, uv, (uvs[1] - uvs[0]) / {}.f, (uvs[2] - uvs[0]) / {}.f, fire_time))", side, side)}; }
 const std::string FRAME_TURNS = "a turn every sixth of the height, by the count of frames";
 const std::vector<std::pair<std::string, std::vector<Fault>>> READ_FORMS = {
     {FRAME_TURNS, {{"rt_fire_lights.hlsl", "min(height / 12.f, FIRE_SCROLL * FIRE_TURN_SECONDS)", "height / 6.f"},
-                   {"rt_fire_lights.hlsl", "const float turn = floor(FIRE_SCROLL * fire_time / pace + offset);", "const uint turns = (uint)clamp(pace / max(FIRE_SCROLL * abs(fire_time - fire_past_time), 1e-9f), 1.f, 8.f); const uint turn = (task.y + index + fire_frame) / turns;"},
-                   {"rt_fire_lights.hlsl", "if (turn == floor(FIRE_SCROLL * fire_past_time / pace + offset)) continue;", "if ((task.y + index + fire_frame) % turns != 0u) continue;"}}},
+                   {"rt_fire_lights.hlsl", "const float turn = floor(FIRE_SCROLL * now / pace + offset);", "const uint turns = (uint)clamp(pace / max(FIRE_SCROLL * abs(fire_time - fire_past_time), 1e-9f), 1.f, 8.f); const uint turn = (task.y + index + fire_frame) / turns;"},
+                   {"rt_fire_lights.hlsl", "if (turn == floor(FIRE_SCROLL * before / pace + offset)) continue;", "if ((task.y + index + fire_frame) % turns != 0u) continue;"}}},
     {"one wide read a map", {WIDE_READ}},
     {"4 points", {Reads(4)}},
     {"16 points", {Reads(16)}},
@@ -353,7 +354,7 @@ struct Buffers {
     make("fire_args", 6, 4);
     make("fire_counts", sizeof(Counts) / 4, 4);
     make("fire_burning", MAX_SLOTS, 4);
-    make("fire_torch_ages", 2 * MAX_TORCHES, 4);
+    make("fire_diffuse_scales", 1, 4);
     make("fire_entries", MAX_SLOTS, 16);
     make("probe_floor", MAX_FLOOR, 16);
     make("probe_light", MAX_FLOOR, 16);
@@ -468,6 +469,7 @@ class FirePasses {
     if (!faults.empty()) {
       const std::filesystem::path copy = std::filesystem::path(paths.scratch) / "fault";
       std::filesystem::create_directories(copy);
+      std::filesystem::copy_file(folder.parent_path() / "torch_falloff.hlsli", copy.parent_path() / "torch_falloff.hlsli", std::filesystem::copy_options::overwrite_existing);
       for (const char* file : {"rt_fire_lights.hlsl", "rt_fire_inputs.hlsli", "rt_fire_weight.hlsli", "rt_fire_pack.hlsli"}) {
         std::ifstream input(folder / file);
         std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -507,6 +509,7 @@ std::string ProbeFile(const Paths& paths, const std::vector<Fault>& faults) {
   const std::filesystem::path helper = "src/games/twattila/dlaa_helper";
   std::filesystem::create_directories(copy / helper);
   std::filesystem::create_directories((copy / probe).parent_path());
+  std::filesystem::copy_file(root / helper.parent_path() / "torch_falloff.hlsli", copy / helper.parent_path() / "torch_falloff.hlsli", std::filesystem::copy_options::overwrite_existing);
   for (const char* file : {"rt_neeat.hlsli", "rt_fire_hits.hlsli", "rt_fire_inputs.hlsli", "rt_fire_weight.hlsli"}) {
     std::ifstream input(root / helper / file);
     std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -556,13 +559,15 @@ class Frame {
     gpu_->Execute();
     gpu_->Write(buffers_->Get("fire_torches"), scene.torches.data(), scene.torches.size() * sizeof(Torch));
     gpu_->Execute();
+    gpu_->Write(buffers_->Get("fire_diffuse_scales"), &scene.diffuse_scale, sizeof(scene.diffuse_scale));
+    gpu_->Execute();
     // In parts of the list's upload memory.
     const std::vector<gpu::ComPtr<ID3D12Resource>> kept = {gpu_->Upload(scene.corners.data(), std::max<size_t>(scene.corners.size(), 1) * sizeof(Corner))};
     gpu_->list->CopyBufferRegion(buffers_->Get("fire_corners"), 0, kept[0].Get(), 0, scene.corners.size() * sizeof(Corner));
     torch_past_ = scene.torch_past;
     torch_past_.resize(scene.torches.size(), NO_LIGHT);
     records_.clear();
-    for (const Torch& torch : scene.torches) records_.push_back(PackTorch({.place = torch.place, .reach = torch.reach}, torch.colour, torch.linear != 0));
+    for (const Torch& torch : scene.torches) records_.push_back(PackTorch({.place = torch.place, .reach = torch.reach}, torch.colour, torch.kind));
     gpu_->Finish();
   }
 
@@ -627,25 +632,15 @@ class Frame {
   // The whole list: what NVIDIA's host does in a frame without votes, with the fire passes after the torches' upload and
   // ProcessClusters after ComputeWeights [NV: LightsBaker.cpp:1228-1345].
   void Build(FirePasses* passes, const Blocks& blocks, bool clusters, const FrameNumbers& numbers = {}) {
-    const uint32_t total = torches + blocks.triangles + blocks.clusters;
     NeeatState state;
     // From above, far away: the clusters look small.
-    NeeatFrame frame = state.Begin({.trace = 1, .width = 8, .height = 8, .lights = total, .camera = {0.f, 3000.f, 0.f}, .view_projection = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 0.f, 0.1f}, {0.f, -1.f, 0.f, 3000.f}}}, .reversed_depth = true}, {});
-    frame.control.AnalyticLightCount = torches;
-    frame.control.TriangleLightCount = blocks.triangles;
-    frame.control.LightClusterCount = blocks.clusters;
-    frame.control.BakerConstants.EnableLightClusters = clusters ? 1 : 0;  // [NV: LightsBaker.h:322-325, its defaults]
-    frame.control.BakerConstants.LightClusterLODExponent = 2.f;
-    frame.control.BakerConstants.LightClusterLODMultiplier = 3000.f;
-    frame.control.BakerConstants.LightClusterBrightnessExponent = 0.5f;
+    NeeatFrame frame = state.Begin({.trace = 1, .width = 8, .height = 8, .torches = torches, .fire_triangles = blocks.triangles, .fire_clusters = blocks.clusters, .camera = {0.f, 3000.f, 0.f}, .view_projection = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 0.f, 0.1f}, {0.f, -1.f, 0.f, 3000.f}}}, .reversed_depth = true}, {.light_room = NEEAT_MAX_LIGHTS});
+    if (!clusters) frame.control.BakerConstants.EnableLightClusters = 0;
     gpu_->Write(buffers_->Get("u_controlBuffer"), &frame.control, sizeof(frame.control));
     gpu_->Execute();
     for (const NeeatStep& step : frame.early) {
       if (step.entry != nullptr) {
         gpu_->Dispatch(&nvidia_.at(step.entry), step.groups[0], step.groups[1], step.groups[2], step.barrier);
-        if (std::string_view(step.entry) == "ComputeWeights") {
-          gpu_->Dispatch(&nvidia_.at("ProcessClusters"), (blocks.clusters + LLB_NUM_COMPUTE_THREADS - 1) / LLB_NUM_COMPUTE_THREADS, 1, 1);
-        }
         continue;
       }
       gpu_->Execute();
@@ -815,8 +810,10 @@ class Probe {
 // The other way to a fire: a path's rays, on the table's floor.
 class RayProbe {
  public:
-  RayProbe(gpu::Device* gpu, const Paths& paths, const Buffers& buffers, bool votes, const std::vector<Fault>& faults = {}, uint32_t fault = 0) : gpu_(gpu), buffers_(&buffers) {
+  // `fires`: with the helper's own picks and weights at a path's hit (probe.hlsl PROBE_FIRES); 0: NVIDIA's sampler alone.
+  RayProbe(gpu::Device* gpu, const Paths& paths, const Buffers& buffers, bool votes, const std::vector<Fault>& faults = {}, uint32_t fault = 0, uint32_t fires = 0) : gpu_(gpu), buffers_(&buffers) {
     std::vector<std::string> flags = ProbeFlags(paths, fault);
+    if (fires != 0) flags.insert(flags.end(), {"-D", "PATH_FIRES", "-D", std::format("PROBE_FIRES={}u", fires)});
     if (!votes) flags.insert(flags.end(), {"-D", "RTXPT_SKIP_NEEAT_FEEDBACK=1"});
     const std::string file = ProbeFile(paths, faults);
     rays_ = gpu->Compile(file, "Rays", flags);
@@ -1648,7 +1645,7 @@ void PartTurns(const Tools& tools) {
   Report(wrong == 0 && uneven == 0, std::format("(t) means kept over 28 frames in which the list moves, 346 triangles: {} not the bytes of their own turns' whole frames; with frames of 14 and 19 ms in turn {}", wrong, uneven));
   const std::string LIGHTS = "rt_fire_lights.hlsl";
   for (const auto& [what, fault] : std::vector<std::pair<std::string, Fault>>{{"this frame's places in the last frame's means", {LIGHTS, "past_means = past - fire_past_first + task.y", "past_means = run.first - fire_first + task.y"}},
-                                                                              {"no turns after the first frame", {LIGHTS, "if (turn == floor(FIRE_SCROLL * fire_past_time / pace + offset)) continue;", ""}},
+                                                                              {"no turns after the first frame", {LIGHTS, "if (turn == floor(FIRE_SCROLL * before / pace + offset)) continue;", ""}},
                                                                               {"the last frame's first light left out", {LIGHTS, "past_means = past - fire_past_first + task.y", "past_means = past - fire_first + task.y"}},
                                                                               {"always the same half", {LIGHTS, "due_halves[place] = index | (((uint)turn % 2u) << 8u);", "due_halves[place] = index;"}},
                                                                               {"one half for the smallest triangles", {LIGHTS, "kept ? 1u : 2u", "1u"}},
@@ -1703,43 +1700,40 @@ void PartWatch(const Tools& tools) {
   }
 }
 
-// (p): a street torch in the box of a large house, from long before its fire to its end: never the fire's. The fire's own light
-// comes 3 frames before the burn is seen, ahead of the street torch in the list, and is; so is one first seen in the middle of the
-// fire. The frames that are wrong.
+// (p): whose lamp the game says, for 100 frames: a street torch in the box of a large house, without its word (but with a flame's number in
+// the kind's upper bits), from before the fire to its end; the fire's own lamp, with it; one without it first seen in the middle of the
+// fire; one with it in no box. The house takes the second's light alone. The frames that are wrong.
 size_t StreetWrong(const Tools& tools, FirePasses* passes) {
   constexpr uint32_t LIT = 37;
   constexpr uint32_t BURNS = 40;
   constexpr uint32_t ANOTHER = 60;
   constexpr uint32_t RUIN = 80;
   constexpr uint32_t GONE = 90;
-  const Torch street = TorchAt({3., 2., 3.}, false, {5.f, 5.f, 5.f});
+  Torch street = TorchAt({3., 2., 3.}, false, {5.f, 5.f, 5.f});
+  street.kind = 7u << 8;
   const Torch fire = TorchAt({0.3, 2., 0.2}, false);
-  const Torch another = TorchAt({-2., 3., -1.}, false);
+  Torch another = TorchAt({-2., 3., -1.}, false);
+  another.kind = 0;
+  const Torch outside = TorchAt({30., 3., -1.}, false);
   size_t wrong = 0;
   for (uint32_t frame = 0; frame < 100; ++frame) {
     Scene scene;
     Place(&scene, Solid({-4., 0., -4.}, {4., 5., 4.}, 1.), {}, 0, 0);
     scene.slots[0].burn = (frame < BURNS || frame >= GONE) ? 0.f : (frame < RUIN) ? 0.3f : 1.f;
     const bool lit = frame >= LIT && frame < GONE;
-    if (lit) {
-      scene.torches.push_back(fire);
-      scene.torch_past.push_back((frame == LIT) ? NO_LIGHT : 0);
-    }
+    if (lit) scene.torches.push_back(fire);
     scene.torches.push_back(street);
-    scene.torch_past.push_back((frame == 0) ? NO_LIGHT : (frame > LIT && frame <= GONE) ? 1 : 0);
-    if (frame >= ANOTHER) {
-      scene.torches.push_back(another);
-      scene.torch_past.push_back((frame == ANOTHER) ? NO_LIGHT : (frame <= GONE) ? 2 : 1);
-    }
+    if (frame >= ANOTHER) scene.torches.push_back(another);
+    scene.torches.push_back(outside);
     tools.frame->Load(scene);
     tools.frame->Burn(passes, {}, {.frame = 200 + frame, .past_valid = frame != 0, .time = static_cast<float>(frame) / 60.f});
     const std::vector<std::array<float, 2>> shares = tools.gpu->Read<std::array<float, 2>>(tools.buffers->Get("fire_torch_shares"), scene.torches.size());
-    const uint32_t stood = tools.gpu->Read<Counts>(tools.buffers->Get("fire_counts"), 1)[0].stood;
     const float burning = (frame >= BURNS && frame < RUIN) ? 4.f * 0.3f * 0.7f : 0.f;  // FireAlight
-    bool right = stood == ((frame >= BURNS && frame < GONE) ? 1u : 0u);
+    // The one outside, and the house's own before the burn is seen.
+    const uint32_t no_box = (lit && frame < BURNS) ? 2u : 1u;
+    bool right = tools.gpu->Read<Counts>(tools.buffers->Get("fire_counts"), 1)[0].no_box == no_box;
     for (size_t torch = 0; torch < shares.size(); ++torch) {
-      const float share = (torch == (lit ? 1u : 0u)) ? 0.f : burning;
-      right = right && std::abs(shares[torch][0] - share) <= 0.01f;
+      right = right && std::abs(shares[torch][0] - ((lit && torch == 0) ? burning : 0.f)) <= 0.01f;
     }
     if (!right) ++wrong;
   }
@@ -1748,14 +1742,48 @@ size_t StreetWrong(const Tools& tools, FirePasses* passes) {
 
 void PartStreet(const Tools& tools) {
   const size_t wrong = StreetWrong(tools, tools.good);
-  Report(wrong == 0, std::format("(p) a street torch in a house's box before, in and after its fire keeps all of its light, the fire's own light and one first seen in the fire do not: {} of 100 frames wrong", wrong));
+  Report(wrong == 0, std::format("(p) a house takes the light of the lamp whose fire the game hung on a mesh, and of no other in its box; one in no box is counted: {} of 100 frames wrong", wrong));
   const std::string LIGHTS = "rt_fire_lights.hlsl";
-  for (const auto& [what, fault] : std::vector<std::pair<std::string, Fault>>{{"every torch in the box is the fire's", {LIGHTS, "const bool stood = age >= FIRE_TORCH_STOOD;", "const bool stood = false;"}},
-                                                                              {"a torch's place in this frame's list for the last one's", {LIGHTS, "? fire_current_to_past[id] :", "? id :"}},
-                                                                              {"frames in the fire count too", {LIGHTS, "if (!held && !stood) ++age;", "if (!stood) ++age;"}}}) {
+  for (const auto& [what, fault] : std::vector<std::pair<std::string, Fault>>{{"the game's word not asked", {LIGHTS, "if ((torch.kind & TORCH_OF_FIRE) == 0u) return;", ""}},
+                                                                              {"a flame's number asked in its place", {LIGHTS, "(torch.kind & TORCH_OF_FIRE) == 0u", "(torch.kind & 0xFF00u) == 0u"}},
+                                                                              {"one in no box not counted", {LIGHTS, "InterlockedAdd(fire_counts[COUNT_NO_BOX], 1u);", ""}}}) {
     FirePasses passes(tools.gpu, *tools.paths, *tools.buffers, {fault}, {MATCH}, tools.good);
     const size_t caught = StreetWrong(tools, &passes);
     Report(caught > 0, std::format("planted fault caught by (p): {}: {} frames wrong", what, caught));
+  }
+}
+
+// (q): one unit in the list. A lamp and the burning box that takes all of its light have the same power there, whatever the game's
+// diffuse scale (NVIDIA's own powers [NV: PolymorphicLight.hlsli: a point light 4 pi x its flux, a triangle pi x area x radiance]). The
+// triangles' over the lamp's.
+double PowerRatio(const Tools& tools, FirePasses* passes, float diffuse_scale) {
+  Scene scene;
+  Place(&scene, Solid({-4., 0., -4.}, {4., 5., 4.}, 1.), {}, 0, 0);
+  scene.slots[0].burn = 0.5f;  // FireAlight 1
+  // The torches' colours come at that scale, the list's records of them do not (rt_neeat_host.hpp PackTorch).
+  Torch lamp = TorchAt({0.3, 2., 0.2}, false, {30.f, 16.f, 5.f});
+  scene.torches.push_back(lamp);
+  scene.diffuse_scale = diffuse_scale;
+  const float scale = (diffuse_scale > 0.f) ? diffuse_scale : 1.f;
+  for (float& channel : scene.torches[0].colour) channel *= scale;
+  tools.frame->Load(scene);
+  tools.frame->Burn(passes, {}, {.frame = 7, .past_valid = false, .time = 1.f});
+  const Result result = Read(tools.gpu, *tools.buffers, *tools.frame, {});
+  double power = 0.;
+  for (uint32_t light = 1; light <= result.counts.triangles; ++light) {
+    const StoredTriangle triangle = Stored(result.lights[light]);
+    power += PI * triangle.area * triangle.radiance[0];
+  }
+  return power / (4. * PI * StoredColour(PackTorch({.place = lamp.place, .reach = lamp.reach}, lamp.colour, lamp.kind))[0]);
+}
+
+void PartOneUnit(const Tools& tools) {
+  FirePasses undivided(tools.gpu, *tools.paths, *tools.buffers, {{"rt_fire_lights.hlsl", " / FireDiffuseScale() * run.scale", " * run.scale"}}, {WRITE}, tools.good);
+  for (const float scale : {0.004f, 1.f, 0.f}) {
+    const double ratio = PowerRatio(tools, tools.good, scale);
+    const double fault = PowerRatio(tools, &undivided, scale);
+    Report(std::abs(ratio - 1.) <= 0.01, std::format("(q) at a diffuse scale of {} a wall has {:.4f} of its lamp's power in the list, wanted 1 +- 0.01", scale, ratio));
+    if (scale == 0.004f) Report(std::abs(fault - 1.) > 0.01, std::format("planted fault caught by (q): the wall in the lit scene's unit: {:.4f}", fault));
   }
 }
 
@@ -1791,6 +1819,99 @@ Judged TwoPlacementsByRays(const Tools& tools, RayProbe* rays) {
   const std::vector<std::array<float, 4>> list = tools.probes[0]->Light(table.floor, false);
   for (size_t index = 0; index < list.size(); ++index) table.floor[index][2] = list[index][0];
   return Judge(table.floor, rays->Rays(table.floor, scene.slots[0].triangles, RayProbe::RAYS_ALONE, PROBE_SAMPLES, 2));
+}
+
+// The sheet at the game's HDR scale: light samples and rays, weighed, against the truth in the lit scene's unit.
+Judged AtScale(const Tools& tools, RayProbe* rays, float scale) {
+  Table table = GroundTable(*tools.paths, "sheet_smooth");
+  Scene scene;
+  scene.torches.push_back(TorchAt(table.light, table.linear, {scale, scale, scale}));
+  scene.diffuse_scale = scale;
+  Place(&scene, TrianglesOf(table), {});
+  tools.frame->Load(scene);
+  tools.frame->Build(tools.good, {}, true);
+  for (auto& row : table.floor) row[2] *= scale;
+  return Judge(table.floor, rays->Rays(table.floor, scene.slots[0].triangles, RayProbe::BOTH_WEIGHED, PROBE_SAMPLES));
+}
+
+// (r): the helper's own picks and weights at a path's hit, in both of NVIDIA's forms: the light samples' part and the rays' add up to the truth,
+// also through clusters; the sample gives its light in the lit scene's unit.
+void PartHits(const Tools& tools) {
+  for (const uint32_t form : {1u, 3u}) {
+    const char* name = (form == 1u) ? "exact" : "approximate";
+    RayProbe hits(tools.gpu, *tools.paths, *tools.buffers, false, {}, 0, form);
+    for (const std::string cell : {"sheet_smooth", "box_weights_smooth"}) {
+      const Table table = GroundTable(*tools.paths, cell);
+      for (const int splits : {0, 2}) {
+        RunTable(tools, table, splits, true);
+        const Judged judged = Judge(table.floor, hits.Rays(table.floor, static_cast<uint32_t>(table.triangles.size()) << (2 * splits), RayProbe::BOTH_WEIGHED, PROBE_SAMPLES));
+        Report(judged.Passes(), std::format("(r) {} weights, {}, {} triangles: light samples and rays off by {:.2f} % at most, dark places {:.2f} %, bar 5 % and .1 %", name, cell, table.triangles.size() << (2 * splits), 100. * judged.worst, 100. * judged.dark));
+      }
+    }
+    const Judged scaled = AtScale(tools, &hits, 0.004f);
+    Report(scaled.Passes(), std::format("(r) {} weights at a diffuse scale of 0.004: off by {:.2f} % at most, bar 5 %", name, 100. * scaled.worst));
+  }
+  RayProbe unscaled(tools.gpu, *tools.paths, *tools.buffers, false, {{"rt_fire_hits.hlsli", "(diffuse_scale / (3.14159265f * solid_chance))", "(1.f / (3.14159265f * solid_chance))"}}, 0, 1);
+  const Judged bright = AtScale(tools, &unscaled, 0.004f);
+  Report(!bright.Passes(), std::format("planted fault caught by (r): the sample's scale left out: off by {:.0f} %", 100. * bright.worst));
+  const Table box = GroundTable(*tools.paths, "box_weights_smooth");
+  for (const auto& [what, form, fault] : std::vector<std::tuple<std::string, uint32_t, Fault>>{
+           {"the rays by the exact weights, the light samples by the approximate ones", 3u, {"rt_fire_hits.hlsli", "if (neeat_fires_approximate) {", "if (false) {"}},
+           {"the light samples counted whole beside the rays", 1u, {"rt_neeat.hlsli", "if (pick.scatter_chance > 0.f) {", "if (false) {"}},
+           {"a cluster not opened", 1u, {"rt_neeat.hlsli", "if (neeat_fires) LightCluster", "if (false) LightCluster"}}}) {
+    RayProbe wrong(tools.gpu, *tools.paths, *tools.buffers, false, {fault}, 0, form);
+    RunTable(tools, box, 2, true);
+    const Judged judged = Judge(box.floor, wrong.Rays(box.floor, static_cast<uint32_t>(box.triangles.size()) << 4, RayProbe::BOTH_WEIGHED, PROBE_SAMPLES));
+    Report(!judged.Passes(), std::format("planted fault caught by (r): {}: off by {:.1f} %", what, 100. * judged.worst));
+  }
+}
+
+// (s): whose lamp, on recorded battles. A file of `folder`: the frame's burning rigid meshes (their boxes, rows and burns) and its lamps, those
+// with the game's word marked as the game sets it, by its own emitters. Each mesh is one triangle of a full glow here: which lamps a burning mesh
+// holds is asked, and which of them hand light over (a burnt-out mesh takes none).
+struct RecordedCell {
+  const char* name;
+  uint32_t lamps, held, shared;            // with the word
+  uint32_t held_more, shared_more;         // without it, were it not asked
+};
+constexpr std::array<RecordedCell, 4> RECORDED = {{{"29713", 519, 489, 433, 317, 161}, {"31465", 399, 397, 397, 929, 395}, {"32237", 42, 42, 42, 712, 400}, {"31379", 80, 75, 75, 178, 43}}};
+
+void PartRecorded(const Tools& tools, const std::filesystem::path& folder) {
+  FirePasses not_asked(tools.gpu, *tools.paths, *tools.buffers, {{"rt_fire_lights.hlsl", "if ((torch.kind & TORCH_OF_FIRE) == 0u) return;", ""}}, {MATCH}, tools.good);
+  for (const RecordedCell& cell : RECORDED) {
+    std::ifstream file(folder / (std::string(cell.name) + ".bin"), std::ios::binary);
+    std::array<uint32_t, 2> counts = {};
+    if (!file.read(reinterpret_cast<char*>(counts.data()), sizeof(counts))) gpu::Fail(std::format("no recorded lamps of {}", cell.name));
+    Scene scene;
+    scene.slots.resize(counts[0]);
+    scene.torches.resize(counts[1]);
+    file.read(reinterpret_cast<char*>(scene.slots.data()), static_cast<std::streamsize>(scene.slots.size() * sizeof(Slot)));
+    file.read(reinterpret_cast<char*>(scene.torches.data()), static_cast<std::streamsize>(scene.torches.size() * sizeof(Torch)));
+    if (!file) gpu::Fail(std::format("the recorded lamps of {} end early", cell.name));
+    for (const std::array<float, 3> place : {std::array<float, 3>{0.f, 0.f, 0.f}, {0.f, 3.f, 0.f}, {3.f, 0.f, 0.f}}) scene.corners.push_back({.place = place, .uv = ColumnUv(1.)});
+    tools.frame->Load(scene);
+    const auto lamps = [&](FirePasses* passes) {
+      tools.frame->Burn(passes, {.triangles = 4096, .clusters = 512, .tasks = MAX_TASKS}, {});
+      const std::vector<uint32_t> held = tools.gpu->Read<uint32_t>(tools.buffers->Get("fire_torch_bits"), MAX_TORCHES / 32);
+      const std::vector<std::array<float, 2>> shares = tools.gpu->Read<std::array<float, 2>>(tools.buffers->Get("fire_torch_shares"), scene.torches.size());
+      std::array<uint32_t, 5> found = {};  // with the word: all, held, shared; without it: held, shared
+      for (size_t lamp = 0; lamp < scene.torches.size(); ++lamp) {
+        const bool marked = (scene.torches[lamp].kind & twattila::dlaa_bridge::RT_LIGHT_OF_FIRE) != 0;
+        found[0] += marked;
+        found[marked ? 1 : 3] += (held[lamp / 32] >> (lamp % 32)) & 1u;
+        found[marked ? 2 : 4] += shares[lamp][0] > 0.f;
+      }
+      return found;
+    };
+    const std::array<uint32_t, 5> found = lamps(tools.good);
+    const Counts counted = tools.gpu->Read<Counts>(tools.buffers->Get("fire_counts"), 1)[0];
+    Report(found == std::array<uint32_t, 5>{cell.lamps, cell.held, cell.shared, 0, 0} && counted.no_box == cell.lamps - cell.held && counted.left_out == 0,
+           std::format("(s) frame {}: {} meshes burn, {} lamps of {} with the game's word, {} of them in a burning mesh's box (wanted {}), {} hand light over (wanted {}); without the word {} and {} (wanted 0); in no box {}",
+                       cell.name, counted.burning, found[0], scene.torches.size(), found[1], cell.held, found[2], cell.shared, found[3], found[4], counted.no_box));
+    const std::array<uint32_t, 5> fault = lamps(&not_asked);
+    Report(fault[3] == cell.held_more && fault[4] == cell.shared_more,
+           std::format("planted fault caught by (s), frame {}: the game's word not asked: {} lamps more held (wanted {}), {} more hand light over (wanted {})", cell.name, fault[3], cell.held_more, fault[4], cell.shared_more));
+  }
 }
 
 // (c): a path's rays bring what the list gives, alone and weighed against light samples.
@@ -2277,10 +2398,10 @@ void ReportTime(const Tools& tools) {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 11) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> <tables> <game shaders> <mod shaders> <plain|debug|time> [<maps>]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> <tables> <game shaders> <mod shaders> <plain|debug|time> [<maps>|-] [<recorded lamps>]\n");
     return 2;
   }
-  const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8] + std::string("\\cso"), argv[9], (argc > 11) ? argv[11] : ""};
+  const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8] + std::string("\\cso"), argv[9], (argc > 11 && std::string_view(argv[11]) != "-") ? argv[11] : ""};
   const bool debug = std::string_view(argv[10]) == "debug";
   if (debug) {
     gpu::ComPtr<ID3D12Debug1> layer;
@@ -2312,6 +2433,8 @@ int main(int argc, char** argv) {
   if (!debug) {
     PartGround(tools);
     PartRays(tools);
+    PartHits(tools);
+    if (argc > 12) PartRecorded(tools, argv[12]);
   }
   PartCorner(tools);
   PartSides(tools);
@@ -2320,6 +2443,7 @@ int main(int argc, char** argv) {
   PartTurns(tools);
   PartWatch(tools);
   PartStreet(tools);
+  PartOneUnit(tools);
   PartRepeat(tools);
   PartUnified(tools);
   if (!debug) {
