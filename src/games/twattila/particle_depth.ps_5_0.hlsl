@@ -5,8 +5,8 @@
 
 // Particle Resolution (Experimental): the half or quarter layer's depth (particle_layer.hpp), each texel the farthest of
 // the render pixels whose centre lies in it, at most 2 x 2 or 4 x 4 (as Warhammer III's own half layer's, 7C758D23; by the
-// distance, whichever way the depth runs), so a particle behind a thin thing still draws where it shows and the composite (particle_layer.hlsli) decides by
-// depth which pixels it reaches. t50: the scene's depth.
+// distance, whichever way the depth runs), so a particle behind a thin thing still draws where it shows and the composite
+// (particle_layer.hlsli) decides by depth which pixels it reaches. t50: the scene's depth.
 #include "./light_bounce.hlsli"
 #include "./particle_layer.hlsli"
 

@@ -1173,8 +1173,8 @@ static std::vector<Float4> AttilaFrame(AttilaRig* rig, std::span<const Particle>
   return FrameOf(rig, draw, reader, read, timer);
 }
 
-// The open or last layer's depth against the CPU's model: each texel the farthest of the `scale` x `scale` render pixels from the
-// first whose centre lies in it. Exact ones, others within float rounding of the farthest, all.
+// The open or last layer's depth against the CPU's model: each texel the farthest of the render pixels whose centre lies in it, at
+// most `scale` x `scale`. Exact ones, others within float rounding of the farthest, all.
 static std::array<size_t, 3> LayerDepthRight(const std::vector<float>& depth, int stride, int width, int height, int scale) {
   const auto layer_depth = Read(layer::internal::runtime.objects.depth_view.Get());
   const int layer_width = (width + scale - 1) / scale;
@@ -2063,9 +2063,9 @@ static UINT SetCards(CardRig* cards, std::span<const Card> drawn, ID3D11RenderTa
   return static_cast<UINT>(drawn.size() * 6);
 }
 
-// The lit particle draw of `drawn` through the layer's callback: whether the marking left every binding the draw needs as it was.
-static bool bindings_kept = true;  // row 18c: over every card draw of the run
+static bool bindings_kept = true;  // row 18c: whether the marking left every binding the draws need as it was, over the whole run
 
+// The lit particle draw of `drawn` through the layer's callback.
 static void DrawCards(CardRig* cards, std::span<const Card> drawn) {
   static renodx::utils::state::internal::CommandListState<reshade::api::device_api::d3d11> bound;
   static renodx::utils::pipeline::PipelineInfo writer;
