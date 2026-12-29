@@ -61,6 +61,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
 #endif
+#if defined(HITS_SHINE)
+    ShineReaches(vertex, hit ? query.CommittedRayT() : SKY_HIT_DISTANCE);
+#endif
     if (!hit) {
       SER_CHECK(0u)
 #if defined(PATH_FIREFLY)
@@ -116,6 +119,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
     const MaterialSlot slot = SlotOf(material, records[record_index].z >> 16, -direction);
+#if defined(HITS_SHINE)
+    ShineMeets(vertex, slot);
+#endif
     const float3 colour = material.surface.base_colour;
 #else
     const float3 colour = HitColour(position, normal);
