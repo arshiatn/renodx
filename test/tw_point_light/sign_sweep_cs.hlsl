@@ -4,7 +4,8 @@
  */
 
 // sign_sweep.cpp's probe (R-960, O-DI6): DiTarget's value before its `target > 0 ? target : 0` guard
-// (rt_rtxdi_bridge.hlsli RAB_GetLightSampleTargetPdfForSurface: Luminance(DiLight(...))) over the G-buffer byte range and
+// (rt_rtxdi_bridge.hlsli RAB_GetLightSampleTargetPdfForSurface: Luminance(DiLight(...)), which takes the matte colour at 0.2 and up:
+// a part of the range here) over the G-buffer byte range and
 // the light geometry. DiLight's arguments: the texels decoded as bytes / 255 (rt_di_surface.hlsli DiLight), the colour at
 // 0 and up (DiLight's max), ssao 1, low_def false. Each thread makes one case from its index (PCG hash) and counts its
 // sign class into `results` (atomics); the first cases with a negative or non-finite value are kept with their inputs.

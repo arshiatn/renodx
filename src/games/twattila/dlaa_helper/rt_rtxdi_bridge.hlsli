@@ -268,6 +268,14 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #if defined(LAST_SCENE_PASS)
   if (light_sample.moved) surface = DiMovedSurface(surface);  // the target
 #endif
+  // The matte colour counts as at least 0.2 a channel, in this target alone, for torches, sun and sky: the shading takes the real one
+  // [NV: RTX Remix RtxdiApplicationBridge.slangh:879]. The reuse weighs each pixel by its target (pi / piSum), so on dark ground the
+  // texture alone made noise out of even light. slm squares its base colour (115 / 255); its 1 - reflectance stays behind the least
+  // value, as the angle factors of Remix's matte lobe do (brdf.slangh:180-198).
+  // Not taken: Remix's least roughness of 0.0009 (:880-881): the game's shine is already spread over a light half a degree wide.
+  const uint least = ((surface.texel.w & 0xFFu) == TW_POINT_LIGHT_SLM) ? 115u : 51u;
+  surface.texel.y = max(surface.texel.y & 0xFFu, least) | max(surface.texel.y & 0xFF00u, least << 8u) | max(surface.texel.y & 0xFF0000u, least << 16u)
+                    | (surface.texel.y & 0xFF000000u);
   if (light_sample.light == SUN_LIGHT) {
     // What the game's sun shader adds with the whole sun, by its own unscaled colour and the way the light travels
     // (tw_sun_light.hlsli SunLightWeight).

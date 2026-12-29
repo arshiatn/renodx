@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19, 23-30, 33, 35 and 38-40: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19, 23-30, 33, 35, 38-41 and 43: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
@@ -32,6 +32,15 @@
 
 RWStructuredBuffer<float4> probe_in : register(u0, space9);   // two a thread
 RWStructuredBuffer<float4> probe_out : register(u1, space9);
+
+#if defined(PROBE_SUN) || defined(PROBE_WITH_SUN) || defined(PROBE_SKY)
+// What the game adds at the surface with the whole sun. Not the pick's target: that one counts the matte colour as 0.2 or more.
+float WholeSun(RAB_Surface surface) {
+  const DiSun given = DiSunOf(false);
+  if ((di_flags & DI_SUN) == 0u || given.toward.w == 0.f || !(given.light.w > 0.f)) return 0.f;
+  return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, given.light.rgb / given.light.w, sun[uint2(1, 0)].xyz, given.light.w);
+}
+#endif
 
 #if defined(PROBE_GRADIENT)
 // What rt_di_gradient.hlsl estimates from its picks: every torch of the last list and of this one at the block's own surface, this trace's
@@ -124,7 +133,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float light = 0.f;
 #if defined(PROBE_WITH_SUN)
   const SunPixel seen_from = SunPixelAt(int2(pixel), positions[pixel], false);
-  const float whole_sun = RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface);
+  const float whole_sun = WholeSun(surface);
   float3 colour;
   float smoke;
 #endif
@@ -183,7 +192,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (position.w <= 0.f) {
     promised = all(share == 1.f);
   } else if (in_memory) {
-    whole_sun = RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface);
+    whole_sun = WholeSun(surface);
     promised = (share.x > 0.f) ? share.y > 0.f : (share.y == 0.f || abs(share.y - visibility[pixel]) < 0.0005f);
   }
   const float light = Luminance(di_light[0][pixel].rgb) + whole_sun * share.x;
@@ -236,7 +245,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 position = positions[pixel];
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   const bool in_memory = RAB_IsSurfaceValid(surface);
-  const float whole_sun = in_memory ? RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface) : 0.f;
+  const float whole_sun = in_memory ? WholeSun(surface) : 0.f;
   const float sky = Luminance(di_sky[pixel].rgb);
   const float rest = Luminance(di_light[0][pixel].rgb + di_light[1][pixel].rgb) + whole_sun * sun_share[pixel].x;
   float3 exact = 0.f;
@@ -288,6 +297,20 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint at = 2u * (((frame - FIRST_FRAME) / EVERY / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
   probe_out[at] += float4(sky, sky * sky, rest, rest * rest);
   probe_out[at + 1u] += float4(exact, 0.f);
+}
+#elif defined(PROBE_LEAST)
+// Every pixel's kept pick, light 0 or the sun: (RTXDI's weight, what rt_di_shade made of it, red, that light at the surface's real colour, red,
+// 1 where a light was kept). The sun's: its share K, and 1.
+RWTexture2D<float2> sun_share : register(u128);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);
+  const bool of_sun = RTXDI_GetDIReservoirLightIndex(reservoir) == SUN_LIGHT;
+  const DiLocalLight torch = DiLightOf(0u, false);
+  probe_out[id.y * width + id.x] = float4(RTXDI_GetDIReservoirInvPdf(reservoir), of_sun ? sun_share[id.xy].x : (di_light[0][id.xy].r + di_light[1][id.xy].r),
+                                          of_sun ? 1.f : DiLight(surface.texel, surface.position, torch, torch.place.xyz).r, RTXDI_IsValidDIReservoir(reservoir) ? 1.f : 0.f);
 }
 #else
 [numthreads(64, 1, 1)]

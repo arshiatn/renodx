@@ -177,8 +177,14 @@
 // 42. rt_lights' DI build on that cloth, by the guides' mark: its pixels are the memory's with one torch in reach too, and of 40 torches its tiles
 //    list the first 32, those behind it among them; a solid beside it as ever; without the request's flag all are solids. Mutants: a cloth
 //    with one torch left to the game; the torches behind it listed last.
+// 43. The matte colour counts as 0.2 or more in the pick's target alone, as RTX Remix has it [NV: RtxdiApplicationBridge.slangh:879]: squares of 8 x 8
+//    pixels, base colour 40 and 100 of 255 in turns on slm, 25 and 45 on skin, else alike, under one torch 6 m up and aside, then under the sun alone, the
+//    four passes over 32 frames: every reservoir's weight is 1 within 0.01, for the reuse finds no pixel whose colour changes the target; and
+//    each square's light is that weight times the game's light on its real colour, within one step of a half float. Mutants: the colour as it
+//    is; the sun by the real one; slm's least not for a squared colour; the least colour in the shading too. (NVIDIA room: none. Which colour one
+//    function of ours reads can't be asked by a picture; looked at: RTXDI's Cornell box and Arcade, RTXPT's convergence-test, Khronos' point light rooms.)
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
-// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0, 41 and 42 alone; =rest: every part but these four.
+// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0, 41 and 42 alone; =43: parts 0 and 43 alone; =rest: every part but 39 to 42.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -1080,6 +1086,194 @@ int main(int argc, char** argv) {
   std::array<char, 8> only_text = {};
   GetEnvironmentVariableA("TW_RT_DI_ONLY", only_text.data(), static_cast<DWORD>(only_text.size()));
   const std::string_view only = only_text.data();
+  // 43. The matte colour counts as 0.2 or more in the pick's target alone (RAB_GetLightSampleTargetPdfForSurface).
+  if (only.empty() || only == "43" || only == "rest") {
+    using namespace twattila::dlaa_helper;
+    constexpr uint32_t RUN = 32;
+    constexpr uint32_t PARITY = 32768;  // rt_camera.hlsli PATH_AMBIENT_PARITY
+    constexpr uint32_t SQUARE = 8;
+    constexpr uint32_t SKIN_ROWS = HEIGHT / 2;  // from here skin, over it slm
+    constexpr uint32_t BARE_ROWS = 32;          // the reuse's radius: so many on each side hold nothing, or slm and skin would weigh each other
+    constexpr float CONE = 0.02f;
+    constexpr double WEIGHT_BAR = 0.01;  // the targets of two pixels 32 apart (2.7 cm) differ by their place alone
+    // The camera of `positions`, 6 m up and looking down, its near plane 0.5 m: the sun's rays leave a surface by its pixel's size.
+    constexpr std::array<Float4, 4> LOOKING_DOWN = {{{3.75f, 0.f, 0.f, -6.f}, {0.f, 0.f, -20.f / 3.f, 6.f}, {0.f, -1.f, 0.f, 5.5f}, {0.f, -1.f, 0.f, 6.f}}};
+    const auto bare = [](uint32_t y) { return y + BARE_ROWS >= SKIN_ROWS && y < SKIN_ROWS + BARE_ROWS; };
+    std::vector<std::array<float, 4>> places = positions;
+    std::vector<std::array<uint32_t, 4>> squares = surface;
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        if (bare(y)) places[(size_t{y} * WIDTH) + x] = {};
+        const bool light_one = ((x / SQUARE) + (y / SQUARE)) % 2 == 1;
+        const bool skin = y >= SKIN_ROWS;
+        const uint32_t base = skin ? (light_one ? 45u : 25u) : (light_one ? 100u : 40u);
+        std::array<uint32_t, 4>& texel = squares[(size_t{y} * WIDTH) + x];
+        texel[1] = (texel[1] & 0xFF000000u) | base | (base << 8) | (base << 16);
+        texel[3] = skin ? 3u : 1u;
+      }
+    }
+    std::vector<std::array<float, 4>> sunny = sun;
+    const float length = std::sqrt(0.36f + 1.f + 0.04f);
+    sunny[0] = {0.6f / length, 1.f / length, 0.2f / length, 1.f};
+    sunny[2] = {2.f * 0.004f, 1.8f * 0.004f, 1.5f * 0.004f, 0.004f};
+    const auto kept_lists = tile_lists;
+    light_size = 0.f;
+    const ComPtr<ID3D12Resource> share = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
+    const ComPtr<ID3D12Resource> seen = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+    const std::array<ComPtr<ID3D12Resource>, 2> starts = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+    fill(positions_texture.Get(), places.data(), 16);
+    fill(last_positions_texture.Get(), places.data(), 16);
+    fill(surface_texture.Get(), squares.data(), 16);
+    fill(previous_surface_texture.Get(), squares.data(), 16);
+    fill(sun_texture.Get(), sunny.data(), 16);
+    CHECK(execute());
+
+    enum Area : size_t { SLM, SKIN, AREAS };
+    struct Found {
+      std::array<uint32_t, AREAS> uneven = {};    // pixels whose weight is off 1 by over the bar, or without a light
+      std::array<uint32_t, AREAS> miscoloured = {};  // whose light is not the weight times the light on their real colour
+      std::array<double, AREAS> worst = {1.0, 1.0};  // the weight furthest off 1
+      std::array<double, AREAS> noise = {};       // the weights' deviation
+      std::array<double, AREAS> most = {1.0, 1.0};   // the shown light over the right one, furthest off
+    };
+    const auto measure = [&](bool of_sun, const std::array<Shader, 4>& shaders, Found* found) {
+      const uint32_t torches = of_sun ? 0u : 1u;
+      for (auto& tile_list : tile_lists) tile_list.assign(torches, 0u);
+      std::vector<uint32_t> mask;
+      std::vector<std::array<uint32_t, 4>> members;
+      mask_and_members(false, &mask, &members);
+      fill(mask_texture.Get(), mask.data(), 4);
+      fill(members_texture.Get(), members.data(), 16);
+      if (!execute()) return false;
+      staging.clear();
+      const ComPtr<ID3D12Resource> output = default_buffer(nullptr, size_t{WIDTH} * HEIGHT * sizeof(Float4));
+      const std::array<Float4, 4> no_sun = {};
+      const ComPtr<ID3D12Resource> last_sun = default_buffer(no_sun.data(), sizeof(no_sun));
+      std::map<std::string, Bound> bound = di_bound();
+      bound["sun_share"] = {share.Get(), DXGI_FORMAT_R16G16_FLOAT};
+      bound["visibility"] = {seen.Get(), DXGI_FORMAT_R8_UNORM};
+      bound["di_sun_origin[0]"] = {starts[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+      bound["di_sun_origin[1]"] = {starts[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+      bound["di_last_sun"] = {last_sun.Get(), DXGI_FORMAT_UNKNOWN, 4, sizeof(Float4)};
+      bound["probe_out"] = {output.Get(), DXGI_FORMAT_UNKNOWN, WIDTH * HEIGHT, sizeof(Float4)};
+      const Shader reads = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl", .defines = {L"PATH_DI", L"PROBE_LEAST"}};
+      std::array<Pass, 5> steps;
+      for (size_t step = 0; step < steps.size(); ++step) {
+        if (!make_pass((step < shaders.size()) ? shaders[step] : reads, &steps[step])) return false;
+        bind_pass(&steps[step], bound);
+      }
+      light_total = torches;
+      listed_last = torches;
+      if (!of_sun) {
+        // So far aside that its highlight lies out of view: the game's shine changes by more than the bar over 32 pixels.
+        whole = {{.place = {-5.f, 6.f, 0.5f}, .reach = 60.f, .colour = {100.f, 100.f, 100.f}, .kind = 0u}};
+        constexpr std::array<uint32_t, 1> SAME_PLACE = {0u};
+        for (const uint32_t first : {LISTED_ROOM, 0u}) {
+          listed_first = first;
+          write_list(whole, SAME_PLACE);
+        }
+      }
+      const DiPreset preset = of_sun ? WithoutSky(FULLSAMPLE_ULTRA) : TORCHES_ONLY;
+      bool ran = true;
+      for (uint32_t frame = 1; ran && frame <= RUN; ++frame) {
+        const RTXDI_Parameters settings = MakeDiParameters(preset, HISTORY_R, 0, {.reservoirs = layout, .arrays = arrays(), .permutation_random = frame * 2654435761u});
+        for (size_t step = 0; ran && step < steps.size(); ++step) {
+          if (step + 1 == steps.size() && frame < RUN) break;
+          set_constants(&steps[step], frame, ((frame == 1) ? 0u : DI_HISTORY) | (of_sun ? DI_SUN : 0u), RECONSTRUCTED);
+          set_bytes(&steps[step], "Lights", "di_settings", &settings, sizeof(settings));
+          set_bytes(&steps[step], "Settings", "sun_cone", &CONE, sizeof(CONE));
+          set_uint(&steps[step], "Paths", "path_flags", (frame % 2 == 0) ? PARITY : 0u);
+          set_bytes(&steps[step], "Paths", "view_projection", LOOKING_DOWN.data(), sizeof(LOOKING_DOWN));
+          set_bytes(&steps[step], "Paths", "previous_view_projection", LOOKING_DOWN.data(), sizeof(LOOKING_DOWN));
+          ran = dispatch(&steps[step]);
+        }
+        last_array = arrays().shadingInputBufferIndex;
+      }
+      last_array = 0;
+      light_total = LIGHTS;
+      listed_last = 0;
+      whole.clear();
+      if (!ran) return false;
+      const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, size_t{WIDTH} * HEIGHT * sizeof(Float4));
+      std::array<double, AREAS> sum = {};
+      std::array<double, AREAS> sum_squared = {};
+      for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
+        if (bare(static_cast<uint32_t>(pixel / WIDTH))) continue;
+        Float4 value;
+        std::memcpy(&value, bytes.data() + (pixel * sizeof(value)), sizeof(value));
+        const auto [weight, shown, on_real_colour, kept] = value;
+        const Area area = (pixel >= size_t{SKIN_ROWS} * WIDTH) ? SKIN : SLM;
+        sum[area] += weight;
+        sum_squared[area] += double{weight} * weight;
+        if (std::abs(weight - 1.0) > std::abs(found->worst[area] - 1.0)) found->worst[area] = weight;
+        if (!(kept == 1.f && std::abs(weight - 1.0) <= WEIGHT_BAR)) ++found->uneven[area];
+        const double right = double{weight} * on_real_colour;
+        const double over = shown / right;
+        if (std::abs(over - 1.0) > std::abs(found->most[area] - 1.0)) found->most[area] = over;
+        // One step of a half float, the format of the light and of K.
+        if (!(right > 0.0 && std::abs(shown - right) <= std::exp2(std::floor(std::log2(std::max(right, std::exp2(-14.0)))) - 10.0))) ++found->miscoloured[area];
+      }
+      constexpr double COUNT = double{WIDTH} * (SKIN_ROWS - BARE_ROWS);
+      for (size_t area = 0; area < AREAS; ++area) found->noise[area] = std::sqrt(std::max((sum_squared[area] / COUNT) - ((sum[area] / COUNT) * (sum[area] / COUNT)), 0.0));
+      return true;
+    };
+    // The bars an area is off: "weight", "colour", both or none.
+    enum Bar : uint32_t { NONE = 0, WEIGHT = 1, COLOUR = 2 };
+    struct Case {
+      const char* name;
+      bool of_sun;
+      std::array<uint32_t, AREAS> off;  // the bars that must be off
+      const wchar_t* file = nullptr;
+      const char* from = nullptr;
+      const char* to = nullptr;
+    };
+    constexpr const char* LEAST = "? 115u : 51u;";
+    constexpr const char* FLOOR = "  surface.texel.y = max(surface.texel.y & 0xFFu, least)";
+    constexpr const char* NOT_THE_SUN = "  if (light_sample.light != SUN_LIGHT) surface.texel.y = max(surface.texel.y & 0xFFu, least)";
+    constexpr std::array<Case, 8> CASES = {{
+        {"a torch", false, {NONE, NONE}},
+        {"the sun", true, {NONE, NONE}},
+        {"mutant, the colour as it is, a torch", false, {WEIGHT, WEIGHT}, BRIDGE, LEAST, "? 0u : 0u;"},
+        {"mutant, the colour as it is, the sun", true, {WEIGHT, WEIGHT}, BRIDGE, LEAST, "? 0u : 0u;"},
+        {"mutant, the sun by its real colour, a torch", false, {NONE, NONE}, BRIDGE, FLOOR, NOT_THE_SUN},
+        {"mutant, the sun by its real colour, the sun", true, {WEIGHT, WEIGHT}, BRIDGE, FLOOR, NOT_THE_SUN},
+        {"mutant, slm's least not for a squared colour, a torch", false, {WEIGHT, NONE}, BRIDGE, LEAST, "? 51u : 51u;"},
+        {"mutant, the least colour in the shading too, a torch", false, {COLOUR, COLOUR}, L"rt_di_surface.hlsli", "  surface.channel_3 = float4(texel.z & 0xFFu,",
+         "  surface.channel_2.rgb = max(surface.channel_2.rgb, ((texel.w & 0xFFu) == TW_POINT_LIGHT_SLM) ? 115.f / 255.f : 0.2f);\n  surface.channel_3 = float4(texel.z & 0xFFu,"},
+    }};
+    for (const Case& row : CASES) {
+      std::array<Shader, 4> shaders = shipped;
+      if (row.file != nullptr) {
+        for (Shader& shader : shaders) shader = with_mutant(shader, row.file, row.from, row.to);
+      }
+      Found now;
+      CHECK(measure(row.of_sun, shaders, &now));
+      bool passed = true;
+      std::string said;
+      for (size_t area = 0; area < AREAS; ++area) {
+        const uint32_t off = ((now.uneven[area] != 0) ? WEIGHT : NONE) | ((now.miscoloured[area] != 0) ? COLOUR : NONE);
+        passed = passed && off == row.off[area];
+        said += std::format("; {}: {} weights off 1 by over 0.01 (the furthest {:.4f}, noise {:.4f}), {} lights not the weight x the light on the real colour (the furthest {:.4f} of it)",
+                            (area == SLM) ? "slm" : "skin", now.uneven[area], now.worst[area], now.noise[area], now.miscoloured[area], now.most[area]);
+      }
+      std::printf("%s 43 %s%s\n", passed ? "PASS" : "FAIL", row.name, said.c_str());
+      failures += passed ? 0 : 1;
+    }
+    tile_lists = kept_lists;
+    light_size = 0.1f;
+    listed_first = 0;
+    fill(positions_texture.Get(), positions.data(), 16);
+    fill(last_positions_texture.Get(), last_positions.data(), 16);
+    fill(surface_texture.Get(), surface.data(), 16);
+    fill(previous_surface_texture.Get(), surface.data(), 16);
+    fill(sun_texture.Get(), sun.data(), 16);
+    CHECK(execute());
+  }
+  if (only == "43") {
+    std::printf(failures == 0 ? "ALL PASSED (parts 0 and 43 alone)\n" : "FAILED (parts 0 and 43 alone)\n");
+    return failures == 0 ? 0 : 1;
+  }
+
   // 39. NRD's history confidence. It and parts 40 and 41 stand here, before the others, so that TW_RT_DI_ONLY can leave after them; what they change goes back.
   if (only != "41" && only != "rest") {
     constexpr uint32_t SIDE = 512;
