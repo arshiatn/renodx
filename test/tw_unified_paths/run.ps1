@@ -663,6 +663,15 @@ $mutants = @(
      Edit = '&& runtime.settings.reflection_squared_lobe && (runtime.settings.reflection_material || tw_unified_mutant == 265))' }
   @{ N = 266; Gate = 40; File = 'rt_scene.hpp'; What = 'the tester''s limit left out'; Anchor = '((sliders.reflection_limit_test > 0.f) ?'
      Edit = '((sliders.reflection_limit_test > 0.f && tw_unified_mutant != 266) ?' }
+  # Gate 41: Attila 64's program alone (Hit Materials' row). 247's edit makes its 5 s 60 ms in every copy: a gate runs once a fault.
+  @{ N = 246; Gate = 41; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the materials'' row where nothing reads them'; Anchor = 'const auto more_hits = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && ('
+     Edit = 'const auto more_hits = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (tw_unified_mutant == 246 || ' }
+  @{ N = 247; Gate = 41; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note at once'; Anchor = 'now - since >= std::chrono::seconds(5)'
+     Edit = 'now - since >= std::chrono::milliseconds(tw_unified_mutant == 247 ? 0 : 60)' }
+  @{ N = 248; Gate = 41; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the leaves'' light without the materials'; Anchor = '{ return *b.rays_hit_materials != 0.f && more_hits(); }'
+     Edit = '{ return (tw_unified_mutant == 248 || *b.rays_hit_materials != 0.f) && more_hits(); }' }
+  @{ N = 249; Gate = 41; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note with the row off'; Anchor = 'const bool refused = *b.rays_hit_materials != 0.f && dlaa_bridge::RefusesHitMaterials();'
+     Edit = 'const bool refused = (tw_unified_mutant == 249 || *b.rays_hit_materials != 0.f) && dlaa_bridge::RefusesHitMaterials();' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt', 'more_aa', 'more_gi'

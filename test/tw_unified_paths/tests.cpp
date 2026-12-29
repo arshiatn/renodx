@@ -84,6 +84,8 @@
 // T29 (Attila 64) That row and the ones it takes over on the page.
 // T36 (Attila 64) Reflections on Rough Surfaces: its row on the page, away where the paths bring the shine; the limit in both requests by the row's step,
 //    the tester's row over it, none in either under the unified form; the bounce's only behind whole reflections and not at the game's look.
+// T35 (Attila 64) Hit Materials' row: beside what reads them (a traced Light Bounce or ray-traced reflections, whatever the shadows are), its
+//    note only behind 5 s of the helper's refusal, Light Through Leaves only while they are on. (Own test: our page.)
 // T31 Every form of the Light Bounce's paths and the reflections' rays ask for the smoke, ReSTIR PT running or not, from their first frame on:
 //    over the helper's own lines (run.ps1 cuts them out of rt_d3d12.hpp). The light without rays asks for none.
 // T32 Each of ReSTIR PT's kernels that build.ps1 says traces has its build for a scene with micromaps in the helper's list, the others none.
@@ -928,6 +930,7 @@ struct PageRows {
   float hierarchical = 0.f;
   float lights_in_bounce = 0.f;
   float light_ratio = 0.f;
+  float hit_materials = 0.f;
   std::vector<renodx::utils::settings::Setting*> settings;
   page::Bindings bindings;
 };
@@ -962,6 +965,7 @@ static PageRows& Page(bool with_river_mirror = true, bool fresh = false) {
     bindings.torch_di = true;
     bindings.unified = true;
     bindings.river_mirror = with_river_mirror;
+    bindings.rays_hit_materials = (ATTILA64 ? &rows.hit_materials : nullptr);
     bindings.every_row = false;
     page::Apply(&rows.settings, bindings);
     renodx::utils::settings::settings = &rows.settings;
@@ -1595,6 +1599,61 @@ static bool RiverMirror(Scene* scene) {
   *row->binding = 0.f;
   renodx::utils::settings::settings = &Page().settings;
   return true;
+}
+
+static bool HitMaterialRows(Scene* /*scene*/) {
+  PageRows& rows = Page(true, true);
+  renodx::utils::settings::settings = &rows.settings;
+  const auto find = [&](auto by, const char* text) {
+    const auto found = std::ranges::find_if(rows.settings, [&](const auto* setting) { return (setting->*by).starts_with(text); });
+    return (found == rows.settings.end()) ? nullptr : *found;
+  };
+  using renodx::utils::settings::Setting;
+  auto* const row = find(&Setting::key, "RayTracedHitMaterials");
+  auto* const leaves = find(&Setting::key, "RayTracedLeafLight");
+  auto* const note = find(&Setting::label, "Hit Materials can't run now");
+  auto* const river = find(&Setting::key, "RayTracedRiverMirror");
+  EXPECT(row != nullptr && leaves != nullptr && note != nullptr && river != nullptr);
+  EXPECT(row->default_value == 0.f && row->labels.size() == 2 && row->section == river->section && leaves->section == river->section && note->section == river->section);
+  auto& room = bridge_api::bridge.shared->rt_room;
+  const uint32_t room_before = room;
+  tw_more_options_open = true;
+  const auto passes = [&] {
+    // What reads them shows the row, the shadows' method does not.
+    for (const int shadows : {page::SHADOW_GAME, page::SHADOW_RAYS}) {
+      page::ChooseShadows(shadows);
+      for (const float reflections : {0.f, 1.f}) {
+        rows.rays.reflections = reflections;
+        for (const int bounce : {page::GI_OFF, page::GI_RAYS, page::GI_PATHS, page::GI_UNIFIED}) {
+          page::ChooseGi(rows.bindings, bounce);
+          const bool read = reflections != 0.f || bounce != page::GI_OFF;
+          for (const float on : {0.f, 1.f}) {
+            *row->binding = on;
+            EXPECT(rows.hit_materials == on && row->is_visible() == read && leaves->is_visible() == (read && on != 0.f) && !note->is_visible());
+          }
+        }
+      }
+    }
+    // Refused: not at once, then for as long as it lasts, and only with the row on. (run.ps1 makes the 5 s 60 ms here.)
+    room = room_before | bridge_api::RT_ROOM_NO_MATERIALS;
+    EXPECT(!note->is_visible());
+    Sleep(120);
+    EXPECT(note->is_visible());
+    *row->binding = 0.f;
+    EXPECT(!note->is_visible());
+    *row->binding = 1.f;
+    EXPECT(!note->is_visible());
+    Sleep(120);
+    EXPECT(note->is_visible());
+    room = room_before;
+    EXPECT(!note->is_visible());
+    return true;
+  };
+  const bool passed = passes();
+  room = room_before;
+  tw_more_options_open = false;
+  renodx::utils::settings::settings = &Page().settings;
+  return passed;
 }
 
 static bool AoRows(Scene* /*scene*/) {
@@ -3961,7 +4020,7 @@ static bool MicromapBuilds(Scene* /*scene*/) {
   return true;
 }
 
-static constexpr std::array<Gate, 41> GATES = {{
+static constexpr std::array<Gate, 42> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -4003,6 +4062,7 @@ static constexpr std::array<Gate, 41> GATES = {{
     {"T33 the game's fog in NVIDIA's", SkyInFog, ATTILA64},
     {"T34 the trace behind the game's decals", TracePlace},
     {"T36 the limit for reflection rays", ShineLimit, ATTILA64},
+    {"T35 Hit Materials' row", HitMaterialRows, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
