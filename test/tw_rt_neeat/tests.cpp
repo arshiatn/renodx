@@ -421,8 +421,9 @@ void PartHost(const Paths& paths) {
   Report(!right(alight, 300, 4096, 128, 4524, 250) && !right(after, 280, 0, 0, 4524, 4524), "1 fault all_lights_for_the_last_torches");
   const std::string burning_steps = names(alight.early);
   const std::string after_steps = names(after.early);
-  Report((burning_steps.find("ComputeWeights 1x1; | ProcessClusters 2x1; | ProcessFeedbackHistoryP0") != std::string::npos) && (burning_steps.find("ResetLightProxyCounters 71x1") != std::string::npos) && (burning_steps.find("ComputeProxyCounts 71x1") != std::string::npos)
-             && !(after_steps.find("ProcessClusters") != std::string::npos) && (after_steps.find("ResetPastToCurrentHistory 71x1") != std::string::npos) && (after_steps.find("ComputeProxyCounts 5x1") != std::string::npos),
+  // Groups of 128 lights, 4,524 of them (LightsBaker.hlsl LLB_NUM_COMPUTE_THREADS), then 280.
+  Report((burning_steps.find("ComputeWeights 2x1; | ProcessClusters 1x1; | ProcessFeedbackHistoryP0") != std::string::npos) && (burning_steps.find("ResetLightProxyCounters 36x1") != std::string::npos) && (burning_steps.find("ComputeProxyCounts 36x1") != std::string::npos)
+             && !(after_steps.find("ProcessClusters") != std::string::npos) && (after_steps.find("ResetPastToCurrentHistory 36x1") != std::string::npos) && (after_steps.find("ComputeProxyCounts 3x1") != std::string::npos),
          "1 the steps with fires: " + burning_steps);
   Report(NeeatLightRoom(32768, 32768) == 32768 && NeeatLightRoom(32768, 32769) == 65536 && NeeatLightRoom(131072, 5) == 131072 && NeeatLightRoom(32768, NEEAT_MAX_LIGHTS) == NEEAT_MAX_LIGHTS, "1 the lights' room doubles and never shrinks");
   const auto sized = [&fresh](uint64_t trace, uint32_t list_size) { return fresh.Begin(ViewOf(trace, 300, 100, 300), {.list_size = list_size}); };
@@ -500,7 +501,9 @@ void PartHost(const Paths& paths) {
       Rule{"the list passes too", "rt_neeat_d3d12.hpp",
            "            pipeline = sized_pipelines_[list_size_ - 1][sized - passes.begin()].Get();\n", ""},
       Rule{"the lists' numbers are made for it", "rt_d3d12.hpp",
-           "neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize()});", "neeat_.state.Begin(view, NeeatSettings{});"},
+           "neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize(), .light_room = neeat_.LightRoom()});", "neeat_.state.Begin(view, NeeatSettings{.light_room = neeat_.LightRoom()});"},
+      Rule{"the weights' halves stand where its buffers have them", "rt_d3d12.hpp",
+           "neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize(), .light_room = neeat_.LightRoom()});", "neeat_.state.Begin(view, NeeatSettings{.list_size = neeat_.ListSize()});"},
       Rule{"a change of it has no last list", "rt_d3d12.hpp",
            "neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height, neeat_.ListSize())", "neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height, 0)"},
       Rule{"NVIDIA's settings before ours can not compile", "rt_neeat.hlsli",
