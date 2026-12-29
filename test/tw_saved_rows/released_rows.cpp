@@ -108,6 +108,7 @@ struct Row {
   std::vector<float> released;  // the released defaults and the released RT/PT preset's values
   float now;                    // this version's default
   float own;                    // a value only a player sets
+  bool gone = false;            // the released step is no step any more: saved again, it is the last step left, `own`
 };
 
 int main() {
@@ -126,7 +127,7 @@ int main() {
       {.key = "RayTracedLightBounceResolution", .released = {1.f}, .now = 0.f, .own = 2.f},
       {.key = "PathTracingBounces", .released = {2.f}, .now = 1.f, .own = 1.f},  // the row ends at 4
       {.key = "RayTracedSheetsUnselfed", .released = {0.f}, .now = 1.f, .own = 1.f},
-      {.key = "RayTracedReflectionReuse", .released = {2.f}, .now = 0.f, .own = 1.f},
+      {.key = "RayTracedReflectionReuse", .released = {2.f}, .now = 0.f, .own = 1.f, .gone = true},
   };
   const std::string global = settings::global_name;
   const std::array<std::string, 3> presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
@@ -149,7 +150,7 @@ int main() {
       check(stands(1, row.key, row.own), key + std::to_string(row.own) + ": the player's own stays");
       save(0, row.key, released);
       Start();
-      check(stands(0, row.key, released), key + std::to_string(released) + ", chosen after the update: stays");
+      check(stands(0, row.key, row.gone ? row.own : released), key + std::to_string(released) + (row.gone ? ", saved after the update: the last step" : ", chosen after the update: stays"));
     }
   }
   // Ray Reconstruction, saved in the released list (Off, NVIDIA's, D, E, F): Off, the old default, goes on, F stays F; an Off chosen after
