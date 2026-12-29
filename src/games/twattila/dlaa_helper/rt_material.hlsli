@@ -861,8 +861,9 @@ MaterialSurface MaterialConvert(float3 diffuse, float kept, float3 specular, flo
   surface.f0 = specular;
   // One colour for who takes no shine (plain slots, the light cache): glTF's own conversion (babylon.pbrUtilities.js ConvertToMetallicRoughness,
   // MIT, Copyright (c) 2016-2017 Gary Hsu), with the brackets that Donut's copy of it lost [NV: scene_material.hlsli:106-117]. A half metal's
-  // shine is in it. [OURS OP-666: an F0 under MATERIAL_DIELECTRIC is itself, as in NVIDIA's lobes (nvpro_core2 bsdf_functions.h.slang:312, :340), where
-  // glTF's colour is always over 0.96: nobody takes that off a plain colour again. Its shine is not in it.]
+  // shine is in it. An F0 under MATERIAL_DIELECTRIC is itself and its shine not in the colour, by glTF's newer conversion (KHR_materials_specular,
+  // "Specular-glossiness materials"; its lobes: [NV: nvpro_core2 bsdf_functions.h.slang:312, :340]). [OURS OP-666: the two are joined at 0.04,
+  // where both divide by 0.96: the newer one alone leaves a half metal's shine out of the one colour.]
   surface.metalness = MaterialMetalness(MaterialBrightness(diffuse) * kept, MaterialBrightness(specular));
   const float3 from_diffuse = diffuse * (matte / max(1.f - surface.metalness, EPSILON));
   const float3 from_specular = (specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness)) / max(surface.metalness, EPSILON);

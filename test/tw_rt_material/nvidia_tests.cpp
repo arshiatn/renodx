@@ -122,7 +122,7 @@ void CheckConversion(Runner* runner, const std::string& root) {
   Check(columns[11].largest > 0.05, std::format("C3 control, by the matte colour without the energy taken off: {:.2f} off", columns[11].largest));
   Check(std::max(columns[12].largest, columns[13].largest) <= BACK_BAR,
         std::format("C4 {} greys of any metalness by Donut's own way to specular-gloss and back by ours: base colour {:.1e}, metalness {:.1e} off", ITEMS, columns[12].largest, columns[13].largest));
-  Check(columns[14].largest <= BAR, std::format("C5 half metals with a coloured shine and a reflectance of 0.5, the one colour and the metalness: {:.1e} off", columns[14].largest));
+  Check(columns[14].largest <= BAR, std::format("C5 half metals with a coloured shine and a reflectance of 0.5, the one colour and the metalness, and skin's one colour: {:.1e} off", columns[14].largest));
   Check(columns[15].largest > 0.05, std::format("C5 control, by the weight 1 - the largest F0: {:.2f} off", columns[15].largest));
   struct PlantedFault {
     std::string name;
@@ -131,7 +131,7 @@ void CheckConversion(Runner* runner, const std::string& root) {
     std::vector<std::pair<size_t, double>> seen_by;  // the numbers that must be over their bar
   };
   const std::vector<PlantedFault> faults = {
-      {"brackets_out", "(specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness)) / max(", "specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness) / max(", {{0, BAR}, {8, BAR}, {12, BACK_BAR}}},
+      {"brackets_out", "(specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness)) / max(", "specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness) / max(", {{0, BAR}, {8, BAR}, {12, BACK_BAR}, {14, BAR}}},
       {"f0_over_the_metalness", "  surface.roughness = GlossRoughness(gloss);", "  surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness); surface.roughness = GlossRoughness(gloss);", {{3, BAR}, {5, BAR}}},
       {"always_over_096", "(1.f - min(max(specular.r, max(specular.g, specular.b)), MATERIAL_DIELECTRIC))", "(1.f - MATERIAL_DIELECTRIC)", {{0, BAR}, {2, BAR}, {5, BAR}}},
   };

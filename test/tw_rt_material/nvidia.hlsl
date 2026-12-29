@@ -149,7 +149,9 @@ void Convert(uint3 id : SV_DispatchThreadID) {
   const MaterialSurface coloured = MaterialSurfaceOf(MATERIAL_KIND_RIGID, decoded);
   const MaterialSurface nvidia_coloured = NvidiaSurface(diffuse * (0.5f / (1.f - 0.5f * strength)), 0.5f * specular, gloss);
   const bool half_metal = 0.5f * strength >= 0.04f;
-  test_results[at + 14u] = half_metal ? max(Largest(coloured.base_colour, nvidia_coloured.base_colour), abs(coloured.metalness - nvidia_coloured.metalness)) : 0.f;
+  // Skin keeps its colour whole beside a grey F0 of 0.5: glTF's line of that matte light.
+  const float skin_off = Largest(MaterialSurfaceOf(MATERIAL_KIND_UNIT | MATERIAL_SKIN, decoded).base_colour, NvidiaSurface(2.f * diffuse, 0.5f, gloss).base_colour);
+  test_results[at + 14u] = max(skin_off, half_metal ? max(Largest(coloured.base_colour, nvidia_coloured.base_colour), abs(coloured.metalness - nvidia_coloured.metalness)) : 0.f);
   test_results[at + 15u] = half_metal ? Largest(MaterialConvert(diffuse, 1.f - 0.5f * strength, 0.5f * specular, gloss_read).base_colour, nvidia_coloured.base_colour) : 0.f;
 }
 
