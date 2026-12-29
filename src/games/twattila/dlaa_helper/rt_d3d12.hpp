@@ -10437,10 +10437,10 @@ class RtScene12 {
           if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_ || bounce_field != ((gi_field_ != 0) ? 3 - gi_field_ : 0)))) {
             constants.flags &= ~PATH_REUSE_HISTORY;
           }
-          gi_ambient_ = gi_ambient;
 #if defined(RENODX_NRD)
           bounce_sheets = gi_ambient && (constants.flags & PATH_GUIDES) != 0;  // no direction for NRD with the older reuse (nrd_direction_written_)
 #endif
+          gi_ambient_ = gi_ambient;
         }
 #if defined(RENODX_NRD)
         // NRD Exact Light: where NRD cleans what these passes make, with the ray-traced bias correction (Basic keeps its weights and filter).

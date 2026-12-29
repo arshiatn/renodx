@@ -14,7 +14,7 @@
 // H-3 the first ray's cone: the density and the share of the side it left on.
 // H-4 ReSTIR GI's moved history (gi_history_moved): it is asked with today's share and today's place behind.
 // H-5 without a sheet in the picture every stored number has the bits of the other tree's.
-// H-6 cloth through NRD's finish, by those directions: the light as NRD holds it, not her resolve of it, which knows one side of a surface.
+// H-6 why cloth goes without NVIDIA's resolve: the light as NRD holds it is right, her resolve of it by those directions, worked out here, is not. The finish itself: test\tw_nrd_front part 11.
 // The planted faults stand beside what they must miss, by three times its limit.
 
 #pragma once
@@ -417,7 +417,7 @@ class SheetHybridTest : private SheetTest {
   // resolve [NV: NRD.hlsli NRD_SG_ResolveDiffuse]. From below, where most light comes from behind, that resolve left on for cloth must be
   // three times as far off.
   void ShowsClothUnresolved(const Light& at) const {
-    const std::string title = TitleOf("H-6 cloth through NRD's finish", at);
+    const std::string title = TitleOf("H-6 cloth's light as NRD holds it", at);
     Picture picture(gpu_, repository_, include_);
     if (!HangLight(&picture, at)) return Check(false, title + ": the scene");
     const Kept kept = Bind(&picture);

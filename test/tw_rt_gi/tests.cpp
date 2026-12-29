@@ -701,7 +701,7 @@ int main(int argc, char** argv) {
       return std::ranges::all_of(texts, [&](const char* text) { return (at = host.find(text, at)) != std::string::npos; });
     };
     // The history's flag is taken away, and the ambient's state kept, inside the bounce's own requests.
-    const bool own_requests = in_order({"const bool gi_rtxdi = reuse", "\n        if (path_traced) {", "constants.flags &= ~PATH_REUSE_HISTORY;", "gi_ambient_ = gi_ambient;\r\n        }\r\n"});
+    const bool own_requests = in_order({"const bool gi_rtxdi = reuse", "\n        if (path_traced) {", "constants.flags &= ~PATH_REUSE_HISTORY;", "bounce_sheets = gi_ambient && (constants.flags & PATH_GUIDES) != 0;", "gi_ambient_ = gi_ambient;\r\n        }\r\n"});
     std::printf("   the bounce's requests alone decide on its history: %s\n", own_requests ? "yes" : "NO");
     const bool ordered = in_order({"bool EnsureGi(", "if (!WaitFor(own_value_)) return false;", "gi_reservoirs_.Reset();", "surfaces || Texture(", "UploadNeighborOffsets(list, gi_offsets_.Get()",
                                    "CreateUnorderedAccessView(gi_reservoirs_.Get()"})
