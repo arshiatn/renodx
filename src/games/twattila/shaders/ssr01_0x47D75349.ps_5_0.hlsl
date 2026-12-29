@@ -155,6 +155,7 @@ void main(
   r0.y = 1 + -r1.w;
   r5.w = max(0, r5.y);
 #ifdef RENODX_ATTILA_REFLECT
+  const float n_dot_v = dot(r3.xyw, r1.xyz);
   const bool filtered_sky = RtFilteredSky((uint)r2.y, g_flags);
   r1.xyz = float3(0,0,0);
   [branch]
@@ -222,6 +223,10 @@ void main(
 #endif
   // For the second blur (reflections_blur_y): this pass's factor without its occlusion, and whether the chain counts here.
   if (SsrNvidiaBound()) o2 = float2(r1.w, rt_reflected ? 0.f : 1.f);
+#ifdef RENODX_ATTILA_REFLECT
+  const bool nvidia_shine = RtNvidiaShine((uint)r2.y, g_flags);
+  if (nvidia_shine) o2 = float2(n_dot_v, r2.x);
+#endif
   r2.x = cmp(0 < r1.w);
   if (r2.x != 0 && !rt_reflected && !SsrNvidiaBound()) {
     r2.x = g_depth_falloff_range.y + -r3.z;
@@ -385,6 +390,9 @@ void main(
     r0.z = 1;
   }
   o1.y = r0.z * r1.w;
+#ifdef RENODX_ATTILA_REFLECT
+  if (nvidia_shine) o1.y = r0.z;
+#endif
   r0.z = g_blur_radius_multiplier.x + g_blur_radius_multiplier.y;
   r0.y = r0.y * r0.z;
   r0.x = saturate(r0.y / r0.x);

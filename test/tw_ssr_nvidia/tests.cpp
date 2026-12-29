@@ -64,6 +64,17 @@
 // without the rays (S11); the depth of another pixel, the map at its sharpest, the occlusion at the middle or the first pixel of its 2 x 2, without the
 // render share, without a sampler (S12). In the host (sky_host --planted <name>): plain_levels (S3),
 // no_build, same_cube, slot_left, update_unasked, built_left (S8), buffers_left (P11).
+// NVIDIA's strength in place of the game's factor (Shine on Rough Surfaces, R-2757, R-2839; shine.hpp, whose first lines name NVIDIA's rooms looked at):
+// N1 the table of a and b, 64 x 64: every texel within 0.002 of a mean of 1,024 draws reckoned on the processor in doubles, within 0.001 of NVIDIA's own
+//    program on this card (reference.py: the root of its half vector kept at 0 or above; as it is, its narrowest lobes lose draws: told, not judged).
+// N2 land under a sky and a map of 1, reflectance 0.01, 0.04 and 0.6 of a colour, 16 roughnesses, both sizes: every pixel = the strength in closed form x
+//    the game's occlusion within 1 %. N3 the same under a picture of 1 the method is sure of, without the occlusion (AMD's method: N2 in tw_ssr_amd).
+// N4 Game's Look: every bit of the picture as with the shaders without the strength, water and land, both sizes. At NVIDIA no bit of water changes but for
+//    what its rays met.
+// N5 as P9, at a hit of roughness 0.7 and reflectance 0.8: her strength there within 3e-3 on 99.9 %; a hit on water: the same bits as at Game's Look.
+// N6 the host: the table made once and only when asked for; refused: the game's march, one log line, there again in the 60th frame; P11 with its bit.
+// Planted there: a and b changed round, the table read at roughness squared (N1 to N3, N5), the masking by the roughness, the lobe as wide as it (N1), the
+// game's factor (N2, N5), the game's factor left in the pass, the many bounces left out, b whole under an F0 of 0.02 (N2), the occlusion on what the ray met (N3).
 // The game's haze between a surface and what its ray met (R-2893: ssr_haze.hlsli, battle_fog.hpp), on a mirror floor before a wall 60 m away in
 // a light of 1, the truth in doubles from the exact mirror (haze.hpp, whose first lines name NVIDIA's rooms looked at):
 // F1 the light with the haze over the light without = what the haze leaves + its own, in every channel within 0.4 % (half size 0.8 %) on
@@ -99,6 +110,7 @@
 
 #include "./haze.hpp"
 #include "./pass.hpp"
+#include "./shine.hpp"
 #include "./sky.hpp"
 
 namespace {
@@ -112,6 +124,7 @@ struct Shine {
   ID3D11ShaderResourceView* stencil = nullptr;
   ID3D11Buffer* lighting = nullptr;
   ID3D11Buffer* parameters = nullptr;
+  ID3D11ShaderResourceView* table = nullptr;  // NVIDIA's strength in place of the game's factor
 };
 
 // The add-on's march shader alone, into 32-bit textures; `shader`: ours or a changed one.
@@ -120,11 +133,12 @@ void March(const Scene& scene, ID3D11ComputeShader* shader, bool half_size, uint
   const auto view = scene.shot.view;
   const UINT by = half_size ? 2 : 1;
   const nv::internal::MarchSettings settings = {.view_size = view, .chain_size = {(view[0] + by - 1) / by, (view[1] + by - 1) / by},
-                                                .buffers_scale = 1.f / by, .frame = frame, .steps = 512, .top_level = 11};
+                                                .buffers_scale = 1.f / by, .frame = frame, .steps = 512, .top_level = 11,
+                                                .nvidia_shine = (shine.table != nullptr) ? 1u : 0u};
   context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
   Dispatch(shader, {scene.camera.Get(), Constants(settings).Get(), shine.lighting, shine.parameters},
            {scene.normal.srv.Get(), nv::internal::runtime.objects.pyramid.view.Get(), scene.light.srv.Get(), scene.material.srv.Get(),
-            shine.colour, shine.environment, shine.terrain, shine.stencil, haze.numbers.Get(), haze.sky.Get()},
+            shine.colour, shine.environment, shine.terrain, shine.stencil, haze.numbers.Get(), haze.sky.Get(), shine.table},
            {light.uav.Get(), length.uav.Get()}, settings.chain_size[0], settings.chain_size[1]);
 }
 
@@ -556,8 +570,8 @@ void TestBlurs() {
           if (taken) result.finalize_callback(command, nullptr);
           ComPtr<ID3D11PixelShader> bound;
           context->PSGetShader(bound.GetAddressOf(), nullptr, nullptr);
-          std::array<ID3D11ShaderResourceView*, 7> left = {};
-          context->PSGetShaderResources(47, 7, left.data());
+          std::array<ID3D11ShaderResourceView*, 8> left = {};
+          context->PSGetShaderResources(47, 8, left.data());
           std::array<ComPtr<ID3D11ShaderResourceView>, 2> occlusions;
           context->PSGetShaderResources(46, 1, occlusions[0].GetAddressOf());
           context->PSGetShaderResources(55, 1, occlusions[1].GetAddressOf());
@@ -685,11 +699,10 @@ void TestBlurs() {
         objects.game_blurs[second] = Pixel(planted->GetBufferPointer(), planted->GetBufferSize());
         judge(true, ", the pass's occlusion on the reflection");
         const std::string call = half_size ? "SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w, material)"
-                                           : "SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(pixel).w, gbuffer_channel_3_sampler.Load(pixel).w)";
+                                           : "SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(pixel).w, material)";
         const std::string gloss = half_size ? "gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w" : "gbuffer_channel_1_sampler.Load(pixel).w";
-        const std::string marks = half_size ? "material" : "gbuffer_channel_3_sampler.Load(pixel).w";
         const auto decoded = Compile(half_size ? "src/games/twattila/shaders/reflections_blur_y_half_0x81D33CEF.ps_4_0.hlsl" : "src/games/twattila/shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl",
-                                     "ps_4_0", {{call, "(SsrNvidiaWater(" + marks + ") ? SSR_NVIDIA_WATER_ROUGHNESS : (1.f - " + gloss + "))"}});
+                                     "ps_4_0", {{call, "(SsrNvidiaWater(material) ? SSR_NVIDIA_WATER_ROUGHNESS : (1.f - " + gloss + "))"}});
         objects.game_blurs[second] = Pixel(decoded->GetBufferPointer(), decoded->GetBufferSize());
         judge(true, ", the gloss as the G-buffer holds it");
         objects.game_blurs[second] = ours;
@@ -958,7 +971,7 @@ void TestShadersRefused() {
 
 // P11: one frame's reflection pass and its two blurs; true: everything bound as `words` and the scene say, and back.
 bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method drawn, bool rays, bool hold, uint32_t form, const std::array<uint32_t, 4>& words) {
-  nv::Update(drawn, 1.f);
+  nv::Update(drawn, 1.f, {}, (words[1] & 4u) != 0u);
   const Surface light = MakeSurface(8, 8, DXGI_FORMAT_R16G16B16A16_FLOAT, 0);
   const ComPtr<ID3D11Buffer> rays_flags = Constants(std::array<uint32_t, 4>{words[0], 3u, 0u, 0u});
   const Surface traced = MakeSurface(8, 8, DXGI_FORMAT_R8_UNORM, 0);  // the rays' occlusion
@@ -980,11 +993,11 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
   // The game's own things in our slots.
   const Surface other = MakeSurface(8, 8, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
   const ComPtr<ID3D11Buffer> games = Constants(std::array<uint32_t, 4>{});
-  std::array<ID3D11ShaderResourceView*, 7> own = {};
+  std::array<ID3D11ShaderResourceView*, 8> own = {};
   own.fill(other.srv.Get());
   const auto bound = [&] {
-    std::array<ComPtr<ID3D11ShaderResourceView>, 7> views;
-    for (UINT slot = 0; slot < 7; ++slot) context->PSGetShaderResources(47 + slot, 1, views[slot].GetAddressOf());
+    std::array<ComPtr<ID3D11ShaderResourceView>, 8> views;
+    for (UINT slot = 0; slot < 8; ++slot) context->PSGetShaderResources(47 + slot, 1, views[slot].GetAddressOf());
     return views;
   };
   const auto occlusions_bound = [&] {
@@ -1015,7 +1028,7 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
     bool as_said = true;
     for (const size_t index : {size_t{0}, half_size ? size_t{2} : size_t{1}}) {
       context->PSSetShader(game_shader.Get(), nullptr, 0);
-      context->PSSetShaderResources(47, 7, own.data());
+      context->PSSetShaderResources(47, 8, own.data());
       for (const UINT slot : {46u, 55u}) context->PSSetShaderResources(slot, 1, other.srv.GetAddressOf());
       context->PSSetSamplers(8, 1, point_clamp.GetAddressOf());
       for (const UINT slot : {10u, 11u, 12u}) context->PSSetConstantBuffers(slot, 1, games.GetAddressOf());
@@ -1037,6 +1050,7 @@ bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method 
                   && (views[2] != nullptr) == (drawn != nv::Method::GAME)
                   && (views[5] != nullptr && views[5] == twattila::sky_filter::internal::state.filtered.view) == (drawn != nv::Method::GAME)
                   && views[6].Get() == ((drawn != nv::Method::GAME) ? white.Get() : nullptr)
+                  && ((words[1] & 4u) == 0u || (views[7] != nullptr && views[7] == objects.shine_table.view))
                   && occlusions_bound() == ((drawn != nv::Method::GAME) ? std::array{traced.srv, white} : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{})
                   && (buffer_bound(11) != nullptr && buffer_bound(11) != games) == (drawn != nv::Method::GAME)
                   && buffer_bound(12) == ((drawn != nv::Method::GAME) ? pass.constants : ComPtr<ID3D11Buffer>{});
@@ -1077,6 +1091,14 @@ void TestBound() {
       without[0] = 0;
       without[1] = 0;
       Bar(RaysBound(scene, pass, half_size, drawn, false, false, 0, without), false, std::format("P11 {}, no rays, {}: the blurs' bindings", size, method_name(drawn)));
+      if (chain) {
+        for (const bool rays : {false, true}) {
+          const uint32_t form = rays ? words[1] : without[1];
+          const std::array<uint32_t, 4> strength = {0u, form | 4u, words[2], words[3]};
+          Bar(RaysBound(scene, pass, half_size, drawn, rays, rays, form, strength), false,
+              std::format("P11 N6 {}, {}, {}, NVIDIA's strength: the blurs' bindings, its table and its bit", size, rays ? "whole rays" : "no rays", method_name(drawn)));
+        }
+      }
       Bar(RaysBound(scene, pass, half_size, drawn, true, chain, chain ? 0 : 3, words), true,
           std::format("P11 {}, {}: {}", size, method_name(drawn), chain ? "the rays' form left 0" : "the rays not held"));
     }
@@ -1213,18 +1235,22 @@ void TestNearHits() {
   }
 }
 
-void TestShine() {
+// `nvidia`: N5, her strength at the hit in place of the game's factor (P9).
+void TestShine(bool nvidia) {
   // A mirror floor before a wall, turned: the wall seen flat, where the pass's factor rises.
-  const Shot shot = {.name = "shine", .kind = 2, .eye = {0.f, 10.f, 0.f}, .yaw = 60.f, .pitch = 5.f, .roughness = 0.1f};
+  const Shot shot = {.name = "shine", .kind = 2, .eye = {0.f, 10.f, 0.f}, .yaw = 60.f, .pitch = 5.f, .roughness = nvidia ? 0.7f : 0.1f};
   const Scene scene = MakeScene(shot);
   const Pass pass = MakePass(scene, false);
+  nvidia_shine = nvidia;
   NewFrame();
   DrawReflections(scene, pass, false);
   Unbind();
-  constexpr std::array<float, 4> REFLECTANCE = {0.f, 0.f, 0.f, 0.005f};
+  nvidia_shine = false;
+  auto* const table = nvidia ? nv::internal::runtime.objects.shine_table.view.Get() : nullptr;
+  const std::array<float, 4> reflectance = {0.f, 0.f, 0.f, nvidia ? 0.8f : 0.005f};
   constexpr std::array<float, 4> SPECULAR = {0.25f, 0.5f, 0.75f, 0.f};
   constexpr std::array<double, 3> CUBE = {0.4, 0.6, 0.9};  // MakeShared
-  const Surface colour = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, REFLECTANCE);
+  const Surface colour = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, reflectance);
   Scene shiny = scene;
   shiny.light = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, std::array<float, 4>{1.f, 1.f, 1.f, 1.f});
   shiny.material = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, SPECULAR);
@@ -1234,22 +1260,33 @@ void TestShine() {
   const Surface length = Storage(W, H, DXGI_FORMAT_R32G32_FLOAT);
   const std::pair<std::string, std::string> mirror = {"HalfVector(to_eye, normal, max(roughness * roughness, 1e-3f), random)", "normal"};
   const auto shader = Compute(Compile(MARCH, "cs_5_0", {mirror}));
-  const auto grey = Compute(Compile(MARCH, "cs_5_0", {mirror, {"* hit_material.rgb;", "* 1.f;"}}));
-  const auto sharp = Compute(Compile(MARCH, "cs_5_0", {mirror, {"hit_place, SsrNvidiaRoughness(hit_normal_gloss.w, hit_material.w))", "hit_place, 0.f)"}}));
+  const auto grey = Compute(Compile(MARCH, "cs_5_0", {mirror, {"-direction_world) * hit_material.rgb;", "-direction_world);"}}));
+  const auto sharp = Compute(Compile(MARCH, "cs_5_0", {mirror, {"hit_place, hit_roughness)", "hit_place, 0.f)"}}));
+  const auto games = Compute(Compile(MARCH, "cs_5_0", {mirror, {"g_nvidia_shine != 0u && ", "false && "}}));
+  const std::string read = "float2(saturate(n_dot_v), roughness), 0.f));";
+  const auto turned = Compute(Compile(MARCH, "cs_5_0", {mirror}, ChangedInclude("ssr_nvidia.hlsli", read, "float2(saturate(n_dot_v), roughness), 0.f).yx);")));
+  const auto squared = Compute(Compile(MARCH, "cs_5_0", {mirror}, ChangedInclude("ssr_nvidia.hlsli", read, "float2(saturate(n_dot_v), roughness * roughness), 0.f));")));
   // The sky's level L: 1 + L times the cube's colour.
   auto* const filtered = Filtered(cube.Get());
   Paint(filtered, [&](UINT level) { return Rgba{static_cast<float>(CUBE[0] * (1. + level)), static_cast<float>(CUBE[1] * (1. + level)), static_cast<float>(CUBE[2] * (1. + level)), 0.f}; });
-  const double brightness = 1. + 7. * (1. - StoredGloss(Read<std::array<float, 4>>(scene.normal.srv.Get())[size_t{H / 2} * W + W / 2][3]));
+  const double roughness = 1. - StoredGloss(Read<std::array<float, 4>>(scene.normal.srv.Get())[size_t{H / 2} * W + W / 2][3]);
+  const double brightness = 1. + 7. * roughness;
   const auto run = [&](ID3D11ComputeShader* march, ID3D11ShaderResourceView* stencil) {
     March(shiny, march, false, 0, light, length,
-          {.colour = colour.srv.Get(), .environment = filtered, .terrain = white.Get(), .stencil = stencil, .lighting = lighting.Get(), .parameters = pass.constants.Get()});
+          {.colour = colour.srv.Get(), .environment = filtered, .terrain = white.Get(), .stencil = stencil, .lighting = lighting.Get(), .parameters = pass.constants.Get(), .table = table});
     return Read<std::array<float, 4>>(light.srv.Get());
   };
   const auto bare = run(shader.Get(), nullptr);
   const auto skins = run(shader.Get(), skin.srv.Get());
   const size_t skin_different = static_cast<size_t>(std::ranges::count_if(std::views::iota(size_t{0}, bare.size()), [&](size_t index) { return std::memcmp(&bare[index], &skins[index], sizeof(bare[index])) != 0; }));
   const Matrix view = View(shot);
-  for (const std::pair<const char*, ID3D11ComputeShader*> form : {std::pair{"", shader.Get()}, {", the specular colour left out", grey.Get()}, {", its sky at level 0", sharp.Get()}}) {
+  std::vector<std::pair<const char*, ID3D11ComputeShader*>> forms = {{"", shader.Get()}, {", its sky at level 0", sharp.Get()}};
+  if (nvidia) {
+    forms.insert(forms.end(), {{", the game's factor left there", games.Get()}, {", a and b changed round", turned.Get()}, {", the table read at roughness squared", squared.Get()}});
+  } else {
+    forms.emplace_back(", the specular colour left out", grey.Get());
+  }
+  for (const auto& form : forms) {
     const bool planted = form.second != shader.Get();
     const auto lit = run(form.second, scene.stencil.srv.Get());
     size_t judged = 0;
@@ -1272,8 +1309,11 @@ void TestShine() {
         least = std::min(least, factor);
         most = std::max(most, factor);
         bool close = true;
+        // The wall sees the ray at the cosine it leaves the mirror with.
+        const double f0_green = reflectance[3] * SPECULAR[1];
         for (int k = 0; k < 3; ++k) {
-          const double expected = brightness * CUBE[k] * factor * SPECULAR[k];
+          const double strength = nvidia ? TrueShine(reflectance[3] * SPECULAR[k], f0_green, std::abs(ray[2]) / size, roughness) : (factor * SPECULAR[k]);
+          const double expected = brightness * CUBE[k] * strength;
           // The lit picture is 1, so what a float of 1 leaves of the shine counts too.
           close = close && std::abs(lit[index][k] / static_cast<double>(bare[index][k]) - 1. - expected) <= 3e-3 * expected + 2.5e-7;
         }
@@ -1282,8 +1322,23 @@ void TestShine() {
       }
     }
     Bar(judged > 100000 && most > 10. * least && good >= 0.999 * judged && skin_different == 0, planted,
-        std::format("P9 S6 the shine at {} hits on a wall{}: {:.4f} % as the closed form, its factor {:.4f} to {:.4f}; skin: {} pixels other than without", judged, form.first, 100. * good / std::max<size_t>(judged, 1), least, most, skin_different));
+        std::format("{} the shine at {} hits on a wall{}: {:.4f} % as the closed form, its factor {:.4f} to {:.4f}; skin: {} pixels other than without", nvidia ? "N5" : "P9 S6", judged, form.first, 100. * good / std::max<size_t>(judged, 1), least, most, skin_different));
   }
+  if (!nvidia) {
+    Bar(run(shader.Get(), scene.stencil.srv.Get()) == run(games.Get(), scene.stencil.srv.Get()), false, "N4 Game's Look at a hit: every bit of the march without the strength in it");
+    return;
+  }
+  // A hit on water keeps the game's factor.
+  Scene wet = shiny;
+  std::array<float, 4> marked = SPECULAR;
+  marked[3] = 4.f / 255.f;
+  wet.material = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, marked);
+  const auto of_water = [&](ID3D11ShaderResourceView* with) {
+    March(wet, shader.Get(), false, 0, light, length,
+          {.colour = colour.srv.Get(), .environment = filtered, .terrain = white.Get(), .stencil = scene.stencil.srv.Get(), .lighting = lighting.Get(), .parameters = pass.constants.Get(), .table = with});
+    return Read<std::array<float, 4>>(light.srv.Get());
+  };
+  Bar(of_water(table) == of_water(nullptr), false, "N5 a hit on water: the same bits at NVIDIA and at Game's Look");
 }
 
 const std::pair<std::string, std::string> MIRROR = {"HalfVector(to_eye, normal, max(roughness * roughness, 1e-3f), random)", "normal"};
@@ -1768,6 +1823,10 @@ int main(int argc, char** argv) {
   TestSkySecondSurface();
   TestSkyUnderRays();
   TestSkyHost();
+  TestShineTable();
+  TestShineStrength();
+  TestShineGamesLook();
+  TestShineHost();
   TestHaze();
   TestHazeHost();
   TestPyramid();
@@ -1778,7 +1837,8 @@ int main(int argc, char** argv) {
   TestShadersRefused();
   TestBound();
   TestNearHits();
-  TestShine();
+  TestShine(false);
+  TestShine(true);
   TestDistance(false);
   TestDistance(true);
   std::printf("SSR NVIDIA: %s (%d), device %s, peak private %.2f GB\n", failures == 0 ? "ALL PASSED" : "FAILED", failures,

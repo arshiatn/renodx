@@ -12,6 +12,8 @@ Patches, each found exactly once:
   compiled without the optimizer: what rounding alone moves in it;
   hers_jitter alone: the projection's offset, which she leaves out, in her two projections (in two words she does not read);
   the blur: her cut of the light to 0 .. 1 is at least 0 alone [F4].
+hers_table: her program of the strength's table (BRDFLUTGenerator.hlsl) as it is, its constants a constant buffer; hers_table_kept: the root of its
+  half vector's sine kept at 0 or above (a cosine that rounds to over 1 loses the draw).
 """
 import ctypes
 import re
@@ -51,6 +53,10 @@ geometry = read(SDK + '/Shaders/PathTracer/Utils/Geometry.hlsli')
 brdf = read(DONUT + '/donut/shaders/brdf.hlsli')
 utils = read(DONUT + '/donut/shaders/utils.hlsli')
 buffers = read(SDK + '/Shaders/SampleConstantBuffer.h')
+
+table = read(SDK + '/Lighting/Distant/BRDFLUTGenerator.hlsl')
+table_shader = table[table.index('ConstantBuffer<BRDFLUTConstants>'):table.index('#endif', table.index('ConstantBuffer<BRDFLUTConstants>'))]
+table_shader = once(table_shader, r'ConstantBuffer<BRDFLUTConstants>\s*g_BRDFConst\s*:[^;]*;', 'cbuffer push : register(b0) { BRDFLUTConstants g_BRDFConst; };')
 
 shared = ('#define M_PI 3.14159265358979\n#define K_PI M_PI\n#define SSR_THREADS 8\n#define uint32_t uint\n'
           '#pragma pack_matrix(row_major)\nfloat square(float x) { return x * x; }\n')
@@ -103,6 +109,10 @@ def build(name, text, entry, flags=1 << 15):
     print(name, 'compiled')
 
 
+table_head = ('#define K_2PI 6.28318530717958647693\n' + block(table, 'struct BRDFLUTConstants') + block(noise, 'RadicalInverse_VdC(uint')
+              + block(noise, 'Hammersley(uint'))
+build('hers_table', table_head + table_shader, 'main')
+build('hers_table_kept', table_head + once(table_shader, r'(?<=sinTheta = sqrt)\([^;]*\)', '(saturate(1.0 - cosTheta * cosTheta))'), 'main')
 march_head = shared + block(buffers, 'struct SSRPushConstants')
 build('hers', march_head + march, 'SSRCS')
 aside = once(march, r'(?<=startUV = )[^;]*', 'SSR_ProjectToScreen(rayStart) + 6e-8')

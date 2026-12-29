@@ -254,7 +254,7 @@ struct Sliders {
 #endif
   float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
-  float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts)
+  float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts; the screen's reflections too)
   float reflection_limit = 0.f;     // Reflections on Rough Surfaces: 0 Every Surface, 1 Medium Rough, 2 Smooth Only (REFLECTION_LIMITS)
   float reflection_limit_test = 0.f;  // Reflection Ray Limit (Test), over that row: the linear roughness from which on no surface gets a ray of its own; 0: none
   float reflection_faint = 0.f;     // Skip Faint Reflections (Test): 0 off, 1 RTX Remix's rule, 2 NRD-Sample's share
@@ -4498,7 +4498,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .tooltip = "NVIDIA: dull things shine as real materials do, darker than in the game.\n"
                        "Game's Look: the game's own brightness.",
             .labels = {"NVIDIA", "Game's Look"},
-            .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_enabled = [sliders, aa] {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+              if (ssr_nvidia::Reflects()) return true;  // the screen's reflections take it too
+#endif
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f;
+            },
             .is_visible = internal::WholeReflections,
         },
         new renodx::utils::settings::Setting{

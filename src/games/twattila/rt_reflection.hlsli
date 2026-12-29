@@ -22,7 +22,7 @@ Texture2D<float4> t_rt_reflection : register(t47);
 Texture2D<float> t_rt_specular_occlusion : register(t46);
 cbuffer rt_reflection_flags : register(b10) {
   // x 1: traced from the water's own depth and normal; y bit 1: whole reflections, t47's a the mark, bit 2: the rays' lobe is
-  // GlossRoughness's, Squared Lobe (rt_core.hpp BindReflections; unbound 0). Attila's (ssr_nvidia.hpp): z 1: NVIDIA's
+  // GlossRoughness's, Squared Lobe (rt_core.hpp BindReflections; unbound 0), bit 4: RtNvidiaShine's (ssr_nvidia.hpp). Attila's (ssr_nvidia.hpp): z 1: NVIDIA's
   // screen-space reflections stand in the game's second blur, 2: that blur and the first take their centre alone; w: the full-size chain's last level.
   uint4 rt_reflection_flags;
 };
@@ -78,6 +78,12 @@ bool SsrNvidiaBound() {
 // pass and its blurs ask alike. `material_flags`: the G-buffer's third target's w x 255 (4: water).
 bool RtFilteredSky(uint material_flags, int pass_flags) {
   return SsrNvidiaBound() && (material_flags & 4u) == 0u && (!RtReflectionsBound() || RtWholeBarred(pass_flags));
+}
+
+// Whether such a pixel's reflection takes NVIDIA's strength (ssr_nvidia.hlsli SsrNvidiaShine): the second blur's to lay on. At full size the pass
+// hands it the view's cosine and the reflectance (o2), and its occlusion alone in o1.y.
+bool RtNvidiaShine(uint material_flags, int pass_flags) {
+  return (rt_reflection_flags.y & 4u) != 0u && RtFilteredSky(material_flags, pass_flags);
 }
 
 #include "./water_lobe.hlsli"

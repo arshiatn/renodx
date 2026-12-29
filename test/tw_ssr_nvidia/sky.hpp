@@ -279,7 +279,9 @@ float BandGloss(int band) { return static_cast<float>(ReadGloss(1. - band / 15.)
 
 // A floor and a wall before the sky, in 16 roughnesses side by side; `water`: every surface left of the middle is water.
 Scene SkyScene(bool water = false, std::array<UINT, 2> view = {W, H}, float far_plane = 0.f) {
+  const auto format = std::exchange(normal_format, DXGI_FORMAT_R32G32B32A32_FLOAT);  // read below; tw_ssr_amd has another
   Scene scene = MakeScene({.name = "sky", .view = view, .kind = 2, .yaw = 50.f, .roughness = 0.4f, .far_plane = far_plane});
+  normal_format = format;
   auto normals = Read<Rgba>(scene.normal.srv.Get());
   for (size_t index = 0; index < normals.size(); ++index) normals[index][3] = BandGloss(SkyBand(static_cast<UINT>(index % W)));
   scene.normal = MakeSurface(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, normals.data(), sizeof(Rgba));
@@ -333,7 +335,7 @@ std::vector<Rgba> Blurred(const Scene& scene, const Pass& pass, bool half_size) 
   auto* const parameters = pass.parameters.srv.Get();
   draw(0, {normal, pass.reflection.srv.Get(), parameters}, 1, first, pass.view);
   if (half_size) {
-    draw(2, {normal, white.Get(), material, scene.depth.srv.Get(), first.srv.Get(), parameters}, 4, second, scene.shot.view);
+    draw(2, {normal, (game_colour ? game_colour : white).Get(), material, scene.depth.srv.Get(), first.srv.Get(), parameters}, 4, second, scene.shot.view);
   } else {
     draw(1, {normal, material, first.srv.Get(), parameters}, 2, second, scene.shot.view);
   }
@@ -777,12 +779,14 @@ void TestSkyUnderRays() {
   Off();
 }
 
-// ID3D11Device::CreateTexture2D, failing for a cube while `refuse_skies`.
+// ID3D11Device::CreateTexture2D, failing for a cube while `refuse_skies`, for the strength's table (shine.hpp) while `refuse_shine_table`.
 using CreateCube = HRESULT(__stdcall*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
 CreateCube real_create_cube = nullptr;
 bool refuse_skies = false;
+bool refuse_shine_table = false;
 HRESULT __stdcall RefusingSkies(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
   if (refuse_skies && (desc->MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) != 0u) return E_OUTOFMEMORY;
+  if (refuse_shine_table && desc->Width == 64 && desc->Format == DXGI_FORMAT_R16G16_FLOAT) return E_OUTOFMEMORY;
   return real_create_cube(self, desc, data, texture);
 }
 

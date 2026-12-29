@@ -2482,7 +2482,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // What ReSTIR PT's shared paths never read (rt_scene::SettingsOf).
       const auto own_rays = [b, rays] { return rays() && !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified; };
       page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = own_rays, .label = "Samples"});
-      page.Take({.match = "RayTracedReflectionMaterial", .section = section, .shown = rays, .only_some_games = true});
+      // NVIDIA's and AMD's reflections from the screen take it too.
+      const auto rays_or_screen = [b, rays] { return rays() || (b.has_amd_reflections && ReflectionMethodOf(b) != REFLECTION_GAME); };
+      page.Take({.match = "RayTracedReflectionMaterial", .section = section, .shown = rays_or_screen, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionLimit", .section = section, .shown = own_rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse"});
       page.Take({.match = "RayTracedWaterReflections", .section = section, .shown = rays, .label = b.texts->water_reflections_label, .tooltip = b.texts->water_reflections_tooltip});
@@ -2498,7 +2500,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Take({.match = "RayTracedReflectionLight", .section = section, .shown = rays, .only_some_games = true});
       // In Attila 64 (ReSTIR PT is a method) the haze lies on the Light Bounce's paths too, and on NVIDIA's and AMD's reflections from the screen.
       page.Take({.match = "RayTracedReflectionFog", .section = section,
-                 .shown = [b, rays, gi_traced] { return rays() || (b.unified && gi_traced()) || (b.has_amd_reflections && ReflectionMethodOf(b) != REFLECTION_GAME); },
+                 .shown = [b, rays_or_screen, gi_traced] { return rays_or_screen() || (b.unified && gi_traced()); },
                  .only_some_games = true});
       page.Take({.match = "RayTracedReflectionLobe", .section = section, .shown = rays, .only_some_games = true});
 #if !defined(RENODX_TW_TRACED_GI_FORM)

@@ -11,7 +11,9 @@
 // - The light at a hit is hers (:573-609) in the game's terms: what the surface scatters is the game's lit picture there, which
 //   has the sun and the torches too (KickstartRT README.md:18-19 takes the lit picture as well); what it mirrors of the
 //   environment (:600-606) that picture does not hold yet, as this very pass lays it on afterwards: added, by the pass's own
-//   environment and factor (ssr01).
+//   environment and the strength it gets there: the game's factor (ssr01), or NVIDIA's (SsrNvidiaShine) with its many bounces, as her path
+//   tracer has them at every hit [NV: BxDF.hlsli:305-307]; this sample alone leaves them out there (:607), 2 to 5 % of that shine on the
+//   game's land. Water keeps the game's.
 // - The ray leaves from a point 0.1 % of the distance off the surface along its normal, as every bounce of the same sample's
 //   path tracer does [NV: IntroPathTracer.hlsl:384, SHaRCUpdate.hlsl:169], where hers here starts on it: asked at each cell's
 //   far edge, a ray less than about 0.7 x as steep as the view "hits" the pixel beside it, though it leaves the surface; a
@@ -39,6 +41,7 @@ cbuffer ssr_nvidia : register(b1)
   uint g_frame;
   uint g_steps;
   int g_top_level;
+  uint g_nvidia_shine;  // 1: Shine on Rough Surfaces at NVIDIA
 }
 
 Texture2D<float4> t_normal : register(t0);    // the world normal x 0.5 + 0.5, the gloss
@@ -47,6 +50,7 @@ Texture2D<float4> t_light : register(t2);     // the lit picture
 Texture2D<float4> t_material : register(t3);  // the specular colour, the material's flags in w
 Texture2D<float4> t_colour : register(t4);    // its w: the reflectance
 Texture2D<uint4> t_stencil : register(t7);    // 1: what the pass draws (not skin, whose material is no specular colour)
+Texture2D<float2> t_hit_shine_table : register(t10);  // shine_table.cs
 RWTexture2D<float4> t_rw_reflection : register(u0);
 RWTexture2D<float2> t_rw_length : register(u1);
 
@@ -214,10 +218,20 @@ void main(uint2 texel : SV_DispatchThreadID)
     const float4 hit_normal_gloss = t_normal.Load(int3(hit_pixel, 0));
     const float3 hit_normal = normalize(hit_normal_gloss.xyz * 2.f - 1.f);
     const float4 hit_material = t_material.Load(int3(hit_pixel, 0));
+    const float hit_reflectance = t_colour.Load(int3(hit_pixel, 0)).w;
     // By the hit's own roughness, without the 0.8 the ray's was made with [NV: SSRPasses.hlsl:594-606].
-    light += Environment(reflect(direction_world, hit_normal), hit_place, SsrNvidiaRoughness(hit_normal_gloss.w, hit_material.w))
-             * Mirrored(t_colour.Load(int3(hit_pixel, 0)).w, hit_normal_gloss.w, hit_normal, -direction_world)
-             * hit_material.rgb;
+    const float hit_roughness = SsrNvidiaRoughness(hit_normal_gloss.w, hit_material.w);
+    const float3 environment = Environment(reflect(direction_world, hit_normal), hit_place, hit_roughness);
+    [branch]
+    if (g_nvidia_shine != 0u && !SsrNvidiaWater(hit_material.w))
+    {
+      light += environment
+               * SsrNvidiaShine(t_hit_shine_table, s_linear_clamp, hit_reflectance * hit_material.rgb, dot(hit_normal, -direction_world), hit_roughness);
+    }
+    else
+    {
+      light += environment * Mirrored(hit_reflectance, hit_normal_gloss.w, hit_normal, -direction_world) * hit_material.rgb;
+    }
   }
   light = ThroughHaze(light, camera_position + mul(to_view, start), hit_place);
   // max: also a not-a-number of the game's to 0, which the chain would spread.

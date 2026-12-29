@@ -52,7 +52,7 @@ Texture2D<float4> s_blur_parameters_buffer : register(t3);
 #include "../rt_reflection_blur.hlsli"
 #ifdef RENODX_ATTILA_REFLECT
 #include "../ssr_nvidia.hlsli"
-Texture2D<float2> t_ssr_mark : register(t50);  // the pass's: its factor without occlusion, 1 where the chain counts
+Texture2D<float2> t_ssr_mark : register(t50);  // the pass's: its factor without occlusion, 1 where the chain counts; RtNvidiaShine: n.v, the reflectance
 #endif
 
 
@@ -147,10 +147,17 @@ void main(
   [branch]
   if (SsrNvidiaBound()) {
     const int3 pixel = int3(v0.xy, 0);
-    const float roughness = SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(pixel).w, gbuffer_channel_3_sampler.Load(pixel).w);
+    const float material = gbuffer_channel_3_sampler.Load(pixel).w;
+    const float roughness = SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(pixel).w, material);
     const float4 chain = SsrNvidiaChain(v0.xy * g_viewport_dimensions.zw, roughness, rt_reflection_flags.w, false);
     const float2 mark = t_ssr_mark.Load(pixel);
-    o0.xyz = lerp(o0.xyz, chain.rgb * (mark.x * r2.xyz), chain.a * mark.y);
+    [branch]
+    if (RtNvidiaShine((uint)floor(material * 255.f + 0.5f), g_flags)) {
+      // The sky under its occlusion, then what the ray met, then the strength of both [NV: DeferredLightingCombine.hlsl:86-95].
+      o0.xyz = lerp(r0.xyz * r3.yyy, chain.rgb, chain.a) * SsrNvidiaShine(t_shine_table, s_ssr_chain, mark.y * r2.xyz, mark.x, roughness);
+    } else {
+      o0.xyz = lerp(o0.xyz, chain.rgb * (mark.x * r2.xyz), chain.a * mark.y);
+    }
   }
 #endif
   return;

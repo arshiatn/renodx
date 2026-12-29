@@ -259,6 +259,9 @@
 - New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
   1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
   Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
+- New (64-bit): **Shine on Rough Surfaces** also works without ray tracing, with Reflection Method NVIDIA or AMD FidelityFX. NVIDIA's
+  is the default there too: rough stone, roofs and sails mirror less, as in NVIDIA's RTXPT. Game's Look: as before. Water keeps the
+  game's. (Not run in game.)
 - New (64-bit): Ambient Occlusion's **Darkens**, for GT-VBAO and RTAO. NVIDIA's, the default: only light from the sky gets darker.
   Game's Look: torch light and reflections too, as before.
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100% and in-game Screen Space Reflections at the lower step, reflections had none
