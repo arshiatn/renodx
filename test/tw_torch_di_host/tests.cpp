@@ -75,7 +75,8 @@ constexpr uint32_t SUN = 0xC64DB947;
 constexpr uint32_t LOWDEF_SUN = 0x9A79AB20;
 constexpr uint32_t UNLIT_SUN = 0xD54F2D3F;
 constexpr uint32_t MIRROR_SUN = 0x9ECED7F8;
-static constexpr std::array<twattila::light_bounce::SunDraw, 3> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true},
+constexpr UINT SKY_SLOT = 5;
+static constexpr std::array<twattila::light_bounce::SunDraw, 3> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true, .sky_slot = SKY_SLOT},
                                                                               {.shader_hash = LOWDEF_SUN, .standard = true, .low_definition = true},
                                                                               {.shader_hash = MIRROR_SUN, .standard = true, .mirror_view = true}}};
 
@@ -90,6 +91,8 @@ struct Request {
   uint32_t height = 0;
   uint32_t volume_quality = 0;
   uint32_t air_lights = 0;
+  uint32_t cube = 0;        // the sky cube's side and the count of its copies
+  uint32_t cube_count = 0;
 };
 static std::mutex requests_mutex;
 static std::vector<Request> requests;
@@ -109,6 +112,7 @@ struct Scene {
   ComPtr<ID3D11ShaderResourceView> depth_copy_srv;
   ComPtr<ID3D11RenderTargetView> target;
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> channels;
+  ComPtr<ID3D11ShaderResourceView> sky;  // the cube the sun draws read; null: none
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> constants_read;
   ComPtr<ID3D11SamplerState> game_sampler;  // what the smoke's own draw finds at s11, none of ours
@@ -151,6 +155,7 @@ static Seen RunLightDraw(Scene* scene, const LightDraw& light) {
   const std::array<ID3D11ShaderResourceView*, 3> channels = {light.channels ? scene->channels[0].Get() : nullptr, scene->channels[1].Get(),
                                                              scene->channels[2].Get()};
   context->PSSetShaderResources(0, 3, channels.data());
+  context->PSSetShaderResources(SKY_SLOT, 1, scene->sky.GetAddressOf());
   Draw draw = {.cmd_list = (light.deferred ? &scene->deferred : &scene->cmd_list), .arguments = {.vertex_count = 3, .instance_count = 1}};
   std::vector<std::pair<action::CallbackResult<Draw>, const void*>> posts;
   action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(light.hash, [&](const auto& entry) {
@@ -1505,6 +1510,120 @@ static bool SunBesideRenderSize(Scene* scene) {
   return ok;
 }
 
+// NVIDIA's Sky Light with the sky in the torches' memory: the request at the first sun draw brings the cube of that very draw, the one the
+// fog reads with it, both counted, copied before it goes out and once a frame, so that the Light Bounce behind it finds the same sky. None
+// with Sky Light at Game's Look, before the paths bring the sky, on the campaign map, for a cube of 8 bits a colour, without the sun in the
+// memory and in a request whose checks failed.
+static bool SunBringsSky(Scene* scene) {
+  constexpr UINT SIDE = 64;
+  auto* const device = scene->device.Get();
+  auto* const context = scene->context.Get();
+  auto& bridge = bridge_api::bridge;
+  auto& runtime = core::internal::runtime;
+  const SunInMemorySet set(scene);
+  const auto host_before = core::internal::host;
+  core::internal::host.environment_copy = __rt_environment_copy;
+  const auto faces = [&](DXGI_FORMAT format, UINT slices, UINT flags, UINT bind) {
+    const D3D11_TEXTURE2D_DESC desc = {SIDE, SIDE, 1, slices, format, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, flags};
+    ComPtr<ID3D11Texture2D> made;
+    device->CreateTexture2D(&desc, nullptr, &made);
+    return made;
+  };
+  const auto battle = faces(DXGI_FORMAT_R16G16B16A16_FLOAT, 6, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+  const auto eight_bits = faces(DXGI_FORMAT_R8G8B8A8_UNORM, 6, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+  const auto fog = faces(DXGI_FORMAT_R16G16B16A16_FLOAT, 6, 0, D3D11_BIND_SHADER_RESOURCE);
+  bridge.rt_environment = {.texture = faces(DXGI_FORMAT_R16G16B16A16_FLOAT, 12, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
+  ComPtr<ID3D11ShaderResourceView> battle_view;
+  ComPtr<ID3D11ShaderResourceView> eight_bits_view;
+  ComPtr<ID3D11ShaderResourceView> fog_view;
+  bool ok = battle && eight_bits && fog && bridge.rt_environment.texture
+            && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav))
+            && SUCCEEDED(device->CreateShaderResourceView(battle.Get(), nullptr, &battle_view))
+            && SUCCEEDED(device->CreateShaderResourceView(eight_bits.Get(), nullptr, &eight_bits_view))
+            && SUCCEEDED(device->CreateShaderResourceView(fog.Get(), nullptr, &fog_view));
+  // The game draws its sky anew: the same half in every channel.
+  const auto new_sky = [&](uint16_t half) {
+    const std::vector<uint16_t> texels(size_t{SIDE} * SIDE * 4, half);
+    for (UINT face = 0; face < 6; ++face) context->UpdateSubresource(battle.Get(), face, nullptr, texels.data(), SIDE * 8, 0);
+  };
+  const FrameIn day = {.draws = {}, .none_drawn = true, .sun_draws = 1, .unified = true};
+  const FrameIn night = {.sun_draws = 1, .unified = true};
+  const auto fog_drawn = [&](bool there) {
+    const std::unique_lock lock(runtime.mutex);
+    scene->settings.reflection_fog = there;
+    bridge.options.fog_sky = there;
+    runtime.objects.fog_sky_faces = there ? fog_view : nullptr;
+    runtime.objects.fog_sky_side = there ? SIDE : 0u;
+    runtime.fog_sky_drawn_frame = there ? runtime.frame : UINT64_MAX;
+  };
+  const auto expect = [&ok](bool right, const char* what, const FrameOut& frame) {
+    ok = ok && right;
+    if (right || tw_host_mutant != 0) return;
+    const Request* const request = Asked(frame, 4);
+    std::printf("  the sky, %s: light request %x, cube %u, count %u of %u\n", what, (request != nullptr) ? request->di_flags : UINT32_MAX,
+                (request != nullptr) ? request->cube : 0u, (request != nullptr) ? request->cube_count : 0u, core::internal::runtime.environment_count);
+  };
+  scene->sky = battle_view;
+  for (const auto& [in, name] : {std::pair{day, "by day"}, std::pair{night, "by night"}}) {
+    if (!ok) break;
+    Restart(scene);
+    scene->settings.sky_picture = true;
+    runtime.path_ambient_on = true;
+    RunFrame(scene, in);
+    RunFrame(scene, in);
+    for (const bool foggy : {false, true}) {
+      for (const uint16_t half : {uint16_t{0x3C00}, uint16_t{0x4000}}) {
+        new_sky(half);
+        fog_drawn(foggy);
+        const uint32_t before = runtime.environment_count;
+        const FrameOut frame = RunFrame(scene, in);
+        const uint32_t after = runtime.environment_count;
+        const Request* const request = Asked(frame, 4);
+        bool right = request != nullptr && frame.asked_at_sun == 1 && request->cube == SIDE && request->cube_count == after && after == before + (foggy ? 2u : 1u)
+                     && FirstWord(scene, bridge.rt_environment.texture.Get()) == half * 0x10001u;
+        // The Light Bounce behind it.
+        const std::unique_lock lock(runtime.mutex);
+        right = right && core::internal::TakeSkyPicture(context, battle_view.Get()) && runtime.environment_count == after;
+        expect(right, name, frame);
+      }
+    }
+    fog_drawn(false);
+  }
+  struct Row {
+    const char* name;
+    bool row = true;
+    bool paths = true;
+    bool campaign = false;
+    bool high_range = true;
+    bool constant = true;
+    bool checks = true;
+  };
+  for (const Row& row : {Row{.name = "Game's Look", .row = false}, Row{.name = "no sky in the paths yet", .paths = false}, Row{.name = "the campaign map", .campaign = true},
+                         Row{.name = "8 bits a colour", .high_range = false}, Row{.name = "the constant off", .constant = false}, Row{.name = "checks that fail", .checks = false}}) {
+    if (!ok) break;
+    Restart(scene);
+    scene->settings.sky_picture = row.row;
+    scene->sky = row.high_range ? battle_view : eight_bits_view;
+    tw_host_sun_in_memory = row.constant;
+    runtime.path_ambient_on = row.paths;
+    RunFrame(scene, night);
+    RunFrame(scene, night);
+    history::campaign_frames.store(row.campaign ? 1u : 0u);
+    const uint32_t before = runtime.environment_count;
+    FrameIn in = night;
+    in.sun_channels = row.checks;
+    const FrameOut frame = RunFrame(scene, in);
+    history::campaign_frames.store(0);
+    const Request* const request = Asked(frame, 4);
+    expect(request != nullptr && request->cube == 0u && request->cube_count == 0u && (runtime.environment_count == before || !row.high_range), row.name, frame);
+  }
+  scene->sky.Reset();
+  runtime.path_ambient_on = false;
+  bridge.rt_environment = {};
+  core::internal::host = host_before;
+  return ok;
+}
+
 // The sun draws' own passes: under a predicate of the game's that skips draws the clears, the pack and rt_sun_share.cs run all the same;
 // the occlusion they leave is 1 - the exact ray's visibility where no share came (the stand-in writes none), 1 - the share where one
 // did, 0 past the render size.
@@ -1784,7 +1903,7 @@ static bool OldFogKeepsFarTorches(Scene* scene) {
   return ok && Asked(whole, 1) != nullptr && Asked(whole, 1)->air_lights == 0u && whole.fog_lights;
 }
 
-static constexpr std::array<Gate, 31> GATES = {{
+static constexpr std::array<Gate, 32> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -1816,6 +1935,7 @@ static constexpr std::array<Gate, 31> GATES = {{
     {"the fog march keeps every torch", MarchKeepsTorches},
     {"Fog Light moved in a running battle", MarchRowMoves},
     {"the older fog pass has the torches past the range row", OldFogKeepsFarTorches},
+    {"NVIDIA's Sky Light: the light request brings the sky cube of its own sun draw", SunBringsSky},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.
@@ -1933,7 +2053,8 @@ int main() {
       {
         const std::unique_lock lock(requests_mutex);
         requests.push_back({.kind = shared->rt_request, .di_flags = shared->rt_di_flags, .rt_flags = shared->rt_flags, .list_flags = shared->rt_light_flags, .frame = shared->rt_frame, .width = shared->rt_width, .height = shared->rt_height,
-                            .volume_quality = shared->rt_volume_quality, .air_lights = shared->rt_air_light_count});
+                            .volume_quality = shared->rt_volume_quality, .air_lights = shared->rt_air_light_count,
+                            .cube = shared->rt_environment_size, .cube_count = shared->rt_environment_count});
       }
       shared->evaluated = (refused_kind.load() == shared->rt_request) ? 0 : 1;
       // The fog march's answer; a later request does not take it back here, so that a reader of the answer alone shows.

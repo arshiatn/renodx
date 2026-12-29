@@ -193,6 +193,8 @@ struct DiRequest {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t di_flags = 0;
+  uint32_t environment_size = 0;  // Shared::rt_environment_size / _count, with RT_DI_SUN and NVIDIA's Sky Light (0: none sent)
+  uint32_t environment_count = 0;
 };
 
 // A late request (v72, late_light.hpp): the frame's trace, its render size, rt_positions.cs_5_0.hlsl's inverse_view_projection of
@@ -3102,6 +3104,8 @@ inline bool TraceDi(ID3D11DeviceContext* context, const DiRequest& request) {
     shared->rt_width = request.width;
     shared->rt_height = request.height;
     shared->rt_di_flags = request.di_flags;
+    shared->rt_environment_size = request.environment_size;
+    shared->rt_environment_count = request.environment_count;
   });
 }
 

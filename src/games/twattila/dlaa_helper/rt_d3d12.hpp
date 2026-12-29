@@ -12186,7 +12186,12 @@ class RtScene12 {
       Stamp(list, slot_index * STAMPS + 4);
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       if (with_sky) {
-        // The map of this frame's sky before its first reader, in the paths' last form: the Light Bounce's own bake comes after this request.
+        // The map of this frame's sky before its first reader, in the paths' last form and fog: the Light Bounce's own bake comes after this
+        // request and finds the map made. For NVIDIA's Sky Light out of the cube this request brings, else the first surface has the last
+        // frame's sky and the paths this one's, in the frame the game draws its own anew.
+        if (sky_form_ == 2u && shared.rt_environment_size != 0 && shared.rt_environment_count != 0) {
+          EnsureEnvironment(list, shared.rt_environment_size, shared.rt_environment_count);
+        }
         BakeSky(list, sky_form_, sky_fog_);
       }
       BindHeaps(list);
@@ -18932,7 +18937,7 @@ class RtScene12 {
   }
 #endif
 
-  // The game's environment a request sent (bridge v37), the reflections' or a Light Bounce's with NVIDIA's Sky Light: the `size` x `size`
+  // The game's environment a request sent (bridge v37), the reflections', a Light Bounce's or the torches' with NVIDIA's Sky Light: the `size` x `size`
   // corner of each of the add-on's six slices (twelve with the cube its fog reads: t34) into the cube t19 reads, again when `count` moved [NV: RTXPT EnvMapBaker.cpp:505-508 bakes when its version
   // changed]. False (said once, until the next textures): the split.
   bool EnsureEnvironment(ID3D12GraphicsCommandList* list, uint32_t size, uint32_t count) {

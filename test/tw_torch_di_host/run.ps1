@@ -235,7 +235,16 @@ $mutants = @(
   @{ N = 112; Gate = 17; File = 'rt_core.hpp'; What = 'the whole list sent without a place table'; Anchor = '    whole_list = false;'
      Edit = '    if (tw_host_mutant != 112) whole_list = false;' },
   @{ N = 113; Gate = 17; File = 'rt_core.hpp'; What = 'a place table for the smoke''s list'; Anchor = 'const bool listed = whole_list && !listed_lights.empty()'
-     Edit = 'const bool listed = (whole_list || tw_host_mutant == 113) && !listed_lights.empty()' }
+     Edit = 'const bool listed = (whole_list || tw_host_mutant == 113) && !listed_lights.empty()' },
+  # The sky cube in the light request (WIRING: 114, 115 who copies it and when, 116 what is counted).
+  @{ N = 114; Gate = 31; File = 'torch_di_host.hpp'; What = 'the sky cube left to the Light Bounce'; Anchor = 'sun_draw->sky_slot != UINT_MAX &&'
+     Edit = 'sun_draw->sky_slot != UINT_MAX && tw_host_mutant != 114 &&' },
+  @{ N = 115; Gate = 31; File = 'torch_di_host.hpp'; What = 'its side and count sent, last frame''s copy'; Anchor = 'if (rt_scene::internal::TakeSkyPicture(native, sky.Get())) {'
+     Edit = 'if (tw_host_mutant == 115 || rt_scene::internal::TakeSkyPicture(native, sky.Get())) {' },
+  @{ N = 116; Gate = 31; File = 'torch_di_host.hpp'; What = 'the count without the fog''s cube'; Anchor = 'request.environment_count = rt_scene::internal::runtime.environment_count;'
+     Edit = 'request.environment_count = rt_scene::internal::runtime.environment_count - ((tw_host_mutant == 116 && rt_scene::internal::runtime.fog_sky_frame == draw.frame) ? 1u : 0u);' },
+  @{ N = 117; Gate = 31; File = 'torch_di_host.hpp'; What = 'the cube copied for a request without the sun'; Anchor = '(di_flags & dlaa_bridge::RT_DI_SUN) != 0u) {'
+     Edit = '((di_flags & dlaa_bridge::RT_DI_SUN) != 0u || tw_host_mutant == 117)) {' }
 )
 # Not mutants: what the tests hold still, off unless a gate says so.
 $switches = @(

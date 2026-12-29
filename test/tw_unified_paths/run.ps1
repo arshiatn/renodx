@@ -504,14 +504,14 @@ $mutants = @(
   @{ N = 229; Gate = 34; File = 'addon.cpp haze'; What = 'it grey without them'; Anchor = '|| rt_sliders.light_bounce != 0.f)'
      Edit = '|| (rt_sliders.light_bounce != 0.f && tw_unified_mutant != 229))' }
   # Gate 37: Attila 64's program alone (Sky Light). 201, 204: who brings the sky's picture (WIRING).
-  @{ N = 200; Gate = 37; File = 'rt_core.hpp'; What = 'NVIDIA''s sky asked without a picture'; Anchor = 'CopySkyCube(native, draw.sky) != 0 && runtime.environment_hdr;'
-     Edit = '((tw_unified_mutant == 201 ? (bridge.rt_environment.frame + 1 >= runtime.frame ? runtime.environment_side : 0u) : CopySkyCube(native, draw.sky)) != 0 || tw_unified_mutant == 200) && (runtime.environment_hdr || tw_unified_mutant == 214);' }
+  @{ N = 200; Gate = 37; File = 'rt_core.hpp'; What = 'NVIDIA''s sky asked without a picture'; Anchor = 'CopySkyCube(native, sky) != 0 && runtime.environment_hdr;'
+     Edit = '((tw_unified_mutant == 201 ? (dlaa_bridge::bridge.rt_environment.frame + 1 >= runtime.frame ? runtime.environment_side : 0u) : CopySkyCube(native, sky)) != 0 || tw_unified_mutant == 200) && (runtime.environment_hdr || tw_unified_mutant == 214);' }
   # 201's edit is mutant 200's line.
   @{ N = 201; Gate = 37; File = 'rt_core.hpp'; What = 'the sky''s picture from the reflection pass, not from the sun draw'; Anchor = '((tw_unified_mutant == 201 ? '
      Edit = '((tw_unified_mutant == 201 ? ' }
   @{ N = 202; Gate = 37; File = 'rt_core.hpp'; What = 'the campaign map''s picture of another place taken for its sky'
      Anchor = 'runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0'
-     Edit = 'runtime.path_ambient_on && (frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 || tw_unified_mutant == 202 || (tw_unified_mutant == 234 && CopySkyCube(native, draw.sky) == UINT32_MAX))' }
+     Edit = 'runtime.path_ambient_on && (frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 || tw_unified_mutant == 202 || (tw_unified_mutant == 234 && CopySkyCube(native, sky) == UINT32_MAX))' }
   # 234's edit is mutant 202's line: it copies the cube and still says no.
   @{ N = 234; Gate = 37; File = 'rt_core.hpp'; What = 'the campaign map''s cube copied with nobody to read it'; Anchor = '(tw_unified_mutant == 234 && '
      Edit = '(tw_unified_mutant == 234 && ' }
@@ -539,8 +539,8 @@ $mutants = @(
   @{ N = 233; Gate = 38; File = 'rt_core.hpp'; What = 'no fog beside that sky'; Anchor = '(!sky_picture || tw_unified_mutant != 233)'
      Edit = '(!sky_picture || tw_unified_mutant != 233)' }
   # 237 (WIRING): the haze asked before the sun draw's copy. Its question stands in mutant 184's line.
-  @{ N = 237; Gate = 38; File = 'rt_core.hpp'; What = 'the fog''s cube held against the side of last frame''s sky'; Anchor = 'const bool sky_picture = runtime.settings.sky_picture'
-     Edit = 'const uint32_t side_before = runtime.environment_side; const bool sky_picture = runtime.settings.sky_picture' }
+  @{ N = 237; Gate = 38; File = 'rt_core.hpp'; What = 'the fog''s cube held against the side of last frame''s sky'; Anchor = 'const bool sky_picture = TakeSkyPicture('
+     Edit = 'const uint32_t side_before = runtime.environment_side; const bool sky_picture = TakeSkyPicture(' }
   # 244 (WIRING): the fog's cube left to the fog's draw, behind the sky's copy. 245's edit is mutant 186's line.
   @{ N = 244; Gate = 38; File = 'rt_core.hpp'; What = 'the fog''s cube not copied with the sky''s'; Anchor = 'if (fog_drawn && bridge.options.fog_sky && objects.fog_sky_faces) {'
      Edit = 'if (fog_drawn && bridge.options.fog_sky && objects.fog_sky_faces && tw_unified_mutant != 244) {' }
