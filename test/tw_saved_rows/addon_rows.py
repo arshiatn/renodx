@@ -77,6 +77,9 @@ def switch_faults(source, tweaks):
     for part in ("entry.game_writes || entry.object == 0) continue;", 'entry.default_bits != 0 ? " Game: On." : " Game: Off."'):
         if source.count(part) != 1:
             found.append(f"addon.cpp does not say {part}")
+    start = source.find("engine_tests = twattila::engine_tests::Attila();\n  if constexpr (ATTILA64) {\n")
+    if not 0 <= start < source.find("entry.default_bits != 0 ?") < source.index("\n  }\n", start) < source.index("engine_tests::Append(&settings"):
+        found.append("the states are not written for the 64-bit game alone and before the rows are made")
     return found
 
 
@@ -176,6 +179,11 @@ def main():
     caught = turned != tweaks and len(switch_faults(source, turned)) == len(switches) + 1
     failed += not caught
     print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL one default turned: {'caught' if caught else 'not caught'}")
+    early = source.replace("  engine_tests = twattila::engine_tests::Attila();\n",
+                           "  engine_tests::Append(&settings, &engine_tests, [] {});\n  engine_tests = twattila::engine_tests::Attila();\n", 1)
+    caught = early != source and len(switch_faults(early, tweaks)) == len(switches) + 1
+    failed += not caught
+    print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL the rows made before the states: {'caught' if caught else 'not caught'}")
     for addon in PEAK_ADDONS:
         source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
         found = peak_faults(source)

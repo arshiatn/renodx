@@ -3342,6 +3342,7 @@ void ConfigureAddon() {
                                               "Heavier. Game: 25 or 15 m.";
     tooltip_of("GraphicsSoftLeavesDistance") = "Tree leaves are drawn soft (blended) up to here, cut out beyond. Heavier. Game: 25 or 35 m.";
     tooltip_of("GraphicsBigBuildingDetail") += " Only with Building Detail by Size on.";
+    tooltip_of("GraphicsFastSoldierCulling") += " On: Soldiers Out of View can't work.";
     // What Game's is for each switch: the default of this game build, but for a value the game sets itself or does not have.
     for (auto& test : engine_tests) {
       if (!test.option.tweaks.front().three_way) continue;
@@ -3964,7 +3965,7 @@ void ConfigureAddon() {
           .label = "Small Soldiers as Sprites (Experimental)",
           .section = "Graphics (Experimental)",
           .tooltip = "Soldiers turn into flat sprites once they are smaller on screen than Sprite Size, even within\n"
-                     "Unit Detail's distance. Lighter for the CPU in big battles. Shows with Unit Detail turned up.",
+                     "Unit Detail's distance. Lighter for the CPU in big battles. You mostly see it with Unit Detail turned up.",
           .labels = {"Off", "On"},
       },
       new renodx::utils::settings::Setting{

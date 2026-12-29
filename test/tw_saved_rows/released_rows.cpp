@@ -176,6 +176,11 @@ int main() {
   }
 #endif
   // The gone rows, each with a value only a player sets, in all three presets.
+#if defined(TRACED_GI_FORM)
+  constexpr float ON_THERE = 1.f;
+#else
+  constexpr float ON_THERE = 0.f;  // on by default there: the player's own is Off
+#endif
   struct GoneRow {
     const char* key;
     float saved;
@@ -184,8 +189,8 @@ int main() {
   for (const GoneRow& row : {
            GoneRow{"ScreenSpaceShadowsMirrorEdges", 1.f, [] { return feature::SssSettings(*started_shadows).mirror_edges; }},
            GoneRow{"ScreenSpaceShadowsBannerLight", 1.f, [] { return feature::SssSettings(*started_shadows).thin_light != 0.f; }},
-           GoneRow{"ScreenSpaceShadowsColoured", 1.f, [] { return feature::SssSettings(*started_shadows).coloured; }},
-           GoneRow{"RayTracedWaterSoft", 1.f, [] { return AskedOfRays().water_soft; }},
+           GoneRow{"ScreenSpaceShadowsColoured", ON_THERE, [] { return feature::SssSettings(*started_shadows).coloured; }},
+           GoneRow{"RayTracedWaterSoft", ON_THERE, [] { return AskedOfRays().water_soft; }},
            GoneRow{"RayTracedPathShortRange", 1.f, [] { return AskedOfRays().path_short_range; }},
            GoneRow{"RayTracedGrassShadowRange", 100.f, [] { return AskedOfRays().grass_shadow_range != AskedOfRays().grass_range; }},
            GoneRow{"RayTracedSpecularOcclusion", 1.f, [] { return AskedOfRays().specular_occlusion; }},
@@ -199,7 +204,7 @@ int main() {
 #if defined(TRACED_GI_FORM)
       as_expected = as_expected && !is_read && settings::FindSetting(row.key) == nullptr && !row.acts();
 #else
-      as_expected = as_expected && is_read && row.acts();
+      as_expected = as_expected && is_read && row.acts() == (row.saved != 0.f);
 #endif
     }
 #if defined(TRACED_GI_FORM)
