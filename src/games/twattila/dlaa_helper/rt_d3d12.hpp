@@ -5869,8 +5869,9 @@ class RtScene12 {
 
   // RENODX_TW_PLAY_PIECES=<corners a piece> (tests), with RENODX_TW_PLAY_PIECE_SETS=2 in two sets in turn: a recording's trace request as the add-on
   // sends it since v107. The recorded texture's corners go into shared buffers of that size, a draw never across two, the rows, which lie behind
-  // their corners there, and the smoke's squares into buffers of their own, and the block names their places. False: `report` says why not.
-  bool StreamIntoPieces(dlaa_bridge::Shared* block, std::string* report) {
+  // their corners there, and the smoke's squares into buffers of their own, and the block names their places. A rigid thing that moves has rows by its
+  // surface in `materials` alone (HitMaterialData::Moving). False: `report` says why not.
+  bool StreamIntoPieces(dlaa_bridge::Shared* block, const MaterialTables& materials, std::string* report) {
     PlayedPieces& played = played_pieces_;
     struct Copy {
       ID3D12Resource* to = nullptr;
@@ -5944,8 +5945,15 @@ class RtScene12 {
     }
     uint32_t smoke_corners = 0;
     for (dlaa_bridge::RtCapture& capture : std::span(block->rt_captures, std::min(block->rt_capture_count, dlaa_bridge::RT_CAPTURES))) {
+      const size_t index = &capture - block->rt_captures;
       if ((capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
-        block->rt_capture_rows[&capture - block->rt_captures] = stream_rows(capture.first_vertex + capture.vertex_count, std::max(capture.instances, 1u));
+        block->rt_capture_rows[index] = stream_rows(capture.first_vertex + capture.vertex_count, std::max(capture.instances, 1u));
+      } else if (const uint32_t number = block->rt_capture_surfaces[index]; (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0 && number > dlaa_bridge::RT_SURFACES
+                                                                            && block->rt_capture_values[index] != dlaa_bridge::RT_NO_CORNERS) {
+        const size_t place = size_t{materials.placed} + number - dlaa_bridge::RT_SURFACES - 1;
+        if (place < materials.surfaces.size() && materials.surfaces[place].layout == MATERIAL_LAYOUT_RIGID && materials.surfaces[place].instance_corners != 0) {
+          block->rt_capture_rows[index] = stream_rows(capture.first_vertex + capture.vertex_count, capture.vertex_count / materials.surfaces[place].instance_corners);
+        }
       }
       if ((capture.flags & dlaa_bridge::RT_SMOKE) != 0) {
         if (smoke_corners != 0 || !fit(&played.smoke, capture.vertex_count)) {
@@ -6204,7 +6212,7 @@ class RtScene12 {
     }
     switch (request.header.request) {
       case 1: {
-        if (played_pieces_.corners != 0 && !StreamIntoPieces(block.get(), report)) return false;
+        if (played_pieces_.corners != 0 && !StreamIntoPieces(block.get(), request.materials, report)) return false;
         MaterialTables tables = {.materials = request.materials.materials, .surfaces = request.materials.surfaces, .placed = request.materials.placed,
                                  .places = request.materials.places};
         // Handles made anew: OpenGround closes those it took. Only where the scene holds other levels, as the add-on sends them.
