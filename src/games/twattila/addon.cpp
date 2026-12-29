@@ -2073,8 +2073,8 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
     {.hash = 0x6EEF4062, .layout = twattila::rt_material::Layout::BRANCH, .rest = {__rt_capture_branch_rest_ground_values, __rt_capture_branch_rest_upright_values}, .rows = __rt_rows_tree_values, .upright_rows = __rt_rows_tree_upright_values},
     {.hash = 0x46C616F0, .layout = twattila::rt_material::Layout::LEAF, .rest = {__rt_capture_leaf_rest_ground_values, __rt_capture_leaf_rest_upright_values}, .rows = __rt_rows_tree_values, .upright_rows = __rt_rows_tree_upright_values},
     {.hash = 0x5B880546, .layout = twattila::rt_material::Layout::LEAF, .rest = {__rt_capture_leaf_rest_ground_values, __rt_capture_leaf_rest_upright_values}, .rows = __rt_rows_tree_values, .upright_rows = __rt_rows_tree_upright_values},
-    {.hash = 0xCABCB9D1, .layout = twattila::rt_material::Layout::LEAF, .rest = {__rt_capture_leaf_rest_ground_values, __rt_capture_leaf_rest_upright_values}, .rows = __rt_rows_tree_values, .upright_rows = __rt_rows_tree_upright_values},
-    {.hash = 0xF3741248, .layout = twattila::rt_material::Layout::GRASS, .capture = __rt_capture_grass_sm5_values, .rows = __rt_rows_grass_values},
+    {.hash = 0xCABCB9D1, .layout = twattila::rt_material::Layout::LEAF, .rest = {__rt_capture_leaf_rest_ground_values, __rt_capture_leaf_rest_upright_values}, .rows = __rt_rows_tree_values, .upright_rows = __rt_rows_tree_upright_values, .drawn = __rt_capture_leaf_sm5_values},
+    {.hash = 0xF3741248, .layout = twattila::rt_material::Layout::GRASS, .capture = __rt_capture_grass_sm5_values, .rows = __rt_rows_grass_values, .drawn = __rt_capture_grass_sm5_values},
     {.hash = 0x01FA9CDE, .layout = twattila::rt_material::Layout::GRASS, .capture = __rt_capture_grass_sm4_values, .rows = __rt_rows_grass_values},
     {.hash = 0x924D7813, .layout = twattila::rt_material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
     {.hash = 0x819A414C, .layout = twattila::rt_material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
@@ -2776,6 +2776,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if constexpr (ATTILA64) {
     twattila::late_light::OnPresent();
     twattila::see_through::OnPresent();
+#ifdef TWATTILA_HIT_MATERIALS
+    twattila::see_through_capture::OnPresent();
+#endif
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::borrowed_ground::OnPresent();
@@ -5975,7 +5978,9 @@ bool AttachAddon() {
     }
   }
 #ifdef TWATTILA_HIT_MATERIALS
-  twattila::rt_material::surfaces.Install(HIT_VALUES, __rt_surface_constants);
+  const bool layers_traced = twattila::see_through::Test() == twattila::see_through::Asked::RAYS;
+  twattila::see_through_capture::Install(layers_traced);
+  twattila::rt_material::surfaces.Install(HIT_VALUES, __rt_surface_constants, layers_traced);
   twattila::rt_terrain::Install(__rt_terrain_heights);
   for (const auto& shader : twattila::rt_terrain::SHADERS) {
     renodx::utils::command_action::Register(
@@ -6148,27 +6153,40 @@ bool AttachAddon() {
     if (twattila::see_through::Test() != twattila::see_through::Asked::OFF) {
       twattila::see_through::Install({
           .traced = [] { return twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && twattila::dlaa_bridge::bridge.ray_tracing; },
-          .in_rays = [] { return twattila::rt_scene::internal::late_draw_in_rays.load(std::memory_order_relaxed); },
+          .in_rays = [] {
+#ifdef TWATTILA_HIT_MATERIALS
+            if (twattila::see_through_capture::Asked()) return twattila::see_through_capture::LastDrawTaken();
+#endif
+            return twattila::rt_scene::internal::late_draw_in_rays.load(std::memory_order_relaxed);
+          },
           .textures = [] {
             const auto& bridge = twattila::dlaa_bridge::bridge;
             return twattila::see_through::Textures{.answer = bridge.rt_see_through.srv.Get(), .answer_target = bridge.rt_see_through.uav.Get(),
                                                    .alpha_target = bridge.rt_see_through_alpha.uav.Get(), .depth_target = bridge.rt_see_through_depth.uav.Get()};
           },
           .before_shared_writes = twattila::dlaa_bridge::BeforeSharedWrites,
+#ifdef TWATTILA_HIT_MATERIALS
           .trace = [](ID3D11DeviceContext* native) {
             twattila::dlaa_bridge::LateRequest request;
             {
               auto& runtime = twattila::rt_scene::internal::runtime;
               const std::shared_lock lock(runtime.mutex);
               if (runtime.traced_frame != runtime.frame) return false;
+              const auto layers = twattila::see_through_capture::Scene();
+              if (layers.draws.empty()) return false;
               request = {.frame = runtime.frame,
                          .size = {runtime.positions.size[0], runtime.positions.size[1]},
                          .inverse_view_projection = runtime.positions.inverse_view_projection,
                          .layer = twattila::dlaa_bridge::RT_LATE_SEE_THROUGH,
-                         .see_through_layers = twattila::see_through::LAYERS};
+                         .see_through_layers = twattila::see_through::LAYERS,
+                         .layers = layers};
             }
-            return twattila::dlaa_bridge::TraceLate(native, request);
+            // The draws' lists are the game's thread's, which this is.
+            const bool traced = twattila::dlaa_bridge::TraceLate(native, request);
+            twattila::see_through_capture::EndScene();
+            return traced;
           },
+#endif
       });
       reshade::register_event<reshade::addon_event::destroy_device>(twattila::see_through::OnDestroyDevice);
     }

@@ -204,6 +204,17 @@ struct DiRequest {
 
 // A late request (v72, late_light.hpp): the frame's trace, its render size, rt_positions.cs_5_0.hlsl's inverse_view_projection of
 // the frame, RT_LATE_*.
+// The see-through layers' draws of the frame (Shared::rt_layer_corners and on), of `materials` the lists alone.
+struct LayerScene {
+  uint64_t corners = 0;
+  uint64_t values = 0;
+  uint32_t generation = 0;
+  uint32_t corner_count = 0;
+  std::span<const RtLayerDraw> draws;
+  std::span<const RtSurface> surfaces;  // as `draws`
+  MaterialRequest materials;
+};
+
 struct LateRequest {
   uint64_t frame = 0;
   std::array<uint32_t, 2> size = {};
@@ -213,6 +224,7 @@ struct LateRequest {
   bool reflected = false;  // the reflection on them too (Shared::rt_late_reflected), into `rt_late_reflection`
   bool torched = false;  // the torches on them too (Shared::rt_late_torched), into `rt_late_torches`
   uint32_t see_through_layers = 0;  // RT_LATE_SEE_THROUGH's (Shared::rt_see_through_layers), into `rt_see_through`
+  LayerScene layers;
 };
 
 // A reflections request (v8, rt_scene.hpp at the game's reflection pass): the render size, RT_REFLECTIONS and / or
@@ -2880,6 +2892,19 @@ inline void ReadMemory(bool traced) {
   }
 }
 
+// The materials and rows of places that the helper's block does not hold yet: a material stays as it is under its number.
+inline void WriteMaterials(const MaterialRequest& materials) {
+  auto& data = *bridge.material_data;
+  if (std::exchange(bridge.material_generation, materials.material_generation) != materials.material_generation) {
+    bridge.material_count = 0;
+  }
+  const auto count = static_cast<uint32_t>(std::min<size_t>(materials.materials.size(), RT_MATERIALS));
+  const uint32_t known = std::min(bridge.material_count, count);
+  std::copy_n(materials.materials.begin() + known, count - known, data.materials + known);
+  bridge.material_count = count;
+  std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
+}
+
 }  // namespace internal
 
 // Before the game's GPU writes the shared textures (the DLAA inputs, the frame generation frames) on `context`: the
@@ -3002,14 +3027,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     const bool has_materials = bridge.material_data != nullptr && !(materials.surfaces.empty() && materials.moving_surfaces.empty());
     if (has_materials) {
       auto& data = *bridge.material_data;
-      if (std::exchange(bridge.material_generation, materials.material_generation) != materials.material_generation) {
-        bridge.material_count = 0;
-      }
-      const auto count = static_cast<uint32_t>(std::min<size_t>(materials.materials.size(), RT_MATERIALS));
-      const uint32_t known = std::min(bridge.material_count, count);
-      std::copy_n(materials.materials.begin() + known, count - known, data.materials + known);
-      bridge.material_count = count;
-      std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
+      internal::WriteMaterials(materials);
       std::copy_n(materials.surfaces.begin(), std::min<size_t>(materials.surfaces.size(), RT_SURFACES), data.surfaces);
       std::copy_n(materials.moving_surfaces.begin(), std::min<size_t>(materials.moving_surfaces.size(), RT_MOVING_SURFACES), data.surfaces + RT_SURFACES);
     }
@@ -3360,6 +3378,23 @@ inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) 
     shared->rt_late_reflected = reflected ? 1u : 0u;
     shared->rt_late_torched = (request.torched && bridge.rt_late_torches.texture) ? 1u : 0u;
     shared->rt_see_through_layers = request.see_through_layers;
+    const LayerScene& layers = request.layers;
+    const bool has_layers = bridge.material_data != nullptr && !layers.draws.empty();
+    shared->rt_layer_draw_count = has_layers ? static_cast<uint32_t>(layers.draws.size()) : 0u;
+    if (has_layers) {
+      // The trace's own moving surfaces, which stood there, the helper has copied before it answered it.
+      std::ranges::copy(layers.surfaces, bridge.material_data->surfaces + RT_SURFACES);
+      internal::WriteMaterials(layers.materials);
+      shared->rt_values_generation = layers.materials.values_generation;
+      shared->rt_material_generation = layers.materials.material_generation;
+      shared->rt_material_count = bridge.material_count;
+      shared->rt_place_row_count = static_cast<uint32_t>(std::min<size_t>(layers.materials.places.size(), RT_CONSTANT_ROWS));
+      shared->rt_layer_corners = layers.corners;
+      shared->rt_layer_values = layers.values;
+      shared->rt_layer_generation = layers.generation;
+      shared->rt_layer_corner_count = layers.corner_count;
+      std::ranges::copy(layers.draws, shared->rt_layer_draws);
+    }
   });
   bridge.late_reflection_written = bridge.late_reflection_written || (traced && reflected);
   return traced;

@@ -84,6 +84,7 @@
 #include "./rt_material_forms.h"
 #ifdef TWATTILA_HIT_MATERIALS
 #include "./rt_material_table.hpp"
+#include "./see_through_capture.hpp"
 #endif
 #include "./soldier_reach.hpp"
 #include "./torch_pair.hpp"
@@ -3903,6 +3904,12 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
   late_draw_in_rays.store(false, std::memory_order_relaxed);
+#ifdef TWATTILA_HIT_MATERIALS
+  if (late && see_through_capture::Asked()) {
+    const std::unique_lock lock(runtime.mutex);
+    see_through_capture::Capture(&command, native, shader.hash, runtime.positions.inverse_view_projection);
+  }
+#endif
   // The Debug View's scene test: a part of the scene alone.
   const uint32_t test = runtime.settings.scene_test;
   if ((test == 1 && !shader.terrain) || (test == 3 && shader.foliage)) return;
@@ -10958,6 +10965,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   internal::ForgetScene();
 #ifdef TWATTILA_HIT_MATERIALS
   rt_material::surfaces.ForgetDevice();
+  see_through_capture::Release();
 #endif
   hit_textures::pages.Reset();
 }

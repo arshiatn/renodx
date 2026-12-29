@@ -119,6 +119,14 @@ $Faults = @(
   @{ Name = 'not_asked'; Cell = 'layouts'; File = 'rt_material_table.hpp'; From = 'LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)'; To = 'LayoutOf(writer->map.family) != layout' },
   # Leaves and grass that the game blends. Wiring: they are left out behind the trace, or for their missing target; the present empties the lists; every
   # blended shader comes along; the frame's values stay those of the draws behind the last trace.
+  # The see-through layers' draws: each from the buffers' start on; the constants where the draw before has its; the stream output left bound; a draw
+  # that has no place is said to be in the rays; written while the helper opens; taken though nobody asks for them.
+  @{ Name = 'layer_place'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = 'const uint32_t first_corner = std::exchange(drawn.corners, drawn.corners + static_cast<uint32_t>(corners));'; To = 'const uint32_t first_corner = 0; drawn.corners += static_cast<uint32_t>(corners);' },
+  @{ Name = 'layer_constants'; Cell = 'layers'; File = 'rt_material_table.hpp'; From = '(number * dlaa_bridge::RT_SURFACE_REGISTERS),'; To = '((number / 2) * dlaa_bridge::RT_SURFACE_REGISTERS),' },
+  @{ Name = 'layer_state'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = '    native_->SOSetTargets(1, output_.GetAddressOf(), &APPEND);'; To = '' },
+  @{ Name = 'layer_mark'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = 'last_taken.store(false, std::memory_order_relaxed);'; To = 'last_taken.store(true, std::memory_order_relaxed);' },
+  @{ Name = 'layer_opening'; Cell = 'layers'; File = 'see_through_capture.hpp'; From = 'if (dlaa_bridge::Opening()) return'; To = 'if (false) return' },
+  @{ Name = 'layer_always'; Cell = 'layers'; From = 'if (late && see_through_capture::Asked()) {'; To = 'if (late) {' },
   @{ Name = 'early_return'; Cell = 'blended'; From = '      && (shader.blended_pixel_shaders.empty()'; To = '      && (true || shader.blended_pixel_shaders.empty()' },
   @{ Name = 'target_rule'; Cell = 'blended'; From = '  if (!cascade_draw && !late && (('; To = '  if (!cascade_draw && ((' },
   @{ Name = 'emptied'; Cell = 'blended'; From = '  if (runtime.late_frame + 1 != runtime.frame) {'; To = '  {' },
