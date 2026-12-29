@@ -6800,7 +6800,7 @@ int main(int argc, char** argv) {
       for (size_t index = 0; index < texels.size(); ++index) texels[index] = value(static_cast<uint32_t>(index % WIDTH));
       return filled(format, texels);
     };
-    // [the ground, the wall, the ground as a depth gives a drawn place: 1 um under its triangle]
+    // [the ground, the wall, the ground as a depth gives a drawn place: 10 um under its triangle, about one step of a 24-bit depth]
     std::array<ComPtr<ID3D12Resource>, 3> places;
     for (size_t kind = 0; kind < places.size(); ++kind) {
       const bool wall = kind == 1;
@@ -6809,7 +6809,7 @@ int main(int argc, char** argv) {
         for (uint32_t x = 0; x < WIDTH; ++x) {
           const double across = (x - (WIDTH - 1) * 0.5) * SPACING;
           const double up_picture = ((HEIGHT - 1) * 0.5 - y) * SPACING;
-          const Vec3 at = wall ? Vec3{across, up_picture, 0.0} : Vec3{across, (kind == 2) ? -1e-6 : 0.0, up_picture};
+          const Vec3 at = wall ? Vec3{across, up_picture, 0.0} : Vec3{across, (kind == 2) ? -1e-5 : 0.0, up_picture};
           const Vec3 to_camera = {camera.x - at.x, camera.y - at.y, camera.z - at.z};
           texels[size_t{y} * WIDTH + x] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_camera, to_camera)))};
         }

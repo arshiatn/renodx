@@ -120,7 +120,8 @@ struct CutRule {
     return ask.cut;
   }
 
-  static bool GiGoesOn(const dlaa_bridge::Shared& shared) {
+  // last_faces_fit: the drawn normals of the last frame are there, or none are kept.
+  static bool GiGoesOn(const dlaa_bridge::Shared& shared, bool last_faces_fit = true) {
     constexpr bool history_valid_ = true;
     constexpr bool no_temporal = false;
     constexpr uint32_t frame = 7;
@@ -719,6 +720,7 @@ bool ResetRules() {
   judge(CutRule::Rrg(*cut_trace) && CutRule::Rrg(*cut_after_di) && CutRule::Rrg(*cut_before_its_word) && !CutRule::Rrg(*no_cut) && !CutRule::Rrg(*cut_before_its_word, 31),
         "AMD's denoisers at a cut, in every request of its frame");
   judge(!CutRule::GiGoesOn(*cut_after_di) && CutRule::GiGoesOn(*no_cut), "ReSTIR GI's history ends at a cut");
+  judge(!CutRule::GiGoesOn(*no_cut, false), "ReSTIR GI's reuse waits for the last frame's drawn normals");
   judge(!CutRule::SkyGoesOn(*cut_after_di) && CutRule::SkyGoesOn(*no_cut), "Path-Traced Ambient's kept sky ends at a cut");
   judge(!CutRule::NeeatGoesOn(*cut_after_di) && CutRule::NeeatGoesOn(*no_cut), "NEE-AT's lists and votes end at a cut");
 
