@@ -103,6 +103,7 @@
 #include "./rt_scene.hpp"
 #include "./scene_exposure.hpp"
 #include "./screen_space_shadows.hpp"
+#include "./see_through.hpp"
 #include "./shadow_pass.hpp"
 #include "./sharper_ground.hpp"
 #include "./start_files.hpp"
@@ -2772,6 +2773,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
 #endif
   if constexpr (ATTILA64) {
     twattila::late_light::OnPresent();
+    twattila::see_through::OnPresent();
   }
   twattila::rt_scene::Update(rt_settings);
   if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
@@ -6094,6 +6096,13 @@ bool AttachAddon() {
     });
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
+    if (twattila::see_through::Test() != twattila::see_through::Asked::OFF) {
+      twattila::see_through::Install({
+          .traced = [] { return twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && twattila::dlaa_bridge::bridge.ray_tracing; },
+          .in_rays = [] { return twattila::rt_scene::internal::late_draw_in_rays.load(std::memory_order_relaxed); },
+      });
+      reshade::register_event<reshade::addon_event::destroy_device>(twattila::see_through::OnDestroyDevice);
+    }
   }
   if constexpr (ATTILA64) {
     // Ropes, nets, sail edges and parts of soldiers (208 builds, ps30_alpha_overlay*) write depth after the reflection pass, into a picture of their
@@ -6165,6 +6174,10 @@ void DetachAddon() {
     reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
     reshade::unregister_event<reshade::addon_event::copy_resource>(OnLateLightCopy);
     twattila::late_light::Uninstall();
+    if (twattila::see_through::Test() != twattila::see_through::Asked::OFF) {
+      reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::see_through::OnDestroyDevice);
+      twattila::see_through::Uninstall();
+    }
   }
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);

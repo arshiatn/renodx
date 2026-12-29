@@ -2198,6 +2198,9 @@ inline UINT MaxUnitVertices() { return (world_captures ? WORLD_BASE : MAX_DYNAMI
 static bool cascade_captures = false;  // some capture the cascades' draws, with the camera of the last main-view draw before them
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
+// Whether the last captured draw came behind its frame's trace (SceneShader::blended_pixel_shaders) and the next trace's scene has it (see_through.hpp
+// asks behind each such draw, under another lock than runtime.mutex).
+static std::atomic_bool late_draw_in_rays = false;
 // This frame's reflection pass had all the whole reflections need: the next frame's lobe and marks are theirs (rt_scene.hpp SettingsOf
 // reads it before Update clears it).
 static std::atomic_bool whole_ready = false;
@@ -3787,6 +3790,7 @@ void Capture(Context& command, const SceneShader& shader) {
     return;
   }
   const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);  // whose trace takes the draw
+  late_draw_in_rays.store(false, std::memory_order_relaxed);
   // The Debug View's scene test: a part of the scene alone.
   const uint32_t test = runtime.settings.scene_test;
   if ((test == 1 && !shader.terrain) || (test == 3 && shader.foliage)) return;
@@ -4087,6 +4091,7 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && !known->second.gone) {
         runtime.last_key = entry->second.key;
+        late_draw_in_rays.store(late, std::memory_order_relaxed);
         if (known->second.Drawn(trace_frame)) {
           AddDrawn(entry->second.key);
         }
@@ -4683,6 +4688,7 @@ void Capture(Context& command, const SceneShader& shader) {
         Count(placed ? CENSUS_PLACED : CENSUS_KNOWN);
       }
       if (!placed) {
+        late_draw_in_rays.store(late, std::memory_order_relaxed);
         // A thing's mesh is drawn where Trace places it.
         if (!world_object.read && known->second.Drawn(trace_frame)) {
           AddDrawn(key);
@@ -4768,6 +4774,7 @@ void Capture(Context& command, const SceneShader& shader) {
       // An Unreal draw goes in every frame: its fades run by time, not by the camera.
       if (!sway && !moving && !corners_wanted && !once_wanted && shader.layout == nullptr && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && !in_turn && !runtime.captured_keys.contains(key)) {
+        late_draw_in_rays.store(late, std::memory_order_relaxed);
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay; not in the frame that captures its mesh once more, which the helper
         // builds at another place).
         if (seen.Drawn(trace_frame)) {
@@ -4787,7 +4794,10 @@ void Capture(Context& command, const SceneShader& shader) {
       if (traced) {
         Count(dynamic ? CENSUS_DYNAMIC_REDRAWN : CENSUS_NEW_AGAIN);
       }
-      if (!placed) return;
+      if (!placed) {
+        late_draw_in_rays.store(late, std::memory_order_relaxed);
+        return;
+      }
       place = true;
     } else if (!dynamic) {
       new_still = !shader.tessellated;
@@ -5997,6 +6007,7 @@ void Capture(Context& command, const SceneShader& shader) {
       runtime.key_shaders[set_key] = shader.hash;
     }
   };
+  late_draw_in_rays.store(late, std::memory_order_relaxed);
   if (place) {
     count_scene(sway_answer);
     if (sway) {

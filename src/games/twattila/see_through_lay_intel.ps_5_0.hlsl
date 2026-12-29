@@ -7,12 +7,12 @@
 #include "./see_through_lay.hlsli"
 
 StructuredBuffer<uint4> layers : register(t0);  // the nearer's light and what it lets through, the farther's and what both let through
-Texture2D<uint> drawn : register(t1);
+Texture2D<uint> pixel_state : register(t1);  // bit 0: no layer there
 
 float4 main(float4 position : SV_Position) : SV_Target
 {
   const uint2 pixel = uint2(position.xy);
-  if ((drawn.Load(int3(pixel, 0)) & 1u) == 0u) return 0.f;
+  if ((pixel_state.Load(int3(pixel, 0)) & 1u) != 0u) return 0.f;
   float4 laid;
   if (RaysAnswer(pixel, laid)) return laid;
   const uint4 both = layers[uint(float(pixel.y) * floor(g_screen_size.x) + float(pixel.x))];

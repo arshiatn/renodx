@@ -10,12 +10,16 @@
 // intel   the same for Intel's pass, 0xD95D172B.
 // layer   each of the 40 pixel shaders and ours over the same crumpled mesh: a pixel is in the game's list and in our targets or in neither, the alpha is
 //         the list's within 1/255, the motion is that of the two clip places.
+// hits    the same 40 programs against what a ray's hit takes for a leaf or a blade (hits.hlsl over the helper's rt_material.hlsli): a pixel is in the game's
+//         list and a layer or neither (an alpha of 1/255 or less may be either), the alpha within 1/255. Its colour and normal are the G-buffer sibling's
+//         form (tw_hit_materials R4, tw_rt_material D1). Without The Dawnless Days' near distance: Attila's buffer ends before it.
 // depth   a leaf full of holes before a whole one: in the holes the whole one is the nearest layer.
 // tests.exe <cell> <the game's shaders> <The Dawnless Days' shaders> <ours> [wrong_samplers]. Exit 1: a bar failed. 3: the test's own setup.
 
 #include <windows.h>
 
 #include <d3d11.h>
+#include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
@@ -175,21 +179,21 @@ void Lay(bool intel, const std::filesystem::path& game, const std::filesystem::p
   constexpr UINT WIDTH = 128;
   constexpr UINT HEIGHT = 80;
   constexpr uint32_t PIXELS = WIDTH * HEIGHT;
-  const auto full_screen = VertexShader("float4 main(uint v : SV_VertexID) : SV_Position { return float4(v == 1u ? 3.f : -1.f, v == 2u ? 3.f : -1.f, .5f, 1.f); }", "main");
+  const auto full_screen = VertexShader("float4 main(uint v : SV_VertexID) : SV_Position { return float4(v == 2u ? 3.f : -1.f, v == 1u ? 3.f : -1.f, .5f, 1.f); }", "main");
   const auto camera = Camera(0.f, WIDTH, HEIGHT);
   std::vector<bool> none(PIXELS);
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> lists;
   if (intel) {
     std::vector<std::array<uint32_t, 4>> layers(PIXELS);
-    std::vector<uint32_t> drawn(PIXELS);
+    std::vector<uint32_t> states(PIXELS);
     for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
       for (auto& word : layers[pixel]) word = random_numbers();
-      drawn[pixel] = RandomBelow(4);
-      none[pixel] = (drawn[pixel] & 1u) == 0u;
+      states[pixel] = RandomBelow(4);
+      none[pixel] = (states[pixel] & 1u) != 0u;
     }
     const auto buffer = Buffer<std::array<uint32_t, 4>>(D3D11_BIND_SHADER_RESOURCE, layers, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16);
     REQUIRE(SUCCEEDED(device->CreateShaderResourceView(buffer.Get(), nullptr, &lists[0])));
-    lists[1] = Texture<uint32_t>(WIDTH, HEIGHT, DXGI_FORMAT_R32_UINT, drawn);
+    lists[1] = Texture<uint32_t>(WIDTH, HEIGHT, DXGI_FORMAT_R32_UINT, states);
   } else {
     std::vector<uint32_t> heads(PIXELS, UINT32_MAX);
     std::vector<std::array<uint32_t, 3>> pieces;
@@ -247,15 +251,22 @@ void Lay(bool intel, const std::filesystem::path& game, const std::filesystem::p
   uint32_t differ = 0;
   uint32_t wrong = 0;
   uint32_t laid = 0;
+  uint32_t drawn = 0;
+  std::string first_wrong;
   for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
     differ += (silent_picture[pixel] != reference[pixel] ? 1u : 0u);
+    drawn += (std::bit_cast<Colour>(reference[pixel])[3] >= 0.f ? 1u : 0u);
     const Colour& answer = answers[pixel];
     const bool lays = !none[pixel] && answer[3] >= 0.f && layer[pixel][0] > 0.f && layer[pixel][1] == 0.f;
     laid += (lays ? 1u : 0u);
-    wrong += (answered_picture[pixel] != (lays ? std::bit_cast<std::array<uint32_t, 4>>(Colour{answer[0], answer[1], answer[2], 1.f - answer[3]}) : reference[pixel]) ? 1u : 0u);
+    const Colour known = (lays ? Colour{answer[0], answer[1], answer[2], 1.f - answer[3]} : std::bit_cast<Colour>(reference[pixel]));
+    if (answered_picture[pixel] == std::bit_cast<std::array<uint32_t, 4>>(known)) continue;
+    ++wrong;
+    const Colour got = std::bit_cast<Colour>(answered_picture[pixel]);
+    if (first_wrong.empty()) first_wrong = std::format("; the first: ({} {} {} {}), known ({} {} {} {})", got[0], got[1], got[2], got[3], known[0], known[1], known[2], known[3]);
   }
-  std::printf("  %s: %u lists, %u differ without an answer; %u answers laid, %u pixels wrong with them\n", hash, PIXELS, differ, laid, wrong);
-  Bar("without an answer the same bits as the game's", differ == 0);
+  std::printf("  %s: %u lists, %u differ without an answer; %u answers laid, %u pixels wrong with them%s\n", hash, PIXELS, differ, laid, wrong, first_wrong.c_str());
+  Bar("without an answer the same bits as the game's", differ == 0 && drawn > PIXELS / 2);
   Bar("an answer is laid where the rays may, the game's bits elsewhere", wrong == 0 && laid > PIXELS / 5);
 }
 
@@ -426,14 +437,47 @@ struct LayerTargets {
   }
 };
 
-void Layers(const std::filesystem::path& game, const std::filesystem::path& tdd, const std::filesystem::path& ours, bool wrong_samplers) {
-  const Inputs inputs = MakeInputs();
-  const auto leaf = PixelShader(ours / "leaf.cso");
-  const auto grass = PixelShader(ours / "grass.cso");
+// Whether a shader has Intel's extension buffer, and what it is.
+bool HasBufferAt7(ID3D11ShaderReflection* reflection, D3D11_SHADER_INPUT_BIND_DESC* buffer) {
+  D3D11_SHADER_DESC desc = {};
+  reflection->GetDesc(&desc);
+  for (UINT index = 0; index < desc.BoundResources; ++index) {
+    reflection->GetResourceBindingDesc(index, buffer);
+    if (buffer->BindPoint == 7 && buffer->Type == D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER) return true;
+  }
+  *buffer = {};
+  return false;
+}
+
+// The second level of a picture alone.
+ComPtr<ID3D11ShaderResourceView> SecondLevel(ID3D11ShaderResourceView* picture) {
+  ComPtr<ID3D11Resource> texture;
+  picture->GetResource(&texture);
+  const D3D11_SHADER_RESOURCE_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MostDetailedMip = 1, .MipLevels = 1}};
+  ComPtr<ID3D11ShaderResourceView> view;
+  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), &desc, &view)));
+  return view;
+}
+
+void Layers(const std::filesystem::path& game, const std::filesystem::path& tdd, const std::filesystem::path& ours, bool wrong_samplers, bool hits = false) {
+  Inputs inputs = MakeInputs();
+  const auto leaf = PixelShader(ours / (hits ? "hits_leaf.cso" : "leaf.cso"));
+  const auto grass = PixelShader(ours / (hits ? "hits_grass.cso" : "grass.cso"));
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 2> all_levels = {inputs.colour, inputs.burnt};
+  if (hits) {
+    inputs.colour = SecondLevel(inputs.colour.Get());
+    inputs.burnt = SecondLevel(inputs.burnt.Get());
+    inputs.noise = SecondLevel(inputs.noise.Get());
+    inputs.range = inputs.zeros;
+    // The mesh is drawn straight from above. Only an eye far up there sees no triangle from behind, as a camera never does by the game's normal (its
+    // picture's derivatives); a ray's hit has the triangle's own, whichever way it looks.
+    inputs.camera = Camera(100.f, SIDE, SIDE);
+  }
   constexpr uint32_t PIXELS = SIDE * SIDE;
   uint32_t failed = 0;
   for (const auto& row : twattila::see_through::ROWS) {
     const std::string name = std::format("0x{:08X}.ps_5_0.cso", row.hash);
+    const auto code = Load(std::filesystem::exists(game / name) ? game / name : tdd / name);
     const auto program = PixelShader(std::filesystem::exists(game / name) ? game / name : tdd / name);
     // The game's: one piece a pixel at the most.
     const std::vector<uint32_t> heads(PIXELS, UINT32_MAX);
@@ -447,14 +491,47 @@ void Layers(const std::filesystem::path& game, const std::filesystem::path& tdd,
                                                          .Buffer = {.NumElements = PIXELS * 8, .Flags = D3D11_BUFFER_UAV_FLAG_COUNTER}};
     REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(head_buffer.Get(), &head_view, &lists[0])));
     REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(piece_buffer.Get(), &piece_view, &lists[1])));
+    // The builds for Intel's cards keep no list: two layers a pixel, whether there is one yet (1: none), and Intel's own extension buffer at u7, which says
+    // nothing here. One draw without overlaps writes its layer as they do there.
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3D11_SHADER_INPUT_BIND_DESC extension = {};
+    REQUIRE(SUCCEEDED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection))));
+    const bool intel = HasBufferAt7(reflection.Get(), &extension);
+    const std::vector<std::array<uint32_t, 4>> no_layers(PIXELS);
+    const auto layer_buffer = Buffer<std::array<uint32_t, 4>>(D3D11_BIND_UNORDERED_ACCESS, no_layers, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16);
+    const std::vector<uint32_t> no_words(extension.NumSamples / 4);
+    ComPtr<ID3D11Texture2D> layer_there;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, 8> intel_views;
+    if (intel) {
+      const auto extension_buffer = Buffer<uint32_t>(D3D11_BIND_UNORDERED_ACCESS, no_words, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, extension.NumSamples);
+      const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+      const std::vector<uint32_t> none(PIXELS, 1u);
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = none.data(), .SysMemPitch = SIDE * 4};
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC counted = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 1, .Flags = D3D11_BUFFER_UAV_FLAG_COUNTER}};
+      REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &initial, &layer_there)));
+      REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(layer_buffer.Get(), nullptr, &intel_views[0])));
+      REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(layer_there.Get(), nullptr, &intel_views[1])));
+      REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(extension_buffer.Get(), &counted, &intel_views[7])));
+    }
     BindGame(inputs, row, false);
     context->PSSetShader(program.Get(), nullptr, 0);
-    constexpr std::array<UINT, 2> COUNTS = {0, 0};
-    context->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 2, lists[0].GetAddressOf(), COUNTS.data());
+    constexpr std::array<UINT, 8> COUNTS = {};
+    context->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, intel ? 8 : 2, (intel ? intel_views[0] : lists[0]).GetAddressOf(), COUNTS.data());
     context->Draw(MESH_CORNERS, 0);
     context->ClearState();
-    const auto drawn_heads = Read<uint32_t>(head_buffer.Get());
-    const auto drawn_pieces = Read<std::array<uint32_t, 3>>(piece_buffer.Get());
+    auto drawn_heads = Read<uint32_t>(head_buffer.Get());
+    auto drawn_pieces = Read<std::array<uint32_t, 3>>(piece_buffer.Get());
+    if (intel) {
+      // The second word pair's last eight bits are what the layers so far let through.
+      const auto there = Read<uint32_t>(layer_there.Get());
+      const auto layers = Read<std::array<uint32_t, 4>>(layer_buffer.Get());
+      for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (there[pixel] == 1u || (layers[pixel][3] & 255u) == 255u) continue;
+        drawn_heads[pixel] = pixel;
+        drawn_pieces[pixel][1] = 255u - (layers[pixel][3] & 255u);
+      }
+    }
 
     const LayerTargets targets;
     BindGame(inputs, row, false);
@@ -465,6 +542,7 @@ void Layers(const std::filesystem::path& game, const std::filesystem::path& tdd,
       places.noise_sampler = 8;
     }
     BindOurs(places, (row.grass ? grass : leaf).Get());
+    if (hits) context->PSSetShaderResources(0, 2, all_levels[0].GetAddressOf());
     context->Draw(MESH_CORNERS, 0);
     context->ClearState();
     const auto motion = Read<std::array<float, 2>>(targets.motion.texture.Get());
@@ -476,7 +554,8 @@ void Layers(const std::filesystem::path& game, const std::filesystem::path& tdd,
     for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
       const bool in_list = drawn_heads[pixel] < PIXELS * 8;
       listed += (in_list ? 1u : 0u);
-      differ += (in_list != (alpha[pixel][1] != 0.f) ? 1u : 0u);
+      const bool faintest = hits && in_list && (drawn_pieces[drawn_heads[pixel]][1] & 255u) <= 1u;
+      differ += (!faintest && in_list != (alpha[pixel][1] != 0.f) ? 1u : 0u);
       if (!in_list || alpha[pixel][1] == 0.f) continue;
       worst = std::max(worst, std::abs(alpha[pixel][0] - (static_cast<float>(drawn_pieces[drawn_heads[pixel]][1] & 255u) / 255.f)));
       worst_motion = std::max({worst_motion, std::abs(motion[pixel][0] - 3.f), std::abs(motion[pixel][1] + 2.f)});
@@ -486,7 +565,7 @@ void Layers(const std::filesystem::path& game, const std::filesystem::path& tdd,
     std::printf("  %s %08X %s: %u of %u pixels listed, %u differ, alpha off by %.5f, motion by %.5f\n", passed ? "ok " : "RED", row.hash, row.grass ? "grass" : "leaf ", listed, PIXELS,
                 differ, worst, worst_motion);
   }
-  Bar(std::format("the 40 shaders' own pixels and alpha ({} red)", failed), failed == 0);
+  Bar(std::format("the 40 shaders' own pixels and alpha{} ({} red)", hits ? " at a ray's hit" : "", failed), failed == 0);
 }
 
 void Depth(const std::filesystem::path& ours) {
@@ -517,7 +596,8 @@ void Depth(const std::filesystem::path& ours) {
   uint32_t holes = 0;
   uint32_t wrong = 0;
   for (size_t pixel = 0; pixel < both.size(); ++pixel) {
-    const bool hole = alone[pixel][1] == 0.f;
+    // Where the game lists nothing: cut, or an alpha that rounds to 0.
+    const bool hole = alone[pixel][1] == 0.f || std::floor((alone[pixel][0] * 255.f) + 0.5f) == 0.f;
     holes += (hole ? 1u : 0u);
     wrong += (both[pixel][0] != (hole ? 1.f : alone[pixel][0]) ? 1u : 0u);
   }
@@ -537,6 +617,7 @@ int main(int argc, char** arguments) {
   if (all || cell == "lay") Lay(false, arguments[2], arguments[4]);
   if (all || cell == "intel") Lay(true, arguments[2], arguments[4]);
   if (all || cell == "layer") Layers(arguments[2], arguments[3], arguments[4], argc > 5 && std::string_view(arguments[5]) == "wrong_samplers");
+  if (all || cell == "hits") Layers(arguments[2], arguments[3], arguments[4], false, true);
   if (all || cell == "depth") Depth(arguments[4]);
   std::printf("SEE-THROUGH SHADERS %s\n", failures == 0 ? "PASS" : "FAIL");
   std::fflush(stdout);
