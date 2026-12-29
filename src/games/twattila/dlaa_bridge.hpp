@@ -284,7 +284,7 @@ struct PrepareOptions {
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
-  bool fg_hud_alpha = false;      // `bridge.fg_hud_alpha` (Shared::fg_hud_alpha), with DLSS's or Auto's
+  bool fg_hud_alpha = false;      // `bridge.fg_hud_alpha` (Shared::fg_hud_alpha), not with XeSS's
   bool glow_guide = false;        // `bridge.rr_diffuse_albedo` (Shared::rr_diffuse_albedo), with the guides
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment), with ray tracing; the reflections' `rt_specular` then R16_FLOAT
   bool fog_sky = false;           // `bridge.rt_environment` with slices 6 to 11: the cube the game's fog reads
@@ -1734,7 +1734,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
-  options.fg_hud_alpha = options.fg_hud_alpha && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS && fg_backend != FG_BACKEND_FSR;
+  options.fg_hud_alpha = options.fg_hud_alpha && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.glow_guide = options.glow_guide && guides;
   options.environment = options.environment && ray_tracing;
   options.fog_sky = options.fog_sky && options.environment;

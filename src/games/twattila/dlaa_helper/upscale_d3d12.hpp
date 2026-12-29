@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <format>
 #include <limits>
 #include <mutex>
@@ -30,6 +31,7 @@
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
+#include "./xess_runtime.hpp"
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, its amd_fidelityfx_loader_dx12.dll
 // and amd_fidelityfx_upscaler_dx12.dll next to the helper. Its Kits\FidelityFX\docs\license.md names these headers and its
 // signedbin DLLs under MIT (the files it does not name: AMD's binary-only licence); it ships with the DLLs.
@@ -40,7 +42,7 @@
 #define RENODX_FSR_SDK 1
 #endif
 // Intel's XeSS SDK (Intel Simplified Software License; build.ps1 adds it when build\downloads\xess holds it): loaded at run
-// time, its libxess.dll next to the helper, which needs the Visual C++ 2015-2022 runtime.
+// time, its libxess.dll next to the helper, which needs the Visual C++ runtime (xess_runtime.hpp).
 #if __has_include(<xess/xess_d3d12.h>)
 #include <xess/xess_d3d12.h>
 #define RENODX_XESS_SDK 1
@@ -60,11 +62,12 @@ static_assert(dlaa_bridge::FSR_INPUT_REACTIVE == FFX_API_QUERY_RESOURCE_INPUT_RE
 class Upscaler12 {
  public:
   // A D3D12 device on the game's GPU and `backend`'s DLL (dlaa_bridge::UPSCALER_*) from `folder`; false: unavailable (the
-  // status says why).
-  bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder, uint32_t backend) {
+  // status says why). `details` (Log Details): AMD's checker looks at the inputs, its lines go into the log.
+  bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder, uint32_t backend, bool details = false) {
     if (failed_) return false;
     if (device_) return true;
     backend_ = backend;
+    details_ = details;
     // Not for good: tried again while it is asked for (MakeOwnDevice).
     // RENODX_TW_TEST_UPSCALER_REFUSED=<k> (tests): the process's first k are refused.
     static std::atomic_long test_refusals = TestCallAt(L"RENODX_TW_TEST_UPSCALER_REFUSED");
@@ -146,9 +149,10 @@ class Upscaler12 {
       library_ = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
       if (library_ == nullptr) {
         // Its file there, what it imports not.
-        return Fail(GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES ? "XeSS-SR: install the Visual C++ 2015-2022 x64 runtime"
-                                                                                : "XeSS-SR: libxess.dll not found next to the helper");
+        return Fail(GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES ? std::format("XeSS-SR: install the {}", XESS_RUNTIME)
+                                                                                : std::string("XeSS-SR: libxess.dll not found next to the helper"));
       }
+      runtime_note_ = OldXessRuntime();
       const auto load = [this](auto* function, const char* name) {
         *function = reinterpret_cast<std::remove_pointer_t<decltype(function)>>(GetProcAddress(library_, name));
         return *function != nullptr;
@@ -156,7 +160,8 @@ class Upscaler12 {
       if (!load(&xess_.create, "xessD3D12CreateContext") || !load(&xess_.build, "xessD3D12BuildPipelines") || !load(&xess_.init, "xessD3D12Init")
           || !load(&xess_.execute, "xessD3D12Execute") || !load(&xess_.destroy, "xessDestroyContext")
           || !load(&xess_.optimal, "xessGetOptimalInputResolution") || !load(&xess_.version, "xessGetVersion")
-          || !load(&xess_.is_optimal_driver, "xessIsOptimalDriver")) {
+          || !load(&xess_.is_optimal_driver, "xessIsOptimalDriver") || !load(&xess_.logging, "xessSetLoggingCallback")
+          || !load(&xess_.driver_version, "xessGetIntelXeFXVersion")) {
         return Fail("XeSS-SR: libxess.dll is not the expected one");
       }
 #else
@@ -203,6 +208,8 @@ class Upscaler12 {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "FSR / XeSS upscaling");
     motion_xy_.Close();
     inputs_ = {};
+    exact_ = {};
+    exact_size_ = {};
     exposure_.Reset();
     masks_ = {};
     fence_.Reset();
@@ -234,6 +241,7 @@ class Upscaler12 {
         if (backend_ == dlaa_bridge::UPSCALER_FSR) {
           ffxQueryGetProviderVersion provider = {.header = {.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION}};
           fsr_.Query(&fsr_context_, &provider.header);
+          fsr_exact_inputs_ = provider.versionName != nullptr && std::strtoul(provider.versionName, nullptr, 10) >= 4u;
           status_ = std::format("AMD FSR Upscaling {} active{}{} (started in {:.1f} s)", (provider.versionName != nullptr ? provider.versionName : "?"),
                                 (made_infinite_far_ ? ", infinite depth" : ""), runtime_note_, make_seconds_);
           // Which inputs this version takes [AMD's sample: fsrapirendermodule.cpp:436-462]. Only FFX_API_RETURN_OK counts: an old
@@ -253,9 +261,17 @@ class Upscaler12 {
       // projection's [10] is 1; it changes at load only). XeSS: one context, initialized for each output size, exposure kind
       // and the setting that takes the render size (below).
       const bool infinite_far = request.view_to_clip[10] == 1.f;
-      if (made_width_ == 0
-          || (backend_ == dlaa_bridge::UPSCALER_FSR
-              && (made_width_ != request.output_width || made_height_ != request.output_height || made_infinite_far_ != infinite_far))) {
+      bool new_context = made_width_ == 0
+                         || (backend_ == dlaa_bridge::UPSCALER_FSR
+                             && (made_width_ != request.output_width || made_height_ != request.output_height || made_infinite_far_ != infinite_far));
+#if defined(RENODX_XESS_SDK)
+      // The exposure came or went while its kernels were built: their flags "must be identical" to the first start's
+      // [Intel: xess_d3d12.h xessD3D12BuildPipelines]. Tests only: CONTROL_XESS_FLAGS_DIFFER starts it all the same.
+#if !defined(CONTROL_XESS_FLAGS_DIFFER)
+      new_context = new_context || (backend_ == dlaa_bridge::UPSCALER_XESS && inited_width_ == 0 && xess_flags_ != XessFlags(request));
+#endif
+#endif
+      if (new_context) {
         if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) return unfinished();
         DestroyContext();
         made_width_ = request.output_width;
@@ -272,9 +288,12 @@ class Upscaler12 {
           if (backend_ == dlaa_bridge::UPSCALER_XESS) {
             if (const xess_result_t made = xess_.create(device_.Get(), &xess_context_); made < XESS_RESULT_SUCCESS) {
               make_error_ = std::format("XeSS-SR could not start on this GPU or driver (code {})", static_cast<int>(made));
-            } else if (const xess_result_t built = xess_.build(xess_context_, nullptr, true, xess_flags_); built < XESS_RESULT_SUCCESS) {
-              make_error_ = std::format("XeSS-SR could not build its pipelines (code {})", static_cast<int>(built));
             } else {
+              xess_.logging(xess_context_, XESS_LOGGING_LEVEL_ERROR,
+                            [](const char* message, xess_logging_level_t) { reshade::log::message(reshade::log::level::warning, message); });
+              if (const xess_result_t built = xess_.build(xess_context_, nullptr, true, xess_flags_); built < XESS_RESULT_SUCCESS) {
+                make_error_ = std::format("XeSS-SR could not build its pipelines (code {})", static_cast<int>(built));
+              }
               // A notice, no failure [Intel: xess_sr_developer_guide_english.md "Driver Verification"].
               xess_old_driver_ = xess_.is_optimal_driver(xess_context_) == XESS_RESULT_WARNING_OLD_DRIVER;
             }
@@ -292,9 +311,11 @@ class Upscaler12 {
               // 2.4.0). Dynamic resolution: any render size up to the output's.
               .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION
                        | (made_infinite_far_ ? static_cast<uint32_t>(FFX_UPSCALE_ENABLE_DEPTH_INFINITE) : 0u)
-                       | (debug_view_ ? static_cast<uint32_t>(FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION) : 0u),
+                       | (debug_view_ ? static_cast<uint32_t>(FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION) : 0u)
+                       | (details_ ? static_cast<uint32_t>(FFX_UPSCALE_ENABLE_DEBUG_CHECKING) : 0u),
               .maxRenderSize = {.width = made_width_, .height = made_height_},
               .maxUpscaleSize = {.width = made_width_, .height = made_height_},
+              .fpMessage = (details_ ? &FfxMessage : nullptr),
           };
           if (backend_ == dlaa_bridge::UPSCALER_FSR) {
             const std::unique_lock create_lock(rrg_create_lock, RRG_CREATE_WAIT);
@@ -345,13 +366,27 @@ class Upscaler12 {
             first_frame_ = true;
             xess_version_t version = {};
             xess_.version(&version);
-            status_ = std::format("XeSS-SR {}.{}.{} active (quality setting {}, started in {:.1f} s){}", version.major, version.minor, version.patch,
+            status_ = std::format("XeSS-SR {}.{}.{} active (quality setting {}, started in {:.1f} s){}{}", version.major, version.minor, version.patch,
                                   static_cast<int>(quality), make_seconds_,
-                                  (xess_old_driver_ ? "; a newer graphics driver is recommended for XeSS" : ""));
+                                  (xess_old_driver_ ? "; a newer graphics driver is recommended for XeSS" : ""), runtime_note_);
+            // On an Intel GPU the newer of this kit's and the driver's own runs [Intel: xess_sr_developer_guide_english.md:113-124].
+            xess_version_t driver = {};
+            xess_.driver_version(xess_context_, &driver);
+            reshade::log::message(reshade::log::level::info,
+                                  std::format("[TW DLAA helper] XeSS-SR {}.{}.{}; Intel's library that runs: {}.{}.{} (0.0.0: not an Intel GPU).", version.major,
+                                              version.minor, version.patch, driver.major, driver.minor, driver.patch)
+                                      .c_str());
           }
         }
       }
 #endif
+      // Another drawn size: FSR 4's copies of the last one go once the GPU has done with them.
+      if (fsr_exact_inputs_ && exact_size_ != std::array<uint32_t, 2>{request.width, request.height}) {
+        if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) return unfinished();
+        exact_ = {};
+        exact_size_ = {request.width, request.height};
+        exact_refused_ = false;
+      }
       ID3D12GraphicsCommandList* list = slot.list.Get();
       HRESULT list_reset = slot.allocator->Reset();
       if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot.allocator.Get(), nullptr);
@@ -364,9 +399,62 @@ class Upscaler12 {
       const auto mask = [&](dlaa_bridge::FsrMask index, uint32_t bit) {
         return (request.fsr_masks && (fsr_inputs_ & bit) != 0u) ? masks_[index].Get() : nullptr;
       };
-      ID3D12Resource* reactive = mask(dlaa_bridge::FSR_MASK_REACTIVE, dlaa_bridge::FSR_INPUT_REACTIVE);
-      ID3D12Resource* composition = mask(dlaa_bridge::FSR_MASK_COMPOSITION, dlaa_bridge::FSR_INPUT_COMPOSITION);
-      std::array<D3D12_RESOURCE_BARRIER, UPSCALE_INPUTS + 3> barriers;
+      // What FSR and XeSS read, by FSR_READ_*.
+      std::array<ID3D12Resource*, FSR_READS> read = {inputs_[COLOR].Get(), inputs_[DEPTH].Get(), motion,
+                                                     mask(dlaa_bridge::FSR_MASK_REACTIVE, dlaa_bridge::FSR_INPUT_REACTIVE),
+                                                     mask(dlaa_bridge::FSR_MASK_COMPOSITION, dlaa_bridge::FSR_INPUT_COMPOSITION)};
+      // FSR 4 gets pictures as big as the drawn part: its texture "should match the resolution at which the application is performing its
+      // rendering" [AMD: FidelityFX SDK 2.4.0 super-resolution-ml.md:126]. Her sample hands bigger ones, as ours are below 100 % where the
+      // upscaler runs behind the tone mapper, but the driver's FSR 4.1.2 breaks the picture with those (her open issue 218). Every copy, or
+      // none: the shared pictures then, said once.
+      std::array<ID3D12Resource*, FSR_READS> exact = read;
+      if (fsr_exact_inputs_ && !exact_refused_) {
+        for (size_t index = 0; index < FSR_READS && !exact_refused_; ++index) {
+          if (read[index] == nullptr) continue;
+          D3D12_RESOURCE_DESC desc = read[index]->GetDesc();
+          if (desc.Width <= request.width && desc.Height <= request.height) continue;
+          desc.Alignment = 0;
+          desc.Width = request.width;
+          desc.Height = request.height;
+          desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+          desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+          const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+          if (!exact_[index]) {
+            exact_refused_ = FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                                     IID_PPV_ARGS(exact_[index].GetAddressOf())));
+          }
+          exact[index] = exact_[index].Get();
+        }
+        if (exact_refused_) {
+          reshade::log::message(reshade::log::level::warning,
+                                std::format("[TW DLAA helper] FSR 4: no memory for its inputs at {} x {}: it reads the bigger ones.", request.width, request.height).c_str());
+        } else {
+          std::array<D3D12_RESOURCE_BARRIER, 2 * FSR_READS> moves;
+          UINT move_count = 0;
+          for (size_t index = 0; index < FSR_READS; ++index) {
+            if (exact[index] == read[index]) continue;
+            for (const auto& [resource, state] : {std::pair{read[index], D3D12_RESOURCE_STATE_COPY_SOURCE}, std::pair{exact[index], D3D12_RESOURCE_STATE_COPY_DEST}}) {
+              moves[move_count++] = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                     .Transition = {.pResource = resource, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                                    .StateBefore = D3D12_RESOURCE_STATE_COMMON, .StateAfter = state}};
+            }
+          }
+          if (move_count != 0) {
+            list->ResourceBarrier(move_count, moves.data());
+            const D3D12_BOX drawn = {.right = request.width, .bottom = request.height, .back = 1};
+            for (size_t index = 0; index < FSR_READS; ++index) {
+              if (exact[index] == read[index]) continue;
+              const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = read[index], .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+              const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = exact[index], .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+              list->CopyTextureRegion(&to, 0, 0, 0, &from, &drawn);
+            }
+            for (UINT index = 0; index < move_count; ++index) std::swap(moves[index].Transition.StateBefore, moves[index].Transition.StateAfter);
+            list->ResourceBarrier(move_count, moves.data());
+          }
+          read = exact;
+        }
+      }
+      std::array<D3D12_RESOURCE_BARRIER, FSR_READS + 2> barriers;
       UINT barrier_count = 0;
       const auto use = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES state) {
         if (resource == nullptr) return;
@@ -380,10 +468,9 @@ class Upscaler12 {
             },
         };
       };
-      for (size_t index = 0; index < UPSCALE_INPUTS; ++index) {
-        use((index == MOTION ? motion : inputs_[index].Get()), (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
-      }
-      for (ID3D12Resource* optional : {exposure, reactive, composition}) use(optional, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      use(inputs_[OUTPUT].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      use(exposure, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      for (ID3D12Resource* resource : read) use(resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(barrier_count, barriers.data());
       // Not at a new render size: both keep their history at the output's size and ask for a reset only where the scene or
       // the camera jumps (AMD's super-resolution-upscaler.md "Camera jump cuts"; Intel's xess_sr_developer_guide_english.md
@@ -419,12 +506,12 @@ class Upscaler12 {
       const ffxDispatchDescUpscale dispatch = {
           .header = {.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE},
           .commandList = list,
-          .color = ffxApiGetResourceDX12(inputs_[COLOR].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          .depth = ffxApiGetResourceDX12(inputs_[DEPTH].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          .motionVectors = ffxApiGetResourceDX12(motion, FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .color = ffxApiGetResourceDX12(read[FSR_READ_COLOR], FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .depth = ffxApiGetResourceDX12(read[FSR_READ_DEPTH], FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .motionVectors = ffxApiGetResourceDX12(read[FSR_READ_MOTION], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           // None (null): not written for this frame, or this version takes none [AMD: super-resolution-upscaler.md:156-166].
-          .reactive = ffxApiGetResourceDX12(reactive, FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          .transparencyAndComposition = ffxApiGetResourceDX12(composition, FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .reactive = ffxApiGetResourceDX12(read[FSR_READ_REACTIVE], FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .transparencyAndComposition = ffxApiGetResourceDX12(read[FSR_READ_COMPOSITION], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .output = ffxApiGetResourceDX12(inputs_[OUTPUT].Get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
           .jitterOffset = {.x = request.jitter_x, .y = request.jitter_y},
           .motionVectorScale = {.x = 1.f, .y = 1.f},
@@ -498,6 +585,7 @@ class Upscaler12 {
   }
 
  private:
+  enum FsrRead : size_t { FSR_READ_COLOR, FSR_READ_DEPTH, FSR_READ_MOTION, FSR_READ_REACTIVE, FSR_READ_COMPOSITION, FSR_READS };
   struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
@@ -513,6 +601,9 @@ class Upscaler12 {
   void DestroyContext() {
     motion_xy_.Release();
     fsr_inputs_ = 0;
+    fsr_exact_inputs_ = false;
+    exact_ = {};
+    exact_size_ = {};
 #if defined(RENODX_FSR_SDK)
     if (fsr_context_ != nullptr) FfxCaught([&] { return fsr_.DestroyContext(&fsr_context_, nullptr); });
     fsr_context_ = nullptr;
@@ -535,9 +626,14 @@ class Upscaler12 {
   ComPtr<ID3D12Resource> exposure_;  // the addon's 1x1 exposure (null: none)
   std::array<ComPtr<ID3D12Resource>, dlaa_bridge::FSR_MASKS> masks_;  // the addon's masks for FSR (null: none)
   uint32_t fsr_inputs_ = 0;
+  bool fsr_exact_inputs_ = false;  // FSR 4 runs
+  std::array<ComPtr<ID3D12Resource>, FSR_READS> exact_;  // its copies of the drawn part (null: that picture is no bigger)
+  std::array<uint32_t, 2> exact_size_ = {};
+  bool exact_refused_ = false;  // no memory for them at that size
   ComPtr<ID3D12Fence> fence_;  // the addon's
   uint32_t backend_ = dlaa_bridge::UPSCALER_DLSS;
   HMODULE library_ = nullptr;
+  bool details_ = false;  // Log Details at its start
 #if defined(RENODX_FSR_SDK)
   ffxFunctions fsr_ = {};
   ffxContext fsr_context_ = nullptr;
@@ -561,6 +657,8 @@ class Upscaler12 {
     decltype(&xessGetOptimalInputResolution) optimal = nullptr;
     decltype(&xessGetVersion) version = nullptr;
     decltype(&xessIsOptimalDriver) is_optimal_driver = nullptr;
+    decltype(&xessSetLoggingCallback) logging = nullptr;
+    decltype(&xessGetIntelXeFXVersion) driver_version = nullptr;
   } xess_;
   xess_context_handle_t xess_context_ = nullptr;
   xess_quality_settings_t quality_ = XESS_QUALITY_SETTING_AA;
@@ -581,7 +679,8 @@ class Upscaler12 {
   bool failed_ = false;
   bool first_frame_ = true;
   std::string status_ = "Upscaling off";
-  std::string runtime_note_;  // FSR 4 on Windows 10: whether `device_` is the Agility SDK's, or why not (the status line)
+  // The status line's: FSR 4 on Windows 10: whether `device_` is the Agility SDK's, or why not; XeSS: an old Visual C++ runtime.
+  std::string runtime_note_;
 };
 
 }  // namespace twattila::dlaa_helper

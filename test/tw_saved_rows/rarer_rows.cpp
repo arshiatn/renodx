@@ -3,7 +3,7 @@
 // (or of none) is cleared once from all three presets, so it is on; an Off chosen after that stays; Reset and both preset buttons turn it on. 32-bit: off,
 // a saved value stays, no revision is written, the buttons turn it off as before. run.ps1's controls, must fail: FAULT_NO_CLEAR (the clear left out),
 // FAULT_LATE_DEFAULT (the row's default raised after the page took its defaults, as Troy, Pharaoh and Warhammer did: the buttons write 0).
-// Smooth Battle Behind HUD (64-bit, R-2402): off for a new player, a saved On is kept, HUD Recomposition off takes it along; the page's Reset leaves it as
+// Smooth Battle Behind HUD (64-bit, R-2402): off for a new player, a saved On is kept, HUD Recomposition off takes it along but not with FSR; the page's Reset leaves it as
 // the player set it, as every row of Anti-Aliasing and Upscaling (graphics_page.hpp ATTILA_TEXTS reset_tooltip, page_defaults). Its second row,
 // See-Through Panels: HDR-Matched for a new player, a saved Game's Value stays, it can be set only while the first is on, Reset leaves it too.
 // The exit code is the failures' count.
@@ -183,6 +183,11 @@ int main() {
   check(anti_aliasing->hud_layer == 1.f && feature::AaSettings(*anti_aliasing).hud_layer, "64-bit, Smooth Battle Behind HUD: a saved On stays");
   settings::UpdateSetting("FrameGenerationHudRecomposition", 0.f);
   check(!feature::AaSettings(*anti_aliasing).hud_layer, "64-bit, Smooth Battle Behind HUD: not without HUD Recomposition");
+  static twattila::dlaa_bridge::Shared with_fsr = {};
+  with_fsr.fg_running = twattila::dlaa_bridge::FG_BACKEND_FSR;
+  twattila::dlaa_bridge::bridge.shared = &with_fsr;
+  check(feature::AaSettings(*anti_aliasing).hud_layer, "64-bit, Smooth Battle Behind HUD: with FSR also without HUD Recomposition");
+  twattila::dlaa_bridge::bridge.shared = nullptr;
   press("Reset");
   check(anti_aliasing->hud_layer == 1.f && anti_aliasing->hud_recomposition == 0.f,
         "64-bit, Smooth Battle Behind HUD: Reset leaves it and HUD Recomposition as the player set them");

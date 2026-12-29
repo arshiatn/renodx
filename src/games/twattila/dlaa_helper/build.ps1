@@ -340,6 +340,7 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   $recorder_include = @("-imsvc$root\external\json\single_include")
 }
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\fg_ui.h" -Vn FG_UI "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
+Dxc -nologo -T cs_6_0 -E main -O3 -D FG_UI_COLOUR -Fh "$out\fg_ui_colour.h" -Vn FG_UI_COLOUR "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
 # NVIDIA's SHaRC 1.8.3 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/SHARC: its untagged main commit 4e21b585 "v1.8.3";
 # 1.6.5 was a release) for SHaRC Radiance Cache: fetched into build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585 when
 # missing, unmodified with NVIDIA's licence (never committed here), its headers compiled into the paths' SHaRC variants

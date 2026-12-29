@@ -5,8 +5,18 @@
 
 #pragma once
 
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <vector>
+
+#include <include/reshade.hpp>
 
 namespace twattila::dlaa_helper {
 
@@ -28,6 +38,24 @@ auto FfxCaught(const Call& call) -> decltype(call()) {
   } catch (...) {
     return decltype(call()){3};  // FFX_API_RETURN_ERROR_RUNTIME_ERROR (ffx_api.h; not here: a build may lack AMD's SDK)
   }
+}
+
+// AMD's own lines about the upscaler and frame generation (Log Details), from whatever thread calls into it [AMD: FidelityFX SDK 2.4.0
+// super-resolution-ml.md and frame-interpolation-api.md, "Debug Checker"; ffx_api.h ffxApiMessage]. Its checker speaks at each
+// dispatch: each line once, the first 64. Never deleted, as rrg_create_lock.
+inline void FfxMessage(uint32_t type, const wchar_t* message) {
+  struct Said {
+    std::shared_mutex mutex;
+    std::vector<std::string> lines;
+  };
+  static Said& said = *new Said;
+  std::array<char, 512> text = {};
+  WideCharToMultiByte(CP_UTF8, 0, message, -1, text.data(), static_cast<int>(text.size()) - 1, nullptr, nullptr);
+  const std::string line = std::string(type == 0u ? "[TW DLAA helper] AMD error: " : "[TW DLAA helper] AMD warning: ") + text.data();
+  const std::unique_lock lock(said.mutex);
+  if (said.lines.size() >= 64 || std::ranges::find(said.lines, line) != said.lines.end()) return;
+  said.lines.push_back(line);
+  reshade::log::message(reshade::log::level::warning, line.c_str());
 }
 
 }  // namespace twattila::dlaa_helper
