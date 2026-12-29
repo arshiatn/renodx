@@ -19,7 +19,8 @@ $twattila = Join-Path $repairRoot 'src\games\twattila'
 $external = Join-Path $repairRoot 'external'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_late_light') (Split-Path -Leaf $repairRoot) }
-New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
+. (Join-Path $PSScriptRoot '..\tw_tree_shaders.ps1')
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults', 'waves') { 'faults' })
 
 if ($Step -ne 'run') {
@@ -58,7 +59,7 @@ if ($Step -ne 'run') {
     if (-not $addon.Contains($words)) { throw "the late request's torches changed in addon.cpp: $words" }
   }
 
-  if ($Fxc -eq '') { $Fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value }
+  if ($Fxc -eq '') { $Fxc = Get-BuildFxc $Include }
   # The three committed geometry shaders are the source's.
   foreach ($surface in @('river', @()), @('plane', @('/D', 'LATE_PLANE=1')), @('sea', @('/D', 'LATE_SEA=1'))) {
     $name = "late_surface_$($surface[0])_gs"
@@ -67,17 +68,7 @@ if ($Step -ne 'run') {
     if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
     if (([IO.File]::ReadAllText($fresh) -replace "`r`n", "`n") -ne ([IO.File]::ReadAllText((Join-Path $twattila "$name.h")) -replace "`r`n", "`n")) { throw "$name.h is not late_surface.gs_5_0.hlsl's: see its head" }
   }
-  # The module's pixel shaders beside the build's embedded ones, compiled as CMake's rule does.
-  $embedded = "#pragma once`n#include <cstdint>`n#include <span>`n"
-  foreach ($name in 'late_surface', 'late_not_drawn', 'late_unpack', 'late_combine') {
-    $code = Join-Path $OutDir "$name.cso"
-    & $Fxc (Join-Path $twattila "$name.ps_5_0.hlsl") /T ps_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /Gec /nologo /O3 /Qstrip_reflect /E main /Fo $code | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
-    $embedded += "#define __${name}_EMBED_FILE`ninline constexpr std::uint8_t __${name}_base[] = {$([IO.File]::ReadAllBytes($code) -join ', ')};`n" +
-                 "inline constexpr std::span<const std::uint8_t> __${name}{__${name}_base};`n"
-  }
-  $embedded += "#include `"$(($Include -replace '\\', '/'))/embed/shaders.h`"`n"
-  [IO.File]::WriteAllText((Join-Path $OutDir 'embed\shaders.h'), $embedded)
+  Write-TreeShaders $twattila $Include $OutDir $Fxc 'late_surface.ps_5_0', 'late_not_drawn.ps_5_0', 'late_unpack.ps_5_0', 'late_combine.ps_5_0'
 
   $module = Join-Path $twattila 'late_light.hpp'
   $changed = Join-Path $OutDir 'late_light_planted.hpp'
