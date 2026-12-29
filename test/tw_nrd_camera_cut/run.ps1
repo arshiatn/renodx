@@ -15,6 +15,7 @@
 param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Control, [Parameter(Mandatory)][string]$Take,
       [Parameter(Mandatory)][string]$Out, [string]$Agility = '', [string[]]$Arm = @())
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
 if ($Agility -eq '') { $Agility = Join-Path $PSScriptRoot '..\..\build\downloads\agility\1.621.0\extracted\build\native\bin\x64' }
 foreach ($folder in @($Helper, $Control)) {
   if (-not (Test-Path -LiteralPath (Join-Path $folder 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $folder" }
@@ -64,7 +65,7 @@ try {
                                  -RedirectStandardOutput "$dump.txt" -RedirectStandardError "$dump.err.txt" -ArgumentList @('0', 'play', "`"$Take`"", "`"$dump`"", '--no-dred')
         $null = $process.Handle
         if (-not $process.WaitForExit(300000)) {
-          $process.Kill()
+          Stop-CardProgram $process
           throw "$name`: the play ran past 300 s"
         }
         if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dump 'complete.txt'))) {
