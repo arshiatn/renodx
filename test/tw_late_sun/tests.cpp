@@ -63,6 +63,8 @@
 //              size by the one denoiser that torches and paths share (rt_d3d12.hpp RunPair), under a sky brighter on one side. No reflections.
 //              Every row but write=1 is held against that one's bounce, by the bars above.
 //              The helper's log says "NRD pair at frame". A helper that keeps the z from the pair must not see fault=depth.
+//   case=bounce limit=1 (route=rr, without reuse=1): both surfaces lie past Bounced Light Distance (1 m): the bars are the same, so the late one gets the sky
+//              alone as the other does. A helper whose rt_late_path.hlsl does not set past_bounce_range must fail.
 //   case=bounce (route=rr; R-3372, L5): the light that bounces onto a solid late surface (bridge v111, `rt_late_bounce`), a path a pixel in twelve
 //              frames, beside the Light Bounce's own on a G-buffer surface of the same place, triangle, normal and colour. A wall in the sun and
 //              the solid plate stand off the picture; the sky's six colours differ. The bar, for each colour in each part of 240 x 240 pixels: the
@@ -309,6 +311,7 @@ int main(int argc, char** argv) {
   const bool with_torches = lit || torch_hits;
   const bool with_materials = paths_alone && HasWord(argc, argv, "materials=1");
   const bool smoky = paths_alone && HasWord(argc, argv, "smoke=1");
+  const bool limited = paths_alone && HasWord(argc, argv, "limit=1");
   const bool roofed = paths_alone && HasWord(argc, argv, "roof=1");
   const bool cut = paths_alone && HasWord(argc, argv, "cut=1");
   if (const std::string_view units = ValueOf(argc, argv, "units="); !units.empty()) bridge.metres_per_unit = static_cast<float>(std::atof(std::string(units).c_str()));
@@ -1150,7 +1153,8 @@ int main(int argc, char** argv) {
                                               .path_bounces = (pt_bounce ? 1u : 2u), .path_samples = 1, .guides = true,
                                               .restir_flags = (1u << RT_RESTIR_SKY_FORM_SHIFT) | (by_pt ? RT_RESTIR_PT_BOUNCE : 0u),
                                               // The haze comes with its cube alone (rt_d3d12.hpp FogSky). Black here: this haze takes no colour from it.
-                                              .environment_size = (smoky ? RT_ENVIRONMENT_SIZE : 0u), .environment_count = (smoky ? 1u : 0u)});
+                                              .environment_size = (smoky ? RT_ENVIRONMENT_SIZE : 0u), .environment_count = (smoky ? 1u : 0u),
+                                              .camera_range = limited ? 1.f : 0.f});
     };
     // case=bounce reflect=1's, or the whole ones as the add-on asks for them under Ray Reconstruction (rt_core.hpp Reflections).
     const auto reflect = [&] {
