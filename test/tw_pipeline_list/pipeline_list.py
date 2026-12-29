@@ -52,7 +52,7 @@ def faults(text):
         rows |= set(re.findall(r'\.code(?:_omm)? = (RT_[A-Z0-9_]+)', later[later.index(twins):].split('  };')[0]))
     for pair in re.findall(r'\bmake\(\d, (RT_FOG_CELLS_\w+), (RT_FOG_CELLS_\w+)\)', later):  # the fog's light cells' (MakeFogCellPasses)
         rows |= set(pair)
-    for spans in re.finditer(r'whole_code =(.*?);\n', later, re.S):  # the whole reflections', taken by their spans
+    for spans in re.finditer(r'(?:whole|joined)_code =(.*?);\n', later, re.S):  # the whole reflections' and the light cache's one pass, taken by their spans
         rows |= set(re.findall(NAME, spans.group(1)))
     bad += ['on the list, never made: ' + name for name in sorted(set(listed) - made - rows)]
     if 'OnCompilerThreads(made_ahead_.size()' not in listing:
