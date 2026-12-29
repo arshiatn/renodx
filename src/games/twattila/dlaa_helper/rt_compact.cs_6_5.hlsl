@@ -123,6 +123,11 @@ uint IdFlags(uint cluster, uint record_flags, bool cut) {
   return cluster | ((cut || (record_flags & RECORD_MASKED) != 0u) ? 0u : GEOMETRY_OPAQUE);
 }
 
+// A built cluster's triangles, vertices, position bits it is built without and index format (nvapi.h TRIANGLE_CLUSTER_ARGS' third word).
+uint BuiltCounts(uint4 desc) {
+  return desc.w | (desc.y << 9) | (CLUSTER_POSITION_BITS << 18) | (INDEX_FORMAT_8BIT << 24);
+}
+
 // A cluster's arguments (from `template_place`, or built from its triangles), its record and the place of its corners. `cut`: a corner of
 // it is, so its rays ask: the flag in a built one's arguments [NV: vk_lod_clusters 5da505b stream_update_scene.comp.glsl:221,
 // render_rayquery.glsl:50-66], an instantiated one's template [NV: vk_tessellated_clusters 6cebbf7
@@ -147,7 +152,7 @@ void WriteCluster(uint cluster, uint template_place, uint instance, uint set_clu
     cluster_args.Store2(draws[RT_DRAW_HEAD].x * 32u + cluster * 8u, address);
   } else {
     const uint arguments = built_arguments + (cluster - templated_clusters) * 64u;
-    cluster_args.Store4(arguments, uint4(cluster, 0u, desc.w | (desc.y << 9) | (INDEX_FORMAT_8BIT << 24), IdFlags(cluster, kind.x >> 16, cut)));
+    cluster_args.Store4(arguments, uint4(cluster, 0u, BuiltCounts(desc), IdFlags(cluster, kind.x >> 16, cut)));
     cluster_args.Store4(arguments + 16u, uint4(1u | (16u << 16), 0u, Address(sets_address, corners)));
     cluster_args.Store4(arguments + 32u, uint4(vertices_address, 0u, 0u));
     cluster_args.Store4(arguments + 48u, uint4(0u, 0u, 0u, last_word));
@@ -238,7 +243,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint corners = draw.z + draw.w * 16u + desc.z * 3u;
   const bool masked = ((kind.x >> 16) & RECORD_MASKED) != 0u;
   const bool severs = Severs(kind.z, masked);
-  const uint counts = desc.w | (desc.y << 9) | (INDEX_FORMAT_8BIT << 24);
+  const uint counts = BuiltCounts(desc);
   const uint4 room = draws[RT_DRAW_HEAD];
   const bool from_template = cluster < templated_clusters;
   const uint arguments = from_template ? cluster * 32u : built_arguments + (cluster - templated_clusters) * 64u;

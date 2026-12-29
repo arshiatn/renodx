@@ -88,6 +88,7 @@ namespace {
 
 namespace dlaa_bridge = twattila::dlaa_bridge;
 using twattila::dlaa_helper::ArgumentsLayout;
+using twattila::dlaa_helper::CLUSTER_POSITION_BITS;
 using twattila::dlaa_helper::CORNER_PIECE_SHIFT;
 using twattila::dlaa_helper::CORNER_PIECES;
 using twattila::dlaa_helper::CORNER_PLACES_OFFSET;
@@ -820,7 +821,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
           }
         }
         const uint32_t mark = (made.left_out[instance] || (gone && sway_cut)) ? 1 : 0;
-        const uint32_t counts = cluster.desc[3] | (cluster.desc[1] << 9) | (1u << 24);
+        const uint32_t counts = cluster.desc[3] | (cluster.desc[1] << 9) | (CLUSTER_POSITION_BITS << 18) | (1u << 24);
         // rt_d3d12.hpp GeometryFlags: cloth each hit once, what a ray asks about none, the rest solid.
         const uint32_t id_flags = cluster_index | ((made.kind.record_flags & RECORD_THIN) != 0 ? 1u << 30 : ((masked || cut) ? 0u : 1u << 31));
         if (cluster_index < templated) {
@@ -1304,7 +1305,7 @@ int main(int argc, char** argv) {
   };
   constexpr std::string_view EARLY_LINE = "if (thread.x == 0u && (!severs || !written)) {";
   constexpr std::string_view TEMPLATE_WORDS = "((cut && twin != NO_TWIN) ? twin : kind.w)";
-  std::array<Plant, 12> severed_plants = {{
+  std::array<Plant, 13> severed_plants = {{
       // With rt_sway behind the pass the mark may stand, without it no copy is left out.
       {.name = "marked without SWAY_CUT (the 4 GB stride)",
        .lines = {{.file = COMPACT_FILE, .from = "left_out || (gone && (sway_flags & SWAY_CUT) != 0u));", .to = "left_out || gone);"}},
@@ -1322,6 +1323,7 @@ int main(int argc, char** argv) {
       {.name = "garbage counts as gone",
        .lines = {{.file = COMPACT_FILE, .from = "garbage_triangle || !NothingLeft(cut_corner, masked)", .to = "!garbage_triangle && !NothingLeft(cut_corner, masked)"}},
        .shows = Shows::WITH_SWAY_CUT},
+      {.name = "a cluster from triangles with all its position bits", .lines = {{.file = COMPACT_FILE, .from = "(CLUSTER_POSITION_BITS << 18) | ", .to = ""}}},
       {.name = "a cut man's repaired cluster with micromaps", .lines = {{.file = COMPACT_FILE, .from = "any(micromaps.xy != 0u) && !cut;", .to = "any(micromaps.xy != 0u);"}}},
       {.name = "a cut man's repaired cluster solid", .lines = {{.file = COMPACT_FILE, .from = ": 0u), IdFlags(cluster, kind.x >> 16, cut)", .to = ": 0u), IdFlags(cluster, kind.x >> 16, false)"}}},
       {.name = "cloth without its flag",

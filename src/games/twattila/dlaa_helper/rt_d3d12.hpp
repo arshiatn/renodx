@@ -1517,7 +1517,7 @@ class RtScene12 {
           .maxUniqueGeometryCountPerArg = 1,
           .maxTriangleCountPerArg = dlaa_bridge::RT_CLUSTER_TRIANGLES,
           .maxVertexCountPerArg = CLUSTER_TRIANGLES * 3,
-          .minPositionTruncateBitCount = 0,
+          .minPositionTruncateBitCount = CLUSTER_POSITION_BITS,
       };
       SetRunCount(&clas_inputs_, cluster_limit_);
       // The cluster BLASes (CLUSTER_BLASES) built in one call, placed by the driver in one buffer [NV: RTXMG 5895f73
@@ -1546,7 +1546,7 @@ class RtScene12 {
           .maxVertexCountPerArg = dlaa_bridge::RT_CLUSTER_VERTICES,
           .maxTotalTriangleCount = TEMPLATE_BUILDS * dlaa_bridge::RT_CLUSTER_TRIANGLES,
           .maxTotalVertexCount = TEMPLATE_BUILDS * dlaa_bridge::RT_CLUSTER_VERTICES,
-          .minPositionTruncateBitCount = 0,
+          .minPositionTruncateBitCount = CLUSTER_POSITION_BITS,
       };
       instantiate_inputs_ = {
           .flags = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE,
@@ -1560,7 +1560,7 @@ class RtScene12 {
           .maxUniqueGeometryCountPerArg = 1,
           .maxTriangleCountPerArg = dlaa_bridge::RT_CLUSTER_TRIANGLES,
           .maxVertexCountPerArg = dlaa_bridge::RT_CLUSTER_VERTICES,
-          .minPositionTruncateBitCount = 0,
+          .minPositionTruncateBitCount = CLUSTER_POSITION_BITS,
       };
       SetRunCount(&instantiate_inputs_, cluster_limit_);
       // The test's limit after the operations' own (their maxGeometryIndexValue, the template bytes) are set by the GPU's.
@@ -17634,6 +17634,7 @@ class RtScene12 {
     NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
         .triangleCount = desc_triangles,
         .vertexCount = desc_vertices,
+        .positionTruncateBitCount = CLUSTER_POSITION_BITS,
         .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
         .baseGeometryIndexAndFlags = ClusterFlags(flags),
         .indexBufferStride = 1,
@@ -25078,6 +25079,7 @@ class RtScene12 {
                 .clusterId = cluster_count,
                 .triangleCount = count,
                 .vertexCount = count * 3,
+                .positionTruncateBitCount = CLUSTER_POSITION_BITS,
                 .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
                 .baseGeometryIndexAndFlags = cluster_count | cluster_flags,
                 .indexBufferStride = 1,
@@ -25087,7 +25089,7 @@ class RtScene12 {
             };
             cluster_records[cluster_count - compact_clusters] = {UINT32_MAX, normal_offset + first, RecordWord(mask, record_flags),
                                                                  (masked ? std::bit_cast<uint32_t>(cutoff) : (severs ? RECORD_SEVERED : 0u))};
-            corner_places[cluster_count - compact_clusters] = {first_vertex + (first * 3), CORNERS_IN_ORDER};
+            corner_places[cluster_count - compact_clusters] = {first_vertex + (first * 3), CORNERS_IN_ORDER_CUT};
             cluster_words[cluster_count - compact_clusters] = word;
             ++cluster_count;
             first += count;
