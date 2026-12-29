@@ -2596,9 +2596,9 @@ int main(int argc, char** argv) {
           {nullptr},
           {"the teaching sample's many bounces",
            {L"rt_reference.cs_6_5.hlsl", "const float3 many_bounces = ((material && !mirror) ? MaterialShineBounces(alpha, max(view_local.z, 0.f), f0) : 1.f);",
-            "const float lost = 1.f - LobeMeanWeight(max(view_local.z, 0.f), alpha);\n"
+            "const float once = 1.f - LobeMeanWeight(max(view_local.z, 0.f), alpha);\n"
             "    const float3 average = f0 + (saturate(50.f * f0.g) - f0) / 21.f;\n"
-            "    const float3 many_bounces = ((material && !mirror) ? (1.f + average / (1.f - lost * average) * lost) : 1.f);"}},
+            "    const float3 many_bounces = ((material && !mirror) ? (1.f + average / (1.f - once * average) * once) : 1.f);"}},
           {"no many bounces", {L"rt_reference.cs_6_5.hlsl", " * many_bounces * met_light", " * met_light"}},
           {.fault = "the material on water", .mutation = {L"rt_reference.cs_6_5.hlsl", "(path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;", "(path_flags & PATH_REFLECT_MATERIAL) != 0u;"}, .water = true},
           {.fault = nullptr, .unified = true},
