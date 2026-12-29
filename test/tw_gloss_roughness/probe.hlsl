@@ -4,7 +4,7 @@
  */
 
 // tests.cpp's roughnesses of a gloss, by the shaders' own functions. RR_SPECULAR_FILE: rr_specular.hlsli or a faulty copy, first,
-// so its include guard keeps the shipped one out; SSR_NVIDIA_FILE the same.
+// so its include guard keeps the shipped one out; SSR_NVIDIA_FILE and MATERIAL_FILE the same.
 #include RR_SPECULAR_FILE
 #include SSR_NVIDIA_FILE
 
@@ -17,7 +17,7 @@ struct TestInputs {
   float ShroudSight(float2 uv) { return 1.f; }
 };
 #define MATERIAL_INPUTS TestInputs
-#include "../../src/games/twattila/dlaa_helper/rt_material.hlsli"
+#include MATERIAL_FILE
 
 StructuredBuffer<float> test_glosses : register(t0);
 RWStructuredBuffer<float> test_results : register(u0);  // tests.cpp Row
@@ -35,9 +35,12 @@ void main(uint id : SV_DispatchThreadID) {
   test_results[id * 12u + 2u] = SsrNvidiaRoughness(gloss, 4.f / 255.f);
   test_results[id * 12u + 3u] = MaterialSurfaceOf(MATERIAL_KIND_RIGID, decoded).roughness;
   test_results[id * 12u + 4u] = MaterialSurfaceOf(MATERIAL_KIND_UNIT | MATERIAL_SKIN, decoded).roughness;
-  decoded.gloss = 0.3f;  // what MaterialDecode gives both
-  test_results[id * 12u + 5u] = MaterialSurfaceOf(MATERIAL_KIND_FLOOR, decoded).roughness;
-  test_results[id * 12u + 6u] = MaterialSurfaceOf(MATERIAL_KIND_GRASS, decoded).roughness;
+  TestInputs inputs;  // empty: every map is black
+  for (uint own = 0u; own < 2u; ++own) {
+    const uint form = (own == 0u) ? MATERIAL_KIND_FLOOR : MATERIAL_KIND_GRASS;
+    decoded.gloss = MaterialDecode(inputs, form, (MaterialDraw)0, (MaterialFrame)0, (MaterialPoint)0).gloss;
+    test_results[id * 12u + 5u + own] = MaterialSurfaceOf(form, decoded).roughness;
+  }
   test_results[id * 12u + 7u] = 0.f;
   // The same numbers taken for roughnesses.
   test_results[id * 12u + 8u] = ReflectAlphaOf(gloss, true);

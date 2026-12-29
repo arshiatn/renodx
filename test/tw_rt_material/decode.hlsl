@@ -74,6 +74,11 @@ static const uint MUTANT_F0 = 3u;
 static const uint MUTANT_FIRE = 4u;  // D6
 static const uint MUTANT_HALF_FIRE = 5u;
 static const uint MUTANT_LEVELS = 6u;  // D8
+static const uint MUTANT_MATTE = 7u;   // D4b: `base` holds the unified's matte colour
+static const uint MUTANT_MATTE_BY_F0 = 8u;
+static const uint MUTANT_SKIN_DIELECTRIC = 9u;  // D4
+static const uint MUTANT_SKIN_LESS = 10u;
+static const uint MUTANT_GRASS_LEGACY = 11u;
 
 static uint decode_pass = 0u;
 // D6's: the second decode is without the glow, the fire map's x; and where the first one read the fire first.
@@ -238,12 +243,20 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   } else {
     if (mutant == MUTANT_REFLECTANCE) decoded.reflectance = 1.f;
-    const MaterialSurface surface = MaterialSurfaceOf(form, decoded);
+    MaterialSurface surface = MaterialSurfaceOf(form, decoded);
+    const float3 f0 = MaterialF0(form, decoded);
+    if (mutant == MUTANT_MATTE_BY_F0) surface = MaterialConvert(decoded.colour, 1.f - max(f0.r, max(f0.g, f0.b)), f0, decoded.gloss);  // Donut's weight
+    if (mutant == MUTANT_SKIN_DIELECTRIC) surface = MaterialConvert(decoded.colour, 1.f, MATERIAL_DIELECTRIC, decoded.gloss);
+    if (mutant == MUTANT_SKIN_LESS) surface = MaterialConvert(decoded.colour, 1.f - decoded.reflectance, f0, decoded.gloss);
+    if (mutant == MUTANT_GRASS_LEGACY) {
+      decoded.gloss = 0.3f;
+      surface = MaterialSurfaceOf(MATERIAL_KIND_FLOOR, decoded);
+    }
     result.colour = float4(decoded.colour, decoded.alpha);
     result.normal = float4(decoded.normal, decoded.gloss);
     result.specular = float4(decoded.specular, decoded.reflectance);
-    result.f0 = float4(mutant == MUTANT_F0 ? decoded.specular : MaterialF0(form, decoded), MaterialCutOff(form));
-    result.base = float4(surface.base_colour, surface.metalness);
+    result.f0 = float4(mutant == MUTANT_F0 ? decoded.specular : f0, MaterialCutOff(form));
+    result.base = float4((mutant == MUTANT_MATTE || mutant == MUTANT_MATTE_BY_F0) ? surface.diffuse : surface.base_colour, surface.metalness);
     result.shine = float4(surface.f0, surface.roughness);
   }
   results[id.y * 64u + id.x] = result;

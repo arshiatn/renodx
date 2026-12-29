@@ -4,7 +4,9 @@
  */
 
 // rt_material.hlsli's NVIDIA forms beside NVIDIA's own functions, on the GPU (nvidia.hlsl; R-2386, the design's section 9).
-// C the material's conversion (Donut), and what the hybrid takes of it. L the texture level (RTXPT's ray cones and its limit),
+// C the material's conversion (Donut, and glTF's own line where Donut's copy of it lost its brackets), the game's own weight (MDL), and what the
+// hybrid takes of it. Faults planted in a copy of rt_material.hlsli: those brackets out; F0 back over the metalness; the matte colour always over
+// 0.96. L the texture level (RTXPT's ray cones and its limit),
 // read through rt_hit_textures.hlsli's table; of maps read at another UV than the first; and what a coarse level's thin alpha and
 // a normal map that is not there give. S the rough shine (RTXPT's BxDF.hlsli): value, chance, directions, white furnace.
 // N which normal does what (RTXPT's ShadingData.hlsli), and the side a mesh's normals lie on. Every CONTROL must be caught.
@@ -15,6 +17,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -40,12 +44,14 @@ constexpr uint32_t FURNACE_THREADS = 256;
 class Runner {
  public:
   Runner(gpu::Device* device, std::string shader, std::vector<std::string> flags) : device_(device), shader_(std::move(shader)), flags_(std::move(flags)) {
-    results_ = device_->Buffer(uint64_t{ITEMS} * 12 * 4);
+    results_ = device_->Buffer(uint64_t{ITEMS} * 16 * 4);
   }
 
   // One entry's dispatches: `each` numbers an item.
-  std::vector<float> Run(const std::string& entry, uint32_t items, uint32_t groups, uint32_t each) {
-    gpu::Pass pass = device_->Compile(shader_, entry, flags_);
+  std::vector<float> Run(const std::string& entry, uint32_t items, uint32_t groups, uint32_t each, const std::vector<std::string>& more_flags = {}) {
+    std::vector<std::string> flags = flags_;
+    flags.insert(flags.end(), more_flags.begin(), more_flags.end());
+    gpu::Pass pass = device_->Compile(shader_, entry, flags);
     gpu::Device::Set(&pass, "Test", "test_seed", 1222u);
     device_->Bind(&pass, {{"test_results", {.resource = results_.Get(), .elements = items * each, .stride = 4}}});
     device_->Dispatch(&pass, groups, 1, 1);
@@ -79,19 +85,62 @@ std::vector<Column> Columns(const std::vector<float>& numbers, size_t each) {
   return columns;
 }
 
-void CheckConversion(Runner* runner) {
-  const auto columns = Columns(runner->Run("Convert", ITEMS, ITEMS / 64, 12), 12);
+// A copy of rt_material.hlsli in the working folder with `from`, found exactly once, replaced; its own includes still the repository's.
+std::string Planted(const std::string& root, const std::string& name, const std::string& from, const std::string& to) {
+  std::string folder = root + "/src/games/twattila/dlaa_helper/";
+  std::ranges::replace(folder, '\\', '/');
+  std::ifstream stream(folder + "rt_material.hlsli", std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(stream)), {});
+  const size_t at = text.find(from);
+  if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail(std::format("fault {}: its text is not once in rt_material.hlsli", name));
+  text.replace(at, from.size(), to);
+  for (size_t include = 0; (include = text.find("#include \".", include)) != std::string::npos; include += folder.size()) text.insert(include + 10, folder);
+  const std::string file = name + "_rt_material.hlsli";
+  std::ofstream(file, std::ios::binary) << text;
+  std::array<char, MAX_PATH> whole = {};
+  GetFullPathNameA(file.c_str(), MAX_PATH, whole.data(), nullptr);
+  std::string path = whole.data();
+  std::ranges::replace(path, '\\', '/');
+  return path;
+}
+
+void CheckConversion(Runner* runner, const std::string& root) {
+  const auto columns = Columns(runner->Run("Convert", ITEMS, ITEMS / 64, 16), 16);
   constexpr double BAR = 1e-4;
+  constexpr double BACK_BAR = 1e-3;
   Check(std::max({columns[0].largest, columns[1].largest, columns[2].largest, columns[3].largest, columns[4].largest}) <= BAR,
-        std::format("C1 {} materials against Donut's conversion: base colour {:.1e}, metalness {:.1e}, diffuse {:.1e}, F0 {:.1e}, roughness {:.1e} off at most", ITEMS,
+        std::format("C1 {} materials against Donut's two lobes and metalness and glTF's base colour: base colour {:.1e}, metalness {:.1e}, diffuse {:.1e}, F0 {:.1e}, roughness {:.1e} off at most", ITEMS,
                     columns[0].largest, columns[1].largest, columns[2].largest, columns[3].largest, columns[4].largest));
-  Check(columns[5].largest == 0 && columns[8].largest <= BAR, std::format("C2 the hybrid's colour is the conversion's base colour whole, bit for bit: otherwise {:.0f} times; the gilded wall {:.1e} off",
-                                                                         columns[5].mean * ITEMS, columns[8].largest));
+  Check(columns[5].largest <= BAR && columns[8].largest <= BAR,
+        std::format("C2 the hybrid's colour is the conversion's base colour whole, the matte light the colour less the reflectance: {:.1e} off; the gilded wall {:.1e} off", columns[5].largest, columns[8].largest));
   Check(columns[9].largest > 0.05, std::format("C2 control, the gilded wall with base x (1 - metalness): {:.0f} % off", columns[9].largest * 100));
   Check(columns[6].largest > BAR, std::format("C control, the diffuse cut by 1 - max(F0) once more: {:.2f} off", columns[6].largest));
-  Check(columns[7].largest > BAR, std::format("C control, no 0.04 under the metalness: F0 {:.2f} off", columns[7].largest));
+  Check(columns[7].largest > BAR, std::format("C control, no 0.04 under the metalness: {:.2f} off", columns[7].largest));
   Check(columns[10].largest == 0, std::format("C3 the share of metal of a first surface is Donut's, bit for bit: otherwise {:.0f} times", columns[10].mean * ITEMS));
   Check(columns[11].largest > 0.05, std::format("C3 control, by the matte colour without the energy taken off: {:.2f} off", columns[11].largest));
+  Check(std::max(columns[12].largest, columns[13].largest) <= BACK_BAR,
+        std::format("C4 {} greys of any metalness by Donut's own way to specular-gloss and back by ours: base colour {:.1e}, metalness {:.1e} off", ITEMS, columns[12].largest, columns[13].largest));
+  struct PlantedFault {
+    std::string name;
+    std::string from;
+    std::string to;
+    std::vector<std::pair<size_t, double>> seen_by;  // the numbers that must be over their bar
+  };
+  const std::vector<PlantedFault> faults = {
+      {"brackets_out", "(specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness)) / max(", "specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness) / max(", {{0, BAR}, {8, BAR}, {12, BACK_BAR}}},
+      {"f0_over_the_metalness", "  surface.roughness = GlossRoughness(gloss);", "  surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness); surface.roughness = GlossRoughness(gloss);", {{3, BAR}, {5, BAR}}},
+      {"always_over_096", "(1.f - min(max(specular.r, max(specular.g, specular.b)), MATERIAL_DIELECTRIC))", "(1.f - MATERIAL_DIELECTRIC)", {{0, BAR}, {2, BAR}, {5, BAR}}},
+  };
+  for (const PlantedFault& fault : faults) {
+    const auto off = Columns(runner->Run("Convert", ITEMS, ITEMS / 64, 16, {"-D", "MATERIAL_FILE=\"" + Planted(root, fault.name, fault.from, fault.to) + "\""}), 16);
+    std::string text;
+    bool seen = true;
+    for (const auto& [column, bar] : fault.seen_by) {
+      seen = seen && off[column].largest > bar;
+      text += std::format(" {}: {:.1e} off (bar {:.0e});", column, off[column].largest, bar);
+    }
+    Check(seen, std::format("C fault {}, seen in the numbers{}", fault.name, text));
+  }
 }
 
 // A texture whose every mip is its own number, from `first` on.
@@ -289,7 +338,7 @@ int main(int argc, char** argv) {
   const ULONGLONG start = GetTickCount64();
   gpu::Device device(argv[2]);
   Runner runner(&device, root + "\\test\\tw_rt_material\\nvidia.hlsl", {"-I", std::string(argv[3]) + "\\Rtxpt\\Shaders", "-I", argv[4]});
-  CheckConversion(&runner);
+  CheckConversion(&runner, root);
   CheckLevels(&runner);
   CheckScaledLevels(&runner);
   CheckCutOut(&runner);

@@ -81,9 +81,8 @@ static const float MATERIAL_DIELECTRIC = 0.04f;
 
 float MaterialBrightness(float3 colour) { return sqrt(0.299f * colour.r * colour.r + 0.587f * colour.g * colour.g + 0.114f * colour.b * colour.b); }
 
-// The share of metal, from the brightness of the matte colour (the diffuse one x (1 - the largest F0)) and of F0: Donut's SolveMetalness
-// [NV: scene_material.hlsli:88-117; from glTF's examples, MIT, Copyright (c) 2016-2017 Gary Hsu]. rt_material.hlsli MaterialConvert has the
-// same lines (the same bits: test/tw_rt_material): called from there it moves the hybrid's kernels.
+// The share of metal, from the brightness of the matte colour (what the shine leaves of it) and of F0: Donut's SolveMetalness
+// [NV: scene_material.hlsli:88-117; from glTF's examples, MIT, Copyright (c) 2016-2017 Gary Hsu].
 float MaterialMetalness(float bright_matte, float bright_specular) {
   float metalness = 0.f;
   if (bright_specular >= MATERIAL_DIELECTRIC) {

@@ -403,7 +403,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     TakeHitColour(surface_point, result);
     return result;
   }
-  result.surface = MaterialConvert(terrain.colour, terrain.reflectance * terrain.specular, terrain.gloss);
+  result.surface = MaterialConvert(terrain.colour, 1.f - terrain.reflectance, terrain.reflectance * terrain.specular, terrain.gloss);
   result.normals = MaterialTurnNormals(surface_point.face_normal, front, terrain.normal, ray);
 #if defined(HIT_DECODED)
   hit_decoded = (MaterialDecoded)0;

@@ -1010,11 +1010,46 @@ inline float Largest(const std::array<float, 3>& a, const std::array<float, 3>& 
 // A gloss as its map stores it, of what the map's sRGB view reads there.
 inline float StoredGloss(float gloss) { return (gloss <= 0.0031308f) ? (12.92f * gloss) : ((1.055f * std::pow(gloss, 1.f / 2.4f)) - 0.055f); }
 
-// Remix's legacy surface, of the floor and of grass [NV: rtx_materials.h:631-638]: roughness 0.7, metalness 0.1.
+// Remix's legacy surface, of the floor [NV: rtx_materials.h:631-638]: roughness 0.7, metalness 0.1.
 inline float LegacyOff(const Result& result) {
   std::array<float, 3> f0 = {};
   for (size_t c = 0; c < 3; ++c) f0[c] = 0.04f + (0.1f * (result.colour[c] - 0.04f));
   return std::max({std::abs(result.roughness - 0.7f), std::abs(result.metalness - 0.1f), Largest(result.base, result.colour), Largest(result.surface_f0, f0)});
+}
+
+// D4b. The matte light that a hit's surface keeps beside its shine, against what the game's lights make of the texel that its own writer stored:
+// colour x (1 - reflectance), skin's colour whole. `results`: decode.hlsl's MUTANT_MATTE. Grass stores blend weights in place of a reflectance.
+struct Matte {
+  size_t texels = 0;
+  size_t wrong = 0;
+  size_t telling = 0;  // texels where the weight 1 - the largest F0 would be off by twice the bar, by the game's numbers alone
+  float worst = 0;
+};
+inline Matte CompareMatte(const Shader& shader, const std::vector<Truth>& truth, const std::vector<uint8_t>& left_out, const std::vector<Result>& results) {
+  const Compared what = WhatOf(shader);
+  Matte matte;
+  if (!what.colours || !what.gloss) return matte;
+  const bool skin = (shader.form & MATERIAL_SKIN) != 0;
+  for (size_t i = 0; i < truth.size(); ++i) {
+    const Truth& a = truth[i];
+    const Result& b = results[i];
+    if (!a.written || left_out[i] != 0) continue;
+    const float left = 1.f - std::min(std::ranges::max(b.surface_f0), 0.04f);
+    const float kept = (skin ? 1.f : (1.f - std::clamp(a.reflectance, 0.f, 1.f)));
+    const float by_f0 = 1.f - std::clamp(a.reflectance * (skin ? 1.f : std::ranges::max(a.specular)), 0.f, 1.f);
+    std::array<float, 3> game = {};
+    std::array<float, 3> ours = {};
+    for (size_t c = 0; c < 3; ++c) {
+      game[c] = std::min(a.colour[c] * kept, left);  // (a burning colour over 1: a surface's is at most 1)
+      ours[c] = b.base[c] * left;
+    }
+    ++matte.texels;
+    matte.telling += (std::min(std::ranges::max(a.colour), 1.f) * std::abs(by_f0 - kept) > 2 * COLOUR_BAR ? 1 : 0);
+    const float off = Largest(ours, game);
+    matte.wrong += (off <= COLOUR_BAR ? 0 : 1);
+    matte.worst = std::max(matte.worst, off);
+  }
+  return matte;
 }
 
 inline std::vector<uint8_t> LeftOut(const Shader& shader, const std::vector<Truth>& truth, const std::array<std::vector<Truth>, MOVED>& moved) {
@@ -1062,10 +1097,18 @@ inline Differences Compare(const Shader& shader, const std::vector<Truth>& truth
     }
     ++differences.texels;
     if (skin) {
-      differences.worst_metal = std::max({differences.worst_metal, std::abs(b.metalness), std::abs(b.roughness - (1.f - StoredGloss(b.gloss))), Largest(b.surface_f0, {0.04f, 0.04f, 0.04f}),
-                                          Largest(b.base, b.colour)});
+      differences.worst_metal = std::max({differences.worst_metal, std::abs(b.roughness - (1.f - StoredGloss(b.gloss))), Largest(b.surface_f0, {b.reflectance, b.reflectance, b.reflectance})});
+      // From 0.04 up a share of it counts as metal: its matte colour is D4b's.
+      if (b.reflectance < 0.04f) {
+        std::array<float, 3> base = {};
+        for (size_t c = 0; c < 3; ++c) base[c] = std::min(b.colour[c] / (1.f - b.reflectance), 1.f);
+        differences.worst_metal = std::max({differences.worst_metal, b.metalness, Largest(b.base, base)});
+      }
     }
-    if (grass) differences.worst_metal = std::max({differences.worst_metal, Largest(b.f0, {}), LegacyOff(b)});
+    if (grass) {
+      const std::array<float, 3> whole = {std::min(b.colour[0], 1.f), std::min(b.colour[1], 1.f), std::min(b.colour[2], 1.f)};
+      differences.worst_metal = std::max({differences.worst_metal, Largest(b.f0, {}), Largest(b.surface_f0, {}), b.metalness, std::abs(b.roughness - 1.f), Largest(b.base, whole)});
+    }
     if (!what.colours) continue;
     const std::array<float, 6> off = {
         Largest(a.colour, b.colour),

@@ -93,6 +93,7 @@ class HitsTest : private ShineTest {
     }
     Record(gilded);
     Record(gilded, "MUTANT_SLOT_RECORD_BARE");
+    Record(gilded, "MUTANT_SLOT_RECORD_WHOLE");
     const Wall leaning_stone = {.name = "polished stone that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
     Stands(leaning_stone);
     const Wall leaning_metal = {.name = "polished metal that leans over the ground", .base = 0.9f, .f0 = 0.9f, .turned = -20.};
@@ -422,7 +423,8 @@ class HitsTest : private ShineTest {
     const std::vector<uint32_t> speculars = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_specular").Get(), 4);
     const auto stamp = static_cast<float>((chain.frame.index & 0x7FFFFFu) + 1u);
     const std::array<float, 3> normal = wall.Normal();
-    const auto red = static_cast<uint32_t>((wall.diffuse * 2047.f) + 0.5f);
+    // As a first surface's guide: the matte colour without the 1 / (1 - F0) that a hit's holds (rt_material.hlsli MaterialConvert).
+    const auto red = static_cast<uint32_t>((wall.diffuse * (1.f - std::min(wall.f0, 0.04f)) * 2047.f) + 0.5f);
     size_t mirrors = 0;
     size_t missed = 0;
     std::array<size_t, 4> off = {};  // normal, roughness, colour, shine

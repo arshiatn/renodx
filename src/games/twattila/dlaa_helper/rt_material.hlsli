@@ -600,7 +600,6 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
-  decoded.gloss = 0.3f;  // Remix's legacy pair, as the floor's (MaterialSurfaceOf)
   decoded.opacity = diffuse.a;
   float3 colour = lerp(diffuse.rgb, burnt.rgb, burn);
   const float opacity = saturate(lerp(diffuse.a, burnt.a, burn));
@@ -844,56 +843,49 @@ struct MaterialSurface {
   float3 base_colour;  // the hybrid's slot takes it whole (IntroSample's takes its base colour whole [NV: MaterialEvalSimplified.hlsli:
                        // 47-76]; that it is the conversion's is the design check 9, M1)
   float metalness;
-  float3 diffuse;      // the unified's: base_colour x (1 - metalness), its shine brings the rest
+  float3 diffuse;      // the unified's: the matte colour over 1 - its F0 (at most MATERIAL_DIELECTRIC), beside its shine
   float3 f0;
   float roughness;
 };
 
-// Donut's ConvertSpecularGlossToMetalRough whole [NV: scene_material.hlsli:88-117; from glTF's examples, MIT, Copyright (c)
-// 2016-2017 Gary Hsu], then RTXPT's split of it [NV: PathTracerSurfaceBridgeDonut.hlsli:115-118, :447-456].
-MaterialSurface MaterialConvert(float3 diffuse, float3 specular, float gloss) {
+// The game's material -> the surface's. `kept`: the share of the colour that its matte light keeps, 1 - reflectance, as in the game's own lights
+// (tw_point_light.hlsli TwPointLightMatteColour): the strength of the shine alone, not its colour [NV: MDL-SDK a3df206 libbsdf.cpp:6315-6344
+// weighted_layer]. Skin keeps all of it, the game's way [OURS OP-450]. `specular`: its F0, however small.
+MaterialSurface MaterialConvert(float3 diffuse, float kept, float3 specular, float gloss) {
   static const float EPSILON = 1e-6f;
-  const float kept = 1.f - max(specular.r, max(specular.g, specular.b));
-  const float bright_specular = MaterialBrightness(specular);
+  const float matte = kept / (1.f - min(max(specular.r, max(specular.g, specular.b)), MATERIAL_DIELECTRIC));
   MaterialSurface surface;
-  surface.metalness = 0.f;
-  if (bright_specular >= MATERIAL_DIELECTRIC) {
-    const float b = MaterialBrightness(diffuse) * kept / (1.f - MATERIAL_DIELECTRIC) + bright_specular - 2.f * MATERIAL_DIELECTRIC;
-    const float root = max(b * b - 4.f * MATERIAL_DIELECTRIC * (MATERIAL_DIELECTRIC - bright_specular), 0.f);
-    surface.metalness = clamp((sqrt(root) - b) / (2.f * MATERIAL_DIELECTRIC), 0.f, 1.f);
-  }
-  const float3 from_diffuse = diffuse * (kept / (1.f - MATERIAL_DIELECTRIC) / max(1.f - surface.metalness, EPSILON));
-  const float3 from_specular = specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness) / max(surface.metalness, EPSILON);
+  // The two lobes straight, no detour over a metalness [NV: Donut scene_material.hlsli:182-183; RTXDI FullSample RAB_PathTracer.hlsli:256-257;
+  // Falcor 2 gltf_specgloss_bsdf.slang:39-41].
+  surface.diffuse = saturate(diffuse * matte);
+  surface.f0 = specular;
+  // One colour for who takes no shine (plain slots, the light cache): glTF's own conversion (babylon.pbrUtilities.js ConvertToMetallicRoughness,
+  // MIT, Copyright (c) 2016-2017 Gary Hsu), with the brackets that Donut's copy of it lost [NV: scene_material.hlsli:106-117].
+  surface.metalness = MaterialMetalness(MaterialBrightness(diffuse) * kept, MaterialBrightness(specular));
+  const float3 from_diffuse = diffuse * (matte / max(1.f - surface.metalness, EPSILON));
+  const float3 from_specular = (specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness)) / max(surface.metalness, EPSILON);
   surface.base_colour = saturate(lerp(from_diffuse, from_specular, surface.metalness * surface.metalness));
-  surface.diffuse = surface.base_colour * (1.f - surface.metalness);
-  surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
   surface.roughness = GlossRoughness(gloss);
   return surface;
 }
 
-// The game's F0, its reflectance x its specular colour (tw_point_light.hlsli). None of its own: skin (its channels scale a Phong
-// term), grass (blend weights), the floor.
+// The game's F0, reflectance x specular colour; skin's is its reflectance, grey (aa_rr_guides.cs_5_0.hlsl). Grass and the floor decode to 0.
 float3 MaterialF0(uint form, MaterialDecoded decoded) {
-  const uint kind = form & MATERIAL_KIND;
-  if ((form & MATERIAL_SKIN) != 0u || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_FLOOR) return 0.f;
-  return decoded.reflectance * decoded.specular;
+  return decoded.reflectance * (((form & MATERIAL_SKIN) != 0u) ? (float3)1.f : decoded.specular);
 }
 
 MaterialSurface MaterialSurfaceOf(uint form, MaterialDecoded decoded) {
-  const uint kind = form & MATERIAL_KIND;
-  if ((form & MATERIAL_SKIN) == 0u && kind != MATERIAL_KIND_GRASS && kind != MATERIAL_KIND_FLOOR) {
-    return MaterialConvert(decoded.colour, MaterialF0(form, decoded), decoded.gloss);
+  if ((form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR) {
+    // A material nobody knows: Remix's legacy roughness 0.7 (its gloss, 0.3, is 1 - it) and metalness 0.1 [NV: rtx_materials.h:631-638].
+    MaterialSurface surface;
+    surface.base_colour = decoded.colour;
+    surface.metalness = 0.1f;
+    surface.diffuse = surface.base_colour * (1.f - surface.metalness);
+    surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
+    surface.roughness = 1.f - decoded.gloss;
+    return surface;
   }
-  // RTXPT's metal-rough branch: a plain dielectric keeps its colour whole. The floor and grass: Remix's legacy roughness 0.7
-  // (their gloss, 0.3, is 1 - it, no gloss map's) and metalness 0.1 [NV: rtx_materials.h:631-638].
-  const bool legacy = kind == MATERIAL_KIND_FLOOR || kind == MATERIAL_KIND_GRASS;
-  MaterialSurface surface;
-  surface.base_colour = decoded.colour;
-  surface.metalness = legacy ? 0.1f : 0.f;
-  surface.diffuse = surface.base_colour * (1.f - surface.metalness);
-  surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
-  surface.roughness = legacy ? (1.f - decoded.gloss) : GlossRoughness(decoded.gloss);
-  return surface;
+  return MaterialConvert(decoded.colour, ((form & MATERIAL_SKIN) != 0u) ? 1.f : (1.f - decoded.reflectance), MaterialF0(form, decoded), decoded.gloss);
 }
 
 // ---- Which normal does what
