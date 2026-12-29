@@ -1,4 +1,7 @@
 // The ReSTIR PT module's shared functions (rt_pt_common.hlsli) over the test's inputs, one unit a build (tests.cpp).
+#if defined(UNIT_OWN_MOTION)
+#define FADE_NUMBER_KEPT  // as rt_rtxdi_pt_bridge.hlsli, which comes behind the scene here
+#endif
 #include "../../src/games/twattila/dlaa_helper/rt_pt_common.hlsli"
 #if defined(UNIT_IDENTITY) || defined(UNIT_ERROR_SCALE)
 #include "../../src/games/twattila/dlaa_helper/rt_pt_identity.hlsli"
