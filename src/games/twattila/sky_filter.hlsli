@@ -23,6 +23,7 @@ float4 FilteredSky(TextureCube<float4> filtered, SamplerState linear_clamp, floa
 
 // Whether the map from above shows land where its colour is `map`. The game leaves it plain white, exactly 1, where it painted none (the open
 // sea, the rim round a battle): 25 to 85 % of five saved maps, whose land ends at .968 in its darkest channel, as the game's brightest snow does.
+// For the map at its full size; rt_ground.cs_5_0.hlsl reads a small level, where the coast is mixed into the white, and has a lower bar.
 bool MapShowsLand(float3 map)
 {
   return any(map < 0.995f);
