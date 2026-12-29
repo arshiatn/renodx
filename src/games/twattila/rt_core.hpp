@@ -8245,7 +8245,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .sway_range = runtime.settings.sway_range * RangeScale() * (runtime.settings.trees_sway ? -1.f : 1.f),
       .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
       .grass_range = grass_range,
-      .grass_fade = runtime.settings.grass_fade,
+      .grass_fade = ((runtime.settings.grass_range > 0.f) ? runtime.settings.grass_fade : 0.f),  // with the range at 0 its row is hidden
       .units_range = runtime.settings.units_range * FigureScale(),
       // RT_SCENE_GRASS_NEAREST_BLOCKER: helpers from before 12-29 take the first blade without it.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u)
