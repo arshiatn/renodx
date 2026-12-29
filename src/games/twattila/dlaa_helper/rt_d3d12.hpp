@@ -30579,8 +30579,9 @@ class RtScene12 {
         }
         if (!masks.empty()) AddChunk(&chunks, recording::CHUNK_MASKS, "masks", std::as_bytes(std::span(masks)));
       }
-      // In every request's file: a player makes its shared textures from the first one's.
-      if (environment_ && request != 4) {
+      // In every request's file: a player makes its shared textures from the first one's. In the light request's where it brings the cube: a
+      // player would copy last frame's under the new count, and the Light Bounce behind it would find that count taken.
+      if (environment_ && (request != 4 || shared.rt_environment_count != 0)) {
         CopyToReadback(list, "environment", environment_.Get(), COMMON, inputs.get());
       }
       for (const auto& [name, input] : std::initializer_list<std::pair<const char*, ID3D12Resource*>>{

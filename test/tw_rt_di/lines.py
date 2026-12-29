@@ -1,5 +1,6 @@
 """The light request's sky as it ships (R-2545, R-3362), read from the sources: each line once as it is, and once more with the fault, which
 must be told. That the cube comes with the request is tw_torch_di_host's; the picture out of it needs the real helper with the sun in the memory.
+NVIDIA room: none, this reads our own lines.
 lines.py <repository>"""
 import pathlib
 import re
@@ -11,6 +12,7 @@ HEAD = "      if (with_sky) {\n        // The map of this frame's sky"
 ASKED = "        if (sky_form_ == 2u && shared.rt_environment_size != 0 && shared.rt_environment_count != 0) {\n"
 TAKES = "          EnsureEnvironment(list, shared.rt_environment_size, shared.rt_environment_count);\n        }\n"
 BAKES = "        BakeSky(list, sky_form_, sky_fog_);\n"
+RECORDS = "      if (environment_ && (request != 4 || shared.rt_environment_count != 0)) {\n"
 
 
 def block(source):
@@ -33,6 +35,7 @@ CHECKS = (
     ("for NVIDIA's Sky Light alone", lambda source: ASKED in block(source), (ASKED, ASKED.replace("sky_form_ == 2u && ", ""))),
     ("not without a cube", lambda source: ASKED in block(source), (ASKED, "        if (sky_form_ == 2u) {\n")),
     ("in the fog of the paths' last map", lambda source: BAKES in block(source), (BAKES, "        BakeSky(list, sky_form_, false);\n")),
+    ("a recording's light request holds the cube it brings", lambda source: RECORDS in source, (RECORDS, "      if (environment_ && request != 4) {\n")),
 )
 failures = 0
 for what, holds, (line, fault) in CHECKS:

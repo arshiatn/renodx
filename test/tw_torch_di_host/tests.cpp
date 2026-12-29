@@ -1514,6 +1514,7 @@ static bool SunBesideRenderSize(Scene* scene) {
 // fog reads with it, both counted, copied before it goes out and once a frame, so that the Light Bounce behind it finds the same sky. None
 // with Sky Light at Game's Look, before the paths bring the sky, on the campaign map, for a cube of 8 bits a colour, without the sun in the
 // memory and in a request whose checks failed.
+// NVIDIA room: none, this is the wiring between the game's draw and our request.
 static bool SunBringsSky(Scene* scene) {
   constexpr UINT SIDE = 64;
   auto* const device = scene->device.Get();

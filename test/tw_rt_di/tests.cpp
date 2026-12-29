@@ -164,6 +164,8 @@
 //    that one is right. A body that comes 2 cm a frame toward the sky: right, no noisier. Mutants: the sky joined twice; its index the sun's; the last
 //    request always told to have had it; the exact ray, or the memory's, without the reach; its history not counted as moved; the
 //    receiver's cosine left out; a wrong density in the target; the own ray without the receiver's scale.
+//    NVIDIA room: her plain grey room under a sky, through the whole helper, once the sun is in this memory. None for the four passes alone: RTXPT's
+//    RegressionTesting, RTXDI's FullSample, vk_gltf_renderer and Khronos' rooms each draw with a whole program and show no light memory by itself.
 //    The map (rt_env.hlsli) in both its forms: as it is, with a lobe of 40 times the sky around it, and in the Game's Look: the same bars against
 //    the same rays, and in the first the try beside the ray less noisy than the ray alone; the try in every second frame alone (OP-559); on cloth. The
 //    tiles: 131,072 picks of the bright map against its importance (chi-square over 32 x 32 blocks of it, |z| <= 4), each pick's number one over
@@ -2497,6 +2499,8 @@ int main(int argc, char** argv) {
       }
       std::printf("%s 41 without the sky, 8 frames: the light, the sun's share and the reservoirs bit for bit those of the repository before (%d; other bytes: %zu, %zu, %zu, %zu)\n", same ? "PASS" : "FAIL", same ? 1 : 0, other[0],
                   other[1], other[2], other[3]);
+    } else {
+      std::printf("NOT RUN 41 without the sky against the repository before (run.ps1 -Before)\n");
     }
     failures += part41 ? 0 : 1;
     scene_tlas = open_floor;
