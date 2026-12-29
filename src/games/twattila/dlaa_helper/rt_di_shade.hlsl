@@ -185,7 +185,8 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
 #if defined(RT_HIT_MATERIALS)
   // The water on the way to a bed, as the paths' own first ray takes it (rt_rtxdi_pt_bridge.hlsli first_sky, PtWaterLeft): the same light comes by
   // the one or the other [NV: RTX Remix a437ee8 visibility.slangh:211-241, :419-423, a visibility ray keeps what a thin see-through sheet leaves;
-  // RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139, the final ray too].
+  // RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139, the final ray too]. Straight up also where the paths bend at a sheet, as own_sky's way
+  // [OURS OP-695]: the bent path then brings no matte sky from behind it (PT_SLOT_WATER_MATTE asks PT_FIRST_SKY), so the loss is taken here, once.
   if (any(arriving > 0.f)) {
     bool crossed;
     arriving *= WaterOnWay(start, direction, sky_range, crossed);
