@@ -912,8 +912,10 @@ static PageRows& Page(bool with_river_mirror = true, bool fresh = false) {
     for (const auto& [key, binding] : {std::pair{"ssao_mode", &rows.ssao_mode}, std::pair{"light_bounce_strength", &rows.strength}}) {
       rows.settings.push_back(new renodx::utils::settings::Setting{.key = key, .binding = binding, .label = key, .section = feature::AA_SECTION});
     }
-    // addon.cpp's own row, in Attila 64 alone.
+    // addon.cpp's own row and lighting_settings.hpp's, in Attila 64 alone.
     if (ATTILA64) {
+      static float msaa_pixel = 1.f;
+      rows.settings.push_back(new renodx::utils::settings::Setting{.key = "light_bounce_msaa_pixel", .binding = &msaa_pixel, .label = "MSAA", .section = feature::AA_SECTION});
       rows.settings.push_back(new renodx::utils::settings::Setting{.key = "RayTracedReflectionFog", .binding = &rows.rays.reflection_fog, .label = "Fog", .section = feature::AA_SECTION});
     }
     auto& bindings = rows.bindings;
@@ -972,20 +974,142 @@ static bool Slider(Scene* /*scene*/) {
 // Steady Bounce Light's row: none in Attila 64, its neighbour looked at twice there.
 static constexpr const char* KEPT_CUBE_ROW = ATTILA64 ? "RayTracedPathTorchLight" : "RayTracedPathKeptCube";
 
+// Rays a Pixel's three rows, each only where its number is read (graphics_page.hpp `rays_settings`).
+static bool RaysAPixelRows() {
+  static constexpr std::array<uint8_t, 1> ANY_COPY = {};
+  PageRows& rows = Page();
+  const auto shown = [&](const char* key) { return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_visible(); };
+  const core::Sliders rays_before = rows.rays;
+  const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
+  rows.aa.method = 5.f;
+  rows.aa.ray_reconstruction = 1.f;
+  struct Case {
+    const char* what;
+    int gi;
+    int ao;
+    float strength;     // of the Light Bounce, its method saved
+    float reflections;
+    std::array<bool, 3> rows;  // Ray-Traced AO, Reflections, Global Illumination
+  };
+  bool as_expected = true;
+  for (const Case& saved : {
+           Case{"ReSTIR PT with Ray Reconstruction", page::GI_UNIFIED, page::AO_PATHS, 1.f, 1.f, {false, false, false}},
+           Case{"ReSTIR GI", page::GI_PATHS, page::AO_PATHS, 1.f, 1.f, {false, true, true}},
+           Case{"Rays", page::GI_RAYS, page::AO_RAYS, 1.f, 1.f, {!ATTILA64, true, true}},
+           Case{"the ambient occlusion alone by rays", page::GI_OFF, page::AO_RAYS, 0.f, 1.f, {true, true, false}},
+           Case{"Strength 0 with ReSTIR GI saved, the ambient occlusion by rays", page::GI_PATHS, page::AO_RAYS, 0.f, 1.f, {true, true, false}},
+           Case{"ReSTIR GI, the reflections off", page::GI_PATHS, page::AO_PATHS, 1.f, 0.f, {false, true, true}},
+       }) {
+    page::ChooseGi(rows.bindings, saved.gi);
+    page::ChooseAo(rows.bindings, saved.ao);
+    rows.strength = saved.strength;
+    rows.rays.reflections = saved.reflections;
+    for (const float output_rays : {0.f, 4.f}) {
+      rows.rays.output_rays = output_rays;
+      for (const bool opened : {false, true}) {
+        tw_more_options_open = opened;
+        const std::array now = {shown("RayTracingRaysAmbient"), shown("RayTracingRaysReflections"), shown("RayTracingRaysPaths")};
+        const bool right = now == (opened && output_rays != 0.f ? saved.rows : std::array<bool, 3>{});
+        if (!right && tw_unified_mutant == 0) std::printf("  Rays a Pixel, %s: AO %d, Reflections %d, Global Illumination %d\n", saved.what, now[0], now[1], now[2]);
+        as_expected = as_expected && right;
+      }
+    }
+  }
+  tw_more_options_open = false;
+  rows.strength = 1.f;
+  rows.rays = rays_before;
+  core::internal::host.environment_copy = copy;
+  return as_expected;
+}
+
+// Opacity Micromaps (Leaves) is no grey row while anything traced runs, the reflections alone too.
+static bool LeavesRow() {
+  PageRows& rows = Page();
+  const auto& row = **std::ranges::find(rows.settings, std::string("RayTracedLeafMicromaps"), &renodx::utils::settings::Setting::key);
+  const core::Sliders rays_before = rows.rays;
+  rows.aa.method = 5.f;
+  bool as_expected = true;
+  for (float core::Sliders::* const traced : {&core::Sliders::sun_shadows, &core::Sliders::ambient_occlusion, &core::Sliders::light_bounce, &core::Sliders::reflections}) {
+    rows.rays.sun_shadows = rows.rays.ambient_occlusion = rows.rays.light_bounce = rows.rays.reflections = 0.f;
+    as_expected = as_expected && !row.is_enabled();
+    rows.rays.*traced = 1.f;
+    as_expected = as_expected && row.is_enabled();
+  }
+  rows.rays = rays_before;
+  return as_expected;
+}
+
+// Sorted rays' row and the micromaps' three: gone where the helper says that the card can't, each by its own bit; an older helper says neither.
+static bool RefusedRows() {
+  PageRows& rows = Page();
+  const auto shown = [&](const char* key) { return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_visible(); };
+  static const std::array<core::SceneShader, 1> LEAVES = {{{.foliage = true}}};
+  const auto scene_before = std::exchange(core::internal::scene_shaders, LEAVES);
+  const uint32_t answer_before = bridge_api::bridge.shared->rt_di_ok;
+  rows.aa.method = 5.f;
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  tw_more_options_open = true;
+  bool as_expected = true;
+  for (const uint32_t answer : {0u, bridge_api::RT_DI_OK_NO_SORTING, bridge_api::RT_DI_OK_NO_MICROMAPS, bridge_api::RT_DI_OK_NO_SORTING | bridge_api::RT_DI_OK_NO_MICROMAPS}) {
+    bridge_api::bridge.shared->rt_di_ok = answer | bridge_api::RT_DI_OK_LIGHTS;  // another's bit beside them
+    as_expected = as_expected && shown("RayTracedPathSer") == ((answer & bridge_api::RT_DI_OK_NO_SORTING) == 0u);
+    for (const char* const key : {"RayTracedLeafMicromaps", "RayTracedGpuMicromaps", "RayTracedFastLeafShadows"}) {
+      as_expected = as_expected && shown(key) == ((answer & bridge_api::RT_DI_OK_NO_MICROMAPS) == 0u);
+    }
+    // A saved Off counts where the card has micromaps alone.
+    const float micromaps_before = std::exchange(rows.rays.micromaps, 0.f);
+    as_expected = as_expected && core::SettingsOf(rows.rays, rows.aa, 1.f).micromaps == ((answer & bridge_api::RT_DI_OK_NO_MICROMAPS) != 0u);
+    rows.rays.micromaps = micromaps_before;
+  }
+  tw_more_options_open = false;
+  bridge_api::bridge.shared->rt_di_ok = answer_before;
+  core::internal::scene_shaders = scene_before;
+  return as_expected;
+}
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Fast MSAA with every kind of anti-aliasing: only while the game's light buffer has samples, or where nobody notes them.
+static bool MsaaRow() {
+  namespace bounce = twattila::light_bounce::internal;
+  PageRows& rows = Page();
+  const auto& row = **std::ranges::find(rows.settings, std::string("light_bounce_msaa_pixel"), &renodx::utils::settings::Setting::key);
+  const float method_before = rows.aa.method;
+  const auto light_before = bounce::light_with_samples.load();
+  const int form_before = bounce::composite_form.load();
+  page::ChooseGi(rows.bindings, page::GI_GTVBGI);
+  tw_more_options_open = true;
+  bool as_expected = true;
+  for (const float method : {0.f, 5.f}) {
+    rows.aa.method = method;
+    for (const bool samples : {false, true}) {
+      bounce::light_with_samples.store(samples ? reinterpret_cast<const ID3D11Texture2D*>(&rows) : nullptr);  // compared, never read
+      for (const int form : {bounce::FORM_PER_DRAW, bounce::FORM_COMPOSITE}) {
+        bounce::composite_form.store(form);
+        as_expected = as_expected && row.is_visible() == (samples || form == bounce::FORM_PER_DRAW);
+      }
+    }
+  }
+  tw_more_options_open = false;
+  rows.aa.method = method_before;
+  bounce::light_with_samples.store(light_before);
+  bounce::composite_form.store(form_before);
+  return as_expected;
+}
+#else
+static bool MsaaRow() { return true; }
+#endif
+
 static bool PageInTheMode(Scene* /*scene*/) {
   PageRows& rows = Page();
   rows.rays.sun_shadows = 1.f;
   rows.light_ratio = 1.f;
-  rows.rays.reuse_balanced = 2.f;  // Own Sky Rays' own condition, with the reuse that reads the row (kajiya)
-  rows.rays.bounce_history = 2.f;
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
                                  "RayTracedTorchDi", KEPT_CUBE_ROW, "RayTracedLightImportance", "RayTracedLightSteady"};
 #if defined(RENODX_TW_TRACED_GI_FORM)  // its Range is every traced form's: T16
-  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedPathSkyApart", "PathTracingBounces"};
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "PathTracingBounces"};
   constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces"};
 #else
-  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart",
-                                 "PathTracingBounces"};
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces"};
   constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces", "PathTracedUnifiedRange"};
 #endif
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& {
@@ -1112,6 +1236,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   core::internal::unified_installed = false;
   const bool without_helper = as_without();
   core::internal::unified_installed = true;
+  EXPECT(RaysAPixelRows() && LeavesRow() && RefusedRows() && MsaaRow());
   return cleaned_by_nrd && without_denoiser && without_helper;
 }
 
@@ -1150,50 +1275,33 @@ static bool AoSlider(Scene* /*scene*/) {
   const bool clickable = (*slider)->is_enabled();
   other_shader = false;
   EXPECT(clickable && !(*slider)->is_enabled());
-  // Own Sky Rays is the shared paths': no such row under Rays.
-  rows.rays.reuse_balanced = 2.f;
-  rows.rays.bounce_history = 2.f;
-  const auto& own_sky = **std::ranges::find(rows.settings, std::string("RayTracedPathSkyApart"), &renodx::utils::settings::Setting::key);
-  const bool under_paths = own_sky.is_visible();
-  page::ChooseGi(rows.bindings, page::GI_RAYS);
-  EXPECT(under_paths && !own_sky.is_visible());
   return true;
 }
 
-// The rows of ReSTIR GI's sharing: greyed exactly where the request asks for none.
+// The row of ReSTIR GI's sharing: greyed exactly where the request asks for none.
 static bool SharingRows() {
-  constexpr std::array SHARING = {"RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory"};
   PageRows& rows = Page();
-  const auto all = [&](bool clickable) {
-    return std::ranges::all_of(SHARING, [&](const char* key) {
-      return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_enabled() == clickable;
-    });
-  };
+  const auto& sharing = **std::ranges::find(rows.settings, std::string("RayTracedReuseBalanced"), &renodx::utils::settings::Setting::key);
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   rows.aa.ray_reconstruction = 1.f;
-  EXPECT(all(false));
+  EXPECT(!sharing.is_enabled());
   rows.rays.reflections = 1.f;
   rows.rays.reflection_reuse = 1.f;
   const auto reuse_row = std::ranges::find(rows.settings, std::string("RayTracedReflectionReuse"), &renodx::utils::settings::Setting::key);
-  const bool read_by_reflections = all(true) && (*reuse_row)->is_enabled();
+  const bool read_by_reflections = sharing.is_enabled() && (*reuse_row)->is_enabled();
   // Whole reflections read no shared samples: the bounce keeps its own paths, and the Reuse row is not shown.
   static constexpr std::array<uint8_t, 1> ANY_COPY = {};
   const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
-  const bool whole_reflections = all(false) && !(*reuse_row)->is_visible();
+  const bool whole_reflections = !sharing.is_enabled() && !(*reuse_row)->is_visible();
   core::internal::host.environment_copy = copy;
   rows.rays.reflection_reuse = 2.f;
-  const bool own_reflections = all(false);
+  const bool own_reflections = !sharing.is_enabled();
   rows.rays.reflection_reuse = 0.f;
-  // Own Sky Rays: greyed with them in Attila 64, where the request drops them.
-#if !defined(RENODX_TW_TRACED_GI_FORM)
-  rows.rays.path_ambient = 1.f;
-#endif
-  EXPECT((*std::ranges::find(rows.settings, std::string("RayTracedPathSkyApart"), &renodx::utils::settings::Setting::key))->is_enabled() == !ATTILA64);
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
-  const bool in_the_mode = all(true);
+  const bool in_the_mode = sharing.is_enabled();
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   rows.aa.ray_reconstruction = 0.f;
-  const bool without = all(true);
+  const bool without = sharing.is_enabled();
   rows.aa.ray_reconstruction = 1.f;
   return read_by_reflections && whole_reflections && own_reflections && in_the_mode && without;
 }
@@ -1410,8 +1518,8 @@ static bool NvidiaDefaults(Scene* scene) {
       return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
     }))->on_change();
   };
-  const Wanted own = {{"RayTracedSharc", 1.f}, {"RayTracedSharcDetail", 2.f}, {"RayTracedPathSkyApart", 0.f}, {"RayTracedAORays", 1.f},
-                      {"RayTracedAOQuarter", 2.f}, {"RayTracedWaterSoft", 1.f}, {"RayTracedLightBounceRays", 1.f},
+  const Wanted own = {{"RayTracedSharc", 1.f}, {"RayTracedSharcDetail", 2.f}, {"RayTracedAORays", 1.f},
+                      {"RayTracedAOQuarter", 2.f}, {"RayTracedLightBounceRays", 1.f},
                       {"RayTracedPathTorchLight", 1.f}};
   const bool first_start = as_wanted("a first start", own);
   press("Reset");
@@ -1455,6 +1563,8 @@ static bool SavedFiles(Scene* /*scene*/) {
   constexpr const char* REFLECTION_RAYS_LAST = "1";
   constexpr const char* LEAF_LIGHT_REVISION = "LeafLightRevision";  // Light Through Leaves' own
   constexpr const char* LEAF_LIGHT_LAST = "1";
+  constexpr const char* REFLECTION_OCCLUSION_REVISION = "ReflectionOcclusionRevision";  // the reflections' occlusion's own
+  constexpr const char* REFLECTION_OCCLUSION_LAST = "1";
   const auto start = [&](const char* revision, const Saved& saved) {
     config.clear();
     if (revision != nullptr) {
@@ -1467,10 +1577,11 @@ static bool SavedFiles(Scene* /*scene*/) {
     }
     RunRevisions();
   };
-  // Every preset holds exactly `wanted`, all four revisions are the last ones, and the next start changes nothing.
+  // Every preset holds exactly `wanted`, all five revisions are the last ones, and the next start changes nothing.
   const auto left = [&](const char* what, const Saved& wanted) {
     std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}, {{global, BATTLE_REVISION}, BATTLE_LAST},
-                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}, {{global, LEAF_LIGHT_REVISION}, LEAF_LIGHT_LAST}};
+                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}, {{global, LEAF_LIGHT_REVISION}, LEAF_LIGHT_LAST},
+                                                                  {{global, REFLECTION_OCCLUSION_REVISION}, REFLECTION_OCCLUSION_LAST}};
     for (const auto& preset : presets) {
       for (const auto& [key, value] : wanted) {
         all[{preset, key}] = value;
@@ -1488,7 +1599,7 @@ static bool SavedFiles(Scene* /*scene*/) {
     return once && twice;
   };
   bool ok = true;
-  const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedPathSkyApart", "1"}, {"RayTracedAORays", "2"},
+  const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedAORays", "2"},
                      {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}, {"RayTracedPathTorchLight", "0"},
                      {"RayTracedSpecularOcclusion", "1"}, {"RayTracedTorchLight", "1"}, {"SoldiersAhead", "0"}, {"CachedParticleCount", "0"}, {"StepPiecesFirst", "0"},
                      {"PackRows", "0"}, {"EarlySoldierSort", "0"}, {"PartCopyWide", "0"}};
@@ -1501,8 +1612,8 @@ static bool SavedFiles(Scene* /*scene*/) {
   // From revision 14 only the torches' row and the battle rows fall: a cache turned off since 13 was a choice.
   start("14", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"SoldiersAhead", "0"}});
   ok = left("the torches' old default", {{"RayTracedSharc", "0"}}) && ok;
-  // From revision 18 Torch Light alone.
-  start("18", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"RayTracedTorchLight", "1"}});
+  // From revision 18 Torch Light and the reflections' occlusion alone, the latter whatever is saved.
+  start("18", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"RayTracedTorchLight", "1"}, {"RayTracedSpecularOcclusion", "0"}, {"PathTracedReflectionOcclusion", "0.5"}});
   ok = left("Torch Light's old default", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}}) && ok;
   start(nullptr, {});
   ok = left("a new player", {}) && ok;
@@ -1522,8 +1633,8 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"Radiance Cache Detail 40", {{"RayTracedSharcDetail", "1"}}, {{"RayTracedSharcDetail", "1"}}},
            Case{"the torches on", {{"RayTracedPathTorchLight", "1"}}, {{"RayTracedPathTorchLight", "1"}}},
            Case{"the torches' real light", {{"RayTracedTorchLight", "0"}}, {{"RayTracedTorchLight", "0"}}},
-           Case{"Own Sky Rays off", {{"RayTracedPathSkyApart", "0"}}, {{"RayTracedPathSkyApart", "0"}}},
-           Case{"Specular Occlusion off", {{"RayTracedSpecularOcclusion", "0"}}, {{"RayTracedSpecularOcclusion", "0"}}},
+           Case{"Specular Occlusion off", {{"RayTracedSpecularOcclusion", "0"}}, {}},
+           Case{"Path-Traced Reflection Occlusion off", {{"PathTracedReflectionOcclusion", "0"}}, {}},
            Case{"4 Light Bounce Rays, the old default", {{"RayTracedLightBounceRays", "4"}}, {}},
            Case{"2 Light Bounce Rays", {{"RayTracedLightBounceRays", "2"}}, {{"RayTracedLightBounceRays", "2"}}},
            Case{"Reflection Rays at every pixel, the old default", {{"ssr_rays", "0"}}, {}},
@@ -2118,22 +2229,18 @@ static bool ShineInPaths(Scene* scene) {
   fog_drawn(SIDE);
   EXPECT(matte(frame({}), SIDE));
 
-  // addon.cpp's own line: under the shared paths' water NVIDIA's guide, else the row's.
-  const auto guide = [&](bool shares, float row) {
-    const core::Settings rt_settings = {.reflections_unified = shares};
-    const float water_guide_row = row;
-    aa::Settings aa_settings;
+  // addon.cpp's own line: NVIDIA's guide, under the shared paths' water and without them.
+  aa::Settings aa_settings;
 #include "attila64_water_guide.hpp"
-    return aa_settings.water_guide;
-  };
-  for (const float row : {0.f, 1.f, 2.f, 3.f}) EXPECT(guide(true, row) == aa::WATER_GUIDE_NVIDIA && guide(false, row) == static_cast<uint32_t>(row));
+  EXPECT(aa_settings.water_guide == aa::WATER_GUIDE_NVIDIA);
   NoFogDrawn();
   return true;
 }
 
 static bool ShineRows(Scene* /*scene*/) {
   static constexpr std::array<uint8_t, 1> ANY_COPY = {};
-  constexpr std::array TAKEN = {"RayTracedReflectionSamples", "RayTracedWaterSteady", "RayTracedWaterSoft"};
+  constexpr const char* TAKEN = "RayTracedReflectionSamples";
+  constexpr const char* STEADY = "RayTracedWaterSteady";
   constexpr const char* ROW = "PathTracedUnifiedReflections";
   constexpr const char* HAZE = "RayTracedReflectionFog";
   PageRows& rows = Page();
@@ -2158,24 +2265,38 @@ static bool ShineRows(Scene* /*scene*/) {
     }
     page::ChooseGi(rows.bindings, page::GI_UNIFIED);
     page::ChooseAo(rows.bindings, page::AO_PATHS);
-    EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && std::ranges::none_of(TAKEN, shown));
+    EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && !shown(TAKEN) && !shown(STEADY));
     *row(ROW).binding = 1.f;
-    EXPECT(shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(shown(ROW) && shown(TAKEN));
     *row(ROW).binding = 0.f;
     rows.rays.reflections = 0.f;
     EXPECT(!shown(ROW));
     rows.rays.reflections = 1.f;
     rows.aa.ray_reconstruction = 0.f;  // NRD
-    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(!shown(ROW) && shown(TAKEN));
     rows.aa.ray_reconstruction = 1.f;
     core::internal::host.environment_copy = {};
-    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(!shown(ROW) && shown(TAKEN));
     core::internal::host.environment_copy = ANY_COPY;
     page::ChooseGi(rows.bindings, page::GI_PATHS);
-    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    EXPECT(!shown(ROW) && shown(TAKEN));
+    // Steadier Water: under whole reflections with the Built-in denoiser alone, elsewhere always.
+    for (const bool whole : {true, false}) {
+      core::internal::host.environment_copy = whole ? std::span<const uint8_t>(ANY_COPY) : std::span<const uint8_t>();
+      for (const float denoiser : {0.f, 1.f}) {
+        rows.rays.denoiser = denoiser;
+        for (const bool reconstructing : {false, true}) {
+          bridge_api::bridge.reconstructing = reconstructing;
+          EXPECT(shown(STEADY) == (!whole || (denoiser == 0.f && !reconstructing)));
+        }
+      }
+    }
     return true;
   };
+  const bool reconstructed_before = bridge_api::bridge.reconstructing;
   const bool passed = passes();
+  bridge_api::bridge.reconstructing = reconstructed_before;
+  rows.rays.denoiser = core::Sliders{}.denoiser;
   rows.rays.unified_reflections = 0.f;
   core::internal::water_pass = water_pass;
   core::internal::host.environment_copy = copy;
@@ -2305,6 +2426,10 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
   const auto nvidias = [&](const FrameOut& out) {
     return form(out) == 2u && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies + 1 && out.copied == 1u && !out.missing && out.textures;
   };
+  // The reflections' pass asks with Reflections off too: for their occlusion alone. Beside whole reflections nobody asks for it.
+  const auto asked_for = [](const FrameOut& out, uint32_t wanted) {
+    return out.reflections && (out.reflections->paths & (bridge_api::RT_REFLECTIONS | bridge_api::RT_SPECULAR_OCCLUSION)) == wanted;
+  };
   const auto passes = [&]() -> bool {
     core::internal::whole_ready.store(false);
     core::internal::runtime.sky_cube_refused = {UINT32_MAX, 0};
@@ -2324,8 +2449,8 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
       EXPECT(new_slices());
       for (int again = 0; again < 4; ++again) {
         const FrameOut out = frame(BATTLE);
-        EXPECT(nvidias(out) && out.reflections.has_value() == reflections);
-        EXPECT(!reflections || out.reflections->cube == SIDE || again == 0);
+        EXPECT(nvidias(out) && (reflections || asked_for(out, bridge_api::RT_SPECULAR_OCCLUSION)));
+        EXPECT(!reflections || (asked_for(out, bridge_api::RT_REFLECTIONS) && out.reflections->cube == SIDE) || again == 0);
       }
       // The game's Screen Space Reflections off: no reflection pass.
       for (int again = 0; again < 3; ++again) {
@@ -2342,7 +2467,8 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
       frame(CAMPAIGN);
       const FrameOut on_map = frame(CAMPAIGN);
       EXPECT(games_look(on_map, true) && on_map.copied == reflections);
-      EXPECT(on_map.reflections.has_value() == reflections && (!reflections || on_map.reflections->cube == MAP_SIDE));
+      EXPECT(asked_for(on_map, reflections ? bridge_api::RT_REFLECTIONS : bridge_api::RT_SPECULAR_OCCLUSION));
+      EXPECT(!reflections || on_map.reflections->cube == MAP_SIDE);
       EXPECT(nvidias(frame(BATTLE)));
       EXPECT(cube_lines.load() == (reflections ? 4 : 2));  // no cube and the large one, once each
       // Every traced place of the slider.

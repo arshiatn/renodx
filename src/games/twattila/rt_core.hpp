@@ -124,10 +124,10 @@ struct LocalLight {
 // they count (dlaa_helper rt_d3d12.hpp PathConstants' samples [NV: RTXPT Rtxpt\SampleUI.h:164 ActualSamplesPerPixel]).
 constexpr const char* LIGHT_BOUNCE_RAYS_TOOLTIP =
     "More rays: less noise. Heavier.\n"
-    "With path tracing they count while Ray Reconstruction is on: else it traces one ray and shares it (NVIDIA's way).";
+    "With path tracing they count while Ray Reconstruction is on: else, and with ReSTIR PT, it traces one ray (NVIDIA's way).";
 constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
     "Global Illumination takes the extra rays (up to 16 a pixel). The heaviest.\n"
-    "Path tracing without Ray Reconstruction keeps one ray (NVIDIA's way).";
+    "Path tracing without Ray Reconstruction, and ReSTIR PT, keep one ray (NVIDIA's way).";
 
 // Ray-Traced Smoke Shadow Quality's highest step, Rays: Maximum (Settings::smoke_quality).
 constexpr uint32_t SMOKE_QUALITY_MAXIMUM = 5;
@@ -235,10 +235,6 @@ struct Settings {
   bool fast_leaves = false;
   float grass_shadow_range = 0.f;
   float grass_range = 0.f;
-  // Grass Shadow Fix (Experimental, off: bridge RT_SCENE_GRASS_NEAREST_BLOCKER, the nearest blade, NVIDIA's one nearest hit a
-  // ray [NV: NRD-Sample TraceOpaque.cs.hlsl:677-692]): on, NRD's soft shadow edge in grass from the first blade the sun's
-  // ray meets.
-  bool grass_shadow_fix = false;
   // Units Ray Tracing Range (Experimental; older helpers ignore it): units farther than these metres are out of the scene
   // (0: all in).
   float units_range = 0.f;
@@ -7481,9 +7477,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .grass_range = runtime.settings.grass_range * RangeScale(),
       .units_range = runtime.settings.units_range * FigureScale(),
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
+      // RT_SCENE_GRASS_NEAREST_BLOCKER: helpers from before 12-29 take the first blade without it.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
-                     | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
+                     | dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
                      | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
@@ -8543,7 +8540,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
           const auto drawn = (internal::host.drawn_surface != nullptr && runtime.eye[3] != 0.f ? internal::host.drawn_surface(native)
                                                                                                : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
           const internal::ComputeState kept(native);
-          dlaa_bridge::TakePlaces(static_cast<uint32_t>(runtime.frame), true, runtime.settings.water_soft);
+          dlaa_bridge::TakePlaces(static_cast<uint32_t>(runtime.frame), true, runtime.settings.water_soft || runtime.settings.far_water);
           internal::Dispatch(native, (runtime.eye[3] != 0.f ? objects.positions_eye_shader : objects.positions_shader).Get(),
                              {objects.surface_depth.Get(), drawn[0].Get(), drawn[1].Get()},
                              {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get(), bridge.rt_geo_normal.uav.Get()}, &runtime.positions, sizeof(runtime.positions),

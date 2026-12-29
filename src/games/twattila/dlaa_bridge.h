@@ -341,6 +341,9 @@ constexpr float VolumeFar(const float* view_projection) {
 //   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
 //   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
 // - RT_DI_OK_VOLUME (v90): the last trace request ran the fog march (RT_DI_LIGHT_VOLUME) into rt_fog_march.
+// - RT_DI_OK_NO_SORTING, RT_DI_OK_NO_MICROMAPS (no version; an older helper says neither, nor one whose ray tracing has no device yet): what this card
+//   and driver can not, no request's:
+//   neither the trace request's clear nor Close touches them. Sorted rays (Shader Execution Reordering) and opacity micromaps.
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
@@ -352,6 +355,8 @@ constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
 constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
 constexpr uint32_t RT_DI_OK_UNIFIED_MADE = 524288;
 constexpr uint32_t RT_DI_OK_UNIFIED_NEVER = 1048576;
+constexpr uint32_t RT_DI_OK_NO_SORTING = 8388608;
+constexpr uint32_t RT_DI_OK_NO_MICROMAPS = 16777216;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves

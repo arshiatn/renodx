@@ -272,8 +272,8 @@ struct Settings {
   bool reflection_squared_lobe = false;
   // Attila 64: the guides' roughness by the highlight of the game's own torch look instead (rt_scene Configure).
   bool game_shine = false;
-  // Ray Reconstruction's specular guide on water: WATER_GUIDE_NVIDIA (the DLSS-RR guide's, Attila 64's default) or
-  // WATER_GUIDE_CONSTANT (the add-ons without its row).
+  // Ray Reconstruction's specular guide on water: WATER_GUIDE_NVIDIA (the DLSS-RR guide's, what Attila 64 sends) or
+  // WATER_GUIDE_CONSTANT (the other add-ons).
   uint32_t water_guide = WATER_GUIDE_CONSTANT;
   // Ray Reconstruction gets the lit scene without what is see-through too, before the tone mapper (ColorBefore) [NV: DLSS-RR
   // Integration Guide 310.9.16 3.4.11, "Color Before Transparency", for its presets Default, E and F]. Needs

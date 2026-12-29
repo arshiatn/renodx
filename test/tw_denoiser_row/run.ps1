@@ -18,8 +18,6 @@ $mutants = @(
      Edit = '!denoised() && (tw_row_mutant == 1 || !ray_regeneration::Offered()); }' },
   @{ N = 2; Gate = 0; File = 'graphics_page.hpp'; What = 'the row shown on a card that can not run it'; Anchor = '!denoised() && ray_regeneration::Offered(); }'
      Edit = '!denoised() && (tw_row_mutant == 2 || ray_regeneration::Offered()); }' },
-  @{ N = 3; Gate = 0; File = 'graphics_page.hpp'; What = 'the grass row greyed at AMD''s'; Anchor = '.is_enabled = [b, denoised] { return b.rt->sun_softness > 0.f'
-     Edit = '.is_enabled = [b, denoised, denoiser] { return (tw_row_mutant != 3 || denoiser() == ray_regeneration::DENOISER_NRD) && b.rt->sun_softness > 0.f' },
   @{ N = 4; Gate = 0; File = 'ray_regeneration.hpp'; What = 'the hidden row read'; Anchor = 'Offered() ? amd : every_card'
      Edit = '(Offered() && tw_row_mutant != 4) ? amd : every_card' },
   @{ N = 5; Gate = 1; File = 'ray_regeneration.hpp'; What = 'the key on every card'; Anchor = 'load(std::memory_order_relaxed) != AMD_VENDOR) return;'

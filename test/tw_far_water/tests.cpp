@@ -9,7 +9,8 @@
 // B8 a hull and a sea (2BD86A89) drawn over the river after it: no lobe there, Ray Reconstruction's guides there and off the water byte for byte what they
 //    are without the lobe (with <parent's guides>: what the parent's shader writes); the river's have the mean's normal and the waves' width, and
 //    where no ray is traced the hit distance of the water as the player set it (the sky's, 65504), however wide the waves.
-// B9 Softer Water off, row on, no Ray Reconstruction: the request has the water's positions, the lobe and the player's samples.
+// B9 Softer Water off, row on, no Ray Reconstruction: the request has the water's positions, the lobe and the player's samples, and the next
+//    frame's compares with the water's places, not with the river bed's.
 // B13 the sky along the rays: row on, the request asks for whole reflections with the cube's size and a count that grows, no Own ReSTIR beside them, and
 //    the bridge's six slices are the cube's mip 0, every texel's bits. A refusal: split in the same frame, not asked again until the textures are made
 //    again. Row off, a cube over 512, or no depth of the water: split; without that depth its lobe is not asked either.
@@ -2411,6 +2412,8 @@ void RequestTests() {
   rt::internal::host.guides_written = [] { return true; };
   rt::internal::water_lobe_written = &builds::Written;
   constexpr uint32_t SAMPLES = 3;
+  bridge.places_count = 3;
+  bridge.rt_places.fill(bridge.rt_positions);
   const auto ask = [&](bool far_water, bool river) {
     NextFrame();
     frame.lobe_target = far_water ? lobe_target.Get() : nullptr;
@@ -2426,6 +2429,9 @@ void RequestTests() {
     runtime.settings.far_water = far_water;
     runtime.settings.reflection_samples = SAMPLES;
     shared.rt_path_flags = shared.rt_reflection_flags = shared.rt_path_samples = 0;
+    // The trace and the Light Bounce of the frame, over the bed.
+    bridge_ns::TakePlaces(frame.number);
+    bridge.places_turn.ForPaths(frame.number);
     rt::Reflections(context.Get(), scene.bed_depth.Get());
     frame.lobe_target = lobe_target.Get();
     const bool positions = (shared.rt_path_flags & bridge_ns::RT_REFLECTIONS_WATER_POSITIONS) != 0;
@@ -2435,6 +2441,10 @@ void RequestTests() {
   };
   const auto [positions, lobe, samples, text] = ask(true, true);
   Bar(positions && lobe && samples == SAMPLES, "B9 row on, Softer Water off: " + text);
+  const uint32_t water_places = bridge.places_turn.water.texture;
+  ask(true, true);
+  Bar(bridge.places_turn.water_kept && water_places != bridge_ns::RT_PLACES_NONE && shared.rt_places_last == water_places,
+      std::format("B9 the next frame: it compares with places {}, the water's were {}", shared.rt_places_last, water_places));
   const auto [dry_positions, dry_lobe, dry_samples, dry_text] = ask(true, false);
   Bar(dry_positions && !dry_lobe && dry_samples == SAMPLES, "B9 row on, no river in the frame: " + dry_text);
   const auto [off_positions, off_lobe, off_samples, off_text] = ask(false, true);

@@ -14,6 +14,8 @@
 // G10 (12-26, low_level_1226) The ray-traced bounce's size: Low's Half is half of the rendered size on every card without Ray Reconstruction,
 //    whatever the render scale, and rests under it; the player's change of upscaler moves it without a press.
 // G11 (12-26) Auto RT/PT Quality: the helper's word (RTX Remix's level for this card) is the level written, nothing else.
+// G13 (12-29) No setting for the reflections' occlusion on any card: always whole while the paths bring the sky, none beside the rays' whole
+//    reflections, whatever is saved [NV: RTXPT 1.9.0 IntroSampleUI.cpp:50, :394].
 // Water Caustics (12-26): Low takes them, and a level above gives back the strength that Low took; there they are the player's.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
@@ -716,11 +718,11 @@ static bool SavedLevels() {
   // One row by hand: nothing is written, the number stays.
   old_start([&](const Game& game) {
     low(game);
-    game.Set(BALANCED, 0.f);
+    game.Set(BALANCED, 2.f);
   });
   {
     const auto game = new_start();
-    EXPECT(level(*game) == (std::pair<int, int>{LEVEL_LOW, 1}) && game->Value(BALANCED) == 0.f && game->Value(BOUNCES) == 1.f && game->Value(JOINED) == 0.f);
+    EXPECT(level(*game) == (std::pair<int, int>{LEVEL_LOW, 1}) && game->Value(BALANCED) == 2.f && game->Value(BOUNCES) == 1.f && game->Value(JOINED) == 0.f);
     EXPECT(game->Shown() == "Custom");
   }
   // A settings file that names the joined row, at its default too: it stays.
@@ -1114,6 +1116,48 @@ static bool AutoLevel() {
   return true;
 }
 
+// The occlusion of the screen's reflections has no setting: traced while the paths bring the sky, whatever is saved.
+static bool ReflectionOcclusion() {
+  static constexpr std::array<uint8_t, 1> ANY_COPY = {};
+  for (const uint32_t vendor : {NVIDIA, AMD, INTEL}) {
+    NewFile(vendor);
+    const Game game(vendor);
+    for (const char* const key : {"PathTracedReflectionOcclusion", "RayTracedSpecularOcclusion"}) {
+      EXPECT(std::ranges::find(game.settings, std::string(key), &Setting::key) == game.settings.end());
+    }
+  }
+  const auto cube = core::internal::ambient_cube;
+  const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
+  const bool ready = core::internal::whole_ready.load();
+  const bool passed = [] {
+    for (const float traced : {0.f, 1.f, 2.f}) {  // Off or GT-VBGI, Rays, ReSTIR GI
+      for (const float unified : {0.f, 1.f}) {
+        for (const float rays_reflect : {0.f, 1.f}) {
+          for (const float method : {0.f, DLSS, FSR}) {
+            for (const bool knows_cube : {false, true}) {
+              for (const bool whole : {false, true}) {
+                for (const float saved : {0.f, 1.f}) {
+                  core::internal::ambient_cube = (knows_cube ? 1u : 0u);
+                  core::internal::whole_ready.store(whole);
+                  // Beside it the sun's shadows and an ambient occlusion by rays, which bring no sky.
+                  const core::Settings asked = core::SettingsOf({.sun_shadows = 1.f, .unified = unified, .ambient_occlusion = 1.f, .light_bounce = traced,
+                                                                 .reflections = rays_reflect, .specular_occlusion = saved}, {.method = method}, 1.f);
+                  EXPECT(asked.specular_occlusion == (traced != 0.f && method != 0.f && knows_cube && !(rays_reflect != 0.f && whole)));
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return true;
+  }();
+  core::internal::ambient_cube = cube;
+  core::internal::host.environment_copy = copy;
+  core::internal::whole_ready.store(ready);
+  return passed;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)();
@@ -1130,6 +1174,7 @@ static constexpr std::array GATES = std::to_array<Gate>({
     {"G9 only with rays", OnlyWithRays},
     {"G10 the bounce's size", BounceSize},
     {"G11 Auto", AutoLevel},
+    {"G13 the reflections' occlusion", ReflectionOcclusion},
 });
 
 int main() {

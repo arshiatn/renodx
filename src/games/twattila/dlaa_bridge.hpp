@@ -3368,6 +3368,12 @@ inline bool RaysRefused() {
   return bridge.rays_refused.load(std::memory_order_relaxed);
 }
 
+// The helper says that this card and driver can't (`refusal`: an RT_DI_OK_NO_... bit; an older helper says nothing).
+inline bool CardRefuses(uint32_t refusal) {
+  auto* const shared = bridge.shared;
+  return shared != nullptr && (std::atomic_ref(shared->rt_di_ok).load(std::memory_order_relaxed) & refusal) != 0u;
+}
+
 // A present through frame generation (the frame and HUD-less frame written on `context` before this): the helper copies
 // the frame and presents it into its window over the game's (the game's GPU waits for its copies only before the next
 // shared writes); false: not presented (helper not ready, off, or frame generation unavailable: FrameGenerationFailed).

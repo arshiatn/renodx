@@ -4105,9 +4105,10 @@ int main(int argc, char** argv) {
       std::vector<Shape> shapes(KINDS);
       for (Shape& shape : shapes) {
         quad(&shape.triangles, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});  // no shape without a triangle
-        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
       }
       shapes[SOLID].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+      shapes[SHEET].flags = shapes[SHEET_TWICE].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;  // the product's: cloth and smoke alone
       for (size_t strip = 0; strip < strips.size(); ++strip) {
         const double middle = ((strip + 0.5) * COLUMNS - across * 0.5) * STEP;
         for (const auto& [kind, height] : strips[strip].hung) {
@@ -4282,9 +4283,10 @@ int main(int argc, char** argv) {
       std::vector<Shape> shapes(KINDS);
       for (Shape& shape : shapes) {
         quad(&shape.triangles, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});  // no shape without a triangle
-        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
       }
       shapes[SOLID].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+      shapes[SHEET].flags = shapes[PUFF].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;  // the product's: cloth and smoke alone
       for (size_t strip = 0; strip < strips.size(); ++strip) {
         const double middle = ((strip + 0.5) * COLUMNS - across * 0.5) * STEP;
         const double left = middle - COLUMNS * 0.5 * STEP;
@@ -4949,7 +4951,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 28> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 30> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"addon.cpp", "host.occlusion_round_normal = true;", 1},
                                            {"rt_core.hpp", "(internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)", 1},
@@ -4958,6 +4960,8 @@ int main(int argc, char** argv) {
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "const float height = place.y + eye.y;", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "onward.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);", 1},
+                                           {"dlaa_helper\\rt_start_place.hlsli", "const uint below = query.CommittedInstanceID() + query.CommittedGeometryIndex();", 1},
+                                           {"dlaa_helper\\rt_start_place.hlsli", "query.CommittedInstanceID()", 1},  // and no more behind the second ray query
                                            {"dlaa_helper\\rt_start_place.hlsli", "SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) onward;", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
                                            {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},

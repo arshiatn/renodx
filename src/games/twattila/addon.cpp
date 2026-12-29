@@ -768,6 +768,8 @@ void BuildRuntimeData() {
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
+        // The 64-bit game never draws its vignette. The row stays: its load gives the shaders the game's 1.
+        .is_visible = [] { return !ATTILA64; },
     },
     new renodx::utils::settings::Setting{
         .key = "dof",
@@ -997,7 +999,9 @@ static_assert(std::ranges::all_of(ANIMATION_PAGE_COUNTS, [](int pages) {
 float small_soldiers_as_sprites = 0.f;
 float sprite_size = 20.f;  // pixels on screen
 float ssr_denoiser = 1.f;  // ssr_hiz.hpp: the resolve's history
+#if !defined(RENODX_TW_TRACED_GI_FORM)
 float path_reflection_occlusion = 1.f;  // Path-Traced Reflection Occlusion (ssr00 / ssr01's reflection_occlusion)
+#endif
 // The game's sizes x 2^this (graphics_hooks.hpp shadow_map). The port: plugin_block.h INI_SHADOW_MAP_SIZE's numbers.
 float shadow_map_size = 0.f;
 constexpr float STEADY_SHADOW_MAPS_DEFAULT = 1.f;
@@ -1801,10 +1805,7 @@ float lod_bias_trilinear_row = 0.f;
 // results (test/tw_engine_code). The 64-bit port: the engine plugin's game code row at the next start, through
 // attila64_plugin_link::MirrorRestartValues.
 float engine_code_row = 1.f;
-// Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
-// Settings::water_guide, a WATER_GUIDE_*.
-float water_guide_row = 0.f;
-// Picture Before Particles (64-bit only; the same rows): anti_aliasing.hpp Settings::color_before_transparency.
+// Picture Before Particles (64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp Settings::color_before_transparency.
 float color_before_row = 1.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
@@ -2737,6 +2738,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::rt_material::surfaces.grass_fade = (1.f / twattila::grass_fade::internal::height_distance) - 1.f;
   twattila::rt_material::surfaces.leaf_light = rt_sliders.leaf_light * 0.01f;
 #endif
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  shader_injection.reflection_occlusion = 1.f;  // whole wherever it is traced (rt_scene.hpp SettingsOf)
+#else
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
   // row keeps it whole).
   // Not under whole reflections, whose rays bring what it stands for.
@@ -2744,6 +2748,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                     && !(rt_settings.reflections && rt_settings.reflection_squared_lobe);
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_occlusion = reflections_occluded ? path_reflection_occlusion : 1.f;
+#endif
   if constexpr (ATTILA64) {
     twattila::late_light::OnPresent();
   }
@@ -2770,9 +2775,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if constexpr (ATTILA64) {
     twattila::object_motion::SetFetchVertices(fetch_soldier_vertices_row != 0.f);
     // Under water in the shared paths NVIDIA's alone: its share of the guide is taken out again for what the water mirrors (dlaa_helper/rr_psr.hlsl).
-    aa_settings.water_guide = rt_settings.reflections_unified
-                                  ? twattila::anti_aliasing::WATER_GUIDE_NVIDIA
-                                  : std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)), twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
+    aa_settings.water_guide = twattila::anti_aliasing::WATER_GUIDE_NVIDIA;
     aa_settings.color_before_transparency = color_before_row != 0.f;
     // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
     aa_settings.late_guides = true;
@@ -3350,9 +3353,24 @@ void ConfigureAddon() {
   // (attila64_plugin_link::FindTweaks), the audio memory ones written at the next start (its restart mirror).
   engine_tests = twattila::engine_tests::Attila();
   if constexpr (ATTILA64) {
-    // The port's tooltip where the 32-bit one does not hold (the 64-bit game has the room).
-    std::ranges::find(engine_tests, "AudioSoundFileMemory", &twattila::engine_tests::EngineTest::key)->tooltip =
-        "Memory for the loaded sound files. Restart the game. Game: 86 MB.";
+    // The port's tooltips where the shared ones do not hold: the 64-bit game has the room, and its own values are other ones.
+    const auto tooltip_of = [](const char* key) -> std::string& {
+      return std::ranges::find(engine_tests, key, &twattila::engine_tests::EngineTest::key)->tooltip;
+    };
+    tooltip_of("AudioSoundFileMemory") = "Memory for the loaded sound files. Restart the game. Game: 86 MB.";
+    tooltip_of("GraphicsSoftGrassDistance") = "Grass is drawn soft (blended) up to here, cut out beyond (thin blades vanish).\n"
+                                              "Heavier. Game: 25 or 15 m.";
+    tooltip_of("GraphicsSoftLeavesDistance") = "Tree leaves are drawn soft (blended) up to here, cut out beyond. Heavier. Game: 25 or 35 m.";
+    tooltip_of("GraphicsBigBuildingDetail") += " Only with Building Detail by Size on.";
+    tooltip_of("GraphicsFastSoldierCulling") += " On: Soldiers Out of View can't work.";
+    // What Game's is for each switch: the default of this game build, but for a value the game sets itself or does not have.
+    for (auto& test : engine_tests) {
+      if (!test.option.tweaks.front().three_way) continue;
+      for (const auto& entry : twattila::attila64_plugin::TWEAKS) {
+        if (entry.name != test.option.tweaks.front().name || entry.game_writes || entry.object == 0) continue;
+        test.tooltip += (entry.default_bits != 0 ? " Game: On." : " Game: Off.");
+      }
+    }
   }
   fast_soldier_culling =
       &std::ranges::find(engine_tests, "GraphicsFastSoldierCulling", &twattila::engine_tests::EngineTest::key)->option;
@@ -3618,6 +3636,7 @@ void ConfigureAddon() {
         .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
     });
   }
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
   // Path-Traced Ambient's AO is white, the game's reflections had no occlusion; ssr00 / ssr01 take the specular occlusion
   // at this strength (0: none, as the game, and nothing traced for it; test/tw_thrones_ssr part I).
@@ -3632,10 +3651,11 @@ void ConfigureAddon() {
       .max = 1.f,
       .format = "%.2f",
       .is_visible = [] {
-        return !(ATTILA64 && rt_sliders.reflections != 0.f) && twattila::rt_scene::PathsBringSky(rt_sliders) && rt_sliders.specular_occlusion == 0.f
+        return twattila::rt_scene::PathsBringSky(rt_sliders) && rt_sliders.specular_occlusion == 0.f
                && twattila::feature_settings::Upscaling(aa_sliders);
       },
   });
+#endif
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
           .key = "ssr_quality",
@@ -3965,7 +3985,7 @@ void ConfigureAddon() {
           .label = "Small Soldiers as Sprites (Experimental)",
           .section = "Graphics (Experimental)",
           .tooltip = "Soldiers turn into flat sprites once they are smaller on screen than Sprite Size, even within\n"
-                     "Unit Detail's distance. Lighter for the CPU in big battles.",
+                     "Unit Detail's distance. Lighter for the CPU in big battles. You mostly see it with Unit Detail turned up.",
           .labels = {"Off", "On"},
       },
       new renodx::utils::settings::Setting{
@@ -4263,27 +4283,6 @@ void ConfigureAddon() {
   // Ray Reconstruction's rows (shown while it is on, in the anti-aliasing's More Options).
   std::vector<renodx::utils::settings::Setting*> rr_inputs;
   if constexpr (ATTILA64) {
-    // Shown with Ray Reconstruction, as its other rows: only it reads the specular guide (dlaa_helper rr_d3d12's
-    // pInSpecularAlbedo). The helper's paths open the normals, diffuse albedo and roughness guides alone (rt_d3d12); the
-    // NRD and Ray Regeneration routes take no specular albedo.
-    // Its list (NVIDIA, Constant, Faded, Water Only) lost Faded: NVIDIA for it, Water Only one place further up.
-    twattila::graphics_page::MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});
-    rr_inputs.push_back(new renodx::utils::settings::Setting{
-        .key = "WaterRayReconstructionGuide",
-        .binding = &water_guide_row,
-        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 0.f,
-        .label = "Water Ray Reconstruction Guide (Experimental)",
-        .tooltip = "How Ray Reconstruction treats the water, with and without ray-traced reflections.\n"
-                   "NVIDIA: stronger reflections at flat angles, the ground under clear water counted in. Constant: as strong at every angle.\n"
-                   "Water Only: NVIDIA without the ground under the water.",
-        .labels = {"NVIDIA", "Constant", "Water Only"},
-        // WATER_GUIDE_*: 2 was Faded, not used again.
-        .parse = [](float value) { return (value == 2.f ? static_cast<float>(twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY) : value); },
-        .is_visible = [] {
-          return twattila::feature_settings::Reconstructing(aa_sliders) && !twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, 1.f).reflections_unified;
-        },
-    });
     rr_inputs.push_back(new renodx::utils::settings::Setting{
         .key = "RayReconstructionBeforeParticles",
         .binding = &color_before_row,
@@ -4294,6 +4293,31 @@ void ConfigureAddon() {
                    "Needs DLSS Input: Before Tone Mapping.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return aa_sliders.dlss_input == 0.f; },
+    });
+    // Before the page takes its rows: these two stand beside its other shadow rows, and wait for the plugin as they do.
+    settings.insert(std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key),
+                    new renodx::utils::settings::Setting{
+                        .key = "GraphicsSteadyShadowMaps",
+                        .binding = &steady_shadow_maps_row,
+                        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                        .default_value = STEADY_SHADOW_MAPS_DEFAULT,
+                        .label = "Steady Shadow Maps",
+                        .section = "Graphics (Experimental)",
+                        .tooltip = "Shadow edges stay still while the camera moves. Shadows farther than about 50 m get softer and\n"
+                                   "start a little away from their objects: Shadow Map Size 8192 makes up for it, 2048 (until a\n"
+                                   "restart, or with the UI 4K mod) makes it stronger. In battles, without ray-traced shadows.",
+                        .labels = {"Off", "On"},
+                    });
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "RayTracingSoldiersOutOfView",
+        .binding = &soldiers_out_of_view_row,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = twattila::soldier_reach::DEFAULT_PLACE,
+        .label = "Soldiers Out of View",
+        .section = "Graphics (Experimental)",
+        .tooltip = "Battles: soldiers up to this far outside the picture still cast shadows and show in reflections.\n"
+                   "Farther: heavier. In very big battles the distance shrinks by itself.",
+        .labels = {"Off", "50 m", "100 m", "200 m", "All"},
     });
   }
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
@@ -4380,30 +4404,6 @@ void ConfigureAddon() {
                         .tint = RESTART_TINT,
                         .is_visible = [] { return twattila::attila64_plugin_link::ValuesPending(); },
                     });
-    settings.insert(std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key),
-                    new renodx::utils::settings::Setting{
-                        .key = "GraphicsSteadyShadowMaps",
-                        .binding = &steady_shadow_maps_row,
-                        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-                        .default_value = STEADY_SHADOW_MAPS_DEFAULT,
-                        .label = "Steady Shadow Maps",
-                        .section = "Graphics (Experimental)",
-                        .tooltip = "Shadow edges stay still while the camera moves. Shadows farther than about 50 m get softer and\n"
-                                   "start a little away from their objects: Shadow Map Size 8192 makes up for it, 2048 (until a\n"
-                                   "restart, or with the UI 4K mod) makes it stronger. In battles, without ray-traced shadows.",
-                        .labels = {"Off", "On"},
-                    });
-    settings.push_back(new renodx::utils::settings::Setting{
-        .key = "RayTracingSoldiersOutOfView",
-        .binding = &soldiers_out_of_view_row,
-        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = twattila::soldier_reach::DEFAULT_PLACE,
-        .label = "Soldiers Out of View",
-        .section = "Graphics (Experimental)",
-        .tooltip = "Battles: soldiers up to this far outside the picture still cast shadows and show in reflections.\n"
-                   "Farther: heavier. In very big battles the distance shrinks by itself.",
-        .labels = {"Off", "50 m", "100 m", "200 m", "All"},
-    });
     // Shadow Map Size's restart note, right after its row and in its section (the plugin patches the sizes at the next
     // start): while the row shows.
     const auto shadow_map_row = std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key);
@@ -5553,7 +5553,7 @@ bool AttachAddon() {
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
   // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. 17, Torch Light in Path-Traced GI on (15
-  // and 16 were never used). 18, Ray-Traced Specular Occlusion off, which the whole reflections replace. 19, Torch Light at Real.
+  // and 16 were never used). 18 is gone (ReflectionOcclusionRevision clears its key). 19, Torch Light at Real.
   // A later port default change takes the next number, its line after the last one's: a lower number
   // after a higher one never runs. The battle rows measured in the game (R-1542) count under a key of
   // their own, BattleRowsRevision, by the same rule: 1, the first three on; 2, Soldier Pack on Several Cores, Early Soldier Sort
@@ -5621,7 +5621,7 @@ bool AttachAddon() {
           return value == old_value;
         };
         for (const auto& [key, old_value] : {std::pair{"RayTracedSharc", 0.f}, std::pair{"RayTracedSharcDetail", 0.f},
-                                             std::pair{"RayTracedPathSkyApart", 1.f}, std::pair{"RayTracedLightBounceRays", 4.f}}) {
+                                             std::pair{"RayTracedLightBounceRays", 4.f}}) {
           if (at_old(key, old_value)) {
             reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
           }
@@ -5650,18 +5650,15 @@ bool AttachAddon() {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedPathTorchLight", saved) && saved != 0.f;
     });
-    // On in every ray-traced preset until the rays reflected whole: nobody's own choice can be told from it.
-    twattila::graphics_page::ClearSavedRows(18, {"RayTracedSpecularOcclusion"}, "Attila64SettingsRevision", [](const std::string& preset) {
-      float saved = 0.f;
-      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSpecularOcclusion", saved) && saved != 1.f;
-    });
-    // A saved Game's Look is the old default's, as 17's.
+    // A saved Game's Look is the old default's, as 17's. (18 stood here: Ray-Traced Specular Occlusion, now ReflectionOcclusionRevision.)
     twattila::graphics_page::ClearSavedRows(19, {"RayTracedTorchLight"}, "Attila64SettingsRevision", [](const std::string& preset) {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedTorchLight", saved) && saved != 1.f;
     });
     // Light Through Leaves was a hidden Off / On that nothing read: whatever is saved is no choice of the player's.
     twattila::graphics_page::ClearSavedRows(1, {"RayTracedLeafLight"}, "LeafLightRevision");
+    // The reflections' occlusion has no setting any more: nothing reads what either row saved.
+    twattila::graphics_page::ClearSavedRows(1, {"RayTracedSpecularOcclusion", "PathTracedReflectionOcclusion"}, "ReflectionOcclusionRevision");
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).
     twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");

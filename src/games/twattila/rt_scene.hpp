@@ -146,7 +146,6 @@ struct Sliders {
   float fast_leaves = 0.f;
   float grass_shadow_range = 0.f;  // metres (0: everywhere)
   float grass_range = 0.f;         // metres (0: everywhere; placed, compact and drawn grass)
-  float grass_shadow_fix = 0.f;    // Grass Shadow Fix: its row in graphics_page.hpp
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float river_mirror = 0.f;        // River Mirror in Rays (graphics_page.hpp's row): 0 the game's 15 %, 1 real water's 2 %
@@ -230,7 +229,12 @@ struct Sliders {
   float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
   float reflection_fog = 0.f;    // the game's haze on the rays' ways (hosts with Host::fog_numbers)
   float water_steady = 1.f;  // Steadier Water Reflections
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // No row: calm water is an exact mirror, one ray [NV: dxvk-remix translucent_surface_material_interaction.slangh:380-382].
+  float water_soft = 0.f;
+#else
   float water_soft = 1.f;    // Softer Water Reflections
+#endif
   float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts)
@@ -434,7 +438,6 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                                 ? sliders.grass_range
                                 : sliders.grass_shadow_range,
       .grass_range = sliders.grass_range,
-      .grass_shadow_fix = sliders.grass_shadow_fix != 0.f,
       .units_range = sliders.units_range,
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
@@ -474,7 +477,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
       .fog_shadows = sliders.fog_shadows != 0.f && dlaa && internal::fog_shadows_installed,
       .fog_light = sliders.fog_light != 0.f && dlaa && internal::host.fog_march,
-      .micromaps = sliders.micromaps != 0.f,
+      // Its row is hidden where the card has none: a saved Off, which only makes cut-outs in motion solid there, could not be undone.
+      .micromaps = sliders.micromaps != 0.f || dlaa_bridge::CardRefuses(dlaa_bridge::RT_DI_OK_NO_MICROMAPS),
       .gpu_micromaps = sliders.gpu_micromaps != 0.f,
       .smoke_shadows = sliders.smoke_shadows != 0.f && sliders.sun_shadows != 0.f && dlaa && internal::smoke_shadows_installed,
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
@@ -498,13 +502,20 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
+#endif
   settings.lights_collected = settings.local_lights || bounce_pt_full || (PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light);
   // Without the rays' reflections, whose lobe comes first, the guides tell Ray Reconstruction the roughness real torches shine by
   // (tw_point_light.hlsli TwPointLightNvidiaShine) [NV: DLSS-RR guide 3.4.4: the surface's linear roughness].
   settings.reflection_squared_lobe = settings.reflection_squared_lobe
                                      || (settings.torch_real && settings.local_lights && !settings.reflections && dlaa_bridge::bridge.reconstructing && internal::TorchShines());
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The occlusion of the screen's reflections, while the paths bring the sky and no AO is drawn; the rays' own need none once they stand whole. No
+  // setting [NV: RTXPT 1.9.0 IntroSample.cpp:172, IntroSampleUI.cpp:50 and :394; DeferredLightingCombine.hlsl:82-87, always whole].
+  settings.specular_occlusion = path_ambient && !(settings.reflections && settings.reflection_squared_lobe);
+#endif
   return settings;
 }
 
@@ -3349,6 +3360,17 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   });
   graphics_page::ClearSavedSunSoftness();
   graphics_page::ClearSavedOwnReflections();
+  // Steps that are gone, Balanced ReSTIR Light's Off (0) and Reflection Reuse's Own ReSTIR (2): nobody can choose them any more, so a saved one,
+  // an older build's after the update too, goes back to the default at every start: the lists' ends would make another step of it. No quality
+  // level holds a 0, so none turns into Custom by this.
+  for (const auto& [key, gone] : {std::pair{"RayTracedReuseBalanced", 0.f}, std::pair{"RayTracedReflectionReuse", 2.f}}) {
+    for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+      const std::string preset = renodx::utils::settings::global_name + suffix;
+      if (float value = 0.f; reshade::get_config_value(nullptr, preset.c_str(), key, value) && value == gone) {
+        reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
+      }
+    }
+  }
   // 2: Ray-Traced AO Range at NVIDIA's 50 m (R-2000, R-2171): a preset saved at the old default 6 m is cleared, another
   // value kept; not where the host has its own default (6 m was never its default there).
   if (ambient_range_default == AMBIENT_RANGE_DEFAULT) {
@@ -3408,11 +3430,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     const Settings asked = SettingsOf(*sliders, *aa, 1.f);
     return internal::SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified);
   };
-#if defined(RENODX_TW_TRACED_GI_FORM)
-  const auto own_sky_rays_read = samples_shared;  // rt_core.hpp own_sky_rays
-#else
-  const auto own_sky_rays_read = [] { return true; };
-#endif
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
   const auto light_bounce_on = [light_bounce_strength] {
@@ -3768,6 +3785,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_visible = sway_in_scene,
       },
 #endif
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
           .key = "RayTracedGrassShadowRange",
           .binding = &sliders->grass_shadow_range,
@@ -3782,6 +3800,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
           .is_visible = internal::GrassInScene,
       },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedGrassRange",
           .binding = &sliders->grass_range,
@@ -3896,6 +3915,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedAOQuarter",
           .binding = &sliders->ambient_quarter,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+          // The place, not the slider's value: `parse` gives that. A saved Quarter (1) and a saved Half Resolution (2, held at the last place)
+          // both start at Half Resolution.
+          .default_value = 1.f,
+          .label = "Ray-Traced AO Rate",
+          .section = section,
+          .tooltip = "Half Resolution (NVIDIA): one pixel of each 2 x 2 is traced, cleaned over neighbours and frames.\n"
+                     "With AMD Ray Regeneration: every second pixel.",
+          .labels = {"Every pixel", "Half Resolution (NVIDIA)"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
+          .parse = [](float place) { return (place != 0.f) ? 2.f : 0.f; },
+#else
           .default_value = AMBIENT_RATE_DEFAULT,
           .label = "Ray-Traced AO Rate",
           .section = section,
@@ -3903,6 +3934,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Half Resolution (NVIDIA): one ray for every 2 x 2 pixels, cleaned over neighbours and frames.",
           .labels = {"Every pixel", "Quarter", "Half Resolution (NVIDIA)"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
+#endif
       },
 #if defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
@@ -3928,7 +3960,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Faster ray-traced shadows through leaves: their cut-outs are baked once (NVIDIA Opacity Micro-Map SDK).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] {
-            return feature_settings::Upscaling(*aa) && (sliders->sun_shadows != 0.f || sliders->ambient_occlusion != 0.f || sliders->light_bounce != 0.f);
+            return feature_settings::Upscaling(*aa)
+                   && (sliders->sun_shadows != 0.f || sliders->ambient_occlusion != 0.f || sliders->light_bounce != 0.f || sliders->reflections != 0.f);
           },
           .is_visible = leaves_in_scene,
       },
@@ -4043,25 +4076,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_visible = [] { return internal::ambient_cube != 0; },
       },
 #endif
-      new renodx::utils::settings::Setting{
-          .key = "RayTracedPathSkyApart",
-          .binding = &sliders->path_sky_apart,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Path-Traced AO: Own Sky Rays",
-          .section = section,
-          .tooltip = "The sky's light averaged from each pixel's own rays, as in Ray-Traced AO:\n"
-                     "less noise, and more rays help. Off: through ReSTIR GI.\n"
-                     "Only while Lean or Near ReSTIR Reuse is off or Bounce History Check is kajiya.",
-          .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa, own_sky_rays_read] {
-            return feature_settings::Upscaling(*aa) && PathsBringSky(*sliders) && own_sky_rays_read();
-          },
-          .is_visible = [sliders] {
-            return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f
-                   && (sliders->reuse_lean == 0.f || sliders->reuse_near == 0.f || sliders->bounce_history == 2.f);
-          },
-      },
 #if !defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathKeptCube",
@@ -4084,7 +4098,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Path Tracing SER (Experimental)",
           .section = section,
-          .tooltip = "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series).\n"
+          .tooltip = "Shader execution reordering for Path Tracing (RTX 40 / 50 series, Intel Arc B-Series).\n"
                      "Faster in forests, about the same elsewhere.",
           .labels = {"Off", "On"},
           // Every kind of the helper's paths has sorted builds, ReSTIR PT's start too.
@@ -4126,8 +4140,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Radiance Cache Depth (Experimental)",
           .section = section,
-          .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
-                     "3: in tests the same at first, mixed once settled; slightly heavier.",
+          .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default. 3: NVIDIA's path tracer's;\n"
+                     "in tests the same at first, mixed once settled, slightly heavier.",
           .labels = {"2", "3"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },
@@ -4145,29 +4159,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
-          .key = "RayTracedReuseLean",
-          .binding = &sliders->reuse_lean,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 1.f,
-          .label = "Lean ReSTIR Reuse",
-          .section = section,
-          .tooltip = "A faster ReSTIR GI for Path Tracing: the same look. Not used with Ray Reconstruction.",
-          .labels = {"Off", "On"},
-          .is_enabled = samples_shared,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "RayTracedReuseNear",
-          .binding = &sliders->reuse_near,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 1.f,
-          .label = "Near ReSTIR Reuse",
-          .section = section,
-          .tooltip = "A faster ReSTIR GI for Path Tracing: fewer, nearer neighbours share their light (also a little cleaner).\n"
-                     "Not used with Ray Reconstruction.",
-          .labels = {"Off", "On"},
-          .is_enabled = samples_shared,
-      },
-      new renodx::utils::settings::Setting{
           .key = "RayTracedReuseBalanced",
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
@@ -4178,22 +4169,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Ray Traced: rays check each share (default).\n"
                      "Basic: faster, a little dark right beside objects.\n"
                      "Not used with Ray Reconstruction.",
-          .labels = {"Off", "Basic", "Ray Traced"},
-          .is_enabled = samples_shared,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "RayTracedBounceHistory",
-          .binding = &sliders->bounce_history,
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
-          .label = "Bounce History Check (Experimental)",
-          .section = section,
-          .tooltip = "How bounce light reuses what it kept from past frames.\n"
-                     "Default: NVIDIA's ReSTIR GI while Lean, Near and Balanced ReSTIR are on.\n"
-                     "RTXDI: its history in every case, with no new check.\n"
-                     "kajiya: the earlier reuse, which checks its light again (only with Balanced ReSTIR Light on).\n"
-                     "Not used with Ray Reconstruction.",
-          .labels = {"Default", "RTXDI", "kajiya"},
+          .labels = {"", "Basic", "Ray Traced"},  // the saved numbers, 1 and 2
+          .min = 1.f,
           .is_enabled = samples_shared,
       },
       new renodx::utils::settings::Setting{
@@ -4302,8 +4279,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 1.f,
             .label = "Ray-Traced Reflection Samples",
             .section = section,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+            .tooltip = "More rays per pixel smooth rough metal and armour.\n"
+                       "Mirrors and calm water take one ray. Heavier.",
+#else
             .tooltip = "More rays per pixel smooth rough metal and armour, and water while Softer Water Reflections is on.\n"
                        "Mirrors take one ray. Heavier.",
+#endif
             .min = 1.f,
             .max = 8.f,
             .format = "%d",
@@ -4316,10 +4298,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 0.f,
             .label = "Reflection Reuse (Experimental)",
             .section = section,
-            .tooltip = "Less noise on rough reflections.\n"
-                       "From ReSTIR GI: also the path-traced Light Bounce's samples (needs Path Tracing).\n"
-                       "Own ReSTIR: their own samples, reused over frames and between neighbours.",
-            .labels = {"Off", "From ReSTIR GI", "Own ReSTIR"},
+            .tooltip = "Less noise on rough reflections, from the path-traced Light Bounce's samples.\nFrom ReSTIR GI needs Path Tracing.",
+            .labels = {"Off", "From ReSTIR GI"},
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
             .is_visible = [] { return !internal::WholeReflections(); },
         },
@@ -4349,6 +4329,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             },
             .is_visible = [] { return internal::water_pass; },
         },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
         new renodx::utils::settings::Setting{
             .key = "RayTracedWaterSoft",
             .binding = &sliders->water_soft,
@@ -4364,6 +4345,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             },
             .is_visible = [] { return internal::water_pass; },
         },
+#endif
         new renodx::utils::settings::Setting{
             .key = "RayTracedFarWater",
             .binding = &sliders->far_water,
@@ -4395,6 +4377,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
             .is_visible = [] { return !internal::WholeReflections(); },
         },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
         new renodx::utils::settings::Setting{
             .key = "RayTracedSpecularOcclusion",
             .binding = &sliders->specular_occlusion,
@@ -4414,6 +4397,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             // The whole reflections' rays bring what the occlusion stands for.
             .is_visible = [sliders] { return !internal::WholeReflections() || sliders->reflections == 0.f; },
         },
+#endif
     });
   }
   settings->insert(settings->end(), {

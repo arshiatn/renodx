@@ -721,7 +721,7 @@ float SmokeReach(float opacity) {
 // each frame, hands them in (R-854) [NV: RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139 GetFinalVisibility +
 // RAB_RTShaders.hlsli:33-38, throughput *= 1 - opacity, never a commit; for smoke itself Falcor 759aad0
 // GridVolumeSampler.h:51, its default]. Needs
-// one candidate a particle: NO_DUPLICATE_ANYHIT_INVOCATION (rt_d3d12.hpp, a masked capture's geometry).
+// one candidate a particle: NO_DUPLICATE_ANYHIT_INVOCATION (rt_d3d12.hpp GeometryFlags).
 // The smoke stays apart from the scene: as candidates of the main sun and fog rays it cost 138 and 143 ms (ATN's 2026-11-01
 // Constantinople profile, 120K-235K particles; its own ray since helper63).
 // `nearest`: the ray's denoiser reads the blocker's distance, so `stopped_at` is the nearest card's [NV: NRD README.md:526];
@@ -1735,6 +1735,7 @@ static const uint DIM_GI_PERMUTE = 43u << 12;
 // PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
 static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
 // 45u << 12: RT AO at Half Resolution (NVIDIA)'s rays (rt_ao_half.hlsl DIM_AO_HALF, ray x 2 + 0 / 1), declared there.
+// 50u << 12 and 62u << 12: AMD FSR Ray Regeneration's leaves and its shine colour's noise (rt_rrg_pack.hlsl), declared there.
 // ReSTIR GI's passes in RTXDI's form (rt_gi_bridge.hlsli GiSampler; Pcg4d lane .y).
 static const uint DIM_GI_TEMPORAL = 46u << 12;  // rt_gi_temporal
 static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial

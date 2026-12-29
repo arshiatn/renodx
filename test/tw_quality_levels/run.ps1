@@ -148,7 +148,12 @@ $mutants = @(
   @{ N = 60; Gate = 10; File = 'graphics_page.hpp'; What = 'Auto live before the helper''s word'; Anchor = 'return (found <= dlaa_bridge::RT_VOLUME_ULTRA) ? static_cast<int>(found) : LEVEL_NONE;'
      Edit = 'return (tw_level_mutant == 60 && found == 0u) ? LEVEL_LOW : ((found <= dlaa_bridge::RT_VOLUME_ULTRA || tw_level_mutant == 67) ? static_cast<int>(found) : LEVEL_NONE);' },
   # 67's edit is mutant 60's line.
-  @{ N = 67; Gate = 10; File = 'graphics_page.hpp'; What = 'Auto live at a word that is no level'; Anchor = 'inline bool RowActs('; Edit = 'inline bool RowActs(' }
+  @{ N = 67; Gate = 10; File = 'graphics_page.hpp'; What = 'Auto live at a word that is no level'; Anchor = 'inline bool RowActs('; Edit = 'inline bool RowActs(' },
+  # 62 to 65 and 69 to 73 are other branches'.
+  @{ N = 74; Gate = 11; File = 'rt_scene.hpp'; What = 'the reflections'' occlusion traced though no path brings the sky'; Anchor = 'settings.specular_occlusion = path_ambient && !(settings.reflections && settings.reflection_squared_lobe);'
+     Edit = 'settings.specular_occlusion = (path_ambient || tw_level_mutant == 74) && !(settings.reflections && settings.reflection_squared_lobe && tw_level_mutant != 75);' },
+  # 75's edit is mutant 74's line.
+  @{ N = 75; Gate = 11; File = 'rt_scene.hpp'; What = 'or beside the rays'' whole reflections'; Anchor = 'tw_level_mutant != 75'; Edit = 'tw_level_mutant != 75' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

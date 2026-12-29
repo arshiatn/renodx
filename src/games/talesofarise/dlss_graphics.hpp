@@ -3350,11 +3350,10 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
     for (const std::string_view key : {"RayTracingOutputResolution", "RayTracingRaysShadows", "RayTracingRaysAmbient", "RayTracingRaysReflections",
                                        "RayTracingRaysPaths", "RayTracedColouredShadows", "RayTracedLeafLight", "RayTracedAOQuarter",
                                        "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates",
-                                       "RayTracedReuseLean", "RayTracedReuseNear",
-                                       "RayTracedReuseBalanced", "RayTracedBounceHistory", "RayTracedReflectionSamples",
+                                       "RayTracedReuseBalanced", "RayTracedReflectionSamples",
                                        "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedFasterAo", "RayTracedLeafMicromaps",
                                        "RayTracedGpuMicromaps", "RayTracedFastLeafShadows", "RayTracedDebugView", "RayTracedSceneTest",
-                                       "RayTracedGrassShadowFix", "RayTracedPathShortRange"}) {
+                                       "RayTracedPathShortRange"}) {
       if (setting->key == key) setting->is_visible = [] { return false; };
     }
     // NVIDIA Reach is NRD's, so the helper's alone: the in-process rays take the Range. Log Details is the helper's rays' too.

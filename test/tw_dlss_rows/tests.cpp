@@ -17,9 +17,9 @@
 // D8 (12-25) other cards. Without DXR 1.1 (the helper's NO_RAY_TRACING): no ray-traced effect asked for, one line under each of
 //    the four methods and no other reason beside it (without an upscaler either), no scene for a game's own Settings; with it no such
 //    line. DLSS refused: Ray Reconstruction counts as off,
-//    the page says why FSR runs, FSR Sharpening is shown and DLSS / XeSS Sharpness is not. The rows of swaying copies (Mega Geometry's) under More Options on NVIDIA alone.
-// D9 (12-24, OLD25 S1) Grass Shadow Fix, NRD's: greyed while Ray Reconstruction denoises, not where it is only chosen (nothing ray-traced,
-//    its DLL missing, DLSS refused).
+//    the page says why FSR runs, FSR Sharpening is shown and DLSS / XeSS Sharpness is not. The rows of swaying copies (Mega Geometry's) under
+//    More Options on NVIDIA alone. (12-29) The rows of the
+//    game's shadow maps with Ray-Traced Shadows chosen: hidden while the rays run, shown where none can (no upscaler, the card).
 // D10 (12-24, OLD25 S2) one Custom Render Scale, shown under Custom alone; the live slider of its key, which made the upscaler start again
 //    at each step of a pull, is not drawn.
 // D11 (12-24, OLD25 S4, OLD26 S1) no row the page forgot: Page::Finish puts those behind the last section's empty line, always open
@@ -29,7 +29,6 @@
 // D14 (12-24) Texture LOD Bias in the games that own their Resolution Scale (Rome Remastered, both Divinity games: AppendAa without
 //    render_scale, with motion_view): made once, default 2 (Sharper), on the page under More Options while an upscaler runs; the
 //    rows of a game with render_scale stay the same with and without motion_view.
-// D15 (12-24) Grass Shadow Fix: hidden where no capture of the game is grass (Rome Remastered), as the grass rows beside it.
 // D16 (12-25) DLSS refused in a game that owns its scale (Warhammer III, Rome Remastered): FSR until that scale is another one.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -81,6 +80,7 @@ static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bi
   feature::AppendAa(&settings, sliders, render_scale, render_scale, !render_scale);
   twattila::rt_scene::AppendSettings(&settings, &ray_sliders, sliders, true, true, feature::AA_SECTION, &strength);
   settings.push_back(new Setting{.key = "ssao_sky", .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = twattila::lighting_settings::AO_SECTION});
+  settings.push_back(new Setting{.key = "GraphicsShadowMapSize", .value_type = renodx::utils::settings::SettingValueType::INTEGER, .section = "Graphics (Experimental)"});
   settings.push_back(new Setting{.key = "SharperGround", .binding = &sharper_ground, .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = feature::AA_SECTION});
   bindings.aa = sliders;
   bindings.sss = &shadows;
@@ -272,6 +272,16 @@ int main() {
   bridge.rays_refused = false;
   Check(lines("need an upscaler") == 4 && lines("can't trace rays") == 0, "D8 a card with rays, no upscaler: the upscaler's reason alone");
   Check(!scene_refused && twattila::rt_scene::internal::Enabled(), "D8 rays asked for by a game's own Settings: no scene for a card without them");
+  const Setting* const map_size = find(other_cards, "GraphicsShadowMapSize");
+  const auto maps_shown = [&](float method, bool rays_refused) {
+    sliders.method = method;
+    bridge.rays_refused = rays_refused;
+    const bool shown = map_size != nullptr && map_size->is_visible();
+    bridge.rays_refused = false;
+    return shown;
+  };
+  Check(!maps_shown(6.f, false) && maps_shown(0.f, false) && maps_shown(6.f, true),
+        "D8 Ray-Traced Shadows chosen: Shadow Map Size hidden while the rays run, shown without an upscaler and on a card without rays");
   sliders.method = 5.f;
   sliders.ray_reconstruction = 1.f;
   const bool reconstructs = feature::Reconstructing(sliders);
@@ -304,15 +314,6 @@ int main() {
     const Setting* const range = find(other_cards, "RayTracedGrassShadowRange");
     Check(as_expected && range != nullptr && range->is_visible(), std::string("D8 the swaying shadows' rows on ") + name);
   }
-  // D9.
-  const Setting* grass_fix = find(attila, "RayTracedGrassShadowFix");
-  sliders.method = 5.f;
-  sliders.ray_reconstruction = 2.f;
-  const bool fix_chosen = grass_fix != nullptr && grass_fix->is_enabled();
-  bridge.reconstructing = true;
-  const bool fix_running = grass_fix != nullptr && grass_fix->is_enabled();
-  bridge.reconstructing = false;
-  Check(fix_chosen && !fix_running, "D9 Grass Shadow Fix greyed while Ray Reconstruction denoises, not where it is only chosen");
   // D10.
   const auto scales_shown = [&](float dlss_mode) {
     sliders.dlss_mode = dlss_mode;
@@ -388,22 +389,8 @@ int main() {
   const bool bias_without = bias != nullptr && bias->is_visible();
   Check(bias != nullptr && bias->default_value == 2.f && !bias_closed && bias_shown && !bias_without,
         "D14 Texture LOD Bias: Sharper by default, under More Options while an upscaler runs");
-  // D15.
-  sliders.method = 5.f;
-  rays.sun_shadows = 1.f;
-  const auto fix_shown = [&](bool grass) {
-    static std::array<twattila::rt_scene::SceneShader, 2> scene = {};
-    scene[1].grass = grass;
-    twattila::rt_scene::internal::scene_shaders = scene;
-    const Setting* fix = find(owned, "RayTracedGrassShadowFix");
-    const Setting* range = find(owned, "RayTracedGrassRange");
-    return fix != nullptr && range != nullptr && fix->is_visible() == range->is_visible() ? int{fix->is_visible()} : -1;
-  };
-  const int without_grass = fix_shown(false);
-  const int with_grass = fix_shown(true);
   twattila::rt_scene::internal::scene_shaders = {};
   draw_more_options(owned, false);
-  Check(without_grass == 0 && with_grass == 1, "D15 Grass Shadow Fix, as the grass rows beside it: hidden without a grass capture, shown with one");
   }
   // D16.
   {

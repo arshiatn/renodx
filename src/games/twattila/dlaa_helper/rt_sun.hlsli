@@ -170,6 +170,9 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
       if (sheet == NO_SHEET && met < SHEET_SELF_REACH) sun_sheet_near = true;
       light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
+#if defined(CONTROL_CLOTH_TWICE)  // tests only: a sheet's triangle met twice
+      light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
+#endif
       if (cloth_distance) first = min(first, met);
       if (any(light > LEAST_LIGHT)) continue;
     }

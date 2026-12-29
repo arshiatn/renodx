@@ -59,6 +59,7 @@
 #include "./camera_rows.hpp"
 #include "./gpu_completion.hpp"
 #include "./pt_psr_share.hpp"
+#include "./root_signature.hpp"
 #include "./rt_body_map.h"
 #include "./rt_body_pairs.hpp"
 #include "./rt_camera.hpp"
@@ -929,9 +930,14 @@ class RtScene12 {
       settings->SetPageFaultEnablement(enablement);
       settings->SetBreadcrumbContextEnablement(enablement);
     };
-    if (std::filesystem::exists(folder / L"D3D12" / L"D3D12Core.dll")
-        && SUCCEEDED(D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf())))
-        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AGILITY_SDK_PATH, IID_PPV_ARGS(factory.GetAddressOf())))) {
+    HRESULT agility = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    if (std::filesystem::exists(folder / L"D3D12" / L"D3D12Core.dll")) {
+      agility = D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf()));
+      if (SUCCEEDED(agility)) {
+        agility = configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AGILITY_SDK_PATH, IID_PPV_ARGS(factory.GetAddressOf()));
+      }
+    }
+    if (SUCCEEDED(agility)) {
       factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
       if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
           SUCCEEDED(factory->GetConfigurationInterface(DRED_CONFIGURATION, IID_PPV_ARGS(settings.GetAddressOf())))) {
@@ -953,7 +959,10 @@ class RtScene12 {
           }
         }
       }
-      if (SUCCEEDED(factory->CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())))) sdk = "Agility SDK";
+      agility = factory->CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf()));
+      if (SUCCEEDED(agility)) {
+        sdk = "Agility SDK";
+      }
       if (device_ && SUCCEEDED(device_.As(&info_queue_))) {
         info_queue_->SetMessageCountLimit(UINT64_MAX);  // no limit: its own 1024 drops the ones after
       }
@@ -976,6 +985,9 @@ class RtScene12 {
         gpu_validation_reflections_ = SUCCEEDED(gpu_validation_result_);
       }
 #endif
+    }
+    if (FAILED(agility)) {
+      sdk = std::format("Windows' D3D12, the Agility SDK's failed: 0x{:08X}", static_cast<uint32_t>(agility));
     }
     if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
         !device_ && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(settings.GetAddressOf())))) {
@@ -1212,25 +1224,32 @@ class RtScene12 {
 #endif
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_9};
     D3D12_FEATURE_DATA_D3D12_OPTIONS binding = {};
-    // DXR 1.2's micromaps, reordering and SHaRC on any vendor's GPU that reports it (ATN 11-27, O11 b: Experimental and
-    // untested on AMD / Intel); else the DXR 1.1 path the harness's no_dxr12 modes run.
-    dxr12_ = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2
-             && GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0
-             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
-             && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9
-             // The masks' samplers out of the heap [spec: HLSL_SM_6_6_DynamicResources.md "Device Capability"].
-             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &binding, sizeof(binding)))
-             && binding.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
-    // Whether the driver really sorts at MaybeReorderThread, which may do nothing [DirectX-Specs d3d/Raytracing.md:1276-1305]. The Windows
-    // SDK's d3d12.h (10.0.28000) has no OPTIONS22 yet: number and struct from the Agility SDK 1.621.0's d3d12.h:2774, :3351-3357.
+    // Opacity micromaps are ray tier 1.2's. RENODX_TW_TEST_NO_MICROMAPS=1: as a card without them that sorts (Intel's Arc B).
+    const bool takes_micromaps = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2 && GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_MICROMAPS", nullptr, 0) == 0;
+    // Whether the driver really sorts at MaybeReorderThread, which may do nothing: a question of its own, not the tier's [DirectX-Specs
+    // d3d/Raytracing.md:1273-1305]. The Windows SDK's d3d12.h (10.0.28000) has no OPTIONS22 yet: number and struct from the Agility SDK
+    // 1.621.0's d3d12.h:2774, :3351-3357.
     struct {
       BOOL ShaderExecutionReorderingActuallyReorders;
       BOOL CreateByteOffsetViewsSupported;
       UINT Max1DDispatchSize;
       UINT Max1DDispatchMeshSize;
     } options22 = {};
-    reorders_ = dxr12_ && SUCCEEDED(device_->CheckFeatureSupport(static_cast<D3D12_FEATURE>(65), &options22, sizeof(options22)))
-                && options22.ShaderExecutionReorderingActuallyReorders != FALSE;
+    const bool sorts = SUCCEEDED(device_->CheckFeatureSupport(static_cast<D3D12_FEATURE>(65), &options22, sizeof(options22)))
+                       && options22.ShaderExecutionReorderingActuallyReorders != FALSE;
+    // The shader model 6.9 builds on any vendor's GPU that has micromaps or sorts (ATN 11-27, O11 b: Experimental and untested on AMD /
+    // Intel); else the DXR 1.1 path the harness's no_dxr12 modes run. Without micromaps the driver must ignore the ray queries' flag for
+    // them [hlsl-specs 0024-opacity-micromaps.md "Runtime Additions"], so a card that only sorts runs the same builds [OURS OP-652: also with
+    // Path Tracing's sorting row off, which can be moved at any time: both sets would cost twice the programs].
+    dxr12_ = (takes_micromaps || sorts)
+             && GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0
+             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
+             && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9
+             // The masks' samplers out of the heap [spec: HLSL_SM_6_6_DynamicResources.md "Device Capability"].
+             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &binding, sizeof(binding)))
+             && binding.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+    micromaps_ = dxr12_ && takes_micromaps;
+    reorders_ = dxr12_ && sorts;
     // SHaRC's shaders: 64-bit atomics on its buffers (shader model 6.6) and 16-bit types.
     D3D12_FEATURE_DATA_SHADER_MODEL sharc_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_6};
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 sharc_int64 = {};
@@ -1272,6 +1291,7 @@ class RtScene12 {
                                                      nullptr, IID_PPV_ARGS(timestamp_readback_.GetAddressOf())))) {
         timestamps_.Reset();
       }
+      Name(timestamp_readback_.Get());
     }
     if (const HRESULT made = device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(queue_.GetAddressOf())); FAILED(made)) {
       return Fail(std::format("Ray tracing: no D3D12 queue (0x{:08X})", static_cast<uint32_t>(made)));
@@ -1595,7 +1615,7 @@ class RtScene12 {
         }
         return MakeClusterRoom(&made) && UseClusterRoom(&made);
       };
-      allow_micromaps(dxr12_ && bake_micromaps_);
+      allow_micromaps(micromaps_ && bake_micromaps_);
       clusters_ = size_clusters();
       if (!clusters_ && cluster_limit_ > CLUSTER_TIERS[2]) {
         cluster_limit_ = CLUSTER_TIERS[2];
@@ -1951,15 +1971,12 @@ class RtScene12 {
         .pStaticSamplers = samplers.data(),
         .Flags = dxr12_ ? D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED : D3D12_ROOT_SIGNATURE_FLAG_NONE,
     };
-    ComPtr<ID3DBlob> serialized;
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                                                   .NumDescriptors = HIT_TEXTURES_FIRST + HitTextures::DESCRIPTORS,
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     const D3D12_DESCRIPTOR_HEAP_DESC views_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = DESCRIPTOR_COUNT};
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                               IID_PPV_ARGS(root_signature_.GetAddressOf())))) {
-      return Fail("Ray tracing: the root signature failed");
+    if (std::string why; FAILED(MakeRootSignature(device_.Get(), root_desc, root_signature_.GetAddressOf(), &why))) {
+      return Fail("Ray tracing: the root signature failed (" + why + ")");
     }
     if (dxr12_) {
       // A sampler for each pair of a mask's address modes, U's in the index's low two bits as in its record (MaterialAddress's numbers,
@@ -2173,7 +2190,7 @@ class RtScene12 {
       }
 #endif
 #if defined(RENODX_OMM_SDK)
-      if (dxr12_ && bake_micromaps_) {
+      if (micromaps_ && bake_micromaps_) {
         add_ahead(RT_OMM_UVS);
         add_ahead(RT_OMM_MASK);
       }
@@ -2190,7 +2207,7 @@ class RtScene12 {
     // Beside them the sky map's bake, whose root signature is its own (one that fails: EnsureSkyMap tries again and says so).
     const std::future<bool> sky_programs = std::async(std::launch::async, [this] { return MakeSkyPrograms(); });
     make_ahead();
-    // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
+    // The shader model 6.9 builds, whose ray queries use the micromaps; else (or when they fail) DXR 1.1's.
     const bool dxr12_reported = dxr12_;
     dxr12_ = dxr12_ && MakePso(std::data(RT_TRACE_OMM), std::size(RT_TRACE_OMM), &trace_pipeline_)
              && MakePso(std::data(RT_TRACE_AO_HIT_OMM), std::size(RT_TRACE_AO_HIT_OMM), &trace_ao_hit_pipeline_)
@@ -2215,6 +2232,7 @@ class RtScene12 {
 #endif
       material_twins_.clear();
       sorted_twins_.clear();
+      micromaps_ = false;  // the DXR 1.1 builds' ray queries don't say its flag
       reorders_ = false;
       if (dxr12_reported) {
         make_ahead();  // the DXR 1.1 builds of all of them
@@ -2782,7 +2800,7 @@ class RtScene12 {
 #endif
     std::string gpu_baker = "no micromaps";
 #if defined(RENODX_OMM_SDK)
-    if (dxr12_ && bake_micromaps_) {
+    if (micromaps_ && bake_micromaps_) {
       gpu_baker = MakePso(std::data(RT_OMM_UVS), std::size(RT_OMM_UVS), &omm_gpu_.clamp) ? std::string() : "rt_omm_uvs";
       MakePso(std::data(RT_OMM_MASK), std::size(RT_OMM_MASK), &omm_mask_pipeline_);  // none: no mask reaches the CPU baker (ReadMasks)
     }
@@ -2841,7 +2859,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(uvs_.Get(), nullptr, &uvs_written, Descriptor(UVS_WRITTEN));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &uvs_written, Descriptor(UNUSED_U5));
     WriteNullPathDescriptors();
-    status_ = std::format("Ray tracing ready ({}{}{}; {}{})", dxr12_ ? "DXR 1.2: opacity micromaps" : "DXR 1.1",
+    status_ = std::format("Ray tracing ready ({}{}{}; {}{})", micromaps_ ? "DXR 1.2: opacity micromaps" : (dxr12_ ? "shader model 6.9" : "DXR 1.1"),
                           std::string(reorders_ ? ", shader execution reordering" : (dxr12_ ? ", the driver sorts no rays" : "")) + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: " + sharc_failed_))
                               + (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
 #if defined(RENODX_REGIR) && defined(RENODX_SHARC)
@@ -2854,9 +2872,9 @@ class RtScene12 {
                               + (reuse_compatible_pipeline_ ? "" : ", no Matched ReSTIR Neighbours: its reuse builds failed")
 #endif
                               ,
-                          (dxr12_ && bake_micromaps_) ? (gpu_micromaps_ ? "; leaf micromaps: NVIDIA OMM SDK (CPU, GPU)"
-                                                                        : "; leaf micromaps: NVIDIA OMM SDK (CPU; GPU off: " + gpu_baker + ")")
-                                                      : std::string(),
+                          (micromaps_ && bake_micromaps_) ? (gpu_micromaps_ ? "; leaf micromaps: NVIDIA OMM SDK (CPU, GPU)"
+                                                                            : "; leaf micromaps: NVIDIA OMM SDK (CPU; GPU off: " + gpu_baker + ")")
+                                                          : std::string(),
                           sdk,
                           clusters_ ? std::format("; Mega Geometry: room for {} clusters a frame, up to {} (templates of {} bytes), {} MB",
                                                   cluster_room_, cluster_limit_, template_bytes_,
@@ -3718,6 +3736,9 @@ class RtScene12 {
     return report;
   }
   [[nodiscard]] bool Dxr12() const { return dxr12_; }
+  // What the device can do (settled in Initialize): rt_di_ok's RT_DI_OK_NO_SORTING, RT_DI_OK_NO_MICROMAPS.
+  [[nodiscard]] bool Sorts() const { return reorders_; }
+  [[nodiscard]] bool TakesMicromaps() const { return micromaps_; }
   // The garbage triangles the scene data left out so far (far off; stretched parts: units, grass, cloth; stretched
   // others; with a corner that is no number) and the last capture that had some (its key).
   struct LeftOut {
@@ -4283,7 +4304,8 @@ class RtScene12 {
       const SetRecord record = {.key = key, .generation = set.generation, .offset = set.offset, .units = set.units, .vertices = set.vertices,
                                 .clusters = set.clusters, .triangles = set.triangles, .template_first = set.template_first,
                                 .flags = (set.micromaps_tried ? SET_TRIED : 0u) | (micromaps != nullptr ? SET_MICROMAPS : 0u)
-                                         | (set.template_masked ? SET_TEMPLATE_MASKED : 0u),
+                                         | (set.template_flags != D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE ? SET_TEMPLATE_MASKED : 0u)
+                                         | (set.template_flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION ? SET_TEMPLATE_ONCE : 0u),
                                 .positions = (set.positions != UINT64_MAX) ? static_cast<uint32_t>((set.positions / 4) + 1) : 0u};
       AddChunk(&chunks, recording::CHUNK_SET, "set", JoinBytes({std::as_bytes(std::span(&record, 1)), std::as_bytes(std::span(set.descs))}, micromaps));
     }
@@ -5070,11 +5092,11 @@ class RtScene12 {
                                                             .VertexBuffer = {.StartAddress = vertices->GetGPUVirtualAddress(), .StrideInBytes = 16}};
       D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
           .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-          .Flags = (mesh.foliage || mesh.thin) ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+          .Flags = GeometryFlags(mesh.thin ? RECORD_THIN : 0u, mesh.foliage),
           .Triangles = triangles,
       };
       D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {};
-      if ((record.flags & MESH_MICROMAPS) != 0) {
+      if ((record.flags & MESH_MICROMAPS) != 0 && micromaps_) {
         ComPtr<ID3D12Resource> inputs;
         uint64_t indices_offset = 0;
         if (!BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + transforms_bytes + vertices_bytes), std::addressof(mesh.micromaps), std::addressof(inputs), &indices_offset,
@@ -5087,11 +5109,11 @@ class RtScene12 {
         linkage = {.OpacityMicromapIndexBuffer = {.StartAddress = inputs->GetGPUVirtualAddress() + indices_offset, .StrideInBytes = 4},
                    .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT, .OpacityMicromapBaseLocation = 0,
                    .OpacityMicromapArray = mesh.micromaps ? mesh.micromaps->GetGPUVirtualAddress() : 0};
-        geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+        geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,  // never cloth (below)
                     .OmmTriangles = {.pTriangles = &triangles, .pOmmLinkage = &linkage}};
         uploads.push_back(std::move(inputs));
         mesh.baked = true;
-      } else if (bake_unbaked && mesh.foliage && !mesh.thin && record.triangles <= MICROMAP_TRIANGLES && bake_micromaps_ && dxr12_) {
+      } else if (bake_unbaked && mesh.foliage && !mesh.thin && record.triangles <= MICROMAP_TRIANGLES && bake_micromaps_ && micromaps_) {
         if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
           // Its record: UV offset, first triangle, RecordWord, its alpha cut-off (as the rebake reads it).
           std::array<uint32_t, 4> placement = {};
@@ -5145,7 +5167,9 @@ class RtScene12 {
       ClusterSet& set = sets_[record.key];
       set = {.offset = record.offset, .units = record.units, .vertices = record.vertices, .clusters = record.clusters, .triangles = record.triangles,
              .positions = (record.positions != 0 && TestTemplateHint() != TemplateHint::OFF) ? (uint64_t{record.positions} - 1) * 4 : UINT64_MAX,
-             .template_first = record.template_first, .template_masked = (record.flags & SET_TEMPLATE_MASKED) != 0, .generation = record.generation,
+             .template_first = record.template_first,
+             .template_flags = GeometryFlags((record.flags & SET_TEMPLATE_ONCE) != 0 ? RECORD_THIN : 0u, (record.flags & SET_TEMPLATE_MASKED) != 0),
+             .generation = record.generation,
              .micromaps_tried = (record.flags & SET_TRIED) != 0};
       if (set.positions != UINT64_MAX && TestTemplateHint() == TemplateHint::CHECK) {
         const uint8_t* pose = buffer_part("set_pool", set.positions, uint64_t{set.vertices} * 12);
@@ -5159,12 +5183,21 @@ class RtScene12 {
       }
       set.descs.resize(record.clusters);
       std::memcpy(set.descs.data(), chunk.data() + sizeof(record), uint64_t{record.clusters} * 16);
-      if ((record.flags & SET_MICROMAPS) != 0 && !TestNoSetMicromaps()
+      if ((record.flags & SET_MICROMAPS) != 0 && micromaps_ && !TestNoSetMicromaps()
           && !BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + (uint64_t{record.clusters} * 16)), std::addressof(set.micromaps), std::addressof(set.micromap_inputs),
                                      &set.micromap_indices, LOAD_KEPT, &uploads)) {
         *why = "a cluster set's micromaps could not be built";
       }
       LifeMade("micromaps", set.micromaps.Get());
+    }
+    // A recording from before SET_TEMPLATE_ONCE says of a set's templates only that they ask: which of them are cloth stands in the draws of its
+    // first request. A cloth set drawn later alone is built from triangles then: the same light, other cluster counts.
+    if (const std::unique_ptr<dlaa_bridge::Shared> first = PlaybackBlock(playback_.requests.front(), 0); playback_.version >= 16) {
+      for (const dlaa_bridge::RtCompactDraw& draw : std::span(first->rt_compact).first(std::min(first->rt_compact_count, dlaa_bridge::RT_COMPACT_DRAWS))) {
+        const auto found = sets_.find(draw.set);
+        if (found == sets_.end() || (draw.flags & dlaa_bridge::RT_THIN) == 0 || found->second.template_flags != D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) continue;
+        found->second.template_flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+      }
     }
     // RENODX_TW_PLAY_POSES=<file> (test\tw_recut writes it): the sets' first poses, which a recording older than v70 does not hold: for each its key
     // (8 bytes), its vertices (4), 0 (4) and their places in its block's order (12 each). They go into set_pool_ at units of their own (a
@@ -5279,7 +5312,7 @@ class RtScene12 {
         size_requests.push_back(NewTemplates(key, &set, false));
         for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
           const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg =
-              TemplateArguments(set, cluster, set.template_masked, set.micromaps != nullptr);
+              TemplateArguments(set, cluster, set.template_flags, set.micromaps != nullptr);
           if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
             const auto first_corner = set_poses_.at(key).begin() + set.descs[cluster][0];
             told.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
@@ -7328,9 +7361,7 @@ class RtScene12 {
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                                                   .NumDescriptors = static_cast<UINT>(moments_.outputs.size() * (MOMENT_PLANES + 1)),
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    ComPtr<ID3DBlob> serialized;
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(moments_.root.GetAddressOf())))
+    if (FAILED(MakeRootSignature(device_.Get(), root_desc, moments_.root.GetAddressOf()))
         || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(moments_.heap.GetAddressOf())))) {
       *why = "the moments' root signature or descriptors failed";
       moments_ = {};
@@ -12272,7 +12303,7 @@ class RtScene12 {
             pair_confidence_.grid = grid;
             pair_confidence_.whole = true;
             pair_.held_frame = UINT32_MAX;
-            const auto make = [&](DXGI_FORMAT format, UINT descriptor, ComPtr<ID3D12Resource>* texture) {
+            const auto make = [&](DXGI_FORMAT format, UINT descriptor, ComPtr<ID3D12Resource>* texture, std::source_location where = std::source_location::current()) {
               const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
               const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = grid[0], .Height = grid[1], .DepthOrArraySize = 1,
                                                 .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
@@ -12280,6 +12311,7 @@ class RtScene12 {
                                                           IID_PPV_ARGS(texture->ReleaseAndGetAddressOf())))) {
                 pair_confidence_.whole = false;
               }
+              Name(texture->Get(), where);
               Written(texture->Get(), format, descriptor);
             };
             for (UINT lobe = 0; lobe < 2; ++lobe) {
@@ -13093,9 +13125,15 @@ class RtScene12 {
   static constexpr uint32_t RECORD_SMOKE_CARDS = 128;  // with RECORD_SMOKE, whose record reads no mask: a mask's RECORD_KEPT_BELOW
   static constexpr uint32_t RECORD_THIN_TWICE = 16384;
   static constexpr uint32_t RECORD_SEVERED = 0x80000000u;  // in a record's last word
-  // Records whose triangles the rays ask about: alpha-tested ones, and cloth, which lets light through [NV: Donut builds
-  // every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial].
-  static constexpr uint32_t RECORDS_ASKED = RECORD_MASKED | RECORD_THIN;
+  // A geometry's flags by its record's (RecordFlags; `asks`: a man the game may cut). The rays ask about alpha-tested triangles and about cloth,
+  // which lets light through [NV: Donut builds every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial]. Each hit once only
+  // where light is multiplied at it: smoke and cloth (rt_scene.hlsli SmokeTransmittance, rt_sun.hlsli SunRay). A cut-out is only asked yes or no,
+  // and the flag costs speed there [NV: RTX Remix a437ee8 rtx_instance_manager.cpp:1441-1449; RTXPT AccelerationStructureUtil.h:97; spec:
+  // Raytracing.md D3D12_RAYTRACING_GEOMETRY_FLAGS].
+  static constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS GeometryFlags(uint32_t record_flags, bool asks) {
+    if ((record_flags & (RECORD_SMOKE | RECORD_THIN)) != 0) return D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+    return (asks || (record_flags & RECORD_MASKED) != 0) ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+  }
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
   // own (the frame's last dynamic captures, a BLAS apart), which only the rays toward the sun meet; the leaves' meshes
   // their own group; everything else solid.
@@ -14388,6 +14426,7 @@ class RtScene12 {
         light_pdf_.Reset();
         return false;
       }
+      Name(light_pdf_.Get());
     }
     return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);
   }
@@ -14860,7 +14899,7 @@ class RtScene12 {
     bool grass = false;  // RT_GRASS: its instances GRASS_INSTANCE
     bool has_corner_values = false;  // hit_materials_ has its corners: without them its draws have no material
     bool solid_cut_out = false;  // RT_SOLID_CUT_OUT: alpha-tested in its own group (CUT_OUT_INSTANCE), no light through it
-    bool thin = false;  // RT_THIN: cloth, among the solids, but the rays ask about it (RECORDS_ASKED)
+    bool thin = false;  // RT_THIN: cloth, among the solids, but the rays ask about it (GeometryFlags)
     // Instanced (RT_INSTANCED, add-ons v10-13): each instance's transform from the first one's space (its BLAS's),
     // their places from first_instance on. Always empty since OLDEST_VERSION 20 (R-683: no read-back, free_instances_
     // never taken); kept for the snapshot format (RecordingLayout).
@@ -15114,7 +15153,7 @@ class RtScene12 {
   };
   // A compact draws' cluster set (v16): its data's place in set_pool_ (16-byte units), its block's vertices, its clusters
   // (first vertex, vertices, first triangle, triangles each) and triangles; its templates' first place in templates_
-  // (UINT32_MAX: none), a template each cluster, alpha-tested or opaque; `twin_first`: a second template a cluster that asks, without
+  // (UINT32_MAX: none), a template each cluster, built with `template_flags`; `twin_first`: a second template a cluster that asks, without
   // micromaps, for a cut man (RT_SEVERED; UINT32_MAX: none, his cluster stays opaque). [OURS OP-311: the opaque flag is a template's and
   // its instance's arguments have none (nvapi.h MULTI_INDIRECT_INSTANTIATE_TEMPLATE_ARGS); NVIDIA's template samples build opaque ones only.]
   struct ClusterSet {
@@ -15127,7 +15166,7 @@ class RtScene12 {
     uint64_t positions = UINT64_MAX;  // its first pose in set_pool_ (bytes; 12 a vertex in the block's order), UINT64_MAX: none
     uint64_t bytes_hash = 0;  // its sent data's HashBytes (0: loaded from a recording, or the last scene's)
     uint32_t template_first = UINT32_MAX;
-    bool template_masked = false;
+    D3D12_RAYTRACING_GEOMETRY_FLAGS template_flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
     uint32_t twin_first = UINT32_MAX;
     // Its places hold a twin's instance too; until then no cut man takes one, his cluster stays opaque [NV: vk_lod_clusters 5da505b
     // scene_streaming.cpp:2640-2653: a load under way isn't drawn].
@@ -15423,6 +15462,14 @@ class RtScene12 {
 
   static constexpr uint64_t Align(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
 
+  // Named by the line that makes it: a page fault's report (DRED) lists what lay there by name. Null, a making that failed: nothing.
+  // [NV: nvpro_core2 nvdx12/debug_util.hpp:106-112 NVDX12_DBG_NAME, DBGUTIL_FILE_LINE]
+  static void Name(ID3D12Object* object, std::source_location where = std::source_location::current()) {
+    if (object != nullptr) {
+      object->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+    }
+  }
+
   // `buffer` (default heap, UAV-capable) of `bytes` at least (in 64 KB steps; the old one released once the GPU is past
   // this request). False: no memory for it. Pass std::addressof(member): WRL's ComPtr operator& hands out a ComPtr* only
   // after releasing what it holds (ComPtrRef's operator T*), so GrowBuffer(&member, ...) made a new buffer at every call
@@ -15455,7 +15502,7 @@ class RtScene12 {
     };
   }
 
-  // Named by the line that makes it (DRED's page fault report). `state`: GENERIC_READ on an upload heap, COPY_DEST on a
+  // `state`: GENERIC_READ on an upload heap, COPY_DEST on a
   // read-back heap, RAYTRACING_ACCELERATION_STRUCTURE for an acceleration structure, else COMMON: D3D12 creates every
   // other default-heap buffer in COMMON whatever it is asked (debug layer WARNING #1328).
   // An acceleration structure is created in its state and stays in it: no barrier or promotion ever moves a buffer into
@@ -15472,7 +15519,7 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     ComPtr<ID3D12Resource> buffer;
     if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
-      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      Name(buffer.Get(), where);
       if (TestBuffers()) {
         buffers_made_.fetch_add(1, std::memory_order_relaxed);
       }
@@ -15488,7 +15535,7 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     ComPtr<ID3D12Resource> buffer;
     if (SUCCEEDED(device_->CreateReservedResource(&desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
-      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      Name(buffer.Get(), where);
       if (TestBuffers()) {
         buffers_made_.fetch_add(1, std::memory_order_relaxed);
       }
@@ -15560,6 +15607,7 @@ class RtScene12 {
         made.refused = device_->CreateHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf()));
       }
       if (FAILED(made.refused)) break;
+      heap->SetName(L"pool heap");
       made.heaps.push_back(std::move(heap));
     }
     return made;
@@ -16546,18 +16594,23 @@ class RtScene12 {
     }
     return {.set = key, .template_first = twin ? set->twin_first : set->template_first, .count = set->clusters, .template_request = request};
   }
-  // The template of a set's cluster: `asked`: its rays ask (alpha-tested, or a cut man's twin), with the set's micromaps or not. Built
+  // GeometryFlags' for a cluster: its geometry word's (nvapi.h: 1 << 30 and 1 << 31).
+  static constexpr NvU32 ClusterFlags(D3D12_RAYTRACING_GEOMETRY_FLAGS flags) {
+    return ((flags & D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION) != 0
+                ? static_cast<NvU32>(NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION) : 0u)
+           | ((flags & D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE) != 0 ? static_cast<NvU32>(NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE) : 0u);
+  }
+  // The template of a set's cluster with a geometry's flags (its draw's, or a cut man's twin's), with the set's micromaps or not. Built
   // whole, for the caller to store once: a bitfield store would read the write-combined upload memory, which Microsoft's Map remarks say to
   // avoid (reads work but are prohibitively slow).
-  [[nodiscard]] NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS TemplateArguments(const ClusterSet& set, uint32_t cluster, bool asked,
-                                                                                                                      bool micromaps) const {
+  [[nodiscard]] NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS TemplateArguments(const ClusterSet& set, uint32_t cluster,
+                                                                                                                      D3D12_RAYTRACING_GEOMETRY_FLAGS flags, bool micromaps) const {
     const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
     NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
         .triangleCount = desc_triangles,
         .vertexCount = desc_vertices,
         .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-        .baseGeometryIndexAndFlags = static_cast<NvU32>(asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                              : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+        .baseGeometryIndexAndFlags = ClusterFlags(flags),
         .indexBufferStride = 1,
         .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
         .geometryIndexAndFlagsBufferStride = 4,
@@ -18331,7 +18384,7 @@ class RtScene12 {
   // A texture of the helper's own at the shared textures' size, or at `size` (over `divisor`, rounded up; `extra_rows` more), and a
   // UAV of one at `descriptor`.
   bool Texture(DXGI_FORMAT format, ComPtr<ID3D12Resource>* resource, D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-               UINT divisor = 1, UINT extra_rows = 0, std::array<UINT, 2> size = {}) const {
+               UINT divisor = 1, UINT extra_rows = 0, std::array<UINT, 2> size = {}, std::source_location where = std::source_location::current()) const {
     D3D12_RESOURCE_DESC positions = positions_->GetDesc();
     if (size[0] != 0) {
       positions.Width = size[0];
@@ -18342,7 +18395,9 @@ class RtScene12 {
                                       .Height = ((positions.Height + divisor - 1) / divisor) + extra_rows,
                                       .DepthOrArraySize = 1, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1},
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-    return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource->GetAddressOf())));
+    const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource->GetAddressOf()));
+    Name(resource->Get(), where);
+    return SUCCEEDED(made);
   }
   // Whether a shader reads a UAV of `format` back.
   bool TypedLoads(DXGI_FORMAT format) const {
@@ -18572,6 +18627,7 @@ class RtScene12 {
     if (!signal->front) {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = front};
       if (FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(signal->front.GetAddressOf())))) return fail("NRD's inputs' pipeline failed");
+      Name(signal->front.Get());
 #if defined(RENODX_RECORDER)
       KeepCode(signal->front.Get(), front.pShaderBytecode, front.BytecodeLength);
 #endif
@@ -18943,6 +18999,7 @@ class RtScene12 {
                                         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}};
       const bool made = SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
                                                                    IID_PPV_ARGS(environment_cube_.ReleaseAndGetAddressOf())));
+      Name(environment_cube_.Get());
       environment_count_ = 0;
       // Without memory too: the last cube is gone, and the fog on the rays' ways still reads t34. Empty views, never ones onto freed memory.
       for (UINT table = 0; table < TABLES; ++table) {
@@ -19017,14 +19074,11 @@ class RtScene12 {
         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(encoder_ranges.size()), .pDescriptorRanges = encoder_ranges.data()}};
     const D3D12_STATIC_SAMPLER_DESC point = {.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                                              .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .MaxLOD = D3D12_FLOAT32_MAX};
-    const auto signature = [&](const D3D12_ROOT_SIGNATURE_DESC& desc, ComPtr<ID3D12RootSignature>* made) {
-      ComPtr<ID3DBlob> serialized;
-      return SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-             && SUCCEEDED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(made->ReleaseAndGetAddressOf())));
-    };
-    if (!signature({.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data(), .NumStaticSamplers = 1, .pStaticSamplers = &linear},
-                   &sky_bake_.root)
-        || !signature({.NumParameters = 1, .pParameters = &encoder_table, .NumStaticSamplers = 1, .pStaticSamplers = &point}, &sky_bake_.encoder_root)) {
+    if (FAILED(MakeRootSignature(device_.Get(),
+                                 {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data(), .NumStaticSamplers = 1, .pStaticSamplers = &linear},
+                                 sky_bake_.root.ReleaseAndGetAddressOf()))
+        || FAILED(MakeRootSignature(device_.Get(), {.NumParameters = 1, .pParameters = &encoder_table, .NumStaticSamplers = 1, .pStaticSamplers = &point},
+                                    sky_bake_.encoder_root.ReleaseAndGetAddressOf()))) {
       return false;
     }
     const std::array<std::span<const uint8_t>, SkyBake::PASSES> programs = {
@@ -19033,6 +19087,7 @@ class RtScene12 {
       ID3D12RootSignature* const root = (pass == SkyBake::BLOCKS ? sky_bake_.encoder_root : sky_bake_.root).Get();
       const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root, .CS = {.pShaderBytecode = programs[pass].data(), .BytecodeLength = programs[pass].size()}};
       device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(sky_bake_.pipelines[pass].ReleaseAndGetAddressOf()));
+      Name(sky_bake_.pipelines[pass].Get());
     });
     const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SkyBake::DESCRIPTORS,
                                              .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -19080,12 +19135,14 @@ class RtScene12 {
     const auto started = std::chrono::steady_clock::now();
     const bool programs_ready = sky_bake_.heap != nullptr;
     if (!MakeSkyPrograms()) return refuse("its passes could not be made");
-    const auto texture = [&](uint32_t side, uint16_t slices, uint32_t mips, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
+    const auto texture = [&](uint32_t side, uint16_t slices, uint32_t mips, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
+                             std::source_location where = std::source_location::current()) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = side, .Height = side, .DepthOrArraySize = slices,
                                         .MipLevels = static_cast<UINT16>(mips), .Format = format, .SampleDesc = {.Count = 1}, .Flags = flags};
       ComPtr<ID3D12Resource> resource;
       device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource.GetAddressOf()));
+      Name(resource.Get(), where);
       return resource;
     };
     constexpr D3D12_RESOURCE_FLAGS WRITABLE = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -19305,6 +19362,7 @@ class RtScene12 {
                                                       IID_PPV_ARGS(kept_positions_.GetAddressOf())))) {
             return false;
           }
+          Name(kept_positions_.Get());
           WriteLastPlaces();
         }
         copied_frame_ = UINT32_MAX;
@@ -19415,6 +19473,7 @@ class RtScene12 {
                                                       IID_PPV_ARGS(water_positions_.GetAddressOf())))) {
             return false;
           }
+          Name(water_positions_.Get());
         }
         water_frame_ = UINT32_MAX;
         return true;
@@ -19686,16 +19745,18 @@ class RtScene12 {
       }
       return *resource != nullptr;
     };
-    const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format, UINT divisor) {
-      return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, divisor);
+    const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format, UINT divisor, std::source_location where = std::source_location::current()) {
+      return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, divisor, 0, {}, where);
     };
     const auto surface_copy = [&] {
       if (light_surface_previous_) return true;
       D3D12_RESOURCE_DESC desc = light_surface_->GetDesc();
       desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                        IID_PPV_ARGS(light_surface_previous_.GetAddressOf())));
+      const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                            IID_PPV_ARGS(light_surface_previous_.GetAddressOf()));
+      Name(light_surface_previous_.Get());
+      return SUCCEEDED(made);
     };
     // The first piece that could not be made (none: all of them).
     const char* failed = nullptr;
@@ -19964,8 +20025,8 @@ class RtScene12 {
         }
         return *resource != nullptr;
       };
-      const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format) {
-        return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, 0, {width, height});
+      const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format, std::source_location where = std::source_location::current()) {
+        return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, 0, {width, height}, where);
       };
       const auto psr_planes = [&] {
         if (pt_psr_[0]) return true;
@@ -19985,6 +20046,7 @@ class RtScene12 {
             pt_psr_ = {};
             return false;
           }
+          Name(pt_psr_[plane].Get());
         }
         mirrors_.Set(handles);
         return true;
@@ -20224,6 +20286,7 @@ class RtScene12 {
                                                 IID_PPV_ARGS(sun_rays_.GetAddressOf())))) {
       return false;
     }
+    Name(sun_rays_.Get());
     device_->CreateUnorderedAccessView(sun_rays_.Get(), nullptr, &SUN_RAYS_VIEW, Descriptor(SUN_RAYS));
     return true;
   }
@@ -21304,9 +21367,11 @@ class RtScene12 {
     const auto has_still_copy = [&sway_rows](const dlaa_bridge::RtCompactDraw& draw, const ClusterSet& set) {
       return (draw.flags & dlaa_bridge::RT_INSTANCED) != 0 && sway_rows.contains(draw.first_vertex + (set.vertices * draw.instances));
     };
+    // A compact draw's geometry flags by its own: rt_compact IdFlags' for a man without a cut.
+    const auto draw_flags = [version](uint32_t flags) { return GeometryFlags(RecordFlags({.flags = flags}, (flags & dlaa_bridge::RT_FOLIAGE) != 0, version), false); };
     // Which run a draw is in. Templates off (R-058): every draw built from triangles, held templates too (a refused instantiate keeps them).
-    const auto from_templates = [&templates_off](const ClusterSet& set, bool asked) {
-      return !templates_off && set.template_first != UINT32_MAX && set.template_masked == asked;
+    const auto from_templates = [&](const ClusterSet& set, const dlaa_bridge::RtCompactDraw& draw) {
+      return !templates_off && set.template_first != UINT32_MAX && set.template_flags == draw_flags(draw.flags);
     };
     // The clusters' room short, a swaying draw stands still (its still copy shown, swaying_rows without it): nothing leaves the
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
@@ -21350,7 +21415,7 @@ class RtScene12 {
       for (auto& [key, set] : sets_) set.micromaps_tried = false;
     }
     // Templates off (R-058): none, a set's micromaps feed only its templates.
-    size_t set_micromap_room = (cluster_micromaps_ && bake_micromaps_ && dxr12_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0 && !templates_off
+    size_t set_micromap_room = (cluster_micromaps_ && bake_micromaps_ && micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0 && !templates_off
                                 && !TestNoSetMicromaps())
                                    ? std::min<size_t>((gpu_bakes ? MICROMAP_GPU_BAKES : 0u) + SET_MICROMAP_READS,
                                                       MICROMAP_BAKES - std::min(MICROMAP_BAKES, MicromapsUnderWay()))
@@ -21370,9 +21435,9 @@ class RtScene12 {
     std::vector<ClusterSet*> new_templated_sets;  // the sets given templates in this request (sets_ is not changed until its end)
     std::vector<ClusterSet*> twinned_sets;        // and those given twins
     // Templates `first` on for this request's build: with the set's micromaps or not (TemplateArguments).
-    const auto add_templates = [&](uint64_t key, const ClusterSet& set, uint32_t first, bool asked, bool micromaps) {
+    const auto add_templates = [&](uint64_t key, const ClusterSet& set, uint32_t first, D3D12_RAYTRACING_GEOMETRY_FLAGS flags, bool micromaps) {
       for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
-        const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = TemplateArguments(set, cluster, asked, micromaps);
+        const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = TemplateArguments(set, cluster, flags, micromaps);
 #if defined(RENODX_RECORDER)
         if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
           const auto first_corner = set_poses_.at(key).begin() + set.descs[cluster][0];
@@ -21410,8 +21475,6 @@ class RtScene12 {
       }
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
-    const auto masked_draw = [&](uint32_t flags) { return (flags & dlaa_bridge::RT_FOLIAGE) != 0; };
-    const auto asked_draw = [&](uint32_t flags) { return masked_draw(flags) || (version >= 11 && (flags & dlaa_bridge::RT_THIN) != 0); };  // RECORDS_ASKED
     // Before the draws' loop below, which adds up the meshes' places: each set's own templates, the grass's last, then the twins, so that
     // no twin takes the room a set's own could have had in the same request.
     bool templates_dropped = false;
@@ -21421,17 +21484,16 @@ class RtScene12 {
         const auto found = sets_.find(draw.set);
         if (found == sets_.end() || draw.instances == 0) continue;
         ClusterSet& set = found->second;
-        const bool masked = masked_draw(draw.flags);
+        const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
         if (set.template_first != UINT32_MAX || template_builds + set.clusters > TEMPLATE_BUILDS) continue;
         uint32_t first_template = 0;
         if (free_templates_.Take(set.clusters, &first_template)) {
-          const bool asked = asked_draw(draw.flags);
           set.template_first = first_template;
-          set.template_masked = asked;
+          set.template_flags = draw_flags(draw.flags);
           new_templated_sets.push_back(&set);
           size_requests.push_back(NewTemplates(draw.set, &set, false));
-          add_templates(draw.set, set, first_template, asked, masked && set.micromaps);
+          add_templates(draw.set, set, first_template, set.template_flags, masked && set.micromaps);
         } else if (!templates_dropped) {
           const std::unordered_set<uint64_t> used = used_sets();
           for (auto& [key, other] : sets_) {
@@ -21442,7 +21504,7 @@ class RtScene12 {
         }
       }
     }
-    // An alpha-tested set without micromaps asks already, so its one template does [NV: vk_lod_clusters 5da505b
+    // An alpha-tested or a cloth set without micromaps asks already, so its one template does [NV: vk_lod_clusters 5da505b
     // stream_update_scene.comp.glsl:198-199, :221]. No room: a cut man's cluster stays opaque, the next request tries again.
     std::unordered_set<uint64_t> twins_tried;
     for (uint32_t index = 0; index < compact_count && !templates_off; ++index) {
@@ -21450,11 +21512,11 @@ class RtScene12 {
       const auto found = sets_.find(draw.set);
       if (found == sets_.end() || draw.instances == 0 || !Severed(draw.flags)) continue;
       ClusterSet& set = found->second;
-      if (set.template_first == UINT32_MAX || set.twin_first != UINT32_MAX || (set.template_masked && !set.micromaps) || !twins_tried.insert(draw.set).second) continue;
+      if (set.template_first == UINT32_MAX || set.twin_first != UINT32_MAX || (set.template_flags != D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE && !set.micromaps) || !twins_tried.insert(draw.set).second) continue;
       if (template_builds + set.clusters <= TEMPLATE_BUILDS && free_templates_.Take(set.clusters, &set.twin_first)) {
         twinned_sets.push_back(&set);
         size_requests.push_back(NewTemplates(draw.set, &set, true));
-        add_templates(draw.set, set, set.twin_first, true, false);
+        add_templates(draw.set, set, set.twin_first, GeometryFlags((draw.flags & dlaa_bridge::RT_THIN) != 0 ? RECORD_THIN : 0u, true), false);
       }
 #if defined(RENODX_RECORDER)
       twins_refused_ += (set.twin_first == UINT32_MAX) ? 1u : 0u;
@@ -21588,9 +21650,7 @@ class RtScene12 {
         const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
         if (draw_sets[index] == nullptr) continue;
         const ClusterSet& set = *draw_sets[index];
-        const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
-        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-        count.AddDraw(set.places, uint64_t{set.clusters} * draw.instances, draw.instances, from_templates(set, asked), has_still_copy(draw, set));
+        count.AddDraw(set.places, uint64_t{set.clusters} * draw.instances, draw.instances, from_templates(set, draw), has_still_copy(draw, set));
       }
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
@@ -21661,8 +21721,7 @@ class RtScene12 {
       const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
       if (draw_sets[index] == nullptr) continue;
       const ClusterSet& set = *draw_sets[index];
-      const bool asked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-      const bool templated = from_templates(set, asked);
+      const bool templated = from_templates(set, draw);
       const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
       const uint64_t blocks = (templated ? uint64_t{set.places.blocks} * draw.instances : 0);
       if (has_still_copy(draw, set)) {
@@ -21727,9 +21786,7 @@ class RtScene12 {
           const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
           if (draw_sets[index] == nullptr) continue;
           const ClusterSet& set = *draw_sets[index];
-          const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
-          const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-          if (turn_of(draw.flags) != turn || !from_templates(set, asked) || !set.places.settled || has_still_copy(draw, set)) continue;
+          if (turn_of(draw.flags) != turn || !from_templates(set, draw) || !set.places.settled || has_still_copy(draw, set)) continue;
           const uint64_t instances = std::min<uint64_t>(draw.instances, (left - in.clusters) / set.clusters);
           in.clusters += instances * set.clusters;
           in.blocks += instances * set.places.blocks;
@@ -21953,9 +22010,8 @@ class RtScene12 {
         ClusterSet& set = *draw_sets[index];
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
-        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);  // RECORDS_ASKED
         const bool severed = Severed(draw.flags);
-        if (from_templates(set, asked) != templated_run) continue;
+        if (from_templates(set, draw) != templated_run) continue;
         const auto need_of = [&set](uint32_t draws, uint64_t instances) {
           return NeedSum{.draws = draws, .triangles = set.triangles * instances, .corners = set.vertices * instances, .clusters = set.clusters * instances};
         };
@@ -22115,7 +22171,7 @@ class RtScene12 {
         dynamic_triangles_used += static_cast<uint32_t>(triangles);
         // A cut man's clusters ask too, so the soldiers' instance is not forced opaque [NV: vk_lod_clusters 5da505b
         // renderer_raytrace_clusters_lod.cpp:2139, instance flags 0]; every other solid cluster keeps its own opaque flag.
-        compact_masked = compact_masked || ((asked || severed) && !grass_run);
+        compact_masked = compact_masked || ((draw_flags(draw.flags) != D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE || severed) && !grass_run);
         dynamic_triangles += triangles;
         if (masked) grass_triangles += triangles;
         if ((draw.flags & dlaa_bridge::RT_TERRAIN) != 0) terrain_triangles += triangles;
@@ -22213,7 +22269,7 @@ class RtScene12 {
     // Micromaps baked, or a waiting mesh whose mask is whole by now, in a still view (no capture, no compact draw): the part below
     // runs for them all the same, as RTXPT takes its bake queue up every frame [OmmBuildQueue.cpp:723-741], with one row of vertices
     // nothing reads (the buffer's states stay those of a request with captures).
-    const bool micromap_work = dxr12_ && (!micromaps_baked_.empty() || !micromap_links_.empty()
+    const bool micromap_work = micromaps_ && (!micromaps_baked_.empty() || !micromap_links_.empty()
                                           || (bake_micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0
                                               && std::ranges::any_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MaskBakes(waiting.mask); })));
     if (micromap_work) vertex_end = std::max(vertex_end, 1u);
@@ -22631,7 +22687,7 @@ class RtScene12 {
       // rows read: that slot's next trace): their arrays built now from the bakes'
       // upload buffers (none when every triangle has a special index), their BLASes again below.
       std::vector<MicromapArray> micromap_arrays;
-      if (dxr12_ && !micromaps_baked_.empty()) {
+      if (micromaps_ && !micromaps_baked_.empty()) {
         std::vector<D3D12_RAYTRACING_OPACITY_MICROMAP_ARRAY_DESC> array_descs(micromaps_baked_.size());
         std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> array_builds;
         uint64_t array_scratch = 0;
@@ -22763,7 +22819,8 @@ class RtScene12 {
       std::vector<D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC> triangle_descs(capture_count);
       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries(capture_count);
       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> unit_geometries;
-      std::vector<uint64_t> unit_layout;  // their vertices (bit 31: alpha-tested)
+      // Each one's vertices, in the high half its geometry flags: an update may not change those (DirectX-Specs Raytracing.md:2300-2301).
+      std::vector<uint64_t> unit_layout;
       // The drawn grass's: each draw's vertices word and its key, so a version built for other draws with the same counts
       // rebuilds, never refits to these (R-1867; the best practices' "Rebuild BLASes after large deformations": other
       // draws with the same counts are one).
@@ -22821,7 +22878,7 @@ class RtScene12 {
       // positions copied), without room `kept`: it waits at the queue's back (build order [OURS-4]), whatever RT_MICROMAPS
       // (a player who turns Opacity Micromaps on gets every mesh baked: RTXPT queues all when baking starts).
       std::vector<MicromapRead> micromap_reads = std::move(set_micromap_reads);
-      leaf_micromaps_ = bake_micromaps_ && dxr12_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0;
+      leaf_micromaps_ = bake_micromaps_ && micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0;
       size_t micromap_room = leaf_micromaps_
                                  ? MICROMAP_BAKES - std::min(MICROMAP_BAKES, MicromapsUnderWay())
                                  : 0u;
@@ -22861,17 +22918,17 @@ class RtScene12 {
             .VertexCount = capture.vertex_count / 3 * 3,
             .VertexBuffer = {.StartAddress = vertex_buffer_->GetGPUVirtualAddress() + uint64_t{capture.first_vertex} * 16, .StrideInBytes = 16},
         };
-        const bool asked = (RecordFlags(capture, placement.masked, version) & RECORDS_ASKED) != 0 || severed_solid(capture.flags, placement.masked);
+        const D3D12_RAYTRACING_GEOMETRY_FLAGS geometry_flags =
+            GeometryFlags(RecordFlags(capture, placement.masked, version), severed_solid(capture.flags, placement.masked));
         geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-            // The smoke's product needs one candidate a particle (rt_scene.hlsli SmokeTransmittance).
-            .Flags = asked ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+            .Flags = geometry_flags,
             .Triangles = triangle_descs[index],
         };
         if ((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0) {
           if (units_record == UINT32_MAX) units_record = placement.record;
           unit_geometries.push_back(geometries[index]);
-          const uint64_t layout_word = (capture.vertex_count / 3 * 3) | (asked ? 0x80000000u : 0u);
+          const uint64_t layout_word = (capture.vertex_count / 3 * 3) | (uint64_t{static_cast<uint32_t>(geometry_flags)} << 32);
           unit_layout.push_back(layout_word);
           const HitMaterialData::Moving moving = brings_materials ? moving_draws[index].first : HitMaterialData::Moving{};
           unit_sources.push_back({.first_vertex = capture.first_vertex, .triangles = capture.vertex_count / 3,
@@ -22885,7 +22942,7 @@ class RtScene12 {
           } else {
             // The drawn grass in its own BLAS leaves the rest forced opaque when nothing else of it is masked (R-1867 N2:
             // only it left out, so frames without drawn grass keep their flags).
-            units_masked = units_masked || asked;
+            units_masked = units_masked || geometry_flags != D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
           }
           dynamic_triangles += capture.vertex_count / 3;
           if (placement.masked) grass_triangles += capture.vertex_count / 3;
@@ -22932,7 +22989,7 @@ class RtScene12 {
             built_placed.back().surface = shared.rt_capture_surfaces[index];
           }
         }
-        if (const uint32_t mask = shared.rt_capture_slices[index]; placement.masked && !mesh.thin && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES
+        if (const uint32_t mask = shared.rt_capture_slices[index]; placement.masked && !mesh.thin && bake_micromaps_ && micromaps_ && mesh.triangles <= MICROMAP_TRIANGLES
                                                                    && MayBake(mask)
                                                                    && (micromap_room != 0 || !defer_drop)) {
           const bool bakes_now = micromap_room != 0 && MaskBakes(mask);
@@ -23008,7 +23065,7 @@ class RtScene12 {
         };
         micromap_geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES,
-            .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+            .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,  // never cloth: that asks for no bake
             .OmmTriangles = {.pTriangles = &micromap_triangles[index], .pOmmLinkage = &micromap_linkages[index]},
         };
         uint64_t bytes = 0;
@@ -23314,7 +23371,7 @@ class RtScene12 {
           const auto& [first_vertex, unit_triangles, thing_triangles, normal_offset, record_flags, mask, capture_flags, cutoff, word] = unit_sources[source];
           const bool masked = (record_flags & RECORD_MASKED) != 0;
           const bool severs = severed_solid(capture_flags, masked);
-          const bool asked = (record_flags & RECORDS_ASKED) != 0 || severs;
+          const NvU32 cluster_flags = ClusterFlags(GeometryFlags(record_flags, severs));
           const uint32_t source_clusters = cluster_count;
           uint32_t first = 0;
           while (first < unit_triangles && cluster_count - templated_clusters < built_fit) {
@@ -23327,9 +23384,7 @@ class RtScene12 {
                 .triangleCount = count,
                 .vertexCount = count * 3,
                 .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-                .baseGeometryIndexAndFlags = cluster_count
-                                             | (asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                                       : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+                .baseGeometryIndexAndFlags = cluster_count | cluster_flags,
                 .indexBufferStride = 1,
                 .vertexBufferStride = 16,
                 .indexBuffer = cluster_indices_->GetGPUVirtualAddress(),
@@ -24990,6 +25045,8 @@ class RtScene12 {
     // signal unused for a while gives its memory back.
     bool nrd_sun = false;
     bool nrd_ambient = false;
+    // [AMD: denoising.md:305 advises the occlusion and the matte bounce in one context; ours go into two: the bounce is traced in a
+    // later request and at a size of its own.]
     // AMD FSR Ray Regeneration (R-2413): what it takes of this trace; `rrg_runs`: it denoises this frame's rays, unseen beside NRD or
     // (`rrg_shows`) in its place. The rays are white noise then, for NRD beside it too; the AO keeps
     // NRD's form and reach (`ao_hit_distance`).
@@ -25128,6 +25185,7 @@ class RtScene12 {
         const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
                                                         .CS = {std::data(RT_NRD_FRONT_SUN_AMBIENT), std::size(RT_NRD_FRONT_SUN_AMBIENT)}};
         nrd_front_both_failed_ = FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(nrd_front_both_.GetAddressOf())));
+        Name(nrd_front_both_.Get());
         if (nrd_front_both_failed_) {
           slow_report_ += std::format("{}[TW ray tracing] NRD: the one front's pipeline failed: two fronts", slow_report_.empty() ? "" : "\n");
         }
@@ -25313,6 +25371,7 @@ class RtScene12 {
       ComPtr<ID3D12Resource> masks;
       const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                                             IID_PPV_ARGS(masks.GetAddressOf()));
+      Name(masks.Get());
       void* mapped = nullptr;
       HRESULT map_result = E_FAIL;
       if (upload) {
@@ -25376,6 +25435,7 @@ class RtScene12 {
                  FAILED(result)) {
         failed = "its texture's CreateCommittedResource";
       }
+      Name(table.Get());
       if (!failed.empty()) {
         lobe_weight_unmade_ = true;
         // The HRESULT only where the step has one (Map, CreateCommittedResource; d7hd N2).
@@ -26619,7 +26679,7 @@ class RtScene12 {
     const char* drawn_grass_word = (drawn_grass_version != nullptr) ? (drawn_grass_refitted ? "refitted" : "rebuilt") : "none";
     status_ = std::format("Ray tracing ({}{}): every frame {:.2f} M triangles (drawn grass {}; terrain {:.2f}, grass and leaves {:.2f}; {}) | {} meshes ({} new, {} "
                           "micromaps, {} MB), {} + {} placed instances ({} with those kept){}, {:.1f} M triangles",
-                          dxr12_ ? "DXR 1.2" : "DXR 1.1", denoisers, static_cast<double>(dynamic_built ? dynamic_triangles : 0u) / 1.0e6, drawn_grass_word,
+                          micromaps_ ? "DXR 1.2" : (dxr12_ ? "shader model 6.9" : "DXR 1.1"), denoisers, static_cast<double>(dynamic_built ? dynamic_triangles : 0u) / 1.0e6, drawn_grass_word,
                           static_cast<double>(dynamic_built ? terrain_triangles : 0u) / 1.0e6,
                           static_cast<double>(dynamic_built ? grass_triangles : 0u) / 1.0e6,
                           units_clustered ? std::format("{} clusters ({} from templates), {} compact draws of {} sets", clusters_built, templated_built,
@@ -27228,12 +27288,8 @@ class RtScene12 {
       }
       const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()),
                                                    .pParameters = parameters.data()};
-      ComPtr<ID3DBlob> serialized;
-      ComPtr<ID3DBlob> errors;
-      if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), errors.GetAddressOf()))
-          || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(made.root.GetAddressOf())))) {
-        *why = std::format("pipeline {} ({}): root signature {}", index, compute.shaderFileName != nullptr ? compute.shaderFileName : "?",
-                           errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : std::string());
+      if (std::string words; FAILED(MakeRootSignature(device_.Get(), root_desc, made.root.GetAddressOf(), &words))) {
+        *why = std::format("pipeline {} ({}): root signature {}", index, compute.shaderFileName != nullptr ? compute.shaderFileName : "?", words);
         return false;
       }
       const D3D12_COMPUTE_PIPELINE_STATE_DESC state_desc = {
@@ -27245,6 +27301,7 @@ class RtScene12 {
                            info->localConstantBufferDesc.registerIndex, info->localConstantBufferDesc.maxDataSize);
         return false;
       }
+      Name(made.state.Get());
     }
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = OMM_DESCRIPTORS,
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -27959,7 +28016,7 @@ class RtScene12 {
 
   // Whether a placed alpha-tested mesh's BLAS is built so that an instance may leave its micromaps out: only while the hits read materials, which
   // say what fades ("may result in some reductions in traversal performance", DirectX-Specs Raytracing.md:4218).
-  [[nodiscard]] bool OmmsOff(bool placed_cut_out) const { return placed_cut_out && dxr12_ && hit_materials_.Made(); }
+  [[nodiscard]] bool OmmsOff(bool placed_cut_out) const { return placed_cut_out && micromaps_ && hit_materials_.Made(); }
 
   // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid.
   static UINT InstanceMask(const Mesh& mesh) {
@@ -28023,7 +28080,8 @@ class RtScene12 {
   // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_ and material_twins_ for a build
   // that has a twin, and slow_report_ and sorted_twins_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
   // (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
-  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
+  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr,
+               std::source_location where = std::source_location::current()) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
     const auto note_neeat_twin = [&] {
 #if defined(RENODX_NEEAT)
@@ -28049,6 +28107,7 @@ class RtScene12 {
         pipelines_ahead_.erase(ahead);
         *state = made.get();
         if (*state) {
+          Name(state->Get(), where);
           if (result != nullptr) {
             *result = S_OK;
           }
@@ -28076,6 +28135,7 @@ class RtScene12 {
       *result = made_result;
     }
     const bool made = SUCCEEDED(made_result);
+    Name(state->Get(), where);
 #if defined(RENODX_RECORDER)
     if (made) {
       KeepCode(state->Get(), code, bytes);
@@ -28087,8 +28147,10 @@ class RtScene12 {
     return made;
   }
   // A ray generation shader of the scene's root signature (rt_ray_generation.hpp).
-  ComPtr<ID3D12StateObject> MakeRayGeneration(std::span<const unsigned char> code, const wchar_t* name, uint8_t* record, HRESULT* result = nullptr) {
-    ComPtr<ID3D12StateObject> made = dlaa_helper::MakeRayGeneration(device_.Get(), root_signature_.Get(), dxr12_, code, name, record, result);
+  ComPtr<ID3D12StateObject> MakeRayGeneration(std::span<const unsigned char> code, const wchar_t* name, uint8_t* record, HRESULT* result = nullptr,
+                                              std::source_location where = std::source_location::current()) {
+    ComPtr<ID3D12StateObject> made = dlaa_helper::MakeRayGeneration(device_.Get(), root_signature_.Get(), code, name, record, result);
+    Name(made.Get(), where);
 #if defined(RENODX_RECORDER)
     if (made) {
       KeepCode(made.Get(), code.data(), code.size());
@@ -28194,7 +28256,8 @@ class RtScene12 {
   };
   static constexpr uint32_t SET_TRIED = 1;
   static constexpr uint32_t SET_MICROMAPS = 2;
-  static constexpr uint32_t SET_TEMPLATE_MASKED = 4;
+  static constexpr uint32_t SET_TEMPLATE_MASKED = 4;  // its templates' rays ask
+  static constexpr uint32_t SET_TEMPLATE_ONCE = 8;    // each hit once: cloth (with SET_TEMPLATE_MASKED; no older recording has it)
   // A bake's sizes before its data, descs, indices and histogram in a mesh's or set's chunk.
   struct MicromapBytes {
     uint64_t data = 0;
@@ -28734,11 +28797,12 @@ class RtScene12 {
                                          .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED};
       ComPtr<ID3D12Heap> heap;
       if (FAILED(device_->CreateHeap(&heap_desc, IID_PPV_ARGS(heap.GetAddressOf())))) return nullptr;
+      Name(heap.Get(), where);
       room.heaps.push_back(std::move(heap));
     }
     ComPtr<ID3D12Resource> buffer;
     if (SUCCEEDED(device_->CreatePlacedResource(room.heaps[room.heap].Get(), room.used, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
-      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      Name(buffer.Get(), where);
       room.used += taken;
     }
     return buffer;
@@ -30800,7 +30864,8 @@ class RtScene12 {
   LoadWaits load_waits_ = {};
   LoadWaits input_waits_ = {};  // StageRequests', beside it
 #endif
-  bool dxr12_ = false;
+  bool dxr12_ = false;      // the shader model 6.9 builds run
+  bool micromaps_ = false;  // the device takes opacity micromaps (ray tier 1.2)
   bool shader_model_6_6_ = false;
   bool sharc_supported_ = false;  // SHaRC's shader model, 64-bit and 16-bit types
   bool warp_ = false;  // WARP (the harness's CPU runs): rt_place's MODE_FILL after the write

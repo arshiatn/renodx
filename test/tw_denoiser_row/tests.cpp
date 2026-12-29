@@ -2,7 +2,7 @@
 // graphics_page.hpp, rt_scene.hpp, ray_regeneration.hpp and dlaa_bridge.hpp, no helper, no graphics card, none of AMD's code.
 // Bars (12-25, before the first run):
 // G1 The page: the row of three only while the helper says that AMD's denoiser can run, else the old row of two; none of them
-//    while Ray Reconstruction denoises (chosen alone hides nothing). Grass Shadow Fix clickable at NRD and AMD's, Faster AO and
+//    while Ray Reconstruction denoises (chosen alone hides nothing). Faster AO and
 //    the screen's own smoothing by the denoiser that runs.
 // G2 Another card (NVIDIA's, Intel's, not read yet): the row never gets a key, ReShade.ini not one line, also when presets are saved.
 // G3 An AMD card: AMD's by default, a saved choice read back.
@@ -155,11 +155,10 @@ static bool PageRows() {
   page::ChooseAo({.aa = &game.aa, .sss = &game.shadows, .rt = &game.rays, .ssao_mode = &game.ssao_mode, .light_bounce_strength = &game.strength}, page::AO_RAYS);
   game.rays.light_bounce = 1.f;
   game.rays.sun_softness = 0.5f;
-  const Setting* grass = game.Row("RayTracedGrassShadowFix");
   const Setting* faster = game.Row("RayTracedFasterAo");
   const Setting* smoothing = game.Row("light_bounce_denoise");
   const Setting* exact = game.Row("RayTracedNrdExact");
-  EXPECT(grass != nullptr && faster != nullptr && smoothing != nullptr && exact != nullptr && exact->default_value == 0.f);
+  EXPECT(faster != nullptr && smoothing != nullptr && exact != nullptr && exact->default_value == 0.f);
   for (const bool offered : {false, true}) {
     game.block->rt_di_ok = (offered ? bridge_api::RT_DI_OK_RAY_REGENERATION : 0u);
     for (int old = 0; old < 2; ++old) {
@@ -167,7 +166,6 @@ static bool PageRows() {
         game.rays.denoiser = static_cast<float>(old);
         game.rays.denoiser_fsr = static_cast<float>(own);
         const int runs = (offered ? own : old);
-        EXPECT(grass->is_enabled());
         EXPECT(faster->is_visible() == (runs != regeneration::DENOISER_BUILT_IN));
         EXPECT(exact->is_visible() == (runs == regeneration::DENOISER_NRD));
         EXPECT(smoothing->is_visible() == (!twattila::light_bounce::NRD_BUILT || runs == regeneration::DENOISER_BUILT_IN));

@@ -80,8 +80,10 @@ float4 TracedGroundPlace(float4 position, float3 camera) {
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
   query.Proceed();
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return position;
+  // All of the first ray query is read here, before the second: one alive at a time [AMD: RDNA performance guide, ray tracing].
+  const uint below = query.CommittedInstanceID() + query.CommittedGeometryIndex();
   float3 built[3];
-  TriangleCorners(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), built[0], built[1], built[2]);
+  TriangleCorners(below, query.CommittedPrimitiveIndex(), built[0], built[1], built[2]);
   const float3x4 to_world = query.CommittedObjectToWorld3x4();
   float3 corners[3];
   float3 lifts;  // the drawn corner's height over the traced one
@@ -128,7 +130,7 @@ float4 TracedGroundPlace(float4 position, float3 camera) {
       const uint onward_record = onward.CommittedInstanceID() + onward.CommittedGeometryIndex();
       const SurfacePoint met = HitSurfacePoint(onward_record, onward.CommittedPrimitiveIndex(), onward.CommittedTriangleBarycentrics(),
                                                onward.CommittedObjectToWorld3x4(), ray.Direction);
-      if (onward_record == query.CommittedInstanceID() + query.CommittedGeometryIndex() || met.face_normal.y > 0.7f) {
+      if (onward_record == below || met.face_normal.y > 0.7f) {
         start = LeavingOrigin(met.position, met.face_normal, met.error_scale);
       }
     }

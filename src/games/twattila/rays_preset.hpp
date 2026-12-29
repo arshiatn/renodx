@@ -92,10 +92,10 @@ inline const Values RAYS_PRESET = {
     {"RayTracedTreeSway", TREES_SWAY_DEFAULT},
 #endif
     {"RayTracedOffScreenSway", 1.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedGrassShadowRange", 0.f},
-#if !defined(RENODX_TW_TRACED_GI_FORM)  // NVIDIA's path tracer has no sky rays of their own: the paths always bring the sky
+    // Not in Attila 64: the paths always bring the sky.
     {"RayTracedPathAmbient", 1.f},
-    {"RayTracedPathSkyApart", 1.f},
 #endif
     // Ray Traced: RTX Remix's High and Ultra check every share with a ray, its Medium and Low do not [NV: dxvk-remix
     // rtx_options.cpp:502, :521, :440]; this preset is the high one (ATN 12-22, R-2377). The row's own default too.
@@ -117,11 +117,12 @@ inline const Values RAYS_PRESET = {
     {"PathTracingBounces", 1.f},
     {"RayTracedReflections", 1.f},
     {"RayTracedReflectionSamples", 1.f},
-    {"RayTracedReflectionReuse", 0.f},  // not Own ReSTIR (2): its weight is wrong
+    {"RayTracedReflectionReuse", 0.f},  // Off
     {"RayTracedWaterReflections", 1.f},
     {"RayTracedWaterSteady", 1.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedWaterSoft", 1.f},
-#if !defined(RENODX_TW_TRACED_GI_FORM)  // the whole reflections' rays bring what it stands for
+    // No row in Attila 64 (rt_scene.hpp SettingsOf).
     {"RayTracedSpecularOcclusion", 1.f},
 #endif
     {"WaterClarity", 1.f},

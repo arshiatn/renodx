@@ -104,10 +104,10 @@ uint2 Address(uint2 base, uint bytes) {
   return uint2(low, base.y + ((low < base.x) ? 1u : 0u));
 }
 
-// A cluster's number and geometry flags: `asks` at a ray's hit, or solid.
+// A cluster's number and geometry flags: cloth each hit once, what a ray asks about none, the rest solid (rt_d3d12.hpp GeometryFlags).
 uint IdFlags(uint cluster, uint record_flags, bool cut) {
-  const bool asks = cut || (record_flags & (RECORD_MASKED | RECORD_THIN)) != 0u;  // rt_d3d12.hpp RECORDS_ASKED
-  return cluster | (asks ? GEOMETRY_NO_DUPLICATE_ANYHIT : GEOMETRY_OPAQUE);
+  if ((record_flags & RECORD_THIN) != 0u) return cluster | GEOMETRY_NO_DUPLICATE_ANYHIT;
+  return cluster | ((cut || (record_flags & RECORD_MASKED) != 0u) ? 0u : GEOMETRY_OPAQUE);
 }
 
 // A cluster's arguments (from `template_place`, or built from its triangles), its record and the place of its corners. `cut`: a corner of
