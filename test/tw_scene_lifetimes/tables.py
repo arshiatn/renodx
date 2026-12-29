@@ -13,6 +13,22 @@ OURS = 'BindHeaps(list);\n{0}list->SetComputeRootSignature(root_signature_.Get()
 # Who may bind heaps by itself: ours, the recorder's own list, the sky's bake and the micromaps' baker, whose callers bind anew or end the list.
 OWN_HEAPS = {'BindHeaps': 1, 'AddMoments': 1, 'BakeSky': 1, 'BakeMicromapsOnGpu': 1}
 
+# The recorder's switch RENODX_TW_TEST_TREE_CARDS=heaps plants the wrong form in a run: read as what every other run and the player do.
+SWITCH = re.compile(r'''#if defined\(RENODX_RECORDER\)
+ *const bool stands_again = tree_cards_test_ != L"heaps";[^\n]*
+#else
+ *constexpr bool stands_again = true;
+#endif
+ *if \(stands_again\) \{
+ *BindHeaps\(list\);
+ *\} else \{
+ *ID3D12DescriptorHeap\* heaps\[\] = \{descriptors_\.Get\(\)\};
+ *list->SetDescriptorHeaps\(1, heaps\);
+ *\}
+( *list->SetComputeRootSignature\(root_signature_\.Get\(\)\);
+ *BindTables\(list, )stands_again \? LiveTable\(\) : descriptors_->GetGPUDescriptorHandleForHeapStart\(\)\);
+''')
+
 
 def faults(text):
     """What is wrong, a line each."""
@@ -33,6 +49,7 @@ def faults(text):
 
 def main():
     text = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
+    text = SWITCH.sub(r'        BindHeaps(list);\n\1LiveTable());\n', text)
     said = faults(text)
     for one in said:
         print('FAIL', one)
