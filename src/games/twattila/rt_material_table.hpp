@@ -148,6 +148,16 @@ class Surfaces {
     *fresh = on && (!on_ || helper != helper_);
     on_ = on;
     helper_ = helper;
+    // Off, whatever the reason (no room in the helper, the row): the buffers go once the helper is done with the last request that named them, for it
+    // opens them by their handles [NV: RTXMG rtxmg/cluster_lod/streaming.cpp:911-923: freed when the request that used them is done]. Not by
+    // Shared::rt_device: it counts on before the same request runs again in a new scene.
+    const auto& bridge = dlaa_bridge::bridge;
+    if (!on && constants_
+        && (!bridge.values_frame
+            || static_cast<int32_t>(std::atomic_ref(bridge.shared->rt_trace_frame).load(std::memory_order_acquire) - *bridge.values_frame) >= 0)) {
+      ForgetValues();
+      renodx::utils::log::i(std::format("[Total War] Hit materials: off, the {} MB of buffers shared with the helper are let go.", dlaa_bridge::RT_VALUE_BUFFER_BYTES >> 20));
+    }
     return on;
   }
   [[nodiscard]] bool On() const { return on_; }
@@ -264,11 +274,7 @@ class Surfaces {
     on_ = false;
     device_.Reset();
     context1_.Reset();
-    vertex_values_.Reset();
-    instance_values_.Reset();
-    constants_.Reset();
-    moving_values_.Reset();
-    ground_constants_ = ~0u;  // the next buffer's bytes are not known
+    ForgetValues();
     constants_shader_ = {};
     shaders_.clear();
     writers_.clear();
@@ -631,14 +637,27 @@ class Surfaces {
     }
   }
 
-  // The shared buffers and the shaders, once a device. False: one could not be made, said once, the rays go on without materials.
+  // The four shared buffers.
+  void ForgetValues() {
+    vertex_values_.Reset();
+    instance_values_.Reset();
+    constants_.Reset();
+    moving_values_.Reset();
+    ground_constants_ = ~0u;  // the next buffer's bytes are not known
+  }
+
+  // The shaders once a device, the shared buffers again after Begin let them go. False: one could not be made, said once, the rays go on without
+  // materials.
   bool Prepare(ID3D11Device* device) {
-    if (device_.Get() == device) return static_cast<bool>(constants_shader_.output);
-    ForgetDevice();
-    device_ = device;
-    ComPtr<ID3D11DeviceContext> context;
-    device->GetImmediateContext(context.GetAddressOf());
-    context.As(&context1_);
+    const bool has_shaders = device_.Get() == device;
+    if (has_shaders && (constants_ || !constants_shader_.output)) return static_cast<bool>(constants_shader_.output);
+    if (!has_shaders) {
+      ForgetDevice();
+      device_ = device;
+      ComPtr<ID3D11DeviceContext> context;
+      device->GetImmediateContext(context.GetAddressOf());
+      context.As(&context1_);
+    }
     HRESULT failure = S_OK;
     const auto share = [&](UINT bytes, ComPtr<ID3D11Buffer>* buffer, uint64_t* shared) {
       const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE,
@@ -663,6 +682,7 @@ class Surfaces {
     share(dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES, &constants_, &handles_[2]);
     share(dlaa_bridge::RT_MOVING_VALUES * dlaa_bridge::RT_VERTEX_VALUE_BYTES, &moving_values_, &handles_[3]);
     ++values_generation_;
+    if (has_shaders && SUCCEEDED(failure)) return true;
     // Each version's first output is what the one without the values writes (rt_core.hpp PrepareDevice).
     constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 3> CORNER = {{
         {.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 4},
@@ -709,6 +729,7 @@ class Surfaces {
     stream(constants_code_, REGISTER, REGISTER_STRIDE, &constants_shader_);
     if (FAILED(failure)) {
       constants_shader_ = {};
+      ForgetValues();
       renodx::utils::log::w(std::format("[Total War] Hit materials: a shared buffer or a stream output could not be made (0x{:08X}): the rays go on without them.",
                                         static_cast<uint32_t>(failure)));
     }

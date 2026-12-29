@@ -16012,12 +16012,13 @@ class RtScene12 {
   }
   // What the first materials take: their room, their own buffers, the heaps for the corners of what stands with one more for the next ones
   // (a battle's first trace counts none yet), and the ground's levels at their smallest, which come right behind (rt_material_table.hpp
-  // GroundSize).
+  // GroundSize). A trace without materials: the add-on has let its own buffers go (Surfaces::Begin) and makes them again first.
   [[nodiscard]] uint64_t FirstMaterialBytes() const {
     constexpr uint64_t GROUND_LEAST = dlaa_bridge::GroundLevelBytes(dlaa_bridge::RT_GROUND_LEAST_SIZE);
     return HitMaterialData::RoomBytes(placed_capacity_) + HitMaterialData::OwnBytes(RECORD_COUNT)
            + Align(uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES, POOL_HEAP_TILES * POOL_TILE_BYTES)
-           + (POOL_HEAP_TILES * POOL_TILE_BYTES) + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));
+           + (POOL_HEAP_TILES * POOL_TILE_BYTES) + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST))
+           + (materials_on_ ? 0u : dlaa_bridge::RT_VALUE_BUFFER_BYTES);
   }
 
   // The second set's bytes: the size of the first's, for both are made alike.
@@ -20597,6 +20598,9 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n");
       }
       hit_textures_.SetOtherBytes(hit_materials_.GroundBytes());
+    }
+    if (!materials_on_) {
+      hit_materials_.CloseShared([this] { return WaitFor(own_value_); });
     }
     ReadHitTextures(list, shared.value);
     // The last requests' rays read what this list builds over [NV: RTXDI FullSample SampleScene.cpp:283-289].

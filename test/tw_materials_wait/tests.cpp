@@ -26,6 +26,7 @@ constexpr int64_t KEPT = 896;
 constexpr int64_t FLOOR = 512 - KEPT;
 constexpr std::array<int64_t, 3> GROUND = {3584, 896, 224};  // dlaa_bridge.h GroundLevelBytes: 4096, 2048, 1024 texels a side
 constexpr int64_t ASKED = MATERIALS + HEAP + GROUND.back();  // FirstMaterialBytes with nothing captured yet
+constexpr int64_t VALUES = 162;                              // dlaa_bridge.h RT_VALUE_BUFFER_BYTES: the add-on's, there while it sends materials
 constexpr int64_t OPENED = 5 * HEAP;                         // rt_d3d12.hpp FIRST_POOL_HEAPS: there before anything is asked
 constexpr int64_t TORCHES = 822;                             // RTXDI's memory at 4K, which nobody asks for room (rt_d3d12.hpp EnsureDi)
 constexpr int64_t FRAME = 2048;                              // what the frame makes unasked behind the first look: 1.4 to 3.3 GB in stored plays
@@ -117,7 +118,7 @@ Played Play(const World& world, int late) {
   int64_t rays_grown = 0;
   int trace = 0;
   const auto left = [&] {
-    return world.free + ((trace >= world.more_at) ? world.more : 0) - (torches ? TORCHES : 0) - (played.paths ? world.paths - world.gi : 0)
+    return world.free + ((trace >= world.more_at) ? world.more : 0) + (on ? 0 : VALUES) - (torches ? TORCHES : 0) - (played.paths ? world.paths - world.gi : 0)
            - frame_bytes - ((lit && trace < pt_made_at + GI_LEAVES) ? world.gi_own : 0) - ground - (played.materials ? MATERIALS + textures : 0)
            - (heaps * HEAP) - ((last_scene || scene_comes_at != NEVER || trace < scene_gone_at + SCENE_LEAVES) ? world.last_scene : 0);
   };
@@ -215,7 +216,8 @@ Played Play(const World& world, int late) {
       textures += std::clamp<int64_t>(std::min(world.textures, std::max<int64_t>(budget - ground, 0)) - textures, -100, TEXTURES_A_TRACE);
     }
     const int64_t steps = (world.corners / 2) * std::min(trace, world.growing) / world.growing;
-    const int64_t asked_first = ASKED - (tw_wait_mutant == 22 ? GROUND.back() : std::min(ground, GROUND.back())) + (((steps * 2) + HEAP - 1) / HEAP * HEAP);
+    const int64_t asked_first = ASKED - (tw_wait_mutant == 22 ? GROUND.back() : std::min(ground, GROUND.back())) + (((steps * 2) + HEAP - 1) / HEAP * HEAP)
+                                + ((on || tw_wait_mutant == 46) ? 0 : VALUES);
     const bool waited = wait.Waits();
     bool paths_first = paths_room != 0 && (!played.materials || tw_wait_mutant == 38);
     if (tw_wait_mutant == 33 || tw_wait_mutant == 37) {
@@ -437,6 +439,7 @@ void Cells() {
   Cell("four traces in the wait do not ask", {.free = ROOM_FOR_ONE, .paths = SMALL, .asked = [](int trace) { return trace < 20 || trace > 23; }, .made_at = 40}, PATHS_FIRST);
   // With room for both they wait too, for the first look misses the frame's own buffers.
   Cell("room for both", {.free = ROOM_FOR_BOTH, .paths = LARGE}, BothFrom(2));
+  Cell("room for both but for the add-on's own buffers, which are gone while they wait", {.free = ASKED + SMALL - 80, .paths = SMALL}, PATHS_FIRST);
   Cell("room for both, ReSTIR GI's memory goes for ReSTIR PT", {.free = ASKED + SMALL - 200, .paths = SMALL, .gi = 200}, BothFrom(2));
   Cell("room for both, asked from the second trace on", {.free = ROOM_FOR_BOTH, .paths = LARGE, .asked = FROM_SECOND, .expected = FIRST}, BothFrom(3));
   Cell("room for both, the Light Bounce alone", {.free = ROOM_FOR_BOTH, .paths = LARGE, .asked = NOT_EVER, .expected = ALWAYS, .alone = ALWAYS}, BothFrom(2));
@@ -546,6 +549,7 @@ int main() {
       {39, "they come at once behind ReSTIR PT's answer"},
       {40, "WIRING: that scene comes back into the room that ReSTIR PT waits for"},
       {41, "WIRING: the ground's side from the budget that leaves 896 MB more for a while"},
+      {46, "the add-on's buffers are not counted where the wait ends"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_wait_mutant = number;

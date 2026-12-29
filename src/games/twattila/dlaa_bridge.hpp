@@ -475,6 +475,7 @@ struct Bridge {
   uint32_t material_count = 0;
   uint32_t ground_generation = 0;  // the ground's sums that went to the helper last, and the request's frame
   uint32_t ground_frame = 0;
+  std::optional<uint32_t> values_frame;  // the rt_frame of the last request that named the materials' value buffers to this helper
   bool started = false;
   bool failed = false;
   // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
@@ -834,6 +835,7 @@ inline void StopSession() {
   if (bridge.shared != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.shared, nullptr));
   }
+  bridge.values_frame.reset();
   for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping, &bridge.light_mapping,
                          &bridge.material_mapping, &bridge.done, &bridge.request, &bridge.mapping}) {
     if (*handle != nullptr) {
@@ -2792,6 +2794,9 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.surfaces.size(), RT_SURFACES)) : 0u;
     shared->rt_moving_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.moving_surfaces.size(), RT_MOVING_SURFACES)) : 0u;
     shared->rt_moving_values = materials.moving_values;
+    if (materials.vertex_values != 0) {
+      bridge.values_frame = request.frame;
+    }
     std::fill_n(shared->rt_capture_surfaces, shared->rt_capture_count, 0u);
     std::fill_n(shared->rt_capture_values, shared->rt_capture_count, RT_NO_CORNERS);
     if (has_materials) {

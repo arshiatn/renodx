@@ -37,6 +37,10 @@
 //                        the corners need another heap, it is given below 896 MB, and at 512 all of them go. The new meshes' hits are held
 //                        against theirs too.
 //   In every refused cell the add-on is told so (Shared::rt_room), in the others never.
+//   told         as refused, and the add-on goes by the word as rt_core.hpp does: it sends no materials, its four shared buffers go once the helper is
+//                done with the last request that named them, not before, and the helper holds none of them: nobody can open them any more.
+//   told_failed  that last request fails, and no other trace follows it: the buffers go all the same. Fault: failed_untold.
+//   row_off      the row off and on again, under the debug layer: as told; then new buffers, every hit right. Fault: held_open.
 // placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
 // (the add-on's headers, the helper) are run.ps1's.
 
@@ -272,6 +276,7 @@ class Scene {
   uint32_t steep_tile = TILES;           // the tile that rises by STEEP a metre along x; before the first trace
   bool keeps_undrawn = true;             // false: what the trace before drew and this one does not is gone at once (kept_frames 1 keeps it for one trace more)
   bool micromaps = false;                // Opacity Micromaps are on
+  bool asks_materials = true;            // false: this trace is one without them (the row off, the helper's word)
   bool shows_leaf = false;               // a masked leaf's square at x 904, and mask words with every bit of how a mask is read
   static constexpr float STEEP = 1.7320508f;
   std::vector<Moving> moving;            // the next traces'
@@ -374,7 +379,8 @@ class Scene {
     }
     const float leaf_light = (frame % 2 == 0 ? 0.38f : 0.f);
     surfaces.leaf_light = leaf_light;
-    if (!surfaces.Begin(device.Get(), true, &fresh)) End("the table does not take the frame");
+    const bool carries = surfaces.Begin(device.Get(), asks_materials, &fresh);
+    if (carries != asks_materials) End("the table does not take the frame");
     std::vector<std::array<float, 4>> vertices;
     std::vector<bridge_api::RtCapture> captures;
     std::vector<bridge_api::RtPlacement> placements;
@@ -428,7 +434,9 @@ class Scene {
       Expected expected = (given != nullptr ? Expected{.mesh = draw.mesh} : Bind(draw, program));
       material::Surfaces::Draw taken = {};
       const bool is_rock = given != nullptr && given->is_rock;
-      if (is_rock) {
+      if (!carries) {
+        // No-op: a draw without a surface.
+      } else if (is_rock) {
         // As rt_core.hpp's depth draw.
         rock_instances.push_back(static_cast<UINT>(draw.copies.size()));
         taken = surfaces.ReserveRock({.count = 3, .instances = rock_instances.back()}, draw.mesh->key, given->layout);
@@ -437,12 +445,12 @@ class Scene {
       } else {
         taken = surfaces.Take(context.Get(), draw.mesh->blend ? BLEND_WRITER : RIGID_WRITER, draw.mesh->blend ? material::Layout::BLEND : material::Layout::RIGID);
       }
-      if (taken.number == 0) End("a draw got no surface");
+      if (carries && taken.number == 0) End("a draw got no surface");
       taken.first_instance = first_instance;
       first_instance += static_cast<uint32_t>(draw.copies.size());
       expected.ring = taken.number;
-      expected.surface = true;
-      if (!is_rock) {
+      expected.surface = carries;
+      if (carries && !is_rock) {
         if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
         surfaces.WriteConstants(context.Get(), taken);
       }
@@ -488,7 +496,7 @@ class Scene {
           cutoffs.back() = 0.5f;
         }
         surfaces.capture_surfaces.push_back(taken.Word());
-        surfaces.capture_values.push_back(surfaces.TakeCorners(corners));
+        surfaces.capture_values.push_back(carries ? surfaces.TakeCorners(corners) : bridge_api::RT_NO_CORNERS);
         for (uint32_t corner = 0; corner < corners; ++corner) {
           const std::array<float, 3> place = (given != nullptr ? given->places[corner] : CornerOf(corner));
           std::array<float, 4> world = {};
@@ -576,8 +584,8 @@ class Scene {
       Give(moving_words);
       Stream(surfaces.ShadersOf(VALUES_SHADER)->capture, surfaces.MovingValues(), static_cast<UINT>(moving_words.size() / 3), 16);
     }
-    if (!corner_words.empty()) StreamCorners(corner_words, new_meshes);
-    if (!instance_words.empty()) StreamInstances(instance_words);
+    if (carries && !corner_words.empty()) StreamCorners(corner_words, new_meshes);
+    if (carries && !instance_words.empty()) StreamInstances(instance_words);
 
     vertices.resize((vertices.size() + bridge_api::RT_TRANSFER_WIDTH - 1) / bridge_api::RT_TRANSFER_WIDTH * bridge_api::RT_TRANSFER_WIDTH);
     const D3D11_BOX box = {0, 0, 0, bridge_api::RT_TRANSFER_WIDTH, static_cast<UINT>(vertices.size() / bridge_api::RT_TRANSFER_WIDTH), 1};
@@ -2909,17 +2917,179 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
   return passed ? 0 : 1;
 }
 
+// The add-on's four shared buffers without materials: it lets them go once the helper is done with the last request that named them
+// (rt_material_table.hpp Begin), the helper lets go of its own hold on them.
+int LetGoCell(Scene* scene, std::string_view cell, const std::filesystem::path& log_path) {
+  constexpr uint32_t WITH = 20;  // frames with materials
+  const bool fails = cell == "told_failed";
+  const bool by_row = cell == "row_off";
+  scene->frame = REFUSED_FROM - WITH;
+  auto& shared = *bridge_api::bridge.shared;
+  const auto done = [&] { return std::atomic_ref(shared.rt_trace_frame).load(std::memory_order_acquire); };
+  uint32_t failed = 0;
+  const auto bar = [&failed](const char* what, bool good) {
+    std::printf("%s %s\n", (good ? "PASS" : "FAIL"), what);
+    failed += good ? 0u : 1u;
+  };
+  ComPtr<IDXGIDevice> own;
+  ComPtr<IDXGIAdapter> adapter;
+  ComPtr<ID3D11Device> other;
+  Check(scene->device.As(&own), "the device");
+  Check(own->GetAdapter(&adapter), "its adapter");
+  Check(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &other, nullptr, nullptr), "another device");
+  // Whether anybody still holds the buffer, asked for 5 s: the card has its memory back only when nobody does.
+  const auto nobody_has = [&](uint64_t handle) {
+    for (uint32_t tries = 0; tries < 250; ++tries) {
+      scene->context->Flush();
+      ComPtr<ID3D11Buffer> buffer;
+      if (FAILED(other->OpenSharedResource(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), IID_PPV_ARGS(&buffer)))) return true;
+      Sleep(20);
+    }
+    return false;
+  };
+  Mesh house = {.key = 100, .seed = 1};
+  Mesh barn = {.key = 101, .blend = true, .seed = 2};
+  const std::vector<Draw> draws = {{.mesh = &house, .textures = 1, .constants = 3, .copies = {MakeCopy(300.f, 100.f, 10), MakeCopy(300.f, 160.f, 11)}},
+                                   {.mesh = &barn, .textures = 3, .constants = 29, .copies = {MakeCopy(500.f, 100.f, 30)}}};
+  uint32_t last_named = 0;
+  uint64_t handle = 0;
+  uint32_t early = 0;
+  uint32_t late = 0;
+  bool there = false;
+  uint32_t right = 0;  // the last frame's hits: a surface with its draw's own words, or a hit without one
+  uint32_t bare = 0;
+  constexpr uint32_t HITS = 3;
+  const auto trace = [&](bool asks) {
+    scene->asks_materials = asks;
+    std::vector<helper::HitReadRay> rays;
+    for (const Draw& draw : draws) {
+      for (const Copy& copy : draw.copies) rays.push_back(Scene::RayOnto(copy.rows, 0));
+    }
+    scene->Ask(rays, 0u);
+    const uint32_t before = done();
+    const bool traced = scene->Trace(draws, 5);
+    const uint32_t after = done();
+    there = scene->surfaces.VertexValues() != nullptr;
+    if (scene->surfaces.On()) {
+      last_named = scene->frame;
+      handle = shared.rt_vertex_values;
+    } else if (there) {
+      late += (static_cast<int32_t>(before - last_named) >= 0) ? 1u : 0u;
+    } else {
+      early += (static_cast<int32_t>(after - last_named) < 0) ? 1u : 0u;
+    }
+    right = 0;
+    bare = 0;
+    if (traced && scene->Answered()) {
+      const auto answers = scene->Answers(rays.size());
+      for (size_t draw = 0, ray = 0; draw < draws.size(); ++draw) {
+        for (const Copy& copy : draws[draw].copies) {
+          Expected want = scene->Drawn()[draw];
+          want.copy = copy;
+          want.triangle = 0;
+          const helper::HitReadAnswer& got = answers[ray++];
+          right += (got.entry_surface != 0 && scene->Differs(want, got, false, true).empty()) ? 1u : 0u;
+          bare += (got.hit[0] == 1 && got.entry_surface == 0) ? 1u : 0u;
+        }
+      }
+    }
+    ++scene->frame;
+    Sleep(20);
+  };
+  for (uint32_t index = 0; index < WITH; ++index) trace(true);
+  bar("CONTROL: with materials every hit has its draw's own", right == HITS && there);
+  const uint32_t generation = shared.rt_values_generation;
+
+  if (fails) {
+    // The trace of REFUSED_FROM fails, and no other follows it.
+    scene->asks_materials = true;
+    scene->Trace(draws, 5);
+    last_named = scene->frame++;
+    handle = shared.rt_vertex_values;
+    bool fresh = false;
+    for (uint32_t tries = 0; tries < 500 && scene->surfaces.VertexValues() != nullptr; ++tries) {
+      Sleep(20);
+      const uint32_t before = done();
+      scene->surfaces.Begin(scene->device.Get(), false, &fresh);
+      late += (scene->surfaces.VertexValues() != nullptr && static_cast<int32_t>(before - last_named) >= 0) ? 1u : 0u;
+      early += (scene->surfaces.VertexValues() == nullptr && static_cast<int32_t>(done() - last_named) < 0) ? 1u : 0u;
+    }
+    std::printf("  the last request that named them: frame %u, the helper done with frame %u\n", last_named, done());
+    bar("a failed last request lets them go too", scene->surfaces.VertexValues() == nullptr && done() == last_named);
+    // The new scene is captured again.
+    for (uint32_t tries = 0; tries < 200 && !(bare == HITS); ++tries) {
+      scene->CaptureTilesAgain();
+      house.captured = false;
+      barn.captured = false;
+      trace(false);
+    }
+  } else {
+    uint32_t word_frame = 0;
+    uint32_t surfaces_sent = 0;
+    for (uint32_t index = 0; index < 60; ++index) {
+      const bool asks = by_row ? false : !bridge_api::RefusesHitMaterials();
+      if (!asks && word_frame == 0) {
+        word_frame = scene->frame;
+      }
+      trace(asks);
+      surfaces_sent += (!asks && (shared.rt_surface_count != 0 || shared.rt_values_generation != 0)) ? 1u : 0u;
+    }
+    std::printf("  no materials from frame %u on, the last request that named them: frame %u, the helper done with frame %u\n", word_frame, last_named, done());
+    bar("the add-on is told within 16 traces", word_frame != 0 && word_frame <= REFUSED_FROM + 16);
+    bar("it sends none from then on", surfaces_sent == 0);
+    bar("its buffers are gone", !there);
+  }
+  bar("not before the helper is done with the last request that named them", early == 0);
+  bar("and not later", late == 0);
+  bar("the helper does not hold them either", nobody_has(handle));
+  bar("every hit goes on without a surface", bare == HITS);
+  if (by_row) {
+    // The row on again: the scene comes in once more (rt_core.hpp, Begin's `fresh`).
+    scene->kept_frames = 1;
+    scene->CaptureTilesAgain();
+    house.captured = false;
+    barn.captured = false;
+    trace(true);
+    scene->kept_frames = twattila::kept_casters::KEPT_FOREVER;
+    for (uint32_t index = 0; index < WITH; ++index) trace(true);
+    bar("the row on again: new buffers under the next number", there && shared.rt_values_generation == generation + 1);
+    bar("and every hit has its draw's own", right == HITS);
+  }
+  uint32_t restarted = 0;
+  uint32_t let_go = 0;
+  uint32_t unopened = 0;
+  uint32_t layer_errors = 0;
+  bool layer = false;
+  std::ifstream log(log_path);
+  for (std::string line; std::getline(log, line);) {
+    restarted += line.find("Started again after a failed request") != std::string::npos ? 1u : 0u;
+    let_go += line.find("no memory for their pools: the rays go on without") != std::string::npos ? 1u : 0u;
+    unopened += line.find("the add-on's buffers could not be opened") != std::string::npos ? 1u : 0u;
+    layer = layer || line.find("(D3D12 debug layer on") != std::string::npos;
+    const bool error = line.find("D3D12: ERROR") != std::string::npos || line.find("D3D12: CORRUPTION") != std::string::npos;
+    layer_errors += error ? 1u : 0u;
+    if (error || line.find("Hit materials") != std::string::npos || line.find("Started again") != std::string::npos) std::printf("  helper: %s\n", line.substr(0, 400).c_str());
+  }
+  bar("the helper opened every buffer that a request named", unopened == 0);
+  bar(fails ? "CONTROL: that request failed" : by_row ? "CONTROL: the helper refused nothing" : "CONTROL: the helper refused them once",
+      restarted == (fails ? 1u : 0u) && let_go == ((fails || by_row) ? 0u : 1u));
+  if (by_row) bar("D3D12's debug layer ran, not one error of it", layer && layer_errors == 0);
+  std::printf("%s: %s\n", std::string(cell).c_str(), (failed == 0 ? "PASS" : "FAIL"));
+  return failed == 0 ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 22> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps"};
+  constexpr std::array<std::string_view, 25> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps | told | told_failed | row_off [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
   const bool steps = cell == "refused_steps";
-  const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
+  const bool lets_go = cell == "told" || cell == "told_failed" || cell == "row_off";
+  const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth" || cell == "row_off";
   const bool refuses = cell.starts_with("refused");
   const bool restarts = cell == "refused_rays" || cell == "refused_reset";
   constexpr uint32_t REFUSED_AFTER = 40;  // frames of the loop
@@ -2930,7 +3100,9 @@ int main(int argc, char** arguments) {
   }
   if (cell == "refused" || cell == "refused_first") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", std::to_wstring(refused_from + (fault == "late" ? 1u : 0u)).c_str());
-  } else if (cell == "refused_rays") {
+  } else if (cell == "told") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", std::to_wstring(REFUSED_FROM).c_str());
+  } else if (cell == "refused_rays" || cell == "told_failed") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", (std::to_wstring(REFUSED_FROM) + L",1").c_str());
   } else if (cell == "refused_reset") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", std::to_wstring(REMOVED_AT).c_str());
@@ -2974,6 +3146,12 @@ int main(int argc, char** arguments) {
   if (cell.starts_with("decoded") || cell == "counted" || cell == "ground" || cell == "shroud" || cell == "rock" || cell == "curved" || cell == "fade" || cell.starts_with("moving")) {
     const auto run = (cell.starts_with("decoded") ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "shroud" ? &ShroudCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : cell == "fade" ? &FadeCell : &MovingCell);
     const int code = run(&scene, arguments[1]);
+    bridge_api::Shutdown();
+    std::fflush(stdout);
+    std::_Exit(code);
+  }
+  if (lets_go) {
+    const int code = LetGoCell(&scene, cell, log_path);
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);

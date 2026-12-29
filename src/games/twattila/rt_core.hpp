@@ -1810,6 +1810,7 @@ struct Runtime {
     bool over_old = false;
     uint32_t triangles_before = 0;
 #ifdef TWATTILA_HIT_MATERIALS
+    bool corners_before = false;  // held.corners before that capture
     rt_material::Surfaces::Held held;  // its materials
 #endif
   };
@@ -7654,6 +7655,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         Runtime::Known& seen = runtime.known[capture.key];
         const bool over_old = seen.gone && seen.captured_again && seen.reshaped && seen.triangles != 0;
         const uint32_t triangles_before = seen.triangles;
+#ifdef TWATTILA_HIT_MATERIALS
+        const bool corners_before = seen.held.corners;
+#endif
         // Captured again over a gone one: known anew. Gone after its capture: its next draw is captured again.
         if (seen.gone && seen.captured_again) {
           seen = {};
@@ -7671,6 +7675,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
 #ifdef TWATTILA_HIT_MATERIALS
+        seen.corners_before = corners_before;
         // A request without one surface brings no materials (Surfaces::Request): the helper took no corners from it.
         seen.held = {.corners = !(request.materials.surfaces.empty() && request.materials.moving_surfaces.empty()) && index < rt_material::surfaces.capture_values.size()
                                 && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
@@ -9161,6 +9166,9 @@ inline void Update(const Settings& settings) {
         // Captured once more: the helper has it as it was.
         seen.triangles = seen.triangles_before;
         seen.corners = (seen.corners != 0 ? seen.triangles_before * 3 : 0u);
+#ifdef TWATTILA_HIT_MATERIALS
+        seen.held.corners = seen.corners_before;
+#endif
       }
     }
     if (refused != 0 && !std::exchange(runtime.waiting_logged, true)) {
@@ -9858,7 +9866,10 @@ inline void Update(const Settings& settings) {
     }
   } else if (carried) {
     // No hit reads them any more: their textures are let go (rt_material_table.hpp KeepAll).
-    for (auto& known : std::views::values(runtime.known)) known.held = {};
+    for (auto& known : std::views::values(runtime.known)) {
+      known.held = {};
+      known.corners_before = false;
+    }
   }
   if (internal::host.use_ground != nullptr) {
     internal::host.use_ground(rt_material::surfaces.GroundSize());

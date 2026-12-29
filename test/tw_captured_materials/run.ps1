@@ -61,6 +61,15 @@ $Faults = @(
   # A mesh that lost a texture of its material taken for another one at its address; a waiting one's draw whose material nobody holds.
   @{ Name = 'another_mesh'; Cell = 'lost'; From = "      seen.reshaped = true;  // still this mesh: it stands until it is captured again`n"; To = '' },
   @{ Name = 'waits_unheld'; Cell = 'waits'; From = 'if (surface.number != 0 && !runtime.captured_keys.contains(key) && '; To = 'if (surface.number != 0 && !known->second.gone && ' },
+  # A mesh whose second capture was refused keeps that capture's word.
+  @{ Name = 'refused_corners'; Cell = 'refused'; From = '        seen.held.corners = seen.corners_before;'; To = '' },
+  # Wiring: the shared buffers go with the materials; one request too early; when the helper has a new scene; by the frame of the helper's last answer,
+  # which stands still behind a failed trace; the new ones come under the old number, so the helper keeps those of before.
+  @{ Name = 'go_at_once'; Cell = 'let_go'; File = 'rt_material_table.hpp'; From = '        && (!bridge.values_frame'; To = '        && (true' },
+  @{ Name = 'go_early'; Cell = 'let_go'; File = 'rt_material_table.hpp'; From = '- *bridge.values_frame) >= 0)) {'; To = '- *bridge.values_frame) >= -1)) {' },
+  @{ Name = 'go_at_device'; Cell = 'let_go'; File = 'rt_material_table.hpp'; From = '        && (!bridge.values_frame'; To = '        && (!bridge.values_frame || dlaa_bridge::RayTracingDevice() != 0u' },
+  @{ Name = 'go_by_answer'; Cell = 'let_go'; File = 'rt_material_table.hpp'; From = 'std::atomic_ref(bridge.shared->rt_trace_frame)'; To = 'std::atomic_ref(bridge.shared->rt_room_frame)' },
+  @{ Name = 'same_number'; Cell = 'let_go'; File = 'rt_material_table.hpp'; From = '    ++values_generation_;'; To = '    values_generation_ += (has_shaders ? 0u : 1u);' },
   # No colour map is an empty slot, which a hit reads as black: a full table's record, a shader without one.
   @{ Name = 'black_record'; Cell = 'full'; File = 'rt_material_table.hpp'; From = 'records_.push_back({.textures = {MATERIAL_TEXTURE_NUMBER}});'; To = 'records_.emplace_back();' },
   # Wiring: V's address mode where U's belongs, U's where V's does.
