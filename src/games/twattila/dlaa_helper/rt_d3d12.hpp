@@ -474,6 +474,7 @@
 #include "rt_body_links.h"
 #include "rt_compact_bodies.h"
 #include "rt_place_bodies.h"
+#include "rt_place_bodies_materials.h"
 #include "rt_pt_final_bodies.h"
 #include "rt_pt_final_bodies_omm.h"
 #include "rt_pt_final_colour.h"
@@ -17361,13 +17362,6 @@ class RtScene12 {
       RefuseHitMaterials("the graphics card has no shader model 6.6");
       return false;
     }
-#if defined(RENODX_PT_REUSE_TESTS)
-    // Tests: the bodies' form of rt_place takes the jobs' words that name a draw's material, and writes no entries.
-    if (body_pipelines_) {
-      RefuseHitMaterials("the moving bodies' table is asked for");
-      return false;
-    }
-#endif
     if (!hit_materials_.Made()) {
       // The smaller of now and the last frame's end [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-210].
       if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_before_), shared.rt_frame)) {
@@ -17377,6 +17371,9 @@ class RtScene12 {
       bool made = MakePso(std::data(RT_MATERIAL_DRAWS), std::size(RT_MATERIAL_DRAWS), &material_draws_pipeline_)
                   && MakePso(std::data(RT_PLACE_MATERIALS), std::size(RT_PLACE_MATERIALS), &place_materials_pipeline_)
                   && MakePso(std::data(RT_SCENE_DATA_MATERIALS), std::size(RT_SCENE_DATA_MATERIALS), &scene_data_materials_pipeline_);
+#if defined(RENODX_PT_REUSE_TESTS)
+      made = made && (!body_pipelines_ || MakePso(RT_PLACE_BODIES_MATERIALS, sizeof(RT_PLACE_BODIES_MATERIALS), &place_bodies_materials_pipeline_));
+#endif
 #if defined(RENODX_RECORDER)
       // In the first one's place its build that counts the blends that change under their mesh and material.
       material_draws_pipeline_.Reset();
@@ -26063,19 +26060,21 @@ class RtScene12 {
         }
         const uint32_t surface = (brings_materials && mesh.has_corner_values) ? hit_materials_.SurfaceNumber(draw.surface, mesh.record, &no_blend) : 0u;
         const auto swaying = (sway_clustered ? swaying_rows.find(draw.first_vertex) : swaying_rows.end());
+        static_assert((UINT32_MAX >> dlaa_bridge::RT_VALUES_FIRST_SHIFT) < (1u << 30));  // the bodies' two bits stand over the values' number
+#if defined(RENODX_PT_REUSE_TESTS)
+        const bool built = bodies && std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end();
+        const uint32_t body_bits = bodies ? ((body_list << 30) | (built ? BODY_RIGID_NEW : 0u)) : 0u;
+        const uint32_t body_first = bodies ? first_body : 0u;
+#else
+        constexpr uint32_t body_bits = 0;
+        constexpr uint32_t body_first = 0;
+#endif
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | (swaying != swaying_rows.end() ? swaying->second : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
                                                  | (mesh.thin ? PLACE_THIN : 0u) | (mesh.table_cloth ? PLACE_TABLE_CLOTH : 0u) | (listed ? PLACE_LISTED : 0u) | (mesh.omms_off ? PLACE_OMMS_OFF : 0u),
-#if defined(RENODX_PT_REUSE_TESTS)
-                                             mesh.record, bodies ? first_body : surface,
-                                             bodies ? (std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end() ? BODY_RIGID_NEW : 0u)
-                                                    : (draw.surface >> dlaa_bridge::RT_VALUES_FIRST_SHIFT),
-                                             bodies ? body_list : 0u};
-#else
-                                             mesh.record, surface, draw.surface >> dlaa_bridge::RT_VALUES_FIRST_SHIFT, 0u};
-#endif
+                                             mesh.record, surface, (draw.surface >> dlaa_bridge::RT_VALUES_FIRST_SHIFT) | body_bits, body_first};
         std::memcpy(slot->jobs_data + PLACE_TABLE_BYTES + uint64_t{job_count} * 32, job.data(), sizeof(job));
         ++job_count;
         placed_drawn += draw.instances;
@@ -26136,10 +26135,13 @@ class RtScene12 {
       }
       Mark(list, L"place");
 #if defined(RENODX_PT_REUSE_TESTS)
-      list->SetPipelineState((bodies ? place_bodies_pipeline_ : (hit_materials_.Made() ? place_materials_pipeline_ : place_pipeline_)).Get());
+      const auto& place_pipeline = (bodies ? place_bodies_pipeline_ : place_pipeline_);
+      const auto& place_materials_pipeline = (bodies ? place_bodies_materials_pipeline_ : place_materials_pipeline_);
 #else
-      list->SetPipelineState((hit_materials_.Made() ? place_materials_pipeline_ : place_pipeline_).Get());
+      const auto& place_pipeline = place_pipeline_;
+      const auto& place_materials_pipeline = place_materials_pipeline_;
 #endif
+      list->SetPipelineState((hit_materials_.Made() ? place_materials_pipeline : place_pipeline).Get());
       if (hit_materials_.Made()) {
         hit_materials_.EntriesWritten(list, true);
       }
@@ -34102,6 +34104,7 @@ class RtScene12 {
   std::vector<uint32_t> played_bodies_;     // a recording's records and answers (BodyRecordsOf)
   ComPtr<ID3D12Resource> played_answers_;
   ComPtr<ID3D12PipelineState> place_bodies_pipeline_;
+  ComPtr<ID3D12PipelineState> place_bodies_materials_pipeline_;  // with the hits' materials
   ComPtr<ID3D12PipelineState> compact_bodies_pipeline_;
   ComPtr<ID3D12PipelineState> body_links_pipeline_;
 #endif

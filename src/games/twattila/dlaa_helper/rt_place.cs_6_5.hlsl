@@ -55,9 +55,9 @@ ByteAddressBuffer rows_streamed : register(t7);  // the placed draws' rows, 16 b
 // The records' BLAS addresses (two uints each: 0 not a placed mesh now, bit 0 drawn moving now, bit 1 grass, bit 2 drawn
 // this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out, bit 6 drawn in one
 // frame alone so far, bit 7 drawn, its turn rested this frame), then the jobs (two uint4 each: first drawn instance, instances,
-// rows texel, flags; record, with BODIES its first instance's record of the add-on's (BODY_NONE: none), BODY_RIGID_NEW where its mesh
-// was built in this request, and which of body_map's lists by record is this frame's;
-// with RT_HIT_MATERIALS its surface in hit_surfaces (0: none) and its first instance's values, 0).
+// rows texel, flags; record, its surface in hit_surfaces (0: none), its first instance's values (NO_INSTANCE_VALUES: none), 0). With
+// BODIES over the values which of body_map's lists by record is this frame's (bit 30) and BODY_RIGID_NEW where its mesh was built in
+// this request, and in the last word its first instance's record of the add-on's (BODY_NONE: none).
 ByteAddressBuffer table : register(t8);
 RWByteAddressBuffer instances_written : register(u6);  // D3D12_RAYTRACING_INSTANCE_DESC, 64 bytes each
 RWStructuredBuffer<float4> build_rows : register(u7);  // three per record
@@ -398,6 +398,9 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   const uint2 job_material = table.Load2(jobs + low * 32u + 20u);
   drawn_surface = job_material.x;
   drawn_values = job_material.y;
+#if defined(BODIES)
+  drawn_values &= NO_INSTANCE_VALUES;
+#endif
   drawn_place = instance;
   drawn_rows[0] = now0;
   drawn_rows[1] = now1;
@@ -746,10 +749,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       const uint jobs = record_count * 8u;
       if (item < instance_count) {
         const uint job = jobs + DrawnJob(jobs, item) * 32u;
-        const uint3 body = table.Load3(job + 20u);
-        const uint record = body.x + (item - table.Load(job));
-        if (body.x != BODY_NONE && record < BODY_RIGID_ROOM) {
-          body_map_out.Store(BodyRigidAt(body.z, record), place | body.y);
+        const uint2 body = table.Load2(job + 24u);
+        const uint record = body.y + (item - table.Load(job));
+        if (body.y != BODY_NONE && record < BODY_RIGID_ROOM) {
+          body_map_out.Store(BodyRigidAt((body.x >> 30u) & 1u, record), place | (body.x & BODY_RIGID_NEW));
         }
       } else {
         uint owner_mesh = BODY_NONE;
@@ -757,7 +760,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           owner_mesh = instances_before.Load((cpu_before + (owner - instance_count)) * 64u + 48u) & FRAME_MASK;
         } else {
           const uint job = jobs + DrawnJob(jobs, owner) * 32u;
-          if (table.Load(job + 24u) == 0u) owner_mesh = table.Load(job + 16u);
+          if ((table.Load(job + 24u) & BODY_RIGID_NEW) == 0u) owner_mesh = table.Load(job + 16u);
         }
         // The key is a hash: linked where it is the same mesh, with the triangles it had.
         if (owner_mesh == (instances_before.Load(last * 64u + 48u) & FRAME_MASK)) BodyLink(last, place);

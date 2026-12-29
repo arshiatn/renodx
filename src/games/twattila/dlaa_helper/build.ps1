@@ -301,7 +301,7 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
   }
 }
 # RENODX_TW_RECORDER_BUILD set: the bridge recorder and its player too (rt_d3d12.hpp RENODX_RECORDER, tests only; a released helper has none).
-Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_face_fill.h", "$out\rt_face_fill_omm.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h", "$out\rt_lift.h", "$out\rt_lift_omm.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_face_fill.h", "$out\rt_face_fill_omm.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_place_bodies_materials.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h", "$out\rt_lift.h", "$out\rt_lift_omm.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
   # RENODX_PT_LAST_SCENE: the bodies' temporal pass asks last frame's scene (rt_pt_last_scene.hlsli), so the helper keeps it.
@@ -325,6 +325,7 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   # The scene passes that also say which body of last frame is which of this one's (rt_body_map.h), and that table's own.
   Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -D COUNT_CUTS -Fh "$out\rt_compact_bodies.h" -Vn RT_COMPACT_BODIES "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -Fh "$out\rt_place_bodies.h" -Vn RT_PLACE_BODIES "$PSScriptRoot\rt_place.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -D RT_HIT_MATERIALS -Fh "$out\rt_place_bodies_materials.h" -Vn RT_PLACE_BODIES_MATERIALS "$PSScriptRoot\rt_place.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_body_links.h" -Vn RT_BODY_LINKS "$PSScriptRoot\rt_body_links.hlsl"
   # The materials' constants with a count of the blends that change under their mesh and material.
   Dxc -nologo -T cs_6_5 -E main -O3 -D MATERIAL_BLEND_CHECK -Fh "$out\rt_material_draws_check.h" -Vn RT_MATERIAL_DRAWS_CHECK "$PSScriptRoot\rt_material_draws.hlsl"
