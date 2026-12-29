@@ -1007,13 +1007,15 @@ bool SunCardsBlock(float3 origin, float3 direction, float range) {
 // One loop for triangles and soldiers' boxes [NV: Falcor 2 897e642 render/intersector.slang intersect, is_occluded]. With
 // RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES in `query_flags` it meets no box and has no code for one [NV: RTX Remix a437ee8 algorithm/resolve.slangh:1013]:
 // for rays among grass alone, where no box stands, and the sun's, which ask the soldiers' own cards. No other caller may give it: the ray's own
-// flags can't take a query's back (DXR: the two are OR'd).
-#define MEETS_CARDS(query_flags) (((query_flags) & RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) == 0u)
+// flags can't take a query's back (DXR: the two are OR'd). Nor has it code for one where `instances` holds none of the SOLIDS, the boxes' own bit
+// (Occluded among GRASS_STILL). [OURS OP-680: the caller's mask says it; RTX Remix's callers give the flag by hand]
+#define MEETS_CARDS(query_flags, instances) (((query_flags) & RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) == 0u && ((instances) & SOLIDS) != 0u)
 #define TRACE_TESTED(query, query_flags, ray, ray_flags, instances)       \
   SCENE_QUERY(query_flags) query;                                         \
-  SCENE_TRACE(query, (ray_flags) | (MEETS_CARDS(query_flags) ? CardRayFlags() : RAY_FLAG_NONE), instances, ray) \
+  SCENE_TRACE(query, (ray_flags) | (MEETS_CARDS(query_flags, instances) ? CardRayFlags() : (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES & ~(query_flags))), \
+              instances, ray)                                             \
   while (query.Proceed()) {                                               \
-    if (MEETS_CARDS(query_flags)) {                                       \
+    if (MEETS_CARDS(query_flags, instances)) {                            \
       CARD_CANDIDATE(query)                                               \
     }                                                                     \
     if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();      \

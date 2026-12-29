@@ -505,6 +505,10 @@ int main(int argc, char** argv) {
       runtime.dynamic_triangles = 0;
       runtime.dynamic_clusters = 0;
       runtime.set_builds = 0;
+      // A frame here takes far less than a game's: the sets a worker is still making are waited for, or a busy PC ends the ride before the first.
+      for (const auto& [set_key, mesh] : runtime.cluster_meshes) {
+        if (mesh.making.valid()) mesh.making.wait();
+      }
       ++runtime.frame;
     }
     return judged;
