@@ -644,6 +644,9 @@ $mutants = @(
   # 318's edit is mutant 252's line.
   @{ N = 318; Gate = 7; File = 'graphics_page.hpp'; What = 'its row grey at a Light Bounce of 0 %, where it acts'; Anchor = 'tw_unified_mutant == 318 ? rt_scene::PathsTraced'
      Edit = 'tw_unified_mutant == 318 ? rt_scene::PathsTraced' }
+  @{ N = 333; Gate = 7; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Torch Lists awake where Ray Reconstruction was refused'
+     Anchor = 'return TorchListsAct(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on());'
+     Edit = 'return TorchListsAct(b, ray_reconstruction() && (tw_unified_mutant == 333 || !dlaa_bridge::bridge.rr_refused), unified_on());' },
   @{ N = 331; Gate = 7; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Keep Last Frame''s Scene grey where Ray Reconstruction was refused'
      Anchor = '.is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on()); },'
      Edit = '.is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction() && (tw_unified_mutant == 331 || !dlaa_bridge::bridge.rr_refused), unified_on()); },' }

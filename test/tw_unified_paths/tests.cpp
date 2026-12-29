@@ -1255,15 +1255,18 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays = rays_before;
   core::internal::host.fog_march = fog_march;
   rows.rays.torch_di = 1.f;
-  // Under Ray Reconstruction NVIDIA's path tracer picks the torches and reads no scene of the last frame, but where it was refused.
+  // Under Ray Reconstruction NVIDIA's path tracer picks the torches, by Torch Lists, and reads no scene of the last frame, but where it was
+  // refused.
+  bool lists_with_it = true;
   const auto keeps_scene = [&](bool refused) {
     rows.aa.ray_reconstruction = 1.f;
     bridge_api::bridge.rr_refused = refused;
     const bool acts = enabled("RayTracedKeepLastScene");
+    lists_with_it = lists_with_it && enabled("RayTracedTorchLists") == !refused;
     bridge_api::bridge.rr_refused = false;
     return acts;
   };
-  const bool awake = std::ranges::all_of(ASLEEP, enabled) && !carried_by_nrd && !woken_by_no_path && keeps_scene(true) && !keeps_scene(false);
+  const bool awake = std::ranges::all_of(ASLEEP, enabled) && !carried_by_nrd && !woken_by_no_path && keeps_scene(true) && !keeps_scene(false) && lists_with_it;
   rows.aa.ray_reconstruction = 1.f;
   rows.rays.torch_di = 0.f;
   // Its two lines while the mod's older torch shadows stand in.
