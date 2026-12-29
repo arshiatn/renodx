@@ -25,7 +25,8 @@
 // water's shine is taken out of a guide that is dimmed already), CONTROL_FOG_TWICE (before and behind it, as the add-on's own pass and the
 // helper's), CONTROL_FOG_NEEDS_PATHS (no fog in a frame without paths), CONTROL_PSR_FRAME_BEFORE (the frame's number of one
 // frame earlier: nothing painted), CONTROL_PSR_NONE_IS_A_FAULT (no planes yet taken for a fault: nothing painted after the ten frames), and
-// the shader's MUTANT_WATER_KEPT (the formula: the water keeps the share its mirrored layer takes), MUTANT_WATER_COLOURS_TURNED (the
+// the shader's MUTANT_WATER_KEPT (the formula: the water keeps the share its mirrored layer takes), MUTANT_WATER_WAVES_SMOOTH (near water's
+// roughness taken out where a river's waves were put in), MUTANT_WATER_COLOURS_TURNED (the
 // wiring: that layer's two colours taken for each other) and MUTANT_WATER_SKY_FIRST (the order: the sky mixed in before the sum).
 // The factor's faults (run.ps1 plants them in the shader's text): roughness squared, no end at 1, that end behind the fog, none without fog; and
 // the three CONTROL_FOG_* above, which misplace the whole pass.
@@ -497,6 +498,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       bool sky = false;
       double bed_roughness = 0.;
       double seen_roughness = 0.;
+      double water_roughness = WATER_ROUGHNESS;
     };
     std::vector<Layers> layers(PIXELS);
     std::array<Bytes, 5> before;
@@ -529,11 +531,14 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       }
       at.bed_roughness = random();
       at.seen_roughness = sky ? 0. : half(random());
+      // Every third texel a river's waves (Far Water From Waves), in turn Flatter Waves' 0: 1 + their roughness in the motion's z.
+      const bool waves = (pixel / WIDTH) % 3 == 1;
+      if (waves) at.water_roughness = (pixel % 5 == 0) ? 0. : 0.8 * random();
       // Water with a record, thrice in turn; then water of another frame, a surface of the game's and what was drawn since, which stay; and a
       // mirror on land.
       constexpr std::array<float, 7> MARKS = {-1.f, -1.f, -1.f, -1.f, 0.f, -2.f, 0.f};
       const size_t kind = (pixel / 3) % 7;
-      planes.motion.push_back({static_cast<float>(at.share), sky ? 1.f : 0.f, 0.f, kind == 3 ? 1.f - STAMP : (kind == 6 ? STAMP : -STAMP)});
+      planes.motion.push_back({static_cast<float>(at.share), sky ? 1.f : 0.f, waves ? static_cast<float>(1. + at.water_roughness) : 0.f, kind == 3 ? 1.f - STAMP : (kind == 6 ? STAMP : -STAMP)});
       planes.normal.push_back({static_cast<float>(at.water[0]), static_cast<float>(at.water[1]), static_cast<float>(at.water[2]), static_cast<float>(at.seen_roughness)});
       if (sky) at.seen_diffuse = {};
       planes.albedo.push_back(plane(sky ? &at.stable : &at.seen_diffuse, false));
@@ -544,7 +549,7 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       std::array<uint16_t, 4> normal = {};
       for (size_t part = 0; part < 4; ++part) normal[part] = DirectX::PackedVector::XMConvertFloatToHalf(part == 3 ? MARKS[kind] : static_cast<float>(random()));
       std::memcpy(&before[1][pixel * 8], normal.data(), 8);
-      before[2][pixel] = static_cast<uint8_t>((((1. - bed) * WATER_ROUGHNESS) + (bed * at.bed_roughness)) * 255. + 0.5);
+      before[2][pixel] = static_cast<uint8_t>((((1. - bed) * at.water_roughness) + (bed * at.bed_roughness)) * 255. + 0.5);
       for (const bool specular : {false, true}) {
         std::array<double, 3> sum = {};
         for (size_t part = 0; part < 3; ++part) sum[part] = specular ? ((1. - bed) * at.water[part]) + (bed * at.bed_specular[part]) : bed * at.bed_diffuse[part];
@@ -617,8 +622,8 @@ Bytes Water(Card* card, DXGI_FORMAT colours, Over over) {
       };
       // At most 1.25 of eight bits' steps off: 0.5 the guide's own, 0.48 the sum of two's, 0.09 the halves'. In R11G11B10_FLOAT a step of the
       // format for each of the two, and 0.1 of eight bits' for the rest.
-      bool right = std::abs((after[2][pixel] / 255.) - sum(WATER_ROUGHNESS, at.bed_roughness, at.seen_roughness)) <= 1.25 / 255.;
-      worst = std::max(worst, std::abs(after[2][pixel] - (255. * sum(WATER_ROUGHNESS, at.bed_roughness, at.seen_roughness))));
+      bool right = std::abs((after[2][pixel] / 255.) - sum(at.water_roughness, at.bed_roughness, at.seen_roughness)) <= 1.25 / 255.;
+      worst = std::max(worst, std::abs(after[2][pixel] - (255. * sum(at.water_roughness, at.bed_roughness, at.seen_roughness))));
       for (const bool specular : {false, true}) {
         const std::array<double, 3> given = parts_of(before[specular ? 4 : 3], pixel);
         const std::array<double, 3> found = parts_of(after[specular ? 4 : 3], pixel);

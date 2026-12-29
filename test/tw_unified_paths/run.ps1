@@ -156,8 +156,8 @@ $mutants = @(
      Edit = '.default_value = (tw_unified_mutant == 57 ? 2.f : AMBIENT_RAYS_DEFAULT),' },
   @{ N = 58; Gate = 13; File = 'rt_scene.hpp'; What = 'the slider starts with the cache off'; Anchor = 'float sharc = SHARC_DEFAULT;'
      Edit = 'float sharc = (tw_unified_mutant == 58 ? 0.f : SHARC_DEFAULT);' },
-  @{ N = 344; Gate = 13; File = 'rt_scene.hpp'; What = 'the records of Radiance Cache Updates kept under RTXPT''s form'; Anchor = '.sharc_records = (sharc_form == 0) ?'
-     Edit = '.sharc_records = (sharc_form == 0 || (tw_unified_mutant == 344 && sharc_form == 2)) ?' },
+  @{ N = 353; Gate = 13; File = 'rt_scene.hpp'; What = 'the records of Radiance Cache Updates kept under RTXPT''s form'; Anchor = '.sharc_records = (sharc_form == 0) ?'
+     Edit = '.sharc_records = (sharc_form == 0 || (tw_unified_mutant == 353 && sharc_form == 2)) ?' },
   @{ N = 345; Gate = 13; File = 'rt_scene.hpp'; What = 'RTXPT''s form at depth 2'; Anchor = 'std::array{sliders.sharc_depth != 0.f, false, true}[sharc_form]'
      Edit = 'std::array{sliders.sharc_depth != 0.f, false, tw_unified_mutant != 345}[sharc_form]' },
   @{ N = 346; Gate = 13; File = 'rt_core.hpp'; What = 'the form not sent with the bounce'; Anchor = '(runtime.settings.sharc ? (runtime.settings.sharc_form <<'
@@ -184,7 +184,9 @@ $mutants = @(
   @{ N = 81; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask ReSTIR GI''s samples'; Anchor = '.reflection_reuse = !internal::WholeReflections() && '
      Edit = '.reflection_reuse = (!internal::WholeReflections() || tw_unified_mutant == 81 || tw_unified_mutant == 84) && ' },
   @{ N = 83; Gate = 1; File = 'rt_scene.hpp'; What = 'Far Water From Waves without whole reflections'; Anchor = 'const bool far_water = internal::WholeReflections() && '
-     Edit = 'const bool far_water = (internal::WholeReflections() || tw_unified_mutant == 83) && ' },
+     Edit = 'const bool far_water = (internal::WholeReflections() || tw_unified_mutant == 83) && (!unified || tw_unified_mutant != 344) && ' },
+  # 344's edit is mutant 83's line, as 84's is 81's.
+  @{ N = 344; Gate = 1; File = 'rt_scene.hpp'; What = 'Far Water rests with ReSTIR PT'; Anchor = '.flat_water = far_water && '; Edit = '.flat_water = far_water && ' },
   # 84's edit is mutant 81's line.
   @{ N = 84; Gate = 9; File = 'rt_scene.hpp'; What = 'the bounce shares its samples for whole reflections'; Anchor = '.far_water = far_water,'; Edit = '.far_water = far_water,' },
   @{ N = 90; Gate = 11; File = 'graphics_page.hpp'; What = 'Faster AO there at Half Resolution'; Anchor = 'b.rt->ambient_quarter != 2.f && '
