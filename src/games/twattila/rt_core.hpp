@@ -124,10 +124,10 @@ struct LocalLight {
 // they count (dlaa_helper rt_d3d12.hpp PathConstants' samples [NV: RTXPT Rtxpt\SampleUI.h:164 ActualSamplesPerPixel]).
 constexpr const char* LIGHT_BOUNCE_RAYS_TOOLTIP =
     "More rays: less noise. Heavier.\n"
-    "With path tracing they count while Ray Reconstruction is on: else it traces one ray and shares it (NVIDIA's way).";
+    "With path tracing they count while Ray Reconstruction is on: else, and with ReSTIR PT, it traces one ray (NVIDIA's way).";
 constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
     "Global Illumination takes the extra rays (up to 16 a pixel). The heaviest.\n"
-    "Path tracing without Ray Reconstruction keeps one ray (NVIDIA's way).";
+    "Path tracing without Ray Reconstruction, and ReSTIR PT, keep one ray (NVIDIA's way).";
 
 // Ray-Traced Smoke Shadow Quality's highest step, Rays: Maximum (Settings::smoke_quality).
 constexpr uint32_t SMOKE_QUALITY_MAXIMUM = 5;

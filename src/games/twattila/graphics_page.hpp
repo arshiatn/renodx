@@ -1083,10 +1083,17 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto cmaa = [b] { return b.aa->method == 2.f; };
     page.Add(MoreOptions(section, &more_aa, [b] { return feature_settings::Upscaling(*b.aa) || b.aa->method == 2.f; }));
     const auto more_rays = more(&more_aa, extra_rays);
+    // Rays a Pixel: no row where its number is never read (rt_scene::SettingsOf): the paths bring the sky, or ReSTIR PT takes its one path.
+    const auto rays_settings = [b] { return rt_scene::SettingsOf(*b.rt, *b.aa, *b.light_bounce_strength); };
     page.Take({.match = "RayTracingRaysShadows", .section = section, .shown = more_rays, .tooltip = b.texts->rays_a_pixel_shadows_tooltip});
-    page.Take({.match = "RayTracingRaysAmbient", .section = section, .shown = more_rays});
-    page.Take({.match = "RayTracingRaysReflections", .section = section, .shown = more(&more_aa, [b, extra_rays] { return b.has_reflections && extra_rays(); })});
-    page.Take({.match = "RayTracingRaysPaths", .section = section, .shown = more_rays, .tooltip = b.texts->rays_a_pixel_paths_tooltip});
+    page.Take({.match = "RayTracingRaysAmbient", .section = section,
+               .shown = more(&more_aa, [extra_rays, rays_settings] { return extra_rays() && rays_settings().ambient_occlusion; })});
+    // Also with the reflections off: the occlusion of the screen's own reflections takes this number too (`reflection_samples`).
+    page.Take({.match = "RayTracingRaysReflections", .section = section,
+               .shown = more(&more_aa, [b, extra_rays, rays_settings] { return b.has_reflections && extra_rays() && !rays_settings().reflections_unified; })});
+    page.Take({.match = "RayTracingRaysPaths", .section = section,
+               .shown = more(&more_aa, [extra_rays, rays_settings, restir_pt_on] { return extra_rays() && rays_settings().light_bounce && !restir_pt_on(); }),
+               .tooltip = b.texts->rays_a_pixel_paths_tooltip});
     page.Take({.match = "AntiAliasingExtraSharpness", .section = section, .shown = more(&more_aa, cmaa), .label = "Extra Sharpness"});
     page.Take({.match = "AntiAliasingTextureLodBias", .section = section, .shown = more(&more_aa, lod_bias_rows),
                .tooltip = "How sharp textures are while the upscaler runs. Matched: as sharp as at your display's resolution\n"

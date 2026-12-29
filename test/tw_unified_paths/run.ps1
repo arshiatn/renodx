@@ -478,6 +478,16 @@ $mutants = @(
      Edit = 'return unified_on() && (ray_reconstruction() || tw_unified_mutant == 195) && (ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196) && rt_scene::internal::WholeReflections();' },
   @{ N = 298; Gate = 34; File = 'graphics_page.hpp'; What = 'Steadier Water shown where the whole reflections never read it'; Anchor = '(!rt_scene::internal::WholeReflections() || (!denoised() && denoiser() == ray_regeneration::DENOISER_BUILT_IN));'
      Edit = '(tw_unified_mutant == 298 || !rt_scene::internal::WholeReflections() || (!denoised() && denoiser() == ray_regeneration::DENOISER_BUILT_IN));' },
+  @{ N = 299; Gate = 7; File = 'graphics_page.hpp'; What = 'Rays a Pixel for Ray-Traced AO where the paths bring the sky'; Anchor = 'return extra_rays() && rays_settings().ambient_occlusion; }'
+     Edit = 'return extra_rays() && (rays_settings().ambient_occlusion || tw_unified_mutant == 299); }' },
+  @{ N = 300; Gate = 7; File = 'graphics_page.hpp'; What = 'Rays a Pixel for Reflections where ReSTIR PT makes them'; Anchor = 'return b.has_reflections && extra_rays() && !rays_settings().reflections_unified; }'
+     Edit = 'return b.has_reflections && extra_rays() && (!rays_settings().reflections_unified || tw_unified_mutant == 300) && (tw_unified_mutant != 301 || b.rt->reflections != 0.f); }' },
+  @{ N = 301; Gate = 7; File = 'graphics_page.hpp'; What = 'the same gone with the reflections off'; Anchor = '(tw_unified_mutant != 301 || b.rt->reflections != 0.f)'
+     Edit = '(tw_unified_mutant != 301 || b.rt->reflections != 0.f)' },  # 301's edit is mutant 300's line
+  @{ N = 302; Gate = 7; File = 'graphics_page.hpp'; What = 'Rays a Pixel for Global Illumination with ReSTIR PT'; Anchor = 'return extra_rays() && rays_settings().light_bounce && !restir_pt_on(); }'
+     Edit = 'return extra_rays() && rays_settings().light_bounce && (!restir_pt_on() || tw_unified_mutant == 302); }' },
+  @{ N = 303; Gate = 7; File = 'graphics_page.hpp'; What = 'those rows by a saved method at Strength 0'; Anchor = 'return rt_scene::SettingsOf(*b.rt, *b.aa, *b.light_bounce_strength); }'
+     Edit = 'return rt_scene::SettingsOf(*b.rt, *b.aa, (tw_unified_mutant == 303 ? 1.f : *b.light_bounce_strength)); }' },
   # 196's edit is mutant 195's line.
   @{ N = 196; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with the reflections off'; Anchor = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)'
      Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' },
@@ -550,7 +560,7 @@ $mutants = @(
      Edit = '|| tw_unified_mutant == 245)' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
-$openedByTest = 'more_shadows', 'more_rt'
+$openedByTest = 'more_shadows', 'more_rt', 'more_aa'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {
   foreach ($mutant in $mutants) {

@@ -909,6 +909,54 @@ static bool Slider(Scene* /*scene*/) {
 // Steady Bounce Light's row: none in Attila 64, its neighbour looked at twice there.
 static constexpr const char* KEPT_CUBE_ROW = ATTILA64 ? "RayTracedPathTorchLight" : "RayTracedPathKeptCube";
 
+// Rays a Pixel's three rows, each only where its number is read (graphics_page.hpp `rays_settings`).
+static bool RaysAPixelRows() {
+  static constexpr std::array<uint8_t, 1> ANY_COPY = {};
+  PageRows& rows = Page();
+  const auto shown = [&](const char* key) { return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_visible(); };
+  const core::Sliders rays_before = rows.rays;
+  const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
+  rows.aa.method = 5.f;
+  rows.aa.ray_reconstruction = 1.f;
+  struct Case {
+    const char* what;
+    int gi;
+    int ao;
+    float strength;     // of the Light Bounce, its method saved
+    float reflections;
+    std::array<bool, 3> rows;  // Ray-Traced AO, Reflections, Global Illumination
+  };
+  bool as_expected = true;
+  for (const Case& saved : {
+           Case{"ReSTIR PT with Ray Reconstruction", page::GI_UNIFIED, page::AO_PATHS, 1.f, 1.f, {false, false, false}},
+           Case{"ReSTIR GI", page::GI_PATHS, page::AO_PATHS, 1.f, 1.f, {false, true, true}},
+           Case{"Rays", page::GI_RAYS, page::AO_RAYS, 1.f, 1.f, {!ATTILA64, true, true}},
+           Case{"the ambient occlusion alone by rays", page::GI_OFF, page::AO_RAYS, 0.f, 1.f, {true, true, false}},
+           Case{"Strength 0 with ReSTIR GI saved, the ambient occlusion by rays", page::GI_PATHS, page::AO_RAYS, 0.f, 1.f, {true, true, false}},
+           Case{"ReSTIR GI, the reflections off", page::GI_PATHS, page::AO_PATHS, 1.f, 0.f, {false, true, true}},
+       }) {
+    page::ChooseGi(rows.bindings, saved.gi);
+    page::ChooseAo(rows.bindings, saved.ao);
+    rows.strength = saved.strength;
+    rows.rays.reflections = saved.reflections;
+    for (const float output_rays : {0.f, 4.f}) {
+      rows.rays.output_rays = output_rays;
+      for (const bool opened : {false, true}) {
+        tw_more_options_open = opened;
+        const std::array now = {shown("RayTracingRaysAmbient"), shown("RayTracingRaysReflections"), shown("RayTracingRaysPaths")};
+        const bool right = now == (opened && output_rays != 0.f ? saved.rows : std::array<bool, 3>{});
+        if (!right && tw_unified_mutant == 0) std::printf("  Rays a Pixel, %s: AO %d, Reflections %d, Global Illumination %d\n", saved.what, now[0], now[1], now[2]);
+        as_expected = as_expected && right;
+      }
+    }
+  }
+  tw_more_options_open = false;
+  rows.strength = 1.f;
+  rows.rays = rays_before;
+  core::internal::host.environment_copy = copy;
+  return as_expected;
+}
+
 static bool PageInTheMode(Scene* /*scene*/) {
   PageRows& rows = Page();
   rows.rays.sun_shadows = 1.f;
@@ -1049,6 +1097,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   core::internal::unified_installed = false;
   const bool without_helper = as_without();
   core::internal::unified_installed = true;
+  EXPECT(RaysAPixelRows());
   return cleaned_by_nrd && without_denoiser && without_helper;
 }
 
