@@ -18,7 +18,7 @@
 // GlassPass.hlsl:178-188; Shaders.cfg:62, :7 -T lib, USE_RAY_QUERY=0), with our rays, ray queries, in it. It has no group: driver 595.79 gets paths wrong
 // that are walked by pixels of one group (rt_pt_spatial.hlsl).
 
-// The smoke on the mirrored ray (rt_smoke_rays.hlsli SmokeAlong). Never SMOKE_LIT_BOUNCE: nothing is kept here, each card gets its own fog.
+// The smoke on the mirrored ray (rt_smoke_rays.hlsli SmokeAlong): nothing is kept here.
 #define SMOKE_READ
 #define SMOKE_LIT
 #include "./rt_rtxdi_pt_bridge.hlsli"

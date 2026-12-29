@@ -24,7 +24,7 @@
 #if defined(RT_HIT_MATERIALS) && !defined(PT_MATTE)
 #define PT_PICTURE_KEPT  // its first paths leave what the pixel's mirrors show (pt_psr_picture)
 #endif
-// The smoke with its own light (rt_smoke_rays.hlsli SmokeAlong). Never SMOKE_LIT_BOUNCE: this light is not kept, so each card gets its own fog.
+// The smoke with its own light (rt_smoke_rays.hlsli SmokeAlong): this light is not kept.
 #define SMOKE_READ
 #define SMOKE_LIT
 #define SMOKE_FLAMES

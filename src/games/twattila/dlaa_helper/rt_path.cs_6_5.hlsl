@@ -22,9 +22,6 @@
 #if defined(PATH_ROULETTE) || defined(REFLECT) || defined(REFLECT_RESERVOIR)
 #define SMOKE_READ
 #define SMOKE_LIT
-#if !defined(REFLECT) && !defined(REFLECT_RESERVOIR)
-#define SMOKE_LIT_BOUNCE
-#endif
 #endif
 #include "./rt_path.hlsli"
 
