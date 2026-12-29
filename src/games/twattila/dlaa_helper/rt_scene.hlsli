@@ -490,13 +490,17 @@ void SceneRayFlags() {
 #endif
 }
 
-// The three vertices' places (SceneCorner) of a moving record's triangle. NVIDIA's lookup for skinned clusters: the instance's vertices by the
+// Where a moving record's corners lie (rt_corner_places.h), in the scene a path asks (SCENE_PLACE).
+uint2 MovingPlace(uint record_index) {
+  return SCENE_PLACE(record_index);
+}
+
+// The three vertices' places (SceneCorner) of a moving record's triangle, by its place. NVIDIA's lookup for skinned clusters: the instance's vertices by the
 // cluster's own triangle indices [NV: vk_animated_clusters render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices
 // of their own; without index bytes three vertices a triangle in order, as dxvk-remix surface_interaction.slangh:302-318].
-uint3 MovingVertices(uint record_index, uint primitive) {
-  const uint2 place = SCENE_PLACE(record_index);
+uint3 MovingVertices(uint2 place, uint primitive) {
   uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
-  if (place.y != CORNERS_IN_ORDER) {
+  if (place.y < CORNERS_IN_ORDER_CUT) {
     // Its three bytes, from the two words around them (rt_compact.cs_6_5.hlsl reads them the same way).
     const uint at = place.y + primitive * 3u;
     const uint2 words = cluster_sets.Load2(at & ~3u);
@@ -522,7 +526,7 @@ uint3 TriangleUvs(uint record_index, uint primitive) {
     const uint first = record.x + primitive * 3u;
     return uint3(uv_pool[first], uv_pool[first + 1u], uv_pool[first + 2u]);
   }
-  uint3 corner = MovingVertices(record_index, primitive);
+  uint3 corner = MovingVertices(MovingPlace(record_index), primitive);
 #if defined(MUTANT_UVS_SWAPPED)
   corner = corner.xzy;  // tests only
 #endif
@@ -607,8 +611,10 @@ float FadeNumber() {
 }
 
 // The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit
-// (MovingVertices). A still mesh's vertices are gone after its build: its corners are kept in position_pool, for last frame's scene too:
-// they never change. Of the scene a path asks (SCENE_RECORD).
+// (MovingVertices). A cluster's are built without their low bits, so they go here too, or a ray would start beside its triangle [NV:
+// vk_lod_clusters 5da505b render_hybridpath_hit.glsl:64-70, "as the CLAS build and the raster"]; a plain structure's keep them.
+// A still mesh's vertices are gone after its build: its corners are kept in position_pool, for last frame's scene too: they never change.
+// Of the scene a path asks (SCENE_RECORD).
 void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
   const uint slot = SCENE_RECORD(record_index).y + primitive;
   if (slot < CORNER_STATIC_TRIANGLES) {
@@ -616,13 +622,15 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
     v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
     v2 = asfloat(position_pool.Load3(slot * 36u + 24u));
   } else {
-    uint3 places = MovingVertices(record_index, primitive);
+    const uint2 place = MovingPlace(record_index);
+    uint3 places = MovingVertices(place, primitive);
 #if defined(MUTANT_CORNERS_SWAPPED)
     places = places.xzy;  // tests only
 #endif
-    v0 = asfloat(SceneCorner(places.x).xyz);
-    v1 = asfloat(SceneCorner(places.y).xyz);
-    v2 = asfloat(SceneCorner(places.z).xyz);
+    const uint kept = (place.y != CORNERS_IN_ORDER) ? ~((1u << CLUSTER_POSITION_BITS) - 1u) : 0xFFFFFFFFu;
+    v0 = asfloat(SceneCorner(places.x).xyz & kept);
+    v1 = asfloat(SceneCorner(places.y).xyz & kept);
+    v2 = asfloat(SceneCorner(places.z).xyz & kept);
   }
 }
 

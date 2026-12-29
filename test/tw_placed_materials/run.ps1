@@ -155,8 +155,8 @@ $HelperFaults = @(
   @{ Name = 'moving_frame'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('shared_[2].Get(), dlaa_bridge::RT_FRAME_CONSTANTS_FIRST, sizeof(Frame::values));', 'shared_[2].Get(), uint64_t{dlaa_bridge::RT_SURFACES} * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES, sizeof(Frame::values));')) },
   @{ Name = 'moving_value'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.first_value = job.first_value;', 'surface.first_value = 0u;')) },
   # A cluster's corners stand as if every one before it were full: right for a capture that tells no things, wrong for one that does.
-  @{ Name = 'moving_things'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('corner_places[cluster_count - compact_clusters] = {first_vertex + (first * 3), CORNERS_IN_ORDER};',
-      'corner_places[cluster_count - compact_clusters] = {first_vertex + (std::min((cluster_count - source_clusters) * CLUSTER_TRIANGLES, unit_triangles - 1) * 3), CORNERS_IN_ORDER};')) },
+  @{ Name = 'moving_things'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('corner_places[cluster_count - compact_clusters] = {own_place + first_vertex + (first * 3), CORNERS_IN_ORDER_CUT};',
+      'corner_places[cluster_count - compact_clusters] = {own_place + first_vertex + (std::min((cluster_count - source_clusters) * CLUSTER_TRIANGLES, unit_triangles - 1) * 3), CORNERS_IN_ORDER_CUT};')) },
   # More of the materials is asked for only where a heap is lacking at once, not with the one that comes ahead: never, in small steps; or with the 896 MB
   # of the first ones, not with 512.
   @{ Name = 'steps_unasked'; Cells = 'refused_steps'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);', 'const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles) : 0u);')) },

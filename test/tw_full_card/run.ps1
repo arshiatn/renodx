@@ -1,4 +1,4 @@
-# NVIDIA room: none (tests.cpp's head says which were looked at). A full graphics card (dlaa_helper/rt_full_card.hpp, rt_request_corners.hpp's LeaveOut): the
+# NVIDIA room: none (tests.cpp's head says which were looked at). A full graphics card (dlaa_helper/rt_full_card.hpp, rt_micromap_budget.hpp, rt_request_corners.hpp's LeaveOut): the
 # good code, then each of $Faults, a text of a header changed in a copy: the test must fail on it, by the fault's own `Bar`. Then lines.py: the calls in rt_d3d12.hpp.
 # No graphics card, no game build, about a minute. -Out: the build folder (test programs only in the maintainer's excluded folder).
 param([string]$Out = '')
@@ -16,6 +16,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Full card test compile failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Full card test failed' }
 $Card = 'rt_full_card.hpp'
 $Corners = 'rt_request_corners.hpp'
+$Micromaps = 'rt_micromap_budget.hpp'
 $Faults = @(
   @{ Name = 'needed_pauses_at_896'; Bar = '1,000 MB free: seven heaps'; File = $Card; From = '.needed = beside(VIDEO_ROOM_FLOOR)'; To = '.needed = beside(VIDEO_ROOM_KEPT)' },
   @{ Name = 'spare_down_to_512'; Bar = '1,000 MB free: one heap to spare'; File = $Card; From = '.spare = beside(VIDEO_ROOM_KEPT)'; To = '.spare = beside(VIDEO_ROOM_FLOOR)' },
@@ -50,6 +51,10 @@ $Faults = @(
   @{ Name = 'plants_by_key_not_by_place'; File = $Card; Bar = 'plants: 400 random lists'; From = '  for (const bool stood_before : {false, true}) {'; To = '  std::ranges::sort(meshes, std::ranges::less{}, [](const auto& mesh) { return mesh.front()->key; });  for (const bool stood_before : {false, true}) {' },
   @{ Name = 'new_captures_in_front'; File = $Corners; Bar = 'capes: all 40'; From = '        stays[index] = true;'; To = '' },
   @{ Name = 'every_one_of_the_mesh_stood'; File = $Corners; Bar = 'capes: of two of one mesh'; From = '        --had->second;'; To = '' },
+  @{ Name = 'micromaps_without_the_band'; Bar = 'lie between her marks'; File = $Micromaps; From = 'if (free < VIDEO_ROOM_FLOOR || free > VIDEO_ROOM_KEPT) {'; To = '{' },
+  @{ Name = 'micromaps_by_the_card_alone'; Bar = '15 % of what Windows gives'; File = $Micromaps; From = '* static_cast<double>(system_budget)'; To = '* static_cast<double>(uint64_t{24576} << 20)' },
+  @{ Name = 'micromaps_held_forgotten'; Bar = 'what is held and 104 more'; File = $Micromaps; From = ' + used_, most);'; To = ', most);' },
+  @{ Name = 'micromaps_back_too_early'; Bar = 'counts until its memory is back'; File = $Micromaps; From = '{ leaving_ += bytes; }'; To = '{ used_ -= bytes; }' },
   @{ Name = 'past_the_texture_asks'; File = $Corners; Bar = 'texture: a capture past its end'; From = '        if (uint64_t{capture.first_vertex} + capture.vertex_count > OWN_CORNERS) continue;'; To = '' }
 )
 $twattila = Join-Path $repoRoot 'src\games\twattila'
@@ -59,7 +64,7 @@ foreach ($fault in $Faults) {
   New-Item -ItemType Directory -Force -Path "$changed\dlaa_helper" | Out-Null
   Copy-Item -LiteralPath (Join-Path $twattila 'dlaa_bridge.h') -Destination $changed -Force
   Copy-Item -LiteralPath (Join-Path $twattila 'dlaa_helper\rt_cluster_places.hpp'), (Join-Path $twattila 'dlaa_helper\rt_compact_draws.h') -Destination "$changed\dlaa_helper" -Force
-  foreach ($file in $Card, $Corners) {
+  foreach ($file in $Card, $Corners, $Micromaps) {
     $text = [IO.File]::ReadAllText((Join-Path $twattila "dlaa_helper\$file"))
     if ($file -eq $fault.File) {
       if (([regex]::Matches($text, [regex]::Escape($fault.From))).Count -ne 1) { throw "$file has no single '$($fault.From)'" }

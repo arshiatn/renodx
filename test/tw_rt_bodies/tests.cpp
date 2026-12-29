@@ -10,7 +10,8 @@
 // processor's meshes: one that stays, one of three instances, one new, one gone, one of other triangles. Frame 3 comes after a frame that no trace saw, frame 4 repeats it.
 // Each planted fault has to change the table of the last frame it plays: frame 2, or 5 for the table's reset, whose lines in the
 // helper are looked at too. Then a kept point on a triangle that a cut crosses: there on the part that stands, gone on the other; and the
-// rays' own test (AlphaPasses) at the same points.
+// rays' own test (AlphaPasses) at the same points. Then the corners a hit reads: a cluster's without the low bits it is built without, a plain
+// structure's whole.
 // Last, rt_compact as a player's helper has it, on a tree drawn three times (whole, fading, all but gone to its card) and a grass: with far trees'
 // cards in the rays the swaying copies of the two that fade are left out, their still ones stand or go by their share (tw_tree_places, `sways`);
 // without cards none is, and grass, whose number there means something else, never. Where the trees sway at any distance the range takes the
@@ -33,6 +34,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_body_map.h"
@@ -634,6 +636,61 @@ inline std::optional<std::array<uint32_t, 4>> LeftOut(Gpu* gpu, const Kernel& co
   return left_out;
 }
 
+// How many corner words TriangleCorners reads otherwise than their structure has them, 9 a record: a cluster by its bytes, one in order, a plain
+// structure in order. FREE: not run.
+inline uint32_t CornerBits(Gpu* gpu, const std::filesystem::path& test, const std::string& helper) {
+  Kernel kernel;
+  if (helper.empty() || !gpu->Compile((test / "corner_bits.hlsl").string(), helper, {}, &kernel)) return FREE;
+  constexpr uint32_t KEPT = ~((1u << CLUSTER_POSITION_BITS) - 1u);
+  constexpr std::array<uint8_t, 3> BYTES = {2, 0, 1};
+  constexpr uint32_t FIRST_BYTE = 6;  // the three lie in two words
+  constexpr uint32_t WORDS = 27;
+  // Each number with all of its last seven bits: a bit cut or kept wrongly shows.
+  std::array<std::array<uint32_t, 4>, 3> corners = {};
+  for (uint32_t corner = 0; corner < 3; ++corner) {
+    for (uint32_t axis = 0; axis < 3; ++axis) {
+      const float place = 900.f + static_cast<float>((corner * 3) + axis);
+      corners[corner][axis] = std::bit_cast<uint32_t>((axis == 2) ? -place : place) | 0x7Fu;
+    }
+  }
+  std::array<uint8_t, 16> bytes = {};
+  std::ranges::copy(BYTES, bytes.begin() + FIRST_BYTE);
+  constexpr std::array<std::array<uint32_t, 2>, 3> PLACES = {{{0, FIRST_BYTE}, {0, CORNERS_IN_ORDER_CUT}, {0, CORNERS_IN_ORDER}}};
+  constexpr std::array<uint32_t, 4> MOVES = {0, CORNER_STATIC_TRIANGLES, 0, 0};
+  const std::array<std::array<uint32_t, 4>, 3> records = {MOVES, MOVES, MOVES};
+  std::vector<uint32_t> expected;
+  for (uint32_t record = 0; record < 3; ++record) {
+    for (uint32_t corner = 0; corner < 3; ++corner) {
+      for (uint32_t axis = 0; axis < 3; ++axis) expected.push_back(corners[record == 0 ? BYTES[corner] : corner][axis] & (record == 2 ? 0xFFFFFFFFu : KEPT));
+    }
+  }
+  const uint64_t pool_bytes = uint64_t{CORNER_PLACES_OFFSET} + sizeof(PLACES);
+  const ComPtr<ID3D12Resource> record_data = gpu->Upload(records.data(), sizeof(records));
+  const ComPtr<ID3D12Resource> corner_data = gpu->Upload(corners.data(), sizeof(corners));
+  const ComPtr<ID3D12Resource> byte_data = gpu->Upload(bytes.data(), sizeof(bytes));
+  const ComPtr<ID3D12Resource> place_data = gpu->Upload(PLACES.data(), sizeof(PLACES));
+  const ComPtr<ID3D12Resource> pool = gpu->Writable(pool_bytes);
+  const ComPtr<ID3D12Resource> read = gpu->Writable(WORDS * 4);
+  gpu->List()->CopyBufferRegion(pool.Get(), CORNER_PLACES_OFFSET, place_data.Get(), 0, sizeof(PLACES));
+  if (!gpu->Execute()
+      || !gpu->Run(kernel,
+                   {{"records", {.resource = record_data.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 3}},
+                    {"scene_pieces[0]", {.resource = corner_data.Get(), .elements = 12}},
+                    {"position_pool", {.resource = pool.Get(), .elements = static_cast<UINT>(pool_bytes / 4)}},
+                    {"cluster_sets", {.resource = byte_data.Get(), .elements = 4}},
+                    {"corners_read", {.resource = read.Get(), .elements = WORDS, .stride = 4}}},
+                   {}, {3, 1, 1})) {
+    return FREE;
+  }
+  const std::vector<uint8_t> answer = gpu->ReadBuffer(read.Get(), WORDS * 4);
+  if (answer.empty()) return FREE;
+  std::array<uint32_t, WORDS> words = {};
+  std::memcpy(words.data(), answer.data(), sizeof(words));
+  uint32_t wrong = 0;
+  for (uint32_t word = 0; word < WORDS; ++word) wrong += (words[word] != expected[word]) ? 1u : 0u;
+  return wrong;
+}
+
 // The helper's lines that give the table a new value: all of them, and those that lose the count of the scenes.
 inline std::array<uint32_t, 2> Resets(const std::string& host) {
   constexpr std::string_view RESET = "body_table_ = {";
@@ -731,6 +788,13 @@ int main(int count, char** arguments) {
         KeptFault{"still_pool_for_all", "rt_scene.hlsli", "if (record.y + primitive < CORNER_STATIC_TRIANGLES) {", "if (true) {", 16}}) {
     const uint32_t planted = KeptPoints(&gpu, test, Changed(sources, name, file, from, to));
     Check(planted == by_hand, std::format("planted fault '{}': {} of 36 points wrong ({:d})", name, by_hand, static_cast<int32_t>(planted)));
+  }
+  const uint32_t bits_wrong = CornerBits(&gpu, test, sources.string());
+  Check(bits_wrong == 0, std::format("a hit's corners are its structure's, bit for bit ({:d} of 27 words wrong)", static_cast<int32_t>(bits_wrong)));
+  // The two clusters' 18 words; the plain structure's 9.
+  for (const auto& [name, to, words] : {std::tuple{"corners_uncut", "false ? ", 18u}, std::tuple{"plain_cut_too", "true ? ", 9u}}) {
+    const uint32_t seen = CornerBits(&gpu, test, Changed(sources, name, "rt_scene.hlsli", "(place.y != CORNERS_IN_ORDER) ? ", to));
+    Check(seen == words, std::format("planted fault '{}': {} words wrong ({:d})", name, words, static_cast<int32_t>(seen)));
   }
   {
     constexpr uint32_t SWAY = 1;    // rt_sway.hlsli SWAY_CUT

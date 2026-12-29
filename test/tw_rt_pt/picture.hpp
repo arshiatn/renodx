@@ -389,6 +389,10 @@ class Picture {
         }
       }
     }
+    // The moving ones stand for clusters: their structure has not the low bits TriangleCorners cuts, nor have the still ones, with the same hits.
+    for (size_t number = size_t{holed_triangle_} * 9; number < corners_.size(); ++number) {
+      corners_[number] = std::bit_cast<float>(std::bit_cast<uint32_t>(corners_[number]) & ~((1u << twattila::dlaa_helper::CLUSTER_POSITION_BITS) - 1u));
+    }
     slanted_uv_ = static_cast<uint32_t>(uvs_.size());
     uvs_.insert(uvs_.end(), slanted_uvs.begin(), slanted_uvs.end());
     return Fill();

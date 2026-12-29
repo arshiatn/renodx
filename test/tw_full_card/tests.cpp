@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "src/games/twattila/dlaa_helper/rt_full_card.hpp"
+#include "src/games/twattila/dlaa_helper/rt_micromap_budget.hpp"
 #include "src/games/twattila/dlaa_helper/rt_request_corners.hpp"
 
 namespace {
@@ -702,8 +703,37 @@ void TestPastTheTexture() {
 
 }  // namespace
 
+// RTX Remix's budget of the micromaps, by her numbers (rt_micromap_budget.hpp).
+void TestMicromaps() {
+  constexpr uint64_t WINDOWS = 24'000 * MB;
+  const auto fresh = [](uint64_t free, uint64_t system_budget, bool low_memory) {
+    MicromapBudget micromaps;
+    micromaps.Update(free * MB, system_budget, low_memory);
+    return micromaps.Budget() / MB;
+  };
+  Check(fresh(1'100, WINDOWS, false) == 204 && fresh(1'000, WINDOWS, false) == 0, "micromaps: 1,100 MB free give 204, 1,000 none (under 128)");
+  Check(fresh(20'000, WINDOWS, false) == 1'536, "micromaps: 1,536 MB at most");
+  Check(fresh(20'000, 8'000 * MB, false) == 1'200 && fresh(20'000, 8'000 * MB, true) == 600, "micromaps: 15 % of what Windows gives, half of it on a small card");
+  MicromapBudget micromaps;
+  micromaps.Update(1'296 * MB, WINDOWS, false);
+  const bool takes = micromaps.Allocate(300 * MB);
+  Check(takes && !micromaps.Allocate(101 * MB) && micromaps.Used() == 300 * MB, "micromaps: 300 of 400 MB taken, 101 more refused and not counted");
+  micromaps.Update(600 * MB, WINDOWS, false);
+  Check(micromaps.Budget() == 400 * MB && micromaps.Over() == 0, "micromaps: 600 MB free lie between her marks: the budget stays");
+  micromaps.Update(1'000 * MB, WINDOWS, false);
+  Check(micromaps.Budget() == 404 * MB, "micromaps: 1,000 MB free: what is held and 104 more");
+  micromaps.Update(400 * MB, WINDOWS, false);
+  Check(micromaps.Budget() == 300 * MB && micromaps.Over() == 0, "micromaps: 400 MB free: no more than what is held");
+  micromaps.Release(200 * MB);
+  Check(micromaps.Used() == 300 * MB && !micromaps.Allocate(MB), "micromaps: what was let go counts until its memory is back");
+  micromaps.Returned(200 * MB);
+  micromaps.Update(400 * MB, WINDOWS, false);
+  Check(micromaps.Used() == 100 * MB && micromaps.Budget() == 0 && micromaps.Over() == 100 * MB, "micromaps: under 128 MB none: the last 100 have to go");
+}
+
 int main() {
   TestAllowance();
+  TestMicromaps();
   TestStill();
   TestMoving();
   TestOwnPiece();

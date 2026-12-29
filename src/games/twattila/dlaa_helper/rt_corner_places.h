@@ -24,6 +24,16 @@ RT_CORNER_NUMBER CORNER_STATIC_TRIANGLES = 13u << 20;
 // (a byte each, vertices of the cluster).
 RT_CORNER_NUMBER CORNER_PLACES_OFFSET = CORNER_STATIC_TRIANGLES * 36u;
 RT_CORNER_NUMBER CORNERS_IN_ORDER = 0xFFFFFFFFu;  // no such bytes: three vertices a triangle, one after the other
+RT_CORNER_NUMBER CORNERS_IN_ORDER_CUT = 0xFFFFFFFEu;  // the same in a cluster; under it: the bytes, always a cluster's
+// The low bits of a corner's x, y and z that a cluster is built without, templates and clusters from triangles alike: less memory [NV:
+// vk_animated_clusters 497b6d0 README.md:53, "highly recommended, especially cluster templates"; the number: dx12_forest_ray_tracing
+// 86e32b7 terrain_dx12.hpp:80; a corner moves by 3 float steps an axis at most, a ray starts 4 off (LeavingOrigin)]. Whoever reads such a
+// corner again cuts it too (rt_scene.hlsli TriangleCorners).
+#if defined(TEST_CLUSTER_POSITION_BITS)
+RT_CORNER_NUMBER CLUSTER_POSITION_BITS = TEST_CLUSTER_POSITION_BITS;  // tests only
+#else
+RT_CORNER_NUMBER CLUSTER_POSITION_BITS = 2u;
+#endif
 // A severed corner's UV (dlaa_bridge.h RT_SEVERED, alpha-tested parts): rt_capture.hlsli RtHalfBits writes 0x7C00 for a UV that is no
 // number, never this; as one number it is finite.
 RT_CORNER_NUMBER RT_SEVERED_UV = 0x7C017C01u;
