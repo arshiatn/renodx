@@ -575,7 +575,7 @@ class SheetTest : protected ShineTest {
       if (other) {
         pictures[1].TakePassesOf(other_tree_);
       } else {
-        pictures[1].changes = {{"rt_path.hlsli", "return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);", "return false;"}};
+        pictures[1].changes = {{"rt_path.hlsli", "return ShowsSheet(pixel, guide_normals[pixel].a);", "return false;"}};
       }
       Apart words;  // the stored paths', a half of one a number
       Apart paths;

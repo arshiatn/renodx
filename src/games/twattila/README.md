@@ -22,8 +22,9 @@
   does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory and turns itself off when
   memory runs low. It works only without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
 - Changed: with path tracing on, sunlight that comes through cloth, sails and awnings lights what is near them softly; their shadow is
-  darker than before. Sails with the sun behind them glow in their own colour, and their sunny side is a little darker.
-  **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
+  darker than before. **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
+- Changed: with ray-traced sun shadows, with or without path tracing, sails and other cloth with the sun behind them glow in their own
+  colour, and their sunny side is a little darker. (Not run in game.)
 - Changed (64-bit): flags always let light through, in their own colour, and flags cut to a shape keep it. **Light Through All Banners** is
   gone: nothing else in this game followed it. (Not run in game.)
 - New (64-bit, Experimental): **AMD Anti-Lag 2** (Anti-Aliasing; Off / On; default Off): less input lag on Radeon RX 5000 and newer with
