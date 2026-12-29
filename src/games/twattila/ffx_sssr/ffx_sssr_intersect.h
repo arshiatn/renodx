@@ -22,8 +22,8 @@
 
 // Modified for RenoDX (Total War: Attila, 2026): FFX_SSSR_STORE_HIT(coords, length, confidence), what Intersect knows of its
 // hit beside the light (Ray Reconstruction's distance); nothing unless defined first. FFX_SSSR_THICKNESS(ray), the thickness for a ray
-// of that way (world space); DepthBufferThickness() unless defined first. As in ffx_sssr.h, the older copy: a ray out of steps, and
-// one whose distance to the surface is no number, is no hit.
+// of that way (world space); DepthBufferThickness() unless defined first. A ray out of steps, and one whose distance to the surface
+// is no number, is no hit: so in our cured copy of the older march too (ffx_sssr.h), in none of AMD's own.
 #ifndef FFX_SSSR_STORE_HIT
 #define FFX_SSSR_STORE_HIT(coords, length, confidence)
 #endif
