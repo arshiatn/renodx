@@ -61,4 +61,14 @@ float TorchSampleShare(float3 light) {
 }
 float3 TorchSampleKept(float3 light) { return light * TorchSampleShare(light); }
 
+// The unit of real torches' light in the smoke's store of half floats: the game's x 1 / 64. The game's HDR lays 0.004 on its light, so the limit above
+// stands at 250,000 there, past a half float's 65,504; here at 3,906, and a pure blue's Co at 27,100. A power of two: no digit is lost.
+static const float SMOKE_REAL_UNIT = 1.f / 64.f;
+
+// Red, green and blue out of the brightness (Rec. 709's weights), Co and Cg that the smoke's store of light keeps.
+float3 SmokeStoredColour(float3 stored) {
+  const float middle = stored.x - 0.1404f * stored.y - 1.4304f * stored.z;  // of red and blue
+  return max(middle + float3(stored.y, 2.f * stored.z, -stored.y), 0.f);
+}
+
 #endif  // SRC_GAMES_TWATTILA_TORCH_FALLOFF_HLSLI_

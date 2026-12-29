@@ -5,7 +5,8 @@
 
 // Torch and fire light on smoke and dust (the lit particles' pixel shaders, after ../shared.h): every torch near the puff, added up at its own
 // place [NV: dx12_forest_ray_tracing 86e32b7 froxel_sampling.h:146-324], times the share of that light which arrives there, out of the helper's
-// store of light in space [NV: RTX Remix lights every particle by such a store, dxvk-remix resolve.slangh:158-175] [OURS OP-301]. Without a
+// store of light in space [NV: RTX Remix lights every particle by such a store, dxvk-remix resolve.slangh:158-175] [OURS OP-301]. Real torches have
+// no end: their whole light comes out of that store, as hers. Without a
 // store the frame's brightest listed lights (rt_local_lights.hlsli). The sun's share at the puff out of the same store, or out of one of its own.
 #ifndef SRC_GAMES_TWATTILA_RT_SMOKE_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_SMOKE_LIGHT_HLSLI_
@@ -14,13 +15,15 @@
 
 #if defined(TWATTILA_SMOKE_LIGHT)
 
+#include "./torch_falloff.hlsli"
+
 Texture2DArray<float4> t_rt_volume_light : register(t43);  // a cell: x the brightness of the torches' light (not their glow setting), y and z its colour, w the sun's share x its samples; or the sun alone in x, y
 Texture2D<uint4> t_rt_smoke_torches : register(t44);       // the torches the set was lit by, and their places on the ground (dlaa_bridge.h)
 Texture2DArray<float2> t_rt_volume_all : register(t45);    // the torches' brightness without their shadows; the sun's samples
 Texture2DArray<float> t_rt_volume_age : register(t46);     // a cell's age as a share of 128 frames (rt_smoke_fog.hlsli)
 SamplerState s_rt_volume_linear : register(s11);           // linear, clamp
 cbuffer rt_fog_view : register(b10) {
-  uint4 rt_fog_state;     // x bits: 1 the fog march (rt_fog.hlsli), 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone, 16 the fog before a puff takes its light (rt_smoke_fog.hlsli); w the frame
+  uint4 rt_fog_state;     // x bits: 1 the fog march (rt_fog.hlsli), 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone, 16 the fog before a puff takes its light (rt_smoke_fog.hlsli), 32 the torches in it are real ones: their whole light; w the frame
   float4 rt_fog_grid;     // near, range (metres), slices, 1 / slices
   float4 rt_fog_rows[3];  // rows 0, 1 and 3 of the view-projection the store was made with
   uint4 rt_fog_cells;     // cells across, down, slices, 0
@@ -91,10 +94,15 @@ float SmokeStoredAge(float4 at) {
               t_rt_volume_age.SampleLevel(s_rt_volume_linear, float3(at.xy, min(at.z + 1.f, rt_fog_grid.z - 1.f)), 0.f), at.w);
 }
 
-// Red, green and blue out of the store's brightness (Rec. 709's weights), Co and Cg.
-float3 SmokeStoredColour(float3 stored) {
-  const float middle = stored.x - 0.1404f * stored.y - 1.4304f * stored.z;  // of red and blue
-  return max(middle + float3(stored.y, 2.f * stored.z, -stored.y), 0.f);
+// The light of the torches at `at`, `light` what SmokeStored gives there: with real torches the mean over the frames that had a sample.
+float3 SmokeTorchesOf(float3 light, float4 at) {
+  float3 torches = SmokeStoredColour(light);
+  [branch]
+  if ((rt_fog_state.x & 32u) != 0u) {
+    const float samples = SmokeStoredSamples(at).x;
+    torches = (samples > 1e-3f) ? torches / (samples * SMOKE_REAL_UNIT) : 0.f;
+  }
+  return torches;
 }
 
 // The sun's share at `at`, `light` what SmokeStored gives there: two averages divided last; no sample, or a store without the sun: 1.
@@ -127,6 +135,15 @@ float3 SmokeTorchLight(float3 world, float today) {
   const float4 at = float4(world, 1.f);
   const float depth = dot(at, rt_fog_rows[2]);
   const float2 place = float2(dot(at, rt_fog_rows[0]), dot(at, rt_fog_rows[1])) / max(depth, 1.0002184e-3f) * float2(0.5f, -0.5f) + 0.5f;
+  // Real torches: their light out of the store at the puff's own place, not moved [NV: dust_particles_vertex.vert.slang:33], times the level and
+  // the glow; no table is written for them. Before the near plane there is no store: the listed lights; past its sides the edge's [both OURS OP-261].
+  [branch]
+  if ((rt_fog_state.x & 32u) != 0u) {
+    if (depth <= rt_fog_grid.x) return RtLocalLightAt(world) * level;
+    if (depth >= rt_fog_grid.x + rt_fog_grid.y) return 0.f;  // no light without a store [NV: volume_lighting.slangh:343-364]
+    const float4 stored_at = SmokeStorePlace(place, depth);
+    return SmokeTorchesOf(SmokeStored(stored_at).xyz, stored_at) * (asfloat(rt_light_count.y) * level);
+  }
   const float share = SmokeTorchShare(place, depth);
   // A table that is not whole (more entries than it holds): the listed lights, whose glow setting is in them already.
   [branch]

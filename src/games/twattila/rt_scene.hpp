@@ -3671,19 +3671,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
-                     "Ultra needs up to 1.2 GB of video memory at 4K.\n"
-#if defined(RT_LIGHT_LIST)
-                     "Rests while Path-Traced Torch Light or ReSTIR PT runs with Torch Light at Real.",
-#else
-                     "Rests while Torch Light is at Real.",
-#endif
+                     "Ultra needs up to 1.2 GB of video memory at 4K.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
-          .is_enabled = [sliders, aa] {
-            // As StoresSmokeLight, by the choice; with Fog Light at Fog it sets the step of the march's light cells too.
-            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f
-                   && (!internal::torch_real_wanted.load(std::memory_order_relaxed)
-                       || (internal::host.fog_march && sliders->fog_shadows != 0.f && sliders->fog_light != 0.f));
-          },
+          // Its step is the light cells' of real torches in fog and smoke too.
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f; },
           .is_visible = [] { return internal::smoke_light_installed; },
       },
       new renodx::utils::settings::Setting{

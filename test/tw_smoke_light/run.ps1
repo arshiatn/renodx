@@ -4,7 +4,7 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root. -Out: the test program's folder.
 # -Torches: a town's own torches, 8 floats each (place, reach, colour, falloff); '' = 300 of the test's own; 'sun' the sun's share
 # alone (part 15), 'paths' the store as the paths' smoke reads it (part 16), 'cards' five cards against the game's own shader (part 17),
-# 'fog' the fog before a puff (part 20).
+# 'fog' the fog before a puff (part 20), 'real' the store with real torches (part 21), 'town' its report without bars: a town with houses.
 # -Dumps: the game's shader files (0x<hash>.<target>.cso), for part 17.
 # -Step build (inside build_lock), then -Step run, so no build slot waits for the card; without it both.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [string]$Torches = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
