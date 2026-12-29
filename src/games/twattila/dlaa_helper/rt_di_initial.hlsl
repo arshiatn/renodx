@@ -40,7 +40,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool at_place = any(surface.face.normal != 0.f);
   float3 offset;
   if (at_place) {
-    offset = f16tof32(f32tof16(PastHidden(start_place) - position.xyz));
+    const float3 start = PastHidden(start_place);
+    offset = f16tof32(f32tof16(start - position.xyz));
+    surface.face.lift = LiftOf(id.xy, false, surface.face, start - start_place.xyz);
   } else {
     offset = DiRayStart(id.xy, position, start_place, normal);
   }

@@ -461,6 +461,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     } else {
       surface.face = DrawnFaceOf(geo_normals[pixel], pixel, 0u);
     }
+    surface.face.lift = LiftOf(uint2(at), previous, surface.face, kept_start.xyz);
   } else if (!previous) {
     surface.face.soldier = DrawnFaceOf(geo_normals[pixel], pixel, 0u).soldier;  // he has no normal, so his start is a finished one
   }

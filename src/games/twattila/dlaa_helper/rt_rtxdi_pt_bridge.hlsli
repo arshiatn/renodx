@@ -1476,7 +1476,7 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
   // times as strong (the test's 1 or 1000, so that one shader draws both pictures; no build with NOISE_SEED_TERM).
   RTXDI_RandomSamplerState again = point_numbers;
   again.index = 2u * draw + PT_POINT_PROOF;
-  if (joined.weightSum > 0.f && !sky_kept && TorchPointWord(again) != joined.uvData) joined.weightSum *= (float)settings_padding;
+  if (joined.weightSum > 0.f && !sky_kept && TorchPointWord(again) != joined.uvData) joined.weightSum *= (float)settings_last;
 #endif
 #endif
   PtSampleLight(ctx, surface, joined, suffix_left, rng);

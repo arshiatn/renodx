@@ -56,6 +56,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     TurnToFace(first.surface);
     if (any(first.surface.face.normal != 0.f)) {
       first.surface.origin = PastHidden(start_place);
+      first.surface.face.lift = LiftOf(id.xy, false, first.surface.face, first.surface.origin - start_place.xyz);
     } else {
       first.surface.origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
     }

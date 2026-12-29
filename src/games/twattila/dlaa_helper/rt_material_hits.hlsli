@@ -216,14 +216,8 @@ MaterialPoint ReadHitPoint(HitEntry entry, HitSurface surface, uint triangle_pla
   } else {
     corners = hit_corners[triangle_place];
   }
-  words = (MaterialWords)0;  // whole before its loop: dxc carries an unset one around the paths' vertex loop
-  for (uint i = 0u; i < 3u; ++i) {
-    words.low[i] = corners.words[2u * i];
-    words.high[i] = corners.words[(2u * i) + 1u];
-    words.rows[i] = entry.rows[i];
-  }
-  words.instance = entry.instance;
-  words.placement = object_to_world;
+  uint i;
+  HIT_CORNER_WORDS(words, i, corners, entry, object_to_world)
   return MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
 }
 

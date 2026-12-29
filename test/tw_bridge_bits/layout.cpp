@@ -60,3 +60,4 @@ static_assert(offsetof(Shared, rt_eye) == 964936 && sizeof(Shared::rt_eye) == 16
 static_assert(offsetof(Shared, rt_jitter) == 964952 && sizeof(Shared::rt_jitter) == 16);
 static_assert(offsetof(Shared, rt_geo_normal) == 964968 && sizeof(Shared::rt_geo_normal) == 8);
 static_assert(RT_SCENE_MOTION_DEPTH == 16384 && RT_SCENE_RESET == 32768);
+static_assert(SharedBytes(SMOOTH_EDGES_VERSION - 1) == 1183960 && SharedBytes(SMOOTH_EDGES_VERSION) == 1183968 && offsetof(Shared, rt_smooth_edges) == 1183960);

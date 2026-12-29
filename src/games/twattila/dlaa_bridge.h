@@ -68,8 +68,6 @@ namespace twattila::dlaa_bridge {
 // v90 (R-2408): NVIDIA's fog march and the torches that Torch and Fire Shadow Range leaves out, for the fog, at the block's end
 // (rt_fog_march, rt_air_lights).
 // v91 (R-2412): the Light Bounce's Strength for the helper, at the block's end (rt_bounce_strength).
-// v92 (no bytes): two corners of a sprite soldier's card hold numbers in place of their UVs (RT_STANDING_CARDS). An older helper would
-// cut his shadow by them: refused.
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
 // v95: no block has it (another branch's number).
@@ -77,11 +75,15 @@ namespace twattila::dlaa_bridge {
 // (rr_last_guides).
 // v97 to v99: no block has them (other branches' numbers).
 // v100 (R-2402): the HUD's own opacity for frame generation, at the block's end (fg_hud_alpha).
-constexpr uint32_t VERSION = 100;
+// v105 (no bytes): two corners of a sprite soldier's card hold numbers in place of their UVs (RT_STANDING_CARDS). An older helper would
+// cut his shadow by them: refused.
+// v106 (R-2638): Smooth Shadow Edges, at the block's end (rt_smooth_edges).
+constexpr uint32_t VERSION = 106;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_BOUNCE_STRENGTH_VERSION = 91;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t SMOOTH_EDGES_VERSION = 106;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one moves VERSION alone
@@ -1575,6 +1577,9 @@ struct Shared {
   uint64_t fg_hud_alpha = 0;
   uint32_t fg_hud_alpha_written = 0;
   uint32_t fg_hud_alpha_end = 0;  // 0 (the block ends on 8 bytes)
+  // SMOOTH_EDGES_VERSION, the addon's: Smooth Shadow Edges, RT_SMOOTH_EDGES_*.
+  uint32_t rt_smooth_edges = 0;
+  uint32_t rt_smooth_edges_end = 0;  // the block ends on 8 bytes
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1646,6 +1651,9 @@ struct PlacesTurn {
     return paths_before.Before(frame);
   }
 };
+// The sun's and the torches' rays from round things: 0 from the flat triangle, 1 lifted near the shadow's edge, 2 always lifted (rt_scene.hlsli SMOOTH_EDGES_*).
+constexpr uint32_t RT_SMOOTH_EDGES_VALUE = 3;
+constexpr uint32_t RT_SMOOTH_EDGES_CORNERS_ALONE = 4;  // the materials came for their corners alone, without textures: no hit reads them
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
 constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
@@ -1657,7 +1665,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 100) return sizeof(Shared);
+  if (version >= 106) return sizeof(Shared);
+  if (version >= 100) return offsetof(Shared, rt_smooth_edges);
   if (version >= 96) return offsetof(Shared, fg_hud_alpha);
   if (version >= MOVING_VERSION) return offsetof(Shared, rr_last_camera);  // v95: no bytes
   if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
@@ -1784,7 +1793,9 @@ static_assert(SharedBytes(MOVING_VERSION) == offsetof(Shared, rt_moving_values) 
               "v96 starts right after v94's block in both builds");
 static_assert(SharedBytes(96) == offsetof(Shared, rr_last_guides_fill) + sizeof(uint32_t),
               "v100 starts right after v96's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, fg_hud_alpha_end) + sizeof(uint32_t),
+static_assert(SharedBytes(100) == offsetof(Shared, fg_hud_alpha_end) + sizeof(uint32_t),
+              "v106 starts right after v100's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_smooth_edges_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

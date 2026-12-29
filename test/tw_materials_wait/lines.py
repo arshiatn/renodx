@@ -65,8 +65,9 @@ CHECKS = (
     ("a play's restored scene has no wait of the one before", SCENE, lambda text: text.count("    materials_wait_ = {};\n") == 1,
      ("    materials_wait_ = {};\n", "")),
     ("the add-on sends none while they are refused", CORE,
-     lambda text: "(runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
-     (" && !dlaa_bridge::RefusesHitMaterials(), &fresh)", ", &fresh)")),
+     lambda text: "  const bool taken = !dlaa_bridge::RefusesHitMaterials();\n" in text
+     and "taken && (runtime.settings.path_tracing || runtime.settings.reflections)," in text and "taken && runtime.settings.smooth_edges != 0 && (" in text,
+     ("const bool taken = !dlaa_bridge::RefusesHitMaterials();", "const bool taken = true;")),
     ("the ground's levels and the textures get the budget that leaves ReSTIR PT its room", SCENE,
      lambda text: in_order(text.partition("    paths_room_ = 0;\n")[2], "paths_room_ = PtBytesToCome(", ROOM_KEPT, "hit_materials_.OpenGround(", "ReadHitTextures(list"),
      (ROOM_KEPT, "hit_textures_.SetRoomKept(0u, 0u);")),
