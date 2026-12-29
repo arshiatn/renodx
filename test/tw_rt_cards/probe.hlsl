@@ -11,12 +11,14 @@
 #include "../../src/games/twattila/dlaa_helper/rt_scene.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_gi_bridge.hlsli"
 #elif defined(ASK_PT)
+#define FADE_NUMBER_KEPT  // as rt_rtxdi_pt_bridge.hlsli, which comes behind the scene here
 #include "../../src/games/twattila/dlaa_helper/rt_scene.hlsli"
 #define PT_REACH 1e7f
 #define PT_EYE GlobalPlace(Camera())
 #define PT_MINIMUM_THROUGHPUT 0.f
 #define PT_ROULETTE_CONTINUE 1.f
 #define PT_FIRST_SKY false
+#define PT_AMBIENT_SKY false
 #define PT_SKY_READ false
 #define PT_SHINE_ON false
 #define PT_GUIDE_F0(pixel) float3(0.f, 0.f, 0.f)

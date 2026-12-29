@@ -27087,8 +27087,8 @@ class RtScene12 {
     geo_normals_held_ = (geo_normals_held_ & ~(1u << to)) | (held << to);
   }
   // This frame's beside its places in the add-on's turning texture, once: the frame's trace, or its first paths' request where that one keeps none.
-  // [OURS: a copy of 4 bytes a pixel, for the add-on has one texture for these normals; NVIDIA's two G-buffers change roles whole (RTXDI FullSample
-  // RenderTargets.cpp:292-294), and so will these with the places.]
+  // A copy of 4 bytes a pixel, for the add-on has one texture for these normals [NV: RTXPT 303b408 Rtxpt/IntroSample/IntroSample.cpp:1179-1191
+  // CopyGBufferHistory]; RTXDI FullSample's two G-buffers change roles whole (RenderTargets.cpp:292-294), and so will these with the places.
   void KeepFaces(ID3D12GraphicsCommandList4* list, const std::array<uint32_t, 2>& size, uint32_t frame) {
     if (!turning_geo_normals_ || turning_normals_frames_[places_now_] == frame) return;
     CopyFaces(list, turning_geo_normals_.Get(), places_now_, size);
