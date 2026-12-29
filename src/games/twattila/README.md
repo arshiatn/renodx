@@ -760,10 +760,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   default (brighter at grazing angles, as every other surface): the DLSS-RR integration guide's specular albedo
   (3.4.2, its Appendix "Specular Albedo Calculation").
 - New (64-bit): Water Ray Reconstruction Guide (Experimental) in the anti-aliasing's More Options, with Ray
-  Reconstruction on: NVIDIA (default), Constant (the earlier look) or Faded (NVIDIA's on still water, Constant where the
-  water moves a display pixel a frame or more, at every render scale).
-- Dev: with Faded, a traced frame (FrameTrace) writes the water's motion census, the water pixels by display pixels a
-  frame.
+  Reconstruction on: NVIDIA (default) or Constant (the earlier look). A third step, Faded (NVIDIA's on still water, Constant
+  on moving water), is gone since 2026-12-27: a preset saved with it takes NVIDIA.
 
 ## Dev, Ray Reconstruction before tone mapping (2026-12-11; built only, not installed, not run in game)
 

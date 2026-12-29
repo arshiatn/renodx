@@ -1799,7 +1799,7 @@ float lod_bias_trilinear_row = 0.f;
 // attila64_plugin_link::MirrorRestartValues.
 float engine_code_row = 1.f;
 // Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
-// Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED, _WATER_ONLY).
+// Settings::water_guide, a WATER_GUIDE_*.
 float water_guide_row = 0.f;
 // Picture Before Particles (64-bit only; the same rows): anti_aliasing.hpp Settings::color_before_transparency.
 float color_before_row = 1.f;
@@ -4246,6 +4246,8 @@ void ConfigureAddon() {
     // Shown with Ray Reconstruction, as its other rows: only it reads the specular guide (dlaa_helper rr_d3d12's
     // pInSpecularAlbedo). The helper's paths open the normals, diffuse albedo and roughness guides alone (rt_d3d12); the
     // NRD and Ray Regeneration routes take no specular albedo.
+    // Its list (NVIDIA, Constant, Faded, Water Only) lost Faded: NVIDIA for it, Water Only one place further up.
+    twattila::graphics_page::MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});
     rr_inputs.push_back(new renodx::utils::settings::Setting{
         .key = "WaterRayReconstructionGuide",
         .binding = &water_guide_row,
@@ -4254,8 +4256,10 @@ void ConfigureAddon() {
         .label = "Water Ray Reconstruction Guide (Experimental)",
         .tooltip = "How Ray Reconstruction treats the water, with and without ray-traced reflections.\n"
                    "NVIDIA: stronger reflections at flat angles, the ground under clear water counted in. Constant: as strong at every angle.\n"
-                   "Faded: NVIDIA on still water, Constant on moving water. Water Only: NVIDIA without the ground under the water.",
-        .labels = {"NVIDIA", "Constant", "Faded", "Water Only"},
+                   "Water Only: NVIDIA without the ground under the water.",
+        .labels = {"NVIDIA", "Constant", "Water Only"},
+        // WATER_GUIDE_*: 2 was Faded, not used again.
+        .parse = [](float value) { return (value == 2.f ? static_cast<float>(twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY) : value); },
         .is_visible = [] {
           return twattila::feature_settings::Reconstructing(aa_sliders) && !twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, 1.f).reflections_unified;
         },

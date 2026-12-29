@@ -114,6 +114,21 @@ inline void ClearSavedRows(int revision, std::initializer_list<const char*> keys
   reshade::set_config_value(nullptr, global.c_str(), revision_key, revision);
 }
 
+// A row whose list changed: a saved place goes to its new one in `places` (by the old place; beyond them: the last), once in the three
+// presets, under a revision of its own.
+inline void MoveSavedPlaces(const char* key, const char* revision_key, std::initializer_list<float> places) {
+  const std::string& global = renodx::utils::settings::global_name;
+  if (int saved = 0; reshade::get_config_value(nullptr, global.c_str(), revision_key, saved) && saved >= 1) return;
+  for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+    const std::string preset = global + suffix;
+    int place = 0;
+    if (reshade::get_config_value(nullptr, preset.c_str(), key, place) && place >= 0) {
+      reshade::set_config_value(nullptr, preset.c_str(), key, places.begin()[std::min<size_t>(place, places.size() - 1)]);
+    }
+  }
+  reshade::set_config_value(nullptr, global.c_str(), revision_key, 1);
+}
+
 // Ray-Traced Shadow Softness saved at an old value, cleared once in every add-on with the row (rt_scene.hpp's, Shogun
 // 2's, Ryse's) under a revision of its own (no other row's revision to wait for): the rows' default 0.5 and the RT/PT
 // preset's 0.8 (also the row's default wherever graphics_page.hpp SetRaysPresetDefaults runs), both rays_preset.hpp
@@ -142,16 +157,7 @@ inline void ClearSavedOwnReflections() {
 // Ray Reconstruction's list lost D and E (R-2360): a value saved for Off, NVIDIA's, D, E, F moved to its new place, once in
 // every add-on with feature_settings.hpp's row, under a revision of its own: D and E to NVIDIA's Default, F to F.
 inline void MoveSavedRayReconstruction() {
-  const std::string& global = renodx::utils::settings::global_name;
-  if (int saved = 0; reshade::get_config_value(nullptr, global.c_str(), "RayReconstructionRevision", saved) && saved >= 1) return;
-  for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
-    const std::string preset = global + suffix;
-    float value = 0.f;
-    if (reshade::get_config_value(nullptr, preset.c_str(), "AntiAliasingRayReconstruction", value) && value >= 2.f) {
-      reshade::set_config_value(nullptr, preset.c_str(), "AntiAliasingRayReconstruction", (value >= 4.f ? 2.f : 1.f));
-    }
-  }
-  reshade::set_config_value(nullptr, global.c_str(), "RayReconstructionRevision", 1);
+  MoveSavedPlaces("AntiAliasingRayReconstruction", "RayReconstructionRevision", {0.f, 1.f, 1.f, 1.f, 2.f});
 }
 
 inline renodx::utils::settings::Setting* Note(const std::string& label, const std::string& section, uint32_t tint, std::function<bool()> shown) {

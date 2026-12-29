@@ -31,15 +31,9 @@
 //   ones, as 0x2E9F5935, 0.02 in the ten sea and lake ones, as 0x2BD86A89) under TW_RR_LATE; else 0.02):
 //   0 NVIDIA's: F0 pre-integrated at water's roughness and this view as every other surface's (RRG 3.4.2 and its Appendix
 //   "Specular Albedo Calculation": EnvBRDFApprox2). It takes the float roughness, as every other surface's does; the
-//   roughness guide stores it in 8 bits. d_water_1210 4.11 item 4's check: equal bytes at the roughness settings, but one
-//   step apart on Faded's mid-fade at Softer Water's 0.06.
+//   roughness guide stores it in 8 bits. d_water_1210 4.11 item 4's check: equal bytes at the roughness settings.
 //   1 Constant [OURS: the old guide, bare F0 (no view Fresnel), as the 8-bit guide stores 0.02 (5 / 255): kept as the
 //   default for the add-ons not ported or tested with NVIDIA's (32-bit Attila, the other games' includes, R-1565's scope)]. The guide is a float now, the value the same.
-//   2 Faded [OURS: d_water_1210 rev 14 4.10 / 4.11, an Experimental choice; RRG and NRD give no motion term]:
-//   lerp(NVIDIA's, Constant, saturate(|motion| / g_water_fade_motion)), the motion t3: the AA pass's form (aa_dlaa_prepare)
-//   made at the reflection pass from its depth (the water in it) and the object motion drawn so far (anti_aliasing.hpp
-//   RewriteGuides; render pixels, no jitter). A non-finite motion takes the Constant end (the harness's rule; that
-//   motion stores none).
 //   3 Water Only: as 0 (TW_RR_LATE alone differs).
 // - The specular hit distance (TW_RR_MODELS; u5 bound where the frame's reflections have written none yet): what a surface gets
 //   without one, by its roughness (RrHitDistanceWithoutRay): 65504 for the sky and smooth things, which mirror the cube, 0 for
@@ -72,7 +66,6 @@
 static const float WATER_F0 = 0.02f;
 static const float WATER_CONSTANT = 5.f / 255.f;
 static const uint WATER_GUIDE_CONSTANT = 1u;  // anti_aliasing.hpp WATER_GUIDE_*
-static const uint WATER_GUIDE_FADED = 2u;
 #if defined(TW_RR_MODELS)
 static const uint SHINE_MARKS_NVIDIA = 1u;  // anti_aliasing.hpp SHINE_MARKS_*
 #endif
@@ -89,12 +82,10 @@ static const uint WATER_ALONE = 32u;  // anti_aliasing.hpp WATER_ALONE
 #if defined(TW_RR_GAME_SHINE)
 static const uint GAME_SHINE = 128u;  // anti_aliasing.hpp GAME_SHINE
 #endif
-static const float CENSUS_EDGES[6] = {0.1f, 0.25f, 0.5f, 1.f, 2.f, 4.f};
 
 Texture2D<float4> gbuffer_normal : register(t0);    // world normal x 0.5 + 0.5, gloss
 Texture2D<float4> gbuffer_colour : register(t1);    // albedo (gamma 2), specular reflectance
 Texture2D<float4> gbuffer_material : register(t2);  // rgb: the specular colour (slm); alpha: the material's flags (x 255)
-Texture2D<float2> water_motion : register(t3);  // Faded's (anti_aliasing.hpp RewriteGuides; unbound otherwise)
 #ifdef TW_RR_LATE
 Texture2D<float> drawn_depth : register(t4);         // the frame's, everything drawn
 Texture2D<float> pass_depth : register(t5);          // the reflection pass's: the G-buffer's surfaces, or nearer: the campaign's shroud
@@ -121,7 +112,6 @@ RWTexture2D<float4> diffuse_albedo : register(u0);
 RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
-RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a traced frame's nine counts (WriteGuides)
 #if defined(TW_RR_MODELS)
 RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: the reflections' own stays, or none is kept
 #include "./water_lobe.hlsli"
@@ -147,8 +137,7 @@ cbuffer guides_camera : register(b0) {
   float g_water_roughness;       // GuidesCamera::water_roughness (0: 0.03)
   uint g_reflection_squared_lobe;  // GuidesCamera::reflection_squared_lobe (1: Squared Lobe)
   uint g_water_guide;              // GuidesCamera::water_guide
-  float g_water_fade_motion;       // GuidesCamera::water_fade_motion: one display pixel in render pixels
-  uint g_water_census;             // GuidesCamera::water_census (1: u4 bound)
+  uint2 g_padding;                 // GuidesCamera::padding
 #ifdef TW_RR_MODELS
   uint g_late_layers;              // GuidesCamera::late_layers
 #endif
@@ -275,23 +264,6 @@ void main(uint3 id : SV_DispatchThreadID)
 #else
     water_specular = RrSpecularAlbedo((float3)WATER_F0, water_roughness, guide_n_dot_v);
 #endif
-  }
-  if (water && !flat_waves && g_water_guide == WATER_GUIDE_FADED) {
-    const float moved = length(water_motion[id.xy]);
-    water_specular = lerp(water_specular, (float3)WATER_CONSTANT, isfinite(moved) ? saturate(moved / g_water_fade_motion) : 1.f);
-    // A traced frame's census of that motion in display pixels a frame (bins: 0, then from 0 / 0.1 / 0.25 / 0.5 / 1 / 2 /
-    // 4 up, non-finite), inside the render size (DLSS: the bridge's textures are the display's); d_water_1210 4.11 item 3.
-    if (g_water_census != 0u && all(uv < 1.f)) {
-      const float display_pixels = moved / g_water_fade_motion;
-      uint bin = 8u;
-      if (isfinite(display_pixels)) {
-        bin = (display_pixels > 0.f) ? 1u : 0u;
-        [unroll] for (uint edge = 0u; edge < 6u; ++edge) {
-          bin += (bin != 0u && display_pixels >= CENSUS_EDGES[edge]) ? 1u : 0u;
-        }
-      }
-      water_motion_census.InterlockedAdd(bin * 4u, 1u);
-    }
   }
 #ifdef TW_RR_LATE
   // The bed's weight (0: none kept, or the sky under the water: RTXPT leaves a layer without a surface out).
