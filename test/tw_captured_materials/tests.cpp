@@ -1313,9 +1313,12 @@ int main(int argc, char** arguments) {
     return std::ranges::count_if(runtime.plants, [](const auto& plant) { return plant.second.read; }) >= 2;
   };
   size_t still_captured = 0;
-  for (uint32_t frame = 0; frame < 16 || (frame < 400 && (still_captured != 0 || !facts_read())); ++frame) {
+  // A mesh that came in is placed out of its turn at first: on a busy card the facts come late, and the leaning tree with them.
+  uint32_t quiet = 0;
+  for (uint32_t frame = 0; frame < 400 && quiet < 16; ++frame) {
     present();
     still_captured = draw_standing();
+    quiet = (still_captured == 0 && facts_read()) ? quiet + 1 : 0;
     trace();
     Sleep(5);
   }
