@@ -190,7 +190,10 @@ int main(int argc, [[maybe_unused]] char** argv) {
   {
     ComPtr<ID3D12DeviceConfiguration> core;
     const UINT own = SUCCEEDED(device.As(&core)) ? core->GetDesc().SDKVersion : 0;
-    const HMODULE windows_core = LoadLibraryExW(L"D3D12Core.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    // By its whole path: the name alone gives the SDK's, which is loaded already.
+    std::array<wchar_t, MAX_PATH> system = {};
+    GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
+    const HMODULE windows_core = LoadLibraryW((std::filesystem::path(system.data()) / L"D3D12Core.dll").c_str());
     const auto* version = (windows_core != nullptr) ? reinterpret_cast<const UINT*>(GetProcAddress(windows_core, "D3D12SDKVersion")) : nullptr;
     Row("R1 two cores", own >= twattila::dlaa_helper::AGILITY_SDK_VERSION, std::format("the device's {}, Windows' own {} (a report)", own, version != nullptr ? *version : 0));
   }

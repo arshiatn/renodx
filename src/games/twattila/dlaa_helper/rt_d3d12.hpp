@@ -22138,7 +22138,7 @@ class RtScene12 {
         dynamic_triangles_used += static_cast<uint32_t>(triangles);
         // A cut man's clusters ask too, so the soldiers' instance is not forced opaque [NV: vk_lod_clusters 5da505b
         // renderer_raytrace_clusters_lod.cpp:2139, instance flags 0]; every other solid cluster keeps its own opaque flag.
-        compact_masked = compact_masked || ((asked || severed) && !grass_run);
+        compact_masked = compact_masked || ((draw_flags(draw.flags) != D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE || severed) && !grass_run);
         dynamic_triangles += triangles;
         if (masked) grass_triangles += triangles;
         if ((draw.flags & dlaa_bridge::RT_TERRAIN) != 0) terrain_triangles += triangles;

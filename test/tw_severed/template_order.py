@@ -66,7 +66,7 @@ def main():
     for name, text in parts.items():
       (folder / f"{name}.inc").write_text(text.replace(old, new) if name == part else text, encoding="utf-8", newline="\n")
     program = folder / "template_order.exe"
-    subprocess.run([options.clang, "--target=x86_64-pc-windows-msvc", "/nologo", "/std:c++20", "/EHsc", "/Od", "/MT", "/W3", f"/I{folder}", f"/I{options.root.resolve()}",
+    subprocess.run([options.clang, "--target=x86_64-pc-windows-msvc", "/nologo", "/std:c++20", "/EHsc", "/Od", "/MT", "/W3", "/DNOMINMAX", f"/I{folder}", f"/I{options.root.resolve()}",
                     str(HERE / "template_order.cpp"), f"/Fo{folder}\\", f"/Fe{program}"], check=True)
     print(form, flush=True)
     codes.append(subprocess.run([str(program)], timeout=60).returncode)
