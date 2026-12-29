@@ -1050,7 +1050,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                    "FSR (AMD FSR Frame Generation) and XeSS (XeSS-FG) run on any GPU and with any upscaler,\n"
                    "in the game's HDR10, scRGB or SDR.\n"
                    "XeSS needs 40 rendered frames a second, FSR 60 (30 on a Radeon RX 9000 with Windows 11).\n"
-                   "FSR on an AMD card: cap the frame rate in AMD's driver, a little under half your screen's rate.\n"
+                   "FSR: turn V-Sync on, or keep the rendered frames a little under half your screen's rate: on NVIDIA with\n"
+                   "Frame Rate Limit, on AMD with Radeon Chill in the game's own profile (Min and Max the same), not for all programs.\n"
                    "DLSS needs NVIDIA. Needs their files next to renodx-tw-dlaa64.exe.",
         .labels = {"Auto", "DLSS", "FSR", "XeSS"},
         .is_visible = frame_generation,
