@@ -875,7 +875,7 @@ static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
 static const uint TABLE_CLOTH = 0x02u;  // in the main structure: awnings, tents and banners (TableCloth), solids besides, for rt_seen_cloth.hlsl's ray
-// In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
+// In the smoke's own TLAS beside it: the sprite soldiers and the far trees without baked cards, which only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
 static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;
 // Grass's instances (0x08 placed and shown, 0x10 the swaying grass's cluster BLAS, 0x20 the still copies of what sways there)
@@ -894,6 +894,9 @@ static const uint GRASS_STILL = 0x28u;
 // meets the solids meets them, alpha-tested; the rays that cull alpha tests ask them apart (OccludedSolid).
 static const uint CUT_OUTS = 0x40u;
 static const uint SOLIDS = 0x01u;  // the flat soldiers' boxes among them
+// A far tree's three still cards (rt_place CARD_INSTANCE): every ray that meets solids meets them, their micromaps decide. Only a ray that looks
+// for the solid shape a pixel shows leaves them out: the game draws one card turned to the camera there, these stand elsewhere.
+static const uint CARDS = 0x80u;
 // Metres: grass's share of the ambient's rays (the AO's and PT AO's). LAB_GRASS_AMBIENT_RANGE=<metres> (tests only, a lab
 // helper's RENODX_TW_CONTROL_DEFINES): NR11's truth for the screen AO, which sees grass at its real size (R-2354).
 #if defined(LAB_GRASS_AMBIENT_RANGE)
@@ -1089,11 +1092,15 @@ bool OccludedSolid(float3 origin, float3 direction, float range, float t_min = 0
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   query.Proceed();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS, t_min);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS | CARDS, t_min);
 }
 
 // The rays of the Light Bounce, the paths and the reflections: the nearest pass, by the micromaps' four states whatever Fast Leaf Shadows says.
 #define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, RAY_FLAG_NONE, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE)
+// The same among `instances` alone.
+#define TRACE_SURFACE_OF(query, ray, instances) TRACE_TESTED(query, RAY_FLAG_NONE, ray, RAY_FLAG_NONE, instances)
+// The surface the pixel itself shows, asked by a short ray across it: no far tree's cards.
+#define TRACE_SHOWN_SURFACE(query, ray) TRACE_SURFACE_OF(query, ray, NO_GRASS_SMOKE & ~CARDS)
 
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
 // found, the paths' and the reflections' (their validation, reuse, shift and final rays). src: Lin et al. 2022, "Generalized
@@ -1224,7 +1231,7 @@ SurfaceHit TraceSurface(RayDesc ray) {
     SURFACE_TAKE(hit, solid)
     ray.TMax = hit.ray_t;
   }
-  TRACE_NEAREST(cut_out, ray, CUT_OUTS)
+  TRACE_NEAREST(cut_out, ray, CUT_OUTS | CARDS)
   if (cut_out.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, cut_out)
   }

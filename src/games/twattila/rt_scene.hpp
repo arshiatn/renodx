@@ -94,6 +94,7 @@ constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 50.f;
 constexpr float LIGHT_BOUNCE_RANGE_MAX = 50.f;
 #endif
 constexpr float PATH_BOUNCES_DEFAULT = 1.f;
+constexpr float FAR_TREES_EVERY_RAY = 2.f;  // Far Trees in Ray Tracing, Attila's Far Tree Shadows: Off, Sun Only, this
 // Ray-Traced AO Range's default, metres: NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]. Before: 6 m.
 constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -529,6 +530,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sprite_shadows = sliders.sprite_shadows != 0.f,
       .sprite_every_ray = sliders.sprite_shadows == 2.f,
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
+#ifdef TWATTILA_HIT_MATERIALS
+      .far_tree_species = sliders.far_tree_shadows == FAR_TREES_EVERY_RAY,
+#endif
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
   // The cloth one looks at is lit from both its sides by its material, whether the sun also goes straight through it (coloured_shadows) or not
@@ -3777,6 +3781,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedFarTreeShadows",
           .binding = &sliders->far_tree_shadows,
+#ifdef TWATTILA_HIT_MATERIALS
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Far Trees in Ray Tracing",
+          .section = section,
+          .tooltip = "Distant trees cast shadows and show up in reflections and bounced light. Sun Only: shadows, faster.",
+          .labels = {"Off", "Sun Only", "Every Ray"},
+          .is_enabled = [sliders, aa] {
+            return feature_settings::Upscaling(*aa)
+                   && (sliders->sun_shadows != 0.f || sliders->ambient_occlusion != 0.f || sliders->light_bounce != 0.f || sliders->reflections != 0.f);
+          },
+#else
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
           .default_value = 0.f,
           .label = "Far Tree Shadows",
@@ -3784,6 +3800,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "The flat far trees cast ray-traced shadows too.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
+#endif
           .is_visible = [] { return internal::far_tree_shadows_installed; },
       },
       new renodx::utils::settings::Setting{

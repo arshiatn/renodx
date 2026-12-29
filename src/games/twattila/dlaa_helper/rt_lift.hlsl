@@ -38,7 +38,7 @@ float3 PixelLift(uint2 pixel, float4 position, DrawnFace face) {
   shown.Direction = -to_camera;
   shown.TMin = 0.f;
   shown.TMax = 4.f * offset;
-  TRACE_NEAREST(query, shown, NO_GRASS_SMOKE & ~LEAVES)
+  TRACE_NEAREST(query, shown, NO_GRASS_SMOKE & ~LEAVES & ~CARDS)
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return 0.f;  // a flat soldier's box is none: his number names no record
   const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
   if (((records[record].z >> 16) & (RECORD_THIN | RECORD_ENTRY)) != 0u) return 0.f;  // RECORD_ENTRY: its entry is not at its place in the TLAS

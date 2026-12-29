@@ -40,6 +40,8 @@ constexpr uint32_t VERTICES = 1u << 18;
 constexpr uint32_t CAPTURES = 1024;
 constexpr uint32_t JOBS = 16384;
 constexpr uint32_t FOREVER = 0xFFFFFF;
+// Behind the scratch's parts (rt_place ScratchCards): the cards placed and the largest one's radius.
+constexpr uint64_t CARDS_AT = (uint64_t{ENTRIES} * 13) + 32;
 // rt_place's sway_flags and the table's bits.
 constexpr uint32_t ONE_AT_A_PLACE = 4;
 constexpr uint32_t OWN_MOTION = 8;
@@ -184,10 +186,12 @@ struct Mesh {
   uint32_t record = 0;
   Box box;
   Rows build = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+  bool card = false;  // a far tree's cards: the top bit of its BLAS address
 };
 struct Draw {
   const Mesh* mesh = nullptr;
   std::vector<Rows> places;  // empty: drawn, its turn rested
+  std::vector<float> gone;   // a place each, or none: 1 - how much of it the game shows (its rows' 4th texel's w)
   uint32_t bits = DRAWN | WHOLE;
   uint32_t job_flags = 0;  // rt_place's PLACE_*
 };
@@ -270,7 +274,7 @@ class Card {
         std::memcpy(vertex_data_ + (size_t{next} * 16), mesh.build.data(), 48);
         next += 4;
         if (next > VERTICES) Need(E_FAIL, "vertices");
-        table_[mesh.record] = (blas_ != 0) ? blas_ : (uint64_t{mesh.record + 1} << 16);
+        table_[mesh.record] = ((blas_ != 0) ? blas_ : (uint64_t{mesh.record + 1} << 16)) | (mesh.card ? uint64_t{1} << 63 : 0);
       }
       Begin();
       for (size_t index = 0; index < count; ++index) {
@@ -297,8 +301,9 @@ class Card {
       if (draw.places.empty()) continue;
       const std::array<uint32_t, 8> job = {instances, static_cast<uint32_t>(draw.places.size()), instances * 4, draw.job_flags, draw.mesh->record};
       std::memcpy(job_data_ + (size_t{RECORDS} * 8) + (size_t{jobs} * 32), job.data(), 32);
-      for (const Rows& place : draw.places) {
-        std::memcpy(vertex_data_ + (size_t{instances} * 64), place.data(), 48);
+      for (size_t index = 0; index < draw.places.size(); ++index) {
+        std::memcpy(vertex_data_ + (size_t{instances} * 64), draw.places[index].data(), 48);
+        if (!draw.gone.empty()) std::memcpy(vertex_data_ + (size_t{instances} * 64) + 60, &draw.gone[index], 4);
         ++instances;
       }
       ++jobs;
@@ -341,6 +346,23 @@ class Card {
       std::memcpy(scene.data(), bytes.data(), bytes.size());
     }
     return scene;
+  }
+
+  // The counters and the table; the table's second halves, a word each; what rt_place says of the cards.
+  [[nodiscard]] std::vector<uint32_t> State() {
+    std::vector<uint32_t> words(4 + size_t{ENTRIES});
+    std::memcpy(words.data(), Read(state_.Get(), words.size() * 4).data(), words.size() * 4);
+    return words;
+  }
+  [[nodiscard]] std::vector<uint32_t> Checks() {
+    std::vector<uint32_t> words(size_t{ENTRIES} * 3);
+    std::memcpy(words.data(), Read(scratch_.Get(), words.size() * 4).data(), words.size() * 4);
+    return {words.begin() + (size_t{ENTRIES} * 2), words.end()};
+  }
+  [[nodiscard]] std::array<uint32_t, 2> Cards() {
+    std::array<uint32_t, 2> cards = {};
+    std::memcpy(cards.data(), Read(scratch_.Get(), CARDS_AT + sizeof(cards)).data() + CARDS_AT, sizeof(cards));
+    return cards;
   }
 
   [[nodiscard]] std::vector<uint8_t> Boxes(uint32_t records) { return Read(boxes_.Get(), uint64_t{records} * 32); }

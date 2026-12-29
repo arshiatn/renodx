@@ -79,6 +79,8 @@ static const uint NO_ROWS = 0xFFFFFFFFu;
 static const uint NO_TWIN = 0xFFFFFFFFu;
 static const uint DRAW_GRASS = 64u;  // dlaa_bridge.h RT_GRASS, in a draw's bridge flags
 static const uint DRAW_UNIT = 2048u;  // RT_UNIT
+static const uint PLACE_CARDS = 64u;  // rt_place.cs_6_5.hlsl: a fading tree's still copy stands or goes by its share, its swaying copy is left out
+static const uint SWAY_TREES_WHOLE = 128u;  // with PLACE_CARDS: the trees sway at any distance (rt_d3d12.hpp sways_whole), only their share is asked
 static const uint INDEX_FORMAT_8BIT = 1u;  // NVAPI's cluster index formats
 static const uint INDEX_FORMAT_32BIT = 4u;
 static const uint GEOMETRY_NO_DUPLICATE_ANYHIT = 1u << 30;  // and geometry flags
@@ -220,8 +222,11 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   bool left_out = false;
   if ((sway_flags & SWAY_CUT) != 0u && rows != NO_ROWS) {
     const float3 origin = PlacedAt(rows, instance);
-    left_out = !SwayTraced(origin, sway_view[0], sway_view[1], sway_view[2], sway_range, sway_flags)
-               || ((kind.z & DRAW_GRASS) != 0u && !InViewRange(origin, sway_view[2], grass_range));
+    const bool grass = (kind.z & DRAW_GRASS) != 0u;
+    left_out = ((grass || (sway_flags & SWAY_TREES_WHOLE) == 0u)
+                && !SwayTraced(origin, sway_view[0], sway_view[1], sway_view[2], sway_range, sway_flags))
+               || (grass && !InViewRange(origin, sway_view[2], grass_range))
+               || ((sway_flags & PLACE_CARDS) != 0u && !grass && asfloat(RowsWord(rows, instance, 60u)) > 0.f);
   } else if ((sway_flags & SWAY_CUT) != 0u && (sway_flags >> 16) != 0u && (kind.z & DRAW_UNIT) != 0u) {
     // A garbage corner says nothing about where he stands: he stays in, or one torn corner would take the whole soldier.
     const uint3 place = BuildCorner(draw.y + instance * block.x).xyz;

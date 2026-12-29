@@ -47,7 +47,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   ray.TMin = 0.f;
   ray.TMax = before + window;
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~CARDS, ray);
   while (query.Proceed()) {
     if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
   }

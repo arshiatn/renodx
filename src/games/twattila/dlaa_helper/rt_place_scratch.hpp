@@ -13,8 +13,9 @@ namespace twattila::dlaa_helper {
 
 // rt_place's dedupe scratch for `capacity` placed instances: a table entry's owner, an item's slot and an entry's check (12 bytes) and
 // their share of the groups' and blocks' 16 bytes (one a 64 and a 4096 items) under 13 bytes an entry, twice the capacity of them; a
-// block's rounding and the blocks' counter in 32.
-inline constexpr uint64_t PlaceScratchBytes(uint32_t capacity) { return 32 + (uint64_t{capacity} * 2 * 13); }
+// block's rounding and the blocks' counter in 32. Behind it the far trees' cards placed and their largest radius, 16 bytes (ScratchCards).
+inline constexpr uint64_t PlaceCardsOffset(uint32_t capacity) { return 32 + (uint64_t{capacity} * 2 * 13); }
+inline constexpr uint64_t PlaceScratchBytes(uint32_t capacity) { return PlaceCardsOffset(capacity) + 16; }
 
 // Both from the buffer's start, one behind the other with a UAV barrier between them: rt_place writes all it reads anew each request, and a
 // build expects nothing in its scratch (DirectX-Specs Raytracing.md:4110; a UAV barrier holds shaders and builds alike:
