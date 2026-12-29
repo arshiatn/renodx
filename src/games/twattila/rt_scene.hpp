@@ -3814,7 +3814,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Far Trees in Ray Tracing",
           .section = section,
-          .tooltip = "Distant trees cast shadows and show up in reflections and bounced light. Sun Only: shadows, faster.",
+          .tooltip = "Distant trees cast shadows and show up in reflections and bounced light. Sun Only: shadows, faster.\n"
+                     "Every Ray needs an NVIDIA RTX card; without one it works as Sun Only.",
           .labels = {"Off", "Sun Only", "Every Ray"},
           .is_enabled = [sliders, aa] {
             return feature_settings::Upscaling(*aa)
@@ -3997,7 +3998,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Grass Fades Out (Experimental)",
           .section = section,
           .tooltip = "Grass thins out over this last part of Grass Ray Tracing Range, so its shadows don't stop at a line.\n"
-                     "0 %: they do.",
+                     "0 %: the grass ends at a sharp line.",
           .min = 0.f,
           .max = 50.f,
           .format = "%.0f %%",
@@ -4372,7 +4373,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How many light paths teach the radiance cache each frame, as in RTX Remix.\n"
                      "Fewer: a little faster, bounced light follows changes later.\n"
-                     "Medium also saves a pass: it shows what they learned one frame later.",
+                     "Medium is faster again, and its changes show one frame later.",
           .labels = {"Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f && sliders->sharc_form == 0.f; },
       },

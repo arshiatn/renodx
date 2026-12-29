@@ -1810,7 +1810,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Keep Buildings, Trees and Ground Out of View (Experimental)",
           .section = section,
-          .tooltip = "Buildings, trees and hills behind the camera keep their shadows and reflections.\n"
+          .tooltip = "Buildings, trees and hills (in battles) behind the camera keep their shadows and reflections.\n"
                      "Off: they leave a few seconds after you look away, hills at once.\n"
                      "Needs Object Motion Vectors (Anti-Aliasing, More Options).",
           .is_enabled = [b] { return feature_settings::AaSettings(*b.aa).object_motion; },

@@ -2,6 +2,14 @@
 
 ## Next release: notes draft
 
+- New (64-bit): **Far Trees in Ray Tracing** has three choices: Off (default), Sun Only (their shadows, as before) and Every Ray: distant trees
+  show up in reflections and bounced light too. Every Ray needs an NVIDIA RTX card. (Not run in game.)
+- Changed (64-bit, off by default): **Keep Buildings, Trees and Ground Out of View (Experimental)**, the row's new name: in battles the hills
+  behind the camera keep their shadows and reflections too. (Not run in game.)
+- New (64-bit, always on with **Hit Materials**): rivers, lakes and seas dim and colour the light that passes through them on its way between
+  other things, so river beds and what stands over them are a little darker in bounced light. (Not run in game.)
+- Changed (64-bit): **Reflections in Path Tracing** at Shared Paths (the default) now also works with NVIDIA's denoiser (NRD), not only with
+  Ray Reconstruction. (Not run in game.)
 - New (64-bit, Experimental): **Grass Fades Out** (Ray Tracing; 0 to 50 %; default 0 %, off): grass thins out over the last part of **Grass Ray
   Tracing Range**, so its shadows do not stop at a line. Shown while that range is set. (Not run in game.)
 - Changed: **Smooth Banner Shadows** is gone: banners and other cloth shade themselves in ray-traced sun shadows as everything else does, as in

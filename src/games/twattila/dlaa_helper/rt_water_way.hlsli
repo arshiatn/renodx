@@ -15,7 +15,7 @@ struct Water {
 };
 
 // What the water leaves of the light that a place `height` under its sheet gets on the last `way` metres. The game's numbers mean the way there and
-// back, so a way takes it once, going down, and the way up takes none [FORCED by the game's two laws, aa_rr_guides.cs_5_0.hlsl BedShare; RTXPT's
+// back, so a way takes it once, going down, and the way up takes none [OURS: the game's two laws ask it, aa_rr_guides.cs_5_0.hlsl BedShare; RTXPT's
 // sigma means one way and is taken on each, PathTracerHandleHit.hlsli:239-247].
 float3 WaterLoss(Water water, float height, float way) {
   return (water.loss_way < 0.f) ? exp(-water.loss * way) : exp(-water.loss * height - water.loss_way * way);
