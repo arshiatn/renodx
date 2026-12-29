@@ -55,7 +55,7 @@
 // change does.
 namespace twattila::attila64_plugin {
 
-inline constexpr uint32_t VERSION = 5;
+inline constexpr uint32_t VERSION = 6;
 inline constexpr uint32_t OLDEST_VERSION = 1;  // the oldest block the add-on reads
 
 inline constexpr wchar_t MODULE_NAME[] = L"renodx_attila64.dll";
@@ -221,6 +221,19 @@ struct CameraCut {
   uint32_t thread = 0;  // the thread the update ran on: the one that draws
 };
 
+// One tile of the ground, in the order of the instances the game draws next (ground_tiles.hpp).
+struct GroundTile {
+  float row[12];  // the instance's 48 bytes
+  // The box of its mesh on the map, metres; without an end while the mesh has none.
+  float low_x;
+  float low_z;
+  float high_x;
+  float high_z;
+  uint32_t index_count;  // of its mesh's draw
+  uint32_t first_index;
+  uint32_t tile;  // the game's number of the tile: its other meshes have it too, each in a draw of its own
+};
+
 // The add-on's, immutable while published. Called from the game's threads; none may throw.
 struct Callbacks {
   uint32_t version = VERSION;  // VERSION the add-on was built with
@@ -240,6 +253,9 @@ struct Callbacks {
   // v5. ROW_CAMERA_CUT's jumps, called only when `bytes` covers it: on the thread that draws, before the draw calls of
   // the frame that shows the jump.
   void (*camera_cut)(const CameraCut& cut) noexcept = nullptr;
+  // v6. While SCALE_GROUND_TILES is not 0, called only when `bytes` covers it, on the thread that draws: the ground tiles
+  // the game draws next, and (nullptr, 0) after those draws. Valid between the two.
+  void (*ground_tiles)(const GroundTile* tiles, uint32_t count) noexcept = nullptr;
 };
 
 // core_wanted, per bit. The plugin tests each part's bit (`& CORE_BATTLE`, `& CORE_RENDER`) and ignores bits it does
@@ -367,7 +383,7 @@ inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // a soldier pack 
 inline constexpr uint32_t NOTICE_MODEL_TABLE_FULL = 1u << 1;  // models past the LOD table keep the game's distances
 inline constexpr uint32_t NOTICE_STEADY_MAP_SIZE = 1u << 2;   // Shadow Map Size Automatic wrote 4096 at this start
 
-// One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 27-30 are reserved
+// One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 28-30 are reserved
 // (neutral, bit clear): a later plugin reads a new scale without a v3, and an older add-on leaves it neutral. The
 // hooks test a scale's bit, never its value against their own neutral table.
 enum Scale : uint32_t {
@@ -387,6 +403,8 @@ enum Scale : uint32_t {
   SCALE_SOLDIER_PARTS = 25,
   // Metres around the main view in which soldiers count as in it (ROW_SOLDIERS_OUT_OF_VIEW); 0 = off.
   SCALE_SOLDIER_REACH = 26,
+  // Not 0: the ground's tiles are handed over (Callbacks::ground_tiles); a step of its own, Block::ground_status.
+  SCALE_GROUND_TILES = 27,
   // The LOD Caller Trace: not 0 for one frame = the grass draw counts its callers, one log line after it.
   SCALE_CALLER_TRACE = 31,
   SCALE_COUNT = 32
@@ -398,6 +416,7 @@ inline constexpr auto NEUTRAL_SCALES = [] {
   neutral[SCALE_OBJECT_LOD] = 0.0f;
   neutral[SCALE_SOLDIER_PARTS] = 0.0f;
   neutral[SCALE_SOLDIER_REACH] = 0.0f;
+  neutral[SCALE_GROUND_TILES] = 0.0f;
   neutral[SCALE_CALLER_TRACE] = 0.0f;
   return neutral;
 }();
@@ -420,6 +439,13 @@ inline constexpr std::array<std::pair<Row, uint32_t>, 7> ROW_SCALES = {{
     {ROW_SPRITES, SPRITE_SCALES},
     {ROW_SOLDIERS_OUT_OF_VIEW, 1u << SCALE_SOLDIER_REACH},
 }};
+
+// Block::ground_status.
+enum GroundStatus : uint32_t {
+  GROUND_NOT_THERE,
+  GROUND_READY,    // both hooks are in and the game's start has checked its code
+  GROUND_REFUSED,  // the game's code differs, or another program stands there
+};
 
 struct Block {
   uint32_t version = VERSION;
@@ -446,11 +472,14 @@ struct Block {
   std::atomic<uint32_t> engine_status = 0;       // the engine rows' lanes (above)
   // The add-on's, relaxed, stored only on a change; the hooks read them relaxed. The plugin's init stores NEUTRAL_SCALES.
   std::array<std::atomic<float>, SCALE_COUNT> scales = {};
+  // v6.
+  std::atomic<uint32_t> ground_status = GROUND_NOT_THERE;
 };
 
 // The bytes a block of a given version has (an older plugin's ends earlier; v1's where core_wanted starts).
 constexpr size_t BlockBytes(uint32_t version) {
-  if (version >= 2) return sizeof(Block);
+  if (version >= 6) return sizeof(Block);
+  if (version >= 2) return offsetof(Block, ground_status);
   return (version == 1) ? offsetof(Block, core_wanted) : 0;
 }
 
@@ -887,8 +916,8 @@ static_assert(offsetof(Callbacks, version) == 0);
 static_assert(offsetof(Callbacks, bytes) == 4);
 // The block is shared only inside the 64-bit game; 32-bit builds include this header for PassMeasure / PassAction (v1 is
 // 36 bytes there and the pointers shrink).
-static_assert(sizeof(void*) != 8 || (BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && sizeof(Block) == 216),
-              "v1: 40 bytes, v2: 216 bytes in the 64-bit build");
+static_assert(sizeof(void*) != 8 || (BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && BlockBytes(6) == 224),
+              "v1: 40 bytes, v2: 216, v6: 224 in the 64-bit build");
 static_assert(sizeof(void*) != 8
               || (offsetof(Block, core_wanted) == 40 && offsetof(Block, rows_tried) == 44
                   && offsetof(Block, core_status) == 48 && offsetof(Block, tweaks_status) == 56
@@ -904,7 +933,8 @@ static_assert(sizeof(void*) != 8
 static_assert(sizeof(void*) != 8 || (offsetof(Callbacks, before_pack) == 8 && offsetof(Callbacks, pass_begin) == 16
                                      && offsetof(Callbacks, pass_end) == 24 && offsetof(Callbacks, light_row) == 32
                                      && offsetof(Callbacks, soldier_moves) == 40 && offsetof(Callbacks, camera_cut) == 48
-                                     && sizeof(Callbacks) == 56));
+                                     && offsetof(Callbacks, ground_tiles) == 56 && sizeof(Callbacks) == 64));
+static_assert(std::is_standard_layout_v<GroundTile> && sizeof(GroundTile) == 76);
 static_assert(std::is_standard_layout_v<CameraCut> && offsetof(CameraCut, place) == 4 && offsetof(CameraCut, target) == 16
               && offsetof(CameraCut, thread) == 28 && sizeof(CameraCut) == 32);
 static_assert(std::is_standard_layout_v<LightIdRow> && std::is_standard_layout_v<LightLogHeader>);

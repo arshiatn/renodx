@@ -345,6 +345,8 @@ DetailPoolStart billboard_pool_start;
 // The early soldier sort's two sites as its hooks left them (early_sort.hpp), for the game-start compare.
 AppliedSite scene_update_site;
 AppliedSite node_free_site;
+AppliedSite ground_plain_site;
+AppliedSite ground_custom_site;
 // The picking lists' site the same way (pack_window.hpp).
 AppliedSite scene_views_site;
 
@@ -2112,6 +2114,32 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           std::memory_order_relaxed);
     }
   }
+  // The ground's tiles (ground_tiles.hpp): both hooks or nothing works, either alone only passes on. The game's first start
+  // turns them on.
+  {
+    Refusal refusal = CheckSite(ground_tiles::PLAIN_SITE, FOREIGN).refusal;
+    if (refusal == REFUSAL_NONE) {
+      refusal = CheckSite(ground_tiles::CUSTOM_SITE, FOREIGN).refusal;
+    }
+    if (refusal == REFUSAL_NONE && !ground_tiles::CheckGameCode(*api)) {
+      refusal = REFUSAL_DIFFERS;
+    }
+    if (refusal == REFUSAL_NONE) {
+      refusal = apply_hook(ground_tiles::PLAIN_SITE, reinterpret_cast<void*>(&GroundDrawEntry<false>), &ground_plain_site);
+      ground_tiles::state.plain = reinterpret_cast<ground_tiles::DrawFn>(ground_plain_site.original);
+    }
+    if (refusal == REFUSAL_NONE) {
+      refusal = apply_hook(ground_tiles::CUSTOM_SITE, reinterpret_cast<void*>(&GroundDrawEntry<true>), &ground_custom_site);
+      ground_tiles::state.custom = reinterpret_cast<ground_tiles::DrawFn>(ground_custom_site.original);
+    }
+    if (refusal != REFUSAL_NONE) {
+      block.ground_status.store(GROUND_REFUSED, std::memory_order_relaxed);
+      loader->log("renodx_attila64: ground tiles: not used (%s)", REFUSAL_WORDS[refusal]);
+    } else {
+      loader->log("renodx_attila64: ground tiles: sites %#x, %#x: applied", ground_tiles::PLAIN, ground_tiles::CUSTOM);
+      ground_tiles::state.start_pending.store(true, std::memory_order_relaxed);
+    }
+  }
   // The picking lists (pack_window.hpp), a piece of its own behind the bone flush row, whose hook takes a flagged pack's
   // last part: with an empty picking list behind it the game would never end such a pack. Its hook leaves the word alone
   // until the game's start has checked that row's code.
@@ -3312,6 +3340,19 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                       ? "renodx_attila64: early soldier sort: on"
                       : "renodx_attila64: early soldier sort: check only (the game starts the sort, both places counted)");
       early_sort::state.mode.store(mode, std::memory_order_release);
+    }
+  }
+  // The ground's tiles by the same rule, at the first start only.
+  if (ground_tiles::state.start_pending.exchange(false, std::memory_order_relaxed)) {
+    const bool ours = SiteUnchanged(ground_tiles::PLAIN_SITE, ground_plain_site)
+                      && SiteUnchanged(ground_tiles::CUSTOM_SITE, ground_custom_site);
+    if (ours && ground_tiles::CheckGameCode(*loader)) {
+      ground_tiles::state.on.store(true, std::memory_order_release);
+      block.ground_status.store(GROUND_READY, std::memory_order_release);
+      loader->log("renodx_attila64: ground tiles: ready");
+    } else {
+      block.ground_status.store(GROUND_REFUSED, std::memory_order_release);
+      loader->log("renodx_attila64: ground tiles: off (the game's code or a site changed after we patched it)");
     }
   }
   // The unit copy row by the same rule, at the first start only (it takes init's result; a later start changes

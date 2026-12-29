@@ -136,6 +136,7 @@ int wmain(int argc, wchar_t** argv) {
                                std::span<const battle_step::CodeRange>(steady_shadows::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldiers_out_of_view::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(ground_tiles::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(pack_window::SCENE_VIEWS_CODE),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
@@ -1094,6 +1095,16 @@ int wmain(int argc, wchar_t** argv) {
       Expect(std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN)) == 0,
              "early soldier sort: a site's window is the file's");
     }
+    for (const Site& site : {ground_tiles::PLAIN_SITE, ground_tiles::CUSTOM_SITE}) {
+      Expect(std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN)) == 0,
+             "ground tiles: a site's window is the file's");
+    }
+    for (const battle_step::CodeRange& range : ground_tiles::CODE_RANGES) {
+      Expect(battle_step::Fnv1a<uint64_t>(at(range.address), range.length) == range.hash, "ground tiles: the code is the file's");
+    }
+    // The one call of the custom tiles' function, and one of the plain tiles'.
+    Expect(calls(0x32ecbbe, ground_tiles::CUSTOM), "ground tiles: the custom draw's caller");
+    Expect(calls(0x32ec45c, ground_tiles::PLAIN), "ground tiles: a caller of the plain draw");
     const Site& scene_views = pack_window::SCENE_VIEWS_SITE;
     Expect(std::memcmp(at(scene_views.address - SITE_MARGIN), scene_views.window.data(),
                        scene_views.length + (2 * SITE_MARGIN)) == 0

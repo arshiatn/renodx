@@ -674,10 +674,11 @@ int wmain(int argc, wchar_t** argv) {
 
   // Block v2's size, and the per-site tables: one label per site, each label with its own hook (a swapped pair would
   // put a hook with another signature at a game site).
-  Expect(VERSION == 5 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && BlockBytes(3) == 216
-             && BlockBytes(4) == 216 && BlockBytes(5) == 216 && sizeof(Block) == 216
-             && offsetof(Callbacks, soldier_moves) == 40 && offsetof(Callbacks, camera_cut) == 48 && sizeof(Callbacks) == 56,
-         "block: v1 is 40 bytes, v2 to v5 216; v3's Callbacks 40, v4's 48, v5's 56");
+  Expect(VERSION == 6 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && BlockBytes(3) == 216
+             && BlockBytes(4) == 216 && BlockBytes(5) == 216 && BlockBytes(6) == 224 && sizeof(Block) == 224
+             && offsetof(Block, ground_status) == 216 && offsetof(Callbacks, ground_tiles) == 56
+             && offsetof(Callbacks, soldier_moves) == 40 && offsetof(Callbacks, camera_cut) == 48 && sizeof(Callbacks) == 64,
+         "block: v1 is 40 bytes, v2 to v5 216, v6 224; v3's Callbacks 40, v4's 48, v5's 56, v6's 64");
   {
     bool labels_ok = true;
     for (size_t index = 0; index < SITES.size(); ++index) {

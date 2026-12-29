@@ -8,7 +8,7 @@
 # it into the loader's plugins folder under exactly this name.
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test, node_clears_test and soldier_pool_test with the DLL, battle_core_test, model_lods_test,
-# trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test,
+# trampoline_test, ground_tiles_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test,
 # camera_cut_test and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
@@ -188,7 +188,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'camera_cut_test', 'soldier_id_test',
-                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'steady_shadows_test', 'soldiers_out_of_view_test', 'early_sort_test', 'pack_rows_test', 'pack_window_test', 'path_count_test',
+                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'steady_shadows_test', 'soldiers_out_of_view_test', 'ground_tiles_test', 'early_sort_test', 'pack_rows_test', 'pack_window_test', 'path_count_test',
                         'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
@@ -247,6 +247,8 @@ $failures += $LASTEXITCODE
 $failures += $LASTEXITCODE
 # The plugin's own trampoline for a site inside a function, on test beds that hold every register and flag.
 & "$TestOut\trampoline_test.exe"
+$failures += $LASTEXITCODE
+& "$TestOut\ground_tiles_test.exe"
 $failures += $LASTEXITCODE
 # The parallel effects row: the loader's guards and the walk hook, on fake hooks and a fake effect table.
 & "$TestOut\effect_guard_test.exe"
