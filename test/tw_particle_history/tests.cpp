@@ -36,10 +36,10 @@
 //     CONTROL (must fail): the edges drawn after it is gone, as the finalize callback drew them. A draw another hook bypasses:
 //     the game's state is back, nothing drawn.
 // 15. VFX Brightness by the effect's picture (effect_sheets.hpp's callback and events): the lists at the pixel stage's b7 between a lit
-//     particle draw's callback and its finalize, read back, are the ones the arrays were made with (H1 to H12, TestSheets); H13 the
+//     particle draw's callback and its finalize, read back, are the ones the arrays were made with (H1 to H12, H14, TestSheets); H13 the
 //     same beside Half and Quarter with Full-Resolution Particle Edges, whose second draw reads them too. CONTROL: taken off before it.
 //     NVIDIA room: looked (RTXPT-Assets, RTXDI-Assets, NRD-Sample's, Khronos' glTF-Sample-Assets), none fits: this sorts pictures, it
-//     lights nothing. --sheets: part 15's H1 to H12 alone.
+//     lights nothing. --sheets: part 15 without H13 alone.
 // 16 to 18: small cards (sparks, rain, far flames) at full size and the layer laid back by its true ratio, with the game's lit particle
 //     shaders as the add-on builds them (vfx00, vfx01) and with every output of the game's geometry shader. NVIDIA rooms looked at:
 //     OpacityMapping and Particle Upsampling (SDK 11 / GameWorks) show the method but hold no finished picture; the truth here is the
@@ -51,7 +51,7 @@
 // 17. 221 x 125 of 336 x 190: d the layer's depth by the CPU's model; r smoke in a straight ramp within .1 render pixel of Full's place;
 //     s the same smoothed, a still picture the same to the bit; e the soft edge against a slanted wall within .25.
 // 18. a: a shader not in the list, no picture bound, no target for the marks: every card in the layer, the picture as without small cards.
-//     b: a second particle draw in a frame: nothing of either lost, one log line. The game's bindings after each marking draw as before (all rows).
+//     b: a second particle draw in a frame: nothing of either lost, one log line. c: the game's bindings after each marking draw of 16 to 18 as before.
 // --cards: 16 to 18 alone. --lit <folder>: the csos there in the place of the built ones; --wrong-slots: vfx01 asked at vfx00's slots (planted faults).
 // --time: on the hardware GPU at 4K, the passes' time (median of 60 frames).
 #include <windows.h>
@@ -1187,13 +1187,15 @@ static std::array<size_t, 3> LayerDepthRight(const std::vector<float>& depth, in
     for (int x = 0; x < layer_width; ++x) {
       const int first_x = static_cast<int>(std::floor(static_cast<double>(x) * width / layer_width + 0.5));
       const int first_y = static_cast<int>(std::floor(static_cast<double>(y) * height / layer_height + 0.5));
+      const int last_x = static_cast<int>(std::floor(static_cast<double>(x + 1) * width / layer_width + 0.5)) - 1;
+      const int last_y = static_cast<int>(std::floor(static_cast<double>(y + 1) * height / layer_height + 0.5)) - 1;
       const float made = layer_depth[static_cast<size_t>(y) * layer_stride + x][0];
       float farthest = -1.f;
       float chosen = 0.f;
       float made_distance = -1.f;
       for (int tap = 0; tap < scale * scale; ++tap) {
-        const int px = std::min(first_x + tap % scale, width - 1);
-        const int py = std::min(first_y + tap / scale, height - 1);
+        const int px = std::min(first_x + tap % scale, last_x);
+        const int py = std::min(first_y + tap / scale, last_y);
         const float d = depth[static_cast<size_t>(py) * stride + px];
         const float w = d / DEPTH_B - DEPTH_A / DEPTH_B;
         const float across = ((static_cast<float>(px) + 0.5f) * (1.f / static_cast<float>(width)) * 2.f - 1.f) / a / w;
@@ -1605,6 +1607,7 @@ static void TestSheets() {
   const SheetOrder battle = {.sparks = {1}, .haze = {7}};
   const SheetOrder campaign = {.sparks = {1}, .haze = {10}};
   const uint32_t& answers = sheets::internal::state.answers;
+  draw_right(PicturesView(keep(&campaign)).Get(), campaign);  // the first draw on a device makes the lists' buffers, which counts too
 
   // H1. Asked once; sliders equal: never, b7 as it was.
   {
@@ -1650,23 +1653,30 @@ static void TestSheets() {
   }
   // H3. The same by a deferred context, whose list is recorded before the first draw and run after it.
   {
+    bool ok = true;
     auto* const source = keep(&campaign);
-    auto* const pictures = keep(nullptr);
-    const auto view = PicturesView(pictures);
-    mock::CommandList deferred;
-    deferred.owner = &owner;
-    REQUIRE(SUCCEEDED(device->CreateDeferredContext(0, deferred.native.GetAddressOf())));
-    FinishedList finished;
-    finished.owner = &owner;
-    sheets::internal::OnCopyTexture(&deferred, {}, 0, nullptr, {reinterpret_cast<uint64_t>(pictures)}, 0, nullptr, {});
-    deferred.native->CopyResource(pictures, source);
-    REQUIRE(SUCCEEDED(deferred.native->FinishCommandList(FALSE, finished.list.GetAddressOf())));
-    sheets::internal::OnExecuteList(&finished, &deferred);
-    const bool empty = draw_right(view.Get(), nothing);
-    sheets::internal::OnExecuteList(&commands, &finished);
-    context->ExecuteCommandList(finished.list.Get(), TRUE);
-    const bool right = draw_right(view.Get(), campaign);
-    say(3, empty && right && sheets::internal::list_writes.resources.empty(), "a deferred context's write counts when its list runs");
+    for (const bool copied : {true, false}) {
+      auto* const pictures = keep(nullptr);
+      const auto view = PicturesView(pictures);
+      mock::CommandList deferred;
+      deferred.owner = &owner;
+      REQUIRE(SUCCEEDED(device->CreateDeferredContext(0, deferred.native.GetAddressOf())));
+      FinishedList finished;
+      finished.owner = &owner;
+      if (copied) {
+        sheets::internal::OnCopyTexture(&deferred, {}, 0, nullptr, {reinterpret_cast<uint64_t>(pictures)}, 0, nullptr, {});
+      } else {
+        sheets::internal::OnUpdateTextureCommand(&deferred, {}, {reinterpret_cast<uint64_t>(pictures)}, 0, nullptr);
+      }
+      deferred.native->CopyResource(pictures, source);
+      REQUIRE(SUCCEEDED(deferred.native->FinishCommandList(FALSE, finished.list.GetAddressOf())));
+      sheets::internal::OnExecuteList(&finished, &deferred);
+      ok = ok && draw_right(view.Get(), nothing);
+      sheets::internal::OnExecuteList(&commands, &finished);
+      context->ExecuteCommandList(finished.list.Get(), TRUE);
+      ok = ok && draw_right(view.Get(), campaign) && sheets::internal::list_writes.resources.empty();
+    }
+    say(3, ok, "a deferred context's copy and its update count when their list runs");
   }
   // H4. Another array, the first again; one freed and a new one in its place.
   {
@@ -1822,6 +1832,19 @@ static void TestSheets() {
     const bool held = BoundPixelConstants(7) != nullptr;
     finish(result, &command, false);
     say(12, held && !BoundPixelConstants(7), "b7 is empty after a draw that a later hook left out");
+  }
+  // H14. The game's device goes: nothing of it stays, and a view asked before is asked again.
+  {
+    auto* const pictures = keep(&campaign);
+    const auto view = PicturesView(pictures);
+    const bool first = draw_right(view.Get(), campaign);
+    sheets::internal::list_writes.resources[&commands] = {pictures};
+    const uint32_t before = answers;
+    sheets::OnDestroyDevice(&owner);
+    const bool gone = !sheets::internal::state.device && !sheets::internal::state.constants && sheets::internal::read_array.load() == nullptr
+                      && sheets::internal::list_writes.resources.empty();
+    const bool again = draw_right(view.Get(), campaign);
+    say(14, first && gone && again && answers == before + 2, "after the device went nothing of it is kept, and the next draw asks again");
   }
   context->ClearState();
 }
@@ -2041,7 +2064,9 @@ static UINT SetCards(CardRig* cards, std::span<const Card> drawn, ID3D11RenderTa
 }
 
 // The lit particle draw of `drawn` through the layer's callback: whether the marking left every binding the draw needs as it was.
-static bool DrawCards(CardRig* cards, std::span<const Card> drawn) {
+static bool bindings_kept = true;  // row 18c: over every card draw of the run
+
+static void DrawCards(CardRig* cards, std::span<const Card> drawn) {
   static renodx::utils::state::internal::CommandListState<reshade::api::device_api::d3d11> bound;
   static renodx::utils::pipeline::PipelineInfo writer;
   writer.shader_details.assign(1, {.shader_hash = cards->bound_hash, .stage = reshade::api::pipeline_stage::pixel_shader});
@@ -2061,21 +2086,21 @@ static bool DrawCards(CardRig* cards, std::span<const Card> drawn) {
   ComPtr<ID3D11DepthStencilState> depth_state;
   UINT reference = 1;
   context->OMGetDepthStencilState(depth_state.GetAddressOf(), &reference);
-  const bool kept = pixel_shader == cards->lit_ps && view == cards->normals && sampler == cards->other_sampler && depth_state == cards->rig.depth_test
-                    && reference == 0 && BoundPixelConstants(particle_history::CONSTANTS_SLOT + 1) == cards->rig.quad
-                    && BoundPixelConstants(particle_history::CONSTANTS_SLOT + 2) == cards->rig.quad;
+  bindings_kept = bindings_kept && pixel_shader == cards->lit_ps && view == cards->normals && sampler == cards->other_sampler
+                  && depth_state == cards->rig.depth_test && reference == 0
+                  && BoundPixelConstants(particle_history::CONSTANTS_SLOT + 1) == cards->rig.quad
+                  && BoundPixelConstants(particle_history::CONSTANTS_SLOT + 2) == cards->rig.quad;
   context->Draw(vertices, 0);
   if (result.post_callback != nullptr) result.post_callback(command, nullptr);
   if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
   CheckGameState(cards->rig, cards->blend.Get());
-  return kept;
 }
 
 static std::vector<Float4> CardFrame(CardRig* cards, float resolution, std::span<const Card> drawn, std::span<const Card> later = {}) {
   layer::half_resolution_row = resolution;
   return FrameOf(&cards->rig, [&] {
-    CHECK(DrawCards(cards, drawn));
-    if (!later.empty()) CHECK(DrawCards(cards, later));
+    DrawCards(cards, drawn);
+    if (!later.empty()) DrawCards(cards, later);
   });
 }
 
@@ -2219,7 +2244,8 @@ static void TestSmallCards(const LitBuild& build) {
         } else if (edges && tilted_edge[pixel] == 0) {
           constexpr std::array<float, 3> STEP = {1.f / 64.f, 1.f / 64.f, 1.f / 32.f};  // R11G11B10's mantissas
           for (int channel = 0; channel < 3; ++channel) {
-            worst = std::max(worst, std::abs(picture[pixel][channel] - full[pixel][channel]) / (STEP[channel] * std::max(full[pixel][channel], 0.05f)));
+            const float apart = std::abs(picture[pixel][channel] - full[pixel][channel]) / (STEP[channel] * std::max(full[pixel][channel], 0.05f));
+            worst = std::isfinite(apart) ? std::max(worst, apart) : 1e9f;
           }
           ++compared;
         }
@@ -2229,7 +2255,7 @@ static void TestSmallCards(const LitBuild& build) {
     Say("16a", small_apart[0] == 0 && small_apart[1] == 0,
         where + std::to_string(wanted) + " pixels of small cards, " + std::to_string(small_apart[0]) + " / " + std::to_string(small_apart[1])
             + " of them not Full's to the bit (edges off / on)");
-    Say("16b", worst <= 1.f, where + "the other " + std::to_string(compared) + " pixels at most " + std::to_string(worst) + " R11G11B10 steps from Full");
+    Say("16b", worst <= 1.f && compared > 0, where + "the other " + std::to_string(compared) + " pixels at most " + std::to_string(worst) + " R11G11B10 steps from Full");
     Say("16c", missing == 0 && extra == 0, where + "marks: " + std::to_string(missing) + " missing, " + std::to_string(extra) + " too many");
     // The big smoke alone: as without small cards at all.
     layer::edges_row = 0.f;
@@ -2260,15 +2286,21 @@ static void TestTrueRatio(const LitBuild& build) {
   // How far the smoke lies from where Full has it, in render pixels: the light is a straight ramp along `axis`.
   const auto shift = [&](const std::vector<Float4>& picture, const std::vector<Float4>& full, int axis, int border) {
     float worst = 0.f;
+    int sloped = 0;
     for (int y = border; y < HEIGHT - border; ++y) {
       for (int x = border; x < WIDTH - border; ++x) {
         const size_t index = static_cast<size_t>(y) * DISPLAY_WIDTH + x;
         const size_t step = axis == 0 ? 1 : DISPLAY_WIDTH;
         const float slope = 0.5f * (full[index + step][0] - full[index - step][0]);
-        worst = std::max(worst, std::abs(picture[index][0] - full[index][0]) / slope);
+        const float apart = std::abs(picture[index][0] - full[index][0]);
+        if (!std::isfinite(apart)) return 1e9f;
+        sloped += (slope != 0.f) ? 1 : 0;
+        if (apart > 0.f) worst = std::max(worst, apart / std::abs(slope));
       }
     }
-    return worst;
+    if (4 * sloped > (WIDTH - 2 * border) * (HEIGHT - 2 * border)) return worst;
+    std::printf("17. only %d pixels have a slope: nothing to compare\n", sloped);
+    return 1e9f;
   };
   const auto black_rig = [&](const std::vector<float>& depth) {
     auto cards = MakeCardRig(build, DISPLAY_WIDTH, DISPLAY_HEIGHT, WIDTH, HEIGHT, depth);
@@ -2399,6 +2431,7 @@ static void TestCards() {
   for (const LitBuild& build : builds) TestSmallCards(build);
   TestTrueRatio(builds[0]);
   TestSmallCardsWiring(builds[0]);
+  Say("18c", bindings_kept, "the game's shader, view, sampler, depth state and constants as they were at every card draw");
   layer::half_resolution_row = 0.f;
   UseSmallCards(false);
   context->ClearState();

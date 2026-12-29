@@ -90,7 +90,8 @@ inline ID3D11Buffer* Sheets(ID3D11DeviceContext* native, ID3D11ShaderResourceVie
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (state.device != device) {
-    state = {.device = device, .answers = state.answers};
+    // Counted on: no view of before stands for the new, still empty lists.
+    state = {.device = device, .answers = state.answers + 1};
     const D3D11_BUFFER_DESC found = {
         .ByteWidth = LIST_BYTES,
         .Usage = D3D11_USAGE_DEFAULT,
@@ -157,7 +158,9 @@ constexpr auto OnParticleDraw = []<typename T, typename Context>(Context& comman
   // leaves the draw out.
   return {.finalize_callback = [](Context& drawn, const void*) {
     ID3D11Buffer* const none = nullptr;
-    if (const auto drawn_native = ImmediateContext(drawn.cmd_list)) drawn_native->PSSetConstantBuffers(SLOT, 1, &none);
+    if (const auto drawn_native = ImmediateContext(drawn.cmd_list)) {
+      drawn_native->PSSetConstantBuffers(SLOT, 1, &none);
+    }
   }};
 };
 

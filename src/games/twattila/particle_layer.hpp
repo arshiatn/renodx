@@ -223,7 +223,7 @@ inline ID3D11BlendState* LayerBlend(ID3D11Device* device, ID3D11BlendState* game
 // The game's particle depth state `game` for the pixels at full size, made once: its own at stencil 1 alone, or (`mark`) setting
 // stencil 1 where it passes and writing no depth. Null: one with its own stencil test (those draws stay at full size).
 inline ID3D11DepthStencilState* EdgeState(ID3D11Device* device, ID3D11DepthStencilState* game, bool mark) {
-  auto& states = mark ? runtime.objects.mark_states : runtime.objects.edge_states;
+  auto& states = (mark ? runtime.objects.mark_states : runtime.objects.edge_states);
   if (const auto known = std::ranges::find(states, game, [](const auto& entry) { return entry.first.Get(); }); known != states.end()) {
     return known->second.Get();
   }
@@ -237,8 +237,8 @@ inline ID3D11DepthStencilState* EdgeState(ID3D11Device* device, ID3D11DepthStenc
                                                         .StencilPassOp = D3D11_STENCIL_OP_REPLACE, .StencilFunc = D3D11_COMPARISON_ALWAYS};
     desc.StencilEnable = TRUE;
     desc.StencilReadMask = 0xFF;
-    desc.StencilWriteMask = mark ? 0xFF : 0;
-    desc.FrontFace = mark ? STENCIL_SET : STENCIL_EQUAL;
+    desc.StencilWriteMask = (mark ? 0xFF : 0);
+    desc.FrontFace = (mark ? STENCIL_SET : STENCIL_EQUAL);
     desc.BackFace = desc.FrontFace;
     if (mark) desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
     device->CreateDepthStencilState(&desc, edge.GetAddressOf());
@@ -497,12 +497,10 @@ inline bool Open(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11Render
 // The command's own draw once more, with what is bound now.
 template <typename Context>
 void DrawAgain(ID3D11DeviceContext* native, const Context& command) {
-  const auto& arguments = command.arguments;
-  if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
-    native->DrawIndexedInstanced(arguments.index_count, arguments.instance_count, arguments.first_index, arguments.vertex_offset,
-                                 arguments.first_instance);
-  } else if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawArguments>) {
-    native->DrawInstanced(arguments.vertex_count, arguments.instance_count, arguments.first_vertex, arguments.first_instance);
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    frame_history::DrawAgain(native, command.arguments);
   }
 }
 
@@ -598,7 +596,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
   const bool float_depth = scene_depth_desc.Format == DXGI_FORMAT_D32_FLOAT || scene_depth_desc.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
   DXGI_FORMAT edges_format = DXGI_FORMAT_UNKNOWN;
   if (runtime.edges || !runtime.pictures.empty()) {
-    edges_format = float_depth ? DXGI_FORMAT_D32_FLOAT_S8X24_UINT : DXGI_FORMAT_D24_UNORM_S8_UINT;
+    edges_format = (float_depth ? DXGI_FORMAT_D32_FLOAT_S8X24_UINT : DXGI_FORMAT_D24_UNORM_S8_UINT);
   }
   if (!Prepare(device.Get(), light_desc, edges_format)) {
     runtime.refused_frame = runtime.frame;
@@ -607,7 +605,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
   ComPtr<ID3D11DepthStencilState> depth_state;
   UINT stencil_ref = 0;
   native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_ref);
-  ID3D11DepthStencilState* edge_state = (runtime.objects.edges_target != nullptr) ? EdgeState(device.Get(), depth_state.Get(), false) : nullptr;
+  ID3D11DepthStencilState* edge_state = ((runtime.objects.edges_target != nullptr) ? EdgeState(device.Get(), depth_state.Get(), false) : nullptr);
   if (runtime.objects.edges_target != nullptr && edge_state == nullptr) {
     runtime.refused_frame = runtime.frame;
     return {};
@@ -640,9 +638,9 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
         native->PSGetConstantBuffers(slots->constants, 1, emitters[1].GetAddressOf());
       }
     }
-    ID3D11DepthStencilState* mark_state = pictures ? EdgeState(device.Get(), depth_state.Get(), true) : nullptr;
+    ID3D11DepthStencilState* mark_state = (pictures ? EdgeState(device.Get(), depth_state.Get(), true) : nullptr);
     const bool small_cards = pictures && sampler && emitters[0] && emitters[1] && objects.small_shader && mark_state != nullptr;
-    const float small_level = small_cards ? SMALL_CARD_LEVEL[runtime.scale > particle_history::LAYER_SCALE ? 1 : 0] : NO_SMALL_CARDS;
+    const float small_level = (small_cards ? SMALL_CARD_LEVEL[(runtime.scale > particle_history::LAYER_SCALE) ? 1 : 0] : NO_SMALL_CARDS);
     if (!Open(native, device.Get(), targets[0].Get(), scene_depth.Get(), camera.Get(), game.viewports[0], small_level)) {
       runtime.refused_frame = runtime.frame;
       return {};
@@ -675,7 +673,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
   game.sample_mask = sample_mask;
   game.depth_state = depth_state;
   game.stencil_ref = stencil_ref;
-  game.edge_state = runtime.full_size_open ? edge_state : nullptr;
+  game.edge_state = (runtime.full_size_open ? edge_state : nullptr);
   if (game.edge_state && cover_source.blend != nullptr) {
     game.cover_blend = cover_source.blend(native, game_blend.Get(),
                                           renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader,

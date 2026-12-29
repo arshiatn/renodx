@@ -8,7 +8,7 @@
 
 // Attila's vfx00 / vfx01 controls (twattila/shared.h): VFX Brightness (Flame, Dust, Clouds & Smoke) as Attila's row, the
 // rest at the game's look (1 is the stock shader's). The pictures glow_cells_a and flame_cells_v1 (told by their content,
-// twattila/effect_sheets.hlsli) keep the game's brightness, as in Attila's snow and weather rows.
+// twattila/effect_sheets.hlsli) keep the game's brightness; Attila has a slider for each of them.
 #define VfxBaseBrightness       SI.vfxbasebrightness
 #define VfxWeatherBrightness    1.0f
 #define VfxSnowBrightness       1.0f

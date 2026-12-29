@@ -12,7 +12,8 @@
 // gDynamicResLevel; ParticleLargeBinCullingCS.hlsl:63-64 TextureLevel = log2(texels) - log2(pixels)].
 #include "./particle_layer.h"
 
-// The level of `pictures` a card is read at, by the change of its coordinates across a pixel; over 0: more texels than pixels
+// The level of `pictures` that fits a card, without the sampler's own bias (Microsoft's MipBias stands apart too), by the change of
+// its coordinates across a pixel; over 0: more texels than pixels
 // [OURS OP-646: by D3D's own rule, not by the height of a sprite: Attila's cards are also stretched, tilted and cells of a sheet;
 // an upright square card has Microsoft's number]. Not CalculateLevelOfDetail: five of the particles' builds are Shader Model 4.0.
 float ParticleCardLevel(float2 uv, Texture2DArray<float4> pictures) {

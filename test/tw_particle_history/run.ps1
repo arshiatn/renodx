@@ -27,6 +27,7 @@ $allGames = @(
   @{ Name = 'wh3'; Define = '/DPARTICLE_TEST_WH3'; Include = "$repairRoot\build\twwarhammer3.include"; Arguments = @("$repairRoot\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso") },
   @{ Name = 'attila'; Define = '/DPARTICLE_TEST_ATTILA'; Include = "$archBuild\twattila.include"; Arguments = @() }
 )
+if ($SheetsOnly -and $CardsOnly) { throw 'one of -SheetsOnly and -CardsOnly' }
 if ($SheetsOnly -or $CardsOnly) { $Games = 'attila' }
 $chosen = @($allGames | Where-Object { $Games -in 'all', $_.Name })
 # The row that must be red; the file, its text (once in it) and what stands there instead (more pairs may follow).
@@ -59,8 +60,16 @@ $planted = @(
   @('17r', 'particle_layer.hpp', 'runtime.ratio = {viewport.Width / runtime.layer_viewport.Width, viewport.Height / runtime.layer_viewport.Height};', 'runtime.ratio = {runtime.scale, runtime.scale};'),
   @('17s', 'particle_layer.hpp', '.ratio = runtime.ratio', '.ratio = {}'),
   @('17e', 'particle_layer.hpp', 'runtime.ratio[0] / light_width', '1.f / std::ceil(light_width / runtime.scale)', 'runtime.ratio[1] / light_height', '1.f / std::ceil(light_height / runtime.scale)'),
-  @('18b', 'particle_layer.hpp', 'particle_history::Upload(native, constants, &objects.history);', '')
+  @('18b', 'particle_layer.hpp', 'particle_history::Upload(native, constants, &objects.history);', ''),
+  @('17d', 'particle_depth.ps_5_0.hlsl', 'min(ParticleFirstPixel(int2(v0.xy) + 1), int2(g_viewport_dimensions.xy)) - 1;', 'int2(g_viewport_dimensions.xy) - 1;'),
+  @('18a', 'particle_layer.hpp', 'small_cards ? SMALL_CARD_LEVEL[', 'true ? SMALL_CARD_LEVEL['),
+  @('18c', 'particle_history.hpp', 'native_->PSSetSamplers(SAMPLER_SLOT, 1, sampler.GetAddressOf());', ''),
+  @('15. H5', 'effect_sheets.hpp', 'if (dest == read_array.load(std::memory_order_relaxed)) {', 'if (true) {'),
+  @('15. H14', 'effect_sheets.hpp', 'internal::state = {.answers = internal::state.answers};', ''),
+  @('15. H14', 'effect_sheets.hpp', '.answers = state.answers + 1}', '.answers = state.answers}')
 )
+# The layer's depth shader stands in the program itself: a planted one needs a program of its own, as a planted header does.
+$depthShader = 'particle_depth.ps_5_0.hlsl'
 $faultRows = if (-not $Faults) { '^$' } elseif ($SheetsOnly) { '^15' } elseif ($CardsOnly) { '^1[678]' } else { '.' }
 if ($Step -ne 'run') {
 function Build-Test($Game, [string]$Exe, [string[]]$Before = @()) {
@@ -73,7 +82,7 @@ for ($index = 0; $index -lt $planted.Count; ++$index) {
   $row, $file, $texts = $planted[$index]
   if ($row -notmatch $faultRows -or $file -like '--*') { continue }
   $header = $file -like '*.hpp'
-  $copy = Join-Path $testBuild "mut\$([char](97 + $index))"
+  $copy = Join-Path $testBuild "mut\$index"
   if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy -Recurse -Force }
   foreach ($folder in 'src\games\twattila', $(if ($header) { 'src\games\twattila\dlaa_helper' } else { 'src\games\twattila\shaders' })) {
     New-Item -ItemType Directory -Force -Path "$copy\$folder" | Out-Null
@@ -89,6 +98,14 @@ for ($index = 0; $index -lt $planted.Count; ++$index) {
   [IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding $false))
   if ($header) {
     Build-Test ($allGames | Where-Object { $_.Name -eq 'attila' }) "particle_history_fault_$index.exe" @('/I', $copy)
+    continue
+  }
+  if ($file -eq $depthShader) {
+    # Its header first (/FI): the guard in it keeps the add-on's own out.
+    & $Fxc $path -T ps_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /Gec /nologo /O3 /Qstrip_reflect -E main -Fo "$copy\particle_depth.cso" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fault $index, row $row`: $file did not compile" }
+    Copy-Item -LiteralPath "$archBuild\twattila.include\embed\particle_depth.h" -Destination $copy
+    Build-Test ($allGames | Where-Object { $_.Name -eq 'attila' }) "particle_history_fault_$index.exe" @("/FI$copy\particle_depth.h")
     continue
   }
   foreach ($shader in @('shaders\vfx00_0xACE33D5D', '0xACE33D5D'), @('shaders\vfx01_0xF5379F78', '0xF5379F78'), @('particle_small', 'particle_small')) {
@@ -127,10 +144,10 @@ try {
   for ($index = 0; $index -lt $planted.Count; ++$index) {
     $row, $file, $texts = $planted[$index]
     if ($row -notmatch $faultRows) { continue }
-    $exe = Join-Path $testBuild $(if ($file -like '*.hpp') { "particle_history_fault_$index.exe" } else { 'particle_history_attila.exe' })
+    $exe = Join-Path $testBuild $(if ($file -like '*.hpp' -or $file -eq $depthShader) { "particle_history_fault_$index.exe" } else { 'particle_history_attila.exe' })
     $arguments = @($(if ($row -like '15*') { '--sheets' } else { '--cards' }))
     if ($file -like '--*') { $arguments += $file }
-    if ($file -like '*.h' -or $file -like '*.hls*') { $arguments += '--lit', (Join-Path $testBuild "mut\$([char](97 + $index))") }
+    if ($file -like '*.h' -or ($file -like '*.hls*' -and $file -ne $depthShader)) { $arguments += '--lit', (Join-Path $testBuild "mut\$index") }
     $lines = & $exe @arguments
     $red = @($lines -match '^1[5-8]\S*( H\d+)? WRONG') -replace '^(1[5-8]\S*(?: H\d+)?) .*', '$1' | Select-Object -Unique
     $caught = $LASTEXITCODE -eq 1 -and $red -contains $row

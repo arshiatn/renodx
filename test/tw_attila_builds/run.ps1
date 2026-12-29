@@ -117,6 +117,13 @@ try {
   # Also kept in last_run_<game>.txt (a failing run's lines survive a caller's pipeline).
   Invoke-OnCard -Exe (Join-Path $testBuild 'attila_builds.exe') -Arguments @($GameShaders, $Built, $VfxBrightness, $FogStrength, $SmokeTorch, 'all') -Minutes 20 -NoLock | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
   if ($LASTEXITCODE -ne 0) { throw 'Attila builds test failed' }
+  if ($Faults -and -not $FogOnly -and -not $SlidersOnly) {
+    # Part V without a fault too: a part that is red anyway would look caught.
+    $env:RENODX_TW_TEST_FOG = $null
+    $env:RENODX_TW_TEST_SLIDERS = '1'
+    Invoke-OnCard -Exe (Join-Path $testBuild 'attila_builds.exe') -Arguments @($GameShaders, $Built, $VfxBrightness, $FogStrength, $SmokeTorch, 'all') -Minutes 20 -NoLock
+    if ($LASTEXITCODE -ne 0) { throw 'Attila builds test failed (part V)' }
+  }
   for ($index = 0; $Faults -and $index -lt $planted.Count; ++$index) {
     $part, $green, $build, $shader, $file, $texts = $planted[$index]
     if ($part -notin $faultParts) { continue }

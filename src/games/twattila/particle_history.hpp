@@ -306,7 +306,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Resolve(ID3D11DeviceContext* con
           .region_height = layer.viewport.Height,
           .layer_scale = layer.scale,
           .ratio_x = layer.ratio[0],
-          .ratio_y = layer.ratio[1]},
+          .ratio_y = layer.ratio[1],
+          .small_level = NO_SMALL_CARDS},
          history);
   const size_t read = history->index;
   const size_t written = read ^ 1;

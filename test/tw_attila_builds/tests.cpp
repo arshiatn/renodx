@@ -500,7 +500,8 @@ static bool Check(const Build& build, const std::string& dump, const std::string
   const bool shadowed = build.kind != Kind::PS_MAIN;
   ID3D11ShaderResourceView* full = MakeTexture(D3D_SRV_DIMENSION_TEXTURE2D, 2, 1.f);
   ID3D11ShaderResourceView* right_half = MakeTexture(D3D_SRV_DIMENSION_TEXTURE2D, 3, NAN, int(W / 2));
-  ID3D11Buffer* layer = MakeConstants({0.f, 0.f, float(W / 2), float(H / 2), 2.f, 0.f, 0.f, 0.f});
+  // particle_layer.h: two render pixels a texel, no small card left out (NO_SMALL_CARDS; tw_particle_history's rows 16 to 18 have those).
+  ID3D11Buffer* layer = MakeConstants({0.f, 0.f, float(W / 2), float(H / 2), 2.f, 2.f, 2.f, 100.f});
   Tally a, f, b, b_control, c, c_control, d, x, n, n_off, n_map_control, n_control, m, m_middle, m_control;
   const bool stored = Declares(Load(built + "/" + build.built), DECLARES_CONSTANTS, 10);  // rt_fog_view
   uint64_t written = 0, shadow_moves = 0, layer_shadowed = 0, e_moved = 0, e_misses = 0, fog_moves = 0;
@@ -965,7 +966,9 @@ static bool CheckSliders(const Build& build, const std::string& dump, const std:
     fixture.sheets = SortPictures(PICTURES[row.pictures], built);
     if (!follows(row.slice, true, row.value)) wrong += " " + std::to_string(row.slice) + " of " + PICTURES[row.pictures].name + ";";
     if (fixture.sheets != nullptr) fixture.sheets->Release();
+    fixture.sheets = nullptr;
   }
+  // Without the lists every emitter takes the base slider: the values' own pictures.
   const auto at_base = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, all_at[BASE]);
   const auto at_haze = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, all_at[haze]);
   const auto at_sparks = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, all_at[sparks]);
@@ -988,7 +991,11 @@ static bool CheckSliders(const Build& build, const std::string& dump, const std:
   }
   const bool v4 = wrong.empty() && before.ByteGate() && before.Same();
   say("V4", v4, wrong.empty() ? "a battle's 25 pictures take the sliders of before" : "other sliders than before at slice" + wrong);
-  if (old != nullptr) before.Print("V4 against the build from before the lists");
+  if (old != nullptr) {
+    before.Print("V4 against the build from before the lists");
+  } else {
+    std::printf("  V4 the build from before the lists: not given (-Old), not compared\n");
+  }
   if (fixture.sheets != nullptr) fixture.sheets->Release();
   fixture.sheets = nullptr;
 

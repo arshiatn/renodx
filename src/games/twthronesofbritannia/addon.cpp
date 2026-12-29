@@ -988,8 +988,8 @@ void BuildRuntimeData() {
         .is_enabled = [] { return twattila::particle_layer::half_resolution_row != 0.f; },
     },
     // Attila's Extra (Experimental) rows on Attila's shaders, the same bytes here (shaders/vfx00 / vfx01, markersbattle00-02).
-    // The pictures glow_cells_a and flame_cells_v1 (told by their content) keep the game's brightness, as in Attila's snow and
-    // weather rows.
+    // The pictures glow_cells_a and flame_cells_v1 (told by their content) keep the game's brightness; Attila has a slider for
+    // each of them.
     new renodx::utils::settings::Setting{
         .key = "vfx_base_brightness",
         .binding = &shader_injection.vfxbasebrightness,

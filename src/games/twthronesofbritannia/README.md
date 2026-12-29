@@ -275,7 +275,7 @@ Fixed:
 - Ray-traced shadows: the Shader Model 4.1 / 5 versions of the far trees' cards and the sprite soldiers cast as the ones drawn with ATN's settings (the same code). Offline only, as above.
 
 Not done:
-- VFX Brightness: Snowflakes, Rain & Fire Sparks and Blood Splash & Storm Fog: Attila picks them by the particle texture's layers, unread here. Smallest step: a snow battle and a storm with ReShade's texture view of the particle array.
+- VFX Brightness: Snowflakes, Rain & Fire Sparks and Blood Splash & Storm Fog: Attila tells them by the picture, and this game's add-on now does too. The two sliders are not made yet.
 - The terrain's virtual texture page pass below 100%: no trace has drawn it yet.
 - Tessellation on (gfx_tesselation): its rigid objects (vs 9AEE504E, Attila's too) in the rays only through Rarer Objects in the Rays (round 2), without the displacement; no trace with tessellation on yet.
 - Settings other than ATN's draw other builds of shaders this mod replaces, which Attila doesn't replace either: the point lights with point shadows (32: no torch shadows from the rays; the shared torch step), the tone mappers "with_bloom_and_gamma" and the MSAA fog and lights (tools/tw/thrones/par_th_models/models.txt).
