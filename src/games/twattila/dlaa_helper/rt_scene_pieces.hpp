@@ -54,7 +54,7 @@ class LastCorners {
 
 class ScenePieces {
  public:
-  // The views' array (rt_scene_pieces.hlsli scene_pieces): the helper's own piece twice, then the list's.
+  // The views' array (rt_scene_pieces.hlsli scene_pieces): the helper's own piece, an empty one, then the list's.
   static constexpr uint32_t VIEWS = CORNER_PIECES;
   static constexpr uint32_t ROWS_VIEW = VIEWS;  // for `write_view` alone: the rows' buffer's, a view of its own (t7)
   static_assert(VIEWS == dlaa_bridge::RT_FIRST_PIECE + dlaa_bridge::RT_PIECES && CORNER_STREAMED_PIECE == dlaa_bridge::RT_FIRST_PIECE
