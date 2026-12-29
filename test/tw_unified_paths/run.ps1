@@ -498,6 +498,8 @@ $mutants = @(
      Edit = '[its_own = unless_refused(dlaa_bridge::RT_DI_OK_NO_MICROMAPS, more_rt_rows), more_rt_rows] { return tw_unified_mutant == 308 ? more_rt_rows() : its_own(); }' },
   @{ N = 309; Gate = 7; File = 'graphics_page.hpp'; What = 'Fast Leaf Shadows shown without micromaps'; Anchor = '"RayTracedFastLeafShadows", .section = section, .shown = more_micromaps,'
      Edit = '"RayTracedFastLeafShadows", .section = section, .shown = [more_micromaps, more_rt_rows] { return tw_unified_mutant == 309 ? more_rt_rows() : more_micromaps(); },' },
+  @{ N = 330; Gate = 7; File = 'rt_scene.hpp'; What = 'a saved Off of the micromaps counts where the card has none'; Anchor = '|| dlaa_bridge::CardRefuses(dlaa_bridge::RT_DI_OK_NO_MICROMAPS),'
+     Edit = '|| (tw_unified_mutant != 330 && dlaa_bridge::CardRefuses(dlaa_bridge::RT_DI_OK_NO_MICROMAPS)),' },
   # 196's edit is mutant 195's line.
   @{ N = 196; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with the reflections off'; Anchor = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)'
      Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' },

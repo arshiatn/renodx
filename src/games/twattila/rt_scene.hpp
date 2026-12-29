@@ -477,7 +477,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
       .fog_shadows = sliders.fog_shadows != 0.f && dlaa && internal::fog_shadows_installed,
       .fog_light = sliders.fog_light != 0.f && dlaa && internal::host.fog_march,
-      .micromaps = sliders.micromaps != 0.f,
+      // Its row is hidden where the card has none: a saved Off, which only makes cut-outs in motion solid there, could not be undone.
+      .micromaps = sliders.micromaps != 0.f || dlaa_bridge::CardRefuses(dlaa_bridge::RT_DI_OK_NO_MICROMAPS),
       .gpu_micromaps = sliders.gpu_micromaps != 0.f,
       .smoke_shadows = sliders.smoke_shadows != 0.f && sliders.sun_shadows != 0.f && dlaa && internal::smoke_shadows_installed,
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
@@ -3344,11 +3345,17 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   });
   graphics_page::ClearSavedSunSoftness();
   graphics_page::ClearSavedOwnReflections();
-  // Balanced ReSTIR Light at Off (0, gone): back to the default. No quality level holds a 0, so none turns into Custom by this.
-  graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "LightReuseRevision", [](const std::string& preset) {
-    float value = 0.f;
-    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
-  });
+  // Steps that are gone, Balanced ReSTIR Light's Off (0) and Reflection Reuse's Own ReSTIR (2): nobody can choose them any more, so a saved one,
+  // an older build's after the update too, goes back to the default at every start: the lists' ends would make another step of it. No quality
+  // level holds a 0, so none turns into Custom by this.
+  for (const auto& [key, gone] : {std::pair{"RayTracedReuseBalanced", 0.f}, std::pair{"RayTracedReflectionReuse", 2.f}}) {
+    for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+      const std::string preset = renodx::utils::settings::global_name + suffix;
+      if (float value = 0.f; reshade::get_config_value(nullptr, preset.c_str(), key, value) && value == gone) {
+        reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
+      }
+    }
+  }
   // 2: Ray-Traced AO Range at NVIDIA's 50 m (R-2000, R-2171): a preset saved at the old default 6 m is cleared, another
   // value kept; not where the host has its own default (6 m was never its default there).
   if (ambient_range_default == AMBIENT_RANGE_DEFAULT) {

@@ -993,6 +993,10 @@ static bool RefusedRows() {
     for (const char* const key : {"RayTracedLeafMicromaps", "RayTracedGpuMicromaps", "RayTracedFastLeafShadows"}) {
       as_expected = as_expected && shown(key) == ((answer & bridge_api::RT_DI_OK_NO_MICROMAPS) == 0u);
     }
+    // A saved Off counts where the card has micromaps alone.
+    const float micromaps_before = std::exchange(rows.rays.micromaps, 0.f);
+    as_expected = as_expected && core::SettingsOf(rows.rays, rows.aa, 1.f).micromaps == ((answer & bridge_api::RT_DI_OK_NO_MICROMAPS) != 0u);
+    rows.rays.micromaps = micromaps_before;
   }
   tw_more_options_open = false;
   bridge_api::bridge.shared->rt_di_ok = answer_before;

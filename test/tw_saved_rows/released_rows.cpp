@@ -108,7 +108,7 @@ struct Row {
   std::vector<float> released;  // the released defaults and the released RT/PT preset's values
   float now;                    // this version's default
   float own;                    // a value only a player sets
-  bool gone = false;            // the released step is no step any more: saved again, it is the last step left, `own`
+  bool gone = false;            // the released step is no step any more: saved again, it is the default again
 };
 
 int main() {
@@ -150,7 +150,7 @@ int main() {
       check(stands(1, row.key, row.own), key + std::to_string(row.own) + ": the player's own stays");
       save(0, row.key, released);
       Start();
-      check(stands(0, row.key, row.gone ? row.own : released), key + std::to_string(released) + (row.gone ? ", saved after the update: the last step" : ", chosen after the update: stays"));
+      check(stands(0, row.key, row.gone ? row.now : released), key + std::to_string(released) + (row.gone ? ", saved by an older build after the update: the default again" : ", chosen after the update: stays"));
     }
   }
   // Ray Reconstruction, saved in the released list (Off, NVIDIA's, D, E, F): Off, the old default, goes on, F stays F; an Off chosen after
@@ -228,20 +228,26 @@ int main() {
     settings::LoadSettings(presets[0]);
     check(settings::FindSetting(row.key) == nullptr && !row.acts(), std::string(row.key) + " left every game: a saved value does not act");
   }
-  // Balanced ReSTIR Light lost its Off (0): back to Ray Traced, once; the two other steps keep their saved numbers. The older clears of its row
-  // have run (RayTracingRowsRevision).
-  for (const auto& [saved, now] : {std::pair{0.f, 2.f}, std::pair{1.f, 1.f}, std::pair{2.f, 2.f}}) {
+  // Balanced ReSTIR Light lost its Off (0): back to Ray Traced, saved again by an older build too; the two other steps keep their saved numbers.
+  // In a released file (no RayTracingRowsRevision) Off and Basic were defaults of their time, no choice: the older clears take them.
+  struct SavedBalance {
+    int rows_revision;  // 0: none
+    float saved;
+    float now;
+  };
+  for (const auto& [rows_revision, saved, now] : {SavedBalance{4, 0.f, 2.f}, SavedBalance{4, 1.f, 1.f}, SavedBalance{4, 2.f, 2.f},
+                                                  SavedBalance{0, 0.f, 2.f}, SavedBalance{0, 1.f, 2.f}, SavedBalance{0, 2.f, 2.f}}) {
     config.clear();
-    reshade::set_config_value(nullptr, global.c_str(), "RayTracingRowsRevision", 4);
-    for (size_t preset = 0; preset < presets.size(); ++preset) save(preset, "RayTracedReuseBalanced", saved);
+    if (rows_revision != 0) reshade::set_config_value(nullptr, global.c_str(), "RayTracingRowsRevision", rows_revision);
     bool as_expected = true;
     for (int start = 0; start < 2; ++start) {
+      for (size_t preset = 0; (start == 0 || saved == 0.f) && preset < presets.size(); ++preset) save(preset, "RayTracedReuseBalanced", saved);
       Start();
       for (size_t preset = 0; preset < presets.size(); ++preset) {
         as_expected = as_expected && stands(preset, "RayTracedReuseBalanced", now) && static_cast<size_t>(now) < settings::FindSetting("RayTracedReuseBalanced")->labels.size();
       }
     }
-    check(as_expected, "RayTracedReuseBalanced " + std::to_string(saved) + " -> " + std::to_string(now) + ", at the second start too");
+    check(as_expected, "RayTracedReuseBalanced " + std::to_string(saved) + " -> " + std::to_string(now) + ", at the second start too" + (rows_revision == 0 ? ", a released file" : ""));
   }
   // Ray-Traced AO Rate: the 64-bit Attila's row lost its middle place, Quarter; what the rays read (0, 1 or 2) stands behind its two places.
   const std::string rate = "RayTracedAOQuarter ";

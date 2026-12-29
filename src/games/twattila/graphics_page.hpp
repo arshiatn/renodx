@@ -791,12 +791,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto unless_restir_pt = [restir_pt_on](std::function<bool()> shown) {
     return [restir_pt_on, shown = std::move(shown)] { return shown() && !restir_pt_on(); };
   };
-  // Not where the helper says that this card and driver can't (an older helper says nothing).
   const auto unless_refused = [](uint32_t refusal, std::function<bool()> shown) {
-    return [refusal, shown = std::move(shown)] {
-      auto* const shared = dlaa_bridge::bridge.shared;
-      return shown() && (shared == nullptr || (std::atomic_ref(shared->rt_di_ok).load(std::memory_order_relaxed) & refusal) == 0u);
-    };
+    return [refusal, shown = std::move(shown)] { return shown() && !dlaa_bridge::CardRefuses(refusal); };
   };
   const std::string part_of_unified = (b.unified ? "\nWith Global Illumination at ReSTIR PT: part of it." : "");
   // frame_history::EffectSteps: the render scale's steps come off these rows' own.

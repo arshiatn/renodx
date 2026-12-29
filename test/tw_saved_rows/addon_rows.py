@@ -8,6 +8,7 @@
   Peak        its slider goes down to 100 nits: a display's own peak below the minimum is saved, then clamped at the next start
   camera cut  OnPresent hands camera_cut to the histories (with Anti-Aliasing Off, SMAA or CMAA2 nothing else does)
   own reflections  a saved Own ReSTIR is cleared before the settings are read, in Shogun 2 after the [Shogun 2 DLSS] copy
+  occlusion   Path-Traced Reflection Occlusion has no row in the 64-bit game
   Attila's pages   Steady Shadow Maps and Soldiers Out of View are made for the 64-bit game before the page takes its rows; Vignette is not
               shown there; each engine switch's tooltip gets the game's own state (attila64_plugin/tweaks.h), 20 On, 5 Off, 3 without one
   CONTROL     each one planted in a copy of the text: must be found
@@ -44,6 +45,15 @@ def water_guide_faults(source):
     if re.findall(r"\baa_settings\.water_guide = (.*?);", code, flags=re.S) != ["twattila::anti_aliasing::WATER_GUIDE_NVIDIA"]:
         found.append("the water's guide is not NVIDIA's alone")
     return found
+
+
+def reflection_occlusion_faults(source):
+    """Path-Traced Reflection Occlusion left the 64-bit Attila: its one row stands inside #if !defined(RENODX_TW_TRACED_GI_FORM)."""
+    row = source.find('.key = "PathTracedReflectionOcclusion"')
+    start = source.rfind("\n#if", 0, row)
+    fenced = (source.count('.key = "PathTracedReflectionOcclusion"') == 1 and source.startswith("\n#if !defined(RENODX_TW_TRACED_GI_FORM)\n", start)
+              and row < source.index("\n#endif", start))
+    return [] if fenced else ["Path-Traced Reflection Occlusion is not one row outside the 64-bit game"]
 
 
 def page_rows_faults(source):
@@ -160,6 +170,14 @@ def main():
         caught = planted != source and len(water_guide_faults(planted)) > len(found)
         failed += not caught
         print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {name}: {'caught' if caught else 'not caught'}")
+    occlusion = reflection_occlusion_faults(source)
+    failed += len(occlusion)
+    print(f"{'FAIL' if occlusion else 'PASS'} twattila: {'; '.join(occlusion) or 'Path-Traced Reflection Occlusion has no row in the 64-bit game'}")
+    fence = "\n#if !defined(RENODX_TW_TRACED_GI_FORM)\n"
+    start = source.rfind(fence, 0, source.index('.key = "PathTracedReflectionOcclusion"'))
+    caught = len(reflection_occlusion_faults(source[:start] + source[start:].replace(fence, "\n#if 1\n", 1))) > len(occlusion)
+    failed += not caught
+    print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL Path-Traced Reflection Occlusion in every game: {'caught' if caught else 'not caught'}")
     pages = page_rows_faults(source)
     failed += len(pages)
     print(f"{'FAIL' if pages else 'PASS'} twattila: {'; '.join(pages) or 'the shadow rows are made before the page, Vignette is not shown'}")
