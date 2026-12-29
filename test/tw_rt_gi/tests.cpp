@@ -3228,7 +3228,7 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 38> parts = {{{"0 the host's settings", part_settings},
+  const auto parts = std::to_array<std::pair<const char*, std::function<bool()>>>({{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -3264,7 +3264,7 @@ int main(int argc, char** argv) {
                                                                                {"34 the haze and the smoke together", part_haze_and_smoke},
                                                                                {"35 the drawn triangle of an overhang", part_overhang},
                                                                                {"36 a sheet seen from behind", part_sheet},
-                                                                               {"37 one set of samples", part_one_set}}};
+                                                                               {"37 one set of samples", part_one_set}});
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},

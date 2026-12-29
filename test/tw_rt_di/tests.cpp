@@ -7225,21 +7225,37 @@ int main(int argc, char** argv) {
             lines += std::format("; {} other than the shader before", others(now, then));
           }
           // An older add-on's Torch and Fire Shadows from the Light Bounce (dlaa_bridge.h RT_LIGHT_RATIO): its shaders read a word without the
-          // top bit as a share of light. The bit in every pixel's word, nothing else changed.
+          // top bit as a share of light. The bit in every pixel's word, nothing else changed; but the DI pixels' 0 stays, dark by both ways to
+          // read it. No list here is full, so every other word has the bit by itself: it is taken off them first (`own_top`).
+          const bool di_pixels = std::ranges::find(defines, L"LIGHTS_DI") != defines.end();
+          constexpr const wchar_t* PIXEL_FILE = L"rt_lights_pixel.hlsli";
+          constexpr const char* WORD = "light_mask[id.xy] = lit | (((flags & LIGHT_RATIO) != 0u) ? 0x80000000u : 0u);";
+          const Shader bare = with_mutant(shader, PIXEL_FILE, WORD, "light_mask[id.xy] = (lit & 0x7FFFFFFFu) | (((flags & LIGHT_RATIO) != 0u) ? 0x80000000u : 0u);");
+          Written own_top;
           Written older;
-          CHECK(run(shader, path_flags, &older, 4194304u));
-          Written with_bit = now;
+          Written planted;
+          CHECK(run(bare, path_flags, &own_top));
+          CHECK(run(bare, path_flags, &older, 4194304u));
+          CHECK(run(with_mutant(shader, PIXEL_FILE, WORD, "light_mask[id.xy] = lit & 0x7FFFFFFFu;"), path_flags, &planted, 4194304u));
           size_t without = 0;
+          size_t dark = 0;
           for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
             uint32_t word = 0;
             std::memcpy(&word, now[0].data() + (pixel * 4), 4);
+            if (di_pixels && word == 0) {
+              ++dark;
+              continue;
+            }
+            std::memcpy(&word, own_top[0].data() + (pixel * 4), 4);
             without += ((word & 0x80000000u) == 0) ? 1 : 0;
             word |= 0x80000000u;
-            std::memcpy(with_bit[0].data() + (pixel * 4), &word, 4);
+            std::memcpy(own_top[0].data() + (pixel * 4), &word, 4);
           }
-          const size_t older_other = others(older, with_bit);
-          part36 = part36 && older_other == 0 && without > 1000;
-          lines += std::format("; an older add-on's: {} words other than these with the top bit (0), {} had none (over 1000)", older_other, without);
+          const size_t older_other = others(older, own_top);
+          const size_t planted_other = others(planted, own_top);
+          part36 = part36 && older_other == 0 && without > 1000 && planted_other == without && (!di_pixels || dark > 1000);
+          lines += std::format("; an older add-on's: {} words other than these with the top bit (0), {} had none (over 1000), {} are 0 for RTXDI's light, mutant (the bit not set) {} other",
+                               older_other, without, dark, planted_other);
           if (defines.empty()) shipped_words[(path_flags != 0) ? 1 : 0] = std::move(now);
         }
       }
