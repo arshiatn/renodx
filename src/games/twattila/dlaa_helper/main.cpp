@@ -467,6 +467,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                      LogWithTime("[TW player] FAILED: ended between two requests, as its runner asked.");
                                                      TerminateProcess(GetCurrentProcess(), 124);
                                                    }
+                                                   // Nsight ends the player behind the frames it traces: what was said so far is in the log by then.
+                                                   if (const std::string reports = player->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
                                                    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER,
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
