@@ -69,7 +69,7 @@ class PlantTest : private ShineTest {
     faulty("MUTANT_STRAND_SHINE_PULLED", {}, [](size_t, uint32_t leaf, bool shine) { return shine && leaf != FROM_BEHIND; }, sky);
     faulty("MUTANT_START_BY_NORMAL", {}, matte_past, sky);
     faulty("FAULT_SHINE_UNDER_ITS_HORIZON", {{bridge, "if (!sends) ray_sample.brdfTimesNoL = 0.f;", ""}}, [](size_t material, uint32_t, bool shine) { return !shine && material == ROUGH; }, sky);
-    faulty("FAULT_SHINE_RULED_AS_MATTE", {{bridge, "(!lobes.mirror && PtShineClearOfFace(surface, direction))", "(!lobes.mirror && PtClearOfFace(surface, direction))"}},
+    faulty("FAULT_SHINE_RULED_AS_MATTE", {{bridge, "PtShineClearOfFace(surface, direction)) ? MaterialShineSplit(", "PtClearOfFace(surface, direction)) ? MaterialShineSplit("}},
            [](size_t material, uint32_t leaf, bool shine) { return shine && material != MIRROR && leaf != FROM_BEHIND; }, sky);
     faulty("FAULT_MATTE_ABOUT_THE_SHINES", {{bridge, "shares.density = lobes.matte * PtMatteShare(surface, cosine)", "shares.density = lobes.matte * PtMatteShare(surface, light.z)"}, {bridge, "PtMatteValue(surface, lobes, direction, cosine)", "PtMatteValue(surface, lobes, direction, light.z)"}},
            [](size_t, uint32_t, bool shine) { return !shine; }, sky);

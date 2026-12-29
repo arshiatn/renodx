@@ -485,6 +485,7 @@ class Picture {
     }
     if (file.empty() || !hybrid_flags) {
       defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
+      if (file.starts_with("rt_reference")) std::erase(defines, "UNIFIED_PT");  // as the recorder builds the exact picture (build.ps1)
     }
     if (!file.empty() && !group_test) {
       defines.insert(defines.end(), module_defines.begin(), module_defines.end());
