@@ -141,7 +141,8 @@ $mutants = @(
   @('PAIR.squared_lobe.roughness', 'const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;', 'const bool squared_lobe = false;'),
   # The torches' own roughness: the guides' in its place, each lobe's gloss for the other's, skin as every surface, skin's Phong for a real lamp,
   # its exponent not turned to the half vector's.
-  @('PAIR.both.roughness', 'if ((pair_flags & PAIR_TORCHES) != 0u) {', 'if (false) {'),
+  @('PAIR.both.roughness', 'if ((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == PAIR_TORCHES) {', 'if (false) {'),
+  @('PAIR.paths_shine.roughness', 'if ((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == PAIR_TORCHES) {', 'if ((pair_flags & PAIR_TORCHES) != 0u) {'),  # the paths' shine by the torch's lobe
   @('PAIR.squared_lobe.roughness', 'ReflectAlphaOf(GlossRoughness(gloss), true)', 'ReflectAlphaOf(1.f - gloss, true)'),
   @('PAIR.both.roughness', 'GameShineRoughness(gloss,', 'GameShineRoughness(1.f - GlossRoughness(gloss),'),
   @('PAIR.both.roughness', '(gloss, surface.model == TW_POINT_LIGHT_SKIN)', '(gloss, false)'),
@@ -150,7 +151,12 @@ $mutants = @(
   @('PAIR.both.roughness', 'GameShineRoughness(gloss,', 'GameShineRoughness(max(gloss, 0.25f),'),  # no wider than the reflections' rays
   @('PAIR.both.shine_distance', 'GameShineRoughness(gloss,', 'GameShineRoughness(max(gloss, 0.25f),'),
   @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths_metres : torch.w', 'paths_metres'),
-  @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
+  @('PAIR.no_add.shine', 'float4 shine = added ?', 'float4 shine = ((pair_flags & PAIR_TORCHES) != 0u) ?'),
+  @('PAIR.paths_shine_alone.shine', 'float4 shine = added ?', 'float4 shine = (added || (pair_flags & PAIR_PATHS_SHINE) != 0u) ?'),  # an older frame's packed shine
+  @('PAIR.paths_shine.shine', ' / PairShineColour(torches, surface, specular_f0_guide[pixel].rgb);', ';'),  # its colour left in
+  @('PAIR.paths_shine.shine', 'PairShineColour(torches, surface, spec', 'PairShineColour(false, surface, spec'),  # the guide's colour beside a torch
+  @('PAIR.paths_shine.shine', 'select(isfinite(paths_shine), max(paths_shine, 0.f), 0.f)', 'max(paths_shine, 0.f)'),
+  @('PAIR.paths_shine_alone.shine', 'select(isfinite(paths_shine), max(paths_shine, 0.f), 0.f)', 'select(isfinite(paths_shine), paths_shine, 0.f)'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),
   @('PAIR.both.matte_distance', '(torch_hit == 0.f) ? paths_hit : ((paths_hit == 0.f) ? torch_hit : lerp(paths_hit, torch_hit, share))', 'lerp(paths_hit, torch_hit, share)'),  # F22
   @('PAIR.both.matte', 'select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f)', 'max(paths.rgb, 0.f)'),
@@ -166,7 +172,12 @@ $mutants = @(
   @('PAIR.apart.raw_diffuse', 'pair_out_diffuse[pixel] = REBLUR', 'pair_diffuse[pixel] = pair_out_diffuse[pixel] = REBLUR'),
   @('PAIR_FINISH.torches.torch_light', '      light = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * TwPointLightShineColour(surface);', '      light = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * (surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? 1.f : surface.channel_3.rgb));', 'rt_nrd_finish.hlsl'),  # F3
   @('PAIR_FINISH.both.torch_light', 'DiRounded(DiKept(light)', 'DiRounded(DiKept(light * 0.9f)', 'rt_nrd_finish.hlsl'),  # F15
-  @('PAIR_FINISH.paths_half.torch_light', '  if (torch_light_written) {', '  {', 'rt_nrd_finish.hlsl'),  # F20
+  @('PAIR_FINISH.paths_half.torch_light', '  } else if (torches) {', '  } else {', 'rt_nrd_finish.hlsl'),  # F20
+  @('PAIR_FINISH.both.torch_light', "  if ((pair_flags & PAIR_PATHS_SHINE) != 0u) {`n    const float3 shine", "  if (true) {`n    const float3 shine", 'rt_nrd_finish.hlsl'),  # the sum's place without the paths' shine
+  @('PAIR_FINISH.both_shine.torch_light', "2.f);`n    if (torches) torch_light[id.xy] = 0.f;", '2.f);', 'rt_nrd_finish.hlsl'),  # the torches' shine twice
+  @('PAIR_FINISH.both_shine.reflection', 'reflection[id.xy] = float4(', 'reflection[id.xy] += float4(', 'rt_nrd_finish.hlsl'),  # on top of the raw one
+  @('PAIR_FINISH.both_shine.reflection', 'PairShineColour(torches, surface, spec', 'PairShineColour(false, surface, spec', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.paths_shine_alone.reflection', 'float4(DiRounded(DiKept(shine), false), 2.f)', 'float4(DiRounded(DiKept(shine), false), 1.f)', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.torch_light', "if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {`n      light =", "{`n      light =", 'rt_nrd_finish.hlsl'),  # F23
   @('PAIR_FINISH.paths_four.bounce', 'matte * one_over_strength', 'matte', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.bounce_w', '(before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before', 'before', 'rt_nrd_finish.hlsl'),

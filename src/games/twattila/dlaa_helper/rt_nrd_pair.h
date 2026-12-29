@@ -20,7 +20,8 @@ namespace twattila::dlaa_helper {
 
 NRD_PAIR_BIT PAIR_TORCHES = 1u;       // the torches wrote their raw pair this frame
 NRD_PAIR_BIT PAIR_PATHS = 2u;         // the bounce holds this frame's paths at the render size
-NRD_PAIR_BIT PAIR_PATHS_SHINE = 4u;   // the paths' shine is in the raw pair's second texture
+NRD_PAIR_BIT PAIR_PATHS_SHINE = 4u;   // the reflections' texture holds the same paths' shine, with its colour (rt_pt_final.hlsl PT_LOBES and
+                                      // PT_SHINE_WHOLE): the front adds it, the finish puts the sum back there; with PAIR_PATHS alone
 NRD_PAIR_BIT PAIR_GUIDES = 8u;        // the guides hold this frame's normals and roughness
 NRD_PAIR_BIT PAIR_ADD = 16u;          // the paths are added to the torches; off: the paths' light alone, matte and shine [NV: isFirstPass]
 NRD_PAIR_BIT PAIR_PACK = 32u;         // NRD's packing, its view depth and normal; off: plain light and metres

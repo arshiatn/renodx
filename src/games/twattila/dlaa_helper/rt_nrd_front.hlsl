@@ -17,7 +17,9 @@
 // NRD_FRONT_REFLECT_OCCLUSION (REBLUR's specular occlusion, with the game's environment in the rays' light alone): the
 // rays' mean compressed hit distance, half of it left by rt_path.hlsli ReflectPixel in the specular occlusion. NRD_FRONT_PAIR
 // (REBLUR_DIFFUSE_SPECULAR, R-2412): the torches' raw pair (rt_di_shade.hlsl DI_PAIR) and the paths' light and hit distance
-// joined in the denoiser's own two inputs, one denoiser for both [NV: RTXDI FullSample fdbd9b3 ShadingHelpers.hlsli:125-205].
+// joined in the denoiser's own two inputs, one denoiser for both [NV: RTXDI FullSample fdbd9b3 ShadingHelpers.hlsli:125-205]; with
+// PAIR_PATHS_SHINE the paths' shine too, over its colour, both parts of the light at the one distance of the path's first ray [NV: the same,
+// PT/FinalShading.hlsl:176-197].
 // NRD_FRONT_LATE_BOUNCE with LATE_SURFACE (REBLUR on the light that bounces onto the solid late surfaces, rt_late_path.hlsl): their
 // light and hit distance packed in place, sky's depth where none stands [NV: RTXPT 303b408 Sample.cpp:3598-3633 and
 // PostProcess.hlsl:120-236, one denoiser a layer of surfaces, each with that layer's depth and normal].
@@ -55,8 +57,10 @@ static const uint PATH_AO_SIGNAL = 256u;  // rt_trace.cs_6_5.hlsl's: it wrote th
 #elif defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
 bool GuidesHeld() { return true; }  // a reflections request always has them
 #elif defined(NRD_FRONT_PAIR)
+#define TW_POINT_LIGHT_PARTS
 #include "./rt_di_store.hlsli"
 #include "./rt_nrd_pair.h"
+#include "./rt_nrd_pair_colour.hlsli"
 cbuffer Pair : register(b2) {  // behind the request's own words (rt_d3d12.hpp)
   uint pair_width : packoffset(c4.x);
   uint pair_height : packoffset(c4.y);
@@ -127,6 +131,8 @@ RWTexture2D<float4> bounce_motion : register(u89);
 #endif
 #elif defined(NRD_FRONT_PAIR)
 Texture2D<float> guide_roughness : register(t14);  // the G-buffer's linear roughness, as NRD wants it (README IN_NORMAL_ROUGHNESS)
+Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0, read with PAIR_PATHS_SHINE
+RWTexture2D<float4> reflection : register(u20);             // the paths' shine, read with PAIR_PATHS_SHINE: the finish replaces it
 RWTexture2D<float4> bounce : register(u9);
 RWTexture2D<float> hit_distance : register(u44);
 RWTexture2D<uint4> light_surface : register(u78);    // rt_di_surface.hlsli's, read with PAIR_TORCHES: what their light was shaded on
@@ -201,7 +207,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   const bool added = ((pair_flags & (PAIR_TORCHES | PAIR_ADD)) == (PAIR_TORCHES | PAIR_ADD));  // [NV: ShadingHelpers.hlsli:141-156]
   const float4 torch = added ? pair_diffuse[pixel] : 0.f;
-  const float4 shine = (added || (pair_flags & PAIR_PATHS_SHINE) != 0u) ? pair_specular[pixel] : 0.f;
+  float4 shine = added ? pair_specular[pixel] : 0.f;
   float4 paths = 0.f;
   if ((pair_flags & PAIR_PATHS) != 0u) {
     paths = float4(bounce[pixel].rgb * pair_strength, hit_distance[pixel]);
@@ -209,6 +215,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     // PT/FinalShading.hlsl:40-47 InvalidPixelGuard, before it adds: a channel not finite or below 0 is 0].
     paths.rgb = select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f);
     if (!isfinite(paths.w)) paths.w = 0.f;
+  }
+  const bool torches = (pair_flags & PAIR_TORCHES) != 0u;
+  TwPointLightSurface surface = (TwPointLightSurface)0;
+  if (torches) surface = DiLightSurface(light_surface[pixel], position.xyz);
+  if ((pair_flags & PAIR_PATHS_SHINE) != 0u) {
+    const float3 paths_shine = reflection[pixel].rgb;
+    shine.rgb += select(isfinite(paths_shine), max(paths_shine, 0.f), 0.f) / PairShineColour(torches, surface, specular_f0_guide[pixel].rgb);
   }
   const float3 matte = paths.rgb + torch.rgb;
   const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  // "linear view space Z", as the fronts below
@@ -226,11 +239,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   // As wide as the torches' shine was shaded, whatever lobe the guides hold for the reflections [NV: NRD 8f54396
   // .agents/skills/nrd-integration-review/SKILL.md:146 "Match NRD guide roughness to the primary/PSR tracing BSDF"], its distance by the
   // same number [NV: :225 there; RTXDI FullSample ShadeSamples.hlsl:87-88, ShadingHelpers.hlsli:195]. Without torches the guides' own, never under the
-  // lobes' narrowest: their 0 marks a mirror for the reflections' rays. Without guides 1: the slot reads 0 then.
+  // lobes' narrowest: their 0 marks a mirror for the reflections' rays. Without guides 1: the slot reads 0 then. The paths' shine left by the
+  // guides' lobe, and is the larger part beside a torch: theirs too [NV: RTXDI FullSample PT/FinalShading.hlsl:187, NrdIntegration.cpp:476-481].
   const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;
   float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe))) : 1.f;
-  if ((pair_flags & PAIR_TORCHES) != 0u) {
-    const TwPointLightSurface surface = DiLightSurface(light_surface[pixel], position.xyz);
+  if ((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == PAIR_TORCHES) {
     const float gloss = surface.channel_1.w;
     if (squared_lobe) {
       roughness = sqrt(ReflectAlphaOf(GlossRoughness(gloss), true));

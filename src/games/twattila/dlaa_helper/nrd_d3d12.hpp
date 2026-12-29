@@ -37,8 +37,19 @@ inline bool SigmaFault(std::wstring_view name) {
   }();
   return planted == name;
 }
+// The same around the pair (RENODX_TW_TEST_PAIR_FAULT; rt_d3d12.hpp): `unset` the paths' shine comes and the pair is not told, so it stays raw;
+// `last` the pair is told by the last frame's word; `water` NRD's water by ReSTIR PT's own kernel; `camera` NRD refuses each frame.
+inline bool PairFault(std::wstring_view name) {
+  static const std::wstring planted = [] {
+    std::array<wchar_t, 64> value = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_PAIR_FAULT", value.data(), static_cast<DWORD>(value.size()));
+    return std::wstring(value.data());
+  }();
+  return planted == name;
+}
 #else
 constexpr bool SigmaFault(std::wstring_view) { return false; }
+constexpr bool PairFault(std::wstring_view) { return false; }
 #endif
 
 }  // namespace twattila::dlaa_helper
@@ -494,11 +505,14 @@ class Nrd12 {
   // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true. `flags`:
   // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
   // caller leaves PAIR_PATHS out and the torches come finished in `light`). `parts` (NRD_FINISH_PARTS, MakePartsFinish; the torches alone): the
-  // matte light into `bounce`, the shine into `light`, both as `light_format`.
+  // matte light into `bounce`, the shine into `light`, both as `light_format`. With PAIR_PATHS_SHINE (null without): t5 `specular_f0`
+  // (R8G8B8A8_UNORM), readable now, and u2 `reflection` (R16G16B16A16_FLOAT), a UAV now, which gets the shine.
   void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
                   const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
-                  uint32_t width, uint32_t height, float strength, uint32_t flags, bool parts = false) {
-    assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f) && (!parts || (finish_parts_ && (flags & PAIR_PATHS) == 0)));
+                  uint32_t width, uint32_t height, float strength, uint32_t flags, bool parts = false, ID3D12Resource* specular_f0 = nullptr,
+                  ID3D12Resource* reflection = nullptr) {
+    assert(srv_count_ >= 6 && uav_count_ >= 3 && ((flags & PAIR_PATHS) == 0 || strength > 0.f) && (!parts || (finish_parts_ && (flags & PAIR_PATHS) == 0)));
+    assert((flags & PAIR_PATHS_SHINE) == 0 || ((flags & PAIR_PATHS) != 0 && specular_f0 != nullptr && reflection != nullptr));
     if (!ran) BindWithoutRun(list, slot);
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
@@ -511,7 +525,12 @@ class Nrd12 {
                                                           .Texture2D = {.MipLevels = 1}};
     device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 3));
     device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 4));
+    const D3D12_SHADER_RESOURCE_VIEW_DESC f0_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                     .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+    device_->CreateShaderResourceView(specular_f0, &f0_view, Cpu(table + 5));
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC reflection_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(reflection, nullptr, &reflection_view, Cpu(table + srv_count_ + 2));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC bounce_view = {.Format = (parts ? light_format : DXGI_FORMAT_R16G16B16A16_FLOAT), .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(bounce, nullptr, &bounce_view, Cpu(table + srv_count_));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC light_view = {.Format = light_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
