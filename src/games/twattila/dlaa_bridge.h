@@ -205,6 +205,8 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // - RT_DI_UNIFIED_EXPECTED (the trace request; no version, a helper that does not know it ignores it): this battle's Light Bounces ask
 //   ReSTIR PT (RT_RESTIR_PT_BOUNCE), or the whole mode will be asked once Ray Reconstruction has answered. Said from the very first trace
 //   on, before any request did, so that what else wants the card's last memory waits for ReSTIR PT's (R-2987). Nothing else goes by it.
+// - RT_DI_UNIFIED_WAITS (the trace request; no version, as above): the whole mode is chosen and rests until the helper takes
+//   RT_NRD_OFF_PAIR back. Its look for room then asks for ReSTIR PT's memory beside the denoiser's; without the bit the torches alone wait.
 // Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
 // - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
 //   trace's (every surface pixel gets a memory: RT_SUN_SHADOWS, RT_LOCAL_LIGHTS with the light mask, the light surface and the DI
@@ -226,11 +228,13 @@ constexpr uint32_t RT_DI_SUN = 512;
 //   for it, that request adds its own and cleans the sum. The bounce then holds the torches' matte light over the Strength, and
 //   rt_di_light[0] their shine. A Light Bounce that can not take it cleans the torches alone.
 // - RT_DI_NRD, in the trace request and in the DI request of the same frame: NRD cleans these torches, so every surface pixel gets
-//   a memory. In one of the two alone it does nothing (said once); refused (RT_NRD_OFF_PAIR): the finished light, as without it.
+//   a memory. In one of the two alone it does nothing (said once). Refused (RT_NRD_OFF_PAIR) in the DI request: the finished light, as
+//   without it; from then on, or refused in the trace request already: none of it, RT_DI_OK_LIGHTS clear, until the helper takes that bit back.
 //   Not with RT_DI_SUN: the sun stays out, RT_DI_OK_SUN clear.
 constexpr uint32_t RT_DI_BEFORE_BOUNCE = 2048;
 constexpr uint32_t RT_DI_NRD = 4096;
 constexpr uint32_t RT_DI_UNIFIED_EXPECTED = 16384;
+constexpr uint32_t RT_DI_UNIFIED_WAITS = 1u << 23;
 // Torch light for smoke, the store of light in space (v75, a trace request's; R-2522): the helper writes one of the two sets of
 // Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame when it records the
 // pass. A steady request is recorded after the add-on draws with it, and only once its slot is free: several frames later while the

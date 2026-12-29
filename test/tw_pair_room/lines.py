@@ -26,25 +26,54 @@ def in_order(text, *parts):
 
 LOOK = "    if (pair_room_.Due(shared.rt_frame)) {"
 PAIR = "  bool EnsurePair(uint32_t frame, bool cleans_bounce) {"
-BELOW = "if (!nrd_bounce_.denoiser || nrd_bounce_.size != std::array{shared.rt_width, shared.rt_height}) {"
+REFUSE = "  void RefusePair(uint32_t frame, uint64_t needed, uint64_t room) {"
+TRACE = "    bool di_asked = version >= 35 && "
+BELOW = "if ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED_WAITS) != 0 && !BounceNrdAtRenderSize(shared)) {"
 BOTH = "        needed += PtBytesToCome(shared.rt_width, shared.rt_height, false);\n"
 TORCHES = "      needed += TorchBytesToCome(shared, version);"
 TAKEN_BACK = "NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR | dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, true);"
 FORGETS = "if (std::exchange(pair_room_, {}).Refused()) {"
 OWN_BYTES = "whole - (cleans_bounce ? std::min(BounceNrdBytes(), whole) : 0u);"
-BESIDE = "((!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0) ? PairBytesToCome() : 0u)"
-REFUSED = "        pair_room_.Refuse(frame);\n"
+BESIDE = "((!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0) ? PairBytesToCome(true) : 0u)"
+REFUSED = "    pair_room_.Refuse(frame);\n"
+TOLD = "    NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR | dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, false);\n"
+QUESTION = "if (di_asked && di_nrd_asked && !nrd_pair_.failed && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) == 0) {"
+BOTH_BYTES = "const uint64_t needed = PairBytesToCome(PairTakesBounce(shared)) + TorchBytesToCome(shared, version); needed != 0"
+NOT_ASKED = "    di_asked = di_asked && !(di_nrd_asked && nrd_pair_.failed);\n"
+AT_SIZE = "nrd_bounce_.denoiser && nrd_bounce_.size == std::array{shared.rt_width, shared.rt_height};"
+TAKES = "(dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_WAITS)) != 0 || BounceNrdAtRenderSize(shared);"
+STAYS = "pair_.waiting_frame == frame || (nrd_pair_.denoiser && TorchesAskedLately(frame))"
+LATELY = "return pair_.asked_frame != UINT32_MAX && pair_.asked_frame + HISTORY_FRAMES >= frame;"
+RETURNS = "const bool torches_may_return = signal == &nrd_pair_ && (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) == 0 && TorchesAskedLately(frame);"
 KEPT = " | dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER\n"
 NEVER = "if (!pt_formats_ || pt_set_.NeverMade()"
 MADE = "!pt_set_.pipelines.empty() && (pt_hybrid || !unified_set_.pipelines.empty())"
 # What, the file, whether it holds, the fault: a line (or how often it has to be there) and what stands there instead.
 CHECKS = (
     ("a look asks for no less than the making: what stays free is in both", SCENE,
-     lambda text: "PairBytesToCome() + VIDEO_ROOM_KEPT;" in body(text, LOOK) and "PAIR_PIXEL_BYTES) + VIDEO_ROOM_KEPT;" in body(text, PAIR),
-     ("needed = PairBytesToCome() + VIDEO_ROOM_KEPT;", "needed = PairBytesToCome();")),
-    ("below the render size it asks for ReSTIR PT's memory too", SCENE, lambda text: in_order(body(text, LOOK), BELOW, BOTH, ".Decide("), (BOTH, "")),
+     lambda text: "PairBytesToCome(PairTakesBounce(shared)) + VIDEO_ROOM_KEPT;" in body(text, LOOK) and "PAIR_PIXEL_BYTES) + VIDEO_ROOM_KEPT;" in body(text, PAIR),
+     ("needed = PairBytesToCome(PairTakesBounce(shared)) + VIDEO_ROOM_KEPT;", "needed = PairBytesToCome(PairTakesBounce(shared));")),
+    ("where ReSTIR PT waits for it, below the render size it asks for ReSTIR PT's memory too", SCENE, lambda text: in_order(body(text, LOOK), BELOW, BOTH, ".Decide("), (BOTH, "")),
     ("the torches' own memory, which comes in the same frame, everywhere", SCENE, lambda text: in_order(body(text, LOOK), TORCHES, BELOW, ".Decide("), (TORCHES, "")),
-    ("at it for the pair's alone", SCENE, lambda text: BELOW in body(text, LOOK), (BELOW, "{")),
+    ("at it for the pair's alone", SCENE, lambda text: BELOW in body(text, LOOK), (BELOW, "if ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED_WAITS) != 0) {")),
+    ("and in the hybrid for the pair's alone at any size", SCENE, lambda text: BELOW in body(text, LOOK), (BELOW, "if (!BounceNrdAtRenderSize(shared)) {")),
+    ("the add-on says by this trace's settings that it waits", CORE,
+     lambda text: "return runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstructing && PairRefused();"
+                  in body(text, "inline bool UnifiedWaits() {") and "(UnifiedWaits() ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)" in text,
+     ("(UnifiedWaits() ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)", "0u")),
+    ("the Light Bounce's own denoiser counts as free only where the pair takes its light", SCENE, lambda text: TAKES in text and AT_SIZE in text, (TAKES, "true;")),
+    ("of the render size, not of another", SCENE, lambda text: AT_SIZE in text, (AT_SIZE, "nrd_bounce_.denoiser != nullptr;")),
+    ("one question for the torches' memory and the pair, before either is made, the cells too", SCENE,
+     lambda text: in_order(text[text.index(TRACE):], TRACE, QUESTION, BOTH_BYTES, "if (room < needed + VIDEO_ROOM_KEPT) {", "RefusePair(frame, needed, room);", NOT_ASKED, "cells_idle"),
+     (BOTH_BYTES, "const uint64_t needed = PairBytesToCome(PairTakesBounce(shared)); needed != 0")),
+    ("also while the pair lives without that memory", SCENE, lambda text: QUESTION in text, (QUESTION, QUESTION.replace("!nrd_pair_.failed", "!nrd_pair_.failed && !nrd_pair_.denoiser"))),
+    ("refused, a request on its way makes nothing", SCENE, lambda text: NOT_ASKED in text, (NOT_ASKED, "")),
+    ("refused means gone", SCENE, lambda text: in_order(body(text, REFUSE), "if (nrd_pair_.denoiser && WaitFor(own_value_)) {", "nrd_pair_.denoiser.reset();", "WriteNullConfidence();", "nrd_pair_.failed = true;"),
+     ("    if (nrd_pair_.denoiser && WaitFor(own_value_)) {\n      nrd_pair_.denoiser.reset();\n", "    if (nrd_pair_.denoiser && WaitFor(own_value_)) {\n")),
+    ("the add-on hears the bit it listens to", SCENE, lambda text: TOLD in body(text, REFUSE), (TOLD, "    NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, false);\n")),
+    ("the bounce stays with the pair while its torches may come back", SCENE, lambda text: STAYS in text and LATELY in text,
+     (STAYS, "pair_.waiting_frame == frame || (nrd_pair_.denoiser && pair_.asked_frame == frame)")),
+    ("behind that the pair is kept no longer than any signal's denoiser", SCENE, lambda text: RETURNS in text, (RETURNS, "const bool torches_may_return = signal == &nrd_pair_;")),
     ("only an unread scene counts as free", SCENE, lambda text: "(scene_unread ? LastSceneBytes() : 0u)" in body(text, LOOK),
      ("(scene_unread ? LastSceneBytes() : 0u)", "LastSceneBytes()")),
     ("it is asked back", SCENE, lambda text: in_order(body(text, LOOK), "case PairRoom::Look::UNREAD_GOES:", "last_scene_asked_back_frame_ = shared.rt_frame;"),
@@ -54,7 +83,7 @@ CHECKS = (
     ("a new scene and a play's restored one forget the refusal and take them back", SCENE,
      lambda text: len(re.findall(re.escape(FORGETS) + r"\n +AskPairAgain\(\);", text)) == 2,
      ("    // Its next look is a frame's number: asked anew.\n    " + FORGETS, "    if (false) {")),
-    ("a no is told and looked at again", SCENE, lambda text: in_order(body(text, PAIR), "nrd_pair_.failed = true;", REFUSED, "NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, false);"),
+    ("a no is told and looked at again", SCENE, lambda text: in_order(body(text, REFUSE), "nrd_pair_.failed = true;", REFUSED, TOLD) and "        RefusePair(frame, whole - VIDEO_ROOM_KEPT, room);\n" in body(text, PAIR),
      (REFUSED, "")),
     ("made, the next no is the first again", SCENE, lambda text: in_order(body(text, PAIR), "if (made) {", "pair_room_.Made();"), ("      pair_room_.Made();\n", "")),
     ("the Light Bounce's own denoiser counts only where the pair takes its place", SCENE, lambda text: OWN_BYTES in body(text, PAIR),
@@ -71,7 +100,8 @@ CHECKS = (
     ("the hybrid does not wait for the whole mode's pipelines", SCENE, lambda text: MADE in text, (MADE, "!pt_set_.pipelines.empty() && !unified_set_.pipelines.empty()")),
     ("the new answer stands before the old one goes", SCENE, lambda text: in_order(text, "        di_ok_.fetch_or(pt_state);\n", "        di_ok_.fetch_and(pt_state | ~("),
      ("        di_ok_.fetch_or(pt_state);\n", "")),
-    ("the hits' materials leave the pair its memory", SCENE, lambda text: "          paths_room_ += PairBytesToCome();\n" in text, ("          paths_room_ += PairBytesToCome();\n", "")),
+    ("the hits' materials leave the pair its memory", SCENE, lambda text: "          paths_room_ += PairBytesToCome(PairTakesBounce(shared));\n" in text,
+     ("          paths_room_ += PairBytesToCome(PairTakesBounce(shared));\n", "")),
     ("the page says that it waits for room", CORE, lambda text: "return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);" in text,
      ("return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);", "return UnifiedState::FALLS_BACK;")),
 )

@@ -303,6 +303,8 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   if (!in.none_drawn) {
     for (const core::LocalLight& light : in.lights) core::AddLocalLight(light);
   }
+  // Without Ray Reconstruction these frames have no denoiser for the torches: NVIDIA's NRD was refused too (tw_unified_paths has its frames).
+  bridge.shared->rt_nrd_off = (bridge.reconstructing ? 0u : bridge_api::RT_NRD_OFF_PAIR);
   core::Update(scene->settings);
   aa::internal::depth_copy.store(0);
   aa::internal::kept_depth.store(reinterpret_cast<uintptr_t>(scene->depth.Get()));
@@ -540,6 +542,7 @@ static void Restart(Scene* scene) {
   bridge.failed = false;
   bridge.pending = false;
   bridge.reconstructing = true;
+  bridge.reconstruction_answered = true;
   bridge.options.torch_di = true;
   scene->settings = {};
   scene->settings.sun_shadows = true;
@@ -971,7 +974,7 @@ static bool StacksWhole(Scene* scene) {
   return ok && off.words == 0u && off.lights == 32u && house(off) == 1;
 }
 
-// Torch and Fire Light from Path Tracing gives way to the row, but only with Ray Reconstruction (designs d_s8_1205.md [K M7]).
+// Torch and Fire Light from Path Tracing gives way to the row, whoever cleans its light.
 static bool Mapping(Scene* /*scene*/) {
   const auto in_bounce = [](float torch_di, float ray_reconstruction) {
     core::Sliders sliders;
@@ -982,7 +985,7 @@ static bool Mapping(Scene* /*scene*/) {
     aa_sliders.ray_reconstruction = ray_reconstruction;
     return core::SettingsOf(sliders, aa_sliders, 1.f).lights_in_bounce;
   };
-  return !in_bounce(1.f, 1.f) && in_bounce(1.f, 0.f) && in_bounce(0.f, 1.f);
+  return !in_bounce(1.f, 1.f) && !in_bounce(1.f, 0.f) && in_bounce(0.f, 1.f) && in_bounce(0.f, 0.f);
 }
 
 // A predicate that skips every draw, copy, update and dispatch under SetPredication(it, FALSE); null: none.
@@ -1227,7 +1230,7 @@ static bool RealTorches(Scene* scene) {
   const std::tuple on = {true, true, 0.f, 32u};
   const std::tuple off = {false, false, 30.f, 32u};
   wrong[0] += (settings_of(0.f, 1.f, 1.f, 0.f) == on && settings_of(1.f, 1.f, 1.f, 0.f) == off && settings_of(0.f, 0.f, 1.f, 0.f) == off
-               && settings_of(0.f, 1.f, 0.f, 0.f) == off && settings_of(0.f, 1.f, 1.f, 1.f) == off)
+               && settings_of(0.f, 1.f, 0.f, 0.f) == on && settings_of(0.f, 1.f, 1.f, 1.f) == off)
                   ? 0
                   : 1;
   // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction and

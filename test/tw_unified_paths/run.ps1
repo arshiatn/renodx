@@ -45,8 +45,8 @@ $mutants = @(
      Edit = 'constexpr TorchLight AfterBounce(' },  # 127's edit is mutant 8's line
   @{ N = 9; Gate = 2; File = 'rt_core.hpp'; What = 'the quality left out'; Anchor = '(runtime.settings.unified_quality <<'
      Edit = '((tw_unified_mutant == 9 ? 0u : runtime.settings.unified_quality) <<' },
-  @{ N = 10; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch light left as set'; Anchor = '!TorchDiOn(sliders, ray_reconstruction) && !restir_pt,'
-     Edit = '!TorchDiOn(sliders, ray_reconstruction) && (!restir_pt || tw_unified_mutant == 10),' },
+  @{ N = 10; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch light left as set'; Anchor = '&& sliders.torch_di == 0.f && !restir_pt,'
+     Edit = '&& sliders.torch_di == 0.f && (!restir_pt || tw_unified_mutant == 10),' },
   @{ N = 11; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch shadows left as set'; Anchor = 'sliders.light_ratio != 0.f && !restir_pt,'
      Edit = 'sliders.light_ratio != 0.f && (!restir_pt || tw_unified_mutant == 11),' },
   @{ N = 12; Gate = 1; File = 'rt_scene.hpp'; What = 'Short Ray Light Fix left as set'; Anchor = 'sliders.path_short_range != 0.f && !restir_pt,'
@@ -338,6 +338,16 @@ $mutants = @(
   @{ N = 210; Gate = 29; File = 'rt_core.hpp'; What = 'the whole mode given up by time'; Anchor = '(runtime.settings.bounce_pt && now >= runtime.bounce_pt_until)'
      Edit = '((runtime.settings.bounce_pt || tw_unified_mutant == 210) && now >= runtime.bounce_pt_until)' },
   # The last torch's leaving (R-2760).
+  @{ N = 253; Gate = 29; File = 'rt_core.hpp'; What = 'the torches without NVIDIA''s NRD at Built-in'; Anchor = 'torch_pair_wanted.store(settings.torch_di && settings.local_lights'
+     Edit = 'torch_pair_wanted.store((settings.nrd || tw_unified_mutant != 253) && settings.torch_di && settings.local_lights' },
+  @{ N = 254; Gate = 29; File = 'rt_core.hpp'; What = 'NRD asked for them before Ray Reconstruction has answered'; Anchor = '&& !internal::ReconstructionExpected(settings) && !internal::PairRefused(),'
+     Edit = '&& (!internal::ReconstructionExpected(settings) || tw_unified_mutant == 254) && (!internal::PairRefused() || tw_unified_mutant == 255),' },
+  @{ N = 255; Gate = 29; File = 'rt_core.hpp'; What = 'asked although the helper has no denoiser for them'; Anchor = '(!internal::PairRefused() || tw_unified_mutant == 255)'
+     Edit = '(!internal::PairRefused() || tw_unified_mutant == 255)' },
+  @{ N = 256; Gate = 29; File = 'rt_core.hpp'; What = 'NRD''s flag in the trace alone'; Anchor = 'request.di_flags |= dlaa_bridge::RT_DI_NRD |'
+     Edit = 'request.di_flags |= (tw_unified_mutant == 256 ? 0u : dlaa_bridge::RT_DI_NRD) |' },
+  @{ N = 257; Gate = 29; File = 'rt_core.hpp'; What = 'the helper told that ReSTIR PT waits where ReSTIR GI is chosen'; Anchor = '(UnifiedWaits() ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)'
+     Edit = '((tw_unified_mutant == 257 ? PairRefused() : UnifiedWaits()) ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)' },
   @{ N = 153; Gate = 29; File = 'rt_core.hpp'; What = 'the last torch''s leaving not told'; Anchor = 'const bool last_torch = !di_ask && !lights && '
      Edit = 'const bool last_torch = tw_unified_mutant != 153 && !di_ask && (!lights || tw_unified_mutant == 155) && ' },
   @{ N = 154; Gate = 29; File = 'rt_core.hpp'; What = 'told in every frame after it'; Anchor = '(last_torch ? UINT64_MAX : runtime.di_nrd_frame)'

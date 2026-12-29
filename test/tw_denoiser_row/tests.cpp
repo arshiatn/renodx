@@ -210,10 +210,24 @@ static bool SavedChoice() {
   return true;
 }
 
+// NVIDIA's NRD takes the torches of Path-Traced Torch Light with these settings.
+static bool TorchesToNrd(const core::Settings& settings) {
+  core::Update(settings);
+  return core::internal::torch_pair_wanted.load();
+}
+
 static bool SentSettings() {
+  struct End {
+    ~End() {
+      bridge_api::bridge.reconstruction_answered = false;
+      core::Update({});
+    }
+  } end;
   for (const uint32_t vendor : {0u, NVIDIA, INTEL, AMD}) {
     Game game(vendor);
     game.rays.light_bounce = 1.f;
+    game.rays.sun_shadows = 1.f;
+    game.rays.torch_di = 1.f;
     for (const bool offered : {false, true}) {
       game.block->rt_di_ok = (offered ? bridge_api::RT_DI_OK_RAY_REGENERATION : 0u);
       for (int old = 0; old < 2; ++old) {
@@ -225,12 +239,21 @@ static bool SentSettings() {
           const int runs = (offered ? own : old);
           EXPECT(sent.nrd == (runs != regeneration::DENOISER_BUILT_IN));
           EXPECT(!sent.nrd_exact);
+          EXPECT(sent.torch_di && sent.local_lights && TorchesToNrd(sent));  // whoever cleans the rest
           game.rays.nrd_exact = 1.f;
           EXPECT(core::SettingsOf(game.rays, game.aa, 1.f).nrd_exact == (runs == regeneration::DENOISER_NRD));
           feature::AaSliders reconstructs = game.aa;
           reconstructs.method = 5.f;
           reconstructs.ray_reconstruction = 1.f;
           EXPECT(!feature::Reconstructing(reconstructs) || !core::SettingsOf(game.rays, reconstructs, 1.f).nrd_exact);
+          // Ray Reconstruction takes the torches from its choice on, NRD once it was refused.
+          if (feature::Reconstructing(reconstructs)) {
+            const core::Settings chosen = core::SettingsOf(game.rays, reconstructs, 1.f);
+            bridge_api::bridge.reconstruction_answered = false;
+            EXPECT(!TorchesToNrd(chosen));
+            bridge_api::bridge.reconstruction_answered = true;  // `reconstructing` is false
+            EXPECT(TorchesToNrd(chosen));
+          }
           // Refused by the helper, NRD cleans, and the page shows the row.
           bridge_api::bridge.rr_refused = true;
           EXPECT(core::SettingsOf(game.rays, reconstructs, 1.f).nrd_exact == (runs == regeneration::DENOISER_NRD));

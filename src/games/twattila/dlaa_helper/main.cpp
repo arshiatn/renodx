@@ -2981,7 +2981,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 8) shared->rt_path_flags &= ~PAUSED_PATH_FLAGS;
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 32) {
-          shared->rt_di_flags &= ~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED);
+          shared->rt_di_flags &= ~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED | twattila::dlaa_bridge::RT_DI_UNIFIED_WAITS);
           shared->rt_restir_flags &= ~(twattila::dlaa_bridge::RT_RESTIR_UNIFIED | twattila::dlaa_bridge::RT_RESTIR_PT_BOUNCE);
         }
         if (version >= twattila::dlaa_bridge::MATERIALS_VERSION) {

@@ -2848,13 +2848,14 @@ struct Gate {
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-// The torches whose light NRD cleans with ReSTIR PT's (torch_pair.hpp): each frame's requests and what its torch draw does, so that each
-// torch's matte light and its shine are in the picture once.
+// The torches whose light NRD cleans (torch_pair.hpp), with ReSTIR PT's or in the hybrid: each frame's requests and what its torch draw does,
+// so that each torch's matte light and its shine are in the picture once.
 static bool NrdTorches(Scene* scene) {
   using twattila::torch_pair::TorchLight;
   constexpr uint32_t TRACE = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD | bridge_api::RT_DI_UNIFIED;
   constexpr uint32_t OWN = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD;
   constexpr uint32_t BEFORE = OWN | bridge_api::RT_DI_BEFORE_BOUNCE;
+  uint32_t trace_asks = TRACE;
   static bool prepare_fails;
   prepare_fails = false;
   auto& runtime = core::internal::runtime;
@@ -2869,6 +2870,7 @@ static bool NrdTorches(Scene* scene) {
   struct End {
     ~End() {
       bridge_api::bridge.reconstructing = true;
+      bridge_api::bridge.reconstruction_answered = true;
       bridge_api::bridge.shared->rt_nrd_off = 0;
       core::internal::host.torch_di_before_bounce = nullptr;
     }
@@ -2883,6 +2885,7 @@ static bool NrdTorches(Scene* scene) {
     UINT scale = 1;
     bool no_bounce = false;                     // the Light Bounce can not go, known before
     bool stands = true;
+    bool bounces = true;                        // the Light Bounce is on
   };
   const auto passes = [&](const Row& row) {
     Present(scene);
@@ -2894,9 +2897,11 @@ static bool NrdTorches(Scene* scene) {
     }
     const ComPtr<ID3D11Texture2D> light = bridge.rt_light.texture;
     if (row.no_bounce) bridge.rt_light.texture.Reset();
-    bool held = row.stands;
-    core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, row.scale, scene->traced.Get(), row.stands, &held,
-                                     {.depth_stencil = reinterpret_cast<ID3D11DepthStencilView*>(scene), .strength = 2.f});  // not read by the stand-in
+    if (row.bounces) {
+      bool held = row.stands;
+      core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, row.scale, scene->traced.Get(), row.stands, &held,
+                                       {.depth_stencil = reinterpret_cast<ID3D11DepthStencilView*>(scene), .strength = 2.f});  // not read by the stand-in
+    }
     bridge.rt_light.texture = light;
     TorchLight told = TorchLight::OWN;
     bool own = false;
@@ -2922,7 +2927,7 @@ static bool NrdTorches(Scene* scene) {
     const auto torch = Asked(4);
     const std::shared_lock lock(runtime.mutex);
     const bool game = runtime.lights_back_frame == runtime.frame || runtime.di_frame != runtime.frame;
-    const bool ok = trace.has_value() && (trace->di & ~bridge_api::RT_DI_RESET) == TRACE && kinds == row.kinds && strengths && told == row.light && game == row.game
+    const bool ok = trace.has_value() && (trace->di & ~bridge_api::RT_DI_RESET) == trace_asks && kinds == row.kinds && strengths && told == row.light && game == row.game
                     && (torch.has_value() ? torch->di : 0u) == row.di && own == (row.light == TorchLight::OWN && runtime.di_frame == runtime.frame);
     if (tw_unified_mutant == 0) {
       std::printf("  %s: requests %u %u %u, torches 0x%X, draw %u, game %u%s\n", row.name, kinds[0], kinds[1], kinds[2], torch.has_value() ? torch->di : 0u,
@@ -3028,7 +3033,14 @@ static bool NrdTorches(Scene* scene) {
   Present(scene);
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
   const auto refused = Asked(1);
-  EXPECT(refused.has_value() && (refused->di & TRACE) == 0u);
+  EXPECT(refused.has_value() && (refused->di & TRACE) == 0u && (refused->di & bridge_api::RT_DI_UNIFIED_WAITS) != 0u);
+  // Not while Ray Reconstruction runs, which needs none of it.
+  bridge.reconstructing = true;
+  Present(scene);
+  TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  bridge.reconstructing = false;
+  const auto by_reconstruction = Asked(1);
+  EXPECT(by_reconstruction.has_value() && (by_reconstruction->di & bridge_api::RT_DI_UNIFIED_WAITS) == 0u);
   Present(scene);
   EXPECT(core::UnifiedStateNow() == core::UnifiedState::FALLS_BACK);  // the page's line, though nothing asks for the mode any more
   EXPECT(pixels_a_texel() == 2.f);
@@ -3168,6 +3180,65 @@ static bool NrdTorches(Scene* scene) {
   EXPECT(passes(NORMAL) && list_after({}) == 1);
   torches = false;
   EXPECT(empty_frame("real torches, their draws refused", false));
+  // The hybrid, whatever cleans the rest: the same requests and torch draws, the whole mode's bit away.
+  struct End4 {
+    core::Settings* settings;
+    core::Settings before = *settings;
+    ~End4() { *settings = before; }
+  } end_settings = {.settings = &scene->settings};
+  scene->settings.torch_real = false;
+  scene->settings.all_lights = false;
+  scene->settings.unified = false;
+  torches = true;
+  trace_asks = OWN;
+  struct Cleaner {
+    const char* name;
+    bool nrd;
+    bool ray_regeneration;
+  };
+  for (const Cleaner& cleaner : {Cleaner{"NRD", true, false}, Cleaner{"Built-in", false, false}, Cleaner{"AMD's Ray Regeneration", true, true}}) {
+    if (tw_unified_mutant == 0) std::printf("  the hybrid, %s:\n", cleaner.name);
+    scene->settings.nrd = cleaner.nrd;
+    scene->settings.ray_regeneration = cleaner.ray_regeneration;
+    scene->settings.light_bounce = true;
+    bridge.shared->rt_nrd_off = 0;
+    // The paths' sky comes once their light is learned.
+    for (uint32_t frame = 0; frame < core::internal::PATH_AMBIENT_FRAMES + 10; ++frame) {
+      Present(scene);
+      TraceAt(scene, Place::AMBIENT_OCCLUSION);
+      bool held = true;
+      core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &held,
+                                       {.depth_stencil = reinterpret_cast<ID3D11DepthStencilView*>(scene), .strength = 2.f});
+    }
+    EXPECT(passes(NORMAL));
+    EXPECT(passes({.name = "M4 kept", .light = TorchLight::NOTHING, .game = false, .kinds = {4, 2}, .di = BEFORE, .refuse = 2}));
+    EXPECT(passes(NORMAL));
+    EXPECT(passes({.name = "H", .light = TorchLight::OWN, .game = false, .kinds = {2, 4}, .di = OWN, .scale = 2}));
+    EXPECT(passes({.name = "M1", .light = TorchLight::OWN, .game = false, .kinds = {4}, .di = OWN, .scale = 2, .no_bounce = true}));
+    EXPECT(passes(NORMAL));
+    // Refused (64 alone is no refusal): the game's torches with the mod's shadows, and nobody waits for ReSTIR PT.
+    for (const uint32_t off : {bridge_api::RT_NRD_OFF_PAIR_ROOM, bridge_api::RT_NRD_OFF_PAIR, bridge_api::RT_NRD_OFF_PAIR | bridge_api::RT_NRD_OFF_PAIR_ROOM}) {
+      bridge.shared->rt_nrd_off = off;
+      Present(scene);
+      TraceAt(scene, Place::AMBIENT_OCCLUSION);
+      const auto trace = Asked(1);
+      EXPECT(trace.has_value() && (trace->di & OWN) == ((off & bridge_api::RT_NRD_OFF_PAIR) != 0u ? 0u : OWN) && (trace->flags & bridge_api::RT_LOCAL_LIGHTS) != 0u
+             && (trace->di & bridge_api::RT_DI_UNIFIED_WAITS) == 0u);
+    }
+    bridge.shared->rt_nrd_off = 0;
+    scene->settings.light_bounce = false;
+    EXPECT(passes({.name = "no Light Bounce", .light = TorchLight::OWN, .game = false, .kinds = {4}, .di = OWN, .bounces = false}));
+  }
+  // Ray Reconstruction chosen: NRD asked for them in the first frame after it was refused, never before.
+  scene->settings.ray_regeneration = false;
+  scene->settings.ray_reconstruction = true;
+  for (const bool answered : {false, true}) {
+    bridge.reconstruction_answered = answered;  // `reconstructing` is false: refused
+    Present(scene);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    const auto trace = Asked(1);
+    EXPECT(trace.has_value() && (trace->di & OWN) == (answered ? OWN : 0u));
+  }
   return true;
 }
 

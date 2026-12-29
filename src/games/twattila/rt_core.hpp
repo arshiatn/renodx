@@ -2173,19 +2173,8 @@ static std::atomic_bool all_lights_wanted = false;
 // The settings ask for real torches (Update); TorchReal says whether they are.
 static std::atomic_bool torch_real_wanted = false;
 
-// The torches' light goes to NVIDIA's NRD, with ReSTIR PT's (Update: NRD asked, the torches too, and the helper has not said it can not).
+// The torches' light goes to NVIDIA's NRD (Update: no Ray Reconstruction, the torches asked, and the helper has not said it can not).
 static std::atomic_bool torch_pair_wanted = false;
-
-// The other Light Bounces' torches too: not until their pictures are judged (R-2412 step 8). RENODX_TW_TEST_NRD_PAIR=1 asks it while a
-// recording is made.
-inline bool PairOnHybrid() {
-  static const bool on = [] {
-    std::array<char, 2> value = {};
-    return dlaa_bridge::RecorderAsked()
-           && GetEnvironmentVariableA("RENODX_TW_TEST_NRD_PAIR", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
-  }();
-  return on;
-}
 
 inline bool TorchPairAsked() {
   return torch_pair_wanted.load(std::memory_order_relaxed) && !dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
@@ -2472,6 +2461,11 @@ inline bool UnifiedAsked() {
 inline bool UnifiedExpected() {
   return runtime.settings.bounce_pt
          || (runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstruction_answered && ReconstructionExpected(runtime.settings));
+}
+
+// ReSTIR PT is chosen and rests, for the helper has no denoiser for it (PairRefused). Under the lock.
+inline bool UnifiedWaits() {
+  return runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstructing && PairRefused();
 }
 
 // This frame's DI request, under the lock: NRD's as its trace's was. `before_bounce`: the Light Bounce's request goes out next.
@@ -7074,8 +7068,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                 && runtime.settings.path_tracing && RaysBounceLately();
   const bool light_ratio = lights_in_bounce && runtime.settings.light_ratio;
   // Path-Traced Torch Light: the helper's RTXDI passes light the listed torches where many overlap (its DI request at
-  // the host's first main-view light draw); only with Ray Reconstruction (dlaa_bridge.h RT_DI_LIGHTS) and the set's
-  // textures, and while the host's light draws allow it.
+  // the host's first main-view light draw); only with a denoiser for them (TorchesDenoised) and the set's textures, and
+  // while the host's light draws allow it.
   bool di_ask = false;
   // Real torches light surfaces that no torch of the view reaches too: the whole list is asked for without one. Every light of
   // this request and b9 take this one form, whatever became of the ask.
@@ -7497,7 +7491,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)) : 0u)
-                  | (UnifiedExpected() ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u)
+                  | (UnifiedExpected() ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u) | (UnifiedWaits() ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u) | (fog_march_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME : 0u)
                   | (smoke_sun_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SUN : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
@@ -8992,8 +8986,10 @@ inline void Update(const Settings& settings) {
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
-  internal::torch_pair_wanted.store(nrd && settings.torch_di && settings.local_lights && !internal::PairRefused()
-                                        && (internal::UnifiedAsked() || internal::PairOnHybrid()),
+  // NVIDIA's NRD takes the torches wherever Ray Reconstruction does not, whatever the Denoiser row says [NV: RTXDI FullSample fdbd9b3
+  // SceneRenderer.cpp:890-898]: AMD's Ray Regeneration takes no light of theirs, and Built-in has nothing for a few rays' noise, as for
+  // the sun's soft shadows there (BuiltInSoftSun).
+  internal::torch_pair_wanted.store(settings.torch_di && settings.local_lights && !internal::ReconstructionExpected(settings) && !internal::PairRefused(),
                                     std::memory_order_relaxed);
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
   if (!dlaa_bridge::bridge.rt_sun_share.texture) {

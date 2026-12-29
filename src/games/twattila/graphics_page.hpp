@@ -443,10 +443,10 @@ inline void WriteLevel(const Bindings& b, int level) {
 
 // Whether RTXDI's passes light the torches, what Torch Light Quality is for: under ReSTIR PT, or for Path-Traced Torch Light with the game's
 // torch light and a counted list (real torches and "All" go whole to NEE-AT: rt_scene.hpp SettingsOf torch_real, all_lights).
-inline bool TorchQualityActs(const Bindings& b, bool reconstructs, bool restir_pt) {
+inline bool TorchQualityActs(const Bindings& b, bool restir_pt) {
   if (restir_pt) return true;
   const bool real = b.rt->torch_light == 0.f && !(b.light_ratio != nullptr && *b.light_ratio != 0.f && GiMethodOf(b) >= GI_PATHS);
-  return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && rt_scene::TorchDiOn(*b.rt, reconstructs) && !real && b.rt->light_count != 3.f;
+  return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && b.rt->torch_di != 0.f && !real && b.rt->light_count != 3.f;
 }
 
 // Whether a row does something, asked of what `level` would make of the page: every level turns Ray Reconstruction on where it can run.
@@ -477,7 +477,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
     // both], under ReSTIR PT without traced reflections too: there it keeps the colours off the screen (rt_core.hpp, RT_PATH_SHARC).
     return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f;
   }
-  if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
+  if (key == "RayTracedTorchQuality") return TorchQualityActs(b, unified);
   if (key == "RayTracedNrdExact") {
     return !reconstructs && rt_scene::HelperDenoises(*b.rt, false) && (gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
   }
@@ -1524,9 +1524,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto rays_or_unified = [rays, unified_on] { return rays() || unified_on(); };
     const auto more_torches = more(&more_shadows, [b, rays, unified_on] { return (rays() && b.rt->local_lights != 0.f) || unified_on(); });
     const auto torches_work = [b, rays_or_unified] { return feature_settings::Upscaling(*b.aa) && rays_or_unified(); };
-    const auto torch_di_on = [b, ray_reconstruction, unified_on] {
-      return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()) || unified_on();
-    };
+    const auto torch_di_on = [b, unified_on] { return b.rt->torch_di != 0.f || unified_on(); };
     // Path-Traced Torch Light lights and shadows every torch itself: these two rows do nothing then.
     const auto own_torch_rays = [b, torch_di_on] {
       return feature_settings::Upscaling(*b.aa) && b.rt->sun_shadows != 0.f && !torch_di_on();
@@ -1649,7 +1647,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                        "For Global Illumination at ReSTIR PT, or Path-Traced Torch Light with Torch Light at Game's Look and\n"
                        "Torch and Fire Shadow Lights below All: else NVIDIA's path tracer picks the torches by your Upscaling Mode.",
             .labels = {"Standard", "Unbiased", "Ultra"},
-            .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction(), unified_on()); },
+            .is_enabled = [b, unified_on] { return TorchQualityActs(b, unified_on()); },
             .is_visible = more_torches,
         });
         // The helper lights the torches then (rt_scene.hpp SettingsOf: torch_real).

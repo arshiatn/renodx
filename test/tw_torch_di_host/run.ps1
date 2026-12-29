@@ -91,8 +91,8 @@ $mutants = @(
   @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty() || (torch_real && listed);'
      Edit = 'di_ask = !picked.empty() || (torch_real && listed) || tw_host_mutant == 32;' },
   @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
-     Anchor = '!TorchDiOn(sliders, ray_reconstruction)'
-     Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, ray_reconstruction))' },
+     Anchor = '&& sliders.torch_di == 0.f && !restir_pt,'
+     Edit = '&& (tw_host_mutant == 33 || sliders.torch_di == 0.f) && !restir_pt,' },
   @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u)'
      Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u)' },
   @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not filled'; Anchor = '      objects.light_table.Fill(native, listed_lights);'

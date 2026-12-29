@@ -68,7 +68,9 @@ $mutants = @(
   @{ N = 26; Gate = 3; File = 'rt_scene.hpp'; What = 'NRD Exact Light asked under Ray Reconstruction'; Anchor = '(!ray_reconstruction || dlaa_bridge::bridge.rr_refused),'
      Edit = '(!ray_reconstruction || (dlaa_bridge::bridge.rr_refused && tw_row_mutant != 27) || tw_row_mutant == 26),' },
   # 27's edit is mutant 26's line.
-  @{ N = 27; Gate = 3; File = 'rt_scene.hpp'; What = 'NRD Exact Light left out where Ray Reconstruction was refused'; Anchor = '.nrd_exact = sliders.nrd_exact'; Edit = '.nrd_exact = sliders.nrd_exact' }
+  @{ N = 27; Gate = 3; File = 'rt_scene.hpp'; What = 'NRD Exact Light left out where Ray Reconstruction was refused'; Anchor = '.nrd_exact = sliders.nrd_exact'; Edit = '.nrd_exact = sliders.nrd_exact' },
+  @{ N = 28; Gate = 3; File = 'rt_core.hpp'; What = 'the torches without NVIDIA''s NRD where another cleans the rest'; Anchor = 'torch_pair_wanted.store(settings.torch_di &&'
+     Edit = 'torch_pair_wanted.store((settings.nrd || tw_row_mutant != 28) && settings.torch_di &&' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $files = @(Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' } | ForEach-Object { $_.Name }) + 'dlaa_helper\rrg_marker.hpp'
