@@ -179,6 +179,7 @@ inline int Inputs(const std::filesystem::path& folder, bool planted) {
   tw_rr::Library library;
   if (!library.Start(folder.wstring(), std::span(RR_CELLS), false)) return 2;
   constexpr uint32_t FRAMES = 24;
+  constexpr std::array<Box, 1> WHOLE = {Box{}};
   std::vector<tw_rr::HalfTexel> last;  // of the arm just played
   const auto play = [&](const tw_rr::Feature& feature, Extra extra, Unsaid unsaid, std::vector<uint64_t>* hashes) {
     if (!library.Make(feature)) return false;
@@ -187,9 +188,9 @@ inline int Inputs(const std::filesystem::path& folder, bool planted) {
       const Constants constants = {.size = {feature.width, feature.height}, .jitter = tw_rr::Jitter(frame), .frame = frame, .seed = 11, .inputs_cell = 1, .right = STEP * static_cast<float>(frame), .right_before = STEP * (static_cast<float>(frame) - 1.f)};
       // [OURS] The planted fault: nothing reaches the library.
       const bool read = frame % 4 == 3;
-      if (!library.Frame(constants, constants.jitter, planted ? Extra::NOT_TAKEN : extra, false, std::span(std::array{Box{}}).first(read ? 1 : 0), {.right = constants.right, .unsaid = planted ? Unsaid::NONE : unsaid})) return false;
+      if (!library.Frame(constants, constants.jitter, planted ? Extra::NOT_TAKEN : extra, false, std::span<const Box>(WHOLE).first(read ? 1 : 0), {.right = constants.right, .unsaid = planted ? Unsaid::NONE : unsaid})) return false;
       if (!read) continue;
-      const std::span<const tw_rr::HalfTexel> texels = library.Texels(std::array{Box{}});
+      const std::span<const tw_rr::HalfTexel> texels = library.Texels(WHOLE);
       hashes->push_back(Hash(texels));
       if (frame + 1 == FRAMES) last.assign(texels.begin(), texels.end());
     }
