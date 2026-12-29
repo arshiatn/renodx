@@ -580,6 +580,7 @@ int main(int argc, char** argv) {
       changed += (std::memcmp(&whole.light[index], &cut.light[index], sizeof(Texel)) != 0) ? 1 : 0;
     }
     return Judged{.passed = lit >= 5000 && changed == 0, .text = std::format("{} of {} lit texels changed", changed, lit)};
+  };
   const auto cloth_met = [&](gpu::Pass* pass) {
     std::array<size_t, 2> judged = {};  // paths that met the ground, the wall
     std::array<double, 2> worst = {};
