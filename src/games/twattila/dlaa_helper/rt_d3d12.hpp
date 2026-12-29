@@ -9513,7 +9513,10 @@ class RtScene12 {
               }
             }
 #endif
-            words += std::format(" cut={}{} roulette={}", pt_frame.minimum_throughput, pt_frame.sky_picked ? " sky picked" : "", pt_frame.roulette_continue);
+            words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? " sky picked" : "");
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+            words += std::format(" roulette={}", pt_frame.roulette_continue);
+#endif
           } else {
             words.insert(0, "off:");
           }
