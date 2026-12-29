@@ -51,6 +51,8 @@ static_assert(offsetof(Shared, fg_hud_alpha) == 1183944 && offsetof(Shared, fg_h
 static_assert(SharedBytes(RT_LATE_BOUNCE_VERSION - 1) == 1183960 && SharedBytes(RT_LATE_BOUNCE_VERSION) == 1183992);
 static_assert(offsetof(Shared, rt_late_material) == 1183960 && offsetof(Shared, rt_late_bounced) == 1183984);
 static_assert(SharedBytes(112) == 1183992);
+static_assert(SharedBytes(RT_LATE_REFLECTION_VERSION) == 1184008 && offsetof(Shared, rt_late_reflection) == 1183992 && offsetof(Shared, rt_late_reflected) == 1184000);
+static_assert(SharedBytes(RT_LATE_TORCHES_VERSION) == 1184024 && offsetof(Shared, rt_late_torches) == 1184008 && offsetof(Shared, rt_late_torched) == 1184016);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

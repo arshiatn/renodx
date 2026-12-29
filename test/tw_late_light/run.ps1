@@ -52,6 +52,12 @@ if ($Step -ne 'run') {
     $last = $at
   }
 
+  # What asks for the torches on what fades and hands their answer over stands in addon.cpp, which no program here holds.
+  foreach ($words in '.torched = solid && twattila::rt_scene::internal::LateTorchesNow()', '.torches = (twattila::rt_scene::internal::LateTorchesNow() ? bridge.rt_late_torches.srv.Get() : nullptr)',
+                     '.torches_target = bridge.rt_late_torches.uav.Get()') {
+    if (-not $addon.Contains($words)) { throw "the late request's torches changed in addon.cpp: $words" }
+  }
+
   if ($Fxc -eq '') { $Fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value }
   # The three committed geometry shaders are the source's.
   foreach ($surface in @('river', @()), @('plane', @('/D', 'LATE_PLANE=1')), @('sea', @('/D', 'LATE_SEA=1'))) {
@@ -118,6 +124,9 @@ if ($Step -ne 'run') {
     @(46, 'native->PSSetShader(objects.not_drawn.Get(), nullptr, 0);', 'native->PSSetShader(Planted(46) ? nullptr : objects.not_drawn.Get(), nullptr, 0);'),
     @(47, '.bounce_strength = frame.bounce_strength}', '.bounce_strength = (Planted(47) ? 1.f : frame.bounce_strength)}'),
     @(51, 'if (own.cleared.Get() == drawn) continue;', 'if (Planted(51) || own.cleared.Get() == drawn) continue;'),
+    @(52, 'if ((late.flags & TORCHES) != 0 && textures.torches_target != nullptr) {', 'if (!Planted(52) && (late.flags & TORCHES) != 0 && textures.torches_target != nullptr) {'),
+    @(53, '((group.solid && textures.torches != nullptr) ? TORCHES : 0u)', '((group.solid && textures.torches != nullptr && !Planted(53)) ? TORCHES : 0u)'),
+    @(54, 'textures.reflection, frame.environment, textures.torches};', 'textures.reflection, frame.environment, (Planted(54) ? nullptr : textures.torches)};'),
     @(20, 'if (group.solid && (blended ||', 'if (group.solid && ((blended && !Planted(20)) ||'),
     @(41, 'resolved_frames[late.layer] = late.frame;', 'resolved_frames[late.layer] = late.frame; if (Planted(41)) resolved_frames.fill(late.frame);'),
     @(44, 'if (targets[0] && targets[1]) {', 'if (targets[0] && (targets[1] || Planted(44))) {'),

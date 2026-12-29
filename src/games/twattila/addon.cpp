@@ -2759,6 +2759,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     // The water's own sun shadow (late_light.hpp): its textures in the bridge.
     aa_settings.late_light = rt_settings.shadows_only;
     aa_settings.late_bounce = rt_settings.light_bounce && rt_settings.path_tracing && twattila::surface_export::Asked();
+    aa_settings.late_reflection = rt_settings.reflections && twattila::surface_export::Asked();
+    aa_settings.late_torches = rt_settings.local_lights && rt_settings.torch_di && twattila::surface_export::Asked();
     aa_settings.bounce_textures = rt_settings.light_bounce || rt_settings.reflections;
     aa_settings.light_mask = rt_settings.local_lights;
     aa_settings.tint = rt_settings.coloured_shadows;
@@ -5976,6 +5978,7 @@ bool AttachAddon() {
           // As the forward passes at t49 (rt_scene.hpp OnShadowReaderDraw).
           auto* const smoked = twattila::smoke_map::Dimmed();
           const bool bounced = twattila::rt_scene::internal::LateBounceNow();
+          const bool reflected = twattila::rt_scene::internal::LateReflectionNow();
           return twattila::late_light::Frame{
               .number = runtime.frame,
               .shadows_only = twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && runtime.settings.shadows_only,
@@ -5989,11 +5992,16 @@ bool AttachAddon() {
               .ambient_replaced = twattila::rt_scene::internal::PathsReplaceAmbientNow(),
               .bounce_strength = runtime.bounce_strength,
               .sun = bridge.rt_sun.srv.Get(),
+              .environment = runtime.objects.environment.Get(),
               .textures = {.depth_target = bridge.rt_late_depth.rtv.Get(), .depth = bridge.rt_late_depth.srv.Get(),
                            .surface_target = bridge.rt_late_surface.rtv.Get(), .surface = bridge.rt_late_surface.srv.Get(),
                            .visibility = bridge.rt_late_visibility.srv.Get(), .tint = bridge.rt_late_tint.srv.Get(),
                            .tint_target = bridge.rt_late_tint.uav.Get(), .bounce = (bounced ? bridge.rt_late_bounce.srv.Get() : nullptr),
                            .bounce_target = bridge.rt_late_bounce.uav.Get(),
+                           .reflection = (reflected ? bridge.rt_late_reflection.srv.Get() : nullptr),
+                           .reflection_target = bridge.rt_late_reflection.uav.Get(),
+                           .torches = (twattila::rt_scene::internal::LateTorchesNow() ? bridge.rt_late_torches.srv.Get() : nullptr),
+                           .torches_target = bridge.rt_late_torches.uav.Get(),
                            .solid_surface = {{{.target = bridge.rt_late_material.rtv.Get(), .view = bridge.rt_late_material.srv.Get()},
                                               {.target = bridge.rt_late_drawn.rtv.Get(), .view = bridge.rt_late_drawn.srv.Get()}}},
                            .width = bridge.width, .height = bridge.height}};
@@ -6008,11 +6016,14 @@ bool AttachAddon() {
           {
             auto& runtime = twattila::rt_scene::internal::runtime;
             const std::shared_lock lock(runtime.mutex);
+            const bool solid = layer == twattila::dlaa_bridge::RT_LATE_SOLID;
             request = {.frame = runtime.frame,
                        .size = {runtime.positions.size[0], runtime.positions.size[1]},
                        .inverse_view_projection = runtime.positions.inverse_view_projection,
                        .layer = layer,
-                       .bounced = layer == twattila::dlaa_bridge::RT_LATE_SOLID && twattila::rt_scene::internal::LateBounceNow()};
+                       .bounced = solid && twattila::rt_scene::internal::LateBounceNow(),
+                       .reflected = solid && twattila::rt_scene::internal::LateReflectionNow(),
+                       .torched = solid && twattila::rt_scene::internal::LateTorchesNow()};
             // Their movement for the denoisers behind this request: the sun's at NRD, the bounced light's wherever Ray Reconstruction does not run.
             denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings) || (request.bounced && !twattila::dlaa_bridge::bridge.reconstructing);
           }
@@ -6024,6 +6035,10 @@ bool AttachAddon() {
         .without_ambient = [](ID3D11DeviceContext* native, ID3D11Buffer* lighting) {
           const std::unique_lock lock(twattila::rt_scene::internal::runtime.mutex);
           return twattila::rt_scene::internal::WithoutAmbientCube(native, lighting);
+        },
+        .without_environment = [](ID3D11DeviceContext* native, ID3D11Buffer* lighting) {
+          const std::unique_lock lock(twattila::rt_scene::internal::runtime.mutex);
+          return twattila::rt_scene::internal::WithoutEnvironment(native, lighting);
         },
     });
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);

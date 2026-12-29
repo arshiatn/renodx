@@ -34,7 +34,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 start_place = StartPlace(position);
   const float3 offset = DiRayStart(id.xy, position, start_place, normal);
   const float sky_step = ((di_flags & DI_SKY) != 0u) ? DiSkyStep(id.xy, position, start_place, surface.normal) : 0.f;
-  di_origin[DiParity()][id.xy] = float4(offset, sky_step);
+  di_origin[DiParity()][id.xy] = float4(offset, ((di_flags & DI_SKY) != 0u) ? sky_step : position.w);
   surface.origin = position.xyz + offset;
   surface.sky_origin = DiSkyStart(position.xyz, surface.normal, sky_step, sun[uint2(1, 0)].xyz, surface.origin);
   if ((di_flags & DI_SUN) != 0u) {

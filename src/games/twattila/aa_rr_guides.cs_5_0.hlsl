@@ -221,9 +221,9 @@ void main(uint3 id : SV_DispatchThreadID)
 #if defined(TW_RR_PLAIN_GLOSS)
   const float gbuffer_roughness = saturate(1.f - normal.a);
 #else
-  const float gbuffer_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(normal.a) : saturate(1.f - normal.a);
+  const float gbuffer_roughness = GlossReflectRoughness(normal.a, g_reflection_squared_lobe != 0u);
 #endif
-  float linear_roughness = ReflectsAsMirror(gbuffer_roughness, g_reflection_squared_lobe != 0u) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
+  float linear_roughness = ReflectGuideRoughness(gbuffer_roughness, g_reflection_squared_lobe != 0u);
 #if defined(TW_RR_GAME_SHINE)
   if ((g_late_layers & GAME_SHINE) != 0u) linear_roughness = GameShineRoughness(normal.a, skin);
 #endif

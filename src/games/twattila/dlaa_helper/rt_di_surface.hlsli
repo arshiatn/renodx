@@ -316,6 +316,16 @@ bool DiVisible(float3 origin, float3 light_point) {
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #endif
 }
+#if defined(DI_CONSERVATIVE) && defined(LATE_SURFACE)
+// The other builds' exact ray, for the one program that reuses picks and lights with them too (rt_late_torches.hlsl) [NV: RTXDI FullSample
+// RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37 the reuse's ray, :82 the last one].
+bool DiVisibleExact(float3 origin, float3 light_point) {
+  const float3 to_light = light_point - origin;
+  const float light_distance = length(to_light);
+  if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+}
+#endif
 
 #if defined(SMOKE_READ)
 // The share of a torch's light that the smoke between it and `origin` leaves. The torch's final ray pays for what is half clear,

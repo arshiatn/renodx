@@ -275,7 +275,8 @@ int main(int argc, char** argv) {
                                        {"Thrones of Britannia's", games + "twthronesofbritannia/aa_rr_guides.cs_5_0.hlsl", {}},
                                        {"Warhammer III's", games + "twwarhammer3/aa_rr_guides.cs_5_0.hlsl", {}, true},
                                        {"the ropes' and nets', their mirrors up to 0.05",
-                                        File(shared, "aa_rr_surface_guides.cs_5_0.hlsl", "ropes_limit", "ReflectsAsMirror(game_roughness, g_reflection_squared_lobe != 0u)", "(game_roughness < MIRROR_ROUGHNESS)"),
+                                        File(shared, "aa_rr_surface_guides.cs_5_0.hlsl", "ropes_limit", "ReflectGuideRoughness(game_roughness, g_reflection_squared_lobe != 0u)",
+                                             "((game_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(game_roughness, g_reflection_squared_lobe != 0u)))"),
                                         {}, false, true, true}}};
   for (const Pass& pass : passes) {
     for (const bool squared : {true, false}) {
@@ -295,9 +296,8 @@ int main(int argc, char** argv) {
 
   // G5.
   constexpr uint32_t GAME_SHINE = 128;  // anti_aliasing.hpp GAME_SHINE
-  const auto game_shine = [&glosses](size_t byte, bool skin) {
+  const auto game_shine = [](double gloss, bool skin) {
     constexpr double HALF_DEGREE = 0.00872664619;
-    const double gloss = glosses[byte];
     const double t = 0.004 + (0.995899975 * gloss * gloss);
     const double log_q = std::log2(std::max(1. - (t * t), 0.001));
     const double b = (log_q * 0.346573591) + 4.54688501;
@@ -305,9 +305,9 @@ int main(int argc, char** argv) {
     const double exponent = skin ? ((63. * gloss) + 1.6) : (1. / ((sigma * sigma) + (HALF_DEGREE * HALF_DEGREE / 3.)));
     return std::pow(2. / ((4. * exponent) + 2.), 0.25);
   };
-  const auto shine = [&](const std::string& path, const std::vector<std::string>& flags, bool skin, bool must_fail, const std::string& name) {
+  const auto shine = [&](const std::string& path, const std::vector<std::string>& flags, bool skin, bool must_fail, const std::string& name, bool packed = false) {
     const auto guide = Guide(&device, path, flags, glosses, false, GAME_SHINE, skin ? 3u : 1u);
-    const auto off = [&](size_t index) { return std::abs(guide[index] - game_shine(index, skin)); };
+    const auto off = [&](size_t index) { return std::abs(guide[index] - game_shine(packed ? (1. - std::pow(PackedRoughness(glosses[index]) / 255., 2.2)) : double{glosses[index]}, skin)); };
     const double low = Worst(230, off, [](size_t) { return 0.; });
     const double high = Worst(BYTES - 230, [&](size_t index) { return off(230 + index); }, [](size_t) { return 0.; });
     Check(low <= (skin ? 0. : 0.001) + STEP && high <= (skin ? 0. : 0.007) + STEP, must_fail,
@@ -315,10 +315,14 @@ int main(int argc, char** argv) {
                       guide[26], guide[128]));
   };
   const std::string models = shared + "aa_rr_guides_models.cs_5_0.hlsl";
+  const std::string solid = shared + "aa_rr_surface_guides.cs_5_0.hlsl";
   const std::vector<std::string> as_models = {"-D", "TW_RR_MODELS", "-D", "TW_RR_GAME_SHINE"};
   const std::string told = "linear_roughness = GameShineRoughness(normal.a, skin);";
   shine(models, {}, false, false, "");
   shine(models, {}, true, false, "");
+  // What lights itself in its own draw, its roughness in 8 bits: judged against the gloss it stands for.
+  shine(solid, {}, false, false, ", the ropes' and nets',", true);
+  shine(File(shared, "aa_rr_surface_guides.cs_5_0.hlsl", "solid_shine_unread", "(g_late_layers & GAME_SHINE) != 0u", "false"), {}, false, true, ", the ropes' and nets', the bit not read,", true);
   shine(File(shared, "aa_rr_guides.cs_5_0.hlsl", "shine_stop", told, "linear_roughness = GameShineRoughness(max(normal.a, 0.25f), skin);"), as_models, false, true,
         ", stopped at gloss 0.25 as the reflections' rays,");
   shine(File(shared, "aa_rr_guides.cs_5_0.hlsl", "shine_skin", told, "linear_roughness = GameShineRoughness(normal.a, false);"), as_models, true, true, ", skin as every other surface,");

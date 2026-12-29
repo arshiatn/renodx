@@ -83,7 +83,11 @@ struct Textures {
   ID3D11UnorderedAccessView* tint_target = nullptr;
   ID3D11ShaderResourceView* bounce = nullptr;  // R16G16B16A16_FLOAT: rgb the light the rays bring to a solid thing, w above 0: traced in this request (null: none)
   ID3D11UnorderedAccessView* bounce_target = nullptr;
-  // Where a solid thing's dark draws write its surface for that bounce (surface_export.hpp Target; null: into textures of the group's own).
+  ID3D11ShaderResourceView* reflection = nullptr;  // R16G16B16A16_FLOAT, dlaa_bridge.h rt_late_reflection (null: none)
+  ID3D11UnorderedAccessView* reflection_target = nullptr;
+  ID3D11ShaderResourceView* torches = nullptr;  // R16G16B16A16_FLOAT, dlaa_bridge.h rt_late_torches (null: none)
+  ID3D11UnorderedAccessView* torches_target = nullptr;
+  // Where a solid thing's dark draws write its surface for those three (surface_export.hpp Target; null: into textures of the group's own).
   std::array<SurfaceTexture, surface_export::TARGETS> solid_surface;
   UINT width = 0;
   UINT height = 0;
@@ -106,6 +110,7 @@ struct Frame {
   bool ambient_replaced = false;
   float bounce_strength = 0.f;              // the Light Bounce's, as on the ground (light_bounce_apply.hlsli LB.strength)
   ID3D11ShaderResourceView* sun = nullptr;  // rt_sun.cs_5_0.hlsl's: the game's ambient cube
+  ID3D11ShaderResourceView* environment = nullptr;  // the cube the game reflects; with it and `textures.reflection` the rays bring that light
   Textures textures;
 };
 
@@ -132,6 +137,8 @@ struct Host {
   ID3D11ShaderResourceView* (*smoke)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) = nullptr;
   // The game's lighting constants without its ambient cube (rt_scene.hpp WithoutAmbientCube). Null: not made.
   ID3D11Buffer* (*without_ambient)(ID3D11DeviceContext* native, ID3D11Buffer* lighting) = nullptr;
+  // And without its environment's reflection (rt_scene.hpp WithoutEnvironment).
+  ID3D11Buffer* (*without_environment)(ID3D11DeviceContext* native, ID3D11Buffer* lighting) = nullptr;
 };
 
 // What ended the late draws of a frame.
@@ -204,6 +211,10 @@ constexpr uint32_t HALF_STEPS = 2;  // the light is R11G11B10_FLOAT
 constexpr uint32_t SOLID = 4;       // Group::solid
 constexpr uint32_t BOUNCE = 8;      // the rays' bounce comes on it
 constexpr uint32_t NO_AMBIENT = 16;  // the game's ambient light is not in the pair
+constexpr uint32_t REFLECTION = 32;  // the rays' reflection comes on it, and the game's environment is not in the pair
+constexpr uint32_t TORCHES = 64;  // the path-traced torches come on it (the game has none there)
+constexpr UINT LIGHTING_SLOT = 10;  // the mix's: the game's own lighting constants
+constexpr UINT SAMPLER_SLOT = particle_history::SAMPLER_SLOT;
 struct Constants {
   std::array<float, 3> camera = {};
   uint32_t flags = 0;
@@ -254,6 +265,7 @@ struct Objects {
   ComPtr<ID3D11DepthStencilState> no_depth;
   ComPtr<ID3D11BlendState> colour_only;  // the light's alpha stays the game's
   ComPtr<ID3D11RasterizerState> rasterizer;
+  ComPtr<ID3D11SamplerState> trilinear;
   std::map<std::pair<uint32_t, uint32_t>, ComPtr<ID3D11PixelShader>> whole_light;  // by the game's hash and Host::waves; null: refused
   // The game's depth as the mix reads it: a view of its own texture, or of a copy where that one takes no view.
   ComPtr<ID3D11Resource> depth_source;
@@ -268,6 +280,7 @@ struct Pending {
   ComPtr<ID3D11Resource> light;
   ComPtr<ID3D11RenderTargetView> light_target;
   ComPtr<ID3D11Resource> depth;
+  ComPtr<ID3D11Buffer> lighting;  // Drawn's
   uint32_t flags = 0;  // the mix's (Constants)
 };
 
@@ -279,7 +292,7 @@ struct Drawn {
   uint32_t layer = 0;
   std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface; a solid group's by surface_export::Target
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> shadow_views;  // t49 and t50 as they were bound
-  ComPtr<ID3D11Buffer> lighting;  // the game's, where the pair goes without its ambient cube
+  ComPtr<ID3D11Buffer> lighting;  // the game's, where the pair goes without a part of it
   // The game's stencil test can refuse a pixel (the sea's: none inside a ship): both draws go before the game's, under its own depth
   // and stencil test, writing neither. Null: after it, by its depth alone.
   ComPtr<ID3D11DepthStencilState> tested_depth;
@@ -506,6 +519,8 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
         .RenderTarget = {{.SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
                           .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = COLOUR}}};
     const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+    const D3D11_SAMPLER_DESC trilinear = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                          .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
     objects.made =
         frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R8_UNORM, &objects.all_shadow)
         && SUCCEEDED(device->CreateGeometryShader(__late_surface_river_gs, std::size(__late_surface_river_gs), nullptr, objects.surfaces[static_cast<size_t>(Head::RIVER)].ReleaseAndGetAddressOf()))
@@ -521,7 +536,8 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
         && SUCCEEDED(device->CreateDepthStencilState(&same_depth, objects.same_depth.ReleaseAndGetAddressOf()))
         && SUCCEEDED(device->CreateDepthStencilState(&no_depth, objects.no_depth.ReleaseAndGetAddressOf()))
         && SUCCEEDED(device->CreateBlendState(&colour_only, objects.colour_only.ReleaseAndGetAddressOf()))
-        && SUCCEEDED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.ReleaseAndGetAddressOf()));
+        && SUCCEEDED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreateSamplerState(&trilinear, objects.trilinear.ReleaseAndGetAddressOf()));
     if (!objects.made) {
       if (objects.again.Failed(frame.number)) {
         renodx::utils::log::e("[Total War] Late light: its textures or shaders could not be made at ", light_desc.Width, " x ", light_desc.Height,
@@ -602,19 +618,27 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
 
   const bool first = pending.frame != frame.number;
   const bool bounced = group.solid && textures.bounce != nullptr && frame.sun != nullptr;
+  const bool reflected = group.solid && textures.reflection != nullptr && frame.environment != nullptr;
   const uint32_t flags = (first ? ((blended ? BLENDED : 0u) | (light_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT ? HALF_STEPS : 0u) | (group.solid ? SOLID : 0u)
-                                   | (bounced ? BOUNCE : 0u) | (bounced && frame.ambient_replaced ? NO_AMBIENT : 0u))
+                                   | (bounced ? BOUNCE : 0u) | (bounced && frame.ambient_replaced ? NO_AMBIENT : 0u) | (reflected ? REFLECTION : 0u)
+                                   | ((group.solid && textures.torches != nullptr) ? TORCHES : 0u))
                                 : pending.flags);
   ComPtr<ID3D11Buffer> lighting;  // Drawn's
-  ID3D11Buffer* no_ambient = nullptr;
-  if ((flags & NO_AMBIENT) != 0) {
+  ID3D11Buffer* pair_lighting = nullptr;
+  if ((flags & (NO_AMBIENT | REFLECTION)) != 0) {
     native->PSGetConstantBuffers(surface_export::LightingSlot(pixel_shader), 1, lighting.GetAddressOf());
-    no_ambient = host.without_ambient(native, lighting.Get());
-    if (no_ambient == nullptr) return false;
+    pair_lighting = lighting.Get();
+    if ((flags & NO_AMBIENT) != 0) {
+      pair_lighting = host.without_ambient(native, pair_lighting);
+    }
+    if ((flags & REFLECTION) != 0) {
+      pair_lighting = host.without_environment(native, pair_lighting);
+    }
+    if (pair_lighting == nullptr) return false;
   }
 
   if (first) {
-    pending = {.frame = frame.number, .layer = layer, .light = light, .light_target = light_target, .depth = depth, .flags = flags};
+    pending = {.frame = frame.number, .layer = layer, .light = light, .light_target = light_target, .depth = depth, .lighting = lighting, .flags = flags};
     report.blended = blended;
     host.before_shared_writes(native);
     if (group.solid) {
@@ -666,8 +690,8 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
            .lighting = lighting,
            .tested_depth = tested_depth,
            .stencil_reference = stencil_reference};
-  if (no_ambient != nullptr) {
-    native->PSSetConstantBuffers(surface_export::LightingSlot(pixel_shader), 1, &no_ambient);
+  if (pair_lighting != nullptr) {
+    native->PSSetConstantBuffers(surface_export::LightingSlot(pixel_shader), 1, &pair_lighting);
   }
   native->PSGetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
   constexpr std::array<ID3D11ShaderResourceView*, 2> LIT = {};
@@ -727,19 +751,29 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   if ((late.flags & BOUNCE) != 0 && textures.bounce_target != nullptr) {
     native->ClearUnorderedAccessViewFloat(textures.bounce_target, NOT_TRACED.data());
   }
+  if ((late.flags & REFLECTION) != 0 && textures.reflection_target != nullptr) {
+    native->ClearUnorderedAccessViewFloat(textures.reflection_target, NOT_TRACED.data());
+  }
+  if ((late.flags & TORCHES) != 0 && textures.torches_target != nullptr) {
+    native->ClearUnorderedAccessViewFloat(textures.torches_target, NOT_TRACED.data());
+  }
   report.answered = host.trace(native, late.layer);
   ID3D11ShaderResourceView* const smoke = report.answered ? host.smoke(native, textures.depth) : nullptr;
   native->CopyResource(own.light_copy.texture.Get(), late.light.Get());
 
-  const std::array<ID3D11ShaderResourceView*, 14> views = {
+  const std::array<ID3D11ShaderResourceView*, 17> views = {
       own.light_copy.srv.Get(), frame.occlusion, frame.tint, textures.surface, textures.depth,
       objects.depth_view.Get(), own.dark.srv.Get(), textures.visibility, textures.tint, smoke,
-      solid_surface[surface_export::MATERIAL].view, solid_surface[surface_export::DRAWN].view, textures.bounce, frame.sun};
+      solid_surface[surface_export::MATERIAL].view, solid_surface[surface_export::DRAWN].view, textures.bounce, frame.sun,
+      textures.reflection, frame.environment, textures.torches};
   static_assert(COMBINE_VIEWS_SLOT + std::tuple_size_v<decltype(views)> == particle_history::KEPT_VIEWS, "the views DrawState puts back");
   BindFullScreen(native, frame.render_size);
   native->PSSetShader(objects.combine.Get(), nullptr, 0);
   native->PSSetShaderResources(COMBINE_VIEWS_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, objects.constants.GetAddressOf());
+  native->PSSetConstantBuffers(LIGHTING_SLOT, 1, late.lighting.GetAddressOf());
+  native->PSSetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, objects.face_rows.GetAddressOf());
+  native->PSSetSamplers(SAMPLER_SLOT, 1, objects.trilinear.GetAddressOf());
   native->OMSetBlendState(objects.colour_only.Get(), nullptr, UINT_MAX);
   native->OMSetRenderTargets(1, late.light_target.GetAddressOf(), nullptr);
   native->Draw(3, 0);

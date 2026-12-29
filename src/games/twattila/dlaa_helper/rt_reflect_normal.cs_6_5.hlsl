@@ -5,7 +5,8 @@
 
 // The guides' normals as the whole reflections' lobes were drawn about them (rt_path.hlsli ReflectPixel; rt_lobe_normal.hlsli), in
 // place, their alpha kept: for Ray Reconstruction, whose device opens this very texture, and NRD's front [NV: RTXDI FullSample
-// RasterizedGBuffer.hlsl:159 hands on the bent normal]. After the reflections' rays, whose hits on the screen read the G-buffer's own.
+// RasterizedGBuffer.hlsl:159 hands on the bent normal]. After the frame's reflections' rays, whose hits on the screen read the G-buffer's own
+// (the late requests' rays read these: rt_d3d12.hpp).
 // At every pixel with a place and a normal; behind ReSTIR PT's shine only where the material shines. CONTROL_REFLECT_NORMAL_SHINING
 // (tests): only there without it too.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_reflect_normal.h -Vn RT_REFLECT_NORMAL.

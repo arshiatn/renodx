@@ -15,11 +15,21 @@
 // what PatchAmbient, the ground's patch at the cube's read, takes away, and that is the diffuse colour without the metal's share x the
 // cube at the row's normal x the fog's share, within 1e-5, in both draws. Then late_combine.ps_5_0.hlsl itself on that pair: without an
 // answer the game's own light again (within the written colours' steps), with one the rays' light in the cube's place.
+// The reflection (dlaa_bridge.h rt_late_reflection), every SOLID row: with the environment's number in that lighting at 0 (rt_scene.hpp
+// WithoutEnvironment's constants) both draws lose the environment's picture along the mirror's way, at the level the game's roughness
+// names, x the game's own Fresnel form x the fog's share, worked out here in doubles from the cut registers, within FILTER_STEPS of the
+// picture and 1e-5; 96FA7D8D reads none and loses 0. Then the mix on the pair without both, an answer of each kind in turn: none = the
+// game's own light again, light and a distance = that light under the thing's own fog as it is, no ray left = nothing.
+// The torches (rt_late_torches) beside that reflection: their light more under the thing's own fog, whole, where the answer has w 1, and
+// nothing where it has w 0.
 // L7: without the switch the fading rigid material's shaders alone take part.
 // Plants, each must turn the run red: 1 the normal's register one too high, 2 the normal's token one instruction early, 3 the two
 // normals exchanged by the reader, 4 a record with another row's checksum, 5 the fog's share left out (wiring), 6 the rows of the
 // triangle's normal of a view half as wide (wiring), 7 the fog's sun shadowed too, 8 the dark draw without its t49 (wiring), 10 the
-// thing's fog left out of what the mix adds (wiring), 11 the cube's two sides exchanged, 12 the lighting taken from another slot (wiring).
+// thing's fog left out of what the mix adds (wiring), 11 the cube's two sides exchanged, 12 the lighting taken from another slot (wiring),
+// 13 the environment left in the pair (wiring), 14 the mix without the game's lighting (wiring), 15 its view's rows of a view half as wide
+// (wiring), 16 an answer without a ray handed on as none (wiring), 17 the game's reflection put back without its grazing part, 18 the
+// torches' answer handed over without their flag (wiring), 19 without its w looked at (as from a texture nobody cleared).
 
 #include <windows.h>
 
@@ -36,6 +46,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -76,6 +87,9 @@ constexpr float NEAR_PLANE = 0.5f;
 // recorded values, gave that row's picture (240 rows; 96FA7D8D by hand). Another table: hold it again, then its sum here.
 constexpr uint32_t TABLE_SUM = 0xD34EF46Bu;
 using Float4 = std::array<float, 4>;
+// How far two reads of the noise at one place can be apart: 8 bits between two texels along each side and between two levels, whose
+// colours are at most 0.8 apart, and a way 2e-4 off (places kept 1.2e-4 m fine, 2.5 m away) over texels 1/16 wide.
+constexpr double FILTER_STEPS = 0.8 * ((3. / 256.) + (2e-4 * 16.));
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -282,6 +296,11 @@ ComPtr<ID3D11PixelShader> PixelShader(std::span<const uint8_t> code) {
   return shader;
 }
 
+// dxbc.hpp FACE_ROWS_SLOT: place = (dot(row.xyz, (pixel.xy, 1))) x the view depth.
+constexpr std::array<float, 12> FaceRows(float width) {
+  return {2.f / (width * FOCAL), 0.f, -1.f / FOCAL, 0.f, 0.f, -2.f / (SIDE * FOCAL), 1.f / FOCAL, 0.f, 0.f, 0.f, 1.f, 0.f};
+}
+
 // The game's program cut at `value`'s token, its register handed out. No part of the build under test.
 std::vector<uint8_t> CutAt(std::span<const uint8_t> code, const fr::Value& value) {
   twattila::dxbc::Program program = twattila::dxbc::Read(code);
@@ -304,11 +323,11 @@ std::vector<uint8_t> DarkBuild(const std::vector<uint8_t>& code, uint32_t hash) 
 }
 
 // `sun`: so much of the sun's colour (lighting_VS_PS's second row). Without `fog` the two numbers that bring it are 0, without `cube` the
-// ambient cube's six colours.
-void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, bool cube = true) {
+// ambient cube's six colours, without `environment` the number that asks for its reflection.
+void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, bool cube = true, bool environment = true) {
   D3D11_SHADER_DESC desc = {};
   reflection->GetDesc(&desc);
-  static std::map<std::tuple<UINT, UINT, float, bool, bool, bool>, ComPtr<ID3D11Buffer>> buffers;
+  static std::map<std::tuple<UINT, UINT, float, bool, bool, bool, bool>, ComPtr<ID3D11Buffer>> buffers;
   static ComPtr<ID3D11SamplerState> smooth;
   static ComPtr<ID3D11SamplerState> compared;
   if (!smooth) {
@@ -327,7 +346,7 @@ void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, 
       const UINT rows = (size.Size + 15) / 16;
       const bool light = std::string_view(bound.Name) == "lighting_VS_PS";
       const bool no_fog = std::string_view(bound.Name) == "fog_VS_PS" && !fog;
-      auto& buffer = buffers[{bound.BindPoint, rows, (light ? sun : -1.f), light, no_fog, light && !cube}];
+      auto& buffer = buffers[{bound.BindPoint, rows, (light ? sun : -1.f), light, no_fog, light && !cube, light && !environment}];
       if (!buffer) {
         std::vector<float> values(size_t{rows} * 4);
         for (size_t value = 0; value < values.size(); ++value) values[value] = 0.05f + (0.9f * Random(static_cast<uint32_t>(value) + (bound.BindPoint * 4096u) + 31u));
@@ -346,6 +365,7 @@ void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, 
           for (size_t axis = 1; axis < 4; ++axis) values[axis] = -values[axis];
           for (size_t channel = 4; channel < 7; ++channel) values[channel] *= sun;
           if (!cube) std::ranges::fill(std::span(values).subspan(8, 24), 0.f);
+          if (!environment) values[0] = 0.f;
         }
         if (no_fog) values[5] = values[8] = 0.f;
         buffer = MakeBuffer(values, D3D11_BIND_CONSTANT_BUFFER);
@@ -397,14 +417,42 @@ ComPtr<ID3D11ShaderResourceView> Texture(DXGI_FORMAT format, UINT width, UINT he
   return view;
 }
 
-// late_combine.ps_5_0.hlsl over a pair, as late_light.hpp's Resolve binds it for a solid group, all of the sun let through.
+// Plant 17: the mix from its source, `ForwardGameShine` answered with the F0 alone.
+ComPtr<ID3D11PixelShader> MixWithoutGrazing() {
+  const std::string path = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/twattila/late_combine.ps_5_0.hlsl").lexically_normal().string();
+  std::ifstream file(path, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  constexpr std::string_view FROM = "ForwardGameShine(own, way)";
+  const size_t from = text.find(FROM);
+  if (from == std::string::npos || text.find(FROM, from + 1) != std::string::npos) Stop("plant 17's place in the mix changed");
+  text.replace(from, FROM.size(), "ForwardF0(own)");
+  ComPtr<ID3DBlob> compiled;
+  ComPtr<ID3DBlob> errors;
+  ComPtr<ID3D11PixelShader> shader;
+  Require(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "ps_5_0", D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0,
+                     compiled.GetAddressOf(), errors.GetAddressOf()), "plant 17's mix");
+  Require(device->CreatePixelShader(compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, shader.GetAddressOf()), "plant 17's shader");
+  return shader;
+}
+
+// late_combine.ps_5_0.hlsl over a pair, as late_light.hpp's Resolve binds it for a solid group, all of the sun let through. `reflection`,
+// `torches`: the rays' answers; empty: they were not asked for it.
 std::vector<Float4> Mix(const Target& into, std::span<const Float4> lit, std::span<const Float4> dark, std::span<const std::array<uint32_t, 4>> packed,
-                        std::span<const std::array<uint32_t, 2>> depth, std::span<const float> lighting, const Float4& bounce) {
+                        std::span<const std::array<uint32_t, 2>> depth, std::span<const float> lighting, const Float4& bounce, std::span<const Float4> reflection = {},
+                        std::span<const Float4> torches = {}) {
   static ComPtr<ID3D11VertexShader> full_screen;
   static ComPtr<ID3D11PixelShader> combine;
+  static ComPtr<ID3D11SamplerState> trilinear;
   if (!combine) {
     Require(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, full_screen.GetAddressOf()), "the full-screen shader");
-    Require(device->CreatePixelShader(__late_combine.data(), __late_combine.size(), nullptr, combine.GetAddressOf()), "the mix");
+    if (plant == 17) {
+      combine = MixWithoutGrazing();
+    } else {
+      Require(device->CreatePixelShader(__late_combine.data(), __late_combine.size(), nullptr, combine.GetAddressOf()), "the mix");
+    }
+    const D3D11_SAMPLER_DESC sampler = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                        .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+    Require(device->CreateSamplerState(&sampler, trilinear.GetAddressOf()), "the mix's sampler");
   }
   // rt_sun.cs_5_0.hlsl's row: the cube from its fourth texel on, the scale in the second colour's w.
   std::array<Float4, 9> sun = {};
@@ -425,14 +473,19 @@ std::vector<Float4> Mix(const Target& into, std::span<const Float4> lit, std::sp
   const std::vector<float> all_sun(PIXELS, 1.f);
   const std::vector<Float4> answered(PIXELS, Float4{0.f, 0.f, 0.f, 1.f});
   const std::vector<Float4> bounced(PIXELS, bounce);
-  const std::array<ComPtr<ID3D11ShaderResourceView>, 14> views = {
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 17> views = {
       Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, lit), nullptr, nullptr, Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, surfaces), place, place,
       Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, dark), Texture<float>(DXGI_FORMAT_R32_FLOAT, SIDE, SIDE, all_sun),
       Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, answered), nullptr, Texture<std::array<uint32_t, 4>>(DXGI_FORMAT_R32G32B32A32_UINT, SIDE, SIDE, packed),
       Texture<std::array<uint32_t, 2>>(DXGI_FORMAT_R32G32_UINT, SIDE, SIDE, own), Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, bounced),
-      Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(sun.size()), 1, sun)};
+      Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(sun.size()), 1, sun),
+      (reflection.empty() ? nullptr : Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, reflection)), Noise(D3D_SRV_DIMENSION_TEXTURECUBE),
+      (torches.empty() ? nullptr : Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, torches))};
   const twattila::late_light::internal::Constants constants = {
-      .flags = twattila::late_light::internal::SOLID | twattila::late_light::internal::BOUNCE | twattila::late_light::internal::NO_AMBIENT, .bounce_strength = 0.75f};
+      .flags = twattila::late_light::internal::SOLID | twattila::late_light::internal::BOUNCE | twattila::late_light::internal::NO_AMBIENT
+               | (reflection.empty() ? 0u : twattila::late_light::internal::REFLECTION)
+               | ((torches.empty() || plant == 18) ? 0u : twattila::late_light::internal::TORCHES),
+      .bounce_strength = 0.75f};
   std::array<float, sizeof(constants) / sizeof(float)> numbers = {};
   std::memcpy(numbers.data(), &constants, sizeof(constants));
   const auto buffer = MakeBuffer(numbers, D3D11_BIND_CONSTANT_BUFFER);
@@ -444,10 +497,20 @@ std::vector<Float4> Mix(const Target& into, std::span<const Float4> lit, std::sp
   context->VSSetShader(full_screen.Get(), nullptr, 0);
   context->PSSetShader(combine.Get(), nullptr, 0);
   context->PSSetConstantBuffers(twattila::late_light::internal::CONSTANTS_SLOT, 1, buffer.GetAddressOf());
+  const auto game_lighting = (plant == 14 ? nullptr : MakeBuffer(lighting, D3D11_BIND_CONSTANT_BUFFER));
+  context->PSSetConstantBuffers(twattila::late_light::internal::LIGHTING_SLOT, 1, game_lighting.GetAddressOf());
+  ComPtr<ID3D11Buffer> rows;
+  context->PSGetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, rows.GetAddressOf());
+  if (plant == 15) context->PSSetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, MakeBuffer(FaceRows(SIDE / 2.f), D3D11_BIND_CONSTANT_BUFFER).GetAddressOf());
+  ComPtr<ID3D11SamplerState> sampler_before;
+  context->PSGetSamplers(twattila::late_light::internal::SAMPLER_SLOT, 1, sampler_before.GetAddressOf());
+  context->PSSetSamplers(twattila::late_light::internal::SAMPLER_SLOT, 1, trilinear.GetAddressOf());
   context->PSSetShaderResources(twattila::late_light::internal::COMBINE_VIEWS_SLOT, static_cast<UINT>(views.size()), views[0].GetAddressOf());
   context->Draw(3, 0);
-  const std::array<ID3D11ShaderResourceView*, 14> none = {};
+  const std::array<ID3D11ShaderResourceView*, views.size()> none = {};
   context->PSSetShaderResources(twattila::late_light::internal::COMBINE_VIEWS_SLOT, static_cast<UINT>(none.size()), none.data());
+  context->PSSetSamplers(twattila::late_light::internal::SAMPLER_SLOT, 1, sampler_before.GetAddressOf());
+  context->PSSetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, rows.GetAddressOf());
   context->VSSetShader(before.Get(), nullptr, 0);
   return Read<Float4>(into);
 }
@@ -456,6 +519,47 @@ double Angle(const std::array<double, 3>& a, const std::array<double, 3>& b) {
   const std::array<double, 3> across = {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
   const double sine = std::sqrt((across[0] * across[0]) + (across[1] * across[1]) + (across[2] * across[2]));
   return std::atan2(sine, (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2])) * 180. / std::numbers::pi;
+}
+
+// The environment's picture as the game reads it: along the mirror's way of `ways` (xyz, the roughness in w) about `normal`; in w the
+// mirror's way . the way.
+std::vector<Float4> Mirrored(const Target& into, std::span<const Float4> ways, std::span<const Float4> normal) {
+  static ComPtr<ID3D11VertexShader> full_screen;
+  static ComPtr<ID3D11PixelShader> shader;
+  if (!shader) {
+    constexpr std::string_view SOURCE = R"(Texture2D<float4> ways : register(t0);
+Texture2D<float4> normals : register(t1);
+TextureCube<float4> environment : register(t2);
+SamplerState trilinear : register(s0);
+float4 main(float4 position : SV_Position) : SV_Target0 {
+  const float4 way = ways.Load(int3(position.xy, 0));
+  const float3 mirrored = reflect(way.xyz, normalize(normals.Load(int3(position.xy, 0)).xyz));
+  return float4(environment.SampleLevel(trilinear, mirrored, way.w * 8.f).rgb, dot(mirrored, way.xyz));
+}
+)";
+    ComPtr<ID3DBlob> compiled;
+    ComPtr<ID3DBlob> errors;
+    Require(D3DCompile(SOURCE.data(), SOURCE.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, compiled.GetAddressOf(), errors.GetAddressOf()), "the environment's own reader");
+    Require(device->CreatePixelShader(compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, shader.GetAddressOf()), "its shader");
+    Require(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, full_screen.GetAddressOf()), "the full-screen shader");
+  }
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 3> views = {Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, ways),
+                                                                 Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, normal), Noise(D3D_SRV_DIMENSION_TEXTURECUBE)};
+  ComPtr<ID3D11VertexShader> before;
+  context->VSGetShader(before.GetAddressOf(), nullptr, nullptr);
+  context->OMSetRenderTargets(1, into.view.GetAddressOf(), nullptr);
+  context->VSSetShader(full_screen.Get(), nullptr, 0);
+  context->PSSetShader(shader.Get(), nullptr, 0);
+  context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views[0].GetAddressOf());
+  context->Draw(3, 0);
+  context->VSSetShader(before.Get(), nullptr, 0);
+  return Read<Float4>(into);
+}
+
+// The share of the environment's light the game's solid shaders reflect, without the specular colour. `facing`: Mirrored's w.
+double GameShine(double reflectance, double roughness, double facing) {
+  const double grazing = std::pow(std::max(facing, 0.), 10.) * std::sqrt(std::cos(1.53938 * roughness));
+  return reflectance + ((std::clamp(60. * reflectance, 0., 1.) - reflectance) * grazing);
 }
 
 // How far apart in steps of the packed form, over the drawn pixels; and how much the value moves (a flat one proves nothing).
@@ -495,10 +599,7 @@ int main(int count, char** words) {
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   ComPtr<ID3D11RasterizerState> rasterizer;
   Require(device->CreateRasterizerState(&rasterizer_desc, rasterizer.GetAddressOf()), "the rasterizer");
-  // dxbc.hpp FACE_ROWS_SLOT: place = (dot(row.xyz, (pixel.xy, 1))) x the view depth.
-  const float view_width = (plant == 6 ? SIDE / 2.f : static_cast<float>(SIDE));
-  const std::array<float, 12> face_rows = {2.f / (view_width * FOCAL), 0.f, -1.f / FOCAL, 0.f, 0.f, -2.f / (SIDE * FOCAL), 1.f / FOCAL, 0.f, 0.f, 0.f, 1.f, 0.f};
-  const auto face_buffer = MakeBuffer(face_rows, D3D11_BIND_CONSTANT_BUFFER);
+  const auto face_buffer = MakeBuffer(FaceRows(plant == 6 ? SIDE / 2.f : static_cast<float>(SIDE)), D3D11_BIND_CONSTANT_BUFFER);
   context->RSSetViewports(1, &viewport);
   context->RSSetState(rasterizer.Get());
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -524,6 +625,7 @@ int main(int count, char** words) {
   UINT not_run = 0;
   UINT failed = 0;
   UINT least_sun_lit = UINT_MAX;
+  double least_environment = 1e9;
   std::map<std::string, double> worst;
   std::vector<std::string> flat;
   for (size_t at = 0; at < fr::ROWS.size(); ++at) {
@@ -683,14 +785,62 @@ int main(int count, char** words) {
       constexpr Float4 NO_BOUNCE = {5.f, 5.f, 5.f, 0.f};
       const auto put_back = Mix(game_target, lit_without, dark_without, packed, depth, lighting, NO_BOUNCE);
       const auto bounced = Mix(game_target, lit_without, dark_without, packed, depth, lighting, BOUNCE);
+      // The reflection.
+      Bind(reflection.Get(), 1.f, true, true, plant == 13);
+      context->PSSetShaderResources(49, 1, &occlusion);
+      const auto lit_no_shine = draw(game.Get(), false);
+      const auto dark_no_shine = draw(dark_shader.Get(), true);
+      Bind(reflection.Get(), 1.f, true, false, plant == 13);
+      const auto lit_bare = draw(game.Get(), false);
+      const auto dark_bare_light = draw(dark_shader.Get(), true);
+      constexpr std::array<Float4, 3> ANSWERS = {Float4{5.f, 5.f, 5.f, 0.f}, Float4{0.4f, 0.2f, 0.9f, 12.f}, Float4{0.f, 0.f, 0.f, -1.f}};
+      std::vector<Float4> answers(PIXELS);
+      std::vector<Float4> ways(PIXELS);
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        answers[pixel] = ANSWERS[(pixel + (pixel / SIDE)) % ANSWERS.size()];
+        if (plant == 16 && answers[pixel][3] < 0.f) answers[pixel] = ANSWERS[0];
+        const double way_x = ((((pixel % SIDE) + 0.5) / SIDE * 2.) - 1.) / FOCAL;
+        const double way_y = (1. - (((pixel / SIDE) + 0.5) / SIDE * 2.)) / FOCAL;
+        const double length = std::hypot(way_x, way_y, 1.);
+        ways[pixel] = {static_cast<float>(way_x / length), static_cast<float>(way_y / length), static_cast<float>(1. / length), roughness[pixel][0]};
+      }
+      const auto reflected = Mix(game_target, lit_bare, dark_bare_light, packed, depth, lighting, NO_BOUNCE, answers);
+      constexpr std::array<Float4, 2> TORCHES = {Float4{5.f, 5.f, 5.f, 0.f}, Float4{0.3f, 0.8f, 0.1f, 1.f}};
+      std::vector<Float4> torches(PIXELS);
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        torches[pixel] = TORCHES[(pixel + (pixel / SIDE / 2)) % TORCHES.size()];
+        if (plant == 19) torches[pixel][3] = 1.f;
+      }
+      const auto torched = Mix(game_target, lit_bare, dark_bare_light, packed, depth, lighting, NO_BOUNCE, answers, torches);
+      double torches_apart = 0.;
+      const auto environment = Mirrored(game_target, ways, normal);
       double ambient_apart = 0.;
       double mix_apart = 0.;
       double most_ambient = 0.;
+      double environment_apart = 0.;
+      double reflection_apart = 0.;
+      double most_environment = 0.;
       for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
         if (wanted[pixel][3] == -7.f) continue;
         std::array<double, 3> way = {normal[pixel][0], normal[pixel][1] * 4., normal[pixel][2]};
         const double length = std::hypot(way[0], way[1], way[2]);
-        const double own_share = (1. - reflectance[pixel][0]) * (1. - std::clamp(double{fog[pixel][0]}, 0., 1.));
+        const double behind_fog = 1. - std::clamp(double{fog[pixel][0]}, 0., 1.);
+        const double own_share = (1. - reflectance[pixel][0]) * behind_fog;
+        const double own_reflectance = reflectance[pixel][0];
+        const double own_roughness = roughness[pixel][0];
+        const double facing = environment[pixel][3];
+        const double shine = (row.environment != 0 ? GameShine(own_reflectance, own_roughness, facing) : 0.);
+        // What half a step of the written reflectance and roughness moves of it: that form over the four corners.
+        const double coded_roughness = std::pow(std::clamp(own_roughness, 0., 1.), 1. / 2.2);
+        double shine_step = 0.;
+        double roughness_step = 0.;
+        for (const double side : {-0.51 / 255., 0.51 / 255.}) {
+          const double near_roughness = std::pow(std::clamp(coded_roughness + side, 0., 1.), 2.2);
+          roughness_step = std::max(roughness_step, std::abs(near_roughness - own_roughness));
+          for (const double other : {-0.51 / 255., 0.51 / 255.}) {
+            shine_step = std::max(shine_step, std::abs(GameShine(std::clamp(own_reflectance + other, 0., 1.), near_roughness, facing) - shine));
+          }
+        }
         for (size_t channel = 0; channel < 3; ++channel) {
           double cube = 0.;
           for (size_t axis = 0; axis < 3; ++axis) {
@@ -711,8 +861,40 @@ int main(int count, char** words) {
           const double mixed = std::max(std::abs(put_back[pixel][channel] - whole),
                                         std::abs(bounced[pixel][channel] - lit_without[pixel][channel] - (std::clamp(double{albedo[pixel][channel]}, 0., 1.) * own_share * BOUNCE[channel] * 0.75))) / of;
           if (albedo[pixel][channel] <= 1.f) mix_apart = std::max(mix_apart, std::isfinite(mixed) ? mixed / step : 1e9);
+          const Float4& torch = TORCHES[(pixel + (pixel / SIDE / 2)) % TORCHES.size()];
+          const double more = std::abs(double{torched[pixel][channel]} - reflected[pixel][channel] - (torch[3] * torch[channel] * behind_fog)) / of;
+          torches_apart = std::max(torches_apart, std::isfinite(more) ? more : 1e9);
+
+          const double own_specular = specular[pixel][channel];
+          const double from_environment = environment[pixel][channel] * shine * own_specular * behind_fog;
+          if (!std::isfinite(from_environment)) continue;
+          most_environment = std::max(most_environment, from_environment);
+          const double lost = std::max(std::abs(whole - lit_no_shine[pixel][channel] - from_environment),
+                                       std::abs(dark_in_fog[pixel][channel] - dark_no_shine[pixel][channel] - from_environment))
+                              / ((1e-5 * of) + (shine * std::abs(own_specular) * behind_fog * FILTER_STEPS));
+          environment_apart = std::max(environment_apart, std::isfinite(lost) ? lost : 1e9);
+          if (albedo[pixel][channel] > 1.f || own_specular > 1. || own_specular < 0. || own_reflectance < 0. || own_reflectance > 1. || own_roughness < 0. || own_roughness > 1.) continue;
+          const Float4& answer = ANSWERS[(pixel + (pixel / SIDE)) % ANSWERS.size()];
+          const double with_answer = lit_bare[pixel][channel] + ambient + (answer[channel] * behind_fog);
+          // 8 levels over the whole roughness.
+          const double specular_step = 2.2 * std::pow(own_specular, 1.2 / 2.2) * 0.51 / 255.;
+          const double allowed = step * of
+                                 + (answer[3] == 0.f && row.environment != 0
+                                        ? behind_fog * ((own_specular * shine * ((roughness_step * 8. * 0.8) + FILTER_STEPS)) + (0.95 * ((own_specular * shine_step) + (shine * specular_step)))) : 0.);
+          const double off = std::abs(reflected[pixel][channel] - (answer[3] == 0.f ? whole : with_answer)) / allowed;
+          reflection_apart = std::max(reflection_apart, std::isfinite(off) ? off : 1e9);
         }
       }
+      worst["environment, of what its steps allow"] = std::max(worst["environment, of what its steps allow"], environment_apart);
+      worst["mix with a reflection, of what its steps allow"] = std::max(worst["mix with a reflection, of what its steps allow"], reflection_apart);
+      least_environment = std::min(least_environment, (row.environment != 0 ? most_environment : least_environment));
+      worst["mix with torches, of 1"] = std::max(worst["mix with torches, of 1"], torches_apart);
+      if (torches_apart > 2e-5) line += std::format(" the mix with torches {:.2e} apart", torches_apart);
+      right = right && torches_apart <= 2e-5;
+      if (environment_apart > 1.) line += std::format(" environment {:.2f} x its steps apart", environment_apart);
+      if (reflection_apart > 1.) line += std::format(" the mix with a reflection {:.2f} x its steps apart", reflection_apart);
+      if (row.environment != 0 && most_environment < 0.05) line += std::format(" hardly any of the environment's light ({:.3f})", most_environment);
+      right = right && environment_apart <= 1. && reflection_apart <= 1. && (row.environment == 0 || most_environment >= 0.05);
       worst["ambient, of 1"] = std::max(worst["ambient, of 1"], ambient_apart);
       worst["mix, of what its steps allow"] = std::max(worst["mix, of what its steps allow"], mix_apart);
       if (ambient_apart > 1e-5) line += std::format(" ambient {:.2e} apart", ambient_apart);
@@ -778,7 +960,7 @@ int main(int count, char** words) {
   for (const auto& name : flat) std::printf("  flat %s\n", name.c_str());
   std::printf("rows: solid %u of 241, blended %u of 123, leaves %u of 40 (the record alone); refused %u, not run %u, wrong %u\n", run[0], run[1], run[2], refused, not_run, failed);
   const bool passed = run[0] == 241 && run[1] == 123 && run[2] == 40 && refused == 0 && not_run == 0 && failed == 0 && table_sum == TABLE_SUM;
-  std::printf("the sun reaches at least %u pixels of a solid row\n", least_sun_lit);
+  std::printf("the sun reaches at least %u pixels of a solid row; its environment brings at least %.3f somewhere on each that reads it\n", least_sun_lit, least_environment);
   std::printf("%s L0 L3 L4\n", (passed ? "PASS" : "FAIL"));
   return (passed ? 0 : 1);
 }
