@@ -5,7 +5,8 @@
 
 // Does Ray Reconstruction obey the Disocclusion Mask, the input that RTX Remix marks what changed in place with (dxvk-remix a437ee8
 // rtx_ngx_wrapper.cpp:944; 10000 = forget: geometry_resolver.slangh:649-657) and no guide of NVIDIA's names? And is there a ghost to remove
-// when a texture or a model changes in place? The briefs, with their bars from before any data: the maintainer's X26, its controls Y170's.
+// when a texture or a model changes in place? "None" there speaks of changes that the guides show; what stays where the light alone changes
+// is told of 3, 9 and 10. The briefs, with their bars from before any data: the maintainer's X26, its controls Y170's.
 //
 // NVIDIA room: none. Looked at: RTXPT's Testing/RegressionTesting-* (SequenceDisocclusionLag: what comes into sight, by motion), RTXDI's and
 // NRD-Sample's scenes, the vk_gltf_renderer's, Khronos' glTF-Sample-Assets, RTX Remix' tests. In none does a thing change where it stands
@@ -356,18 +357,20 @@ Verdict Judge(const std::string& title, const Run& run, uint32_t width) {
                                                                                      : (std::ranges::max(forgotten) <= 0.1)   ? "no"
                                                                                                                               : "partly",
         std::format("{} in those of {} and {} that remember", texts(forgotten), SQUARES[FAINT], SQUARES[SPARSE]));
-    for (const size_t square : {0u, 1u, 3u, 2u}) {
+    for (const size_t square : {size_t{0}, size_t{1}, size_t{3}, size_t{2}, FAINT, SPARSE}) {
       std::string numbers;
       for (const auto& [which, pictures] : {std::pair{"without a mask", &a0}, std::pair{"; with it", &arm}, std::pair{"; behind a reset", &a6}}) {
         std::array<std::vector<double>, 3> shown;
         for (size_t shot = AT_CHANGE; shot < SHOTS.size(); ++shot) {
           shown[0].push_back(waves(*pictures, square, shot, true));
-          shown[1].push_back(OldColour(pictures->parts[shot][square]));
+          if (square < FAINT) {  // the other two keep their colour
+            shown[1].push_back(OldColour(pictures->parts[shot][square]));
+          }
           shown[2].push_back(waves(*pictures, square, shot, false));
         }
-        numbers += std::format("{}: old waves {}, old colour {}, new waves {}", which, texts(shown[0]), texts(shown[1]), texts(shown[2]));
+        numbers += std::format("{}: old waves {}, old colour {}, new waves {}", which, texts(shown[0]), shown[1].empty() ? "the same" : texts(shown[1]), texts(shown[2]));
       }
-      if (square == 2) {
+      if (square == 2 || square >= FAINT) {
         std::printf("     %s, told of %s%s: %s\n", title.c_str(), SQUARES[square], by.c_str(), numbers.c_str());
         continue;
       }
