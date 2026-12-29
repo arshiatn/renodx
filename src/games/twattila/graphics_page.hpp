@@ -2282,7 +2282,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Path Tracing without Caustics (Experimental)",
           .section = section,
           .tooltip = "Leaves out the light that shiny things throw onto dull ones: fewer bright specks, a little less light.\n"
-                     "Mirrors, shine and Water Caustics stay as they are.",
+                     "Mirrors, shine and Water Caustics stay as they are. Needs Hit Materials on.",
           .labels = {"Off", "On"},
           .is_visible = restir_pt_on,
       });
@@ -2370,9 +2370,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .label = "Fewer Rays by DLSS Mode (Experimental)",
         .section = section,
         .tooltip = "Bounced light from fewer pixels, as in NVIDIA's path tracer: half of them in DLSS Performance and Ultra Performance,\n"
-                   "three of four in the other modes. Faster on slow cards, a little more noise.",
+                   "three of four in the other modes. Faster on slow cards, a little more noise.\n"
+                   "Needs one ray a pixel and DLSS Input at Before Tone Mapping.",
         .labels = {"Off", "On"},
-        .is_enabled = own_paths,
+        // As the helper takes it (dlaa_helper/rt_d3d12.hpp, RT_RESTIR_PRESET_PATHS) and rt_scene::SettingsOf `preset_paths` asks for it.
+        .is_enabled = [b, own_paths] {
+          return own_paths() && rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).light_bounce_rays == 1
+                 && anti_aliasing::internal::BeforeToneMap(feature_settings::AaSettings(*b.aa));
+        },
         .is_visible = own_paths_shown,
     });
     page.Add(new Setting{
@@ -2615,7 +2620,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Hit Materials (Experimental)",
           .section = section,
-          .tooltip = "Reflections and bounce light use the real textures of what they hit. Off uses average colours. Costs some fps.",
+          .tooltip = "Reflections and bounced light show the real textures of buildings, ground, trees and grass.\n"
+                     "Off: average colours. Costs some fps.",
           .labels = {"Off", "On"},
           .is_visible = more_hits,
       });

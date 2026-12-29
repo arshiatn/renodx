@@ -200,7 +200,12 @@
   Ultra Performance, from three of four in the other modes, as in NVIDIA's path tracer. Faster on slow cards, a little more noise; the
   level Low turns it on. For Path-Traced (ReSTIR GI) under Ray Reconstruction. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path Tracing without Caustics**: Path-Traced (ReSTIR PT) leaves out the light that
-  shiny things throw onto dull ones, for fewer bright specks. Mirrors, shine and Water Caustics stay. (Not run in game.)
+  shiny things throw onto dull ones, for fewer bright specks. Mirrors, shine and Water Caustics stay. Needs Hit Materials on.
+  (Not run in game.)
+- New (64-bit, Experimental, off by default): **Hit Materials**: ray-traced reflections and bounced light show the real textures of
+  buildings, ground, trees and grass instead of average colours. Costs some fps. (Not run in game.)
+- New (64-bit): **Light Through Leaves** is back, with Hit Materials on: sunlight and firelight glow through leaves and grass from
+  behind. (Not run in game.)
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
@@ -1714,7 +1719,7 @@ One fix and seven new rows, all Experimental and off: with them off the picture 
 - WARP `test/tw_particle_history` (x86 + amd64): the blends through the layer within one R11G11B10 step of the blend math, the layer's depth the CPU's at 66% render scale, nothing outside the render, the game's state after each draw (output-stage UAVs too: such a draw stays at full size), vfx00 the same at full size.
 - **Bend Screen-Space Shadows: five Experimental rows, off** (Shadows, with Bend Screen-Space Shadows; shared `screen_space_shadows.hpp`, `screen_space_lights.hpp`, an extended march that runs only where a row asks for it):
   - **Auto Thickness:** each object taken to be as thick as it is wide: fuller shadows behind houses, walls and carts, poles as thin as before. WARP: wrong ground pixels 1139 -> 1006 behind a deep box, 1091 -> 788 behind a wall, 176 -> 176 at a pole.
-  - **Light Through Banners** (0 to 1) and **Coloured Shadows:** cloth, sails (772B26FF / 902253FD, D11B5EC7 / 202FA188) and, with Light Through All Banners, the markers above units (B06CB969 / 10FE7EBC) drawn again into their own depth after the game's draw; their shadows keep the row's share of the sun, tinted by the cloth's colour (t50, where the rays bind none). Not the rigidcommon flags from dynamic vertex buffers.
+  - **Light Through Banners** (0 to 1) and **Coloured Shadows:** cloth, sails (772B26FF / 902253FD, D11B5EC7 / 202FA188) and, with Light Through All Banners, the unit banners (B06CB969 / 10FE7EBC) drawn again into their own depth after the game's draw; their shadows keep the row's share of the sun, tinted by the cloth's colour (t50, where the rays bind none). Not the rigidcommon flags from dynamic vertex buffers.
   - **Softer Away from the Caster** (the sun's size in degrees, 0 = off): sharp at contact, softer farther from the caster; a fixed disc, no temporal pattern. WARP: the penumbra over the reference caster's, median 1.01.
   - **Torch and Fire Shadows** (Off / 4 / 8 / 16, without ray-traced point light shadows): the nearest and brightest lights picked as the rays pick them, one screen-space march each; the replaced light shaders read the result as they read the rays'. WARP: 96.2% of the reference's lit / shadowed ground pixels.
   - Not possible in screen space: casters off screen, far reach. Smoke under screen-space shadows was already there (Smoke Shadows, smoke_map).
