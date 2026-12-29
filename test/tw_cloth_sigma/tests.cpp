@@ -56,7 +56,8 @@
 //    there too, 0 on all else but the marked cloth. The trace that asks the mark alone must fail it.
 // S13 a flag with holes (thin, alpha-tested, uncullable) whose normal is turned from the sun: the ray's (1, 0) and the finished visibility 1 at
 //    every pixel, for the sun behind it goes through; the trace that takes every record with that third bit for a solid must fail it.
-// `seen`, a part of its own: rt_seen_cloth.hlsl alone, straight down on six things. Every pixel but those within 1 cm of an edge, to the bit.
+// `seen`, a part of its own: rt_seen_cloth.hlsl alone, straight down on six things. Every pixel but those within 1 cm of a thing's
+//    edge and .75 mm of its picture's, to the bit.
 // W1 1 on the cloth of an awning (its picture: the lower three quarters of its left half) and nowhere else: not on its posts, a house over it, an
 //    awning whose picture is not on the card yet, a sail (its draw has the mark), or the ground. Also where an opaque plate with the awnings' mask
 //    bit lies 1 cm over it: water does. Faults: opaque things met too; the picture not asked; the solids' bit asked; the picture read turned.
@@ -679,8 +680,21 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> cloth_picture = texture(PICTURE, PICTURE, DXGI_FORMAT_R8_UNORM);
     constexpr std::array<std::array<uint32_t, 4>, 3> TEXTURE_ROWS = {{{}, {0u, 0u, 1u, PICTURE | (PICTURE << 16)}, {}}};  // hit_textures.h HitTextureEntry
     const ComPtr<ID3D12Resource> texture_rows = upload(TEXTURE_ROWS.data(), sizeof(TEXTURE_ROWS));
+    // The picture at a place of the awning as Direct3D 11.3 section 7.18.8 filters it (linear, wrapping, alpha_sampler), worked out here. So its
+    // cloth has round corners, a fraction of a texel, as the game's own colour picture has.
+    const auto cloth_share = [&](float x, float z) {
+      const double across = (static_cast<double>(x - AWNING.left) / (AWNING.right - AWNING.left) * PICTURE) - 0.5;
+      const double along = (static_cast<double>(z - AWNING.low) / (AWNING.high - AWNING.low) * PICTURE) - 0.5;
+      const auto texel = [&](int step_x, int step_y) {
+        const uint32_t column = static_cast<uint32_t>(static_cast<int>(std::floor(across)) + step_x) % PICTURE;
+        const uint32_t row = static_cast<uint32_t>(static_cast<int>(std::floor(along)) + step_y) % PICTURE;
+        return picture[(size_t{row} * PICTURE) + column] / 255.;
+      };
+      return std::lerp(std::lerp(texel(0, 0), texel(1, 0), across - std::floor(across)), std::lerp(texel(0, 1), texel(1, 1), across - std::floor(across)), along - std::floor(along));
+    };
     // What the camera sees at each pixel, and what W1 says of it: 0, 1, or an edge.
     constexpr uint8_t EDGE = 2;
+    constexpr double SHARE_MARGIN = 1. / 64.;  // the card filters with 8 bits; .75 mm of the awning
     constexpr float MARGIN = 0.01f;
     std::vector<uint8_t> right(position_texels.size());
     std::array<size_t, 2> under_plate = {};
@@ -698,12 +712,13 @@ int main(int argc, char** argv) {
         if (inside < 0.f || !thing.drawn || thing.height < shown) continue;
         shown = thing.height;
         position_texels[texel] = {x, thing.height, z, std::sqrt((across * across) + (up * up) + (CAMERA_HEIGHT * CAMERA_HEIGHT)) * scale};
-        constexpr float post = -4.5f;
-        constexpr float bar = 1.5f;
         if (right[texel] == EDGE) continue;
-        right[texel] = (index == 1 && x < post && z < bar) ? 1 : 0;
-        if (index == 1 && (std::abs(x - post) < MARGIN || std::abs(z - bar) < MARGIN)) right[texel] = EDGE;
-        if (index == 1 && z < THINGS[5].rect.high) ++under_plate[right[texel] == 1 ? 1 : 0];
+        const double share = (index == 1) ? cloth_share(x, z) : 0.;
+        right[texel] = (std::abs(share - 0.5) < SHARE_MARGIN) ? EDGE : ((share >= 0.5) ? 1 : 0);
+        // The way to the camera leaves a strip under the plate's edges free.
+        if (index == 1 && x > THINGS[5].rect.left + 0.05f && x < THINGS[5].rect.right - 0.05f && z > THINGS[5].rect.low + 0.05f && z < THINGS[5].rect.high - 0.05f) {
+          ++under_plate[right[texel] == 1 ? 1 : 0];
+        }
       }
     }
     CHECK(under_plate[1] > 50000);
@@ -740,7 +755,9 @@ int main(int argc, char** argv) {
       for (size_t texel = 0; texel < right.size(); ++texel) {
         answers->left += (after[texel] != 0) ? 1 : 0;
         if (right[texel] == EDGE) continue;
-        if (said[texel] != (right[texel] == 1 ? 255 : 0)) ++answers->wrong[right[texel]];
+        if (said[texel] != (right[texel] == 1 ? 255 : 0) && answers->wrong[right[texel]]++ < 2) {
+          std::printf("%-12s wrong at %zu, %zu: x %.6f, z %.6f\n", name, texel % WIDTH, texel / WIDTH, position_texels[texel][0], position_texels[texel][2]);
+        }
         std::array<uint32_t, 4> expected = light_texels[texel];
         if (right[texel] == 1 && expected[3] == 1) expected[3] |= 0x100u;  // LIGHT_SURFACE_SHEET
         answers->light_wrong += (std::memcmp(light.data() + (texel * 16), expected.data(), 16) != 0) ? 1 : 0;
@@ -759,7 +776,7 @@ int main(int argc, char** argv) {
     const size_t cloth = static_cast<size_t>(std::ranges::count(right, uint8_t{1}));
     std::printf("cloth at %zu pixels, %zu of them under the plate\n", cloth, under_plate[1]);
     say(cloth > 200000 && now.wrong == std::array<size_t, 2>{}, "W1 the cloth of an awning is found, and nothing else");
-    say(cull.wrong[1] + 100 > under_plate[1] && cull.wrong[1] > 50000, "W1 PLANTED FAULT opaque things are met too: seen, under the plate");
+    say(cull.wrong[1] >= under_plate[1] && cull.wrong[1] > 50000, "W1 PLANTED FAULT opaque things are met too: seen, under the plate");
     say(whole.wrong[0] > 50000, "W1 PLANTED FAULT the picture is not asked: seen");
     say(any.wrong[0] > 50000, "W1 PLANTED FAULT the solids' bit is asked: seen");
     say(turned.wrong[0] > 50000 && turned.wrong[1] > 50000, "W1 PLANTED FAULT the picture read turned: seen");
