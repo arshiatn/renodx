@@ -112,6 +112,15 @@ inline const std::vector<float>& HalfValues() {
   return values;
 }
 
+// The clean light of a texture that slides 3 output pixels a frame to the right, at an output pixel's middle, `frame` frames on
+// (tw_rr_wall.hlsli TextureA times OneRay's mean).
+inline double CleanSlide(uint32_t x, uint32_t frame, size_t part) {
+  constexpr std::array<double, 3> DARK = {0.10, 0.20, 0.08};
+  constexpr std::array<double, 3> BRIGHT = {0.35, 0.45, 0.25};
+  const double wave = 0.5 + (0.5 * std::sin((x + 0.5 - (3. * frame)) * 2. * std::numbers::pi / 12.));
+  return (DARK[part] + ((BRIGHT[part] - DARK[part]) * wave)) * (1. - std::exp(-8.));
+}
+
 class Library {
  public:
   Library() = default;
@@ -293,12 +302,13 @@ class Library {
     return {reinterpret_cast<const HalfTexel*>(read_), texels};
   }
 
-  // The specular albedo as the library got it in the last Frame, R11G11B10_FLOAT's bits.
-  bool ReadSpecularAlbedo(const Box& box, std::vector<uint32_t>* texels) {
+  // A plane as the library got it in the last Frame, its format's bits. A row of `box` fills a multiple of 256 bytes. Overwrites Texels.
+  template <typename Texel>
+  bool ReadPlane(Plane plane, const Box& box, std::vector<Texel>* texels) {
     if (!Open()) return false;
-    CopyOut(planes_[SPECULAR_ALBEDO].Get(), DXGI_FORMAT_R11G11B10_FLOAT, sizeof(uint32_t), std::span(&box, 1));
+    CopyOut(planes_[plane].Get(), planes_[plane]->GetDesc().Format, sizeof(Texel), std::span(&box, 1));
     if (!Execute()) return false;
-    const auto* first = reinterpret_cast<const uint32_t*>(read_);
+    const auto* first = reinterpret_cast<const Texel*>(read_);
     texels->assign(first, first + box.Pixels());
     return true;
   }
