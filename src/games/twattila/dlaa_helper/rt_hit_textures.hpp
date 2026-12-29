@@ -238,6 +238,9 @@ class HitTextures {
                                                  .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED};
               device_->CreateHeap(&heap_desc, IID_PPV_ARGS(heap.ReleaseAndGetAddressOf()));  // null where it fails
             }
+            if (heap) {
+              heap->SetName(L"materials' heap");
+            }
             made.emplace_back(order, std::move(heap));
           }
           lock.lock();
@@ -722,7 +725,9 @@ class HitTextures {
                                       .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = flags};
     const D3D12_RESOURCE_STATES state = (type == D3D12_HEAP_TYPE_READBACK) ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON;
     // Zeroed memory (HEAP_FLAG_NONE): the table's rows and `zeros_` rely on it.
-    return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer->ReleaseAndGetAddressOf())));
+    if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer->ReleaseAndGetAddressOf())))) return false;
+    (*buffer)->SetName(L"materials' buffer");
+    return true;
   }
 
   bool AddReadback() {
@@ -873,6 +878,7 @@ class HitTextures {
       if (FAILED(device_->CreatePlacedResource(heap->heap.Get(), unit * UNIT, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(made.resource.GetAddressOf())))) {
         return false;
       }
+      made.resource->SetName(L"materials' texture");
       heap->free.erase(slice);
       if (unit != first_unit) {
         heap->free.emplace(first_unit, unit - first_unit);

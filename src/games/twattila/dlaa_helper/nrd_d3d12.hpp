@@ -129,7 +129,9 @@ class Nrd12 {
       }
       const auto pipeline = [&](const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
         const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = root_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
-        return SUCCEEDED(device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(state->GetAddressOf())));
+        if (FAILED(device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(state->GetAddressOf())))) return false;
+        (*state)->SetName(L"NRD program");
+        return true;
       };
       pipelines_.resize(desc.pipelinesNum);
       for (uint32_t index = 0; index < desc.pipelinesNum; ++index) {
@@ -186,6 +188,7 @@ class Nrd12 {
       *error = "NRD: its descriptors or constants failed";
       return false;
     }
+    constants_->SetName(L"NRD constants");
     descriptor_size_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     return true;
   }
@@ -628,8 +631,12 @@ class Nrd12 {
         .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
     };
     texture->format = format;
-    return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                      IID_PPV_ARGS(texture->resource.GetAddressOf())));
+    if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                IID_PPV_ARGS(texture->resource.GetAddressOf())))) {
+      return false;
+    }
+    texture->resource->SetName(L"NRD texture");
+    return true;
   }
   static D3D12_RESOURCE_BARRIER Transitioned(Texture* texture, D3D12_RESOURCE_STATES after) {
     const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,

@@ -103,7 +103,9 @@ class Neeat12 {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = root_.Get(),
                                                           .CS = {.pShaderBytecode = pass.code.data(), .BytecodeLength = pass.code.size()}};
       pipelines_[index].entry = pass.entry;
-      device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipelines_[index].state.GetAddressOf()));
+      if (SUCCEEDED(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipelines_[index].state.GetAddressOf())))) {
+        pipelines_[index].state->SetName(std::wstring(L"NEE-AT ").append(pass.entry.begin(), pass.entry.end()).c_str());
+      }
     });
     if (std::ranges::any_of(pipelines_, [](const Pipeline& made) { return made.state == nullptr; })) pipelines_.clear();
     return Ready();
