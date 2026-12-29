@@ -421,7 +421,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
 #else
       .light_range = sliders.light_range,
 #endif
-      .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene(),
+      // While paths run, the glow of a cloth's far side is all the sun it passes on: a straight ray beside it counts it twice
+      // [NV: RTXPT AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang]. Without paths, RTXDI's straight ray.
+      .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene() && !(PathsTraced(sliders) && bounce),
       .grass_sway = sliders.grass_sway != 0.f,
       .sway_range = sliders.sway_range,
       .sway_off_screen = sliders.sway_off_screen != 0.f,
@@ -3694,9 +3696,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Coloured Shadows",
           .section = section,
-          .tooltip = "Some sunlight passes through cloth, sails and banners, in their colour.\nThe colour needs Ray Reconstruction or Path Tracing.",
+          .tooltip = "Some sunlight passes through cloth, sails and banners, in their colour.\nThe colour needs Ray Reconstruction.\n"
+                     "With path-traced light, cloth glows with the sun behind it instead.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && !PathsTraced(*sliders); },
           .is_visible = [] { return internal::ambient_cube != 0 && internal::ThinInScene(); },
       },
       new renodx::utils::settings::Setting{

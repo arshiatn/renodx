@@ -543,6 +543,28 @@ static bool Rows(Scene* /*scene*/) {
   }
   copy = host_copy;
   EXPECT(rows_right);
+  // Coloured Shadows: the sun's straight ray through cloth only where no path runs: a path brings the cloth's glow.
+  static const std::array<core::SceneShader, 1> CLOTH = {core::SceneShader{.thin = true}};
+  const auto shaders = std::exchange(core::internal::scene_shaders, std::span<const core::SceneShader>(CLOTH));
+  const bool cloth_right = [&] {
+    core::Sliders sliders;
+    sliders.sun_shadows = 1.f;
+    for (const float unified : {0.f, 1.f}) {
+      sliders.unified = unified;
+      for (const float light_bounce : {0.f, 1.f, 2.f}) {
+        sliders.light_bounce = light_bounce;
+        EXPECT(core::SettingsOf(sliders, aa_sliders, 1.f).coloured_shadows == !core::PathsTraced(sliders));
+        EXPECT(core::SettingsOf(sliders, aa_sliders, 0.f).coloured_shadows);  // Light Bounce at 0 %: no path runs
+      }
+    }
+    EXPECT(core::PathsTraced(sliders));
+    sliders.light_bounce = 0.f;
+    sliders.coloured_shadows = 0.f;
+    EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).coloured_shadows);
+    return true;
+  }();
+  core::internal::scene_shaders = shaders;
+  EXPECT(cloth_right);
   return true;
 }
 
@@ -939,10 +961,13 @@ static bool PageInTheMode(Scene* /*scene*/) {
     return std::ranges::all_of(HIDDEN, shown) && std::ranges::none_of(OWN, shown) && enabled(KEPT_CUBE_ROW) && enabled("RayTracedPathTorchLight");
   };
   rows.aa.ray_reconstruction = 1.f;
+  page::ChooseGi(rows.bindings, page::GI_OFF);
+  EXPECT(enabled("RayTracedColouredShadows"));
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   page::ChooseAo(rows.bindings, page::AO_PATHS);
-  EXPECT(as_without() && enabled("RayTracedTorchDi") && enabled("RayTracedLightShadowRatio"));
+  EXPECT(as_without() && enabled("RayTracedTorchDi") && enabled("RayTracedLightShadowRatio") && !enabled("RayTracedColouredShadows"));
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
+  EXPECT(!enabled("RayTracedColouredShadows"));
   EXPECT(std::ranges::none_of(GREYED, enabled));
   EXPECT(std::ranges::none_of(HIDDEN, shown));
   EXPECT(std::ranges::all_of(OWN, shown) && std::ranges::all_of(OWN, enabled));

@@ -546,6 +546,11 @@ $mutants = @(
      Edit = 'if (fog_drawn && bridge.options.fog_sky && objects.fog_sky_faces && tw_unified_mutant != 244) {' }
   @{ N = 245; Gate = 38; File = 'rt_core.hpp'; What = 'the age of the cube''s copy taken for that of the fog''s draw'; Anchor = '|| tw_unified_mutant == 245)'
      Edit = '|| tw_unified_mutant == 245)' }
+  # Cloth (Coloured Shadows).
+  @{ N = 251; Gate = 1; File = 'rt_scene.hpp'; What = 'the sun straight through cloth beside the paths'' glow'; Anchor = '&& !(PathsTraced(sliders) && bounce),'
+     Edit = '&& (tw_unified_mutant == 251 || !(PathsTraced(sliders) && bounce)),' }
+  @{ N = 252; Gate = 7; File = 'rt_scene.hpp'; What = 'its row clickable where paths run'; Anchor = 'sliders->sun_shadows != 0.f && !PathsTraced(*sliders);'
+     Edit = 'sliders->sun_shadows != 0.f && (!PathsTraced(*sliders) || tw_unified_mutant == 252);' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'
