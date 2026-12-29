@@ -38,7 +38,7 @@ CLUSTERS = "      card_short = !ChecksPlaces() && (card_short || clusters_wanted
 TABLE = "    const StoodIn stood_in = std::exchange(stood_in_, {});\n"
 HOLDS = "      const auto card_holds = [&](const CardSum& sum) {"
 REPAIRS = "StartsOf(repair_bytes, 0, sum.blocks, 0).end;"
-BUILT = "clas_budget_.Fits(taken, built_run(sum.built), 0);"
+BUILT = "clas_budget_.Fits(taken, built_run(sum.built, sum.built_triangles), 0);"
 POOLS = "(tiled_pools_ && pools_want(sum, false) > tiles_free)"
 DOOR = "            still_left_out = still_left_out || full_card;\n"
 TOLD = "            refuse_still(index);\n" + DOOR
@@ -65,13 +65,28 @@ BOUND = """        if (card_short
             && (TakenEnd(free_triangles_, STATIC_TRIANGLES) > still_triangles.taken + card_grants.still_triangles
                 || TakenEnd(free_uvs_, STATIC_UVS) > still_uvs.taken + card_grants.still_corners)) {
 """
-STEP_FIRST = "        const bool step_first = needed_steps != 0 && !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare);\n"
+STEP_FIRST = "        const bool step_first = needed_steps != 0 && (clas_budget_.refused || !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare));\n"
 STEP_AHEAD = "const uint64_t heap_ahead = (step_first ? 0u : POOL_HEAP_TILES); FreePoolTiles() < tiles + heap_ahead) {"
 BAKES_WAY = "          pools_ahead -= PoolTilesFor(POOL_MICROMAP_UVS, uint64_t{MICROMAP_UVS} * 4).taken;\n"
 BAKES_STAY = "          micromap_uvs_most = pool_regions_[POOL_MICROMAP_UVS].mapped / 4;\n"
 STEP_WHOLE = "&& heap_count_.Fits(heaps * POOL_HEAP_BYTES, allowed)) {"
 ROOM_FIRST = "UseClusterRoom(&made, (heap_ahead ? POOL_HEAP_TILES : pools_need()))"
-STOOD_FIRST = "(tiled_pools_ && !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare)) ? &stood_in_.captures : nullptr);"
+STOOD_FIRST = "(tiled_pools_ && (full_card_requests_ != 0 || !heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare))) ? &stood_in_.captures : nullptr);"
+ROOM_REFUSED = "      const bool heap_ahead = spare || (cluster_needed_retry_.failures == 0 && heap_count_.Fits(POOL_HEAP_BYTES, heaps_allowed_.spare));\n"
+BUILT_BYTES = "        built_bytes = built_run(card_grants.built, card_grants.built_triangles);\n        built_need = built_bytes;\n"
+TOLD_SUM = "        built_inputs = run_of(built_fit, card_grants.built_triangles);\n"
+TOLD_LEAST = "std::max<uint64_t>(triangles, run.maxTriangleCountPerArg)));\n"
+DRAW_FULL = "(templated ? 0 : uint64_t{set.clusters} * dlaa_bridge::RT_CLUSTER_TRIANGLES);"
+CAPTURE_OWN = "                            .built_triangles = (clustered ? capture.vertex_count / 3 : 0u),\n"
+BAKES_WAIT = "    const bool set_bakes_wait = card_short || card_full;\n    if (set_bakes_wait) {\n      set_micromap_room = 0;\n    }\n"
+BAKED_SETS = "        for (std::unique_ptr<MicromapBake>& baked : micromaps_baked_) {\n"
+BAKED_WAIT = "            if (set_bakes_wait) {\n"
+ASKED_AGAIN = "              AskMicromapsAgain(baked->key, baked->build, own_value_ + 1 + STILL_REQUESTS);\n              baked.reset();\n"
+STANDS_BUILT = "        if (full_card_requests_ != 0 && !room_opening && stood_in_.sets.contains(draw.set)) continue;\n"
+SCENE_FIRST = "    const HeapAllowance pools_allowed = (scene_traced_ ? heaps_allowed_.needed : HeapAllowance{});\n"
+SCENE_STEP = "          if (!scene_traced_) {\n"
+SCENE_TRACED = "    scene_traced_ = true;\n"
+ROOM_NEEDED = "      made.allowed = (spare ? heaps_allowed_.spare : heaps_allowed_.needed);\n"
 OWED = "        sets_owed_.Refused(frame, (let_go ? own_value_ + 1 : 0));\n"
 OWED_ASKS = "      if (sets_owed_.AskAgain(frame, oldest_held)) {\n        ++set_drops_;\n"
 LET_GO = "        if (let_go) {\n          ++set_drops_;\n        }\n"
@@ -103,7 +118,12 @@ CHECKS = (
     ("the table by the pools' need", SCENE, lambda text: SHORT in text, (SHORT, "    bool card_short = false;\n")),
     ("and by the clusters', not by what was refused last", SCENE, lambda text: CLUSTERS in text, (CLUSTERS, "      card_short = card_short || clas_budget_.refused;\n")),
     ("its sum holds the repairs' bytes", SCENE, lambda text: REPAIRS in part(text, HOLDS, "\n      };\n"), (REPAIRS, "StartsOf(0, 0, sum.blocks, 0).end;")),
-    ("the clusters from triangles count as those let in, not as all asked", SCENE, lambda text: BUILT in part(text, HOLDS, "\n      };\n"), (BUILT, "clas_budget_.Fits(taken, built_run(built_fit), 0);")),
+    ("the clusters from triangles count as those let in, not as all asked", SCENE, lambda text: BUILT in part(text, HOLDS, "\n      };\n"), (BUILT, BUILT.replace("sum.built,", "built_fit,"))),
+    ("and their triangles: a cape that stays out makes nobody else dearer", SCENE, lambda text: BUILT in part(text, HOLDS, "\n      };\n"), (BUILT, BUILT.replace("sum.built_triangles", "UINT64_MAX"))),
+    ("the driver is told the same sum for the build", SCENE, lambda text: BUILT_BYTES + TOLD_SUM in text, (TOLD_SUM, "        built_inputs = run_of(built_fit);\n")),
+    ("never less than one cluster's", SCENE, lambda text: TOLD_LEAST in text, (TOLD_LEAST, "triangles));\n")),
+    ("a draw from triangles counts full clusters: how many triangles its set has is the add-on's word", SCENE, lambda text: DRAW_FULL in text, (DRAW_FULL, "(templated ? 0 : set.triangles);")),
+    ("a capture its own triangles", SCENE, lambda text: CAPTURE_OWN in text, (CAPTURE_OWN, "")),
     ("and the pools", SCENE, lambda text: POOLS in part(text, HOLDS, "\n      };\n"), (POOLS, "false")),
     ("a still capture left out is told to the add-on", SCENE, lambda text: TOLD in text, (TOLD, DOOR)),
     ("as memory, not as places", SCENE, lambda text: "if (structure_refused || structure_made || still_left_out) {\n" + ANSWER in text, (ANSWER, "        room_answer_.no_structures = structure_refused;\n")),
@@ -127,12 +147,24 @@ CHECKS = (
      (BOUND, "        if (false) {\n")),
     ("a step for those who wait goes before the pools' heap ahead", SCENE, lambda text: in_order(text, STEP_FIRST, STEP_AHEAD), (STEP_AHEAD, STEP_AHEAD.replace("step_first ? 0u : ", ""))),
     ("on a card without a heap to spare alone", SCENE, lambda text: STEP_FIRST in text, (STEP_FIRST, "        const bool step_first = needed_steps != 0;\n")),
+    ("or one that has just refused a step, whatever its free memory says", SCENE, lambda text: STEP_FIRST in text, (STEP_FIRST, STEP_FIRST.replace("clas_budget_.refused || ", ""))),
     ("and before the bakes' UVs", SCENE, lambda text: in_order(text, STEP_FIRST, BAKES_WAY, "TilesKept(pools_ahead,"), (BAKES_WAY, "")),
     ("which then stay where they are: else the pools' mapping asks for tiles that the step took, and the scene is lost", SCENE,
      lambda text: BAKES_WAY + BAKES_STAY in text, (BAKES_STAY, "")),
     ("its heaps all or none", SCENE, lambda text: STEP_WHOLE in text, (STEP_WHOLE, "&& heap_count_.Fits(POOL_HEAP_BYTES, allowed)) {")),
     ("the count's room too", SCENE, lambda text: ROOM_FIRST in text, (ROOM_FIRST, "UseClusterRoom(&made)")),
+    ("also where the card refused such a room", SCENE, lambda text: in_order(text, ROOM_REFUSED, ROOM_FIRST), (ROOM_REFUSED, ROOM_REFUSED.replace("cluster_needed_retry_.failures == 0 && ", ""))),
     ("captures that stand have the front of the own piece on a full card", SCENE, lambda text: STOOD_FIRST in text, (STOOD_FIRST, "nullptr);")),
+    ("also while somebody is left out, whatever its free memory says", SCENE, lambda text: STOOD_FIRST in text, (STOOD_FIRST, STOOD_FIRST.replace("full_card_requests_ != 0 || ", ""))),
+    ("no set is sent to the baker on a full card", SCENE, lambda text: in_order(text, CLUSTERS, BAKES_WAIT, LOOP, "          --set_micromap_room;\n"), (BAKES_WAIT, "    const bool set_bakes_wait = card_short || card_full;\n")),
+    ("a set whose bake is back keeps the templates it stands with", SCENE, lambda text: in_order(part(text, BAKED_SETS, "\n        }\n"), BAKED_WAIT, ASKED_AGAIN, "          if (own_value_ + 1 < baked->value"),
+     (BAKED_WAIT, "            if (false) {\n")),
+    ("and is baked again with room, it is not forgotten", SCENE, lambda text: ASKED_AGAIN in text, (ASKED_AGAIN, "              baked.reset();\n")),
+    ("a set that stands from triangles stays so on a full card", SCENE, lambda text: in_order(text, STANDS_BUILT, "        if (take_templates(set.clusters, &first_template)) {\n"), (STANDS_BUILT, "")),
+    ("the first request's right to its pools is the scene's, not each set of textures'", SCENE, lambda text: SCENE_FIRST in text, (SCENE_FIRST, SCENE_FIRST.replace("scene_traced_", "pools_said_"))),
+    ("and to its step of clusters", SCENE, lambda text: SCENE_STEP in text, (SCENE_STEP, "          if (!pools_said_) {\n")),
+    ("used once", SCENE, lambda text: text.count("scene_traced_ = ") == 2 and in_order(text, SCENE_TRACED, "  bool scene_traced_ = false;"), (SCENE_TRACED, "")),
+    ("the clusters' count has no such right", SCENE, lambda text: ROOM_NEEDED in text, (ROOM_NEEDED, ROOM_NEEDED.replace("heaps_allowed_.needed", "pools_allowed"))),
     ("a set without a place is remembered", SCENE, lambda text: OWED in text, (OWED, "")),
     ("and asked for again", SCENE, lambda text: in_order(text, OWED_ASKS, "    for (uint32_t index = 0; index < new_set_count; ++index) {\n"), (OWED_ASKS, OWED_ASKS.replace("        ++set_drops_;\n", ""))),
     ("the count changes at once only where something was let go", SCENE, lambda text: LET_GO in text, (LET_GO, "        ++set_drops_;\n")),
