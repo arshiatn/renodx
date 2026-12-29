@@ -2304,6 +2304,7 @@ int main(int argc, char** argv) {
       gpu.Set(view, "Paths", "path_bounces", 2u);
       gpu.Set(view, "Paths", "sharc_flags", REMIX.flags | (number << SHARC_VIEW_SHIFT));
       gpu.Dispatch(view, WIDTH / 8, HEIGHT / 8, 1);
+      gpu.Execute();  // the copy in ReadTexture waits for nothing in its own list
       return gpu.ReadTexture<Colour>(picture.Get());
     };
     const auto share = [](const std::vector<Colour>& seen, const Colour& colour) {
