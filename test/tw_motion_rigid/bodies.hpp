@@ -12,9 +12,9 @@
 //          bodies_other_side (the early claims turn the sides), bodies_slots_left (the game's compute slots not put back).
 //   T-BODIES, soldiers' blocks: the shader over hand-made blocks: a draw that could not be read took a block whose records hold an older frame's
 //          answers: 0 there, as past the blocks looked up. CONTROLS: the block's count not looked at; the blocks looked up not looked at.
-//   T-BODIES of the soldiers themselves: tests.cpp's T-NUMBERS arm "the rays told who is who".
+//   T-BODIES of the soldiers themselves: tests.cpp's T-NUMBERS arms "the rays told who is who", by place and by the plugin's numbers.
 //          [changed after the first run, 12-29: the list asked for a moving soldier by place from his second frame on; soldier_past.hlsli's rule,
-//          read before the words were looked at, knows him from the third].
+//          read before the words were looked at, knows him from the third. The arm by numbers asks for the second].
 #pragma once
 
 namespace bodies {

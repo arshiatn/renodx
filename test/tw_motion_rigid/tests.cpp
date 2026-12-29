@@ -4870,6 +4870,7 @@ static void TestSoldierNumbers() {
                            Run{.name = "the upscaler alone reads, behind NVIDIA's fast geometry shader", .soldiers = passes_by_nvidia, .wait_checked = true},
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
                            Run{.name = "the rays told who is who", .soldiers = passes_by_vertex, .bodies = true},
+                           Run{.name = "the rays told who is who, by the plugin's numbers", .soldiers = passes_by_primitive, .keys = true, .bodies = true},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
                            Run{.name = "a reader in the middle, the view depth beside the depth", .soldiers = passes_by_geometry, .view_depth = true, .readers = Run::Readers::MIDDLE},
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},

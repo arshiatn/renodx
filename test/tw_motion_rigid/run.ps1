@@ -158,7 +158,8 @@ $Controls = @(
   @{ Name = 'bodies_told_twice'; Part = 'bodies'; From = 'std::exchange(internal::state.objects.drawn_body, {});'; To = 'PLANTED(bodies_told_twice) ? internal::state.objects.drawn_body : std::exchange(internal::state.objects.drawn_body, {});' },
   @{ Name = 'bodies_other_side'; Part = 'bodies'; From = "    ClaimPasts(native);`n    RestoreComputeBindings(native, game);"; To = "    ClaimPasts(native);`n    if (PLANTED(bodies_other_side)) objects.past.index ^= 1;`n    if (!PLANTED(bodies_slots_left)) RestoreComputeBindings(native, game);" },
   @{ Name = 'bodies_slots_left'; Part = 'bodies'; With = 'bodies_other_side' },
-  @{ Name = 'passes_bodies_blocks_unsaid'; Part = 'numbers'; Scene = 'the rays told who is who'; From = 'soldiers_known ? looked->looked_up : 0u'; To = 'soldiers_known && !PLANTED(passes_bodies_blocks_unsaid) ? looked->looked_up : 0u' }
+  @{ Name = 'passes_bodies_blocks_unsaid'; Part = 'numbers'; Scene = 'the rays told who is who'; From = 'soldiers_known ? looked->looked_up : 0u'; To = 'soldiers_known && !PLANTED(passes_bodies_blocks_unsaid) && !PLANTED(passes_bodies_numbers_unsaid) ? looked->looked_up : 0u' },
+  @{ Name = 'passes_bodies_numbers_unsaid'; Part = 'numbers'; Scene = 'the rays told who is who, by the plugin''s numbers'; With = 'passes_bodies_blocks_unsaid' }
 )
 $switches = @($Controls | Where-Object { $_.From })
 if ($Faults -notin 'all', 'none') {
