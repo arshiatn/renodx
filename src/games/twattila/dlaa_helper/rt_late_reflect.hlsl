@@ -87,6 +87,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(PATH_FIREFLY)
       if (!mirror) light *= FireflyShare(light, path_start.firefly_k);
 #endif
+      light *= WATER_LEFT(true, origin, direction, 1.0e4f);
     }
     gathered += (light * smoke + smoke_light) * weight;
     const float distance = met ? first_distance : SKY_HIT_DISTANCE;

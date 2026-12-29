@@ -111,9 +111,8 @@ float3 WaterOnWay(float3 start, float3 direction, float length, out bool crossed
   return left;
 }
 
-// The same of a path's part, `first`: its first. One that starts at the water's own pixel meets none: the sheet in the scene may be a frame old, and
+// The same of a path's part, `first`: its first. One that starts at the water's own pixel (water_dry_start) meets none: the sheet in the scene may be a frame old, and
 // seen flat it would stand before the ray's start here and there [NV: RTXDI FullSample GlassPass.hlsl:128-130, the glass' own ray meets solid things alone].
-static bool water_dry_start = false;
 float3 PathWaterLeft(bool first, float3 start, float3 direction, float length) {
   bool crossed = false;
   const float3 left = (first && water_dry_start) ? 1.f : WaterOnWay(start, direction, length, crossed);

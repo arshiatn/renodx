@@ -1514,6 +1514,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
 
 #if defined(RT_HIT_MATERIALS)
 static bool way_crossed_water = false;  // the path has met water (rt_water_way.hlsli PathWaterLeft)
+static bool water_dry_start = false;    // the paths start at the water's own pixel (PathWaterLeft)
 #endif
 // A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update, its readers and the
 // reference take the same one.
@@ -1522,7 +1523,7 @@ static bool way_crossed_water = false;  // the path has met water (rt_water_way.
 float3 HitColour(float3 hit, float3 hit_normal) {
 #if defined(RT_HIT_MATERIALS)
   // Under water a mirror's ray does not ask the picture: it shows the water there, whose guide has no colour.
-  [branch] if (way_crossed_water && (path_flags & PATH_REFLECTIONS) != 0u) {
+  [branch] if (way_crossed_water && (water_dry_start || (path_flags & PATH_REFLECTIONS) != 0u)) {
     float3 kept;
     if (CacheAlbedo(hit, hit_normal, kept)) return kept;
     return (light_kept[3].w > 0.f) ? light_kept[3].rgb : UNSEEN_ALBEDO;
@@ -4028,6 +4029,7 @@ void ReflectPixel(uint2 id) {
         // :328-332, cut as the map gives it, PathTracer.hlsli:281, :309-316], a way's stands in the path's weight [NV: PathTracerHandleHit.hlsli:238-247].
         if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);
 #endif
+        environment_light *= WATER_LEFT(true, origin, direction, 1.0e4f);  // the missed ray's own way, as PathRadiance's sky
         gathered += (material_weight * smoke) * environment_light;
 #endif
 #if defined(SMOKE_LIT)

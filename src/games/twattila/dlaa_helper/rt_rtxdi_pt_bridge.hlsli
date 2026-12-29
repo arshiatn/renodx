@@ -299,6 +299,17 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; 
 #else
 #define PT_LEAVING_PLACE(surface) ((surface).position)
 #endif
+#if defined(RT_HIT_MATERIALS)
+// What the water leaves of the light that comes to `surface` along `direction` from `reach` metres away. Nothing of it is carried over the path: a part's
+// share hangs on its two ends alone, so a shift works it out again and is exact. The path, the joint and every sky ask it by these same ends
+// [NV: RTXDI fdbd9b3 FullSample RAB_PathTracer.hlsli:175-223, straight through, no vertex; there the share is collected and never used].
+float3 PtWaterLeft(RAB_Surface surface, float3 direction, float reach) {
+  const bool crossed = way_crossed_water;  // the path's own, which goes on
+  const float3 left = PathWaterLeft(RAB_IsSurfaceValid(surface), PT_LEAVING_PLACE(surface), direction, reach);
+  way_crossed_water = crossed;
+  return left;
+}
+#endif
 // A primary's normal, with -D PT_BODY_POINTS=3 as the next frame reads it back (pt_previous_normals): NVIDIA's sample takes either
 // frame's from the packed G-buffer.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:130-131.
@@ -631,10 +642,13 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 // Game's Look it is the game's ambient. [REF: OpenUSD UsdLux LightAPI inputs:diffuse,
 // inputs:specular (schema.usda): a light has its own strength for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the
 // same two]: the game's ambient is then a dome with 1 and 0, its cube one with 0 and 1.
-// `dome`: PtDome's along `direction`, 0 without PT_FIRST_SKY.
+// `dome`: PtSkyToward's along `direction`, 0 without PT_FIRST_SKY.
 void PtSkies(RAB_Surface surface, float3 direction, float3 dome, out float3 matte, out float3 shine) {
   matte = dome;
   shine = PT_DIRECT_SKY ? 0.f : PT_SHINE_SKY(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface));
+#if defined(RT_HIT_MATERIALS)
+  [branch] if (any(shine > 0.f)) shine *= PtWaterLeft(surface, direction, PT_REACH);
+#endif
 #if defined(MUTANT_SHINE_SKY_MATTE)
   shine = matte;  // tests only
 #endif
@@ -668,11 +682,13 @@ float3 PtSkyToward(RAB_Surface surface, float3 direction) {
     const MaterialSlot slot = PtSlotOf(surface);
     if (slot.matte < 1.f) {
       const float3 value = SlotValue(slot, surface.view_direction, direction);
-      return select(value > 0.f, PtSlotSky(slot, surface.view_direction, PT_LEAVING_PLACE(surface), direction) / value, 0.f);
+      return select(value > 0.f, PtSlotSky(slot, surface.view_direction, PT_LEAVING_PLACE(surface), direction) / value, 0.f) * PtWaterLeft(surface, direction, PT_REACH);
     }
   }
-#endif
+  return PtDome(surface.normal, direction) * PtWaterLeft(surface, direction, PT_REACH);
+#else
   return PtDome(surface.normal, direction);
+#endif
 }
 // The chance over solid angle that a surface's one try picks the sky at `direction`; 0 where nothing picks it: without the map, or under a
 // black one.
@@ -778,7 +794,8 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
 #if defined(RT_HIT_MATERIALS)
     light_sample.shown = light_sample.position;
     // Without its angle, as the sun's; over pi, for the answer's unit is pi x f x cosine (rt_material_slot.hlsli) and this is a light per solid angle.
-    light_sample.radiance = (density > 0.f) ? PtSkyToward(surface, direction) * (1.f / 3.14159265f) : 0.f;
+    light_sample.radiance = 0.f;
+    [branch] if (density > 0.f) light_sample.radiance = PtSkyToward(surface, direction) * (1.f / 3.14159265f);
 #else
     light_sample.radiance = (density > 0.f) ? PtSkyToward(surface, direction) * density : 0.f;
 #endif
@@ -1016,6 +1033,8 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   float3 left = 1.f;
   if (vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) left = FogBetween(PT_LEAVING_PLACE(surface), position, RAB_IsSurfaceValid(surface)).left;
 #if defined(RT_HIT_MATERIALS)
+  // The water on it too; the sky's comes with PtSkyToward and PtSkies.
+  [branch] if (vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) left *= PtWaterLeft(surface, to_vertex / max(vertex_distance, 1e-6f), vertex_distance);
   if (!RAB_IsSurfaceValid(surface)) {
     // A path's surface: by its slot; the sky as its own ray would bring it (RAB_PathTrace's miss), or a path's target would not be its light.
     const bool sky = vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE;
@@ -1824,6 +1843,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     if (PT_SKY_READ && primary && initial && PtClearOfFace(from, ray.Direction) && (!hit || query.CommittedRayT() > FirstRange())) {  // a black surface comes here without its lobe's test
       float3 first_sky;
       EscapedSky(1.f, 0u, ray.Origin, ray.Direction, FirstRange(), ray.TMin, SkyCalibration(leaving_normal), leaving_normal, KeptShade(), first_sky);
+#if defined(RT_HIT_MATERIALS)
+      first_sky *= PtWaterLeft(from, ray.Direction, FirstRange());
+#endif
       // It is a plain cosine mean: a shiny primary's draw is weighed back to that, a mirror's is none of its directions.
       if (shiny) first_sky *= mirrored ? 0.f : (PtMatteShare(from, dot(ray.Direction, from.normal)) / ray_sample.outPdf);
       user_data.sky_sum += first_sky;
@@ -1939,7 +1961,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(MUTANT_SLOT_SKY_DOME)
         sky = PtDome(from.normal, direction);  // tests only
 #else
-        sky = PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, false);
+        sky = PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, false) * PtWaterLeft(from, ray.Direction, ray.TMax);
 #endif
       } else
 #endif
@@ -1950,7 +1972,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         float3 matte_sky;
         PtSkies(from, ray.Direction, sky, matte_sky, sky);
         if (mirrored) {
+#if defined(RT_HIT_MATERIALS)
+          // A mirror's ray goes farther than the player's Range, and so does the water it may cross.
+          sky = PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, primary) * PtWaterLeft(from, ray.Direction, ray.TMax);
+#else
           if (PT_DIRECT_SKY) sky = PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, primary);
+#endif
         } else {
           const PtShares shares = PtSharesOf(from, PtLobesOf(from), ray.Direction);
           const float3 both = shares.matte + shares.shine;
@@ -2021,10 +2048,20 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     // The haze on this part: its own light with the path's weight so far, then all behind it dims [NV: dx12_forest_ray_tracing
     // raytrace_beauty_gi.rgen.hlsl:1191-1206]. Between the shift's own two points, as RAB_GetPTSampleTargetPdfForSurface asks it.
+#if defined(RT_HIT_MATERIALS)
+    // The water on it, between the same two points: behind the haze's light, or on a way up before it [NV: dxvk-remix a437ee8 integrator_indirect.slangh:388-393].
+    const float3 way = surface_point.position - PT_LEAVING_PLACE(from);
+    const float way_length = max(length(way), 1e-6f);
+    const float3 water_left = PathWaterLeft(primary, PT_LEAVING_PLACE(from), way / way_length, way_length);
+#endif
     if ((path_flags & PATH_REFLECT_FOG) != 0u) {
       const FogOnWay fog = FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary);
       if (initial) {
+#if defined(RT_HIT_MATERIALS)
+        const float3 own = ctx.GetPathThroughput() * suffix_left * fog.light * ((way.y > 0.f) ? water_left : 1.f);
+#else
         const float3 own = ctx.GetPathThroughput() * suffix_left * fog.light;
+#endif
 #if defined(PT_MATTE)
         user_data.haze_matte += own;
 #else
@@ -2042,6 +2079,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         ctx.MultiplyPathThroughput(fog.left);
       }
     }
+#if defined(RT_HIT_MATERIALS)
+    if (initial && ctx.GetRcVertexLength() < ctx.GetBounceDepth()) {
+      suffix_left *= water_left;
+    } else {
+      ctx.MultiplyPathThroughput(water_left);
+    }
+#endif
     // The hit is read behind the primary's own draw and the miss, so that only what the path still asks for is held over the read: NVIDIA's
     // order, the trace's result kept, the miss left, then the surface loaded and the record made. A mirror's first draw is sharp: nothing between ends it.
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:526-548, :382, :263.

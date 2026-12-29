@@ -465,6 +465,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 view_local = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
     // NVIDIA's material, as ReflectPixel: the Fresnel, the many bounces, over the samples and not their weights.
     const float4 f0_texel = specular_f0_guide[pixel];
+#if defined(RT_HIT_MATERIALS)
+    water_dry_start = f0_texel.a >= 0.5f;  // as ReflectPixel's
+#endif
     const bool material = whole && (path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;
     const float3 f0 = LobeF0(f0_texel.rgb);
     const float3 many_bounces = ((material && !mirror) ? MaterialShineBounces(alpha, max(view_local.z, 0.f), f0) : 1.f);
@@ -590,7 +593,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 met_light = counted ? RefIncoming(start, direction, normal, RefFarRange(), variant == REF_FURNACE, false, id.xy, sample_index, overflow, cut, inside)
                                    : 0.f;
         // With the game's environment a draw that meets nothing brings it (rt_path.hlsli; light_set REF_LIGHT_SET_ENVIRONMENT).
-        if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = SkyThroughFog(origin, direction, true);
+        if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = SkyThroughFog(origin, direction, true) * WATER_LEFT(true, origin, direction, RefFarRange());
         if (own_bounces) {
           sum += float4(weight * MaterialShineOwn(f0, f0_square, lost, dot(view, normalize(view + direction))) * met_light, 1.f);
         } else if (material) {
