@@ -7310,12 +7310,14 @@ int main(int argc, char** argv) {
         ComPtr<ID3D12Resource> sun;
       };
       const std::array<float, 3> to_sun = {-0.6f, 0.8f, 0.f};
-      const auto look_from = [&](const Vec3& eye, const Vec3& toward, bool wide, bool haze) {
+      // `zero`: the point the places are told from, and the scene with them (a player's: the eye).
+      const auto look_from = [&](const Vec3& eye, const Vec3& toward, bool wide, bool haze, const Vec3& zero = {}) {
         Look look;
+        const Vec3 told_eye = {eye.x - zero.x, eye.y - zero.y, eye.z - zero.z};
         const Vec3 ahead = Normalize({toward.x - eye.x, toward.y - eye.y, toward.z - eye.z});
         const Vec3 right = Normalize(Cross((std::abs(ahead.y) > 0.999) ? Vec3{0.0, 0.0, 1.0} : Vec3{0.0, 1.0, 0.0}, ahead));
         const Vec3 above = Cross(ahead, right);
-        const auto row = [&](const Vec3& axis) { return Texel{static_cast<float>(axis.x), static_cast<float>(axis.y), static_cast<float>(axis.z), static_cast<float>(-Dot(axis, eye))}; };
+        const auto row = [&](const Vec3& axis) { return Texel{static_cast<float>(axis.x), static_cast<float>(axis.y), static_cast<float>(axis.z), static_cast<float>(-Dot(axis, told_eye))}; };
         look.view = {row(right), row(above), Texel{0.f, 0.f, 0.f, 1.f}, row(ahead)};
         look.at.resize(size_t{WIDTH} * HEIGHT);
         std::vector<Texel> normals(look.at.size(), Texel{0.f, 1.f, 0.f, 0.f});
@@ -7331,14 +7333,14 @@ int main(int argc, char** argv) {
               at = mix(eye, 1.0, ray, std::min(down, across));
             }
             const Vec3 way = {at.x - eye.x, at.y - eye.y, at.z - eye.z};
-            look.at[index] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(way, way)))};
+            look.at[index] = {static_cast<float>(at.x - zero.x), static_cast<float>(at.y - zero.y), static_cast<float>(at.z - zero.z), static_cast<float>(std::sqrt(Dot(way, way)))};
           }
         }
         look.places = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, look.at);
         look.normals = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, normals);
         std::vector<Texel> numbers(16);
         numbers[0] = {to_sun[0], to_sun[1], to_sun[2], 1.f};
-        numbers[1] = {static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z), 1.f};
+        numbers[1] = {static_cast<float>(told_eye.x), static_cast<float>(told_eye.y), static_cast<float>(told_eye.z), 1.f};
         numbers[2][3] = 1.f;                                                   // the sun's light is known (light_kept[1])
         for (size_t side = 3; side < 9; ++side) numbers[side] = {0.f, 1.f, 2.f, 1.f};  // the matte light's sky, texel 4's w its scale
         numbers[6][3] = 0.f;
@@ -8198,12 +8200,14 @@ int main(int argc, char** argv) {
         // some of its draws lie on the matte light's other side, over the plane all the same: the triangle turned for that side must not end them.
         const Look flat_look = look_from(eye_at(std::asin(0.15) * 180.0 / PI), {}, false, false);
         {
-          Look drawn_look = flat_look;
-          for (Texel& at : drawn_look.at) at[1] = -1.0e-5f;
-          drawn_look.places = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, drawn_look.at);
+          // Told from the eye, as a player's places: OffsetRay lifts a start by 1 / 65536 of its distance from the zero, so 0.2 mm here and 4 um at most in this
+          // part's other rooms, whose half metre of picture lies round the zero: there the bent shine's flat rays, which begin 0.1 mm on, met their own ground.
+          const Vec3 eye = eye_at(std::asin(0.15) * 180.0 / PI);
+          const Look drawn_look = look_from(eye, {}, false, false, eye);
+          const Scene told_from_eye = with_quads({}, {{{{-eye.x, -eye.y, -eye.z}, {20.0, 0.0, 0.0}, {0.0, 0.0, 20.0}}}, {{{4.0 - eye.x, 2500.0 - eye.y, -eye.z}, {0.0, 2500.0, 0.0}, {0.0, 0.0, 5000.0}}}});
           const auto normals = tilted(60.0, 0.0, SHEET);
           CHECK(execute());
-          const ShineRun run = {.scene = &near_wall, .look = &drawn_look, .surfaces = &grid, .normals = normals.Get(), .triangles = drawn_ground.Get()};
+          const ShineRun run = {.scene = &told_from_eye, .look = &drawn_look, .surfaces = &grid, .normals = normals.Get(), .triangles = drawn_ground.Get()};
           const Means own = sums_of(nullptr, &reflect_pass, alone(run), 8, everywhere).shine;
           CHECK(each_arm({{}, {"the drawn triangle asked of the shine too", {{"if (!shine.drew && UnderFace(", "if (UnderFace("}}}},
                          [&](bool planted_one, Pass* bounce, Pass* reflect) {
@@ -8313,6 +8317,7 @@ int main(int argc, char** argv) {
                            smooth.later = &under;
                            const double smoother = apart(sums_of(bounce, reflect, smooth, frames, everywhere).shine, own);
                            ShineRun rough = still;
+                           rough.scene = &near_wall;  // under a roof the sky's way is as black as no light at all: nothing could differ
                            rough.surfaces = &under;
                            rough.later = &over;
                            ShineRun sky = rough;
