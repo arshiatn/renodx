@@ -14038,7 +14038,7 @@ class RtScene12 {
   static constexpr uint32_t REGIR_BUILD_SAMPLES = 8;
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:138 regirSamplingJitter 1 (the shader gets twice it).
   static constexpr float REGIR_SAMPLING_JITTER = 1.f;
-  // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ImportanceSamplingContext.h:31-32 localLightRISBufferParams and
+  // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ImportanceSamplingContext.h:34-35 localLightRISBufferParams and
   // environmentLightRISBufferParams, {1024, 128} both (rt_rtxdi_bridge.hlsli RegirLightTiles, SkyTiles).
   static constexpr uint32_t LIGHT_POWER_TILE_SIZE = 1024;
   static constexpr uint32_t LIGHT_POWER_TILES = 128;
@@ -24619,10 +24619,17 @@ class RtScene12 {
     }
     // All the room its memory still needs, asked before anything is made or kept for it: RTXDI's part, which torches alone take without
     // asking, and its rays' starts. Without it the exact ray draws the sun, the paths bring the sky, and it is asked again later
-    // [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209].
+    // [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209]. Left out without a question or a word while ReSTIR PT, which goes first,
+    // has no memory yet (dlaa_bridge.h RT_DI_UNIFIED_EXPECTED), and while the torches' own waits for its next look (EnsureDi, the same question).
     bool sun_left_out = false;
     if (const uint64_t sun_bytes = (sun_asked ? DiMissingBytes(true, true, di_layout, DiPages::Asked(di_gradient)) : 0u); sun_bytes != 0) {
-      if (di_sun_refusal_.Waits(sun_bytes, frame)) {
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      const bool paths_first = (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0 && !pt_reservoirs_;
+#else
+      constexpr bool paths_first = false;
+#endif
+      if (paths_first || di_refusal_.Waits(DiMissingBytes(true, false, di_layout, DiPages::Asked(di_gradient)), frame)
+          || di_sun_refusal_.Waits(sun_bytes, frame)) {
         sun_left_out = true;
       } else {
         uint64_t free_bytes = FreeVideoRoom().bytes;
@@ -31900,7 +31907,7 @@ class RtScene12 {
     }
   };
   MemoryRefusal di_refusal_;      // Path-Traced Torch Light's own memory (EnsureDi)
-  MemoryRefusal di_sun_refusal_;  // its sun rays' starts
+  MemoryRefusal di_sun_refusal_;  // all that the sun needs there (DiMissingBytes with the sun)
   MemoryRefusal di_sky_refusal_;  // its sky's plane
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's

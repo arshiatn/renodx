@@ -37,6 +37,9 @@ TORCHES_NRD = "\n            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) !=
 TORCHES = "          paths_room_ += TorchBytesToCome(shared, version);\n"
 LEAVING = "|| !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving())"
 COMES_BACK = "+ (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
+SUN_ASKS = "    if (const uint64_t sun_bytes = (sun_asked ? DiMissingBytes("
+SUN_WAITS = "      if (paths_first || di_refusal_.Waits(DiMissingBytes(true, false, di_layout, DiPages::Asked(di_gradient)), frame)\n"
+SUN_SAID = "The sun in the torches' memory has no room ("
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
@@ -74,6 +77,11 @@ CHECKS = (
      lambda text: in_order(text, "paths_room_ = PtBytesToCome(", TORCHES_NRD, "          paths_room_ += PairBytesToCome();", ROOM_KEPT), (TORCHES_NRD, ") {")),
     ("the torches' memory is in that room, the whole mode's from the first trace on", SCENE,
      lambda text: in_order(text, "paths_room_ = PtBytesToCome(", "RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)", TORCHES, ROOM_KEPT), (TORCHES, "")),
+    ("the sun in the torches' memory asks for room, and is told refused, only behind ReSTIR PT's memory", SCENE,
+     lambda text: in_order(body(text, SUN_ASKS), "RT_DI_UNIFIED) != 0 && !pt_reservoirs_;", SUN_WAITS, "sun_left_out = true;\n      } else {", SUN_SAID),
+     (SUN_WAITS, SUN_WAITS.replace("paths_first || ", ""))),
+    ("nor while the torches' own memory waits for its next look", SCENE, lambda text: in_order(body(text, SUN_ASKS), SUN_WAITS, "|| di_sun_refusal_.Waits(sun_bytes, frame)) {", SUN_SAID),
+     (SUN_WAITS, "      if (paths_first\n")),
     ("the first materials are asked for beside it", SCENE,
      lambda text: "video_room_before_) < FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) {" in body(text, "  bool OpenHitMaterials("),
      ("FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) {", "FirstMaterialBytes() + VIDEO_ROOM_KEPT) {")),
