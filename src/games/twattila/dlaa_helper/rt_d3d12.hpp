@@ -8662,9 +8662,9 @@ class RtScene12 {
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
-      // The lowest ranges are metres too: a campaign map's are that many of its units (a unit under a metre: as they were).
       // The linear roughness x 255 from which on a pixel sends no reflection ray of its own (0: none), with the surfaces' F0.
       const uint32_t shine_limit = ((version >= dlaa_bridge::RT_REFLECTION_LIMIT_VERSION) ? ((reflection_flags >> dlaa_bridge::RT_REFLECTION_LIMIT_SHIFT) & 255u) : 0u);
+      // The lowest ranges are metres too: a campaign map's are that many of its units (a unit under a metre: as they were).
       const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), NO_RANGE_LIMIT);
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
       // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and the lobes' mean weight, by which the matte light
@@ -11000,7 +11000,8 @@ class RtScene12 {
         ID3D12PipelineState* path_state = path_build->Get();
         // The one place that gives both requests the limit and says whether the Light Bounce's ray serves the shine past it too (rt_path.hlsli
         // shine_sample): only where that ray finds what the reflections' own would, one for each pixel, and under Ray Reconstruction, which takes
-        // each pixel's samples as they come. Else such a pixel takes the sky (ReflectPixel `past`).
+        // each pixel's samples as they come. Else such a pixel takes the sky (ReflectPixel `past`). [OURS OP-676: NVIDIA's one ray for both lobes, RTXDI
+        // BrdfRayTracing.hlsl:72-137, is one pass with one set of settings; ours are two requests, so each case where they differ is asked.]
         if (shine_limit != 0 && (path_traced || environment)) {
           const bool haze = (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0;
           if (path_traced) {

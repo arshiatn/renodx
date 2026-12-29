@@ -189,6 +189,8 @@
 //    shine is its own ray's and the matte light the bounce's alone within 1 % (roughness, F0 and view by cells; cloth from both sides; a black
 //    wall; haze and smoke; the sun at the hits; a decal between the two requests), the hit distance the shine's own, the noise of a pixel near two
 //    rays', no broken number, and the helper's own decision when it serves (cut out of rt_d3d12.hpp). L6: the radiance cache reads no limit.
+//    NVIDIA rooms looked at for E: RTXDI's Cornell box, RTXPT's regression rooms and the balls of vk_gltf_renderer show a finished picture, not
+//    one request's light, its hit distance or its noise; the picture in a room of hers comes with the measurement of this way.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now [part]]

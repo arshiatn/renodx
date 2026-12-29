@@ -1841,8 +1841,8 @@ float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
 // The screen's light a reflection's ray takes whole at a hit, `light_there`: what RTXPT's firefly filter leaves of it at this ray's part of
 // the threshold, not where only mirrors sent it on (the cone's roughness 0). One cut on the sum of what a hit gives off, at the arriving ray's part,
 // before the throughput [NV: RTXPT 303b408a PathTracerHandleHit.hlsli:299-352, PathTracerHelpers.hlsli:187-212; one cut a hit too: RTXDI fdbd9b3
-// FullSample ShadeSecondarySurfaces.hlsl:130-135, RTXPT IntroSample\IntroPathTracer.hlsl:300-304] [OURS: the screen's finished light counts as what
-// the hit gives off. The light samples in it, each cut by itself at RTXPT (PathTracerNEE.hlsli:249-260), nobody can tell apart any more].
+// FullSample ShadeSecondarySurfaces.hlsl:130-135, RTXPT IntroSample\IntroPathTracer.hlsl:300-304] [OURS OP-645: the screen's finished light counts as
+// what the hit gives off. The light samples in it, each cut by itself at RTXPT (PathTracerNEE.hlsli:249-260), nobody can tell apart any more].
 // In every DLSS mode (the maintainer, 12-27, R-2780); not with CONTROL_REFLECT_NO_FIREFLY (tests). All it ever cuts is on the screen. The
 // game's meter (a fixed 256 x 256 picture, nine taps a texel) sees a place of 24 x 24 pixels at 4K whole and may miss one under 8 x 8, so what is cut
 // is small and very bright. At Ultra Performance a first ray's cut starts at 1.9 x the white point; a sunlit white wall loses over a tenth only in
@@ -3088,7 +3088,7 @@ float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
 #if defined(REFLECT_WHOLE_FORM) || defined(SHINE_FROM_BOUNCE)
 // Whether `pixel` sends no reflection ray of its own this frame: none from `reflection_limit` on, by chance over the 0.1 below it.
 // [NV, the method: Quake II RTX's pt_fake_roughness_threshold, one smoothstep over 0.1] [OURS OP-660: by chance where she mixes, so that
-// a pixel's shine comes one way alone; the mean is hers.]
+// a pixel's shine comes one way alone; and below the limit, where hers lies over it: the limits are the largest roughness with a ray.]
 bool PastShineLimit(uint2 pixel, float linear_roughness) {
   return reflection_limit > 0.f
          && Random(uint4(pixel, frame, DIM_SHINE_LIMIT)) < smoothstep(reflection_limit - 0.1f, reflection_limit, linear_roughness);
@@ -3530,7 +3530,12 @@ void PathTraceTexel(uint2 id) {
 #endif
 #endif
 #undef REBLUR_PATH_HIT
+#if defined(SHINE_FROM_BOUNCE)
+  // Never infinite, as the light below: the next frame multiplies it by a hit's colour (SeenDiffuseLight).
+  if (sky_kept) own_sky[sky_set][id] = float4(min(sky / samples * subsample_scale, 65504.f), 1.f);
+#else
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
+#endif
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD README.md:523 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).
@@ -5421,7 +5426,8 @@ void ReflectPixel(uint2 id) {
         if (factor > 0.f) {
           gathered = shine * factor * bounce[id].rgb;
         } else {
-          // Into the open: the reflections' sky, as a missed ray's below; the matte light's is another.
+          // Into the open: the reflections' sky, as a missed ray's below; the matte light's is another [REF: OpenUSD UsdLux LightAPI
+          // inputs:diffuse, inputs:specular: a sky a lobe, as the paths' PtSkies].
           float3 open_light = SkyThroughFog(origin, direction, true);
 #if defined(PATH_FIREFLY)
           const float chance = ShineChance(f0, n_dot_v, guide_albedo[id].rgb);
@@ -5513,7 +5519,8 @@ void ReflectPixel(uint2 id) {
 #if defined(REFLECT_WHOLE_FORM)
     if (past) {
       // Drawn apart from the direction, so their mean is the product of the two [NV: SampleUI.h:365 its reach]. [OURS OP-662: one direction
-      // of the lobe, until the cube is filtered by roughness as hers.]
+      // of the lobe, until the cube is filtered by roughness as hers.] No smoke on it [OURS OP-675: RTXPT's sky x occlusion has none,
+      // DeferredLightingCombine.hlsl:75-91].
       const uint pair = DIM_SHINE_LIMIT + 2u + sample * 2u;
       const float3 around = CosineDirection(facing_normal, Random(uint4(id, frame, pair)), Random(uint4(id, frame, pair + 1u)));
       if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A(origin, around, reflection_range, NO_GRASS_SMOKE)) {

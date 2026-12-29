@@ -675,46 +675,6 @@ inline void BindAmbientOnEnvironment(ID3D11DeviceContext* native) {
   }
 }
 #endif
-// The colour of the ground under the horizon into the sun texture, for the reflections past Settings::reflection_limit (rt_ground.cs_5_0.hlsl):
-// of the map the game's reflection pass is about to read, bound with its lighting buffer.
-inline void WriteGroundColour(ID3D11DeviceContext* native) {
-  const std::unique_lock lock(runtime.mutex);
-  const auto& bridge = dlaa_bridge::bridge;
-  auto& objects = runtime.objects;
-  if (!runtime.settings.reflections || runtime.settings.reflection_limit == 0 || !bridge.ray_tracing || !bridge.rt_sun.uav) return;
-  if (!objects.ground_colour_shader) {
-    ComPtr<ID3D11Device> device;
-    native->GetDevice(device.GetAddressOf());
-    device->CreateComputeShader(host.ground_colour.data(), host.ground_colour.size(), nullptr, objects.ground_colour_shader.GetAddressOf());
-    if (!objects.ground_colour_shader) return;
-  }
-  ComPtr<ID3D11Buffer> lighting;
-  ComPtr<ID3D11ShaderResourceView> map;
-  native->PSGetConstantBuffers(1, 1, lighting.GetAddressOf());
-  native->PSGetShaderResources(5, 1, map.GetAddressOf());
-  D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
-  if (map) map->GetDesc(&view);
-  if (!lighting || view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
-    map.Reset();  // the shader then marks it as missing
-    if (!std::exchange(runtime.ground_missing_logged, true)) {
-      renodx::utils::log::w("[Total War] Ray-traced reflections: the game's map from above is missing: rough surfaces reflect the sky alone.");
-    }
-  }
-  const ComputeState kept(native);  // the shader, b0, t0, t1, u0, u1
-  ComPtr<ID3D11Buffer> game_third;
-  ComPtr<ID3D11ShaderResourceView> game_seventh;
-  native->CSGetConstantBuffers(2, 1, game_third.GetAddressOf());
-  native->CSGetShaderResources(6, 1, game_seventh.GetAddressOf());
-  dlaa_bridge::BeforeSharedWrites(native);
-  native->CSSetConstantBuffers(2, 1, lighting.GetAddressOf());
-  native->CSSetShaderResources(6, 1, map.GetAddressOf());
-  native->CSSetUnorderedAccessViews(0, 1, bridge.rt_sun.uav.GetAddressOf(), nullptr);
-  native->CSSetShader(objects.ground_colour_shader.Get(), nullptr, 0);
-  native->Dispatch(1, 1, 1);
-  native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
-  native->CSSetShaderResources(6, 1, game_seventh.GetAddressOf());
-}
-
 // The game has sprite soldiers in its scene shaders (Sprite Soldier Shadows shown).
 static bool sprite_shadows_installed = false;
 static bool far_tree_shadows_installed = false;
@@ -738,7 +698,48 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
     native->PSGetShaderResources(4, 1, environment.GetAddressOf());
     native->PSGetShaderResources(6, 1, light_buffer.GetAddressOf());
     native->PSGetShaderResources(8, 1, depth_stencil.GetAddressOf());
-    internal::WriteGroundColour(native);
+    // The colour of the ground under the horizon into the sun texture, for the reflections past Settings::reflection_limit (rt_ground.cs_5_0.hlsl):
+    // of the map this pass is about to read, bound with its lighting buffer. Once a frame, in front of the frame's one request (Reflections).
+    {
+      auto& runtime = internal::runtime;
+      const std::unique_lock lock(runtime.mutex);
+      const auto& bridge = dlaa_bridge::bridge;
+      auto& objects = runtime.objects;
+      const bool asked = runtime.settings.reflections && runtime.settings.reflection_limit != 0 && bridge.ray_tracing && bridge.rt_sun.uav
+                         && runtime.traced_frame == runtime.frame && runtime.reflected_frame != runtime.frame;
+      if (asked && !objects.ground_colour_shader) {
+        ComPtr<ID3D11Device> device;
+        native->GetDevice(device.GetAddressOf());
+        device->CreateComputeShader(internal::host.ground_colour.data(), internal::host.ground_colour.size(), nullptr, objects.ground_colour_shader.GetAddressOf());
+      }
+      if (asked && objects.ground_colour_shader) {
+        ComPtr<ID3D11Buffer> lighting;
+        ComPtr<ID3D11ShaderResourceView> map;
+        native->PSGetConstantBuffers(1, 1, lighting.GetAddressOf());
+        native->PSGetShaderResources(5, 1, map.GetAddressOf());
+        D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+        if (map) map->GetDesc(&view);
+        if (!lighting || view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
+          map.Reset();  // the shader then marks it as missing
+          if (!std::exchange(runtime.ground_missing_logged, true)) {
+            renodx::utils::log::w("[Total War] Ray-traced reflections: the game's map from above is missing: rough surfaces reflect the sky alone.");
+          }
+        }
+        const internal::ComputeState kept(native);  // the shader, b0, t0, t1, u0, u1
+        ComPtr<ID3D11Buffer> game_third;
+        ComPtr<ID3D11ShaderResourceView> game_seventh;
+        native->CSGetConstantBuffers(2, 1, game_third.GetAddressOf());
+        native->CSGetShaderResources(6, 1, game_seventh.GetAddressOf());
+        dlaa_bridge::BeforeSharedWrites(native);
+        native->CSSetConstantBuffers(2, 1, lighting.GetAddressOf());
+        native->CSSetShaderResources(6, 1, map.GetAddressOf());
+        native->CSSetUnorderedAccessViews(0, 1, bridge.rt_sun.uav.GetAddressOf(), nullptr);
+        native->CSSetShader(objects.ground_colour_shader.Get(), nullptr, 0);
+        native->Dispatch(1, 1, 1);
+        native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
+        native->CSSetShaderResources(6, 1, game_seventh.GetAddressOf());
+      }
+    }
   }
   const bool reflected = BindReflections(cmd_list, false, true, depth_stencil.Get(), light_buffer.Get(), environment.Get());
   bool water_traced = false;
@@ -4343,7 +4344,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .label = "Reflections on Rough Surfaces",
             .section = section,
             .tooltip = "Which surfaces get a reflection ray of their own. Every Surface is NVIDIA's.\n"
-                       "The others take their shine from the bounced light or the sky: faster, a little less exact.",
+                       "The others show the sky there, dimmed by what stands around them: fewer rays, less exact.",
             .labels = {"Every Surface", "Medium Rough", "Smooth Only"},
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
             .is_visible = [] { return !internal::host.ground_colour.empty(); },
