@@ -26,7 +26,8 @@ RT_CORNER_NUMBER CORNERS_IN_ORDER = 0xFFFFFFFFu;  // no such bytes: three vertic
 // A severed corner's UV (dlaa_bridge.h RT_SEVERED, alpha-tested parts): rt_capture.hlsli RtHalfBits writes 0x7C00 for a UV that is no
 // number, never this; as one number it is finite.
 RT_CORNER_NUMBER RT_SEVERED_UV = 0x7C017C01u;
-// A vertex's place: its piece << CORNER_PIECE_SHIFT + its number there. Piece 0 is the helper's own, 1 stays empty, then the game's (dlaa_bridge.h RtPiece).
+// A vertex's place: its piece << CORNER_PIECE_SHIFT + its number there. Pieces 0 and 1 are the helper's own, one a scene in turn while ReSTIR PT
+// asks last frame's (rt_d3d12.hpp OwnPiece; else 1 is empty), then the game's (dlaa_bridge.h RtPiece).
 // A draw never crosses two pieces, so its first vertex's place plus a number is the place of another of its own.
 RT_CORNER_NUMBER CORNER_PIECES = 33u;
 RT_CORNER_NUMBER CORNER_STREAMED_PIECE = 2u;

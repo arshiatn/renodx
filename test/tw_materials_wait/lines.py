@@ -51,7 +51,7 @@ SHOWN = " && worker_free && shown && "
 PICTURE = "const bool shown = (paths_frame_ == last_scene_user_frame_ || di_frame_ == last_scene_user_frame_) && last_scene_user_frame_ + 1 == frame;"
 TO_COME = "const uint64_t to_come = frame_bytes + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);"
 KEPT = "const uint64_t kept = VIDEO_ROOM_KEPT + (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u);"
-ITS_ROOM = "last_scene_refused_ = room.bytes < LastSceneBytes() + (frame_bytes != 0 ? 0u : sun_bytes) + kept;"
+ITS_ROOM = "last_scene_refused_ = room.bytes < LastSceneBytes() + (frame_bytes != 0 ? 0u : sun_bytes) + kept + corners_to_come;"
 ITS_STEP = "&& room.bytes >= LastSceneStepBytes(second, sized) + kept) {"
 BEGINS = "} else if (!second.tlas && wanted && !asked_back && worker_free && "
 NEW_SCENE = "const bool row = version >= 24 && !new_scene && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0"
@@ -61,6 +61,8 @@ SUN_REFUSED = " && !di_sun_refusal_.Waits(DiMissingBytes(true, true, layout, DiP
 SUN_SAID = "The sun in the torches' memory has no room ("
 SUN_KEEPS = "      sun_asked = !sun_left_out;\n"
 SUN_MARKS = "    if (sun_asked) last_scene_user_frame_ = frame;\n"
+# ReSTIR PT's temporal pass is the third that asks it (C6h), and only where its kernels do.
+PATHS_MARK = "          if (PathsAskLastScene() && pt_passes.temporal) {\n            last_scene_user_frame_ = frame;\n"
 SUN_LIGHTS = "&& (lights_sent || sun_in || last_torch);"
 SUN_NEEAT = "&& !unified_ready && !sun_in && !di_nrd_asked && EnsureNeeat("
 SUN_MEMORY = "(listed_lights_ != 0 || sun_in || last_torch) && EnsureDi("
@@ -167,7 +169,7 @@ CHECKS = (
     ("a sun that was refused does not count as coming memory", SCENE,
      lambda text: in_order(body(text, "  [[nodiscard]] uint64_t TorchBytesToCome("), "const bool sun = (", SUN_REFUSED, "DiMissingBytes(true, sun, layout, "), (SUN_REFUSED, ";")),
     ("a sun without room keeps no scene of last frame", SCENE,
-     lambda text: in_order(text, SUN_SAID, SUN_KEEPS, SUN_MARKS) and text.count("last_scene_user_frame_ = frame;") == 2, (SUN_MARKS, "    last_scene_user_frame_ = frame;\n")),
+     lambda text: in_order(text, SUN_SAID, SUN_KEEPS, SUN_MARKS) and text.count("last_scene_user_frame_ = frame;") == 2 + text.count(PATHS_MARK) == 3, (SUN_MARKS, "    last_scene_user_frame_ = frame;\n")),
     ("nor does last frame's scene leave it room", SCENE, lambda text: SUN_WAITED in body(text, "  [[nodiscard]] bool DecideLastScene("), (SUN_WAITED, "")),
     ("the lights, NEE-AT and the memory ask whether the sun is in, not whether it was asked for", SCENE,
      lambda text: in_order(text, SUN_LIGHTS, SUN_NEEAT, SUN_MEMORY, "    bool di_sun = di && sun_in;\n", SUN_TOLD), (SUN_NEEAT, SUN_NEEAT.replace("!sun_in", "!sun_asked"))),

@@ -107,9 +107,11 @@ void PtTemporalShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RT
 #endif
   pt_before = path;
   pt_put_back = true;
-  pt_asks_last = true;
+  // Nothing built anew since the last frame: its scene is today's [NV: Falcor@759aad0:Source/Falcor/Scene/Scene.cpp:3888-3892 hands out today's
+  // top level then], by today's records and rows, from today's eye.
+  pt_asks_last = !BODIES_SAME_SCENE;
 #if !defined(MUTANT_LAST_STEP_0)
-  if (trace_step.w != 0.f) pt_last_step = trace_step.xyz;
+  if (pt_asks_last && trace_step.w != 0.f) pt_last_step = trace_step.xyz;
 #endif
   PT_NOTE(last_receiver, surface)
   if (PtToLastFrame(path)) PtShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data);

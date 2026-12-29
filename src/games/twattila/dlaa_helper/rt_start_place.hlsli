@@ -149,9 +149,6 @@ float4 TracedGroundPlace(float4 position, float3 camera) {
 // step the order of the draws decided, which nobody knows here). It commits nothing.
 // [OURS OP-464: its length, twice the depth's error and 5 cm to each side, and that the first of two within a step counts.]
 uint SoldierCardAt(float4 position, float3 way) {
-#if defined(PT_LAST_SCENE_BUILD)
-  if (pt_asks_last) return NO_CARD;  // no box is met there
-#endif
 #if defined(MUTANT_SOLDIER_UNKNOWN)
   return NO_CARD;  // tests only
 #endif
@@ -167,7 +164,7 @@ uint SoldierCardAt(float4 position, float3 way) {
   float nearest_t = 0.f;
   bool nearest_passes = false;
   SCENE_QUERY(RAY_FLAG_SKIP_TRIANGLES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, SOLIDS, ray);
+  SCENE_TRACE(query, RAY_FLAG_NONE, SOLIDS, ray)
   while (query.Proceed()) {
     float2 at;
     float t;

@@ -58,7 +58,8 @@ cbuffer Dispatch : register(b1) {
 };
 
 cbuffer Camera : register(b2) {
-  float3 camera;  // CAPTURE_UPDATED alone reads it
+  float3 camera;    // CAPTURE_UPDATED alone reads it
+  uint own_corners;  // the helper's own piece of this scene (rt_corner_places.h), as a place's upper bits
 };
 
 // By their bits: a compiler may take a float for a number.
@@ -181,7 +182,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         records_written[placement.x] = uint4(uvs, capture.z, placement.y,
                                              masked ? capture_table[low * 3u + 2u].x : (Severs(placement.w, false) ? RECORD_SEVERED : 0u));
         if ((placement.w & CAPTURE_DYNAMIC) != 0u) {
-          position_pool_written.Store2(CORNER_PLACES_OFFSET + placement.x * 8u, uint2(capture.x, CORNERS_IN_ORDER));
+          position_pool_written.Store2(CORNER_PLACES_OFFSET + placement.x * 8u, uint2(own_corners + capture.x, CORNERS_IN_ORDER));
         }
       }
 #if defined(RT_HIT_MATERIALS)

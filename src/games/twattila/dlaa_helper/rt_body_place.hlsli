@@ -33,14 +33,14 @@ uint BodyLast(uint now) {
 }
 
 // Which of `scene_instances` and which header word the scene a path asks has. Where nothing was built anew since the last trace, last
-// frame's scene is this one, and the other set the one before it.
+// frame's scene is this one (PtTemporalShift asks today's then), and the other set the one before it.
 #if defined(PT_LAST_SCENE_BUILD) && !defined(MUTANT_LAST_PLACE_TODAY)
-#define BODY_ROWS(today) ((pt_asks_last && !BODIES_SAME_SCENE) ? 1u - (today) : (today))
+#define BODY_ROWS(today) (pt_asks_last ? 1u - (today) : (today))
 #else
 #define BODY_ROWS(today) (today)  // MUTANT_LAST_PLACE_TODAY, tests only: today's rows for last frame's
 #endif
 #if defined(PT_LAST_SCENE_BUILD)
-#define BODY_FIRST_CLUSTER_WORD ((pt_asks_last && !BODIES_SAME_SCENE) ? BODY_MAP_FIRST_CLUSTER_RECORD_LAST : BODY_MAP_FIRST_CLUSTER_RECORD)
+#define BODY_FIRST_CLUSTER_WORD (pt_asks_last ? BODY_MAP_FIRST_CLUSTER_RECORD_LAST : BODY_MAP_FIRST_CLUSTER_RECORD)
 #else
 #define BODY_FIRST_CLUSTER_WORD BODY_MAP_FIRST_CLUSTER_RECORD
 #endif
@@ -87,7 +87,7 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
   float3 v0;
   float3 v1;
   float3 v2;
-  SCENE_CORNERS(record, primitive, v0, v1, v2);
+  TriangleCorners(record, primitive, v0, v1, v2);
   const float2 barycentrics = float2(hit.z & 0xFFFFu, hit.z >> 16) / 65535.f;
   precise const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
   precise const float3 place = mul(to_world, float4(object_position, 1.f));

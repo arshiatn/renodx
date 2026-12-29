@@ -187,7 +187,8 @@ void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out Hi
       // Its record may be a cluster's, which starts anywhere in the draw: the vertex says the corner.
       const uint2 word = hit_words[record_index];
       surface = hit_surfaces[word.x];
-      const uint corner = position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + primitive * 3u - surface.first_vertex;
+      const uint corner = (position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) & CORNER_IN_PIECE) - (surface.first_vertex & CORNER_IN_PIECE)
+                          + primitive * 3u;
       entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];
       triangle_place = surface.first_value + corner;
     } else {
