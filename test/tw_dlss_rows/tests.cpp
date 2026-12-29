@@ -304,6 +304,14 @@ int main() {
         "D8 DLSS refused, FSR in its place: FSR Sharpening shown, DLSS / XeSS Sharpness not");
   bridge.dlss_refusal.refused = 0;
   Check(sharpness != nullptr && sharpness->is_visible() && fsr_sharpening != nullptr && !fsr_sharpening->is_visible(), "D8 DLSS runs: the other way round");
+  const auto refusals_while_it_runs = lines("Ray Reconstruction does not run");
+  bridge.rr_refused = true;
+  const auto refusals_chosen = lines("Ray Reconstruction does not run");
+  sliders.ray_reconstruction = 0.f;
+  Check(refusals_while_it_runs == 0 && refusals_chosen == 1 && lines("Ray Reconstruction does not run") == 0,
+        "D8 Ray Reconstruction refused: one line on the page, none while it is not chosen");
+  bridge.rr_refused = false;
+  sliders.ray_reconstruction = 1.f;
   // The rows' own conditions (rt_scene.hpp sway_in_scene, grass_placed, grass_in_scene): swaying trees and placed grass in the scene.
   static constexpr std::array<uint8_t, 1> ROWS_VERSION = {};
   static const std::array<twattila::rt_scene::SceneShader, 2> PLANTS = {

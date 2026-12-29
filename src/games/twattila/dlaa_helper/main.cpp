@@ -991,9 +991,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   constexpr auto LONG_RUN = std::chrono::seconds(1);
   auto rt_used = std::chrono::steady_clock::now();
   auto rr_used = rt_used;
+  // The last evaluation that asked for Ray Reconstruction. rr_used takes every request: a frame generation's present in a menu or while
+  // loading still carries the last evaluation's word.
+  auto rr_evaluated = rt_used;
   auto fg_used = rt_used;
   auto upscale_used = rt_used;
-  const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used};
+  const std::array used_times = {&rt_used, &rr_used, &rr_evaluated, &fg_used, &upscale_used};
   // The first ray request since DLSS's last evaluation, or since a gap in them (a loading screen, a pause); none: DLSS ran since.
   std::optional<std::chrono::steady_clock::time_point> rays_without_dlss;
   // What was made ahead for the addon's settings (WARM_*) and no request has come since: not idle while they still ask for it
@@ -2173,6 +2176,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // (rtx_ngx_wrapper.cpp:369-378)]. Not a removed device, asked for or made ahead: held, it would refuse the next one made
     // (MakeOwnDevice).
     const bool keep_reconstruction = settings_ask(twattila::dlaa_bridge::WARM_RECONSTRUCTION) && !reconstruction->Lost();
+    // [OURS OP-672] What NVIDIA refused is asked for again behind such a pause of its evaluations (the next battle), whatever else is asked
+    // meanwhile: its memory can be free by then, and nothing else asks while the player changes nothing. NVIDIA's own asks at each
+    // evaluation (rr_d3d12.hpp), which holds the game's thread each time.
+    if (as_of - rr_evaluated > IDLE_RELEASE) {
+      reconstruction->AskAgain();
+    }
     if (reconstruction_live && as_of - rr_used > IDLE_RELEASE
         && (reconstruction->Lost() || !held_for_first_use(twattila::dlaa_bridge::WARM_RECONSTRUCTION))
         && (!keep_reconstruction || test_free_reconstruction)) {
@@ -2993,6 +3002,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (fence && shared->color != 0 && !asks_render_sizes && !(version >= 5 && shared->fg_request != 0)
         && !(version >= 4 && shared->rt_request != 0)) {
       const bool reconstructs = shared->ray_reconstruction != 0;
+      if (reconstructs) {
+        rr_evaluated = now;
+      }
       const std::array<uint32_t, 7> asked = {(version >= 22 ? shared->upscaler : 0u), (reconstructs ? 1u : 0u),
                                              (reconstructs ? shared->ray_reconstruction_preset : shared->preset),
                                              shared->width, shared->height, shared->output_width, shared->output_height};
@@ -3276,7 +3288,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // the addon told (its rays then denoise without RR), the reason in front of DLSS's status.
       answer_reconstruction_refused(shared->ray_reconstruction != 0);
       std::string refusal;
-      if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
+      if (shared->ray_reconstruction != 0) refusal = reconstruction->Status(reconstruction_key()) + "; ";
       if (!backend.Settled()) {
         wait_scene_device();
       }
@@ -3311,9 +3323,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (evaluated && backend.FeaturesReleased() != features_released) {
           LogWithTime("[TW DLAA helper] DLSS let go: its feature made again, the one before first.");
         }
-        // It cannot run, on a live device: the addon runs FSR instead.
+        // It cannot run, on a live device: the addon runs FSR instead. DLSS that can't start (its DLL missing) under a Ray Reconstruction
+        // that was refused this size, preset or evaluation alone: another one can have Ray Reconstruction, so not for the session.
         if (version >= 30) {
-          shared->dlss_refused = SUCCEEDED(device->GetDeviceRemovedReason()) ? backend.Unavailable() : 0u;
+          uint32_t refused = SUCCEEDED(device->GetDeviceRemovedReason()) ? backend.Unavailable() : 0u;
+          if (refused == twattila::dlaa_bridge::DLSS_REFUSED_START && shared->ray_reconstruction != 0 && !reconstruction->Failed()) {
+            refused = twattila::dlaa_bridge::DLSS_REFUSED_FEATURE;
+          }
+          shared->dlss_refused = refused;
         }
         set_status((refusal + backend.Status()).c_str());
       } else {

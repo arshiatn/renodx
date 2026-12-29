@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -207,7 +208,7 @@ class RayReconstruction12 {
     if (sun != 0 && FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(sun), IID_PPV_ARGS(sun_.GetAddressOf())))) {
       reshade::log::message(reshade::log::level::warning, "[TW DLAA helper] Ray Reconstruction could not open the fog's numbers: no fog behind what the mirrors show.");
     }
-    refused_.reset();
+    AskAgain();
     return true;
   }
 
@@ -259,9 +260,14 @@ class RayReconstruction12 {
 
   // What a feature is created for: the render size, the output size, the preset.
   using Key = std::array<uint32_t, 5>;
-  // NVIDIA refused this key on this set, or D3D12 stopped: not asked again (the next sizes, preset or set are), Super
+  // NVIDIA refused this key on this set, or D3D12 stopped: not asked again before AskAgain (other sizes and presets are), Super
   // Resolution runs instead (main.cpp).
-  [[nodiscard]] bool Refuses(const Key& key) const { return failed_ || refused_ == key; }
+  [[nodiscard]] bool Refuses(const Key& key) const { return failed_ || refused_.contains(key); }
+  // What was refused may be asked for again (main.cpp: behind a pause, when the memory it wanted can be free).
+  void AskAgain() {
+    refused_.clear();
+    tried_.reset();
+  }
   // Ray Reconstruction's own render sizes at an output size [NV: DLSS-RR Integration Guide 3.2 p. 13]; all zero where it
   // did not start.
   [[nodiscard]] NgxRenderSizes RenderSizes(uint32_t output_width, uint32_t output_height) const {
@@ -274,10 +280,17 @@ class RayReconstruction12 {
   [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
   // NVIDIA's runtime runs here and this card and driver have the feature.
   [[nodiscard]] bool Started() const { return initialized_ && !failed_; }
+  // It can not run on this device at all (Refuses: this size and preset alone).
+  [[nodiscard]] bool Failed() const { return failed_; }
   // A GPU reset removed its device (the helper makes a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }
   [[nodiscard]] const std::string& Status() const { return status_; }
+  // The same for this key: why it was refused, also when another size ran since (not where D3D12 stopped behind it).
+  [[nodiscard]] const std::string& Status(const Key& key) const {
+    const auto refusal = refused_.find(key);
+    return (!failed_ && refusal != refused_.end()) ? refusal->second : status_;
+  }
 
   // NVIDIA's runtime lets go of this device (its feature and parameters first). The D3D12 objects stay for the destructor,
   // which may then run on another thread: NGX's API is not thread safe, its calls stay on the requests' thread (main.cpp).
@@ -315,10 +328,10 @@ class RayReconstruction12 {
 
   // Said once: Refuses holds its requests back from here on.
   void Refuse(const Key& key, std::string status) {
-    refused_ = key;
+    refused_[key] = status;
     status_ = std::move(status);
     reshade::log::message(reshade::log::level::warning,
-                          std::format("[TW DLAA helper] {}: DLSS runs instead until its sizes or preset change.", status_).c_str());
+                          std::format("[TW DLAA helper] {}: DLSS runs instead until its sizes or preset change, or a pause of over 10 s.", status_).c_str());
   }
 
   // The request's commands into the slot's list (the feature made again when its size, mode or preset changes); false:
@@ -351,8 +364,7 @@ class RayReconstruction12 {
     const Key key = {request.width, request.height, request.output_width, request.output_height, request.preset};
     std::string created;  // the creation's line (logged with the motion NVIDIA gets, below)
     if (feature_ == nullptr || created_ != key) {
-      const bool stood = feature_ != nullptr;
-      if (stood) {
+      if (feature_ != nullptr) {
         // Gone before the new one is made [NV: Donut src/render/DLSS-DX12.cpp:112-119, :144-148].
         if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) {
           list->Close();
@@ -403,20 +415,27 @@ class RayReconstruction12 {
       const std::string described =
           DescribeNgxMode(sizes, choice, request.preset, request.width, request.height, request.output_width, request.output_height);
       static const long test_fails_at = TestCallAt(L"RENODX_TW_TEST_RR_CREATE_FAILS");
+      // Each creation at this input width refused, for good (0: none, -1: at any).
+      static const long test_fails_width = TestCallAt(L"RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH");
       static long test_creations = 0;
-      const NVSDK_NGX_Result create_result = (++test_creations == test_fails_at) ? NVSDK_NGX_Result_FAIL_OutOfGPUMemory
-                                                                                 : NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature_, parameters_, &create);
+      const bool test_fails = ++test_creations == test_fails_at || test_fails_width < 0
+                              || (test_fails_width != 0 && request.width == static_cast<uint32_t>(test_fails_width));
+      const NVSDK_NGX_Result create_result =
+          (test_fails ? NVSDK_NGX_Result_FAIL_OutOfGPUMemory : NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature_, parameters_, &create));
       if (NVSDK_NGX_FAILED(create_result) || feature_ == nullptr) {
         list->Close();
         if (feature_ != nullptr) {
           NVSDK_NGX_D3D12_ReleaseFeature(std::exchange(feature_, nullptr));
         }
         motion_xy_.Release();
-        const std::string refusal = std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(create_result), described);
-        // Behind one that stood the next evaluation makes it again [NV: Streamline 2.14.16 source/plugins/sl.dlss_d/dlss_dEntry.cpp:362];
-        // refused then too, DLSS runs instead as for any size NVIDIA does not take [NV: RTX Remix a437ee8 rtx_ray_reconstruction.cpp:148-152,
-        // rtx_dlss.cpp:200-215: a refused one ends in another upscaler].
-        if (stood) {
+        const std::string refusal = std::format("Ray Reconstruction could not be created ({}0x{:08X}; {})",
+                                                (create_result == NVSDK_NGX_Result_FAIL_OutOfGPUMemory ? "not enough video memory, " : ""),
+                                                static_cast<uint32_t>(create_result), described);
+        // The next evaluation makes it again, whether one stood before or not [NV: Streamline 2.14.16 source/plugins/sl.dlss_d/
+        // dlss_dEntry.cpp:362: without a feature each evaluation does]; refused then too, DLSS runs instead as for any size NVIDIA does not
+        // take [NV: RTX Remix a437ee8 rtx_ray_reconstruction.cpp:148-152, rtx_dlss.cpp:200-215: a refused one ends in another upscaler; its
+        // step over Ultra Performance is left out: the player's mode stays]. As DLSS's own (ngx_backend.hpp).
+        if (std::exchange(tried_, key) != key) {
           status_ = refusal;
           reshade::log::message(reshade::log::level::warning, std::format("[TW DLAA helper] {}: tried again at the next frame.", refusal).c_str());
         } else {
@@ -425,6 +444,10 @@ class RayReconstruction12 {
         return false;
       }
       created_ = key;
+      // Not at another size's success: after the tone mapper a frame at 100 % comes between two refused ones (anti_aliasing.hpp Update).
+      if (tried_ == key) {
+        tried_.reset();
+      }
       first_frame_ = true;
       created = described;
     }
@@ -608,8 +631,9 @@ class RayReconstruction12 {
   ComPtr<ID3D12Fence> fence_;  // the addon's
   NVSDK_NGX_Parameter* parameters_ = nullptr;
   NVSDK_NGX_Handle* feature_ = nullptr;
-  Key created_ = {};            // what feature_ was created for
-  std::optional<Key> refused_;  // what NVIDIA refused on this set (Refuses)
+  Key created_ = {};                    // what feature_ was created for
+  std::map<Key, std::string> refused_;  // what NVIDIA refused on this set, and why: 100 % and the mode's size can both be
+  std::optional<Key> tried_;            // what it refused once: the next evaluation asks again
   bool initialized_ = false;
   bool failed_ = false;
   bool first_frame_ = true;

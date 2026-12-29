@@ -40,8 +40,13 @@ param(
   [switch]$BuildOnly,
   [switch]$RunOnly,
   # Planted instead of the whole run (built from a copy of the headers, the repository untouched): guide_format, the bridge's specular
-  # albedo guide in 8 bits. The test must stop at its own line.
-  [ValidateSet('', 'guide_format')][string]$Fault = ''
+  # albedo guide in 8 bits; reconstruction_latched, a DLSS that could not start keeps Ray Reconstruction off too, whatever is chosen
+  # later; reconstruction_loops, it is asked for with every choice that has it; reconstruction_first_frame, a frame without its guides
+  # counts at once; reconstruction_second_frame, a second one in a row does; reconstruction_late_word, a late word of such a frame counts for
+  # the next one; reconstruction_count_stays, a frame counted before the player's next choice counts behind it too;
+  # reconstruction_guides_alone, only rays that have its guides beside FSR bring it back. The test must stop at its own line.
+  [ValidateSet('', 'guide_format', 'reconstruction_latched', 'reconstruction_loops', 'reconstruction_first_frame', 'reconstruction_second_frame',
+               'reconstruction_late_word', 'reconstruction_count_stays', 'reconstruction_guides_alone')][string]$Fault = ''
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -58,6 +63,23 @@ if ($Fault) { $testBuild = Join-Path $testBuild $Fault }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $sourceRoot = $repairRoot
+# Each fault: the right text (once in dlaa_bridge.hpp), the planted one, the check that must fail.
+$faults = @{
+  guide_format = @('make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.specular_albedo,', 'make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.specular_albedo,',
+                   "FAIL: both albedo guides in RTXPT's format")
+  reconstruction_latched = @('(refusal.refused == DLSS_REFUSED_START && choice.ray_reconstruction != 0', '(false && choice.ray_reconstruction != 0',
+                             'FAIL: Ray Reconstruction chosen: asked for though DLSS could not start')
+  reconstruction_loops = @(' && refusal.choice.ray_reconstruction == 0)) {', ')) {',
+                           'FAIL: neither can start: not asked again, whatever the player chooses')
+  reconstruction_first_frame = @('&& (bridge.shared->dlss_refused == DLSS_REFUSED_START || !refusal.spared)', '&& false',
+                                 "FAIL: one frame without Ray Reconstruction's guides: DLSS's refusal ends nothing")
+  reconstruction_second_frame = @('(bridge.shared->dlss_refused == DLSS_REFUSED_START || !refusal.spared)', '!refusal.spared',
+                                  'FAIL: more of them in a row: a DLSS that can not start ends nothing')
+  reconstruction_late_word = @('shared->dlss_refused = 0;', '', 'FAIL: nor does its word where it comes late, behind a frame with them')
+  reconstruction_count_stays = @('refusal.spared = false;  // asked for again later: the count starts anew', '',
+                                 'FAIL: and its first frame without them ends nothing either')
+  reconstruction_guides_alone = @(' || (!refusal.rays && bridge.ray_tracing)', '', 'FAIL: rays without guides: asked for again too')
+}
 if ($Fault) { $sourceRoot = Join-Path $testBuild 'source' }
 if (-not $RunOnly) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -70,9 +92,9 @@ if (-not $RunOnly) {
     }
     $header = Join-Path $sourceRoot 'src\games\twattila\dlaa_bridge.hpp'
     $text = [IO.File]::ReadAllText($header)
-    $right = 'make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.specular_albedo,'
+    $right, $planted = $faults[$Fault][0, 1]
     if (([regex]::Matches($text, [regex]::Escape($right))).Count -ne 1) { throw "'$right' is not in dlaa_bridge.hpp once" }
-    [IO.File]::WriteAllText($header, $text.Replace($right, 'make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.specular_albedo,'))
+    [IO.File]::WriteAllText($header, $text.Replace($right, $planted))
   }
   # /LARGEADDRESSAWARE as the 32-bit games' own exes: the set's 512 MB vertex texture beside the test's own in 2 GB of addresses failed at random.
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $sourceRoot /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:helper_lifetime.exe /link /OPT:REF /OPT:ICF /LARGEADDRESSAWARE user32.lib d3d11.lib d3d12.lib dxgi.lib
@@ -197,7 +219,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $helperPath -Force
     $output = @(Invoke-LifetimeTest $testBuild @() 10)
     $output
-    if ($LASTEXITCODE -eq 0 -or -not @($output | Where-Object { $_.StartsWith("FAIL: both albedo guides in RTXPT's format") }).Count) { throw "Planted fault ${Fault}: not caught by its own line" }
+    if ($LASTEXITCODE -eq 0 -or -not @($output | Where-Object { $_.StartsWith($faults[$Fault][2]) }).Count) { throw "Planted fault ${Fault}: not caught by its own line" }
     "Planted fault ${Fault}: caught"
     return
   }

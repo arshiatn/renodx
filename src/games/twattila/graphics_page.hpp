@@ -890,6 +890,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                     const std::shared_lock lock(dlaa_bridge::bridge.dlss_refusal.mutex);
                     return dlss() && dlaa_bridge::bridge.dlss_refusal.refused == dlaa_bridge::DLSS_REFUSED_START;
                   }));
+    page.Add(Note("Ray Reconstruction does not run (the line above says why): DLSS runs instead.\n"
+                  "If video memory is short, a lower upscaling mode tries it again.",
+                  section, WARNING_TINT, [reconstructing] { return reconstructing() && dlaa_bridge::bridge.rr_refused; }));
     // Custom's size. Its key's value changes only when the slider is let go: a new size can make the upscaler start again.
     page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
     const auto custom_scale = [&](std::function<bool()> shown) {

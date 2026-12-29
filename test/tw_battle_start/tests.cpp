@@ -96,6 +96,9 @@ struct Menus {
   uint32_t preset = 12;  // DLSS's
   float exposure = 0.f;
   bridge_api::RayReconstruction reconstruction = RECONSTRUCTION;
+  bool guides_late = false;    // a set's first frame has none of its guides yet, as the add-on's after the tone mapper (anti_aliasing.hpp Apply)
+  uint32_t guided_set = 0;     // the set that had that frame
+  unsigned bare_refusals = 0;  // those frames DLSS was refused in
   double longest_present = 0.0;
   double longest_request = 0.0;
   unsigned evaluated = 0;
@@ -134,6 +137,10 @@ struct Menus {
     return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler, bridge_api::FG_BACKEND_DLSS, 0u, false,
                                {.input_size = input, .volume_cells = volume_cells});
   }
+  // An opening of more than 5 s (a full PC) answers late, and the frames until then are none of the helper's: a case that counts frames waits for it.
+  static void AwaitOpening() {
+    while (bridge_api::Opening() && !bridge_api::PollOpening()) Sleep(16);
+  }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
   bool Frame(const Ask& ask) {
@@ -149,9 +156,15 @@ struct Menus {
   bool Evaluate(bool reconstruct) {
     return Frame([&] {
       const std::array<UINT, 2> size = {(input[0] != 0 ? input[0] : width * input_percent / 100), (input[1] != 0 ? input[1] : height * input_percent / 100)};
-      return bridge_api::Evaluate(game.context.Get(), size[0], size[1], 0.f, 0.f, evaluated++ == 0, preset,
-                                  (reconstruct ? &reconstruction : nullptr), (upscaler != bridge_api::UPSCALER_DLSS ? &PROJECTION : nullptr),
-                                  {.exposure = exposure});
+      const bool bare = guides_late && reconstruct && bridge_api::HelperAnswers() && std::exchange(guided_set, bridge_api::bridge.sets) != bridge_api::bridge.sets;
+      const bool ran = bridge_api::Evaluate(game.context.Get(), size[0], size[1], 0.f, 0.f, evaluated++ == 0, preset,
+                                            (reconstruct && !bare ? &reconstruction : nullptr), (upscaler != bridge_api::UPSCALER_DLSS ? &PROJECTION : nullptr),
+                                            {.exposure = exposure});
+      if (bare) {
+        AwaitOpening();  // the next frame then finds the word that is not its own
+        if (bridge_api::bridge.shared != nullptr && bridge_api::bridge.shared->dlss_refused != 0) ++bare_refusals;
+      }
+      return ran;
     });
   }
   bool EvaluateSoon(bool reconstruct, const char* what) {
@@ -906,7 +919,10 @@ int RunCase(std::string_view name) {
       Check(ran, "a picture at 100 %");
       menus.longest_request = 0.0;
       unsigned asked = 0;
-      for (; asked < 60 && !DlssRefused(choice); ++asked) ran = (ran ? at(1920, 1080) : at(3840, 2160));
+      for (; asked < 60 && !DlssRefused(choice); ++asked) {
+        ran = (ran ? at(1920, 1080) : at(3840, 2160));
+        Menus::AwaitOpening();
+      }
       std::printf("  %u frames until DLSS counts as refused, %u creations refused, the longest request %.1f ms; %s\n", asked, Lines("Create DLAA/DLSS") - before,
                   menus.longest_request, bridge.dlss_refusal.text.c_str());
       Check(DlssRefused(choice) && Lines("Create DLAA/DLSS") == before + 2, "refused twice, not asked again");
@@ -939,7 +955,10 @@ int RunCase(std::string_view name) {
     choice.quality = 1.f;
     Check(!DlssRefused(choice), "another mode: asked for again");
     all = false;
-    for (unsigned frame = 0; frame < 60 && !all; ++frame) all = at(3840, 2160);
+    for (unsigned frame = 0; frame < 60 && !all; ++frame) {
+      all = at(3840, 2160);
+      Menus::AwaitOpening();
+    }
     for (unsigned frame = 0; frame < 40; ++frame) all = at(3840, 2160) && !DlssRefused(choice) && all;
     Check(all && bridge.shared->dlss_refused == 0 && Lines("Create DLAA/DLSS") == 4, "DLSS is back");
     Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
@@ -964,6 +983,109 @@ int RunCase(std::string_view name) {
     Check(DlssRefused({.preset = 12, .quality = 1.f}) && Lines("CreateDirectoryW NGX cache") == 1, "another choice does not ask again");
     return end();
   }
+  if (name == "reconstruction_alone") {
+    // R-3340 (bars of 12-26 06:5x, before any run): nvngx_dlss.dll missing (the helper's test switch), Ray Reconstruction's own DLL there,
+    // and NVIDIA's runtime refuses Ray Reconstruction at one size, twice: FSR has every frame and NVIDIA is not asked again, until the player
+    // picks another size: Ray Reconstruction is back, no restart. DLSS alone can not start then; Ray Reconstruction chosen again has every frame.
+    // Added 12-26 07:1x, before any run: the first frame of each of its three sets goes without its guides, so the helper tries DLSS there,
+    // which can not start: that ends nothing.
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_NO_DLSS", L"1");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH", L"1920");
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.guides = true;
+    menus.preset = PRESET_K;
+    menus.reconstruction = reconstruction_f;
+    menus.input = {1920, 1080};
+    menus.guides_late = true;
+    DlssChoice choice = {.ray_reconstruction = 2, .preset = PRESET_K, .quality = 0.5f};
+    const auto refused = [&](const char* what) {
+      menus.upscaler = UPSCALER_DLSS;
+      Check(!DlssRefused(choice), "DLSS is asked for");
+      for (const auto started = Clock::now(); !DlssRefused(choice) && MsSince(started) < 20000.0;) menus.Evaluate(choice.ray_reconstruction != 0);
+      std::printf("  %s: %s\n", what, bridge.dlss_refusal.text.c_str());
+      Check(DlssRefused(choice) && bridge.dlss_refusal.text.find("nvngx_dlss.dll not found") != std::string::npos, "it counts as refused, the player is told why");
+    };
+    const auto runs = [&](const char* what) {
+      const bool reconstruct = menus.upscaler == UPSCALER_DLSS;
+      menus.EvaluateSoon(reconstruct, what);
+      bool all = true;
+      for (unsigned frame = 0; frame < 40; ++frame) {
+        all = DlssRefused(choice) != reconstruct && menus.Evaluate(reconstruct) && bridge.reconstructing == reconstruct && all;
+      }
+      Check(all, "and every frame behind it");
+    };
+    refused("Ray Reconstruction refused one size");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    Check(bridge.dlss_refusal.refused == DLSS_REFUSED_FEATURE && bridge.dlss_refusal.text.find("Ray Reconstruction could not be created") != std::string::npos,
+          "refused for this choice alone");
+    menus.upscaler = UPSCALER_FSR;
+    runs("FSR in its place");
+    Check(Lines("Ray Reconstruction could not be created") == 2 && Lines("Ray Reconstruction created:") == 0, "NVIDIA is asked twice, not again");
+    menus.input = {2560, 1440};
+    choice.quality = 2.f / 3.f;
+    Check(!DlssRefused(choice), "another size: asked for again");
+    menus.upscaler = UPSCALER_DLSS;
+    runs("Ray Reconstruction is back");
+    choice.ray_reconstruction = 0;
+    refused("DLSS alone");
+    Check(bridge.dlss_refusal.refused == DLSS_REFUSED_START, "DLSS alone can not start");
+    menus.upscaler = UPSCALER_FSR;
+    runs("FSR in its place");
+    choice.preset = 12;
+    Check(DlssRefused(choice), "another preset does not ask again");
+    choice.ray_reconstruction = 2;
+    Check(!DlssRefused(choice), "Ray Reconstruction chosen: asked for");
+    menus.upscaler = UPSCALER_DLSS;
+    runs("Ray Reconstruction beside a DLSS that can not start");
+    Check(bridge.shared->dlss_refused == 0 && Lines("Ray Reconstruction could not be created") == 2, "nothing refused since");
+    std::printf("  %u first frames without guides, DLSS refused in each\n", menus.bare_refusals);
+    Check(menus.bare_refusals == 3, "each set's first frame went without Ray Reconstruction, DLSS refused there");
+    Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
+    return end();
+  }
+  if (name == "reconstruction_refused") {
+    // R-3340 (bars of 12-26 20:4x, before any run): NVIDIA's runtime refuses Ray Reconstruction for want of video memory, at half the size alone or
+    // at every size (RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH=960 or -1); the settings ask for it all the time, the set stays. The frames' size as the
+    // add-on takes it after the tone mapper (anti_aliasing.hpp Update: below 100 % only behind a frame that had an upscaler), so 100 % comes
+    // between the refused ones. Each refused size is asked for twice, then DLSS has every frame and the player is told why; behind a pause of
+    // over 10 s, the next battle, the same once more. Added 12-26 20:3x, before any run: a third battle, behind a pause in which other requests
+    // go on, each with the last evaluation's word in the block, as frame generation's presents while the game loads.
+    std::array<wchar_t, 8> width = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH", width.data(), static_cast<DWORD>(width.size()));
+    const unsigned asked = (width[0] == L'-' ? 4 : 2);  // two sizes, or one
+    menus.Tell(WARM_DLSS | WARM_RECONSTRUCTION, "both runtimes made in the menus");
+    menus.guides = true;
+    for (unsigned battle = 1; battle <= 3; ++battle) {
+      if (battle == 2) {
+        menus.PresentFor(15000);
+      } else if (battle == 3) {
+        unsigned answered = 0;
+        for (const auto paused = Clock::now(); MsSince(paused) < 15000.0;) {
+          if (menus.Frame([&] { return AskRenderSizes(menus.game.context.Get(), 1u << RENDER_SIZES_DLSS); })) ++answered;
+        }
+        Check(answered > 100, "the other requests go on");
+      }
+      bool ran = false;
+      const auto dlss_instead = [&] {
+        menus.input_percent = (ran ? 50 : 100);
+        ran = menus.Evaluate(true);
+        return ran && menus.input_percent == 50 && bridge.rr_refused && !bridge.reconstructing;
+      };
+      unsigned frames = 1;
+      for (const auto started = Clock::now(); !dlss_instead() && MsSince(started) < 20000.0;) ++frames;
+      bool all = true;
+      for (unsigned frame = 0; frame < 60; ++frame) all = dlss_instead() && all;
+      const unsigned refusals = Lines("Ray Reconstruction could not be created");
+      std::printf("  battle %u: DLSS in its place from frame %u on, %u creations refused so far; %s\n", battle, frames, refusals, bridge.status.c_str());
+      Check(refusals == asked * battle, (battle == 1   ? "each refused size asked for twice, not again"
+                                         : battle == 2 ? "asked for again behind the pause, twice"
+                                                       : "and behind a pause in which other requests go on"));
+      Check(all && bridge.status.find("not enough video memory") != std::string::npos, "DLSS has every frame behind it, the player is told why");
+    }
+    Check(Lines(RECONSTRUCTION_MADE) == 1 && !bridge.failed && bridge.restarts == 0, "its runtime stays, the same helper");
+    return end();
+  }
   if (name == "no_size") {
     // Bars of 12-25 14:3x, before any run: NVIDIA's runtime gives no size below 100 % at an output 3840 wide (the helper's test switch):
     // behind frames at 100 % DLSS counts as refused, the player is told why, NVIDIA is not asked again and FSR has every frame; another
@@ -979,7 +1101,10 @@ int RunCase(std::string_view name) {
     menus.input = {};
     choice.quality = 0.5f;
     unsigned frames = 0;
-    for (; frames < 60 && !DlssRefused(choice); ++frames) menus.Evaluate(false);
+    for (; frames < 60 && !DlssRefused(choice); ++frames) {
+      menus.Evaluate(false);
+      Menus::AwaitOpening();
+    }
     std::printf("  %u frames until DLSS counts as refused; %s\n", frames, bridge.dlss_refusal.text.c_str());
     Check(DlssRefused(choice) && bridge.dlss_refusal.refused == DLSS_REFUSED_FEATURE && bridge.dlss_refusal.text.find("gives no size") != std::string::npos,
           "a mode without a size ends DLSS here");
@@ -1017,7 +1142,10 @@ int RunCase(std::string_view name) {
     menus.EvaluateSoon(false, "the battle's first picture");
     const DWORD helper_id = GetProcessId(bridge.process);
     unsigned frames = 1;
-    for (; frames < 60 && !DlssRefused(choice); ++frames) menus.Evaluate(false);
+    for (; frames < 60 && !DlssRefused(choice); ++frames) {
+      menus.Evaluate(false);
+      Menus::AwaitOpening();
+    }
     std::printf("  refused after %u frames: %s\n", frames, bridge.dlss_refusal.text.c_str());
     Check(DlssRefused(choice) && frames >= 30 && Lines("Evaluate DLAA/DLSS") == 1, "an evaluation that fails: DLSS counts as refused");
     menus.upscaler = UPSCALER_FSR;

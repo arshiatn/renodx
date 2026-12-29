@@ -31,7 +31,9 @@ if ($BuildOnly) { return }
 if ($Rows.Count -eq 0) {
   $Rows = @('case=nothing', 'case=hold', 'case=change', 'case=reconstruction_stays', 'case=switched_in_battle',
     'case=reconstruction_freed|RENODX_TW_TEST_FREE_RECONSTRUCTION=1', 'case=killed', 'case=restarted', 'case=change_after_battle', 'case=change_and_back',
-    'case=change_in_battle', 'case=exchange', 'case=exchange_generation', 'case=exchange_feature', 'case=exchange_refused', 'case=refused_for_good', 'case=start_refused', 'case=no_size', 'case=evaluation_fails', 'case=exchange_upscaler', 'case=exchange_pictures', 'case=exchange_pictures_fsr', 'case=exchange_pictures_xess', 'case=switched_away|RENODX_TW_TEST_WARM_DELAY_MS=4000', 'case=never_ends|RENODX_TW_TEST_WARM_DELAY_MS=30000',
+    'case=change_in_battle', 'case=exchange', 'case=exchange_generation', 'case=exchange_feature', 'case=exchange_refused', 'case=refused_for_good', 'case=start_refused', 'case=no_size', 'case=reconstruction_alone',
+    'case=reconstruction_refused|RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH=960', 'case=reconstruction_refused|RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH=-1',
+    'case=evaluation_fails', 'case=exchange_upscaler', 'case=exchange_pictures', 'case=exchange_pictures_fsr', 'case=exchange_pictures_xess', 'case=switched_away|RENODX_TW_TEST_WARM_DELAY_MS=4000', 'case=never_ends|RENODX_TW_TEST_WARM_DELAY_MS=30000',
     'case=held_request|RENODX_TW_TEST_WARM_DELAY_MS=40000', 'case=held_slow_gpu|RENODX_TW_TEST_WARM_DELAY_MS=40000',
     'case=rays_turned_off|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=never_ends_off|RENODX_TW_TEST_WARM_DELAY_MS=30000',
     'case=slow_start_time|RENODX_TW_TEST_WARM_DELAY_MS=30000',
@@ -46,7 +48,9 @@ if ($Rows.Count -eq 0) {
     'case=losses_kept|RENODX_TW_TEST_REMOVAL=5;RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path
-Copy-Item -LiteralPath $exe -Destination $folder -Force
+# Not again where this very program stands already, and tried again for 30 s: the row before can still have it open.
+& robocopy (Split-Path $exe) $folder (Split-Path -Leaf $exe) /R:30 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "battle_start.exe could not be copied to $folder ($LASTEXITCODE)" }
 $failed = @()
 $record = Enter-CardTicket 'tw_battle_start' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {

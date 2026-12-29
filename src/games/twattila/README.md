@@ -132,6 +132,8 @@
 - Changed (64-bit): **Water Caustics** are now the sunlight that the game's own waves bend onto the beds of battle rivers, lakes and
   shallow seas, on by default at 1, as in nature. They cost about 1 ms near water at 4K; RT/PT Quality's Low and Reset turn them off.
   (Not run in game.)
+- Changed: when NVIDIA's runtime refuses **DLSS Ray Reconstruction** (not enough video memory, say), it is asked once more, and again in the next
+  battle. Until then DLSS runs without it and the Graphics page says why. It no longer stays off until a restart. (Not run in game.)
 - Changed: when NVIDIA's runtime refuses DLSS (not enough video memory, say), it is asked once more, then FSR is tried in its
   place and the Graphics page says why. Another upscaling mode, preset or resolution tries DLSS again. (Not run in game.)
 - Changed: another upscaling mode or preset lets the old DLSS go before the new one is made, so the change needs less video
