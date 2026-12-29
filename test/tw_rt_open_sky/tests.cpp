@@ -7120,9 +7120,9 @@ int main(int argc, char** argv) {
       }
       const Mutation square_places = {L"rt_ground.cs_5_0.hlsl", "/ PLACES * float2(size));", "/ PLACES * 32.f);"};
       const Mutation late_square = {L"rt_ground.cs_5_0.hlsl", "sum += SunlitMap(map);", "sum += map; if (place == PLACES * PLACES - 1u) sum = SunlitMap(sum / (land + 1u)) * (land + 1u);"};
-      const Mutation white_taken = {L"rt_ground.cs_5_0.hlsl", "if (all(map > 0.97f)) continue;", ""};
+      const Mutation white_taken = {L"rt_ground.cs_5_0.hlsl", "if (!MapShowsLand(map)) continue;", ""};
       const Mutation white_counted = {L"rt_ground.cs_5_0.hlsl", "sum / max(land, 1u)", "sum / (PLACES * PLACES)"};
-      const Mutation not_squared = {L"ssr_environment.hlsli", "return map * map * sun_colour", "return map * sun_colour"};
+      const Mutation not_squared = {L"ssr_environment.hlsli", "? (map * map) :", "? map :"};
       const Mutation no_scale = {L"ssr_environment.hlsli", "? 0.004f : 1.f", "? 1.f : 1.f"};
       std::array<ComPtr<ID3D12Resource>, 3> lit;
       for (const auto& [fault, mutation] : std::initializer_list<std::pair<const char*, const Mutation*>>{

@@ -263,6 +263,8 @@
 - New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
   1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
   Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
+- Fixed (64-bit): with Reflection Method NVIDIA or AMD FidelityFX, ships and sails no longer mirror a white floor at sea. The game's map from
+  above is plain white where it shows no land; the deep sea's own colour stands there now. Game: as in the original. (Not run in game.)
 - New (64-bit): **Shine on Rough Surfaces** also works without ray tracing, with Reflection Method NVIDIA or AMD FidelityFX. NVIDIA's
   is the default there too: rough stone, roofs and sails mirror less, as in NVIDIA's RTXPT. Game's Look: as before. Water keeps the
   game's. (Not run in game.)

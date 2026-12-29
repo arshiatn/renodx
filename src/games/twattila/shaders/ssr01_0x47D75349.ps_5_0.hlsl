@@ -165,6 +165,9 @@ void main(
   r2.zw = r4.xz / g_terrain_offset_scale.wz;
   r2.zw = g_terrain_offset_scale.xy + r2.zw;
   r6.xyz = s_terrain.Sample(s_terrain_s, r2.zw).xyz;
+#ifdef RENODX_ATTILA_REFLECT
+  const bool land = MapShowsLand(r6.xyz);
+#endif
   r6.xyz = r6.xyz * r6.xyz;
   r6.xyz = sun_colour.xyz * r6.xyz;
   r1.w = saturate(-sun_direction.y);
@@ -173,7 +176,8 @@ void main(
   r1.w = r1.w ? 0.00400000019 : 1;
   r2.z = saturate(-r5.y);
 #ifdef RENODX_ATTILA_REFLECT
-  const float3 sunlit_map = r6.xyz;
+  // ssr_environment.hlsli SunlitMap; the game's own mix below keeps its white.
+  const float3 sunlit_map = land ? r6.xyz : (g_deep_water_colour.xyz * sun_colour.xyz * saturate(-sun_direction.y));
 #endif
   r6.xyz = r6.xyz * r1.www + -r1.xyz;
   r1.xyz = r2.zzz * r6.xyz + r1.xyz;

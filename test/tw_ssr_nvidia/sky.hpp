@@ -566,6 +566,90 @@ void TestSkyBrightness() {
   Off();
 }
 
+// S13: a sky without light, so that a surface shows the map alone. Unpainted (plain white) it is the deep sea; painted, also with the game's brightest
+// snow and with white but for one step of BC3's red, it is the map's own colour squared; the game's own reflections keep their white floor.
+void TestUnpaintedMap() {
+  Off();
+  method = nv::Method::NVIDIA;
+  const Scene scene = SkyScene();
+  const auto game_cube = std::exchange(cube, MakeCube(1, {std::vector<Rgba>(6, Rgba{0.f, 0.f, 0.f, 1.f})}));
+  sun = {1.f, 1.f, 1.f};
+  const auto old_sea = std::exchange(deep_sea, {0.02f, 0.05f, 0.09f});
+  constexpr float GREY = 0.5f;
+  const auto map_of = [](const Rgba& colour) { return Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, colour); };
+  const Surface grey = map_of({GREY, GREY, GREY, 1.f});
+  struct Ground {
+    const char* name;
+    Rgba colour;
+    bool painted;
+  };
+  constexpr std::array<Ground, 3> GROUNDS = {{{"no land", {1.f, 1.f, 1.f, 1.f}, false}, {"the brightest snow", {0.968f, 0.984f, 0.968f, 1.f}, true}, {"white but for a step of red", {0.989f, 1.f, 1.f, 1.f}, true}}};
+  for (const bool half_size : {false, true}) {
+    const Pass pass = SkyPass(scene, half_size);
+    // The pass's own target, then the picture behind the blurs.
+    const auto pictures = [&](const Surface& map, bool ours, const Plant* plant) {
+      before_draw = [&map] { context->PSSetShaderResources(5, 1, map.srv.GetAddressOf()); };
+      std::array<std::vector<Rgba>, 2> read;
+      if (ours) {
+        NewFrame();
+      } else {
+        Off();
+      }
+      DrawReflections(scene, pass, half_size);
+      Unbind();
+      std::optional<PlantedShaders> planted;
+      if (plant != nullptr) {
+        planted.emplace(*plant, half_size);
+        DrawReflections(scene, pass, half_size);
+        Unbind();
+      }
+      read[0] = Read<Rgba>(pass.reflection.srv.Get());
+      if (ours) {
+        NoPicture();
+        read[1] = Blurred(scene, pass, half_size);
+      }
+      before_draw = nullptr;
+      return read;
+    };
+    const auto known = pictures(grey, true, nullptr)[1];
+    const Plant all_land = {.includes = ChangedInclude("sky_filter.hlsli", "return any(map < 0.995f);", "return true;")};
+    const Plant low_bar = {.includes = ChangedInclude("sky_filter.hlsli", "return any(map < 0.995f);", "return any(map < 0.96f);")};
+    for (const Ground& ground : GROUNDS) {
+      const Surface map = map_of(ground.colour);
+      for (const Plant* const plant : {static_cast<const Plant*>(nullptr), ground.painted ? &low_bar : &all_land}) {
+        const auto picture = pictures(map, true, plant)[1];
+        size_t judged = 0;
+        double worst = 0.;
+        for (size_t index = 0; index < picture.size(); ++index) {
+          if (known[index][0] <= 1e-3f) continue;
+          ++judged;
+          for (int k = 0; k < 3; ++k) {
+            const double light = ground.painted ? (static_cast<double>(ground.colour[k]) * ground.colour[k]) : deep_sea[k];
+            worst = Worst(worst, std::abs(picture[index][k] / static_cast<double>(known[index][k]) * (GREY * GREY) / light - 1.));
+          }
+        }
+        Bar(worst <= 0.005 && judged > 100000, plant != nullptr,
+            std::format("S13 {} size, {}{}: {} pixels over the map off by {:.3f} % at most", half_size ? "half" : "full", ground.name,
+                        (plant == nullptr) ? "" : (ground.painted ? ", a lower bar" : ", all of it taken for land"), judged, 100. * worst));
+      }
+    }
+    // The game's own: the bits of the pass before the change, a white floor under the horizon.
+    const Surface white_map = map_of(GROUNDS[0].colour);
+    const auto now = pictures(white_map, false, nullptr)[0];
+    const auto code = Compile(PASS_FILES[half_size ? 1 : 0], "ps_5_0", {}, all_land.includes);
+    planted_pass = Pixel(code->GetBufferPointer(), code->GetBufferSize());
+    const auto before = pictures(white_map, false, nullptr)[0];
+    planted_pass.Reset();
+    const size_t lit = static_cast<size_t>(std::ranges::count_if(now, [](const Rgba& texel) { return texel[0] > 1e-3f; }));
+    Bar(std::memcmp(now.data(), before.data(), now.size() * sizeof(Rgba)) == 0 && lit > 25000, false,
+        std::format("S13 {} size, the game's own reflections: the same bits, {} texels over the white floor lit", half_size ? "half" : "full", lit));
+  }
+  deep_sea = old_sea;
+  cube = game_cube;
+  sun = {};
+  Off();
+}
+
 // S12: what the half-size blur works out anew, against the full-size pass and its blurs: the place on the sunlit map and the map's level (a sky
 // that is all map; the map a ramp in u and v, its third colour the level's number), and the occlusion (a wave of 16 pixels) at the pixel itself.
 void TestSkyPlace() {

@@ -21,6 +21,13 @@ float4 FilteredSky(TextureCube<float4> filtered, SamplerState linear_clamp, floa
   return filtered.SampleLevel(linear_clamp, direction, roughness * SKY_LAST_LEVEL);
 }
 
+// Whether the map from above shows land where its colour is `map`. The game leaves it plain white, exactly 1, where it painted none (the open
+// sea, the rim round a battle): 25 to 85 % of five saved maps, whose land ends at .968 in its darkest channel, as the game's brightest snow does.
+bool MapShowsLand(float3 map)
+{
+  return any(map < 0.995f);
+}
+
 // The way to a texel of a cube's face, not of length 1. `uv`: 0 to 1 over the face.
 float3 CubeDirection(uint face, float2 uv)
 {

@@ -31,7 +31,7 @@ void main()
   for (uint place = 0u; place < PLACES * PLACES; ++place) {
     const uint2 texel = uint2((float2(place % PLACES, place / PLACES) + 0.5f) / PLACES * float2(size));
     const float3 map = t_terrain.Load(int3(texel, level)).rgb;
-    if (all(map > 0.97f)) continue;  // no land painted there
+    if (!MapShowsLand(map)) continue;
     sum += SunlitMap(map);  // squared before the mean
     ++land;
   }
