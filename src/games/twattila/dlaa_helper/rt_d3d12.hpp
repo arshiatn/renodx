@@ -11344,6 +11344,9 @@ class RtScene12 {
           call.resampled = pt_frame_ == frame;
           if (pt_lobes_ && (call.resampled || PairFault(L"last")) && !PairFault(L"unset")) {  // by the paths that ran, never by an older frame's `reflection`
             call.flags |= PAIR_PATHS_SHINE;
+#if defined(RENODX_UNIFIED_PT_MODULE)
+            call.mirrors = pt_psr_[0] && pt_psr_light_ && hit_distance_ && guide_albedo_ && (call.view.motion == nullptr || NamedMotion(shared) != nullptr) && !PairFault(L"mirrors");
+#endif
           }
           call.strength = ((version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION && shared.rt_bounce_strength > 0.f) ? shared.rt_bounce_strength : 1.f);
         } else if (!uses_paths) {
@@ -19133,6 +19136,7 @@ class RtScene12 {
     uint32_t flags = 0;                      // rt_nrd_pair.h PAIR_TORCHES, PAIR_PATHS, PAIR_PATHS_SHINE, PAIR_COMPRESSED
     bool resampled = false;                  // the paths are ReSTIR PT's
     float strength = 1.f;                    // the paths' (dlaa_bridge.h rt_bounce_strength)
+    bool mirrors = false;                    // with PAIR_PATHS_SHINE: pt_psr_ and pt_psr_light_ hold this frame's, `view.motion` is named (NamedMotion)
     bool parts = false;                      // the torches alone, in two parts (dlaa_bridge.h RT_DI_PARTS)
   };
   // `held`: the shared textures `list` has out of COMMON, and their states; the others go there and back here. After it `list` has NRD's
@@ -19166,6 +19170,26 @@ class RtScene12 {
       use(reflection_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       use(specular_f0_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    // The front writes every pixel's motion into the mirrors' and mixes their colours; then NRD and the finish read them.
+    const bool mirrors = paths_shine && call.mirrors;
+    std::array<ID3D12Resource*, 3> seen = {};
+    if (mirrors) {
+      use(guide_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      use(hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      for (const ComPtr<ID3D12Resource>& plane : pt_psr_) use(plane.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      seen = {pt_psr_[0].Get(), pt_psr_[2].Get(), pt_psr_[3].Get()};
+    }
+#else
+    constexpr bool mirrors = false;
+    constexpr std::array<ID3D12Resource*, 3> seen = {};
+#endif
+    const auto turn_seen = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+      if (!mirrors) return;
+      std::array<D3D12_RESOURCE_BARRIER, 3> turns = {};
+      std::ranges::transform(seen, turns.begin(), [&](ID3D12Resource* plane) { return Transition(plane, before, after); });
+      list->ResourceBarrier(static_cast<UINT>(turns.size()), turns.data());
+    };
     if (torches) {
       use(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);  // the front's; the finish reads it as NRD's table has it
       use(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -19184,11 +19208,15 @@ class RtScene12 {
     BindTraced(list, slot, call.scene, call.scene, settings, slot.paths->GetGPUVirtualAddress());
     const std::array<uint32_t, 4> pair = {call.size[0], call.size[1], std::bit_cast<uint32_t>(call.strength),
                                           call.flags | PAIR_ADD | PAIR_PACK | (call.view.guides ? PAIR_GUIDES : 0u)
-                                              | ((torches && pair_.squared_shine) ? PAIR_SQUARED_LOBE : 0u)};
+                                              | ((torches && pair_.squared_shine) ? PAIR_SQUARED_LOBE : 0u)
+                                              | (mirrors ? (PAIR_MIRRORS | (((call.frame & 0x7FFFFFu) + 1u) << PAIR_STAMP_SHIFT)) : 0u)};  // PT_PSR_STAMP
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(pair.size()), pair.data(), 16);
     list->SetPipelineState(nrd_pair_.front.Get());
     list->Dispatch((call.size[0] + 7) / 8, (call.size[1] + 7) / 8, 1);
     list->ResourceBarrier(1, &barriers.front());
+    turn_seen(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    // Without motion NRD moves every place by the camera alone, the mirrors' pictures too: they stand still behind them.
+    ID3D12Resource* const motion = ((mirrors && call.view.motion != nullptr) ? seen[0] : call.view.motion);
     if (torches) {
       const D3D12_RESOURCE_BARRIER surface_read =
           Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -19236,7 +19264,7 @@ class RtScene12 {
     }
     const bool ran = !PairFault(L"camera")
                      && nrd_pair_.denoiser->Run(list, static_cast<UINT>(call.slot), call.view.view_projection, eye_, call.view.drawn_jitter, call.frame, restart,
-                                                call.size[0], call.size[1], call.view.units_per_metre, &reblur, call.view.motion, call.view.motion_depth, confidence);
+                                                call.size[0], call.size[1], call.view.units_per_metre, &reblur, motion, call.view.motion_depth, confidence);
     if (confidence[0] != nullptr) {
       for (D3D12_RESOURCE_BARRIER& turn : confidence_turns) std::swap(turn.Transition.StateBefore, turn.Transition.StateAfter);
       list->ResourceBarrier(static_cast<UINT>(confidence_turns.size()), confidence_turns.data());
@@ -19255,8 +19283,10 @@ class RtScene12 {
     ID3D12Resource* const matte = (paths ? bounce_.Get() : (call.parts ? di_light_[0].Get() : nullptr));
     nrd_pair_.denoiser->FinishPair(list, static_cast<UINT>(call.slot), ran, denoised, (torches ? light_surface_.Get() : nullptr), positions_.Get(), POSITIONS_VIEW,
                                    matte, (torches ? di_light_[call.parts ? 1 : 0].Get() : nullptr), light_format, call.size[0], call.size[1], call.strength,
-                                   (call.flags & (PAIR_TORCHES | PAIR_PATHS | PAIR_PATHS_SHINE)) | ((light_format == DXGI_FORMAT_R11G11B10_FLOAT) ? PAIR_R11G11B10 : 0u), call.parts,
-                                   (paths_shine ? specular_f0_.Get() : nullptr), (paths_shine ? reflection_.Get() : nullptr));
+                                   (call.flags & (PAIR_TORCHES | PAIR_PATHS | PAIR_PATHS_SHINE)) | ((light_format == DXGI_FORMAT_R11G11B10_FLOAT) ? PAIR_R11G11B10 : 0u)
+                                       | (mirrors ? PAIR_MIRRORS : 0u),
+                                   call.parts, (paths_shine ? specular_f0_.Get() : nullptr), (paths_shine ? reflection_.Get() : nullptr), seen);
+    turn_seen(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (torches) {
       const D3D12_RESOURCE_BARRIER surface_held =
           Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -19265,7 +19295,8 @@ class RtScene12 {
     if (!back.empty()) {
       list->ResourceBarrier(static_cast<UINT>(back.size()), back.data());
     }
-    std::string words = std::format("{}{}{}", torches ? (paths ? "torches + paths" : "torches alone") : "paths alone", (paths_shine ? " with their shine" : ""),
+    std::string words = std::format("{}{}{}{}", torches ? (paths ? "torches + paths" : "torches alone") : "paths alone", (paths_shine ? " with their shine" : ""),
+                                    (mirrors ? ", behind mirrors what they show" : ""),
                                     ran ? "" : ", not cleaned: NRD refused the camera");
     if (words != pair_said_) {
       slow_report_ += std::format("{}[TW ray tracing] NRD pair at frame {}: {}.", slow_report_.empty() ? "" : "\n", call.frame, words);

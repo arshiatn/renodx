@@ -125,7 +125,7 @@ $mutants = @(
   @('SH_FINISH.sheets', '.a, GUIDE_SHEET)', '.a, NO_SHINE_MARK)', 'rt_nrd_finish_sh.hlsl'),
   @('SUN.view_z', "  const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);`n#endif", "  const float depth = position.w;`n#endif"),
   # The pair (R-2412); F<n>: the brief's planted faults.
-  @('PAIR.both.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  //', 'const float depth = position.w;  //'),
+  @('PAIR.both.view_z', 'float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  //', 'float depth = position.w;  //'),
   @('PAIR.both.matte_distance', 'lerp(paths_hit, torch_hit, share)', 'lerp(torch_hit, paths_hit, share)'),  # F4
   @('PAIR.both.colourless_id', '  if (colourless) guide_texel.a = METAL_MATERIAL;', ''),  # no base colour: mixed as ground
   @('PAIR.both.view_z', ' && (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == 0u)', ')'),  # left out with its torches' shine
@@ -135,8 +135,8 @@ $mutants = @(
   @('PAIR.both_four.matte', 'paths.rgb + torch.rgb;', 'paths.rgb + torch.rgb * pair_strength;'),  # F6
   @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7
   @('PAIR.both.shine_distance', 'paths_metres : shine.w, depth, roughness)', 'paths_metres : shine.w, depth, 1.f)'),  # F8
-  @('PAIR.paths_no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe))) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe)))'),  # F21
-  @('PAIR.paths.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe)))', 'saturate(guide_roughness[pixel])'),
+  @('PAIR.paths_no_guides.roughness', 'GuidesHeld() ? max(saturate(mirrored ? pt_psr_normal[pixel].w : guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe))) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe)))'),  # F21
+  @('PAIR.paths.roughness', 'max(saturate(mirrored ? pt_psr_normal[pixel].w : guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe)))', 'saturate(guide_roughness[pixel])'),
   @('PAIR.both.roughness', 'const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;', 'const bool squared_lobe = true;'),  # one lobe for both
   @('PAIR.squared_lobe.roughness', 'const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;', 'const bool squared_lobe = false;'),
   # The torches' own roughness: the guides' in its place, each lobe's gloss for the other's, skin as every surface, skin's Phong for a real lamp,
@@ -153,10 +153,31 @@ $mutants = @(
   @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths_metres : torch.w', 'paths_metres'),
   @('PAIR.no_add.shine', 'float4 shine = added ?', 'float4 shine = ((pair_flags & PAIR_TORCHES) != 0u) ?'),
   @('PAIR.paths_shine_alone.shine', 'float4 shine = added ?', 'float4 shine = (added || (pair_flags & PAIR_PATHS_SHINE) != 0u) ?'),  # an older frame's packed shine
-  @('PAIR.paths_shine.shine', ' / PairShineColour(torches, surface, specular_f0_guide[pixel].rgb);', ';'),  # its colour left in
+  @('PAIR.paths_shine.shine', 'shine.rgb += paths_shine / shine_colour;', 'shine.rgb += paths_shine;'),  # its colour left in
   @('PAIR.paths_shine.shine', 'PairShineColour(torches, surface, spec', 'PairShineColour(false, surface, spec'),  # the guide's colour beside a torch
   @('PAIR.paths_shine.shine', 'select(isfinite(paths_shine), max(paths_shine, 0.f), 0.f)', 'max(paths_shine, 0.f)'),
-  @('PAIR.paths_shine_alone.shine', 'select(isfinite(paths_shine), max(paths_shine, 0.f), 0.f)', 'select(isfinite(paths_shine), paths_shine, 0.f)'),
+  @('PAIR.paths_shine.shine', 'select(isfinite(paths_shine), max(paths_shine, 0.f), 0.f)', 'select(isfinite(paths_shine), paths_shine, 0.f)'),  # beside a torch: alone, REBLUR's packing takes a light below 0 out too
+  # What a mirror shows (PAIR_MIRRORS): each thing the denoiser hears of it taken from the mirror itself, and the reverse.
+  @('PAIR.mirrors.view_z', '      depth = dot(float4(position.xyz - (mirrored_way[pixel] * view), 1.f), view_projection[3]);', ''),
+  @('PAIR.mirrors.motion', 'float4(seen_motion.xyz, PAIR_MIRRORED)', 'float4(render_motion[pixel].xyz, PAIR_MIRRORED)'),
+  @('PAIR.mirrors.motion', 'float4(render_motion[pixel].xyz, 0.f)', 'float4(seen_motion.xyz, 0.f)'),  # the other pixels without theirs
+  @('PAIR.mirrors.motion', ' && ((uint)seen_motion.w & 0xFFFFu) == (pair_flags >> PAIR_STAMP_SHIFT)', ''),  # last frame's too
+  @('PAIR.mirrors.seen_normal', '  if (mirrored) guide_texel = float4(pt_psr_normal[pixel].xyz, 0.f);', ''),
+  @('PAIR.mirrors.roughness', 'mirrored ? pt_psr_normal[pixel].w : guide_roughness[pixel]', 'guide_roughness[pixel]'),
+  @('PAIR.mirrors.colours', ', metalness));', ', 1.f));'),  # painted metal and glass as bare metal
+  @('PAIR.mirrors.colours', '(seen_f0 != 0u) ? PairSeenColour(seen_f0) : own_f0', 'PairSeenColour(seen_f0)'),
+  @('PAIR.mirrors.matte', 'if (way != 0u) matte_share', 'matte_share'),
+  @('PAIR.mirrors.matte', ' + (paths_shine * matte_share)', ''),
+  @('PAIR.mirrors.shine', '(paths_shine * (1.f - matte_share))', 'paths_shine'),  # all of it in the shine
+  @('PAIR.mirrors.matte', 'torch.rgb *= own_matte * per_matte;', ''),
+  @('PAIR.mirrors.shine', '((shine.rgb * shine_colour) + ', '('),  # the torches' own shine at the mirror
+  @('PAIR.mirrors_alone.matte', 'view, OctahedralDecode(way))', 'view, -OctahedralDecode(way))'),
+  @('PAIR.mirrors_alone.shine', 'pt_psr_normal[pixel].w, matte_colour', 'guide_roughness[pixel], matte_colour'),
+  @('PAIR_FINISH.mirrors.reflection', ' && mirrored_motion[id.xy].w == PAIR_MIRRORED', ' && false', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.mirrors.reflection', '(pair_flags & PAIR_MIRRORS) != 0u && mirrored_motion[id.xy].w == PAIR_MIRRORED', '(pair_flags & PAIR_MIRRORS) != 0u', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.mirrors.reflection', 'PairSeenColour(seen_matte_colour[id.xy])', 'PairSeenColour(seen_shine_colour[id.xy])', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.mirrors.bounce', '    bounce[id.xy] = float4(0.f, 0.f, 0.f, bounce[id.xy].w);', '', 'rt_nrd_finish.hlsl'),  # shown twice
+  @('PAIR_FINISH.mirrors.torch_light', "bounce[id.xy].w);`n    if (torches) torch_light[id.xy] = 0.f;", 'bounce[id.xy].w);', 'rt_nrd_finish.hlsl'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),
   @('PAIR.both.matte_distance', '(torch_hit == 0.f) ? paths_hit : ((paths_hit == 0.f) ? torch_hit : lerp(paths_hit, torch_hit, share))', 'lerp(paths_hit, torch_hit, share)'),  # F22
   @('PAIR.both.matte', 'select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f)', 'max(paths.rgb, 0.f)'),
@@ -175,7 +196,7 @@ $mutants = @(
   @('PAIR_FINISH.paths_half.torch_light', '  } else if (torches) {', '  } else {', 'rt_nrd_finish.hlsl'),  # F20
   @('PAIR_FINISH.both.torch_light', "  if ((pair_flags & PAIR_PATHS_SHINE) != 0u) {`n    const float3 shine", "  if (true) {`n    const float3 shine", 'rt_nrd_finish.hlsl'),  # the sum's place without the paths' shine
   @('PAIR_FINISH.both_shine.torch_light', "2.f);`n    if (torches) torch_light[id.xy] = 0.f;", '2.f);', 'rt_nrd_finish.hlsl'),  # the torches' shine twice
-  @('PAIR_FINISH.both_shine.reflection', 'reflection[id.xy] = float4(', 'reflection[id.xy] += float4(', 'rt_nrd_finish.hlsl'),  # on top of the raw one
+  @('PAIR_FINISH.both_shine.reflection', 'reflection[id.xy] = float4(DiRounded(DiKept(shine)', 'reflection[id.xy] += float4(DiRounded(DiKept(shine)', 'rt_nrd_finish.hlsl'),  # on top of the raw one
   @('PAIR_FINISH.both_shine.reflection', 'PairShineColour(torches, surface, spec', 'PairShineColour(false, surface, spec', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.paths_shine_alone.reflection', 'float4(DiRounded(DiKept(shine), false), 2.f)', 'float4(DiRounded(DiKept(shine), false), 1.f)', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.torch_light', "if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {`n      light =", "{`n      light =", 'rt_nrd_finish.hlsl'),  # F23

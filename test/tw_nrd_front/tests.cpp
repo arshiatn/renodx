@@ -39,7 +39,10 @@
 //    where the frame has no shine to clean. The finish over the front's own output (no denoiser between: arm A7): the paths'
 //    light and the torches' matte light within 4 half steps of the brightest channel, the torch texture (both its formats)
 //    within one step of R11G11B10 beside that; 0 there at the sky and without a light model; what a frame does not hold
-//    stays as it was; the bounce's w as rt_nrd_finish.hlsl says.
+//    stays as it was; the bounce's w as rt_nrd_finish.hlsl says. The rows mirrors*: on the pixels with this frame's stamp the denoiser hears of
+//    the surface behind the mirror (depth, normal, roughness, motion), its two colours mixed as RTXDI FullSample's PT/FinalShading.hlsl:133-147
+//    and the light split by EvaluateBrdfPT, worked out here in double (the share within 0.004); every other pixel its own motion; the finish
+//    gives all the light of such a pixel, whatever the split, in the shine's place, and nothing in the other two.
 // 8. NRD_FINISH_BOUNCE, rows BOUNCE_FINISH.*: at every pixel the denoised light with the paths' own distance kept; from a checkerboard's
 //    half wide paths (light_packed 1) the same picture bit for bit: every surface pixel lit, w equal to the full paths', the sky 0; where
 //    REBLUR refused such a frame (light_packed 2, the front's own packed light) every surface pixel its row pair's traced light.
@@ -570,21 +573,23 @@ int main(int argc, char** argv) {
         device->CreateConstantBufferView(&view, handle);
         continue;
       }
-      // A host without the drawn triangles' normals (rt_scene.hlsli geo_normals) or the rivers' waves (rt_camera.hlsli water_lobe): nothing
-      // there, 0. A caller may give them.
-      const bool lobe = std::string_view(bind.Name) == "water_lobe";
-      if ((lobe || std::string_view(bind.Name) == "geo_normals") && !all.contains(bind.Name)) {
-        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = lobe ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
-                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
-        device->CreateShaderResourceView(nullptr, &none, handle);
-        continue;
-      }
-      // A request without the surfaces' F0, or without table cloth in the view: 0.
-      const bool f0 = std::string_view(bind.Name) == "specular_f0_guide";
-      if ((f0 || std::string_view(bind.Name) == "seen_cloth") && !all.contains(bind.Name)) {
-        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = f0 ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
-                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
-        device->CreateShaderResourceView(nullptr, &none, handle);
+      // What a host may not have, nothing there, 0, unless the caller gives it: the drawn triangles' normals (rt_scene.hlsli geo_normals), the
+      // rivers' waves (rt_camera.hlsli water_lobe), the surfaces' F0, table cloth in the view, what mirrors show (PAIR_MIRRORS).
+      static const std::map<std::string_view, DXGI_FORMAT> MAY_LACK = {
+          {"geo_normals", DXGI_FORMAT_R32_UINT}, {"water_lobe", DXGI_FORMAT_R32G32_UINT}, {"specular_f0_guide", DXGI_FORMAT_R8G8B8A8_UNORM}, {"seen_cloth", DXGI_FORMAT_R8_UNORM},
+          {"guide_albedo", DXGI_FORMAT_R8G8B8A8_UNORM}, {"render_motion", DXGI_FORMAT_R16G16B16A16_FLOAT}, {"mirrored_way", DXGI_FORMAT_R32_FLOAT},
+          {"pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT}, {"pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT}, {"pt_psr_albedo", DXGI_FORMAT_R32_UINT},
+          {"pt_psr_specular", DXGI_FORMAT_R32_UINT}, {"pt_psr_light", DXGI_FORMAT_R32_UINT}, {"mirrored_motion", DXGI_FORMAT_R32G32B32A32_FLOAT},
+          {"seen_matte_colour", DXGI_FORMAT_R32_UINT}, {"seen_shine_colour", DXGI_FORMAT_R32_UINT}};
+      if (const auto lacks = MAY_LACK.find(bind.Name); lacks != MAY_LACK.end() && !all.contains(bind.Name)) {
+        if (bind.Type == D3D_SIT_UAV_RWTYPED) {
+          const D3D12_UNORDERED_ACCESS_VIEW_DESC none = {.Format = lacks->second, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+          device->CreateUnorderedAccessView(nullptr, nullptr, &none, handle);
+        } else {
+          const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = lacks->second, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+          device->CreateShaderResourceView(nullptr, &none, handle);
+        }
         continue;
       }
       const auto found = all.find(bind.Name);
@@ -1329,7 +1334,9 @@ int main(int argc, char** argv) {
     using Half4 = std::array<uint16_t, 4>;
     using namespace twattila::dlaa_helper;
     constexpr uint32_t TORCHES = PAIR_TORCHES, PATHS = PAIR_PATHS, PATHS_SHINE = PAIR_PATHS_SHINE, GUIDES = PAIR_GUIDES, ADD = PAIR_ADD, PACK = PAIR_PACK,
-                       R11G11B10 = PAIR_R11G11B10, COMPRESSED = PAIR_COMPRESSED, SQUARED_LOBE = PAIR_SQUARED_LOBE;
+                       R11G11B10 = PAIR_R11G11B10, COMPRESSED = PAIR_COMPRESSED, SQUARED_LOBE = PAIR_SQUARED_LOBE, MIRRORS = PAIR_MIRRORS;
+    constexpr uint32_t STAMP = 70001u;  // of this frame's mirrors: past 16 bits, of which the front gets the low ones
+    constexpr float PAIR_MIRRORED = -0.5f;  // rt_nrd_pair_colour.hlsli's
     constexpr float FAR_AWAY = 65504.f;
     std::vector<Half4> torch_raw(WIDTH * HEIGHT), shine_raw(WIDTH * HEIGHT), paths_raw(WIDTH * HEIGHT), reflection_raw(WIDTH * HEIGHT);
     std::vector<std::array<uint8_t, 4>> f0(WIDTH * HEIGHT);
@@ -1360,6 +1367,47 @@ int main(int argc, char** argv) {
       if (index % 9 == 0) surfaces[index][1] &= 0x01FFFFFFu;  // a reflectance under 0.01
       if (index % 14 == 0) surfaces[index][1] &= 0xFF000000u;  // a black colour
     }
+    // The mirrors' planes: this frame's stamp at half the pixels, else the last one's, the front's own mark of the last frame or none. The seen
+    // surface turned toward the camera, its light from its front, now and then from behind (neither lobe sends any) or without a way.
+    std::vector<std::array<float, 4>> own_motion(WIDTH * HEIGHT), seen_motion(WIDTH * HEIGHT), seen_normal(WIDTH * HEIGHT);
+    std::vector<std::array<uint8_t, 4>> own_colour(WIDTH * HEIGHT);
+    std::vector<uint32_t> seen_matte(WIDTH * HEIGHT), seen_f0(WIDTH * HEIGHT), seen_light(WIDTH * HEIGHT);
+    std::vector<float> seen_way(WIDTH * HEIGHT);
+    tw_test::InParallel(HEIGHT, [&](size_t y) {
+      for (size_t index = y * WIDTH; index < (y + 1) * WIDTH; ++index) {
+        uint32_t mixed = static_cast<uint32_t>(index) * 2654435761u;
+        const auto next = [&]() {
+          mixed = (mixed ^ (mixed >> 15)) * 2246822519u;
+          mixed ^= mixed >> 13;
+          return static_cast<float>(mixed >> 8) / 16777216.f;
+        };
+        const auto around = [&](const Vec3& way, float spread) {
+          const float height = (next() * 2.f) - 1.f;
+          const float turn = next() * 6.2831853f;
+          const float across = std::sqrt(1.f - (height * height));
+          return Normalize(Add(way, Scale({across * std::cos(turn), across * std::sin(turn), height}, spread * next())));
+        };
+        own_motion[index] = {(next() - 0.5f) * 40.f, (next() - 0.5f) * 40.f, next() - 0.5f, 5.f};
+        const std::array<float, 8> stamps = {static_cast<float>(STAMP), 0.f, static_cast<float>(STAMP), static_cast<float>(STAMP) - 1.f,
+                                             static_cast<float>(STAMP), PAIR_MIRRORED, static_cast<float>(STAMP), 0.f};
+        seen_motion[index] = {(next() - 0.5f) * 40.f, (next() - 0.5f) * 40.f, next() - 0.5f, stamps[static_cast<size_t>(next() * 8.f)]};
+        const Vec3 to_camera = (positions[index][3] > 0.f) ? Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]})) : Vec3{0.f, 1.f, 0.f};
+        const Vec3 normal = around(to_camera, 0.7f);
+        seen_normal[index] = {normal.x, normal.y, normal.z, ROUGHNESS[static_cast<size_t>(next() * static_cast<float>(ROUGHNESS.size()))]};
+        const Vec3 light = (index % 7 == 0) ? Scale(normal, -1.f) : around(normal, 0.95f);
+        Vec3 folded = Scale(light, 1.f / (std::abs(light.x) + std::abs(light.y) + std::abs(light.z)));
+        if (folded.z < 0.f) folded = {std::copysign(1.f - std::abs(folded.y), folded.x), std::copysign(1.f - std::abs(folded.x), folded.y), folded.z};
+        seen_light[index] = (index % 11 == 0) ? 0u : ((static_cast<uint32_t>(std::lround(folded.x * 32767.f)) & 0xFFFFu) | (static_cast<uint32_t>(std::lround(folded.y * 32767.f)) << 16));
+        const auto colour = [&]() { return static_cast<uint32_t>(next() * 2047.f) | (static_cast<uint32_t>(next() * 2047.f) << 11) | (static_cast<uint32_t>(next() * 1023.f) << 22); };
+        seen_matte[index] = (index % 10 == 0) ? 0u : colour();
+        seen_f0[index] = (index % 8 == 0) ? 0u : colour();  // 0: the mirror's own
+        const bool metal = next() < 0.4f;
+        own_colour[index] = metal ? std::array<uint8_t, 4>{} : std::array<uint8_t, 4>{static_cast<uint8_t>(next() * 255.f), static_cast<uint8_t>(next() * 255.f), static_cast<uint8_t>(next() * 255.f), 0};
+        seen_way[index] = 0.25f + (next() * 60.f);
+      }
+    });
+    bool mirrors = false;  // this case's
+    const auto mirrored = [&](size_t index) { return mirrors && positions[index][3] > 0.f && seen_motion[index][3] == static_cast<float>(STAMP); };
     const auto torch = [&](size_t index, size_t channel) { return half_of(torch_raw[index][channel]); };
     const auto shine = [&](size_t index, size_t channel) { return half_of(shine_raw[index][channel]); };
     const auto path_light = [&](size_t index) {
@@ -1374,6 +1422,76 @@ int main(int argc, char** argv) {
       const uint32_t model = surfaces[index][3];
       if ((flags & TORCHES) != 0 && model != 0) return std::max(0.01f, (model == 3) ? texel(1, 3) : (texel(1, 3) * texel(2, channel)));
       return std::max(0.01f, std::pow(static_cast<float>(f0[index][channel]) / 255.f, 2.2f));
+    };
+    const auto unpacked = [](uint32_t word) {
+      return std::array<double, 3>{static_cast<double>(word & 2047u) / 2047.0, static_cast<double>((word >> 11) & 2047u) / 2047.0, static_cast<double>(word >> 22) / 1023.0};
+    };
+    // A mirrored pixel's light, over the seen surface's two colours [NV: RTXDI FullSample fdbd9b3 PT/FinalShading.hlsl:118-175]; the torches' and the
+    // paths' matte light apart.
+    struct Seen {
+      std::array<double, 3> matte_colour, f0, torch, paths, shine, shine_paths;
+      bool tie;  // a colour so near the middle between two of its steps that a float may take the other
+    };
+    const auto seen_at = [&](size_t index, uint32_t flags, float strength) {
+      Seen seen = {};
+      std::array<double, 3> own_matte = {}, own_f0 = {};
+      for (size_t channel = 0; channel < 3; ++channel) {
+        own_matte[channel] = own_colour[index][channel] / 255.0;
+        own_f0[channel] = std::pow(f0[index][channel] / 255.0, 2.2);
+      }
+      const bool metal = own_matte == std::array<double, 3>{};
+      const double metalness = metal ? 1.0 : std::clamp(1.0417 * ((own_f0[0] * 0.299) + (own_f0[1] * 0.587) + (own_f0[2] * 0.114) - 0.04), 0.0, 1.0);
+      constexpr std::array<double, 3> STEPS = {2047.0, 2047.0, 1023.0};
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double matte = std::lerp(own_matte[channel], unpacked(seen_matte[index])[channel], metalness);
+        const double shining = std::max((seen_f0[index] != 0u) ? unpacked(seen_f0[index])[channel] : own_f0[channel], 0.01);
+        seen.matte_colour[channel] = std::floor((matte * STEPS[channel]) + 0.5) / STEPS[channel];
+        seen.f0[channel] = std::floor((shining * STEPS[channel]) + 0.5) / STEPS[channel];
+        for (const double colour : {matte, shining}) seen.tie = seen.tie || std::abs((colour * STEPS[channel]) - std::floor(colour * STEPS[channel]) - 0.5) < 1e-3;
+      }
+      std::array<double, 3> share = {};
+      if (seen_light[index] != 0u) {
+        const double x = static_cast<int16_t>(seen_light[index] & 0xFFFFu) / 32767.0;
+        const double y = static_cast<int16_t>(seen_light[index] >> 16) / 32767.0;
+        std::array<double, 3> light = {x, y, 1.0 - std::abs(x) - std::abs(y)};
+        if (light[2] < 0.0) light = {(1.0 - std::abs(y)) * ((x >= 0.0) ? 1.0 : -1.0), (1.0 - std::abs(x)) * ((y >= 0.0) ? 1.0 : -1.0), light[2]};
+        std::array<double, 3> view = {double{camera.x} - positions[index][0], double{camera.y} - positions[index][1], double{camera.z} - positions[index][2]};
+        std::array<double, 3> normal = {seen_normal[index][0], seen_normal[index][1], seen_normal[index][2]};
+        const auto dot = [](const std::array<double, 3>& a, const std::array<double, 3>& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); };
+        const auto unit = [&](std::array<double, 3>* way) {
+          const double length = std::sqrt(dot(*way, *way));
+          for (double& part : *way) part /= length;
+        };
+        unit(&light);
+        unit(&view);
+        unit(&normal);
+        std::array<double, 3> facet = {view[0] + light[0], view[1] + light[1], view[2] + light[2]};
+        unit(&facet);
+        const double v = dot(view, normal), l = dot(light, normal), n = dot(facet, normal);
+        const double alpha = std::pow(std::max<double>(seen_normal[index][3], 0.03), 2.0);
+        const auto masking = [&](double cosine) { return 0.5 * (std::sqrt(1.0 + (alpha * alpha * (1.0 - (cosine * cosine)) / (cosine * cosine))) - 1.0); };
+        const double spread = (n * n * ((alpha * alpha) - 1.0)) + 1.0;
+        const double facets = alpha * alpha / (spread * spread * 3.14159265358979);
+        const double edge = std::min(50.0 * seen.f0[1], 1.0);
+        for (size_t channel = 0; channel < 3 && l > 0.0; ++channel) {
+          const double f = seen.f0[channel];
+          const double matte = seen.matte_colour[channel] * l / 3.14159265358979;
+          const double shining = (1.0 + (f * std::lerp(0.2 * alpha, (0.32 * alpha) + (1.94 * alpha * alpha), v))) * (f + ((edge - f) * std::pow(1.0 - dot(view, facet), 5.0))) * facets
+                                 / (1.0 + masking(v) + masking(l)) * 0.25 / v;
+          share[channel] = matte / (matte + shining);
+        }
+      }
+      const std::array<float, 3> paths = path_light(index);
+      for (uint32_t channel = 0; channel < 3; ++channel) {
+        const double met = std::isfinite(half_of(reflection_raw[index][channel])) ? std::max(half_of(reflection_raw[index][channel]), 0.f) : 0.0;
+        const double per_matte = (seen.matte_colour[channel] > 0.0) ? 1.0 / seen.matte_colour[channel] : 0.0;
+        const bool torches = (flags & (TORCHES | ADD)) == (TORCHES | ADD);
+        seen.torch[channel] = torches ? torch(index, channel) * own_matte[channel] * per_matte : 0.0;
+        seen.paths[channel] = (((flags & PATHS) != 0) ? paths[channel] * strength * own_matte[channel] * per_matte : 0.0) + (met * share[channel] * per_matte);
+        seen.shine[channel] = ((torches ? shine(index, channel) * shine_colour(index, flags, channel) : 0.0) + (met * (1.0 - share[channel]))) / seen.f0[channel];
+        seen.shine_paths[channel] = met;
+      }
+      return seen;
     };
     // The shine a front of these flags hands on, without its colour.
     const auto shine_of = [&](size_t index, uint32_t flags) {
@@ -1404,25 +1522,54 @@ int main(int argc, char** argv) {
       Result result;
       std::vector<Half4> diffuse, specular;
       ComPtr<ID3D12Resource> diffuse_texture, specular_texture;
+      // With MIRRORS: the motion for NRD, the two colours.
+      std::vector<std::array<float, 4>> motion;
+      std::vector<uint32_t> matte_colour, shine_colour;
+      std::array<ComPtr<ID3D12Resource>, 3> mirrors;
     };
     const auto front = [&](uint32_t flags, float strength, float a, bool apart, Front* out) {
-      pair_flags = flags;
+      mirrors = (flags & MIRRORS) != 0;
+      pair_flags = flags | (mirrors ? (STAMP << PAIR_STAMP_SHIFT) : 0u);
       pair_strength = strength;
+      std::map<std::string, ID3D12Resource*> behind;
+      std::vector<ComPtr<ID3D12Resource>> kept_alive;
+      if (mirrors) {
+        const auto give = [&](const char* name, DXGI_FORMAT format, void* texels, uint32_t texel_size) {
+          kept_alive.push_back(filled(format, texels, texel_size));
+          behind[name] = kept_alive.back().Get();
+          return kept_alive.back();
+        };
+        out->mirrors = {give("pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT, seen_motion.data(), 16), give("pt_psr_albedo", DXGI_FORMAT_R32_UINT, seen_matte.data(), 4),
+                        give("pt_psr_specular", DXGI_FORMAT_R32_UINT, seen_f0.data(), 4)};
+        give("pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT, seen_normal.data(), 16);
+        give("pt_psr_light", DXGI_FORMAT_R32_UINT, seen_light.data(), 4);
+        give("mirrored_way", DXGI_FORMAT_R32_FLOAT, seen_way.data(), 4);
+        give("guide_albedo", DXGI_FORMAT_R8G8B8A8_UNORM, own_colour.data(), 4);
+        give("render_motion", DXGI_FORMAT_R32G32B32A32_FLOAT, own_motion.data(), 16);
+      }
       const ComPtr<ID3D12Resource> torch_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, torch_raw.data(), 8);
       const ComPtr<ID3D12Resource> shine_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, shine_raw.data(), 8);
       const ComPtr<ID3D12Resource> paths_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, paths_raw.data(), 8);
       if (!execute()) return false;
       out->diffuse_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : torch_texture;
       out->specular_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : shine_texture;
-      out->result = run(apart ? pair_apart : std::vector<std::wstring>{L"NRD_FRONT_PAIR"}, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
+      std::map<std::string, ID3D12Resource*> inputs = {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
                                   {"guide_roughness", lane_rough_texture.Get()}, {"bounce", paths_texture.Get()}, {"light_surface", surface_texture.Get()},
                                   {"specular_f0_guide", f0_texture.Get()}, {"reflection", raw_reflection_texture.Get()},
                                   {"hit_distance", ((flags & COMPRESSED) != 0) ? compressed_texture.Get() : metres_texture.Get()}, {"pair_diffuse", torch_texture.Get()}, {"pair_specular", shine_texture.Get()},
-                                  {"pair_out_diffuse", out->diffuse_texture.Get()}, {"pair_out_specular", out->specular_texture.Get()}},
-                        Signal::COLOUR, true, 0u, L"rt_nrd_front.hlsl", a);
+                                  {"pair_out_diffuse", out->diffuse_texture.Get()}, {"pair_out_specular", out->specular_texture.Get()}};
+      inputs.insert(behind.begin(), behind.end());
+      out->result = run(apart ? pair_apart : std::vector<std::wstring>{L"NRD_FRONT_PAIR"}, inputs, Signal::COLOUR, true, 0u, L"rt_nrd_front.hlsl", a);
       out->diffuse.resize(WIDTH * HEIGHT);
       out->specular.resize(WIDTH * HEIGHT);
-      const bool read = out->result.ran && copy(out->diffuse_texture.Get(), out->diffuse.data(), 8, false) && copy(out->specular_texture.Get(), out->specular.data(), 8, false);
+      bool read = out->result.ran && copy(out->diffuse_texture.Get(), out->diffuse.data(), 8, false) && copy(out->specular_texture.Get(), out->specular.data(), 8, false);
+      if (read && mirrors) {
+        out->motion.resize(WIDTH * HEIGHT);
+        out->matte_colour.resize(WIDTH * HEIGHT);
+        out->shine_colour.resize(WIDTH * HEIGHT);
+        read = copy(out->mirrors[0].Get(), out->motion.data(), 16, false) && copy(out->mirrors[1].Get(), out->matte_colour.data(), 4, false)
+               && copy(out->mirrors[2].Get(), out->shine_colour.data(), 4, false);
+      }
       if (read && apart) {
         std::vector<Half4> kept(WIDTH * HEIGHT);
         if (!copy(torch_texture.Get(), kept.data(), 8, false)) return false;
@@ -1443,9 +1590,11 @@ int main(int argc, char** argv) {
       }
       return light;
     };
+    // As deep as what the denoiser hears of there lies: behind a mirror on along the same line.
+    const auto depth_at = [&](size_t index) { return mirrored(index) ? view_z[index] * (1.f + (seen_way[index] / positions[index][3])) : view_z[index]; };
     const auto normalized = [&](size_t index, float distance_metres, float a, float roughness) {
       const float lobe = (1.f - std::exp2(-200.f * roughness * roughness)) * std::sqrt(roughness);
-      return (distance_metres > 0.f) ? 2.f * distance_metres / (distance_metres + ((a + (0.1f * view_z[index])) * (20.f + ((1.f - 20.f) * lobe)))) : 0.f;
+      return (distance_metres > 0.f) ? 2.f * distance_metres / (distance_metres + ((a + (0.1f * depth_at(index))) * (20.f + ((1.f - 20.f) * lobe)))) : 0.f;
     };
     struct Case {
       const char* name;
@@ -1454,7 +1603,7 @@ int main(int argc, char** argv) {
       float a;
       bool apart;
     };
-    const std::array<Case, 20> cases = {{
+    const std::array<Case, 23> cases = {{
         {"both", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"both_half", TORCHES | PATHS | GUIDES | ADD | PACK, 0.5f, 60.f, false},
         {"both_four", TORCHES | PATHS | GUIDES | ADD | PACK, 4.f, 3.f, false},
@@ -1475,6 +1624,9 @@ int main(int argc, char** argv) {
         {"paths_shine_compressed", PATHS | PATHS_SHINE | GUIDES | ADD | PACK | COMPRESSED, 1.f, 3.f, false},
         {"no_pack_compressed", TORCHES | PATHS | GUIDES | ADD | COMPRESSED, 0.5f, 3.f, false},
         {"squared_lobe", TORCHES | PATHS | GUIDES | ADD | PACK | SQUARED_LOBE, 1.f, 3.f, false},
+        {"mirrors", TORCHES | PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 0.5f, 3.f, false},
+        {"mirrors_alone", PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"mirrors_apart", TORCHES | PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 1.f, 60.f, true},
     }};
     // The linear roughness of the game's highlight on all but skin, at each gloss byte: its spread as the shader itself works it out
     // (tw_point_light.hlsli lobe_sigma, by the constants of the game's HDR) with that of the light's half degree in it (a flat piece of
@@ -1500,6 +1652,7 @@ int main(int argc, char** argv) {
       const bool torch_lobe = (one.flags & (TORCHES | PATHS_SHINE)) == TORCHES;  // beside the paths' shine the guides'
       const auto told_roughness = [&](size_t index) {
         const bool squared = (one.flags & SQUARED_LOBE) != 0;
+        if (mirrored(index)) return std::max(seen_normal[index][3], squared ? 0.04f : 0.08f);
         // Never under the lobes' narrowest (rr_specular.hlsli ReflectAlphaOf).
         if (!torch_lobe) return guides ? std::max(lane_rough[index], squared ? 0.04f : 0.08f) : 1.f;
         const float gloss = static_cast<float>(surfaces[index][0] >> 24) / 255.f;
@@ -1516,23 +1669,37 @@ int main(int argc, char** argv) {
       };
       const bool added = (one.flags & (TORCHES | ADD)) == (TORCHES | ADD);
       // No base colour (the paths' w 0): metal's id; and with nothing beside the paths beyond NRD's range, light 0.
-      const auto uncoloured = [&](size_t index) { return pack && (one.flags & PATHS) != 0 && positions[index][3] > 0.f && index % 23 == 0; };
+      const auto uncoloured = [&](size_t index) { return pack && (one.flags & PATHS) != 0 && positions[index][3] > 0.f && index % 23 == 0 && !mirrored(index); };
       const auto there = [&](size_t index) { return positions[index][3] > 0.f && !(uncoloured(index) && (one.flags & (TORCHES | PATHS_SHINE)) == 0); };
-      const auto same_light = [&](const Half4& found, const std::array<float, 3>& light) {
+      const auto same_light = [&](const Half4& found, const std::array<float, 3>& light, float room = 0.f) {
         const std::array<float, 3> packed = {(light[0] * 0.25f) + (light[1] * 0.5f) + (light[2] * 0.25f), (light[0] - light[2]) * 0.5f,
                                              (light[1] * 0.5f) - ((light[0] + light[2]) * 0.25f)};
         bool same = true;
         for (size_t channel = 0; channel < 3; ++channel) {
           const float expected = pack ? packed[channel] : light[channel];
-          same = same && std::abs(half_of(found[channel]) - expected) <= (2.f * half_step(expected)) + (1e-6f * std::max({light[0], light[1], light[2]}));
+          same = same && std::abs(half_of(found[channel]) - expected) <= (2.f * half_step(expected)) + (1e-6f * std::max({light[0], light[1], light[2]})) + room;
         }
         return same;
       };
+      // What 0.004 of the paths' shine is over a mirrored pixel's colours, and float's own rounding of the rest.
+      const auto seen_same = [&](const Half4& found, const Seen& seen, bool matte) {
+        if (seen.tie) return true;  // the colour's own row judges it, the finish's all the light
+        std::array<float, 3> light = {};
+        float room = 0.f;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          light[channel] = static_cast<float>(matte ? seen.torch[channel] + seen.paths[channel] : seen.shine[channel]);
+          const double colour = (matte ? seen.matte_colour : seen.f0)[channel];
+          if (colour > 0.0) room = std::max(room, static_cast<float>(0.004 * seen.shine_paths[channel] / colour) + (light[channel] * 1e-5f));
+        }
+        return same_light(found, light, room);
+      };
       expect(row + ".matte", [&](size_t index) {
+        if (mirrored(index)) return !seen_same(made.diffuse[index], seen_at(index, one.flags, one.strength), true);
         const std::array<float, 3> light = there(index) ? matte_of(index, one.flags, one.strength) : std::array<float, 3>{};
         return !same_light(made.diffuse[index], light);
       });
       expect(row + ".shine", [&](size_t index) {
+        if (mirrored(index)) return !seen_same(made.specular[index], seen_at(index, one.flags, one.strength), false);
         return !same_light(made.specular[index], (positions[index][3] > 0.f) ? shine_of(index, one.flags) : std::array<float, 3>{});
       });
       expect(row + ".matte_distance", [&](size_t index) {
@@ -1546,9 +1713,16 @@ int main(int argc, char** argv) {
         const float paths_hit = normalized(index, paths_metres, one.a, 1.f);
         float expected = std::max(near_torch, paths_hit);  // one of them 0: the other
         if (near_torch > 0.f && paths_hit > 0.f) {
-          const float torch_light = luminance({torch(index, 0), torch(index, 1), torch(index, 2)});
-          const float all_light = torch_light + (((one.flags & PATHS) != 0) ? luminance(path_light(index)) * one.strength : 0.f);
+          float torch_light = luminance({torch(index, 0), torch(index, 1), torch(index, 2)});
+          float all_light = torch_light + (((one.flags & PATHS) != 0) ? luminance(path_light(index)) * one.strength : 0.f);
+          if (mirrored(index)) {
+            const Seen seen = seen_at(index, one.flags, one.strength);
+            const auto single = [](const std::array<double, 3>& light) { return std::array<float, 3>{static_cast<float>(light[0]), static_cast<float>(light[1]), static_cast<float>(light[2])}; };
+            torch_light = luminance(single(seen.torch));
+            all_light = torch_light + luminance(single(seen.paths));
+          }
           expected = std::lerp(paths_hit, near_torch, std::min(torch_light / std::max(all_light, 1e-6f), 0.5f));
+          if (mirrored(index)) return !(std::abs(found - expected) <= 1e-3f + (0.01f * std::abs(near_torch - paths_hit)));  // the share's own room
         }
         return !(std::abs(found - expected) <= 1e-3f);
       });
@@ -1569,10 +1743,31 @@ int main(int argc, char** argv) {
         continue;
       }
       expect(row + ".view_z", [&](size_t index) {
-        const float expected = there(index) ? view_z[index] : SKY_VIEW_Z;
+        const float expected = there(index) ? depth_at(index) : SKY_VIEW_Z;
         return !(std::abs(made.result.view_z[index] - expected) <= 2e-5f * expected);
       });
-      expect_normal(row + ".normal", made.result.normal_roughness, guides, false, false, uncoloured);
+      expect_normal(row + ".normal", made.result.normal_roughness, guides, false, false, [&](size_t index) { return uncoloured(index) || mirrored(index); });
+      if (mirrors) {
+        expect(row + ".seen_normal", [&](size_t index) {
+          const std::array<float, 4> found = decoded(made.result.normal_roughness[index]);
+          return mirrored(index) && !(Dot({found[0], found[1], found[2]}, {seen_normal[index][0], seen_normal[index][1], seen_normal[index][2]}) >= 0.9999f
+                                      && (made.result.normal_roughness[index] >> 30) == 0u);
+        });
+        expect(row + ".motion", [&](size_t index) {
+          if (positions[index][3] <= 0.f) return made.motion[index] != seen_motion[index];
+          const std::array<float, 4>& from = mirrored(index) ? seen_motion[index] : own_motion[index];
+          return made.motion[index] != std::array<float, 4>{from[0], from[1], from[2], mirrored(index) ? PAIR_MIRRORED : 0.f};
+        });
+        expect(row + ".colours", [&](size_t index) {
+          if (!mirrored(index)) return made.matte_colour[index] != seen_matte[index] || made.shine_colour[index] != seen_f0[index];
+          const Seen seen = seen_at(index, one.flags, one.strength);
+          const std::array<double, 3> matte = unpacked(made.matte_colour[index]), f0_found = unpacked(made.shine_colour[index]);
+          const double room = seen.tie ? 1.01 / 1023.0 : 1e-9;
+          bool same = true;
+          for (size_t channel = 0; channel < 3; ++channel) same = same && std::abs(matte[channel] - seen.matte_colour[channel]) < room && std::abs(f0_found[channel] - seen.f0[channel]) < room;
+          return !same;
+        });
+      }
       expect(row + ".colourless_id", [&](size_t index) { return uncoloured(index) && (made.result.normal_roughness[index] >> 30) != (there(index) ? 1u : 0u); });
       expect(row + ".roughness", [&](size_t index) {
         const float expected = there(index) ? told_roughness(index) : 1.f;
@@ -1598,8 +1793,8 @@ int main(int argc, char** argv) {
 
     // The finish over the front's own output. The few texels of the test's plane past the front's mark of the sky (1e7, up to 5e7 m
     // at its horizon; NRD's own range ends at 1e6; no game's far plane) are its sky.
-    const auto finished = [&](size_t index) { return positions[index][3] > 0.f && view_z[index] < 1e7f; };
-    const std::array<Case, 9> finishes = {{
+    const auto finished = [&](size_t index) { return positions[index][3] > 0.f && depth_at(index) < 1e7f; };
+    const std::array<Case, 12> finishes = {{
         {"torches", TORCHES | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"torches_r11g11b10", TORCHES | GUIDES | ADD | PACK | R11G11B10, 1.f, 3.f, false},
         {"paths_half", PATHS | GUIDES | ADD | PACK, 0.5f, 3.f, false},
@@ -1609,6 +1804,9 @@ int main(int argc, char** argv) {
         {"both_four_r11g11b10", TORCHES | PATHS | GUIDES | ADD | PACK | R11G11B10, 4.f, 3.f, false},
         {"both_shine", TORCHES | PATHS | PATHS_SHINE | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"both_shine_r11g11b10", TORCHES | PATHS | PATHS_SHINE | GUIDES | ADD | PACK | R11G11B10, 0.5f, 3.f, false},
+        {"mirrors", TORCHES | PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 0.5f, 3.f, false},
+        {"mirrors_alone", PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"mirrors_r11g11b10", TORCHES | PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK | R11G11B10, 1.f, 3.f, false},
     }};
     for (const Case& one : finishes) {
       const std::string row = std::string("PAIR_FINISH.") + one.name;
@@ -1631,10 +1829,11 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> reflected_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, reflected.data(), 8);
       const ComPtr<ID3D12Resource> depth_texture = filled(DXGI_FORMAT_R32_FLOAT, made.result.view_z.data(), 4);
       CHECK(execute());
-      const Result done = run({L"NRD_FINISH_PAIR"}, {{"denoised", made.diffuse_texture.Get()}, {"denoised_shine", made.specular_texture.Get()}, {"view_z", depth_texture.Get()},
-                                                     {"light_surface", surface_texture.Get()}, {"positions", positions_texture.Get()}, {"bounce", bounced_texture.Get()},
-                                                     {"torch_light", light_texture.Get()}, {"specular_f0_guide", f0_texture.Get()}, {"reflection", reflected_texture.Get()}},
-                              Signal::COLOUR, true, 0u, L"rt_nrd_finish.hlsl");
+      std::map<std::string, ID3D12Resource*> inputs = {{"denoised", made.diffuse_texture.Get()}, {"denoised_shine", made.specular_texture.Get()}, {"view_z", depth_texture.Get()},
+                                                       {"light_surface", surface_texture.Get()}, {"positions", positions_texture.Get()}, {"bounce", bounced_texture.Get()},
+                                                       {"torch_light", light_texture.Get()}, {"specular_f0_guide", f0_texture.Get()}, {"reflection", reflected_texture.Get()}};
+      if (mirrors) inputs.insert({{"mirrored_motion", made.mirrors[0].Get()}, {"seen_matte_colour", made.mirrors[1].Get()}, {"seen_shine_colour", made.mirrors[2].Get()}});
+      const Result done = run({L"NRD_FINISH_PAIR"}, inputs, Signal::COLOUR, true, 0u, L"rt_nrd_finish.hlsl");
       CHECK(done.ran && copy(bounced_texture.Get(), bounced.data(), 8, false) && copy(reflected_texture.Get(), reflected.data(), 8, false)
             && copy(light_texture.Get(), in_11_bits ? static_cast<void*>(light_small.data()) : static_cast<void*>(light.data()), in_11_bits ? 4 : 8, false));
       staging.clear();
@@ -1667,6 +1866,20 @@ int main(int argc, char** argv) {
       // The sum with its colour back in the paths' own place, at every pixel, of the game's light models or none; else that texture stays.
       expect(row + ".reflection", [&](size_t index) {
         if ((one.flags & PATHS_SHINE) == 0 || !finished(index)) return std::memcmp(reflected[index].data(), reflection_raw[index].data(), 8) != 0;
+        if (mirrored(index)) {  // all of its light, whatever the split
+          const Seen seen = seen_at(index, one.flags, one.strength);
+          std::array<double, 3> matte = {};
+          for (size_t channel = 0; channel < 3; ++channel) matte[channel] = seen.torch[channel] + seen.paths[channel];
+          const float matte_step = half_step(static_cast<float>(std::ranges::max(matte)));
+          const float shine_step = half_step(static_cast<float>(std::ranges::max(seen.shine)));
+          bool same = half_of(reflected[index][3]) == 2.f;
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const double all = (matte[channel] * seen.matte_colour[channel]) + (seen.shine[channel] * seen.f0[channel]);
+            const double packing = 4.0 * ((matte_step * seen.matte_colour[channel]) + (shine_step * seen.f0[channel]));
+            same = same && std::abs(half_of(reflected[index][channel]) - all) <= half_step(static_cast<float>(all)) + packing + (all * 1e-5);
+          }
+          return !same;
+        }
         const std::array<float, 3> light = shine_of(index, one.flags);
         const float brightest = std::max({light[0], light[1], light[2]});
         bool same = half_of(reflected[index][3]) == 2.f;
@@ -1678,6 +1891,7 @@ int main(int argc, char** argv) {
       });
       expect(row + ".bounce", [&](size_t index) {
         if ((one.flags & PATHS) == 0 || !finished(index) || left_out(index)) return std::memcmp(bounced[index].data(), paths_raw[index].data(), 6) != 0;
+        if (mirrored(index)) return half_of(bounced[index][0]) != 0.f || half_of(bounced[index][1]) != 0.f || half_of(bounced[index][2]) != 0.f;
         const std::array<float, 3> matte = matte_of(index, one.flags, one.strength);
         const float brightest = std::max({matte[0], matte[1], matte[2]}) / one.strength;
         bool same = true;
@@ -1687,7 +1901,7 @@ int main(int argc, char** argv) {
       expect(row + ".bounce_w", [&](size_t index) {
         const float was = half_of(paths_raw[index][3]);
         const float found = half_of(bounced[index][3]);
-        if ((one.flags & (TORCHES | PATHS)) != (TORCHES | PATHS) || !finished(index) || was != 0.f) return found != was;
+        if ((one.flags & (TORCHES | PATHS)) != (TORCHES | PATHS) || !finished(index) || was != 0.f || mirrored(index)) return found != was;
         return !(std::abs(found - std::min(positions[index][3], FAR_AWAY)) <= half_step(std::min(positions[index][3], FAR_AWAY)));
       });
     }

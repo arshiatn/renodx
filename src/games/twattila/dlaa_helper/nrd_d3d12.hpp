@@ -506,12 +506,14 @@ class Nrd12 {
   // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
   // caller leaves PAIR_PATHS out and the torches come finished in `light`). `parts` (NRD_FINISH_PARTS, MakePartsFinish; the torches alone): the
   // matte light into `bounce`, the shine into `light`, both as `light_format`. With PAIR_PATHS_SHINE (null without): t5 `specular_f0`
-  // (R8G8B8A8_UNORM), readable now, and u2 `reflection` (R16G16B16A16_FLOAT), a UAV now, which gets the shine.
+  // (R8G8B8A8_UNORM), readable now, and u2 `reflection` (R16G16B16A16_FLOAT), a UAV now, which gets the shine. With PAIR_MIRRORS (null without): t6 to
+  // t8 `mirrors`, the mirrors' motion and two colours as the front left them (R32G32B32A32_FLOAT, R32_UINT twice), readable now.
   void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
                   const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
                   uint32_t width, uint32_t height, float strength, uint32_t flags, bool parts = false, ID3D12Resource* specular_f0 = nullptr,
-                  ID3D12Resource* reflection = nullptr) {
-    assert(srv_count_ >= 6 && uav_count_ >= 3 && ((flags & PAIR_PATHS) == 0 || strength > 0.f) && (!parts || (finish_parts_ && (flags & PAIR_PATHS) == 0)));
+                  ID3D12Resource* reflection = nullptr, const std::array<ID3D12Resource*, 3>& mirrors = {}) {
+    assert(srv_count_ >= 9 && uav_count_ >= 3 && ((flags & PAIR_PATHS) == 0 || strength > 0.f) && (!parts || (finish_parts_ && (flags & PAIR_PATHS) == 0)));
+    assert((flags & PAIR_MIRRORS) == 0 || ((flags & PAIR_PATHS_SHINE) != 0 && std::ranges::count(mirrors, nullptr) == 0));
     assert((flags & PAIR_PATHS_SHINE) == 0 || ((flags & PAIR_PATHS) != 0 && specular_f0 != nullptr && reflection != nullptr));
     if (!ran) BindWithoutRun(list, slot);
     const UINT table = TableStart();
@@ -528,6 +530,11 @@ class Nrd12 {
     const D3D12_SHADER_RESOURCE_VIEW_DESC f0_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
     device_->CreateShaderResourceView(specular_f0, &f0_view, Cpu(table + 5));
+    for (UINT plane = 0; plane < mirrors.size(); ++plane) {
+      const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = (plane == 0) ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+      device_->CreateShaderResourceView(mirrors[plane], &view, Cpu(table + 6 + plane));
+    }
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     const D3D12_UNORDERED_ACCESS_VIEW_DESC reflection_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(reflection, nullptr, &reflection_view, Cpu(table + srv_count_ + 2));

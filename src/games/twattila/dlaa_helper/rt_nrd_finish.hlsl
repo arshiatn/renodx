@@ -40,6 +40,10 @@ RWTexture2D<float4> bounce : register(u0);
 RWTexture2D<float4> torch_light : register(u1);  // the addon's rt_di_light[0]
 Texture2D<unorm float4> specular_f0_guide : register(t5);  // as the front's, with PAIR_PATHS_SHINE
 RWTexture2D<float4> reflection : register(u2);             // written with PAIR_PATHS_SHINE: the shine, 2 (it has its colour: RT_REFLECTION_MATERIAL)
+// With PAIR_MIRRORS, as the front left them.
+Texture2D<float4> mirrored_motion : register(t6);
+Texture2D<uint> seen_matte_colour : register(t7);
+Texture2D<uint> seen_shine_colour : register(t8);
 #endif
 cbuffer Pair : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
   uint2 pair_size;
@@ -74,6 +78,14 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 matte = REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb;
   TwPointLightSurface surface = (TwPointLightSurface)0;
   if (torches) surface = DiLightSurface(light_surface[id.xy], positions[id.xy].xyz);
+  if ((pair_flags & PAIR_MIRRORS) != 0u && mirrored_motion[id.xy].w == PAIR_MIRRORED) {
+    // Both parts of what a mirror shows, finished; the bounce would get the mirror's own colour and the Strength, so nothing there.
+    const float3 seen = (matte * PairSeenColour(seen_matte_colour[id.xy])) + (REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * PairSeenColour(seen_shine_colour[id.xy]));
+    reflection[id.xy] = float4(DiRounded(DiKept(seen), false), 2.f);
+    bounce[id.xy] = float4(0.f, 0.f, 0.f, bounce[id.xy].w);
+    if (torches) torch_light[id.xy] = 0.f;
+    return;
+  }
   if ((pair_flags & PAIR_PATHS_SHINE) != 0u) {
     const float3 shine = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * PairShineColour(torches, surface, specular_f0_guide[id.xy].rgb);
     reflection[id.xy] = float4(DiRounded(DiKept(shine), false), 2.f);
