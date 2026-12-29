@@ -36,14 +36,39 @@
 //    the rays alone, over NVIDIA's chain and over AMD's picture: our shader, t47 the rays' light, t48 the material, b10's four words
 //    {the water's rays, the rays' form, the chain's kind, its last level}; without either: the draw untouched; after each draw and
 //    a frame later the game's own bindings, and none of the rays' views held.
+// The game's haze between a surface and what its ray met (R-2893: ssr_haze.hlsli, battle_fog.hpp), on a mirror floor before a wall 60 m away in
+// a light of 1, the truth in doubles from the exact mirror (haze.hpp, whose first lines name NVIDIA's rooms looked at):
+// F1 the light with the haze over the light without = what the haze leaves + its own, in every channel within 0.4 % (half size 0.8 %) on
+//    99.9 % of at least 100,000 hits; full and half size, straight on and turned by 60 degrees.
+// F1b the same on a floor of roughness 0.9, whose rays weigh about 0.8: the haze's own light stands under the ray's weight too.
+// F3 every texel without a hit: the same bits with the haze and without. F4 no numbers, and numbers without the mark: the same bits everywhere.
+// F5 Fog Strength 0.5 (0.4 %) and 2 (0.8 %) as F1; 0: the same bits as without the haze.
+// F6 the haze lies on the shine at the hit too: (light + shine) x left + own, 0.4 % on 99.9 %.
+// H1 the host: a fog draw through the hook with the game's two buffers and its cube (a view from its second level on; the first is black),
+//    then the next frame's reflections: the haze within 2 % on 99.9 % of F1's hits, read from the chain's level 0; the view given to the march
+//    is an array of cubes, 1 cube, 1 level, from level 1 on; before that draw no haze. (H5: rt_scene never runs in this program.)
+// H2 a frame without a fog draw: no views, no reference of ours on the game's cube. H3 the row off: none at once; a new cube of another size: its
+//    colour at once; the device's end: no reference left.
+// H4 the fog draw leaves the game's compute shader, b0 to b2, t0, u0 and s0 and the draw's own bindings, the march the game's t0 to t9; of two fog
+//    draws in one frame the first's numbers count.
+// H6 the numbers are the weather's own (1e-5), Fog Strength exactly as handed over, another one from the next fog draw on.
+// H7 the texture refused once, and the cube's view: no haze, the reflections stand, one log line each, asked again in the 60th frame behind it.
+// Planted faults of the haze's shaders ("arm", each over its bar on more than half of the hits): the fog in front of the surface not taken off;
+// its own light left out, dimmed again, behind the ray's weight (F1b); the curve begun anew at the mirror; the sky read from the eye to the hit, in
+// the view's axes, the way turned round; WIRING: the eye's place left out; the haze before the shine (F6); the strength not used, or as a factor (F5).
+// Planted in the host (run.ps1, a second program: tests.exe .. haze_host --planted <name>), each caught by the bar in brackets: plain_cube (H1), first_level (H1),
+// eight_views (H4), every_draw (H4), kept (H2), strength (H6), asked_always (H7).
 // Must fail, each printed as "arm": P5 a shader refused once never asked for again, and asked for in every frame;
 // P11 the rays not held (the early return without a chain), their form left 0 with a chain;
 // P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection, the
 // gloss as the G-buffer holds it for the stored one (roughness 1 - w);
 // P6 the march's lengths left out from 0.25 on, 65504 without a ray at every roughness; P8 the start on the surface (over 20 %);
 // P9 the specular colour left out; P10 the game's blur alone.
-// tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time]
-// time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs).
+// tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time | haze_host [--planted <name>]]
+// time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs). haze_host: H1 to H7 alone.
+#include <embed/rt_fog_numbers.h>
+
+#include "./haze.hpp"
 #include "./pass.hpp"
 
 namespace {
@@ -61,7 +86,7 @@ struct Shine {
 
 // The add-on's march shader alone, into 32-bit textures; `shader`: ours or a changed one.
 void March(const Scene& scene, ID3D11ComputeShader* shader, bool half_size, uint32_t frame, const Surface& light, const Surface& length,
-           const Shine& shine = {}) {
+           const Shine& shine = {}, const Haze& haze = {}) {
   const auto view = scene.shot.view;
   const UINT by = half_size ? 2 : 1;
   const nv::internal::MarchSettings settings = {.view_size = view, .chain_size = {(view[0] + by - 1) / by, (view[1] + by - 1) / by},
@@ -69,7 +94,7 @@ void March(const Scene& scene, ID3D11ComputeShader* shader, bool half_size, uint
   context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
   Dispatch(shader, {scene.camera.Get(), Constants(settings).Get(), shine.lighting, shine.parameters},
            {scene.normal.srv.Get(), nv::internal::runtime.objects.pyramid.view.Get(), scene.light.srv.Get(), scene.material.srv.Get(),
-            shine.colour, shine.environment, shine.terrain, shine.stencil},
+            shine.colour, shine.environment, shine.terrain, shine.stencil, haze.numbers.Get(), haze.sky.Get()},
            {light.uav.Get(), length.uav.Get()}, settings.chain_size[0], settings.chain_size[1]);
 }
 
@@ -684,8 +709,8 @@ void TestLife() {
     for (auto* target : targets) {
       if (target != nullptr) target->Release();
     }
-    std::array<ID3D11ShaderResourceView*, 8> compute_views = {};
-    context->CSGetShaderResources(0, 8, compute_views.data());
+    std::array<ID3D11ShaderResourceView*, nv::internal::MARCH_VIEWS> compute_views = {};
+    context->CSGetShaderResources(0, nv::internal::MARCH_VIEWS, compute_views.data());
     for (auto* view : compute_views) {
       bindings = bindings && view == nullptr;
       if (view != nullptr) view->Release();
@@ -1171,6 +1196,381 @@ void TestShine() {
   }
 }
 
+const std::pair<std::string, std::string> MIRROR = {"HalfVector(to_eye, normal, max(roughness * roughness, 1e-3f), random)", "normal"};
+
+// F1 to F6 and the shaders' planted faults.
+void TestHaze() {
+  using Float4 = std::array<float, 4>;
+  const Surface light = Storage(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const Surface length = Storage(W, H, DXGI_FORMAT_R32G32_FLOAT);
+  const Surface one = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, Float4{1.f, 1.f, 1.f, 1.f});
+  const auto mirror = Compute(Compile(MARCH, "cs_5_0", {MIRROR}));
+  const auto make = [&one](float yaw, float roughness) {
+    Scene scene = MakeScene(HazeShot(yaw, roughness));
+    scene.light = one;
+    Off();
+    NewFrame();
+    DrawReflections(scene, MakePass(scene, false), false);  // the pyramid
+    Unbind();
+    return scene;
+  };
+  const auto run = [&](const Scene& scene, ID3D11ComputeShader* shader, bool half_size, const Haze& haze, const Shine& shine = {}) {
+    March(scene, shader, half_size, 0, light, length, shine, haze);
+    // The texels of the chain's size alone, row by row.
+    const auto whole = Read<Float4>(light.srv.Get());
+    if (!half_size) return whole;
+    std::vector<Float4> texels(size_t{W / 2} * (H / 2));
+    for (UINT y = 0; y < H / 2; ++y) std::copy_n(whole.begin() + static_cast<ptrdiff_t>(size_t{y} * W), W / 2, texels.begin() + static_cast<ptrdiff_t>(size_t{y} * (W / 2)));
+    return texels;
+  };
+  // `bare`: without the haze, in a light of 1: the ray's weight, and its confidence. `lit`: the light without the haze, x that weight.
+  const auto judge = [](const Scene& scene, bool half_size, float strength, double bar, const std::vector<Float4>& bare, const std::vector<Float4>& lit, const std::vector<Float4>& hazed) {
+    return JudgeHaze(scene.shot, half_size, strength, bar, [&](size_t index, const Between& haze) {
+      if (bare[index][3] <= 0.f || bare[index][0] <= 1e-3f) return -1.;
+      std::array<double, 3> got = {};
+      std::array<double, 3> truth = {};
+      for (int k = 0; k < 3; ++k) {
+        got[k] = double{hazed[index][k]} / bare[index][k];
+        truth[k] = double{lit[index][k]} / bare[index][k] * haze.left + haze.own[k];
+      }
+      return Apart(got, truth);
+    });
+  };
+  const auto say = [](const std::string& name, const HazeJudged& judged, double bar) {
+    return std::format("{}: {:.4f} % of {} hits within {:.1f} %, the middle error {:.3f} %", name, judged.Share(), judged.count, 100. * bar, 100. * judged.middle);
+  };
+  for (const float yaw : {0.f, 60.f}) {
+    const Scene scene = make(yaw, 0.f);
+    for (const bool half_size : {false, true}) {
+      const std::string where = std::format("{} size, turned by {} degrees", half_size ? "half" : "full", yaw);
+      const auto bare = run(scene, mirror.Get(), half_size, {});
+      const auto no_hit = [&bare](size_t index) { return bare[index][3] <= 0.f; };
+      const auto always = [](size_t) { return true; };
+      const auto hazed = run(scene, mirror.Get(), half_size, MakeHaze(Weather(1.f)));
+      const double bar = half_size ? 0.008 : 0.004;
+      const HazeJudged judged = judge(scene, half_size, 1.f, bar, bare, bare, hazed);
+      Bar(judged.Passes(), false, say("F1 the haze, " + where, judged, bar));
+      const size_t without = static_cast<size_t>(std::ranges::count_if(std::views::iota(size_t{0}, bare.size()), no_hit));
+      const size_t touched = DifferentTexels<Float4>(bare, hazed, no_hit);
+      Bar(touched == 0 && without > 100000, false, std::format("F3 {}: {} of {} texels without a hit changed", where, touched, without));
+      const size_t unmarked = DifferentTexels<Float4>(bare, run(scene, mirror.Get(), half_size, MakeHaze(Weather(1.f, false))), always);
+      Bar(unmarked == 0, false, std::format("F4 {}: {} texels changed by numbers without the mark", where, unmarked));
+      if (half_size) continue;
+      for (const float strength : {0.5f, 2.f}) {
+        const double strength_bar = (strength > 1.f) ? 0.008 : 0.004;
+        const HazeJudged strong = judge(scene, false, strength, strength_bar, bare, bare, run(scene, mirror.Get(), false, MakeHaze(Weather(strength))));
+        Bar(strong.Passes(), false, say(std::format("F5 Fog Strength {}, {}", strength, where), strong, strength_bar));
+      }
+      const size_t none = DifferentTexels<Float4>(bare, run(scene, mirror.Get(), false, MakeHaze(Weather(0.f))), always);
+      Bar(none == 0, false, std::format("F5 Fog Strength 0, {}: {} texels changed", where, none));
+    }
+  }
+
+  // The rest and the faults: turned, full size.
+  const Scene scene = make(60.f, 0.f);
+  const auto bare = run(scene, mirror.Get(), false, {});
+  using Files = std::map<std::string, std::string>;
+  const auto planted = [&](const char* name, const Files& files, const std::vector<std::pair<std::string, std::string>>& change = {}, float strength = 1.f) {
+    auto changes = change;
+    changes.push_back(MIRROR);
+    const auto shader = Compute(Compile(MARCH, "cs_5_0", changes, files));
+    const double bar = (strength > 1.f) ? 0.008 : 0.004;
+    const HazeJudged judged = judge(scene, false, strength, bar, bare, bare, run(scene, shader.Get(), false, MakeHaze(Weather(strength))));
+    Bar(judged.Escapes(), true, say(std::format("F{} {}", (strength == 1.f) ? 1 : 5, name), judged, bar));
+  };
+  constexpr char CURVE[] = "rt_battle_fog.hlsli";
+  constexpr char HAZE[] = "ssr_haze.hlsli";
+  const std::string sky_way = "float4(leg.x, max(leg.y, 0.f), leg.z, 0.f)";
+  planted("the fog in front not taken off", {Changed(CURVE, "/ max(1.f - front, 1.f / 1024.f)", "")});
+  planted("its own light left out", {Changed(HAZE, "light * fog.w + fog.rgb", "light * fog.w")});
+  planted("its own light dimmed again", {Changed(HAZE, "light * fog.w + fog.rgb", "(light + fog.rgb) * fog.w")});
+  planted("the curve begun anew at the mirror", {Changed(HAZE, "camera_position, start, hit,", "start, start, hit,")});
+  planted("the sky read from the eye to the hit", {Changed(CURVE, sky_way, "float4(hit.x - camera.x, max(hit.y - camera.y, 0.f), hit.z - camera.z, 0.f)")});
+  planted("the sky read in the view's axes", {Changed(CURVE, sky_way, "float4(dot(leg, view._m00_m10_m20), max(dot(leg, view._m01_m11_m21), 0.f), dot(leg, view._m02_m12_m22), 0.f)")});
+  planted("the way turned round", {Changed(CURVE, sky_way, "float4(-leg.x, max(-leg.y, 0.f), -leg.z, 0.f)")});
+  planted("WIRING: the eye's place left out", {}, {{"camera_position + mul(to_view, start), hit_place);", "mul(to_view, start), mul(to_view, hit));"}});
+  planted("the strength not used", {Changed(CURVE, "return (strength == 1.f) ? opacity :", "return true ? opacity :")}, {}, 2.f);
+  planted("the strength not used", {Changed(CURVE, "return (strength == 1.f) ? opacity :", "return true ? opacity :")}, {}, 0.5f);
+  planted("the strength as a factor", {Changed(CURVE, "1.f - pow(max(1.f - opacity, FOG_SOLID_LEFT), strength)", "saturate(opacity * strength)")}, {}, 2.f);
+  planted("the strength as a factor", {Changed(CURVE, "1.f - pow(max(1.f - opacity, FOG_SOLID_LEFT), strength)", "saturate(opacity * strength)")}, {}, 0.5f);
+
+  {
+    const Scene rough = make(60.f, 0.9f);
+    const auto weights = run(rough, mirror.Get(), false, {});
+    const auto shader_behind = Compute(Compile(MARCH, "cs_5_0", {MIRROR, {"max(light, 0.f) * weight", "max(light, 0.f) * weight + own_haze"}},
+                                               {Changed(HAZE, "  return light * fog.w + fog.rgb;", "  own_haze = fog.rgb;\n  return light * fog.w;"),
+                                                Changed(CURVE, "static const float SKY_FOG_DISTANCE", "static float3 own_haze = 0.f;\nstatic const float SKY_FOG_DISTANCE")}));
+    for (const bool behind : {false, true}) {
+      const auto hazed = run(rough, (behind ? shader_behind : mirror).Get(), false, MakeHaze(Weather(1.f)));
+      const HazeJudged judged = judge(rough, false, 1.f, 0.004, weights, weights, hazed);
+      Bar(behind ? judged.Escapes() : judged.Passes(), behind, say(behind ? "F1b its own light behind the ray's weight" : "F1b a floor of roughness 0.9", judged, 0.004));
+    }
+  }
+
+  const Surface colour = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, Float4{0.f, 0.f, 0.f, 0.3f});
+  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
+  const Pass pass = MakePass(scene, false);
+  const Shine shine = {.colour = colour.srv.Get(), .environment = cube.Get(), .terrain = white.Get(), .stencil = scene.stencil.srv.Get(), .lighting = lighting.Get(), .parameters = pass.constants.Get()};
+  const auto lit = run(scene, mirror.Get(), false, {}, shine);
+  const std::string through = "light = ThroughHaze(light, camera_position + mul(to_view, start), hit_place);";
+  const std::string picture = "float3 light = t_light.Load(int3(hit_pixel, 0)).rgb;";
+  const auto before_shine = Compute(Compile(MARCH, "cs_5_0", {MIRROR, {through, ""}, {picture, picture + "\n  " + through}}));
+  for (const bool before : {false, true}) {
+    const auto hazed = run(scene, (before ? before_shine : mirror).Get(), false, MakeHaze(Weather(1.f)), shine);
+    const HazeJudged judged = judge(scene, false, 1.f, 0.004, bare, lit, hazed);
+    Bar(before ? judged.Escapes() : judged.Passes(), before, say(before ? "F6 the haze before the shine" : "F6 the haze on the light and the shine", judged, 0.004));
+  }
+}
+
+// ID3D11Device::CreateShaderResourceView, failing for an array of cubes while `refuse_cubes`; CreateTexture2D for the fog's numbers while
+// `refuse_numbers`.
+using CreateView = HRESULT(__stdcall*)(ID3D11Device*, ID3D11Resource*, const D3D11_SHADER_RESOURCE_VIEW_DESC*, ID3D11ShaderResourceView**);
+CreateView real_create_view = nullptr;
+CreateTexture real_create_numbers = nullptr;
+bool refuse_cubes = false;
+bool refuse_numbers = false;
+int refused_fog = 0;
+HRESULT __stdcall RefusingView(ID3D11Device* self, ID3D11Resource* resource, const D3D11_SHADER_RESOURCE_VIEW_DESC* desc, ID3D11ShaderResourceView** view) {
+  if (refuse_cubes && desc != nullptr && desc->ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBEARRAY) {
+    ++refused_fog;
+    return E_OUTOFMEMORY;
+  }
+  return real_create_view(self, resource, desc, view);
+}
+HRESULT __stdcall RefusingNumbers(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
+  if (refuse_numbers && desc->Width == 16 && desc->Height == 1) {
+    ++refused_fog;
+    return E_OUTOFMEMORY;
+  }
+  return real_create_numbers(self, desc, data, texture);
+}
+
+// H1 to H7: battle_fog.hpp and the host's two views.
+void TestHazeHost() {
+  namespace fog = twattila::battle_fog;
+  using Float4 = std::array<float, 4>;
+  fog::internal::runtime.code = __rt_fog_numbers;
+  // The game's two buffers that give haze.hpp's weather (rt_fog_numbers.cs): the sun straight above, white, no HDR.
+  const auto game_buffers = [](float height_strength) {
+    std::array<Float4, 12> lighting = {};
+    lighting[0] = {0.f, 0.f, 1.f, 0.f};
+    lighting[1] = {1.f, 1.f, 1.f, 0.f};
+    const std::array<Float4, 3> numbers = {{{0.4f / 1.5f, 0.7f / 1.5f, 1.1f / 1.5f, 0.625f}, {0.96f, 0.7f, 0.f, 30.f}, {height_strength, 0.37f, 25.f, 0.f}}};
+    return std::array<ComPtr<ID3D11Buffer>, 2>{Constants(lighting), Constants(numbers)};
+  };
+  const auto buffers = game_buffers(0.45f);
+  const auto other_buffers = game_buffers(0.2f);
+  const auto game_sky = MakeSky(1);
+  const auto fog_draw = [](const std::array<ComPtr<ID3D11Buffer>, 2>& of, ID3D11ShaderResourceView* sky) {
+    const std::array<ID3D11Buffer*, 2> bound = {of[0].Get(), of[1].Get()};
+    context->PSSetConstantBuffers(1, 2, bound.data());
+    context->PSSetShaderResources(1, 1, &sky);
+    BlurContext command = {.cmd_list = &commands};
+    fog::internal::OnFogDraw(command);
+  };
+  const auto present = [](float strength, bool wanted = true) {
+    NewFrame();
+    fog::Update(wanted, strength);
+  };
+  const auto numbers_now = [] { return Read<Float4>(fog::LastFrames().numbers.Get()); };
+  const auto hazy = [] {
+    const auto views = fog::LastFrames();
+    return views.numbers && views.sky;
+  };
+
+  Scene scene = MakeScene(HazeShot(60.f, 0.f));
+  scene.light = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, Float4{1.f, 1.f, 1.f, 1.f});
+  const Pass pass = MakePass(scene, false);
+  constexpr uint32_t FRAME = 1000;  // the same rays in every frame here
+  const auto draw = [&] {
+    nv::internal::runtime.frame = FRAME;
+    const bool drawn = DrawReflections(scene, pass, false);
+    Unbind();
+    Bar(drawn, false, "H the reflections stand");
+    return Read<std::array<uint16_t, 4>>(nv::internal::runtime.objects.chain.level_views[0].Get());
+  };
+  const auto same = [](const std::vector<std::array<uint16_t, 4>>& a, const std::vector<std::array<uint16_t, 4>>& b) { return DifferentTexels(a, b, [](size_t) { return true; }) == 0; };
+
+  // H1.
+  Off();
+  fog::Update(false, 1.f);
+  const ULONG sky_before = References(game_sky.Get());
+  present(1.f, false);
+  const auto bare = draw();
+  present(1.f);
+  const bool none_yet = same(bare, draw());
+  fog_draw(buffers, game_sky.Get());
+  present(1.f);
+  const auto hazed = draw();
+  D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
+  if (const auto views = fog::LastFrames(); views.sky) views.sky->GetDesc(&desc);
+  const bool described = desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBEARRAY && desc.TextureCubeArray.NumCubes == 1 && desc.TextureCubeArray.MipLevels == 1
+                         && desc.TextureCubeArray.MostDetailedMip == 1 && desc.TextureCubeArray.First2DArrayFace == 0;
+  const HazeJudged judged = JudgeHaze(scene.shot, false, 1.f, 0.02, [&](size_t index, const Between& haze) {
+    if (bare[index][3] == 0) return -1.;
+    std::array<double, 3> got = {};
+    std::array<double, 3> truth = {};
+    for (int k = 0; k < 3; ++k) {
+      got[k] = Half(hazed[index][k]);
+      truth[k] = Half(bare[index][k]) * haze.left + haze.own[k];
+    }
+    return Apart(got, truth);
+  });
+  Bar(judged.Passes() && none_yet, false, std::format("H1 through the hooks: {:.4f} % of {} hits within 2 %, the middle error {:.3f} %; none before the first fog draw {}", judged.Share(), judged.count, 100. * judged.middle, none_yet));
+  Bar(described, false, std::format("H1 the view at t9: kind {} (an array of cubes: {}), {} cube(s), {} level(s) from {} on", static_cast<int>(desc.ViewDimension), static_cast<int>(D3D11_SRV_DIMENSION_TEXTURECUBEARRAY),
+                                    desc.TextureCubeArray.NumCubes, desc.TextureCubeArray.MipLevels, desc.TextureCubeArray.MostDetailedMip));
+
+  // H6.
+  const auto close = [](const std::vector<Float4>& texels, const tw_haze::Fog& truth) {
+    bool good = true;
+    for (size_t texel = 0; texel < 3; ++texel) {
+      for (int k = 0; k < 4; ++k) good = good && std::abs(texels[tw_haze::FOG_TEXEL + texel][k] - truth[texel][k]) <= 1e-5f * std::max(std::abs(truth[texel][k]), 1.f);
+    }
+    return good;
+  };
+  present(2.f);
+  fog_draw(buffers, game_sky.Get());
+  present(0.5f);
+  const auto doubled = (hazy() ? numbers_now() : std::vector<Float4>(16));
+  fog_draw(buffers, game_sky.Get());
+  present(1.f);
+  const auto halved = (hazy() ? numbers_now() : std::vector<Float4>(16));
+  Bar(close(doubled, Weather(2.f)) && doubled[12][2] == 2.f && close(halved, Weather(0.5f)) && halved[12][2] == 0.5f, false,
+      std::format("H6 the numbers of the game's buffers, Fog Strength 2 stands as {}, 0.5 as {}", doubled[12][2], halved[12][2]));
+
+  // H4: what the game has bound for its compute passes and for the draw.
+  {
+    const auto dummy = Storage(4, 4, DXGI_FORMAT_R32_FLOAT);
+    std::array<Surface, nv::internal::MARCH_VIEWS> game_views;
+    for (auto& view : game_views) view = MakeSurface(4, 4, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+    const std::array<ComPtr<ID3D11Buffer>, 3> game_constants = {Constants(Float4{}), Constants(Float4{}), Constants(Float4{})};
+    const auto bind = [&] {
+      context->CSSetShader(scene_shader.Get(), nullptr, 0);
+      for (UINT slot = 0; slot < 3; ++slot) context->CSSetConstantBuffers(slot, 1, game_constants[slot].GetAddressOf());
+      for (UINT slot = 0; slot < game_views.size(); ++slot) context->CSSetShaderResources(slot, 1, game_views[slot].srv.GetAddressOf());
+      context->CSSetUnorderedAccessViews(0, 1, dummy.uav.GetAddressOf(), nullptr);
+      context->CSSetSamplers(0, 1, point_clamp.GetAddressOf());
+    };
+    const auto kept = [&] {
+      bool all = true;
+      ComPtr<ID3D11ComputeShader> shader;
+      ComPtr<ID3D11UnorderedAccessView> uav;
+      ComPtr<ID3D11SamplerState> sampler;
+      context->CSGetShader(shader.GetAddressOf(), nullptr, nullptr);
+      context->CSGetUnorderedAccessViews(0, 1, uav.GetAddressOf());
+      context->CSGetSamplers(0, 1, sampler.GetAddressOf());
+      all = shader == scene_shader && uav == dummy.uav && sampler == point_clamp;
+      for (UINT slot = 0; slot < 3; ++slot) {
+        ComPtr<ID3D11Buffer> buffer;
+        context->CSGetConstantBuffers(slot, 1, buffer.GetAddressOf());
+        all = all && buffer == game_constants[slot];
+      }
+      for (UINT slot = 0; slot < game_views.size(); ++slot) {
+        ComPtr<ID3D11ShaderResourceView> view;
+        context->CSGetShaderResources(slot, 1, view.GetAddressOf());
+        all = all && view == game_views[slot].srv;
+      }
+      return all;
+    };
+    bind();
+    fog_draw(buffers, game_sky.Get());
+    std::array<ComPtr<ID3D11Buffer>, 2> pixel_buffers;
+    ComPtr<ID3D11ShaderResourceView> pixel_sky;
+    context->PSGetConstantBuffers(1, 1, pixel_buffers[0].GetAddressOf());
+    context->PSGetConstantBuffers(2, 1, pixel_buffers[1].GetAddressOf());
+    context->PSGetShaderResources(1, 1, pixel_sky.GetAddressOf());
+    const bool draws_own = pixel_buffers == buffers && pixel_sky == game_sky;
+    const bool behind_fog = kept();
+    pixel_sky.Reset();
+    fog_draw(other_buffers, game_sky.Get());
+    present(1.f);
+    const bool first_counts = hazy() && close(numbers_now(), Weather(1.f));
+    bind();
+    nv::internal::runtime.frame = FRAME;
+    DrawReflections(scene, pass, false);
+    const bool behind_march = kept();
+    Unbind();
+    context->ClearState();
+    Bar(draws_own && behind_fog && behind_march && first_counts, false,
+        std::format("H4 the draw's own bindings back {}, the game's compute bindings behind the fog's numbers {}, behind the march {}; of two fog draws the first's numbers {}", draws_own, behind_fog, behind_march, first_counts));
+  }
+
+  // H2: this frame has no fog draw.
+  const bool there = hazy();
+  present(1.f);
+  context->ClearState();
+  context->Flush();
+  const auto left = fog::LastFrames();
+  Bar(there && !left.numbers && !left.sky && References(game_sky.Get()) == sky_before && same(bare, draw()), false,
+      std::format("H2 a frame without a fog draw: views before {}, after {}; references on the game's cube {} before, {} after", there, left.numbers || left.sky, sky_before, References(game_sky.Get())));
+
+  // H3.
+  fog_draw(buffers, game_sky.Get());
+  present(1.f);
+  const bool on = hazy();
+  fog::Update(false, 1.f);
+  const bool off = !hazy();
+  present(1.f);
+  fog_draw(buffers, game_sky.Get());
+  present(1.f);
+  fog_draw(buffers, cube.Get());  // 1 texel a side, another format
+  present(1.f);
+  ComPtr<ID3D11Resource> new_cube;
+  ComPtr<ID3D11Resource> seen_cube;
+  cube->GetResource(new_cube.GetAddressOf());
+  if (const auto views = fog::LastFrames(); views.sky) views.sky->GetResource(seen_cube.GetAddressOf());
+  Bar(on && off && new_cube == seen_cube, false, std::format("H3 the row off: none at once {}; a new cube of another size at once {}", on && off, new_cube == seen_cube));
+  fog::OnDestroyDevice(&mock_device);
+  nv::OnDestroyDevice(&mock_device);
+  new_cube.Reset();
+  seen_cube.Reset();
+  context->ClearState();
+  context->Flush();
+  const ULONG device_before = References(device.Get());
+
+  // H7.
+  auto** table = *reinterpret_cast<void***>(device.Get());
+  constexpr size_t CREATE_TEXTURE_2D = 5;            // ID3D11DeviceVtbl
+  constexpr size_t CREATE_SHADER_RESOURCE_VIEW = 7;  // and this
+  DWORD protection = 0;
+  Must(VirtualProtect(&table[CREATE_TEXTURE_2D], 3 * sizeof(void*), PAGE_READWRITE, &protection) ? S_OK : E_FAIL, "the device's table");
+  real_create_numbers = reinterpret_cast<CreateTexture>(std::exchange(table[CREATE_TEXTURE_2D], reinterpret_cast<void*>(&RefusingNumbers)));
+  real_create_view = reinterpret_cast<CreateView>(std::exchange(table[CREATE_SHADER_RESOURCE_VIEW], reinterpret_cast<void*>(&RefusingView)));
+  for (const bool of_view : {false, true}) {
+    fog::OnDestroyDevice(&mock_device);
+    present(1.f);
+    refused_fog = 0;
+    const int lines = log_lines;
+    (of_view ? refuse_cubes : refuse_numbers) = true;
+    int first_haze = -1;
+    int tries_meanwhile = 0;
+    bool stands = false;
+    for (int frame = 0; frame <= 61 && first_haze < 0; ++frame) {
+      fog_draw(buffers, game_sky.Get());
+      if (frame == 59) {
+        tries_meanwhile = refused_fog;
+        refuse_cubes = refuse_numbers = false;
+      }
+      present(1.f);
+      if (frame == 0) stands = same(bare, draw());
+      if (hazy()) first_haze = frame;
+    }
+    refuse_cubes = refuse_numbers = false;
+    Bar(stands && tries_meanwhile == 1 && first_haze == 60 && log_lines - lines == 1, false,
+        std::format("H7 {} refused once: the picture as without the haze {}, {} tries in 60 frames, there again in frame {}, {} log line(s)", of_view ? "the cube's view" : "the numbers' texture", stands, tries_meanwhile, first_haze, log_lines - lines));
+  }
+  table[CREATE_TEXTURE_2D] = reinterpret_cast<void*>(real_create_numbers);
+  table[CREATE_SHADER_RESOURCE_VIEW] = reinterpret_cast<void*>(real_create_view);
+  VirtualProtect(&table[CREATE_TEXTURE_2D], 3 * sizeof(void*), protection, &protection);
+
+  fog::OnDestroyDevice(&mock_device);
+  nv::OnDestroyDevice(&mock_device);
+  context->ClearState();
+  context->Flush();
+  Bar(References(device.Get()) == device_before && !fog::internal::runtime.objects.device, false, std::format("H3 the device's end: {} references on it, {} before", References(device.Get()), device_before));
+  fog::Update(false, 1.f);
+}
+
 void Report() {
   const auto from_surface = Compute(Compile(MARCH, "cs_5_0", {{"max(1e-3f * length(surface), 1e-4f)", "0.f"}}));
   const auto march = Compute(__ssr_nvidia.data(), __ssr_nvidia.size());
@@ -1247,6 +1647,13 @@ int main(int argc, char** argv) {
     Report();
     return 0;
   }
+  if (argc > 4 && std::string(argv[4]) == "haze_host") {
+    TestHazeHost();
+    std::printf("HAZE HOST: %d failed\n", failures);
+    return failures;
+  }
+  TestHaze();
+  TestHazeHost();
   TestPyramid();
   TestMarch();
   TestChain();

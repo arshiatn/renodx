@@ -31,11 +31,19 @@
 //    the device; a camera cut: the histories empty.
 // P6 Ray Reconstruction's distance on a mirror: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 1 and 0.05
 //    units a metre.
+// The game's haze between a surface and what its ray met (R-2893, ssr_haze.hlsli; the scene, the weather and the truth in doubles: tw_ssr_nvidia\haze.hpp):
+// F2 what AMD's march hands on = lerp(the sky, the wall's light through the haze, its own confidence), in every channel within 0.8 % (half size
+//    1.2 %) on 99.9 % of at least 100,000 hits; full and half size, straight on and turned by 60 degrees, 1 and 0.04 units a metre, 4 rays a quad.
+// F3 every pixel without a hit: the same bits with the haze and without; so a hit whose own pixel is the sky's (asked of FFX_SSSR_LoadInputColor
+//    with its pixel nailed to one of the sky's). F4 numbers without the mark: the same bits everywhere.
+// Their planted faults: AMD's metres not turned into the map's units (0.04, F2), the eye's place left out (F2), the haze on AMD's finished mix (F3: at
+//    least 100,000 pixels without a hit change), the sky's test at the hit left out (F3).
 // Must fail, each printed as "arm": P1 and P1s with AMD's own valid_hit (a ray whose steps end counts as a hit); P1 with a wrong wire: the
 // campaign map's units told as metres; P1 with a thickness that does not grow with the ray; P2c with the textures of the SDK's host
 // (the last frame's average).
 // tests.exe <repo root> <the SDK's ffx_sssr_intersect.h> <the 1.3 sample's Common.hlsl> <the game's .cso folder> [time]
 // time: no bar; the GPU time of each pass and the memory (a report, beside whatever else runs).
+#include "../tw_ssr_nvidia/haze.hpp"
 #include "../tw_ssr_nvidia/pass.hpp"
 
 namespace {
@@ -444,6 +452,91 @@ void TestMarch(const MarchCell& cell, Planted planted) {
     return;
   }
   Bar(static_cast<double>(other) <= 1.1 * self && static_cast<double>(other_steps) <= 1.1 * self_steps && static_cast<double>(other_light) <= 1.1 * self_light, planted != Planted::NONE, text);
+}
+
+// F2 to F4.
+void TestHaze(float yaw, bool half_size, float units) {
+  using Float4 = std::array<float, 4>;
+  static constexpr std::array<double, 3> SKY = {0.4, 0.6, 0.9};  // the cube's, above the horizon
+  Scene scene = MakeScene(HazeShot(yaw, 0.f));
+  scene.light = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, Float4{1.f, 1.f, 1.f, 1.f});
+  const Pass pass = MakePass(scene, half_size);
+  Start(4, true, units);
+  NewFrame();
+  DrawReflections(scene, pass, half_size);
+  Unbind();
+  const auto& objects = Ours();
+  const size_t now = amd::internal::state.now;
+  const auto size = objects.radiance[now].size;
+  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
+  struct Result {
+    std::vector<Float4> light;
+    std::vector<std::array<float, 2>> length;  // and the confidence
+  };
+  const auto run = [&](ID3D11ComputeShader* shader, const Haze& haze) {
+    const LevelledTexture light = Texture(size, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const LevelledTexture length = Texture(size, DXGI_FORMAT_R32G32_FLOAT);
+    context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
+    Dispatch(shader, {scene.camera.Get(), objects.settings.Get(), lighting.Get(), pass.constants.Get()},
+             {objects.roughness[now].view.Get(), objects.depth[now].view.Get(), objects.normals[now].view.Get(), objects.noise.view.Get(), scene.light.srv.Get(),
+              cube.Get(), white.Get(), objects.rays.view.Get(), haze.numbers.Get(), haze.sky.Get()},
+             {Out(light), Out(length)}, size[0], size[1]);
+    return Result{Read<Float4>(light.view.Get()), Read<std::array<float, 2>>(length.view.Get())};
+  };
+  const auto ours = Compute(__ssr_amd_intersect.data(), __ssr_amd_intersect.size());
+  const Haze haze = MakeHaze(Weather(1.f));
+  const Result bare = run(ours.Get(), {});
+  const Result hazed = run(ours.Get(), haze);
+  const double bar = half_size ? 0.012 : 0.008;
+  const auto judge = [&](const Result& result) {
+    return JudgeHaze(scene.shot, half_size, 1.f, bar, [&](size_t index, const Between& between) {
+      const double confidence = result.length[index][1];
+      if (confidence <= 0.) return -1.;
+      std::array<double, 3> truth = {};
+      for (int k = 0; k < 3; ++k) truth[k] = SKY[k] + confidence * (between.left + between.own[k] - SKY[k]);
+      return Apart({result.light[index][0], result.light[index][1], result.light[index][2]}, truth);
+    });
+  };
+  const std::string where = std::format("{} size, turned by {} degrees, {} units a metre", half_size ? "half" : "full", yaw, units);
+  const auto say = [&](const std::string& name, const HazeJudged& judged) {
+    return std::format("{}, {}: {:.4f} % of {} hits within {:.1f} %, the middle error {:.3f} %", name, where, judged.Share(), judged.count, 100. * bar, 100. * judged.middle);
+  };
+  const HazeJudged judged = judge(hazed);
+  Bar(judged.Passes(), false, say("F2 the haze", judged));
+  const std::function<bool(size_t)> no_hit = [&bare](size_t index) { return bare.length[index][1] <= 0.f; };
+  const std::function<bool(size_t)> hit = [&bare](size_t index) { return bare.length[index][1] > 0.f; };
+  const size_t touched = DifferentTexels(bare.light, hazed.light, no_hit);
+  const size_t unmarked = DifferentTexels(bare.light, run(ours.Get(), MakeHaze(Weather(1.f, false))).light, [](size_t) { return true; });
+  Bar(touched == 0 && bare.length == hazed.length, false, std::format("F3 {}: {} pixels without a hit changed", where, touched));
+  Bar(unmarked == 0, false, std::format("F4 {}: {} pixels changed by numbers without the mark", where, unmarked));
+  if (half_size || yaw == 0.f) return;
+
+  using Files = std::map<std::string, std::string>;
+  const auto planted = [](const Files& files, const std::vector<std::pair<std::string, std::string>>& change = {}) { return Compute(Compile(INTERSECT, "cs_5_0", change, files)); };
+  constexpr char SCENE[] = "ssr_amd_scene.hlsli";
+  if (units != 1.f) {
+    const HazeJudged metres = judge(run(planted({Changed(SCENE, "place.xyz / place.w * g_units_per_metre", "place.xyz / place.w")}).Get(), haze));
+    Bar(metres.Escapes(), true, say("F2 WIRING: AMD's metres not turned into the map's units", metres));
+    return;
+  }
+  const HazeJudged no_eye = judge(run(planted({Changed(SCENE, "return camera_position + place.xyz", "return place.xyz")}).Get(), haze));
+  Bar(no_eye.Escapes(), true, say("F2 WIRING: the eye's place left out", no_eye));
+  const size_t mixed = DifferentTexels(bare.light, run(planted({}, {{"float4(value.rgb, (g_denoise", "float4(ThroughHaze(value.rgb, own_place, own_place + float3(0.f, 0.f, value.w * g_units_per_metre)), (g_denoise"}}).Get(), haze).light, no_hit);
+  Bar(mixed < 100000, true, std::format("F3 the haze on AMD's finished mix, {}: {} pixels without a hit changed", where, mixed));
+  // Every hit's own pixel one of the sky's.
+  const auto depth = Read<float>(objects.depth[now].view.Get());
+  const size_t sky = static_cast<size_t>(std::ranges::find(depth, 0.f) - depth.begin());
+  Must(sky < depth.size() ? S_OK : E_FAIL, "a pixel of the sky");
+  const std::string first = "const float3 light = max(";
+  const std::pair<std::string, std::string> nailed = {first, std::format("pixel.xy = int2({}, {});\n  {}", sky % size[0], sky / size[0], first)};
+  const std::pair<std::string, std::string> no_test = {"if (t_pyramid.Load(int3(pixel.xy, 0)) <= 0.f)", "if (t_pyramid.Load(int3(pixel.xy, 0)) < -1.f)"};
+  const auto shader = planted({}, {nailed});
+  const size_t of_sky = DifferentTexels(run(shader.Get(), {}).light, run(shader.Get(), haze).light, hit);
+  const auto untested = planted({}, {nailed, no_test});
+  const size_t of_sky_untested = DifferentTexels(run(untested.Get(), {}).light, run(untested.Get(), haze).light, hit);
+  const auto hits = std::ranges::count_if(bare.length, [](const std::array<float, 2>& length) { return length[1] > 0.f; });
+  Bar(of_sky == 0 && hits > 100000, false, std::format("F3 {} hits on a pixel of the sky: {} changed", hits, of_sky));
+  Bar(of_sky_untested == 0, true, std::format("F3 the sky's test at the hit left out: {} of {} changed", of_sky_untested, hits));
 }
 
 // Which pixels trace, by the rule.
@@ -1133,6 +1226,11 @@ int main(int argc, char** argv) {
   TestClassify({.shot = {.name = "city", .roughness = 0.35f}, .half_size = true, .rays = 2});
   TestClassify({.shot = {.name = "city", .roughness = 0.35f}, .rays = 4});
   TestClassify({.shot = {.name = "city", .roughness = 0.f}, .rays = 1});
+  for (const float yaw : {0.f, 60.f}) {
+    for (const bool half_size : {false, true}) {
+      for (const float units : {1.f, 0.04f}) TestHaze(yaw, half_size, units);
+    }
+  }
   TestDenoiser(false);
   TestDenoiser(true);
   for (const bool half_size : {false, true}) {

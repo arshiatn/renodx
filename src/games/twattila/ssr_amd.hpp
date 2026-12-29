@@ -61,6 +61,8 @@ struct Inputs {
   ID3D11ShaderResourceView* light = nullptr;
   ID3D11ShaderResourceView* depth_stencil = nullptr;  // for the motion: the water in it
   std::array<ID3D11Buffer*, 3> constants = {};        // the camera, the lighting, the parameters
+  ID3D11ShaderResourceView* fog_numbers = nullptr;    // battle_fog.hpp LastFrames
+  ID3D11ShaderResourceView* fog_sky = nullptr;
 };
 
 struct View {
@@ -328,7 +330,7 @@ inline Built Build(ID3D11DeviceContext* native, ID3D11Device* device, const Inpu
       const pass_timing::OwnPass mark(native, "ssr_amd_march", pass_timing::Stage::COMPUTE);
       pass(objects.intersect_shader, view.size,
            {read(objects.roughness[now]), read(depth), read(objects.normals[now]), read(objects.noise), inputs.light, inputs.cube, inputs.map,
-            read(objects.rays)},
+            read(objects.rays), inputs.fog_numbers, inputs.fog_sky},
            {write(objects.radiance[now]), (view.measure ? write(objects.lengths) : nullptr)});
     }
     if (asked.denoise) {
