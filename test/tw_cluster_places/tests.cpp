@@ -1537,6 +1537,17 @@ void TestNumbers() {
       Check(!AllocationRetry{.frame = start}.RefusedStep(start, 106496, 114688), "retry: the second try for plants alone begins no wait of the soldiers'");
     }
     Check(next_step(1, 106496, true) == 0 && next_step(1, 98304, true) == 0, "retry: a refusal of repairs told as a step's isn't seen");
+    // The soldiers of a refused room left before it was asked for again: the count ends behind the wait, not in it, and the next refusal waits 60 frames.
+    for (const uint32_t start : {1u, UINT32_MAX - 30}) {
+      AllocationRetry gone = {.frame = start};
+      gone.Refused(start, 32768, 200000);
+      gone.NotWanted(start + 59);
+      Check(gone.failures == 1, "retry: a wait goes on though nobody wants the room now");
+      gone.NotWanted(start + 60);
+      Check(gone.failures == 0, "retry: a refused room that nobody wants is forgotten behind its wait");
+      gone.Refused(start + 500, 32768, 200000);
+      Check(gone.Waits(start + 559) && !gone.Waits(start + 560), "retry: the refusal behind it is a first one");
+    }
     // While what nothing stands in for waits, nothing is asked; while only the growth ahead of need waits, exactly what is needed.
     Check(AskForRoom(172032, 571000, 200000, 172032, CLUSTER_LIMIT).asked == 172032 && asks(AskForRoom(172032, 200000, 200000, CLUSTER_LIMIT, 172032), 204800, 204800),
           "retry: soldiers ask beside waiting plants");

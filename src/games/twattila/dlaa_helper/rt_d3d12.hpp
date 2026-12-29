@@ -23104,6 +23104,12 @@ class RtScene12 {
     const std::chrono::duration<double, std::milli> room_took = std::chrono::steady_clock::now() - room_from;
 #endif
     clusters_crowded_ = clusters_wanted_ * 4 > uint64_t{cluster_room_} * 3;
+    if (clusters_wanted_ <= cluster_room_) {
+      cluster_needed_retry_.NotWanted(frame);
+    }
+    if (!clusters_crowded_ && cluster_repairs_wanted_ <= cluster_repairs_) {
+      cluster_ahead_retry_.NotWanted(frame);
+    }
     // The most that can come in until a refused growth finds memory: the room.
     const uint32_t clusters_most = ((cluster_needed_retry_.failures != 0) ? cluster_room_ : cluster_limit_);
     // The instances each draw may bring: all it asks for, on a card without room for the request what the table below grants.

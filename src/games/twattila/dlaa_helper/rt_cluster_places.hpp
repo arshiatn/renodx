@@ -268,6 +268,12 @@ struct AllocationRetry {
       failures = 0;
     }
   }
+  // What was refused is no longer asked for: behind its wait the count ends too, as nothing would come that ends it, and the next refusal is a first one.
+  constexpr void NotWanted(uint32_t now) {
+    if (!Waits(now)) {
+      failures = 0;
+    }
+  }
 };
 
 // The room a request asks for `wanted` clusters. `needed`: those nothing stands in for, of which none may be out while the card has
