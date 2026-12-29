@@ -3,20 +3,23 @@
  * SPDX-License-Identifier: MIT
  */
 // helper.cpp's cell `all`, included inside its namespace. One frame with everything that shares the scene's lists: both trees' cards baked and placed
-// for every ray, the hits' materials, a sheet of water with one, a torch, and the paths with their shine under NVIDIA's NRD, torches and paths in one
-// REBLUR. A frame is the add-on's three requests: the trace, the torches' (RT_DI_BEFORE_BOUNCE), the Light Bounce at the render size.
+// for every ray, the hits' materials, a sheet of water with one, a torch, and the paths under NVIDIA's NRD, torches and paths in one REBLUR. A frame
+// is the add-on's three requests: the trace, the torches' (RT_DI_BEFORE_BOUNCE), the Light Bounce at the render size. The paths are the ordinary
+// ones: ReSTIR PT's 31 pipelines take minutes on a full PC, and the materials wait for its memory; it and the paths' shine beside the materials and
+// that pair are under the layer in the plays of recordings (landing row layer_ford).
 // Bars, written before any run:
-//   - The trees come only once such frames run, so that each step of their bake lies in a trace with materials; baked within a minute, and 24 whole
-//     frames with the cards. Then the set at another size and 24 more. Then a request with rt_kept_frames 1, the next battle: no tree is baked
-//     behind it, both are again within a minute, and 24 more.
+//   - The trees come only once such frames run, so that each step of their bake lies in a trace with materials; then 24 whole frames with the cards.
+//     Then the set at another size and 24 more. Then a request with rt_kept_frames 1, the next battle: no tree is baked behind it, both are again,
+//     and 24 more. All of it within 90 s of the first frame.
 //   - Every request of the counted frames is answered and the helper lit the torch in each (RT_DI_OK_LIGHTS).
-//   - The log has the hits' materials made, the pair with "torches + paths with their shine" and both trees' cards, once none in between.
+//   - The log has the hits' materials made, the pair with "torches + paths" and both trees' cards, once none in between.
 //   - No message of D3D12's debug layer.
 #ifndef TEST_TW_TREE_CARDS_ALL_PARTS_HPP_
 #define TEST_TW_TREE_CARDS_ALL_PARTS_HPP_
 
 constexpr std::array<std::array<UINT, 2>, 2> SET_SIZES = {{{WIDTH, HEIGHT}, {800, 450}}};
 constexpr uint32_t COUNTED = 24;
+constexpr ULONGLONG PLAY_MS = 90000;
 constexpr uint32_t WATER_CORNERS = CARD_ROWS + 4;  // behind the leafy tree's rows
 constexpr uint32_t WATER_LAYOUT = 14;              // rt_material_inputs.hpp Layout::WATER
 constexpr uint32_t FLOOR_MATERIAL = 0;
@@ -44,7 +47,7 @@ class AllParts {
     }
     no_places_[0].fill(0xFF);
     materials_ = {.vertex_values = handles[0], .instance_values = handles[1], .constants = handles[2], .values_generation = 1, .material_generation = 1,
-                  .materials = records_, .places = no_places_, .moving_values = handles[3], .moving_surfaces = surfaces_, .capture_surfaces = capture_surfaces_,
+                  .materials = records_, .places = no_places_, .surfaces = surfaces_, .moving_values = handles[3], .moving_surfaces = surfaces_, .capture_surfaces = capture_surfaces_,
                   .capture_values = capture_values_};
   }
 
@@ -82,20 +85,22 @@ class AllParts {
     const bool paths = bridge_api::TraceBounce(host_.context.Get(), {.frame = host_.frame, .width = size_[0], .height = size_[1], .bounce_width = size_[0], .bounce_height = size_[1],
                                                                      .rays = 1, .range = 60.f, .view_projection = host_.view_projection, .eye = eye,
                                                                      .path_flags = bridge_api::RT_PATH_TRACING | bridge_api::RT_PATH_NRD | bridge_api::RT_PATH_AMBIENT
-                                                                                   | bridge_api::RT_PATH_SUN_LIGHT | bridge_api::RT_PATH_SHARC | bridge_api::RT_PATH_TORCH_LIGHT
-                                                                                   | bridge_api::RT_REFLECTIONS_LIGHT | bridge_api::RT_REFLECTIONS_SQUARED_LOBE,
-                                                                     .path_bounces = 2, .path_samples = 1, .guides = true, .restir_flags = bridge_api::RT_RESTIR_UNIFIED | (1u << bridge_api::RT_RESTIR_SKY_FORM_SHIFT),
-                                                                     .reflection_flags = bridge_api::RT_SHINE_IN_PATHS | bridge_api::RT_REFLECTION_WHOLE | bridge_api::RT_REFLECTION_MATERIAL,
+                                                                                   | bridge_api::RT_PATH_SUN_LIGHT | bridge_api::RT_PATH_SHARC | bridge_api::RT_PATH_TORCH_LIGHT,
+                                                                     .path_bounces = 2, .path_samples = 1, .guides = true, .restir_flags = 1u << bridge_api::RT_RESTIR_SKY_FORM_SHIFT,
                                                                      .environment_size = bridge_api::RT_ENVIRONMENT_SIZE, .environment_count = 1});
     host_.writer.Present();
     host_.Look();  // it waits: a steady request comes back before the helper has run it
     return torches && paths && !without_materials && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & bridge_api::RT_DI_OK_LIGHTS) != 0;
   }
 
-  // Frames until `reached`; false: not in `minutes`.
-  bool FramesUntil(bool with_card, uint32_t minutes, const auto& reached) {
-    for (const ULONGLONG until = GetTickCount64() + (60000ull * minutes); !reached(); Sleep(10)) {
-      if (GetTickCount64() > until) return false;
+  // Frames until `reached`; false: not within PLAY_MS of the first one.
+  bool FramesUntil(bool with_card, const auto& reached) {
+    if (first_ == 0) {
+      Frame(KEPT_FRAMES, with_card);
+      first_ = GetTickCount64();
+    }
+    for (; !reached(); Sleep(10)) {
+      if (GetTickCount64() > first_ + PLAY_MS) return false;
       Frame(KEPT_FRAMES, with_card);
     }
     return true;
@@ -107,8 +112,7 @@ class AllParts {
   }
 
  private:
-  // One path for the matte light and the shine, as the add-on asks it behind NRD (rt_core.hpp unified_ask).
-  static constexpr uint32_t DI_FLAGS = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD | bridge_api::RT_DI_UNIFIED;
+  static constexpr uint32_t DI_FLAGS = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD;
   static constexpr float EYE_HEIGHT = 5.f;
   static constexpr std::array<float, 2> MIDDLE = {WIDTH * PIXEL / 2.f, HEIGHT * PIXEL / 2.f};
 
@@ -118,8 +122,10 @@ class AllParts {
       if (GetTickCount64() > until) End(std::format("{}: not in {} s", what, START_MS / 1000));
     }
   }
+  // With the guides for NRD and FSR as the upscaler: beside DLSS the helper opens Ray Reconstruction with them, and in that opening the layer lists every
+  // living object of the process ("Live ID3D12...", #255 and more).
   bool Prepare() const {
-    return bridge_api::Prepare(host_.device.Get(), size_[0], size_[1], true, true, DXGI_FORMAT_UNKNOWN, true, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+    return bridge_api::Prepare(host_.device.Get(), size_[0], size_[1], true, true, DXGI_FORMAT_UNKNOWN, true, bridge_api::UPSCALER_FSR, bridge_api::FG_BACKEND_DLSS, 0u, false,
                                {.environment = true, .specular_f0 = true, .torch_di = true, .geo_normal = true});
   }
   template <typename T>
@@ -167,10 +173,12 @@ class AllParts {
 
   Host& host_;
   std::array<UINT, 2> size_ = {};
+  ULONGLONG first_ = 0;  // when the first frame was through
   std::array<ComPtr<ID3D11Buffer>, 4> buffers_;
   std::array<bridge_api::RtMaterial, 2> records_ = {{{.form = MATERIAL_KIND_FLOOR, .textures = {MATERIAL_TEXTURE_NUMBER}}, {.form = MATERIAL_KIND_WATER | MATERIAL_WATER_SEA}}};
   static_assert(FLOOR_MATERIAL == 0 && WATER_MATERIAL == 1);
   std::array<std::array<uint8_t, bridge_api::RT_CONSTANT_ROW_BYTES>, 1> no_places_ = {};
+  // The water's, and once more as a placed draw's, which every frame of the game has: without one the helper's pass for them has no thread (#1254).
   std::array<bridge_api::RtSurface, 1> surfaces_ = {{{.material = WATER_MATERIAL, .layout = WATER_LAYOUT, .instance_corners = 6}}};
   std::array<bridge_api::RtCapture, 2> captures_ = {
       {{.key = 11, .first_vertex = 0, .vertex_count = CARD_ROWS, .flags = bridge_api::RT_DYNAMIC},
@@ -190,23 +198,23 @@ bool PlayAllParts(Host* host) {
   static AllParts parts(host);  // never taken down, as the host
   parts.Open(SET_SIZES[0]);
   uint32_t whole = 0;
-  const bool runs = parts.FramesUntil(false, 5, [&] {
+  const bool runs = parts.FramesUntil(false, [&] {
     whole = (parts.Frame(KEPT_FRAMES, false) ? whole + 1 : 0);
     return whole == COUNTED;
   });
   Check(runs, std::format("{} frames in a row with the materials, the torch and the paths, before any tree", COUNTED));
   host->OpenBlock();
   const auto stand = [&] { return host->BothAre(trees::STATE_BAKED); };
-  const bool baked = parts.FramesUntil(false, 1, stand);
+  const bool baked = parts.FramesUntil(false, stand);
   Check(baked, std::format("both trees are baked in such frames (states {}, {})", host->State(0), host->State(1)));
   if (!runs || !baked) return false;
   parts.Counted("the first battle");
   parts.Open(SET_SIZES[1]);
-  Check(parts.FramesUntil(true, 1, stand), "both trees are baked at another size");
+  Check(parts.FramesUntil(true, stand), "both trees are baked at another size");
   parts.Counted("another size");
   parts.Frame(1, false);
   Check(host->BothAre(trees::STATE_NONE), std::format("the next battle: no tree is baked behind its first request ({}, {})", host->State(0), host->State(1)));
-  Check(parts.FramesUntil(false, 1, stand), "both are baked again");
+  Check(parts.FramesUntil(false, stand), "both are baked again");
   parts.Counted("the second battle");
   return true;
 }
@@ -214,7 +222,7 @@ bool PlayAllParts(Host* host) {
 void JudgeAllParts(const std::vector<std::string>& log) {
   const auto has = [&log](std::string_view words) { return std::ranges::any_of(log, [words](const std::string& line) { return line.find(words) != std::string::npos; }); };
   Check(has("Hit materials: made for"), "the hits' materials are made");
-  Check(has("torches + paths with their shine"), "NVIDIA's pair cleans the torches and the paths with their shine");
+  Check(has(": torches + paths"), "NVIDIA's pair cleans the torches and the paths");
   for (const std::string& line : log) {
     if (line.find("NRD pair") != std::string::npos || line.find("Hit materials") != std::string::npos || line.find("refused") != std::string::npos) std::printf("  %s\n", line.c_str());
   }

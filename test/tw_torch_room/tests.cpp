@@ -273,6 +273,9 @@ int Shades(const ShadeCase& at) {
   // The two parts for the add-on's own draw come behind a developer's switch alone, never beside unified paths.
   constexpr bool in_parts = false;
   constexpr ID3D12PipelineState* parts_program = nullptr;
+  // No water bed's sky here: the shading keeps its build.
+  constexpr bool with_sky = false;
+  const auto WithMaterials = [](ID3D12PipelineState* program) { return program; };
   struct Denoiser {
     static void ToWritten(const int* /*list*/) {}
   } denoiser;

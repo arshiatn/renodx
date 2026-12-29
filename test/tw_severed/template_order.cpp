@@ -52,6 +52,7 @@ struct Helper {
   std::unordered_map<uint64_t, ClusterSet> sets_;
   Ranges free_templates_;
   std::vector<PendingSetFree> pending_set_frees_;
+  uint64_t scene_ = 0;
   uint64_t own_value_ = 0;
   bool templates_off = false;
   uint64_t twins_refused_ = 0;

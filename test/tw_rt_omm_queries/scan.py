@@ -13,6 +13,7 @@ Rules:
   micromapped), the test builds' too (rt_probe, rt_reference_paths / _reflect: a build with RENODX_TW_REFERENCE_BUILD
   set holds them);
 - with rt_d3d12.hpp given: every DXR 1.2 header's array (its -Vn name) is read there (made into a pipeline);
+- ONE_BUILD: a DXR 1.2 build without a twin, for its pipeline is made on such a device alone (rt_tree_cards.hpp); it opts in at every query too;
 - WAITING: a build whose reader is on another branch (no program holds it until then); read there: out of the list with that merge;
 - a *_neeat, *_materials or *_neeat_materials header (build.ps1 DxcHits, DxcMaterials: a build's twin, read by kernels\\rt_neeat_twins.h and
   rt_material_twins.h) counts as the build it belongs to, and its sorted twin *_ser (DxcSorted, rt_sorted_twins.h) too;
@@ -28,6 +29,7 @@ import re
 import sys
 
 WAITING = set()
+ONE_BUILD = ('tree_card_bake',)
 SORT = '@dx.op.maybereorderthread'
 PLAIN = re.compile(r'(%\d+) = call i32 @dx\.op\.allocateRayQuery\(i32 178, i32 \d+\)')
 FLAGGED = re.compile(r'@dx\.op\.allocateRayQuery2\(i32 258, i32 \d+, i32 (\d+)\)')
@@ -71,7 +73,7 @@ for name, (plain, astray, with_omm, without_omm) in queries.items():
   own = name.removesuffix('_ser').removesuffix('_materials').removesuffix('_neeat')
   if name.endswith('_ser') != (name in sorts):
     failures.append(f'{name}: ' + ('sorts, and is no _ser build' if name in sorts else 'a _ser build without a sort'))
-  if own.endswith('_omm'):
+  if own.endswith('_omm') or own in ONE_BUILD:
     if own.startswith(LAST_SCENE): astray = plain
     if astray or without_omm or not with_omm:
       failures.append(f'{name}: DXR 1.2 build with {astray} plain queries past the smoke\'s scene and {without_omm} unflagged ones ({with_omm} flagged)')
