@@ -4489,7 +4489,7 @@ void Capture(Context& command, const SceneShader& shader) {
       (moving_values != nullptr) ? renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache) : 0u;
   const auto ask_moving_look = [&] {
     moving_look = rt_material::surfaces.LookOf(native, moving_writer, moving_values->layout);
-    moving_goes_on = rt_material::surfaces.MovingGoesOn(moving_look, *moving_values, vertex_count / draw_instances, runtime.captures);
+    moving_goes_on = rt_material::surfaces.MovingGoesOn(moving_look, *moving_values, vertex_count, vertex_count / draw_instances, runtime.captures);
   };
   if (moving_values != nullptr) {
     // A look takes places among the textures and materials, which are a captured draw's (hit_texture_pages.hpp Use): asked behind the tests that leave

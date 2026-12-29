@@ -6,7 +6,6 @@
 // Recorder builds' check of a path's hit (rt_hit_read.hpp, test/tw_placed_materials cells decoded and counted): for each asked ray what
 // READ_HIT_MATERIAL, the paths' own, makes of the surface it meets.
 // Build (build.ps1, recorder builds): dxc -T cs_6_6 -D PATH_REGIR -D RT_HIT_MATERIALS -Fh rt_hit_decoded.h -Vn RT_HIT_DECODED.
-#define PT_LAST_SCENE_BUILD
 #define HIT_DECODED
 #include "./rt_path.hlsli"
 // Its one ray is a query of its own, which skips the flat soldiers' boxes: no hit of it is a card's.
@@ -18,7 +17,7 @@ struct Ray {
   float3 origin;
   float reach;
   float3 direction;
-  uint last_scene;  // 1: asked as of last frame's scene, whose place in the TLAS is another thing's here; more: the cone's angle, a float's bits
+  uint cone_angle;  // a float's bits; 0: every texture's finest mip
 };
 struct Decoded {
   float3 colour;  // tw_rt_material/bench.hpp Result, whole
@@ -79,11 +78,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     const SurfacePoint surface_point = HitSurfacePoint(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
                                                        query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.direction);
     PathCone cone = (PathCone)0;
-    cone.angle = (ray.last_scene > 1u) ? asfloat(ray.last_scene) : 1e-5f;  // 1e-5: every texture's finest mip
+    cone.angle = (ray.cone_angle != 0u) ? asfloat(ray.cone_angle) : 1e-5f;
     ConeReaches(query.CommittedRayT(), cone);
-    pt_asks_last = ray.last_scene == 1u;
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, ray.direction, cone);
-    pt_asks_last = false;
     if (material.there) {
       HitEntry entry;
       HitSurface surface;

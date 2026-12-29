@@ -81,8 +81,6 @@ $HelperFaults = @(
   # The matrix comes from a value dxc cannot know: of a constant one it makes an i96, which its own validator refuses (1.9.2609, seven kernels with micromaps: the first pass, the paths, the reflections).
   @{ Name = 'placement'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  HIT_CORNER_WORDS(words, i, corners, entry, object_to_world)',
       "  const float one = (object_to_world[0].x > 1e30f ? 2.f : 1.f);`n  HIT_CORNER_WORDS(words, i, corners, entry, float3x3(one, one - 1.f, one - 1.f, one - 1.f, one, one - 1.f, one - 1.f, one - 1.f, one))")) },
-  # A hit of last frame's scene reads this trace's entries.
-  @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) return false;`n", '')) },
   # The second colour map: its level is left out; its read is not counted, so the card keeps what the colour map's coarser level asks for.
   @{ Name = 'second_level'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level', 'if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level')) },
   @{ Name = 'second_count'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_SECOND_COLOUR ||', ' ||')) },

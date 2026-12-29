@@ -591,7 +591,7 @@ constexpr uint32_t RT_VERTEX_VALUES = 64u * 1024u * 1024u / RT_VERTEX_VALUE_BYTE
 constexpr uint32_t RT_INSTANCE_VALUE_BYTES = 64;
 constexpr uint32_t RT_INSTANCE_VALUES = 32u * 1024u * 1024u / RT_INSTANCE_VALUE_BYTES;
 static_assert(RT_INSTANCE_VALUES < RT_NO_VALUES);
-constexpr uint32_t RT_MOVING_VALUES = 64u * 1024u * 1024u / RT_VERTEX_VALUE_BYTES;  // corners of what moves, a frame
+constexpr uint32_t RT_MOVING_VALUES = 64u * 1024u * 1024u / RT_VERTEX_VALUE_BYTES;  // corners of what moves, two frames' as a rule (rt_moving_values.hpp)
 constexpr uint32_t RT_SURFACE_CONSTANT_BYTES = RT_SURFACE_REGISTERS * 16;
 constexpr uint32_t RT_FRAME_CONSTANTS_FIRST = RT_ALL_SURFACES * RT_SURFACE_CONSTANT_BYTES;
 // Behind the frame's values the ground's (rt_material_forms.h GROUND_CONSTANTS on), from v86.

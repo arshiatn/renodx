@@ -57,13 +57,13 @@
 // The game's own writers (tw_rt_material/bench.hpp), a triangle each of their own words, met by a path's ray through rt_hit_decoded.hlsl:
 //   decoded  each writer of the dump, 225 hits in two states of weather and instance: colour, normal, gloss, specular colour, F0 and cut as the
 //            game's pixel shader draws them from the same textures, address modes and constants, tw_rt_material's bars; all 13 layouts; the
-//            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface. A writer whose corners' vectors the
+//            geometric normal and the shading one toward the ray. A writer whose corners' vectors the
 //            placement turns (a unit's, grass') is met a third time, on a second copy of the mesh that stands turned beside the first. How thick a leaf is: the alpha
 //            of its colour texture where a ray of its length reads 16 pixels of the camera's [NV: dx12_forest_ray_tracing 86e32b7 raytrace_utils.h:
 //            52-58], each mip of another alpha, under the cut-off and over it, to .05 of a mip; whatever the rain, the fire and the fade make of the
 //            alpha that cuts it, and however wide the path's cone is there.
 //            All sixteen pairs of address modes. With DXR 1.2, where a hit reads once with the game's own sampler out of the heap.
-//            Faults (run.ps1's, in the helper): roles, address, address_axes, corners, last_scene, opacity, placement, leaf_width, leaf_reach.
+//            Faults (run.ps1's, in the helper): roles, address, address_axes, corners, opacity, placement, leaf_width, leaf_reach.
 //   decoded_dxr11   the same with DXR 1.1 (RENODX_TW_NO_DXR12), whose builds pick one of the static samplers. Faults: address, address_axes.
 //   second   the second colour map (s_ambient_map) of a wall is read at the level of its own UV, and that mip is on the card.
 //            Faults (the helper's): second_level, second_count.
@@ -602,7 +602,7 @@ class Scene {
       const auto instances = static_cast<uint32_t>(thing.copies.size());
       const auto& shaders = *surfaces.ShadersOf(VALUES_SHADER);
       const auto look = surfaces.LookOf(context.Get(), writer, layout);
-      const bool goes_on = surfaces.MovingGoesOn(look, shaders, thing.instance_corners, captures);
+      const bool goes_on = surfaces.MovingGoesOn(look, shaders, corners, thing.instance_corners, captures);
       if (!surfaces.MovingFits(writer, shaders, corners, instances, captures.size(), goes_on)) End("a moving draw does not fit");
       auto taken = surfaces.TakeMoving(look, corners, thing.instance_corners, goes_on);
       if (goes_on) {
@@ -1444,11 +1444,10 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   uint32_t turned_wrong = 0;
   uint32_t failed = 0;
   uint32_t asked = 0;
-  uint32_t last_scene = 0;  // hits that found a surface though asked as of last frame's scene
   uint32_t key = 20000;
   constexpr uint32_t TOLD = 30;  // more are not told, and the run is red whatever the other writers give: it ends there
   for (const auto& writer : material::WRITER_FORMS) {
-    if (failed > TOLD || last_scene > TOLD) break;
+    if (failed > TOLD) break;
     if ((writer.form & MATERIAL_KIND) == MATERIAL_KIND_ROCK) continue;  // cell rock
     decode_bench::Differences all;
     uint32_t strange = 0;
@@ -1479,10 +1478,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
       Mesh mesh = {.key = ++key, .given = &one.given};
       auto rays = one.Rays();
       const auto first = static_cast<uint32_t>(rays.size());
-      rays.push_back(rays[first / 2]);
-      rays.back().ring = 1;
       const auto answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true, turned ? std::vector<Draw>{{.mesh = &mesh, .copies = {one.first, one.copy}}} : std::vector<Draw>{});
-      last_scene += (answers.back().state & helper::HIT_READ_THERE) != 0 ? 1u : 0u;
       std::vector<decode_bench::Truth> there;
       std::vector<uint8_t> out;
       std::vector<decode_bench::Result> results;
@@ -1567,12 +1563,12 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
     }
   }
   const auto met = std::ranges::count_if(layouts, [](uint32_t count) { return count != 0; });
-  std::printf("  %u writers over %td layouts, %u failed; %u hits of last frame's scene with a surface\n", asked, met, failed, last_scene);
+  std::printf("  %u writers over %td layouts, %u failed\n", asked, met, failed);
   const auto turned_of = [&](material::Layout layout) { return turned_layouts[static_cast<size_t>(layout)]; };
   std::printf("  %u units' writers, %u of grass, %u others on a turned second copy: %u wrong there\n", turned_of(material::Layout::UNIT), turned_of(material::Layout::GRASS),
               std::accumulate(turned_layouts.begin(), turned_layouts.end(), 0u) - turned_of(material::Layout::UNIT) - turned_of(material::Layout::GRASS), turned_wrong);
   std::printf("  %u writers of leaves, met from up to %.1f m: %u hits with a wrong opacity; %u whose cutting alpha is another one\n", leaves, longest, thick_wrong, cut_other);
-  const bool passed = failed == 0 && last_scene == 0 && leaves != 0 && thick_wrong == 0 && cut_other != 0 && turned_of(material::Layout::UNIT) != 0 && turned_of(material::Layout::GRASS) != 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
+  const bool passed = failed == 0 && leaves != 0 && thick_wrong == 0 && cut_other != 0 && turned_of(material::Layout::UNIT) != 0 && turned_of(material::Layout::GRASS) != 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
   std::printf("decoded: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }

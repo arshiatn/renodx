@@ -177,13 +177,32 @@ struct HitMaterial {
 static bool layers_asked = false;  // the hit is one of the see-through things' own scene (rt_see_through.hlsl)
 #endif
 
-// Whether the scene that is traced is the one this trace's entries are of: a place in last frame's TLAS is another thing's here.
-bool HitSceneIsNow() {
+// The scene a path asks (rt_scene.hlsli SCENE_RECORD): its frame, a record's word, and of what moves an instance's entry. The rest of last
+// frame's still stands where it was (HitMaterialData). Macros, so that every other build keeps its bytes.
 #if defined(PT_LAST_SCENE_BUILD)
-  if (pt_asks_last) return false;
+ByteAddressBuffer hit_last : register(t27, space5);
+HitFrame SceneHitFrame() {
+#if !defined(MUTANT_LAST_ENTRIES_TODAY)  // tests only: last frame's hits find today's entries
+  if (pt_asks_last) return hit_last.Load<HitFrame>(0u);
 #endif
-  return true;
+  return hit_frame[0];
 }
+uint2 SceneHitWord(uint record_index) {
+  if (pt_asks_last) return hit_last.Load2(HIT_LAST_WORDS + (record_index * 8u));
+  return hit_words[record_index];
+}
+HitEntry SceneMovingEntry(uint at) {
+  if (pt_asks_last) return hit_last.Load<HitEntry>(HIT_LAST_ENTRIES + ((at - hit_last.Load(HIT_LAST_MOVING_FIRST)) * HIT_LAST_ENTRY_BYTES));
+  return hit_entries[at];
+}
+#define SCENE_HIT_FRAME SceneHitFrame()
+#define SCENE_HIT_WORD(index) SceneHitWord(index)
+#define SCENE_MOVING_ENTRY(at) SceneMovingEntry(at)
+#else
+#define SCENE_HIT_FRAME hit_frame[0]
+#define SCENE_HIT_WORD(index) hit_words[index]
+#define SCENE_MOVING_ENTRY(at) hit_entries[at]
+#endif
 
 // The entry of the thing that was hit and its surface (entry.surface 0: none), and its triangle: a still mesh's in hit_corners; of what is
 // captured as drawn, whose surface has instance_corners, its first corner in hit_moving_values.
@@ -191,31 +210,29 @@ void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out Hi
   entry = (HitEntry)0;
   surface = (HitSurface)0;
   triangle_place = 0u;
-  [branch] if (HitSceneIsNow()) {
-    const uint4 record = records[record_index];
-    [branch] if (((record.z >> 16) & RECORD_ENTRY) != 0u) {
-      // Its record may be a cluster's, which starts anywhere in the draw: the vertex says the corner.
-      const uint2 word = hit_words[record_index];
-      surface = hit_surfaces[word.x];
-      const uint corner = (position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) & CORNER_IN_PIECE) - (surface.first_vertex & CORNER_IN_PIECE)
-                          + primitive * 3u;
-      entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];
-      triangle_place = surface.first_value + corner;
-    } else {
+  const uint4 record = SCENE_RECORD(record_index);
+  [branch] if (((record.z >> 16) & RECORD_ENTRY) != 0u) {
+    // Its record may be a cluster's, which starts anywhere in the draw: the vertex says the corner.
+    const uint2 word = SCENE_HIT_WORD(record_index);
+    surface = hit_surfaces[word.x];
+    const uint corner = (SCENE_FIRST_PLACE(record_index) & CORNER_IN_PIECE) - (surface.first_vertex & CORNER_IN_PIECE)
+                        + primitive * 3u;
+    entry = SCENE_MOVING_ENTRY(word.y + corner / max(surface.instance_corners, 1u));
+    triangle_place = surface.first_value + corner;
+  } else {
 #if defined(SEE_THROUGH)
-      const uint first = hit_frame[layers_asked ? 1u : 0u].entries_first;
+    const uint first = hit_frame[layers_asked ? 1u : 0u].entries_first;
 #else
-      const uint first = hit_frame[0].entries_first;
+    const uint first = SCENE_HIT_FRAME.entries_first;
 #endif
-      [branch] if (first != HIT_NO_ENTRIES) {
-        const uint at = first + instance_index;
-        entry = hit_entries[at];
-        triangle_place = record.y + primitive;
-        if (entry.surface == HIT_SURFACE_BESIDE) {
-          surface = hit_own_surfaces[at];
-        } else if (entry.surface != 0u) {
-          surface = hit_surfaces[entry.surface];
-        }
+    [branch] if (first != HIT_NO_ENTRIES) {
+      const uint at = first + instance_index;
+      entry = hit_entries[at];
+      triangle_place = record.y + primitive;
+      if (entry.surface == HIT_SURFACE_BESIDE) {
+        surface = hit_own_surfaces[at];
+      } else if (entry.surface != 0u) {
+        surface = hit_surfaces[entry.surface];
       }
     }
   }
@@ -274,7 +291,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   result.fade = 1.f;
   result.alpha = 1.f;
   result.opacity = 1.f;
-  const HitFrame frame = hit_frame[0];
+  const HitFrame frame = SCENE_HIT_FRAME;
 #if defined(SHARC_UPDATE)
   // The cache's training reads a level coarser [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:59].
   const float bias = frame.level_bias + 1.f;
@@ -298,7 +315,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   // is not on the card: a surface without a material, as below. A rock has a surface, whose three targets add to those sums before the join.
   const uint record_flags = SCENE_RECORD(record_index).z >> 16;
   const uint2 ground = hit_ground[GROUND_FRAME].xy;
-  const bool on_ground = HitSceneIsNow() && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND;
+  const bool on_ground = ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND;
   TerrainSums rock = (TerrainSums)0;
   uint rock_blends = 0u;
   HitEntry entry = (HitEntry)0;
@@ -491,7 +508,7 @@ MaterialSlot SlotOf(HitMaterial material, uint record_flags, float3 view) {
   const bool matte_alone = slot_unified && material.there;  // the metal's part is the shine's
 #endif
   return MakeSlot(kind, !material.there, matte_alone ? material.surface.diffuse : material.surface.base_colour, material.surface.f0, material.surface.roughness,
-                  material.opacity, through, hit_frame[0].leaf_light, material.normals, view);
+                  material.opacity, through, SCENE_HIT_FRAME.leaf_light, material.normals, view);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HITS_HLSLI_
