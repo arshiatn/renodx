@@ -22,7 +22,7 @@
     is at Real.
 - New (64-bit): **Keep Last Frame's Scene** (Ray Tracing; Off / On; default On): remembers where everything stood one frame ago, as NVIDIA's RTXDI
   does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory, turns itself off when memory
-  runs low, and makes room for the torches first. It works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
+  runs low, and makes room for the torches first. It works only without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
 - Changed: with path tracing on, sunlight that comes through cloth, sails and awnings lights what is near them softly; their shadow is
   darker than before.
   **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
@@ -75,7 +75,7 @@
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Unbiased and
-  Ultra for how many torches each spot tries. It works without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's
+  Ultra for how many torches each spot tries. It works only without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's
   Ultra takes Ultra. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
