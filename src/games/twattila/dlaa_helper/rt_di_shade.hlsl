@@ -50,16 +50,17 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
     share = float2(0.f, visibility[pixel]);
     if (!in_memory || (kept.light == SUN_LIGHT && weight > 0.f)) {
       const SunPixel seen_from = SunPixelAt(int2(pixel), position, grass_shadow_range <= 0.f || position.w <= grass_shadow_range);
-      float3 start = surface.sun_origin;
       float3 direction = kept.direction;
+      float3 start = LightRayStart(surface.sun_origin, surface.face, direction);
+      float t_min = RayBegin(surface.face, SHADE_RAY_OFFSET);
       if (!in_memory) {
         // A surface without a memory (no light model, no normal, no HDR state yet) takes its own pick and one exact ray: the
         // game's sun draw lights it too [NV: RTX Remix shaders\rtx\algorithm\integrator_direct.slangh:501-520].
         direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(Random(uint4(pixel, frame, DIM_SUN_DISK)), Random(uint4(pixel, frame, DIM_SUN_DISK + 1u))));
-        start = PixelSunStart(seen_from.position, seen_from.normal, direction);
+        start = PixelSunStart(int2(pixel), seen_from.position, seen_from.normal, direction, t_min);
       }
       float smoke;
-      const float seen = SunSeen(seen_from, start, direction, colour, smoke);
+      const float seen = SunSeen(seen_from, start, direction, colour, smoke, t_min);
       share = float2(in_memory ? min(seen * weight, 65504.f) : seen, seen);
     }
   }
@@ -83,7 +84,13 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
     const float3 drawn_normal = float3(drawn & 0xFFu, (drawn >> 8u) & 0xFFu, (drawn >> 16u) & 0xFFu) * (2.f / 255.f) - 1.f;
     float3 normal = ((drawn & 0xFFFFFFu) != 0u && dot(drawn_normal, drawn_normal) > 9.99895e-7f) ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position);
     const float4 start_place = StartPlace(position);
-    surface.sky_origin = DiSkyStart(position.xyz, normal, DiSkyStep(pixel, position, start_place, normal), sun[uint2(1, 0)].xyz, start_place.xyz);
+    surface.face = DrawnFaceAt(int2(pixel), start_place);
+    if (any(surface.face.normal != 0.f)) {
+      if (!surface.face.plant) normal = NrdNormal(normal, surface.face.normal, sun[uint2(1, 0)].xyz - position.xyz);  // one sheet seen from behind, as TurnToFace
+      surface.sky_origin = PastHidden(start_place);
+    } else {
+      surface.sky_origin = DiSkyStart(position.xyz, normal, DiSkyStep(pixel, position, start_place, normal), sun[uint2(1, 0)].xyz, start_place.xyz);
+    }
     surface.position = position.xyz;
     surface.normal = normal;
     surface.transmittance = LightSurfaceThrough(light_surface[pixel]);
@@ -93,7 +100,13 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
     start = DiStartToward(surface, direction, true);
     arriving = SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal);
   }
-  if (any(arriving > 0.f) && (!FirstSkyOpen(start, direction, sky_range) || SURFACE_OCCLUDED(start, direction, sky_range))) arriving = 0.f;
+  DrawnFace face = FaceToward(surface.face, surface.normal, direction, surface.transmittance);
+  start = RayStart(start, face, direction);
+  const float t_min = RayBegin(face, PATH_RAY_TMIN);
+  if (any(arriving > 0.f)
+      && (UnderFace(face, direction) || !FirstSkyOpen(start, direction, sky_range, t_min) || SURFACE_OCCLUDED_FROM(start, direction, t_min, sky_range))) {
+    arriving = 0.f;
+  }
   // The smoke on the final ray's way, as on a torch's (TorchSmokeLeft, its number is free here: one pick a pixel), to the paths' own end of the sky
   // and seen from where theirs is (rt_path.hlsli SMOKE_SKY_WAY, SmokeLeft): in the frames in which the paths bring this sky they dim it by the same
   // smoke (rt_pt_final.hlsl) [NV: RTXDI fdbd9b3 ShadingHelpers.hlsli:80-96, RAB_VisibilityTest.hlsli:82-139].
@@ -156,16 +169,23 @@ void main(uint3 id : SV_DispatchThreadID) {
         const DiLocalLight torch = DiLightOf(light_sample.light, false);
         // With the fog between the lamp's point and here, before each lobe is cut [NV: dxvk-remix integrator_direct.slangh:234, :557-559].
         const float reaching = weight * TorchFogLeft(torch.real, light_sample.position, surface.position);
+        // A torch under a plant's triangle gives it the matt light alone [NV: dx12_forest scene\light_sampling.h:141-187, by hit.geonrm].
+        const bool shine_hidden = surface.face.plant && UnderTriangle(surface.face, light_sample.position - surface.origin);
 #if defined(DI_PAIR)
         DiPairLight(surface.texel, surface.position, light_sample.light, false, light_sample.position, reaching, sun[uint2(1, 0)].xyz, matte.rgb, shine.rgb,
-                    brightness);
+                    brightness, shine_hidden);
         matte.w = shine.w = distance(surface.position, light_sample.position);
 #else
         if (torch.real) {
           // Each lobe is cut alone [NV: dxvk-remix integrator_direct.slangh:556-559].
           float3 matte, shine;
           DiLight(surface.texel, surface.position, torch, light_sample.position, matte, shine);
+          if (shine_hidden) shine = 0.f;
           light = TorchSampleKept(matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * reaching) + TorchSampleKept(shine * reaching);
+        } else if (shine_hidden) {
+          float3 matte, shine;
+          DiLight(surface.texel, surface.position, torch, light_sample.position, matte, shine);
+          light = matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * reaching;
         } else {
           light = DiLight(surface.texel, surface.position, torch, light_sample.position) * reaching;
         }

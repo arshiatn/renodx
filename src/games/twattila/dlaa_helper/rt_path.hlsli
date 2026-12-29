@@ -705,10 +705,11 @@ float SeenSheetShare(uint2 pixel) {
 }
 
 // Where rays leave from behind a sheet the camera sees at `position` (`row_y`, `row_w`: that frame's camera): BounceOrigin's step on the
-// other side. Not the start in front turned round: that one may stand past a shape hidden before the sheet (StartPast).
+// other side; with a drawn triangle its place itself, off which each ray takes its own step (RayStart). Not the start in front turned round: that one may stand past a shape hidden before the sheet (StartPast).
 // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:75, Surface/ShadingData.hlsli:133-136 (the start on the side the path
 // goes to).
-float3 StartBehind(float4 position, float3 normal, float4 row_y, float4 row_w) {
+float3 StartBehind(float4 position, DrawnFace face, float3 normal, float4 row_y, float4 row_w) {
+  if (any(face.normal != 0.f)) return position.xyz;
   return position.xyz - normal * (PlacesFromEye() ? QuarterPixel(position.xyz, row_y, row_w) : SurfaceOffset(position.w));
 }
 
@@ -1024,6 +1025,7 @@ bool NeeCensusOccluded(float3 origin, float3 direction, float range, uint instan
   return blocked;
 }
 #define NEE_OCCLUDED(origin, direction, range, instances) NeeCensusOccluded(origin, direction, range, instances)
+#define NEE_OCCLUDED_FROM(origin, direction, t_min, range, instances) NeeCensusOccluded(origin, direction, range, instances)  // the census asks hits alone: their rays begin at 0
 
 // PC, PL, PS and PX at the scatter: `leaving_normal` the pool normal on the leaving side, `direction` the next ray's.
 void PathCensusStart(float3 leaving_normal, float3 direction) {
@@ -1090,6 +1092,7 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
 }
 #else
 #define NEE_OCCLUDED(origin, direction, range, instances) OCCLUDED_KIND_A(origin, direction, range, instances)
+#define NEE_OCCLUDED_FROM(origin, direction, t_min, range, instances) OCCLUDED_KIND_A_FROM(origin, direction, t_min, range, instances)
 #endif
 
 // A local light picked for a surface (LocalLight's and TorchLight's picks): its index, the light arriving from it (LightArriving: toward `direction`, from
@@ -1106,9 +1109,11 @@ struct LightPick {
 };
 
 // Whether a ray from `surface` reaches a local light `light_distance` away toward `direction` (it ends at
-// VisibilityReach). MUTANT_BRIDGE_PATHRADIANCE_REACH (U9-0's per-function control, tests only, unified builds): inverted.
-bool LightReaches(float3 surface, float3 direction, float light_distance) {
-  const bool reaches = !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE);
+// VisibilityReach; from a drawn place, where it begins `t_min` along, at PlaceReach). MUTANT_BRIDGE_PATHRADIANCE_REACH (U9-0's per-function
+// control, tests only, unified builds): inverted.
+bool LightReaches(float3 surface, float3 direction, float light_distance, float t_min = 0.f) {
+  const bool reaches = !NEE_OCCLUDED_FROM(surface, direction, t_min,
+                                          (t_min > 0.f) ? PlaceReach(light_distance, t_min) : VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
 #else
@@ -1196,8 +1201,8 @@ float3 LocalLight(float3 surface, float3 normal, float u, float transmittance, f
 // Whether a shadow ray `toward_sun` (a point of its disk) leaves a surface facing `normal`: from its `surface` point, or from
 // `behind` it where that point is at its back (leaves, cloth and sails pass it through). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH (U9-0's
 // per-function control, tests only, unified builds): inverted.
-bool SunReaches(float3 surface, float3 behind, float3 normal, float3 toward_sun) {
-  const bool reaches = !NEE_OCCLUDED((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, 1.0e4f, NO_GRASS_SMOKE);
+bool SunReaches(float3 surface, float3 behind, float3 normal, float3 toward_sun, float t_min = 0.f) {
+  const bool reaches = !NEE_OCCLUDED_FROM((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, t_min, 1.0e4f, NO_GRASS_SMOKE);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
 #else
@@ -2094,10 +2099,11 @@ static const float PATH_TAIL_SHARE = 0.f;
 // calibrated at the surface the ray left (`leaving_normal`), as the first ray's at its start and the screen's open sky
 // (OpenSky): uncalibrated, Kept Cube's sky left the off-screen hits' light 2.2% dark on box faces (reference suite step 2,
 // contact_sky). From the bounce texel's surface (`vertex` 0, where the camera's pixel has the game's own ambient) only with
-// Path-Traced Ambient (FirstSkyOpen: the paths' the occluded sky then), by `first_calibration` (SkyCalibration's there).
+// Path-Traced Ambient (FirstSkyOpen: the paths' the occluded sky then; `first_t_min` where that ray began), by `first_calibration` (SkyCalibration's
+// there).
 // RTXPT's firefly filter cuts it before the throughput, at the cone the ray left with (path_place.cone) [NV: PathTracer.hlsli:312-316].
 // MUTANT_BRIDGE_PATHRADIANCE_SKY: x 1.001.
-bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction, float range, float3 first_calibration,
+bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction, float range, float first_t_min, float3 first_calibration,
                 float3 leaving_normal, float3 shade, out float3 sky) {
   sky = 0.f;
 #if defined(SKY_MIP_0)
@@ -2115,7 +2121,7 @@ bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction,
 #endif
   if (vertex > 0u) {
     sky = throughput * SkyLight(direction, shade, mip) * SkyCalibration(leaving_normal);
-  } else if (FirstSkyOpen(origin, direction, range)) {
+  } else if (FirstSkyOpen(origin, direction, range, first_t_min)) {
     sky = SkyLight(direction, shade, mip) * first_calibration;
   } else {
     return false;
@@ -2255,7 +2261,7 @@ static float nrd_first_hit = 1e30f;
 #if defined(SHARC)
 #include "./rt_sharc_path.hlsli"
 #else
-float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_calibration, uint2 seed, uint path, bool may_relearn,
+float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_min, float3 sky_calibration, uint2 seed, uint path, bool may_relearn,
                     SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
   first_normal = 0.f;
@@ -2293,7 +2299,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
-    ray.TMin = 0.f;
+    ray.TMin = (vertex == 0u) ? first_t_min : 0.f;
 #if defined(NRD_HIT_CLAMP)
     ray.TMax = (vertex == 0u) ? max(range, nrd_reach) : bounce_range;
     TRACE_SURFACE(query, ray)
@@ -2317,7 +2323,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       path_place.cone = cone;
 #endif
       float3 sky_there;
-      if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, shade.rgb, sky_there)) {
+      if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, shade.rgb, sky_there)) {
         radiance += sky_there;
 #if defined(PATH_PROBE)
         if (vertex > 0u) probe_sky += sky_there;
@@ -2655,8 +2661,10 @@ float FirstRange() {
 // directions), so such a sample lies outside its domain, and a neighbour's or the history's counted it twice (bright at
 // the range's edge). ours: the target's support = the receiver's sampling domain (fidelity restir_gi_sharc_fog.md B2).
 // Every merge inherits it: the history's, the spatial one's (the moved target below), G1's and G2's targets there. Not
-// the reflections': their lobes' targets are LobeDensity's, to 1e4 m. CONTROL_TARGET_PAST_RANGE: today's (no test).
-float ReuseTarget(float3 receiver, float3 receiver_normal, Reservoir reservoir) {
+// the reflections': their lobes' targets are LobeDensity's, to 1e4 m. CONTROL_TARGET_PAST_RANGE: today's (no test). `face`: the receiver's drawn
+// triangle; a sample under a solid's gives it nothing (UnderFace).
+float ReuseTarget(float3 receiver, float3 receiver_normal, DrawnFace face, Reservoir reservoir) {
+  if (UnderFace(face, EyePlace(reservoir.hit) - receiver)) return 0.f;
 #if !defined(CONTROL_TARGET_PAST_RANGE)
   if (any(reservoir.hit_normal != 0.f) && distance(EyePlace(reservoir.hit), receiver) > FirstRange()) return 0.f;
 #endif
@@ -2666,12 +2674,12 @@ float ReuseTarget(float3 receiver, float3 receiver_normal, Reservoir reservoir) 
 // The same target for a sample made from another start (`sample_origin`: a neighbour's rays' start). REUSE_TEST_SKY_DIRECTION
 // (G0): a sky sample (no surface, at its first ray's reach) first moves to the same direction from this receiver (a point seen
 // at another angle from here), kept in `reservoir`.
-float ReuseTarget(float3 receiver, float3 receiver_normal, float3 sample_origin, inout Reservoir reservoir) {
+float ReuseTarget(float3 receiver, float3 receiver_normal, DrawnFace face, float3 sample_origin, inout Reservoir reservoir) {
   if ((REUSE_SUSPECTS & REUSE_TEST_SKY_DIRECTION) != 0u && all(reservoir.hit_normal == 0.f)
       && distance(EyePlace(reservoir.hit), sample_origin) >= 0.999f * FirstRange()) {
     reservoir.hit = GlobalPlace(receiver + (EyePlace(reservoir.hit) - sample_origin));
   }
-  return ReuseTarget(receiver, receiver_normal, reservoir);
+  return ReuseTarget(receiver, receiver_normal, face, reservoir);
 }
 
 // Takes `other`'s sample with probability `weight` over the sum so far (true: taken); M adds up.
@@ -2716,9 +2724,9 @@ bool PairwiseMerge(inout Reservoir reservoir, inout float canonical_share, Reser
 // to 0). Here: ReuseTexel's canonical_share starts at 1 and W divides by streamed + 1. Today's (G22 Eq. 37, RTXDI's) is
 // the control.
 void PairwiseFinish(inout Reservoir combined, Reservoir canonical, float canonical_target, float canonical_share, uint streamed,
-                    float random, float3 receiver, float3 receiver_normal) {
+                    float random, float3 receiver, float3 receiver_normal, DrawnFace face) {
   Merge(combined, canonical, canonical_target * canonical.weight * ((streamed > 0u) ? canonical_share : 1.f), random);
-  const float target = ReuseTarget(receiver, receiver_normal, combined);
+  const float target = ReuseTarget(receiver, receiver_normal, face, combined);
 #if defined(REUSE_PAIRWISE_DEFENSIVE)
   combined.weight = (target > 0.f) ? combined.weight / (target * (float)(streamed + 1u)) : 0.f;
 #else
@@ -2912,7 +2920,7 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
 #endif
 }
 
-// Validation of last frame's reservoir from `origin`: its light now (where the screen or the cache knows it; not with
+// Validation of last frame's reservoir from `origin` (`face`: the pixel's drawn triangle): its light now (where the screen or the cache knows it; not with
 // TORCH_REGIR) takes the stored light's place, and a change shortens the history (bright changes dimmed until they
 // settle). The change (0: none, 1: all of the history goes). `bounce`: the Light Bounce's, not the reflections'. With SMOKE_LIT the stored
 // light came through the smoke and, a reflection's, the fog: so does the light now.
@@ -2950,11 +2958,12 @@ float SmokeLeft(float3 origin, float3 direction, float range, float flames = 0.f
 }
 #endif
 #endif
-float Validate(inout Reservoir previous, float3 origin, bool bounce) {
+float Validate(inout Reservoir previous, float3 origin, DrawnFace face, bool bounce) {
   const float3 hit = EyePlace(previous.hit);
   const float3 to_hit = hit - origin;
   const float hit_distance = length(to_hit);
-  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre())))) {
+  if (hit_distance <= 9.999733e-4f
+      || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SampleHidden(origin, face, hit, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), REUSE_RAY_OFFSET))) {
     previous.count = 0.f;
     return 0.f;
   }
@@ -3043,20 +3052,30 @@ float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
 #endif
 }
 
-// The surface a bounce texel shows: its render pixel, world position (w: depth; 0: the sky), normal, rays' origin.
-float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
+// The surface a bounce texel shows: its render pixel, world position (w: depth; 0: the sky), normal, rays' origin (with a drawn `face`: its place, a ray
+// takes RayStart from it).
+float4 TexelSurface(uint2 id, out float3 normal, out float3 origin, out DrawnFace face) {
   const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
-  // The two loads every texel needs at once; the neighbours' eight only where the guide holds no normal or BounceOrigin asks `planar`
-  // (places from the map's origin).
+  // The two loads every texel needs at once; the neighbours' eight only where neither the guide nor the draw gave a normal or BounceOrigin asks
+  // `planar` (places from the map's origin).
   const float4 position = positions[pixel];
   const float3 guide = GuideNormal(pixel);
   normal = 0.f;
   origin = position.xyz;
+  face = NO_DRAWN_FACE;
   if (position.w <= 0.f) return position;
   normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);
   const float4 start_place = StartPlace(position);
-  const bool planar = !PlacesFromEye() && Planar(int2(pixel), position, normal);
-  origin = StartPast(BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);
+  face = DrawnFaceAt(int2(pixel), start_place);
+  if (any(face.normal != 0.f)) {
+    // One sheet seen from behind holds its front's normal: turned before any face rule [NV: RTXPT PathTracerSurfaceBridgeDonut.hlsli:360-366; RTX Remix
+    // surface_interaction.slangh:494-497]. A plant keeps the game's.
+    if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);
+    origin = PastHidden(start_place);
+  } else {
+    const bool planar = !PlacesFromEye() && PlanarOf(position, normal, LoadNeighbours(int2(pixel)));  // together: one wait
+    origin = StartPast(BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);
+  }
   return position;
 }
 
@@ -3090,7 +3109,8 @@ void PathTraceTexel(uint2 id) {
 #endif
   float3 normal;
   float3 origin;
-  float4 position = TexelSurface(id, normal, origin);
+  DrawnFace face;
+  float4 position = TexelSurface(id, normal, origin, face);
   const bool reuse = (path_flags & PATH_REUSE) != 0u;
   const uint2 shown_pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
   const float sheet_share = SeenSheetShare(shown_pixel);
@@ -3250,7 +3270,7 @@ void PathTraceTexel(uint2 id) {
     // PathTracerHandleHit.hlsli:75.
     const bool through = sheet_share > 0.f && Random(uint4(id, frame, DIM_SEEN_SHEET + path)) < sheet_share;
     const float3 leaving_normal = through ? -normal : normal;
-    const float3 ray_origin = through ? StartBehind(position, normal, view_projection[1], view_projection[3]) : origin;
+    const float3 ray_origin = through ? StartBehind(position, face, normal, view_projection[1], view_projection[3]) : origin;
     const float3 sky_calibration = SkyCalibration(leaving_normal);
 #if defined(NRD_SAMPLER_ARMS)
     // R-1931's Light Bounce site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's.
@@ -3276,37 +3296,56 @@ void PathTraceTexel(uint2 id) {
     const float side_share = through ? sheet_share : 1.f - sheet_share;  // in the density, and the lobe's own [NV: RTXPT PathTracerHandleHit.hlsli:116, :153]
     path_start = ScreenCone(position.w, side_share * dot(leaving_normal, direction) / 3.14159265f, 1.f, side_share);
 #endif
+    const float3 start = RayStart(ray_origin, face, direction);
+    float3 sample_light = 0.f;
+    if (UnderFace(FaceToward(face, normal, direction, sheet_share), direction)) {
+      // Under a solid's triangle: no ray, no light, hit distance 0; the sample counts and its random numbers are drawn all the same [NV: NRD-Sample_1222
+      // TraceOpaque.cs.hlsl:173 before :188]. Its kept point lies as far along the ray as a miss's, facing back [NV: RTXDI FullSample LightingPasses/
+      // BrdfRayTracing.hlsl:134-138 its ray ends at 0 and meets nothing, :260-261]. Nearer, the reuse throws it out at every other pixel for the angle it is
+      // seen under there (RTXDI_CalculateJacobian), its count with it, and the light that is left comes out too bright (test/tw_rt_gi part 35).
+      first_distance = 0.f;
+      first_normal = -direction;
 #if defined(GI_RTXDI)
-    // RTXDI's form stores the sky's light by its direction alone, each receiver's calibration comes in there (rt_gi_bridge.hlsli
-    // GiLightAt); own_sky's share below is this texel's.
-    ray_light = PathRadiance(ray_origin, direction, first_range, 1.f, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
-    const float3 sample_light = (first_distance >= 1e29f) ? ray_light * sky_calibration : ray_light;
-#else
-    const float3 sample_light = PathRadiance(ray_origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+      ray_light = 0.f;
+      first_position = origin + direction * GI_SKY_DISTANCE;
 #endif
+#if defined(NRD_HIT_CLAMP)
+      nrd_first_hit = 0.f;
+#endif
+    } else {
+      const float begin = RayBegin(face, PATH_RAY_TMIN);
+#if defined(GI_RTXDI)
+      // RTXDI's form stores the sky's light by its direction alone, each receiver's calibration comes in there (rt_gi_bridge.hlsli
+      // GiLightAt); own_sky's share below is this texel's.
+      ray_light = PathRadiance(start, direction, first_range, begin, 1.f, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+      sample_light = (first_distance >= 1e29f) ? ray_light * sky_calibration : ray_light;
+#else
+      sample_light = PathRadiance(start, direction, first_range, begin, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+#endif
+    }
 #if defined(SMOKE_LIT)
     // The smoke on the path's first way: its shade and its own light go into the path's light and so into the sample ReSTIR GI passes
     // on; no later ray pays for smoke [NV: RTX Remix a437ee8 integrator_indirect.slangh:247-275 (the ray, after the hit is known; the
     // first one alone, path_state.slangh:572), :418-419 (radiance += its light, throughput x its shade), :1241 (that radiance into
     // the reservoir); her final ray meets no particle: restir_gi_final_shading.comp.slang:191-232 traces the other TLAS,
     // rtx_instance_manager.cpp:1484-1495]. None on a ray that met nothing where the paths bring no sky: the game's own ambient stands
-    // undimmed there.
+    // undimmed there, and none on a direction under the drawn triangle, which had no ray (its distance is 0).
     const bool open_way = first_distance >= 1e29f;
     float3 smoke_light = 0.f;
     float smoke = 1.f;
 #if defined(GI_RTXDI) && !defined(PATH_REORDER)
-    float3 start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2)
+    float3 smoke_start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2)
     if (dot(surface_normal[id].xyz, direction) < 0.f && SeenSheetShare(shown_pixel) > 0.f) {
-      start = StartBehind(positions[shown_pixel], surface_normal[id].xyz, view_projection[1], view_projection[3]);
+      smoke_start = StartBehind(positions[shown_pixel], DrawnFaceAt(int2(shown_pixel), positions[shown_pixel]), surface_normal[id].xyz, view_projection[1], view_projection[3]);
     }
 #else
-    const float3 start = ray_origin;  // held past a reorder: no read back of an own write there [hlsl-specs 0027, "Memory coherence and visibility"]
+    const float3 smoke_start = ray_origin;  // held past a reorder: no read back of an own write there [hlsl-specs 0027, "Memory coherence and visibility"]
 #endif
-    if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
+    if (open_way ? ((path_flags & PATH_AMBIENT) != 0u) : (first_distance > 0.f)) {
       // On an open way the smoke past the paths' reach too: Remix's ray has no end there (integrator_indirect.slangh:260).
       // Shown by this texel alone: without ReSTIR GI, and an open way past its reservoirs (Own Sky Rays).
       smoke_kept = reuse && !(open_way && sky_apart);
-      smoke = SmokeOnWay(start, direction, open_way ? 1.0e4f : first_distance, smoke_light);
+      smoke = SmokeOnWay(smoke_start, direction, open_way ? 1.0e4f : first_distance, smoke_light);
       smoke_kept = true;
     }
     const float3 shown_light = sample_light * smoke + smoke_light;
@@ -3327,11 +3366,11 @@ void PathTraceTexel(uint2 id) {
     // a437ee8 integrate_indirect.slang:533, resolve.slangh:375, :1220, :1277]. Her haze only dims on such a ray; its own light there is the forest's
     // [NV: dx12_forest 86e32b7 raytrace_beauty_gi.rgen.hlsl:1191-1206; before a particle in view hers has it too: composite.comp.slang:597-598, :946].
     // The join of the two is OURS. A sky's light has the game's fog in it.
-    arriving += ((open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light) * first_weight;
+    arriving += ((open_way ? sample_light : ThroughFog(sample_light, smoke_start, smoke_start + direction * first_distance)) * smoke + smoke_light) * first_weight;
 #elif defined(TEXEL_READ_AGAIN)
     arriving += sample_light * first_weight;  // its haze below, from the surface read again
 #else
-    arriving += ((first_distance < 1e29f) ? ThroughFog(sample_light, ray_origin, ray_origin + direction * first_distance) : sample_light) * first_weight;
+    arriving += ((first_distance < 1e29f) ? ThroughFog(sample_light, start, start + direction * first_distance) : sample_light) * first_weight;
 #endif
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
@@ -3350,7 +3389,7 @@ void PathTraceTexel(uint2 id) {
 #else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     Reservoir candidate;
-    candidate.hit = GlobalPlace(ray_origin + direction * min(first_distance, first_range));
+    candidate.hit = GlobalPlace(start + direction * min(first_distance, first_range));
     candidate.hit_normal = first_normal;
     candidate.light = SHOWN_LIGHT;
     candidate.count = 1.f;
@@ -3379,7 +3418,12 @@ void PathTraceTexel(uint2 id) {
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
   direction_sum = ray_direction * first_weight;
-  if (SeenSheetShare(shown_pixel) > 0.f) direction_sum = NrdSide(PixelNormal(shown_pixel, position), direction_sum, SeenSheetShare(shown_pixel));
+  if (SeenSheetShare(shown_pixel) > 0.f) {
+    float3 front = PixelNormal(shown_pixel, position);
+    const DrawnFace seen = DrawnFaceAt(int2(shown_pixel), position);
+    if (any(seen.normal != 0.f)) front = NrdNormal(front, seen.normal, Camera() - position.xyz);  // as TexelSurface's: a sheet seen from behind holds its front's
+    direction_sum = NrdSide(front, direction_sum, SeenSheetShare(shown_pixel));
+  }
 #endif
 #endif
 #undef REBLUR_PATH_HIT
@@ -3434,10 +3478,11 @@ void PathTraceTexel(uint2 id) {
   origin.x = asfloat(asuint(origin.x) + 1u);
 #endif
   normal = surface_normal[id].xyz;
+  face = DrawnFaceAt(int2(min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), position);
   // The loop's merge, written once more for the one ray [OURS: a shared function reordered the general builds'
   // DXIL (D2-H: 48 headers), so the loop keeps today's text].
   Reservoir candidate;
-  candidate.hit = GlobalPlace(origin + ray_direction * min(ray_distance, first_range));
+  candidate.hit = GlobalPlace(RayStart(origin, face, ray_direction) + ray_direction * min(ray_distance, first_range));
   candidate.hit_normal = ray_normal;
   candidate.light = ray_light;
   candidate.count = 1.f;
@@ -3453,6 +3498,7 @@ void PathTraceTexel(uint2 id) {
   float history_count = 0.f;
   float3 history_start = 0.f;
   float3 history_normal = 0.f;
+  DrawnFace history_face = NO_DRAWN_FACE;
   bool history_taken = false;
 #endif
 #if defined(UNIFIED_PT)
@@ -3665,11 +3711,11 @@ void PathTraceTexel(uint2 id) {
     }
 #endif
     // REUSE_TEST_SKY_DIRECTION's move once, before Validate, which reads the light at the sample's place.
-    ReuseTarget(origin, normal, held_origin, previous);
+    ReuseTarget(origin, normal, face, held_origin, previous);
 #endif
     float invalidity = 0.f;
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
-      invalidity = Validate(previous, origin, true);
+      invalidity = Validate(previous, origin, face, true);
     }
     // REUSE_TEST_HISTORY_PLAIN (G0): the cap without the rays.
 #if defined(UNIFIED_PT)
@@ -3705,12 +3751,13 @@ void PathTraceTexel(uint2 id) {
       history_count = previous.count;
       history_start = held_origin;
       history_normal = LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel);
+      history_face = FaceBefore(int2(min(uint2(previous_texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)));
     }
     // The assignment split by the #endif: the hybrid's text stays the one Merge call it was, and DIM_HISTORY_MERGE keeps
     // one site (h0i's count; rvu3o NIT 7).
     history_taken =
 #endif
-    Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
+    Merge(reservoir, previous, ReuseTarget(origin, normal, face, previous) * previous.weight * previous.count * jacobian,
           Random(uint4(id, frame, DIM_HISTORY_MERGE)));
 #if defined(RESERVOIR_AGE)
     if (history_taken) reservoir.age = previous.age;  // a fresh sample's 0 ((Reservoir)0 above; Merge leaves the age)
@@ -3736,9 +3783,9 @@ void PathTraceTexel(uint2 id) {
 #else
   if ((reuse_tests & (REUSE_UNIFIED_B6 | REUSE_UNIFIED_RTXDI_DEFAULTS)) != 0u && history_count > 0.f) {
 #endif
-    const float target = ReuseTarget(origin, normal, reservoir);
+    const float target = ReuseTarget(origin, normal, face, reservoir);
     Reservoir there = reservoir;
-    float history_target = ReuseTarget(history_start, history_normal, origin, there);
+    float history_target = ReuseTarget(history_start, history_normal, history_face, origin, there);
     // 0 where the history could not have delivered the sample: item 3's footprint run backwards (fbu3 M1, rvu3o S3;
     // ours: RTXDI GI's temporalP, TemporalResampling.hlsli :183-200, has none; ReSTIR PT's inverse shift has it as its
     // invertibility test). The Jacobian's 0.1-10 rule backwards in the B6 / defaults arms on a non-Basic twin; the
@@ -3758,9 +3805,9 @@ void PathTraceTexel(uint2 id) {
     // ReSTIR PT's temporal inverse shift traces it always (PT\TemporalResampling.hlsli :353, checkVisibility true); its
     // forward shift none (enableVisibilityBeforeCombine off, Source\ReSTIRPT.cpp :74-90). [OURS, as B6 above: this
     // frame's scene.]
-    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+    if (history_target > 0.f && SampleHidden(history_start, history_face, EyePlace(there.hit), normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()), REUSE_RAY_OFFSET)) {
 #else
-    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SampleHidden(history_start, history_face, EyePlace(there.hit), normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()), REUSE_RAY_OFFSET)) {
 #endif
       history_target = 0.f;
     }
@@ -3783,10 +3830,10 @@ void PathTraceTexel(uint2 id) {
     reservoir.weight = (target > 0.f && targets > 0.f) ? reservoir.weight * (history_taken ? history_target : target) / (target * targets) : 0.f;
 #endif
   } else {
-    Finish(reservoir, ReuseTarget(origin, normal, reservoir));
+    Finish(reservoir, ReuseTarget(origin, normal, face, reservoir));
   }
 #else
-  Finish(reservoir, ReuseTarget(origin, normal, reservoir));
+  Finish(reservoir, ReuseTarget(origin, normal, face, reservoir));
 #endif
 #if defined(REUSE_CLAMP_TRACE)
   Reservoir history_clamped = reservoir;
@@ -3830,7 +3877,8 @@ void ProbeTexel(uint2 id) {
 #endif
   float3 normal;
   float3 origin;
-  const float4 position = TexelSurface(id, normal, origin);
+  DrawnFace face;
+  const float4 position = TexelSurface(id, normal, origin, face);
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
     return;
@@ -3919,7 +3967,12 @@ void ProbeTexel(uint2 id) {
     float3 first_normal;
     if (camera_rays) {
       const float3 direction = CosineDirection(normal, Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u)), Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u + 1u)));
-      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, SHORT_GO_ON(true) first_distance, first_normal);
+      if (UnderFace(face, direction)) {  // no light from there, as PathTraceTexel's
+        valid += 1.f;
+        continue;
+      }
+      const float3 arriving = PathRadiance(RayStart(origin, face, direction), direction, first_range, RayBegin(face, PATH_RAY_TMIN), sky_calibration, id, 33u + ray, true,
+                                           SHORT_GO_ON(true) first_distance, first_normal);
       if (probe_left != 0u) {
         left_marks += (float)probe_left;
         continue;
@@ -3928,7 +3981,7 @@ void ProbeTexel(uint2 id) {
       valid += 1.f;
       continue;
     }
-    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, SHORT_GO_ON(false) first_distance, first_normal);
+    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 0.f, 1.f, id, 33u + ray, true, SHORT_GO_ON(false) first_distance, first_normal);
     const bool met = first_distance > 0.03f && first_distance < 0.07f;
     if (!met || (kind == PROBE_SEEN && !probe_seen) || (kind != PROBE_SEEN && probe_seen)) continue;
     valid += 1.f;
@@ -4125,6 +4178,7 @@ static const uint RTXDI_NEIGHBOUR_OFFSETS = 1024u;  // u74's offsets (a power of
 struct RAB_Surface {
   float3 origin;
   float3 normal;
+  DrawnFace face;
   float depth;
 };
 struct RAB_Material {
@@ -4135,6 +4189,8 @@ RAB_Surface RAB_GetGBufferSurface(int2 texel, bool previous) {
   const float4 origin = THIS_SURFACE_ORIGIN[uint2(texel)];
   surface.origin = origin.xyz;
   surface.normal = surface_normal[uint2(texel)].xyz;
+  const uint2 pixel = min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+  surface.face = DrawnFaceAt(int2(pixel), positions[pixel]);
   surface.depth = origin.w;
   return surface;
 }
@@ -4145,6 +4201,7 @@ RAB_Material RAB_GetMaterial(RAB_Surface surface) { return (RAB_Material)0; }
 bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) { return true; }
 int2 RAB_ClampSamplePositionIntoView(int2 texel, bool previous) { return clamp(texel, 0, int2(bounce_width, bounce_height) - 1); }
 float RAB_GetGISampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
+  if (UnderFace(surface.face, EyePlace(position) - surface.origin)) return 0.f;
   return Luminance(radiance) * max(dot(surface.normal, normalize(EyePlace(position) - surface.origin)), 0.f);
 }
 bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
@@ -4152,7 +4209,7 @@ bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
 }
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   const float3 to_sample = EyePlace(position) - surface.origin;
-  return !SURFACE_OCCLUDED(surface.origin, normalize(to_sample), VisibilityReach(length(to_sample), SHADE_RAY_OFFSET * UnitsPerMetre()));
+  return !SampleHidden(surface.origin, surface.face, EyePlace(position), normalize(to_sample), VisibilityReach(length(to_sample), SHADE_RAY_OFFSET * UnitsPerMetre()), REUSE_RAY_OFFSET);
 }
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
 #include "Rtxdi/GI/SpatialResampling.hlsli"
@@ -4280,12 +4337,15 @@ int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
 // target has none, so without the rays (CW_0, the control that must read BIAS) light leaks through occluders.
 // deviation: no NaN / Inf scrub (Falcor :239): our weights are finite where the merges keep them.
 #if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
-float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
+float3 ColourShare(float3 origin, DrawnFace face, Reservoir candidate, float weight) {
   if (!(weight > 0.f)) return 0.f;
 #if defined(UNIFIED_CW_V)
   const float3 to_hit = EyePlace(candidate.hit) - origin;
   const float hit_distance = length(to_hit);
-  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) return 0.f;
+  if (!(hit_distance > 1e-3f) || UnderFace(face, to_hit)
+      || SampleHidden(origin, face, EyePlace(candidate.hit), to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), REUSE_RAY_OFFSET)) {
+    return 0.f;
+  }
 #endif
   return weight * candidate.light / (3.14159265f * Luminance(candidate.light));
 }
@@ -4299,7 +4359,8 @@ float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
 // bounce.
 void ReuseTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
-  const float4 position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
+  const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+  const float4 position = positions[pixel];
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
 #if defined(UNIFIED_RTXDI_SPATIAL_FEEDBACK)
@@ -4312,6 +4373,7 @@ void ReuseTexel(uint2 id) {
   }
   const float3 normal = surface_normal[id].xyz;
   const float3 origin = THIS_SURFACE_ORIGIN[id].xyz;
+  const DrawnFace face = DrawnFaceAt(int2(pixel), position);
 #if defined(REUSE_LEAN)
   // The neighbours' start places by this texel's own (StartPlace): they show the same surface at the same distance.
 #if defined(GROUND_START_TRACED)
@@ -4363,12 +4425,12 @@ void ReuseTexel(uint2 id) {
   const bool colour_weights = !pairwise && (REUSE_SUSPECTS & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_TEST_SPATIAL_CLAMP)) == 0u;
   float3 colour_sum = 0.f;
   if (!pairwise) {
-    const float own_weight = ReuseTarget(origin, normal, own) * own.weight * own.count;
+    const float own_weight = ReuseTarget(origin, normal, face, own) * own.weight * own.count;
     Merge(combined, own, own_weight, Random(uint4(id, frame, DIM_REUSE_OWN)));
-    if (colour_weights) colour_sum += ColourShare(origin, own, own_weight);
+    if (colour_weights) colour_sum += ColourShare(origin, face, own, own_weight);
   }
 #else
-  if (!pairwise) Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
+  if (!pairwise) Merge(combined, own, ReuseTarget(origin, normal, face, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
 #endif
   const uint neighbours = ((reuse_tests & REUSE_TEST_NO_SPATIAL) != 0u) ? 0u : REUSE_NEIGHBOURS;
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
@@ -4383,7 +4445,7 @@ void ReuseTexel(uint2 id) {
   float canonical_share = 0.f;  // G2: the own sample's shares against the neighbours streamed
 #endif
   uint streamed = 0u;           // G2: the neighbours streamed
-  const float own_target = pairwise ? ReuseTarget(origin, normal, own) : 0.f;  // G2: p_c(y_c)
+  const float own_target = pairwise ? ReuseTarget(origin, normal, face, own) : 0.f;  // G2: p_c(y_c)
 #if defined(REUSE_COMPATIBLE)
   // G5: COMPATIBLE_CANDIDATES texels within the reach, each scored by RTXDI's compatibility (normals alike, near in the
   // world for the depth), REUSE_NEIGHBOURS weighted reservoirs over them (each takes a candidate with its score over the
@@ -4475,8 +4537,10 @@ void ReuseTexel(uint2 id) {
 #else
       const float3 other_normal = surface_normal[uint2(texel)].xyz;
 #endif
+      const uint2 other_pixel = min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+      const DrawnFace other_face = DrawnFaceAt(int2(other_pixel), positions[other_pixel]);
       // p_i(y_i) before the move; the own sample moved to that receiver (as the merge moves a sample here), 0 where cut.
-      pair_targets.x = ReuseTarget(other_origin, other_normal, other);
+      pair_targets.x = ReuseTarget(other_origin, other_normal, other_face, other);
       Reservoir own_there = own;
       float own_jacobian = ReuseJacobian(own, origin, other_origin);
 #if defined(UNIFIED_PT) && !defined(CONTROL_FOOTPRINT_OFF)
@@ -4484,14 +4548,14 @@ void ReuseTexel(uint2 id) {
       if (FootprintCut(other_origin, other_normal, origin, normal, own)) own_jacobian = 0.f;
 #endif
       if (!ShiftCut(own_jacobian, jacobian_cut)) {
-        pair_targets.z = ReuseTarget(other_origin, other_normal, origin, own_there) * own_jacobian;
+        pair_targets.z = ReuseTarget(other_origin, other_normal, other_face, origin, own_there) * own_jacobian;
       }
       pair_targets.w = own_target;
     }
-    float target = ReuseTarget(origin, normal, other_origin, other);
+    float target = ReuseTarget(origin, normal, face, other_origin, other);
     if ((REUSE_SUSPECTS & REUSE_TEST_NEIGHBOUR_VISIBILITY) != 0u && target > 0.f) {
       const float3 to_other = EyePlace(other.hit) - origin;
-      if (SURFACE_OCCLUDED(origin, normalize(to_other), VisibilityReach(length(to_other), SHADE_RAY_OFFSET * UnitsPerMetre()))) target = 0.f;
+      if (SampleHidden(origin, face, EyePlace(other.hit), normalize(to_other), VisibilityReach(length(to_other), SHADE_RAY_OFFSET * UnitsPerMetre()), REUSE_RAY_OFFSET)) target = 0.f;
     }
     merged |= 1u << neighbour;
     if (pairwise) {
@@ -4505,13 +4569,13 @@ void ReuseTexel(uint2 id) {
 #endif
     }
 #if defined(UNIFIED_PT) && (defined(UNIFIED_CW_V) || defined(UNIFIED_CW_0))
-    if (colour_weights) colour_sum += ColourShare(origin, other, target * other.weight * other.count * jacobian);
+    if (colour_weights) colour_sum += ColourShare(origin, face, other, target * other.weight * other.count * jacobian);
 #endif
   }
-  const float target = pairwise ? 0.f : ReuseTarget(origin, normal, combined);
+  const float target = pairwise ? 0.f : ReuseTarget(origin, normal, face, combined);
   if (pairwise) {
     PairwiseFinish(combined, own, own_target, canonical_share, streamed, Random(uint4(id, frame, DIM_REUSE_OWN + 1u)),
-                   origin, normal);
+                   origin, normal, face);
   } else if ((REUSE_SUSPECTS & (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED)) == 0u || !(target > 0.f)) {
     Finish(combined, target);
   } else {
@@ -4525,15 +4589,17 @@ void ReuseTexel(uint2 id) {
     for (uint neighbour = 0u; neighbour < neighbours; ++neighbour) {
       if ((merged & (1u << neighbour)) == 0u) continue;
       const uint2 texel = uint2(ReuseNeighbourTexel(id, neighbour));
+      const uint2 other_pixel = min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+      const DrawnFace other_face = DrawnFaceAt(int2(other_pixel), positions[other_pixel]);
 #if defined(REUSE_LEAN)
-      const float3 other_origin = NEIGHBOUR_START(positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz);
+      const float3 other_origin = NEIGHBOUR_START(positions[other_pixel].xyz);
       const float3 other_normal = LoadReceiverNormal(reuse_data[RESERVOIR_OUT], texel);
 #else
       const float3 other_origin = THIS_SURFACE_ORIGIN[texel].xyz;
       const float3 other_normal = surface_normal[texel].xyz;
 #endif
       Reservoir there = combined;
-      float target_there = ReuseTarget(other_origin, other_normal, origin, there);
+      float target_there = ReuseTarget(other_origin, other_normal, other_face, origin, there);
 #if defined(UNIFIED_BIAS_BASIC) && !defined(UNIFIED_PT_SHIFT)
       // CONTROL_UNIFIED_GI_BASIC_DROP: RTXDI GI's p_k, the target alone (SpatialResampling.hlsli :153), 0 by the footprint.
 #if !defined(CONTROL_FOOTPRINT_OFF)
@@ -4556,7 +4622,7 @@ void ReuseTexel(uint2 id) {
 #endif
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
         const float3 to_hit = EyePlace(there.hit) - other_origin;
-        if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) target_there = 0.f;
+        if (SampleHidden(other_origin, other_face, EyePlace(there.hit), normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()), REUSE_RAY_OFFSET)) target_there = 0.f;
       }
       if (chosen == neighbour) chosen_target = target_there;
       targets += target_there * LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], texel).count;
@@ -4597,7 +4663,8 @@ void ReuseTexel(uint2 id) {
   // centre's, as HitTorchLight's); the ray stops short of its lamp.
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
-  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)
+      && !SampleHidden(origin, face, EyePlace(combined.hit), to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {
     // A sky's sample (no normal) has the game's fog in it already.
     arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
                 * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
@@ -4607,6 +4674,7 @@ void ReuseTexel(uint2 id) {
   if (lights_mode != 0u && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
     float3 picked_light = 0.f;
     float3 toward_lamp = 0.f;
+    float3 lamp_point = 0.f;
     float lamp_distance = 0.f;
     uint picked = 0u;
     [loop]
@@ -4622,12 +4690,13 @@ void ReuseTexel(uint2 id) {
       float light_distance;
       const float3 here = LightArriving(index, origin, normal, light_point, direction, light_distance);
       const float weight = Luminance(here);
-      if (!(weight > 0.f)) continue;
+      if (!(weight > 0.f) || UnderFace(face, direction)) continue;
       total += weight;
       if (Random(lanes + uint4(0u, 0u, 0u, 2u)) * total < weight) {
         picked_light = here;
         toward_lamp = direction;
         lamp_distance = light_distance;
+        lamp_point = light_point;
         picked = index;
       }
     }
@@ -4635,17 +4704,25 @@ void ReuseTexel(uint2 id) {
       if (!LightReal(picked)) {
         const uint4 lanes = uint4(id, frame, DIM_REUSE_LIGHT + picked * 3u);
         float chance;
-        const float3 to_point = LightPoint(origin, lights[picked].xyz, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), false, chance) - origin;
+        lamp_point = LightPoint(origin, lights[picked].xyz, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), false, chance);
+        const float3 to_point = lamp_point - origin;
         lamp_distance = length(to_point);
         toward_lamp = to_point / max(lamp_distance, 1e-6f);
+      }
+      const bool lamp_under = UnderFace(face, toward_lamp);
+      const float3 lamp_start = RayStart(origin, face, toward_lamp);
+      if (any(face.normal != 0.f)) {  // aimed again from where the ray leaves
+        toward_lamp = lamp_point - lamp_start;
+        lamp_distance = length(toward_lamp);
+        toward_lamp /= max(lamp_distance, 1e-6f);
       }
       // A lamp point within LIGHT_RAY_FLOOR of the origin (or a NaN distance) gets no ray and is lit, the rule of
       // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
       // unlit there, as before (LAMP 1 MM RULE).
 #if defined(CONTROL_LAMP_FLOOR_UNLIT)
-      lit = lamp_distance > LIGHT_CENTRE_FLOOR && LightReaches(origin, toward_lamp, lamp_distance);
+      lit = !lamp_under && lamp_distance > LIGHT_CENTRE_FLOOR && LightReaches(lamp_start, toward_lamp, lamp_distance, RayBegin(face, SHADE_RAY_OFFSET));
 #else
-      lit = !(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(origin, toward_lamp, lamp_distance);
+      lit = !lamp_under && (!(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(lamp_start, toward_lamp, lamp_distance, RayBegin(face, SHADE_RAY_OFFSET)));
 #endif
       // Its light over its odds (its luminance over the sum), and what the fog leaves of it; the ratio corrects the game's own
       // shadows, which know no fog.
@@ -4679,7 +4756,8 @@ void ReuseTexel(uint2 id) {
     if (combined.count > 0.f) arriving += colour_sum / combined.count;
   } else
 #endif
-  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)
+      && !SampleHidden(origin, face, EyePlace(combined.hit), to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {
     // A sky's sample (no normal) has the game's fog in it already.
     arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
                 * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
@@ -4933,12 +5011,16 @@ void ReflectReservoirTexel(uint2 id) {
   const float3 view = normalize(Camera() - position.xyz);
   const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
+  const float4 start_place = StartPlace(position);
+  const DrawnFace face = DrawnFaceAt(int2(pixel), start_place);
+  // From the drawn place itself where the draw gave it, as the short bounce's [NV: RTXDI FullSample BrdfRayTracing.hlsl:66-69].
+  float3 origin = start_place.xyz;
+  if (all(face.normal == 0.f)) origin = BounceOrigin(start_place, normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
   const float3x3 basis = Basis(normal);
   const float3 direction = GgxDirection(basis, view, float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v), alpha,
                                         float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))),
                                         1.f);
-  if (dot(normal, direction) > 0.f) {
+  if (dot(normal, direction) > 0.f && !UnderTriangle(face, direction)) {
     float first_distance;
     float3 first_normal;
 #if defined(PATH_CONE)
@@ -4947,7 +5029,7 @@ void ReflectReservoirTexel(uint2 id) {
 #if defined(PATH_NEEAT)
     path_place.pixel = pixel;
 #endif
-    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
+    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, RayBegin(face, BounceRayTMin(position.w / UnitsPerMetre())), 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
     if (first_distance < 1e29f) {
       Reservoir candidate;
       candidate.hit = GlobalPlace(origin + direction * first_distance);
@@ -4979,10 +5061,10 @@ void ReflectReservoirTexel(uint2 id) {
     // [REF RTXDI GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229: RTXDI's history is not re-traced]
     // CONTROL_REFLECT_VALIDATE_UNGATED (tests): the form before, the hybrid's byte proof (build_all's H').
 #if defined(CONTROL_REFLECT_VALIDATE_UNGATED)
-    if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, false);
+    if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, face, false);
 #else
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
-      invalidity = Validate(previous, origin, false);
+      invalidity = Validate(previous, origin, face, false);
     }
 #endif
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)));
@@ -5054,9 +5136,9 @@ void ReflectPixel(uint2 id) {
   const float3 pixel_normal = PixelNormalOf(id, position, guide, neighbours);
   const float3 facing_normal = ViewFacingNormal(pixel_normal, view);
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
-  // Only where the depth's plane is a real one: at concave corners a ray toward the wall folded off a mixed normal came back open
+  // Only where the plane is a real one: the draw's own, or the depth's where its neighbours lie on it: at concave corners a ray toward the wall folded off a mixed normal came back open
   // (the reference: concave edges 1.35x its open share, traced reflections leaking at the bases of walls; ATN's debug36).
-  const bool fold = PlaneTrusted(position, surface_normal, neighbours, whole);
+  const bool fold = PlaneKnown(int2(id), position, surface_normal, neighbours, whole);
   // Whole, the lobe's normal is bent until its mirror leaves the plane (rt_lobe_normal.hlsli); the ray still starts along the
   // surface's own, never the repaired one [NV: RTXPT ShadingData.hlsli:129-135 faceNCorrected].
   const float3 plane = fold ? surface_normal : 0.f;
@@ -5069,15 +5151,20 @@ void ReflectPixel(uint2 id) {
 #endif
   const float3 leaving = (whole && fold) ? plane : facing_normal;
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
+  const float4 start_place = StartPlace(position);
   // A river's waves (Far Water From Waves): the rays leave the level water, each off a facet of its own (WaterFacetRay). `normal` and the GGX lobe
   // are not theirs: no reuse asks that lobe's density for such a pixel, and `alpha` only says how long its history and how wide its filter is.
   const bool waves = FollowsWaves(id, view);
-  float3 origin;
+  DrawnFace face = NO_DRAWN_FACE;
+  // Elsewhere from the drawn place itself where the draw gave it, as the short bounce's [NV: RTXDI FullSample BrdfRayTracing.hlsl:66-69].
+  float3 origin = start_place.xyz;
   if (waves) {
-    origin = BounceOrigin(StartPlace(position), float3(0.f, 1.f, 0.f), true, view_projection[1], view_projection[3]);
+    origin = BounceOrigin(start_place, float3(0.f, 1.f, 0.f), true, view_projection[1], view_projection[3]);
   } else {
-    origin = BounceOrigin(StartPlace(position), leaving, PlanarOf(position, leaving, neighbours), view_projection[1], view_projection[3]);
+    face = DrawnFaceAt(int2(id), start_place);
+    if (all(face.normal == 0.f)) origin = BounceOrigin(start_place, leaving, PlanarOf(position, leaving, neighbours), view_projection[1], view_projection[3]);
   }
+  const float ray_begin = RayBegin(face, BounceRayTMin(position.w / UnitsPerMetre()));
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = waves ? (raw_roughness * raw_roughness) : ReflectAlpha(roughness);
   const bool mirror = !waves && ReflectsMirror(roughness);
@@ -5188,7 +5275,7 @@ void ReflectPixel(uint2 id) {
       const float3 around = CosineDirection(facing_normal, draw.x, draw.y);
       draws += 1.f;
       lobe += 1.f;
-      if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A(origin, around, reflection_range, NO_GRASS_SMOKE)) open += 1.f;
+      if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A_FROM(origin, around, ray_begin, reflection_range, NO_GRASS_SMOKE)) open += 1.f;
       continue;
     }
     // Read again for each sample: nothing of it lives across PathRadiance (R-1629: registers).
@@ -5247,7 +5334,7 @@ void ReflectPixel(uint2 id) {
     if (traced) {
       float first_distance;
       float3 first_normal;
-      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
+      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, ray_begin, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction))) : 1.f);
       // The smoke on the way, as the Light Bounce's (PathTraceTexel).
       float3 smoke_light = 0.f;
@@ -5319,19 +5406,21 @@ void ReflectPixel(uint2 id) {
         smoke_covers += weight * (1.f - smoke);
 #endif
       }
-    } else if (nrd_occlusion) {
-      RayDesc occlusion_ray;
-      occlusion_ray.Origin = origin;
-      occlusion_ray.Direction = direction;
-      occlusion_ray.TMin = 0.f;
-      const bool compressed = (flags & NRD_AMBIENT) != 0u;
-      occlusion_ray.TMax = compressed ? NRD_RAY_REACH : reflection_range;
-      TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
-      open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-                  ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
-                  : 1.f;
-    } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
-      open += weight;
+    } else if (occlusion) {
+      if (nrd_occlusion) {
+        RayDesc occlusion_ray;
+        occlusion_ray.Origin = origin;
+        occlusion_ray.Direction = direction;
+        occlusion_ray.TMin = ray_begin;
+        const bool compressed = (flags & NRD_AMBIENT) != 0u;
+        occlusion_ray.TMax = compressed ? NRD_RAY_REACH : reflection_range;
+        TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
+        open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                    ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
+                    : 1.f;
+      } else if (!OCCLUDED_KIND_A_FROM(origin, direction, ray_begin, reflection_range, NO_GRASS_SMOKE)) {
+        open += weight;
+      }
     }
   }
   const bool sent = lobe > 0.f;  // a draw stayed above the horizon: a ray left (`lobe` is another number below)
@@ -5417,7 +5506,7 @@ void ReflectPixel(uint2 id) {
                             ? REFLECT_REUSE_SHARE * draws * LobeDensity(origin, normal, view, alpha, hit)
                                   * GgxSampleWeight(n_dot_v, n_dot_l, alpha) * bounce.weight * jacobian
                             : 0.f;
-    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+    if (share > 0.f && !SampleHidden(origin, face, hit, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {
       float3 reused_light = bounce.light;
 #if !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT) && !defined(HITS_LIT_THERE)  // else both requests light their hits themselves
       // 3a: with PATH_LIGHT_FINAL this request's light is the game's light buffer, the Light Bounce's (stored with its
@@ -5554,8 +5643,8 @@ void ReflectPixel(uint2 id) {
     // is valid without a weight; RTXDI FullSample GI/FinalShading.hlsl:83-85].
     if (counted > 0.f
         && (weight_sum <= 0.f
-            || (combined.weight > 0.f && hit_distance > 1e-3f
-                && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))))) {
+            || (combined.weight > 0.f && hit_distance > 1e-3f && !UnderTriangle(face, to_hit)
+                && !SampleHidden(origin, face, EyePlace(combined.hit), to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)))) {
 #if defined(SMOKE_LIT)
       const float3 reused = combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted);  // fog and smoke are in it
 #else

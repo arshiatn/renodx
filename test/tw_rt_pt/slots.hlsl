@@ -122,9 +122,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) return;
   const float u = RTXDI_GetNextRandom(random);
+  const float3 direction = CosineDirection(surface.normal, u, RTXDI_GetNextRandom(random));
   float first_distance;
   float3 first_normal;
-  picture_rows[first] = float4(PathRadiance(surface.origin, CosineDirection(surface.normal, u, RTXDI_GetNextRandom(random)), 1.0e4f, 1.f, pixel, 1u, false,
+  picture_rows[first] = float4(PathRadiance(RayStart(surface.origin, surface.face, direction), direction, 1.0e4f, RayBegin(surface.face, PATH_RAY_TMIN), 1.f, pixel, 1u, false,
                                             SHORT_GO_ON(false) first_distance, first_normal), 1.f);
 #endif
 }

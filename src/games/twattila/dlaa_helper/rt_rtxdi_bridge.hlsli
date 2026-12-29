@@ -18,6 +18,8 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_BRIDGE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_BRIDGE_HLSLI_
 
+#include "./rt_nrd_normal.hlsli"
+
 // The picks, (light, its RIS weight) a slot: the power tiles' (RegirLightTiles), then the cells', lights-per-cell slots a
 // cell (rt_d3d12.hpp REGIR_CELLS).
 RWBuffer<uint2> regir_cells : register(u76);
@@ -38,6 +40,8 @@ struct RAB_Surface {
   float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
   float3 sky_origin;  // its sky rays' (DI_SKY: DiSkyStart)
   float transmittance;  // the share of its matte light that it lets through (rt_di_surface.hlsli LightSurfaceThrough); 0: a solid
+  DrawnFace face;  // its drawn triangle, by the frame that showed it; with a normal both starts are the drawn place itself (rt_scene.hlsli RayStart)
+  uint turned;     // 0xFFFFFF where TurnToFace turned the normal's bytes
 #endif
 };
 struct RAB_LightInfo {
@@ -128,7 +132,7 @@ static RAB_Surface di_today;  // the pass's own pixel's, set by its main
 // trace's scene never: it is still there.
 bool DiHistoryMoved(RAB_Surface history, uint light) {
   return (di_flags & DI_LAST_SCENE) == 0u
-         && SurfaceGone(float4(history.position, history.depth), (light == SUN_LIGHT) ? history.sun_origin : ((light == SKY_LIGHT) ? history.sky_origin : history.origin));
+         && SurfaceGone(float4(history.position, history.depth), (light == SUN_LIGHT) ? history.sun_origin : ((light == SKY_LIGHT) ? history.sky_origin : history.origin), history.face);
 }
 // The surface such a history is weighed at, its light sample, its target and its ray: this pixel's place and material of today, the
 // history's shading normal [NV: RTX Remix RtxdiApplicationBridge.slangh:1026-1068, which NVIDIA's reuse asks for all three: its RTXDI's
@@ -138,6 +142,7 @@ RAB_Surface DiMovedSurface(RAB_Surface history) {
   RAB_Surface surface = di_today;
   surface.normal = history.normal;
   surface.texel.x = (di_today.texel.x & 0xFF000000u) | (history.texel.x & 0xFFFFFFu);  // the game's light reads the normal there
+  surface.turned = history.turned;
   surface.members = history.members;
   return surface;
 }
@@ -154,6 +159,7 @@ float3 DiStartToward(RAB_Surface surface, float3 direction, bool sky) {
   if (!(surface.transmittance > 0.f)) return start;
   const float side = dot(surface.normal, direction);
   if (side * dot(surface.normal, start - surface.position) >= 0.f) return start;
+  if (any(surface.face.normal != 0.f)) return surface.position;  // the drawn place, no shape hidden before it; its ray takes its own step (RayStart)
   return surface.position + surface.normal * (sign(side) * (sky ? distance(start, surface.position) : SurfaceOffset(surface.depth)));
 }
 // The same toward a light sample (not the sun's), by the direction its target reads: the game's light comes from its centre, a real torch's from
@@ -163,6 +169,16 @@ float3 DiStart(RAB_Surface surface, RAB_LightSample light_sample) {
   if (sky || !(surface.transmittance > 0.f)) return DiStartToward(surface, light_sample.direction, sky);
   const DiLocalLight torch = DiLightOf(light_sample.light, light_sample.last);
   return DiStartToward(surface, (torch.real ? light_sample.position : torch.place.xyz) - surface.position, false);
+}
+// A surface's drawn triangle as the ray of DiStart has it (rt_scene.hlsli FaceToward): on a sheet the side the light stands on. The sun's ray has no such rule.
+DrawnFace DiFace(RAB_Surface surface, RAB_LightSample light_sample) {
+  if (light_sample.light == SUN_LIGHT || !(surface.transmittance > 0.f)) return surface.face;
+  float3 direction = light_sample.direction;
+  if (light_sample.light != SKY_LIGHT) {
+    const DiLocalLight torch = DiLightOf(light_sample.light, light_sample.last);
+    direction = (torch.real ? light_sample.position : torch.place.xyz) - surface.position;
+  }
+  return FaceToward(surface.face, surface.normal, direction, surface.transmittance);
 }
 // A point of the light seen from the surface's ray origin, `uv` in 0-1 each: under Ray Reconstruction of a sphere of
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
@@ -233,6 +249,7 @@ void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample light_sample, 
 // [OURS OP-586: a draw from behind is a sample too: theirs returns that it is none, the library then counts it without light
 // (DI\InitialSampling.hlsli:522, :565-569), and a sheet would lose its sky from behind.] The coin after the two numbers, so a solid's numbers stay.
 float RAB_SurfaceEvaluateBrdfPdf(RAB_Surface surface, float3 direction) { return SideCosine(surface.normal, direction, surface.transmittance) * (1.f / 3.14159265f); }
+static DrawnFace di_ray_face;  // its triangle, on the side that ray leaves by
 static float3 di_drawn_start;  // where the last drawn direction's ray, the sky's, leaves from: the library asks RAB_TraceRayForLocalLight from the surface's one place
 bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 direction) {
   const float u = RTXDI_GetNextRandom(rng);
@@ -240,11 +257,13 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
   const bool behind = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;
   direction = CosineDirection(behind ? -surface.normal : surface.normal, u, v);
   di_drawn_start = DiStartToward(surface, direction, true);
+  di_ray_face = FaceToward(surface.face, surface.normal, direction, surface.transmittance);
   return behind || dot(surface.normal, direction) > 0.f;
 }
 // The sky's light that arrives at `surface` along `direction`, x the cosine / pi: read as the paths read it (rt_sky.hlsli), its scale the
 // receiver's own (on a sheet that side's), so never kept with a sample.
 float3 SkyArriving(RAB_Surface surface, float3 direction) {
+  if (UnderFace(FaceToward(surface.face, surface.normal, direction, surface.transmittance), direction)) return 0.f;
   return SkyLight(direction, KeptShade(), 0.f) * SkyCalibration((dot(surface.normal, direction) < 0.f) ? -surface.normal : surface.normal) * RAB_SurfaceEvaluateBrdfPdf(surface, direction);
 }
 #else
@@ -278,7 +297,9 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #else
     const float3 colour = given.light.rgb / given.light.w;
 #endif
-    return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w);
+    uint4 texel = surface.texel;
+    texel.x ^= surface.turned;  // the game multiplies the sun with its own normal
+    return SunLightWeight(DiLightSurface(texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w);
   }
   if (light_sample.light == SKY_LIGHT) {
     // What the pixel shows of it: the matte colour is the one its bounce is multiplied with, and di_sky goes into that.
@@ -292,7 +313,16 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
     const uint listed = light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light;
     if (listed >= 128u || SetBit(surface.members, listed) == 0u) return 0.f;
   }
-  const float target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last), light_sample.position));
+  // No light from under a solid's drawn triangle [NV: RTXDI FullSample RAB_Surface.hlsli:230]; the sun, above, has no such rule (rt_camera.hlsli PixelSunStart).
+  if (UnderLitFace(DiFace(surface, light_sample), normalize(light_sample.position - surface.origin))) return 0.f;
+  float target;
+  if (surface.face.plant && UnderTriangle(surface.face, light_sample.position - surface.origin)) {  // the matt light alone, as rt_di_shade's
+    float3 matte, shine;
+    DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last), light_sample.position, matte, shine);
+    target = Luminance(matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)));
+  } else {
+    target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last), light_sample.position));
+  }
   // guard inert: a NaN target, only from a non-finite colour the addon sends (inf x 0): at d = 0 DiLight is 0, not NaN
   // (its NaN direction meets max / saturate, which return the other operand / 0:
   // spec:dxspecs@ba0b51c:d3d/archive/D3D11_3_FunctionalSpec.htm:442, :28865); proof pdf_1127-W4-7 (W4 part 7 passes
@@ -305,11 +335,11 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #if defined(PATH_DI)
 // Whether a surface's own ray meets something: never a light, for the torches are no triangles of the traced scene (FullSample's spheres are
 // not met either, RAB_LightSample.hlsli:35). The conservative ray, as FullSample's (RAB_LightSampling.hlsli:170-215), no farther than the
-// sky's own; t_min 0, for the origin is off the surface already: the drawn direction's side of it (di_drawn_start), not `origin`.
+// sky's own; from a drawn place by its triangle, elsewhere the origin is off the surface already: the drawn direction's side of it (di_drawn_start), not `origin`.
 bool RAB_TraceRayForLocalLight(float3 origin, float3 direction, float t_min, float t_max, out uint light_index, out float2 uv) {
   light_index = RTXDI_InvalidLightIndex;
   uv = 0.f;
-  return !DiVisible(di_drawn_start, di_drawn_start + direction * min(t_max, sky_range));
+  return !DiVisible(di_drawn_start, di_drawn_start + direction * min(t_max, sky_range), di_ray_face);
 }
 float2 RAB_GetEnvironmentMapRandXYFromDir(float3 direction) { return EnvSquare(direction); }
 // The chance of the map's own try. Its weight is 0 with 0 of those tries, but RTXDI drops a sample whose number here is 0
@@ -330,8 +360,8 @@ float RAB_EvaluateLocalLightSourcePdf(uint light_index) { return 0.f; }
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
 // The sun's is the solid ray in every pass: its exact ray is rt_di_shade's own.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
-  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(surface.sun_origin, light_sample.direction);
-  return DiVisible(DiStart(surface, light_sample), light_sample.position);
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(surface.sun_origin, light_sample.direction, surface.face);
+  return DiVisible(DiStart(surface, light_sample), light_sample.position, DiFace(surface, light_sample));
 }
 #else
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) { return true; }
@@ -382,8 +412,20 @@ RWStructuredBuffer<RTXDI_PackedDIReservoir> di_reservoirs : register(u80);
 RWBuffer<float2> di_offsets : register(u81);
 #define RTXDI_DI_NEIGHBOR_OFFSETS_BUFFER di_offsets
 RWTexture2D<float4> di_light[2] : register(u82);  // slm, skinlm: the game's two light models; no ambient occlusion on either
-// Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other; w DiSkyStep (DI_SKY, else 0).
+// Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other; w DRAWN_PLACE where the draw gave its
+// triangle, else DiSkyStep (DI_SKY, else 0).
 RWTexture2D<float4> di_origin[2] : register(u84);
+
+// One sheet seen from behind holds its front's normal: turned before the face rule [NV: RTXDI FullSample RasterizedGBuffer.hlsl:154, :159 with Donut
+// utils.hlsli:141-146]. A plant keeps the game's.
+void TurnToFace(inout RAB_Surface surface) {
+  if (surface.face.plant || all(surface.face.normal == 0.f)) return;
+  if (dot(NrdNormal(surface.normal, surface.face.normal, sun[uint2(1, 0)].xyz - surface.position), surface.normal) < 0.f) {
+    surface.normal = -surface.normal;
+    surface.texel.x ^= 0xFFFFFFu;  // the game's light reads it there; 255 - a byte is its opposite
+    surface.turned ^= 0xFFFFFFu;
+  }
+}
 
 // The DI pixel's surface at `pixel` (this trace's, or the last's: its position and light surface; this trace's camera
 // [NV: RTXDI MinimalSample RAB_Surface.hlsli:86; RTX Remix RtxdiApplicationBridge.slangh:1026-1066; FullSample has the last one
@@ -410,10 +452,23 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   surface.normal = normalize(normal);
   const float4 kept_start = di_origin[previous ? 1u - DiParity() : DiParity()][at];
   surface.origin = position.xyz + kept_start.xyz;
+  const bool at_place = kept_start.w == DRAWN_PLACE;
+  if (at_place) {
+    if (previous) {
+      surface.face = LastTraceFace(pixel);
+      // A place whose triangle was not kept (the first frame, a skipped one) is no last surface: one frame of history less.
+      if (all(surface.face.normal == 0.f)) return (RAB_Surface)0;
+    } else {
+      surface.face = DrawnFaceOf(geo_normals[pixel]);
+    }
+  }
   if ((di_flags & DI_SUN) != 0u) surface.sun_origin = position.xyz + di_sun_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
   if ((di_flags & DI_SKY) != 0u) {
-    surface.sky_origin = DiSkyStart(position.xyz, surface.normal, kept_start.w, (previous && any(di_last_eye != 0.f)) ? di_last_eye : sun[uint2(1, 0)].xyz,
-                                    surface.origin);
+    surface.sky_origin = surface.origin;
+    if (!at_place) {
+      surface.sky_origin = DiSkyStart(position.xyz, surface.normal, kept_start.w, (previous && any(di_last_eye != 0.f)) ? di_last_eye : sun[uint2(1, 0)].xyz,
+                                      surface.origin);
+    }
   }
   surface.position = position.xyz;
   surface.depth = position.w;
@@ -424,6 +479,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   surface.texel = texel;
   surface.transmittance = LightSurfaceThrough(texel);
   surface.members = di_members[at >> 3u];
+  TurnToFace(surface);
   return surface;
 }
 
@@ -495,17 +551,19 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
 #if defined(CONTROL_DI_BIAS_RAY_CURRENT)
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
-  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
-  return DiVisible(DiStart(current, light_sample), light_sample.position);
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction, current.face);
+  return DiVisible(DiStart(current, light_sample), light_sample.position, DiFace(current, light_sample));
 #elif defined(LAST_SCENE_PASS)
   const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
   const bool last_place = !light_sample.moved;
-  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
+  DrawnFace face = DiFace(DiMovedSurface(previous), light_sample);
+  if (last_place) face = DiFace(previous, light_sample);
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, face, last_scene);
   // (current's own origin, or on a sheet the side the moved history's target took the light from.)
-  return DiVisible(last_place ? DiStart(previous, light_sample) : DiStart(DiMovedSurface(previous), light_sample), light_sample.position, last_scene);
+  return DiVisible(last_place ? DiStart(previous, light_sample) : DiStart(DiMovedSurface(previous), light_sample), light_sample.position, face, last_scene);
 #else
-  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
-  return DiVisible(DiStart(previous, light_sample), light_sample.position);
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction, previous.face);
+  return DiVisible(DiStart(previous, light_sample), light_sample.position, DiFace(previous, light_sample));
 #endif
 }
 

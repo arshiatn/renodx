@@ -53,7 +53,7 @@ static float3 pt_last_step = 0.f;  // from the eye that scene stands from to tod
 #endif
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
-// The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
+// The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's: slices 0 and 1 as previous_positions', 2 as ambient_positions; 0: none.
 Texture2D<uint> geo_normals : register(t30);
 Texture2DArray<uint> previous_geo_normals : register(t31);
 // Per record: a still mesh's UV offset in uv_pool (0xFFFFFFFF: none, or it moves: TriangleUvs), its first triangle (rt_corner_places.h), its
@@ -338,10 +338,26 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // large triangle (rt_gi_bridge.hlsli GI_VISIBILITY_END).
 static const float SHADE_RAY_OFFSET = 0.01f;
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
+// A path's first ray, the begin that belongs to OffsetRay's step [NV: vk_lod_clusters render_pathtrace_raygen.glsl:898-900]. RTXDI's 1e-5 belongs to its own,
+// larger one (RAB_PathTracer.hlsli:146-173, AdjustRayOrigin).
+static const float PATH_RAY_TMIN = 1e-4f;
 // A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
 // rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
 // the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
 float VisibilityReach(float reach, float offset) { return max(0.f, reach - 2.f * offset); }
+// Where the draw gave its place and its triangle's normal (DrawnFace) a pixel's ray begins SHADE_RAY_OFFSET or REUSE_RAY_OFFSET along it [NV: the same,
+// :19-29, :84] and ends no nearer than it begins (:25).
+float PlaceReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
+// The bounce's and the reflections' first ray, in metres [NV: RTXDI FullSample LightingPasses/BrdfRayTracing.hlsl:66-69].
+float BounceRayTMin(float distance_to_camera) { return 0.001f * max(1.f, 0.1f * distance_to_camera); }
+// The ambient's [NV: vk_lod_clusters render_pathtrace_raygen.glsl:343].
+static const float AMBIENT_RAY_TMIN = 0.001f;
+// Off the drawn place along its triangle's normal on the ray's side, by its distance from the eye [NV: vk_lod_clusters shaders/render_shading.glsl:548-562,
+// for the sun, the ambient and the paths: render_pathtrace_raygen.glsl:314, :343, :898]. RTXDI's shadow and bounce rays leave from the place itself, whose own
+// error past 3 km lets a third of them meet their own triangle.
+float3 OffsetRay(float3 place, float3 face, float3 direction) {
+  return place + ((dot(direction, face) >= 0.f) ? face : -face) * (length(place) / 65536.f);
+}
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -831,11 +847,11 @@ bool SunCardsBlock(float3 origin, float3 direction, float range) {
 
 // Whether anything among `instances` lies along `direction` from `origin` within `range` (alpha-tested: leaves, grass
 // and cloth by their masks).
-bool Occluded(float3 origin, float3 direction, float range, uint instances) {
+bool Occluded(float3 origin, float3 direction, float range, uint instances, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   SCENE_TRACE(query, scene_ray_flags, instances, ray)
@@ -989,18 +1005,20 @@ static const bool TRACE_NEAREST_CONTINUES = true;
 // on cs_6_5 or Leaves off is D-3 O-5's other half (P14a, R-801). Static: a library (rt_path_ser.lib_6_9) emits
 // unused external functions too.
 #if !defined(CONTROL_KIND_A_CAPPED)
-static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances) {
+static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   OCCLUDED_REACHING(query, ray, instances)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 #define OCCLUDED_KIND_A(origin, direction, range, instances) OccludedReaching(origin, direction, range, instances)
+#define OCCLUDED_KIND_A_FROM(origin, direction, t_min, range, instances) OccludedReaching(origin, direction, range, instances, t_min)
 #else
 #define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
+#define OCCLUDED_KIND_A_FROM(origin, direction, t_min, range, instances) Occluded(origin, direction, range, instances, t_min)
 #endif
 
 // The old rays' (CONTROL_SURFACE_LEAVES_CULLED, CONTROL_SUN_START_TWO_STEPS), no player's since R-2609:
@@ -1012,16 +1030,16 @@ static bool OccludedReaching(float3 origin, float3 direction, float range, uint 
 // without a known micromap state (its bake on its way; a wall's triangle over more than a texture's width is unknown
 // opaque, rt_omm_uvs) let the sun through onto what faces away in its shadow (ATN's debug41). Told apart from leaves'
 // candidates in one query's loop, dense leaves cost the paths 2 to 4 times as much (4K harness leaf storm).
-bool OccludedSolid(float3 origin, float3 direction, float range) {
+bool OccludedSolid(float3 origin, float3 direction, float range, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   query.Proceed();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS, t_min);
 }
 
 // TRACE_SURFACE's alpha-tested query: uncapped by default, NVIDIA's way (P14,
@@ -1081,7 +1099,7 @@ static const bool SURFACE_CONTINUES = true;
 // kernel that calls it). MUTANT_SURFACE_VISIBLE_AT_CAP (a lab arm, never a player's; it implies the cap): visible past
 // MAX_CANDIDATES with nothing committed, no re-trace; it must fail G-P14's rule 4c. Static: a library (rt_path_ser.lib_6_9)
 // emits unused external functions too.
-static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances) {
+static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances, float t_min = 0.f) {
 #if defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
   const uint far_candidates = MAX_CANDIDATES;
   const bool continues = false;
@@ -1093,7 +1111,7 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
                 scene_ray_flags, instances, near_candidates, far_candidates, continues)
@@ -1110,10 +1128,13 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
 // compile to the same bytes.
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && defined(CONTROL_SURFACE_LEAVES_CULLED)
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) OccludedSolid((origin), (direction), (range), (t_min))
 #elif defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE, (t_min))
 #else
 #define SURFACE_OCCLUDED(origin, direction, range) SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE, (t_min))
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
@@ -1427,7 +1448,8 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
 
 // The drawn triangle's own normal out of its texel, an octahedron of 16 bits a part, 0 to 65534 [NV: Donut (MIT)
 // include/donut/shaders/utils.hlsli:80-119 octToNdirUnorm32; RTXDI FullSample RAB_Surface.hlsli:130]. False: the draw gave none (0), or
-// its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark).
+// its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark). Bit 16
+// says whether the draw is a plant's (../rt_positions.cs_5_0.hlsl) and is read with the number: one step of its 65534 at most, which turns no normal by more than 0.75e-4 rad.
 bool UnpackFace(uint texel, out float3 face) {
   const float2 octahedron = saturate(float2(texel & 0xFFFFu, texel >> 16) / 65534.f) * 2.f - 1.f;
   face = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));
@@ -1440,6 +1462,40 @@ bool UnpackFace(uint texel, out float3 face) {
 bool FaceNormal(int2 pixel, out float3 face) {
   return UnpackFace(geo_normals[pixel], face);
 }
+
+// What the draw gave a pixel's own rays: its triangle's normal, to the camera's side (0: none, then a start is a finished one and its ray begins at 0),
+// and whether it is a plant's, whose matt light comes from both sides.
+struct DrawnFace {
+  float3 normal;
+  bool plant;
+};
+static const DrawnFace NO_DRAWN_FACE = (DrawnFace)0;  // for a caller with a finished start
+DrawnFace DrawnFaceOf(uint texel) {
+  DrawnFace face;
+  if (!UnpackFace(texel, face.normal)) face.normal = 0.f;
+  face.plant = texel == 0xFFFFFFFFu || (texel < 0xFFFF0000u && (texel & 0x10000u) != 0u);  // a far tree's card is one without a normal
+  return face;
+}
+// Whether `direction` leaves under the drawn triangle.
+bool UnderTriangle(DrawnFace face, float3 direction) { return any(face.normal != 0.f) && dot(direction, face.normal) <= 0.f; }
+// A solid takes no light from under its triangle, whatever its shading normal says [NV: RTXDI FullSample RAB_Surface.hlsli:230, :316]. A plant's
+// matt light may come through it, its shine asks UnderTriangle
+// [NV: dx12_forest scene\light_sampling.h:141-187, a torch by the triangle's normal: a leaf's matt light alone; NRD-Sample_1222 RaytracingShared.hlsli:1037, :1229 the same by the vertex normal].
+bool UnderFace(DrawnFace face, float3 direction) { return !face.plant && UnderTriangle(face, direction); }
+// The triangle for a ray toward `direction` off a surface that lets the share `through` pass (0: none): on a sheet's other side it is turned, so that the rule above asks
+// each side by itself [NV: RTXDI FullSample RAB_Surface.hlsli:316, by both normals on one side].
+DrawnFace FaceToward(DrawnFace face, float3 normal, float3 direction, float through) {
+  if (through > 0.f && dot(normal, direction) < 0.f) face.normal = -face.normal;
+  return face;
+}
+// Where a pixel's ray leaves from (where it begins: rt_camera.hlsli RayBegin): `start` its kept start (at the drawn place: that place).
+// A ray toward a point is aimed again from there, its length too [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:572-590], else it goes through
+// the point's own surface.
+float3 RayStart(float3 start, DrawnFace face, float3 direction) { return any(face.normal != 0.f) ? OffsetRay(start, face.normal, direction) : start; }
+// The same toward a lamp or the sun at the surface on screen, `direction` of length 1, and nowhere else: the lift of round things (R-2638) changes
+// these alone.
+float3 LightRayStart(float3 start, DrawnFace face, float3 direction) { return RayStart(start, face, direction); }
+bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }
 
 Neighbours LoadNeighbours(int2 pixel) {
   const int2 last = int2(width, height) - 1;
@@ -1647,11 +1703,13 @@ float3 DiskPoint(float3 axis, float radius, float2 u) {
 
 // A spot of the surface a planar pixel shows, `spot` (each -0.5 to 0.5) across it, from its centre: several rays a pixel
 // (Ray Tracing at Output Resolution) start from the output pixels it stands for. Half its neighbours' span each way.
-float3 PixelSpot(int2 pixel, float2 spot) {
+// [OURS OP-061: several spots a pixel.] On the drawn triangle's own plane where there is one, else a spot between two triangles starts under its own.
+float3 PixelSpot(int2 pixel, float2 spot, DrawnFace face) {
   const int2 last = int2(width, height) - 1;
   const float3 across = positions[clamp(pixel + int2(1, 0), 0, last)].xyz - positions[clamp(pixel - int2(1, 0), 0, last)].xyz;
   const float3 down = positions[clamp(pixel + int2(0, 1), 0, last)].xyz - positions[clamp(pixel - int2(0, 1), 0, last)].xyz;
-  return (across * spot.x + down * spot.y) * 0.5f;
+  const float3 off = (across * spot.x + down * spot.y) * 0.5f;
+  return off - face.normal * dot(off, face.normal);
 }
 
 // The `ray`th of a pixel's spots (R2 sequence turned by `turn`), each axis -0.5 to 0.5.

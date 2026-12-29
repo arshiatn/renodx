@@ -39,7 +39,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   path_start = ScreenCone(distance(start, Camera()), asked_density, asked_roughness);
   float first_distance;
   float3 first_normal;
-  const float3 brought = PathRadiance(start, direction, 1.0e4f, 1.f, pixel, 1u, false, SHORT_GO_ON(false) first_distance, first_normal);
+  const float3 brought = PathRadiance(start, direction, 1.0e4f, 0.f, 1.f, pixel, 1u, false, SHORT_GO_ON(false) first_distance, first_normal);
   uint overflow = 0u;
   const float3 brought_exact = RefRouteIncoming(start, direction, direction, 1.0e4f, pixel, 0u, overflow);
   picture_rows[pixel.y * width + pixel.x] = float4(Luminance(brought), Luminance(brought_exact), first_distance, 1.f);

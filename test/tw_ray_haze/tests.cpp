@@ -510,7 +510,7 @@ int main(int argc, char** argv) {
   fault("the one ray's haze left out where its surface is read again", "first", Build::UNIFIED,
         {{"rt_path.hlsli", {{"if (ray_distance < 1e29f) arriving = ThroughFog(arriving, position.xyz, position.xyz + ray_direction * ray_distance);", ""}}}}, a_first);
   fault("the haze of what the first ray met left out", "first", Build::ONE,
-        {{"rt_path.hlsli", {{"ThroughFog(sample_light, start, start + direction * first_distance)", "sample_light"}}}}, a_first);
+        {{"rt_path.hlsli", {{"ThroughFog(sample_light, smoke_start, smoke_start + direction * first_distance)", "sample_light"}}}}, a_first);
   fault("the later parts' own light dimmed by their own haze", "later", Build::GENERAL,
         {{"rt_path.hlsli", {{"      radiance += throughput * fog.light;\n      throughput *= fog.left;\n", "      throughput *= fog.left;\n      radiance += throughput * fog.light;\n"}}}}, a_later);
   fault("SHaRC's reader without the later parts", "later", Build::READER,

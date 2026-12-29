@@ -476,7 +476,7 @@ int main(int argc, char** argv) {
   // The light a rough hall's rays take from the screen. `ways`: the same rays, each with its direction in its light's place.
   constexpr float HALL_ROUGHNESS = 0.88f;
   constexpr float SHARE_ROUGHNESS = 0.7f;  // without the environment no ray leaves past ROUGH_LIMIT
-  const std::string ray = "PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal)";
+  const std::string ray = "PathRadiance(origin, direction, 1.0e4f, ray_begin, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal)";
   const Files ray_ways = {{"rt_path.hlsli", {{"const float3 sample_light = " + ray + ";", "const float3 sample_light = any(" + ray + " > 0.f) ? direction * 0.5f + 0.5f : 0.f;"}}}};
   const Files sky_ways = {{"rt_path.hlsli", {{"float3 environment_light = SkyThroughFog(origin, direction, true);", "float3 environment_light = direction * 0.5f + 0.5f;"}}}};
   const auto rough_reflection = [&](gpu::Pass* pass, gpu::Pass* ways, Stage* stage, uint32_t flags = REFLECTION) {

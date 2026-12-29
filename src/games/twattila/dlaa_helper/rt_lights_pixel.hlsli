@@ -54,18 +54,25 @@
   // whichever way the surface is turned, as the sun is (rt_sun_pixel.hlsli, 90bebfa1a): the game shades with its own
   // normal, so a bump, a blade of grass or skin takes light from behind the depth's plane, and what is thick blocks that
   // ray by itself [NV: RTXPT Rtxpt\Shaders\PathTracer\PathTracerNEE.hlsli ComputeVisibilityRay: a light before the shading
-  // normal gets its ray from the face's front side, also where it stands behind the triangle].
+  // normal gets its ray from the face's front side, also where it stands behind the triangle]. Where the draw gave the triangle
+  // itself a solid takes none from under it (LightRayReaches; rt_scene.hlsli UnderFace).
   // `front`: the lights before the pixel's plane (at corners, cracks and edges all: the normal from the depth can be wrong),
   // first in the tile's list. On a sheet all: it takes light from behind too [NV: dxvk-remix a437ee8 lighting.slangh:105-136, no front test there].
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
+  DrawnFace face = NO_DRAWN_FACE;  // with a normal: light_origin is the drawn place itself
   uint4 reached = 0u;
   if (surface && lights_near) {
     uint4 front = 0u;
     normal = SurfaceNormal(int2(id.xy), position);
     planar = Planar(int2(id.xy), position, normal);
-    light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
+    face = DrawnFaceAt(int2(id.xy), start_place);
+    if (any(face.normal != 0.f)) {
+      light_origin = PastHidden(start_place);
+    } else {
+      light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
+    }
     // The set's walk, the lowest light first [NV: RTXPT 303b408a LightsBaker.hlsl:2095; NVIDIA-RTX/godot 49a825d (MIT)
     // scene_forward_clustered.glsl:2726-2733].
     [loop]
@@ -226,7 +233,7 @@
       word = 0xFFFFFFFFu;
       [loop]
       for (uint slot = 0u; slot < size; ++slot) {
-        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u)) {
+        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u, face)) {
           word &= ~(1u << slot);
         }
       }
@@ -364,8 +371,8 @@
     uint reached_rays = 0u;
     [loop]
     for (uint ray = 0u; ray < rays; ++ray) {
-      const float3 from = light_origin + ((rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f);
-      if (LightRayReaches(light, from, soft, id.xy, light * 16u + ray * 2u)) ++reached_rays;
+      const float3 from = light_origin + ((rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn), face) : 0.f);
+      if (LightRayReaches(light, from, soft, id.xy, light * 16u + ray * 2u, face)) ++reached_rays;
     }
     // A threshold for each light; one ray: none decides (no hash spent).
     if ((float)reached_rays <= ((white_noise && rays > 1u) ? Random(uint4(id.xy, frame, DIM_LIGHT_THRESHOLD + light)) : threshold) * (float)rays) {

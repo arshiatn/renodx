@@ -97,8 +97,9 @@ constexpr std::array<uint32_t, 607> SHADERS = {{
 }};
 
 // Of them the plants': grass, leaves, far trees, the campaign map's trees and plants. They are lit alike from both sides, so a ray's rule
-// for solid faces is not theirs [NV: thin foliage is two-sided in the material, RTXDI FullSample RAB_RayPayload.hlsli:45]. Trunks and branches are solid;
-// cloth is not in it.
+// for solid faces is not theirs [NV: dx12_forest scene\light_sampling.h:141-187, a torch by the triangle's normal: a leaf's matt light alone;
+// NRD-Sample_1222 RaytracingShared.hlsli:1037, :1229 the same by the vertex normal: the matt light of a leaf may come through it, its shine may not;
+// dx12_forest raytrace_beauty_gi.rgen.hlsl:657-660: a leaf card's light is two-sided]. Trunks and branches are solid; cloth is not in it.
 constexpr std::array<uint32_t, 38> PLANTS = {{
     0x0294692Cu, 0x0B3C3CF2u, 0x125A0DD5u, 0x14CB6E11u, 0x177E6A22u, 0x23A8968Du, 0x24306826u, 0x24CAE10Bu, 0x39F985CDu, 0x3A7472C5u,
     0x57591D38u, 0x613FCA73u, 0x75F9138Cu, 0x7B0FF908u, 0x8BE8C498u, 0x99C223BFu, 0xA196A465u, 0xBC7421A0u, 0xBD3C1E56u, 0xC220BF1Eu,

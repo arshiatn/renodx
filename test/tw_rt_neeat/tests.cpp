@@ -15,7 +15,8 @@
 //    firefly filter is off here, it takes light away; a row a preset says how much, at three middle greys. The noise at one
 //    frame of picks a trace.
 // 5. rt_neeat_first.hlsl over a ray traced scene with a wall, torches without a size, of 0.25 m (the game's default) and 1 m:
-//    each colour's mean, and each tile's light, against every listed torch's own rays. LightPoint. The floor as cloth that light goes through too,
+//    each colour's mean, and each tile's light, against every listed torch's own rays. A plant's triangle with every torch behind it: their
+//    matt light alone. LightPoint. The floor as cloth that light goes through too,
 //    every second torch under it (ours: the mark and the split of the game's light are our wiring).
 // Faults (each must fail the part named) in the bridge, the shaders, the host's steps, constants and maps.
 // A mean whose error is over its limit is UNJUDGED: the run then ends with 3, never in PASS.
@@ -48,6 +49,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_neeat_host.hpp"
 #include "../part_names.hpp"
 #include "../tw_ray_scene.hpp"
+#include "../tw_drawn_normal.hpp"
 
 using namespace twattila::dlaa_helper;
 using twattila::dlaa_bridge::RT_LIGHT_LINEAR;
@@ -1235,7 +1237,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     gpu::Device::Set(&pass, "Lights", "listed_lights", 40u);
     return pass;
   };
-  gpu::Pass truth = set_up(gpu->Compile(truth_file, "Truth", flags_of({5, 1})));
+  gpu::Pass usual_truth = set_up(gpu->Compile(truth_file, "Truth", flags_of({5, 1})));
   gpu::Pass point_pass = set_up(gpu->Compile(truth_file, "Points", flags_of({5, 1})));
   // The light in di_light, a plane for each colour.
   using Picture = std::array<std::vector<double>, 3>;
@@ -1248,7 +1250,8 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   };
   std::string surface_name = "the first surface, ";
   // `truths`: pictures of the truth, each with other rays, whose mean it is.
-  const auto run = [&](gpu::Pass first, float size, uint32_t frames, uint32_t truths, const std::string& what, const std::string& fault = "", uint32_t kind = RT_LIGHT_SMOOTH) {
+  const auto run = [&](gpu::Pass first, float size, uint32_t frames, uint32_t truths, const std::string& what, const std::string& fault = "", uint32_t kind = RT_LIGHT_SMOOTH, gpu::Pass* other_truth = nullptr) {
+    gpu::Pass& truth = (other_truth != nullptr) ? *other_truth : usual_truth;
     for (uint32_t light = 0; light < torches.size(); ++light) {
       torches[light].kind = kind;
       listed_torches[(light * 2) + 1][3] = std::bit_cast<float>(kind);
@@ -1361,6 +1364,24 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   for (const auto& [name, changes, size] : faults) {
     run(first_pass(Faulty(paths, "rt_neeat_first.hlsl", name, changes), {3, 2}), size, 128, 1, name, name);
   }
+  // The drawn triangle is a plant's and looks down, every torch is behind it. A shinier surface (60 / 255), or the shine is lost in the noise.
+  {
+    std::vector<std::array<uint32_t, 4>> shiny = surface;
+    for (auto& texel : shiny) texel[1] = (texel[1] & 0x00FFFFFFu) | (60u << 24);
+    gpu->WriteTexture(views["light_surface"].resource, shiny.data(), 16);
+    std::vector<std::string> matt_alone = flags_of({5, 1});
+    matt_alone.insert(matt_alone.end(), {"-D", "TRUTH_MATT_ALONE"});
+    gpu::Pass matt_truth = set_up(gpu->Compile(truth_file, "Truth", matt_alone));  // its own start: the floor's
+    const std::vector<uint32_t> plant_below(size_t{W} * H, tw_test::DrawnNormal({0.0, -1.0, 0.0}, true));
+    views["geo_normals"] = texture(W, H, DXGI_FORMAT_R32_UINT, plant_below.data(), 4);
+    gpu->Execute();
+    run(first_pass(own_file, {3, 2}), 0.25f, 384, 1, "a plant's triangle before every torch, 3 looked at, 2 rays", "", RT_LIGHT_SMOOTH, &matt_truth);
+    const Changes shine_kept = {{"surface.face.plant && UnderTriangle(surface.face, light_point - surface.position)", "false"}};
+    run(first_pass(Faulty(paths, "rt_neeat_first.hlsl", "the_shine_from_behind", shine_kept), {3, 2}), 0.25f, 128, 1, "the_shine_from_behind", "the_shine_from_behind", RT_LIGHT_SMOOTH, &matt_truth);
+    views.erase("geo_normals");
+    gpu->WriteTexture(views["light_surface"].resource, surface.data(), 16);
+    gpu->Execute();
+  }
 
   // The floor as cloth that light goes through (material_id.hlsli LIGHT_SURFACE_SHEET), every second torch as far under it.
   {
@@ -1393,7 +1414,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     return pass;
   };
   const std::string path_file = ForwardSlashes(paths.Helper("rt_path.hlsli"));
-  truth = leaf_pass("LeafTruth", path_file);
+  usual_truth = leaf_pass("LeafTruth", path_file);
   run(leaf_pass("LeafPick", path_file), 0.25f, 768, 1, "5 looked at, 1 ray");
   // More frames: a real torch stands 0.13 m from the cloth.
   run(leaf_pass("LeafPick", path_file), 0.25f, 1536, 16, "real torches, 5 looked at, 1 ray", "", RT_LIGHT_REAL);
