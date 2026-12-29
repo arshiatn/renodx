@@ -182,8 +182,8 @@ class SheetTest : protected ShineTest {
   inline static const Fault COIN_TURNED = {"FAULT_SHEET_COIN_TURNED", {{BRIDGE, "pick < matte_odds * surface.transmittance;", "pick < matte_odds * (1.f - surface.transmittance);"}}};
   inline static const Fault FRONT_WHOLE = {"FAULT_SHEET_FRONT_WHOLE", {{BRIDGE, "(1.f - surface.transmittance) * cosine", "cosine"}}};
   inline static const Fault NEVER_THROUGH = {"FAULT_SHEET_NEVER_THROUGH", {{BRIDGE, "const bool through = pick < matte_odds * surface.transmittance;", "const bool through = false;"}}};
-  inline static const Fault SKY_OF_THE_FRONT = {"FAULT_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "ray.TMax, SkyCalibration(leaving_normal), leaving_normal", "ray.TMax, SkyCalibration(from.normal), leaving_normal"}}};
-  inline static const Fault SHINYS_SKY_OF_THE_FRONT = {"FAULT_SHINY_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal) : 0.f;", "KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;"}}};
+  inline static const Fault SKY_OF_THE_FRONT = {"FAULT_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "        sky = PtSkyToward(from, direction);", "        sky = (primary && !shiny) ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration(from.normal) : PtSkyToward(from, direction);"}}};
+  inline static const Fault SHINYS_SKY_OF_THE_FRONT = {"FAULT_SHINY_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "  matte = dome;", "  matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;"}}};
   inline static const Fault KEPT_SKY_OF_THE_FRONT = {"FAULT_SHEET_KEPT_SKY_OF_THE_FRONT", {{BRIDGE, "FirstRange(), SkyCalibration(leaving_normal), leaving_normal", "FirstRange(), SkyCalibration(from.normal), leaving_normal"}}};
   inline static const Fault NOT_KEPT = {"FAULT_SHEET_NOT_KEPT", {{"rt_pt_final.hlsl", "| ((surface.transmittance > 0.f) ? PT_SHEET : 0u)", ""}}};
   inline static const Fault WITH_THE_MEMORY = {"FAULT_SHEET_WITHOUT_THE_MEMORYS_SKY", {{BRIDGE, "(previous || PT_AMBIENT_SKY)", "(previous || PT_FIRST_SKY)"}}};

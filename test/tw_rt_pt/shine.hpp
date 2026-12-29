@@ -153,7 +153,7 @@ class ShineTest {
     faulty(sky, "FAULT_SKY_BARE", {{bridge, through, "environment.SampleLevel(alpha_sampler, direction, 0.f).rgb"}});
     faulty(sky, "FAULT_SKY_HAZE_NOT_ITS_LIGHT", {{"rt_path.hlsli", "BATTLE_SKY_OF(sky, fog.light, ", "BATTLE_SKY_OF(sky, 0.f, "}});
     faulty(misty_sky, "FAULT_SKY_HAZE_NOT_SEEN", {{bridge, through, "SkyThroughFog(PT_LEAVING_PLACE(surface), direction, false)"}});
-    faulty(sky, "FAULT_SKY_HAZE_TWICE", {{bridge, "        PtSkies(from, ray.Direction, matte_sky, sky);", R"(        PtSkies(from, ray.Direction, matte_sky, sky);
+    faulty(sky, "FAULT_SKY_HAZE_TWICE", {{bridge, "        PtSkies(from, ray.Direction, sky, matte_sky, sky);", R"(        PtSkies(from, ray.Direction, sky, matte_sky, sky);
 #if !defined(PT_MATTE)
         if (initial) {
           PtHazeShares(from, ray.Direction, mirrored, haze_matte_share, haze_shine_share);
@@ -165,9 +165,11 @@ class ShineTest {
     one_sky.name = "one hazy sky for the matte light and the shine";
     one_sky.one_sky = true;
     Judge(one_sky);
-    faulty(one_sky, "FAULT_SKY_MAP_HAZED_AGAIN", {{"rt_path.hlsli", "sky = SkyLight(direction, shade, mip) * first_calibration;", R"(
-    const FogOnWay again = FogBetween(origin, origin + direction * SKY_FOG_DISTANCE, true);
-    sky = SkyLight(direction, shade, mip) * first_calibration * again.left + again.light;)"}});
+    faulty(one_sky, "FAULT_SKY_MAP_HAZED_AGAIN", {{bridge, "        sky = PtSkyToward(from, direction);", R"(        sky = PtSkyToward(from, direction);
+        if (primary && !shiny) {
+          const FogOnWay again = FogBetween(ray.Origin, ray.Origin + direction * SKY_FOG_DISTANCE, true);
+          sky = sky * again.left + again.light;
+        })"}});
     MatteKernels(tw_haze::MISTY);
   }
 

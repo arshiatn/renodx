@@ -401,7 +401,8 @@ float3 PtSideNormal(RAB_Surface surface) {
 
 // The game's matte sky along `direction` for the side of a surface that it lies on: the map at MIP 0, or the learned shade without it.
 float3 PtDome(float3 normal, float3 direction) {
-  return SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, normal) < 0.f) ? -normal : normal);
+  const float3 shade = (env_fit[0].form != 0u) ? 0.f : KeptShade();  // up to eight reads that the map's sky does not ask for (SkyLight)
+  return SkyLight(PT_SKY_DIRECTION(direction), shade, 0.f) * SkyCalibration((dot(direction, normal) < 0.f) ? -normal : normal);
 }
 
 #if defined(RT_HIT_MATERIALS)
@@ -594,8 +595,9 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 // Game's Look it is the game's ambient. [REF: OpenUSD UsdLux LightAPI inputs:diffuse,
 // inputs:specular (schema.usda): a light has its own strength for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the
 // same two]: the game's ambient is then a dome with 1 and 0, its cube one with 0 and 1.
-void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {
-  matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal) : 0.f;
+// `dome`: PtDome's along `direction`, 0 without PT_FIRST_SKY.
+void PtSkies(RAB_Surface surface, float3 direction, float3 dome, out float3 matte, out float3 shine) {
+  matte = dome;
   shine = PT_DIRECT_SKY ? 0.f : PT_SHINE_SKY(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface));
 #if defined(MUTANT_SHINE_SKY_MATTE)
   shine = matte;  // tests only
@@ -648,9 +650,10 @@ float PtSkyChance(float3 direction) { return PT_SKY_PICKED ? EnvPdf(direction) :
 // The part of PtSkyToward that a ray drawn along `direction` with `density` brings from a path's surface; the surface's pick has the rest.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_MISCallbacks.hlsli:103-121
 // GetMISWeightForEnvironmentMap.
-float3 PtLeavingSky(RAB_Surface surface, float3 direction, float density) {
-  return (density > 0.f) ? PtSkyToward(surface, direction) * (density / (PtSkyChance(direction) + density)) : 0.f;
+float3 PtLeavingPart(float3 sky, float3 direction, float density) {
+  return (density > 0.f) ? sky * (density / (PtSkyChance(direction) + density)) : 0.f;
 }
+float3 PtLeavingSky(RAB_Surface surface, float3 direction, float density) { return PtLeavingPart(PtSkyToward(surface, direction), direction, density); }
 // The direction of the sky's vertex `vertex` from where the path left `surface`. The new path and every asker of the kept one take it from here,
 // so that they read one texel of the map, whose chance jumps from texel to texel.
 float3 PtSkyVertexDirection(float3 vertex, RAB_Surface surface) {
@@ -976,27 +979,32 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
 #else
   const float3 colour = PtLobeColour(surface);
 #endif
+  const bool to_sky = vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE;
   if (PtShines(surface)) {
     if (pt_sky_refused) return 0.f;
+#if !defined(MUTANT_MATTE_TAKES_SKY)
+  } else if (!PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && to_sky) {
+    // A matte surface's sky comes with its first ray (PT_SKY_FIRST), with the direct light's memory (PT_SKY_DIRECT) or with the game's
+    // ambient. A shiny neighbour's kept sky is the neighbour's shine: here it would come on top of that.
+    return 0.f;
+#endif
+  }
+  // The matte sky from one place for every kind of surface: each place is a whole copy of it in the program, and a pass makes two moves.
+  const float3 sky_direction = PtSkyVertexDirection(vertex, surface);
+  float3 sky = 0.f;
+  if (to_sky && (PT_FIRST_SKY || !PtShines(surface))) sky = PtSkyToward(surface, sky_direction);
+  if (PtShines(surface)) {
     const float3 direction = to_vertex / max(vertex_distance, 1e-6f);
     const PtShares shares = PtSharesOf(surface, PtLobesOf(surface), direction);
     float3 matte_light = radiance;
     float3 shine_light = radiance;
-    if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) PtSkies(surface, direction, matte_light, shine_light);
+    if (to_sky) PtSkies(surface, direction, sky, matte_light, shine_light);
     precise const float3 shiny_target = max((shares.matte * matte_light + shares.shine * shine_light) * left, 0.f);
     return shiny_target;
   }
-  // A matte surface's sky comes with its first ray (PT_SKY_FIRST), with the direct light's memory (PT_SKY_DIRECT) or with the game's
-  // ambient. A shiny neighbour's kept sky is the neighbour's shine: here it would come on top of that.
-#if !defined(MUTANT_MATTE_TAKES_SKY)
-  if (!PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return 0.f;
-#endif
   float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f)) : 0.f;
 #if !defined(MUTANT_SENDERS_SKY)
-  if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
-    const float3 direction = PtSkyVertexDirection(vertex, surface);
-    radiance = RAB_IsSurfaceValid(surface) ? PtSkyToward(surface, direction) : PtLeavingSky(surface, direction, lobe);
-  }
+  if (to_sky) radiance = RAB_IsSurfaceValid(surface) ? sky : PtLeavingPart(sky, sky_direction, lobe);
 #endif
   // precise: the initial path's and the shift's targets must contract alike (K-U9-0's identity, relative 1e-5).
   precise const float3 target = max(colour * radiance * lobe * left, 0.f);
@@ -1363,7 +1371,7 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
       const float2 uv = RTXDI_RandomlySelectLocalLightUV(rng);
 #endif
       float target = 0.f;  // a cell's empty place (factor 0); left unset, dxc carries the last one round the loop (R-1952)
-      if (factor > 0.f) target = PtTryTarget(index, surface, uv);
+      if (factor > 0.f && index < PT_POINT_LIGHTS) target = PtTryTarget(index, surface, uv);
       const bool kept = RTXDI_StreamSample(torches, index, uv, RTXDI_GetNextRandom(rng), target, factor);
 #if PT_BODY_POINTS == 3
       if (kept) draw = number;
@@ -1790,13 +1798,31 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // The shine's sky comes with the paths wherever no direct light brings it, a mirror's always (:425-452).
       if (primary && !(PT_FIRST_SKY || mirrored || (shiny && !PT_DIRECT_SKY))) break;
       if (primary && !initial && (ctx.IsLastVertexRough() || ctx.GetMaxPathBounce() != ctx.GetBounceDepth())) break;
-      float3 sky;
-      bool open = true;
+      // Every surface's matte sky from one place in the program, the first ray's (whole, by the ray itself) and a later one's.
+      // The surface's pick may bring a later one's too, so the ray has its share of it, but for a mirror's draw, which no pick makes. By the
+      // direction that the library's vertex gives back (RecordEnvironmentMapLightSample's sum, then its record), as a kept sky is asked.
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:542-547,
+      // RAB_MISCallbacks.hlsli:107-108; spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/InitialSamplingPathTracerContext.hlsli:270-271.
+      precise const float3 vertex = GlobalPlace(EyePlace(RAB_GetSurfaceWorldPos(from) + RAB_DISTANT_LIGHT_DISTANCE * ray.Direction));
+      const float3 direction = primary ? ray.Direction : PtSkyVertexDirection(vertex, from);
+      // Grass near the start blocks the first ray's skies (EscapedSky's rule), both of a shiny surface.
+      const bool open = !primary || !PT_AMBIENT_SKY || FirstSkyOpen(ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax);
+      float3 sky = 0.f;
+#if defined(RT_HIT_MATERIALS)
+      if (!primary && mirrored) {
+#if defined(MUTANT_SLOT_SKY_DOME)
+        sky = PtDome(from.normal, direction);  // tests only
+#else
+        sky = PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, false);
+#endif
+      } else
+#endif
+      if (!shiny || PT_FIRST_SKY) {
+        sky = PtSkyToward(from, direction);
+      }
       if (shiny) {
-        // Grass near the start blocks both skies, as it blocks the matte one's ray.
-        open = !PT_AMBIENT_SKY || FirstSkyOpen(ray.Origin, ray.Direction, ray.TMax);
         float3 matte_sky;
-        PtSkies(from, ray.Direction, matte_sky, sky);
+        PtSkies(from, ray.Direction, sky, matte_sky, sky);
         if (mirrored) {
           if (PT_DIRECT_SKY) sky = PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, primary);
         } else {
@@ -1804,20 +1830,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
           const float3 both = shares.matte + shares.shine;
           sky = select(both > 0.f, (shares.matte * matte_sky + shares.shine * sky) / both, 0.f);
         }
+#if defined(MUTANT_BRIDGE_PATHRADIANCE_SKY)
       } else if (primary) {
-        open = EscapedSky(1.f, 0u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(leaving_normal), leaving_normal, KeptShade(), sky);
-      } else {
-        // The surface's pick may bring this sky too, so the ray has its share of it, but for a mirror's draw, which no pick makes. By the
-        // direction that the library's vertex gives back (RecordEnvironmentMapLightSample's sum, then its record), as a kept sky is asked.
-        // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:542-547,
-        // RAB_MISCallbacks.hlsli:107-108; spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/InitialSamplingPathTracerContext.hlsli:270-271.
-        precise const float3 vertex = GlobalPlace(EyePlace(RAB_GetSurfaceWorldPos(from) + RAB_DISTANT_LIGHT_DISTANCE * ray.Direction));
-        const float3 direction = PtSkyVertexDirection(vertex, from);
-#if defined(RT_HIT_MATERIALS) && !defined(MUTANT_SLOT_SKY_DOME)
-        sky = mirrored ? PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, false) : PtLeavingSky(from, direction, ray_sample.outPdf);
-#else
-        sky = mirrored ? PtDome(from.normal, direction) : PtLeavingSky(from, direction, ray_sample.outPdf);
+        if (MUTANT_LIVE) sky *= 1.001f;  // as EscapedSky's
 #endif
+      } else if (!primary) {
+        if (!mirrored) sky = PtLeavingPart(sky, direction, ray_sample.outPdf);
 #if defined(PT_LAB_IDENTITY)
         if (initial) pt_drawn_chance = PtSkyChance(direction);
 #endif
