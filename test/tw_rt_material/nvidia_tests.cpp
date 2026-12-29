@@ -10,6 +10,8 @@
 // read through rt_hit_textures.hlsli's table; of maps read at another UV than the first; and what a coarse level's thin alpha and
 // a normal map that is not there give. S the rough shine (RTXPT's BxDF.hlsli): value, chance, directions, white furnace.
 // N which normal does what (RTXPT's ShadingData.hlsli), and the side a mesh's normals lie on. Every CONTROL must be caught.
+// NVIDIA room: none: C asks the conversion's own numbers. Looked at: Khronos' MetalRoughSpheresNoTextures (rooms.py balls, row nv_room_balls), RTXPT's
+// convergence-test (plain).
 // nvidia_tests.exe <repository> <the folder of dxcompiler.dll and dxil.dll> <RTXPT> <Donut's include folder>
 #include <algorithm>
 #include <array>
@@ -120,6 +122,8 @@ void CheckConversion(Runner* runner, const std::string& root) {
   Check(columns[11].largest > 0.05, std::format("C3 control, by the matte colour without the energy taken off: {:.2f} off", columns[11].largest));
   Check(std::max(columns[12].largest, columns[13].largest) <= BACK_BAR,
         std::format("C4 {} greys of any metalness by Donut's own way to specular-gloss and back by ours: base colour {:.1e}, metalness {:.1e} off", ITEMS, columns[12].largest, columns[13].largest));
+  Check(columns[14].largest <= BAR, std::format("C5 half metals with a coloured shine and a reflectance of 0.5, the one colour and the metalness: {:.1e} off", columns[14].largest));
+  Check(columns[15].largest > 0.05, std::format("C5 control, by the weight 1 - the largest F0: {:.2f} off", columns[15].largest));
   struct PlantedFault {
     std::string name;
     std::string from;
@@ -138,6 +142,11 @@ void CheckConversion(Runner* runner, const std::string& root) {
     for (const auto& [column, bar] : fault.seen_by) {
       seen = seen && off[column].largest > bar;
       text += std::format(" {}: {:.1e} off (bar {:.0e});", column, off[column].largest, bar);
+    }
+    for (size_t other = 0; other < 5; ++other) {  // the numbers it does not touch stay right
+      if (std::ranges::find(fault.seen_by, other, &std::pair<size_t, double>::first) != fault.seen_by.end()) continue;
+      seen = seen && off[other].largest <= BAR;
+      if (off[other].largest > BAR) text += std::format(" {} too: {:.1e} off;", other, off[other].largest);
     }
     Check(seen, std::format("C fault {}, seen in the numbers{}", fault.name, text));
   }

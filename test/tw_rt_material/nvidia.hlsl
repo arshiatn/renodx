@@ -93,7 +93,7 @@ MaterialSurface NvidiaSurface(float3 diffuse, float3 specular, float gloss) {
 }
 
 // 16 numbers a material: how far each part is off, the controls, whether the share of metal has Donut's own bits, the game's own weight, and a
-// metal-rough material there and back.
+// metal-rough material there and back, a half metal whose shine has a colour and that one's control.
 [numthreads(64, 1, 1)]
 void Convert(uint3 id : SV_DispatchThreadID) {
   uint state = Start(id.x);
@@ -143,8 +143,14 @@ void Convert(uint3 id : SV_DispatchThreadID) {
   const MaterialSurface back = MaterialConvert(there, 1.f - shine.r, shine, gloss_read);
   test_results[at + 12u] = Largest(back.base_colour, grey);
   test_results[at + 13u] = abs(back.metalness - metalness);
-  test_results[at + 14u] = 0.f;
-  test_results[at + 15u] = 0.f;
+  // A coloured shine from F0 0.04 up: the same matte light handed to glTF's line as its diffuse. CONTROL: the weight 1 - the largest F0.
+  decoded.specular = specular;
+  decoded.reflectance = 0.5f;
+  const MaterialSurface coloured = MaterialSurfaceOf(MATERIAL_KIND_RIGID, decoded);
+  const MaterialSurface nvidia_coloured = NvidiaSurface(diffuse * (0.5f / (1.f - 0.5f * strength)), 0.5f * specular, gloss);
+  const bool half_metal = 0.5f * strength >= 0.04f;
+  test_results[at + 14u] = half_metal ? max(Largest(coloured.base_colour, nvidia_coloured.base_colour), abs(coloured.metalness - nvidia_coloured.metalness)) : 0.f;
+  test_results[at + 15u] = half_metal ? Largest(MaterialConvert(diffuse, 1.f - 0.5f * strength, 0.5f * specular, gloss_read).base_colour, nvidia_coloured.base_colour) : 0.f;
 }
 
 // 12 distances x 3 slopes: what a hit reads through the table, RTXPT's own read, the level asked for, the controls' reads. The

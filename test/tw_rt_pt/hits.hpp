@@ -443,7 +443,8 @@ class HitsTest : private ShineTest {
     }
     const std::string text = std::format("{}: {} of {} pixels without a record; wrong normals {}, roughnesses {}, colours {}, without a shine {}", title, missed, mirrors, off[0], off[1], off[2], off[3]);
     if (mutant.empty()) return Check(mirrors >= 200 && missed == 0 && off == std::array<size_t, 4>{}, text);
-    Check(mirrors >= 200 && off[2] * 10 >= mirrors, std::format("{} is seen: {}", mutant, text));
+    const bool its_own = (mutant == "MUTANT_SLOT_RECORD_WHOLE") ? (missed == 0 && off == std::array<size_t, 4>{0, 0, mirrors, 0}) : (off[2] * 10 >= mirrors);
+    Check(mirrors >= 200 && its_own, std::format("{} is seen: {}", mutant, text));
   }
 
   // What stands for a mirror's pixel in the reuse (pt_psr_picture): the wall, where that has a matte lobe beside its mirror; the ground in the

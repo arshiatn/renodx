@@ -30,6 +30,8 @@
 // L3 the address modes: a texture through the sampler that the four bits beside its number name (address.hlsl), and through the
 //    game's own, from UV -2 to 3, within 1/255. CONTROLS: a clamped texture read with wrap; U and V the other way round. A decal
 //    array's layer by MaterialTexture is the one D3D reads, slices from -2 to 14 of 5. CONTROL: not held to the last.
+// NVIDIA room: none: the game's own pixel shaders are the truth. Looked at: Khronos' MetalRoughSpheresNoTextures (rooms.py balls, row nv_room_balls),
+// RTXPT's convergence-test (plain).
 // decode_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders> <decode.cso> <address.cso> <the build with the factor before the snow> [a writer's hash or 0] [<old.cso> <new.cso>]
 #include "../tw_device.hpp"
 
