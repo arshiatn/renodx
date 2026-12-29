@@ -24,7 +24,8 @@
 // -Vn RT_DI_SHADE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SHADE_OMM; both with -D DI_PAIR: RT_DI_SHADE_PAIR, with -D DI_PARTS:
 // RT_DI_SHADE_PARTS;
 // with -D LOBE_SHARES: RT_DI_SHADE_SHARES, beside unified paths that carry the shine: a real torch and the sky leave the matte light what the
-// surface's shine leaves of theirs, each by its own direction (DiMatteLeft).
+// surface's shine leaves of theirs, each by its own direction (DiMatteLeft). The builds that bring the sky have a twin with -D RT_HIT_MATERIALS
+// (cs_6_6): it loses on its way what the water takes (StoreSky); without that define the water is not asked.
 #define TW_POINT_LIGHT_PARTS
 #define SMOKE_READ  // this pass's rays may meet the smoke: never beside LAST_SCENE_PASS
 #if defined(LOBE_SHARES)
@@ -36,6 +37,13 @@
 #include "./rt_light_tiles.hlsli"
 #include "./rt_di_surface.hlsli"
 #include "./rt_rtxdi_bridge.hlsli"
+#if defined(RT_HIT_MATERIALS)
+#define WATER_WAY_ALONE
+static bool way_crossed_water = false;  // rt_water_way.hlsli PathWaterLeft's, for paths
+static bool water_dry_start = false;
+#include "./rt_material_hits.hlsli"
+#include "./rt_water_way.hlsli"
+#endif
 
 #if defined(LOBE_SHARES)
 #include "./rt_lobe_normal.hlsli"
@@ -174,6 +182,15 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
     arriving = 0.f;
   }
   start_card = NO_CARD;
+#if defined(RT_HIT_MATERIALS)
+  // The water on the way to a bed, as the paths' own first ray takes it (rt_rtxdi_pt_bridge.hlsli first_sky, PtWaterLeft): the same light comes by
+  // the one or the other [NV: RTX Remix a437ee8 visibility.slangh:211-241, :419-423, a visibility ray keeps what a thin see-through sheet leaves;
+  // RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139, the final ray too].
+  if (any(arriving > 0.f)) {
+    bool crossed;
+    arriving *= WaterOnWay(start, direction, sky_range, crossed);
+  }
+#endif
   // The smoke on the final ray's way, as on a torch's (TorchSmokeLeft, its number is free here: one pick a pixel), to the paths' own end of the sky
   // and seen from where theirs is (rt_path.hlsli SMOKE_SKY_WAY, SmokeLeft): in the frames in which the paths bring this sky they dim it by the same
   // smoke (rt_pt_final.hlsl) [NV: RTXDI fdbd9b3 ShadingHelpers.hlsli:80-96, RAB_VisibilityTest.hlsli:82-139].

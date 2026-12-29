@@ -12646,6 +12646,9 @@ class RtScene12 {
         if (in_parts) {
           ((decided.neeat != nullptr) ? decided.neeat : shade) = parts_program;
         }
+        if (with_sky) {
+          shade = WithMaterials(shade);  // it knows the water before a bed's sky
+        }
 #if defined(RENODX_NRD_PAIR)
         if (by_nrd) {
           shade = di_shade_pair_pipeline_.Get();

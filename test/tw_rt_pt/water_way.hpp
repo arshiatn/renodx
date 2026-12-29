@@ -12,7 +12,8 @@
 //   W-1 single ways at 0, 45 and 75 degrees: from above to a bed 1 m down by the river's law (.630, .603, .466 of 1 at F0 0) and the sea's (.700,
 //       .604, .252); up from the bed without the colour; from bed to bed under a sheet with it; beside the water nothing; two sheets 5 cm apart as one.
 //   W-2 a bed under a sheet gets .8095 (F0 .15) or .9333 (.02) of the sky: the first ray's sky.
-//   (W-2 and W-3 with ReSTIR PT too: without reuse, with the history and the neighbours, with the sky by its own picks.)
+//   (W-2 and W-3 with ReSTIR PT too: without reuse, with the history and the neighbours, with the sky by its own picks. W-2 also with the sky that the
+//   direct light's memory brings in the paths' place, rt_di_shade.hlsl StoreSky, by the ray of a surface without a memory: the water stands behind both.)
 //   W-3 a plate high over the bed gets what comes up through the sheet from a bed lit through it: the parts between, and the sky behind a hit.
 //   W-4 haze over water that lets nothing through sends its own light whole.
 //   W-5 a hit without a material behind a crossing takes the picture's mean colour in a mirror, not the pixel's that shows the water there.
@@ -88,6 +89,8 @@ class WaterWayTest {
       UnderAnEvenSky({.f0 = 0.15f}, by, false, std::nullopt);
       for (const Water& water : {RIVER, SEA}) UnderAnEvenSky(water, by, true, std::nullopt);
     }
+    for (const float f0 : {0.15f, 0.02f}) UnderAnEvenSky({.f0 = f0}, By::MEMORY, false, std::nullopt);
+    UnderAnEvenSky({.f0 = 0.15f}, By::MEMORY, false, Fault{"rt_di_shade.hlsl", "    arriving *= WaterOnWay(start, direction, sky_range, crossed);\n", ""});
     UnderAnEvenSky(RIVER, By::MODULE, true, part_dry);
     UnderAnEvenSky(RIVER, By::MODULE_REUSE, true, joint_dry);
     UnderAnEvenSky(RIVER, By::MODULE_PICKS, true, pick_dry);
@@ -104,14 +107,16 @@ class WaterWayTest {
   inline static const std::string PATHS = "rt_path.hlsli";
   inline static const std::string EXACT = "rt_reference.hlsli";
   inline static const std::string BRIDGE = "rt_rtxdi_pt_bridge.hlsli";
-  // Whose light: the Light Bounce's own paths, the exact picture's, or ReSTIR PT's without reuse, with all of it, or with it and the sky picked too.
+  // Whose light: the Light Bounce's own paths, the exact picture's, ReSTIR PT's without reuse, with all of it, or with it and the sky picked too, or the
+  // sky from the direct light's memory.
   enum class By : uint8_t { PATHS,
                             EXACT,
                             MODULE,
                             MODULE_REUSE,
-                            MODULE_PICKS };
+                            MODULE_PICKS,
+                            MEMORY };
   static std::string Name(By by) {
-    constexpr std::array<const char*, 5> NAMES = {"the Light Bounce's paths", "the exact picture", "ReSTIR PT without reuse", "ReSTIR PT", "ReSTIR PT with a picked sky"};
+    constexpr std::array<const char*, 6> NAMES = {"the Light Bounce's paths", "the exact picture", "ReSTIR PT without reuse", "ReSTIR PT", "ReSTIR PT with a picked sky", "the direct light's sky"};
     return NAMES[static_cast<size_t>(by)];
   }
   static constexpr double LIMIT = 0.005;       // of a picture's mean
@@ -281,6 +286,7 @@ class WaterWayTest {
   // The light that arrives at the first surfaces.
   std::optional<std::vector<Row4>> Light(Picture* picture, const PictureCamera& camera, By by, const std::optional<Fault>& fault) {
     constexpr uint32_t SAMPLES = 16;
+    if (by == By::MEMORY) return MemorySky(picture, camera, fault);
     if (by != By::PATHS && by != By::EXACT) return ModuleLight(picture, camera, by, fault);
     picture->fault.reset();
     picture->path_samples = SAMPLES;
@@ -303,6 +309,27 @@ class WaterWayTest {
       for (size_t channel = 0; channel < 3; ++channel) texel[channel] /= std::max(texel[3], 1.f);
     }
     return light;
+  }
+
+  // The mean of FRAMES frames of the sky that rt_di_shade.hlsl writes.
+  std::optional<std::vector<Row4>> MemorySky(Picture* picture, const PictureCamera& camera, const std::optional<Fault>& fault) {
+    constexpr uint32_t FRAMES = 16;
+    constexpr uint32_t DI_SKY = 4096;  // rt_di_surface.hlsli
+    const ComPtr<ID3D12Resource> sky = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    picture->fault.reset();
+    if (!picture->Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return std::nullopt;
+    picture->fault = fault;
+    picture->added["di_sky"] = {.resource = sky.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+    picture->more_constants["DiPass"] = BytesOf(std::array<uint32_t, 8>{0, 0, DI_SKY});
+    std::vector<Row4> sum(PICTURE_PIXELS);
+    for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+      if (!picture->Run("rt_di_shade.hlsl", {"PATH_DI"}, ConstantsAt(frame, camera), camera, camera)) return std::nullopt;
+      const std::vector<Row4> light = gpu_->ReadTexture<Row4>(sky.Get(), sizeof(Row4));
+      for (size_t pixel = 0; pixel < sum.size(); ++pixel) {
+        for (size_t channel = 0; channel < 3; ++channel) sum[pixel][channel] += light[pixel][channel] / FRAMES;
+      }
+    }
+    return sum;
   }
 
   // The mean of SEEDS last frames of FRAMES from no history, at Medium.

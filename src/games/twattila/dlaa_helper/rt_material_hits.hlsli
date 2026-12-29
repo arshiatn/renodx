@@ -203,6 +203,7 @@ bool HitSceneIsNow() {
   return true;
 }
 
+#if !defined(WATER_WAY_ALONE)  // a pass whose rays read the water's numbers and no material (rt_di_shade.hlsl) needs nothing below
 // The entry of the thing that was hit and its surface (entry.surface 0: none), and its triangle: a still mesh's in hit_corners; of what is
 // captured as drawn, whose surface has instance_corners, its first corner in hit_moving_values.
 void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out HitEntry entry, out HitSurface surface, out uint triangle_place) {
@@ -538,5 +539,6 @@ MaterialSlot SlotOf(HitMaterial material, uint record_flags, float3 view) {
   return MakeSlot(kind, !material.there, matte_alone ? material.surface.diffuse : material.surface.base_colour, material.surface.f0, material.surface.roughness,
                   material.opacity, through, hit_frame[0].leaf_light, material.normals, view);
 }
+#endif  // !WATER_WAY_ALONE
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HITS_HLSLI_

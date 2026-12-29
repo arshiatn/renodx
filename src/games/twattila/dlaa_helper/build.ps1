@@ -457,7 +457,8 @@ if ($rtxdi_found) {
 # RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37, :82]. rt_di_shade_pair (DI_PAIR): the shading for NVIDIA's NRD, the
 # light in two parts without the material's colours (R-2412). rt_di_shade_parts (DI_PARTS): the finished light in two parts for the addon (R-3372).
 # rt_di_shade_shares (LOBE_SHARES): the shading beside unified paths that carry the shine, its torches and its sky share the light with it
-# as the paths' own do (R-2386). rt_di_gradient: how much the torches' light changed, for its history
+# as the paths' own do (R-2386). The three that bring the sky (rt_di_shade, _shares, _parts) have twins that read the water's numbers
+# (DxcMaterials): the sky on a bed loses what the water takes. rt_di_gradient: how much the torches' light changed, for its history
 # confidence (R-2760; rt_di_confidence.hlsl, with NRD's builds below). rt_late_torches (LATE_SURFACE): the torches on the solid things the
 # game draws forward over its finished light (R-3372).
 $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'), @('rt_lights.cs_6_5', 'LIGHTS_DI TORCH_IRRADIANCE', 'rt_lights_di_torch', 'RT_LIGHTS_DI_TORCH'),
@@ -470,12 +471,13 @@ $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'
                @('rt_di_shade', 'PATH_DI DI_PARTS', 'rt_di_shade_parts', 'RT_DI_SHADE_PARTS'),
                @('rt_di_gradient', 'PATH_DI DI_PAIR', 'rt_di_gradient', 'RT_DI_GRADIENT'),
                @('rt_late_torches', 'PATH_DI LATE_SURFACE', 'rt_late_torches', 'RT_LATE_TORCHES'))
-foreach ($di in $di_builds) { Remove-Item "$out\$($di[2]).h", "$out\$($di[2])_omm.h" -ErrorAction SilentlyContinue }
+foreach ($di in $di_builds) { Remove-Item "$out\$($di[2]).h", "$out\$($di[2])_omm.h", "$out\$($di[2])_materials.h", "$out\$($di[2])_omm_materials.h" -ErrorAction SilentlyContinue }
 if ($rtxdi_found) {
   foreach ($di in $di_builds) {
     $defines = $di[1].Split(' ') | ForEach-Object { '-D', $_ }
-    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$($di[2]).h" -Vn $di[3] "$PSScriptRoot\$($di[0]).hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($di[2])_omm.h" -Vn "$($di[3])_OMM" "$PSScriptRoot\$($di[0]).hlsl"
+    $compile = if ($di[0] -eq 'rt_di_shade' -and $di[1] -notlike '*DI_PAIR') { 'DxcMaterials' } else { 'Dxc' }
+    & $compile -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$($di[2]).h" -Vn $di[3] "$PSScriptRoot\$($di[0]).hlsl"
+    & $compile -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($di[2])_omm.h" -Vn "$($di[3])_OMM" "$PSScriptRoot\$($di[0]).hlsl"
   }
 }
 # NVIDIA's adaptive light sampling (NEE-AT) for the torches: RTXPT 1.9.0 (github.com/NVIDIA-RTX/RTXPT: commit
