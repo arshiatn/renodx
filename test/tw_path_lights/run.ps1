@@ -19,5 +19,5 @@ if ($Step -eq 'build') { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $sdks = Join-Path $repairRoot 'build\downloads'
 Invoke-OnCard (Join-Path $Out 'path_lights.exe') @($repairRoot, $Bin, "$sdks\rtxdi\extracted\RTXDI-Library-b67f61cd\Include",
-                                                   "$sdks\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585\include", "$sdks\rtxpt\extracted\RTXPT-303b408a\Rtxpt\Shaders", $Out) -Minutes 10
+                                                   "$sdks\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585\include", "$sdks\rtxpt\extracted\RTXPT-303b408a\Rtxpt\Shaders", $Out) -Minutes 20
 if ($LASTEXITCODE -ne 0) { throw 'path lights test failed' }

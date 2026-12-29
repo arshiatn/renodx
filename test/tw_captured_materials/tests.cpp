@@ -66,6 +66,11 @@
 // flags  Attila's flags: a rigid object's shader from a vertex buffer the processor writes. One whose picture the game alpha-tests is thin and keeps
 //        that test with its own picture as its mask, one it does not is thin and whole; each side has its own triangles, the depth draw brings none.
 //        CONTROL: the same shader from a fixed buffer is a house, solid. Faults: flag_whole (the cut-away part stays), fixed_too (every house is cloth).
+// awning  a mesh drawn with a picture of cloth_table.hpp (its key given: tw_hit_textures has how the card works it out): solid until the key is there,
+//        captured once more then, thin, one set of triangles, its row's mask and no alpha test, and never again in 200 frames; the next mesh with that
+//        picture at its first capture; one the shadow pass drew first is the same mesh; one whose picture the game alpha-tests has the table's mask.
+//        CONTROL: the same shader with another picture stays solid. Faults: table_row (the picture's row is another's), whole_shader (all of that
+//        shader is cloth), twice_set, foliage_set, cut_out_wins, asked_late (only a mesh that stands is asked), asked_for_ever, shader_in_key.
 // refused  a house's second capture for which the helper had no room: its record says of its corners' values what it said before that capture.
 //        Fault: refused_corners.
 // let_go  the four buffers shared with the helper, the helper 16 requests behind: its word that it takes no materials, that word gone again soon, a
@@ -321,6 +326,11 @@ int main(int argc, char** arguments) {
   const Object cut_flag = object_of(23.f, 33, true);
   const Object whole_flag = object_of(24.f, 30, true);
   const Object painted_house = object_of(25.f, 27);
+  const Object awning = object_of(26.f, 27);
+  const Object far_awning = object_of(27.f, 21);
+  const Object shaded_awning = object_of(28.f, 15);
+  const Object cut_awning = object_of(29.f, 18);
+  const Object stall = object_of(30.f, 9);
   const Object refused_house = object_of(21.f, 36);
   const Object kept_house = object_of(22.f, 24);
   const Look wrapped = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF102030u);
@@ -441,7 +451,8 @@ int main(int argc, char** arguments) {
   constexpr uint32_t GRASS_SHADER = 0x57EA4EDA;
   constexpr uint32_t BUSH_SHADER = 0x57EA4EDB;
   constexpr uint32_t PAINTED_SHADER = 0x57EA4EDC;  // Attila's 347F3DD9: houses, and flags out of a written buffer
-  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SAILS_AT, TREES_AT, BLENDS_AT, GRASS_AT, BUSHES_AT, PAINTED_AT, SHADER_COUNT };
+  constexpr uint32_t AWNING_SHADER = 0x57EA4EDD;   // the same as a camp's or a market's
+  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SAILS_AT, TREES_AT, BLENDS_AT, GRASS_AT, BUSHES_AT, PAINTED_AT, AWNINGS_AT, SHADER_COUNT };
   static constexpr std::array<uint32_t, 1> SAILS = {SAIL_WRITER};
   const std::array<core::SceneShader, SHADER_COUNT> shaders = {{
       {.hash = HOUSE_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
@@ -459,8 +470,9 @@ int main(int argc, char** arguments) {
       {.hash = GRASS_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .foliage = true, .grass = true},
       {.hash = BUSH_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
       {.hash = PAINTED_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .cut_out_shader = code_of(capture_code), .thin_when_written = true},
+      {.hash = AWNING_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .cut_out_shader = code_of(capture_code), .thin_when_written = true, .cloth_by_picture = true},
   }};
-  const std::array<material::ValuesShaders, 22> values = {{
+  const std::array<material::ValuesShaders, 23> values = {{
       {.hash = HOUSE_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = FLAG_SHADER, .layout = material::Layout::CLOTH, .capture = code_of(corner_values_code)},
       {.hash = ROPE_SHADER, .layout = material::Layout::ROPE, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
@@ -471,6 +483,7 @@ int main(int argc, char** arguments) {
       {.hash = GRASS_SHADER, .layout = material::Layout::GRASS, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = BUSH_SHADER, .layout = material::Layout::CAMPAIGN_VEGETATION, .capture = code_of(corner_values_code)},
       {.hash = PAINTED_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .cut_out = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = AWNING_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .cut_out = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = OWN_RIGID, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_sm3_values},
       {.hash = OWN_BLEND, .layout = material::Layout::BLEND, .capture = __rt_capture_rigid_blend_sm3_values},
       {.hash = OWN_BRANCH, .layout = material::Layout::BRANCH, .rest = {__rt_capture_branch_rest_ground_values, __rt_capture_branch_rest_upright_values}},
@@ -826,6 +839,85 @@ int main(int argc, char** arguments) {
     Bar("its mask is its own picture", mask_of(cut_flag) == pages.Use(wrapped.view.Get()) && mask_of(cut_flag) != 0u);
     Bar("a flag without: cloth, whole", flags_of(whole_flag) == SHEET && mask_of(whole_flag) == 0u);
     Bar("CONTROL: the same shader from a fixed buffer: solid", flags_of(painted_house) == 0u);
+  }
+
+  cell = "awning";
+  {
+    constexpr uint32_t ANY = SHEET | bridge_api::RT_FOLIAGE | bridge_api::RT_SOLID_CUT_OUT;
+    const auto flags_of = [&](const Object& object) { return shared.rt_captures[capture_of(object)].flags & ANY; };
+    const auto key_of = [&](const Object& object) { return shared.rt_captures[capture_of(object)].key; };
+    const auto row = std::ranges::find(twattila::cloth_table::ROWS, uint64_t{0x30F3506135A4D6D8}, &twattila::cloth_table::Row::key);  // market awnings, 128 x 256
+    const twattila::cloth_table::Row picture = (row != twattila::cloth_table::ROWS.end())
+        ? *row : twattila::cloth_table::Row{.key = 0x30F3506135A4D6D8, .width = 128, .height = 256, .family = DXGI_FORMAT_BC1_TYPELESS, .mips = 9, .mask = twattila::cloth_table::LINES};
+    Look cloth = {.sampler = wrapped.sampler, .address = wrapped.address};
+    ComPtr<ID3D11Texture2D> texture;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = picture.width, .Height = picture.height, .MipLevels = picture.mips, .ArraySize = 1, .Format = DXGI_FORMAT_BC1_UNORM_SRGB,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cloth.view)));
+    const auto mask_own = [&](const Object& object) {
+      const auto& mask = runtime.objects.cloth_masks.at(picture.mask - 1);
+      return mask != nullptr
+             && (shared.rt_capture_slices[capture_of(object)] & bridge_api::RT_MASK_ID)
+                    == pages.Use(mask.Get(), twattila::hit_textures::DEFINE_KEEP_TOP | twattila::hit_textures::DEFINE_ONE_CHANNEL);
+    };
+
+    present();
+    target = true;
+    REQUIRE(draw(awning, AWNINGS_AT, &cloth) == 1 && draw(stall, AWNINGS_AT, &mirrored) == 1);
+    trace();
+    REQUIRE(shared.rt_capture_count == 2);
+    Bar("solid while its picture's key is on its way", flags_of(awning) == 0u);
+    Bar("CONTROL: one with another picture is solid", flags_of(stall) == 0u);
+    const uint64_t awning_key = key_of(awning);
+    {
+      auto& known = pages.textures_[pages.Use(cloth.view.Get())];
+      REQUIRE(!known.content);
+      known.content = {picture.key, known.define.view_format, known.define.size, known.define.mips};
+    }
+    present();
+    const size_t again = draw(awning, AWNINGS_AT, &cloth);
+    const size_t stall_again = draw(stall, AWNINGS_AT, &mirrored);
+    trace();
+    Bar("captured once more with it, the other one not", again == 1 && stall_again == 0);
+    Bar("cloth, one set of triangles, no alpha test", again == 1 && flags_of(awning) == bridge_api::RT_THIN);
+    Bar("over the one that stands", again == 1 && key_of(awning) == awning_key && (shared.rt_captures[capture_of(awning)].flags & bridge_api::RT_NEW_MESH) == 0u);
+    Bar("its mask is its row's", again == 1 && mask_own(awning));
+    size_t later = 0;
+    for (uint32_t frame = 0; frame < 200; ++frame) {
+      present();
+      later += draw(awning, AWNINGS_AT, &cloth);
+      later += draw(awning, AWNINGS_AT, &cloth);
+      trace();
+    }
+    std::printf("  200 frames: captured %zu times\n", later);
+    Bar("not captured again in 200 frames", later == 0);
+
+    present();
+    REQUIRE(draw(far_awning, AWNINGS_AT, &cloth) == 1);
+    trace();
+    Bar("another distance of it is cloth from its first capture on", flags_of(far_awning) == bridge_api::RT_THIN && mask_own(far_awning));
+
+    present();
+    target = false;
+    REQUIRE(draw(shaded_awning, AWNINGS_AT, nullptr) == 1);
+    target = true;
+    trace();
+    const uint64_t shaded_key = key_of(shaded_awning);
+    Bar("one the shadow pass drew first: solid", flags_of(shaded_awning) == 0u);
+    present();
+    REQUIRE(draw(shaded_awning, AWNINGS_AT, &cloth) == 1);
+    trace();
+    Bar("cloth with its picture, the same mesh", flags_of(shaded_awning) == bridge_api::RT_THIN && key_of(shaded_awning) == shaded_key);
+
+    present();
+    {
+      const std::unique_lock lock(runtime.mutex);
+      core::internal::NoteCutOutTexture(texture.Get());
+    }
+    REQUIRE(draw(cut_awning, AWNINGS_AT, &cloth) == 1);
+    trace();
+    target = false;
+    Bar("one whose picture the game alpha-tests: the table's mask, no alpha test", flags_of(cut_awning) == bridge_api::RT_THIN && mask_own(cut_awning));
   }
 
   cell = "lost";

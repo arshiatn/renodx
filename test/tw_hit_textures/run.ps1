@@ -39,6 +39,8 @@ $Faults = @(
   # An A8 texture copied into an R8 page, which D3D11 leaves out; its colour channels, which are 0, in place of its alpha.
   @{ Name = 'alpha_copied'; Cell = 'alpha'; File = 'hit_texture_pages.hpp'; From = 'if (route_ == ROUTE_BYTES && format != DXGI_FORMAT_A8_UNORM) {'; To = 'if (route_ == ROUTE_BYTES) {' }
   @{ Name = 'alpha_colour'; Cell = 'alpha_b'; File = 'hit_texture_pages.hpp'; From = '(format == DXGI_FORMAT_A8_UNORM ? 2u : 0u)'; To = '0u' }
+  # Formula: the key of the mip after the first one.
+  @{ Name = 'mip_after'; Cell = 'keys'; File = 'hit_texture_pages.hpp'; From = 'CopyMip(texture, kind, 0, place, size, part, across * down == 1);'; To = 'CopyMip(texture, kind, 1, place, size, part, across * down == 1);' }
 )
 $TableFaults = @(
   # A list's rows in the order they were set: a texture may have two, both written into one place without a barrier between them.

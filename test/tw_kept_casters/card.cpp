@@ -37,6 +37,8 @@
 //   sway Swaying Shadows Range 50 m, Off-Screen Sway off, a tree and a grass draw with swaying copies at 30 and 90 m (the tree also 30 m
 //        deep, 39 m outside the picture): the tree's and the grass's placed copies hidden at 30 m alone; with the trees' bit every tree
 //        hidden, the grass as before. Fault: the bit not heard.
+//   cloth an awning (cloth in one place by a picture), a sail, a house and a tree behind the camera, in the frame that draws them and
+//        5,000 frames later: masks 03, 01, 01 and 04, both times. Faults: 02 left out where it is drawn, where it is kept; 02 without 01.
 //   off  2,400 random frames without the row: the same list, byte for byte, as rt_place made before the row (shaders.py BASE),
 //        with the key's first half alone; with the whole key too, but for the objects BASE lost to that half: none of their mesh
 //        drawn within a cell of them, and one drawn elsewhere whose cell has the same first half, in the frame that lost them. (The whole key came after this
@@ -71,6 +73,9 @@
 #include "kept_boxes_world.h"
 #include "place.h"
 #include "place_before.h"
+#include "place_cloth_alone.h"
+#include "place_cloth_drawn.h"
+#include "place_cloth_kept.h"
 #include "place_five_axes.h"
 #include "place_half_key.h"
 #include "place_moved_missed.h"
@@ -546,6 +551,38 @@ int main() {
   const size_t boxless_behind = without_box(place.Get(), -60.0);
   const size_t boxless_fault = without_box(card.Pipeline(PLACE_NO_BOX).Get(), 30.0);
   Bar("nobox", boxless_seen == 0 && boxless_behind == 1, boxless_fault == 1, std::format("{} left in view, {} of 1 behind the camera; {} in view when never in view", boxless_seen, boxless_behind, boxless_fault));
+
+  // cloth: the masks of what lets light through and of what does not, drawn, then kept.
+  const auto cloth_masks = [&](ID3D12PipelineState* kernel) {
+    constexpr uint32_t FOLIAGE = 1;
+    constexpr uint32_t THIN = 16;
+    constexpr uint32_t TABLE_CLOTH = 1024;
+    std::vector<Mesh> meshes(4);
+    std::vector<Draw> draws(4);
+    for (uint32_t index = 0; index < 4; ++index) {
+      meshes[index] = {.record = 5 + index, .box = engine.box};
+      draws[index] = {.mesh = &meshes[index], .places = {Place(-15.0 + (10.0 * index), 0.0, -60.0)}, .job_flags = std::array{THIN | TABLE_CLOTH, THIN, 0u, FOLIAGE}[index]};
+    }
+    start(meshes);
+    std::array<std::array<uint32_t, 4>, 2> masks = {};
+    const auto read = [&](size_t when) {
+      for (const Desc& desc : card.Scene()) masks[when][desc.Record() - 5] = desc.id_and_mask >> 24;
+    };
+    card.Frame(kernel, 1000, draws, &ahead, FOREVER, OWN_MOTION);
+    read(0);
+    card.Frame(kernel, 1001, {}, &ahead, FOREVER, OWN_MOTION);
+    card.Frame(kernel, 6001, {}, &ahead, FOREVER, OWN_MOTION);
+    read(1);
+    return masks;
+  };
+  constexpr std::array<uint32_t, 4> CLOTH_BESIDE = {0x03, 0x01, 0x01, 0x04};
+  const auto cloth_now = cloth_masks(place.Get());
+  const auto cloth_drawn = cloth_masks(card.Pipeline(PLACE_CLOTH_DRAWN).Get());
+  const auto cloth_kept = cloth_masks(card.Pipeline(PLACE_CLOTH_KEPT).Get());
+  const auto cloth_alone = cloth_masks(card.Pipeline(PLACE_CLOTH_ALONE).Get());
+  Bar("cloth", cloth_now[0] == CLOTH_BESIDE && cloth_now[1] == CLOTH_BESIDE,
+      cloth_drawn[0] != CLOTH_BESIDE && cloth_kept[0] == CLOTH_BESIDE && cloth_kept[1] != CLOTH_BESIDE && cloth_alone[0] != CLOTH_BESIDE,
+      std::format("the awning {:02X} drawn, {:02X} kept; {:02X}, {:02X} and {:02X} with the faults", cloth_now[0][0], cloth_now[1][0], cloth_drawn[0][0], cloth_kept[1][0], cloth_alone[0][0]));
 
   // sway: the masks of the placed copies, near, far and beside the picture.
   const auto sway_masks = [&](ID3D12PipelineState* kernel, bool whole_trees) {

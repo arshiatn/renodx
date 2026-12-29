@@ -52,6 +52,17 @@
 //    With paths (no Coloured Shadows' bits; the words are the helper's own lines, cut out): the same alpha, no colour in the filter, and no sun on
 //    the ground behind the flag. The helper that makes the filter for the colour alone must fail it.
 //    (NVIDIA room: Khronos DiffuseTransmissionTest, Teacup and Plant looked at, they hold the same split; none hands a share to another program's sun draw.)
+// S12 an awning, whose draws leave no mark: with rt_seen_cloth.hlsl's picture saying so over the solid's place, the filter's alpha is cloth's share
+//    there too, 0 on all else but the marked cloth. The trace that asks the mark alone must fail it.
+// S13 a flag with holes (thin, alpha-tested, uncullable) whose normal is turned from the sun: the ray's (1, 0) and the finished visibility 1 at
+//    every pixel, for the sun behind it goes through; the trace that takes every record with that third bit for a solid must fail it.
+// `seen`, a part of its own: rt_seen_cloth.hlsl alone, straight down on six things. Every pixel but those within 1 cm of an edge, to the bit.
+// W1 1 on the cloth of an awning (its picture: the lower three quarters of its left half) and nowhere else: not on its posts, a house over it, an
+//    awning whose picture is not on the card yet, a sail (its draw has the mark), or the ground. Also where an opaque plate with the awnings' mask
+//    bit lies 1 cm over it: water does. Faults: opaque things met too; the picture not asked; the solids' bit asked; the picture read turned.
+// W2 into the light surface: the sheet's bit where W1 says 1 and the game's own light model lights the pixel (1 of 0 to 3), all else as it was.
+//    Fault: every light model.
+// W3 nobody asks: 0 everywhere.
 // `built_in`, a part of its own: the sun at Ray Tracing Denoiser's Built-in, SIGMA without history (OP-066), by the edge of the board's shadow
 // in the picture's middle and of a second board's in its corner. The bars are the brief's, from before the first run (12-24).
 // Arms: `history` (as at NRD), `turn` and `still` without one, the blue noise's 4 frames in turn or its first in every frame (SUN_NOISE_STILL).
@@ -62,7 +73,7 @@
 // T6 ground whose guides' normal is turned from the sun: SIGMA's penumbra 0 at every pixel; the guides dropped must fail it.
 // Told, no bar: error and frame-to-frame change where the light is partly shaded, half widths 1 to 16 pixels, and on strips 1 to 3 pixels
 // wide with sky beside them (ropes) at a half width of 8.
-// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin | built_in]
+// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin | built_in | seen]
 #include <windows.h>
 
 #include <d3d12.h>
@@ -189,7 +200,8 @@ int main(int argc, char** argv) {
   const std::string dxc_folder = argv[2];
   const bool skin_part = argc > 3 && std::strcmp(argv[3], "skin") == 0;
   const bool built_in_part = argc > 3 && std::strcmp(argv[3], "built_in") == 0;
-  const std::string pictures = (argc > 3 && !skin_part && !built_in_part) ? argv[3] : "";
+  const bool seen_part = argc > 3 && std::strcmp(argv[3], "seen") == 0;
+  const std::string pictures = (argc > 3 && !skin_part && !built_in_part && !seen_part) ? argv[3] : "";
   CHECK(LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) != nullptr);
   const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
   CHECK(dxc_module != nullptr);
@@ -425,7 +437,7 @@ int main(int argc, char** argv) {
             view.Format = DXGI_FORMAT_R32_TYPELESS;
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 4) : 1u, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
-          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {  // the records, four words each
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER && (bind.Type != D3D_SIT_STRUCTURED || resource == nullptr)) {  // the records, four words each
             const bool records_view = resource != nullptr && std::strcmp(bind.Name, "records") == 0;
             view.Format = records_view ? DXGI_FORMAT_R32G32B32A32_UINT : ((resource != nullptr) ? DXGI_FORMAT_R32_UINT : format);
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
@@ -436,6 +448,9 @@ int main(int argc, char** argv) {
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
             view.TextureCube = {.MipLevels = 1};
+          } else if (bind.Type == D3D_SIT_STRUCTURED && resource != nullptr) {  // its stride stands where a texture's samples do
+            view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    .Buffer = {.NumElements = static_cast<UINT>(resource->GetDesc().Width / bind.NumSamples), .StructureByteStride = bind.NumSamples}};
           }
           device->CreateShaderResourceView(resource, &view, handle);
         }
@@ -505,6 +520,9 @@ int main(int argc, char** argv) {
   CHECK(fill(positions.Get(), position_texels.data(), 16) && fill(albedo.Get(), albedo_texels.data(), 4) && fill(sun.Get(), sun_texels.data(), 16) && fill(mask.Get(), mask_texels.data(), 2));
   const std::array<std::array<uint32_t, 4>, 2> record_words = {{{0u, 0u, 0u, 0u}, {0u, solids / 3u, RECORD_THIN << 16, 0u}}};
   const ComPtr<ID3D12Resource> records = upload(record_words.data(), sizeof(record_words));
+  // S13's: the ground as a flag with holes.
+  const std::array<std::array<uint32_t, 4>, 2> holes_words = {{{0u, 0u, (Product::RECORD_MASKED | RECORD_THIN | Product::RECORD_GRASS) << 16, 0u}, record_words[1]}};
+  const ComPtr<ID3D12Resource> holes_records = upload(holes_words.data(), sizeof(holes_words));
 
   const std::vector<uint8_t> finish = FileOf(folder + "\\finish.cso");
   const std::vector<uint8_t> finish_fault = FileOf(folder + "\\finish_sheet_fault.cso");  // S11's
@@ -553,7 +571,8 @@ int main(int argc, char** argv) {
   };
   // `guide_normals` null: a frame without guides.
   // `alone`: the words of a request with paths, whose cloth lets no sun straight through.
-  const auto make_chain = [&](Chain* chain, const char* trace_name, const char* front_name, ID3D12Resource* guide_normals, bool sheets = false, bool planted_finish = false, const ClothWords* alone = nullptr) {
+  const auto make_chain = [&](Chain* chain, const char* trace_name, const char* front_name, ID3D12Resource* guide_normals, bool sheets = false, bool planted_finish = false, const ClothWords* alone = nullptr,
+                              ID3D12Resource* seen_cloth = nullptr, bool holes = false) {
     const std::vector<uint8_t>& last_pass = planted_finish ? finish_fault : finish;
     CHECK(make_pass(trace_name, &chain->trace) && make_pass(front_name, &chain->front));
     std::string error;
@@ -569,11 +588,14 @@ int main(int argc, char** argv) {
           && chain->sigma.Add(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM) != nullptr
           && chain->sigma.Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr);  // no motion, as rt_d3d12.hpp's without the add-on's
     chain->sigma.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
-    std::map<std::string, ID3D12Resource*> traced = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", records.Get()}, {"guide_albedo", albedo.Get()},
+    std::map<std::string, ID3D12Resource*> traced = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", (holes ? holes_records : records).Get()}, {"guide_albedo", albedo.Get()},
                                                      {"guide_normals", guide_normals}, {"sun_blue_noise", mask.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"visibility", visibility.Get()}};
     // The corners of a hit's triangle (rt_scene.hlsli TriangleCorners), where the pass reads them: the vertices, 36 bytes a triangle in the records' slots.
     if (D3D12_SHADER_INPUT_BIND_DESC bind = {}; SUCCEEDED(chain->trace.reflection->GetResourceBindingDescByName("position_pool", &bind))) {
       traced["position_pool"] = vertex_buffer.Get();
+    }
+    if (D3D12_SHADER_INPUT_BIND_DESC bind = {}; SUCCEEDED(chain->trace.reflection->GetResourceBindingDescByName("seen_cloth", &bind))) {
+      traced["seen_cloth"] = seen_cloth;
     }
     CHECK(bind_pass(&chain->trace, traced));
     CHECK(bind_pass(&chain->front, {{"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"guide_normals", guide_normals},
@@ -605,6 +627,148 @@ int main(int argc, char** argv) {
     chain->sigma.Finish(list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, visibility.Get(), DXGI_FORMAT_R8_UNORM, chain->finish_colour ? tint.Get() : nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
     return execute();
   };
+
+  if (seen_part) {
+    struct Thing {
+      const char* name;
+      Rect rect;
+      float height;
+      uint32_t flags;
+      uint32_t picture;  // its row in the table of the hits' textures
+      uint32_t mask;
+      bool drawn = true;
+    };
+    constexpr Rect AWNING = {-6.f, -3.f, -3.f, 3.f};
+    constexpr std::array<Thing, 6> THINGS = {{{"the ground", {-30.f, 30.f, -30.f, 30.f}, 0.f, 0u, 0u, 1u},
+                                              {"an awning", AWNING, 3.f, RECORD_THIN, 1u, 3u},
+                                              {"an awning whose picture is not there yet", {-2.5f, -1.5f, -3.f, 3.f}, 3.f, RECORD_THIN, 2u, 3u},
+                                              {"a sail", {-1.f, 0.f, -3.f, 3.f}, 3.f, RECORD_THIN, 0u, 1u},
+                                              {"a house over the awning", {-5.f, -3.f, 2.f, 3.f}, 3.5f, 0u, 0u, 1u},
+                                              {"water over the awning", {-6.f, -3.f, -3.f, -1.5f}, 3.01f, 0u, 0u, 2u, false}}};
+    constexpr uint32_t PICTURE = 64;
+    std::vector<std::array<float, 3>> corners;
+    std::vector<uint32_t> uvs;
+    std::vector<std::array<uint32_t, 4>> words;
+    for (const Thing& thing : THINGS) {
+      words.push_back({static_cast<uint32_t>(uvs.size()), static_cast<uint32_t>(uvs.size() / 3), (thing.flags << 16) | thing.picture, 0u});
+      for (const std::array<int, 2>& corner : {std::array{0, 0}, std::array{1, 0}, std::array{1, 1}, std::array{0, 0}, std::array{1, 1}, std::array{0, 1}}) {
+        corners.push_back({corner[0] == 0 ? thing.rect.left : thing.rect.right, thing.height, corner[1] == 0 ? thing.rect.low : thing.rect.high});
+        uvs.push_back((corner[0] == 0 ? 0u : 0x3C00u) | (corner[1] == 0 ? 0u : 0x3C000000u));
+      }
+    }
+    const ComPtr<ID3D12Resource> corner_buffer = upload(corners.data(), corners.size() * 12);
+    const ComPtr<ID3D12Resource> uv_pool = upload(uvs.data(), uvs.size() * 4);
+    const ComPtr<ID3D12Resource> thing_records = upload(words.data(), words.size() * 16);
+    std::array<D3D12_RAYTRACING_INSTANCE_DESC, THINGS.size()> placed = {};
+    for (uint32_t index = 0; index < THINGS.size(); ++index) {
+      const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+          .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+          .Flags = Product::GeometryFlags(THINGS[index].flags, false),
+          .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = corner_buffer->GetGPUVirtualAddress() + (index * 72), .StrideInBytes = 12}}};
+      placed[index] = {.InstanceID = index, .InstanceMask = THINGS[index].mask,
+                       .AccelerationStructure = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                                                       .pGeometryDescs = &geometry})};
+      placed[index].Transform[0][0] = placed[index].Transform[1][1] = placed[index].Transform[2][2] = 1.f;
+    }
+    const ComPtr<ID3D12Resource> placed_buffer = upload(placed.data(), sizeof(placed));
+    build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = static_cast<UINT>(placed.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+           .InstanceDescs = placed_buffer->GetGPUVirtualAddress()});
+    const ComPtr<ID3D12Resource> things_tlas = kept.back();
+    std::vector<uint8_t> picture(size_t{PICTURE} * PICTURE);
+    for (size_t texel = 0; texel < picture.size(); ++texel) picture[texel] = (texel % PICTURE < PICTURE / 2 && texel / PICTURE < PICTURE * 3 / 4) ? 255 : 0;
+    const ComPtr<ID3D12Resource> cloth_picture = texture(PICTURE, PICTURE, DXGI_FORMAT_R8_UNORM);
+    constexpr std::array<std::array<uint32_t, 4>, 3> TEXTURE_ROWS = {{{}, {0u, 0u, 1u, PICTURE | (PICTURE << 16)}, {}}};  // hit_textures.h HitTextureEntry
+    const ComPtr<ID3D12Resource> texture_rows = upload(TEXTURE_ROWS.data(), sizeof(TEXTURE_ROWS));
+    // What the camera sees at each pixel, and what W1 says of it: 0, 1, or an edge.
+    constexpr uint8_t EDGE = 2;
+    constexpr float MARGIN = 0.01f;
+    std::vector<uint8_t> right(position_texels.size());
+    std::array<size_t, 2> under_plate = {};
+    for (size_t texel = 0; texel < position_texels.size(); ++texel) {
+      const float across = ((static_cast<float>(texel % WIDTH) + 0.5f) / WIDTH * 2.f - 1.f) * HALF_VIEW[0];
+      const float up = (1.f - (static_cast<float>(texel / WIDTH) + 0.5f) / HEIGHT * 2.f) * HALF_VIEW[1];
+      float shown = -1.f;
+      for (size_t index = 0; index < THINGS.size(); ++index) {
+        const Thing& thing = THINGS[index];
+        const float scale = (CAMERA_HEIGHT - thing.height) / CAMERA_HEIGHT;
+        const float x = across * scale;
+        const float z = up * scale;
+        const float inside = std::min({x - thing.rect.left, thing.rect.right - x, z - thing.rect.low, thing.rect.high - z});
+        if (std::abs(inside) < MARGIN) right[texel] = EDGE;
+        if (inside < 0.f || !thing.drawn || thing.height < shown) continue;
+        shown = thing.height;
+        position_texels[texel] = {x, thing.height, z, std::sqrt((across * across) + (up * up) + (CAMERA_HEIGHT * CAMERA_HEIGHT)) * scale};
+        constexpr float post = -4.5f;
+        constexpr float bar = 1.5f;
+        if (right[texel] == EDGE) continue;
+        right[texel] = (index == 1 && x < post && z < bar) ? 1 : 0;
+        if (index == 1 && (std::abs(x - post) < MARGIN || std::abs(z - bar) < MARGIN)) right[texel] = EDGE;
+        if (index == 1 && z < THINGS[5].rect.high) ++under_plate[right[texel] == 1 ? 1 : 0];
+      }
+    }
+    CHECK(under_plate[1] > 50000);
+    std::vector<std::array<uint32_t, 4>> light_texels(position_texels.size());
+    for (size_t texel = 0; texel < light_texels.size(); ++texel) light_texels[texel] = {static_cast<uint32_t>(texel), 7u, 9u, static_cast<uint32_t>(texel % 4)};
+    CHECK(fill(positions.Get(), position_texels.data(), 16) && fill(cloth_picture.Get(), picture.data(), 1));
+    const ComPtr<ID3D12Resource> light_surface = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+    read_back = buffer(uint64_t{WIDTH} * HEIGHT * 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+    struct Answers {
+      std::array<size_t, 2> wrong = {};  // W1: 1 for 0, 0 for 1
+      size_t light_wrong = 0;
+      size_t left = 0;  // W3
+    };
+    const auto ask = [&](const char* name, Answers* answers) {
+      Pass pass;
+      const ComPtr<ID3D12Resource> seen_cloth = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+      if (!make_pass(name, &pass)
+          || !bind_pass(&pass, {{"scene", things_tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", thing_records.Get()}, {"uv_pool", uv_pool.Get()},
+                                {"hit_texture_table", texture_rows.Get()}, {"hit_texture_views", cloth_picture.Get()}, {"seen_cloth", seen_cloth.Get()}, {"light_surface", light_surface.Get()}})
+          || !fill(light_surface.Get(), light_texels.data(), 16)) {
+        return false;
+      }
+      set(&pass, "Settings", "width", &WIDTH, 4);
+      set(&pass, "Settings", "height", &HEIGHT, 4);
+      const auto run = [&](uint32_t work) {
+        set(&pass, "Dispatch", "work", &work, 4);
+        return dispatch(&pass, WIDTH, HEIGHT);
+      };
+      if (!run(1u) || !run(2u)) return false;
+      const std::vector<uint8_t> said = read(seen_cloth.Get(), 1);
+      const std::vector<uint8_t> light = read(light_surface.Get(), 16);
+      if (said.empty() || light.empty() || !run(0u)) return false;
+      const std::vector<uint8_t> after = read(seen_cloth.Get(), 1);
+      for (size_t texel = 0; texel < right.size(); ++texel) {
+        answers->left += (after[texel] != 0) ? 1 : 0;
+        if (right[texel] == EDGE) continue;
+        if (said[texel] != (right[texel] == 1 ? 255 : 0)) ++answers->wrong[right[texel]];
+        std::array<uint32_t, 4> expected = light_texels[texel];
+        if (right[texel] == 1 && expected[3] == 1) expected[3] |= 0x100u;  // LIGHT_SURFACE_SHEET
+        answers->light_wrong += (std::memcmp(light.data() + (texel * 16), expected.data(), 16) != 0) ? 1 : 0;
+      }
+      std::printf("%-12s 1 where 0 is right: %zu pixels, 0 where 1 is right: %zu; the light surface wrong at %zu; left when nobody asks: %zu\n", name, answers->wrong[0], answers->wrong[1],
+                  answers->light_wrong, answers->left);
+      return true;
+    };
+    Answers now;
+    Answers cull;
+    Answers whole;
+    Answers any;
+    Answers skin;
+    Answers turned;
+    CHECK(ask("seen", &now) && ask("seen_cull", &cull) && ask("seen_whole", &whole) && ask("seen_any", &any) && ask("seen_skin", &skin) && ask("seen_turned", &turned));
+    const size_t cloth = static_cast<size_t>(std::ranges::count(right, uint8_t{1}));
+    std::printf("cloth at %zu pixels, %zu of them under the plate\n", cloth, under_plate[1]);
+    say(cloth > 200000 && now.wrong == std::array<size_t, 2>{}, "W1 the cloth of an awning is found, and nothing else");
+    say(cull.wrong[1] + 100 > under_plate[1] && cull.wrong[1] > 50000, "W1 PLANTED FAULT opaque things are met too: seen, under the plate");
+    say(whole.wrong[0] > 50000, "W1 PLANTED FAULT the picture is not asked: seen");
+    say(any.wrong[0] > 50000, "W1 PLANTED FAULT the solids' bit is asked: seen");
+    say(turned.wrong[0] > 50000 && turned.wrong[1] > 50000, "W1 PLANTED FAULT the picture read turned: seen");
+    say(now.light_wrong == 0, "W2 the light surface has the sheet's bit there, under the game's own light model alone");
+    say(skin.light_wrong > 50000, "W2 PLANTED FAULT every light model: seen");
+    say(now.left == 0, "W3 nothing is left when nobody asks");
+    std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
+    return (failures == 0) ? 0 : 1;
+  }
 
   if (skin_part) {
     struct Place {
@@ -673,12 +837,14 @@ int main(int argc, char** argv) {
       bool planted_finish = false;
       bool alone = false;  // the words of a request with paths
       bool alone_fault = false;
+      bool awning = false;  // rt_seen_cloth.hlsl's picture says cloth over the place SOLID
+      bool holes = false;   // every surface a flag with holes
       std::vector<uint8_t> rays = {};
       std::vector<uint8_t> normals = {};
       std::vector<uint8_t> shown = {};
       std::vector<uint8_t> filter = {};  // after the finish
     };
-    std::array<Arm, 20> arms = {{{"now", "trace", "front", true, true},
+    std::array<Arm, 24> arms = {{{"now", "trace", "front", true, true},
                                  {"no_bit", "trace", "front", true, false},
                                  {"to_the_sun", "trace", "front", false, true},
                                  {"trace_fault", "trace_skin_fault", "front", true, true},
@@ -697,7 +863,16 @@ int main(int argc, char** argv) {
                                  {"cloth_mark", "trace_sheet_fault", "front", true, true, false, TOWARD_SUN, true},
                                  {"cloth_finish", "trace", "front", true, true, false, TOWARD_SUN, true, true},
                                  {"paths", "trace", "front", true, true, false, TOWARD_SUN, true, false, true},
-                                 {"paths_fault", "trace", "front", true, true, false, TOWARD_SUN, true, false, true, true}}};
+                                 {"paths_fault", "trace", "front", true, true, false, TOWARD_SUN, true, false, true, true},
+                                 {"awning", "trace", "front", true, true, false, TOWARD_SUN, true, false, false, false, true},
+                                 {"awning_fault", "trace_awning_fault", "front", true, true, false, TOWARD_SUN, true, false, false, false, true},
+                                 {"holes", "trace", "front", true, true, false, TOWARD_SUN, false, false, false, false, false, true},
+                                 {"holes_fault", "trace_holes_fault", "front", true, true, false, TOWARD_SUN, false, false, false, false, false, true}}};
+    constexpr size_t SOLID = 3;
+    std::vector<uint8_t> awning_texels(place_of.size());
+    for (size_t texel = 0; texel < place_of.size(); ++texel) awning_texels[texel] = (place_of[texel] == SOLID) ? 255 : 0;
+    const ComPtr<ID3D12Resource> seen_cloth = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+    CHECK(fill(seen_cloth.Get(), awning_texels.data(), 1));
     for (Arm& arm : arms) {
       const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin, arm.toward_sun);
       sun_texels[0] = {arm.toward_sun[0], arm.toward_sun[1], arm.toward_sun[2], 1.f};
@@ -705,7 +880,7 @@ int main(int argc, char** argv) {
       CHECK(fill(tint.Get(), std::vector<uint8_t>(size_t{WIDTH} * HEIGHT * 4).data(), 4));  // no arm reads the filter of the one before
       Chain chain;
       const ClothWords words = words_with_paths(arm.alone_fault);
-      if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get(), arm.sheets, arm.planted_finish, arm.alone ? &words : nullptr) != 0) return 2;
+      if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get(), arm.sheets, arm.planted_finish, arm.alone ? &words : nullptr, arm.awning ? seen_cloth.Get() : nullptr, arm.holes) != 0) return 2;
       for (uint32_t frame = 0; frame <= WARM_FRAMES; ++frame) CHECK(trace_frame(&chain, frame) && denoise_frame(&chain, frame));
       arm.rays = read(sun_rays.Get(), 4);
       arm.shown = read(visibility.Get(), 1);
@@ -737,7 +912,7 @@ int main(int argc, char** argv) {
     const auto same = [&](const std::vector<uint8_t>& left, const std::vector<uint8_t>& right) {
       return [&](size_t texel) { return std::memcmp(left.data() + (texel * 4), right.data() + (texel * 4), 4) == 0; };
     };
-    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk, mark_fault, cloth, cloth_mark, cloth_finish, paths, paths_fault] = arms;
+    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk, mark_fault, cloth, cloth_mark, cloth_finish, paths, paths_fault, awning, awning_fault, holes, holes_fault] = arms;
     for (const Arm& arm : arms) {
       for (size_t place = 0; place < PLACES.size(); ++place) {
         std::printf("%-11s %-38s %zu pixels, lit %zu, without light %zu, SIGMA's normal as without the bit %zu\n", arm.name, PLACES[place].name, count(place, is_lit(arm))[0],
@@ -799,7 +974,9 @@ int main(int argc, char** argv) {
     // The pixels whose alpha is not THIN_TRANSMITTANCE's on cloth, 0 beside it.
     const auto alphas_wrong = [&](const Arm& arm, uint8_t on_cloth) {
       size_t wrong = 0;
-      for (size_t texel = 0; texel < place_of.size(); ++texel) wrong += (arm.filter[(texel * 4) + 3] == ((place_of[texel] == CLOTH) ? on_cloth : 0)) ? 0 : 1;
+      for (size_t texel = 0; texel < place_of.size(); ++texel) {
+        wrong += (arm.filter[(texel * 4) + 3] == ((place_of[texel] == CLOTH || (arm.awning && place_of[texel] == SOLID)) ? on_cloth : 0)) ? 0 : 1;
+      }
       return wrong;
     };
     std::printf("the filter's alpha wrong: %zu pixels, without the flag %zu; the planted mark %zu, the planted finish %zu\n", alphas_wrong(cloth, 89), alphas_wrong(now, 0), alphas_wrong(cloth_mark, 89),
@@ -828,6 +1005,10 @@ int main(int argc, char** argv) {
                 lit_without, alphas_wrong(paths_fault, 89));
     say(alphas_wrong(paths, 89) == 0 && coloured == 0 && ground > 100000 && lit_with_paths == 0 && lit_without > 100000, "S11 with paths: cloth's share, no colour, and no straight sun behind the flag");
     say(alphas_wrong(paths_fault, 89) > 100000, "S11 PLANTED FAULT the filter made for Coloured Shadows alone: seen");
+    say(alphas_wrong(awning, 89) == 0 && awning.rays == cloth.rays, "S12 an awning found by the ray has cloth's share too");
+    say(alphas_wrong(awning_fault, 89) > 100000, "S12 PLANTED FAULT the trace that asks the draw's mark alone: seen");
+    say(all(2, is_lit(holes)) && all(SOLID, is_lit(holes)), "S13 a flag with holes keeps its ray where its normal is turned from the sun");
+    say(all(2, is_dark(holes_fault)) && all(SOLID, is_dark(holes_fault)), "S13 PLANTED FAULT the bit of what the game does not cull taken for a solid's: seen");
     std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
     return (failures == 0) ? 0 : 1;
   }

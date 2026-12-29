@@ -24,6 +24,8 @@
 //            else every PC would have gone decoded unseen.
 //   keep     three textures the game let go of and one whose twin of the same bytes took its place: the ones Keep names every 64 frames
 //            have every byte after 400 frames and go once it stops, the one it does not name is let go of.
+//   keys     a picture with the content key of one of cloth_table.hpp's, and of the same without its first mip as a lower texture setting loads it:
+//            both as worked out on the processor; one byte changed: another key. Fault in the header's text (run.ps1): mip_after.
 //   route_off  route (a) refused after its pages passed, one wrong byte in route (b)'s RGBA8 probe: off, not route (a)'s old answer.
 //   masks    100 new masks of 1024 x 1024, one channel, in one frame: every byte right. Write's time and the pages' memory, printed.
 //   masks_memory  233 masks of a night battle's sizes and nothing else: every byte right, no chunk held that they do not fill, the process
@@ -1262,6 +1264,55 @@ void Keep(Game* game) {
   const uint32_t version = game->writer.textures_[ids[MASK]].version;
   game->writer.Free(ids[MASK]);
   game->Bar("no version twice for an id", game->writer.textures_[ids[MASK]].version > version);
+}
+
+// A picture with two of cloth_table.hpp's keys, mip 0's and mip 1's (market awnings, 128 x 256 and 64 x 128): the game's own is not ours to ship, so
+// blocks of one value and eight in each mip chosen so that the sum of hit_texture_hash.hlsli over the mip is that key, worked out on the processor.
+void Keys(Game* game) {
+  constexpr uint32_t WIDTH = 128;
+  constexpr uint32_t HEIGHT = 256;
+  constexpr uint32_t MIPS = 9;
+  constexpr std::array<uint64_t, 2> KEYS = {0x30F3506135A4D6D8, 0x3CABADC29D4A985E};
+  constexpr std::array<std::array<uint32_t, 8>, 2> CHOSEN = {{{0x93D6, 0x77B1, 0x1943A, 0x6EF0, 0x28A3, 0xB427, 0x1ED2A, 0x2184}, {0x7BD2, 0x1B17D, 0x15BEB, 0x791F, 0xFCF1, 0x14517, 0x1AF01, 0x14757}}};
+  game->test->budget = 2ull << 30;
+  const auto picture_of = [&](uint64_t changed) {
+    std::array<std::vector<uint64_t>, MIPS> blocks;
+    std::array<D3D11_SUBRESOURCE_DATA, MIPS> data = {};
+    for (uint32_t mip = 0; mip < MIPS; ++mip) {
+      const hit::Box units = hit::MipUnits(WIDTH, HEIGHT, mip, 4);
+      blocks[mip].assign(size_t{units.width} * units.height, 0x4A298C51u);
+      if (mip < KEYS.size()) std::ranges::transform(CHOSEN[mip], blocks[mip].begin(), [](uint32_t chosen) { return (uint64_t{chosen} << 32u) | 0x4A298C51u; });
+      data[mip] = {blocks[mip].data(), units.width * 8};
+    }
+    blocks[0].back() ^= changed;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = MIPS, .ArraySize = 1, .Format = DXGI_FORMAT_BC1_TYPELESS,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> texture;
+    Check(game->device->CreateTexture2D(&desc, data.data(), &texture), "a picture");
+    return texture;
+  };
+  const auto view_of = [&](ID3D11Texture2D* texture, uint32_t mip) {
+    const D3D11_SHADER_RESOURCE_VIEW_DESC desc = {.Format = DXGI_FORMAT_BC1_UNORM_SRGB, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MostDetailedMip = mip, .MipLevels = MIPS - mip}};
+    ComPtr<ID3D11ShaderResourceView> view;
+    Check(game->device->CreateShaderResourceView(texture, &desc, &view), "a picture's view");
+    return view;
+  };
+  const ComPtr<ID3D11Texture2D> picture = picture_of(0);
+  const ComPtr<ID3D11Texture2D> one_byte = picture_of(uint64_t{1} << 56u);
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 3> views = {view_of(picture.Get(), 0), view_of(picture.Get(), 1), view_of(one_byte.Get(), 0)};
+  std::array<std::optional<uint64_t>, 3> keys;
+  uint32_t frames = 0;
+  for (; frames < 400 && !std::ranges::all_of(keys, [](const auto& key) { return key.has_value(); }); ++frames) {
+    for (size_t index = 0; index < views.size(); ++index) {
+      keys[index] = game->writer.KeyOf(game->writer.Use(views[index].Get()));
+    }
+    game->Frame();
+  }
+  game->Answered();
+  std::printf("  after %u frames: mip 0 on %016llX, mip 1 on %016llX, one byte changed %016llX\n", frames, keys[0].value_or(0), keys[1].value_or(0), keys[2].value_or(0));
+  game->Bar("the picture's key", keys[0] == KEYS[0]);
+  game->Bar("without its first mip", keys[1] == KEYS[1]);
+  game->Bar("CONTROL: one byte changed is another picture", keys[2].has_value() && keys[2] != KEYS[0]);
 }
 
 void RouteOff(Game* game) {
@@ -2751,7 +2802,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "opened", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "alpha", "alpha_b", "keep", "route_off", "masks", "masks_memory", "masks_short", "masks_beside", "kinds", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+    for (const char* cell : {"restart", "present", "opened", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "alpha", "alpha_b", "keys", "keep", "route_off", "masks", "masks_memory", "masks_short", "masks_beside", "kinds", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
                              "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set", "release:budget_kept", "release:old_answer"}) {
       std::puts(cell);
     }
@@ -2816,6 +2867,8 @@ int main(int count, char** arguments) {
     Channels(game.get(), false);
   } else if (cell == "alpha" || cell == "alpha_b") {
     Alpha(game.get(), cell == "alpha_b");
+  } else if (cell == "keys") {
+    Keys(game.get());
   } else if (cell == "keep") {
     Keep(game.get());
   } else if (cell == "route_off") {

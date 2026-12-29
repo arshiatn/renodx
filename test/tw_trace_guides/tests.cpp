@@ -958,6 +958,7 @@ int main(int argc, char** argv) {
     static constexpr float LIGHT_THROUGH = 1.f;
     static constexpr float NO_LIGHT_THROUGH = 0.f;
     static constexpr Marked BANNER_LIT = {.mark = marks::MARK_STRAND_ONE_SIDED, .sheet_row = &LIGHT_THROUGH};
+    static constexpr Marked FLAG = {.mark = marks::MARK_SHEET, .when_written = true};
     static constexpr Marked BANNER_SOLID = {.mark = marks::MARK_STRAND_ONE_SIDED, .sheet_row = &NO_LIGHT_THROUGH};
     constexpr char VERTEX[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * 2.f - 1.f, 0.5f, 1.f); }";
     ComPtr<ID3DBlob> code;
@@ -982,6 +983,7 @@ int main(int argc, char** argv) {
       UINT reference = 0;
       std::vector<const Marked*> marked;  // the table's rows its shaders have
       ID3D11DepthStencilState* state = nullptr;
+      ID3D11Buffer* vertices = nullptr;
     };
     struct Column {
       const char* name = "";
@@ -993,6 +995,14 @@ int main(int argc, char** argv) {
       bool skin = false;          // the game's own bits, marked or not
       uint8_t lost = 0;           // those its mark takes out of the byte
     };
+    const auto vertices_of = [&](D3D11_USAGE usage) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = 64, .Usage = usage, .BindFlags = D3D11_BIND_VERTEX_BUFFER, .CPUAccessFlags = (usage == D3D11_USAGE_DYNAMIC) ? D3D11_CPU_ACCESS_WRITE : 0u};
+      ComPtr<ID3D11Buffer> buffer;
+      CHECK("setup", SUCCEEDED(device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf())));
+      return buffer;
+    };
+    const ComPtr<ID3D11Buffer> written_vertices = vertices_of(D3D11_USAGE_DYNAMIC);
+    const ComPtr<ID3D11Buffer> fixed_vertices = vertices_of(D3D11_USAGE_DEFAULT);
     const std::vector<Column> columns = {
         {"a solid", "S1", {{129, {}, writes.Get()}}, 0.f},
         {"a leaf", "S1", {{1, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
@@ -1009,6 +1019,8 @@ int main(int argc, char** argv) {
         {"a sail on the grass' reference", "S1", {{65, {&SHEET}, writes.Get()}}, 2.f, 0x70, 0},
         {"a unit banner, its row on", "S1", {{1, {&BANNER_LIT}, writes.Get()}}, 2.f, 0x70, 0},
         {"a unit banner, its row off", "S1", {{1, {&BANNER_SOLID}, writes.Get()}}, 2.f, 0x30, 0},
+        {"a flag, its vertices written by the game", "S1", {{1, {&FLAG}, writes.Get(), written_vertices.Get()}}, 2.f, 0x70, 0},
+        {"a house by the flag's shader", "S2", {{1, {&FLAG}, writes.Get(), fixed_vertices.Get()}}, 0.f},
         {"a solid over a leaf", "S1", {{1, {&STRAND}, writes.Get()}, {1, {}, writes.Get()}}, 0.f},
         {"a leaf over a soldier", "S1", {{3, {&UNIT}, writes.Get()}, {1, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
         {"cloth that takes decals", "S2", {{129, {&STRAND}, writes.Get()}}, 0.f},
@@ -1024,6 +1036,9 @@ int main(int argc, char** argv) {
     // A draw as command_action runs it: the callbacks, the draw, their finalizers from the last.
     const auto draw = [&](const Draw& one, bool drawn) {
       context->OMSetDepthStencilState(one.state, one.reference);
+      constexpr UINT STRIDE = 16;
+      constexpr UINT OFFSET = 0;
+      context->IASetVertexBuffers(0, 1, &one.vertices, &STRIDE, &OFFSET);
       std::vector<std::pair<renodx::utils::command_action::CallbackResult<Context>, const Marked*>> results;
       Context command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}};
       for (const Marked* const marked : one.marked) {
