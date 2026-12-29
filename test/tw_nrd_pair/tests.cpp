@@ -215,6 +215,7 @@ int main(int argc, char** argv) {
   std::vector<float> view_z(PIXELS);
   std::vector<uint32_t> normals(PIXELS, 512u | (512u << 10) | (256u << 20));  // toward the camera, roughness 0.5 [NV: NRD.hlsli, R10G10B10A2]
   std::vector<std::array<uint32_t, 4>> surfaces(PIXELS, SURFACE);
+  for (size_t index = 0; index < PIXELS; index += 29) surfaces[index][3] = 0u;  // no light model: the torches' light is 0 there
   std::vector<Half4> bounce_before(PIXELS);
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) {
@@ -338,11 +339,12 @@ int main(int argc, char** argv) {
       const bool in_rect = index % WIDTH < RECT_WIDTH && index / WIDTH < RECT_HEIGHT;
       const bool wall = view_z[index] < 1.0e7f;
       if (finish.light) {
+        const bool lit = wall && surfaces[index][3] != 0u;
         const std::array<float, 3> found = light_at(finish, index);
         for (size_t channel = 0; channel < 3; ++channel) {
-          const float expected = wall ? torch_light(finish, channel, MATTE[channel] * shares[0][index], SHINE[channel] * shares[1][index]) : (in_rect ? 0.f : BEFORE);
+          const float expected = lit ? torch_light(finish, channel, MATTE[channel] * shares[0][index], SHINE[channel] * shares[1][index]) : (in_rect ? 0.f : BEFORE);
           const float step = HalfStep(expected) * ((finish.light_small.empty()) ? 1.f : ((channel == 2) ? 32.f : 16.f));
-          const float packing = wall ? 4.f * torch_light(finish, channel, HalfStep(MATTE[0] * shares[0][index]), HalfStep(SHINE[1] * shares[1][index])) : 0.f;
+          const float packing = lit ? 4.f * torch_light(finish, channel, HalfStep(MATTE[0] * shares[0][index]), HalfStep(SHINE[1] * shares[1][index])) : 0.f;
           light_wrong += (std::abs(found[channel] - expected) <= (in_rect ? step + packing : 0.f)) ? 0 : 1;
         }
       }
@@ -481,7 +483,9 @@ int main(int argc, char** argv) {
           const Finish& finish = (form == 0) ? run_packed : run_denoised;
           const std::array<float, 3> light = light_at(finish, index);
           for (size_t channel = 0; channel < 3; ++channel) {
-            spreads[form][0].Add(light[channel] / torch_light(finish, channel, MATTE[channel], SHINE[channel]));
+            if (surfaces[index][3] != 0u) {
+              spreads[form][0].Add(light[channel] / torch_light(finish, channel, MATTE[channel], SHINE[channel]));
+            }
             spreads[form][1].Add(XMConvertHalfToFloat(finish.bounce_now[index][channel]) * finish.strength / MATTE[channel]);
           }
         }
