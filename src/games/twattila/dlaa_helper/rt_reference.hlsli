@@ -1276,7 +1276,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 #if defined(RT_HIT_MATERIALS)
         if (vertex > 0u) sky = RefSlotSky(left, left_view, origin, direction, mirrored, sky);
 #endif
-        radiance += throughput * sky;
+        radiance += throughput * sky * WATER_LEFT(vertex == 0u, origin, direction, range);
       }
       break;
     }
@@ -1291,8 +1291,9 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     const float3 hit = surface_point.position;
     // The haze on every part, the first too (rt_path.hlsli FogBetween): rt_reference.cs_6_5.hlsl adds none of its own.
     const FogOnWay fog = FogBetween(origin, hit, vertex == 0u);
-    radiance += throughput * fog.light;
-    throughput *= fog.left;
+    const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, hit_distance);
+    radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);
+    throughput *= fog.left * water_left;
 #if defined(RT_HIT_MATERIALS)
     ConeReaches(hit_distance, cone);
     HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
@@ -1395,14 +1396,15 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     bool solid_inside;
     if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, NO_GRASS_SMOKE, hit_distance, record_index, normal, surface_point,
                     solid_inside, overflow)) {
+      const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, (vertex == 0u) ? first_range : bounce_range);
       if (vertex > 0u) {
 #if defined(RT_HIT_MATERIALS)
-        radiance += throughput * RefSlotSky(left, left_view, origin, direction, mirrored, SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal));
+        radiance += throughput * water_left * RefSlotSky(left, left_view, origin, direction, mirrored, SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal));
 #else
         radiance += throughput * SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal);
 #endif
       } else if ((path_flags & PATH_AMBIENT) != 0u && !RefBlocked(origin, direction, min(first_range, GRASS_AMBIENT_RANGE), GRASS_STILL, overflow)) {
-        radiance += SkyLight(direction, shade, 0.f) * SkyCalibration(origin_normal);
+        radiance += water_left * SkyLight(direction, shade, 0.f) * SkyCalibration(origin_normal);
       }
       break;
     }
@@ -1411,8 +1413,9 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #endif
     const float3 hit = surface_point.position;
     const FogOnWay fog = FogBetween(origin, hit, vertex == 0u);  // RefIncoming's
-    radiance += throughput * fog.light;
-    throughput *= fog.left;
+    const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, hit_distance);
+    radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);
+    throughput *= fog.left * water_left;
 #if defined(PATH_SEGMENT)
     const bool relearn = vertex <= bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #else

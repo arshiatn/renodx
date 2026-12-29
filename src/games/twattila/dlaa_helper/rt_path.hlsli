@@ -1512,11 +1512,22 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   return light_leaving;
 }
 
+#if defined(RT_HIT_MATERIALS)
+static bool way_crossed_water = false;  // the path has met water (rt_water_way.hlsli PathWaterLeft)
+#endif
 // A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update, its readers and the
 // reference take the same one.
 // [OURS OP-003, until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture. With
 // RT_HIT_MATERIALS a surface that has a material takes it (ReadHitMaterial), this is the others'.]
 float3 HitColour(float3 hit, float3 hit_normal) {
+#if defined(RT_HIT_MATERIALS)
+  // Under water a mirror's ray does not ask the picture: it shows the water there, whose guide has no colour.
+  [branch] if (way_crossed_water && (path_flags & PATH_REFLECTIONS) != 0u) {
+    float3 kept;
+    if (CacheAlbedo(hit, hit_normal, kept)) return kept;
+    return (light_kept[3].w > 0.f) ? light_kept[3].rgb : UNSEEN_ALBEDO;
+  }
+#endif
   uint2 pixel;
   if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
   return HitAlbedo(hit, hit_normal);
@@ -1544,6 +1555,8 @@ float3x3 Basis(float3 normal) {
 #if defined(RT_HIT_MATERIALS)
 #include "./rt_material_hits.hlsli"
 #include "./rt_slot_light.hlsli"
+#include "./rt_water_way.hlsli"
+#define WATER_LEFT(first, start, direction, length) PathWaterLeft(first, start, direction, length)
 // Every hit is lit by its own light, the screen's is no answer for it [NV: RTXPT 303b408 Shaders\IntroSample\IndirectPathTracer.hlsl:108-124].
 // SCREEN_ROUTE (tests): it is, as without the materials.
 #if !defined(SCREEN_ROUTE)
@@ -1557,6 +1570,7 @@ float3x3 Basis(float3 normal) {
 #define SHADING_NORMAL(face_normal) material.normals.shading
 #else
 #define SHADING_NORMAL(face_normal) face_normal
+#define WATER_LEFT(first, start, direction, length) 1.f  // the water stands in the scene with its material alone
 #endif
 
 // The game's fog on the way of light from `hit` to `start` (PATH_REFLECT_FOG): what it leaves of the light beyond, by colour, and its own
@@ -2161,6 +2175,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #endif
       float3 sky_there;
       if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, shade.rgb, sky_there)) {
+        sky_there *= WATER_LEFT(vertex == 0u, origin, direction, ray.TMax);
         radiance += sky_there;
 #if defined(PATH_PROBE)
         if (vertex > 0u) probe_sky += sky_there;
@@ -2198,15 +2213,18 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     if (vertex == 0u) first_position = position;
 #endif
     // The haze on this part, as on every one after the first [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1191-1206]: its
-    // own light with the weight so far, then all behind it dims. The first part's is the caller's.
+    // own light with the weight so far, then all behind it dims. The first part's is the caller's. Then the water on it, on the first
+    // too (rt_water_way.hlsli); on a way up the haze stands behind the water [NV: dxvk-remix a437ee8 integrator_indirect.slangh:388-393].
+    const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, query.CommittedRayT());
     if (vertex > 0u) {
       const FogOnWay fog = FogBetween(origin, position, false);
-      radiance += throughput * fog.light;
+      radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);
       throughput *= fog.left;
-#if defined(PATH_NEEAT)
-      path_place.throughput = throughput;  // the votes' weight has the haze in it
-#endif
     }
+    throughput *= water_left;
+#if defined(PATH_NEEAT)
+    path_place.throughput = throughput;  // the votes' weight has the haze and the water in it
+#endif
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
@@ -3586,6 +3604,9 @@ void ReflectPixel(uint2 id) {
 #if !defined(UNIFIED_PT)
   // Until the water's own pass (step W): the paths' pixels are done, the sky's too; the water's mark is specular_f0's alpha.
   if (REFLECT_WHOLE_BUILD && (lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id].a < 0.5f) return;
+#endif
+#if defined(RT_HIT_MATERIALS)
+  water_dry_start = specular_f0_guide[id].a >= 0.5f;
 #endif
   // Its screen loads at once (LoadNeighbours).
   const float4 position = positions[id];

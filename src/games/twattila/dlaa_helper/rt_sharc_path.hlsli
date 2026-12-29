@@ -77,7 +77,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
       path_place.cone = cone;
 #endif
       float3 sky;
-      if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;
+      if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky * WATER_LEFT(vertex == 0u, origin, direction, ray.TMax);
       break;
     }
 #if defined(BOUNCE_CAMERA_RANGE)
@@ -100,6 +100,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     path_place.cone = cone;
     path_place.throughput = throughput;
 #endif
+    const float3 water_left = WATER_LEFT(vertex == 0u, origin, direction, ray_length);
     if (vertex == 0u) {
       first_distance = ray_length;
 #if defined(GI_RTXDI)
@@ -111,12 +112,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
       // raytrace_beauty_gi.rgen.hlsl:1191-1206]. A cell's light is clear up to its reader, so before CacheRead [NV: dxvk-remix
       // integrator_indirect.slangh:449-457].
       const FogOnWay fog = FogBetween(origin, position, false);
-      radiance += throughput * fog.light;
+      radiance += throughput * fog.light * ((direction.y > 0.f) ? water_left : 1.f);
       throughput *= fog.left;
-#if defined(PATH_NEEAT)
-      path_place.throughput = throughput;  // the votes' weight has the haze in it
-#endif
     }
+    throughput *= water_left;
+#if defined(PATH_NEEAT)
+    path_place.throughput = throughput;  // the votes' weight has the haze and the water in it
+#endif
     // [OURS until R-2386: a reflection's first hit takes the screen's whole light where the screen shows it: of a hit's material
     // the base colour alone is known, and metal and fire would go dark in every mirror. NVIDIA lights the hit's own.]
     float3 light_there;
