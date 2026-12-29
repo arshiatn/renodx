@@ -31,6 +31,7 @@
 // And with the hits' materials (PT_POINT_VALUES), which a matte point's words do not tell:
 //   Data0.y     the top bit PT_BODY_AFTER_MATTE; the light point's three: the try, 6 the sun's, 7 the sky's. The rest stands where a build
 //               without materials reads it (rt_pt_final.hlsl)
+//   Data1.w     the sign PT_BODY_SHINE_DRAWN: the odds are never under 0
 //   Data2.xyz   what arrives, without PtPointValue: that is made again by every move (rt_pt_point_material.hlsli). Until then the odds of
 //               the way back from the point (rcWiPdf) are 0: the library's test of them passes, and the move's own stands in its place
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESERVOIR_HLSLI_
@@ -122,6 +123,7 @@ RTXDI_PTReservoir RTXDI_MakePTReservoir(const float3 target, const uint seed, co
       reservoir.body = pt_named_body;
       reservoir.arriving = pt_named_arriving;
 #if defined(PT_POINT_VALUES)
+      if (pt_named_shine_drawn) reservoir.body.w |= PT_BODY_SHINE_DRAWN;
       reservoir.arrives = select(pt_named_value > 0.f, reservoir.radiance / pt_named_value, 0.f);
 #else
       reservoir.rcWiPdf = pt_named_share;
@@ -154,6 +156,7 @@ RTXDI_PackedPTReservoir RTXDI_PackPTReservoir(RTXDI_PTReservoir reservoir) {
     packed.Data1.y |= reservoir.light;
     packed.Data1.w = asuint(reservoir.odds);
 #if defined(PT_POINT_VALUES)
+    if ((reservoir.body.w & PT_BODY_SHINE_DRAWN) != 0u) packed.Data1.w |= 0x80000000u;
     packed.Data2.xyz = asuint(reservoir.arrives);
 #else
     packed.Data2.xyz = asuint((reservoir.rcWiPdf > 0.f) ? reservoir.radiance / reservoir.rcWiPdf : 0.f);
@@ -241,7 +244,12 @@ RTXDI_PTReservoir RTXDI_UnpackPTReservoir(const RTXDI_PackedPTReservoir packed) 
 #endif
   reservoir.body.y &= 0x0FFFFFFFu;
   reservoir.light = packed.Data1.y & 0xFFFFu;
+#if defined(PT_POINT_VALUES)
+  if ((packed.Data1.w >> 31) != 0u) reservoir.body.w |= PT_BODY_SHINE_DRAWN;
+  reservoir.odds = asfloat(packed.Data1.w & 0x7FFFFFFFu);
+#else
   reservoir.odds = asfloat(packed.Data1.w);
+#endif
   RAB_Surface point_surface;
   if (!PtTakePoint(reservoir, point_surface)) {
     PtLoseBody(reservoir);

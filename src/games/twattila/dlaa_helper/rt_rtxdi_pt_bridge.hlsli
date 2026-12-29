@@ -129,6 +129,9 @@ static const uint PT_BODY_NEW = 4u;    // its body was not in last frame's scene
 // RAB_PathTrace's `matte_before` as the path met the point, by which it may answer without its shine (PtShineless). Kept with the path as
 // Falcor keeps its lobes' kinds, none made anew by a move (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:356-359).
 static const uint PT_BODY_AFTER_MATTE = 8u;
+// The draw that left the point took its shine: the kind of its lobe, which a move keeps too. Nothing where the path ends at a light seen from
+// the point.
+static const uint PT_BODY_SHINE_DRAWN = 16u;
 #endif
 // What the library's calls have no room for: the body of the surface it names last (RAB_GetSurfaceWorldPos, for the new path's
 // point: PT\InitialSampling.hlsli:34-49), the direction of the light arriving at the path's point and that surface's odds of it,
@@ -141,7 +144,9 @@ static uint pt_named_arriving;
 // carry 12 numbers more round it (R-1952). pt_main_chance: the chance of the draw that left the point.
 static float3 pt_main_value;
 static float pt_main_chance;
+static bool pt_main_shine_drawn;
 static float3 pt_named_value;
+static bool pt_named_shine_drawn;
 #else
 static float pt_main_share;
 static float pt_named_share;
@@ -1446,6 +1451,7 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
     pt_named_arriving = pt_main_arriving;
 #if defined(PT_POINT_VALUES)
     pt_named_value = pt_main_value;
+    pt_named_shine_drawn = pt_main_shine_drawn;
 #else
     pt_named_share = pt_main_share;
 #endif
@@ -1453,6 +1459,7 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
       pt_named_arriving = OctahedralEncode(direction);
 #if defined(PT_POINT_VALUES)
       pt_named_value = PtPointValue(surface, OctahedralDecode(pt_named_arriving), index, true);
+      pt_named_shine_drawn = false;
 #else
       pt_named_share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(pt_named_arriving));
 #endif
@@ -1986,6 +1993,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       const MaterialSlot point_slot = PtSlotOf(from);
       pt_main_value = SlotValue(point_slot, from.view_direction, OctahedralDecode(pt_main_arriving));
       pt_main_chance = SlotDensity(point_slot, from.view_direction, OctahedralDecode(pt_main_arriving));
+      pt_main_shine_drawn = ray_sample.properties.IsSpecular();
 #else
       pt_main_share = RAB_SurfaceEvaluateBrdfPdf(from, OctahedralDecode(pt_main_arriving));
 #endif
@@ -2091,6 +2099,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
           pt_named_arriving = pt_main_arriving;
 #if defined(PT_POINT_VALUES)
           pt_named_value = pt_main_value;
+          pt_named_shine_drawn = pt_main_shine_drawn;
           if (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) {
             pt_named_value = PtPointValue(from, OctahedralDecode(pt_main_arriving), PT_SKY_LIGHT, true);
           }

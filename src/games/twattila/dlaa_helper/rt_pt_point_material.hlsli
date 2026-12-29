@@ -106,7 +106,7 @@ void PtShiftToPoint(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTX
 #if defined(PT_LAST_SCENE_BUILD)
   const uint surfaces = path.pathLength - path.rcVertexLength - 1u;  // past the point
   RTXDI_RandomSamplerState rng = RTXDI_GetRngForShading(path);
-  // Three numbers a surface: the point's own draw begins here. Its direction is the stored one, its lobe the one its first number takes.
+  // Three numbers a surface: the point's own draw begins here. Its direction and its lobe's kind are the stored ones.
 #if defined(MUTANT_REPLAY_PLACE)
   rng.index += 3u * (path.rcVertexLength - 1u) + 1u;  // tests only
 #else
@@ -192,7 +192,9 @@ void PtShiftToPoint(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTX
       break;
     }
     PT_NOTE(leaving_way, (past == 0u) ? query.CommittedRayT() : pt_note_leaving_way)
-    matte_before = matte_before || !(slot_unified && pick >= slot.matte) || from.roughness > PT_CAUSTIC_ROUGHNESS;
+    // The point's own lobe as the path drew it, not as its number would choose by today's view (Falcor's componentType2, Shift.slang:356-359).
+    const bool shine_drawn = (past == 0u) ? ((path.body.w & PT_BODY_SHINE_DRAWN) != 0u) : (slot_unified && pick >= slot.matte);
+    matte_before = matte_before || !shine_drawn || from.roughness > PT_CAUSTIC_ROUGHNESS;
     cone = ScatteredCone(cone, mirrored ? 1e30f : density, 1.f, 1.f);
     met.instance = query.CommittedInstanceIndex();
     met.record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
