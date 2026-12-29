@@ -210,11 +210,12 @@ struct Settings {
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
   // nearest and brightest go with the trace; their lit bits and positions for the light draws: BindLocalLights. At most
   // `light_count` of them (v31: up to RT_ALL_LIGHTS, each 8 x 8 tile its own RT_MAX_LIGHTS), those within `light_range`
-  // metres of the camera (0: any distance).
+  // metres of the camera (0: any distance). Without `torches_on_surfaces` none of them, for fog, smoke and the paths alone.
   bool local_lights = false;
+  bool torches_on_surfaces = true;
   uint32_t light_count = dlaa_bridge::RT_MAX_LIGHTS;
   float light_range = 0.f;
-  bool all_lights = false;  // Torch and Fire Lights "All": light_count is 128, the helper gets the whole list too
+  bool all_lights = false;  // light_count is 128 and the helper gets the whole list too (RT_LIGHT_LIST's builds)
   // The light draws' torches are read: with `local_lights`, and for the paths alone where the rays trace no torch shadows (the light
   // draws then keep the look they have, and the helper gets the whole list): their row, or ReSTIR PT (bounce_pt_full).
   bool lights_collected = false;
@@ -297,7 +298,7 @@ struct Settings {
   uint32_t bounce_history = 0;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
-  // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, each soft ray to the same disk point.
+  // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, with sharp edges.
   bool light_steady = false;
   // With path-traced Light Bounce (helper111, bridge RT_LIGHTS_IN_BOUNCE): Torch and Fire Light in the Light Bounce (the
   // first 32 lights' light and shadow from ReSTIR GI's reuse, one light a bounce texel, the game's light shaders adding none of it), or
@@ -2224,7 +2225,7 @@ inline bool MarchesTorches(const Settings& settings) {
 // The air then needs every torch, whatever the surfaces take: the list is kept, b9 written in a frame that draws no torch, and sent.
 inline bool AirKeepsTorches(const Settings& settings) { return StoresSmokeLight(settings) || MarchesTorches(settings); }
 
-// The torches' whole list is there for every pick (bridge RT_LIST_WHOLE): ReSTIR PT in the hybrid, Torch and Fire Lights "All", or
+// The torches' whole list is there for every pick (bridge RT_LIST_WHOLE): ReSTIR PT in the hybrid, `all_lights`, or
 // where the rays trace no torch shadows and the paths alone ask the torches. Else it is the smoke's alone (RT_LIST_SMOKE), or none is
 // kept.
 inline bool ListedWhole(const Settings& settings) {
@@ -2232,7 +2233,7 @@ inline bool ListedWhole(const Settings& settings) {
 }
 
 // Whether the torches' picks can come from the tiles' lists: only there does a pixel's count of torches decide between the memory and the game's
-// own light, and the trace needs the cloth's marks for it (dlaa_helper rt_lights_pixel.hlsli `sheet`). Under Torch and Fire Lights "All" too: the
+// own light, and the trace needs the cloth's marks for it (dlaa_helper rt_lights_pixel.hlsli `sheet`). With the whole list asked too: the
 // helper falls back to them in a frame whose whole list or its cells have no room (rt_d3d12.hpp `lights_all`), known there alone.
 inline bool TilesPickTorches(const Settings& settings) { return settings.torch_di && settings.local_lights; }
 
@@ -7075,7 +7076,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // this request and b9 take this one form, whatever became of the ask.
   const bool torch_real = TorchReal();
   const float torch_brightness = (torch_real ? runtime.settings.torch_brightness : 1.f);
-  // Torch and Fire Lights "All", or Smoke Light: every torch (light_history), past the range row and the 128; none with both off. The
+  // The whole list (`all_lights`), or Smoke Light: every torch (light_history), past the range row and the 128; none with both off. The
   // place table and the request read this one list.
   auto& listed_lights = runtime.listed_lights;
   listed_lights.clear();
@@ -7131,8 +7132,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
              / std::max(distance_squared(light), least_distance_squared);
     };
     auto& candidates = runtime.lights_last;
-    if (const float range = runtime.settings.light_range * RangeScale(); range > 0.f) {
-      const auto past = [&](const LocalLight& light) { return distance_squared(light) > range * range; };
+    if (const float range = runtime.settings.light_range * RangeScale(); range > 0.f || !runtime.settings.torches_on_surfaces) {
+      const auto past = [&](const LocalLight& light) { return !runtime.settings.torches_on_surfaces || distance_squared(light) > range * range; };
       runtime.air_apart = std::ranges::any_of(candidates, past);
       if (runtime.air_apart) {
         // The row chooses whose shadows the surfaces get; smoke and dust keep every torch's light [NV: RTX Remix's volume picks among all
@@ -7218,7 +7219,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       constants[index] = light.light;
       constants[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {colour[0], colour[1], colour[2], static_cast<float>(falloff)};
     }
-    // "All": the light shaders find their torch among those the helper gets (listed_lights: the same ones); the helper's
+    // The whole list: the light shaders find their torch among those the helper gets (listed_lights: the same ones); the helper's
     // marker in the mask says whether its picks were from them (rt_local_lights.hlsli).
     const bool all_ask = di_ask && listed && objects.light_table.Make(objects.device.Get(), host.light_table_code);
     if (all_ask) {
@@ -7235,7 +7236,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool air_lights = lights_asked || runtime.air_apart || AirKeepsTorches(runtime.settings);
   // The last torch is gone, right behind a frame whose torches NRD cleaned: asked once more without one, before the Light Bounce, so that
   // the helper's light for them is dark in this frame and NRD hears that they changed. The game's torch draws know nothing of it.
-  // "All" may still list torches out of the view: they light no pixel of it. Not with real ones, which do, nor with one past the range row
+  // The whole list may still hold torches out of the view: they light no pixel of it. Not with real ones, which do, nor with one past the range row
   // in the view: the helper would light the picture a second time beside the game's own draw.
   const bool last_torch = !di_ask && !lights && !(listed && (torch_real || runtime.air_apart)) && runtime.di_torch_frame + 1 == runtime.frame
                           && TorchPairAsked() && runtime.settings.local_lights && runtime.settings.torch_di && runtime.settings.light_bounce && runtime.bounce_scale == 1;
@@ -8955,6 +8956,16 @@ inline UnifiedState UnifiedStateNow() {
   return (!runtime.unified_never && GetTickCount64() < runtime.unified_ready_tick) ? UnifiedState::GETTING_READY : UnifiedState::FALLS_BACK;
 }
 
+// Why the mod's older torch shadows stand in for Path-Traced Torch Light, for its lines on the page: the helper has no denoiser for it, for
+// want of video memory (it looks again by itself) or for good.
+enum class TorchStandIn : uint8_t { NONE, NO_ROOM, NEVER };
+inline TorchStandIn TorchStandInNow() {
+  const auto& runtime = internal::runtime;
+  const std::shared_lock lock(internal::runtime.mutex);
+  if (!runtime.settings.torch_di || !runtime.settings.local_lights || internal::ReconstructionExpected(runtime.settings) || !internal::PairRefused()) return TorchStandIn::NONE;
+  return (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_PAIR_ROOM) != 0u ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;
+}
+
 // Every present: the settings and a new frame; scene keys unseen for RELEASE_FRAMES forgotten (the helper released them).
 inline void Update(const Settings& settings) {
   ray_regeneration::Update();
@@ -9022,7 +9033,7 @@ inline void Update(const Settings& settings) {
   const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
                            && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
   runtime.keep_seen = keep_placed && keep_seen;
-  // Torch and Fire Lights "All" with the rays tracing the torches, or the paths' torches alone [NV: RTXDI FullSample
+  // The whole list with the rays tracing the torches, or for the paths alone [NV: RTXDI FullSample
   // SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame], Smoke Light or the fog march; else the list is forgotten here, not at a
   // light draw.
   const bool all_lights = internal::ListedWhole(settings) || internal::AirKeepsTorches(settings);

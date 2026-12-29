@@ -503,6 +503,10 @@ static bool Rows(Scene* /*scene*/) {
     want.path_short_range = false;
     want.reflection_reuse = false;
     want.reflection_own = sliders.reflection_reuse != 0.f;
+#if defined(RT_LIGHT_LIST)
+    want.torches_on_surfaces = true;  // its own, every one, whatever Path-Traced Torch Light says
+    want.all_lights = true;
+#endif
     EXPECT(map() == want);
   }
   // Far Water From Waves: beside the whole reflections alone, whose sky a river's rays bring; in ReSTIR PT, or without water reflections, the row
@@ -937,8 +941,15 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.light_ratio = 1.f;
   rows.rays.reuse_balanced = 2.f;  // Own Sky Rays' own condition, with the reuse that reads the row (kajiya)
   rows.rays.bounce_history = 2.f;
+#if defined(RT_LIGHT_LIST)  // every torch, by Path-Traced Torch Light: the mod's own count, range, picks and steady rays have no row
+  constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight", "RayTracedTorchDi", KEPT_CUBE_ROW};
+  for (const char* gone : {"RayTracedLightImportance", "RayTracedLightSteady", "RayTracedLightCount", "RayTracedLightRange"}) {
+    EXPECT(std::ranges::find(rows.settings, std::string(gone), &renodx::utils::settings::Setting::key) == rows.settings.end());
+  }
+#else
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
                                  "RayTracedTorchDi", KEPT_CUBE_ROW, "RayTracedLightImportance", "RayTracedLightSteady"};
+#endif
 #if defined(RENODX_TW_TRACED_GI_FORM)  // its Range is every traced form's: T16
   constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedPathSkyApart", "PathTracingBounces"};
   constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces"};
@@ -965,6 +976,10 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(enabled("RayTracedColouredShadows"));
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   page::ChooseAo(rows.bindings, page::AO_PATHS);
+  // Beside Path-Traced Torch Light the torches' light and shadows from the bounce rest.
+  rows.rays.torch_di = 1.f;
+  EXPECT(!enabled("RayTracedLightShadowRatio") && !enabled("RayTracedLightsInBounce") && !enabled("RayTracedLightRatioFollow"));
+  rows.rays.torch_di = 0.f;
   EXPECT(as_without() && enabled("RayTracedTorchDi") && enabled("RayTracedLightShadowRatio") && !enabled("RayTracedColouredShadows"));
   // Path-Traced Torch Light can be switched whoever cleans its light, only not without rays.
   for (const float chosen : {1.f, 0.f}) {
@@ -997,8 +1012,12 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(row("PathTracedUnifiedRange").default_value == 0.f && row("PathTracedUnifiedRange").labels.size() == 4);
   EXPECT(!shown("PathTracedUnified"));
   // The torches' look with the game's shadows: ReSTIR PT lights them all the same, ReSTIR GI does not.
+#if defined(RT_LIGHT_LIST)
+  constexpr std::array TORCH_LOOK = {"RayTracedLightSoftness", "RayTracedLightGlow", "RayTracedTorchLight", "RayTracedTorchBrightness"};
+#else
   constexpr std::array TORCH_LOOK = {"RayTracedLightSoftness", "RayTracedLightGlow", "RayTracedTorchLight", "RayTracedTorchBrightness",
                                      "RayTracedLightCount", "RayTracedLightRange"};
+#endif
   const bool lights_installed = std::exchange(core::internal::point_lights_installed, true);
   const bool fog_installed = std::exchange(core::internal::fog_shadows_installed, true);
   tw_more_options_open = true;
@@ -1013,23 +1032,56 @@ static bool PageInTheMode(Scene* /*scene*/) {
   const bool look_without = std::ranges::any_of(TORCH_LOOK, shown);
   rows.rays.sun_shadows = 1.f;
   const bool look_with_rays = std::ranges::all_of(TORCH_LOOK, shown);
+#if defined(RT_LIGHT_LIST)
+  // With Path-Traced Torch Light off nothing reads their size or quality; fog and smoke keep their light.
+  constexpr std::array ASLEEP = {"RayTracedLightSoftness", "RayTracedTorchQuality"};
+  const bool asleep = std::ranges::none_of(ASLEEP, enabled) && enabled("RayTracedLightGlow");
+  rows.aa.ray_reconstruction = 0.f;
+  rows.rays.torch_di = 1.f;
+  const bool awake = std::ranges::all_of(ASLEEP, enabled);
+  rows.aa.ray_reconstruction = 1.f;
+  rows.rays.torch_di = 0.f;
+  // Its two lines while the mod's older torch shadows stand in.
+  const auto notes = [&](uint32_t off, bool reconstructing) {
+    bridge_api::bridge.shared->rt_nrd_off = off;
+    bridge_api::bridge.reconstructing = reconstructing;
+    rows.rays.torch_di = 1.f;
+    core::Update({.sun_shadows = true, .local_lights = true, .torch_di = true});
+    const auto said = [&](std::string_view start) {
+      return std::ranges::any_of(rows.settings, [&](const auto* setting) { return setting->label.starts_with(start) && setting->is_visible != nullptr && setting->is_visible(); });
+    };
+    const uint32_t lines = (said("Path-Traced Torch Light needs more free video memory") ? 1u : 0u) | (said("Path-Traced Torch Light can not run") ? 2u : 0u);
+    rows.rays.torch_di = 0.f;
+    bridge_api::bridge.shared->rt_nrd_off = 0;
+    bridge_api::bridge.reconstructing = true;
+    return lines;
+  };
+  constexpr uint32_t REFUSED = bridge_api::RT_NRD_OFF_PAIR;
+  constexpr uint32_t NO_ROOM = REFUSED | bridge_api::RT_NRD_OFF_PAIR_ROOM;
+  const bool lines = notes(NO_ROOM, false) == 1u && notes(REFUSED, false) == 2u && notes(0, false) == 0u && notes(NO_ROOM, true) == 0u && notes(REFUSED, true) == 0u;
+#else
+  constexpr bool asleep = true;
+  constexpr bool awake = true;
+  constexpr bool lines = true;
+#endif
   tw_more_options_open = false;
   core::internal::point_lights_installed = lights_installed;
   core::internal::fog_shadows_installed = fog_installed;
   EXPECT(look_in_the_mode && !look_without && look_with_rays);
+  EXPECT(asleep && awake);
+  EXPECT(lines);
   // The torches' shadow ratio takes the place of their light from the bounce (rt_core.hpp light_ratio).
   const bool light_under_the_ratio = enabled("RayTracedLightsInBounce");
   rows.light_ratio = 0.f;
   const bool light_alone = enabled("RayTracedLightsInBounce");
   EXPECT(!light_under_the_ratio && light_alone);
-  // Real torches: no range, and in every path (rt_scene.hpp SettingsOf, rt_core.hpp RT_PATH_TORCH_LIGHT).
-  const bool with_game_torches = enabled("RayTracedLightRange") && enabled("RayTracedPathTorchLight");
+  // Real torches: in every path (rt_core.hpp RT_PATH_TORCH_LIGHT).
+  const bool with_game_torches = enabled("RayTracedPathTorchLight");
   core::internal::torch_real_wanted = true;
-  const bool range_at_real = enabled("RayTracedLightRange");
   const bool paths_at_real = enabled("RayTracedPathTorchLight");
   core::internal::torch_real_wanted = false;
   rows.light_ratio = 1.f;
-  EXPECT(with_game_torches && !range_at_real && !paths_at_real);
+  EXPECT(with_game_torches && !paths_at_real);
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   // In the mode its own start is sorted: the row does not ask for SHaRC or the reflections.
   const float reflections_before = std::exchange(rows.rays.reflections, 1.f);
@@ -1634,6 +1686,112 @@ static void DrawTorches() {
   core::internal::point_light_readback.frame = runtime.frame + 1;  // the ring has no draws here: its turn before the next trace would empty the list
 }
 
+#if defined(RT_LIGHT_LIST)
+// Every torch with the rays, NVIDIA's way, whatever the rows of the mod's own torch rays saved; Path-Traced Torch Light off: none of them on a
+// surface, all of them for the paths, fog and smoke.
+static bool SurfaceTorches(Scene* scene) {
+  twattila::feature_settings::AaSliders aa_sliders = {.method = 5.f, .ray_reconstruction = 1.f};
+  constexpr uint32_t OWN_RAYS = bridge_api::RT_LIGHT_IMPORTANCE | bridge_api::RT_LIGHT_STEADY;
+  std::vector<core::LocalLight> many;
+  for (int light = 0; light < 200; ++light) {
+    many.push_back({.light = {static_cast<float>(2 + (light % 20)), static_cast<float>(light / 20) * 2.f, (light % 7 == 0) ? 90.f : 4.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
+  }
+  struct Out {
+    Words trace;
+    Words bounce;
+    size_t air = 0;          // the brightest for the fog and smoke
+    bool on_surfaces = false;  // b9 at the game's torch draws
+    bool operator==(const Out&) const = default;
+  };
+  const auto run = [&](const core::Settings& settings) {
+    Restart(scene);
+    torches = true;
+    scene->settings = settings;
+    Bounced shown;
+    auto& runtime = core::internal::runtime;
+    Out out;
+    for (int frame = 0; frame < 6; ++frame) {
+      shown = BounceFrame(scene, {});
+      const std::unique_lock lock(runtime.mutex);
+      out.air = runtime.air_brightest.size();
+      out.on_surfaces = runtime.lights_traced;
+      runtime.lights_drawn = many;
+      const auto fill = runtime.light_history.BeginFrame(runtime.frame, false);
+      if (core::internal::all_lights_wanted.load()) runtime.light_history.TakeIn(many, fill);
+      core::internal::point_light_readback.frame = runtime.frame + 1;
+    }
+    out.trace = shown.trace.value_or(Words{});
+    out.bounce = shown.bounce.value_or(Words{});
+    return out;
+  };
+  const bool fog_before = std::exchange(core::internal::fog_shadows_installed, true);
+  struct End {
+    bool fog;
+    ~End() {
+      core::internal::fog_shadows_installed = fog;
+      torches = false;
+    }
+  } end = {.fog = fog_before};
+  core::Sliders sliders;
+  sliders.sun_shadows = 1.f;
+  sliders.fog_shadows = 1.f;
+  sliders.light_bounce = 2.f;
+  const auto settings = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
+  const auto say = [](const char* what, const Out& out) {
+    if (tw_unified_mutant != 0) return;
+    std::printf("  %s: flags 0x%X, rt_di_flags 0x%X, %u near ones, a list of %u (%u), the air's %zu, on surfaces %u\n", what, out.trace.flags, out.trace.di, out.trace.light_count,
+                out.trace.list, out.trace.list_flags, out.air, out.on_surfaces ? 1u : 0u);
+  };
+  for (const float look : {0.f, 1.f}) {
+    sliders.torch_light = look;
+    const Out every = run(settings());
+    say(look == 0.f ? "real" : "the game's look", every);
+    EXPECT(every.trace.list == many.size() && every.trace.list_flags == bridge_api::RT_LIST_WHOLE && every.trace.light_count > 32u && every.air == 0 && every.on_surfaces);
+    EXPECT((every.trace.flags & (bridge_api::RT_LOCAL_LIGHTS | OWN_RAYS)) == bridge_api::RT_LOCAL_LIGHTS && (every.trace.di & bridge_api::RT_DI_LIGHTS) != 0u);
+    // What the rows saved that are gone, set in the sliders themselves.
+    const core::Sliders before = sliders;
+    sliders.light_range = 50.f;
+    sliders.light_steady = sliders.light_importance = 1.f;
+    EXPECT(run(settings()) == every);
+    sliders = before;
+    // The torches' light and shadows from the bounce rest beside it.
+    sliders.light_ratio = sliders.lights_in_bounce = 1.f;
+    EXPECT(run(settings()) == every);
+    sliders = before;
+    // ReSTIR PT brings the torches, whatever the row says.
+    sliders.unified = 1.f;
+    const Out mode = run(settings());
+    sliders.torch_di = 0.f;
+    EXPECT(run(settings()) == mode && (mode.trace.di & bridge_api::RT_DI_UNIFIED) != 0u && mode.on_surfaces);
+    sliders = before;
+  }
+  sliders.torch_di = 0.f;
+  const Out off = run(settings());
+  say("off", off);
+  EXPECT((off.trace.flags & (bridge_api::RT_LOCAL_LIGHTS | OWN_RAYS)) == 0u && (off.trace.di & bridge_api::RT_DI_LIGHTS) == 0u && off.trace.light_count == 0u && !off.on_surfaces);
+  EXPECT((off.trace.flags & bridge_api::RT_FOG_LIGHTS) != 0u && off.air == bridge_api::RT_MAX_LIGHTS);
+  EXPECT(off.bounce.list == many.size() && off.bounce.list_flags == bridge_api::RT_LIST_WHOLE && (off.bounce.paths & bridge_api::RT_PATH_TORCH_LIGHT) != 0u);
+  // As a range that leaves every torch out did it.
+  core::Settings short_range = settings();
+  short_range.torches_on_surfaces = true;
+  short_range.light_range = 1.f;
+  EXPECT(run(short_range) == off);
+  // Off, their shadows or light from the bounce work as before.
+  sliders.light_ratio = 1.f;
+  const Out ratio = run(settings());
+  say("off, their shadows from the bounce", ratio);
+  EXPECT((ratio.trace.flags & (bridge_api::RT_LOCAL_LIGHTS | bridge_api::RT_LIGHT_RATIO)) == (bridge_api::RT_LOCAL_LIGHTS | bridge_api::RT_LIGHT_RATIO)
+         && ratio.trace.light_count == bridge_api::RT_MAX_LIGHTS && !settings().all_lights);
+  sliders.light_ratio = 0.f;
+  sliders.lights_in_bounce = 1.f;
+  const Out in_bounce = run(settings());
+  say("off, their light from the bounce", in_bounce);
+  EXPECT((in_bounce.trace.flags & (bridge_api::RT_LOCAL_LIGHTS | bridge_api::RT_LIGHTS_IN_BOUNCE | bridge_api::RT_LIGHT_RATIO))
+         == (bridge_api::RT_LOCAL_LIGHTS | bridge_api::RT_LIGHTS_IN_BOUNCE));
+  return true;
+}
+#endif
+
 static bool PathTorches(Scene* scene) {
   twattila::feature_settings::AaSliders aa_sliders = {.method = 5.f, .ray_reconstruction = 1.f};
   // A cell's trace and bounce in the 6th frame. `edit`: the mutant in force.
@@ -1655,7 +1813,8 @@ static bool PathTorches(Scene* scene) {
     sliders.local_lights = 1.f;
     sliders.sun_shadows = (input & 1) != 0 ? 1.f : 0.f;
     sliders.path_torch_light = (input & 2) != 0 ? 1.f : 0.f;
-    sliders.light_count = (input & 4) != 0 ? 3.f : 0.f;
+    // Shadow Lights at All; in Attila 64, where every torch is listed, Path-Traced Torch Light.
+    (ATTILA64 ? sliders.torch_di : sliders.light_count) = (input & 4) != 0 ? (ATTILA64 ? 1.f : 3.f) : 0.f;
     sliders.light_bounce = static_cast<float>(input >> 3);
     const auto [trace, bounce] = cell(sliders, tw_unified_mutant);
     auto [trace_before, bounce_before] = cell(sliders, 104);  // the cure's term out: the words before it
@@ -1678,6 +1837,9 @@ static bool PathTorches(Scene* scene) {
     }
     right &= same;
   }
+#if defined(RT_LIGHT_LIST)
+  right = right && SurfaceTorches(scene);
+#endif
   return right;
 }
 
@@ -2080,18 +2242,12 @@ static bool ShineInPaths(Scene* scene) {
   sliders.torch_di = 1.f;
   sliders.torch_light = 1.f;  // Game's Look: a real torch is picked from the whole list
   sliders.coloured_shadows = 0.f;  // asks for the guides too
-  sliders.light_count = 0.f;
   frame({.pass = false});
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u);
-  EXPECT(core::internal::TraceTakesGuides(scene->settings, false, true));
-  sliders.light_count = 3.f;
-  frame({.pass = false});
   EXPECT(core::internal::ListedWhole(scene->settings) && core::internal::TraceTakesGuides(scene->settings, false, true));
   sliders.torch_di = 0.f;
   frame({.pass = false});
   EXPECT(!core::internal::TraceTakesGuides(scene->settings, false, true));
-  sliders.torch_di = 1.f;
-  sliders.light_count = core::Sliders{}.light_count;
   sliders.torch_light = core::Sliders{}.torch_light;
   sliders.coloured_shadows = core::Sliders{}.coloured_shadows;
   sliders.torch_di = 0.f;
@@ -2484,6 +2640,7 @@ static bool RaysWords(Scene* scene) {
     sliders.unified_bounces = 3.f;
     sliders.bounce_history = 2.f;
     sliders.path_sky_apart = 1.f;
+    sliders.torch_di = 0.f;  // else the next three rest whatever the one ray does
     sliders.lights_in_bounce = 1.f;
     sliders.light_ratio = 1.f;
     sliders.light_ratio_follow = 1.f;
@@ -2553,6 +2710,7 @@ struct BouncePlayer {
     sliders.light_bounce = 2.f;
     sliders.light_bounce_resolution = 1.f;
     sliders.path_sky_apart = 1.f;
+    sliders.torch_di = 0.f;  // else the next three rest
     sliders.lights_in_bounce = 1.f;
     sliders.light_ratio = 1.f;
     sliders.light_ratio_follow = 1.f;
@@ -2630,10 +2788,13 @@ static bool BouncePtWords(Scene* scene) {
         settings.reflection_reuse = false;
         settings.reflection_own = true;
         settings.lights_collected = true;
+        settings.torches_on_surfaces = false;  // their shadows were the bounce's
+        settings.all_lights = true;
         bounce->restir |= bridge_api::RT_RESTIR_PT_BOUNCE | (2u << bridge_api::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (1u << bridge_api::RT_RESTIR_UNIFIED_RANGE_SHIFT);
         bounce->paths &= ~(bridge_api::RT_PATH_SKY_APART | bridge_api::RT_PATH_LIGHTS_IN_BOUNCE | bridge_api::RT_PATH_LIGHT_RATIO | bridge_api::RT_PATH_RATIO_FOLLOW
                            | bridge_api::RT_PATH_SHORT_RANGE | (denoiser == RECONSTRUCTION ? bridge_api::RT_PATH_REUSE : 0u));
-        bounce->flags &= ~(bridge_api::RT_LIGHTS_IN_BOUNCE | bridge_api::RT_LIGHT_RATIO);
+        bounce->flags &= ~(bridge_api::RT_LIGHTS_IN_BOUNCE | bridge_api::RT_LIGHT_RATIO | bridge_api::RT_LOCAL_LIGHTS);
+        trace->light_count = bounce->light_count = 0u;
         bounce->bounces = 3u;
         bounce->scale = 1u;
         bounce->list = static_cast<uint32_t>(TORCHES.size());

@@ -684,6 +684,7 @@ constexpr uint32_t RT_SWAY_IN_VIEW = 4096;
 // Fast Leaf Shadows (v18): the rays toward the sun, the ambient's and the lights' take micromapped leaves' unknown states
 // as known (2-state: no alpha tests for them).
 constexpr uint32_t RT_FAST_LEAVES = 8192;
+// 64-bit Attila sends it no more; free for nobody.
 // Importance-Sampled Torch Shadows (v18): two shadow rays a pixel toward the local lights, picked by what they give it
 // (ReSTIR DI's candidates); the others keep their last bits.
 constexpr uint32_t RT_LIGHT_IMPORTANCE = 16384;
@@ -716,6 +717,7 @@ constexpr uint32_t RT_SHEETS_UNSELFED = 1u << 26;
 // One Level of Detail Out of View (helpers before 98 ignore it): a kept placed instance goes when the frame placed another mesh where it
 // stands and not it (rt_place.cs_6_5.hlsl PLACE_ONE_AT_A_PLACE): the game draws another level of detail of the thing, or its ruin.
 constexpr uint32_t RT_ONE_AT_A_PLACE = 1u << 27;
+// 64-bit Attila sends it no more; free for nobody.
 // Steady Torch Shadows (Experimental; helpers before 106 ignore it): rt_lights traces every light a pixel reaches every frame (no
 // turns, Importance-Sampled picks or kept bits: nothing changing frame to frame), hard from helper108 on (106 / 107: each soft ray
 // to the same point of the light's disk, a fixed dither: black dots).

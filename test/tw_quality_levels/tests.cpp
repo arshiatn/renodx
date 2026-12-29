@@ -883,17 +883,21 @@ static bool RestirPt() {
   EXPECT(game.Value(RR) == 1.f && game.Value("PathTracedUnifiedQuality") == 0.f && game.Shown() == "Low");
   game.Move(LEVEL_HIGH);
   EXPECT(game.Value(RR) == 1.f && game.Value("PathTracedUnifiedQuality") == 1.f && game.Shown() == "High");
-  // Torch Light Quality: ReSTIR PT's torches are RTXDI's at every light count; in the hybrid only the game's light with a counted list.
+  // Torch Light Quality: ReSTIR PT's torches are RTXDI's always; in the hybrid they are where NVIDIA's NRD cleans them, whatever their look.
   EXPECT(game.Value(TORCHES) == 0.f && game.Row(TORCHES)->is_enabled());
   game.Move(LEVEL_ULTRA);
   EXPECT(game.Value(TORCHES) == 2.f && game.Shown() == "Ultra" && core::SettingsOf(game.rays, game.aa, 1.f).torch_quality == 4u);
   game.Press("RT/PT");
   EXPECT(game.Value(TORCHES) == 0.f && game.Shown() == "High" && !game.Row(TORCHES)->is_enabled());
-  game.Set("RayTracedTorchDi", 1.f);
-  for (const auto& [look, count, works] : {std::tuple{1.f, 2.f, true}, std::tuple{1.f, 3.f, false}, std::tuple{0.f, 2.f, false}}) {
-    game.Set("RayTracedTorchLight", look);
-    game.Set("RayTracedLightCount", count);
-    EXPECT(game.Row(TORCHES)->is_enabled() == works);
+  for (const float gi : {page::GI_PATHS, page::GI_UNIFIED}) {
+    page::ChooseGi(b, gi);
+    for (const float look : {0.f, 1.f}) {
+      for (const float reconstructs : {0.f, 1.f}) {
+        game.Set("RayTracedTorchLight", look);
+        game.Set(RR, reconstructs);
+        EXPECT(game.Row(TORCHES)->is_enabled() == (gi == page::GI_UNIFIED || reconstructs == 0.f));
+      }
+    }
   }
   game.Press("RT/PT");
   // Low first, then ReSTIR PT by hand, or the other way round: the same page.

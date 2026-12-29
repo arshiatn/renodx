@@ -974,18 +974,20 @@ static bool StacksWhole(Scene* scene) {
   return ok && off.words == 0u && off.lights == 32u && house(off) == 1;
 }
 
-// Torch and Fire Light from Path Tracing gives way to the row, whoever cleans its light.
+// Torch and Fire Light and Shadows from Path Tracing give way to the row, whoever cleans its light.
 static bool Mapping(Scene* /*scene*/) {
   const auto in_bounce = [](float torch_di, float ray_reconstruction) {
     core::Sliders sliders;
     sliders.lights_in_bounce = 1.f;
+    sliders.light_ratio = 1.f;
     sliders.torch_di = torch_di;
     twattila::feature_settings::AaSliders aa_sliders;
     aa_sliders.method = 5.f;
     aa_sliders.ray_reconstruction = ray_reconstruction;
-    return core::SettingsOf(sliders, aa_sliders, 1.f).lights_in_bounce;
+    const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    return (settings.lights_in_bounce ? 1u : 0u) | (settings.light_ratio ? 2u : 0u);
   };
-  return !in_bounce(1.f, 1.f) && !in_bounce(1.f, 0.f) && in_bounce(0.f, 1.f) && in_bounce(0.f, 0.f);
+  return in_bounce(1.f, 1.f) == 0u && in_bounce(1.f, 0.f) == 0u && in_bounce(0.f, 1.f) == 3u && in_bounce(0.f, 0.f) == 3u;
 }
 
 // A predicate that skips every draw, copy, update and dispatch under SetPredication(it, FALSE); null: none.
@@ -1213,7 +1215,8 @@ static bool RealTorches(Scene* scene) {
   RunFrame(scene, empty);
   const std::array<bool, 6> starts = {starts_over(true, 2.f), starts_over(true, 0.5f), starts_over(false, 0.5f), starts_over(false, 0.5f), starts_over(true, 0.5f), starts_over(true, 4.f)};
   wrong[4] += (starts == std::array<bool, 6>{false, false, true, false, true, false}) ? 0 : 1;
-  // Rule 0: Real brings the whole list, only where the helper lights the torches; its rows' counts stay.
+  // Rule 0: the whole list whatever the look, without a range; Real only where the helper lights the torches; their shadows from the bounce
+  // give way to Path-Traced Torch Light, and take the nearest alone without it.
   const auto settings_of = [](float torch_light, float torch_di, float ray_reconstruction, float ratio) {
     core::Sliders sliders;
     sliders.torch_light = torch_light;
@@ -1227,10 +1230,12 @@ static bool RealTorches(Scene* scene) {
     const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
     return std::tuple{settings.torch_real, settings.all_lights, settings.light_range, settings.light_count};
   };
-  const std::tuple on = {true, true, 0.f, 32u};
-  const std::tuple off = {false, false, 30.f, 32u};
+  constexpr uint32_t NEAREST = bridge_api::RT_ALL_LIGHTS;
+  const std::tuple on = {true, true, 0.f, NEAREST};
+  const std::tuple off = {false, true, 0.f, NEAREST};
+  const std::tuple nearest_alone = {false, false, 0.f, NEAREST};
   wrong[0] += (settings_of(0.f, 1.f, 1.f, 0.f) == on && settings_of(1.f, 1.f, 1.f, 0.f) == off && settings_of(0.f, 0.f, 1.f, 0.f) == off
-               && settings_of(0.f, 1.f, 0.f, 0.f) == on && settings_of(0.f, 1.f, 1.f, 1.f) == off)
+               && settings_of(0.f, 1.f, 0.f, 0.f) == on && settings_of(0.f, 1.f, 1.f, 1.f) == on && settings_of(0.f, 0.f, 1.f, 1.f) == nearest_alone)
                   ? 0
                   : 1;
   // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction and
