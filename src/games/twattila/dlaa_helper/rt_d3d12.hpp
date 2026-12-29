@@ -24925,7 +24925,7 @@ class RtScene12 {
       list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(read_settings.size()), read_settings.data(), 0);
       list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
       Mark(list, L"hit read");
-      hit_read_.Read(list, frame, placed_capacity_, hit_materials_.JobConstants(false)[0], ROOT_CAPTURE_TABLE, ROOT_SCRATCH, ROOT_DISPATCH, ROOT_SETTINGS);
+      hit_read_.Read(list, frame, placed_capacity_, hit_materials_.JobConstants(false)[0], ROOT_CAPTURE_TABLE, ROOT_SCRATCH, ROOT_DISPATCH);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, tlas_scratch_->GetGPUVirtualAddress());
     }

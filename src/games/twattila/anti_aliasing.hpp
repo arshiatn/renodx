@@ -4333,7 +4333,7 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
   const bool kept_this_frame = runtime.gbuffer_frame == runtime.frame;
   const bool check = runtime.guides_check_armed && !kept_this_frame;
   if (runtime.guides_check_armed && kept_this_frame) {
-    renodx::utils::log::i("[Total War] G-1: this frame traced at its sun light draws (no AO pass before them): nothing to check.");
+    renodx::utils::log::i("[Total War] G-1: this frame traced at its sun light draws, behind the game's decals, from the surface directions that Ray Reconstruction gets: nothing to check.");
   }
   runtime.guides_check_armed = false;
   dlaa_bridge::BeforeSharedWrites(native);
