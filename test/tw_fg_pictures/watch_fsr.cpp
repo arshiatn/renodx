@@ -28,7 +28,21 @@ __declspec(dllexport) ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxC
   return Real().CreateContext(context, desc, memory);
 }
 __declspec(dllexport) ffxReturnCode_t ffxDestroyContext(ffxContext* context, const ffxAllocationCallbacks* memory) { return Real().DestroyContext(context, memory); }
-__declspec(dllexport) ffxReturnCode_t ffxConfigure(ffxContext* context, const ffxConfigureDescHeader* desc) { return Real().Configure(context, desc); }
+// RENODX_TW_TEST_FSR_HUD, the planted faults of the HUD's own picture: "none" leaves it out, "straight" has it taken as not multiplied.
+__declspec(dllexport) ffxReturnCode_t ffxConfigure(ffxContext* context, const ffxConfigureDescHeader* desc) {
+  static const std::wstring fault = watch::Environment(L"RENODX_TW_TEST_FSR_HUD");
+  if (!fault.empty() && desc->type == FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12) {
+    auto changed = *reinterpret_cast<const ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12*>(desc);
+    if (fault == L"none") {
+      changed.uiResource = {};
+      changed.flags = 0;
+    } else {
+      changed.flags &= ~static_cast<uint32_t>(FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA);
+    }
+    return Real().Configure(context, &changed.header);
+  }
+  return Real().Configure(context, desc);
+}
 __declspec(dllexport) ffxReturnCode_t ffxQuery(ffxContext* context, ffxQueryDescHeader* desc) { return Real().Query(context, desc); }
 __declspec(dllexport) ffxReturnCode_t ffxDispatch(ffxContext* context, const ffxDispatchDescHeader* desc) { return Real().Dispatch(context, desc); }
 }
