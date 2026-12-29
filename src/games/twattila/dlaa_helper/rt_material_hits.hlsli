@@ -259,12 +259,8 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   result.alpha = 1.f;
   result.opacity = 1.f;
   const HitFrame frame = hit_frame[0];
-#if defined(SHARC_UPDATE)
   // The cache's training reads a level coarser [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:59].
-  const float bias = frame.level_bias + 1.f;
-#else
-  const float bias = frame.level_bias;
-#endif
+  const float bias = CACHE_PATH ? (frame.level_bias + 1.f) : frame.level_bias;
   const float3 place = GlobalPlace(surface_point.position);
 #if defined(HIT_MATERIAL_ROOM)
   HitMaterial room;

@@ -113,11 +113,7 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
 
 // HitTorchLight's: in SHaRC's builds the ray goes to a point of the torch's sphere, in the others TorchLight's, its centre.
 float3 HitTorchLight(float3 surface, float3 behind, MaterialSlot slot, float3 view, uint4 seed) {
-#if defined(SHARC) && SHARC_UPDATE
-  const uint picks = 1u;
-#else
-  const uint picks = TORCH_REGIR ? 1u : LOCAL_LIGHT_PICKS;
-#endif
+  const uint picks = (CACHE_PATH || TORCH_REGIR) ? 1u : LOCAL_LIGHT_PICKS;
   float3 sum = 0.f;
   [loop]
   for (uint number = 0u; number < picks; ++number) {

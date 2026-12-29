@@ -92,8 +92,8 @@ SharcHitData MakeSharcHit(float3 position, float3 face_normal, uint record_flags
   hit.normalWorld = (leaf && (sharc_flags & SHARC_LEAVES_ONE_CELL) != 0u) ? float3(0.f, 0.f, 1.f) : face_normal;
   hit.materialDemodulation = demodulation;
   hit.emissive = emissive;
-#if defined(CONTROL_SHARC_READ_FACTOR_2) && !SHARC_UPDATE
-  hit.materialDemodulation *= 2.f;  // tests only: the reader's factor is not the update's
+#if defined(CONTROL_SHARC_READ_FACTOR_2)
+  hit.materialDemodulation *= CACHE_PATH ? 1.f : 2.f;  // tests only: the reader's factor is not the update's
 #endif
   return hit;
 }

@@ -74,6 +74,18 @@ cbuffer Paths : register(b3) {
 #endif
 };
 
+// Whether this thread's path fills SHaRC's cache (rt_sharc_update.hlsli) or reads it: a word of the build, but where one dispatch traces
+// both kinds [NV: dxvk-remix a437ee8 path_state.slangh:324 isSharcUpdate]. There a `static const` that asks it would keep the answer from
+// before main: a macro, read at its use.
+#if SHARC_UPDATE && SHARC_QUERY
+static bool cache_path = false;
+#define CACHE_PATH cache_path
+#elif SHARC_UPDATE
+#define CACHE_PATH true
+#else
+#define CACHE_PATH false
+#endif
+
 static const uint SMOKE_STORE_BOXES = 32u;  // smoke_store: this frame's smoke_scene holds the smoke's cards as boxes (rt_smoke_rays.hlsli)
 
 // A place from the map's origin, the frame of what outlives this one (kept samples, the caches' and the lights' keys) and of
