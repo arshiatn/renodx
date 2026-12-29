@@ -25,6 +25,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./anti_lag.hpp"
 #include "./frame_generation.hpp"
 #include "./nvapi.hpp"
 
@@ -39,6 +40,7 @@
 // its ping, a window message whose wait in the game's message queue stands for an input's (PC_LATENCY_PING below). Beside
 // FSR's and XeSS's Frame Generation too ("the application should always make the same slPCLSetMarker calls"); with DLSS's,
 // Streamline in the helper sends them.
+// On AMD's GPUs, in a game with the row, AMD Anti-Lag 2 waits in Sleep's place (anti_lag.hpp).
 namespace twattila::reflex {
 
 namespace internal {
@@ -307,6 +309,11 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
     lock.unlock();
     sleep(device.Get());
     lock.lock();
+  } else {
+    // Never beside Reflex's sleep. Its own lock is held meanwhile, not this one, which the game's calls take.
+    lock.unlock();
+    anti_lag::Wait();
+    lock.lock();
   }
   // Both taken before the simulation starts: a message read on another thread, and one read here after the last frame's
   // first commands, belong to the frame that starts now.
@@ -343,6 +350,7 @@ inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t f
   auto* device = reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&device);
   dlaa_bridge::ReadGpuVendor(device);
+  anti_lag::frame_limit.store(frame_limit, std::memory_order_relaxed);
   const bool marking = device != nullptr && !(presenting && backend == dlaa_bridge::FG_BACKEND_DLSS);
   // On by default (the rows' NVIDIA QA default): another vendor's GPU stays off, its row hidden.
   const uint32_t wanted = ((paced || !dlaa_bridge::OnNvidia()) ? 0u : mode);
@@ -417,6 +425,7 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::finish_present>(internal::OnFinishPresent);
   reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindRenderTargets);
   internal::StopPings();
+  anti_lag::Stop();
   TraceLoggingWrite(internal::pcl_provider, "PCLStatsShutdown");
   TraceLoggingUnregister(internal::pcl_provider);
 }
@@ -433,6 +442,7 @@ inline void OnDestroyDevice(ID3D11Device* device) {
   internal::pinger.active = false;
   internal::pinger.clicked = false;
   internal::pinger.pinged_here = false;
+  anti_lag::Stop();
 }
 
 }  // namespace twattila::reflex
