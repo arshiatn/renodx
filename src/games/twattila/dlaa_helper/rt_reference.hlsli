@@ -122,7 +122,10 @@ static const uint REF_OUT_CANDIDATE_M2 = 11u;
 // REF_ACCUMULATE's sources (its word).
 static const uint REF_SOURCE_BOUNCE = 0u;
 static const uint REF_SOURCE_REFLECTION = 1u;
-static const uint REF_SOURCE_SPECULAR_OCCLUSION = 2u;
+// REF_REFLECT's without the light: x what its sums' x / y is, the share of the lobe that met a surface where the request traces the
+// pixel (the split's; with the game's environment it is 1 and the host refuses the run), else the open share; y the first, z the second,
+// w 1 where traced (RefReflectionTraced).
+static const uint REF_SOURCE_SHARE = 2u;
 static const uint REF_SOURCE_VISIBILITY = 3u;
 static const uint REF_SOURCE_AMBIENT = 4u;
 static const uint REF_SOURCE_FOG = 5u;  // rt_fog's sun visibility along the camera's ray (K3, u0a1b_)
@@ -206,6 +209,11 @@ static const uint REF_LIGHT_DISK = 1u << 15;
 // REF_LIGHT_SET: a change of RefEmitted or RefSky is a new id; with NVIDIA's material in the light its form's number behind
 // it, REF_LIGHT_SET_MATERIAL). ref_aux's lanes are REF_PATHS': w the inside hits.
 static const uint REF_REFLECT_LIGHT = 1u << 16;
+// Whether the request traces this pixel's reflection (rt_path.hlsli ReflectPixel's `traced`): with reflections up to ROUGH_LIMIT, whole
+// (PATH_REFLECT_ENVIRONMENT) at every roughness, a river's waves too. Else its specular occlusion alone, at every roughness.
+bool RefReflectionTraced(float roughness, bool waves) {
+  return (path_flags & PATH_REFLECTIONS) != 0u && ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u || waves || roughness <= ROUGH_LIMIT);
+}
 // The word's bits 17-18 (RENODX_TW_REF_MASK, rt_d3d12.hpp REF_MASKS; R-2509): which grass the rays meet. 0 not set and 1
 // no_grass: the helper's own (none but the sun's rays, 0xFD, and the sky's contact, GRASS_STILL). With a name the first hits off
 // their pixel are told apart (RefPrimary), the camera's ray meets each blade once (it is what the pixel shows), and a path hit's sun
