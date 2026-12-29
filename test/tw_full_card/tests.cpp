@@ -1,0 +1,415 @@
+// NVIDIA room: none. Looked at: RTXDI's and RTXPT's rooms (Cornell, Bistro, Kitchen) and Khronos' glTF samples: they are about light; none has a card
+// without memory. This is about our own wiring: which draws a full card keeps, and how many heaps are made. No graphics card is needed.
+//
+// dlaa_helper/rt_full_card.hpp and RequestCorners::LeaveOut, against a card worked out here a second time and by itself (Card). Every rule has a
+// planted fault in run.ps1 that must turn it red; the calls in rt_d3d12.hpp stand in lines.py.
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <random>
+#include <set>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "src/games/twattila/dlaa_helper/rt_full_card.hpp"
+#include "src/games/twattila/dlaa_helper/rt_request_corners.hpp"
+
+namespace {
+
+using namespace twattila::dlaa_helper;
+namespace bridge = twattila::dlaa_bridge;
+
+int failures = 0;
+void Check(bool holds, const std::string& what) {
+  std::printf("%s %s\n", holds ? "ok  " : "FAIL", what.c_str());
+  failures += holds ? 0 : 1;
+}
+
+constexpr uint64_t MB = uint64_t{1} << 20;
+constexpr uint64_t HEAP = 64 * MB;
+
+// How many heaps a card with `free` bytes gives, asked one by one.
+uint32_t HeapsMade(HeapCount* count, const HeapAllowance& allowed, uint32_t asked) {
+  uint32_t made = 0;
+  for (; made < asked && count->Begin(HEAP, allowed); ++made) count->End(HEAP, true);
+  return made;
+}
+
+void TestAllowance() {
+  const auto fresh = [](uint64_t free, bool needed) {
+    HeapCount count;
+    const HeapsAllowed allowed = HeapsAllowedFor(count.Made(), free * MB);
+    return HeapsMade(&count, needed ? allowed.needed : allowed.spare, 100);
+  };
+  Check(fresh(1000, true) == 7, "1,000 MB free: seven heaps for what the scene needs, 552 MB stay");
+  Check(fresh(1000, false) == 1, "1,000 MB free: one heap to spare, 936 MB stay");
+  Check(fresh(800, true) == 4 && fresh(800, false) == 0, "800 MB free: four needed ones, none to spare");
+  Check(fresh(512, true) == 0 && fresh(100, true) == 0 && fresh(0, false) == 0, "at 512 MB free or less: none");
+  const HeapsAllowed whole = HeapsAllowedFor(3 * HEAP, UINT64_MAX);
+  Check(whole.needed.bytes > UINT64_MAX / 2 && whole.spare.bytes > UINT64_MAX / 2, "a card that tells no number sets no end");
+
+  // Request after request while nothing is picked up: a heap being made or just made counts from its making on.
+  {
+    HeapCount count;
+    uint64_t card = 1000 * MB;
+    uint32_t on_and_off = 0;
+    bool paused = false;
+    for (int request = 0; request < 40; ++request) {
+      const HeapsAllowed allowed = HeapsAllowedFor(count.Made(), card);
+      const bool made = count.Begin(HEAP, allowed.needed);
+      if (made) {
+        card -= HEAP;
+        count.End(HEAP, true);
+      }
+      on_and_off += (paused && made) ? 1 : 0;
+      paused = !made;
+    }
+    Check(card == 552 * MB && on_and_off == 0, "40 requests, a heap each: seven come, then none, without going on and off");
+  }
+  {
+    // The step is made behind this request's look at the card: the same allowance, asked twice.
+    HeapCount count;
+    const HeapsAllowed allowed = HeapsAllowedFor(count.Made(), 616 * MB);
+    Check(HeapsMade(&count, allowed.needed, 1) == 1 && HeapsMade(&count, allowed.needed, 1) == 0, "616 MB free: the second heap of a request is told no");
+  }
+  {
+    HeapCount count;
+    const HeapAllowance allowed = {.bytes = HEAP, .kept = VIDEO_ROOM_FLOOR};
+    const bool first = count.Begin(HEAP, allowed);
+    Check(first && !count.Begin(HEAP, allowed) && !count.Fits(HEAP, allowed), "one that is being made on another thread counts");
+    count.End(HEAP, false);
+    Check(count.Made() == 0 && count.Fits(HEAP, allowed), "one that the card refused does not");
+  }
+  {
+    HeapCount count;
+    const HeapAllowance allowed = {.bytes = 100 * HEAP, .kept = VIDEO_ROOM_FLOOR};
+    std::vector<std::thread> threads;
+    for (int thread = 0; thread < 8; ++thread) threads.emplace_back([&] { HeapsMade(&count, allowed, 50); });
+    for (std::thread& thread : threads) thread.join();
+    Check(count.Made() == 100 * HEAP, "eight threads that ask for 400 heaps get the 100 that are allowed");
+  }
+  {
+    HeapCount before;
+    HeapsMade(&before, HeapAllowance{}, 90);
+    const HeapCount after;  // Render Scale changed: a new scene on an empty card
+    Check(after.Made() == 0 && after.Fits(HEAP, {.bytes = HEAP}), "a second scene counts its own heaps alone");
+  }
+}
+
+// The card, by itself: whole tiles of each pool's end and of the clusters' memory.
+struct Card {
+  static constexpr uint64_t TILE = 65536;
+  uint64_t tiles = 0;
+  uint64_t clusters = UINT64_MAX;
+  uint64_t cluster_bytes = UINT64_MAX;
+  uint64_t repair_bytes = 0;
+  static uint64_t Tiles(uint64_t bytes) { return (bytes + TILE - 1) / TILE; }
+  [[nodiscard]] bool Holds(uint64_t all_clusters, uint64_t built, uint64_t blocks, uint64_t own_end, uint64_t still_triangles) const {
+    return all_clusters <= clusters && repair_bytes + (built * 6000) + (blocks * 128) <= cluster_bytes
+           && Tiles(own_end * 16) + Tiles(all_clusters * 24) + Tiles(still_triangles * 36) <= tiles;
+  }
+  [[nodiscard]] bool operator()(const CardSum& sum) const { return Holds(sum.clusters, sum.built, sum.blocks, sum.own_end, sum.still_triangles); }
+  // What the draws let in really take, not by CardSum.
+  [[nodiscard]] bool HoldsDraws(const std::vector<CardDraw>& draws) const {
+    uint64_t all_clusters = 0, built = 0, blocks = 0, own_end = 0, still = 0;
+    for (const CardDraw& draw : draws) {
+      if (draw.granted == 0) continue;
+      all_clusters += draw.clusters * draw.granted;
+      built += draw.built ? draw.clusters * draw.granted : 0;
+      blocks += draw.blocks * draw.granted;
+      own_end = draw.own_corners == 0 ? own_end : std::max(own_end, draw.own_first + draw.own_corners * draw.granted);
+      still += draw.still_triangles * draw.granted;
+    }
+    return Holds(all_clusters, built, blocks, own_end, still);
+  }
+};
+
+using Stood = std::unordered_map<uint64_t, uint32_t>;
+// The scene of a request, by key: captures and sets apart.
+StoodIn Scene(const std::vector<CardDraw>& draws) {
+  StoodIn stood;
+  for (const CardDraw& draw : draws) {
+    if (draw.granted != 0) (draw.capture ? stood.captures : stood.sets)[draw.key] += draw.granted;
+  }
+  return stood;
+}
+std::map<uint64_t, uint64_t> Asked(const std::vector<CardDraw>& draws, bool captures) {
+  std::map<uint64_t, uint64_t> asked;
+  for (const CardDraw& draw : draws) {
+    if (draw.capture == captures) asked[draw.key] += draw.instances;
+  }
+  return asked;
+}
+// Every key keeps the smaller of what it had and what it asks.
+bool AllKept(const StoodIn& before, const std::vector<CardDraw>& draws) {
+  const StoodIn now = Scene(draws);
+  bool kept = true;
+  for (const bool captures : {false, true}) {
+    const auto& had = captures ? before.captures : before.sets;
+    const auto& has = captures ? now.captures : now.sets;
+    for (const auto& [key, asks] : Asked(draws, captures)) {
+      const auto old = had.find(key);
+      const auto found = has.find(key);
+      kept = kept && (old == had.end() || (found == has.end() ? 0 : found->second) >= std::min(old->second, asks));
+    }
+  }
+  return kept;
+}
+
+CardDraw Soldiers(uint64_t key, uint32_t instances) {
+  return {.key = key, .instances = instances, .turn = CardTurn::SOLDIERS, .clusters = 40, .blocks = 400};
+}
+CardDraw Cape(uint64_t key) { return {.key = key, .turn = CardTurn::SOLDIERS, .capture = true, .built = true, .clusters = 12}; }
+CardDraw Ground(uint64_t key) { return {.key = key, .clusters = 200, .blocks = 2000}; }
+
+void TestStill() {
+  // A card that holds two thirds of it, the camera stands: the same draws at each request.
+  const Card card = {.tiles = 40, .clusters = 20000, .cluster_bytes = 14 * MB};
+  std::vector<CardDraw> draws = {Cape(1), Cape(2), Ground(10), Soldiers(20, 200), Soldiers(21, 200), Soldiers(20, 100)};
+  StoodIn stood;
+  std::vector<uint32_t> first;
+  bool same = true;
+  bool holds = true;
+  for (int request = 0; request < 40; ++request) {
+    GrantRoom(stood, Stood{}, CardSum{}, card, &draws);
+    std::vector<uint32_t> granted;
+    for (const CardDraw& draw : draws) granted.push_back(draw.granted);
+    if (request == 0) first = granted;
+    same = same && granted == first;
+    holds = holds && card.HoldsDraws(draws);
+    stood = Scene(draws);
+  }
+  Check(same && holds, "a still camera: 40 requests with the same draws, all of them held by the card");
+  Check(first[0] == 1 && first[1] == 1 && first[2] == 1 && first[3] == 200 && first[4] > 0 && first[4] < 200, "ground and capes whole, of the soldiers a part of a draw");
+  std::vector<CardDraw> one_more = draws;
+  ++one_more[4].granted;
+  Check(!card.HoldsDraws(one_more), "and not one man more would fit");
+  // The memory is there again.
+  const CardSum all = GrantRoom(stood, Stood{}, CardSum{}, Card{.tiles = 4000}, &draws);
+  Check(std::ranges::all_of(draws, [](const CardDraw& draw) { return draw.granted == draw.instances; }) && all.clusters == 224 + (500 * 40), "heaps given again: all of it is back");
+}
+
+void TestMoving() {
+  // Each kept draw goes up and down by one man, four new draws stand in front of the standing ones, the camera turns to and fro.
+  for (const bool pools_full : {false, true}) {
+    Card card = {.tiles = 60, .clusters = 40000, .cluster_bytes = 20 * MB};
+    if (pools_full) card = {.tiles = 6, .clusters = 40000, .cluster_bytes = 400 * MB};
+    StoodIn stood;
+    bool kept = true;
+    bool holds = true;
+    bool full = false;
+    uint32_t flicker = 0;
+    std::map<uint64_t, uint64_t> two_ago;
+    std::map<uint64_t, uint64_t> one_ago;
+    for (int request = 0; request < 80; ++request) {
+      std::vector<CardDraw> draws = {Cape(1), Cape(2), Cape(3)};
+      if (request >= 10) {
+        for (uint64_t added = 0; added < 4; ++added) draws.push_back(Soldiers(1000 + (request * 4) + added, 30));
+        for (uint64_t added = 0; added < 3 && request % 2 != 0; ++added) draws.push_back(Cape(500 + (request * 4) + added));
+      }
+      draws.push_back(Ground(10));
+      for (uint64_t unit = 0; unit < 6; ++unit) draws.push_back(Soldiers(20 + unit, 60 + ((request + unit) % 2)));
+      // The capes come behind in every second request: their order says nothing.
+      if (request % 2 != 0) std::ranges::rotate(draws, draws.begin() + 3);
+      GrantRoom(stood, Stood{}, CardSum{}, card, &draws);
+      kept = kept && AllKept(stood, draws);
+      holds = holds && card.HoldsDraws(draws);
+      full = full || std::ranges::any_of(draws, [](const CardDraw& draw) { return draw.granted != draw.instances; });
+      stood = Scene(draws);
+      std::map<uint64_t, uint64_t> now(stood.sets.begin(), stood.sets.end());
+      for (uint64_t unit = 20; unit < 26; ++unit) {
+        flicker += (now[unit] == 0 && one_ago[unit] != 0) || (now[unit] != 0 && one_ago[unit] == 0 && two_ago[unit] != 0) ? 1 : 0;
+      }
+      two_ago = std::exchange(one_ago, now);
+    }
+    const std::string which = pools_full ? "the pools full" : "the clusters' memory full";
+    Check(full && holds, which + ": the card is short, and what is let in is held");
+    Check(kept, which + ": every key keeps the smaller of what it had and what it asks, whatever comes in front of it");
+    Check(flicker == 0, which + ": no key goes out in one request and in at the next");
+  }
+}
+
+void TestOwnPiece() {
+  // Grass in the own piece: its end is what costs, and what lies below it costs nothing.
+  const Card card = {.tiles = 20};
+  std::vector<CardDraw> draws;
+  for (uint64_t block = 0; block < 12; ++block) {
+    draws.push_back({.key = 30 + block, .instances = 4, .turn = CardTurn::GRASS, .built = true, .clusters = 2, .own_first = block * 8192, .own_corners = 2048});
+  }
+  GrantRoom({}, Stood{}, CardSum{}, card, &draws);
+  Check(card.HoldsDraws(draws) && draws[0].granted == 4 && draws[11].granted == 0, "grass past the own piece's memory stays out: the pool's mapping never fails");
+  std::vector<CardDraw> below = {{.key = 1, .clusters = 1, .own_first = 70000, .own_corners = 5000}};
+  for (uint64_t block = 0; block < 60; ++block) below.push_back({.key = 100 + block, .clusters = 1, .own_first = block * 1000, .own_corners = 5000});
+  GrantRoom({}, Stood{}, CardSum{}, card, &below);
+  Check(std::ranges::all_of(below, [](const CardDraw& draw) { return draw.granted == 1; }), "draws below the highest block come in: they cost nothing");
+  // Out of the add-on's own pieces: nothing of the own one.
+  std::vector<CardDraw> streamed = {{.key = 1, .instances = 10, .turn = CardTurn::SOLDIERS, .clusters = 4, .blocks = 4, .own_first = (2u << 24)}};
+  GrantRoom({}, Stood{}, CardSum{}, Card{.tiles = 2}, &streamed);
+  Check(streamed[0].granted == 10, "soldiers in the add-on's pieces take none of it");
+}
+
+void TestTurns() {
+  const Card card = {.tiles = 100, .clusters = 1000, .cluster_bytes = 1000 * MB};
+  std::vector<CardDraw> draws = {
+      {.key = 1, .instances = 100, .turn = CardTurn::GRASS, .built = true, .clusters = 4},
+      {.key = 2, .instances = 100, .sized = false, .clusters = 4},
+      {.key = 3, .instances = 100, .turn = CardTurn::SOLDIERS, .clusters = 4},
+      {.key = 4, .instances = 50, .built = true, .clusters = 4},
+      {.key = 5, .instances = 50, .clusters = 4},
+      {.key = 6, .instances = 1, .still_copy = true, .clusters = 4},
+  };
+  GrantRoom({}, Stood{}, CardSum{}, card, &draws);
+  Check(draws[4].granted == 50 && draws[3].granted == 50 && draws[2].granted == 100 && draws[0].granted == 50 && draws[1].granted == 0,
+        "new ones: ground, walls and cloth, then soldiers, then grass, a set without a size last");
+  Check(draws[5].granted == 0, "a plant with a still copy stays still while one of the others is left out");
+  draws[0].instances = 49;
+  draws[1].clusters = 7;  // four clusters are left: too few for it, enough for the plant
+  GrantRoom({}, Stood{}, CardSum{}, card, &draws);
+  Check(draws[0].granted == 49 && draws[1].granted == 0 && draws[5].granted == 0, "even where the plant alone would fit");
+  draws[1].instances = 0;
+  draws[0].instances = 40;
+  draws.push_back({.key = 7, .instances = 5, .still_copy = true, .clusters = 4});
+  draws.push_back({.key = 7, .instances = 4, .still_copy = true, .clusters = 4});
+  GrantRoom({}, Stood{{6, 0u}}, CardSum{}, card, &draws);
+  Check(draws[6].granted == 5 && draws[7].granted == 4 && draws[5].granted == 1, "with room the plants sway, each mesh whole");
+  draws[7].instances = 5;  // 40 clusters are left: ten plants of the mesh that swayed, none of the one that stood still
+  GrantRoom({}, Stood{{6, 0u}}, CardSum{}, card, &draws);
+  Check(draws[6].granted == 5 && draws[7].granted == 5 && draws[5].granted == 0, "the mesh that stood still comes behind those that swayed");
+  draws[7].instances = 6;
+  GrantRoom({}, Stood{{6, 0u}}, CardSum{}, card, &draws);
+  Check(draws[6].granted == 0 && draws[7].granted == 0 && draws[5].granted == 1, "half a mesh never sways");
+  // It stands still in the scene: that is no place among those that stood in it.
+  StoodIn stood;
+  stood.sets[6] = 1;
+  std::vector<CardDraw> short_card = {{.key = 3, .instances = 250, .turn = CardTurn::SOLDIERS, .clusters = 4}, draws[5]};
+  GrantRoom(stood, Stood{{6, 0u}}, CardSum{}, card, &short_card);
+  Check(short_card[0].granted == 250 && short_card[1].granted == 0, "no soldier stays out for a plant that stood still");
+}
+
+void TestMiddle() {
+  // The card fills up in the middle of a build: five heaps are asked for, two come. What stood is in, the rest waits, and nothing is mapped that
+  // is not there.
+  HeapCount count;
+  HeapsMade(&count, HeapAllowance{}, 1);
+  const HeapsAllowed allowed = HeapsAllowedFor(count.Made(), (512 + 128 + 10) * MB);
+  const uint32_t made = HeapsMade(&count, allowed.needed, 5);
+  Check(made == 2, "five heaps asked for with room for two: two are made");
+  std::vector<CardDraw> draws = {Soldiers(1, 1000)};
+  const Card before = {.tiles = 100, .cluster_bytes = HEAP};
+  GrantRoom({}, Stood{}, CardSum{}, before, &draws);
+  Check(draws[0].granted == 1000, "(all of it stood before)");
+  const StoodIn stood = Scene(draws);
+  std::vector<CardDraw> next = {Soldiers(2, 5000), Soldiers(1, 1000)};
+  const Card now = {.tiles = 100, .cluster_bytes = (1 + made) * HEAP};
+  GrantRoom(stood, Stood{}, CardSum{}, now, &next);
+  Check(next[1].granted == 1000 && next[0].granted != 0 && next[0].granted < 5000 && now.HoldsDraws(next), "what stood is in, of the new ones as many as the two heaps hold");
+  // What is in whatever comes, more than the card has: nothing else comes in, and nothing breaks.
+  GrantRoom(stood, Stood{}, CardSum{.own_end = 1u << 24}, now, &next);
+  Check(next[0].granted == 0 && next[1].granted == 0, "a card without room for the start lets nothing in");
+}
+
+void TestRandom() {
+  std::mt19937 random(34);
+  bool holds = true;
+  bool kept = true;
+  bool most = true;
+  for (int round = 0; round < 3000; ++round) {
+    const Card card = {.tiles = 5 + (random() % 60), .clusters = 500 + (random() % 20000), .cluster_bytes = (1 + (random() % 30)) * MB, .repair_bytes = (random() % 1000) * 100};
+    StoodIn stood;
+    std::vector<CardDraw> draws;
+    for (uint32_t index = 0; index < 5 + (random() % 20); ++index) {
+      const uint32_t key = random() % 12;  // what an instance costs is its set's own
+      CardDraw draw = {.key = key, .instances = random() % 60, .turn = static_cast<CardTurn>(key % 3), .clusters = 1 + ((key * 7) % 50)};
+      draw.capture = random() % 4 == 0;
+      if (draw.capture) {
+        draw.instances = 1;
+        draw.still_triangles = (key % 2) * 500;
+      }
+      draw.built = draw.capture || key % 2 == 0;
+      draw.blocks = draw.built ? 0 : draw.clusters * 10;
+      draw.own_first = random() % 60000;
+      draw.own_corners = (random() % 2) * 300;
+      draws.push_back(draw);
+    }
+    for (int request = 0; request < 4; ++request) {
+      GrantRoom(stood, Stood{}, CardSum{}, card, &draws);
+      holds = holds && card.HoldsDraws(draws);
+      kept = kept && AllKept(stood, draws);
+      for (size_t index = 0; index < draws.size(); ++index) {
+        std::vector<CardDraw> one_more = draws;
+        if (one_more[index].granted == one_more[index].instances) continue;
+        ++one_more[index].granted;
+        most = most && !card.HoldsDraws(one_more);
+      }
+      stood = Scene(draws);
+      std::ranges::shuffle(draws, random);
+      for (CardDraw& draw : draws) {
+        if (!draw.capture && random() % 2 == 0) draw.instances = random() % 60;
+        draw.own_first = 0;  // (a draw that moves in the own piece may cost more than it did: not asked here)
+        draw.own_corners = 0;
+      }
+    }
+  }
+  Check(holds, "3,000 random cards: what is let in is held");
+  Check(kept, "what stood stays, by key and number");
+  Check(most, "nothing is left out that still fits");
+}
+
+struct NoPieces {
+  struct Piece {
+    bool buffer = false;
+    uint32_t corners = 0;
+  };
+  bool held = false;
+  [[nodiscard]] bool Holds(uint32_t, uint64_t) const { return held; }
+  [[nodiscard]] Piece Rows() const { return {.buffer = held, .corners = 100}; }
+  [[nodiscard]] Piece Smoke() const { return {.buffer = held, .corners = 100}; }
+};
+
+void TestLeaveOut() {
+  using Corners = RequestCorners<NoPieces>;
+  auto shared = std::make_unique<bridge::Shared>();
+  for (uint32_t index = 0; index < 3; ++index) {
+    shared->rt_captures[index] = {};
+    shared->rt_captures[index].first_vertex = index * 300;
+    shared->rt_captures[index].vertex_count = 300;
+    shared->rt_captures[index].flags = (index == 1 ? bridge::RT_INSTANCED : 0u);
+    shared->rt_captures[index].instances = (index == 1 ? 5u : 1u);
+  }
+  for (const bool in_pieces : {false, true}) {
+    const NoPieces pieces = {.held = in_pieces};
+    Corners corners(*shared, bridge::RT_PIECES_VERSION, 3, in_pieces, pieces, 0);
+    const size_t copies = corners.copies.size();
+    const uint32_t end = corners.end;
+    const uint32_t others = std::max(corners.capture_ends[0], corners.capture_ends[1]);
+    corners.LeaveOut(2);
+    const std::string which = in_pieces ? "in the add-on's pieces: " : "in the shared texture: ";
+    Check(corners.captures[2].first_vertex == Corners::LEFT_OUT && uint64_t{corners.captures[2].first_vertex} + 3 > Corners::OWN_CORNERS, which + "a capture left out is past every room");
+    Check(corners.capture_ends[2] == 0 && std::max(corners.capture_ends[0], corners.capture_ends[1]) == others && others < end, which + "the others' end is lower than all three's");
+    Check(corners.copies.size() == (in_pieces ? copies - 1 : 0) && std::ranges::none_of(corners.copies, [](const auto& copy) { return copy.capture == 2; }),
+          which + "none of its corners is copied: its place in the own piece may have no memory");
+    Check(corners.captures[0].first_vertex != Corners::LEFT_OUT && corners.captures[1].first_vertex != Corners::LEFT_OUT, which + "the others stay");
+  }
+}
+
+}  // namespace
+
+int main() {
+  TestAllowance();
+  TestStill();
+  TestMoving();
+  TestOwnPiece();
+  TestTurns();
+  TestMiddle();
+  TestRandom();
+  TestLeaveOut();
+  std::printf(failures == 0 ? "FULL CARD: ALL PASSED\n" : "FULL CARD: %d FAILED\n", failures);
+  return failures != 0;
+}
