@@ -1457,12 +1457,12 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
         const double want = LEAF_ALPHAS[0] + (LEAF_LEVELS[ray % 2] * (LEAF_ALPHAS[1] - LEAF_ALPHAS[0]));
         const double apart = ((answers[ray].state & helper::HIT_READ_THERE) != 0 ? std::abs((answers[ray].opacity * 255.) - want) : 255.);
         off = std::max(off, apart);
-        wrong += apart <= 1. ? 0u : 1u;
+        wrong += apart <= 1. && !coarse(answers[ray]) ? 0u : 1u;
         cut_other += std::abs((std::bit_cast<decode_bench::Result>(answers[ray].result).alpha * 255.) - want) > 8. ? 1u : 0u;
       }
       ++leaves;
       thick_wrong += wrong;
-      if (wrong != 0) std::printf("  0x%08X form %08X: %u hits with another opacity than its colour map's at their length, %.1f of 255 off at most\n", writer.hash, writer.form, wrong, off);
+      if (wrong != 0) std::printf("  0x%08X form %08X: %u hits without its colour map's finest mip or with another opacity than the map's at their length, %.1f of 255 off at most\n", writer.hash, writer.form, wrong, off);
     }
     ++asked;
     const bool loose = static_cast<double>(all.left_out) > decode_bench::LEFT_OUT * static_cast<double>(all.left_out + all.texels + all.cut);
