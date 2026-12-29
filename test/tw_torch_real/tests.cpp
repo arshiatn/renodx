@@ -26,6 +26,8 @@
 //    gives up to 17 %; without the least alpha four of five are off by more).
 //    Half of these are the game's slm model at a grazing angle with little reflectance, where the game's own shine is over the
 //    reflectance, so that its matte part would show.
+//    The same surfaces once more with LOBE_SHARES: the many bounces by ../tw_lobe_shares.hpp's sums over the lobe, each part of the material by its own F0
+//    (bar, written before the first run: 0.5 %, the table being at most 0.0008 off the integral; 1 % at the least alpha is the lobe's, as above 25 %).
 // 7. the highlight of a lamp of 4 cm that a light draw aims at by its middle ("Decima Engine: Advances in Lighting and AA", SIGGRAPH 2017,
 //    pages 11 to 15 and 68: the lobe's density at the rim's point with the largest n.h, one Newton step, its lowering, its smaller lamp for
 //    rough things), against the mean over 65,536 points of its sphere, at alpha 0.0016, 0.02 and 0.07 and 1, 3 and 10 m, seen straight on and
@@ -314,10 +316,14 @@ class Test {
   }
 
   // Part 6; how many of its bars fail. `fault`: only that number is said.
-  int Shine(const std::vector<std::string>& flags = {}, const std::string& fault = "") {
+  int Shine(const std::vector<std::string>& flags = {}, const std::string& fault = "", bool split = false) {
+    const double shine_bar = (split ? 5e-3 : BAR);
     constexpr uint32_t DI_NVIDIA_SHINE = 8192;  // rt_di_surface.hlsli
     constexpr size_t LAMPS = 128;
     gpu::Pass pass = Compile("Shine", flags);
+    const gpu::ComPtr<ID3D12Resource> table = gpu_->Texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16G16_UNORM);
+    gpu_->WriteTexture(table.Get(), lobe_weight::TEXELS.data(), 4);
+    gpu_->Execute();
     std::mt19937 random(2787);
     const auto between = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
     const auto direction = [&] {
@@ -399,6 +405,7 @@ class Test {
         gpu_->Bind(&pass, {{"cases", {input_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), 16}},
                            {"texels", {texel_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(texels.size()), 16}},
                            {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                           {"reflect_lobe_weight", {table.Get(), DXGI_FORMAT_R16G16_UNORM}},
                            {"lights_all", {list.Get(), DXGI_FORMAT_UNKNOWN, LISTED_ROOM * 2, sizeof(twattila::dlaa_bridge::RtLight)}},
                            {"results", {results_.Get(), DXGI_FORMAT_UNKNOWN, 128 * 3, 16}}});
         SetLights(&pass, lights, colours, kinds, 0.04f);
@@ -448,19 +455,26 @@ class Test {
         const double far_end = std::min(50. * channel(1, 3) * (skin ? 1. : channel(2, 1)), 1.);
         const double falloff = got[at][3];
         const bool least_alpha = index % 16 == 9;
+        const auto f0_of = [&](int axis) { return channel(1, 3) * (skin ? 1. : channel(2, axis)); };
+        std::array<double, 3> own = {};  // Fresnel x the many bounces of `split`
+        if (split && n_v > 1e-6 && channel(1, 3) > 0.) {
+          const auto bright = [](const auto& colour) { return std::sqrt((0.299 * colour(0) * colour(0)) + (0.587 * colour(1) * colour(1)) + (0.114 * colour(2) * colour(2))); };
+          const double matte_bright = bright([&](int axis) { return skin ? channel(1, axis) : (channel(1, axis) * channel(1, axis) * (1. - channel(1, 3))); });
+          own = tw_lobe::Fresnel<3>({f0_of(0), f0_of(1), f0_of(2)}, f0_of(1), tw_lobe::MetalOf(matte_bright, bright(f0_of)), tw_lobe::SharesAt(std::max(roughness, 0.04), n_v).whole, v_h);
+        }
         for (int axis = 0; axis < 3; ++axis) {
           const double arriving = double{colours[index][axis]} * DIFFUSE_SCALE * falloff;
           const double f0 = channel(1, 3) * (skin ? 1. : channel(2, axis));
           const double fresnel = f0 + ((far_end - f0) * std::pow(std::max(1. - v_h, 0.), 5.));
           const double bounces = 1. + (f0 * std::lerp(0.2 * alpha, (0.32 * alpha) + (1.94 * square), n_v));
-          const double shine = PI * bounces * fresnel * lobe * arriving;
+          const double shine = PI * (split ? own[axis] : (bounces * fresnel)) * lobe * arriving;
           const double found = got[at + 1][axis];
           const double off = std::isfinite(found) ? std::abs(found - shine) : 1e30;
           if (channel(1, 3) == 0.) {
             no_f0 += (axis == 0) ? 1 : 0;
             wrong[1] += (found == 0.) ? 0 : 1;
           } else {
-            wrong[0] += (off <= ((least_alpha ? 0.25 : BAR) * shine) + (1e-6 * arriving)) ? 0 : 1;
+            wrong[0] += (off <= ((least_alpha ? 0.25 : shine_bar) * shine) + (1e-6 * arriving)) ? 0 : 1;
             if (shine > 1e-4 * arriving) {
               ++(least_alpha ? smooth : shines);
               double* most = (least_alpha ? &worst_smooth : &worst);
@@ -480,8 +494,8 @@ class Test {
       return static_cast<int>(all_wrong);
     }
     Report(wrong[0] == 0 && shines > 1000 && smooth > 100,
-           std::format("6 the shine is RTXPT's in {} lit values, at most {:.4f} % off (bar 0.1 %), and in {} at the least alpha, at most {:.2f} % off (bar 25 %): {} outside",
-                       shines, worst * 100., smooth, worst_smooth * 100., wrong[0]));
+           std::format("6 the shine is {} in {} lit values, at most {:.4f} % off (bar {:.1f} %), and in {} at the least alpha, at most {:.2f} % off (bar 25 %): {} outside",
+                       split ? "the unified paths'" : "RTXPT's", shines, worst * 100., shine_bar * 100., smooth, worst_smooth * 100., wrong[0]));
     Report(turned > 100, std::format("6 {} of the surfaces turn away from the view", turned));
     Report(wrong[1] == 0 && no_f0 > 50, std::format("6 {} surfaces without F0 do not shine ({} values wrong)", no_f0, wrong[1]));
     Report(wrong[2] == 0, std::format("6 the matte part beside it: {} values wrong", wrong[2]));
@@ -859,6 +873,7 @@ int main(int argc, char** argv) {
   test.Wall();
   test.Wall({"-D", "DI_CONSERVATIVE"});
   test.Shine();
+  test.Shine({"-D", "LOBE_SHARES"}, "", true);
   test.Lamp();
   test.Share();
 
@@ -904,7 +919,7 @@ int main(int argc, char** argv) {
     test.Shine({"-D", macro + "=" + test.Faulty(file, name, {{from, to}})}, name);
   };
   const auto lobe_fault = [&](const std::string& name, const std::string& from, const std::string& to) { shine_fault(name, "tw_point_light.hlsli", "LIGHT_FILE", from, to); };
-  lobe_fault("shine_without_pi", "return 3.14159265f * lowered", "return lowered");
+  lobe_fault("shine_without_pi", "return 3.14159265f * lowered * MaterialShine(view, light, alpha, f0);", "return lowered * MaterialShine(view, light, alpha, f0);");
   lobe_fault("shine_from_the_wrong_side", "mul(basis, -light_to_pixel)", "mul(basis, light_to_pixel)");
   lobe_fault("shine_with_the_decoded_gloss", "GlossRoughness(surface.channel_1.w)", "(1.f - surface.channel_1.w)");
   lobe_fault("skin_with_the_specular_colour", "(float3)1.f : surface.channel_3.rgb", "surface.channel_3.rgb : surface.channel_3.rgb");
@@ -913,6 +928,13 @@ int main(int argc, char** argv) {
   lobe_fault("the_games_shine_still_taken_from_the_matte_part", "if (slm) matte_light = matte_n_dot_l * whole;", "");
   shine_fault("the_games_lamps_too", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "(di_flags & DI_NVIDIA_SHINE) != 0u");
   shine_fault("the_shine_not_asked_for", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "false");
+
+  const auto split_fault = [&](const std::string& name, const std::string& from, const std::string& to) {
+    test.Shine({"-D", "LOBE_SHARES", "-D", "LIGHT_FILE=" + test.Faulty("tw_point_light.hlsli", name, {{from, to}})}, name, true);
+  };
+  split_fault("split_shine_with_rtxpts_fit", "MaterialShineSplit(view, light, alpha, f0, split)", "MaterialShine(view, light, alpha, f0)");
+  split_fault("split_shine_by_the_mixed_f0", "return 3.14159265f * lowered * MaterialShineSplit(view, light, alpha, f0, split);",
+              "MaterialSplit mixed = split; mixed.f0_square = f0 * f0; return 3.14159265f * lowered * MaterialShineSplit(view, light, alpha, f0, mixed);");
 
   // The wiring: a point of the sphere has no size of its own.
   shine_fault("the_helpers_samples_as_wide_as_the_lamp", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "DI_NVIDIA_SHINE) != 0u, 0.f", "DI_NVIDIA_SHINE) != 0u, light_size / distance(position, light.place.xyz)");

@@ -23,6 +23,10 @@
 // surface's shine leaves of theirs, each by its own direction (DiMatteLeft).
 #define TW_POINT_LIGHT_PARTS
 #define SMOKE_READ  // this pass's rays may meet the smoke: never beside LAST_SCENE_PASS
+#if defined(LOBE_SHARES)
+#define TW_POINT_LIGHT_SPLIT  // a real torch's shine by the same table
+#include "./rt_lobe_shares.hlsli"
+#endif
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_light_tiles.hlsli"
@@ -31,7 +35,6 @@
 
 #if defined(LOBE_SHARES)
 #include "./rt_lobe_normal.hlsli"
-#include "./rt_lobe_shares.hlsli"
 
 // What a surface's shine leaves of the matte light from `toward`, over Lambert's: the paths' first surface's own number (rt_rtxdi_pt_bridge.hlsli
 // PtMatteValue). The view's half is one for paths, torches and sky, about the shine's normal by the pixel's plane (RAB_GetGBufferSurface); the
