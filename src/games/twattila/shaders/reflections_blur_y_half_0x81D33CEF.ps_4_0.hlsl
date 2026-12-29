@@ -65,13 +65,13 @@ Texture2D<float4> s_blur_parameters_buffer : register(t5);
 Texture2D<uint4> t_ssr_stencil : register(t50);  // the pass's: 1 what it draws
 
 // The pass's occlusion at a pixel: of the four half-size texels round `place` (SV_Position), as near as each is, those as far from the eye
-// within 5 %; none: the first of the four [NV: RTXPT IntroSample/AOTemporalUpscale.hlsl:51-89]. What the pass did not draw (the sky; skin, which has a
+// within 5 %; none: the first of the four [NV: RTXPT IntroSample/AOTemporalUpscale.hlsl:51-89]. They stop where the pass's own part of its texture does (:67-68):
+// below 100 % render size the rest is not drawn, and its viewport is rounded down (anti_aliasing.hpp ScaledLength). What the pass did not draw (the sky; skin, which has a
 // depth) holds 0, which the sampler's read would lay over every outline: the stencil leaves it out, there too [OURS OP-671: the first one drawn;
 // hers takes the sky's 1, which left single pixels without occlusion where the far floor ends].
 float DrawnOcclusion(float2 place)
 {
-  float2 size;
-  s_blur_parameters_buffer.GetDimensions(size.x, size.y);
+  const int2 last = int2(g_viewport_dimensions.xy * 0.5f) - 1;
   const float2 texels = place * 0.5f - 0.5f;
   const float2 part = frac(texels);
   // 1 / z times the projection's own number: her near / z, but for a factor.
@@ -81,7 +81,7 @@ float DrawnOcclusion(float2 place)
   bool any_drawn = false;
   for (int index = 0; index < 4; ++index) {
     const int2 offset = int2(index & 1, index >> 1);
-    const int2 texel = clamp(int2(floor(texels)) + offset, 0, int2(size) - 1);
+    const int2 texel = clamp(int2(floor(texels)) + offset, 0, last);
     const float2 nearness = float2(offset) * part + (1.f - float2(offset)) * (1.f - part);
     const int3 pixel = int3(ReflectionPixel(uint2(texel), 0.5f, g_viewport_dimensions.xy), 0);
     if ((t_ssr_stencil.Load(pixel).y & 15u) != 1u) continue;

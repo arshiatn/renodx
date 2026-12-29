@@ -240,6 +240,7 @@ struct Shot {
   float roughness = 0.f;
   bool water = false;
   std::array<float, 2> jitter = {};  // pixels
+  float far_plane = 0.f;             // 0: none; the near one is 1
 };
 
 Matrix View(const Shot& shot) {
@@ -257,6 +258,9 @@ Matrix View(const Shot& shot) {
 
 // The projection's _m20 and _m21.
 std::array<float, 2> Offset(const Shot& shot) { return {2.f * shot.jitter[0] / shot.view[0], 2.f * shot.jitter[1] / shot.view[1]}; }
+
+// The projection's _m22: a depth is it x (1 - 1 / view z).
+float DepthAtInfinity(const Shot& shot) { return (shot.far_plane > 0.f) ? (shot.far_plane / (shot.far_plane - 1.f)) : 1.f; }
 
 struct Scene {
   Shot shot;
@@ -293,7 +297,8 @@ Scene MakeScene(const Shot& shot) {
     std::array<uint32_t, 2> size = {};
     float roughness = 0.f;
     uint32_t water = 0;
-  } own = {.lens = {SCALE_X, SCALE_Y, offset[0], offset[1]}, .size = shot.view, .roughness = shot.roughness, .water = shot.water ? 1u : 0u};
+    float depth_at_infinity = 1.f;
+  } own = {.lens = {SCALE_X, SCALE_Y, offset[0], offset[1]}, .size = shot.view, .roughness = shot.roughness, .water = shot.water ? 1u : 0u, .depth_at_infinity = DepthAtInfinity(shot)};
   for (int row = 0; row < 3; ++row) {
     for (int column = 0; column < 3; ++column) own.to_world[row][column] = view[column][row];
   }
@@ -310,8 +315,8 @@ Scene MakeScene(const Shot& shot) {
       for (int row = 0; row < 4; ++row) camera[at * 4 + column * 4 + row] = matrix[row][column];
     }
   };
-  const Matrix projection = {{{SCALE_X, 0.f, 0.f, 0.f}, {0.f, SCALE_Y, 0.f, 0.f}, {offset[0], offset[1], 1.f, 1.f}, {0.f, 0.f, -1.f, 0.f}}};
-  const Matrix inverse_projection = {{{1.f / SCALE_X, 0.f, 0.f, 0.f}, {0.f, 1.f / SCALE_Y, 0.f, 0.f}, {0.f, 0.f, 0.f, -1.f}, {-offset[0] / SCALE_X, -offset[1] / SCALE_Y, 1.f, 1.f}}};
+  const Matrix projection = {{{SCALE_X, 0.f, 0.f, 0.f}, {0.f, SCALE_Y, 0.f, 0.f}, {offset[0], offset[1], own.depth_at_infinity, 1.f}, {0.f, 0.f, -own.depth_at_infinity, 0.f}}};
+  const Matrix inverse_projection = {{{1.f / SCALE_X, 0.f, 0.f, 0.f}, {0.f, 1.f / SCALE_Y, 0.f, 0.f}, {0.f, 0.f, 0.f, -1.f / own.depth_at_infinity}, {-offset[0] / SCALE_X, -offset[1] / SCALE_Y, 1.f, 1.f}}};
   const auto multiply = [](const Matrix& a, const Matrix& b) {
     Matrix product = {};
     for (int row = 0; row < 4; ++row) {
@@ -329,7 +334,7 @@ Scene MakeScene(const Shot& shot) {
   put(17, inverse_projection);
   put(21, multiply(inverse_projection, own.to_world));
   camera[100] = 1.f;
-  camera[101] = 13000.f;
+  camera[101] = (shot.far_plane > 0.f) ? shot.far_plane : 13000.f;
   const auto size = [&camera](size_t at, UINT across, UINT down) {
     camera[at] = static_cast<float>(across);
     camera[at + 1] = static_cast<float>(down);
@@ -402,7 +407,7 @@ Pass MakePass(const Scene& scene, bool half_size) {
   const UINT by = half_size ? 2 : 1;
   pass.reflection = MakeSurface(width / by, height / by, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET);
   pass.parameters = MakeSurface(width / by, height / by, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET);
-  pass.view = {(scene.shot.view[0] + by - 1) / by, (scene.shot.view[1] + by - 1) / by};
+  pass.view = {scene.shot.view[0] / by, scene.shot.view[1] / by};  // rounded down, as the game's viewport is (anti_aliasing.hpp ScaledLength)
   // The recorded frame's b2 (as test/tw_water_guides).
   pass.constants = Constants(std::array<float, 24>{0.f, 1.f, 20.f, 0.f, 0.4f, 1.f, 0.9f, 1.f, 0.1f, 0.996f, 0.99f, 0.f,
                                                    2.f, 5.f, 0.06f, 0.f, 0.5f, 0.5f, 28672.f, -28672.f, half_size ? 0.5f : 1.f, 0.f, 0.f, 0.f});

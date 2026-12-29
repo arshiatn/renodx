@@ -16,10 +16,11 @@ cbuffer scene : register(b1)
   uint2 g_size;                   // the view
   float g_roughness;
   uint g_water;                   // 1: every surface is water
+  float g_depth_at_infinity;      // the projection's _m22: 1 without a far plane
 }
 
 RWTexture2D<float4> t_rw_normal : register(u0);  // x 0.5 + 0.5, the gloss
-RWTexture2D<float> t_rw_depth : register(u1);    // 1 - 1 / view z
+RWTexture2D<float> t_rw_depth : register(u1);    // (1 - 1 / view z) x g_depth_at_infinity
 RWTexture2D<float4> t_rw_light : register(u2);   // the pixel's own number + 1, 1
 RWTexture2D<float4> t_rw_material : register(u3);
 RWTexture2D<uint> t_rw_octahedral : register(u4);
@@ -79,7 +80,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
   {
     nearest = TraceScene(eye, direction);
   }
-  if (nearest.id == ID_SKY) return;
+  const float depth = (1.f - 1.f / nearest.t) * g_depth_at_infinity;
+  if (nearest.id == ID_SKY || depth > 1.f) return;
   // The octahedral map in 2 x 16 bits [Cigolle et al. 2014], and what it reads back as: both shaders get that normal.
   float2 square = nearest.normal.xy / dot(abs(nearest.normal), 1.f);
   if (nearest.normal.z < 0.f) square = (1.f - abs(square.yx)) * SignOf(square);
@@ -92,7 +94,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // the stored one, worked back from it (the roughnesses here are under 1 - 0.04045).
   const float gloss = pow((1.f - g_roughness + 0.055f) / 1.055f, 2.4f);
   t_rw_normal[pixel] = float4(normal * 0.5f + 0.5f, gloss);
-  t_rw_depth[pixel] = 1.f - 1.f / nearest.t;
+  t_rw_depth[pixel] = depth;
   t_rw_octahedral[pixel] = packed.x | (packed.y << 16);
   t_rw_roughness[pixel] = float2(g_water ? 0.0300061f : (1.f - (1.055f * pow(gloss, 1.f / 2.4f) - 0.055f)), 0.f);
   t_rw_stencil[pixel] = uint2(0u, 1u);
