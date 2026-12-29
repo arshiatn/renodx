@@ -1202,7 +1202,7 @@ int main(int argc, char** argv) {
     const std::string cache_call = "CacheRead(position, normal, records[record_index].z >> 16, ray_length, cone, SharcDemodulation(colour), light_there)";
     const std::string lookup = "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, record_flags, 0.f, demodulation), light_there, false);\n";
     const std::string take = "    if (known) radiance += throughput * light_there;\n";
-    const std::string sky_call = "if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;";
+    const std::string sky_call = "if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky * WATER_LEFT(vertex == 0u, origin, direction, ray.TMax);";
     const std::string whole = "    if (known && (sharc_flags & SHARC_WHOLE_LIGHT) != 0u) break;\n";
     const std::string later_rays = "ray.TMax = (vertex == 0u) ? range : SHARC_RAY_LENGTH;";
     const Changes coin = {{own_call, "1.f"}, {cache_call, std::format("(light_there = 1.f, Random(uint4(seed, frame, 4050u + vertex)) < {}f)", G)}};
@@ -1247,7 +1247,7 @@ int main(int argc, char** argv) {
     coin_fault("a cached hit not lit fresh", {{whole, "    if (known) break;\n"}}, {.bounces = 0});
     const std::string boost = "(roulette_ended ? 1.f : roulette_boost)";
     coin_fault("the boost on the cached light", {{take, "    if (known) radiance += throughput * " + boost + " * light_there;\n"}}, {.first_colour = 0.1f});
-    coin_fault("the boost on the sky", {{"radiance += sky;", "radiance += sky * " + boost + ";"}}, {.first_colour = 0.1f});
+    coin_fault("the boost on the sky", {{"radiance += sky * WATER_LEFT(", "radiance += sky * " + boost + " * WATER_LEFT("}}, {.first_colour = 0.1f});
     coin_fault("the first ray's sky counted beside the game's", {{sky_call, "radiance += throughput * KeptShade();"}}, {.ambient = false});
     {
       const Changes dark = {{own_call, "0.f"}, {cache_call, "false"}};
