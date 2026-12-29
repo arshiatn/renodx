@@ -2891,7 +2891,8 @@ int main(int argc, char** argv) {
         double left = arm.through;
         if (arm.shares && kind != PLAIN) {
           const auto [before, behind] = shine_leaves((size_t{row} * WIDTH) + ((size_t{pixel} % columns) * STEP) + (STEP / 2));
-          left = ((1.0 - truth[2]) * before) + (truth[2] * behind);
+          const double passes = ((shiny_surface[(size_t{row} * WIDTH) + ((size_t{pixel} % columns) * STEP) + (STEP / 2)][3] & 0x100u) != 0) ? double{truth[2]} : 0.0;  // cloth's alone
+          left = ((1.0 - passes) * before) + (passes * behind);
         }
         exact[kind] += left * ((arm.open && kind < SKIN) ? ((1.0 - through) * open_sky) + (through * open_to(6)) : double{truth[0]});
         exact_rest[kind] += truth[1];
@@ -3146,7 +3147,7 @@ int main(int argc, char** argv) {
         {"skin's two rules changed for each other", SHARES, 3, L"rt_di_shade.hlsl", "if (skin && wrapped) {", "if (skin && !wrapped) {", " the rest, skin"},
         {"a real torch without what the shine leaves", SHARES, 3, L"rt_di_shade.hlsl", TORCH_SHARE, "", " the rest,"},
         {"a real torch's share on its shine too", SHARES, 3, L"rt_di_shade.hlsl", TORCH_SHARE,
-         "const float3 left_there = DiMatteLeft(id.xy, surface, normalize(light_sample.position - surface.position), true); matte *= left_there; shine *= left_there;", " the rest,"},
+         "{ const float3 left_there = DiMatteLeft(id.xy, surface, normalize(light_sample.position - surface.position), true); matte *= left_there; shine *= left_there; }", " the rest,"},
         {"the share on the lamp of the game's look", SHARES, 3, L"rt_di_shade.hlsl", GAME_LAMP,
          "light = DiLight(surface.texel, surface.position, torch, light_sample.position) * DiMatteLeft(id.xy, surface, normalize(light_sample.position - surface.position), true) * reaching;", " the rest,"},
         {"the mark left out", SHARES, 3, L"rt_di_shade.hlsl", SKY_MARK, "0.f);", " marks;"},
