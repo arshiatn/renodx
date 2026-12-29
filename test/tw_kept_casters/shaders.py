@@ -33,6 +33,8 @@ BUILDS = [
     ("PLACE_HALF_KEY", "rt_place", "rt_place.cs_6_5.hlsl", "return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;", "return uint2(key ^ (key >> 15), 0u) | 1u;"),
     # off: the "moved" rule deaf to six of its nine cells.
     ("PLACE_MOVED_MISSED", "rt_place", "rt_place.cs_6_5.hlsl", "if (InTable(MovedKey(", "if (x == 1 && InTable(MovedKey("),
+    # sway: a draw's trees_sway bit not heard.
+    ("PLACE_SWAY_UNHEARD", "rt_place", "rt_place.cs_6_5.hlsl", "|| (job.w & PLACE_SWAYS_WHOLE) != 0u", "|| false"),
     # off: rt_place as it was before the row (BASE).
     ("PLACE_BEFORE", "rt_place", "rt_place.cs_6_5.hlsl", None, None),
 ]

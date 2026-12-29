@@ -19,8 +19,8 @@
 // instances (swaying leaves, their compact copy traced instead) go in with mask 0 (no ray meets them; grass's: only the
 // short ambient rays, GRASS_STILL_INSTANCE), kept ones shown.
 // Grass outside the view or past Grass Ray Tracing Range (drawn or kept) stays out: GrassInScene. A hidden draw's instance
-// SwayTraced turns down (its swaying copy left out: rt_sway.hlsli) is shown. A draw whose swaying copy found no room does not
-// come here hidden (rt_d3d12.hpp swaying_rows).
+// SwayTraced turns down (its swaying copy left out: rt_sway.hlsli) is shown; none of a
+// draw with PLACE_SWAYS_WHOLE is. A draw whose swaying copy found no room does not come here hidden (rt_d3d12.hpp swaying_rows).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_place.h -Vn RT_PLACE.
 #include "./rt_kept_view.hlsli"
 #include "./rt_sway.hlsli"
@@ -103,6 +103,7 @@ static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (
 static const uint PLACE_THIN = 16u;    // cloth: SOLID_INSTANCE, but the rays ask about it (rt_d3d12.hpp RECORDS_ASKED)
 static const uint PLACE_LISTED = 64u;  // dlaa_bridge.h RT_PLACE_LISTED: each once in its list, asked for no other at its place
 static const uint PLACE_OMMS_OFF = 128u;  // its BLAS was built so that an instance may leave its micromaps out (rt_d3d12.hpp Mesh::omms_off)
+static const uint PLACE_SWAYS_WHOLE = 256u;  // with PLACE_HIDDEN: no swaying copy of it is left out (Swaying Trees at Any Distance)
 // In `sway_flags` beside rt_sway.hlsli's (dlaa_bridge.h RT_ONE_AT_A_PLACE): a kept instance goes where the frame placed another mesh.
 static const uint PLACE_ONE_AT_A_PLACE = 4u;
 // And dlaa_bridge.h RT_SCENE_OWN_MOTION: a kept instance judged by its own mesh's motion and its box.
@@ -424,7 +425,8 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   const uint flags = INSTANCE_CULL_DISABLE
                      | (((job.w & PLACE_FOLIAGE) != 0u) ? 0u : ((job.w & PLACE_THIN) != 0u) ? INSTANCE_FORCE_NON_OPAQUE : INSTANCE_FORCE_OPAQUE);
   const bool hidden = (job.w & PLACE_HIDDEN) != 0u
-                      && ((sway_flags & SWAY_CUT) == 0u || SwayTraced(position, view_projection[0], view_projection[1], view_projection[3], sway_range, sway_flags));
+                      && ((sway_flags & SWAY_CUT) == 0u || (job.w & PLACE_SWAYS_WHOLE) != 0u
+                          || SwayTraced(position, view_projection[0], view_projection[1], view_projection[3], sway_range, sway_flags));
   const uint mask = hidden                          ? (((job.w & PLACE_GRASS) != 0u) ? GRASS_STILL_INSTANCE : 0u)
                     : ((job.w & PLACE_GRASS) != 0u)  ? GRASS_INSTANCE
                     : ((job.w & PLACE_CUT_OUT) != 0u) ? CUT_OUT_INSTANCE

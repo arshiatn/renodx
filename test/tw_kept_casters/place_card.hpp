@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -276,7 +277,7 @@ class Card {
 
   // A frame: its draws, its camera. What the scene holds after it: Scene().
   void Frame(ID3D12PipelineState* kernel, uint32_t frame, std::span<const Draw> draws, const View* view, uint32_t recent_frames, uint32_t flags,
-             const std::map<uint32_t, uint32_t>& bits = {}) {
+             const std::map<uint32_t, uint32_t>& bits = {}, float sway_range = 0.f) {
     std::vector<uint64_t> table = table_;
     for (const auto& [record, more] : bits) table[record] |= more;
     uint32_t instances = 0;
@@ -305,7 +306,7 @@ class Card {
     list_->SetComputeRootShaderResourceView(7, boxes_->GetGPUVirtualAddress());
     constexpr View NONE;
     list_->SetComputeRoot32BitConstants(9, 16, (view != nullptr ? *view : NONE).rows.data(), 0);
-    const std::array<uint32_t, 4> sway = {flags, 0, ENTRIES, 0};
+    const std::array<uint32_t, 4> sway = {flags, std::bit_cast<uint32_t>(sway_range), ENTRIES, 0};
     list_->SetComputeRoot32BitConstants(9, 4, sway.data(), 16);
     for (const auto& [mode, threads] : {std::pair{0u, CAPACITY}, std::pair{1u, instances + CAPACITY}, std::pair{2u, instances + CAPACITY}, std::pair{3u, instances + CAPACITY}}) {
       const std::array<uint32_t, 8> constants = {mode | 16u, std::max(jobs, 1u), instances, 0, frame, CAPACITY, recent_frames, RECORDS};

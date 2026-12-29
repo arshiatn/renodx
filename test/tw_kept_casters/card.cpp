@@ -34,6 +34,9 @@
 //   key  two meshes at two places whose keys have the same first 32 bits (record 333 at 971.24, 83.54, 90.41 m, 2988 at 363.85,
 //        91.32, -368.84 m): both are placed, in the frame that draws them and kept after it. Faults: the first half alone asked;
 //        rt_place as it was with one half.
+//   sway Swaying Shadows Range 50 m, Off-Screen Sway off, a tree and a grass draw with swaying copies at 30 and 90 m (the tree also 30 m
+//        deep, 39 m outside the picture): the tree's and the grass's placed copies hidden at 30 m alone; with the trees' bit every tree
+//        hidden, the grass as before. Fault: the bit not heard.
 //   off  2,400 random frames without the row: the same list, byte for byte, as rt_place made before the row (shaders.py BASE),
 //        with the key's first half alone; with the whole key too, but for the objects BASE lost to that half: none of their mesh
 //        drawn within a cell of them, and one drawn elsewhere whose cell has the same first half, in the frame that lost them. (The whole key came after this
@@ -75,6 +78,7 @@
 #include "place_no_far.h"
 #include "place_once_without.h"
 #include "place_rest_without.h"
+#include "place_sway_unheard.h"
 #include "place_turned.h"
 #include "place_world.h"
 
@@ -542,6 +546,35 @@ int main() {
   const size_t boxless_behind = without_box(place.Get(), -60.0);
   const size_t boxless_fault = without_box(card.Pipeline(PLACE_NO_BOX).Get(), 30.0);
   Bar("nobox", boxless_seen == 0 && boxless_behind == 1, boxless_fault == 1, std::format("{} left in view, {} of 1 behind the camera; {} in view when never in view", boxless_seen, boxless_behind, boxless_fault));
+
+  // sway: the masks of the placed copies, near, far and beside the picture.
+  const auto sway_masks = [&](ID3D12PipelineState* kernel, bool whole_trees) {
+    constexpr uint32_t FOLIAGE = 1;
+    constexpr uint32_t HIDDEN = 2;
+    constexpr uint32_t GRASS = 4;
+    constexpr uint32_t SWAYS_WHOLE = 256;
+    constexpr uint32_t CUT_IN_VIEW = 3;
+    const Mesh tree = {.record = 5, .box = engine.box};
+    const Mesh grass = {.record = 6, .box = engine.box};
+    start({tree, grass});
+    const std::vector<Draw> draws = {
+        {.mesh = &tree, .places = {Place(0.0, 0.0, 15.0), Place(0.0, 0.0, 75.0), Place(60.0, 0.0, 15.0)}, .job_flags = FOLIAGE | HIDDEN | (whole_trees ? SWAYS_WHOLE : 0u)},
+        {.mesh = &grass, .places = {Place(3.0, 0.0, 15.0), Place(3.0, 0.0, 75.0)}, .job_flags = FOLIAGE | HIDDEN | GRASS}};
+    card.Frame(kernel, 1000, draws, &ahead, FOREVER, CUT_IN_VIEW, {}, 50.f);
+    std::map<std::array<float, 2>, uint32_t> masks;  // by x and z
+    for (const Desc& desc : card.Scene()) masks[{desc.rows[3], desc.rows[11]}] = desc.id_and_mask >> 24;
+    return masks;
+  };
+  using Masks = std::map<std::array<float, 2>, uint32_t>;
+  constexpr uint32_t LEAF_SHOWN = 0x04;
+  constexpr uint32_t GRASS_SHOWN = 0x08;
+  constexpr uint32_t GRASS_STILL = 0x20;
+  const Masks by_range = {{{0.f, 15.f}, 0u}, {{0.f, 75.f}, LEAF_SHOWN}, {{60.f, 15.f}, LEAF_SHOWN}, {{3.f, 15.f}, GRASS_STILL}, {{3.f, 75.f}, GRASS_SHOWN}};
+  const Masks trees_whole = {{{0.f, 15.f}, 0u}, {{0.f, 75.f}, 0u}, {{60.f, 15.f}, 0u}, {{3.f, 15.f}, GRASS_STILL}, {{3.f, 75.f}, GRASS_SHOWN}};
+  const bool sway_by_range = sway_masks(place.Get(), false) == by_range;
+  const bool sway_whole = sway_masks(place.Get(), true) == trees_whole;
+  Bar("sway", sway_by_range && sway_whole, sway_masks(card.Pipeline(PLACE_SWAY_UNHEARD).Get(), true) != trees_whole,
+      std::format("by the range {}, trees at any distance {}", sway_by_range ? "right" : "WRONG", sway_whole ? "right" : "WRONG"));
 
   // off: the same random scenes and frames for each shader; where each scene's records were built.
   std::vector<std::vector<Rows>> builds(61, std::vector<Rows>(41));

@@ -13,6 +13,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <map>
@@ -143,7 +144,7 @@ int main() {
   }
 #endif
   config.clear();
-  Start();
+  const auto* const fresh = Start();
   for (const Row& row : rows) {
     check(stands(0, row.key, row.now), std::string(row.key) + ", a new player: the default");
   }
@@ -158,6 +159,21 @@ int main() {
   bool leaves_preset = false;
   for (const auto& [key, value] : page::RAYS_PRESET) leaves_preset = leaves_preset || (std::string(key) == "RayTracedLeafLight" && value == LEAVES_PRESET);
   check(stands(0, "RayTracedLeafLight", LEAVES) && leaves_preset, "RayTracedLeafLight: its default and the RT/PT preset's value");
+  // Swaying Trees at Any Distance: the 64-bit Attila's alone, one value for a new player and the RT/PT preset.
+  const auto trees_preset = std::ranges::find(page::RAYS_PRESET, std::string("RayTracedTreeSway"), &page::Values::value_type::first);
+#if defined(TRACED_GI_FORM)
+  check(stands(0, "RayTracedTreeSway", page::TREES_SWAY_DEFAULT) && trees_preset != page::RAYS_PRESET.end() && trees_preset->second == page::TREES_SWAY_DEFAULT
+            && fresh->trees_sway == page::TREES_SWAY_DEFAULT,
+        "RayTracedTreeSway, a new player and the preset: one value");
+  save(0, "RayTracedTreeSway", 1.f - page::TREES_SWAY_DEFAULT);
+  const auto* const other = Start();
+  check(stands(0, "RayTracedTreeSway", 1.f - page::TREES_SWAY_DEFAULT)
+            && twattila::rt_scene::SettingsOf(*other, {}, 1.f).trees_sway == (page::TREES_SWAY_DEFAULT == 0.f),
+        "RayTracedTreeSway, the player's own: stays and reaches the rays");
+#else
+  check(settings::FindSetting("RayTracedTreeSway") == nullptr && trees_preset == page::RAYS_PRESET.end() && !twattila::rt_scene::SettingsOf(*fresh, {}, 1.f).trees_sway,
+        "RayTracedTreeSway: not in the other games");
+#endif
   std::printf(failures == 0 ? "RELEASED ROWS: ALL PASSED\n" : "RELEASED ROWS: %d FAILED\n", failures);
   return failures;
 }
