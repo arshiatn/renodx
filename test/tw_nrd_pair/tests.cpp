@@ -19,8 +19,10 @@
 //   had happened (`ran` false, `denoised` on), with another heap and root signature on the list, as the helper's: the packed
 //   light, the bar as above. Three slots on one list; the paths' 100 times, more than a slot has tables. The torches alone at
 //   Strength 0, without a bounce, into R11G11B10; the paths alone without a light texture.
+// - parts_matte, parts_shine: the torches alone in their two parts (rt_nrd_finish.hlsl NRD_FINISH_PARTS, dlaa_bridge.h RT_DI_PARTS), after a Run that
+//   refused: the matte light without the material's colour, the shine with it, each in its R11G11B10 texture; the bar as above.
 // - outside each rect and in the sky: as rt_nrd_finish.hlsl says, in the same rows.
-// tests.exe <finish_pair.cso>
+// tests.exe <finish_pair.cso> <finish_parts.cso>
 // On the graphics card only, never WARP.
 #include <windows.h>
 
@@ -81,8 +83,8 @@ int main(int argc, char** argv) {
   _dup2(_fileno(stdout), _fileno(stderr));
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
   _set_error_mode(_OUT_TO_STDERR);
-  if (argc < 2) {
-    std::printf("usage: tests.exe <finish_pair.cso>\n");
+  if (argc < 3) {
+    std::printf("usage: tests.exe <finish_pair.cso> <finish_parts.cso>\n");
     return 2;
   }
 #define CHECK(x)                                       \
@@ -95,7 +97,9 @@ int main(int argc, char** argv) {
 
   std::ifstream file(argv[1], std::ios::binary);
   const std::vector<char> finish_code{std::istreambuf_iterator<char>(file), {}};
-  CHECK(!finish_code.empty());
+  std::ifstream parts_file(argv[2], std::ios::binary);
+  const std::vector<char> parts_code{std::istreambuf_iterator<char>(parts_file), {}};
+  CHECK(!finish_code.empty() && !parts_code.empty());
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   CHECK(adapter != nullptr);
   ComPtr<ID3D12Debug> debug;
@@ -213,6 +217,7 @@ int main(int argc, char** argv) {
   std::vector<float> view_z(PIXELS);
   std::vector<uint32_t> normals(PIXELS, 512u | (512u << 10) | (256u << 20));  // toward the camera, roughness 0.5 [NV: NRD.hlsli, R10G10B10A2]
   std::vector<std::array<uint32_t, 4>> surfaces(PIXELS, SURFACE);
+  for (size_t index = 0; index < PIXELS; index += 29) surfaces[index][3] = 0u;  // no light model: the torches' light is 0 there
   std::vector<Half4> bounce_before(PIXELS);
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) {
@@ -278,6 +283,7 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> bounce, light;
     std::vector<Half4> bounce_now, light_now;
     std::vector<uint32_t> light_small;
+    enum : uint8_t { WHOLE, MATTE_PART, SHINE_PART } holds = WHOLE;  // what `light` gets
   };
   constexpr uint32_t ALWAYS = PAIR_GUIDES | PAIR_ADD | PAIR_PACK;
   const auto prepared = [&](const char* name, uint32_t flags, float strength, Finish* finish) {
@@ -322,6 +328,8 @@ int main(int argc, char** argv) {
   // What the light and the bounce of `finish` hold where the matte light is `matte` and the shine `shine`.
   const auto torch_light = [](const Finish& finish, size_t channel, float matte, float shine) {
     const auto texel = [](size_t word, size_t byte) { return static_cast<float>((SURFACE[word] >> (byte * 8)) & 255u) / 255.f; };
+    if (finish.holds == Finish::MATTE_PART) return matte;
+    if (finish.holds == Finish::SHINE_PART) matte = 0.f;
     const float matte_colour = texel(1, channel) * texel(1, channel) * (1.f - texel(1, 3));
     return (shine * std::max(0.01f, texel(1, 3) * texel(2, channel))) + (((finish.flags & PAIR_PATHS) == 0) ? matte * matte_colour : 0.f);
   };
@@ -333,11 +341,12 @@ int main(int argc, char** argv) {
       const bool in_rect = index % WIDTH < RECT_WIDTH && index / WIDTH < RECT_HEIGHT;
       const bool wall = view_z[index] < 1.0e7f;
       if (finish.light) {
+        const bool lit = wall && surfaces[index][3] != 0u;
         const std::array<float, 3> found = light_at(finish, index);
         for (size_t channel = 0; channel < 3; ++channel) {
-          const float expected = wall ? torch_light(finish, channel, MATTE[channel] * shares[0][index], SHINE[channel] * shares[1][index]) : (in_rect ? 0.f : BEFORE);
+          const float expected = lit ? torch_light(finish, channel, MATTE[channel] * shares[0][index], SHINE[channel] * shares[1][index]) : (in_rect ? 0.f : BEFORE);
           const float step = HalfStep(expected) * ((finish.light_small.empty()) ? 1.f : ((channel == 2) ? 32.f : 16.f));
-          const float packing = wall ? 4.f * torch_light(finish, channel, HalfStep(MATTE[0] * shares[0][index]), HalfStep(SHINE[1] * shares[1][index])) : 0.f;
+          const float packing = lit ? 4.f * torch_light(finish, channel, HalfStep(MATTE[0] * shares[0][index]), HalfStep(SHINE[1] * shares[1][index])) : 0.f;
           light_wrong += (std::abs(found[channel] - expected) <= (in_rect ? step + packing : 0.f)) ? 0 : 1;
         }
       }
@@ -476,7 +485,9 @@ int main(int argc, char** argv) {
           const Finish& finish = (form == 0) ? run_packed : run_denoised;
           const std::array<float, 3> light = light_at(finish, index);
           for (size_t channel = 0; channel < 3; ++channel) {
-            spreads[form][0].Add(light[channel] / torch_light(finish, channel, MATTE[channel], SHINE[channel]));
+            if (surfaces[index][3] != 0u) {
+              spreads[form][0].Add(light[channel] / torch_light(finish, channel, MATTE[channel], SHINE[channel]));
+            }
             spreads[form][1].Add(XMConvertHalfToFloat(finish.bounce_now[index][channel]) * finish.strength / MATTE[channel]);
           }
         }
@@ -508,6 +519,23 @@ int main(int argc, char** argv) {
   for (Finish& finish : refused) {
     CHECK(read(&finish));
     judge_packed(finish);
+  }
+  {
+    std::array<Finish, 2> parts;
+    CHECK(prepared("parts_matte", PAIR_TORCHES | PAIR_R11G11B10, 0.f, parts.data()) && prepared("parts_shine", PAIR_TORCHES | PAIR_R11G11B10, 0.f, &parts[1])
+          && new_light() && denoiser.MakePartsFinish(parts_code.data(), parts_code.size()) && execute());
+    parts[0].holds = Finish::MATTE_PART;
+    parts[1].holds = Finish::SHINE_PART;
+    other_on_list();
+    const bool ran = denoiser.Run(list.Get(), 1, not_rigid, {}, {}, FRAMES + 2, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false);
+    CHECK(!ran);
+    denoiser.FinishPair(list.Get(), 1, ran, true, surface_texture.Get(), positions_texture.Get(), POSITIONS_VIEW, parts[0].light.Get(), parts[1].light.Get(),
+                        DXGI_FORMAT_R11G11B10_FLOAT, RECT_WIDTH, RECT_HEIGHT, 0.f, parts[0].flags, true);
+    if (!execute()) return 1;
+    for (Finish& finish : parts) {
+      CHECK(read(&finish));
+      judge_packed(finish);
+    }
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return (failures == 0) ? 0 : 1;

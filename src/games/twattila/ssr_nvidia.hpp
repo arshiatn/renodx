@@ -571,6 +571,12 @@ inline bool HitsAsked() {
   return internal::runtime.drawing && internal::runtime.measures;
 }
 
+// Between the two: the filtered sky bound for this draw; null: none.
+inline ID3D11ShaderResourceView* SkyOfDraw() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.drawing ? internal::runtime.sky_view.Get() : nullptr;
+}
+
 // After it (its flags are the rays' unbind's): the rivers' waves off, the game's targets back and, with `hit_distance_target` (R16F, the inputs' size,
 // its top-left render size) and Ray Reconstruction's `roughness` guide, its specular hit distance. `keep_rays`: the target
 // holds the ray-traced reflections' distances of this frame. True: it was written.

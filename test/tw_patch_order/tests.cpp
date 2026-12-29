@@ -9,8 +9,11 @@
 //    Rome II and Warhammer, takes each of its waters.
 // 3. Attila: Fog Strength (fog_layers.hpp) is the first of all; it is in exactly its 606 shaders, in their last code too, and in the dark copies that
 //    the shadows' patch keeps of them (WholeLight). Every patch behind it takes the same shaders with the same counts as without it.
+//    The 241 solid things that are drawn late also have their surface in the dark copy (surface_export.hpp): the fog's share they keep is copied behind the
+//    strength's last instruction, once, and nowhere ahead of it (R-3372).
 // Must fail in every game (Attila: behind Fog Strength): the render scale's row looked up by the patched bytes' hash (run.ps1 builds that form as `old`).
-// Must fail in Attila: Fog Strength registered last (`twattila-fog_last`), and its code not handed on by the game's hash (run.ps1's `unnamed`).
+// Must fail in Attila: Fog Strength registered last (`twattila-fog_last`), its code not handed on by the game's hash (run.ps1's `unnamed`), the
+// strength behind that copy of the share (`kept_ahead`), and the surface asked of the patched bytes in place of the game's (`by_patched`).
 // The last bytes of every shader go to a file: run.ps1 compares the two builds' (Attila: the three battle rivers that have
 // Fog Strength and a row of the render scale; the other games: those rows and those waters alone).
 // tests.exe <game's folder name>[-no_fog | -fog_last] <file for the bytes' hashes> <folder of .cso files>... (Attila: `twattila-no_fog` first, its
@@ -20,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -39,6 +43,7 @@
 #include "src/games/twattila/forward_shadows.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/screen_space_shadows.hpp"
+#include "src/games/twattila/surface_export.hpp"
 #include "src/games/twattila/view_share.hpp"
 #include "src/games/twattila/water_effects.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -87,6 +92,37 @@ constexpr std::array<Bar, 7> BARS = {{
     {.game = "twpharaohdynasties", .rows = 12, .reads = 12},
 }};
 
+// `code` copies the fog's share behind the strength's last instruction (the movc that reads its constant), once, and nowhere shortly ahead of it.
+static bool KeepsShareBehindStrength(std::span<const uint8_t> code) {
+  namespace dxbc = twattila::dxbc;
+  const auto tokens = dxbc::Read(code).tokens;
+  size_t temps = 0;
+  size_t strengthened = 0;
+  std::array<size_t, 2> copies = {};  // ahead, behind
+  dxbc::Operand share;
+  for (const bool looking : {true, false}) {
+    for (size_t at = dxbc::internal::FirstInstruction(tokens, &temps); at < tokens.size(); at += dxbc::Length(tokens, at)) {
+      const uint32_t opcode = tokens[at] & 0x7FF;
+      if (opcode != dxbc::OP_MOVC && opcode != dxbc::OP_MOV) continue;
+      const size_t end = at + dxbc::Length(tokens, at);
+      dxbc::Operand to;
+      dxbc::Operand from;
+      dxbc::ParseOperand(tokens, dxbc::internal::FirstOperand(tokens, at), end, &to);
+      dxbc::ParseOperand(tokens, to.at + to.length, end, &from);
+      if (looking) {
+        if (opcode == dxbc::OP_MOVC && from.type == 8 && from.index[0] == fog_layers::SLOT) {  // 8: a constant buffer
+          strengthened = at;
+          share = to;
+        }
+      } else if (opcode == dxbc::OP_MOV && strengthened != 0 && at + 64 > strengthened && to.type == dxbc::internal::OPERAND_TEMP && from.type == dxbc::internal::OPERAND_TEMP
+                 && from.index[0] == share.index[0] && (from.select & 3) == static_cast<uint32_t>(std::countr_zero(share.select & 0xF))) {
+        ++copies[at > strengthened ? 1 : 0];
+      }
+    }
+  }
+  return copies == std::array<size_t, 2>{0, 1};
+}
+
 int main(int argc, char** argv) {
   if (argc < 4) return 2;
   const std::string_view asked = argv[1];
@@ -98,6 +134,12 @@ int main(int argc, char** argv) {
     return 2;
   }
   game->install();
+  std::vector<uint32_t> solids;  // Attila's that are drawn late with their surface
+  if (name == "twattila") {
+    SetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", "1");
+    solids = twattila::surface_export::Shaders();
+    shadows::KeepWholeLight(solids);
+  }
   // Attila's Fog Strength: as the add-on has it, left out, or registered behind all others.
   const bool has_fog = name == "twattila";
   const bool without_fog = asked == "twattila-no_fog";
@@ -130,6 +172,7 @@ int main(int argc, char** argv) {
   mock::Device device;
   std::vector<std::string> takes;  // Attila's: what the patches behind Fog Strength took
   uint32_t fogged = 0;
+  uint32_t shares = 0;
   if (has_fog && !without_fog) {
     const auto& callbacks = renodx::utils::pipeline::internal::shared.data->on_create_callbacks;
     if (std::begin(callbacks) == std::end(callbacks) || *std::begin(callbacks) != fog_layers::internal::OnCreatePipeline) fail(0, "Fog Strength is not the first patch");
@@ -166,6 +209,13 @@ int main(int argc, char** argv) {
       // A code that has the strength has a constant buffer at its slot, and takes no second one.
       if (ours && !fog_layers::Patch({static_cast<const uint8_t*>(desc.code), desc.code_size}).empty()) fail(hash, "lost Fog Strength behind the later patches");
       if (ours && !twin.empty() && !fog_layers::Patch(twin).empty()) fail(hash, "has a dark copy without Fog Strength");
+      if (ours && std::ranges::find(solids, hash) != solids.end()) {
+        if (KeepsShareBehindStrength(twin)) {
+          ++shares;
+        } else {
+          fail(hash, "has a dark copy without the fog's share behind Fog Strength");
+        }
+      }
     }
     // 1.
     const auto row = rows.find(hash);
@@ -226,7 +276,10 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("%zu pixel shaders, %u patched\n", files.size(), patched);
-  if (has_fog) count("shaders with Fog Strength", fogged, without_fog ? 0 : 606);
+  if (has_fog) {
+    count("shaders with Fog Strength", fogged, without_fog ? 0 : 606);
+    count("dark copies that keep the fog's share behind it", shares, without_fog ? 0 : 241);
+  }
   count("shaders with a region row that the shadows patch", patched_rows, bar->rows);
   count("their region reads", region_reads, bar->reads);
   count("waters taken by Water Caustics", waters, bar->waters);

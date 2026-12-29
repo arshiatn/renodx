@@ -85,7 +85,14 @@ namespace twattila::dlaa_bridge {
 // helper would leave it out in the frames whose mirrors it paints, and the picture would change with them: refused.
 // v110 (no bytes, R-2522): with real torches (RT_LIGHT_REAL) the store of torch light holds their whole light, from the light cells. An older
 // helper would leave it dark: refused.
-constexpr uint32_t VERSION = 110;
+// v111 (R-3372): the bounced light on the solid late surfaces, its two textures in and one out, at the block's end (rt_late_material).
+// v112 (no bytes, R-3372): a late request may ask that light also where Ray Reconstruction does not run, and gets it with a denoiser of its
+// own behind it. An older helper would answer with the noise as it is: refused.
+// v113 (R-3372): the traced reflection on the solid late surfaces, at the block's end (rt_late_reflection).
+// v114 (R-3372): the path-traced torches on them, at the block's end (rt_late_torches).
+// v115 (no bytes, R-3372): a DI request may ask the torches' light in its two parts (RT_DI_PARTS). An older helper would answer with the sum,
+// which the addon's draw then reads as parts: refused.
+constexpr uint32_t VERSION = 115;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -101,6 +108,10 @@ constexpr uint32_t ADDED_CORNERS_VERSION = 105;  // its own landing's number; a 
 constexpr uint32_t RT_FOG_MARCH_VERSION = 90;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_REFLECTION_LIMIT_VERSION = 106;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RR_LAST_GUIDES_VERSION = 96;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_LATE_BOUNCE_VERSION = 111;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_LATE_REFLECTION_VERSION = 113;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_LATE_TORCHES_VERSION = 114;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_TORCH_PARTS_VERSION = 115;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -258,6 +269,12 @@ constexpr uint32_t RT_DI_TORCH_QUALITY_SHIFT = 16;
 // Torch Lists, two bits beside RT_DI_LIGHTS (as those, no version of their own): how many torches each tile of the screen keeps for NEE-AT,
 // which picks where RTXDI's passes do not; 0 Low, 1 High, 2 Ultra (rt_neeat_host.hpp NEEAT_LIST_SIZES).
 constexpr uint32_t RT_DI_TORCH_LISTS_SHIFT = 19;
+// The torches' light in two parts, a DI request's (RT_TORCH_PARTS_VERSION; R-3372): rt_di_light[0] the matte light without the material's colour,
+// rt_di_light[1] the shine with its own, both light models in each, in place of a texture for each model; the matte light x the pixel's matte
+// colour (tw_point_light.hlsli TwPointLightMatteColour) + the shine = the light those have without it. What is half see-through borrows the
+// two apart [NV: RTX Remix a437ee8 composite_alpha_blend.comp.slang:52-70]. Under RT_DI_NRD too where the torches are cleaned alone; not
+// with RT_DI_BEFORE_BOUNCE, whose Light Bounce takes the matte light (the bit does nothing there).
+constexpr uint32_t RT_DI_PARTS = 2097152;
 constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
 // NVIDIA's fog march (v90, a trace request's, with RT_FOG_SHADOWS; dlaa_helper/rt_fog_march.hlsl): the helper marches the fog into
 // Shared::rt_fog_march and answers RT_DI_OK_VOLUME. Until RT_VOLUME_ANSWER_FRAMES requests in a row have run it, and in any request it
@@ -1611,6 +1628,29 @@ struct Shared {
   // SMOOTH_EDGES_VERSION, the addon's: Smooth Shadow Edges, RT_SMOOTH_EDGES_*.
   uint32_t rt_smooth_edges = 0;
   uint32_t rt_smooth_edges_end = 0;  // the block ends on 8 bytes
+  // RT_LATE_BOUNCE_VERSION: the light that bounces onto the solid late surfaces, by the paths of the same frame's Light Bounce request
+  // started from them. All three of the late textures' size, or 0: none. The add-on's draws write the first two (surface_export.hpp
+  // Target, read by forward_surface.hlsli), and the add-on clears the third before each request that asks. Raw where that Light Bounce
+  // request had RT_PATH_RECONSTRUCTED, else through a REBLUR of that layer's own (v112); no answer while there is no room for it.
+  uint64_t rt_late_material = 0;  // R32G32B32A32_UINT
+  uint64_t rt_late_drawn = 0;     // R32G32B32A32_UINT, xy written
+  uint64_t rt_late_bounce = 0;    // R16G16B16A16_FLOAT: rgb as rt_bounce's, w 1: traced in this request (0: no answer)
+  uint32_t rt_late_bounced = 0;   // this late request asks it (RT_LATE_SOLID's alone)
+  uint32_t rt_late_bounce_fill = 0;
+  // RT_LATE_REFLECTION_VERSION: the light their gloss reflects, by the rays of the same frame's reflections request started from them;
+  // that request's REFLECT_WHOLE with RT_REFLECTIONS_RAW alone, the noise as Ray Reconstruction takes it. In the late textures' size, or
+  // 0: none, and the add-on clears it before each request that asks.
+  // R16G16B16A16_FLOAT: rgb the light with the surface's Fresnel in it, without the fog in front; w the distance the reflected light
+  // came from (RR_SKY_HIT_DISTANCE: the sky), below 0: traced and no ray left the surface, 0: no answer.
+  uint64_t rt_late_reflection = 0;
+  uint32_t rt_late_reflected = 0;  // this late request asks it (RT_LATE_SOLID's alone)
+  uint32_t rt_late_reflection_fill = 0;
+  // RT_LATE_TORCHES_VERSION: the torches' light on them, by the lights and the settings of the same frame's DI request (RT_DI_LIGHTS, without
+  // RT_DI_NRD), the noise as Ray Reconstruction takes it. In the late textures' size, or 0: none, and the add-on clears it before each
+  // request that asks.
+  uint64_t rt_late_torches = 0;   // R16G16B16A16_FLOAT: rgb the light, matte and shine together as rt_di_light's sum; w 1: worked out, 0: no answer
+  uint32_t rt_late_torched = 0;   // this late request asks it (RT_LATE_SOLID's alone)
+  uint32_t rt_late_torches_fill = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1687,7 +1727,7 @@ constexpr uint32_t RT_SMOOTH_EDGES_VALUE = 3;
 constexpr uint32_t RT_SMOOTH_EDGES_CORNERS_ALONE = 4;  // the materials came for their corners alone, without textures: no hit reads them
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
-constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
+constexpr uint32_t RT_LATE_SOLID = 1;  // what fades (R-2321)
 constexpr uint32_t RT_LATE_LAYERS = 2;
 constexpr uint32_t RT_NO_CORNERS = 0xFFFFFFFFu;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
@@ -1696,7 +1736,10 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 107) return sizeof(Shared);
+  if (version >= 114) return sizeof(Shared);  // RT_LATE_TORCHES_VERSION's; v115: no bytes
+  if (version >= RT_LATE_REFLECTION_VERSION) return offsetof(Shared, rt_late_torches);
+  if (version >= RT_LATE_BOUNCE_VERSION) return offsetof(Shared, rt_late_reflection);  // v112: no bytes
+  if (version >= 107) return offsetof(Shared, rt_late_material);  // v109: no bytes
   if (version >= 105) return offsetof(Shared, rt_smooth_edges);
   if (version >= 100) return offsetof(Shared, rt_added_count);
   if (version >= 96) return offsetof(Shared, fg_hud_alpha);
@@ -1829,7 +1872,13 @@ static_assert(SharedBytes(100) == offsetof(Shared, fg_hud_alpha_end) + sizeof(ui
               "v105 starts right after v100's block in both builds");
 static_assert(SharedBytes(105) == offsetof(Shared, rt_added_corners) + sizeof(Shared::rt_added_corners),
               "v107 starts right after v105's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_smooth_edges_end) + sizeof(uint32_t),
+static_assert(SharedBytes(107) == offsetof(Shared, rt_smooth_edges_end) + sizeof(uint32_t),
+              "v111 starts right after v107's block in both builds");
+static_assert(SharedBytes(RT_LATE_BOUNCE_VERSION) == offsetof(Shared, rt_late_bounce_fill) + sizeof(uint32_t),
+              "v113 starts right after v111's block in both builds");
+static_assert(SharedBytes(RT_LATE_REFLECTION_VERSION) == offsetof(Shared, rt_late_reflection_fill) + sizeof(uint32_t),
+              "v114 starts right after v113's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_late_torches_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

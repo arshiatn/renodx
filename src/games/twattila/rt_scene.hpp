@@ -1952,6 +1952,56 @@ inline ComPtr<ID3D11ShaderResourceView> MakeOnes(ID3D11Device* device) {
   return view;
 }
 
+// Six float3 registers from `ambient_cube` on.
+constexpr UINT AMBIENT_CUBE_BYTES = 96;
+// The game's lighting constants with `bytes` of them from `offset` on at 0: a copy made once a frame. Null: not made. Under the lock.
+inline ID3D11Buffer* LightingWithout(ID3D11DeviceContext* native, ID3D11Buffer* game_lighting, UINT offset, UINT bytes, DeviceObjects::LightingCopy* copy) {
+  auto& objects = runtime.objects;
+  if (game_lighting == nullptr || !objects.device) return nullptr;
+  D3D11_BUFFER_DESC desc = {};
+  game_lighting->GetDesc(&desc);
+  if (desc.ByteWidth < offset + bytes) return nullptr;
+  if (copy->bytes != desc.ByteWidth) {
+    *copy = {};
+    const D3D11_BUFFER_DESC constants = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_BUFFER_DESC changed = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    if (FAILED(objects.device->CreateBuffer(&constants, nullptr, copy->constants.GetAddressOf()))
+        || FAILED(objects.device->CreateBuffer(&changed, nullptr, copy->changed.GetAddressOf()))) {
+      return nullptr;
+    }
+    copy->bytes = desc.ByteWidth;
+  }
+  if (!objects.lighting_zeros) {
+    constexpr std::array<float, AMBIENT_CUBE_BYTES / 4> ZEROS = {};
+    const D3D11_BUFFER_DESC zeros = {.ByteWidth = AMBIENT_CUBE_BYTES, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = ZEROS.data()};
+    if (FAILED(objects.device->CreateBuffer(&zeros, &data, objects.lighting_zeros.GetAddressOf()))) return nullptr;
+  }
+  if (copy->frame != runtime.frame || copy->source.Get() != game_lighting) {
+    native->CopyResource(copy->changed.Get(), game_lighting);
+    const D3D11_BOX zeros = {.left = 0, .top = 0, .front = 0, .right = bytes, .bottom = 1, .back = 1};
+    native->CopySubresourceRegion(copy->changed.Get(), 0, offset, 0, 0, objects.lighting_zeros.Get(), 0, &zeros);
+    native->CopyResource(copy->constants.Get(), copy->changed.Get());
+    copy->frame = runtime.frame;
+    copy->source = game_lighting;
+    // A copy made of this one holds the numbers before.
+    for (DeviceObjects::LightingCopy* const further : {&objects.no_ambient_cube, &objects.no_environment}) {
+      if (further->source.Get() == copy->constants.Get()) further->source.Reset();
+    }
+  }
+  return copy->constants.Get();
+}
+
+// Without its ambient cube.
+inline ID3D11Buffer* WithoutAmbientCube(ID3D11DeviceContext* native, ID3D11Buffer* game_lighting) {
+  return LightingWithout(native, game_lighting, ambient_cube * 4, AMBIENT_CUBE_BYTES, &runtime.objects.no_ambient_cube);
+}
+
+// Without its environment's reflection: Attila's `g_apply_environment_specular`, the first number, at 0.
+inline ID3D11Buffer* WithoutEnvironment(ID3D11DeviceContext* native, ID3D11Buffer* game_lighting) {
+  return LightingWithout(native, game_lighting, 0, sizeof(uint32_t), &runtime.objects.no_environment);
+}
+
 // objects.ambient_off made once; false: not made. Under the lock.
 inline bool MakeOpenAmbient() {
   auto& objects = runtime.objects;
@@ -2005,33 +2055,9 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
   }
   ComPtr<ID3D11Buffer> game_lighting;
   native->PSGetConstantBuffers(draw.lighting_slot, 1, game_lighting.GetAddressOf());
-  if (!game_lighting) return {};
-  D3D11_BUFFER_DESC desc = {};
-  game_lighting->GetDesc(&desc);
-  constexpr UINT CUBE_BYTES = 96;  // six float3 registers
-  const UINT cube_offset = internal::ambient_cube * 4;
-  if (desc.ByteWidth < cube_offset + CUBE_BYTES) return {};
-  if (objects.ambient_lighting_bytes != desc.ByteWidth) {
-    objects.ambient_lighting.Reset();
-    objects.ambient_lighting_bytes = 0;
-    const D3D11_BUFFER_DESC copy = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    if (FAILED(objects.device->CreateBuffer(&copy, nullptr, objects.ambient_lighting.GetAddressOf()))) return {};
-    objects.ambient_lighting_bytes = desc.ByteWidth;
-  }
-  if (!objects.no_ambient) {
-    constexpr std::array<float, CUBE_BYTES / 4> ZEROS = {};
-    const D3D11_BUFFER_DESC zeros = {.ByteWidth = CUBE_BYTES, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = ZEROS.data()};
-    if (FAILED(objects.device->CreateBuffer(&zeros, &data, objects.no_ambient.GetAddressOf()))) return {};
-  }
-  if (runtime.ambient_off_frame != runtime.frame || runtime.ambient_off_source != game_lighting) {
-    native->CopyResource(objects.ambient_lighting.Get(), game_lighting.Get());
-    const D3D11_BOX cube = {.left = 0, .top = 0, .front = 0, .right = CUBE_BYTES, .bottom = 1, .back = 1};
-    native->CopySubresourceRegion(objects.ambient_lighting.Get(), 0, cube_offset, 0, 0, objects.no_ambient.Get(), 0, &cube);
-    runtime.ambient_off_frame = runtime.frame;
-    runtime.ambient_off_source = game_lighting;
-  }
-  native->PSSetConstantBuffers(draw.lighting_slot, 1, objects.ambient_lighting.GetAddressOf());
+  ID3D11Buffer* const no_cube = internal::WithoutAmbientCube(native, game_lighting.Get());
+  if (no_cube == nullptr) return {};
+  native->PSSetConstantBuffers(draw.lighting_slot, 1, &no_cube);
   runtime.ambient_game_lighting = std::move(game_lighting);
   runtime.ambient_slot = draw.lighting_slot;
   return {.finalize_callback = [](Context& post, const void*) {

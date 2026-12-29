@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <format>
+#include <string>
 
 #include "./bound_slots.hpp"
 
@@ -90,5 +92,26 @@ class OutputsOff {
   UINT count_ = 0;
   UINT uav_slots_ = 0;
 };
+
+// The first target, its blending and the depth's writing of the draw whose state is bound, for a line in the log.
+inline std::string OutputState(ID3D11DeviceContext* native) {
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
+  Microsoft::WRL::ComPtr<ID3D11BlendState> blend;
+  Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_state;
+  std::array<float, 4> blend_factor = {};
+  UINT mask_or_reference = 0;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &mask_or_reference);
+  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &mask_or_reference);
+  D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
+  D3D11_BLEND_DESC blend_desc = {};
+  D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
+  if (target) target->GetDesc(&target_desc);
+  if (blend) blend->GetDesc(&blend_desc);
+  if (depth_state) depth_state->GetDesc(&depth_desc);
+  return std::format("target format {}, {}, depth {}", static_cast<int>(target_desc.Format),
+                     (blend_desc.RenderTarget[0].BlendEnable != FALSE ? std::format("blended {}/{}/{}", static_cast<int>(blend_desc.RenderTarget[0].SrcBlend), static_cast<int>(blend_desc.RenderTarget[0].DestBlend), static_cast<int>(blend_desc.RenderTarget[0].BlendOp)) : "not blended"),
+                     (depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL ? "written" : "not written"));
+}
 
 }  // namespace twattila

@@ -6,7 +6,8 @@
 // 3. The helper's ray tracing started again (R-330): the status line is due again; CONTROL: not after an idle release.
 // 4. The lock order (N2): the sun draw asks the rays' mask without the screen-space shadows' lock, and the ambient draw
 //    waits for that lock without the rays' (before: each held its own and took the other's), then binds its lighting
-//    without the ambient cube.
+//    without the ambient cube. And that lighting's copies (rt_scene.hpp LightingWithout): without the cube, without the environment's
+//    reflection, without both, each number else the game's own, whichever buffer comes in one frame; CONTROL: the one is not the other.
 // 5. A cut-out texture let go (N12): a new texture at its address is not cut out (before: it was); CONTROL: the noted one
 //    is, and not after a loading screen.
 // 6. The rows (N4, NR5, N3 of the joined review): Sprite Soldier and Far Tree Shadows on by default where tested, their
@@ -3009,17 +3010,57 @@ int main(int argc, char** argv) {
     }
     ComPtr<ID3D11Buffer> bound_lighting;
     immediate->PSGetConstantBuffers(sun_draw.lighting_slot, 1, &bound_lighting);
-    const bool cube_out = bound_lighting && bound_lighting != lighting && bound_lighting == runtime.objects.ambient_lighting;
+    const bool cube_out = bound_lighting && bound_lighting != lighting && bound_lighting == runtime.objects.no_ambient_cube.constants;
     std::printf("4 the other module asked without the own lock: %d by the sun draw, %d by the ambient draw (it waited %d, the cube out after it %d)\n",
                 free_at_rays ? 1 : 0, free_at_shadows ? 1 : 0, waited ? 1 : 0, cube_out ? 1 : 0);
     CHECK(free_at_rays && free_at_shadows && waited && cube_out);
+    {
+      std::array<float, 48> numbers = {};  // Attila's lighting_VS_PS: the environment's number first, the cube from the ninth on
+      for (size_t at = 0; at < numbers.size(); ++at) numbers[at] = 1.f + static_cast<float>(at);
+      const D3D11_BUFFER_DESC numbers_desc = {.ByteWidth = sizeof(numbers), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_BUFFER_DESC read_desc = {.ByteWidth = sizeof(numbers), .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = numbers.data()};
+      ComPtr<ID3D11Buffer> game;
+      ComPtr<ID3D11Buffer> read;
+      CHECK(SUCCEEDED(device->CreateBuffer(&numbers_desc, &data, &game)) && SUCCEEDED(device->CreateBuffer(&read_desc, nullptr, &read)));
+      const auto left_out = [&](ID3D11Buffer* buffer, bool environment, bool cube) {
+        if (buffer == nullptr) return false;
+        std::array<float, 48> wanted = numbers;
+        if (environment) wanted[0] = 0.f;
+        if (cube) std::fill_n(wanted.begin() + 8, 24, 0.f);
+        immediate->CopyResource(read.Get(), buffer);
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(immediate->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        const bool same = std::memcmp(mapped.pData, wanted.data(), sizeof(wanted)) == 0;
+        immediate->Unmap(read.Get(), 0);
+        return same;
+      };
+      const std::unique_lock lock(runtime.mutex);
+      const UINT cube_before = std::exchange(core::internal::ambient_cube, 8u);
+      ID3D11Buffer* const no_cube = core::internal::WithoutAmbientCube(immediate.Get(), game.Get());
+      const bool cube_alone = left_out(no_cube, false, true) && !left_out(no_cube, true, false);
+      const bool environment_alone = left_out(core::internal::WithoutEnvironment(immediate.Get(), game.Get()), true, false);
+      const bool both = left_out(core::internal::WithoutEnvironment(immediate.Get(), no_cube), true, true);
+      // Another lighting buffer of the game's in the same frame, without both: the second copy is made of the first one again.
+      for (float& number : numbers) number += 100.f;
+      ComPtr<ID3D11Buffer> other_game;
+      CHECK(SUCCEEDED(device->CreateBuffer(&numbers_desc, &data, &other_game)));
+      const bool both_of_other = left_out(core::internal::WithoutEnvironment(immediate.Get(), core::internal::WithoutAmbientCube(immediate.Get(), other_game.Get())), true, true);
+      for (float& number : numbers) number -= 100.f;
+      const bool alone_again = left_out(core::internal::WithoutEnvironment(immediate.Get(), game.Get()), true, false);
+      core::internal::ambient_cube = cube_before;
+      runtime.objects.no_environment.source.Reset();
+      std::printf("4 the lighting without the cube %d, without the environment %d, without both %d, another buffer without both %d, the first buffer again %d, the game's as it was %d\n",
+                  cube_alone ? 1 : 0, environment_alone ? 1 : 0, both ? 1 : 0, both_of_other ? 1 : 0, alone_again ? 1 : 0, left_out(game.Get(), false, false) ? 1 : 0);
+      CHECK(cube_alone && environment_alone && both && both_of_other && alone_again && left_out(game.Get(), false, false));
+    }
     sss::internal::extra_occlusion = nullptr;
     draw.callback_data = nullptr;
     immediate->ClearState();
     const std::unique_lock lock(runtime.mutex);
     runtime.paths_replace = false;
     runtime.ambient_game_lighting.Reset();
-    runtime.ambient_off_source.Reset();
+    runtime.objects.no_ambient_cube.source.Reset();
   }
 
   // 5. The shadow pass's cut-out textures.

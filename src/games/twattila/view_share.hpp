@@ -1219,6 +1219,16 @@ inline void Repatched(const void* patched, const void* code, uint32_t hash) {
   internal::runtime.repatched.insert_or_assign(code, hash);
 }
 
+// `code`, a build of our own of the game's pixel shader `hash`, with this module's patch for that shader: for one that a draw binds in place of the
+// game's, whose pipeline has cb12 bound for it (OnCommand). Empty: nothing in it to patch.
+inline std::vector<uint8_t> PatchBuild(std::span<const uint8_t> code, uint32_t hash) {
+  const std::shared_lock lock(internal::runtime.mutex);
+  const auto region = internal::runtime.region_reads.find(hash);
+  return internal::Patch(code, internal::Reflect(code, dxbc::Read(code), internal::runtime.whole_textures, internal::runtime.target_sizes),
+                         (region != internal::runtime.region_reads.end() ? region->second.region_slots : 0), internal::runtime.viewport_chains)
+      .code;
+}
+
 // A game shader (by its hash) that reads render-space textures at the display's size: those slots' reads take the
 // frame's render share (patched as the game creates it). Before the game creates its shaders (the addon's start).
 struct RegionRead {

@@ -358,6 +358,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(PROBE_NEIGHBOUR)
   // A pixel, in the picture or past its edge.
   probe_out[id.x] = float4(RAB_ClampSamplePositionIntoView(int2(first.xy), false), 0.f, 0.f);
+#elif defined(PROBE_PLACE)
+  // (a surface's distance, what its kept start holds beside the offset).
+  probe_out[id.x] = AtDrawnPlace(float4(0.f, 0.f, 0.f, f16tof32(f32tof16(first.y))), float4(0.f, 0.f, 0.f, first.x)) ? 1.f : 0.f;
 #elif defined(PROBE_BIAS_RAY)
   // The current and the previous surface's ray origins; the light 0's centre.
   SceneRayFlags();

@@ -126,9 +126,10 @@ float3 DiRayStart(uint2 pixel, float4 position, float4 start_place, float3 norma
   if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
   return f16tof32(f32tof16(start - position.xyz));
 }
-// di_origin's w where the draw gave the pixel's triangle: the kept start is the drawn place, and every ray, the sky's too, takes its step from there
-// (rt_scene.hlsli RayStart), as the paths' do. Elsewhere w is DiSkyStep's. The greatest half float: no step reaches it.
-static const float DRAWN_PLACE = 65504.f;
+// Whether the draw gave the pixel's triangle: the kept start is the drawn place then, and every ray, the sky's too, takes its step from there
+// (rt_scene.hlsli RayStart), as the paths' do. di_origin's w says so by the distance with its sign turned [OURS OP-685: one half float for both facts;
+// a late surface's neighbour asks the distance]. DiSkyStep's can be below 0 too, but is a quarter of a pixel or 3 mm and a thousandth of the distance.
+bool AtDrawnPlace(float4 kept_start, float4 position) { return kept_start.w < -0.5f * position.w; }
 // How far off the place of a pixel without one its rays toward the sky start: along its shading normal, below 0 toward the camera, 0 on the traced ground
 // (DiSkyStart). The start of the paths' first rays (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface), for either brings the first surface's sky
 // and must meet the same things [NV: one start a surface, for its direct light's rays and its paths': RTXPT RtxdiApplicationBridge.hlsli:298-311 with
@@ -339,6 +340,16 @@ bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #endif
 }
+#if defined(DI_CONSERVATIVE) && defined(LATE_SURFACE)
+// The other builds' exact ray, for the one program that reuses picks and lights with them too (rt_late_torches.hlsl) [NV: RTXDI FullSample
+// RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37 the reuse's ray, :82 the last one].
+bool DiVisibleExact(float3 origin, float3 light_point) {
+  const float3 to_light = light_point - origin;
+  const float light_distance = length(to_light);
+  if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+}
+#endif
 
 #if defined(SMOKE_READ)
 // The share of a torch's light that the smoke between it and `origin` leaves. The torch's final ray pays for what is half clear,

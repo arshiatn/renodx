@@ -8,6 +8,8 @@
 // light's centre, visibility 1, SSAO 1), summed, stored into the DI texture of the pixel's model with
 // rt_di_shade.hlsl DiStore's rounding. The world position rebuilt from the depth plane as the game's point-light
 // shaders do (shaders/pointlight00, with view_share's render share). u2: the lights with a non-zero term per pixel.
+// `in_parts` (dlaa_bridge.h RT_DI_PARTS): the light in its two parts, both models in each texture, as rt_di_shade.hlsl DiStoreParts.
+#define TW_POINT_LIGHT_PARTS
 #include "../../src/games/twattila/tw_point_light.hlsli"
 
 cbuffer camera_VS_PS : register(b0) {
@@ -31,10 +33,21 @@ cbuffer probe : register(b4) {
   float4 colours[8];  // rgb
 }
 
+cbuffer request : register(b5) {
+  uint in_parts;
+}
+
 Texture2D<uint4> light_surface : register(t0);
 Texture2D<float> depth : register(t1);
 RWTexture2D<float3> di_light_slm : register(u0);
 RWTexture2D<float3> di_light_skin : register(u1);
+float3 Stored(float3 light) {
+  // rt_di_shade.hlsl DiStore: half the R11G11B10 ULP at the value's binade added first (6 / 6 / 5 mantissa bits).
+  const float3 kept = (all(isfinite(light)) ? min(light, 65504.f) : 0.f);
+  const float3 binade = exp2(floor(log2(max(kept, exp2(-14.f)))));
+  return kept + 0.5f * binade * exp2(-float3(6.f, 6.f, 5.f));
+}
+
 // The lights that add a non-zero term at the pixel (W3's per-pixel bar: n + 2 ulp, design 5.3).
 RWTexture2D<uint> light_counts : register(u2);
 
@@ -53,18 +66,18 @@ void main(uint3 id : SV_DispatchThreadID) {
                                   depth.Load(int3(id.xy, 0)), 1.f),
                            inv_view_projection);
   surface.position = world.xyz / world.w;
-  float3 light = 0.f;
+  float3 light = 0.f, matte_light = 0.f, shine_light = 0.f;
   uint count = 0u;
   for (uint index = 0u; index < light_count; ++index) {
-    const float3 term = TwPointLight(surface, lights[index], colours[index].rgb, false, camera_position, diffuse_scale, 1.f, false);
+    float3 matte, shine;
+    const float3 term = TwPointLight(surface, lights[index], colours[index].rgb, false, camera_position, diffuse_scale, 1.f, false, matte, shine);
     light += term;
+    matte_light += matte;
+    shine_light += shine;
     count += any(term != 0.f) ? 1u : 0u;
   }
   light_counts[id.xy] = count;
-  // rt_di_shade.hlsl DiStore: half the R11G11B10 ULP at the value's binade added first (6 / 6 / 5 mantissa bits).
-  const float3 kept = (all(isfinite(light)) ? min(light, 65504.f) : 0.f);
-  const float3 binade = exp2(floor(log2(max(kept, exp2(-14.f)))));
-  const float3 stored = kept + 0.5f * binade * exp2(-float3(6.f, 6.f, 5.f));
-  di_light_slm[id.xy] = (surface.model == TW_POINT_LIGHT_SLM) ? stored : 0.f;
-  di_light_skin[id.xy] = (surface.model == TW_POINT_LIGHT_SKIN) ? stored : 0.f;
+  const float3 stored = Stored(light);
+  di_light_slm[id.xy] = (in_parts != 0u) ? Stored(matte_light) : ((surface.model == TW_POINT_LIGHT_SLM) ? stored : 0.f);
+  di_light_skin[id.xy] = (in_parts != 0u) ? Stored(shine_light) : ((surface.model == TW_POINT_LIGHT_SKIN) ? stored : 0.f);
 }

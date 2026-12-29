@@ -206,6 +206,9 @@
 //    toward a high one alone brings the ray past the sheet): the memory asks the front alone; the rays start in front whichever
 //    side the sun is on (the cloth's filter is taken twice); the share left out of the alpha. (NVIDIA room: Khronos DiffuseTransmissionTest, Teacup and Plant looked at, they
 //    hold the same split; none hands a share to another program's sun draw.)
+// 48. What a kept start holds beside its offset (R-3372, rt_di_surface.hlsli AtDrawnPlace) at 64 distances of 0.1 m to 10 km: the distance with its sign
+//    turned is a drawn place; the distance itself and the sky's step off it, along the normal or, below 0, toward the camera, are none. Mutant: the sign alone.
+//    (NVIDIA room: none, one function of ours over numbers.)
 // 35. The drawn triangle (R-2725, rt_scene.hlsli DrawnFace) over a wall of one sheet 400 m before the eye (a ray leaves 6 mm off it), 3 frames with their history:
 //    its G-buffer normal 60 degrees off toward a torch 5 m to that side, 1 m behind the wall: no light at any pixel, 1 m before it: today's within 1 %, in
 //    RTXDI's passes and in rt_lights' bits. A plant's card (which no torch's ray meets), its normal 70 degrees off: the torch behind it gives no shine and
@@ -2749,7 +2752,7 @@ int main(int argc, char** argv) {
         {"the start by the light's side alone", CLOTH_TURNED, EVERY_PASS, BRIDGE, "if (side * dot(surface.normal, start - surface.position) >= 0.f) return start;", "if (side >= 0.f) return start;"},
         {"the sky behind cloth from as far off as the torches", CLOTH_LOW_CARDS, EVERY_PASS, BRIDGE, "(sky ? distance(start, surface.position) : SurfaceOffset(surface.depth))", "SurfaceOffset(surface.depth)"},
         {"cloth without a memory: the front's sky, whole", CLOTH, 3, L"rt_di_shade.hlsl", "< surface.transmittance) normal", "< 0.f) normal"},
-        {"a drawn place kept as a 1", DRAWN, 0, L"rt_di_initial.hlsl", "at_place ? DRAWN_PLACE : sky_step", "at_place ? 1.f : sky_step"},
+        {"a drawn place kept as a 1", DRAWN, 0, L"rt_di_initial.hlsl", "at_place ? -position.w : (", "at_place ? 1.f : ("},
         {"the sheet seen from behind as it is", DRAWN, 3, L"rt_di_shade.hlsl", "if (!surface.face.plant) normal = NrdNormal(", "if (false) normal = NrdNormal("},
         {"a solid's rule on cloth", CLOTH_DRAWN, EVERY_PASS, L"rt_scene.hlsli", "if (through > 0.f && dot(normal, direction) < 0.f) face.normal = -face.normal;", ""},
         {"a whole sphere's density in the sample", BRIGHT_MAP, EVERY_PASS, BRIDGE, "light_sample.solid_angle_pdf = SKY_TEXEL_DENSITY;", "light_sample.solid_angle_pdf = 0.0795774715f;"},
@@ -6141,6 +6144,34 @@ int main(int argc, char** argv) {
       failures += part33 ? 0 : 1;
     }
 
+    // 48. The drawn place's mark.
+    {
+      std::vector<Float4> asked;
+      for (uint32_t step = 0; step < 64; ++step) {
+        const float distance = 0.1f * std::pow(1.0e5f, static_cast<float>(step) / 63.f);
+        const float sky_step = 0.0029994224f + (distance * 0.001f);  // rt_scene.hlsli SurfaceOffset
+        for (const float kept : {-distance, distance, sky_step, -sky_step}) {
+          asked.push_back({distance, kept, 0.f, 0.f});
+          asked.push_back({});
+        }
+      }
+      const auto judge = [&](const Shader& shader, uint32_t* wrong) {
+        std::vector<Float4> found;
+        if (!probe(shader, asked, RECONSTRUCTED, &found)) return false;
+        for (size_t at = 0; at < found.size(); ++at) *wrong += (found[at][0] == ((at % 4 == 0) ? 1.f : 0.f)) ? 0 : 1;
+        return true;
+      };
+      const Shader place = probe_shader({L"PROBE_PLACE"});
+      uint32_t wrong = 0;
+      uint32_t wrong_by_sign = 0;
+      CHECK(judge(place, &wrong));
+      CHECK(judge(with_mutant(place, L"rt_di_surface.hlsli", "kept_start.w < -0.5f * position.w", "kept_start.w < 0.f"), &wrong_by_sign));
+      const bool part48 = wrong == 0 && wrong_by_sign == 64;
+      std::printf("%s 48 a drawn place told by its kept start: %u of %zu wrong; mutant (by the sign alone): %u (must be the 64 with the sky's step toward the camera)\n",
+                  part48 ? "PASS" : "FAIL", wrong, asked.size() / 2, wrong_by_sign);
+      failures += part48 ? 0 : 1;
+    }
+
     // 35. The drawn triangle: the picture is the wall (or the card) level under the eye, the places from the eye.
     {
       using namespace twattila::dlaa_helper;
@@ -6521,7 +6552,7 @@ int main(int argc, char** argv) {
       Steps shining;
       Steps unmarked;
       CHECK(planted({3, 4}, L"rt_di_shade.hlsl", "surface.face.plant && UnderTriangle(surface.face, light_sample.position - surface.origin)", "false", {}, &shining));
-      CHECK(planted({0}, L"rt_di_initial.hlsl", "at_place ? DRAWN_PLACE : sky_step", "sky_step", {}, &unmarked));
+      CHECK(planted({0}, L"rt_di_initial.hlsl", "at_place ? -position.w : (((di_flags & DI_SKY) != 0u) ? sky_step : position.w)", "((di_flags & DI_SKY) != 0u) ? sky_step : position.w", {}, &unmarked));
       for (const uint32_t kind : {0u, 8u}) {
         View card = {.around = nothing.tlas.Get(), .height = 1.f, .face = plant_face, .last_face = plant_face, .kind = kind};
         View card_today = {.around = nothing.tlas.Get(), .height = 1.f, .kind = kind};
@@ -6834,7 +6865,8 @@ int main(int argc, char** argv) {
 
   // 23. Its own surfaces, lights and lists; nothing runs after it.
   {
-    CHECK(build_script.find("@('rt_di_shade', 'PATH_DI DI_PAIR', 'rt_di_shade_pair', 'RT_DI_SHADE_PAIR')") != std::string::npos);
+    CHECK(build_script.find("@('rt_di_shade', 'PATH_DI DI_PAIR', 'rt_di_shade_pair', 'RT_DI_SHADE_PAIR')") != std::string::npos
+          && build_script.find("@('rt_di_shade', 'PATH_DI DI_PARTS', 'rt_di_shade_parts', 'RT_DI_SHADE_PARTS')") != std::string::npos);
     std::mt19937 draw(2412);
     std::vector<std::array<uint32_t, 4>> mixed(surface.size());
     for (auto& texel : mixed) {
@@ -6937,6 +6969,34 @@ int main(int argc, char** argv) {
       }
       return true;
     };
+    // The same light's two parts as the addon gets them (DI_PARTS, dlaa_bridge.h RT_DI_PARTS): matte x the matte colour + shine is `slm` or `skin`
+    // within a step; black surfaces, whose sum shows no matte light, have it all the same.
+    const auto judge_parts = [&](const Shader& shader, bool right_wanted, const char* what) {
+      std::array<Pass, 1> pass;
+      if (!make_pass(shader, &pass[0]) || !prepare(pass, false, PAIR_FRAME, DI_NO_TEMPORAL) || !dispatch(&pass[0])) return false;
+      const std::array<std::vector<uint8_t>, 2> handed = {read_texture(light_textures[0].Get(), 8), read_texture(light_textures[1].Get(), 8)};
+      size_t lit = 0, apart = 0, black = 0;
+      for (size_t pixel = 0; pixel < mixed.size(); ++pixel) {
+        const auto channel = [&](uint32_t word, uint32_t byte) { return static_cast<double>((mixed[pixel][word] >> (byte * 8)) & 0xFFu) / 255.0; };
+        const uint32_t model = mixed[pixel][3];
+        for (uint32_t rgb = 0; rgb < 3; ++rgb) {
+          const double whole = half((model == 3) ? skin : slm, (pixel * 4) + rgb);
+          const double matte = half(handed[0], (pixel * 4) + rgb);
+          const double matte_colour = (model == 3) ? channel(1, rgb) : (channel(1, rgb) * channel(1, rgb) * (1.0 - channel(1, 3)));
+          lit += (whole > 0.0) ? 1 : 0;
+          black += (matte > 0.0 && channel(1, rgb) == 0.0) ? 1 : 0;
+          const double step = std::exp2(std::floor(std::log2(std::max(whole, std::exp2(-14.0)))) - ((rgb == 2) ? 5.0 : 6.0));
+          apart += (std::abs((matte * matte_colour) + half(handed[1], (pixel * 4) + rgb) - whole) <= step) ? 0 : 1;
+        }
+      }
+      const bool right = lit > 1000000 && apart == 0 && black > 1000;
+      std::printf("%s 23 %s: %zu of %zu lit values off by over a step, %zu black ones with matte light\n", right == right_wanted ? "PASS" : "FAIL", what, apart, lit, black);
+      failures += right == right_wanted ? 0 : 1;
+      return true;
+    };
+    const Shader parts_shader = {.file = L"rt_di_shade.hlsl", .defines = {L"PATH_DI", L"DI_PARTS"}};
+    CHECK(judge_parts(parts_shader, true, "the light in two parts for the addon"));
+    CHECK(judge_parts(with_mutant(parts_shader, L"rt_di_shade.hlsl", "DiStoreParts(id.xy, matte, shine);", "DiStoreParts(id.xy, shine, matte);"), false, "mutant (the addon's two parts exchanged; must fail)"));
     const Shader pair_shader = {.file = L"rt_di_shade.hlsl", .defines = {L"PATH_DI", L"DI_PAIR"}};
     {
       std::array<Pass, 1> pass;
@@ -6996,6 +7056,8 @@ int main(int argc, char** argv) {
       std::printf("%s 23 %s: %s\n", right ? "PASS" : "FAIL", without ? "mutant (real torches, the parts without the fog; must fail)" : "real torches in the battle fog", text(found).c_str());
       failures += right ? 0 : 1;
     }
+    CHECK(judge_parts(parts_shader, true, "real torches' light in two parts for the addon"));
+    CHECK(judge_parts(with_mutant(parts_shader, L"rt_di_shade.hlsl", "        shine *= reaching;", ""), false, "mutant (the addon's shine without the weight and the fog; must fail)"));
     fill(sun_texture.Get(), sun.data(), 16);
     kinds = {};
   }

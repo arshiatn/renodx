@@ -164,10 +164,10 @@ $mutants = @(
   @('PAIR.both_compressed.matte_distance', 'compressed ? paths.w : PairHit(paths.w, depth, 1.f)', 'PairHit(paths.w, depth, 1.f)'),
   @('PAIR.paths_shine_compressed.shine_distance', '? paths_metres : shine.w', '? paths.w : shine.w'),
   @('PAIR.apart.raw_diffuse', 'pair_out_diffuse[pixel] = REBLUR', 'pair_diffuse[pixel] = pair_out_diffuse[pixel] = REBLUR'),
-  @('PAIR_FINISH.torches.torch_light', '* TwPointLightShineColour(surface);', '* (surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? 1.f : surface.channel_3.rgb));', 'rt_nrd_finish.hlsl'),  # F3
+  @('PAIR_FINISH.torches.torch_light', '      light = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * TwPointLightShineColour(surface);', '      light = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * (surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? 1.f : surface.channel_3.rgb));', 'rt_nrd_finish.hlsl'),  # F3
   @('PAIR_FINISH.both.torch_light', 'DiRounded(DiKept(light)', 'DiRounded(DiKept(light * 0.9f)', 'rt_nrd_finish.hlsl'),  # F15
   @('PAIR_FINISH.paths_half.torch_light', '  if (torch_light_written) {', '  {', 'rt_nrd_finish.hlsl'),  # F20
-  @('PAIR_FINISH.both.torch_light', 'if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {', '{', 'rt_nrd_finish.hlsl'),  # F23
+  @('PAIR_FINISH.both.torch_light', "if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {`n      light =", "{`n      light =", 'rt_nrd_finish.hlsl'),  # F23
   @('PAIR_FINISH.paths_four.bounce', 'matte * one_over_strength', 'matte', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.bounce_w', '(before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before', 'before', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.torch_light', 'if ((pair_flags & PAIR_PATHS) == 0u) light +=', 'light +=', 'rt_nrd_finish.hlsl'),

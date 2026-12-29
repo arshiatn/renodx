@@ -1170,13 +1170,22 @@ struct DeviceObjects {
   std::array<float, 4> real_light_row = {};
   light_table::CardTable light_table;  // the whole list's place table (rt_light_table.h)
   ComPtr<ID3D11Buffer> reflection_flags;  // rt_reflection.hlsli's rt_reflection_flags (BindReflections)
-  ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
-  UINT ambient_lighting_bytes = 0;
-  ComPtr<ID3D11Buffer> no_ambient;  // the ambient cube's 96 bytes of zeros
+  // The game's lighting constants with some of them at 0, made once a frame (rt_scene.hpp LightingWithout).
+  struct LightingCopy {
+    ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11Buffer> changed;  // the zeros go in here: a constant buffer takes whole registers alone
+    UINT bytes = 0;
+    uint64_t frame = UINT64_MAX;
+    ComPtr<ID3D11Buffer> source;  // compared only; to the present: Update
+  };
+  LightingCopy no_ambient_cube;  // Path-Traced Ambient: the sun light draws'
+  LightingCopy no_environment;   // what the game draws solid late, where the rays bring its reflection
+  ComPtr<ID3D11Buffer> lighting_zeros;
   ComPtr<ID3D11ShaderResourceView> ambient_off;  // Path-Traced Ambient: a texel of 1 (the patched sun shaders' t51)
   ComPtr<ID3D11ShaderResourceView> surface_depth;  // the reflection pass's depth (the water's in it) as depth
   ID3D11Resource* surface_depth_resource = nullptr;  // held by `surface_depth` (null without it)
   ComPtr<ID3D11ComputeShader> environment_copy_shader;  // Host::environment_copy's, made at its first cube
+  ComPtr<ID3D11ShaderResourceView> environment;          // the reflection pass's cube (late_light.hpp's mix)
   ComPtr<ID3D11ShaderResourceView> environment_faces;    // the sky's cube as six slices (CopySkyCube)
   ID3D11Resource* environment_resource = nullptr;        // held by `environment_faces` (null without it)
   ComPtr<ID3D11ShaderResourceView> fog_sky_faces;        // the cube the game's fog reads as six slices (OnFogDraw)
@@ -2013,6 +2022,7 @@ struct Runtime {
   uint64_t fog_march_frame = UINT64_MAX;    // the frame whose trace counts and asked for the fog march
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
+  float bounce_strength = 0.f;            // what its draw puts it on with (torch_pair::SunDraw::strength)
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
   bool bounced_plain = false;             // it holds no light that the game draws itself in a missed frame: no paths' sky
   bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
@@ -2055,8 +2065,7 @@ struct Runtime {
   // PathsReplaceAmbientNow's answer: taken at the present (Update), turned on by the Light Bounce's trace for the draws
   // after it unless that bounce is held (TraceLightBounce).
   bool paths_replace = false;
-  uint64_t ambient_off_frame = UINT64_MAX;     // Path-Traced Ambient: the frame objects.ambient_lighting was copied in
-  ComPtr<ID3D11Buffer> ambient_off_source;     // from this buffer of the game's (compared only; to the present: Update)
+
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Our AO on the game's ambient (rt_scene.hpp OnMultiBounceDraw): its t51 texel (0, 1) and the device it was asked of. Not in
   // `objects`: it is drawn with no ray row on too.
@@ -2421,6 +2430,33 @@ inline bool ReconstructionExpected(const Settings& settings) {
 // The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing: a set's first traced frame under RR
 // asks no NRD: its sun is hard, its ambient keeps the built-in history.
 inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
+
+// Whether this frame's paths can start once more from the solid things the game draws after them (late_light.hpp): never while the
+// paths' sky and the game's ambient light would both be on them (a held bounce, TraceLightBounce). Raw under Ray Reconstruction, which
+// cleans the finished picture; under every other denoiser the helper gives that layer a REBLUR of its own [NV: RTXPT 303b408
+// Sample.cpp:3598-3633]. Not in the frames in which the one hands over to the other: that denoiser would be made for them alone. Under the lock.
+inline bool LateBounceNow() {
+  const auto& bridge = dlaa_bridge::bridge;
+  return runtime.bounced_frame == runtime.frame && runtime.settings.path_tracing && runtime.path_ambient_on == runtime.paths_replace
+         && (bridge.reconstructing ? !bridge.nrd_ask_bounce : !ReconstructionExpected(runtime.settings));
+}
+
+// Whether this frame's reflections can start once more from the solid things the game draws after them (late_light.hpp): the whole form
+// alone, raw under Ray Reconstruction. Every other denoiser cleans the ground's reflections before the game puts them on, and this layer
+// has none of its own yet: there the things keep the game's environment. Under the lock.
+inline bool LateReflectionNow() {
+  const auto& bridge = dlaa_bridge::bridge;
+  return runtime.settings.reflections && runtime.reflected_frame == runtime.frame && runtime.reflected && runtime.reflect_whole && bridge.reconstructing
+         && !bridge.nrd_ask_reflections && runtime.eye[3] != 0.f;
+}
+
+// Whether this frame's path-traced torches can light the solid things the game draws after them (late_light.hpp): once its DI request went
+// out, raw under Ray Reconstruction. Under NRD the ground's torches share the paths' denoiser and this layer has none for them yet: there
+// the things keep the game's look, which has no torch light on them. Under the lock.
+inline bool LateTorchesNow() {
+  return runtime.di_frame == runtime.frame && runtime.di_requested_frame == runtime.frame && runtime.di_nrd_frame != runtime.frame
+         && dlaa_bridge::bridge.reconstructing;
+}
 
 // The sun's soft shadows at Built-in: SIGMA too, without history (the helper decides, rt_d3d12.hpp), so the trace reads the guides for it.
 // `reconstructed`: Ray Reconstruction denoises the frame.
@@ -8247,6 +8283,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   PublishAmbientReplaced();
   runtime.bounce_scale = scale;
   runtime.bounce_size = {width, height};
+  runtime.bounce_strength = draw.strength;
   if (held != nullptr) {
     *held = hold && (!resolved || from_history);
     if (*held && resolved) {
@@ -8700,7 +8737,9 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         missing = "the game's reflection blurs could not be replaced";
       } else {
         environment_side = internal::CopySkyCube(native, environment);
-        if (environment_side == 0) {
+        if (environment_side != 0) {
+          runtime.objects.environment = environment;
+        } else {
           missing = "the sky's picture could not be copied";
         }
       }
@@ -9204,7 +9243,8 @@ inline void Update(const Settings& settings) {
   // Capture's depth-stencil view read again next frame: none of the game's held past its frame (a resize's old depth goes).
   runtime.depth_seen = {};
   runtime.game_ao.Reset();
-  runtime.ambient_off_source.Reset();
+  runtime.objects.no_ambient_cube.source.Reset();
+  runtime.objects.no_environment.source.Reset();
   runtime.indirect_arguments_buffer.Reset();
   internal::light_frame.store((runtime.frame << 2) | (uint64_t{settings.local_lights} << 1) | uint64_t{settings.local_lights || settings.lights_collected}, std::memory_order_relaxed);
   // The helper started its ray tracing again (a GPU fault or hang removed its device, or a request failed), released its
@@ -10653,7 +10693,6 @@ inline void UninstallScene() {
   internal::runtime.particle_stream = {};
   internal::runtime.depth_seen = {};
   internal::runtime.game_ao.Reset();
-  internal::runtime.ambient_off_source.Reset();
   internal::runtime.ambient_game_lighting.Reset();
   internal::runtime.trace_depth.Reset();
   internal::runtime.sky_cover = {};
@@ -10675,7 +10714,8 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   // Whichever device's view it is (Capture tests the depth before it prepares a device).
   internal::runtime.depth_seen = {};
   internal::runtime.game_ao.Reset();
-  internal::runtime.ambient_off_source.Reset();
+  internal::runtime.objects.no_ambient_cube.source.Reset();
+  internal::runtime.objects.no_environment.source.Reset();
   internal::runtime.trace_depth.Reset();
   if (internal::runtime.sky_cover.device.Get() == native) {
     internal::runtime.sky_cover = {};

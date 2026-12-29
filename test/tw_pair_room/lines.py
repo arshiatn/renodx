@@ -45,7 +45,8 @@ AT_SIZE = "(nrd_bounce_.denoiser && nrd_bounce_.size == std::array{shared.rt_wid
 TAKES = "return (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0\n           || " + AT_SIZE
 STAYS = "pair_.waiting_frame == frame || (nrd_pair_.denoiser && TorchesAskedLately(frame))"
 LATELY = "return pair_.asked_frame != UINT32_MAX && pair_.asked_frame + HISTORY_FRAMES >= frame;"
-RETURNS = "const bool torches_may_return = signal == &nrd_pair_ && (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) == 0 && TorchesAskedLately(frame);"
+RETURNS = "const bool torches_may_return = signal == &nrd_pair_ && TorchesAskedLately(frame);"
+NOT_BY_RR = "((!reconstructed && (late || torches_may_return)) ? HISTORY_FRAMES : NRD_RELEASE_FRAMES)"
 KEPT = " | dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER\n"
 NEVER = "if (!pt_formats_ || pt_set_.NeverMade()"
 MADE = "!pt_set_.pipelines.empty() && (pt_hybrid || !unified_set_.pipelines.empty())"
@@ -53,7 +54,7 @@ TO_COME = "  [[nodiscard]] uint64_t TorchBytesToCome(const dlaa_bridge::Shared& 
 THEIR_LIST = "    bytes += ((lights_all_ && light_maps_) ? 0u : (LIST_BYTES + MAP_BYTES) * 2);\n"
 THEIR_CELLS = "      bytes += (regir_cells_ ? 0u : uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8)\n"
 CELLS_MADE = "return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);"
-MAKING = "&& EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0);"
+MAKING = "&& EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0)"
 BEFORE = "request.di_flags |= dlaa_bridge::RT_DI_NRD | (before_bounce ? dlaa_bridge::RT_DI_BEFORE_BOUNCE : 0u);"
 # What, the file, whether it holds, the fault: a line (or how often it has to be there) and what stands there instead.
 CHECKS = (
@@ -70,7 +71,7 @@ CHECKS = (
     ("and their cells, as large as they are made", SCENE, lambda text: THEIR_CELLS in body(text, TO_COME) and CELLS_MADE in text,
      (THEIR_CELLS, "      bytes += uint64_t{0}\n")),
     ("the torches' request says whether the Light Bounce's light is the pair's too", SCENE, lambda text: MAKING in text,
-     (MAKING, "&& EnsurePair(decided.frame, false);")),
+     (MAKING, "&& EnsurePair(decided.frame, false)")),
     ("that word does not ask who cleans the bounce", CORE, lambda text: BEFORE in text,
      (BEFORE, BEFORE.replace("(before_bounce ?", "((before_bounce && !runtime.settings.ray_regeneration) ?"))),
     ("where it can not be made, a request on its way makes nothing", SCENE, lambda text: NOT_ASKED in text, (NOT_ASKED, "")),
@@ -79,7 +80,7 @@ CHECKS = (
      lambda text: STAYS_OFF in text and "nrd_pair_.failed = false" not in text and text.count("signal->failed = false;") == 1, (STAYS_OFF, "")),
     ("the bounce stays with the pair while its torches may come back", SCENE, lambda text: STAYS in text and LATELY in text,
      (STAYS, "pair_.waiting_frame == frame || (nrd_pair_.denoiser && pair_.asked_frame == frame)")),
-    ("behind that the pair is kept no longer than any signal's denoiser", SCENE, lambda text: RETURNS in text, (RETURNS, "const bool torches_may_return = signal == &nrd_pair_;")),
+    ("behind that the pair is kept no longer than any signal's denoiser", SCENE, lambda text: RETURNS in text and NOT_BY_RR in text, (RETURNS, "const bool torches_may_return = signal == &nrd_pair_;")),
     ("the scene that has to go is asked back, and only then", SCENE,
      lambda text: in_order(body(text, GOES_FIRST), "if (!wait->Waits(frame, room, needed, LastSceneSpare())) return false;", "last_scene_asked_back_frame_ = frame;"),
      (GOES_FIRST + "\n    if (!wait->Waits(frame, room, needed, LastSceneSpare())) return false;\n    last_scene_asked_back_frame_ = frame;\n",

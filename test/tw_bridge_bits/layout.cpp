@@ -50,6 +50,12 @@ static_assert(SharedBytes(FG_HUD_ALPHA_VERSION - 1) == 1183944 && SharedBytes(FG
 static_assert(offsetof(Shared, fg_hud_alpha) == 1183944 && offsetof(Shared, fg_hud_alpha_written) == 1183952);
 static_assert(SharedBytes(ADDED_CORNERS_VERSION - 1) == 1183960 && SharedBytes(ADDED_CORNERS_VERSION) == 1200352);
 static_assert(offsetof(Shared, rt_added_count) == 1183960 && offsetof(Shared, rt_added_corners) == 1183968 && sizeof(RtAddedCorners) == 16);
+static_assert(SharedBytes(RT_LATE_BOUNCE_VERSION - 1) == 1200360 && SharedBytes(RT_LATE_BOUNCE_VERSION) == 1200392);
+static_assert(offsetof(Shared, rt_late_material) == 1200360 && offsetof(Shared, rt_late_bounced) == 1200384);
+static_assert(SharedBytes(112) == 1200392);
+static_assert(SharedBytes(RT_LATE_REFLECTION_VERSION) == 1200408 && offsetof(Shared, rt_late_reflection) == 1200392 && offsetof(Shared, rt_late_reflected) == 1200400);
+static_assert(SharedBytes(RT_TORCH_PARTS_VERSION) == 1200424);
+static_assert(SharedBytes(RT_LATE_TORCHES_VERSION) == 1200424 && offsetof(Shared, rt_late_torches) == 1200408 && offsetof(Shared, rt_late_torched) == 1200416);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

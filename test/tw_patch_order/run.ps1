@@ -69,15 +69,22 @@ if ($Step -ne 'run') {
   # `unnamed`: Fog Strength's code is not handed on by the game's hash.
   $fogLayers = Join-Path $repairRoot 'src\games\twattila\fog_layers.hpp'
   Write-ChangedText $fogLayers (Join-Path $Out 'unnamed_fog_layers.hpp') 'view_share::Repatched(desc->code, after.data(), hash);' ''
+  # `kept_ahead`: Fog Strength behind the surface's copy of the fog's share.
+  Write-ChangedText $fogLayers (Join-Path $Out 'kept_ahead_fog_layers.hpp') '      behind = end;' ("      behind = end;`n      for (size_t next = end, step = 0; step < 2; ++step) {`n" +
+    "        const bool copy = (tokens[next] & 0x7FF) == dxbc::OP_MOV;`n        next += dxbc::Length(tokens, next);`n        if (copy) behind = next;`n      }")
+  # `by_patched`: the surface asked of the bytes with Fog Strength.
+  $shadows = Join-Path $repairRoot 'src\games\twattila\screen_space_shadows.hpp'
+  Write-ChangedText $shadows (Join-Path $Out 'by_patched_screen_space_shadows.hpp') 'const auto games = fog_layers::CodeBefore(code);' 'const auto games = code;'
   if ($Step -eq 'header') { return }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $Out
-  $builds = $(if ($Step -eq 'syntax') { @('new') } else { @('new', 'old', 'unnamed') })
+  $builds = $(if ($Step -eq 'syntax') { @('new') } else { @('new', 'old', 'unnamed', 'kept_ahead', 'by_patched') })
   foreach ($build in $builds) {
     $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
     if ($build -eq 'old') { $flags += Get-OverlayWords $viewShare (Join-Path $Out 'old_view_share.hpp') }
-    if ($build -eq 'unnamed') { $flags += Get-OverlayWords $fogLayers (Join-Path $Out 'unnamed_fog_layers.hpp') }
+    if ($build -in 'unnamed', 'kept_ahead') { $flags += Get-OverlayWords $fogLayers (Join-Path $Out "${build}_fog_layers.hpp") }
+    if ($build -eq 'by_patched') { $flags += Get-OverlayWords $shadows (Join-Path $Out 'by_patched_screen_space_shadows.hpp') }
     $flags += Get-TreePart $Embed
     $flags += "/I$repairRoot", "/I$Out", "/I$Embed", "/I$external\reshade", "/I$external\frozen\include", "/I$external\Detours\include", "/I$external\gtl\include", "$testRoot\tests.cpp"
     if ($Step -eq 'syntax') {
@@ -127,10 +134,11 @@ foreach ($game in $changed.Keys) {
   "$game`: $($bytes['new'].Count) shaders, $differ with other bytes than before (bar $($changed[$game]))"
   if ($bytes['new'].Count -eq 0 -or $bytes['new'].Count -ne $bytes['old'].Count -or $differ -ne $changed[$game]) { $failed += "$game, the changed shaders" }
 }
-# Fog Strength's two planted faults: each red, at its own line.
+# Fog Strength's four planted faults: each red, at its own line.
 $file = Join-Path $Out 'bytes_twattila_new.txt'
 $folders = "$Dumps\dump_shader_twattila_pack\cso", "$Packs\twattila\cso", "$Packs\twattila_tdd\cso"
-foreach ($fault in @{ Exe = 'new'; Game = 'twattila-fog_last'; Line = 'dark copy without Fog Strength' }, @{ Exe = 'unnamed'; Game = 'twattila'; Line = 'no longer known by the game''s hash' }) {
+foreach ($fault in @{ Exe = 'new'; Game = 'twattila-fog_last'; Line = 'dark copy without Fog Strength' }, @{ Exe = 'unnamed'; Game = 'twattila'; Line = 'no longer known by the game''s hash' },
+                  @{ Exe = 'kept_ahead'; Game = 'twattila'; Line = 'dark copy without the fog''s share' }, @{ Exe = 'by_patched'; Game = 'twattila'; Line = 'dark copy without the fog''s share' }) {
   Copy-Item -LiteralPath "$file.takes" -Destination (Join-Path $Out 'bytes_planted.txt.takes') -Force
   $said = @(& (Join-Path $Out "patch_order_$($fault.Exe).exe") $fault.Game (Join-Path $Out 'bytes_planted.txt') @folders)
   if ($LASTEXITCODE -eq 1 -and $said -match "^FAIL: .*$($fault.Line)") { "caught: $($fault.Game) by $($fault.Exe): $(@($said -match "^FAIL: .*$($fault.Line)")[0])" } else { $failed += "not caught: $($fault.Game) by $($fault.Exe)" }

@@ -6,7 +6,7 @@
 // The guides' normals as the light was drawn about them (rt_path.hlsli TexelSurface, ReflectPixel; rt_rtxdi_pt_bridge.hlsli
 // RAB_GetGBufferSurface; rt_lobe_normal.hlsli), in place, their alpha kept: for Ray Reconstruction, whose device opens this very
 // texture, AMD's and NRD's front [NV: RTXDI FullSample RasterizedGBuffer.hlsl:159 hands on the bent normal]. Behind the request's own
-// rays; the reflections' read what the paths' request bent. The specular albedo goes with the normal where the surfaces' F0 is there (Reflections on);
+// rays; the reflections' read what the paths' request bent, the late requests' what both did (rt_d3d12.hpp). The specular albedo goes with the normal where the surfaces' F0 is there (Reflections on);
 // without it it stays by the game's normal.
 // Two builds (build.ps1). RT_REFLECT_NORMAL, the reflections' request: every pixel with a place and a normal; behind ReSTIR PT's shine
 // a solid the draw named and what shines. RT_SOLID_NORMAL (SOLID_NORMALS), the paths' request: those solids alone.
