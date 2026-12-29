@@ -467,7 +467,7 @@ static_assert(!RT_UNIFIED_PATHS || VERSION > 46, "ReSTIR PT needs a VERSION of i
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
-// One of the add-on's shared buffers (v107, rt_pieces.hpp): its legacy handle, which holds nothing alive and is never closed, its room in corners (or
+// One of the add-on's shared buffers (v116, rt_pieces.hpp): its legacy handle, which holds nothing alive and is never closed, its room in corners (or
 // rows' texels) of 16 bytes and its number, never given twice (0: no buffer). A draw's place is its piece << RT_PIECE_SHIFT + its first corner; pieces 0
 // and 1 are the helper's own, rt_pieces[i] is piece i + RT_FIRST_PIECE. A draw never crosses two pieces.
 struct RtPiece {

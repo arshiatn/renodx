@@ -5868,7 +5868,7 @@ class RtScene12 {
   }
 
   // RENODX_TW_PLAY_PIECES=<corners a piece> (tests), with RENODX_TW_PLAY_PIECE_SETS=2 in two sets in turn: a recording's trace request as the add-on
-  // sends it since v107. The recorded texture's corners go into shared buffers of that size, a draw never across two, the rows, which lie behind
+  // sends it since v116. The recorded texture's corners go into shared buffers of that size, a draw never across two, the rows, which lie behind
   // their corners there, and the smoke's squares into buffers of their own, and the block names their places. A rigid thing that moves has rows by its
   // surface in `materials` alone (HitMaterialData::Moving). False: `report` says why not.
   bool StreamIntoPieces(dlaa_bridge::Shared* block, const MaterialTables& materials, std::string* report) {
