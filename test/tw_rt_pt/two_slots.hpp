@@ -38,7 +38,7 @@ inline bool SlotsFollowTheNeed(const std::string& helper) {
   for (const std::string line : {"if (passes.preserved) { pt_preserved_frame_ = frame; }",
                                  "const bool preserved = passes.preserved || (sized && pt_preserved_ && pt_preserved_frame_ + HISTORY_FRAMES >= frame);",
                                  "const PtSizes sizes = PtSizesOf(width, height, preserved);",
-                                 "if (sized && pt_preserved_ == preserved && ",
+                                 "const bool stands = sized && pt_preserved_ == preserved && ",
                                  "if (!WaitFor(own_value_)) return false;",
                                  "} else if (pt_preserved_ != preserved) { pt_reservoirs_.Reset(); pt_frame_ = UINT32_MAX; }",
                                  "return buffer(std::addressof(pt_reservoirs_), sizes.reservoir_bytes)",
@@ -58,7 +58,7 @@ inline void CheckSlotsHost(const std::string& repository) {
     helper += space ? ' ' : letter;
   }
   Check(SlotsFollowTheNeed(helper), "R-3614: the helper makes ReSTIR PT's reservoirs again with the other count of slots, and that frame without a history");
-  const std::array<std::pair<std::string, std::string>, 5> faults = {{{"if (sized && pt_preserved_ == preserved && ", "if (sized && "},
+  const std::array<std::pair<std::string, std::string>, 5> faults = {{{"const bool stands = sized && pt_preserved_ == preserved && ", "const bool stands = sized && "},
                                                                       {"{ pt_reservoirs_.Reset(); pt_frame_ = UINT32_MAX; }", "{ pt_reservoirs_.Reset(); }"},
                                                                       {"} else if (pt_preserved_ != preserved) { pt_reservoirs_.Reset();", "} else if (pt_preserved_ != preserved) {"},
                                                                       {"PtSizesOf(width, height, preserved)", "PtSizesOf(width, height)"},
