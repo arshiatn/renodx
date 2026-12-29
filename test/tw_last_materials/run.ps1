@@ -1,6 +1,7 @@
 # last_materials.exe (tests.cpp, R-2735): last frame's materials, and copies of the two headers with one fault each, which must fail.
-# -Out: the programs' folder. -Parts: plain (the processor alone), card (one shared ticket for every program).
-param([string]$Out = '', [string[]]$Parts = @('plain', 'card'))
+# -Out: the programs' folder. -Parts: plain (the processor alone), card (one shared ticket for every program). -Step build (inside build_lock), then
+# -Step run, so no build slot waits for the card; without it both.
+param([string]$Out = '', [string[]]$Parts = @('plain', 'card'), [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $Parts = @($Parts -split ',')
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
@@ -27,6 +28,7 @@ $faults = @(
   @('todays_count', 'card', '    last_moving_entries_ = std::exchange(moving_entries_, 0);', '    moving_entries_ = 0; last_moving_entries_ = static_cast<uint32_t>(tables.surfaces.size());')
 )
 foreach ($fault in $faults) {
+  if ($Step -eq 'run') { break }
   $name, $part, $text, $edit = $fault
   $folder = Join-Path $Out $name
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
@@ -43,6 +45,7 @@ foreach ($fault in $faults) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O1 /MT /DNOMINMAX "/I$folder" "$PSScriptRoot\tests.cpp" "/Fo$folder\tests.obj" "/Fe:$folder\last_materials.exe" /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw "last_materials compile failed ($name)" }
 }
+if ($Step -eq 'build') { exit 0 }
 $red = @()
 $record = $null
 if ($Parts -contains 'card') { $record = Enter-CardTicket 'tw_last_materials' 1 1 }
