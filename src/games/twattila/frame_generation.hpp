@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -28,8 +29,10 @@
 
 #include <include/reshade.hpp>
 
+#include "../../utils/bitwise.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/resource.hpp"
 #include "../../utils/vtable.hpp"
 #include "./dlaa_bridge.hpp"
 
@@ -52,6 +55,8 @@ struct Settings {
   uint32_t frame_limit = 0;  // Reflex's or Xe Low Latency's frame rate limit, frames per second (0: none)
   uint32_t preset = 0;       // NVIDIA's A-C as 1-3 (0: the driver's)
   bool hud_recomposition = true;
+  bool hud_layer = false;   // the HUD's own opacity goes to frame generation (InstallHudLayer's games)
+  bool hud_layer_shown = false;  // as it holds in the shown picture; false: as its draws left it (HudLayer)
   uint32_t debug_view = 0;  // what the helper presents: 1 the HUD-less image, 2 the UI layer tinted (0: the frame)
   bool sdr_output = false;  // the frames are SDR (gamma 2.2), whatever the swap chain's format
 };
@@ -135,6 +140,17 @@ struct DeviceObjects {
   // KeepHaze's.
   ComPtr<ID3D11ComputeShader> haze_shader;
   ComPtr<ID3D11Buffer> haze_constants;
+  // The game's blend states while it draws its HUD, with the same colours (HudLayer): `counted` lets the picture's alpha collect
+  // their opacity, `apart` leaves that alpha alone. The game's is held, so that its address stays its own.
+  struct BlendTwin {
+    ComPtr<ID3D11BlendState> game;  // null: D3D11's default
+    ComPtr<ID3D11BlendState> counted;
+    ComPtr<ID3D11BlendState> apart;
+    bool opaque = false;  // the game's does not blend: `counted` lifts its shader's alpha to 1 and more by the blend factor
+  };
+  std::vector<BlendTwin> blend_twins;
+  ComPtr<ID3D11ComputeShader> hud_alpha_shader;
+  ComPtr<ID3D11ComputeShader> hud_alpha_shown_shader;
 
   [[nodiscard]] bool Ready() const {
     return device && context_state && vertex_shader && pixel_shader
@@ -172,9 +188,27 @@ struct State {
   DeviceObjects objects;
   bool setup_failed = false;  // DrawHudless's objects could not be made: logged once a streak
   uint32_t setup_skips = 0;   // and tried again after these calls
+  // The HUD's own opacity (R-2402), collected in the alpha of the picture it is drawn into, as NVIDIA's sample does in its UI's
+  // texture [NV: Streamline_Sample src/ImguiOverride/sl_imgui_nvrhi.cpp init, uiBlendState: SrcAlpha, InvSrcAlpha, alpha One,
+  // InvSrcAlpha]: 0 behind the output pass, each covering draw lays its own over it. KeepOutput opens it; the picture's copy,
+  // another target or the present closes it, with the game's own state bound again.
+  struct HudLayer {
+    std::span<const uint8_t> code;  // fg_hud_alpha.cs_5_0.hlsl's (empty: not this game)
+    std::span<const uint8_t> shown_code;  // fg_hud_alpha_shown.cs_5_0.hlsl's
+    bool registered = false;        // its two events
+    bool refused = false;           // a draw blends by the picture's alpha: off until the game restarts
+    bool counted = false;           // the kept frame's was opened
+    bool whole = false;             // and every draw since went into the picture
+    ID3D11DeviceContext* context = nullptr;
+    ComPtr<ID3D11BlendState> game;  // what the game bound last, its factor and its sample mask
+    std::array<float, 4> factor = {};
+    UINT sample_mask = 0;
+    uint32_t exchanged = 0;  // this frame's
+  } hud;
 };
 
 static State state;
+static std::atomic<ID3D11Resource*> hud_picture = nullptr;  // open: the picture the HUD goes into (the two events' quick way out)
 
 // The game's sync interval at its last present (0: V-Sync off), which no event of ReShade's passes: DXGI's own Present,
 // which ReShade's proxy calls after reshade_present, hooked from the first frame the helper is asked to present. The
@@ -257,6 +291,126 @@ inline ID3D11PixelShader* ScrgbPass() {
   return pass.Get();
 }
 
+// The game's own blend state again. `whole` false: what follows is not counted, this frame takes the helper's own mask. The state's
+// lock held.
+inline void CloseHud(bool whole) {
+  auto& hud = state.hud;
+  if (hud_picture.exchange(nullptr, std::memory_order_relaxed) == nullptr) return;
+  hud.context->OMSetBlendState(hud.game.Get(), hud.factor.data(), hud.sample_mask);
+  hud.whole = hud.whole && whole;
+  hud.context = nullptr;
+  hud.game.Reset();
+}
+
+// The twin (DeviceObjects::BlendTwin) of what the game bound last, made at its first use. The state's lock held, the layer open.
+inline void BindHudTwin(bool counted) {
+  auto& hud = state.hud;
+  auto& twins = state.objects.blend_twins;
+  auto twin = std::ranges::find(twins, hud.game.Get(), [](const DeviceObjects::BlendTwin& made) { return made.game.Get(); });
+  if (twin == twins.end()) {
+    D3D11_BLEND_DESC desc = CD3D11_BLEND_DESC(D3D11_DEFAULT);
+    if (hud.game) {
+      hud.game->GetDesc(&desc);
+    }
+    auto& target = desc.RenderTarget[0];
+    const auto reads_alpha = [](D3D11_BLEND factor) {
+      return factor == D3D11_BLEND_DEST_ALPHA || factor == D3D11_BLEND_INV_DEST_ALPHA || factor == D3D11_BLEND_SRC_ALPHA_SAT;
+    };
+    const bool opaque = target.BlendEnable == FALSE;
+    const bool covers = opaque
+                        || (target.BlendOp == D3D11_BLEND_OP_ADD && target.DestBlend == D3D11_BLEND_INV_SRC_ALPHA
+                            && (target.SrcBlend == D3D11_BLEND_SRC_ALPHA || target.SrcBlend == D3D11_BLEND_ONE));
+    const bool colours = (target.RenderTargetWriteMask & (D3D11_COLOR_WRITE_ENABLE_ALL & ~D3D11_COLOR_WRITE_ENABLE_ALPHA)) != 0;
+    DeviceObjects::BlendTwin made = {.game = hud.game, .opaque = opaque};
+    target.RenderTargetWriteMask &= static_cast<UINT8>(~D3D11_COLOR_WRITE_ENABLE_ALPHA);
+    bool usable = (opaque || (!reads_alpha(target.SrcBlend) && !reads_alpha(target.DestBlend)))
+                  && SUCCEEDED(state.objects.device->CreateBlendState(&desc, made.apart.GetAddressOf()));
+    if (usable && covers && colours) {
+      if (opaque) {
+        // Nothing shows through: the same colours by a blend that keeps none of the old ones.
+        target.BlendEnable = TRUE;
+        target.SrcBlend = D3D11_BLEND_ONE;
+        target.DestBlend = D3D11_BLEND_ZERO;
+        target.BlendOp = D3D11_BLEND_OP_ADD;
+      }
+      target.SrcBlendAlpha = (opaque ? D3D11_BLEND_BLEND_FACTOR : D3D11_BLEND_ONE);
+      target.DestBlendAlpha = (opaque ? D3D11_BLEND_ZERO : D3D11_BLEND_INV_SRC_ALPHA);
+      target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      target.RenderTargetWriteMask |= D3D11_COLOR_WRITE_ENABLE_ALPHA;
+      usable = SUCCEEDED(state.objects.device->CreateBlendState(&desc, made.counted.GetAddressOf()));
+    } else {
+      made.counted = made.apart;  // adding, multiplying and the rest have no opacity: the helper's mask there
+    }
+    if (!usable) {
+      hud.refused = true;
+      renodx::utils::log::w("[Total War] Frame generation: a HUD draw cannot be counted (it blends by the picture's alpha, or no twin state "
+                            "could be made): Smooth Battle Behind HUD is off until the game restarts.");
+      CloseHud(false);
+      return;
+    }
+    if (twins.size() >= 16u) {
+      twins.clear();  // a game that makes its states anew: never without an end
+    }
+    twin = twins.insert(twins.end(), std::move(made));
+  }
+  ++hud.exchanged;
+  // An opaque one's colours do not read the factor (ONE / ZERO). Its opacity is its shader's alpha times it: 1 or more from an alpha
+  // of 1 / 1024 on, also behind later draws of up to 1, and fg_hud_alpha takes that as 1. The picture is RGBA16F: a float target
+  // keeps values above 1 [Direct3D 11.3 functional specification 17.5]. [OURS OP-564: D3D11 has no alpha factor that gives 1
+  // whatever the shader's alpha is; NVIDIA's sample has no such draw.]
+  constexpr std::array<float, 4> COVERING = {1024.f, 1024.f, 1024.f, 1024.f};
+  const auto& factor = ((counted && twin->opaque) ? COVERING : hud.factor);
+  const auto& bound = (counted ? twin->counted : twin->apart);
+  hud.context->OMSetBlendState(bound.Get(), factor.data(), hud.sample_mask);
+}
+
+// While the layer is open: the game binds a blend state for its HUD, or clears its whole state (ClearState, a command list without
+// restore: every stage at once). ReShade raises the event behind the game's call (d3d11_device_context.cpp OMSetBlendState,
+// invoke_bind_default_state_events).
+inline void OnBindHudBlend(reshade::api::command_list* cmd_list, reshade::api::pipeline_stage stages, reshade::api::pipeline) {
+  if (hud_picture.load(std::memory_order_relaxed) == nullptr) return;
+  if (!renodx::utils::bitwise::HasAnyFlag(stages, reshade::api::pipeline_stage::output_merger)) return;
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  const std::unique_lock lock(state.mutex);
+  auto& hud = state.hud;
+  if (native != hud.context) return;
+  native->OMGetBlendState(hud.game.ReleaseAndGetAddressOf(), hud.factor.data(), &hud.sample_mask);
+  BindHudTwin(true);
+}
+
+// While the layer is open: the game binds targets. Another one than the picture gets the game's own blend states.
+inline void OnBindHudTargets(reshade::api::command_list* cmd_list, uint32_t count, const reshade::api::resource_view* views, reshade::api::resource_view) {
+  auto* const picture = hud_picture.load(std::memory_order_relaxed);
+  if (picture == nullptr) return;
+  // ReShade names the game's own 8-bit picture, the draws go into its clone (utils/resource_upgrade.hpp): never compare the event's
+  // view itself.
+  const auto target = [&](uint32_t slot) {
+    if (slot >= count || views[slot].handle == 0u) return uint64_t{0};
+    const reshade::api::resource bound = cmd_list->get_device()->get_resource_from_view(views[slot]);
+    uint64_t drawn = bound.handle;
+    if (drawn != 0u) {
+      renodx::utils::resource::GetResourceInfo(bound, [&drawn](const renodx::utils::resource::ResourceInfo& info) {
+        if (info.clone_enabled && info.clone.handle != 0u) {
+          drawn = info.clone.handle;
+        }
+      });
+    }
+    return drawn;
+  };
+  const uint64_t first = target(0);
+  if ((first == 0u || first == reinterpret_cast<uint64_t>(picture)) && target(1) == 0u) return;
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  const std::unique_lock lock(state.mutex);
+  if (native != state.hud.context) return;
+  CloseHud(false);
+  static bool said = false;
+  if (!std::exchange(said, true)) {
+    renodx::utils::log::i("[Total War] Frame generation: the HUD draws into another target in between: its opacity is not taken in such frames.");
+  }
+}
+
 // After ReShade's overlay: the HUD-less image into the swap chain's format, the frame copied, the helper presents.
 inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   ++dlaa_bridge::bridge.presents;
@@ -268,6 +422,11 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   }
   auto* device = runtime->get_device();
   if (device->get_api() != reshade::api::device_api::d3d11) return;
+  // The HUD is done (its layer closes at the picture's copy already where the game has one), before any other way out.
+  if (hud_picture.load(std::memory_order_relaxed) != nullptr) {
+    const std::unique_lock lock(state.mutex);
+    CloseHud(true);
+  }
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(runtime->get_command_queue()->get_immediate_command_list()->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   auto* back_buffer = reinterpret_cast<ID3D11Resource*>(runtime->get_current_back_buffer().handle);
@@ -335,6 +494,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       return;
     }
     if (ComPtr<ID3D11Device> objects_device = objects.device; objects_device && objects_device != context_device) {
+      assert(hud_picture == nullptr);
       objects = {};
     }
     // ReShade's menu open: the game's frames only (generated ones warped the menu, ATN 2026-10-28). Textures that no longer
@@ -383,6 +543,46 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       renodx::utils::log::i(menu ? "[Total War] Frame generation pauses: menu open." : "[Total War] Frame generation goes on: menu closed.");
     }
     const bool hudless = multiplier != 0 && kept && std::exchange(state.hudless, false) && !menu;
+    // The HUD's collected opacity into the bridge's texture, on the pass's context state (no target is bound there, so the picture and the
+    // HUD-less image can be read). Every other frame keeps the helper's mask.
+    bool hud_alpha = false;
+    if (auto& output = bridge.fg_hud_alpha; hudless && settings.hud_layer && state.hud.counted && state.hud.whole && !state.hud.code.empty()
+                                            && objects.Ready() && objects.target_srv && output.uav
+                                            && SUCCEEDED(native->QueryInterface(IID_PPV_ARGS(context1.ReleaseAndGetAddressOf())))) {
+      const bool shown = settings.hud_layer_shown;
+      const auto& code = (shown ? state.hud.shown_code : state.hud.code);
+      auto& shader = (shown ? objects.hud_alpha_shown_shader : objects.hud_alpha_shader);
+      ComPtr<ID3D11ShaderResourceView> hudless_view;
+      if ((!shader && FAILED(objects.device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())))
+          || (shown && FAILED(objects.device->CreateShaderResourceView(bridge.fg_hudless.Get(), nullptr, hudless_view.GetAddressOf())))) {
+        renodx::utils::log::w("[Total War] Frame generation: the HUD's opacity pass could not be made: Smooth Battle Behind HUD does nothing.");
+        state.hud.code = {};
+      } else {
+        D3D11_TEXTURE2D_DESC output_desc = {};
+        output.texture->GetDesc(&output_desc);
+        ComPtr<ID3DDeviceContextState> game_state;
+        context1->SwapDeviceContextState(objects.context_state.Get(), game_state.GetAddressOf());
+        const std::array<ID3D11ShaderResourceView*, 2> inputs = {objects.target_srv.Get(), hudless_view.Get()};
+        native->CSSetShader(shader.Get(), nullptr, 0);
+        // This frame's HUD-less image's (DrawHudless).
+        native->CSSetConstantBuffers(state.injection_slot, 1, objects.injection.GetAddressOf());
+        native->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
+        native->CSSetUnorderedAccessViews(0, 1, output.uav.GetAddressOf(), nullptr);
+        native->Dispatch((output_desc.Width + 7) / 8, (output_desc.Height + 7) / 8, 1);
+        ID3D11UnorderedAccessView* no_output = nullptr;
+        constexpr std::array<ID3D11ShaderResourceView*, 2> NO_INPUTS = {};
+        native->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
+        native->CSSetShaderResources(0, static_cast<UINT>(NO_INPUTS.size()), NO_INPUTS.data());
+        context1->SwapDeviceContextState(game_state.Get(), nullptr);
+        hud_alpha = true;
+        static std::array<bool, 2> said = {};
+        if (!std::exchange(said[shown ? 1 : 0], true)) {
+          renodx::utils::log::i("[Total War] Frame generation: the HUD's own opacity is taken, ",
+                                (shown ? "matched to the shown picture (" : "as its draws left it ("), state.hud.exchanged,
+                                " blend states exchanged in this frame).");
+        }
+      }
+    }
     const Inputs& inputs = state.inputs;
     if (multiplier != 0) {
       HookPresent(reinterpret_cast<IDXGISwapChain*>(runtime->get_native()));
@@ -398,6 +598,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     request.debug_view = settings.debug_view;
     request.sdr_output = settings.sdr_output;
     request.hudless = hudless;
+    request.hud_alpha = hud_alpha;
     request.inputs = kept && !menu;
     request.frame_index = ++state.frame_index;
     if (kept) {
@@ -494,6 +695,7 @@ inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
       --state.setup_skips;
       return false;
     }
+    assert(hud_picture == nullptr);
     objects = {};
     const D3D_FEATURE_LEVEL level = device1->GetFeatureLevel();
     const D3D11_SAMPLER_DESC sampler_desc = {
@@ -651,6 +853,10 @@ inline void KeepFrame(ID3D11DeviceContext* context, ID3D11Texture2D* target, con
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
   if (state.settings.multiplier == 0 || state.vertex_code.empty()) return;
+  internal::CloseHud(false);
+  state.hud.counted = false;
+  state.hud.whole = true;
+  state.hud.exchanged = 0;
   state.hudless = false;
   state.haze = false;
   state.output_drawn = false;
@@ -666,10 +872,42 @@ inline void KeepOutput(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
   if (!state.kept || state.settings.multiplier == 0 || state.vertex_code.empty()) return;
-  if (internal::DrawHudless(context, target)) {
+  const bool drawn = internal::DrawHudless(context, target);
+  if (drawn) {
     state.output_drawn = true;
     state.output_pass = true;
   }
+  // The HUD comes next. Its layer only where the picture is read where it stands (DrawHudless): a copy would be from before the HUD.
+  auto& hud = state.hud;
+  if (drawn && state.settings.hud_layer && !hud.code.empty() && !hud.refused && hud.whole && state.hudless && state.objects.target_srv
+      && dlaa_bridge::bridge.fg_hud_alpha.uav && dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_DLSS) {
+    // Open already (a lens flare behind the output pass): the bound state is a twin, the game's is known.
+    if (internal::hud_picture.exchange(state.objects.target.Get(), std::memory_order_relaxed) == nullptr) {
+      hud.context = context;
+      context->OMGetBlendState(hud.game.ReleaseAndGetAddressOf(), hud.factor.data(), &hud.sample_mask);
+    }
+    hud.counted = true;
+    internal::BindHudTwin(true);
+  } else {
+    internal::CloseHud(false);
+  }
+}
+
+// Before a draw behind the output pass that is no HUD (a lens flare, the vignette): its opacity is not the HUD's. The next KeepOutput
+// counts again.
+inline void KeepAlpha(ID3D11DeviceContext* context) {
+  if (internal::hud_picture.load(std::memory_order_relaxed) == nullptr) return;
+  const std::unique_lock lock(internal::state.mutex);
+  if (context == internal::state.hud.context) {
+    internal::BindHudTwin(false);
+  }
+}
+
+// The game copies its finished picture into the swap chain: the HUD is done.
+inline void EndHud() {
+  if (internal::hud_picture.load(std::memory_order_relaxed) == nullptr) return;
+  const std::unique_lock lock(internal::state.mutex);
+  internal::CloseHud(true);
 }
 
 // The kept frame's output pass drew with the heat haze, its bindings still in place: how the picture is bent, for the generators
@@ -735,9 +973,34 @@ inline bool HazeInstalled() {
   return !internal::state.haze_pass.code.empty();
 }
 
+// Whether the set holds the HUD's own opacity (dlaa_bridge.h fg_hud_alpha).
+inline bool HudLayerWanted() {
+  const std::shared_lock lock(internal::state.mutex);
+  const auto& state = internal::state;
+  return state.settings.hud_layer && state.settings.multiplier != 0 && !state.hud.code.empty() && !state.hud.refused;
+}
+
 inline void Update(const Settings& settings) {
-  const std::unique_lock lock(internal::state.mutex);
-  internal::state.settings = settings;
+  auto& hud = internal::state.hud;
+  bool wanted = false;
+  {
+    const std::unique_lock lock(internal::state.mutex);
+    internal::state.settings = settings;
+    wanted = settings.hud_layer && settings.multiplier != 0 && !hud.code.empty();
+    if (hud.registered == wanted) return;
+    hud.registered = wanted;
+    if (!wanted) {
+      internal::CloseHud(false);
+    }
+  }
+  // Nothing of ours on the game's binds while the layer is off.
+  if (wanted) {
+    reshade::register_event<reshade::addon_event::bind_pipeline>(internal::OnBindHudBlend);
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindHudTargets);
+  } else {
+    reshade::unregister_event<reshade::addon_event::bind_pipeline>(internal::OnBindHudBlend);
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindHudTargets);
+  }
 }
 
 // Whether frame generation is asked for (anti_aliasing.hpp keeps the frames then).
@@ -780,6 +1043,13 @@ inline void InstallHaze(const HazePass& pass) {
   internal::state.haze_pass = pass;
 }
 
+// The HUD's opacity goes to frame generation in this game (HudLayer): fg_hud_alpha.cs_5_0.hlsl's code and fg_hud_alpha_shown.cs_5_0.hlsl's.
+inline void InstallHudLayer(std::span<const uint8_t> code, std::span<const uint8_t> shown_code) {
+  const std::unique_lock lock(internal::state.mutex);
+  internal::state.hud.code = code;
+  internal::state.hud.shown_code = shown_code;
+}
+
 // The game's own answer whether its pause menu is open (Attila 64's plug-in gives it; null: none), asked once a present on the
 // thread that presents, without this header's lock: a call may still run when this returns, so its code stays loaded.
 inline void SetMenuOpen(bool (*menu_open)() noexcept) {
@@ -791,8 +1061,10 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::reshade_present>(internal::OnReshadePresent);
   reshade::unregister_event<reshade::addon_event::reshade_open_overlay>(internal::OnOpenOverlay);
   reshade::unregister_event<reshade::addon_event::destroy_swapchain>(internal::OnDestroySwapchain);
+  Update({});  // the HUD layer's events, and the game's blend state
   internal::UnhookPresent();
   const std::unique_lock lock(internal::state.mutex);
+  internal::state.hud = {};
   internal::state.objects = {};
   internal::state.vertex_code = {};
   internal::state.pixel_code = {};
@@ -809,6 +1081,11 @@ inline void OnDestroyDevice(ID3D11Device* device) {
   const std::unique_lock lock(internal::state.mutex);
   ComPtr<ID3D11Device> objects_device = internal::state.objects.device;
   if (objects_device.Get() == device) {
+    // The HUD layer without a call on the dead context.
+    internal::hud_picture.store(nullptr, std::memory_order_relaxed);
+    internal::state.hud.whole = false;
+    internal::state.hud.context = nullptr;
+    internal::state.hud.game.Reset();
     internal::state.objects = {};
   }
 }

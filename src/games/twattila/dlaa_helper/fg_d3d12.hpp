@@ -327,19 +327,19 @@ class FrameGeneration12 {
         return Fail("no D3D12 command lists");
       }
     }
-    // The UI layer's pass (fg_ui.cs_6_0.hlsl): the frame and the HUD-less image in, the layer (and the debug view) out;
-    // its size, threshold and whether the debug view is written. Without it the HUD is not recomposed.
+    // The UI layer's pass (fg_ui.cs_6_0.hlsl): the frame, the HUD-less image and the HUD's own opacity in, the layer (and the debug
+    // view) out; its constants. Without it the HUD is not recomposed.
     const std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 0},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 2, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 2},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 3, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 0},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 2, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 3},
     }};
     const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 5}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 6}},
     }};
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 4,
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 5,
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     descriptor_step_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     ComPtr<ID3DBlob> serialized;
@@ -371,6 +371,8 @@ class FrameGeneration12 {
         || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
         || (version >= 71 && shared.fg_haze != 0 && !open(shared.fg_haze, IID_PPV_ARGS(haze_.GetAddressOf())))
+        || (version >= dlaa_bridge::FG_HUD_ALPHA_VERSION && shared.fg_hud_alpha != 0
+            && !open(shared.fg_hud_alpha, IID_PPV_ARGS(hud_alpha_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
@@ -404,6 +406,12 @@ class FrameGeneration12 {
         handle.ptr += descriptor_step_;
         device_->CreateShaderResourceView(hudless_.Get(), nullptr, handle);
         handle.ptr += descriptor_step_;
+        const D3D12_SHADER_RESOURCE_VIEW_DESC hud_alpha_desc = {.Format = DXGI_FORMAT_R8_UNORM,
+                                                                .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                .Texture2D = {.MipLevels = 1}};
+        device_->CreateShaderResourceView(hud_alpha_.Get(), &hud_alpha_desc, handle);
+        handle.ptr += descriptor_step_;
         device_->CreateUnorderedAccessView(ui_.Get(), nullptr, nullptr, handle);
         handle.ptr += descriptor_step_;
         const D3D12_UNORDERED_ACCESS_VIEW_DESC empty_desc = {.Format = format_, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
@@ -425,6 +433,7 @@ class FrameGeneration12 {
     motion_.Reset();
     own_motion_.Reset();
     haze_.Reset();
+    hud_alpha_.Reset();
     fence_.Reset();
     ui_.Reset();
     debug_view_.Reset();
@@ -555,6 +564,7 @@ class FrameGeneration12 {
     debug_ = (version_ >= 13 && hudless_valid ? shared->fg_debug : 0u);
     // The UI layer from the frame and its HUD-less image (v12, HUD Recomposition), before the frame's copy.
     const bool ui = hudless_valid && ui_ && version_ >= 12 && shared->fg_ui != 0 && debug_ != 1;
+    layered_ = ui && hud_alpha_ && shared->fg_hud_alpha_written != 0;
     const bool own_motion = own_motion_ && shared->fg_motion_written != 0;
     // The debug view's frame (the swap chain's format, the pass's last view), made at its first use.
     if (ui && debug_ == 2 && !debug_view_) {
@@ -572,7 +582,7 @@ class FrameGeneration12 {
       if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &debug_desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
                                                      IID_PPV_ARGS(debug_view_.GetAddressOf())))) {
         D3D12_CPU_DESCRIPTOR_HANDLE handle = ui_heap_->GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += 3 * static_cast<SIZE_T>(descriptor_step_);
+        handle.ptr += 4 * static_cast<SIZE_T>(descriptor_step_);
         device_->CreateUnorderedAccessView(debug_view_.Get(), nullptr, nullptr, handle);
       }
     }
@@ -604,6 +614,10 @@ class FrameGeneration12 {
       barrier_count = 4;
     }
     slot.list->ResourceBarrier(barrier_count, barriers.data());
+    if (layered_) {
+      const D3D12_RESOURCE_BARRIER read = transition(hud_alpha_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      slot.list->ResourceBarrier(1, &read);
+    }
     if (ui) {
       ID3D12DescriptorHeap* heap = ui_heap_.Get();
       slot.list->SetDescriptorHeaps(1, &heap);
@@ -612,13 +626,17 @@ class FrameGeneration12 {
       slot.list->SetComputeRootDescriptorTable(0, ui_heap_->GetGPUDescriptorHandleForHeapStart());
       // A difference past rounding is UI (fg_ui.cs_6_0.hlsl): 2.5 of the swap chain format's steps (HDR10 10 bits, SDR 8).
       const float threshold = 2.5f / (format_ == DXGI_FORMAT_R10G10B10A2_UNORM ? 1023.f : 255.f);
-      const std::array<uint32_t, 5> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u),
-                                                 (format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_ ? 1u : 0u)};
+      const std::array<uint32_t, 6> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u),
+                                                 (format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_ ? 1u : 0u), (layered_ ? 1u : 0u)};
       slot.list->SetComputeRoot32BitConstants(1, static_cast<UINT>(constants.size()), constants.data(), 0);
       slot.list->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
       barriers[0] = transition(ui_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       barriers[1] = transition(debug_view_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
       slot.list->ResourceBarrier((tinted ? 2u : 1u), barriers.data());
+    }
+    if (layered_) {
+      const D3D12_RESOURCE_BARRIER back = transition(hud_alpha_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+      slot.list->ResourceBarrier(1, &back);
     }
     slot.list->CopyResource(target.Get(), source);
     barriers = {
@@ -1410,9 +1428,13 @@ class FrameGeneration12 {
       } else if (debug_ == 2) {
         debug_view = ", debug view: the UI layer in magenta";
       }
+      const char* recomposed = "";
+      if (applied_ui_) {
+        recomposed = (layered_ ? ", HUD recomposed by its own opacity" : ", HUD recomposed");
+      }
       status_ = std::format("Frame generation: {}{} frames presented per rendered frame{}{}{}{}", (applied_dynamic_ ? dynamic + ", " : ""),
                             state.numFramesActuallyPresented, (hudless ? "" : " (no HUD-less image: the UI can warp)"),
-                            (applied_ui_ ? ", HUD recomposed" : ""), preset, debug_view);
+                            recomposed, preset, debug_view);
     }
   }
 
@@ -1460,6 +1482,8 @@ class FrameGeneration12 {
   ComPtr<ID3D12Resource> motion_;
   ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
   ComPtr<ID3D12Resource> haze_;        // Shared::fg_haze (null: none)
+  ComPtr<ID3D12Resource> hud_alpha_;   // Shared::fg_hud_alpha (null: none)
+  bool layered_ = false;               // the last present's UI layer took it
   MotionXy motion_xy_;      // motion_ as DLSS-G takes it
   MotionXy own_motion_xy_;  // own_motion_ likewise
   ComPtr<ID3D12Fence> fence_;

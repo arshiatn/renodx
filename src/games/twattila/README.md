@@ -35,6 +35,11 @@
   waves, twice as far at Performance. It moves as at 100% now. (Not run in game.)
 - Fixed: in Rendering Mode **SDR**, **SMAA T2x** finds edges in the dark, and **DLSS** at **DLSS Input** After, Square Root keeps the
   very darkest tones, as in HDR. (Not run in game.)
+- New (64-bit): **Smooth Battle Behind HUD (Experimental)** (Anti-Aliasing, More Options, with DLSS Frame Generation and HUD
+  Recomposition): text and icons on see-through panels stay sharper in the generated frames, and the battle around them is cleaner. Off by
+  default. Its second row, **See-Through Panels**, picks how see-through a panel counts. **HDR-Matched** (default) works the value out for
+  the HDR picture, as NVIDIA's guide asks (by Smith and Blinn's formula, 1996); plain strong blue or red panels can get a little worse in
+  some scenes. **Game's Value** takes it as the game blends the panel; in HDR it makes most panels without text worse. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed (64-bit): **Light Bounce** keeps its full light and colour with the in-game MSAA on: most of a weak bounce was lost to rounding. It

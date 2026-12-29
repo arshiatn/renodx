@@ -6,7 +6,8 @@
 //    its own SMAA_PRESET_LOW / SMAA_PRESET_MEDIUM: the same bits, on a picture full of corners.
 // 3. Frame generation's interface mask (dlaa_helper/fg_ui.cs_6_0.hlsl, HDR10 and SDR) against AMD's CalculateStaticContentFactor
 //    [FidelityFX SDK 2.4.0 ffx_frameinterpolation_common.h:53-71, :179-183, :199-208, MIT] written out here: within 1 / 255; and the
-//    interface's own colour, frame - (1 - alpha) x HUD-less, never below 0 by more than a step of the format.
+//    interface's own colour, frame - (1 - alpha) x HUD-less, never below 0 by more than a step of the format. With the opacity of the
+//    HUD's own draws (R-2402) that one where there is one; without it the bytes from before it.
 // 4. The traced bounce light kept over frames (rt_bounce_resolve.hlsli: Divinity 1 and 2, Expeditions: Rome) with NRD's test for the
 //    same surface: ground seen at 80 degrees from its normal while the camera slides keeps every tap, a wall that stood 1 m farther
 //    last frame none, a surface turned away none; a camera that stands still reads its own texel at every scale. A texel that arrives
@@ -14,7 +15,8 @@
 // 5. The bounce light's prepared light (rt_bounce_prepare.hlsli) of an even picture whose size the scale does not divide: even to
 //    its last column and row; also where one pixel of each texel has no number and, of a texel of 16, one is infinite.
 // CONTROLS, each must fail its part: the older weights by depth; corners rounded at 25; no decoding to light; the tilt left out; a light
-// without a number taken as it comes; the prepared light read past the picture's edge; its pixels without a number counted.
+// without a number taken as it comes; the prepared light read past the picture's edge; its pixels without a number counted; the interface's
+// difference laid over its own opacity.
 // screen_forms.exe <repository>
 #include <windows.h>
 #include <d3d11.h>
@@ -342,7 +344,11 @@ void InterfaceMask() {
   const std::string source = Changed(sources / "dlaa_helper/fg_ui.cs_6_0.hlsl", {});
   const std::string not_decoded = Changed(sources / "dlaa_helper/fg_ui.cs_6_0.hlsl", {{"fg_ui.cs_6_0.hlsl", "light = LightOf(presented);", "light = presented;"},
                                                                                       {"fg_ui.cs_6_0.hlsl", "scene_light = LightOf(scene);", "scene_light = scene;"}});
-  if (source.empty() || not_decoded.empty()) {
+  // As before the HUD's own opacity (T2).
+  const std::string without_layer = Changed(sources / "dlaa_helper/fg_ui.cs_6_0.hlsl", {{"fg_ui.cs_6_0.hlsl", "float alpha = (layer != 0u ? hud_alpha[pixel] : 0.f);", "float alpha = 0.f;"},
+                                                                                        {"fg_ui.cs_6_0.hlsl", "alpha == 0.f && any(", "any("}});
+  const std::string over_the_layer = Changed(sources / "dlaa_helper/fg_ui.cs_6_0.hlsl", {{"fg_ui.cs_6_0.hlsl", "alpha == 0.f && any(", "any("}});
+  if (source.empty() || not_decoded.empty() || without_layer.empty() || over_the_layer.empty()) {
     Say("fg_ui.cs_6_0.hlsl not read", false);
     return;
   }
@@ -363,7 +369,7 @@ void InterfaceMask() {
       if (pixel % 97 == 0) scene[pixel] = {};
     }
     const float threshold = 2.5f / steps;
-    const std::array<uint32_t, 5> settings = {SIZE, SIZE, std::bit_cast<uint32_t>(threshold), 0u, pq ? 1u : 0u};
+    const std::array<uint32_t, 6> settings = {SIZE, SIZE, std::bit_cast<uint32_t>(threshold), 0u, pq ? 1u : 0u, 0u};
     const auto constants = Constants(settings.data(), sizeof(settings));
     const auto frame_texture = Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, frame.data(), 16);
     const auto scene_texture = Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, scene.data(), 16);
@@ -395,6 +401,35 @@ void InterfaceMask() {
         wrong == 0 && between > 500 && negative == 0);
     const uint32_t raw = unlike(not_decoded, &between, &negative);
     Say("CONTROL interface mask, " + name + ", no decoding: " + std::to_string(raw) + " over", raw > 500);
+
+    // T2. The opacity of the HUD's own draws, half of the pixels without one: `layer` 0 the bytes of the shader before it, `layer` 1 the
+    // opacity where there is one, else those bytes.
+    std::vector<uint8_t> opacity(frame.size());
+    for (uint8_t& one : opacity) one = static_cast<uint8_t>((random() % 2u) * (random() % 256u));
+    const auto opacity_texture = Texture(SIZE, SIZE, DXGI_FORMAT_R8_UNORM, opacity.data(), 1);
+    const auto drawn = [&](const std::string& text, bool layer) {
+      std::array<uint32_t, 6> values = settings;
+      values[5] = (layer ? 1u : 0u);
+      Run(Compile(select + text).Get(), {frame_texture.Get(), scene_texture.Get(), opacity_texture.Get()}, {mask.Get(), debug_view.Get()}, 0,
+          Constants(values.data(), sizeof(values)).Get(), SIZE, SIZE);
+      return Read<uint16_t>(mask.Get());
+    };
+    const std::vector<uint16_t> before = drawn(without_layer, false);
+    const std::vector<uint16_t> with_layer = drawn(source, true);
+    const std::vector<uint16_t> masked = drawn(over_the_layer, true);
+    uint32_t wrong_layer = 0, wrong_masked = 0, own = 0, light_added = 0;
+    for (size_t pixel = 0; pixel < before.size(); ++pixel) {
+      const int wanted = (opacity[pixel] != 0) ? opacity[pixel] * 257 : before[pixel];
+      wrong_layer += (std::abs(with_layer[pixel] - wanted) > ((opacity[pixel] != 0) ? 1 : 0)) ? 1 : 0;
+      wrong_masked += (std::abs(masked[pixel] - wanted) > 1) ? 1 : 0;
+      own += (opacity[pixel] != 0) ? 1 : 0;
+      light_added += (opacity[pixel] == 0 && before[pixel] != 0) ? 1 : 0;
+    }
+    Say("interface mask, " + name + ", without the HUD's own opacity: the shader's bytes before it", drawn(source, false) == before);
+    Say("interface mask, " + name + ", with it: " + std::to_string(wrong_layer) + " wrong of 65536 (" + std::to_string(own) + " with an opacity, " + std::to_string(light_added)
+            + " by the difference alone)",
+        wrong_layer == 0 && own > 20000 && light_added > 10000);
+    Say("CONTROL interface mask, " + name + ", the difference over the opacity: " + std::to_string(wrong_masked) + " wrong", wrong_masked > 1000);
   }
 }
 

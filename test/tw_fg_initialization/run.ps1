@@ -1,9 +1,9 @@
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock
 # ticket). -NoLock: the caller already holds the GPU lock.
 # -Root: another tree's src (a mutant's: it must fail); -OutDir: where the test is built and run. -BuildOnly / -RunOnly:
-# one half (a build slot is not held while the run waits for its ticket).
+# one half (a build slot is not held while the run waits for its ticket). -Stuck: the exe's planted wait without an end.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$NoLock,
-      [string]$Root = '', [string]$OutDir = '', [switch]$BuildOnly, [switch]$RunOnly)
+      [string]$Root = '', [string]$OutDir = '', [switch]$BuildOnly, [switch]$RunOnly, [switch]$Stuck)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Root -eq '') { $Root = $repairRoot }
@@ -26,12 +26,12 @@ if ($NoLock) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_fg_initialization (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 2 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_fg_initialization (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 3 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild "fg_recovery.exe")
+  & (Join-Path $testBuild "fg_recovery.exe") $Root $(if ($Stuck) { 'stuck' })
   if ($LASTEXITCODE -ne 0) { throw "FG initialization regression failed" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

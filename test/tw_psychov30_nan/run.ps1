@@ -4,21 +4,22 @@
 # `#define isnan` (fxc's own isnan).
 # The exe runs hold a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
-# GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Lock = '', [switch]$NoLock)
+# GPU lock (gpu_lock.py has no re-entry: it would wait on itself). -BuildOnly / -RunOnly: one half (a build slot is not held while the run waits for its ticket).
+param([string]$Lock = '', [switch]$NoLock, [switch]$BuildOnly, [switch]$RunOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_psychov30_nan'
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_psychov30_nan'
 $testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
-
-# The build's flags (CMakeLists.txt): fxc, shader model 5.0, NDEBUG, /Gec, /O3, /Qstrip_reflect.
-$fxc = Join-Path $repairRoot 'bin\fxc.exe'
 $ours = Join-Path $testBuild 'v30.cso'
 $control = Join-Path $testBuild 'v30_no_guards.cso'
 $oursGuards = Join-Path $testBuild 'guards.cso'
 $controlGuards = Join-Path $testBuild 'guards_no_guards.cso'
+
+if (-not $RunOnly) {
+# The build's flags (CMakeLists.txt): fxc, shader model 5.0, NDEBUG, /Gec, /O3, /Qstrip_reflect.
+$fxc = Join-Path $repairRoot 'bin\fxc.exe'
 foreach ($build in @(@($ours, 'main', @()), @($control, 'main', @('/D', 'NO_GUARDS')),
                      @($oursGuards, 'guards', @()), @($controlGuards, 'guards', @('/D', 'NO_GUARDS')))) {
   # fxc's warnings go to stderr: not errors here (the exit code is).
@@ -58,6 +59,8 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'PsychoV30 NaN test compile failed' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\attila.cpp" /Fe:attila.exe /link /OPT:REF /OPT:ICF d3d11.lib
 if ($LASTEXITCODE -ne 0) { throw 'Attila NaN test compile failed' }
+}
+if ($BuildOnly) { return }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

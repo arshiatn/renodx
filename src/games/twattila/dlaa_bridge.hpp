@@ -258,6 +258,7 @@ struct FrameRequest {
   bool left_click = false;     // the left mouse button went down this frame (Reflex's flash indicator)
   bool motion = false;         // `bridge.fg_motion` holds this frame's (PrepareOptions::fg_motion)
   bool haze = false;           // `bridge.fg_haze` holds this frame's (PrepareOptions::fg_haze)
+  bool hud_alpha = false;      // `bridge.fg_hud_alpha` holds this frame's (PrepareOptions::fg_hud_alpha)
 };
 
 // A set's optional textures (Prepare; each made only when asked for).
@@ -283,6 +284,7 @@ struct PrepareOptions {
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
+  bool fg_hud_alpha = false;      // `bridge.fg_hud_alpha` (Shared::fg_hud_alpha), with DLSS's or Auto's
   bool glow_guide = false;        // `bridge.rr_diffuse_albedo` (Shared::rr_diffuse_albedo), with the guides
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment), with ray tracing; the reflections' `rt_specular` then R16_FLOAT
   bool fog_sky = false;           // `bridge.rt_environment` with slices 6 to 11: the cube the game's fog reads
@@ -573,6 +575,7 @@ struct Bridge {
   std::array<Texture, FSR_MASKS> fsr_masks;
   Texture fg_motion;
   Texture fg_haze;
+  Texture fg_hud_alpha;
   PrepareOptions options;
   bool reflections = false;
   bool ray_tracing = false;
@@ -1310,6 +1313,7 @@ struct SharedSet {
   uint64_t fg_hudless = 0;
   uint64_t fg_motion = 0;
   uint64_t fg_haze = 0;
+  uint64_t fg_hud_alpha = 0;
 };
 // One handle too many and no set at all is made.
 static_assert(sizeof(SharedSet) <= sizeof(Bridge::published_handles),
@@ -1391,6 +1395,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.fg_hudless = set.fg_hudless;
   shared.fg_motion = set.fg_motion;
   shared.fg_haze = set.fg_haze;
+  shared.fg_hud_alpha = set.fg_hud_alpha;
   ++shared.generation;
 }
 
@@ -1511,7 +1516,7 @@ inline auto SetTextures() {
                                         &bridge.rt_tint, &bridge.rt_sun_share, &bridge.rt_sun_share_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.specular_f0, &bridge.rr_hit_distance,
                                         &bridge.rt_light_surface, &bridge.rt_di_light[0], &bridge.rt_di_light[1], &bridge.rr_extra_textures[0],
                                         &bridge.rr_extra_textures[1], &bridge.rr_extra_textures[2], &bridge.fsr_masks[0], &bridge.fsr_masks[1],
-                                        &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
+                                        &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze, &bridge.fg_hud_alpha,
                                         &bridge.rt_late_depth, &bridge.rt_late_surface,
                                         &bridge.rt_late_visibility, &bridge.rt_late_tint, &bridge.rt_water_lobe});
 }
@@ -1587,6 +1592,7 @@ inline void Release(bool tell_helper = false) {
   bridge.fsr_masks = {};
   bridge.fg_motion = {};
   bridge.fg_haze = {};
+  bridge.fg_hud_alpha = {};
   bridge.fg_frame.Reset();
   bridge.fg_hudless.Reset();
   bridge.fg_frame_rtv.Reset();
@@ -1708,6 +1714,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
+  options.fg_hud_alpha = options.fg_hud_alpha && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS && fg_backend != FG_BACKEND_FSR;
   options.glow_guide = options.glow_guide && guides;
   options.environment = options.environment && ray_tracing;
   options.fog_sky = options.fog_sky && options.environment;
@@ -1869,6 +1876,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.fsr_masks = {};
     bridge.fg_motion = {};
     bridge.fg_haze = {};
+    bridge.fg_hud_alpha = {};
     bridge.hit_distance_written = false;
     bridge.normals_bent = false;
     bridge.hit_distance_filled = false;
@@ -1922,6 +1930,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                {last.fg_frame, &shared.fg_frame},
                {last.fg_hudless, &shared.fg_hudless},
                {last.fg_haze, &shared.fg_haze},
+               {last.fg_hud_alpha, &shared.fg_hud_alpha},
            }) {
         HANDLE copy = nullptr;
         if (handle == 0) continue;
@@ -1962,7 +1971,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     // What an exchange of the size alone keeps, the last evaluation's answers among it: without them the next trace would light the
     // torches and the sun as without Ray Reconstruction for one frame.
     auto lasting = std::tie(bridge.output, bridge.rt_vertices, bridge.rt_sun, bridge.rt_environment, bridge.rt_smoke_map, bridge.rt_smoke_views,
-                            bridge.dlss_exposure_texture, bridge.rt_late_depth, bridge.rt_late_surface, bridge.rt_water_lobe, bridge.fg_haze,
+                            bridge.dlss_exposure_texture, bridge.rt_late_depth, bridge.rt_late_surface, bridge.rt_water_lobe, bridge.fg_haze, bridge.fg_hud_alpha,
                             bridge.fg_frame, bridge.fg_frame_rtv, bridge.fg_hudless, bridge.fg_hudless_rtv, bridge.reconstructing, bridge.reconstruction_answered);
     {
       const auto kept = std::apply([](const auto&... each) { return std::make_tuple(each...); }, lasting);
@@ -2189,6 +2198,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (!options.fg_motion || make(motion_share, &bridge.fg_motion, &shared.fg_motion))
                     && (!options.fg_haze
                         || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.fg_haze, &shared.fg_haze, (width + 1) / 2, (height + 1) / 2))
+                    && (!options.fg_hud_alpha || make(DXGI_FORMAT_R8_UNORM, &bridge.fg_hud_alpha, &shared.fg_hud_alpha, width, height))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(std::addressof(bridge.fg_frame), std::addressof(bridge.fg_frame_rtv), &shared.fg_frame)
                             && make_frame(std::addressof(bridge.fg_hudless), std::addressof(bridge.fg_hudless_rtv), &shared.fg_hudless)))
@@ -3368,6 +3378,7 @@ inline bool PresentFrame(ID3D11DeviceContext* context, const FrameRequest& reque
     shared->fg_left_click = (request.left_click ? 1u : 0u);
     shared->fg_motion_written = (request.motion && bridge.options.fg_motion) ? 1u : 0u;
     shared->fg_haze_written = (request.haze && bridge.options.fg_haze) ? 1u : 0u;
+    shared->fg_hud_alpha_written = (request.hud_alpha && bridge.options.fg_hud_alpha) ? 1u : 0u;
     std::copy_n(request.view_to_clip.begin(), 16, shared->fg_view_to_clip);
     std::copy_n(request.view_projection.begin(), 16, shared->fg_view_projection);
     std::copy_n(request.previous_view_projection.begin(), 16, shared->fg_previous_view_projection);

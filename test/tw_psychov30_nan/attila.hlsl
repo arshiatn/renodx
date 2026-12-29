@@ -19,7 +19,7 @@ float4 curve(float4 position : SV_Position) : SV_Target {
 }
 
 float4 screen(float4 position : SV_Position) : SV_Target {
-  return HdrToScreenOutput(colours.Load(int3(position.xy, 0)).rgb, 1.f);
+  return float4(HdrToScreenOutput(colours.Load(int3(position.xy, 0)).rgb).rgb, 1.f);  // attila.cpp knows a drawn pixel by its 1
 }
 
 float4 triangle_vs(uint id : SV_VertexID) : SV_Position {

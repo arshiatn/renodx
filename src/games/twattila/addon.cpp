@@ -383,6 +383,7 @@ void BuildRuntimeData() {
 
   // Lens flares 00-03 and the vignette: part of frame generation's HUD-less image.
   for (const uint32_t hash : {0x37FA1283u, 0x177AC333u, 0xF0153CB5u, 0x1125AA01u, 0x2C002375u}) {
+    custom_shaders[hash].on_draw = twattila::anti_aliasing::OnOutputEffectDraw;
     custom_shaders[hash].on_drawn = twattila::anti_aliasing::OnOutputEffectDrawn;
   }
   // The far trees' cards in the sun shadow maps (trees00_0xF5545825, The Dawnless Days' trees01_0xE801920D): 64-bit only, like the
@@ -2483,6 +2484,7 @@ inline bool OnCopyPresentPicture(reshade::api::command_list* cmd_list, reshade::
     dest_desc = info.desc;
   });
   if (!to_swap_chain) return false;
+  twattila::frame_generation::EndHud();
   reshade::api::resource source_clone = {0u};
   reshade::api::resource_desc desc = {};
   reshade::api::resource_desc clone_desc = {};
@@ -2568,6 +2570,12 @@ inline bool OnUpdateOverlay(reshade::api::device* device, const reshade::api::su
   const std::span bytes(static_cast<const uint8_t*>(data.data), size_t{width} * height * 4);
   std::vector<uint16_t> rows(bytes.size());
   std::ranges::transform(bytes, rows.begin(), [](uint8_t value) { return HALVES[value]; });
+  if (to_picture) {
+    // The loader's box covers what lies under it: no scene shows through (frame_generation.hpp HudLayer).
+    for (size_t pixel = 0; pixel < rows.size(); pixel += 4) {
+      rows[pixel + 3] = HALVES[255];
+    }
+  }
   device->update_texture_region({.data = rows.data(), .row_pitch = 8 * width, .slice_pitch = 8 * width * height}, target, 0, dest_box);
   if (to_picture) {
     if (!picture_overlay_logged.exchange(true)) {
@@ -4273,6 +4281,7 @@ void ConfigureAddon() {
 #endif
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
+                                             .hud_layer = (ATTILA64 ? &aa_sliders.hud_layer : nullptr),
                                              .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
@@ -5723,6 +5732,9 @@ bool AttachAddon() {
                                       sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
                                       &shader_injection.sdr_linear_output);
   twattila::frame_generation::InstallHaze({.code = __fg_haze, .strength = &shader_injection.uvdistort});
+  if constexpr (ATTILA64) {
+    twattila::frame_generation::InstallHudLayer(__fg_hud_alpha, __fg_hud_alpha_shown);
+  }
   if constexpr (ATTILA64) {
     reshade::register_event<reshade::addon_event::reshade_present>(twattila::anti_aliasing::OnReshadePresent);
   }

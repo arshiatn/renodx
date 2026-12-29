@@ -151,10 +151,11 @@ OffResult CompareOff(bool tone_mapper, const Shader& shader, const Shader& befor
     std::ranges::copy(edges, scene.end() - edges.size());
     return scene;
   }();
-  const auto count_different = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
+  // hdr_to_screen's alpha is frame generation's (0, no HUD yet): its colours alone.
+  const auto count_different = [channels = (tone_mapper ? 4 : 3)](const std::vector<Float4>& a, const std::vector<Float4>& b) {
     int different = 0;
     for (size_t i = 0; i < a.size(); ++i) {
-      for (int c = 0; c < 4; ++c) {
+      for (int c = 0; c < channels; ++c) {
         if (std::bit_cast<uint32_t>(a[i][c]) == std::bit_cast<uint32_t>(b[i][c]) || (std::isnan(a[i][c]) && std::isnan(b[i][c]))) continue;
         ++different;
         break;
